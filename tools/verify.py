@@ -1,4 +1,4 @@
-"""Check the actual S3 build, not just sdkconfig.defaults."""
+"""Check the resolved host firmware against its board profile."""
 import hashlib
 import re
 import subprocess
@@ -7,21 +7,49 @@ from pathlib import Path
 
 
 def verify(build):
+    cache = dict(re.findall(r"^(\w+):\w+=(.*)$", (build / "CMakeCache.txt").read_text(), re.M))
+    board = cache.get("LAB_BOARD")
+    if not re.fullmatch(r"[a-z0-9_-]+", board or ""):
+        raise SystemExit("Missing or unknown LAB_BOARD. Rebuild with tools/build.sh")
+    profile = Path(__file__).resolve().parents[1] / "boards" / f"{board}.defaults"
     header = (build / "config/sdkconfig.h").read_text()
     flags = dict(re.findall(r'^#define CONFIG_(\w+) (.+)$', header, re.M))
     required = {
-        "IDF_TARGET_ESP32S3": 1, "ESPTOOLPY_FLASHSIZE_8MB": 1,
+        "ESPTOOLPY_FLASHSIZE_8MB": 1,
         "ESP_CONSOLE_USB_SERIAL_JTAG": 1,
         "OPENTHREAD_FTD": 1, "OPENTHREAD_PLATFORM_NETIF": 1,
         "OPENTHREAD_RADIO_SPINEL_UART": 1, "OPENTHREAD_CLI": 1,
         "LWIP_IPV6_FORWARD": 1, "LWIP_HOOK_IP6_ROUTE_CUSTOM": 1,
         "LWIP_HOOK_IP6_INPUT_CUSTOM": 1,
-        "ETHERNET_SPI_DEV0_W5500": 1, "ETHERNET_SPI_HOST": 2,
-        "ETHERNET_SPI_SCLK_GPIO": 21, "ETHERNET_SPI_MOSI_GPIO": 45,
-        "ETHERNET_SPI_MISO_GPIO": 38, "ETHERNET_SPI_CLOCK_MHZ": 36,
-        "ETHERNET_SPI_CS0_GPIO": 41, "ETHERNET_SPI_INT0_GPIO": 39,
-        "ETHERNET_SPI_PHY_RST0_GPIO": 40, "ETHERNET_SPI_PHY_ADDR0": 1,
+        "ETHERNET_SPI_DEV0_W5500": 1,
+        "LWIP_FORCE_ROUTER_FORWARDING": 1,
     }
+    fields = {
+        "IDF_TARGET", "LAB_RCP_UART", "LAB_RCP_RX", "LAB_RCP_TX", "LAB_RCP_BAUD",
+        "ETHERNET_SPI_HOST", "ETHERNET_SPI_CLOCK_MHZ", "ETHERNET_SPI_PHY_ADDR0",
+        "ETHERNET_SPI_SCLK_GPIO", "ETHERNET_SPI_MOSI_GPIO", "ETHERNET_SPI_MISO_GPIO",
+        "ETHERNET_SPI_CS0_GPIO", "ETHERNET_SPI_INT0_GPIO", "ETHERNET_SPI_PHY_RST0_GPIO",
+    }
+    usb_pins = {'"esp32c3"': (18, 19), '"esp32s3"': (19, 20)}
+    pins = dict.fromkeys(usb_pins.get(flags["IDF_TARGET"], ()), "USB Serial/JTAG")
+    for line in profile.read_text().splitlines():
+        if not line.startswith("CONFIG_"):
+            continue
+        name, value = line[7:].split("=", 1)
+        if name not in fields or name in required:
+            raise SystemExit(f"Unknown or repeated setting {name} in {profile}")
+        required[name] = value
+        if name.endswith("_GPIO") or name in ("LAB_RCP_RX", "LAB_RCP_TX"):
+            pin = int(value)
+            if pin == -1 and name in ("ETHERNET_SPI_INT0_GPIO", "ETHERNET_SPI_PHY_RST0_GPIO"):
+                continue
+            if not 0 <= pin < int(flags["SOC_GPIO_PIN_COUNT"]):
+                raise SystemExit(f"Invalid GPIO {pin} for {name}")
+            if pin in pins:
+                raise SystemExit(f"GPIO {value} shared by {pins[pin]} and {name}")
+            pins[pin] = name
+    if missing := fields - required.keys():
+        raise SystemExit(f"Missing settings in {profile}: {sorted(missing)}")
     for name, value in required.items():
         if flags.get(name) != str(value):
             raise SystemExit(f"Unexpected {name} = {flags.get(name)} (expected {value})")
@@ -32,16 +60,22 @@ def verify(build):
         if "libopenthread_br.a" in (build / filename).read_text():
             raise SystemExit(f"Vendor BR archive in {filename}")
     nm = subprocess.check_output(
-        ["xtensa-esp32s3-elf-nm", "--defined-only", build / "open_br_ping.elf"], text=True)
+        [cache["CMAKE_NM"], "--defined-only", build / "open_br_ping.elf"], text=True)
     names = {line.split()[-1] for line in nm.splitlines() if line.strip()}
     required_funcs = {"otBorderRouterAddRoute", "otBorderRouterAddOnMeshPrefix",
                       "otBorderRouterRegister", "lwip_hook_ip6_route",
-                      "lwip_hook_ip6_input", "echo_route", "otIp6Send"}
+                      "lwip_hook_ip6_input", "echo_route", "otIp6Send",
+                      "otBorderRoutingInit", "otBorderRoutingSetEnabled",
+                      "otBorderRoutingGetFavoredOmrPrefix", "otBorderRoutingGetFavoredOnLinkPrefix",
+                      "otPlatInfraIfSendIcmp6Nd", "otPlatInfraIfRecvIcmp6Nd",
+                      "otPlatInfraIfStateChanged", "otPlatInfraIfHasAddress"}
     if missing := required_funcs - names:
         raise SystemExit(f"Missing functions: {sorted(missing)}")
+    if not any("RoutingManager" in name and "SendRouterAdvertisement" in name for name in names):
+        raise SystemExit("Missing upstream router advertisement code")
     if "esp_openthread_border_router_init" in names:
         raise SystemExit("Unexpected ESP BR entry point")
-    print("PASS  Espressif S3/H2 + W5500, no libopenthread_br.a, OT routes and lwIP hooks linked")
+    print(f"PASS  {flags['IDF_TARGET']} + UART Spinel + W5500, no libopenthread_br.a, OT routing manager and lwIP hooks linked")
     for path in ["bootloader/bootloader.bin", "partition_table/partition-table.bin", "open_br_ping.bin"]:
         data = (build / path).read_bytes()
         print(hashlib.sha256(data).hexdigest(), len(data), path)

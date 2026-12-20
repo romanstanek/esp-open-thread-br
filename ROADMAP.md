@@ -3,8 +3,10 @@
 Build a Thread border router for Ethernet-connected ESP32 devices using
 upstream OpenThread, ESP-IDF and lwIP. The network integration in this
 repository must build from source without Espressif's `libopenthread_br.a`.
-The first target is the ESP32-S3 with a W5500 Ethernet controller and an
-ESP32-H2 radio co-processor (RCP) on UART.
+Keep forwarding and route publication independent of host silicon and radio
+model. Board profiles select the host and wiring. The first transport uses
+a W5500 and a UART Spinel radio co-processor (RCP). The ESP32-S3 and
+ESP32-H2 are the reference pairing. Qualify each combination separately.
 
 **Milestone 1 is in progress.** The S3 is running on the
 Espressif development board. The next test is a physical round trip between
@@ -13,12 +15,12 @@ and [test procedure](README.md#physical-ping-test).
 
 | Milestone | Status | Completion test |
 | --- | --- | --- |
-| 1. Ethernet-to-Thread ping | In progress | A separate Thread peer replies through the S3 |
-| 2. Automatic IPv6 routing | Planned | A wired host reaches a peer without a static route |
+| 1. Ethernet-to-Thread ping | In progress | A separate Thread peer replies through the router |
+| 2. Automatic IPv6 routing | Built, awaiting bench test | A wired host reaches a peer without a static route |
 | 3. Service discovery | Planned | Services appear, update and expire on both networks |
 | 4. Multicast and Matter | Planned | A controller commissions and controls real Thread devices |
 | 5. Recovery and endurance | Planned | The same devices recover after faults and pass a sustained test |
-| 6. Additional boards | Later | Each new hardware combination repeats the acceptance tests |
+| 6. Hardware portability | In progress | Each new hardware combination repeats the acceptance tests |
 
 ## 1. Prove the packet path
 
@@ -46,11 +48,16 @@ of this path.
 
 ## 2. Automate IPv6 routing
 
-Connect OpenThread's [infrastructure interface](https://openthread.io/reference/group/plat-infra-if)
-to the Ethernet network interface. Use the upstream routing manager for
-prefix selection and router advertisements. Handle neighbor discovery,
-route lifetimes, Ethernet link changes and competing routers. Replace the
-fixed echo filter with explicit forwarding rules for the traffic under test.
+The [automatic route test](README.md#automatic-route-test) uses upstream
+OpenThread's routing manager and the Ethernet infrastructure adapter.
+Project CMake adds the manager sources independently of the IDF BR option.
+The verifier checks the ELF for the manager and platform hooks and rejects
+the vendor archive. The data path follows one favored Ethernet /64 and one
+favored Thread OMR /64 and retains the ICMPv6 echo restriction.
+
+Next, capture a physical router advertisement and verify host route learning,
+withdrawal and recovery. Test competing Ethernet routers and prefix expiry
+on the bench, then extend the policy to additional traffic classes.
 
 **Pass when** a wired host learns the Thread route automatically, traffic
 works in both directions, and a cable disconnect and reconnect withdraws
@@ -81,7 +88,7 @@ subscribers and link-local multicast stays on its own link.
 ## 5. Qualify recovery and endurance
 
 Protect the stored dataset across upgrades and restarts. Exercise cold
-power-up, delayed Ethernet, cable loss, H2 reset and interrupted UART
+power-up, delayed Ethernet, cable loss, RCP reset and interrupted UART
 communication. Track free heap, stack headroom, message buffers, child
 capacity, packet loss and reset reasons.
 
@@ -93,7 +100,13 @@ deployment.
 
 ## 6. Expand hardware coverage
 
-Retain the Espressif S3/H2 board as the reference. First qualify the
+Track host builds separately from hardware qualification. The S3 and C3
+profiles exercise Xtensa and RISC-V builds. Next, test a second UART
+Spinel RCP on the reference host, then reuse a known working RCP on
+the C3. Record the RCP version, link settings, boot log, network data
+and physical peer ping for each pairing. Change one variable at a time.
+
+Qualify the
 Waveshare S3/H2 Ethernet board with its own pin and flash settings. Then
 evaluate USB Spinel radios such as the ZBT-2, the MP10 and native-radio
 ESP32-S31 hardware independently. Keep NAT64, Wi-Fi backbone support and

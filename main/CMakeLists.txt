@@ -1,2 +1,2 @@
-idf_component_register(SRCS "main.c" "forward.c" "policy.c"
+idf_component_register(SRCS "main.c" "forward.c" "policy.c" "infra.c" "nd.c"
     PRIV_REQUIRES console openthread esp_netif esp_eth esp_event nvs_flash lwip vfs)

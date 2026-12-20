@@ -1,4 +1,6 @@
 #include <stdio.h>
+#include <stdatomic.h>
+#include "lwip/tcpip.h"
 #include <string.h>
 
 #include "esp_console.h"
@@ -15,21 +17,59 @@
 #include "nvs_flash.h"
 #include "openthread/border_router.h"
 #include "openthread/thread.h"
+#include "openthread/link.h"
+#include "openthread/platform/radio.h"
 
 #include "forward.h"
+#include "infra.h"
 #include "policy.h"
 
 #define TAG "open_br"
-#define LAB_NAME "OpenBR-Lab"
+
+_Static_assert(CONFIG_ETHERNET_SPI_HOST >= 1 &&
+               CONFIG_ETHERNET_SPI_HOST < CONFIG_SOC_SPI_PERIPH_NUM,
+               "Select a general-purpose SPI host supported by this chip");
+_Static_assert(CONFIG_LAB_RCP_UART >= 0 && CONFIG_LAB_RCP_UART < CONFIG_SOC_UART_HP_NUM,
+               "Invalid RCP UART on this chip");
+
+static void thread_changed(otChangedFlags flags, void *context)
+{
+    otInstance *ot = context;
+    if ((flags & (OT_CHANGED_ACTIVE_DATASET | OT_CHANGED_THREAD_NETWORK_NAME)) ||
+        ((flags & OT_CHANGED_THREAD_ROLE) && otThreadGetDeviceRole(ot) != OT_DEVICE_ROLE_LEADER))
+        lab_disable();
+}
+
+static atomic_bool manual;
+static esp_netif_t *ethernet;
+
+static void manual_address(void)
+{
+    esp_ip6_addr_t addr = {0};
+    memcpy(addr.addr, ethernet_router, 16);
+    esp_err_t err = esp_netif_add_ip6_address(ethernet, addr, true);
+    if (err != ESP_OK) ESP_LOGW(TAG, "Manual address failed: %s", esp_err_to_name(err));
+    else ESP_LOGI(TAG, "Manual Ethernet address fd5a:33b4:1701:1::1/64");
+}
+
+static void router_interface(void *arg)
+{
+#if LWIP_IPV6_AUTOCONFIG
+    // netif_add resets this flag when the Ethernet driver starts.
+    struct netif *net = arg;
+    netif_set_ip6_autoconfig_enabled(net, 0);
+#endif
+}
 
 static void ethernet_up(void *arg, esp_event_base_t base, int32_t event, void *data)
 {
-    esp_netif_t *eth = arg;
-    esp_ip6_addr_t addr = {0};
-    memcpy(addr.addr, ethernet_router, 16);
-    ESP_ERROR_CHECK(esp_netif_create_ip6_linklocal(eth));
-    ESP_ERROR_CHECK(esp_netif_add_ip6_address(eth, addr, true));
-    ESP_LOGI(TAG, "Ethernet up at fd5a:33b4:1701:1::1/64");
+    if (tcpip_callback_wait(router_interface, esp_netif_get_netif_impl(ethernet)) != ERR_OK ||
+        esp_netif_create_ip6_linklocal(ethernet) != ESP_OK) {
+        ESP_LOGW(TAG, "Ethernet IPv6 setup failed, retry on reconnect");
+        return;
+    }
+    ESP_LOGI(TAG, "Ethernet up, IPv6 link-local configured");
+    if (atomic_load(&manual)) manual_address();
 }
 
 static otError publish(otInstance *ot)
@@ -55,20 +95,47 @@ static otError publish(otInstance *ot)
 
 static int lab_command(int argc, char **argv)
 {
-    if (argc == 2 && strcmp(argv[1], "publish") == 0) {
+    static enum { IDLE, MANUAL, AUTO } mode;
+    if (argc == 2 && strcmp(argv[1], "auto") == 0 && mode != MANUAL) {
+        otError err = infra_start();
+        if (err != OT_ERROR_NONE) {
+            printf("Automatic routing failed (%s). Check Ethernet and lab leader state.\n", otThreadErrorToString(err));
+            return 1;
+        }
+        mode = AUTO;
+    } else if (argc == 2 && strcmp(argv[1], "stop") == 0 && mode == AUTO) {
+        infra_stop();
+    } else if (argc == 2 && strcmp(argv[1], "publish") == 0 && mode != AUTO) {
         if (!esp_openthread_lock_acquire(pdMS_TO_TICKS(2000))) return 1;
+        lab_disable();
         otError result = publish(esp_openthread_get_instance());
+        if (result == OT_ERROR_NONE) lab_enable();
         esp_openthread_lock_release();
         if (result != OT_ERROR_NONE) {
             printf("Publish failed (%s). Use an isolated " LAB_NAME " leader.\n",
                    otThreadErrorToString(result));
             return 1;
         }
-        lab_enable();
+        mode = MANUAL;
+        atomic_store(&manual, true);
+        if (esp_netif_is_netif_up(ethernet)) manual_address();
+    } else if (argc == 2 && strcmp(argv[1], "status") == 0) {
+        if (!esp_openthread_lock_acquire(pdMS_TO_TICKS(2000))) return 1;
+        otInstance *ot = esp_openthread_get_instance();
+        otDeviceRole role = otThreadGetDeviceRole(ot);
+        unsigned channel = otLinkGetChannel(ot);
+        const char *version = otPlatRadioGetVersionString(ot);
+        char radio[128];
+        snprintf(radio, sizeof(radio), "%s", version ? version : "unknown");
+        esp_openthread_lock_release();
+        printf("host=%s uart=%d rx=%d tx=%d baud=%d role=%s channel=%u rcp=%s\n",
+               CONFIG_IDF_TARGET, CONFIG_LAB_RCP_UART, CONFIG_LAB_RCP_RX,
+               CONFIG_LAB_RCP_TX, CONFIG_LAB_RCP_BAUD, otThreadDeviceRoleToString(role), channel, radio);
     } else if (argc != 2 || strcmp(argv[1], "stats") != 0) {
-        puts("Usage: lab publish | lab stats");
+        puts("Usage: lab publish | auto | stop | stats | status. Reboot to switch modes.");
         return 1;
     }
+    if (mode == AUTO) infra_status();
     lab_stats();
     return 0;
 }
@@ -94,21 +161,22 @@ void app_main(void)
     ESP_ERROR_CHECK(ethernet_init_all(&drivers, &count));
     ESP_ERROR_CHECK(count == 1 ? ESP_OK : ESP_ERR_INVALID_STATE);
     esp_netif_config_t config = ESP_NETIF_DEFAULT_ETH();
-    esp_netif_t *eth = esp_netif_new(&config);
-    ESP_ERROR_CHECK(eth ? ESP_OK : ESP_ERR_NO_MEM);
-    ESP_ERROR_CHECK(esp_netif_attach(eth, esp_eth_new_netif_glue(drivers[0])));
-    ESP_ERROR_CHECK(esp_event_handler_register(ETH_EVENT, ETHERNET_EVENT_CONNECTED, ethernet_up, eth));
+    ethernet = esp_netif_new(&config);
+    ESP_ERROR_CHECK(ethernet ? ESP_OK : ESP_ERR_NO_MEM);
+    ESP_ERROR_CHECK(esp_netif_attach(ethernet, esp_eth_new_netif_glue(drivers[0])));
+    ESP_ERROR_CHECK(esp_event_handler_register(ETH_EVENT, ETHERNET_EVENT_CONNECTED, ethernet_up, NULL));
 
-    // The H2 is an existing Spinel radio. No updater, boot or reset GPIOs.
+    // Use a preprogrammed Spinel radio. No updater, boot or reset GPIOs.
     static const esp_openthread_config_t ot = {
         .netif_config = ESP_NETIF_DEFAULT_OPENTHREAD(),
         .platform_config = {
             .radio_config = {
                 .radio_mode = RADIO_MODE_UART_RCP,
                 .radio_uart_config = {
-                    .port = 1, .rx_pin = 17, .tx_pin = 18,
+                    .port = CONFIG_LAB_RCP_UART,
+                    .rx_pin = CONFIG_LAB_RCP_RX, .tx_pin = CONFIG_LAB_RCP_TX,
                     .uart_config = {
-                        .baud_rate = 460800, .data_bits = UART_DATA_8_BITS,
+                        .baud_rate = CONFIG_LAB_RCP_BAUD, .data_bits = UART_DATA_8_BITS,
                         .parity = UART_PARITY_DISABLE, .stop_bits = UART_STOP_BITS_1,
                         .flow_ctrl = UART_HW_FLOWCTRL_DISABLE, .source_clk = UART_SCLK_DEFAULT,
                     },
@@ -120,14 +188,20 @@ void app_main(void)
         },
     };
     ESP_ERROR_CHECK(esp_openthread_start(&ot));
-    struct netif *lan = esp_netif_get_netif_impl(eth);
+    struct netif *lan = esp_netif_get_netif_impl(ethernet);
     struct netif *mesh = esp_netif_get_netif_impl(esp_netif_get_handle_from_ifkey("OT_DEF"));
     ESP_ERROR_CHECK(lan && mesh && lan != mesh ? ESP_OK : ESP_ERR_INVALID_STATE);
     lab_bind(lan, mesh);
+    infra_bind(ethernet);
+    ESP_ERROR_CHECK(esp_openthread_lock_acquire(portMAX_DELAY) ? ESP_OK : ESP_FAIL);
+    otInstance *instance = esp_openthread_get_instance();
+    otError err = otSetStateChangedCallback(instance, thread_changed, instance);
+    esp_openthread_lock_release();
+    ESP_ERROR_CHECK(err == OT_ERROR_NONE ? ESP_OK : ESP_FAIL);
     ESP_ERROR_CHECK(esp_eth_start(drivers[0]));
 
-    const esp_console_cmd_t cmd = { .command = "lab", .help = "publish | stats", .func = lab_command };
+    const esp_console_cmd_t cmd = { .command = "lab", .help = "publish | auto | stop | stats | status", .func = lab_command };
     ESP_ERROR_CHECK(esp_console_cmd_register(&cmd));
-    ESP_LOGI(TAG, "Thread idle. Configure a private " LAB_NAME " mesh before lab publish.");
+    ESP_LOGI(TAG, "Thread idle. Configure a private " LAB_NAME " mesh before lab publish or lab auto.");
     ESP_ERROR_CHECK(esp_console_start_repl(repl));
 }

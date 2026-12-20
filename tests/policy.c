@@ -47,5 +47,16 @@ int main(void)
     address(p + 24, "ff02::1");
     assert(lab_route(p + 24) == OTHER);
     assert(echo_route(THREAD, p, 48) == OTHER);
+    address(p + 8, "fd00:42::1234");
+    address(p + 24, "fd00:55::abcd");
+    lab_begin_auto();
+    lab_auto_routes(p + 24, p + 8);
+    assert(echo_route(THREAD, p, 48) == ETHERNET);
+    assert(lab_route(ethernet_router) == OTHER);
+    lab_auto_routes(p + 8, p + 8);
+    assert(echo_route(THREAD, p, 48) == OTHER);
+    lab_auto_routes(NULL, NULL);
+    assert(lab_route(p + 24) == OTHER);
+    puts("PASS  automatic prefix replacement, overlap and withdrawal");
     puts("PASS  lab prefixes, echo directions, malformed and out-of-scope traffic");
 }

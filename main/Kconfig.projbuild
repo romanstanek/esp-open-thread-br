@@ -1,0 +1,20 @@
+menu "Open BR UART Spinel"
+    config LAB_RCP_UART
+        int "Host UART port"
+        range 0 1 if SOC_UART_HP_NUM = 2
+        range 0 2
+        default 1
+
+    config LAB_RCP_RX
+        int "Host RX GPIO"
+        range ENV_GPIO_RANGE_MIN ENV_GPIO_IN_RANGE_MAX
+
+    config LAB_RCP_TX
+        int "Host TX GPIO"
+        range ENV_GPIO_RANGE_MIN ENV_GPIO_OUT_RANGE_MAX
+
+    config LAB_RCP_BAUD
+        int "RCP baud rate"
+        range 9600 5000000
+        default 460800
+endmenu

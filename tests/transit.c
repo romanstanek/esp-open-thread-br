@@ -7,10 +7,16 @@
 #include "lwip/ip6.h"
 #include "lwip/inet_chksum.h"
 #include "forward.h"
+#include "nd.h"
+#include "policy.h"
+#include <stdlib.h>
+#include "lwip_default_hooks.h"
 
 static struct netif eth, ot;
 static struct netif *sent;
 static uint8_t wire[56];
+static const char *host_text = "fd5a:33b4:1701:1::2";
+static const char *peer_text = "fd5a:33b4:1701:2::1234";
 
 unsigned int lwip_port_rand(void) { return 42; }
 
@@ -35,8 +41,8 @@ static err_t setup(struct netif *n)
 static void inject(struct netif *in, unsigned ttl, struct netif *expected)
 {
     ip6_addr_t host, peer;
-    assert(ip6addr_aton("fd5a:33b4:1701:1::2", &host));
-    assert(ip6addr_aton("fd5a:33b4:1701:2::1234", &peer));
+    assert(ip6addr_aton(host_text, &host));
+    assert(ip6addr_aton(peer_text, &peer));
     ip6_addr_t *src = in == &eth ? &host : &peer;
     ip6_addr_t *dst = in == &eth ? &peer : &host;
     uint8_t packet[56] = { 0x60, 0, 0, 0, 0, 16, 58, ttl,
@@ -77,8 +83,8 @@ static void round_trip(void)
     inject(&eth, 64, &ot);
     struct netif peer = {0};
     ip6_addr_t peer_ip, host_ip;
-    assert(ip6addr_aton("fd5a:33b4:1701:2::1234", &peer_ip));
-    assert(ip6addr_aton("fd5a:33b4:1701:1::2", &host_ip));
+    assert(ip6addr_aton(peer_text, &peer_ip));
+    assert(ip6addr_aton(host_text, &host_ip));
     assert(netif_add_noaddr(&peer, NULL, setup, ip6_input) == &peer);
     ip6_addr_t ll;
     assert(ip6addr_aton("fe80::c", &ll));
@@ -106,6 +112,147 @@ static void round_trip(void)
     puts("PASS  simulated peer returned a valid echo reply to the Ethernet host");
 }
 
+static void test_nd(void)
+{
+    struct nd_message *ra = calloc(1, sizeof(*ra) + 16);
+    assert(ra && ip6addr_aton("ff02::1", &ra->address));
+    ra->length = 16;
+    ra->data[0] = 134;
+    sent = NULL;
+    assert(nd_send(&eth, ra) == ERR_OK && sent == &eth);
+    assert(wire[7] == 255 && wire[6] == 58 && wire[40] == 134);
+    assert(!memcmp(wire + 8, netif_ip6_addr(&eth, 0)->addr, 16));
+
+    // Split inside the checksum field to exercise the real chained input path.
+    struct pbuf *p = pbuf_alloc(PBUF_RAW, 43, PBUF_RAM);
+    struct pbuf *tail = pbuf_alloc(PBUF_RAW, sizeof(wire) - 43, PBUF_RAM);
+    assert(p && tail);
+    pbuf_cat(p, tail);
+    assert(pbuf_take(p, wire, sizeof(wire)) == ERR_OK);
+    struct nd_message *rx = nd_receive(&eth, p);
+    assert(rx && rx->length == 16 && !memcmp(rx->data, wire + 40, 16));
+    free(rx);
+    pbuf_put_at(p, 7, 254);
+    assert(!nd_receive(&eth, p));
+    pbuf_put_at(p, 7, 255);
+    pbuf_put_at(p, 55, 1);
+    assert(!nd_receive(&eth, p));
+    // Generate valid checksums for each invalid destination and option.
+    const struct {
+        const char *dst;
+        uint8_t type, option_len;
+        bool accepted;
+    } cases[] = {
+        {"ff02::2", 134, 0, false},  // RA sent to all routers
+        {"fe80::99", 134, 0, false}, // another host
+        {"ff02::2", 133, 0, false},  // zero-length option
+        {"ff02::2", 133, 2, false},  // option exceeds packet
+        {"ff02::2", 133, 1, true},   // valid solicitation
+    };
+    for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        assert(ip6addr_aton(cases[i].dst, &ra->address));
+        ra->data[0] = cases[i].type;
+        ra->data[8] = 1;
+        ra->data[9] = cases[i].option_len;
+        sent = NULL;
+        assert(nd_send(&eth, ra) == ERR_OK);
+        assert(pbuf_take(p, wire, sizeof(wire)) == ERR_OK);
+        rx = nd_receive(&eth, p);
+        assert((rx != NULL) == cases[i].accepted);
+        free(rx);
+    }
+    free(ra);
+    pbuf_free(p);
+    puts("PASS  ND destinations and option lengths");
+    puts("PASS  ND link-local source, hop limit, chained checksum and corruption checks");
+}
+
+static unsigned received_type;
+
+static void check_nd(struct pbuf *p)
+{
+    struct nd_message *msg = nd_receive(&eth, p);
+    if (msg) received_type = msg->data[0];
+    free(msg);
+}
+
+// lwIP can send both router and neighbor solicitations on receipt of an RA.
+static err_t capture_discovery(struct netif *out, struct pbuf *p, const ip6_addr_t *dst)
+{
+    unsigned type = pbuf_get_at(p, 40);
+    assert(out == &eth && dst && (type == 133 || type == 135));
+    return ERR_OK;
+}
+
+static void test_dispatch(void)
+{
+    eth.output_ip6 = capture_discovery;
+    lab_set_nd_receiver(check_nd);
+    const struct {
+        const char *src;
+        uint8_t type, len, hops, expected;
+    } cases[] = {
+        {"::", 133, 8, 255, 133},
+        {"::", 133, 16, 255, 0}, // unspecified source with source link-layer option
+        {"fe80::42", 133, 8, 255, 133},
+        {"::", 134, 16, 255, 0},
+        {"fe80::42", 134, 16, 255, 134},
+        {"fe80::42", 134, 16, 254, 0},
+        {"fe80::42", 136, 24, 255, 136},
+        {"fe80::42", 136, 16, 255, 0},
+    };
+    for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        ip6_addr_t src, dst;
+        uint8_t type = cases[i].type, len = cases[i].len;
+        assert(ip6addr_aton(cases[i].src, &src));
+        assert(ip6addr_aton(type == 133 ? "ff02::2" : "ff02::1", &dst));
+        uint8_t data[64] = {0x60, [5] = len, [6] = 58, [7] = cases[i].hops, [40] = type};
+        memcpy(data + 8, src.addr, 16);
+        memcpy(data + 24, dst.addr, 16);
+        if (type == 133 && len == 16) data[48] = data[49] = 1;
+        if (type == 136) memcpy(data + 48, src.addr, 16);
+        struct pbuf body = { .payload = data + 40, .len = len, .tot_len = len };
+        uint16_t sum = ip6_chksum_pseudo(&body, 58, len, &src, &dst);
+        memcpy(data + 42, &sum, 2);
+        struct pbuf *p = pbuf_alloc(PBUF_LINK, 40 + len, PBUF_RAM);
+        assert(p && pbuf_take(p, data, 40 + len) == ERR_OK);
+        received_type = 0;
+        assert(ip6_input(p, &eth) == ERR_OK);
+        assert(received_type == cases[i].expected);
+    }
+    lab_set_nd_receiver(NULL);
+    eth.output_ip6 = capture;
+    puts("PASS  lwIP dispatches valid solicitations and advertisements during startup");
+}
+
+static void test_onlink(void)
+{
+    struct nd_address address = { .owned = -1 };
+    ip6_addr_t existing;
+    assert(ip6addr_aton("fd13:11::a", &existing));
+    const uint8_t *prefix = (const uint8_t *)existing.addr;
+    netif_ip6_addr_set(&eth, 1, &existing);
+    netif_ip6_addr_set_state(&eth, 1, IP6_ADDR_PREFERRED);
+    assert(nd_onlink(&eth, &address, prefix) && address.owned == -1);
+    assert(!nd_onlink(&eth, &address, NULL));
+    assert(ip6_addr_isvalid(netif_ip6_addr_state(&eth, 1)));
+    netif_ip6_addr_set_state(&eth, 1, IP6_ADDR_INVALID);
+
+    netif_ip6_addr_set_state(&eth, 0, IP6_ADDR_TENTATIVE);
+    assert(!nd_onlink(&eth, &address, prefix) && address.owned == -1);
+    netif_ip6_addr_set_state(&eth, 0, IP6_ADDR_PREFERRED);
+    assert(!nd_onlink(&eth, &address, prefix)); // waiting for DAD
+    int slot = address.owned;
+    assert(slot > 0 && ip6_addr_cmp(netif_ip6_addr(&eth, slot), &existing));
+    netif_ip6_addr_set_state(&eth, slot, IP6_ADDR_PREFERRED);
+    assert(nd_onlink(&eth, &address, prefix));
+    netif_set_link_down(&eth);
+    assert(!nd_onlink(&eth, &address, prefix) && address.owned == -1);
+    assert(ip6_addr_isinvalid(netif_ip6_addr_state(&eth, slot)));
+    netif_set_link_up(&eth);
+    puts("PASS  borrowed address preserved, DAD gates routes, link loss removes owned address");
+}
+
 int main(void)
 {
     lwip_init();
@@ -122,16 +269,69 @@ int main(void)
         netif_set_up(n);
     }
     lab_bind(&eth, &ot);
+    ip6_addr_t peer_addr, host_addr;
+    assert(ip6addr_aton(peer_text, &peer_addr));
+    assert(ip6addr_aton(host_text, &host_addr));
+    assert(!lwip_hook_ip6_route(NULL, &peer_addr));
+
+    // Let lwIP process multicast during startup, even before address slot 0 is set.
+    struct netif starting = {0};
+    uint8_t multicast[40] = {0x60, [24] = 0xff, [25] = 2, [39] = 1};
+    struct pbuf *early = pbuf_alloc(PBUF_RAW, sizeof(multicast), PBUF_RAM);
+    assert(early && pbuf_take(early, multicast, sizeof(multicast)) == ERR_OK);
+    assert(!lwip_hook_ip6_input(early, &starting));
+    pbuf_free(early);
     inject(&eth, 64, NULL);
     lab_enable();
     inject(&eth, 64, &ot);
     inject(&ot, 63, &eth);
     inject(&eth, 1, NULL);
-    netif_set_link_down(&ot);
+    assert(lwip_hook_ip6_route(NULL, &peer_addr) == &ot);
+    assert(lwip_hook_ip6_route(NULL, &host_addr) == &eth);
+    netif_set_down(&ot);
+    assert(!lwip_hook_ip6_route(NULL, &peer_addr));
     inject(&eth, 64, NULL);
+    netif_set_up(&ot);
+    netif_set_link_down(&ot);
+    assert(!lwip_hook_ip6_route(NULL, &peer_addr));
+    inject(&eth, 64, NULL);
+    inject(&ot, 64, NULL);
     netif_set_link_up(&ot);
+    netif_set_link_down(&eth);
+    assert(!lwip_hook_ip6_route(NULL, &host_addr));
+    inject(&eth, 64, NULL);
+    inject(&ot, 64, NULL);
+    netif_set_link_up(&eth);
+
+    // A router-owned Thread address must never masquerade as a peer.
+    ip6_addr_t own;
+    assert(ip6addr_aton(peer_text, &own));
+    netif_ip6_addr_set(&ot, 1, &own);
+    netif_ip6_addr_set_state(&ot, 1, IP6_ADDR_PREFERRED);
+    inject(&eth, 64, NULL);
+    netif_ip6_addr_set_state(&ot, 1, IP6_ADDR_INVALID);
     inject(&eth, 64, &ot);
     round_trip();
+    lab_disable();
+    assert(!lwip_hook_ip6_route(NULL, &peer_addr));
+    inject(&eth, 64, NULL);
+    test_nd();
+    test_dispatch();
+    test_onlink();
+    lab_begin_auto();
+    lab_auto_routes(NULL, NULL);
+    lab_enable();
+    inject(&eth, 64, NULL);
+    host_text = "fd13:11::981";
+    peer_text = "fd41:22::cafe";
+    assert(ip6addr_aton(host_text, &host_addr));
+    assert(ip6addr_aton(peer_text, &peer_addr));
+    lab_auto_routes((const uint8_t *)host_addr.addr, (const uint8_t *)peer_addr.addr);
+    round_trip();
+    lab_auto_routes(NULL, NULL);
+    inject(&eth, 64, NULL);
+    lab_disable();
     lab_stats();
+    puts("PASS  both links gate transit and router-owned targets are rejected");
     puts("PASS  lwIP forwards request and reply, decrements hop limit once, gates link loss");
 }

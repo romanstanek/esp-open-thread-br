@@ -23,9 +23,31 @@ void lab_bind(struct netif *eth, struct netif *thread)
     mesh = thread;
 }
 
+static void (*receive_nd)(struct pbuf *);
+
+void lab_set_nd_receiver(void (*receiver)(struct pbuf *))
+{
+    receive_nd = receiver;
+}
+
+bool lab_enabled(void)
+{
+    return atomic_load(&enabled);
+}
+
 void lab_enable(void)
 {
     atomic_store(&enabled, true);
+}
+
+void lab_disable(void)
+{
+    atomic_store(&enabled, false);
+}
+
+static bool ready(const struct netif *n)
+{
+    return n && netif_is_up(n) && netif_is_link_up(n);
 }
 
 void lab_stats(void)
@@ -41,8 +63,8 @@ struct netif *lwip_hook_ip6_route(const ip6_addr_t *src, const ip6_addr_t *dest)
     (void)src;
     if (!atomic_load(&enabled)) return NULL;
     switch (lab_route(dest->addr)) {
-    case ETHERNET: return lan;
-    case THREAD: return mesh;
+    case ETHERNET: return ready(lan) ? lan : NULL;
+    case THREAD: return ready(mesh) ? mesh : NULL;
     default: return NULL;
     }
 }
@@ -65,15 +87,22 @@ int lwip_hook_ip6_input(struct pbuf *p, struct netif *in)
 {
     uint8_t header[48];
     unsigned n = pbuf_copy_partial(p, header, sizeof(header), 0);
-    if (n < 40 || ip6_addr_isany(netif_ip6_addr(in, 0))) goto drop;
-    if (local_destination(in, header + 24)) return 0;
+    if (n < 40) goto drop;
+    if (local_destination(in, header + 24)) {
+        if (in == lan && receive_nd && header[6] == 58 && header[7] == 255)
+            receive_nd(p);
+        return 0;
+    }
     if (n != sizeof(header) || !atomic_load(&enabled)) goto drop;
 
     enum link from = in == lan ? ETHERNET : in == mesh ? THREAD : OTHER;
     enum link to = echo_route(from, header, p->tot_len);
     if (to == OTHER) goto drop;
     struct netif *out = to == THREAD ? mesh : lan;
-    if (!netif_is_up(out) || !netif_is_link_up(out)) goto drop;
+    if (!ready(in) || !ready(out)) goto drop;
+    // lwIP can deliver an ingress packet to another local interface. A
+    // reply from this router would give the bench operator a false pass.
+    if (local_destination(out, header + 24)) goto drop;
 
     atomic_fetch_add(to == THREAD ? &requests : &replies, 1);
     // lwIP owns the packet, decrements hop limit and calls output_ip6.
