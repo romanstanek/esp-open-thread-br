@@ -71,8 +71,11 @@ both S3 reset directions recovered without intervention. The Mac briefly
 reselected a stale next hop when Waveshare became leader. A lone leader
 held back advertisements. [Physical leader power loss](README.md#physical-leader-power-loss-with-the-guards)
 also recovered without intervention, with 10 missed probes at failover
-and 16 at election. Test the reverse power-loss direction, splits where
-both partitions have neighbors and independent automatic prefixes over
+and 16 at election. The [reverse trial](README.md#reverse-physical-power-loss)
+lost 20 consecutive probes at failover and 17 at election, plus one
+isolated miss. Investigate why the Mac temporarily returns to the dead
+gateway in both directions. Test splits where both partitions have
+neighbors and independent automatic prefixes over
 the full deprecation period.
 A host retaining an old Ethernet source address can still lose reachability.
 

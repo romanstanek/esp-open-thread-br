@@ -122,6 +122,30 @@ switched back, missed probe 419 and received 5/5 full-size replies.
 Both routers listed each other as peers. The return required operator
 commands even though the initial failover recovered unattended.
 
+#### Reverse physical power loss
+
+Waveshare started as leader and preferred gateway with the same shared
+OMR. Disconnecting the console USB alone left the board powered. It still
+replied to link-local pings and forwarded C6 traffic. Removing its second
+power cable extinguished the LEDs with Ethernet still connected. Timing
+below uses the loss of direct Waveshare replies, not USB disappearance.
+
+The Mac switched to Espressif about 17 seconds later. Probe 87 was lost,
+88 succeeded and 89–108 were lost. Espressif became leader about 126
+seconds after power loss. The C6 reattached as a child. The Mac briefly
+selected the powered-off gateway again for about 14 seconds. Probes
+214–230 were lost, and replies resumed at 231 without intervention.
+Separate 1,280-byte probes passed 5/5 before power loss, 3/3 after the
+first switch and 3/3 after election. Both physical trials reproduced
+the second interruption, whichever board took over.
+
+Restoring both cables left Waveshare idle. Espressif answered 3/3
+full-size probes. After starting Thread and promoting Waveshare to router,
+all three nodes shared the new partition. Enabling automatic routing and
+restoring the shared OMR and high route preference moved the Mac back to
+Waveshare. Probes 420–421 were lost, then 5/5 full-size probes succeeded.
+Both routers saw each other as peers and published the same OMR.
+
 #### Earlier leader loss and recovery
 
 With the controlled-withdrawal images above, removing power from the
