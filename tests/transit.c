@@ -250,6 +250,14 @@ static void test_onlink(void)
     assert(!nd_onlink(&eth, &address, prefix) && address.owned == -1);
     assert(ip6_addr_isinvalid(netif_ip6_addr_state(&eth, slot)));
     netif_set_link_up(&eth);
+    // Reconnect requires fresh DAD, even when the prefix has not changed.
+    assert(!nd_onlink(&eth, &address, prefix));
+    slot = address.owned;
+    assert(slot > 0 && ip6_addr_cmp(netif_ip6_addr(&eth, slot), &existing));
+    netif_ip6_addr_set_state(&eth, slot, IP6_ADDR_PREFERRED);
+    assert(nd_onlink(&eth, &address, prefix));
+    assert(!nd_onlink(&eth, &address, NULL) && address.owned == -1);
+    assert(ip6_addr_isinvalid(netif_ip6_addr_state(&eth, slot)));
     puts("PASS  borrowed address preserved, DAD gates routes, link loss removes owned address");
 }
 
@@ -328,6 +336,16 @@ int main(void)
     assert(ip6addr_aton(peer_text, &peer_addr));
     lab_auto_routes((const uint8_t *)host_addr.addr, (const uint8_t *)peer_addr.addr);
     round_trip();
+    netif_set_link_down(&eth);
+    inject(&ot, 64, NULL);
+    lab_auto_routes(NULL, NULL);
+    netif_set_link_up(&eth);
+    // Carrier alone must not reactivate the previous forwarding policy.
+    inject(&eth, 64, NULL);
+    inject(&ot, 64, NULL);
+    lab_auto_routes((const uint8_t *)host_addr.addr, (const uint8_t *)peer_addr.addr);
+    round_trip();
+    puts("PASS  Ethernet reconnect waits for fresh policy before resuming transit");
     lab_auto_routes(NULL, NULL);
     inject(&eth, 64, NULL);
     lab_disable();

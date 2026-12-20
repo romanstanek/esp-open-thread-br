@@ -54,6 +54,11 @@ static void manual_address(void)
 
 static void router_interface(void *arg)
 {
+#if CONFIG_ETHERNET_SPI_DEV0_W5500 && LWIP_IPV6_MLD
+    // The W5500 always accepts 33:33 frames and cannot remove an IPv6
+    // MAC filter. Keep lwIP MLD membership and IPv4 filtering intact.
+    netif_set_mld_mac_filter((struct netif *)arg, NULL);
+#endif
 #if LWIP_IPV6_AUTOCONFIG
     // netif_add resets this flag when the Ethernet driver starts.
     struct netif *net = arg;

@@ -118,6 +118,35 @@ The W5500 multicast filter removal error recurred. The original C6
 dataset was restored and verified, and Thread was disabled on the
 Espressif S3 and C6.
 
+### Ethernet cable recovery
+
+With the W5500 change, the S3 image SHA-256 was
+`305602870cea05893389a8c043935676b3377ce41a2bbcc760c59cb5f436754c`.
+Its application partition passed readback. The initial 5/5 probe passed.
+The first cable pull overlapped a manager stop, so only the second pull
+tested automatic recovery. The switch kept the Mac connected throughout.
+
+| Second pull, same S3 gateway and C6 target | Replies | Mean RTT |
+| --- | --- | --- |
+| Before disconnect | 5/5 | 35.540 ms |
+| Ethernet disconnected | 0/3 | — |
+| After automatic recovery | 5/5 | 37.444 ms |
+| 1,280-byte IPv6 packets after recovery | 3/3 | 464.766 ms |
+
+The S3 reported inactive routes with routing still enabled. The C6 stayed
+attached and lost the published prefix and route from Thread Network Data.
+The Mac retained its cached route during the outage. About 43 seconds
+elapsed between the first inactive and first ready samples, **including**
+the cable outage. No manager restart, address repair or static route was
+needed. The S3 counted eight more requests and replies after recovery,
+zero policy denials and one additional ND drop during the second pull.
+
+The W5500 always accepts IPv6 multicast. The Ethernet setup now skips
+its hardware MLD filter callback while preserving software membership
+and IPv4 filtering. A connected `lab stop` withdrew the Mac's Thread route
+without the earlier filter removal error. The original C6 dataset was
+restored and verified. Both test devices finished with Thread disabled.
+
 ### Automatic-capable firmware, manual mode
 
 The spare ESP32-S3 booted the 950,864-byte application from commit
@@ -314,10 +343,16 @@ automatic routing. Reboot to change modes after a successful start.
    advanced. Inspect Router Advertisements for the Ethernet prefix and
    Thread RIO if the route is missing. ND counts measure local packet
    handling and cannot establish delivery.
-5. Use `lab stop` with Ethernet connected to stop forwarding and request
-   withdrawal. Check that the host loses the Thread route. Run `lab auto`
-   again and repeat. Also test a cable disconnect and reconnect. A disconnected
-   router cannot send withdrawals, so the host may retain a route until expiry.
+5. On a switch, disconnect just the router's Ethernet cable for 20 seconds.
+   Leave the host connected and keep both boards powered. Check for
+   `automatic routes inactive` on the router. Record the host route separately.
+   A disconnected router cannot send withdrawals, so the host may retain
+   the route until expiry.
+6. Reconnect to the same port. Without restarting the manager or peer, wait
+   for `routes ready`, recheck the gateway and repeat the probes and counter
+   checks. A different gateway indicates a separate path.
+7. Use `lab stop` with Ethernet connected to request withdrawal. Verify
+   that the host loses the Thread route. Run `lab auto` again and repeat.
 
 Loss of leadership or a dataset change disables forwarding. Recheck the
 mesh before restarting. The adapter samples Ethernet state at least every
