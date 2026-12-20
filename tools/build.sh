@@ -7,6 +7,7 @@ if [[ $# -gt 1 || ! "$board" =~ ^[a-z0-9_-]+$ || ! -f "boards/$board.defaults" ]
     echo "Usage: tools/build.sh [profile] (see boards/*.defaults)" >&2
     exit 2
 fi
+tools/check-sdk.sh
 build="build-$board"
 # ESP-IDF preserves cached settings even when the defaults change.
 if [[ -f "$build/sdkconfig" ]] && ! awk '

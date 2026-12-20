@@ -1,5 +1,4 @@
 #include <stdio.h>
-#include <stdatomic.h>
 #include "lwip/tcpip.h"
 #include <string.h>
 
@@ -14,8 +13,8 @@
 #include "esp_openthread_netif_glue.h"
 #include "esp_vfs_eventfd.h"
 #include "ethernet_init.h"
-#include "nvs_flash.h"
-#include "openthread/border_router.h"
+#include "esp_system.h"
+#include "storage.h"
 #include "openthread/thread.h"
 #include "openthread/link.h"
 #include "openthread/platform/radio.h"
@@ -32,7 +31,7 @@ _Static_assert(CONFIG_ETHERNET_SPI_HOST >= 1 &&
 _Static_assert(CONFIG_LAB_RCP_UART >= 0 && CONFIG_LAB_RCP_UART < CONFIG_SOC_UART_HP_NUM,
                "Invalid RCP UART on this chip");
 
-static atomic_bool manual;
+
 static esp_netif_t *ethernet;
 static esp_eth_handle_t driver;
 
@@ -86,28 +85,7 @@ static void ethernet_up(void *arg, esp_event_base_t base, int32_t event, void *d
         return;
     }
     ESP_LOGI(TAG, "Ethernet up, IPv6 link-local configured");
-    if (atomic_load(&manual)) manual_address();
-}
-
-static otError publish(otInstance *ot)
-{
-    if (!lab_role_allowed(otThreadGetDeviceRole(ot), false) ||
-        strcmp(otThreadGetNetworkName(ot), LAB_NAME) != 0)
-        return OT_ERROR_INVALID_STATE;
-
-    // A stable SLAAC prefix for the peer and a specific return route.
-    // No default route or Ethernet router advertisements.
-    otBorderRouterConfig mesh = {
-        .mPrefix.mLength = 64, .mStable = true, .mOnMesh = true,
-        .mSlaac = true, .mPreferred = true,
-    };
-    otExternalRouteConfig lan = { .mPrefix.mLength = 64, .mStable = true };
-    memcpy(mesh.mPrefix.mPrefix.mFields.m8, thread_prefix, 8);
-    memcpy(lan.mPrefix.mPrefix.mFields.m8, ethernet_router, 8);
-    otError result = otBorderRouterAddOnMeshPrefix(ot, &mesh);
-    if (result == OT_ERROR_NONE) result = otBorderRouterAddRoute(ot, &lan);
-    if (result == OT_ERROR_NONE) result = otBorderRouterRegister(ot);
-    return result;
+    if (infra_manual_active()) manual_address();
 }
 
 static int lab_command(int argc, char **argv)
@@ -124,9 +102,7 @@ static int lab_command(int argc, char **argv)
         infra_stop();
     } else if (argc == 2 && strcmp(argv[1], "publish") == 0 && mode != AUTO) {
         if (!esp_openthread_lock_acquire(pdMS_TO_TICKS(2000))) return 1;
-        lab_disable();
-        otError result = publish(esp_openthread_get_instance());
-        if (result == OT_ERROR_NONE) lab_enable();
+        otError result = infra_publish(esp_openthread_get_instance());
         esp_openthread_lock_release();
         if (result != OT_ERROR_NONE) {
             printf("Publish failed (%s). Use an isolated " LAB_NAME " leader.\n",
@@ -136,8 +112,7 @@ static int lab_command(int argc, char **argv)
         mode = MANUAL;
         // Manual publication can also be used before the cable is plugged in.
         if (!start_ethernet()) puts("Waiting for Ethernet. Retry lab publish if needed.");
-        atomic_store(&manual, true);
-        if (esp_netif_is_netif_up(ethernet)) manual_address();
+        if (infra_manual_active() && esp_netif_is_netif_up(ethernet)) manual_address();
     } else if (argc == 2 && strcmp(argv[1], "status") == 0) {
         if (!esp_openthread_lock_acquire(pdMS_TO_TICKS(2000))) return 1;
         otInstance *ot = esp_openthread_get_instance();
@@ -159,10 +134,27 @@ static int lab_command(int argc, char **argv)
     return 0;
 }
 
+// A failed partition stays offline until an operator explicitly resets it.
+static const char *failed_partition;
+
+static int reset_storage(int argc, char **argv)
+{
+    if (!lab_reset_confirmed(failed_partition, argc, argv)) {
+        printf("To permanently erase only the failed partition, enter reset-storage %s ERASE\n",
+               failed_partition);
+        return 1;
+    }
+    esp_err_t err = nvs_flash_erase_partition(failed_partition);
+    if (err != ESP_OK) {
+        printf("Erase failed (%s)\n", esp_err_to_name(err));
+        return 1;
+    }
+    esp_restart();
+    return 0;
+}
+
 void app_main(void)
 {
-    ESP_ERROR_CHECK(nvs_flash_init());
-    ESP_ERROR_CHECK(nvs_flash_init_partition("br_lab"));
     ESP_ERROR_CHECK(esp_netif_init());
     ESP_ERROR_CHECK(esp_event_loop_create_default());
     esp_vfs_eventfd_config_t fds = { .max_fds = 4 };
@@ -174,6 +166,22 @@ void app_main(void)
     repl_cfg.max_cmdline_length = 512;
     esp_console_dev_usb_serial_jtag_config_t usb = ESP_CONSOLE_DEV_USB_SERIAL_JTAG_CONFIG_DEFAULT();
     ESP_ERROR_CHECK(esp_console_new_repl_usb_serial_jtag(&usb, &repl_cfg, &repl));
+
+    esp_err_t storage = lab_storage_init(&failed_partition);
+    if (storage != ESP_OK) {
+        ESP_LOGE(TAG, "NVS %s failed (%s). Routing offline. Check storage or restore a backup.",
+                 failed_partition, esp_err_to_name(storage));
+        if (lab_storage_recoverable(storage)) {
+            const esp_console_cmd_t reset = {
+                .command = "reset-storage", .help = "Erase failed NVS partition and restart", .func = reset_storage
+            };
+            ESP_ERROR_CHECK(esp_console_cmd_register(&reset));
+            printf("WARNING: reset-storage %s ERASE permanently deletes %s.\n", failed_partition,
+                   !strcmp(failed_partition, "br_lab") ? "the Thread dataset" : "default NVS data");
+            ESP_ERROR_CHECK(esp_console_start_repl(repl));
+        }
+        return;
+    }
 
     esp_eth_handle_t *drivers = NULL;
     uint8_t count = 0;

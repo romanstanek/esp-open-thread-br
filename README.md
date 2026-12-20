@@ -603,6 +603,13 @@ the following revisions.
 | esp-lwIP (as pinned by IDF) | `1fca0d20768f2339815dbf90dc07532fd630fe17` |
 | Ethernet components | ethernet_init 1.5.0, w5500 2.0.1, wiznet_common 1.1.0 |
 
+The election adapter in `main/election.cpp` uses OpenThread's internal
+`AddressResolver::RestartAddressQueries()` to keep queued packets. Before
+upgrading, check that it still restarts both pending lists, review the
+OMR-only filter and rerun the promotion tests. `tools/build.sh` checks the
+three Git revisions and host patch before building. The ELF verifier checks
+both the adapter and the resolver method.
+
 Start in the repository root. The patch adapts the IDF host port to updated
 OpenThread return values. The H2 uses its existing firmware.
 
@@ -612,21 +619,37 @@ git clone --recursive --branch v6.2-beta1 https://github.com/espressif/esp-idf.g
 cd ../open-br-idf
 git -C components/openthread/openthread fetch origin 66adc00a6b3ec68a866a63d9b1cb6650a760ffdf
 git -C components/openthread/openthread checkout --detach 66adc00a6b3ec68a866a63d9b1cb6650a760ffdf
+git -C components/openthread/openthread submodule update --init --recursive
 git apply "$repo/tools/idf62-host.patch"
 ./install.sh esp32s3,esp32c3
 source ./export.sh
 cd "$repo"
+tools/check-sdk.sh
 tools/test.sh
-tools/test-routing.sh
 tools/build.sh s3
 tools/build.sh waveshare
 tools/build.sh c3
 ```
 
 An IDF submodule warning is expected for the deliberate OpenThread override.
-The standalone setup recipe has not been exercised from a fresh clone.
-The tested build used a prepared SDK. The host tests require a native C
-compiler and the SDK's lwIP Unix port. The firmware build checks resolved
+The prepared lab SDK also has edits to `srcs_radio.cmake` and
+`src/ncp/esp_openthread_ncp.cpp` under `components/openthread`. Omit both
+for host builds. FTD selects `srcs_ftd_mtd.cmake`, which collects
+`frame_data.cpp` directly and excludes the radio NCP implementation.
+The verifier rejects that NCP source in the host compilation database.
+A clean local S3 SDK clone with only the override and host patch passed
+verification using the prepared toolchain and cached Ethernet components.
+The generated sdkconfig and partition image matched the prepared build.
+Bootloader and application hashes differed. The firmware embeds build
+timestamps, so these hashes identify individual artifacts.
+
+For the existing isolated bundle, set `LAB` to the directory containing
+`esp-idf/` and `toolchain/` and source `tools/lab-env.sh` instead of
+installing tools again. The helper expects one IDF 6.2 Python environment
+and one ROM ELF version in the bundle.
+
+The host tests require native C and C++ compilers, CMake, Ninja, Python 3
+and the SDK's lwIP Unix port. The firmware build checks resolved
 GPIOs, SDK settings, the Ninja build graph, linker map, and ELF symbols.
 It prints SHA-256 hashes of the three host images. Run `tools/build.sh`
 without arguments for the reference S3. Recheck an existing build with
@@ -702,10 +725,24 @@ when eligibility is lost. Queued withdrawals can still leave on the same
 link. The disconnect event invalidates the current policy and queued work.
 A worker also samples Ethernet every 500 ms under normal load. The lwIP
 thread installs fresh routes only after address validation.
-Only direct ICMPv6 echo transit is enabled. The host tests exercise the
-adapter's packet handling and policy, and `tools/test-routing.sh` runs the
-upstream manager separately with simulated platform hooks. Neither test
-proves physical interoperability.
+Only direct ICMPv6 echo transit is enabled. Run `tools/test.sh` to exercise
+packet handling, policy, manual withdrawal, worker qualification, promotion,
+link loss, dataset changes and storage recovery checks. The harness runs
+`infra.c` with a controlled clock and synchronous platform stubs. The same
+command runs `tools/test-routing.sh` for the upstream manager on its simulated
+platform. Hardware tests still need to cover task scheduling and real links.
+
+## NVS recovery over USB
+
+If startup cannot initialize `nvs` or `br_lab`, routing stays offline.
+For a full partition or an incompatible NVS format, the USB console offers
+`reset-storage` for the failed partition only. Back up the board first.
+For a version mismatch, try the firmware that wrote the data before erasing it.
+The command requires the exact partition name and uppercase `ERASE`.
+`reset-storage nvs ERASE` deletes default settings. **`reset-storage br_lab ERASE`
+permanently deletes the Thread dataset** and requires reprovisioning.
+A successful erase restarts the board. Other storage errors require diagnosis
+or backup restoration. Normal startup never automatically erases either partition.
 
 ## Physical ping test
 
@@ -761,10 +798,12 @@ lab stats
 Look for `fd5a:33b4:1701:2::/64` under Prefixes and
 `fd5a:33b4:1701:1::/64` under Routes. On reboot reuse the saved lab dataset
 with `ot ifconfig up` and `ot thread start`, then repeat `lab publish`.
-Loss of leadership, a network name change or an active dataset change
-disables forwarding. Check the lab network and repeat `lab publish` once
-the router is leader again. Disabling forwarding does not withdraw Network
-Data. Reboot before switching datasets.
+Loss of leadership, a network name or extended PAN ID change, or a changed
+active dataset disables forwarding. The host removes both manual entries
+from local Network Data, requests registration and logs cancellation.
+Peers may retain old routes until the update propagates. An unchanged
+dataset notification alone is ignored. Verify the lab network and repeat
+`lab publish` once the router is leader again. Reboot before switching datasets.
 
 ### 2. Join the independent Thread peer
 

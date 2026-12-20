@@ -1,0 +1,29 @@
+name: Host tests
+on: [push, pull_request]
+permissions:
+  contents: read
+
+jobs:
+  host:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: espressif/esp-lwip
+          ref: 1fca0d20768f2339815dbf90dc07532fd630fe17
+          path: build-sdk/components/lwip/lwip
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: espressif/openthread
+          ref: 66adc00a6b3ec68a866a63d9b1cb6650a760ffdf
+          submodules: recursive
+          path: build-sdk/components/openthread/openthread
+          persist-credentials: false
+      - run: command -v ninja || brew install ninja
+      - run: tools/test.sh
+        env:
+          IDF_PATH: ${{ github.workspace }}/build-sdk

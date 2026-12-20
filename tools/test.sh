@@ -17,3 +17,8 @@ cc -std=gnu11 "${includes[@]}" build-host/{forward,nd,policy,transit}.c.o "$lwip
     "$core"/ipv6/{ip6,ip6_addr,nd6,icmp6,mld6}.c -o build-host/transit
 build-host/transit
 python3 tests/watch_failover.py
+
+cc -std=gnu11 -Wall -Wextra -Werror -Wno-unused-parameter -I tests/platform -I "$ot/include" \
+    "${includes[@]}" main/policy.c tests/infra.c -o build-host/test-infra
+build-host/test-infra
+tools/test-routing.sh

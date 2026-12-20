@@ -63,9 +63,10 @@ def verify(build):
         if "libopenthread_br.a" in (build / filename).read_text():
             raise SystemExit(f"Vendor BR archive in {filename}")
     nm = subprocess.check_output(
-        [cache["CMAKE_NM"], "--defined-only", build / "open_br_ping.elf"], text=True)
+        [cache["CMAKE_NM"], "--defined-only", "--demangle", build / "open_br_ping.elf"], text=True)
     names = {line.split()[-1] for line in nm.splitlines() if line.strip()}
-    required_funcs = {"otBorderRouterAddRoute", "otBorderRouterAddOnMeshPrefix",
+    required_funcs = {"lab_restart_queries", "otBorderRouterRemoveOnMeshPrefix", "otBorderRouterRemoveRoute",
+                      "otBorderRouterAddRoute", "otBorderRouterAddOnMeshPrefix",
                       "otBorderRouterRegister", "lwip_hook_ip6_route",
                       "lwip_hook_ip6_input", "echo_route", "otIp6Send",
                       "otBorderRoutingInit", "otBorderRoutingSetEnabled", "mld6_joingroup_netif", "mld6_leavegroup_netif",
@@ -74,7 +75,11 @@ def verify(build):
                       "otPlatInfraIfStateChanged", "otPlatInfraIfHasAddress"}
     if missing := required_funcs - names:
         raise SystemExit(f"Missing functions: {sorted(missing)}")
-    if not any("RoutingManager" in name and "SendRouterAdvertisement" in name for name in names):
+    if "ot::AddressResolver::RestartAddressQueries()" not in names:
+        raise SystemExit("Missing pinned OpenThread AddressResolver::RestartAddressQueries()")
+    if "esp_openthread_ncp.cpp" in (build / "compile_commands.json").read_text():
+        raise SystemExit("Unexpected radio-only NCP implementation in host build")
+    if "RoutingManager::SendRouterAdvertisement(" not in nm:
         raise SystemExit("Missing upstream router advertisement code")
     if "esp_openthread_border_router_init" in names:
         raise SystemExit("Unexpected ESP BR entry point")

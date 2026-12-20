@@ -4,6 +4,8 @@
 
 #include "eligibility.h"
 
+otError infra_publish(otInstance *ot); // caller holds the OpenThread lock
+bool infra_manual_active(void);
 void infra_disconnect(void);
 void infra_thread_changed(otChangedFlags flags, void *context);
 
