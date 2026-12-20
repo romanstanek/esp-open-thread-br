@@ -114,6 +114,14 @@ intervention. Separate 1,280-byte probes passed 5/5 before the pull,
 automatic recovery with two distinct interruptions. The route samples
 do not establish the lifetimes advertised on the wire.
 
+Power returned after about 272 seconds. The Espressif booted idle and
+Waveshare answered 3/3 full-size probes. After an explicit Thread start
+and router promotion, all three nodes reported the same partition.
+Starting `lab auto` on Espressif restored both OMR publishers. The Mac
+switched back, missed probe 419 and received 5/5 full-size replies.
+Both routers listed each other as peers. The return required operator
+commands even though the initial failover recovered unattended.
+
 #### Earlier leader loss and recovery
 
 With the controlled-withdrawal images above, removing power from the
