@@ -69,8 +69,10 @@ also passed controlled handoffs in both directions with a shared OMR.
 With the [idle-boot and partition guards](README.md#failover-with-the-partition-and-idle-boot-guards),
 both S3 reset directions recovered without intervention. The Mac briefly
 reselected a stale next hop when Waveshare became leader. A lone leader
-held back advertisements. Test splits where both partitions have neighbors,
-repeat physical power loss and test independent automatic prefixes over
+held back advertisements. [Physical leader power loss](README.md#physical-leader-power-loss-with-the-guards)
+also recovered without intervention, with 10 missed probes at failover
+and 16 at election. Test the reverse power-loss direction, splits where
+both partitions have neighbors and independent automatic prefixes over
 the full deprecation period.
 A host retaining an old Ethernet source address can still lose reachability.
 

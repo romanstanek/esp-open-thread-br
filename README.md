@@ -93,6 +93,27 @@ which shared the C6 partition. All three 1,280-byte probes succeeded during
 the swap and all three succeeded after restoration. The guard prevented
 the dead route. It did not merge the partitions.
 
+#### Physical leader power loss with the guards
+
+On commit `0a480a5`, the Mac sent one probe per second to the same C6
+address over the isolated Ethernet interface. Both routers published the
+same OMR. The Espressif was the leader and selected gateway. Removing
+its USB power also powered down its H2. Ethernet stayed connected.
+Times below are relative to USB disappearance, sampled about once a second.
+
+| Event | Observed time | Missing probe sequences |
+| --- | ---: | --- |
+| Mac switched to Waveshare | 6 s | 102–111 (10) |
+| Waveshare became leader | 126 s | 226–241 (16) |
+
+The C6 joined the new partition as a child. While Waveshare requalified
+the partition, the Mac selected the powered-off next hop for about 12 s.
+The gateway returned to Waveshare and replies resumed without manual
+intervention. Separate 1,280-byte probes passed 5/5 before the pull,
+3/3 after the first switch and 3/3 after the election. This run showed
+automatic recovery with two distinct interruptions. The route samples
+do not establish the lifetimes advertised on the wire.
+
 #### Earlier leader loss and recovery
 
 With the controlled-withdrawal images above, removing power from the
