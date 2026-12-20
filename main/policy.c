@@ -1,5 +1,6 @@
 #include "policy.h"
 #include <string.h>
+#include <stdatomic.h>
 
 // Two isolated /64s. The Ethernet test computer is always ::2.
 #define LAB_PREFIX 0xfd, 0x5a, 0x33, 0xb4, 0x17, 0x01, 0
@@ -8,7 +9,32 @@ static const uint8_t ethernet_host[16] = { LAB_PREFIX, 1, [15] = 2 };
 const uint8_t thread_prefix[8] = { LAB_PREFIX, 2 };
 
 static int automatic, have_routes;
+// Only these counters are shared with the Ethernet event and OT tasks.
+static atomic_uint generation, link_epoch;
+static unsigned installed_generation;
+
+unsigned lab_generation(void)
+{
+    return atomic_load(&generation);
+}
+
+unsigned lab_invalidate(void)
+{
+    return atomic_fetch_add(&generation, 1) + 1;
+}
+
 static uint8_t lan64[8], mesh64[8];
+
+unsigned lab_link_epoch(void)
+{
+    return atomic_load(&link_epoch);
+}
+
+void lab_link_down(void)
+{
+    atomic_fetch_add(&link_epoch, 1);
+    lab_invalidate();
+}
 
 void lab_begin_auto(void)
 {
@@ -16,8 +42,10 @@ void lab_begin_auto(void)
     have_routes = 0;
 }
 
-void lab_auto_routes(const uint8_t *lan, const uint8_t *mesh)
+void lab_auto_routes(unsigned epoch, const uint8_t *lan, const uint8_t *mesh)
 {
+    if (epoch != lab_generation()) return;
+    installed_generation = epoch;
     have_routes = lan && mesh && memcmp(lan, mesh, 8) != 0;
     if (have_routes) {
         memcpy(lan64, lan, 8);
@@ -33,7 +61,7 @@ static int allowed_host(const uint8_t *addr)
 enum link lab_route(const void *dest)
 {
     if (automatic) {
-        if (!have_routes) return OTHER;
+        if (!have_routes || installed_generation != lab_generation()) return OTHER;
         if (memcmp(dest, mesh64, 8) == 0) return THREAD;
         if (memcmp(dest, lan64, 8) == 0) return ETHERNET;
         return OTHER;

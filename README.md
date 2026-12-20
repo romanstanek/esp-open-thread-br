@@ -17,6 +17,132 @@ See the [roadmap](ROADMAP.md) for remaining tests.
 
 ## Bench results on December 20, 2026
 
+### Two source-built border routers
+
+Both S3 hosts ran this project with their existing UART H2 radios on
+one isolated VLAN and one channel 20 Thread partition. The patched C6
+was the destination. For the controlled withdrawals, host application
+SHA-256 digests were
+`2ca75c9d9e548a9b2b7d31fe4f1edb3329de9dc3ce129d392ed238b9156e58ef`
+(Espressif) and
+`57547f606120ac39f29b9131238d1667dce82e587206eec60b7964dd3d275277`
+(Waveshare). Full flash backups and application readbacks were verified.
+
+Start Espressif as leader with `lab auto`, join Waveshare to the same
+dataset and wait for router promotion (or request `ot state router`).
+Run `lab auto` on Waveshare and set `ot br omrconfig custom <leader-OMR/64> low`
+there for a stable shared prefix. Check both publisher IDs in Network
+Data before testing. Use `ot br rioprf low` or `high` on Waveshare to
+select the initial gateway, then confirm the actual host route.
+These runtime settings need to be reapplied after a reboot.
+
+| Controlled withdrawal with 1 Hz probes | First gateway change | Replies | 1,280-byte probes on survivor |
+| --- | ---: | ---: | ---: |
+| Espressif to Waveshare | 1.54 s | 14/15 | 3/3 |
+| Waveshare to Espressif | 1.82 s | 13/15 | 3/3 |
+
+An earlier run on the first dual-router build delivered just 3/15.
+The Mac still had a preferred Ethernet address from the previous network.
+Waveshare rejected probes from that old prefix (0/2) and accepted the
+current prefix (3/3). Reconnecting the Mac cleared the stale address.
+The table uses normal source selection after that reset. Forwarding still
+accepts only the currently favored pair of /64s.
+
+
+#### Failover with the partition and idle-boot guards
+
+The latest bench run used the same isolated Ethernet link, C6 and shared
+OMR. Both S3 applications passed readback verification. Their SHA-256
+digests were
+`8ef905c14be3f6298e283c246c3a3be90fa6c54e382eeca07f822db88d691014`
+(Espressif) and
+`8681c29bb52ee96fcfd7104d074515049532140a73ca15412fe9f2d1e2331364`
+(Waveshare).
+
+A lone Espressif leader with `lab auto` armed had no OMR or external
+route in Network Data, zero ND sends and a disabled routing manager.
+The Mac had no lab route. Once the C6 and Waveshare joined, all three
+reported the same partition. Both routers published the shared prefix.
+
+| Event | First observed gateway change | Missing 1 Hz probes at switchover |
+| --- | ---: | ---: |
+| Waveshare `ot thread stop` | 1.6 s | 1 of 15 |
+| Waveshare S3 reset | 27.7 s | 27 (9–35) |
+| Espressif S3 reset | 29.2 s | 33 (9–41) |
+
+For resets, the first nine probes succeeded before loss. Timing starts
+at the reset command with roughly one-second route sampling. Each rebooted
+board stayed idle. Both switches occurred without intervention and the
+survivor answered 3/3 separate 1,280-byte probes. These short trials
+measure host reset behavior. They do not qualify physical power loss,
+route expiry or the longer trials in [the test plan](FAILOVER-PLAN.md).
+About 123 seconds after the Espressif reset, Waveshare became leader.
+The partition changed and the C6 reattached as a child. During requalification
+the Mac briefly selected the cached Espressif next hop again. Probes
+130–146 were lost. The Mac returned to Waveshare and replies resumed at
+147 without intervention. A separate 1,280-byte test passed 3/3 after
+election. Keeping an idle board silent does not purge cached host routes.
+
+The Thread stop trial measured host routes and counters. It did not
+capture the withdrawal packet on the wire.
+
+Repeating the same-name dataset swap reproduced the split. The restored
+Espressif formed a lone partition, but its routing manager stayed disabled
+with no OMR or external route in Network Data. The Mac kept using Waveshare,
+which shared the C6 partition. All three 1,280-byte probes succeeded during
+the swap and all three succeeded after restoration. The guard prevented
+the dead route. It did not merge the partitions.
+
+#### Earlier leader loss and recovery
+
+With the controlled-withdrawal images above, removing power from the
+Espressif caused two outages. The Mac switched gateways after about
+10 seconds. Probes 53–72 were lost, then 73–178 succeeded. About 126
+seconds after power loss, Waveshare became leader and automatic routing
+stopped. A manual `lab auto` was needed. A short test would have missed
+the second outage.
+
+The next build checks the saved active dataset byte for byte when
+OpenThread signals an active dataset change. A duplicate notification
+can accompany leader election. A changed or unreadable dataset still
+cancels automatic routing. The application SHA-256 digests are
+`119ae93edb3ab51324354ef0c3ac087dc4b4a4e0709593de606bf94ffb9fe715`
+(Espressif) and
+`41894048ab964a73eaaa8d8b8da4fea112ca6169a97d8e56a7d74fc8e5fdd866`
+(Waveshare).
+
+With the updated images, resetting the Espressif S3 left it idle but
+reachable on Ethernet. The Mac still selected it after 36 seconds, and
+its denied counter increased. Holding it in the bootloader then took the
+host offline. The Mac switched to Waveshare about 19 seconds later.
+The first gap was probes 7–64. This was an assisted switchover.
+
+Waveshare became leader about 133 seconds after reset. Routing stayed
+enabled and the C6 reattached as a child on the new partition. Probes
+138–155 were lost at 1 Hz. Replies resumed at 156 without intervention.
+After the Espressif rejoined as a router and routing was explicitly
+started, both boards listed the other as a peer. The Mac switched back
+to Espressif and missed probes 196–198.
+Separate 1,280-byte probes passed 3/3 before election, failed 0/3 during
+the gap and passed 3/3 afterward. This trial tested leader election after
+a host reset. Repeat the physical power pull on these images separately.
+
+#### Earlier same-name dataset replacement
+
+With Waveshare still running, the Espressif stopped Thread and joined a
+temporary dataset with the same name and a different extended PAN ID.
+`lab auto` rejected activation and forwarding remained disabled. Restoring
+the original dataset allowed activation, but the Espressif formed its
+own partition. Both boards reported leader with different partition IDs.
+The Mac selected Espressif and received 0/3 replies. Withdrawing that
+route restored 3/3 full-size replies through Waveshare. Restarting Thread
+on Espressif alone did not reunite the partitions during the test.
+
+Before enabling a second border router, compare `ot partitionid` on
+both routers and the peer. Matching datasets and a ready route do not
+prove that the destination is reachable. Live dataset replacement remains
+unqualified.
+
 ### Automatic routing over direct Ethernet
 
 The Mac mini used Wi-Fi for its default route and a direct 100 Mbps Ethernet
@@ -147,6 +273,59 @@ and IPv4 filtering. A connected `lab stop` withdrew the Mac's Thread route
 without the earlier filter removal error. The original C6 dataset was
 restored and verified. Both test devices finished with Thread disabled.
 
+### Dual border router failover
+
+The Espressif S3/H2 ran the cable recovery image above. The Waveshare
+S3/H2 ran its existing `9675f1c4-66adc00` firmware. Both shared an isolated
+Ethernet VLAN and the C6's channel 20 test partition. The Espressif stayed
+Thread leader throughout. This exercises interoperability with a second
+implementation and does not qualify two copies of the earlier leader-only image.
+
+With automatic prefixes, the Mac initially reached the C6 via Espressif
+(5/5). After `lab stop`, the Mac selected Waveshare, whose unicast counters
+increased by three in each direction (3/3). The original address still
+worked but was deprecated. Waveshare had selected a different OMR prefix.
+
+For stable addressing, the Waveshare CLI temporarily used
+`ot br omrconfig custom <Espressif-OMR/64> low`. Confirm both publishers
+in `ot netdata show`, the same preferred address in `ot ipaddr -v` and
+the selected gateway with `route -n get -inet6 "$PEER"`. Send 15 probes
+one second apart, disabling the selected manager after the third probe.
+Measure from command invocation to the first observed gateway change.
+
+| Manager stopped | Surviving gateway | Gateway change | Replies |
+| --- | --- | ---: | ---: |
+| Espressif (`lab stop`) | Waveshare | 1.59 s | 14/15 |
+| Waveshare (`ot br disable`) | Espressif | 1.05 s | 14/15 |
+
+The reverse test used `ot br rioprf high` on Waveshare to select it first.
+Both trials lost sequence 3 and delivered the remaining 11 probes via the
+survivor. The C6 address stayed preferred. In the reverse trial, three
+initial replies already traversed Espressif despite requests entering
+via Waveshare. Check both boards' counters to detect asymmetric routing.
+
+**Abrupt Ethernet loss.** With the shared OMR prefix and Waveshare RIO
+preference set to low, disconnect only the Espressif Ethernet link.
+Both radios and the Thread leader stayed powered. The Mac switched to
+Waveshare about 3.5 seconds after the first inactive Espressif sample
+(roughly 1.1-second sampling interval). Of 165 one-second probes, 161
+returned. Only sequences 29–32 were missing. Waveshare forwarded 3/3
+additional 1,280-byte packets while Espressif Ethernet was down.
+
+The first reconnection did not restore link-local reachability. After
+reseating the cable, both routers published the prefix again. The Mac
+kept using Waveshare (5/5), then switched back to Espressif (5/5) after
+an explicit Waveshare withdrawal. Automatic failback was not observed.
+The physical cause of the delayed link recovery remains unknown.
+
+After testing, clear the temporary preference with `ot br rioprf clear`
+and restore `ot br omrconfig auto`. On this Waveshare build, restoring
+the dataset with the manager disabled left the lab Ethernet prefix cached.
+Keep the manager enabled while Thread is stopped and the interface is down
+when changing datasets. Verify the restored dataset and check both
+`ot br onlinkprefix` and `ot br omrprefix` after reattachment. Keep
+the dataset backups private.
+
 ### Automatic-capable firmware, manual mode
 
 The spare ESP32-S3 booted the 950,864-byte application from commit
@@ -199,9 +378,12 @@ and publish again. Keep dataset exports and flash backups private.
 | Profile | Host and wiring | Evidence |
 | --- | --- | --- |
 | [s3](boards/s3.defaults) (default) | ESP32-S3 on ESP Thread BR-Zigbee GW with GW_SUB | Bench results above with an H2 RCP |
+| [waveshare](boards/waveshare.defaults) | 16 MB ESP32-S3 Ethernet, W5500 and UART H2 | Dual-router bench |
 | [c3](boards/c3.defaults) | ESP32-C3 with external W5500 and UART RCP | Experimental build only, no hardware test |
 
-Both profiles require 8 MB flash, USB Serial/JTAG and a radio configured
+The s3 and c3 profiles use 8 MB flash. Waveshare uses 16 MB and SPI3
+at 20 MHz with SCLK/MOSI/MISO on GPIO 13/11/12 and CS/interrupt/reset
+on GPIO 14/10/9. All profiles use USB Serial/JTAG and a radio configured
 for 460800 baud, 8N1 without flow control. Cross host TX to radio RX and
 host RX to radio TX. Confirm the Spinel firmware and board wiring before
 use. A successful host build cannot establish radio compatibility.
@@ -288,6 +470,7 @@ cd "$repo"
 tools/test.sh
 tools/test-routing.sh
 tools/build.sh s3
+tools/build.sh waveshare
 tools/build.sh c3
 ```
 
@@ -322,12 +505,15 @@ Options (RIOs). Use the [reference boot procedure](#1-start-the-s3) through
 all manual address and route commands. Connect Ethernet before starting
 automatic routing. Reboot to change modes after a successful start.
 
-1. Run `lab auto`, then check `lab status` and `ot netdata show`. Allow
-   time for router discovery, prefix selection and duplicate address detection.
-   Wait for `routes ready ethernet=… thread=…` and a rising ND sent count.
+1. Run `lab auto` and [join the separate peer](#2-join-the-independent-thread-peer)
+   using the private dataset. A lone leader waits without advertising.
+   Automatic routing requires a neighbor on the same observed partition
+   for three seconds. Check `ot partitionid` on both nodes.
+2. Check `lab status` and `ot netdata show`. Allow time for router discovery,
+   prefix selection and duplicate address detection. Wait for
+   `routes ready ethernet=… thread=…` and a rising ND sent count.
    `enabled=1` alone only means automatic routing was requested.
-2. [Join the separate peer](#2-join-the-independent-thread-peer) using the
-   private dataset. Choose its address under the **reported Thread /64**
+   Choose the peer address under the **reported Thread /64**
    instead of the fixed example. Exclude the router's own `ot ipaddr` entries.
 3. On macOS, set `IFACE` to the isolated interface and `PEER` to that address.
    Confirm the host has an address under the reported Ethernet /64 and the
@@ -354,9 +540,19 @@ automatic routing. Reboot to change modes after a successful start.
 7. Use `lab stop` with Ethernet connected to request withdrawal. Verify
    that the host loses the Thread route. Run `lab auto` again and repeat.
 
-Loss of leadership or a dataset change disables forwarding. Recheck the
-mesh before restarting. The adapter samples Ethernet state at least every
-500 ms under normal load and updates both prefixes on the lwIP thread.
+Automatic forwarding accepts leaders and routers. A child or detached
+node pauses forwarding until it returns to an eligible role. Stopping
+Thread, changing the dataset or running `lab stop` cancels the request.
+Recheck the mesh and explicitly restart routing. A changed extended PAN ID
+or stale local Ethernet prefix can require a reboot before reactivation.
+The partition check blocks a lone leader, but two partitions can each
+have neighbors. Confirm the peer and both routers share a partition.
+A transient loss of just the Thread prefix closes transit while retaining
+the valid Ethernet address. Role changes invalidate forwarding immediately
+when eligibility is lost. Queued withdrawals can still leave on the same
+link. The disconnect event invalidates the current policy and queued work.
+A worker also samples Ethernet every 500 ms under normal load. The lwIP
+thread installs fresh routes only after address validation.
 Only direct ICMPv6 echo transit is enabled. The host tests exercise the
 adapter's packet handling and policy, and `tools/test-routing.sh` runs the
 upstream manager separately with simulated platform hooks. Neither test
@@ -382,7 +578,9 @@ and application at the offsets in `build-s3/flash_args`.
 idf.py -B build-s3 -p "${S3_PORT:?Set the spare S3 USB port}" flash monitor
 ```
 
-Check for `open-br>` and `Ethernet up, IPv6 link-local configured`.
+Check for `open-br>`. Ethernet stays idle after a reboot so the MAC
+will not answer neighbor probes for a previously advertised route.
+Expect `Ethernet up, IPv6 link-local configured` after starting a lab mode.
 Only a successful `lab publish` enables the fixed Ethernet address
 `fd5a:33b4:1701:1::1/64` for the manual test.
 On a fresh lab board, create a new random dataset once. Use a channel clear

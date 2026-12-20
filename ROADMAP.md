@@ -15,7 +15,7 @@ and [test procedure](README.md#automatic-route-test).
 | Milestone | Status | Completion test |
 | --- | --- | --- |
 | 1. Ethernet-to-Thread ping | Passed on S3/H2 | A separate Thread peer replies through the router |
-| 2. Automatic IPv6 routing | Peer and cable recovery passed, expiry open | A wired host reaches a peer without a static route |
+| 2. Automatic IPv6 routing | Peer, cable and reset recovery observed. Split partitions and route expiry open | A wired host reaches a peer without a static route |
 | 3. Service discovery | Planned | Services appear, update and expire on both networks |
 | 4. Multicast and Matter | Planned | A controller commissions and controls real Thread devices |
 | 5. Recovery and endurance | Planned | The same devices recover after faults and pass a sustained test |
@@ -62,10 +62,17 @@ without manual repair or a routing manager restart. The S3 also passed
 [Ethernet cable recovery](README.md#ethernet-cable-recovery) and connected
 withdrawal with the W5500 filter change. The Mac retained its route during
 the short outage. Capture advertisements and test an outage longer than
-the advertised lifetime to verify expiry. For dual-router failover, first
-qualify a second router on the same test dataset and account for the
-current leader-only forwarding guard. Confirm the host changes gateways
-and traffic passes through the surviving router on the isolated VLAN.
+the advertised lifetime to verify expiry. The [dual-router bench](README.md#dual-border-router-failover)
+verified both directions of controlled handoff and sudden loss of the
+Espressif Ethernet link with a shared OMR prefix. The [source-built pair](README.md#two-source-built-border-routers)
+also passed controlled handoffs in both directions with a shared OMR.
+With the [idle-boot and partition guards](README.md#failover-with-the-partition-and-idle-boot-guards),
+both S3 reset directions recovered without intervention. The Mac briefly
+reselected a stale next hop when Waveshare became leader. A lone leader
+held back advertisements. Test splits where both partitions have neighbors,
+repeat physical power loss and test independent automatic prefixes over
+the full deprecation period.
+A host retaining an old Ethernet source address can still lose reachability.
 
 **Pass when** a wired host learns the Thread route automatically, traffic
 works in both directions, and a cable disconnect and reconnect withdraws
@@ -114,9 +121,9 @@ Spinel RCP on the reference host, then reuse a known working RCP on
 the C3. Record the RCP version, link settings, boot log, network data
 and physical peer ping for each pairing. Change one variable at a time.
 
-Qualify the
-Waveshare S3/H2 Ethernet board with its own pin and flash settings. Then
-evaluate USB Spinel radios such as the ZBT-2, the MP10 and native-radio
+The 16 MB Waveshare S3/H2 has a verified board profile and passed
+physical transit as a second router. Repeat with other board revisions
+before generalizing these results. Evaluate USB Spinel radios such as the ZBT-2, the MP10 and native-radio
 ESP32-S31 hardware independently. Keep NAT64, Wi-Fi backbone support and
 a management UI separate from the initial Ethernet milestones.
 

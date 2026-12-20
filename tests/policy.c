@@ -3,6 +3,7 @@
 #include <string.h>
 #include <arpa/inet.h>
 #include "policy.h"
+#include "eligibility.h"
 
 static void address(uint8_t *out, const char *ip)
 {
@@ -11,6 +12,52 @@ static void address(uint8_t *out, const char *ip)
 
 int main(void)
 {
+    assert(lab_role_allowed(OT_DEVICE_ROLE_LEADER, false));
+    assert(lab_role_allowed(OT_DEVICE_ROLE_LEADER, true));
+    assert(!lab_role_allowed(OT_DEVICE_ROLE_ROUTER, false));
+    assert(lab_role_allowed(OT_DEVICE_ROLE_ROUTER, true));
+    for (int mode = 0; mode <= 1; mode++) {
+        assert(!lab_role_allowed(OT_DEVICE_ROLE_DISABLED, mode));
+        assert(!lab_role_allowed(OT_DEVICE_ROLE_DETACHED, mode));
+        assert(!lab_role_allowed(OT_DEVICE_ROLE_CHILD, mode));
+    }
+    assert(lab_transition(OT_CHANGED_THREAD_ROLE, OT_DEVICE_ROLE_DETACHED, true) == LAB_PAUSE);
+    assert(lab_transition(OT_CHANGED_THREAD_ROLE, OT_DEVICE_ROLE_CHILD, true) == LAB_PAUSE);
+    assert(lab_transition(OT_CHANGED_THREAD_ROLE, OT_DEVICE_ROLE_ROUTER, true) == LAB_RESUME);
+    assert(lab_transition(OT_CHANGED_THREAD_ROLE, OT_DEVICE_ROLE_LEADER, true) == LAB_RESUME);
+    assert(lab_transition(OT_CHANGED_THREAD_ROLE, OT_DEVICE_ROLE_DISABLED, true) == LAB_CANCEL);
+    assert(lab_transition(OT_CHANGED_THREAD_ROLE, OT_DEVICE_ROLE_ROUTER, false) == LAB_CANCEL);
+    assert(lab_transition(OT_CHANGED_THREAD_ROLE, OT_DEVICE_ROLE_LEADER, false) == LAB_KEEP);
+    assert(lab_transition(OT_CHANGED_THREAD_ROLE | OT_CHANGED_ACTIVE_DATASET,
+                          OT_DEVICE_ROLE_LEADER, true) == LAB_CANCEL);
+    otOperationalDatasetTlvs original = { .mLength = 3, .mTlvs = {1, 1, 10} };
+    otOperationalDatasetTlvs restored = original;
+    assert(lab_same_dataset(&original, &restored));
+    restored.mTlvs[2]++;
+    assert(!lab_same_dataset(&original, &restored));
+    restored.mLength = 2;
+    assert(!lab_same_dataset(&original, &restored));
+    const uint8_t a[] = {1,2,3,4,5,6,7,8}, b[] = {1,2,3,4,5,6,7,9};
+    const uint8_t prefix[] = {0xfd,1,2,3,4,5,7,8};
+    assert(lab_local_prefix_matches(prefix, a));
+    assert(!lab_local_prefix_matches(prefix, b));
+    assert(!lab_local_prefix_matches((uint8_t[]){0xfc,1,2,3,4,5,7,8}, a));
+    struct lab_partition partition = {0};
+    assert(!lab_partition_ready(&partition, 1, false, 0));
+    assert(!lab_partition_ready(&partition, 1, true, 5000));
+    assert(!lab_partition_ready(&partition, 1, true, 7999));
+    assert(lab_partition_ready(&partition, 1, true, 8000));
+    assert(!lab_partition_ready(&partition, 2, true, 9000));
+    assert(!lab_partition_ready(&partition, 2, false, 12000));
+    assert(!lab_partition_ready(&partition, 2, true, 15000));
+    assert(lab_partition_ready(&partition, 2, true, 18000));
+    unsigned withdrawal = lab_link_epoch(), snapshot = lab_generation();
+    lab_invalidate();
+    assert(snapshot != lab_generation() && withdrawal == lab_link_epoch());
+    lab_link_down();
+    assert(withdrawal != lab_link_epoch());
+    puts("PASS  isolated leader, partition changes, withdrawal and disconnect epochs");
+    puts("PASS  automatic and manual role gates, stale local prefix rejection");
     uint8_t p[48] = { 0x60, 0, 0, 0, 0, 8, 58, 64, [40] = 128 };
     address(p + 8, "fd5a:33b4:1701:1::2");
     address(p + 24, "fd5a:33b4:1701:2:1234:5678:ab00:cdef");
@@ -50,12 +97,12 @@ int main(void)
     address(p + 8, "fd00:42::1234");
     address(p + 24, "fd00:55::abcd");
     lab_begin_auto();
-    lab_auto_routes(p + 24, p + 8);
+    lab_auto_routes(lab_generation(), p + 24, p + 8);
     assert(echo_route(THREAD, p, 48) == ETHERNET);
     assert(lab_route(ethernet_router) == OTHER);
-    lab_auto_routes(p + 8, p + 8);
+    lab_auto_routes(lab_generation(), p + 8, p + 8);
     assert(echo_route(THREAD, p, 48) == OTHER);
-    lab_auto_routes(NULL, NULL);
+    lab_auto_routes(lab_generation(), NULL, NULL);
     assert(lab_route(p + 24) == OTHER);
     puts("PASS  automatic prefix replacement, overlap and withdrawal");
     puts("PASS  lab prefixes, echo directions, malformed and out-of-scope traffic");

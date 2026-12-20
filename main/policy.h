@@ -8,8 +8,13 @@ extern const uint8_t thread_prefix[8];
 
 // Once, while forwarding and the automatic worker are both disabled.
 void lab_begin_auto(void);
+// Queued withdrawals survive role changes, never Ethernet disconnects.
+unsigned lab_link_epoch(void);
+void lab_link_down(void);
+unsigned lab_generation(void);
+unsigned lab_invalidate(void);
 // Called only on the lwIP thread. NULL withdraws both automatic routes.
-void lab_auto_routes(const uint8_t *lan, const uint8_t *mesh);
+void lab_auto_routes(unsigned epoch, const uint8_t *lan, const uint8_t *mesh);
 enum link lab_route(const void *dest);
 // Inspect the fixed IPv6 header and the first eight ICMPv6 bytes.
 // Returns the egress link or OTHER when transit is forbidden.

@@ -32,16 +32,23 @@ _Static_assert(CONFIG_ETHERNET_SPI_HOST >= 1 &&
 _Static_assert(CONFIG_LAB_RCP_UART >= 0 && CONFIG_LAB_RCP_UART < CONFIG_SOC_UART_HP_NUM,
                "Invalid RCP UART on this chip");
 
-static void thread_changed(otChangedFlags flags, void *context)
-{
-    otInstance *ot = context;
-    if ((flags & (OT_CHANGED_ACTIVE_DATASET | OT_CHANGED_THREAD_NETWORK_NAME)) ||
-        ((flags & OT_CHANGED_THREAD_ROLE) && otThreadGetDeviceRole(ot) != OT_DEVICE_ROLE_LEADER))
-        lab_disable();
-}
-
 static atomic_bool manual;
 static esp_netif_t *ethernet;
+static esp_eth_handle_t driver;
+
+// An idle reboot must not answer neighbor probes for a cached next hop.
+// Only the console starts Ethernet, once per boot.
+static bool start_ethernet(void)
+{
+    static bool started;
+    if (!started) {
+        if (esp_eth_start(driver) != ESP_OK) return false;
+        started = true;
+    }
+    for (unsigned i = 0; i < 60 && !esp_netif_is_netif_up(ethernet); i++)
+        vTaskDelay(pdMS_TO_TICKS(100));
+    return esp_netif_is_netif_up(ethernet);
+}
 
 static void manual_address(void)
 {
@@ -66,6 +73,11 @@ static void router_interface(void *arg)
 #endif
 }
 
+static void ethernet_down(void *arg, esp_event_base_t base, int32_t event, void *data)
+{
+    infra_disconnect();
+}
+
 static void ethernet_up(void *arg, esp_event_base_t base, int32_t event, void *data)
 {
     if (tcpip_callback_wait(router_interface, esp_netif_get_netif_impl(ethernet)) != ERR_OK ||
@@ -79,7 +91,7 @@ static void ethernet_up(void *arg, esp_event_base_t base, int32_t event, void *d
 
 static otError publish(otInstance *ot)
 {
-    if (otThreadGetDeviceRole(ot) != OT_DEVICE_ROLE_LEADER ||
+    if (!lab_role_allowed(otThreadGetDeviceRole(ot), false) ||
         strcmp(otThreadGetNetworkName(ot), LAB_NAME) != 0)
         return OT_ERROR_INVALID_STATE;
 
@@ -102,9 +114,9 @@ static int lab_command(int argc, char **argv)
 {
     static enum { IDLE, MANUAL, AUTO } mode;
     if (argc == 2 && strcmp(argv[1], "auto") == 0 && mode != MANUAL) {
-        otError err = infra_start();
+        otError err = infra_start(start_ethernet);
         if (err != OT_ERROR_NONE) {
-            printf("Automatic routing failed (%s). Check Ethernet and lab leader state.\n", otThreadErrorToString(err));
+            printf("Automatic routing failed (%s). Check Ethernet, lab dataset and router or leader role.\n", otThreadErrorToString(err));
             return 1;
         }
         mode = AUTO;
@@ -122,6 +134,8 @@ static int lab_command(int argc, char **argv)
             return 1;
         }
         mode = MANUAL;
+        // Manual publication can also be used before the cable is plugged in.
+        if (!start_ethernet()) puts("Waiting for Ethernet. Retry lab publish if needed.");
         atomic_store(&manual, true);
         if (esp_netif_is_netif_up(ethernet)) manual_address();
     } else if (argc == 2 && strcmp(argv[1], "status") == 0) {
@@ -170,6 +184,7 @@ void app_main(void)
     ESP_ERROR_CHECK(ethernet ? ESP_OK : ESP_ERR_NO_MEM);
     ESP_ERROR_CHECK(esp_netif_attach(ethernet, esp_eth_new_netif_glue(drivers[0])));
     ESP_ERROR_CHECK(esp_event_handler_register(ETH_EVENT, ETHERNET_EVENT_CONNECTED, ethernet_up, NULL));
+    ESP_ERROR_CHECK(esp_event_handler_register(ETH_EVENT, ETHERNET_EVENT_DISCONNECTED, ethernet_down, NULL));
 
     // Use a preprogrammed Spinel radio. No updater, boot or reset GPIOs.
     static const esp_openthread_config_t ot = {
@@ -200,10 +215,10 @@ void app_main(void)
     infra_bind(ethernet);
     ESP_ERROR_CHECK(esp_openthread_lock_acquire(portMAX_DELAY) ? ESP_OK : ESP_FAIL);
     otInstance *instance = esp_openthread_get_instance();
-    otError err = otSetStateChangedCallback(instance, thread_changed, instance);
+    otError err = otSetStateChangedCallback(instance, infra_thread_changed, instance);
     esp_openthread_lock_release();
     ESP_ERROR_CHECK(err == OT_ERROR_NONE ? ESP_OK : ESP_FAIL);
-    ESP_ERROR_CHECK(esp_eth_start(drivers[0]));
+    driver = drivers[0];
 
     const esp_console_cmd_t cmd = { .command = "lab", .help = "publish | auto | stop | stats | status", .func = lab_command };
     ESP_ERROR_CHECK(esp_console_cmd_register(&cmd));

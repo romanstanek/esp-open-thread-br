@@ -2,9 +2,12 @@
 #include "esp_netif.h"
 #include "openthread/instance.h"
 
-#define LAB_NAME "OpenBR-Lab"
+#include "eligibility.h"
+
+void infra_disconnect(void);
+void infra_thread_changed(otChangedFlags flags, void *context);
 
 void infra_bind(esp_netif_t *eth);
-otError infra_start(void);
+otError infra_start(bool (*start_ethernet)(void));
 void infra_stop(void);
 void infra_status(void);

@@ -15,27 +15,30 @@ def verify(build):
     header = (build / "config/sdkconfig.h").read_text()
     flags = dict(re.findall(r'^#define CONFIG_(\w+) (.+)$', header, re.M))
     required = {
-        "ESPTOOLPY_FLASHSIZE_8MB": 1,
         "ESP_CONSOLE_USB_SERIAL_JTAG": 1,
         "OPENTHREAD_FTD": 1, "OPENTHREAD_PLATFORM_NETIF": 1,
         "OPENTHREAD_RADIO_SPINEL_UART": 1, "OPENTHREAD_CLI": 1,
-        "LWIP_IPV6_FORWARD": 1, "LWIP_HOOK_IP6_ROUTE_CUSTOM": 1,
+        "LWIP_IPV6_NUM_ADDRESSES": 12, "LWIP_IPV6_FORWARD": 1, "LWIP_HOOK_IP6_ROUTE_CUSTOM": 1,
         "LWIP_HOOK_IP6_INPUT_CUSTOM": 1,
         "ETHERNET_SPI_DEV0_W5500": 1,
         "LWIP_FORCE_ROUTER_FORWARDING": 1,
     }
     fields = {
-        "IDF_TARGET", "LAB_RCP_UART", "LAB_RCP_RX", "LAB_RCP_TX", "LAB_RCP_BAUD",
+        "ESPTOOLPY_FLASHSIZE", "IDF_TARGET", "LAB_RCP_UART", "LAB_RCP_RX", "LAB_RCP_TX", "LAB_RCP_BAUD",
         "ETHERNET_SPI_HOST", "ETHERNET_SPI_CLOCK_MHZ", "ETHERNET_SPI_PHY_ADDR0",
         "ETHERNET_SPI_SCLK_GPIO", "ETHERNET_SPI_MOSI_GPIO", "ETHERNET_SPI_MISO_GPIO",
         "ETHERNET_SPI_CS0_GPIO", "ETHERNET_SPI_INT0_GPIO", "ETHERNET_SPI_PHY_RST0_GPIO",
     }
     usb_pins = {'"esp32c3"': (18, 19), '"esp32s3"': (19, 20)}
-    pins = dict.fromkeys(usb_pins.get(flags["IDF_TARGET"], ()), "USB Serial/JTAG")
+    if flags.get("IDF_TARGET") not in usb_pins:
+        raise SystemExit("Define USB Serial/JTAG pins for this target before verifying the profile")
+    pins = dict.fromkeys(usb_pins[flags["IDF_TARGET"]], "USB Serial/JTAG")
     for line in profile.read_text().splitlines():
         if not line.startswith("CONFIG_"):
             continue
         name, value = line[7:].split("=", 1)
+        if name in ("ESPTOOLPY_FLASHSIZE_8MB", "ESPTOOLPY_FLASHSIZE_16MB") and value == "y":
+            name, value = "ESPTOOLPY_FLASHSIZE", '"' + name.split("_")[-1] + '"'
         if name not in fields or name in required:
             raise SystemExit(f"Unknown or repeated setting {name} in {profile}")
         required[name] = value
@@ -65,7 +68,7 @@ def verify(build):
     required_funcs = {"otBorderRouterAddRoute", "otBorderRouterAddOnMeshPrefix",
                       "otBorderRouterRegister", "lwip_hook_ip6_route",
                       "lwip_hook_ip6_input", "echo_route", "otIp6Send",
-                      "otBorderRoutingInit", "otBorderRoutingSetEnabled",
+                      "otBorderRoutingInit", "otBorderRoutingSetEnabled", "mld6_joingroup_netif", "mld6_leavegroup_netif",
                       "otBorderRoutingGetFavoredOmrPrefix", "otBorderRoutingGetFavoredOnLinkPrefix",
                       "otPlatInfraIfSendIcmp6Nd", "otPlatInfraIfRecvIcmp6Nd",
                       "otPlatInfraIfStateChanged", "otPlatInfraIfHasAddress"}

@@ -1,10 +1,12 @@
 #pragma once
 #include <stdbool.h>
+#include <string.h>
 #include "lwip/netif.h"
 
 // Direct ICMPv6 ND only, bounded by the Ethernet IPv6 MTU.
 struct nd_message {
     ip6_addr_t address; // RX source or TX destination
+    unsigned generation; // queued TX only
     uint16_t length;
     uint8_t data[];
 };
@@ -18,3 +20,10 @@ struct nd_address {
     ip6_addr_t assigned;
 };
 bool nd_onlink(struct netif *lan, struct nd_address *state, const uint8_t *prefix);
+
+// Retain the Ethernet address across OMR churn, but close transit immediately.
+static inline bool nd_routes_ready(struct netif *lan, struct nd_address *state,
+                                   const uint8_t *link, const uint8_t *mesh)
+{
+    return nd_onlink(lan, state, link) && mesh && memcmp(link, mesh, 8) != 0;
+}

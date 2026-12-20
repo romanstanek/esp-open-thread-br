@@ -67,6 +67,42 @@ static void inject(struct netif *in, unsigned ttl, struct netif *expected)
     }
 }
 
+static err_t capture_mtu(struct netif *out, struct pbuf *p, const ip6_addr_t *dst)
+{
+    assert(out == &ot && p->tot_len == 1280 && pbuf_get_at(p, 7) == 63);
+    assert(pbuf_get_at(p, 40) == 128 && pbuf_get_at(p, 1279) == 0xab);
+    ip6_addr_t peer;
+    assert(ip6addr_aton(peer_text, &peer) && ip6_addr_cmp(dst, &peer));
+    sent = out;
+    return ERR_OK;
+}
+
+static void test_mtu(void)
+{
+    ip6_addr_t src, dst;
+    assert(ip6addr_aton(host_text, &src) && ip6addr_aton(peer_text, &dst));
+    ot.output_ip6 = capture_mtu;
+    for (unsigned len = 1280; len <= 1281; len++) {
+        uint8_t packet[1281] = {0x60, [4] = (len - 40) >> 8, [5] = (uint8_t)(len - 40), [6] = 58,
+                                [7] = 64, [40] = 128, [1279] = 0xab};
+        memcpy(packet + 8, src.addr, 16);
+        memcpy(packet + 24, dst.addr, 16);
+        struct pbuf body = { .payload = packet + 40, .len = len - 40, .tot_len = len - 40 };
+        uint16_t checksum = ip6_chksum_pseudo(&body, 58, len - 40, &src, &dst);
+        memcpy(packet + 42, &checksum, 2);
+        struct pbuf *p = pbuf_alloc(PBUF_LINK, 43, PBUF_RAM);
+        struct pbuf *tail = pbuf_alloc(PBUF_RAW, len - 43, PBUF_RAM);
+        assert(p && tail);
+        pbuf_cat(p, tail);
+        assert(pbuf_take(p, packet, len) == ERR_OK);
+        sent = NULL;
+        assert(ip6_input(p, &eth) == ERR_OK);
+        assert(sent == (len == 1280 ? &ot : NULL));
+    }
+    ot.output_ip6 = capture;
+    puts("PASS  chained lwIP transit accepts 1280 bytes and drops 1281");
+}
+
 static void feed_capture(struct netif *in, struct netif *expected)
 {
     struct pbuf *p = pbuf_alloc(PBUF_LINK, sizeof(wire), PBUF_RAM);
@@ -191,26 +227,31 @@ static void test_dispatch(void)
     const struct {
         const char *src;
         uint8_t type, len, hops, expected;
+        bool unicast, bad_target;
     } cases[] = {
-        {"::", 133, 8, 255, 133},
-        {"::", 133, 16, 255, 0}, // unspecified source with source link-layer option
-        {"fe80::42", 133, 8, 255, 133},
-        {"::", 134, 16, 255, 0},
-        {"fe80::42", 134, 16, 255, 134},
-        {"fe80::42", 134, 16, 254, 0},
-        {"fe80::42", 136, 24, 255, 136},
-        {"fe80::42", 136, 16, 255, 0},
+        {"::", 133, 8, 255, 133, false, false},
+        {"::", 133, 16, 255, 0, false, false}, // unspecified source with source link-layer option
+        {"fe80::42", 133, 8, 255, 133, false, false},
+        {"::", 134, 16, 255, 0, false, false},
+        {"fe80::42", 134, 16, 255, 134, false, false},
+        {"fe80::42", 134, 16, 254, 0, false, false},
+        {"fe80::42", 136, 24, 255, 136, false, false},
+        {"fe80::42", 136, 16, 255, 0, false, false},
+        {"fe80::42", 134, 16, 255, 134, true, false},
+        {"fe80::42", 136, 24, 255, 136, true, false},
+        {"fe80::42", 136, 24, 255, 0, true, true},
     };
     for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         ip6_addr_t src, dst;
         uint8_t type = cases[i].type, len = cases[i].len;
         assert(ip6addr_aton(cases[i].src, &src));
-        assert(ip6addr_aton(type == 133 ? "ff02::2" : "ff02::1", &dst));
+        assert(ip6addr_aton(cases[i].unicast ? "fe80::a" : type == 133 ? "ff02::2" : "ff02::1", &dst));
         uint8_t data[64] = {0x60, [5] = len, [6] = 58, [7] = cases[i].hops, [40] = type};
         memcpy(data + 8, src.addr, 16);
         memcpy(data + 24, dst.addr, 16);
         if (type == 133 && len == 16) data[48] = data[49] = 1;
         if (type == 136) memcpy(data + 48, src.addr, 16);
+        if (cases[i].bad_target) data[48] = 0xfd;
         struct pbuf body = { .payload = data + 40, .len = len, .tot_len = len };
         uint16_t sum = ip6_chksum_pseudo(&body, 58, len, &src, &dst);
         memcpy(data + 42, &sum, 2);
@@ -245,7 +286,12 @@ static void test_onlink(void)
     int slot = address.owned;
     assert(slot > 0 && ip6_addr_cmp(netif_ip6_addr(&eth, slot), &existing));
     netif_ip6_addr_set_state(&eth, slot, IP6_ADDR_PREFERRED);
-    assert(nd_onlink(&eth, &address, prefix));
+    uint8_t omr[8] = {0xfd, 0x42};
+    assert(nd_routes_ready(&eth, &address, prefix, omr));
+    assert(!nd_routes_ready(&eth, &address, prefix, NULL));
+    assert(address.owned == slot && netif_ip6_addr_state(&eth, slot) == IP6_ADDR_PREFERRED);
+    assert(nd_routes_ready(&eth, &address, prefix, omr));
+    puts("PASS  transient OMR loss closes transit without restarting Ethernet DAD");
     netif_set_link_down(&eth);
     assert(!nd_onlink(&eth, &address, prefix) && address.owned == -1);
     assert(ip6_addr_isinvalid(netif_ip6_addr_state(&eth, slot)));
@@ -327,26 +373,37 @@ int main(void)
     test_dispatch();
     test_onlink();
     lab_begin_auto();
-    lab_auto_routes(NULL, NULL);
+    lab_auto_routes(lab_generation(), NULL, NULL);
     lab_enable();
     inject(&eth, 64, NULL);
     host_text = "fd13:11::981";
     peer_text = "fd41:22::cafe";
     assert(ip6addr_aton(host_text, &host_addr));
     assert(ip6addr_aton(peer_text, &peer_addr));
-    lab_auto_routes((const uint8_t *)host_addr.addr, (const uint8_t *)peer_addr.addr);
+    lab_auto_routes(lab_generation(), (const uint8_t *)host_addr.addr, (const uint8_t *)peer_addr.addr);
     round_trip();
+    test_mtu();
+    unsigned stale = lab_generation();
     netif_set_link_down(&eth);
+    lab_invalidate();
     inject(&ot, 64, NULL);
-    lab_auto_routes(NULL, NULL);
     netif_set_link_up(&eth);
+    // A delayed worker snapshot must not restore pre-disconnect routes.
+    lab_auto_routes(stale, (const uint8_t *)host_addr.addr, (const uint8_t *)peer_addr.addr);
+    assert(!lwip_hook_ip6_route(NULL, &peer_addr));
     // Carrier alone must not reactivate the previous forwarding policy.
     inject(&eth, 64, NULL);
     inject(&ot, 64, NULL);
-    lab_auto_routes((const uint8_t *)host_addr.addr, (const uint8_t *)peer_addr.addr);
+    lab_auto_routes(lab_generation(), (const uint8_t *)host_addr.addr, (const uint8_t *)peer_addr.addr);
     round_trip();
+    ip6_addr_t replacement;
+    assert(ip6addr_aton("fd42:23::cafe", &replacement));
+    lab_auto_routes(lab_generation(), (const uint8_t *)host_addr.addr, (const uint8_t *)replacement.addr);
+    lab_auto_routes(stale, (const uint8_t *)host_addr.addr, (const uint8_t *)peer_addr.addr);
+    assert(!lwip_hook_ip6_route(NULL, &peer_addr));
+    assert(lwip_hook_ip6_route(NULL, &replacement) == &ot);
     puts("PASS  Ethernet reconnect waits for fresh policy before resuming transit");
-    lab_auto_routes(NULL, NULL);
+    lab_auto_routes(lab_generation(), NULL, NULL);
     inject(&eth, 64, NULL);
     lab_disable();
     lab_stats();

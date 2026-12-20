@@ -1,0 +1,105 @@
+# Firmware and failover test plan
+
+The [two-router bench](README.md#dual-border-router-failover) demonstrated
+handoff between this firmware and a Waveshare running a different image.
+It also showed that requests and replies can use different routers. Use
+end-to-end replies, host gateway selection and per-board counter deltas
+together when judging a test.
+
+## 1. Close forwarding on every reported Ethernet disconnect
+
+The original host test cleared routes before bringing carrier back.
+Skipping the clear reproduced stale forwarding in simulation. The updated
+test invalidates the policy and injects a delayed snapshot between link
+transitions. The 500 ms worker now receives a wakeup on disconnect.
+The host harness exercises the generation check directly. It does not
+simulate the FreeRTOS queue or Ethernet event ordering.
+
+- In automatic mode, close the forwarding gate on the disconnect event.
+  Invalidate pending snapshots and received ND messages from the previous
+  link using a generation number. Keep the operator's routing request set.
+- Wake the worker to report the outage to OpenThread even if carrier has
+  already returned. Reopen only after fresh prefix selection and successful
+  duplicate address detection. Keep orderly withdrawal possible on a live
+  link.
+- Drive the actual event and policy code in a host test. Deliver down and
+  up between two worker samples, then deliver an old snapshot. Expect zero
+  transit until a fresh snapshot is ready. Repeat with a different prefix
+  and verify the old destination stays blocked.
+
+## 2. Bind automatic routing to the current Thread network
+
+The bench exposed an old Ethernet prefix after restoring a dataset while
+the Waveshare manager was disabled. Test this separately on the source-built
+image before depending on live dataset changes.
+
+- Record the active network identity at automatic startup. Invalidate it
+  on dataset changes. Verify the manager's local prefix separately from
+  the favored prefix, which may legitimately belong to another router.
+- Exercise A → B → A with different extended PAN IDs and the same network
+  name. Test both enabled and disabled manager states. Inspect advertised
+  lifetimes, Thread Network Data and host routes. A deprecated prefix may
+  remain valid, but must not be advertised as newly preferred.
+- If the pinned SDK cannot refresh its cached identity, reject activation
+  with a clear diagnostic until reinitialization. Repeating initialization
+  with the same interface index does not rebuild the manager in this SDK.
+
+## 3. Qualify two copies of the firmware
+
+The role checks now share `main/eligibility.h`.
+Permit an attached router or leader on the approved lab dataset. Preserve
+the manual leader restriction. Keep forwarding closed while detached,
+disabled, a child or on a changed dataset. Test role changes at startup
+and during traffic, including a late callback from a previous session.
+
+Use the verified 16 MB Waveshare profile for the second board.
+Use a shared OMR /64 for stable-address tests and independent automatic
+prefixes for renumbering tests. Record which configuration each run uses.
+
+| Fault | Required evidence |
+| --- | --- |
+| Graceful withdrawal in either direction | Gateway changes, survivor carries probes, C6 address remains preferred with shared OMR |
+| Ethernet loss on either board | Traffic resumes through the other gateway before the failed link returns |
+| Power loss of the leader | Survivor maintains or regains attachment, C6 becomes reachable without manual repair |
+| Original router returns | Both peers reappear, no repeated gateway oscillation, either working path is acceptable |
+| Both routes expire | After the advertised lifetime, no stale gateway or forwarding policy remains |
+
+Run continuous numbered probes with monotonic timestamps. Record lost
+sequences, longest outage, first successful reply through the survivor,
+role and partition changes, and 1,280-byte IPv6 results. Report cold-start
+and steady-state trials separately. Keep raw captures and datasets private.
+
+### Check the guard against an isolated leader
+
+With the other hosts stopped, start a lone leader and issue `lab auto`.
+After the three-second qualification period, verify `ot br state` is
+disabled, the host has no new route and the leader publishes no OMR.
+Join a peer and check that the manager starts without a second command.
+Compare partition IDs before starting traffic. During deliberate splits,
+record the number of neighbors on each side. A nonempty neighbor table
+does not establish that a particular destination is reachable.
+
+### Separate prefix loss from carrier loss
+
+Keep the Ethernet link and its favored on-link /64 fixed. Remove only the
+favored Thread /64 and verify that transit stops while the Ethernet address
+remains preferred. Restore the Thread /64 and verify forwarding without
+new Ethernet DAD. Repeat with Ethernet disconnected and require fresh DAD.
+The lwIP test exercises the address slot and policy separately. To measure
+actual timing on a board, capture neighbor solicitations and advertisements.
+
+### Distinguish loss of power from a reboot
+
+Record at least 30 seconds of successful traffic before the fault and
+continue through leader election and at least another minute of replies.
+Use `python3 tools/watch-failover.py <C6-OMR> --count 300` on macOS.
+Repeat with `--payload 1232` to exercise the IPv6 minimum MTU. A nonzero
+exit can mean missing replies or an incomplete trial. Check the summary.
+
+Test a powered-off router and a freshly rebooted, idle router separately.
+Earlier images answered neighbor discovery while idle. Current images
+defer Ethernet startup until a lab command requests it.
+Record the selected next hop and the idle board's denied counter before
+intervening. If the route remains stuck, report how long it was observed
+and when any intervention occurred. Do not count assisted recovery as an
+unattended pass. For each run record which node actually becomes leader.
