@@ -1,8 +1,14 @@
-# OpenThread border router lab for ESP32-S3 and ESP32-H2
+# Portable OpenThread Border Router for ESP32
+
+This project aims to connect Ethernet and Thread networks over IPv6 across
+multiple ESP32 host boards and compatible radios. It uses upstream
+OpenThread, ESP-IDF and lwIP without Espressif's precompiled
+`libopenthread_br.a` library. The first bench setup pairs an ESP32-S3
+with a W5500 Ethernet controller and an ESP32-H2 running UART Spinel.
 
 **Milestone 1 is awaiting a peer ping.** Send an IPv6 echo request
 from a wired computer through the ESP32-S3 to a separate Thread device and
-receive its reply. The S3 must link without Espressif's `libopenthread_br.a`.
+receive its reply.
 
 The S3 passes the [link checks](tools/verify.py). The host test exercises
 both lwIP forwarding directions with a simulated peer.
