@@ -124,7 +124,8 @@ static void inspect(void *arg)
 struct routes {
     unsigned session;
     otIp6Prefix link, omr;
-    bool link_valid, valid;
+    bool link_valid, valid, waiting;
+    unsigned hold_token;
 };
 static struct routes installed; // TCP/IP thread only
 
@@ -145,6 +146,7 @@ static void apply(void *arg)
     if (!nd_routes_ready(lan, &onlink, keep ? link : NULL, r->valid ? mesh : NULL)) {
         if (installed.valid) lab_auto_routes(r->session, NULL, NULL);
         installed.valid = false;
+        lab_finish_hold(r->hold_token, false);
         return;
     }
     if (!installed.valid || installed.session != r->session || memcmp(link, installed.link.mPrefix.mFields.m8, 8) ||
@@ -152,11 +154,12 @@ static void apply(void *arg)
         lab_auto_routes(r->session, link, mesh);
         installed = *r;
     }
+    if (!r->waiting) lab_finish_hold(r->hold_token, true);
 }
 
 static void prepare(void *arg)
 {
-    struct routes empty = { .session = lab_invalidate() };
+    struct routes empty = { .session = lab_invalidate(), .hold_token = lab_hold_token() };
     if (atomic_load(&configured)) apply(&empty);
     lab_set_nd_receiver(receive);
 }
@@ -236,6 +239,7 @@ void infra_thread_changed(otChangedFlags flags, void *context)
             !memcmp(&bound, otThreadGetExtendedPanId(ot), sizeof(bound)) &&
             same_active_dataset(ot, &active) &&
             lab_takeover(&partition, otThreadGetPartitionId(ot), esp_timer_get_time() / 1000)) {
+            lab_hold_transit();
             puts("Leader promotion: retaining active routing during neighbor recovery");
             return;
         }
@@ -267,33 +271,37 @@ void infra_thread_changed(otChangedFlags flags, void *context)
     lab_invalidate();
 }
 
-// BecomeLeader clears EID mappings. An address query sent before the
-// peer reattaches can time out and enter a 15-second negative cache.
-// Permit the next packet to retry once, only after neighbors return.
+// Called under the OT lock. Restart before the resolver discards the
+// queued packets. A second attempt covers a child still attaching.
+extern void lab_restart_queries(otInstance *instance);
+
 static void retry_after_election(otInstance *ot, const otIp6Prefix *omr)
 {
-    if (esp_timer_get_time() / 1000 >= partition.retry_until_ms ||
-        otThreadGetDeviceRole(ot) != OT_DEVICE_ROLE_LEADER || !has_neighbor(ot)) return;
+    int64_t now = esp_timer_get_time() / 1000;
+    if (!lab_retry_due(&partition, now) || otThreadGetDeviceRole(ot) != OT_DEVICE_ROLE_LEADER ||
+        !has_neighbor(ot)) return;
     otCacheEntryIterator it = {0};
     otCacheEntryInfo entry;
     unsigned count = 0;
     otError err;
     while ((err = otThreadGetNextCacheEntry(ot, &entry, &it)) == OT_ERROR_NONE) {
-        if (!lab_election_retry(&entry, omr->mPrefix.mFields.m8)) return;
-        count++;
+        enum query_action action = lab_election_query(&entry, omr->mPrefix.mFields.m8);
+        if (action == QUERY_BLOCK) return;
+        if (action == QUERY_RESTART) count++;
     }
     if (err == OT_ERROR_NOT_FOUND && count) {
-        partition.retry_until_ms = 0;
-        otThreadClearEidCache(ot);
-        printf("Election: released %u timed-out OMR queries for retry\n", count);
+        lab_retried(&partition, now);
+        lab_restart_queries(ot);
+        printf("Election: restarted %u OMR queries (attempt %u)\n", count, partition.restarts);
     }
 }
 
 static void worker(void *arg)
 {
+    unsigned poll_ms = 500;
     for (;;) {
         struct pending_nd item = {0};
-        xQueueReceive(rx, &item, pdMS_TO_TICKS(500));
+        xQueueReceive(rx, &item, pdMS_TO_TICKS(poll_ms));
         if (!atomic_load(&configured)) {
             free(item.msg);
             continue;
@@ -315,6 +323,7 @@ static void worker(void *arg)
             otPlatInfraIfStateChanged(ot, index_lan, false);
             next = (struct snapshot){0};
         }
+        routes.hold_token = lab_hold_token();
         bool candidate = armed && lab_enabled() && eligible(ot);
         if (!candidate) partition = (struct lab_partition){0};
         bool ready = candidate && lab_partition_ready(&partition, otThreadGetPartitionId(ot),
@@ -328,6 +337,7 @@ static void worker(void *arg)
             }
         } else if (otBorderRoutingGetState(ot) != OT_BORDER_ROUTING_STATE_DISABLED ||
                    otBorderRoutingSetEnabled(ot, true) == OT_ERROR_NONE) {
+            routes.waiting = partition.election_until_ms != 0;
             current = next;
             otPlatInfraIfStateChanged(ot, index_lan, next.up);
             if (next.up && msg && item.session == routes.session) {
@@ -345,6 +355,7 @@ static void worker(void *arg)
                 routes.omr.mLength == 64;
             if (routes.valid && partition.retry_until_ms) retry_after_election(ot, &routes.omr);
         }
+        poll_ms = lab_retry_due(&partition, esp_timer_get_time() / 1000) ? 100 : 500;
         esp_openthread_lock_release();
         free(msg);
         tcpip_callback_wait(apply, &routes);
@@ -425,7 +436,7 @@ void infra_stop(void)
     stop_manager(ot);
     esp_openthread_lock_release();
     drain();
-    struct routes empty = { .session = lab_generation() };
+    struct routes empty = { .session = lab_generation(), .hold_token = lab_hold_token() };
     tcpip_callback_wait(apply, &empty);
 }
 

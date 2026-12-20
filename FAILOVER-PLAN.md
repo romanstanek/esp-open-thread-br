@@ -121,9 +121,17 @@ For an established router promoted directly to leader, verify that:
 - With no neighbors after the grace period, the manager withdraws. A
   second partition change, detach, link loss or changed identity must
   not extend the grace period.
-- A retry is allowed at most once in the first eight seconds after
-  promotion and only for a nonempty cache consisting entirely of timed-out
-  queries for the current OMR. Cached, snooped, live or unrelated entries
-  must prevent a whole-cache clear. Record the retry diagnostic.
+- During the first five seconds, restart pending OpenThread address
+  queries only after a neighbor returns. Allow at most two attempts,
+  spaced by at least 750 ms. Verify the entire pending set belongs to
+  the current OMR. Preserve cached and snooped mappings.
+- Check that at most four Ethernet echo requests wait for a neighbor.
+  Confirm that the next packet is dropped when full. Changed forwarding
+  sessions, loss of eligibility and expiry must discard queued traffic.
+  Check for one hop decrement per delivered request and no duplicates.
+- Inspect the actual round-trip times during election. A reply delayed
+  by a probe interval or more is a service interruption even if all
+  sequences eventually arrive. Use the timestamped macOS ping6 output
+  to distinguish reordering, delayed replies and missing packets.
 - Record every missed sequence. Repeat in both directions and with real
   power removal before declaring the election interruption eliminated.

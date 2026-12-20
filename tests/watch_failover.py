@@ -29,3 +29,11 @@ print("PASS  ping6 duplicates, gaps, errors and incomplete runs")
 with patch("subprocess.run", side_effect=subprocess.TimeoutExpired("route", 3)):
     assert watch["gateway"]("fd00::1") == ("-", "timeout")
 print("PASS  route lookup timeout keeps the probe run alive")
+
+timed = """14:23:00.000100 16 bytes from fd00::1, icmp_seq=0 hlim=254 time=33.1 ms
+14:23:01.000100 16 bytes from fd00::1, icmp_seq=0 hlim=254 time=1033.1 ms (DUP!)
+14:23:02.000100 16 bytes from fd00::1, icmp_seq=1 hlim=254 time=1000.0 ms
+14:23:03.000100 16 bytes from fd00::1, icmp_seq=2 hlim=254 time=1722.2 ms
+"""
+assert watch["slow_replies"](timed, 3) == {1: 1000.0, 2: 1722.2}
+print("PASS  distinguish late replies from loss and duplicates")

@@ -146,7 +146,72 @@ restoring the shared OMR and high route preference moved the Mac back to
 Waveshare. Probes 420–421 were lost, then 5/5 full-size probes succeeded.
 Both routers saw each other as peers and published the same OMR.
 
-#### Leader election with a bounded retry
+#### Preserving packets during leader election
+
+The current trial keeps the existing promotion guard and avoids clearing
+the address cache. For up to five seconds after direct promotion, the
+worker can restart pending queries for the current OMR once a neighbor
+returns. All pending queries must qualify. Two attempts are allowed at
+least 750 ms apart. The small C++ adapter in [election.cpp](main/election.cpp)
+uses an internal OpenThread API compiled with the pinned core. Verify it
+when changing SDK revisions.
+
+Restarting queries alone left one missing sequence in a Waveshare
+takeover. The Ethernet input path now holds up to four approved requests
+while the promoted router waits for a neighbor. It copies at most 1,280
+bytes per packet and releases the original Ethernet receive buffers.
+Requests held for three seconds or more are discarded. Delivery goes
+through normal lwIP input again to check the route, destination, link and
+hop limit. A session change invalidates the batch. No replies are
+synthesized. The queue can introduce latency and overflow under load.
+
+The first buffered S3 reset trial per direction used the same shared OMR and a C6
+starting as a router. Both survivors stayed selected through election,
+both C6 reattachments were as a child, and all election sequences were
+received. The separate initial handoff still lost traffic.
+
+| Promoted host | Initial lost sequences (1 Hz) | Election losses | Slowest reply near promotion | 1,280-byte probes after election |
+| --- | --- | ---: | ---: | ---: |
+| Waveshare | 31–55 | 0 | 939 ms | 5/5 |
+| Espressif | 31–58 | 0 | 1,275 ms | 5/5 |
+
+With Espressif taking over, the interval between replies 152 and 153
+was 2.25 seconds. Clients with a one-second timeout can still fail.
+Neither run logged an address query restart, so these runs exercise
+the buffer but do not establish the benefit of additional retries.
+Repeat under load and with actual power removal. Application SHA-256
+digests were `6090ccacfcf18eb6c5226f20853b5c2f74dc2bcbb1413fe4016b93bfedf63228`
+(Espressif) and
+`7938114bc53c98d2ac28aab0875e5fdb81bccfe701b9e810518116dbeec55270`
+(Waveshare).
+
+After the first trial, the buffer gained per-packet expiry and stale
+batch eviction. A neighbor first seen at or beyond the five-second
+deadline now starts a fresh qualification period. This prevents the
+queue from staying blocked indefinitely. The final reset trials used
+the same setup.
+
+| Promoted host | Initial missed probes | Election misses | Late election reply | Full-size probes after election |
+| --- | ---: | ---: | --- | ---: |
+| Waveshare | 29 (31–59) | 0 | 161 at 1,497 ms | 5/5 |
+| Espressif | 21 (32–52) | 0 | 162 at 1,011 ms | 5/5 |
+
+Both promotions kept the same Ethernet gateway and route readiness.
+The election loss column covers the five-second promotion window.
+Espressif also missed one later probe (188), about 25 seconds after
+promotion. The C6 had returned to router mode by the next check. The
+cause of that isolated loss is unknown.
+One reply in each election arrived after the one-second deadline.
+The four missing sequences from the previous build were eliminated in
+these trials, but a one-second service deadline was not met. Repeat the
+physical power pulls and test sustained traffic before qualification.
+Final application SHA-256 digests were
+`b81abd9b9810f4c7c5ce4da0ece5b2c56a2e724eb1330557c13e360f27ec17ff`
+(Espressif) and
+`1aa8c20ec527b5aeb56f2a2cfa73fc549384ee6137750f7f4627dddba5e2451a`
+(Waveshare).
+
+#### Earlier leader election with a bounded retry
 
 The follow-up used S3 resets with the shared OMR, one probe per second
 and a C6 initially operating as a router. An established router promoted

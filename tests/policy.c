@@ -30,6 +30,12 @@ int main(void)
     assert(lab_transition(OT_CHANGED_THREAD_ROLE, OT_DEVICE_ROLE_LEADER, false) == LAB_KEEP);
     assert(lab_transition(OT_CHANGED_THREAD_ROLE | OT_CHANGED_ACTIVE_DATASET,
                           OT_DEVICE_ROLE_LEADER, true) == LAB_CANCEL);
+    assert(lab_transition(OT_CHANGED_THREAD_PARTITION_ID, OT_DEVICE_ROLE_LEADER, true) == LAB_KEEP);
+    assert(lab_transition(OT_CHANGED_THREAD_NETWORK_NAME, OT_DEVICE_ROLE_LEADER, true) == LAB_CANCEL);
+    assert(lab_transition(OT_CHANGED_THREAD_EXT_PANID, OT_DEVICE_ROLE_ROUTER, true) == LAB_CANCEL);
+    assert(lab_transition(OT_CHANGED_ACTIVE_DATASET, OT_DEVICE_ROLE_LEADER, false) == LAB_CANCEL);
+    assert(lab_transition(OT_CHANGED_THREAD_ROLE, OT_DEVICE_ROLE_CHILD, false) == LAB_CANCEL);
+    assert(lab_transition(OT_CHANGED_THREAD_ROLE, OT_DEVICE_ROLE_DETACHED, false) == LAB_CANCEL);
     otOperationalDatasetTlvs original = { .mLength = 3, .mTlvs = {1, 1, 10} };
     otOperationalDatasetTlvs restored = original;
     assert(lab_same_dataset(&original, &restored));
@@ -63,22 +69,148 @@ int main(void)
     assert(lab_partition_ready(&partition, 3, false, 18002));
     assert(lab_partition_ready(&partition, 3, true, 19000));
     assert(!lab_partition_ready(&partition, 3, false, 19001));
+    // Exact grace-period expiry and re-qualification after withdrawal.
+    struct lab_partition timed = {.tracking = true, .id = 10, .since_ms = 0, .qualified_router = true};
+    assert(lab_takeover(&timed, 11, 1000));
+    assert(lab_partition_ready(&timed, 11, false, 5999));
+    assert(!lab_partition_ready(&timed, 11, false, 6000));
+    assert(!lab_retry_due(&timed, 6000));
+    assert(!lab_partition_ready(&timed, 11, true, 6001));
+    assert(!lab_partition_ready(&timed, 11, true, 9000));
+    assert(lab_partition_ready(&timed, 11, true, 9001));
+    // No intervening sample between the grace period and a late neighbor.
+    struct lab_partition late_neighbor = {.tracking = true, .id = 10, .qualified_router = true};
+    assert(lab_takeover(&late_neighbor, 11, 1000));
+    assert(lab_partition_ready(&late_neighbor, 11, false, 5999));
+    assert(!lab_partition_ready(&late_neighbor, 11, true, 6000));
+    assert(!late_neighbor.election_until_ms && !late_neighbor.retry_until_ms);
+    assert(lab_partition_ready(&late_neighbor, 11, true, 9000));
+    // Neighbor returning on the final ms of grace stays ready across the boundary.
+    struct lab_partition buzzer = {.tracking = true, .id = 10, .since_ms = 0, .qualified_router = true};
+    assert(lab_takeover(&buzzer, 12, 1000));
+    assert(lab_partition_ready(&buzzer, 12, true, 5999));
+    assert(buzzer.election_until_ms == 0);
+    assert(lab_partition_ready(&buzzer, 12, true, 6000));
+    assert(!lab_partition_ready(&buzzer, 12, false, 6001));
+    // Partition change during grace period immediately withdraws and clears retry state.
+    struct lab_partition split = {.tracking = true, .id = 10, .since_ms = 0, .qualified_router = true};
+    assert(lab_takeover(&split, 13, 1000));
+    assert(lab_retry_due(&split, 2000));
+    assert(!lab_partition_ready(&split, 14, true, 2000));
+    assert(!lab_retry_due(&split, 2000));
+    assert(!lab_partition_ready(&split, 14, true, 4999));
+    assert(lab_partition_ready(&split, 14, true, 5000));
+    // Failed takeover must not disturb active retry/election fields.
+    struct lab_partition untouched = {.tracking = true, .id = 20, .since_ms = 0, .qualified_router = true};
+    assert(lab_takeover(&untouched, 21, 500));
+    lab_retried(&untouched, 600);
+    assert(!lab_takeover(&untouched, 22, 700));
+    assert(untouched.id == 21 && untouched.election_until_ms == 5500 &&
+           untouched.retry_until_ms == 5500 && untouched.next_query_ms == 1350 &&
+           untouched.restarts == 1);
+    untouched.qualified_router = true;
+    assert(!lab_takeover(&untouched, 21, 700));
+    assert(untouched.restarts == 1 && untouched.retry_until_ms == 5500);
     puts("PASS  bounded leader promotion, neighbor recovery and isolation timeout");
     otCacheEntryInfo entry = {.mState = OT_CACHE_ENTRY_STATE_RETRY_QUERY, .mTimeout = 15};
     memcpy(entry.mTarget.mFields.m8, prefix, 8);
-    assert(lab_election_retry(&entry, prefix));
-    entry.mTimeout = 0;
-    assert(!lab_election_retry(&entry, prefix));
-    entry.mTimeout = 15;
+    memset(entry.mTarget.mFields.m8 + 8, 0xaa, 8);
+    assert(lab_election_query(&entry, prefix) == QUERY_RESTART);
     entry.mRampDown = true;
-    assert(!lab_election_retry(&entry, prefix));
+    assert(lab_election_query(&entry, prefix) == QUERY_BLOCK);
     entry.mRampDown = false;
-    assert(!lab_election_retry(&entry, b));
-    for (int i = 0; i < OT_CACHE_ENTRY_STATE_RETRY_QUERY; i++) {
-        entry.mState = i;
-        assert(!lab_election_retry(&entry, prefix));
+    entry.mState = OT_CACHE_ENTRY_STATE_QUERY;
+    assert(lab_election_query(&entry, prefix) == QUERY_RESTART);
+    entry.mRampDown = true;
+    assert(lab_election_query(&entry, prefix) == QUERY_BLOCK);
+    entry.mRampDown = false;
+    assert(lab_election_query(&entry, b) == QUERY_BLOCK);
+    // Every byte of the 8-byte OMR prefix must match for both pending states.
+    for (unsigned byte = 0; byte < 8; byte++) {
+        otCacheEntryInfo mismatch = entry;
+        mismatch.mTarget.mFields.m8[byte] ^= 0x01;
+        mismatch.mState = OT_CACHE_ENTRY_STATE_QUERY;
+        assert(lab_election_query(&mismatch, prefix) == QUERY_BLOCK);
+        mismatch.mState = OT_CACHE_ENTRY_STATE_RETRY_QUERY;
+        assert(lab_election_query(&mismatch, prefix) == QUERY_BLOCK);
     }
-    puts("PASS  election retry excludes active, expired, ramp-down and unrelated entries");
+    entry.mTimeout = 0;
+    assert(lab_election_query(&entry, prefix) == QUERY_BLOCK);
+    entry.mState = OT_CACHE_ENTRY_STATE_RETRY_QUERY;
+    assert(lab_election_query(&entry, prefix) == QUERY_BLOCK);
+    entry.mState = (otCacheEntryState)99;
+    entry.mTimeout = 10;
+    assert(lab_election_query(&entry, prefix) == QUERY_BLOCK);
+    // Completed entries are skipped regardless of prefix, timeout or ramp-down.
+    entry.mState = OT_CACHE_ENTRY_STATE_CACHED;
+    entry.mTimeout = 0;
+    entry.mRampDown = true;
+    memcpy(entry.mTarget.mFields.m8, b, 8);
+    assert(lab_election_query(&entry, prefix) == QUERY_SKIP);
+    entry.mState = OT_CACHE_ENTRY_STATE_SNOOPED;
+    assert(lab_election_query(&entry, prefix) == QUERY_SKIP);
+    // Multi-entry batch check: completed other-prefix entries never block OMR queries,
+    // while any unrelated pending entry blocks the whole batch.
+    otCacheEntryInfo batch[4] = {
+        {.mState = OT_CACHE_ENTRY_STATE_CACHED, .mTimeout = 0},
+        {.mState = OT_CACHE_ENTRY_STATE_SNOOPED, .mTimeout = 0},
+        {.mState = OT_CACHE_ENTRY_STATE_QUERY, .mTimeout = 3},
+        {.mState = OT_CACHE_ENTRY_STATE_RETRY_QUERY, .mTimeout = 15},
+    };
+    memcpy(batch[0].mTarget.mFields.m8, b, 8);
+    memcpy(batch[1].mTarget.mFields.m8, b, 8);
+    memcpy(batch[2].mTarget.mFields.m8, prefix, 8);
+    memcpy(batch[3].mTarget.mFields.m8, prefix, 8);
+    unsigned restarts = 0;
+    bool blocked = false;
+    for (unsigned i = 0; i < 4; i++) {
+        enum query_action act = lab_election_query(&batch[i], prefix);
+        if (act == QUERY_BLOCK) blocked = true;
+        else if (act == QUERY_RESTART) restarts++;
+    }
+    assert(!blocked && restarts == 2);
+    memcpy(batch[3].mTarget.mFields.m8, b, 8);
+    blocked = false;
+    for (unsigned i = 0; i < 4; i++)
+        if (lab_election_query(&batch[i], prefix) == QUERY_BLOCK) blocked = true;
+    assert(blocked);
+
+    struct lab_partition fresh = {0};
+    assert(!lab_retry_due(&fresh, 0));
+    assert(!lab_retry_due(&fresh, 1000));
+    assert(!lab_retry_due(&partition, 20000));
+    struct lab_partition promoted = {.tracking = true, .qualified_router = true};
+    assert(lab_takeover(&promoted, 1, 100));
+    assert(!lab_retry_due(&promoted, 99));
+    assert(lab_retry_due(&promoted, 100));
+    assert(lab_retry_due(&promoted, 5099));
+    assert(!lab_retry_due(&promoted, 5100));
+    // Neighbor recovery clears election_until_ms but preserves the retry window.
+    assert(lab_partition_ready(&promoted, 1, true, 150));
+    assert(promoted.election_until_ms == 0);
+    assert(lab_retry_due(&promoted, 150));
+    lab_retried(&promoted, 200);
+    assert(!lab_retry_due(&promoted, 949));
+    assert(lab_retry_due(&promoted, 950));
+    lab_retried(&promoted, 950);
+    assert(!lab_retry_due(&promoted, 2000));
+    // Late first retry: spacing cannot push a second retry past retry_until_ms.
+    struct lab_partition late = {.tracking = true, .qualified_router = true};
+    assert(lab_takeover(&late, 1, 100));
+    lab_retried(&late, 4350);
+    assert(!lab_retry_due(&late, 5099));
+    assert(!lab_retry_due(&late, 5100));
+    struct lab_partition edge = {.tracking = true, .qualified_router = true};
+    assert(lab_takeover(&edge, 1, 100));
+    lab_retried(&edge, 4349);
+    assert(!lab_retry_due(&edge, 5098));
+    assert(lab_retry_due(&edge, 5099));
+    assert(!lab_retry_due(&edge, 5100));
+    // A subsequent valid takeover after re-qualifying resets the retry budget.
+    edge.qualified_router = true;
+    assert(lab_takeover(&edge, 2, 10000));
+    assert(edge.restarts == 0 && lab_retry_due(&edge, 10000));
+    puts("PASS  bounded OMR query restart preserves successful mappings");
     unsigned withdrawal = lab_link_epoch(), snapshot = lab_generation();
     lab_invalidate();
     assert(snapshot != lab_generation() && withdrawal == lab_link_epoch());

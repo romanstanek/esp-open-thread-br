@@ -38,6 +38,15 @@ def replies(output, count):
             if int(n) < count}
 
 
+def slow_replies(output, count):
+    # Count a sequence once, using its first valid reply even if duplicated.
+    timings = {}
+    for seq, ms in re.findall(r"\bicmp_seq=(\d+)\s+hlim=\d+\s+time=([0-9.]+) ms", output):
+        if int(seq) < count:
+            timings.setdefault(int(seq), float(ms))
+    return {seq: ms for seq, ms in timings.items() if ms >= 1000}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("peer", type=ipaddress.IPv6Address)
@@ -52,7 +61,7 @@ def main():
     if interface != args.interface or not hop.startswith("fe80:"):
         parser.error("Expected a link-local gateway on the selected interface")
     # Bind probes to the test link even if a default route appears during loss.
-    cmd = ["ping6", "-n", "-B", interface, "-c", str(args.count), "-s", str(args.payload), peer]
+    cmd = ["ping6", "--apple-time", "-n", "-B", interface, "-c", str(args.count), "-s", str(args.payload), peer]
     start = time.monotonic()
     last = None
     # A pipe read only at the end would block the sender on long trials.
@@ -73,6 +82,8 @@ def main():
         output = log.read()
     received = replies(output, args.count)
     print(f"{len(received)}/{args.count} replies, missing sequence ranges {gaps(received, args.count)}")
+    late = slow_replies(output, args.count)
+    print(f"Replies taking at least one probe interval (sequence to RTT in ms): {late}")
     return 0 if len(received) == args.count else 1
 
 

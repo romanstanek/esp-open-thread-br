@@ -12,6 +12,8 @@
 #include <stdlib.h>
 #include "lwip_default_hooks.h"
 
+static uint32_t clock_ms;
+uint32_t sys_now(void) { return clock_ms; }
 static struct netif eth, ot;
 static struct netif *sent;
 static uint8_t wire[56];
@@ -307,6 +309,333 @@ static void test_onlink(void)
     puts("PASS  borrowed address preserved, DAD gates routes, link loss removes owned address");
 }
 
+struct fifo_frame {
+    struct netif *out;
+    uint16_t len;
+    uint16_t seq;
+    uint8_t ttl;
+    uint8_t type;
+    uint8_t tail;
+    ip6_addr_t dst;
+};
+
+static struct fifo_frame fifo_log[8];
+static unsigned fifo_count;
+
+static void reset_fifo_log(void)
+{
+    memset(fifo_log, 0, sizeof(fifo_log));
+    fifo_count = 0;
+}
+
+static err_t capture_fifo(struct netif *out, struct pbuf *p, const ip6_addr_t *dst)
+{
+    assert(fifo_count < sizeof(fifo_log) / sizeof(fifo_log[0]));
+    assert(p->tot_len >= 48);
+    uint8_t header[48];
+    assert(pbuf_copy_partial(p, header, sizeof(header), 0) == sizeof(header));
+    assert(!memcmp(dst->addr, header + 24, 16));
+    ip6_addr_t src_ip = {0}, dst_ip = {0};
+    memcpy(src_ip.addr, header + 8, 16);
+    memcpy(dst_ip.addr, header + 24, 16);
+    uint16_t payload_len = p->tot_len - 40;
+    struct pbuf *body = pbuf_alloc(PBUF_RAW, payload_len, PBUF_RAM);
+    assert(body);
+    assert(pbuf_copy_partial(p, body->payload, payload_len, 40) == payload_len);
+    assert(ip6_chksum_pseudo(body, 58, payload_len, &src_ip, &dst_ip) == 0);
+    pbuf_free(body);
+
+    struct fifo_frame *f = &fifo_log[fifo_count++];
+    f->out = out;
+    f->len = p->tot_len;
+    f->ttl = header[7];
+    f->type = header[40];
+    f->seq = ((uint16_t)header[46] << 8) | header[47];
+    f->tail = pbuf_get_at(p, p->tot_len - 1);
+    f->dst = *dst;
+    return ERR_OK;
+}
+
+static void inject_seq(struct netif *in, unsigned ttl, uint16_t seq,
+                       const char *src_text, const char *dst_text)
+{
+    ip6_addr_t src, dst;
+    assert(ip6addr_aton(src_text, &src) && ip6addr_aton(dst_text, &dst));
+    uint8_t packet[56] = { 0x60, 0, 0, 0, 0, 16, 58, ttl,
+                            [40] = in == &eth ? 128 : 129, [45] = 5,
+                            [46] = (uint8_t)(seq >> 8), [47] = (uint8_t)seq };
+    memcpy(packet + 8, src.addr, 16);
+    memcpy(packet + 24, dst.addr, 16);
+    memcpy(packet + 48, "lab-ping", 8);
+    struct pbuf *p = pbuf_alloc(PBUF_LINK, sizeof(packet), PBUF_RAM);
+    assert(p && pbuf_take(p, packet, sizeof(packet)) == ERR_OK);
+    assert(pbuf_remove_header(p, 40) == 0);
+    uint16_t checksum = ip6_chksum_pseudo(p, 58, 16, &src, &dst);
+    memcpy(packet + 42, &checksum, 2);
+    assert(pbuf_add_header(p, 40) == 0);
+    assert(pbuf_take(p, packet, sizeof(packet)) == ERR_OK);
+    assert(ip6_input(p, in) == ERR_OK);
+}
+
+static void inject_chained_mtu(unsigned len, uint16_t seq)
+{
+    ip6_addr_t src, dst;
+    assert(ip6addr_aton(host_text, &src) && ip6addr_aton(peer_text, &dst));
+    uint8_t packet[1281] = {0x60, [4] = (uint8_t)((len - 40) >> 8), [5] = (uint8_t)(len - 40),
+                            [6] = 58, [7] = 64, [40] = 128,
+                            [46] = (uint8_t)(seq >> 8), [47] = (uint8_t)seq,
+                            [1279] = 0xab};
+    memcpy(packet + 8, src.addr, 16);
+    memcpy(packet + 24, dst.addr, 16);
+    struct pbuf body = { .payload = packet + 40, .len = len - 40, .tot_len = len - 40 };
+    uint16_t checksum = ip6_chksum_pseudo(&body, 58, len - 40, &src, &dst);
+    memcpy(packet + 42, &checksum, 2);
+    struct pbuf *p = pbuf_alloc(PBUF_LINK, 43, PBUF_RAM);
+    struct pbuf *tail = pbuf_alloc(PBUF_RAW, len - 43, PBUF_RAM);
+    assert(p && tail);
+    pbuf_cat(p, tail);
+    assert(pbuf_take(p, packet, len) == ERR_OK);
+    assert(ip6_input(p, &eth) == ERR_OK);
+}
+
+static void test_promotion_fifo(void)
+{
+    ip6_addr_t host_addr, peer_addr, other_omr, other_lan;
+    assert(ip6addr_aton(host_text, &host_addr));
+    assert(ip6addr_aton(peer_text, &peer_addr));
+    assert(ip6addr_aton("fd42:99::cafe", &other_omr));
+    assert(ip6addr_aton("fd14:88::981", &other_lan));
+
+    eth.output_ip6 = capture_fifo;
+    ot.output_ip6 = capture_fifo;
+
+    // 1. FIFO ordering, exact capacity (4), drop-tail on overflow, stale token,
+    //    single hop decrement per packet, valid checksum, idempotent finish.
+    reset_fifo_log();
+    unsigned before = lab_hold_token();
+    lab_hold_transit();
+    const uint8_t ttls[6] = {64, 63, 2, 10, 64, 64};
+    for (unsigned i = 0; i < 6; i++)
+        inject_seq(&eth, ttls[i], (uint16_t)(i + 1), host_text, peer_text);
+    assert(fifo_count == 0);
+    lab_finish_hold(before, true);
+    lab_finish_hold(before, false);
+    assert(fifo_count == 0);
+    unsigned current_token = lab_hold_token();
+    lab_finish_hold(current_token, true);
+    assert(fifo_count == 4);
+    for (unsigned i = 0; i < 4; i++) {
+        assert(fifo_log[i].out == &ot);
+        assert(fifo_log[i].seq == i + 1);
+        assert(fifo_log[i].ttl == ttls[i] - 1);
+        assert(fifo_log[i].type == 128 && fifo_log[i].len == 56);
+        assert(ip6_addr_cmp(&fifo_log[i].dst, &peer_addr));
+    }
+    // Second finish with same token must be a no-op (no duplicates).
+    lab_finish_hold(current_token, true);
+    assert(fifo_count == 4);
+    // Subsequent packet forwards immediately once hold is finished.
+    inject_seq(&eth, 64, 7, host_text, peer_text);
+    assert(fifo_count == 5 && fifo_log[4].seq == 7 && fifo_log[4].ttl == 63);
+
+    // 2. Replies bypass the hold; invalid ttl==1 drops before queuing without consuming slots.
+    reset_fifo_log();
+    lab_hold_transit();
+    inject_seq(&eth, 1, 10, host_text, peer_text);
+    assert(fifo_count == 0);
+    inject_seq(&ot, 64, 99, peer_text, host_text);
+    assert(fifo_count == 1 && fifo_log[0].out == &eth && fifo_log[0].seq == 99 &&
+           fifo_log[0].type == 129 && fifo_log[0].ttl == 63);
+    for (uint16_t s = 11; s <= 14; s++)
+        inject_seq(&eth, 64, s, host_text, peer_text);
+    assert(fifo_count == 1);
+    lab_finish_hold(lab_hold_token(), true);
+    assert(fifo_count == 5);
+    for (unsigned i = 0; i < 4; i++)
+        assert(fifo_log[1 + i].out == &ot && fifo_log[1 + i].seq == 11 + i);
+
+    // 3. Expiry boundary (2999 ms delivers, 3000 ms drops) and uint32_t sys_now() wraparound.
+    reset_fifo_log();
+    clock_ms = 1000;
+    lab_hold_transit();
+    inject_seq(&eth, 64, 21, host_text, peer_text);
+    clock_ms += 1000;
+    inject_seq(&eth, 64, 22, host_text, peer_text);
+    clock_ms += 1999; // 2999 ms since first queued packet
+    lab_finish_hold(lab_hold_token(), true);
+    assert(fifo_count == 2 && fifo_log[0].seq == 21 && fifo_log[1].seq == 22);
+
+    reset_fifo_log();
+    lab_hold_transit();
+    inject_seq(&eth, 64, 23, host_text, peer_text);
+    clock_ms += 2999;
+    inject_seq(&eth, 64, 24, host_text, peer_text);
+    clock_ms += 1; // exactly 3000 ms since first queued packet
+    inject_seq(&eth, 64, 25, host_text, peer_text);
+    lab_finish_hold(lab_hold_token(), true);
+    assert(fifo_count == 2 && fifo_log[0].seq == 24 && fifo_log[1].seq == 25);
+
+    reset_fifo_log();
+    lab_hold_transit();
+    inject_seq(&eth, 64, 100, host_text, peer_text);
+    lab_hold_transit();
+    inject_seq(&eth, 64, 101, host_text, peer_text);
+    lab_finish_hold(lab_hold_token(), true);
+    assert(fifo_count == 1 && fifo_log[0].seq == 101);
+
+    // 32-bit wraparound across UINT32_MAX: 2500 ms delivers, 3000 ms drops.
+    reset_fifo_log();
+    clock_ms = UINT32_MAX - 1000u;
+    lab_hold_transit();
+    inject_seq(&eth, 64, 26, host_text, peer_text);
+    clock_ms += 2500u;
+    lab_finish_hold(lab_hold_token(), true);
+    assert(fifo_count == 1 && fifo_log[0].seq == 26 && fifo_log[0].ttl == 63);
+
+    reset_fifo_log();
+    clock_ms = UINT32_MAX - 500u;
+    lab_hold_transit();
+    inject_seq(&eth, 64, 27, host_text, peer_text);
+    clock_ms += 3000u;
+    lab_finish_hold(lab_hold_token(), true);
+    assert(fifo_count == 0);
+
+    // 4. Cancellation (deliver=false), disable, link loss, and router-owned target.
+    reset_fifo_log();
+    lab_hold_transit();
+    inject_seq(&eth, 64, 31, host_text, peer_text);
+    inject_seq(&eth, 64, 32, host_text, peer_text);
+    lab_finish_hold(lab_hold_token(), false);
+    assert(fifo_count == 0);
+    inject_seq(&eth, 64, 33, host_text, peer_text);
+    assert(fifo_count == 1 && fifo_log[0].seq == 33);
+
+    reset_fifo_log();
+    lab_hold_transit();
+    inject_seq(&eth, 64, 34, host_text, peer_text);
+    lab_disable();
+    lab_finish_hold(lab_hold_token(), true);
+    assert(fifo_count == 0);
+    lab_enable();
+    inject_seq(&eth, 64, 35, host_text, peer_text);
+    assert(fifo_count == 1 && fifo_log[0].seq == 35);
+
+    reset_fifo_log();
+    lab_hold_transit();
+    inject_seq(&eth, 64, 36, host_text, peer_text);
+    netif_set_link_down(&ot);
+    lab_finish_hold(lab_hold_token(), true);
+    assert(fifo_count == 0);
+    netif_set_link_up(&ot);
+
+    reset_fifo_log();
+    lab_hold_transit();
+    inject_seq(&eth, 64, 37, host_text, peer_text);
+    netif_set_link_down(&eth);
+    lab_finish_hold(lab_hold_token(), true);
+    assert(fifo_count == 0);
+    netif_set_link_up(&eth);
+
+    reset_fifo_log();
+    lab_hold_transit();
+    inject_seq(&eth, 64, 38, host_text, peer_text);
+    netif_ip6_addr_set(&ot, 1, &peer_addr);
+    netif_ip6_addr_set_state(&ot, 1, IP6_ADDR_PREFERRED);
+    lab_finish_hold(lab_hold_token(), true);
+    assert(fifo_count == 0);
+    netif_ip6_addr_set_state(&ot, 1, IP6_ADDR_INVALID);
+
+    // 5. Prefix changes (same generation OMR/LAN replacement and withdrawal) and generation change.
+    //    Old-prefix packet queued before OMR swap is dropped on release while a new-prefix packet
+    //    queued after the swap in the same hold is delivered.
+    reset_fifo_log();
+    lab_hold_transit();
+    inject_seq(&eth, 64, 51, host_text, peer_text);
+    lab_auto_routes(lab_generation(), (const uint8_t *)host_addr.addr, (const uint8_t *)other_omr.addr);
+    inject_seq(&eth, 64, 52, host_text, "fd42:99::cafe");
+    assert(fifo_count == 0);
+    lab_finish_hold(lab_hold_token(), true);
+    assert(fifo_count == 1 && fifo_log[0].seq == 52 && fifo_log[0].ttl == 63 &&
+           ip6_addr_cmp(&fifo_log[0].dst, &other_omr));
+
+    reset_fifo_log();
+    lab_auto_routes(lab_generation(), (const uint8_t *)host_addr.addr, (const uint8_t *)peer_addr.addr);
+    lab_hold_transit();
+    inject_seq(&eth, 64, 53, host_text, peer_text);
+    lab_auto_routes(lab_generation(), (const uint8_t *)other_lan.addr, (const uint8_t *)peer_addr.addr);
+    lab_finish_hold(lab_hold_token(), true);
+    assert(fifo_count == 0);
+
+    reset_fifo_log();
+    lab_auto_routes(lab_generation(), (const uint8_t *)host_addr.addr, (const uint8_t *)peer_addr.addr);
+    lab_hold_transit();
+    inject_seq(&eth, 64, 54, host_text, peer_text);
+    lab_auto_routes(lab_generation(), NULL, NULL);
+    lab_finish_hold(lab_hold_token(), true);
+    assert(fifo_count == 0);
+
+    reset_fifo_log();
+    lab_auto_routes(lab_generation(), (const uint8_t *)host_addr.addr, (const uint8_t *)peer_addr.addr);
+    lab_hold_transit();
+    inject_seq(&eth, 64, 55, host_text, peer_text);
+    lab_invalidate();
+    lab_auto_routes(lab_generation(), (const uint8_t *)host_addr.addr, (const uint8_t *)peer_addr.addr);
+    lab_finish_hold(lab_hold_token(), true);
+    assert(fifo_count == 0);
+
+    // 6. Chained 1280-byte MTU requests fill the FIFO intact; 1281-byte drops without taking a slot.
+    reset_fifo_log();
+    lab_hold_transit();
+    inject_chained_mtu(1281, 60);
+    for (uint16_t s = 61; s <= 65; s++) inject_chained_mtu(1280, s);
+    assert(fifo_count == 0);
+    lab_finish_hold(lab_hold_token(), true);
+    assert(fifo_count == 4);
+    for (unsigned i = 0; i < 4; i++) {
+        assert(fifo_log[i].out == &ot && fifo_log[i].len == 1280 &&
+               fifo_log[i].seq == 61 + i && fifo_log[i].ttl == 63 && fifo_log[i].tail == 0xab);
+    }
+
+    // 7. Multicast ND reaches receiver immediately while hold is active and does not consume slots.
+    reset_fifo_log();
+    eth.output_ip6 = capture_discovery;
+    lab_set_nd_receiver(check_nd);
+    lab_hold_transit();
+    {
+        ip6_addr_t src, dst;
+        assert(ip6addr_aton("fe80::42", &src) && ip6addr_aton("ff02::2", &dst));
+        uint8_t rs[48] = {0x60, [5] = 8, [6] = 58, [7] = 255, [40] = 133};
+        memcpy(rs + 8, src.addr, 16);
+        memcpy(rs + 24, dst.addr, 16);
+        struct pbuf body = { .payload = rs + 40, .len = 8, .tot_len = 8 };
+        uint16_t sum = ip6_chksum_pseudo(&body, 58, 8, &src, &dst);
+        memcpy(rs + 42, &sum, 2);
+        struct pbuf *p = pbuf_alloc(PBUF_LINK, sizeof(rs), PBUF_RAM);
+        assert(p && pbuf_take(p, rs, sizeof(rs)) == ERR_OK);
+        received_type = 0;
+        assert(ip6_input(p, &eth) == ERR_OK);
+        assert(received_type == 133);
+    }
+    lab_set_nd_receiver(NULL);
+    eth.output_ip6 = capture_fifo;
+    for (uint16_t s = 71; s <= 74; s++)
+        inject_seq(&eth, 64, s, host_text, peer_text);
+    lab_finish_hold(lab_hold_token(), true);
+    assert(fifo_count == 4 && fifo_log[0].seq == 71 && fifo_log[3].seq == 74);
+
+    // 8. Empty hold finish leaves normal forwarding open.
+    reset_fifo_log();
+    lab_hold_transit();
+    lab_finish_hold(lab_hold_token(), true);
+    assert(fifo_count == 0);
+    inject_seq(&eth, 64, 75, host_text, peer_text);
+    assert(fifo_count == 1 && fifo_log[0].seq == 75);
+
+    eth.output_ip6 = capture;
+    ot.output_ip6 = capture;
+    puts("PASS  promotion FIFO order, capacity, expiry, cancellation, prefix changes and MTU");
+}
+
 int main(void)
 {
     lwip_init();
@@ -383,6 +712,7 @@ int main(void)
     lab_auto_routes(lab_generation(), (const uint8_t *)host_addr.addr, (const uint8_t *)peer_addr.addr);
     round_trip();
     test_mtu();
+    test_promotion_fifo();
     unsigned stale = lab_generation();
     netif_set_link_down(&eth);
     lab_invalidate();

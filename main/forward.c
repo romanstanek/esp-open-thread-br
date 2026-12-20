@@ -6,6 +6,8 @@
 #include <string.h>
 #include <stdbool.h>
 #include "lwip/netif.h"
+#include "lwip/ip6.h"
+#include "lwip/sys.h"
 #include "lwip_default_hooks.h"
 
 #if !LWIP_IPV6_FORWARD || defined(CONFIG_OPENTHREAD_BORDER_ROUTER)
@@ -15,6 +17,64 @@
 static struct netif *lan, *mesh;
 static atomic_bool enabled;
 static atomic_uint requests, replies, denied;
+
+// Short ingress FIFO for a promoted router with no Thread neighbor yet.
+// Copy only validated requests, never pin Ethernet RX buffers. The OT
+// callback publishes a token, all packet ownership stays on the TCP/IP task.
+static atomic_uint promotion;
+static unsigned handled, queued_token, queued_session, queued;
+struct held_packet {
+    struct pbuf *packet;
+    uint32_t since;
+};
+enum { HOLD_CAPACITY = 4, HOLD_MS = 3000 };
+static struct held_packet held[HOLD_CAPACITY];
+
+static void prune_hold(unsigned token, uint32_t now)
+{
+    unsigned expired = 0;
+    while (expired < queued && (queued_token != token || queued_session != lab_generation() ||
+                                now - held[expired].since >= HOLD_MS)) {
+        pbuf_free(held[expired++].packet);
+    }
+    if (expired) {
+        atomic_fetch_add(&denied, expired);
+        queued -= expired;
+        memmove(held, held + expired, queued * sizeof(*held));
+    }
+}
+
+void lab_hold_transit(void)
+{
+    atomic_fetch_add(&promotion, 1);
+}
+
+unsigned lab_hold_token(void)
+{
+    return atomic_load(&promotion);
+}
+
+void lab_finish_hold(unsigned token, bool deliver)
+{
+    if (token != lab_hold_token() || token == handled) return;
+    handled = token;
+    unsigned count = queued;
+    struct held_packet batch[HOLD_CAPACITY];
+    memcpy(batch, held, sizeof(held));
+    memset(held, 0, sizeof(held));
+    queued = 0;
+    for (unsigned i = 0; i < count; i++) {
+        struct pbuf *p = batch[i].packet;
+        if (deliver && token == lab_hold_token() && token == queued_token && queued_session == lab_generation() &&
+            sys_now() - batch[i].since < HOLD_MS && lab_enabled()) {
+            // Re-enter the input path for fresh prefix, link and hop checks.
+            ip6_input(p, lan);
+        } else {
+            atomic_fetch_add(&denied, 1);
+            pbuf_free(p);
+        }
+    }
+}
 
 void lab_bind(struct netif *eth, struct netif *thread)
 {
@@ -103,6 +163,23 @@ int lwip_hook_ip6_input(struct pbuf *p, struct netif *in)
     // lwIP can deliver an ingress packet to another local interface. A
     // reply from this router would give the bench operator a false pass.
     if (local_destination(out, header + 24)) goto drop;
+
+    unsigned token = lab_hold_token();
+    if (to == THREAD && token != handled) {
+        uint32_t now = sys_now();
+        prune_hold(token, now);
+        if (!queued) {
+            queued_token = token;
+            queued_session = lab_generation();
+        }
+        if (queued_token != token || queued_session != lab_generation() ||
+            queued >= HOLD_CAPACITY || p->tot_len > 1280) goto drop;
+        struct pbuf *copy = pbuf_clone(PBUF_LINK, PBUF_RAM, p);
+        if (!copy) goto drop;
+        held[queued++] = (struct held_packet){copy, now};
+        pbuf_free(p);
+        return 1;
+    }
 
     atomic_fetch_add(to == THREAD ? &requests : &replies, 1);
     // lwIP owns the packet, decrements hop limit and calls output_ip6.

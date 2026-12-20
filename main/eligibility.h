@@ -47,6 +47,8 @@ struct lab_partition {
     int64_t election_until_ms;
     bool qualified_router;
     int64_t retry_until_ms;
+    int64_t next_query_ms;
+    unsigned restarts;
 };
 
 // BecomeLeader clears the router table before neighbors can reattach.
@@ -58,7 +60,9 @@ static inline bool lab_takeover(struct lab_partition *p, uint32_t id, int64_t no
     p->qualified_router = false;
     p->id = id;
     p->election_until_ms = now_ms + 5000;
-    p->retry_until_ms = now_ms + 8000;
+    p->retry_until_ms = now_ms + 5000;
+    p->next_query_ms = now_ms;
+    p->restarts = 0;
     return true;
 }
 
@@ -69,17 +73,34 @@ static inline bool lab_partition_ready(struct lab_partition *p, uint32_t id,
         if (neighbor) p->election_until_ms = 0;
         return true;
     }
-    if (!neighbor || !p->tracking || p->id != id) {
+    if (p->election_until_ms || !neighbor || !p->tracking || p->id != id) {
         *p = (struct lab_partition){.tracking = neighbor, .id = id, .since_ms = now_ms};
         return false;
     }
     return now_ms - p->since_ms >= 3000;
 }
 
-// OpenThread exposes only a whole-cache clear. Never discard a working
-// mapping, a live query, or a retry for a different network.
-static inline bool lab_election_retry(const otCacheEntryInfo *entry, const uint8_t *omr)
+// RestartAddressQueries operates on both pending lists. Ignore completed
+// entries and refuse the batch if any pending target is outside this OMR.
+enum query_action { QUERY_SKIP, QUERY_RESTART, QUERY_BLOCK };
+
+static inline enum query_action lab_election_query(const otCacheEntryInfo *entry, const uint8_t *omr)
 {
-    return entry->mState == OT_CACHE_ENTRY_STATE_RETRY_QUERY && !entry->mRampDown &&
-           entry->mTimeout && !memcmp(entry->mTarget.mFields.m8, omr, 8);
+    if (entry->mState == OT_CACHE_ENTRY_STATE_CACHED || entry->mState == OT_CACHE_ENTRY_STATE_SNOOPED)
+        return QUERY_SKIP;
+    if ((entry->mState != OT_CACHE_ENTRY_STATE_QUERY && entry->mState != OT_CACHE_ENTRY_STATE_RETRY_QUERY) ||
+        entry->mRampDown || !entry->mTimeout || memcmp(entry->mTarget.mFields.m8, omr, 8))
+        return QUERY_BLOCK;
+    return QUERY_RESTART;
+}
+
+static inline bool lab_retry_due(const struct lab_partition *p, int64_t now_ms)
+{
+    return p->restarts < 2 && now_ms >= p->next_query_ms && now_ms < p->retry_until_ms;
+}
+
+static inline void lab_retried(struct lab_partition *p, int64_t now_ms)
+{
+    p->restarts++;
+    p->next_query_ms = now_ms + 750;
 }
