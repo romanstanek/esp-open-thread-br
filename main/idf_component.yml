@@ -1,0 +1,5 @@
+dependencies:
+  idf: ">=6.2.0-beta1"
+  espressif/ethernet_init: "1.5.0"
+  espressif/w5500: "2.0.1"
+  espressif/wiznet_common: "1.1.0"

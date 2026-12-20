@@ -1,0 +1,110 @@
+# Roadmap
+
+Build a Thread border router for Ethernet-connected ESP32 devices using
+upstream OpenThread, ESP-IDF and lwIP. The network integration in this
+repository must build from source without Espressif's `libopenthread_br.a`.
+The first target is the ESP32-S3 with a W5500 Ethernet controller and an
+ESP32-H2 radio co-processor (RCP) on UART.
+
+**Milestone 1 is in progress.** The S3 is running on the
+Espressif development board. The next test is a physical round trip between
+a wired host and a separate Thread device. See the [bench results](README.md#bench-results-on-december-20-2026)
+and [test procedure](README.md#physical-ping-test).
+
+| Milestone | Status | Completion test |
+| --- | --- | --- |
+| 1. Ethernet-to-Thread ping | In progress | A separate Thread peer replies through the S3 |
+| 2. Automatic IPv6 routing | Planned | A wired host reaches a peer without a static route |
+| 3. Service discovery | Planned | Services appear, update and expire on both networks |
+| 4. Multicast and Matter | Planned | A controller commissions and controls real Thread devices |
+| 5. Recovery and endurance | Planned | The same devices recover after faults and pass a sustained test |
+| 6. Additional boards | Later | Each new hardware combination repeats the acceptance tests |
+
+## 1. Prove the packet path
+
+Keep the first experiment narrow. Use two fixed IPv6 prefixes, a manual
+host route, an isolated lab dataset and ICMPv6 echo traffic.
+
+- [x] Build the S3 image and check the build graph, linker map and ELF
+  for the expected source-built routing functions and absence of the BR archive.
+- [x] Exercise requests, replies, hop limits, policy rejection and link loss
+  in the host lwIP tests.
+- [x] Boot the S3, communicate with the H2 over Spinel, and ping the W5500
+  interface from a wired computer.
+- [x] Form the lab mesh and publish the on-mesh prefix and Ethernet return
+  route in Thread Network Data.
+- [ ] Attach an independent Thread peer. Verify its address belongs to the
+  advertised prefix and is absent from the S3's address list.
+- [ ] Send five echo requests from the wired host. Record the selected route,
+  replies, packet loss, round-trip times and both `lab stats` counter deltas.
+- [ ] Stop Thread on the peer, verify replies stop, then reattach and repeat.
+
+A reply from the independent peer plus an increase in both forwarding
+counters proves transit. Aim for five replies out of five. Report any loss.
+The link-local Ethernet ping and the simulated round trip cover only parts
+of this path.
+
+## 2. Automate IPv6 routing
+
+Connect OpenThread's [infrastructure interface](https://openthread.io/reference/group/plat-infra-if)
+to the Ethernet network interface. Use the upstream routing manager for
+prefix selection and router advertisements. Handle neighbor discovery,
+route lifetimes, Ethernet link changes and competing routers. Replace the
+fixed echo filter with explicit forwarding rules for the traffic under test.
+
+**Pass when** a wired host learns the Thread route automatically, traffic
+works in both directions, and a cable disconnect and reconnect withdraws
+and restores reachability without leaving a stale route. Test hop limits,
+MTU handling and link-local traffic isolation.
+
+## 3. Make services discoverable
+
+Connect the Thread Service Registration Protocol (SRP) server and advertising
+proxy to Ethernet mDNS. Add DNS-SD discovery in the reverse direction,
+upstream DNS resolution and MeshCoP advertisements for commissioning.
+
+**Pass when** a LAN client can browse and resolve a Thread service, a Thread
+client can find a LAN service, and renames, lease expiry and reconnection
+remove stale records without duplicating advertisements.
+
+## 4. Validate multicast and Matter
+
+Implement listener tracking and scoped multicast forwarding. Test joins,
+leaves and duplicate suppression before enabling Matter group traffic.
+Exercise commissioning, discovery, commands and subscriptions with a real
+Matter controller, one always-on Thread device and one sleepy device.
+
+**Pass when** both devices can be commissioned, controlled individually
+and reached after reconnecting. Verify group commands reach the intended
+subscribers and link-local multicast stays on its own link.
+
+## 5. Qualify recovery and endurance
+
+Protect the stored dataset across upgrades and restarts. Exercise cold
+power-up, delayed Ethernet, cable loss, H2 reset and interrupted UART
+communication. Track free heap, stack headroom, message buffers, child
+capacity, packet loss and reset reasons.
+
+**Pass when** the original mesh and Matter devices recover without manual
+repair or re-pairing. Run a 48-hour mixed-traffic soak followed by a
+seven-day endurance run. Publish hardware, firmware revisions, test loads,
+observed failures and recovery times. Verify rollback before considering
+deployment.
+
+## 6. Expand hardware coverage
+
+Retain the Espressif S3/H2 board as the reference. First qualify the
+Waveshare S3/H2 Ethernet board with its own pin and flash settings. Then
+evaluate USB Spinel radios such as the ZBT-2, the MP10 and native-radio
+ESP32-S31 hardware independently. Keep NAT64, Wi-Fi backbone support and
+a management UI separate from the initial Ethernet milestones.
+
+## Evidence for every milestone
+
+- Run [host tests](tools/test.sh) and [firmware verification](tools/verify.py)
+  for each candidate. Record the ESP-IDF, OpenThread, lwIP, Ethernet driver
+  and RCP versions with the exact application digest.
+- Distinguish simulated tests from physical tests. Retest the packet path
+  after changing SDK, hardware or transport.
+- Use spare hardware and attended USB flashing. Keep datasets, keys,
+  packet captures, device backups and raw console logs out of public reports.

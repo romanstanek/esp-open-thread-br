@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 3.22)
+include($ENV{IDF_PATH}/tools/cmake/project.cmake)
+set(COMPONENTS main)
+set(PROJECT_VER "0.1.0-lab")
+project(open_br_ping)
+if(NOT IDF_TARGET STREQUAL "esp32s3" OR CONFIG_OPENTHREAD_BORDER_ROUTER)
+    message(FATAL_ERROR "Requires ESP32-S3 with the ESP-IDF BR component disabled")
+endif()

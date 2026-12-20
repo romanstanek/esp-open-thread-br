@@ -1,0 +1,30 @@
+diff --git a/components/openthread/src/esp_openthread.cpp b/components/openthread/src/esp_openthread.cpp
+index 718c0f90..78598ab5 100644
+--- a/components/openthread/src/esp_openthread.cpp
++++ b/components/openthread/src/esp_openthread.cpp
+@@ -108,3 +108,4 @@ esp_err_t esp_openthread_auto_start(otOperationalDatasetTlvs *datasetTlvs)
+ #if CONFIG_OPENTHREAD_FTD
+-        otDatasetCreateNewNetwork(instance, &dataset);
++        ESP_RETURN_ON_FALSE(otDatasetCreateNewNetwork(instance, &dataset) == OT_ERROR_NONE, ESP_FAIL, OT_PLAT_LOG_TAG,
++                            "Failed to create OpenThread dataset");
+ #else
+diff --git a/components/openthread/src/port/esp_openthread_radio_spinel.cpp b/components/openthread/src/port/esp_openthread_radio_spinel.cpp
+index 11bfdb28..4ac0c465 100644
+--- a/components/openthread/src/port/esp_openthread_radio_spinel.cpp
++++ b/components/openthread/src/port/esp_openthread_radio_spinel.cpp
+@@ -255,3 +255,6 @@ void esp_openthread_rcp_send_command(const char *input)
+ {
+-    s_radio.Set(SPINEL_PROP_VENDOR_ESP_SET_CONSOLE_CMD, SPINEL_DATATYPE_DATA_WLEN_S, input, strlen(input));
++    otError error = s_radio.Set(SPINEL_PROP_VENDOR_ESP_SET_CONSOLE_CMD, SPINEL_DATATYPE_DATA_WLEN_S, input, strlen(input));
++    if (error != OT_ERROR_NONE) {
++        ESP_LOGW(OT_PLAT_LOG_TAG, "Failed to send RCP console command: %s", otThreadErrorToString(error));
++    }
+ }
+@@ -554,3 +557,6 @@ void otPlatRadioSetRxOnWhenIdle(otInstance *aInstance, bool aEnable)
+ {
+-    s_radio.SetRxOnWhenIdle(aEnable);
++    otError error = s_radio.SetRxOnWhenIdle(aEnable);
++    if (error != OT_ERROR_NONE) {
++        ESP_LOGW(OT_PLAT_LOG_TAG, "Failed to set RCP receive-on-idle: %s", otThreadErrorToString(error));
++    }
+ }
