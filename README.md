@@ -9,17 +9,134 @@ with a W5500 Ethernet controller and an ESP32-H2 running UART Spinel.
 **Automatic IPv6 routing is experimental.** Run [the automatic route test](#automatic-route-test)
 on an isolated link. The manual baseline is still available after a reboot.
 
-**Milestone 1 is awaiting a physical peer ping.** The host tests exercise
-both forwarding directions with a simulated peer. The remaining test is
-an IPv6 echo round trip from a wired computer to a separate Thread device.
-
-The [roadmap](ROADMAP.md) covers the next hardware test, automatic IPv6
-routing, service discovery, Matter and recovery testing.
+**Physical forwarding verified.** A Mac mini learned a Thread route over
+Ethernet and reached an independent ESP32-C6 through the S3/H2. Recovery
+after cycling the C6 interface passed [direct Thread and wired retests](#c6-interface-recovery)
+with patched peer firmware.
+See the [roadmap](ROADMAP.md) for remaining tests.
 
 ## Bench results on December 20, 2026
 
-These results and hashes describe the original bench image. The revised
-firmware still needs a physical test.
+### Automatic routing over direct Ethernet
+
+The Mac mini used Wi-Fi for its default route and a direct 100 Mbps Ethernet
+link to the W5500. Before `lab auto`, Ethernet had only a link-local IPv6
+address. macOS subsequently configured an address in
+`fdbf:62eb:40e8:8060::/64` and learned `fddf:e554:be7d:1::/64` via the
+S3's link-local gateway on `en0`. No static address or route was added.
+The C6's target address was absent from the S3 address list. The firmware
+was the same verified `b1b8170` image described below, application SHA-256
+`0ce20b1e3f0015b2f6cdc8d61e5a720dbb8e8d7ee04d3d1abb0b986e609764d5`.
+
+| Mac to C6 test | Replies | Mean RTT | Request / reply counter changes |
+| --- | --- | --- | --- |
+| Initial automatic route | 5/5 | 49.642 ms | +5 / +5 |
+| C6 Thread and interface down | 0/3 | — | +3 / +0 |
+| After C6 interface restart and reattachment | 0/5 | — | +5 / +0 |
+| After first routing manager restart | 5/5 | 37.969 ms | +5 / +5 |
+| After a second C6 interface cycle, across three batches | 0/13 | — | +13 / +0 |
+| After second routing manager restart | 3/3 | 37.329 ms | +3 / +3 |
+| C6 Thread stopped, interface up | 0/3 | — | +3 / +0 |
+| C6 Thread restarted, interface stayed up | 5/5 | 50.289 ms | +5 / +5 |
+| 1,280-byte IPv6 packets (1,232-byte ping payload) | 3/3 | 435.690 ms | +3 / +3 |
+
+Successful replies arrived with hop limit 254. Final counters were 45
+requests, 21 replies and zero policy denials. With the C6 interface cycled,
+the C6 reattached and retained its preferred address, but forwarded replies
+did not resume during the probes. Direct C6-to-router pings still worked
+during the second failure. Restarting the routing manager restored transit
+both times. The Thread-only test below isolated a peer-side failure.
+
+Each `lab stop` withdrew the Thread route and deprecated the Mac's Ethernet
+address. The W5500 driver reported multicast filter removal errors during
+shutdown. The Mac still removed the route. The C6 dataset was restored
+and verified, and both devices were left with Thread disabled.
+
+### C6 interface recovery
+
+With Ethernet advertisements off, the S3 published a temporary on-mesh
+prefix using `ot prefix add fd71:abcd:1::/64 paos` and `ot netdata register`.
+The S3 pinged the C6's preferred SLAAC address directly over Thread.
+The initial result was 3/3. Both repetitions of the following test failed
+and recovered without restarting the S3 or changing the prefix.
+
+1. On the C6, run `ot thread stop`, `ot ifconfig down`, `ot ifconfig up`
+   and `ot thread start`. Wait for attachment.
+2. Compare `ot ipaddr -v` (OpenThread) with `ot ip print` (lwIP). OpenThread
+   retained the valid, preferred address. The lwIP `ot` interface lacked it.
+   The S3 received 0/3 replies in each cycle. In the first cycle, the C6's
+   current router locator answered 3/3 while the SLAAC address still failed.
+3. On this ESP CLI build, run `ot ip add ot <address>` only for the missing
+   preferred address. Verify it with `ot ip print`. The same SLAAC target
+   answered 3/3 immediately after each repair.
+
+On the C6 build (ESP-IDF `9a97f6c5`, OpenThread `8a6c3d6`),
+`esp_netif_down` clears lwIP's IPv6 slots. OpenThread keeps its SLAAC
+address even while down. The ESP-IDF OpenThread glue mirrors address
+changes but does not replay retained addresses on interface up. Ordinary
+echo requests depend on lwIP, while OpenThread handles locator echoes.
+
+**Patched peer.** Apply [the C6 patch](tools/c6-slaac.patch) with
+`git apply /path/to/c6-slaac.patch` from the ESP-IDF 6.1
+`examples/openthread/ot_cli` project root with platform netif enabled.
+The bench used the existing C6 CLI project with the ESP CLI extension.
+The patch registers a state callback after IDF's callback so the normal
+interface-up event precedes the replay of valid SLAAC addresses. It copies
+the preferred flag and leaves other address types to the standard glue.
+Queue failures are logged and have no automatic retry.
+
+The application-only update (`lab-c6-slaac-2`, image SHA-256
+`4c525ce978e8361af912f9a655137ab22a2a9f7960fb2cec9d70fbea6b66a96c`)
+passed flash readback. The S3 received 3/3 replies before cycling and
+3/3 after each of three cycles. Both stacks showed the same preferred
+address each time without manual repair. After prefix withdrawal a fourth
+cycle preserved the address as deprecated in both stacks.
+
+### Ethernet retest with the patched C6
+
+An isolated switch VLAN connected the Mac mini, Espressif S3/H2 and
+Waveshare board. Wi-Fi carried the Mac's default route. An Ethernet
+prefix was already present before `lab auto`. The S3 selected it, and
+macOS deprecated the S3's alternative prefix. The Mac learned the Thread
+/64 via the Espressif S3's link-local gateway. This run tested that path
+only. It did not establish failover between border routers.
+
+| Mac to C6 over Ethernet and Thread | Replies | Mean RTT |
+| --- | --- | --- |
+| Initial probe | 3/3 | 52.349 ms |
+| Baseline before cycling | 5/5 | 44.583 ms |
+| After C6 interface cycle 1 | 5/5 | 46.060 ms |
+| After C6 interface cycle 2 | 5/5 | 45.766 ms |
+| After C6 interface cycle 3 | 5/5 | 47.796 ms |
+| 1,280-byte IPv6 packets after cycle 3 | 3/3 | 461.115 ms |
+
+After each reattachment the C6 was a child with the same preferred
+address in both stacks. No manual address repair or routing manager
+restart was needed. The S3 counted 26 additional requests and 26 replies
+with no new denials. The Mac removed the Thread route after `lab stop`.
+The W5500 multicast filter removal error recurred. The original C6
+dataset was restored and verified, and Thread was disabled on the
+Espressif S3 and C6.
+
+### Automatic-capable firmware, manual mode
+
+The spare ESP32-S3 booted the 950,864-byte application from commit
+`b1b8170`. Flash verification passed and the boot ELF prefix `f3774130c`
+matched the build. The W5500 negotiated 100 Mbps full duplex. The Mac
+received 5/5 link-local replies with a mean RTT of 2.247 ms.
+
+Before Thread started, `lab auto` returned `InvalidState`. The saved lab
+mesh then reached leader on channel 20 and `lab publish` succeeded without
+a reboot. A separate ESP32-C6 joined as a child, became a router and
+learned both prefixes. The C6 received 3/3 replies from the S3/H2, and the
+S3/H2 received 5/5 replies from the C6 with a mean RTT of 34.8 ms.
+Both forwarding counters stayed at zero, as expected for endpoint pings.
+
+Stopping Thread disabled forwarding. A software reset returned the
+routing manager to `uninitialized`. The C6's original dataset was restored
+and verified before the direct Ethernet test.
+
+### Original manual-only firmware
 
 The spare 8 MB Espressif board booted `open_br_ping` version `0.1.0-lab`
 at offset `0x20000`. The boot log's ELF digest prefix `88150c09d`
@@ -36,9 +153,17 @@ SHA-256 `bcc24fe9e543ad92342f822b8eee63e5b8974a29af256f59bbcbcd717fd1d71e`.
 | Thread Network Data | `fd5a:33b4:1701:2::/64` on-mesh and `fd5a:33b4:1701:1::/64` external |
 | Transit | Awaiting independent peer. Baseline counters were zero in both directions. |
 
-Reopening the console without toggling DTR/RTS preserved leadership,
-the private dataset and `lab enabled=1`. A USB reset requires restarting
-Thread and publishing again. Keep dataset exports and flash backups private.
+A second run on the original image recovered the saved channel 20 mesh
+after a USB reset. The H2 responded, the router regained leadership, and
+`lab publish` restored both prefixes. The Mac received 5/5 link-local
+replies with a 1.930 ms mean RTT. The neighbor and child tables were empty
+and both transit counters remained zero. This was a gateway test only.
+
+On this Mac, opening the console with pySerial triggered
+`USB_UART_CHIP_RESET` even with DTR and RTS set to false. Reopening the
+raw serial device without modem-control calls and with HUPCL cleared
+preserved leadership and `lab enabled=1`. After a reset, restart Thread
+and publish again. Keep dataset exports and flash backups private.
 
 ## Board profiles
 

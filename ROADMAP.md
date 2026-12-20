@@ -8,15 +8,14 @@ model. Board profiles select the host and wiring. The first transport uses
 a W5500 and a UART Spinel radio co-processor (RCP). The ESP32-S3 and
 ESP32-H2 are the reference pairing. Qualify each combination separately.
 
-**Milestone 1 is in progress.** The S3 is running on the
-Espressif development board. The next test is a physical round trip between
-a wired host and a separate Thread device. See the [bench results](README.md#bench-results-on-december-20-2026)
-and [test procedure](README.md#physical-ping-test).
+**Milestone 1 passed on the S3/H2 reference bench.** The Mac learned
+the route automatically and reached the C6. See the [physical results](README.md#automatic-routing-over-direct-ethernet)
+and [test procedure](README.md#automatic-route-test).
 
 | Milestone | Status | Completion test |
 | --- | --- | --- |
-| 1. Ethernet-to-Thread ping | In progress | A separate Thread peer replies through the router |
-| 2. Automatic IPv6 routing | Built, awaiting bench test | A wired host reaches a peer without a static route |
+| 1. Ethernet-to-Thread ping | Passed on S3/H2 | A separate Thread peer replies through the router |
+| 2. Automatic IPv6 routing | Peer recovery passed, cable recovery open | A wired host reaches a peer without a static route |
 | 3. Service discovery | Planned | Services appear, update and expire on both networks |
 | 4. Multicast and Matter | Planned | A controller commissions and controls real Thread devices |
 | 5. Recovery and endurance | Planned | The same devices recover after faults and pass a sustained test |
@@ -24,8 +23,8 @@ and [test procedure](README.md#physical-ping-test).
 
 ## 1. Prove the packet path
 
-Keep the first experiment narrow. Use two fixed IPv6 prefixes, a manual
-host route, an isolated lab dataset and ICMPv6 echo traffic.
+The physical test used an isolated lab dataset and ICMPv6 echo traffic.
+Automatic route discovery replaced the planned manual host route.
 
 - [x] Build the S3 image and check the build graph, linker map and ELF
   for the expected source-built routing functions and absence of the BR archive.
@@ -35,11 +34,11 @@ host route, an isolated lab dataset and ICMPv6 echo traffic.
   interface from a wired computer.
 - [x] Form the lab mesh and publish the on-mesh prefix and Ethernet return
   route in Thread Network Data.
-- [ ] Attach an independent Thread peer. Verify its address belongs to the
+- [x] Attach an independent Thread peer. Verify its address belongs to the
   advertised prefix and is absent from the S3's address list.
-- [ ] Send five echo requests from the wired host. Record the selected route,
+- [x] Send five echo requests from the wired host. Record the selected route,
   replies, packet loss, round-trip times and both `lab stats` counter deltas.
-- [ ] Stop Thread on the peer, verify replies stop, then reattach and repeat.
+- [x] Stop Thread on the peer, verify replies stop, then reattach and repeat.
 
 A reply from the independent peer plus an increase in both forwarding
 counters proves transit. Aim for five replies out of five. Report any loss.
@@ -55,9 +54,14 @@ The verifier checks the ELF for the manager and platform hooks and rejects
 the vendor archive. The data path follows one favored Ethernet /64 and one
 favored Thread OMR /64 and retains the ICMPv6 echo restriction.
 
-Next, capture a physical router advertisement and verify host route learning,
-withdrawal and recovery. Test competing Ethernet routers and prefix expiry
-on the bench, then extend the policy to additional traffic classes.
+The [C6 interface test](README.md#c6-interface-recovery) reproduced the
+failure twice over Thread alone. Restoring the missing lwIP address on
+the peer restored replies. The patched C6 passed three direct Thread
+recovery cycles and [three wired cycles](README.md#ethernet-retest-with-the-patched-c6)
+without manual repair or a routing manager restart. Test Ethernet cable loss and
+reconnection, investigate W5500 multicast filter removal errors, capture
+router advertisements and test competing routers and prefix expiry.
+Use the isolated switch VLAN for repeat runs.
 
 **Pass when** a wired host learns the Thread route automatically, traffic
 works in both directions, and a cable disconnect and reconnect withdraws
