@@ -73,8 +73,10 @@ held back advertisements. [Physical leader power loss](README.md#physical-leader
 also recovered without intervention, with 10 missed probes at failover
 and 16 at election. The [reverse trial](README.md#reverse-physical-power-loss)
 lost 20 consecutive probes at failover and 17 at election, plus one
-isolated miss. Investigate why the Mac temporarily returns to the dead
-gateway in both directions. Test splits where both partitions have
+isolated miss. [Bounded election recovery](README.md#leader-election-with-a-bounded-retry)
+kept the Mac on the survivor during both reset trials. Investigate the
+remaining four missed probes during peer reattachment and repeat both
+physical power tests. Test splits where both partitions have
 neighbors and independent automatic prefixes over
 the full deprecation period.
 A host retaining an old Ethernet source address can still lose reachability.

@@ -225,13 +225,24 @@ static bool same_active_dataset(otInstance *ot, const otOperationalDatasetTlvs *
 void infra_thread_changed(otChangedFlags flags, void *context)
 {
     otInstance *ot = context;
-    if (armed && (flags & OT_CHANGED_THREAD_PARTITION_ID)) {
-        partition.tracking = false;
-        lab_invalidate();
-    }
     if (armed && (flags & OT_CHANGED_ACTIVE_DATASET) && same_active_dataset(ot, &active))
         flags &= ~OT_CHANGED_ACTIVE_DATASET;
-    switch (lab_transition(flags, otThreadGetDeviceRole(ot), armed)) {
+    otDeviceRole role = otThreadGetDeviceRole(ot);
+    enum lab_action action = lab_transition(flags, role, armed);
+    if (armed && (flags & OT_CHANGED_THREAD_PARTITION_ID)) {
+        if (action == LAB_RESUME && role == OT_DEVICE_ROLE_LEADER &&
+            otBorderRoutingGetState(ot) == OT_BORDER_ROUTING_STATE_RUNNING &&
+            !atomic_load(&link_lost) && eligible(ot) &&
+            !memcmp(&bound, otThreadGetExtendedPanId(ot), sizeof(bound)) &&
+            same_active_dataset(ot, &active) &&
+            lab_takeover(&partition, otThreadGetPartitionId(ot), esp_timer_get_time() / 1000)) {
+            puts("Leader promotion: retaining active routing during neighbor recovery");
+            return;
+        }
+        partition = (struct lab_partition){0};
+        lab_invalidate();
+    }
+    switch (action) {
     case LAB_KEEP:
         return;
     case LAB_RESUME:
@@ -251,9 +262,31 @@ void infra_thread_changed(otChangedFlags flags, void *context)
     case LAB_PAUSE:
         break;
     }
-    partition.tracking = false;
+    partition = (struct lab_partition){0};
     lab_disable();
     lab_invalidate();
+}
+
+// BecomeLeader clears EID mappings. An address query sent before the
+// peer reattaches can time out and enter a 15-second negative cache.
+// Permit the next packet to retry once, only after neighbors return.
+static void retry_after_election(otInstance *ot, const otIp6Prefix *omr)
+{
+    if (esp_timer_get_time() / 1000 >= partition.retry_until_ms ||
+        otThreadGetDeviceRole(ot) != OT_DEVICE_ROLE_LEADER || !has_neighbor(ot)) return;
+    otCacheEntryIterator it = {0};
+    otCacheEntryInfo entry;
+    unsigned count = 0;
+    otError err;
+    while ((err = otThreadGetNextCacheEntry(ot, &entry, &it)) == OT_ERROR_NONE) {
+        if (!lab_election_retry(&entry, omr->mPrefix.mFields.m8)) return;
+        count++;
+    }
+    if (err == OT_ERROR_NOT_FOUND && count) {
+        partition.retry_until_ms = 0;
+        otThreadClearEidCache(ot);
+        printf("Election: released %u timed-out OMR queries for retry\n", count);
+    }
 }
 
 static void worker(void *arg)
@@ -277,13 +310,16 @@ static void worker(void *arg)
             continue;
         }
         if (atomic_exchange(&link_lost, false)) {
+            partition = (struct lab_partition){0};
             current = (struct snapshot){0};
             otPlatInfraIfStateChanged(ot, index_lan, false);
             next = (struct snapshot){0};
         }
         bool candidate = armed && lab_enabled() && eligible(ot);
-        bool ready = lab_partition_ready(&partition, otThreadGetPartitionId(ot),
-                                         candidate && has_neighbor(ot), esp_timer_get_time() / 1000);
+        if (!candidate) partition = (struct lab_partition){0};
+        bool ready = candidate && lab_partition_ready(&partition, otThreadGetPartitionId(ot),
+                                                      has_neighbor(ot), esp_timer_get_time() / 1000);
+        partition.qualified_router = ready && next.up && otThreadGetDeviceRole(ot) == OT_DEVICE_ROLE_ROUTER;
         if (!ready) {
             if (otBorderRoutingGetState(ot) != OT_BORDER_ROUTING_STATE_DISABLED) {
                 lab_invalidate();
@@ -307,6 +343,7 @@ static void worker(void *arg)
             routes.valid = routes.link_valid &&
                 otBorderRoutingGetFavoredOmrPrefix(ot, &routes.omr, &pref) == OT_ERROR_NONE &&
                 routes.omr.mLength == 64;
+            if (routes.valid && partition.retry_until_ms) retry_after_election(ot, &routes.omr);
         }
         esp_openthread_lock_release();
         free(msg);
@@ -331,7 +368,7 @@ otError infra_start(bool (*start_ethernet)(void))
     if (!start_ethernet()) return OT_ERROR_INVALID_STATE;
     esp_openthread_lock_acquire(portMAX_DELAY);
     armed = false;
-    partition.tracking = false;
+    partition = (struct lab_partition){0};
     if (otBorderRoutingGetState(ot) == OT_BORDER_ROUTING_STATE_UNINITIALIZED) {
         // lwIP assigns the actual index during driver start, after infra_bind.
         index_lan = netif_get_index(lan);
@@ -381,7 +418,7 @@ void infra_stop(void)
     esp_openthread_lock_acquire(portMAX_DELAY);
     armed = false;
     memset(&active, 0, sizeof(active));
-    partition.tracking = false;
+    partition = (struct lab_partition){0};
     lab_disable();
     lab_invalidate();
     otInstance *ot = esp_openthread_get_instance();

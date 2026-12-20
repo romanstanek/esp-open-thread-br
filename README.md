@@ -146,6 +146,37 @@ restoring the shared OMR and high route preference moved the Mac back to
 Waveshare. Probes 420–421 were lost, then 5/5 full-size probes succeeded.
 Both routers saw each other as peers and published the same OMR.
 
+#### Leader election with a bounded retry
+
+The follow-up used S3 resets with the shared OMR, one probe per second
+and a C6 initially operating as a router. An established router promoted
+directly to leader on the same dataset keeps its running routing manager
+for up to five seconds while neighbors return. A new isolated leader
+still has to qualify. Holding the manager alone kept the Mac on Waveshare
+but lost 19 consecutive probes during election.
+
+OpenThread clears address mappings on leader promotion. An unanswered
+query can wait 15 seconds before retry. For eight seconds after promotion,
+once a neighbor is present, the firmware permits one early retry by
+clearing the EID cache only if every entry is a timed-out query for the
+current OMR. Live queries and usable mappings prevent this operation.
+
+| Reset leader | Initial missed sequences | Election misses | Post-election 1,280-byte replies |
+| --- | --- | --- | --- |
+| Espressif | 31–60 | 160–163 | 3/3 |
+| Waveshare | 31–60 | 157–160 | 5/5 |
+
+Neither trial showed a gateway switch back to the idle host during
+election. Espressif logged both the promotion and retry when it took
+over. The C6 reattached as a child in each trial. Four probes were
+still lost in each election. These are single trials per direction.
+Physical power loss on these images and uninterrupted recovery remain
+unverified. Application SHA-256 digests were
+`d35e9ed60061c3118f0c5cfbe3892e3fca895932ff7677f3e5c716de731e2dd4`
+(Espressif) and
+`df2117a4f0e05185fd56a3ce630c74867b930e7b4d592b8f721cfa51190f1f27`
+(Waveshare).
+
 #### Earlier leader loss and recovery
 
 With the controlled-withdrawal images above, removing power from the

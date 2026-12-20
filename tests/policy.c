@@ -51,6 +51,34 @@ int main(void)
     assert(!lab_partition_ready(&partition, 2, false, 12000));
     assert(!lab_partition_ready(&partition, 2, true, 15000));
     assert(lab_partition_ready(&partition, 2, true, 18000));
+    assert(!lab_takeover(&partition, 3, 18001));
+    partition.qualified_router = true;
+    assert(!lab_takeover(&partition, 2, 18001));
+    assert(lab_takeover(&partition, 3, 18001));
+    struct lab_partition isolated = partition;
+    assert(!lab_takeover(&isolated, 4, 18100));
+    assert(lab_partition_ready(&isolated, 3, false, 23000));
+    assert(!lab_partition_ready(&isolated, 3, false, 23001));
+    assert(!lab_partition_ready(&isolated, 3, true, 23002));
+    assert(lab_partition_ready(&partition, 3, false, 18002));
+    assert(lab_partition_ready(&partition, 3, true, 19000));
+    assert(!lab_partition_ready(&partition, 3, false, 19001));
+    puts("PASS  bounded leader promotion, neighbor recovery and isolation timeout");
+    otCacheEntryInfo entry = {.mState = OT_CACHE_ENTRY_STATE_RETRY_QUERY, .mTimeout = 15};
+    memcpy(entry.mTarget.mFields.m8, prefix, 8);
+    assert(lab_election_retry(&entry, prefix));
+    entry.mTimeout = 0;
+    assert(!lab_election_retry(&entry, prefix));
+    entry.mTimeout = 15;
+    entry.mRampDown = true;
+    assert(!lab_election_retry(&entry, prefix));
+    entry.mRampDown = false;
+    assert(!lab_election_retry(&entry, b));
+    for (int i = 0; i < OT_CACHE_ENTRY_STATE_RETRY_QUERY; i++) {
+        entry.mState = i;
+        assert(!lab_election_retry(&entry, prefix));
+    }
+    puts("PASS  election retry excludes active, expired, ramp-down and unrelated entries");
     unsigned withdrawal = lab_link_epoch(), snapshot = lab_generation();
     lab_invalidate();
     assert(snapshot != lab_generation() && withdrawal == lab_link_epoch());

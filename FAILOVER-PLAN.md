@@ -103,3 +103,27 @@ Record the selected next hop and the idle board's denied counter before
 intervening. If the route remains stuck, report how long it was observed
 and when any intervention occurred. Do not count assisted recovery as an
 unattended pass. For each run record which node actually becomes leader.
+
+### Isolate leader election from initial gateway loss
+
+Start two routers on the same OMR and confirm the peer is a Thread router.
+Check both publishers and record the selected Ethernet gateway. Reset the
+selected leader and leave it idle. Record the first loss separately from
+the later partition change. Track gateway, role, route readiness, echo
+counters and peer replies through the election. Check whether the peer
+reattaches as a child. Keep the same destination and source selection.
+A stable gateway alone does not show continuous forwarding.
+
+For an established router promoted directly to leader, verify that:
+
+- Losing neighbors for less than five seconds during promotion does not
+  restart the routing manager. A lone fresh leader must still stay silent.
+- With no neighbors after the grace period, the manager withdraws. A
+  second partition change, detach, link loss or changed identity must
+  not extend the grace period.
+- A retry is allowed at most once in the first eight seconds after
+  promotion and only for a nonempty cache consisting entirely of timed-out
+  queries for the current OMR. Cached, snooped, live or unrelated entries
+  must prevent a whole-cache clear. Record the retry diagnostic.
+- Record every missed sequence. Repeat in both directions and with real
+  power removal before declaring the election interruption eliminated.
