@@ -230,6 +230,28 @@ class VerifyBoardTests(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, proc.stderr)
             self.assertIn('PASS  "esp32s3"', proc.stdout)
 
+    def test_offline_status_match(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            build, _ = self.build_fixture(tmp)
+            digest = hashlib.sha256((build / "open_br_ping.elf").read_bytes()).hexdigest()
+            identity = f"app_elf_sha256={digest}\r\n"
+            host = "host=esp32s3 uart=1 rx=17 tx=18 baud=460800 role=router channel=20 rcp=lab radio\r\n"
+            log = Path(tmp) / "status.log"
+            log.write_text((identity + "unrelated private line\n" + host) * 2)
+            result = subprocess.run([sys.executable, str(ROOT / "tools/verify.py"), str(build),
+                                     "--status-log", str(log)], capture_output=True, text=True, check=True)
+            self.assertIn("2 lab status record(s)", result.stdout)
+            self.assertNotIn("private", result.stdout + result.stderr)
+            for extra in [identity, host, identity + host.replace("17", "10"),
+                          identity + host.replace("esp32s3", "esp32c3"),
+                          identity.replace(digest, "0" * 64) + host]:
+                log.write_text(identity + host + extra)
+                with self.assertRaises(SystemExit):
+                    verify_mod.verify_status(log, verify_mod.read_flags(build), digest)
+            log.write_text("no records")
+            with self.assertRaises(SystemExit):
+                verify_mod.verify_status(log, verify_mod.read_flags(build), digest)
+
     def test_missing_and_invalid_lab_board_rejected(self):
         self.assert_fail("Missing or unknown LAB_BOARD", drop_cache=("LAB_BOARD",))
         for bad in ("", "S3", "../s3", "boards/s3", "s3.defaults", "bad board"):

@@ -1,9 +1,9 @@
 """Check the resolved host firmware against its board profile."""
+import argparse
 import hashlib
 import json
 import re
 import subprocess
-import sys
 from pathlib import Path
 
 from ota_layout import LayoutError, check, check_flash_plan, parse
@@ -42,7 +42,32 @@ def verify_app_image(build, flags):
     return digest.hex()
 
 
-def verify(build):
+def verify_status(path, flags, digest):
+    """Match every raw lab status pair without echoing serial log contents."""
+    expected = (flags["IDF_TARGET"].strip('"'), flags["LAB_RCP_UART"], flags["LAB_RCP_RX"],
+                flags["LAB_RCP_TX"], flags["LAB_RCP_BAUD"])
+    pending = False
+    pairs = 0
+    with path.open(errors="replace") as log:
+        for number, line in enumerate(log, 1):
+            line = line.strip()
+            if line.startswith("app_elf_sha256="):
+                if pending or line != f"app_elf_sha256={digest}":
+                    raise SystemExit(f"Unexpected or unpaired ELF digest at status line {number}")
+                pending = True
+            elif line.startswith("host="):
+                match = re.fullmatch(r"host=(\S+) uart=(\d+) rx=(\d+) tx=(\d+) baud=(\d+) "
+                                     r"role=\S+ channel=\d+ rcp=.+", line)
+                if not pending or not match or match.groups() != expected:
+                    raise SystemExit(f"Missing digest or mismatched UART/host at status line {number}")
+                pending = False
+                pairs += 1
+    if pending or not pairs:
+        raise SystemExit("Incomplete lab status capture")
+    return pairs
+
+
+def verify(build, status_log=None):
     cache = dict(re.findall(r"^(\w+):\w+=(.*)$", (build / "CMakeCache.txt").read_text(), re.M))
     board = cache.get("LAB_BOARD")
     if not re.fullmatch(r"[a-z0-9_-]+", board or ""):
@@ -136,6 +161,9 @@ def verify(build):
         raise SystemExit("Unexpected ESP BR entry point")
     layout, usage = verify_layout(build, cache, flags, names)
     elf_digest = verify_app_image(build, flags)
+    if status_log is not None:
+        pairs = verify_status(status_log, flags, elf_digest)
+        print(f"PASS  {pairs} lab status record(s) match the verified ELF, target and UART settings")
     print(f"board={board} app_elf_sha256={elf_digest}")
     print(f"PASS  {flags['IDF_TARGET']} + UART Spinel + W5500, no libopenthread_br.a, OT routing manager and lwIP hooks linked")
     print(f"PASS  {layout} layout, {usage}")
@@ -201,4 +229,11 @@ def verify_layout(build, cache, flags, names):
 
 
 if __name__ == "__main__":
-    verify(Path(sys.argv[1] if len(sys.argv) > 1 else "build-s3"))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("build", type=Path, nargs="?", default=Path("build-s3"))
+    parser.add_argument("--status-log", type=Path, help="check saved raw lab status output offline")
+    args = parser.parse_args()
+    try:
+        verify(args.build, args.status_log)
+    except (OSError, subprocess.CalledProcessError, ValueError, KeyError) as error:
+        parser.error(str(error))

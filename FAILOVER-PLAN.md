@@ -63,6 +63,20 @@ image before depending on live dataset changes.
 
 ## 3. Qualify two copies of the firmware
 
+Keep a separate raw `lab status` log per board and build. After saving
+the logs, verify the application ELF digest, target and UART wiring
+offline. Substitute the actual build directories for OTA trials.
+
+```sh
+python3 tools/verify.py build-s3 --status-log private/leader.log
+python3 tools/verify.py build-waveshare --status-log private/survivor.log
+```
+
+Use unprefixed serial lines. Each `app_elf_sha256` line must pair with
+a following `host=` line. Mixed builds, missing pairs and mismatched UART
+settings invalidate the comparison. Record the radio version separately.
+These checks identify the build and cannot establish successful transit.
+
 The role checks now share `main/eligibility.h`.
 Permit an attached router or leader on the approved lab dataset. Preserve
 the manual leader restriction. Keep forwarding closed while detached,
