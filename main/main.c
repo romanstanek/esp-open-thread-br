@@ -17,6 +17,7 @@
 #endif
 #include "lwip/tcpip.h"
 #include <string.h>
+#include <stdlib.h>
 
 #include "esp_app_desc.h"
 #include "esp_console.h"
@@ -132,6 +133,11 @@ static int lab_command(int argc, char **argv)
         puts("manual_reverse_echo=0");
         return 0;
     }
+    if (argc == 3 && !strcmp(argv[1], "service") && !strcmp(argv[2], "off")) {
+        lab_service_off();
+        puts("manual_service=off");
+        return 0;
+    }
     if (atomic_load(&mode) >= WAITING &&
         !(argc == 2 && (!strcmp(argv[1], "status") || !strcmp(argv[1], "stats")))) {
         puts(atomic_load(&mode) == STOP_FAILED ? "Ethernet stop failed. Reboot before retrying routing." :
@@ -148,6 +154,24 @@ static int lab_command(int argc, char **argv)
         esp_openthread_lock_release();
         if (!ok) puts("Reverse echo requires lab publish and a ready Ethernet gateway.");
         printf("manual_reverse_echo=%d\n", lab_reverse_enabled());
+        return ok ? 0 : 1;
+    }
+    if (argc == 4 && !strcmp(argv[1], "service")) {
+        uint8_t proto = !strcmp(argv[2], "udp") ? SERVICE_UDP : !strcmp(argv[2], "tcp") ? SERVICE_TCP : 0;
+        char *end;
+        unsigned long port = strtoul(argv[3], &end, 10);
+        if (!proto || mode != MANUAL || argv[3][0] < '1' || argv[3][0] > '9' || *end || port > 65535) {
+            puts("Use lab service udp|tcp PORT (1-65535) after lab publish, or lab service off.");
+            return 1;
+        }
+        if (!esp_openthread_lock_acquire(pdMS_TO_TICKS(2000))) {
+            puts("OpenThread busy. Retry lab service.");
+            return 1;
+        }
+        bool ok = infra_service_on(esp_openthread_get_instance(), proto, (uint16_t)port);
+        esp_openthread_lock_release();
+        if (!ok) puts("Service forwarding requires lab publish and a ready Ethernet gateway.");
+        lab_stats();
         return ok ? 0 : 1;
     }
     if (argc == 2 && strcmp(argv[1], "auto") == 0 && mode != MANUAL) {
@@ -191,7 +215,7 @@ static int lab_command(int argc, char **argv)
                CONFIG_IDF_TARGET, CONFIG_LAB_RCP_UART, CONFIG_LAB_RCP_RX,
                CONFIG_LAB_RCP_TX, CONFIG_LAB_RCP_BAUD, otThreadDeviceRoleToString(role), channel, radio);
     } else if (argc != 2 || strcmp(argv[1], "stats") != 0) {
-        puts("Usage: lab publish | reverse on/off | auto | stop | stats | status | health | boot" SRP_HELP OTA_HELP ". Reboot to switch modes.");
+        puts("Usage: lab publish | reverse on/off | service udp|tcp PORT/off | auto | stop | stats | status | health | boot" SRP_HELP OTA_HELP ". Reboot to switch modes.");
         return 1;
     }
     if (mode == AUTO) infra_status();
@@ -274,7 +298,7 @@ void app_main(void)
     ESP_ERROR_CHECK(err == OT_ERROR_NONE ? ESP_OK : ESP_FAIL);
     restore_bind(drivers[0], ethernet);
 
-    const esp_console_cmd_t cmd = { .command = "lab", .help = "publish | reverse on/off | auto | stop | stats | status | health | boot" SRP_HELP OTA_HELP, .func = lab_command };
+    const esp_console_cmd_t cmd = { .command = "lab", .help = "publish | reverse on/off | service udp|tcp PORT/off | auto | stop | stats | status | health | boot" SRP_HELP OTA_HELP, .func = lab_command };
     ESP_ERROR_CHECK(esp_console_cmd_register(&cmd));
     if (boot_join()) {
         atomic_store(&mode, WAITING);

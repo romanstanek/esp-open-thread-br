@@ -17,6 +17,7 @@
 static struct netif *lan, *mesh;
 static atomic_bool enabled;
 static atomic_uint requests, replies, denied, reverse_requests, reverse_replies;
+static atomic_uint service_requests, service_replies;
 
 // Short ingress FIFO for a promoted router with no Thread neighbor yet.
 // Copy only validated requests, never pin Ethernet RX buffers. The OT
@@ -124,6 +125,7 @@ void lab_disable(void)
 {
     atomic_store(&enabled, false);
     lab_reverse_off();
+    lab_service_off();
 }
 
 static bool ready(const struct netif *n)
@@ -138,6 +140,14 @@ void lab_stats(void)
            atomic_load(&replies), atomic_load(&denied));
     printf("manual_reverse_echo=%d reverse_requests=%u reverse_replies=%u\n",
            lab_reverse_enabled(), atomic_load(&reverse_requests), atomic_load(&reverse_replies));
+    uint8_t proto = 0;
+    uint16_t port = 0;
+    int service = lab_service_enabled(&proto, &port);
+    char selected[12] = "off";
+    if (service) snprintf(selected, sizeof(selected), "%s/%u", proto == SERVICE_TCP ? "tcp" : "udp",
+                          (unsigned)port);
+    printf("manual_service=%s service_requests=%u service_replies=%u\n", selected,
+           atomic_load(&service_requests), atomic_load(&service_replies));
     struct lab_hold_stats h = lab_hold_stats();
     printf("election promotions=%u enqueued=%u reinjected=%u expired=%u cancelled=%u "
            "full=%u no_memory=%u max_wait_ms=%u\n", lab_hold_token(), h.enqueued, h.reinjected,
@@ -186,19 +196,34 @@ int lwip_hook_ip6_input(struct pbuf *p, struct netif *in)
     // The Ethernet event task can advance the generation during ingress.
     unsigned session = lab_generation();
     enum link from = in == lan ? ETHERNET : in == mesh ? THREAD : OTHER;
-    enum link to = echo_route(from, header, p->tot_len);
+    // Only ICMPv6 echo uses the election queue. Ports overlap the type byte.
+    bool service = header[6] != 58;
+    unsigned mtu = mesh ? mesh->mtu : 0;
+    enum link to = service ? service_route(from, header, p->tot_len, mtu) :
+                             echo_route(from, header, p->tot_len);
     if (to == OTHER) goto drop;
+    if (service && header[6] == SERVICE_TCP) {
+        // The TCP data offset and flags may lie in a later pbuf.
+        uint8_t fields[2];
+        if (pbuf_copy_partial(p, fields, sizeof(fields), 52) != sizeof(fields)) goto drop;
+        unsigned size = (fields[0] >> 4) * 4u;
+        if (size < 20 || size > ((unsigned)header[4] << 8) + header[5]) goto drop;
+        // Only the wired client may initiate a TCP connection.
+        if (from == THREAD && (fields[1] & 0x12) == 0x02) goto drop;
+    }
     struct netif *out = to == THREAD ? mesh : lan;
     if (!ready(in) || !ready(out)) goto drop;
     // lwIP can deliver an ingress packet to another local interface. A
     // reply from this router would give the bench operator a false pass.
     if (local_destination(out, header + 24)) goto drop;
     // A reverse experiment must originate at a peer, never a router address.
-    bool reverse = (from == THREAD && header[40] == 128) || (from == ETHERNET && header[40] == 129);
-    if (reverse && local_destination(in, header + 8)) goto drop;
+    bool reverse = !service && ((from == THREAD && header[40] == 128) ||
+                                (from == ETHERNET && header[40] == 129));
+    // Service traffic must also originate at a peer, never a router address.
+    if ((reverse || service) && local_destination(in, header + 8)) goto drop;
 
     unsigned token = lab_hold_token();
-    if (to == THREAD && header[40] == 128 && token != handled) {
+    if (!service && to == THREAD && header[40] == 128 && token != handled) {
         uint32_t now = sys_now();
         prune_hold(token, now);
         if (!queued) {
@@ -222,7 +247,14 @@ int lwip_hook_ip6_input(struct pbuf *p, struct netif *in)
         return 1;
     }
 
-    if (reverse) {
+    if (service) {
+        if (session != lab_generation() || to != service_route(from, header, p->tot_len, mtu))
+            goto drop;
+        // lwIP returns Time Exceeded or Packet Too Big before output.
+        unsigned length = 40u + ((unsigned)header[4] << 8) + header[5];
+        if (header[7] > 1 && (!out->mtu || length <= out->mtu))
+            atomic_fetch_add(to == THREAD ? &service_requests : &service_replies, 1);
+    } else if (reverse) {
         if (session != lab_generation() || !lab_reverse_enabled()) goto drop;
         atomic_fetch_add(header[40] == 128 ? &reverse_requests : &reverse_replies, 1);
     } else {

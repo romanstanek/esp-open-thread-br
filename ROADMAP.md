@@ -129,10 +129,12 @@ A host retaining an old Ethernet source address can still lose reachability.
 The default filter passes Ethernet-initiated echoes and the matching
 direction of replies. An [opt-in manual test](README.md#optional-thread-initiated-echo)
 also passes Thread-initiated echo to one wired host in lwIP simulation.
-Automatic mode remains wired-initiated only. Before expanding to
-application traffic, verify Thread-initiated
-flows, expired hop limits, Packet Too Big signaling and link-local isolation
-on the wire. Keep the restricted experiment available during development.
+Automatic mode remains wired-initiated echo only. The manual
+[application experiment](docs/application.md) admits one UDP or TCP
+service port. Host tests cover transit through lwIP and locally generated
+Time Exceeded and Packet Too Big replies. Verify both directions, expired
+hop limits, MTU signaling and link-local isolation on the wire. General
+application routing and forwarding peer-generated errors remain open. Keep the restricted experiment available during development.
 
 **Pass when** a wired host learns the Thread route automatically, traffic
 works in both directions, and a cable disconnect and reconnect withdraws
@@ -143,7 +145,8 @@ MTU handling and link-local traffic isolation.
 
 The [Thread-local registration experiment](docs/srp.md) adds a manual
 SRP server to a separate build. The host suite exercises the upstream
-advertising proxy with simulated DNS-SD callbacks. On-device registration
+advertising and discovery proxies with simulated DNS-SD callbacks, plus
+the upstream mDNS suite. On-device registration
 and Ethernet announcements still require bench evidence.
 
 Connect the Thread Service Registration Protocol (SRP) server and advertising

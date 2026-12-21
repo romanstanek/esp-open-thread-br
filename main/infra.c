@@ -353,15 +353,29 @@ bool infra_srp_on(otInstance *ot)
 }
 #endif
 
-bool infra_reverse_on(otInstance *ot)
+static bool manual_grant_ready(otInstance *ot, unsigned session)
 {
     // Never publish implicitly. Recheck identity before granting permission,
     // including when the dataset callback has not yet been dispatched.
+    if (session + 1 && atomic_load(&manual_ready_session) == session + 1 &&
+        manual_session(ot) && session == lab_generation()) return true;
+    lab_reverse_off();
+    lab_service_off();
+    return false;
+}
+
+bool infra_service_on(otInstance *ot, uint8_t proto, uint16_t port)
+{
     unsigned session = lab_generation();
-    if (atomic_load(&manual_ready_session) != session + 1 || !manual_session(ot)) {
-        lab_reverse_off();
-        return false;
-    }
+    if (!manual_grant_ready(ot, session)) return false;
+    lab_service_arm(session, proto, port);
+    return lab_service_enabled(NULL, NULL);
+}
+
+bool infra_reverse_on(otInstance *ot)
+{
+    unsigned session = lab_generation();
+    if (!manual_grant_ready(ot, session)) return false;
     lab_reverse_arm(session);
     return lab_reverse_enabled();
 }

@@ -14,6 +14,30 @@ static atomic_uint generation, link_epoch;
 static unsigned installed_generation;
 // Zero is always off, including at generation wrap.
 static atomic_uint reverse_session;
+// (session + 1) << 32 | protocol << 16 | port. Zero is off.
+static atomic_ullong service_grant;
+
+void lab_service_arm(unsigned session, uint8_t proto, uint16_t port)
+{
+    unsigned long long tag = automatic || !port ||
+                             (proto != SERVICE_UDP && proto != SERVICE_TCP) ? 0 : session + 1u;
+    atomic_store(&service_grant, tag ? tag << 32 | (unsigned)proto << 16 | port : 0);
+}
+
+void lab_service_off(void)
+{
+    atomic_store(&service_grant, 0);
+}
+
+int lab_service_enabled(uint8_t *proto, uint16_t *port)
+{
+    unsigned long long grant = atomic_load(&service_grant);
+    unsigned tag = (unsigned)(grant >> 32);
+    if (automatic || !tag || tag != lab_generation() + 1) return 0;
+    if (proto) *proto = (uint8_t)(grant >> 16);
+    if (port) *port = (uint16_t)grant;
+    return 1;
+}
 
 void lab_reverse_arm(unsigned session)
 {
@@ -39,6 +63,7 @@ unsigned lab_generation(void)
 unsigned lab_invalidate(void)
 {
     lab_reverse_off();
+    lab_service_off();
     return atomic_fetch_add(&generation, 1) + 1;
 }
 
@@ -63,6 +88,7 @@ void lab_link_down(void)
 void lab_begin_auto(void)
 {
     lab_reverse_off();
+    lab_service_off();
     automatic = 1;
     have_routes = 0;
 }
@@ -109,6 +135,32 @@ enum link echo_route(enum link ingress, const uint8_t h[48], size_t total)
         return THREAD;
     if (ingress == THREAD && (h[40] == 129 || (reverse && h[40] == 128)) &&
         lab_route(h + 8) == THREAD && allowed_host(h + 24))
+        return ETHERNET;
+    return OTHER;
+}
+
+enum link service_route(enum link ingress, const uint8_t h[48], size_t total, unsigned mtu)
+{
+    uint8_t proto;
+    uint16_t port;
+    if (automatic || !lab_service_enabled(&proto, &port)) return OTHER;
+    // No extension headers, so fragments and routing headers are refused.
+    if (total < 48 || h[0] >> 4 != 6 || h[6] != proto) return OTHER;
+    size_t payload = ((unsigned)h[4] << 8) + h[5];
+    size_t length = 40u + payload;
+    if (payload < (proto == SERVICE_TCP ? 20u : 8u) || length > total || length > 1500)
+        return OTHER;
+    // Only hand oversize traffic to lwIP if it will reject it at the
+    // egress MTU. A zero MTU disables lwIP's check.
+    if (length > 1280 && (ingress != ETHERNET || mtu != 1280)) return OTHER;
+    if (proto == SERVICE_UDP && (((unsigned)h[44] << 8) + h[45] != payload ||
+                                 (!h[46] && !h[47]))) return OTHER;
+    unsigned src = ((unsigned)h[40] << 8) + h[41], dst = ((unsigned)h[42] << 8) + h[43];
+    if (!src || !dst) return OTHER;
+
+    if (ingress == ETHERNET && dst == port && allowed_host(h + 8) && lab_route(h + 24) == THREAD)
+        return THREAD;
+    if (ingress == THREAD && src == port && lab_route(h + 8) == THREAD && allowed_host(h + 24))
         return ETHERNET;
     return OTHER;
 }

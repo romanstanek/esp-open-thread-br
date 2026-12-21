@@ -7,6 +7,7 @@
 #ifdef LAB_SRP
 bool infra_srp_on(otInstance *ot); // caller holds the OpenThread lock
 #endif
+bool infra_service_on(otInstance *ot, uint8_t proto, uint16_t port); // caller holds the OpenThread lock
 bool infra_reverse_on(otInstance *ot); // caller holds the OpenThread lock
 otError infra_publish(otInstance *ot); // caller holds the OpenThread lock
 void infra_disconnect(void);

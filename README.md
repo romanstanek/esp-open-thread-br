@@ -588,7 +588,8 @@ fd5a:33b4:1701:1::2  ──────  …:1::1 / lwIP ── UART RCP ── 
 - [policy.c](main/policy.c) by default allows direct ICMPv6 echo requests from the
   designated Ethernet host in manual mode or the selected Ethernet /64
   in automatic mode to the Thread /64, plus replies in the reverse direction.
-  Manual mode also offers an opt-in [Thread-initiated echo test](#optional-thread-initiated-echo).
+  Manual mode also offers an opt-in [Thread-initiated echo test](#optional-thread-initiated-echo)
+  and a [single UDP or TCP service](docs/application.md). Both are off at boot.
   Transit excludes extension headers, fragments and IPv6 packets
   over 1280 bytes. Local traffic and neighbor discovery stay with lwIP.
   This is a lab filter, with no session tracking.
@@ -755,7 +756,7 @@ when eligibility is lost. Queued withdrawals can still leave on the same
 link. The disconnect event invalidates the current policy and queued work.
 A worker also samples Ethernet every 500 ms under normal load. The lwIP
 thread installs fresh routes only after address validation.
-Only direct ICMPv6 echo transit is enabled. Run `tools/test.sh` to exercise
+Automatic mode enables only direct ICMPv6 echo transit. Run `tools/test.sh` to exercise
 packet handling, policy, manual withdrawal, worker qualification, promotion,
 link loss, dataset changes and storage recovery checks. The harness drives
 `infra.c` with a controlled clock, a bounded queue and injected failures.

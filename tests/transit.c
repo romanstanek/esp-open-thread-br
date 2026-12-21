@@ -166,6 +166,190 @@ static void round_trip(bool reverse)
                    "PASS  simulated peer returned a valid echo reply to the Ethernet host");
 }
 
+static uint8_t service_wire[60];
+static unsigned service_len;
+
+static err_t capture_service(struct netif *out, struct pbuf *p, const ip6_addr_t *dst)
+{
+    assert(!sent && p->tot_len <= sizeof(service_wire));
+    service_len = pbuf_copy_partial(p, service_wire, p->tot_len, 0);
+    assert(service_len == p->tot_len && !memcmp(dst->addr, service_wire + 24, 16));
+    sent = out;
+    return ERR_OK;
+}
+
+// UDP with eight data bytes or a bare 20-byte TCP SYN. lwIP forwards
+// without verifying transport checksums, so compare the bytes exactly.
+static uint8_t tcp_offset = 0x50, tcp_reply = 0x12;
+static void inject_service(struct netif *in, uint8_t proto, unsigned sport, unsigned dport,
+                           unsigned ttl, struct netif *expected)
+{
+    ip6_addr_t host, peer;
+    assert(ip6addr_aton(host_text, &host) && ip6addr_aton(peer_text, &peer));
+    unsigned payload = proto == SERVICE_TCP ? 20 : 16;
+    uint8_t packet[60] = { 0x60, 0, 0, 0, 0, (uint8_t)payload, proto, (uint8_t)ttl,
+                           [40] = (uint8_t)(sport >> 8), [41] = (uint8_t)sport,
+                           [42] = (uint8_t)(dport >> 8), [43] = (uint8_t)dport };
+    memcpy(packet + 8, (in == &eth ? &host : &peer)->addr, 16);
+    memcpy(packet + 24, (in == &eth ? &peer : &host)->addr, 16);
+    if (proto == SERVICE_UDP) {
+        packet[45] = 16;
+        memcpy(packet + 48, "lab-udp!", 8);
+    } else {
+        packet[52] = tcp_offset;
+        packet[53] = in == &eth ? 0x02 : tcp_reply;
+        packet[55] = 0xff;
+    }
+    unsigned len = 40 + payload;
+    struct pbuf body = {.payload = packet + 40, .len = payload, .tot_len = payload};
+    uint16_t sum = ip6_chksum_pseudo(&body, proto, payload, in == &eth ? &host : &peer,
+                                     in == &eth ? &peer : &host);
+    if (proto == SERVICE_UDP && !sum) sum = 0xffff;
+    memcpy(packet + (proto == SERVICE_TCP ? 56 : 46), &sum, 2);
+    struct pbuf *p = pbuf_alloc(PBUF_LINK, len, PBUF_RAM);
+    assert(p && pbuf_take(p, packet, len) == ERR_OK);
+    sent = NULL;
+    service_len = 0;
+    assert(ip6_input(p, in) == ERR_OK);
+    assert(sent == expected);
+    if (sent) {
+        packet[7]--;
+        assert(service_len == len && !memcmp(packet, service_wire, len));
+    }
+}
+
+// The real lwIP forwarder must return an error to the wired client and
+// must never put either offending packet on the mesh.
+static uint8_t expected_error;
+
+static err_t capture_error(struct netif *out, struct pbuf *p, const ip6_addr_t *dst)
+{
+    ip6_addr_t host;
+    assert(ip6addr_aton(host_text, &host) && ip6_addr_cmp(dst, &host));
+    assert(!sent && out == &eth && expected_error);
+    uint8_t data[96];
+    assert(pbuf_copy_partial(p, data, sizeof(data), 0) == sizeof(data));
+    assert(data[6] == 58 && data[40] == expected_error && data[41] == 0);
+    assert(!memcmp(data + 8, ethernet_router, 16));
+    assert(!memcmp(data + 24, host.addr, 16));
+    assert(!memcmp(data + 56, host.addr, 16) && data[54] == SERVICE_UDP);
+    assert(data[90] == 0x16 && data[91] == 0x33);
+    if (expected_error == 2)
+        assert(!memcmp(data + 44, (uint8_t[]){0, 0, 5, 0}, 4));
+    sent = out;
+    return ERR_OK;
+}
+
+static void test_service_errors(void)
+{
+    ip6_addr_t router, host, peer;
+    assert(ip6addr_aton("fd5a:33b4:1701:1::1", &router));
+    assert(ip6addr_aton(host_text, &host) && ip6addr_aton(peer_text, &peer));
+    netif_ip6_addr_set(&eth, 1, &router);
+    netif_ip6_addr_set_state(&eth, 1, IP6_ADDR_PREFERRED);
+    eth.output_ip6 = capture_error;
+    lab_service_arm(lab_generation(), SERVICE_UDP, 5683);
+    for (unsigned i = 0; i < 6; ++i) {
+        unsigned len = i % 2 ? 1281 : 64;
+        unsigned body = len - 40;
+        uint8_t packet[1281] = {0x60, [4] = body >> 8, [5] = (uint8_t)body,
+            [6] = SERVICE_UDP, [7] = i % 2 ? 64 : 1, [40] = 0xc0,
+            [42] = 0x16, [43] = i < 2 ? 0x34 : 0x33,
+            [44] = body >> 8, [45] = (uint8_t)body};
+        memcpy(packet + 8, host.addr, 16);
+        memcpy(packet + 24, peer.addr, 16);
+        struct pbuf payload = {.payload = packet + 40, .len = body, .tot_len = body};
+        uint16_t checksum = ip6_chksum_pseudo(&payload, SERVICE_UDP, body, &host, &peer);
+        memcpy(packet + 46, &checksum, 2);
+        if (i == 4) lab_service_off();
+        expected_error = i == 2 ? 3 : i == 3 ? 2 : 0;
+        struct pbuf *p = pbuf_alloc(PBUF_LINK, len, PBUF_RAM);
+        assert(p && pbuf_take(p, packet, len) == ERR_OK);
+        sent = NULL;
+        assert(ip6_input(p, &eth) == ERR_OK);
+        assert(sent == (expected_error ? &eth : NULL));
+    }
+    eth.output_ip6 = capture;
+    netif_ip6_addr_set_state(&eth, 1, IP6_ADDR_INVALID);
+    puts("PASS  authorized UDP returns Time Exceeded and Packet Too Big to wired client");
+}
+
+static void test_service(void)
+{
+    eth.output_ip6 = capture_service;
+    ot.output_ip6 = capture_service;
+    struct lab_hold_stats before = lab_hold_stats();
+
+    // Default: no UDP or TCP transit, even while reverse echo is enabled.
+    lab_reverse_arm(lab_generation());
+    inject_service(&eth, SERVICE_UDP, 49152, 5683, 64, NULL);
+    inject_service(&ot, SERVICE_UDP, 5683, 49152, 64, NULL);
+    lab_reverse_off();
+
+    lab_service_arm(lab_generation(), SERVICE_UDP, 5683);
+    assert(lab_service_enabled(NULL, NULL) && !lab_reverse_enabled());
+    inject_service(&eth, SERVICE_UDP, 49152, 5683, 64, &ot);
+    inject_service(&ot, SERVICE_UDP, 5683, 49152, 63, &eth);
+    inject_service(&eth, SERVICE_UDP, 49152, 5684, 64, NULL);
+    inject_service(&ot, SERVICE_UDP, 49152, 5683, 64, NULL); // Thread client to wired port
+    inject_service(&eth, SERVICE_TCP, 49152, 5683, 64, NULL);
+    // Echo still works and reverse echo stays off.
+    eth.output_ip6 = capture;
+    ot.output_ip6 = capture;
+    inject(&eth, 64, &ot);
+    inject_echo(&ot, 64, NULL, 128);
+    eth.output_ip6 = capture_service;
+    ot.output_ip6 = capture_service;
+
+    // During promotion, a source port with the echo request type byte
+    // (128) is forwarded at once, never held in the election queue.
+    unsigned token = lab_hold_token();
+    lab_hold_transit();
+    inject_service(&eth, SERVICE_UDP, 0x8000, 5683, 64, &ot);
+    struct lab_hold_stats during = lab_hold_stats();
+    assert(during.enqueued == before.enqueued && during.full == before.full);
+    lab_finish_hold(token + 1, true);
+
+    // A router-owned Thread address must not serve or answer as a peer.
+    ip6_addr_t own;
+    assert(ip6addr_aton(peer_text, &own));
+    netif_ip6_addr_set(&ot, 1, &own);
+    netif_ip6_addr_set_state(&ot, 1, IP6_ADDR_PREFERRED);
+    inject_service(&eth, SERVICE_UDP, 49152, 5683, 64, NULL);
+    inject_service(&ot, SERVICE_UDP, 5683, 49152, 64, NULL);
+    netif_ip6_addr_set_state(&ot, 1, IP6_ADDR_INVALID);
+
+    lab_service_arm(lab_generation(), SERVICE_TCP, 8080);
+    inject_service(&eth, SERVICE_TCP, 49152, 8080, 64, &ot);
+    inject_service(&ot, SERVICE_TCP, 8080, 49152, 64, &eth);
+    tcp_reply = 0x02;
+    inject_service(&ot, SERVICE_TCP, 8080, 49152, 64, NULL);
+    tcp_reply = 0x12;
+    tcp_offset = 0x40;
+    inject_service(&eth, SERVICE_TCP, 49152, 8080, 64, NULL);
+    tcp_offset = 0x60;
+    inject_service(&eth, SERVICE_TCP, 49152, 8080, 64, NULL);
+    tcp_offset = 0x50;
+    inject_service(&eth, SERVICE_UDP, 49152, 8080, 64, NULL);
+
+    // Ethernet loss ends the session; a later grant needs the fresh one.
+    lab_link_down();
+    inject_service(&eth, SERVICE_TCP, 49152, 8080, 64, NULL);
+    lab_service_arm(lab_generation(), SERVICE_TCP, 8080);
+    inject_service(&eth, SERVICE_TCP, 49152, 8080, 64, &ot);
+    lab_service_off();
+    inject_service(&ot, SERVICE_TCP, 8080, 49152, 64, NULL);
+    lab_service_arm(lab_generation(), SERVICE_UDP, 5683);
+    lab_disable();
+    assert(!lab_service_enabled(NULL, NULL));
+    lab_enable();
+    inject_service(&eth, SERVICE_UDP, 49152, 5683, 64, NULL);
+
+    eth.output_ip6 = capture;
+    ot.output_ip6 = capture;
+    puts("PASS  lwIP forwards opt-in UDP and TCP for one wired host and service port only");
+}
+
 static void test_nd(void)
 {
     struct nd_message *ra = calloc(1, sizeof(*ra) + 16);
@@ -785,6 +969,8 @@ int main(void)
     netif_ip6_addr_set_state(&ot, 1, IP6_ADDR_INVALID);
     lab_reverse_off();
     inject_echo(&eth, 64, NULL, 129);
+    test_service_errors();
+    test_service();
     lab_reverse_arm(lab_generation());
     lab_disable();
     assert(!lab_reverse_enabled());

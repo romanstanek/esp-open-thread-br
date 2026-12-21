@@ -176,12 +176,181 @@ static void test_manual_reverse(void)
     puts("PASS  manual-only reverse echo opt-in, validation and resets");
 }
 
+static void build_port(uint8_t out[48], uint8_t proto, const char *src, const char *dst,
+                       unsigned sport, unsigned dport)
+{
+    memset(out, 0, 48);
+    out[0] = 0x60;
+    out[5] = proto == SERVICE_TCP ? 20 : 8;
+    out[6] = proto;
+    out[7] = 64;
+    address(out + 8, src);
+    address(out + 24, dst);
+    out[40] = sport >> 8;
+    out[41] = (uint8_t)sport;
+    out[42] = dport >> 8;
+    out[43] = (uint8_t)dport;
+    if (proto == SERVICE_UDP) {
+        out[45] = 8;
+        out[47] = 1;
+    }
+}
+
+static void grant_service(uint8_t proto, uint16_t port)
+{
+    lab_service_arm(lab_generation(), proto, port);
+}
+
+static void test_manual_service(void)
+{
+    static const char *const peer = "fd5a:33b4:1701:2:1234:5678:ab00:cdef";
+    static const char *const host = "fd5a:33b4:1701:1::2";
+    uint8_t req[48], rep[48], pkt[48], proto;
+    uint16_t port;
+
+    // Off by default. Port zero and other protocols are never granted.
+    lab_reverse_off();
+    assert(!lab_service_enabled(&proto, &port));
+    build_port(req, SERVICE_UDP, host, peer, 49152, 5683);
+    build_port(rep, SERVICE_UDP, peer, host, 5683, 49152);
+    assert(service_route(ETHERNET, req, 48, 1280) == OTHER);
+    assert(service_route(THREAD, rep, 48, 1280) == OTHER);
+    grant_service(SERVICE_UDP, 0);
+    assert(!lab_service_enabled(NULL, NULL));
+    grant_service(58, 5683);
+    assert(!lab_service_enabled(NULL, NULL));
+
+    // A service grant leaves reverse echo untouched, and vice versa.
+    grant_service(SERVICE_UDP, 5683);
+    assert(lab_service_enabled(&proto, &port) && proto == SERVICE_UDP && port == 5683);
+    assert(!lab_reverse_enabled());
+    lab_reverse_arm(lab_generation());
+    assert(lab_reverse_enabled() && lab_service_enabled(NULL, NULL));
+    lab_reverse_off();
+    assert(lab_service_enabled(NULL, NULL));
+
+    assert(service_route(ETHERNET, req, 48, 1280) == THREAD);
+    assert(service_route(ETHERNET, req, 60, 1280) == THREAD); // padding
+    assert(service_route(THREAD, rep, 48, 1280) == ETHERNET);
+    assert(service_route(THREAD, req, 48, 1280) == OTHER);
+    assert(service_route(ETHERNET, rep, 48, 1280) == OTHER);
+    assert(service_route(OTHER, req, 48, 1280) == OTHER);
+    assert(service_route(ETHERNET, req, 47, 1280) == OTHER);
+    // Echo policy is unaffected by the service grant.
+    assert(echo_route(ETHERNET, req, 48) == OTHER);
+
+    // Other ports, the other protocol and inbound connections are denied.
+    build_port(pkt, SERVICE_UDP, host, peer, 49152, 5684);
+    assert(service_route(ETHERNET, pkt, 48, 1280) == OTHER);
+    build_port(pkt, SERVICE_UDP, peer, host, 5684, 49152);
+    assert(service_route(THREAD, pkt, 48, 1280) == OTHER);
+    build_port(pkt, SERVICE_UDP, host, peer, 5683, 49152);
+    assert(service_route(ETHERNET, pkt, 48, 1280) == OTHER);
+    build_port(pkt, SERVICE_UDP, peer, host, 49152, 5683);
+    assert(service_route(THREAD, pkt, 48, 1280) == OTHER);
+    build_port(pkt, SERVICE_TCP, host, peer, 49152, 5683);
+    assert(service_route(ETHERNET, pkt, 48, 1280) == OTHER);
+    build_port(pkt, SERVICE_UDP, host, peer, 0, 5683);
+    assert(service_route(ETHERNET, pkt, 48, 1280) == OTHER);
+
+    // Header validation: hop limit, lengths, UDP length, version, extension headers.
+    memcpy(pkt, req, 48);
+    for (unsigned ttl = 0; ttl <= 2; ttl++) {
+        pkt[7] = ttl;
+        assert(service_route(ETHERNET, pkt, 48, 1280) == THREAD);
+    }
+    memcpy(pkt, req, 48);
+    pkt[5] = 7;
+    assert(service_route(ETHERNET, pkt, 48, 1280) == OTHER);
+    pkt[45] = 7;
+    assert(service_route(ETHERNET, pkt, 48, 1280) == OTHER);
+    memcpy(pkt, req, 48);
+    pkt[47] = 0;
+    assert(service_route(ETHERNET, pkt, 48, 1280) == OTHER);
+    memcpy(pkt, req, 48);
+    pkt[45] = 9;
+    assert(service_route(ETHERNET, pkt, 48, 1280) == OTHER);
+    memcpy(pkt, req, 48);
+    pkt[4] = 4; pkt[5] = 216; pkt[44] = 4; pkt[45] = 216;
+    assert(service_route(ETHERNET, pkt, 1280, 1280) == THREAD);
+    assert(service_route(ETHERNET, pkt, 1279, 1280) == OTHER);
+    pkt[5]++; pkt[45]++;
+    assert(service_route(ETHERNET, pkt, 1281, 1280) == THREAD);
+    assert(service_route(ETHERNET, pkt, 1281, 0) == OTHER);
+    assert(service_route(ETHERNET, pkt, 1281, 1500) == OTHER);
+    const uint8_t bad_next[] = {0, 6, 43, 44, 58, 59, 60};
+    for (unsigned i = 0; i < sizeof(bad_next); i++) {
+        memcpy(pkt, req, 48);
+        pkt[6] = bad_next[i];
+        assert(service_route(ETHERNET, pkt, 48, 1280) == OTHER);
+    }
+    memcpy(pkt, req, 48);
+    pkt[0] = 0x40;
+    assert(service_route(ETHERNET, pkt, 48, 1280) == OTHER);
+
+    // Only the fixed wired host ::2 and Thread /64 peers.
+    static const char *const bad_eth[] = {
+        "fd5a:33b4:1701:1::1", "fd5a:33b4:1701:1::3", "fd5a:33b4:1701:2::2",
+        "2001:db8::2", "fe80::2", "ff02::1",
+    };
+    for (unsigned i = 0; i < sizeof(bad_eth) / sizeof(bad_eth[0]); i++) {
+        build_port(pkt, SERVICE_UDP, bad_eth[i], peer, 49152, 5683);
+        assert(service_route(ETHERNET, pkt, 48, 1280) == OTHER);
+        build_port(pkt, SERVICE_UDP, peer, bad_eth[i], 5683, 49152);
+        assert(service_route(THREAD, pkt, 48, 1280) == OTHER);
+    }
+    static const char *const bad_thread[] = {
+        "fd5a:33b4:1701:3::1", "fd5a:33b4:1701:1::2", "2001:db8::1", "fe80::1", "ff02::1",
+    };
+    for (unsigned i = 0; i < sizeof(bad_thread) / sizeof(bad_thread[0]); i++) {
+        build_port(pkt, SERVICE_UDP, host, bad_thread[i], 49152, 5683);
+        assert(service_route(ETHERNET, pkt, 48, 1280) == OTHER);
+        build_port(pkt, SERVICE_UDP, bad_thread[i], host, 5683, 49152);
+        assert(service_route(THREAD, pkt, 48, 1280) == OTHER);
+    }
+
+    // TCP needs a full 20-byte header; replacing the grant drops UDP.
+    grant_service(SERVICE_TCP, 8080);
+    assert(lab_service_enabled(&proto, &port) && proto == SERVICE_TCP && port == 8080);
+    assert(service_route(ETHERNET, req, 48, 1280) == OTHER);
+    build_port(pkt, SERVICE_TCP, host, peer, 49152, 8080);
+    assert(service_route(ETHERNET, pkt, 60, 1280) == THREAD);
+    assert(service_route(ETHERNET, pkt, 59, 1280) == OTHER);
+    pkt[5] = 19;
+    assert(service_route(ETHERNET, pkt, 60, 1280) == OTHER);
+    build_port(pkt, SERVICE_TCP, peer, host, 8080, 49152);
+    assert(service_route(THREAD, pkt, 60, 1280) == ETHERNET);
+
+    // Off, invalidation and link loss all clear the grant.
+    lab_service_off();
+    assert(!lab_service_enabled(NULL, NULL));
+    assert(service_route(THREAD, pkt, 60, 1280) == OTHER);
+    grant_service(SERVICE_TCP, 8080);
+    lab_invalidate();
+    assert(!lab_service_enabled(NULL, NULL));
+    assert(service_route(THREAD, pkt, 60, 1280) == OTHER);
+    grant_service(SERVICE_TCP, 8080);
+    lab_link_down();
+    assert(!lab_service_enabled(NULL, NULL));
+    // A grant for a stale session is never active.
+    lab_service_arm(lab_generation() - 1, SERVICE_TCP, 8080);
+    assert(!lab_service_enabled(NULL, NULL));
+
+    // Leave a grant active to verify lab_begin_auto() clears it.
+    grant_service(SERVICE_UDP, 5683);
+    assert(lab_service_enabled(NULL, NULL));
+    puts("PASS  manual-only UDP/TCP service opt-in, port, host, header checks and resets");
+}
+
 static void test_auto_denies_reverse(void)
 {
     uint8_t lan[16], mesh[16], pkt[48];
 
     // Automatic mode stays disabled for reverse even if lab_reverse_arm(lab_generation()) is called.
     assert(!lab_reverse_enabled());
+    assert(!lab_service_enabled(NULL, NULL));
+    grant_service(SERVICE_UDP, 5683);
+    assert(!lab_service_enabled(NULL, NULL));
     lab_reverse_arm(lab_generation());
     assert(!lab_reverse_enabled());
 
@@ -226,8 +395,10 @@ static void test_auto_denies_reverse(void)
     build_echo(pkt, 129, "fd5a:33b4:1701:1::2", "fd5a:33b4:1701:2::1");
     assert(echo_route(ETHERNET, pkt, 48) == OTHER);
 
+    build_port(pkt, SERVICE_UDP, "fd5a:33b4:1701:1::2", "fd5a:33b4:1701:2::1", 49152, 5683);
+    assert(service_route(ETHERNET, pkt, 48, 1280) == OTHER);
     lab_auto_routes(lab_generation(), NULL, NULL);
-    puts("PASS  automatic mode denies reverse echo even if requested");
+    puts("PASS  automatic mode denies reverse echo and service forwarding even if requested");
 }
 
 int main(void)
@@ -480,6 +651,7 @@ int main(void)
     assert(lab_route(p + 24) == OTHER);
     assert(echo_route(THREAD, p, 48) == OTHER);
     test_manual_reverse();
+    test_manual_service();
     address(p + 8, "fd00:42::1234");
     address(p + 24, "fd00:55::abcd");
     lab_begin_auto();

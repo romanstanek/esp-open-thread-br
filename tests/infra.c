@@ -223,6 +223,7 @@ static void manual_tests(void)
     infra_thread_changed(OT_CHANGED_ACTIVE_DATASET, NULL);
     assert(enabled && mesh_added && route_added && registrations == 1);
     assert(!infra_reverse_on(NULL));
+    assert(!infra_service_on(NULL, SERVICE_UDP, 5683));
     step(0);
     assert(assigned);
     unsigned generation = lab_generation();
@@ -230,11 +231,15 @@ static void manual_tests(void)
     assert(assigned && enabled && registrations == 1 && !rx->count);
     assert(lab_generation() == generation);
 
+    assert(infra_service_on(NULL, SERVICE_UDP, 5683) && !lab_reverse_enabled());
     assert(infra_reverse_on(NULL) && lab_reverse_enabled());
+    assert(lab_service_enabled(NULL, NULL));
 #ifdef LAB_SRP
     assert(infra_srp_on(instance));
 #endif
     dataset.mTlvs[0]++;
+    assert(!infra_service_on(NULL, SERVICE_TCP, 8080));
+    assert(!lab_service_enabled(NULL, NULL) && !lab_reverse_enabled());
     assert(!infra_reverse_on(NULL) && !lab_reverse_enabled());
 #ifdef LAB_SRP
     assert(!infra_srp_on(instance)); // changed dataset before callback

@@ -11,6 +11,15 @@ void lab_reverse_arm(unsigned session);
 void lab_reverse_off(void);
 int lab_reverse_enabled(void);
 
+// Volatile UDP or TCP unicast between the fixed wired host and a service
+// port on Thread /64 peers. Manual lab only, cleared with the session.
+enum { SERVICE_TCP = 6, SERVICE_UDP = 17 };
+// Grant one protocol and port for this routing session. Ignored in automatic mode.
+void lab_service_arm(unsigned session, uint8_t proto, uint16_t port);
+void lab_service_off(void);
+// Fills proto and port when the current manual session allows a service.
+int lab_service_enabled(uint8_t *proto, uint16_t *port);
+
 // Once, while forwarding and the automatic worker are both disabled.
 void lab_begin_auto(void);
 // Queued withdrawals survive role changes, never Ethernet disconnects.
@@ -26,3 +35,7 @@ enum link lab_route(const void *dest);
 // Inspect the fixed IPv6 header and the first eight ICMPv6 bytes.
 // Returns the egress link or OTHER when transit is forbidden.
 enum link echo_route(enum link ingress, const uint8_t header[48], size_t total);
+// Inspect the fixed IPv6 header and the first eight UDP or TCP bytes.
+// Wired host to Thread requires the destination port, replies the source port.
+// Includes authorized packets that lwIP will reject with an ICMPv6 error.
+enum link service_route(enum link ingress, const uint8_t header[48], size_t total, unsigned mtu);
