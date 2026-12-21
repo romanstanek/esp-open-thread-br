@@ -789,7 +789,9 @@ The dataset stays in `br_lab`. Protect both NVS backups. Someone with the
 fingerprint can check guesses of the complete dataset against it.
 Erasing default NVS also disables unattended
 startup. A missing, invalid or mismatched profile leaves routing idle.
-A legitimate dataset change can require saving again.
+The save command checks that the current dataset and extended PAN ID still
+match the running routing session. After changing datasets, start a fresh
+session on the intended network before saving again.
 
 On a match the host starts Thread and waits for a router or leader role
 and Ethernet carrier. It rechecks identity before applying preferences

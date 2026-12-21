@@ -15,5 +15,7 @@ static inline otError infra_start(bool (*start_ethernet)(void))
 {
     return infra_start_with(start_ethernet, NULL);
 }
+// Caller holds the OT lock. Check the exact bytes about to be fingerprinted.
+bool infra_matches_session(otInstance *ot, const otOperationalDatasetTlvs *dataset);
 void infra_stop(void);
 void infra_status(void);

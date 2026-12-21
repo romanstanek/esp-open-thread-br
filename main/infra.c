@@ -237,6 +237,12 @@ static otExtendedPanId bound;
 // when restoring unchanged settings during leader election.
 static otOperationalDatasetTlvs active;
 
+bool infra_matches_session(otInstance *ot, const otOperationalDatasetTlvs *dataset)
+{
+    return armed && lab_enabled() && lab_same_dataset(&active, dataset) &&
+           !memcmp(&bound, otThreadGetExtendedPanId(ot), sizeof(bound));
+}
+
 static bool same_active_dataset(otInstance *ot, const otOperationalDatasetTlvs *saved)
 {
     otOperationalDatasetTlvs now;

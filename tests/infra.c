@@ -455,7 +455,12 @@ static void auto_tests(void)
     step(8300);
     step(11300);
     assert(enabled && lab_route(thread_prefix) == THREAD);
+    assert(infra_matches_session(NULL, &dataset));
+    xpan.m8[0]++;
+    assert(!infra_matches_session(NULL, &dataset));
+    xpan.m8[0]--;
     dataset.mTlvs[0]++;
+    assert(!infra_matches_session(NULL, &dataset));
     infra_thread_changed(OT_CHANGED_ACTIVE_DATASET, NULL);
     step(11400);
     assert(!armed && !enabled && state == OT_BORDER_ROUTING_STATE_DISABLED);

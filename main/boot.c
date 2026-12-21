@@ -30,13 +30,15 @@ static bool valid(const struct profile *p)
 }
 
 // Bind to the entire commissioned dataset, without copying credentials to NVS.
-static bool fingerprint(otInstance *ot, uint8_t out[32])
+static bool fingerprint(otInstance *ot, uint8_t out[32], bool require_session)
 {
     otOperationalDatasetTlvs tlvs;
     size_t length = 0;
     if (!otDatasetIsCommissioned(ot) || strcmp(otThreadGetNetworkName(ot), LAB_NAME))
         return false;
-    bool ok = otDatasetGetActiveTlvs(ot, &tlvs) == OT_ERROR_NONE && tlvs.mLength &&
+    bool ok = otDatasetGetActiveTlvs(ot, &tlvs) == OT_ERROR_NONE &&
+              tlvs.mLength && tlvs.mLength <= sizeof(tlvs.mTlvs) &&
+              (!require_session || infra_matches_session(ot, &tlvs)) &&
               psa_hash_compute(PSA_ALG_SHA_256, tlvs.mTlvs, tlvs.mLength, out, 32, &length)
                   == PSA_SUCCESS && length == 32;
     // Clear even a partially written dataset on failure.
@@ -48,7 +50,7 @@ static bool fingerprint(otInstance *ot, uint8_t out[32])
 bool boot_matches(otInstance *ot)
 {
     uint8_t hash[32];
-    return valid(&saved) && fingerprint(ot, hash) && !memcmp(hash, saved.dataset_hash, sizeof(hash));
+    return valid(&saved) && fingerprint(ot, hash, false) && !memcmp(hash, saved.dataset_hash, sizeof(hash));
 }
 
 static esp_err_t read_profile(struct profile *p)
@@ -79,7 +81,7 @@ static bool capture(struct profile *p)
 {
     otInstance *ot = esp_openthread_get_instance();
     if (!lab_enabled() || otBorderRoutingGetState(ot) != OT_BORDER_ROUTING_STATE_RUNNING ||
-        !lab_role_allowed(otThreadGetDeviceRole(ot), true) || !fingerprint(ot, p->dataset_hash))
+        !lab_role_allowed(otThreadGetDeviceRole(ot), true) || !fingerprint(ot, p->dataset_hash, true))
         return false;
     otIp6Prefix omr = {0};
     otRoutePreference preference = OT_ROUTE_PREFERENCE_MED;

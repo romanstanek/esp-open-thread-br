@@ -11,6 +11,11 @@ static int rio = 99, applied;
 bool esp_openthread_lock_acquire(unsigned timeout) { assert(!locked); locked = true; return true; }
 void esp_openthread_lock_release(void) { assert(locked); locked = false; }
 otInstance *esp_openthread_get_instance(void) { assert(locked); return NULL; }
+bool infra_matches_session(otInstance *ot, const otOperationalDatasetTlvs *dataset)
+{
+    assert(locked);
+    return running && dataset->mLength == 1 && dataset->mTlvs[0] == 1;
+}
 bool lab_enabled(void) { return running; }
 const char *esp_err_to_name(esp_err_t e) { return "fixture"; }
 esp_err_t nvs_open(const char *name, int mode, nvs_handle_t *h)
@@ -100,6 +105,12 @@ int main(void)
     assert(boot_command(4, save, true) && !bytes);
     running = custom = true;
     assert(!boot_command(4, save, true));
+    // A dataset replacement can precede its asynchronous state callback.
+    // Do not save the previous routing settings against the new dataset.
+    struct profile original = disk;
+    identity = 2;
+    assert(boot_command(4, save, true) && !memcmp(&disk, &original, sizeof(disk)));
+    identity = 1;
     bytes--;
     assert(!boot_join());
     bytes++;
