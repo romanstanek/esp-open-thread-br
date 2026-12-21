@@ -147,6 +147,13 @@ commands and the profile have host coverage. Test both on spare hardware,
 including persistent opt-out and failure to restore the saved profile.
 Keep idle startup as the default until physical qualification.
 
+The host worker test advances a simulated clock through 168 hourly fault
+cycles. Each cycle fills the receive queue, disconnects Ethernet, detaches
+and rejoins Thread, then fails four consecutive lwIP route callbacks.
+It checks forwarding on every 500 ms tick and counts stale messages and
+recoveries. Hardware endurance, radio stability, scheduling and memory
+headroom still require the sustained trials below.
+
 Protect the stored dataset across upgrades and restarts. Exercise cold
 power-up, delayed Ethernet, cable loss, RCP reset and interrupted UART
 communication. Capture [`lab health`](docs/health.md) before and after each

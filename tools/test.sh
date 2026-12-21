@@ -7,8 +7,9 @@ mkdir -p build-host
 ot="$IDF_PATH/components/openthread/openthread"
 cc -I "$ot/include" -std=c11 -Wall -Wextra -Werror -I main main/policy.c tests/policy.c -o build-host/test-policy
 build-host/test-policy
+sanitize=(-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer)
 for test in boot restore; do
-    cc -std=gnu11 -Wall -Wextra -Werror -Wno-unused-parameter -I tests/platform -I "$ot/include" -I main \
+    cc -std=gnu11 "${sanitize[@]}" -Wall -Wextra -Werror -Wno-unused-parameter -I tests/platform -I "$ot/include" -I main \
         "tests/$test.c" -o "build-host/test-$test"
     "build-host/test-$test"
 done
@@ -30,7 +31,7 @@ python3 tests/ota_layout.py
 python3 tests/verify_board.py
 bash tests/lab-env.sh
 
-cc -std=gnu11 -Wall -Wextra -Werror -Wno-unused-parameter -I tests/platform -I "$ot/include" \
+cc -std=gnu11 "${sanitize[@]}" -Wall -Wextra -Werror -Wno-unused-parameter -I tests/platform -I "$ot/include" \
     "${includes[@]}" main/policy.c main/storage.c tests/infra.c -o build-host/test-infra
 build-host/test-infra | tee build-host/infra.log
 # One warning per outage, even if the worker polls repeatedly.

@@ -491,6 +491,47 @@ static void auto_tests(void)
     assert(infra_publish(NULL) == OT_ERROR_INVALID_STATE && !atomic_load(&published));
 }
 
+// Advance the worker's deterministic clock over seven days, straddling
+// UINT32_MAX milliseconds. No wall-clock waits, devices or radio traffic.
+static void recovery_cycles(void)
+{
+    enum { HOURS = 7 * 24, TICKS = 3600 * 2 };
+    unsigned failures = atomic_load(&apply_failures);
+    unsigned drops = atomic_load(&dropped);
+    unsigned inbound = atomic_load(&received);
+    role = OT_DEVICE_ROLE_ROUTER;
+    neighbor = true;
+    assert(infra_start(start) == OT_ERROR_NONE);
+    const int64_t start_ms = (int64_t)UINT32_MAX - 3600000;
+    for (int hour = 0; hour < HOURS; hour++) {
+        for (int tick = 0; tick < TICKS; tick++) {
+            if (tick == 200) {
+                // A burst fills the queue immediately before a brief outage.
+                for (int i = 0; i < 9; i++) receive(NULL);
+                infra_disconnect();
+                assert(lab_route(thread_prefix) == OTHER);
+            }
+            if (tick == 300 || tick == 302) {
+                role = tick == 300 ? OT_DEVICE_ROLE_DETACHED : OT_DEVICE_ROLE_ROUTER;
+                infra_thread_changed(OT_CHANGED_THREAD_ROLE, NULL);
+            }
+            fail_apply = tick >= 400 && tick < 404;
+            if (tick == 500) receive(NULL);
+            step(start_ms + (hour * TICKS + tick) * 500LL);
+            bool blocked = (!hour && tick < 6) || (tick >= 200 && tick < 206) ||
+                           (tick >= 300 && tick < 308) || (tick >= 400 && tick < 405);
+            assert(lab_route(thread_prefix) == (blocked ? OTHER : THREAD));
+        }
+        assert(!rx->count && armed && enabled && current.up && partition.qualified_router);
+        assert(atomic_load(&received) - inbound == (unsigned)hour + 1);
+        assert(atomic_load(&dropped) - drops == (unsigned)hour + 1);
+        assert(atomic_load(&apply_failures) - failures == 4u * (hour + 1));
+    }
+    infra_stop();
+    assert(!rx->count && !enabled && lab_route(thread_prefix) == OTHER);
+    puts("PASS  168 simulated hourly link, detach, overflow and callback recovery cycles");
+}
+
 static esp_err_t default_error, lab_error, erase_error;
 esp_err_t nvs_flash_init(void) { return default_error; }
 esp_err_t nvs_flash_init_partition(const char *name)
@@ -576,5 +617,6 @@ int main(void)
     infra_bind(&net);
     manual_tests();
     auto_tests();
+    recovery_cycles();
     puts("PASS infrastructure and storage");
 }
