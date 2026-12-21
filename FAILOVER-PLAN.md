@@ -185,7 +185,33 @@ monotonic route changes in `routes.log` and raw probe output in `ping.log`.
 Keep these files private because they contain network addresses.
 Run `python3 tools/watch-failover.py --replay private/trial-01` to recompute
 the summary offline. An interrupted run may retain partial logs. Replay
-rejects a missing or mismatched transmission count.
+rejects a missing, repeated or mismatched transmission count and checks
+the received count against unique replies when that count is available.
+
+To separate gateway loss from election latency, correlate the wired
+request capture with the fault marker, gateway selection and the
+survivor's timestamped promotion and recovery messages. Record the first
+zero-based request sequence **sent** at or after each event. For example,
+if the fault, handoff, promotion and end of election recovery begin at
+sequences 35, 58, 92 and 97, replay with
+
+```bash
+python3 tools/watch-failover.py --replay private/trial-01 --windows 35 58 92 97
+```
+
+The summary groups probes by send sequence into baseline, gateway change,
+intervening traffic, election and subsequent traffic. A reordered reply
+stays in its original group. `late` counts first RTTs of at least 1,000 ms,
+`untimed` counts replies without a usable first RTT and `max_rtt_ms`
+uses only known first RTTs. The exit code still reflects probe loss.
+Report delayed service even if every sequence returned.
+
+Use these windows only when the events are independently observed in
+that order. Events between the same two sends share a sequence. An
+empty window says `no probes sent` and provides no latency sample. If the
+events overlap, the trial ends before recovery, or clocks cannot be
+aligned, retain the unsegmented report. Route polling timeouts do not
+establish gateway loss, and the groups alone cannot establish causation.
 
 Test a powered-off router and a freshly rebooted, idle router separately.
 Earlier images answered neighbor discovery while idle. Current images
@@ -197,6 +223,16 @@ and when any intervention occurred. Do not count assisted recovery as an
 unattended pass. For each run record which node actually becomes leader.
 
 ### Interpret the election counters
+
+The surviving router logs `election_event at_ms=3070 event=promotion` when
+it enters the hold and wakes the routing worker. A neighbor already
+present can end the hold on that first worker pass. `neighbor_seen`
+records the worker observation and `grace_ended` means it left the grace
+period without qualifying. A link or session reset can interrupt the
+pair. These timestamps are milliseconds since router boot. Use their
+difference for the observed wait and timestamp the console capture on
+the probe host to correlate it with the gateway log. Confirm recovery
+with replies, since a neighbor alone does not prove delivery.
 
 Take `lab stats` on the surviving router before the fault, just after
 the gateway changes and again after election. Compare the `election`

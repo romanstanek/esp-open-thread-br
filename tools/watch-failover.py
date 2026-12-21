@@ -35,19 +35,51 @@ def gaps(received, count):
 
 
 def replies(output, count):
-    if not re.search(rf"(?m)^{count} packets? transmitted\b", output):
-        raise SystemExit("Incomplete probe run: " + output[-500:])
-    return {int(n) for n in re.findall(r"\bicmp_seq=(\d+)\s+hlim=", output)
-            if int(n) < count}
+    totals = re.findall(r"(?m)^(\d+) packets? transmitted\b", output)
+    if totals != [str(count)]:
+        raise SystemExit("Incomplete probe run: expected one matching transmission summary")
+    received = set(first_rtts(output, count))
+    summary = re.search(r"(?m)^\d+ packets? transmitted,\s*(\d+) packets? received\b", output)
+    if summary and int(summary[1]) != len(received):
+        raise SystemExit("Incomplete probe run: received count disagrees with unique replies")
+    return received
+
+
+def first_rtts(output, count):
+    """Missing timing on a first reply cannot be repaired by a duplicate."""
+    timings = {}
+    for line in output.splitlines():
+        match = re.search(r"\bicmp_seq=(\d+)\s+hlim=\d+\b", line)
+        if not match:
+            continue
+        seq = int(match[1])
+        if seq < count and seq not in timings:
+            rtt = re.search(r"\btime=(\d+(?:\.\d+)?) ms\b", line[match.end():])
+            timings[seq] = float(rtt[1]) if rtt else None
+    return timings
 
 
 def slow_replies(output, count):
-    # Count a sequence once, using its first valid reply even if duplicated.
-    timings = {}
-    for seq, ms in re.findall(r"\bicmp_seq=(\d+)\s+hlim=\d+\s+time=([0-9.]+) ms", output):
-        if int(seq) < count:
-            timings.setdefault(int(seq), float(ms))
-    return {seq: ms for seq, ms in timings.items() if ms >= 1000}
+    return {seq: ms for seq, ms in first_rtts(output, count).items() if ms is not None and ms >= 1000}
+
+
+def summarize_windows(output, count, boundaries):
+    """Use observed send sequences, never estimate sequences from elapsed time."""
+    fault, handoff, promotion, settled = boundaries
+    if not 0 < fault <= handoff <= promotion <= settled < count:
+        raise SystemExit("Expected 0 < fault <= handoff <= promotion <= settled < probe count")
+    times = first_rtts(output, count)
+    cuts = (0, *boundaries, count)
+    for label, start, stop in zip(("baseline", "gateway", "between", "election", "after"), cuts, cuts[1:]):
+        if start == stop:
+            print(f"{label} no probes sent")
+            continue
+        values = [times[seq] for seq in range(start, stop) if seq in times]
+        known = [ms for ms in values if ms is not None]
+        peak = f"{max(known):.3f}" if known else "unknown"
+        print(f"{label} seq={start}..{stop-1} replies={len(values)}/{stop-start} "
+              f"missing={stop-start-len(values)} late={sum(ms >= 1000 for ms in known)} "
+              f"untimed={len(values)-len(known)} max_rtt_ms={peak}")
 
 
 def arrival_gaps(output, count):
@@ -57,7 +89,7 @@ def arrival_gaps(output, count):
     offset = 0
     previous = None
     for line in output.splitlines():
-        reply = re.search(r"\bicmp_seq=(\d+)\s+hlim=", line)
+        reply = re.search(r"\bicmp_seq=(\d+)\s+hlim=\d+\b", line)
         if not reply:
             continue
         seq = int(reply[1])
@@ -104,7 +136,7 @@ def report(output, count):
     return 0 if len(received) == count else 1
 
 
-def replay(directory):
+def replay(directory, windows=None):
     # Never use a saved address or interface to launch a new probe.
     try:
         metadata = json.loads((directory / "trial.json").read_text())
@@ -116,7 +148,10 @@ def replay(directory):
     except (OSError, ValueError, KeyError, TypeError) as error:
         raise SystemExit(f"Invalid trial capture: {error}") from error
     print(routes, end="")
-    return report(output, count)
+    status = report(output, count)
+    if windows:
+        summarize_windows(output, count, windows)
+    return status
 
 
 def main():
@@ -125,6 +160,8 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--capture", type=Path, help="save a live trial in a new directory")
     mode.add_argument("--replay", type=Path, help="summarize a saved trial offline")
+    parser.add_argument("--windows", nargs=4, type=int, metavar=("FAULT", "HANDOFF", "PROMOTION", "SETTLED"),
+                        help="first probe sequence of each observed phase (replay only)")
     parser.add_argument("--interface", default="en0")
     parser.add_argument("--count", type=int, default=300)
     parser.add_argument("--payload", type=int, default=8)
@@ -132,7 +169,9 @@ def main():
     if args.replay:
         if args.peer:
             parser.error("Replay uses the saved trial only. Omit the peer.")
-        return replay(args.replay)
+        return replay(args.replay, args.windows)
+    if args.windows:
+        parser.error("--windows requires --replay")
     if not args.peer:
         parser.error("A live trial requires a peer")
     if not 1 <= args.count <= 65535 or not 8 <= args.payload <= 1232:

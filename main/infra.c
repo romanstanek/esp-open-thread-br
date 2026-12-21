@@ -385,14 +385,18 @@ void infra_thread_changed(otChangedFlags flags, void *context)
     otDeviceRole role = otThreadGetDeviceRole(ot);
     enum lab_action action = lab_transition(flags, role, armed);
     if (armed && (flags & OT_CHANGED_THREAD_PARTITION_ID)) {
+        int64_t now_ms = esp_timer_get_time() / 1000;
         if (action == LAB_RESUME && role == OT_DEVICE_ROLE_LEADER &&
             otBorderRoutingGetState(ot) == OT_BORDER_ROUTING_STATE_RUNNING &&
             !atomic_load(&link_lost) && eligible(ot) &&
             !memcmp(&bound, otThreadGetExtendedPanId(ot), sizeof(bound)) &&
             same_active_dataset(ot, &active) &&
-            lab_takeover(&partition, otThreadGetPartitionId(ot), esp_timer_get_time() / 1000)) {
+            lab_takeover(&partition, otThreadGetPartitionId(ot), now_ms)) {
             lab_hold_transit();
-            puts("Leader promotion: retaining active routing during neighbor recovery");
+            // Start checking neighbors without waiting for the idle poll.
+            struct pending_nd wake = {0};
+            xQueueSendToFront(rx, &wake, 0); // a full queue already wakes the worker
+            printf("election_event at_ms=%lld event=promotion\n", (long long)now_ms);
             return;
         }
         partition = (struct lab_partition){0};
@@ -498,8 +502,11 @@ static void worker_step(struct pending_nd item, unsigned *poll_ms)
     routes.hold_token = lab_hold_token();
     bool candidate = armed && lab_enabled() && eligible(ot);
     if (!candidate) partition = (struct lab_partition){0};
+    bool waiting = partition.election_until_ms != 0;
+    int64_t now_ms = esp_timer_get_time() / 1000;
     bool ready = candidate && lab_partition_ready(&partition, otThreadGetPartitionId(ot),
-                                                  has_neighbor(ot), esp_timer_get_time() / 1000);
+                                                  has_neighbor(ot), now_ms);
+    bool ended = waiting && !partition.election_until_ms;
     partition.qualified_router = false;
     if (!ready || apply_state == APPLY_SUSPENDED) {
         if (otBorderRoutingGetState(ot) != OT_BORDER_ROUTING_STATE_DISABLED) {
@@ -543,6 +550,10 @@ static void worker_step(struct pending_nd item, unsigned *poll_ms)
         apply_state = apply_state == APPLY_OK ? APPLY_RETRY : APPLY_SUSPENDED;
     } else if (routes.session == lab_generation()) {
         apply_state = APPLY_OK;
+    }
+    if (ended) {
+        printf("election_event at_ms=%lld event=%s\n", (long long)now_ms,
+               ready ? "neighbor_seen" : "grace_ended");
     }
 }
 

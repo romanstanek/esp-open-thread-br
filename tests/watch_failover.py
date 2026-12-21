@@ -22,7 +22,8 @@ From fe80::1 icmp_seq=1 Destination unreachable
 3 packets transmitted, 2 packets received, +1 duplicates
 """
 assert replies(sample, 3) == {0, 2}
-for incomplete in ("", sample.replace("3 packets", "13 packets")):
+for incomplete in ("", sample.replace("3 packets", "13 packets"),
+                   sample.replace("2 packets received", "3 packets received")):
     try:
         replies(incomplete, 3)
     except SystemExit:
@@ -107,3 +108,51 @@ with tempfile.TemporaryDirectory() as tmp:
                 raise AssertionError("accepted broken capture")
             (dest / "trial.json").write_text('{"count":false}')
 print("PASS  private capture, overwrite refusal, offline replay, loss and incomplete trials")
+
+# The probe sent at promotion returns after the next probe. A later
+# duplicate must not replace a missing first RTT or change the peak.
+phases = """reply icmp_seq=0 hlim=63 time=14.50 ms
+reply icmp_seq=1 hlim=63 time=12 ms
+reply icmp_seq=4 hlim=63 time=34 ms
+reply icmp_seq=6 hlim=63 time=2 ms
+reply icmp_seq=5 hlim=63 time=1497 ms
+reply icmp_seq=7 hlim=63
+reply icmp_seq=7 hlim=63 time=2000 ms (DUP!)
+reply icmp_seq=8 hlim=63 time=999.99 ms
+10 packets transmitted, 7 packets received
+"""
+with tempfile.TemporaryDirectory() as tmp:
+    path = Path(tmp)
+    (path / "trial.json").write_text('{"count":10}')
+    (path / "routes.log").write_text("2.01s route - timeout\n4.02s route en0 fe80::2%en0\n")
+    (path / "ping.log").write_text(phases)
+    with patch("subprocess.run", side_effect=AssertionError), patch("subprocess.Popen", side_effect=AssertionError):
+        args = ("--replay", tmp, "--windows")
+        status, result = invoke(*args, "2", "4", "5", "8")
+        assert status == 1
+        assert "baseline seq=0..1 replies=2/2 missing=0" in result
+        assert "gateway seq=2..3 replies=0/2 missing=2 late=0 untimed=0 max_rtt_ms=unknown" in result
+        assert "between seq=4..4 replies=1/1" in result
+        assert "election seq=5..7 replies=3/3 missing=0 late=1 untimed=1 max_rtt_ms=1497.000" in result
+        assert "after seq=8..9 replies=1/2 missing=1 late=0" in result
+        assert "between seq=" not in invoke(*args, "2", "4", "4", "8")[1]
+        # Fast recovery between sends cannot establish zero loss or latency.
+        status, result = invoke(*args, "2", "2", "5", "5")
+        assert status == 1
+        assert "gateway no probes sent" in result and "election no probes sent" in result
+        assert "after seq=5..9 replies=4/5" in result
+        for cuts in ("0 4 5 8", "3 2 5 8", "2 6 5 8", "2 4 5 4", "2 4 5 10"):
+            try:
+                invoke(*args, *cuts.split())
+            except SystemExit as error:
+                assert "Expected" in str(error)
+            else:
+                raise AssertionError("accepted invalid phase boundaries")
+        (path / "ping.log").write_text(phases * 2)
+        try:
+            invoke(*args, "2", "4", "5", "8")
+        except SystemExit as error:
+            assert "Incomplete probe run" in str(error)
+        else:
+            raise AssertionError("accepted concatenated probe trials")
+print("PASS  gateway and election windows, untimed duplicates, later loss and mixed runs")

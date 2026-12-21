@@ -480,8 +480,41 @@ static void auto_tests(void)
     step(21000);
     step(24000);
     assert(partition.qualified_router);
+    // Immediately after a 500 ms worker poll, the leader already sees
+    // a neighbor. The promotion callback must wake the idle queue.
+    assert(!rx->count && neighbor);
+    now = 24001;
+    role = OT_DEVICE_ROLE_LEADER;
+    id++;
+    infra_thread_changed(OT_CHANGED_THREAD_ROLE | OT_CHANGED_THREAD_PARTITION_ID, NULL);
+    assert(rx->count == 1 && token);
+    assert(step(24001) == 500 && !token && !rx->count);
+    assert(delivered == 2 && retries == 3);
+    role = OT_DEVICE_ROLE_ROUTER;
+    infra_thread_changed(OT_CHANGED_THREAD_ROLE, NULL);
+    step(24002);
+    assert(partition.qualified_router);
     unsigned dropped_before = atomic_load(&dropped);
     for (int i = 0; i < 9; i++) receive(NULL);
+    assert(rx->count == 8 && atomic_load(&dropped) == dropped_before + 1);
+    // Promotion cannot enqueue a wake behind a full ND backlog. The
+    // very first queued frame must still run the election check.
+    unsigned received_before = atomic_load(&received);
+    role = OT_DEVICE_ROLE_LEADER;
+    neighbor = false;
+    id++;
+    infra_thread_changed(OT_CHANGED_THREAD_ROLE | OT_CHANGED_THREAD_PARTITION_ID, NULL);
+    assert(token && rx->count == 8);
+    assert(step(24003) == 100 && token && rx->count == 7);
+    assert(atomic_load(&received) == received_before + 1);
+    neighbor = true;
+    step(24004);
+    assert(!token && delivered == 3 && rx->count == 6);
+    role = OT_DEVICE_ROLE_ROUTER;
+    infra_thread_changed(OT_CHANGED_THREAD_ROLE, NULL);
+    step(24005);
+    assert(partition.qualified_router);
+    for (int i = 0; i < 3; i++) receive(NULL);
     assert(rx->count == 8 && atomic_load(&dropped) == dropped_before + 1);
     infra_disconnect(); // wake cannot fit, but the down edge must survive
     role = OT_DEVICE_ROLE_LEADER;

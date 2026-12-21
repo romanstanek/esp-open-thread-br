@@ -35,6 +35,17 @@ bash tests/lab-env.sh
 cc -std=gnu11 "${sanitize[@]}" -Wall -Wextra -Werror -Wno-unused-parameter -I tests/platform -I "$ot/include" \
     "${includes[@]}" main/policy.c main/storage.c tests/infra.c -o build-host/test-infra
 build-host/test-infra | tee build-host/infra.log
+grep '^election_event ' build-host/infra.log | diff -u - <(cat <<'EVENTS'
+election_event at_ms=3070 event=promotion
+election_event at_ms=3200 event=neighbor_seen
+election_event at_ms=15000 event=promotion
+election_event at_ms=20000 event=grace_ended
+election_event at_ms=24001 event=promotion
+election_event at_ms=24001 event=neighbor_seen
+election_event at_ms=24002 event=promotion
+election_event at_ms=24004 event=neighbor_seen
+EVENTS
+)
 # One warning per outage, even if the worker polls repeatedly.
 [[ $(grep -cFx 'Manual Ethernet address unavailable' build-host/infra.log) == 1 ]]
 tools/test-routing.sh
