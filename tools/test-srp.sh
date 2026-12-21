@@ -37,6 +37,11 @@ if ! "$build/openbr-lifecycle" > "$build/lifecycle.log" 2>&1; then
     exit 1
 fi
 grep -Fx 'PASS  simulated SRP rename, reconnect, renewal and silent lease expiry' "$build/lifecycle.log"
+if ! "$build/openbr-lifecycle" --expire-keys > "$build/key-expiry.log" 2>&1; then
+    tail -n 25 "$build/key-expiry.log" >&2
+    exit 1
+fi
+grep -Fx 'PASS  simulated retained keys expire while the SRP server stays running' "$build/key-expiry.log"
 if ! "$build/openbr-reverse-discovery" > "$build/reverse-discovery.log" 2>&1; then
     tail -n 25 "$build/reverse-discovery.log" >&2
     exit 1

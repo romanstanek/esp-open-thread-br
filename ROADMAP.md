@@ -194,6 +194,12 @@ the real lwIP socket code in a host harness and the worker's response to
 loss of gateway readiness. The [publishing lifecycle simulation](docs/srp.md#simulated-publishing-lifecycle)
 checks rename, a changed port, retained keys, renewal without duplicates,
 silent lease expiry and platform restart before and after expiry.
+A second run caps KEY leases at 900 seconds in simulation. It checks each
+withdrawal 1 ms either side of its deadline while the server stays up.
+The [reverse discovery simulation](tests/reverse_discovery.cpp) checks
+that a Thread browse starts no LAN work before opt-in, drops withdrawn
+records and rejects old-interface replies after a link change. Both
+simulations keep automatic routing disabled and use a fake LAN platform.
 
 Verify registration, advertisement and withdrawal on an isolated Ethernet
 link. For the reverse test, publish a uniquely named UDP service on the

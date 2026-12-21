@@ -24,6 +24,7 @@ static uint16_t expectedPort;
 static unsigned officeKeys, studioKeys, hostKeys;
 static unsigned officeKeyUnregs, studioKeyUnregs, hostKeyUnregs;
 static bool officeLive, studioLive;
+static bool expireKeys;
 
 static bool IsHostName(const char *name)
 {
@@ -204,7 +205,7 @@ static void CheckLeaseBounds(const otSrpServerHost *host, bool live)
 
     otSrpServerGetLeaseConfig(sInstance, &config);
     otSrpServerHostGetLeaseInfo(host, &lease);
-    VerifyOrQuit(config.mMaxKeyLease == 189u * 3600u);
+    VerifyOrQuit(config.mMaxKeyLease == (expireKeys ? 900u : 189u * 3600u));
     VerifyOrQuit(lease.mKeyLease == config.mMaxKeyLease * 1000u);
     VerifyOrQuit(lease.mRemainingKeyLease > lease.mRemainingLease);
     if (live) {
@@ -229,8 +230,10 @@ static void SetPlatform(otPlatDnssdState state)
     }
 }
 
-int main()
+int main(int argc, char **argv)
 {
+    expireKeys = argc == 2 && StringMatch(argv[1], "--expire-keys");
+    VerifyOrQuit(argc == 1 || expireKeys);
     InitTest();
     auto &server = sInstance->Get<Srp::Server>();
     auto &client = sInstance->Get<Srp::Client>();
@@ -249,10 +252,23 @@ int main()
     SuccessOrQuit(otBorderRouterAddOnMeshPrefix(sInstance, &prefix));
     SuccessOrQuit(otBorderRouterRegister(sInstance));
     sDnssdCallbackError = kErrorNone;
-    SuccessOrQuit(otBorderRoutingInit(sInstance, kInfraIfIndex, true));
     SuccessOrQuit(server.SetAddressMode(Srp::Server::kAddressModeUnicast));
+    if (expireKeys) {
+        // Keep the simulated time bounded while preserving the 180 s service lease.
+        otSrpServerLeaseConfig config = {180, 180, 900, 900};
+        SuccessOrQuit(otSrpServerSetLeaseConfig(sInstance, &config));
+    }
     server.SetEnabled(true);
     AdvanceTime(10000);
+    VerifyOrQuit(server.GetState() == Srp::Server::kStateRunning);
+    VerifyOrQuit(!proxy.IsRunning());
+    // The manual lab starts SRP before making the infrastructure link
+    // available. Neither proxy needs automatic routing to be enabled.
+    SuccessOrQuit(otBorderRoutingInit(sInstance, kInfraIfIndex, false));
+    VerifyOrQuit(!proxy.IsRunning());
+    SuccessOrQuit(otPlatInfraIfStateChanged(sInstance, kInfraIfIndex, true));
+    AdvanceTime(10);
+    VerifyOrQuit(otBorderRoutingGetState(sInstance) == OT_BORDER_ROUTING_STATE_DISABLED);
     VerifyOrQuit(proxy.IsRunning());
     client.SetCallback(HandleSrpClientCallback, sInstance);
     client.SetLeaseInterval(180);
@@ -380,6 +396,28 @@ int main()
     CheckKeys(3, 3, 3, 0, 0, 0);
     host = FindHost();
     CheckLeaseBounds(host, false);
+    if (expireKeys) {
+        // A silent client must eventually release both names without a
+        // server shutdown. The old instance has its own earlier deadline.
+        office = FindService(host, "office");
+        VerifyOrQuit(office);
+        otSrpServerServiceGetLeaseInfo(office, &lease);
+        VerifyOrQuit(lease.mRemainingKeyLease > 1);
+        AdvanceTime(lease.mRemainingKeyLease - 1);
+        CheckKeys(3, 3, 3, 0, 0, 0);
+        AdvanceTime(2);
+        CheckKeys(3, 3, 3, 1, 0, 0);
+        host = FindHost();
+        VerifyOrQuit(!FindService(host, "office") && FindService(host, "studio"));
+        otSrpServerHostGetLeaseInfo(host, &lease);
+        VerifyOrQuit(lease.mRemainingKeyLease > 1);
+        AdvanceTime(lease.mRemainingKeyLease - 1);
+        CheckKeys(3, 3, 3, 1, 0, 0);
+        AdvanceTime(2);
+        VerifyOrQuit(!otSrpServerGetNextHost(sInstance, nullptr));
+        VerifyOrQuit(proxy.IsRunning());
+        CheckKeys(3, 3, 3, 1, 1, 1);
+    }
     server.SetEnabled(false);
     AdvanceTime(100);
     Check(3, 2);
@@ -388,5 +426,8 @@ int main()
     VerifyOrQuit(!proxy.IsRunning());
     FinalizeTest();
     VerifyOrQuit(sHeapAllocatedPtrs.IsEmpty());
-    puts("PASS  simulated SRP rename, reconnect, renewal and silent lease expiry");
+    if (expireKeys)
+        puts("PASS  simulated retained keys expire while the SRP server stays running");
+    else
+        puts("PASS  simulated SRP rename, reconnect, renewal and silent lease expiry");
 }
