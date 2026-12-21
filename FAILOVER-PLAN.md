@@ -242,6 +242,16 @@ requests refused before enqueueing. When the queue drains and traffic
 settles, the increase in `enqueued` should equal the sum of increases in
 `reinjected`, `expired` and `cancelled`. The counters are sampled separately.
 
+Save each adjacent pair of complete, unprefixed `election` lines in a
+private file in capture order. Compare each pair offline with
+`python3 tools/election-delta.py private/fault-to-handoff.log`. Use a
+second file for handoff through election. The tool rejects decreases
+(including counter wrap) and requires exactly two readings. Verify
+board identity and boot continuity separately, since increasing counts
+alone cannot establish either. A successful comparison only means
+the counters could be read. Check refusals, expirations, cancellations
+and outstanding packets before drawing conclusions.
+
 `reinjected` counts packets returned to lwIP for fresh checks. A prefix
 or link change can still prevent delivery. `max_wait_ms` is the largest
 queue residence time among reinjected packets since boot. It excludes

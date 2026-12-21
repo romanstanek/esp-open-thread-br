@@ -783,6 +783,7 @@ int main(void)
     lab_auto_routes(lab_generation(), (const uint8_t *)host_addr.addr, (const uint8_t *)peer_addr.addr);
     round_trip();
     test_mtu();
+    lab_stats(); // baseline for the offline election counter parser
     test_promotion_fifo();
     unsigned stale = lab_generation();
     netif_set_link_down(&eth);
