@@ -82,6 +82,7 @@ cc -std=gnu11 "${sanitize[@]}" -Wall -Wextra -Werror -Wno-unused-parameter -I te
     "${includes[@]}" main/policy.c main/storage.c main/srp.c tests/srp.c tests/infra.c -o build-host/test-mdns-worker
 build-host/test-mdns-worker > build-host/mdns-worker.log
 grep -F 'PASS  mDNS worker' build-host/mdns-worker.log
+grep -F 'PASS  manual discovery binds the live interface' build-host/mdns-worker.log
 tools/test-routing.sh
 python3 tests/srp_trace.py
 tools/test-srp.sh

@@ -6,6 +6,7 @@
 
 #ifdef LAB_SRP_MDNS
 bool infra_mdns_on(otInstance *ot); // caller holds the OpenThread lock
+void infra_mdns_off(otInstance *ot);
 #endif
 #ifdef LAB_SRP
 bool infra_srp_on(otInstance *ot); // caller holds the OpenThread lock

@@ -183,8 +183,12 @@ MTU handling and link-local traffic isolation.
 
 The [Thread-local registration experiment](docs/srp.md) adds a manual
 SRP server and Thread-only DNS-SD responder to a separate build. The
-experimental `--mdns` profile connects the SRP advertising proxy to native
-mDNS through an Ethernet-bound lwIP socket without the vendor archive.
+experimental `--mdns` profile connects the SRP advertising and DNS-SD
+discovery proxies to native mDNS through an Ethernet-bound lwIP socket
+without the vendor archive. Only `lab srp mdns on` in a ready manual
+session brings up OpenThread's infrastructure interface for discovery.
+The automatic routing manager stays disabled. Socket failure, address
+loss or an interface index change requires a fresh opt-in.
 Host tests cover the upstream proxies with simulated DNS-SD callbacks,
 the real lwIP socket code in a host harness and the worker's response to
 loss of gateway readiness. The [publishing lifecycle simulation](docs/srp.md#simulated-publishing-lifecycle)
@@ -192,8 +196,16 @@ checks rename, a changed port, retained keys, renewal without duplicates,
 silent lease expiry and platform restart before and after expiry.
 
 Verify registration, advertisement and withdrawal on an isolated Ethernet
-link. Add DNS-SD discovery in the reverse direction, upstream DNS
-resolution and MeshCoP advertisements for commissioning.
+link. For the reverse test, publish a uniquely named UDP service on the
+LAN with an IPv6 address reachable from Thread. Use a Thread client to
+browse the service type under `default.service.arpa.` against the router's
+Thread address. Resolve the instance and compare its port, TXT data and
+AAAA records with the LAN publisher. Record the returned TTLs. Rename
+and then remove the service. After cache expiry, confirm that fresh
+queries no longer return stale records. Repeat with `lab srp mdns off`
+and verify no LAN browsing occurs. This checks discovery only. Application
+transit is separately restricted. Upstream DNS resolution and MeshCoP
+advertisements for commissioning remain open.
 
 **Pass when** a LAN client can browse and resolve a Thread service, a Thread
 client can find a LAN service, and renames, lease expiry and reconnection

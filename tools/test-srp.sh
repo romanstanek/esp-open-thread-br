@@ -31,12 +31,17 @@ cmake -S "$ot" -B "$build" -G Ninja -DOT_PLATFORM=simulation \
     -DOT_DNS_CLIENT=ON -DOT_DNSSD_SERVER=ON -DOT_DNSSD_DISCOVERY_PROXY=ON \
     -DOT_MDNS=ON -DOT_PLATFORM_DNSSD=ON \
     -DCMAKE_C_FLAGS="$selection" -DCMAKE_CXX_FLAGS="$selection"
-cmake --build "$build" --target openbr-lifecycle ot-test-srp_server ot-test-srp_adv_proxy ot-test-dnssd_discovery_proxy ot-test-mdns ot-test-dns_client
+cmake --build "$build" --target openbr-lifecycle openbr-reverse-discovery ot-test-srp_server ot-test-srp_adv_proxy ot-test-dnssd_discovery_proxy ot-test-mdns ot-test-dns_client
 if ! "$build/openbr-lifecycle" > "$build/lifecycle.log" 2>&1; then
     tail -n 25 "$build/lifecycle.log" >&2
     exit 1
 fi
 grep -Fx 'PASS  simulated SRP rename, reconnect, renewal and silent lease expiry' "$build/lifecycle.log"
+if ! "$build/openbr-reverse-discovery" > "$build/reverse-discovery.log" 2>&1; then
+    tail -n 25 "$build/reverse-discovery.log" >&2
+    exit 1
+fi
+grep -Fx 'PASS  simulated reverse discovery drops stale results across removal and interface changes' "$build/reverse-discovery.log"
 for suite in srp_server srp_adv_proxy dnssd_discovery_proxy mdns dns_client; do
     # Keep the failing trace across reruns, including assertions on stderr.
     # Compiled-out tests also return zero, so check the completion marker.

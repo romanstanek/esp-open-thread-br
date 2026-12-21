@@ -106,6 +106,11 @@ static bool ensure_active(otInstance *ot)
     return true;
 }
 
+bool lab_srp_mdns_active(otInstance *ot)
+{
+    return ensure_active(ot);
+}
+
 bool lab_srp_mdns_bind(const struct lab_mdns_backend *b, uint32_t ifindex)
 {
     if (listening || owned || opening || stop_pending) return false;

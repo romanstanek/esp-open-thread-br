@@ -359,6 +359,9 @@ static void withdraw_manual(otInstance *ot, bool remove_route)
 {
     lab_disable();
     set_published(false);
+#ifdef LAB_SRP_MDNS
+    infra_mdns_off(ot);
+#endif
 #ifdef LAB_SRP
     lab_srp_stop(ot);
 #endif
@@ -411,15 +414,43 @@ static bool manual_grant_ready(otInstance *ot, unsigned session)
 }
 
 #ifdef LAB_SRP_MDNS
+// Both native proxies require a running InfraIf. This is separate from
+// enabling the routing manager, which must stay disabled in manual mode.
+static uint32_t discovery_index;
+
+void infra_mdns_off(otInstance *ot)
+{
+    lab_srp_mdns_stop(ot);
+    if (discovery_index) {
+        if (otPlatInfraIfStateChanged(ot, discovery_index, false) == OT_ERROR_NONE)
+            discovery_index = 0;
+        else
+            puts("Failed to report discovery link down");
+    }
+}
+
 bool infra_mdns_on(otInstance *ot)
 {
     unsigned session = lab_generation();
-    // A disconnect can race binding. A backend opened after that edge
-    // sees the new link epoch, so check the original publication too.
-    if (lan && lab_srp_owned(ot) && manual_ready(ot, session) &&
-        lab_mdns_lwip_bind(lan, netif_get_index(lan)) && session == lab_generation() &&
-        lab_srp_mdns_start(ot) && session == lab_generation()) return true;
-    lab_srp_mdns_stop(ot);
+    uint32_t index = lan ? netif_get_index(lan) : 0;
+    otBorderRoutingState state = otBorderRoutingGetState(ot);
+    if (!index || !manual_ready(ot, session) || !lab_srp_owned(ot) ||
+        (state != OT_BORDER_ROUTING_STATE_UNINITIALIZED && state != OT_BORDER_ROUTING_STATE_DISABLED))
+        goto fail;
+    if (discovery_index) {
+        if (index == discovery_index && state == OT_BORDER_ROUTING_STATE_DISABLED &&
+            lab_srp_mdns_active(ot) && session == lab_generation()) return true;
+        goto fail;
+    }
+    if (!lab_mdns_lwip_bind(lan, index) || session != lab_generation() ||
+        otBorderRoutingInit(ot, index, false) != OT_ERROR_NONE ||
+        otBorderRoutingGetState(ot) != OT_BORDER_ROUTING_STATE_DISABLED ||
+        !lab_srp_mdns_start(ot) || session != lab_generation()) goto fail;
+    discovery_index = index;
+    if (otPlatInfraIfStateChanged(ot, index, true) == OT_ERROR_NONE &&
+        session == lab_generation() && manual_ready(ot, session)) return true;
+fail:
+    infra_mdns_off(ot);
     return false;
 }
 #endif
@@ -598,8 +629,11 @@ static void worker_step(struct pending_nd item, unsigned *poll_ms)
         otInstance *instance = esp_openthread_get_instance();
         // Ethernet discovery requires the manual gateway to remain ready.
         // Thread-local SRP can continue while Ethernet is unavailable.
-        if (!manual_ready(instance, lab_generation())) lab_srp_mdns_stop(instance);
+        if (!manual_ready(instance, lab_generation()) ||
+            (discovery_index && (!lan || discovery_index != netif_get_index(lan))))
+            infra_mdns_off(instance);
         lab_mdns_lwip_poll(instance);
+        if (discovery_index && !lab_srp_mdns_active(instance)) infra_mdns_off(instance);
         esp_openthread_lock_release();
 #endif
         free(item.msg);

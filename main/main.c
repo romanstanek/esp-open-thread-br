@@ -136,7 +136,7 @@ static int lab_command(int argc, char **argv)
         otInstance *ot = esp_openthread_get_instance();
         bool ok = true;
         if (!strcmp(argv[3], "on")) ok = mode == MANUAL && infra_mdns_on(ot);
-        else if (!strcmp(argv[3], "off")) lab_srp_mdns_stop(ot);
+        else if (!strcmp(argv[3], "off")) infra_mdns_off(ot);
         else ok = false;
         lab_srp_mdns_status(ot);
         lab_mdns_lwip_status();
@@ -149,7 +149,12 @@ static int lab_command(int argc, char **argv)
         otInstance *ot = esp_openthread_get_instance();
         bool ok = true;
         if (!strcmp(argv[2], "on")) ok = mode == MANUAL && infra_srp_on(ot);
-        else if (!strcmp(argv[2], "off")) lab_srp_stop(ot);
+        else if (!strcmp(argv[2], "off")) {
+#ifdef LAB_SRP_MDNS
+            infra_mdns_off(ot);
+#endif
+            lab_srp_stop(ot);
+        }
         else if (strcmp(argv[2], "status")) ok = false;
         lab_srp_status(ot);
 #ifdef LAB_SRP_MDNS

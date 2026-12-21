@@ -197,17 +197,22 @@ def verify(build, status_log=None):
     if mdns_mode not in ("ON", "OFF"):
         raise SystemExit(f"Invalid LAB_SRP_MDNS setting {mdns_mode!r}")
     proxy = "ot::Srp::AdvertisingProxy::" in nm
+    discovery = "ot::Dns::ServiceDiscovery::Server::DiscoveryProxy::" in nm
     binding = {"otPlatMdnsSendMulticast", "otPlatMdnsSendUnicast", "otPlatMdnsSetListeningEnabled",
                "lab_srp_mdns_stop", "lab_srp_mdns_status", "lab_mdns_lwip_poll", "lab_mdns_lwip_bind",
-               "infra_mdns_on", "lab_mld_control", "mld_process_packet"}
+               "infra_mdns_on", "infra_mdns_off", "lab_srp_mdns_active", "lab_mld_control", "mld_process_packet"}
     if mdns_mode == "ON":
         if not srp or not proxy or not binding <= names:
             raise SystemExit(f"Expected SRP advertising proxy and native mDNS, missing {sorted(binding - names)}")
+        if not discovery:
+            raise SystemExit("Missing DNS-SD discovery proxy")
         if flags.get("LWIP_NETIF_LOOPBACK") != "1":
             raise SystemExit("Native mDNS requires CONFIG_LWIP_NETIF_LOOPBACK")
-        print("PASS  Native mDNS and SRP advertising proxy linked")
+        print("PASS  Native mDNS, SRP advertising proxy and DNS-SD discovery proxy linked")
     elif proxy or binding.intersection(names):
         raise SystemExit("Unexpected SRP advertising proxy")
+    elif discovery:
+        raise SystemExit("Unexpected DNS-SD discovery proxy")
     if srp:
         if layout != "factory" or not server <= names:
             raise SystemExit(f"Expected factory SRP build, missing symbols {sorted(server - names)}")

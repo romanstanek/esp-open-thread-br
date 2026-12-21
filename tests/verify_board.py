@@ -385,10 +385,13 @@ class VerifyBoardTests(unittest.TestCase):
                          extra_symbols=(*symbols, "ot::Srp::AdvertisingProxy::Start()"))
 
         mdns = dict(flags, LAB_SRP_MDNS="ON")
-        bound = (*symbols, "ot::Srp::AdvertisingProxy::Start()", "otPlatMdnsSendMulticast",
+        discovery = "ot::Dns::ServiceDiscovery::Server::DiscoveryProxy::UpdateState()"
+        bound = (discovery, *symbols, "ot::Srp::AdvertisingProxy::Start()", "otPlatMdnsSendMulticast",
                  "otPlatMdnsSendUnicast", "otPlatMdnsSetListeningEnabled", "lab_srp_mdns_stop",
                  "lab_srp_mdns_status", "lab_mdns_lwip_poll", "lab_mdns_lwip_bind",
-                 "infra_mdns_on", "lab_mld_control", "mld_process_packet")
+                 "infra_mdns_on", "infra_mdns_off", "lab_srp_mdns_active", "lab_mld_control", "mld_process_packet")
+        self.assert_fail("Missing DNS-SD discovery proxy", cache_overrides=mdns, extra_symbols=bound[1:])
+        self.assert_fail("Unexpected DNS-SD discovery proxy", cache_overrides=flags, extra_symbols=(*symbols, discovery))
         self.assert_fail("CONFIG_LWIP_NETIF_LOOPBACK", cache_overrides=mdns, extra_symbols=bound,
                          drop_flags=("LWIP_NETIF_LOOPBACK",))
         self.assertIn("Native mDNS", self.assert_pass(cache_overrides=mdns, extra_symbols=bound,

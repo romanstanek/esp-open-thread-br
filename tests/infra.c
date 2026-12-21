@@ -33,7 +33,16 @@ otInstance *esp_openthread_get_instance(void) { return (otInstance *)&net; }
 #ifdef LAB_SRP_MDNS
 // Exercise the real worker and SRP adapter. The UDP backend and native
 // binding have their own packet tests in tests/mdns_lwip.c.
-static bool mdns_active, lose_on_bind;
+static bool mdns_active, lose_on_bind, discovery_up, fail_init, fail_socket;
+static unsigned discovery_starts;
+bool lab_srp_mdns_active(otInstance *ot) { return mdns_active; }
+static bool start_discovery(otInstance *ot)
+{
+    esp_openthread_lock_acquire(portMAX_DELAY);
+    bool ok = infra_mdns_on(ot);
+    esp_openthread_lock_release();
+    return ok;
+}
 static unsigned mdns_polls;
 bool lab_mdns_lwip_bind(struct netif *n, uint32_t index)
 {
@@ -51,6 +60,7 @@ void lab_srp_mdns_status(otInstance *ot) {}
 void lab_mdns_lwip_poll(otInstance *ot)
 {
     assert(locked && ot == esp_openthread_get_instance());
+    if (fail_socket) mdns_active = false;
     mdns_polls++;
 }
 #endif
@@ -184,6 +194,9 @@ otError otBorderRouterRegister(otInstance *ot)
 otBorderRoutingState otBorderRoutingGetState(otInstance *ot) { return state; }
 otError otBorderRoutingInit(otInstance *ot, uint32_t idx, bool up)
 {
+#ifdef LAB_SRP_MDNS
+    if (fail_init) return OT_ERROR_FAILED;
+#endif
     manager_index = idx;
     state = OT_BORDER_ROUTING_STATE_DISABLED;
     return OT_ERROR_NONE;
@@ -199,6 +212,17 @@ otError otPlatInfraIfStateChanged(otInstance *ot, uint32_t idx, bool up)
 {
     assert(locked);
     if (up && fail_state) return OT_ERROR_FAILED;
+#ifdef LAB_SRP_MDNS
+    if (discovery_index) {
+        assert(idx == discovery_index && idx == manager_index);
+        assert(state == OT_BORDER_ROUTING_STATE_DISABLED && !infra_configured());
+        if (up) {
+            assert(mdns_active);
+            discovery_starts++;
+        }
+        discovery_up = up;
+    }
+#endif
     if (!up) downs++;
     return OT_ERROR_NONE;
 }
@@ -396,24 +420,46 @@ static void manual_tests(void)
     assert(!enabled && !assigned && !mesh_added && !route_added);
     puts("PASS  repeated publish, duplicate cancellation, recovery and stale DAD result");
 #ifdef LAB_SRP_MDNS
-    assert(!infra_mdns_on(instance));
+    assert(!start_discovery(instance));
     assert(infra_publish(instance) == OT_ERROR_NONE);
-    assert(!infra_mdns_on(instance)); // SRP is opt-in
-    assert(infra_srp_on(instance) && !infra_mdns_on(instance)); // gateway pending
+    assert(!start_discovery(instance)); // SRP is opt-in
+    assert(infra_srp_on(instance) && !start_discovery(instance)); // gateway pending
     unsigned polls = mdns_polls;
     assert(step(4000) == 100 && mdns_polls == polls + 1);
-    assert(infra_mdns_on(instance) && mdns_active);
+    fail_init = true;
+    assert(!start_discovery(instance) && !mdns_active && !discovery_index);
+    fail_init = false;
+    fail_state = true;
+    assert(!start_discovery(instance) && !mdns_active && !discovery_index);
+    fail_state = false;
+    assert(start_discovery(instance) && mdns_active && discovery_up);
+    assert(start_discovery(instance) && discovery_starts == 1);
+    fail_socket = true;
+    step(4010);
+    assert(!mdns_active && !discovery_up && !discovery_index);
+    fail_socket = false;
+    assert(start_discovery(instance));
+    net.num++;
+    step(4020);
+    assert(!mdns_active && !discovery_up);
+    assert(start_discovery(instance) && discovery_index == netif_get_index(&net));
+    esp_openthread_lock_acquire(portMAX_DELAY);
+    infra_mdns_off(instance);
+    esp_openthread_lock_release();
+    assert(!mdns_active && !discovery_up && lab_srp_owned(instance));
+    assert(start_discovery(instance) && discovery_up);
+    puts("PASS  manual discovery binds the live interface without enabling automatic routing");
     fail_manual_add = true;
     step(4100);
-    assert(!mdns_active && lab_srp_owned(instance));
+    assert(!mdns_active && !discovery_up && lab_srp_owned(instance));
     fail_manual_add = false;
     step(4200);
     assert(!mdns_active); // address recovery never grants permission
     lose_on_bind = true;
-    assert(!infra_mdns_on(instance) && !mdns_active);
+    assert(!start_discovery(instance) && !mdns_active);
     lose_on_bind = false;
     step(4300);
-    assert(infra_mdns_on(instance));
+    assert(start_discovery(instance));
     dataset.mTlvs[0]++;
     step(4400); // identity check before notification
     assert(!mdns_active);
