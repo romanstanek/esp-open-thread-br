@@ -1,9 +1,12 @@
 """Check the resolved host firmware against its board profile."""
 import hashlib
+import json
 import re
 import subprocess
 import sys
 from pathlib import Path
+
+from ota_layout import LayoutError, check, check_flasher_args, parse
 
 
 def verify(build):
@@ -83,10 +86,43 @@ def verify(build):
         raise SystemExit("Missing upstream router advertisement code")
     if "esp_openthread_border_router_init" in names:
         raise SystemExit("Unexpected ESP BR entry point")
+    layout, usage = verify_layout(build, cache, flags, names)
     print(f"PASS  {flags['IDF_TARGET']} + UART Spinel + W5500, no libopenthread_br.a, OT routing manager and lwIP hooks linked")
-    for path in ["bootloader/bootloader.bin", "partition_table/partition-table.bin", "open_br_ping.bin"]:
+    print(f"PASS  {layout} layout, {usage}")
+    files = ["bootloader/bootloader.bin", "partition_table/partition-table.bin", "open_br_ping.bin"]
+    if layout == "ota":
+        files.insert(2, "ota_data_initial.bin")
+    for path in files:
         data = (build / path).read_bytes()
         print(hashlib.sha256(data).hexdigest(), len(data), path)
+
+
+def verify_layout(build, cache, flags, names):
+    """Check the generated partition table, rollback settings and flash file list."""
+    ota = cache.get("LAB_OTA", "OFF").upper() in ("ON", "1", "TRUE", "YES", "Y")
+    layout = "ota" if ota else "factory"
+    csv = '"partitions-ota.csv"' if ota else '"partitions.csv"'
+    if flags.get("PARTITION_TABLE_CUSTOM_FILENAME") != csv or flags.get("PARTITION_TABLE_OFFSET") != "0x8000":
+        raise SystemExit(f"Unexpected partition table settings for the {layout} layout")
+    if ota:
+        if flags.get("BOOTLOADER_APP_ROLLBACK") != "1" or "BOOTLOADER_APP_ANTI_ROLLBACK" in flags:
+            raise SystemExit("OTA build needs app rollback without eFuse anti-rollback")
+        # Interim checkpoint until main/ confirms health (docs/ota-rollback.md).
+        if flags.get("BOOTLOADER_APP_ROLLBACK_CONFIRM_ON_STARTUP") != "1":
+            raise SystemExit("OTA build needs the startup rollback confirmation until main/ confirms health")
+        if not {"esp_ota_auto_confirm_include", "esp_ota_mark_app_valid_cancel_rollback"} <= names:
+            raise SystemExit("OTA build lacks the startup rollback confirmation")
+    flash_size = int(flags["ESPTOOLPY_FLASHSIZE"].strip('"').removesuffix("MB")) << 20
+    app_size = (build / "open_br_ping.bin").stat().st_size
+    try:
+        slot = check(parse((build / "partition_table/partition-table.bin").read_bytes()), layout, flash_size,
+                     app_size, (build / "bootloader/bootloader.bin").stat().st_size)
+        check_flasher_args(json.loads((build / "flasher_args.json").read_text()), layout, "open_br_ping.bin")
+    except LayoutError as e:
+        raise SystemExit(str(e))
+    if ota and (build / "ota_data_initial.bin").read_bytes() != b"\xff" * 0x2000:
+        raise SystemExit("Initial otadata is not erased")
+    return layout, f"{app_size * 100 // slot}% of {slot >> 20}MB app slot, br_lab unchanged"
 
 
 if __name__ == "__main__":

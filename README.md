@@ -747,6 +747,14 @@ address cancellation races and recovery console commands. The same
 command runs `tools/test-routing.sh` for the upstream manager on its simulated
 platform. Hardware tests still need to cover task scheduling and real links.
 
+## Optional dual-slot build
+
+Run `tools/build.sh --ota s3` to build and verify two application slots
+in a separate directory. The default build retains the factory layout.
+The [rollback design and bench plan](docs/ota-rollback.md) describes
+migration, recovery and the limits of early boot confirmation. This stage
+does not install updates or validate application health after startup.
+
 ## Unattended lab startup
 
 The default remains idle. On a spare, first commission the private

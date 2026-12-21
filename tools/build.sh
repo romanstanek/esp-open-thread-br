@@ -3,23 +3,35 @@ set -euo pipefail
 IDF_PATH=$(CDPATH= cd -- "${IDF_PATH:?Source ESP-IDF first}" && pwd -P)
 export IDF_PATH
 cd "$(dirname "$0")/.."
+# --ota opts into the dual OTA layout in its own build directory.
+ota=OFF build_prefix=build
+if [[ ${1-} == --ota ]]; then
+    ota=ON build_prefix=build-ota
+    shift
+fi
 board=${1-s3}
 if [[ $# -gt 1 || ! "$board" =~ ^[a-z0-9_-]+$ || ! -f "boards/$board.defaults" ]]; then
-    echo "Usage: tools/build.sh [profile] (see boards/*.defaults)" >&2
+    echo "Usage: tools/build.sh [--ota] [profile] (see boards/*.defaults)" >&2
     exit 2
 fi
 tools/check-sdk.sh
-build="build-$board"
-# ESP-IDF preserves cached settings even when the defaults change.
+build="$build_prefix-$board"
+defaults=(sdkconfig.defaults "boards/$board.defaults")
+if [[ $ota == ON ]]; then defaults+=(sdkconfig.ota.defaults); fi
+# ESP-IDF preserves cached settings even when the defaults change. Later
+# defaults files override earlier ones, as in ESP-IDF.
 if [[ -f "$build/sdkconfig" ]] && ! awk '
     NR == FNR { cached[$0] = 1; next }
     /^CONFIG_/ {
+        name = $0
+        sub(/=.*/, "", name)
         if (sub(/=n$/, "")) $0 = "# " $0 " is not set"
-        if (!($0 in cached)) { print "Expected " $0; exit 1 }
+        want[name] = $0
     }
-' "$build/sdkconfig" sdkconfig.defaults "boards/$board.defaults"; then
+    END { for (name in want) if (!(want[name] in cached)) { print "Expected " want[name]; exit 1 } }
+' "$build/sdkconfig" "${defaults[@]}"; then
     echo "Settings changed. Move $build/sdkconfig aside and rebuild." >&2
     exit 1
 fi
-idf.py -B "$build" -DLAB_BOARD="$board" -DSDKCONFIG="$PWD/$build/sdkconfig" build
+idf.py -B "$build" -DLAB_BOARD="$board" -DLAB_OTA="$ota" -DSDKCONFIG="$PWD/$build/sdkconfig" build
 python3 tools/verify.py "$build"

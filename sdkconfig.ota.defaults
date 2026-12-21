@@ -1,0 +1,8 @@
+# Opt-in OTA profile, applied after sdkconfig.defaults and the board profile
+# only by tools/build.sh --ota (CMake -DLAB_OTA=ON). See docs/ota-rollback.md.
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions-ota.csv"
+CONFIG_BOOTLOADER_APP_ROLLBACK=y
+# Interim checkpoint: IDF confirms the image just before app_main. Switch to
+# CONFIG_BOOTLOADER_APP_ROLLBACK_CONFIRM_BY_APP only together with an
+# app-level health confirmation in main/ (docs/ota-rollback.md, stage 2).
+CONFIG_BOOTLOADER_APP_ROLLBACK_CONFIRM_ON_STARTUP=y
