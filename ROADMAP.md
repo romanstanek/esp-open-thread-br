@@ -16,7 +16,7 @@ and [test procedure](README.md#automatic-route-test).
 | --- | --- | --- |
 | 1. Ethernet-to-Thread ping | Passed on S3/H2 | A separate Thread peer replies through the router |
 | 2. Automatic IPv6 routing | Lab echo transit demonstrated. Expiry, failover and renumbering tests open | A wired host reaches a peer without a static route |
-| 3. Service discovery | Planned | Services appear, update and expire on both networks |
+| 3. Service discovery | Opt-in Thread SRP server, proxy simulation only | Services appear, update and expire on both networks |
 | 4. Multicast and Matter | Planned | A controller commissions and controls real Thread devices |
 | 5. Recovery and endurance | Startup, NVS recovery and diagnostics host-tested | The same devices recover after faults and pass a sustained test |
 | 6. Hardware portability | In progress | Each new hardware combination repeats the acceptance tests |
@@ -122,6 +122,11 @@ and restores reachability without leaving a stale route. Test hop limits,
 MTU handling and link-local traffic isolation.
 
 ## 3. Make services discoverable
+
+The [Thread-local registration experiment](docs/srp.md) adds a manual
+SRP server to a separate build. The host suite exercises the upstream
+advertising proxy with simulated DNS-SD callbacks. On-device registration
+and Ethernet announcements still require bench evidence.
 
 Connect the Thread Service Registration Protocol (SRP) server and advertising
 proxy to Ethernet mDNS. Add DNS-SD discovery in the reverse direction,

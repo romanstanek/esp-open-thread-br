@@ -764,6 +764,13 @@ address cancellation races and recovery console commands. The same
 command runs `tools/test-routing.sh` for the upstream manager on its simulated
 platform. Hardware tests still need to cover task scheduling and real links.
 
+## Optional Thread-local SRP server
+
+Build with `tools/build.sh --srp s3` and follow the
+[registration experiment](docs/srp.md). The server starts disabled.
+After manual publication, `lab srp on`, `lab srp status` and `lab srp off`
+control the experiment. Ethernet mDNS advertising remains open.
+
 ## Optional dual-slot build
 
 Run `tools/build.sh --ota s3` to build and verify two application slots

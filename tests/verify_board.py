@@ -372,6 +372,18 @@ class VerifyBoardTests(unittest.TestCase):
         self.assert_fail("Missing pinned OpenThread AddressResolver", drop_symbols=(CXX_SYMBOLS[0],))
         self.assert_fail("Missing upstream router advertisement code", drop_symbols=(CXX_SYMBOLS[1],))
 
+    def test_srp_opt_in(self):
+        symbols = ("lab_srp_start", "lab_srp_stop", "lab_srp_status", "infra_srp_on",
+                   "otSrpServerSetEnabled", "otSrpServerIsAutoEnableMode", "otSrpServerGetNextHost")
+        flags = {"LAB_SRP": "ON"}
+        self.assertIn("Thread-local SRP server linked", self.assert_pass(cache_overrides=flags, extra_symbols=symbols))
+        self.assert_fail("Unexpected SRP server", extra_symbols=symbols)
+        self.assert_fail("Invalid LAB_SRP", cache_overrides={"LAB_SRP": "maybe"})
+        self.assert_fail("Expected factory SRP", cache_overrides=flags, extra_symbols=symbols, ota=True)
+        self.assert_fail("Expected factory SRP", cache_overrides=flags, extra_symbols=symbols[:-1])
+        self.assert_fail("Unexpected SRP advertising proxy", cache_overrides=flags,
+                         extra_symbols=(*symbols, "ot::Srp::AdvertisingProxy::Start()"))
+
     def test_ota_layout_and_bootloader_integration(self):
         for raw, expect_ota in (("ON", True), ("1", True), ("true", True), ("yes", True), ("y", True), ("OFF", False)):
             with self.subTest(lab_ota=raw):

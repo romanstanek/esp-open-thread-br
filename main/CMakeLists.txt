@@ -6,3 +6,8 @@ if(LAB_OTA)
     target_compile_definitions(${COMPONENT_LIB} PRIVATE LAB_OTA=1)
     idf_component_optional_requires(PRIVATE app_update)
 endif()
+
+if(LAB_SRP)
+    target_sources(${COMPONENT_LIB} PRIVATE "srp.c")
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE LAB_SRP=1)
+endif()

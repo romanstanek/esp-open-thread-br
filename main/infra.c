@@ -1,4 +1,7 @@
 #include "infra.h"
+#ifdef LAB_SRP
+#include "srp.h"
+#endif
 #include "forward.h"
 #include "policy.h"
 #include "nd.h"
@@ -315,6 +318,9 @@ static void withdraw_manual(otInstance *ot, bool remove_route)
 {
     lab_disable();
     set_published(false);
+#ifdef LAB_SRP
+    lab_srp_stop(ot);
+#endif
     lab_invalidate();
     otIp6Prefix mesh = { .mLength = 64 }, lan = { .mLength = 64 };
     memcpy(mesh.mPrefix.mFields.m8, thread_prefix, 8);
@@ -330,15 +336,29 @@ static void withdraw_manual(otInstance *ot, bool remove_route)
     memset(&active, 0, sizeof(active));
 }
 
+static bool manual_session(otInstance *ot)
+{
+    return atomic_load(&published) && lab_enabled() &&
+           otThreadGetDeviceRole(ot) == OT_DEVICE_ROLE_LEADER && same_active_dataset(ot, &active);
+}
+
+#ifdef LAB_SRP
+bool infra_srp_on(otInstance *ot)
+{
+    if (!manual_session(ot)) {
+        lab_srp_stop(ot);
+        return false;
+    }
+    return lab_srp_start(ot);
+}
+#endif
+
 bool infra_reverse_on(otInstance *ot)
 {
     // Never publish implicitly. Recheck identity before granting permission,
     // including when the dataset callback has not yet been dispatched.
     unsigned session = lab_generation();
-    if (!atomic_load(&published) || !lab_enabled() ||
-        atomic_load(&manual_ready_session) != session + 1 ||
-        otThreadGetDeviceRole(ot) != OT_DEVICE_ROLE_LEADER ||
-        !same_active_dataset(ot, &active)) {
+    if (atomic_load(&manual_ready_session) != session + 1 || !manual_session(ot)) {
         lab_reverse_off();
         return false;
     }

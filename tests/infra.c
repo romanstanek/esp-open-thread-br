@@ -5,6 +5,9 @@ static err_t tcpip_callback_wait(void (*fn)(void *), void *arg);
 #define tcpip_try_callback tcpip_callback_wait
 #include "../main/infra.c"
 #include "storage.h"
+#ifdef LAB_SRP
+#include <openthread/srp_server.h>
+#endif
 
 bool fail_task_create;
 static struct netif net;
@@ -201,6 +204,12 @@ static unsigned step(int64_t ms)
 }
 static void manual_tests(void)
 {
+#ifdef LAB_SRP
+    extern void test_srp(otInstance *);
+    otInstance *instance = (otInstance *)&net; // opaque token for the fake OT API
+    test_srp(instance);
+    assert(!infra_srp_on(instance));
+#endif
     assert(!infra_reverse_on(NULL));
     infra_disconnect(); // no worker or queue yet
     fail_queue_create = true;
@@ -222,8 +231,15 @@ static void manual_tests(void)
     assert(lab_generation() == generation);
 
     assert(infra_reverse_on(NULL) && lab_reverse_enabled());
+#ifdef LAB_SRP
+    assert(infra_srp_on(instance));
+#endif
     dataset.mTlvs[0]++;
     assert(!infra_reverse_on(NULL) && !lab_reverse_enabled());
+#ifdef LAB_SRP
+    assert(!infra_srp_on(instance)); // changed dataset before callback
+    assert(otSrpServerGetState(instance) == OT_SRP_SERVER_STATE_DISABLED);
+#endif
     dataset.mTlvs[0]--;
     assert(infra_reverse_on(NULL));
     lab_reverse_off();
@@ -257,8 +273,15 @@ static void manual_tests(void)
     step(60);
     assert(assigned && manual_adds == 3 && registrations == 1);
     assert(infra_reverse_on(NULL));
+#ifdef LAB_SRP
+    assert(infra_srp_on(instance));
+    role = OT_DEVICE_ROLE_ROUTER;
+    infra_thread_changed(OT_CHANGED_THREAD_ROLE, instance);
+    assert(otSrpServerGetState(instance) == OT_SRP_SERVER_STATE_DISABLED);
+#else
     role = OT_DEVICE_ROLE_ROUTER;
     infra_thread_changed(OT_CHANGED_THREAD_ROLE, NULL);
+#endif
     assert(!lab_reverse_enabled());
     assert(!enabled && !mesh_added && !route_added && registrations == 2);
     fail_callback = true;

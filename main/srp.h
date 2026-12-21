@@ -1,0 +1,15 @@
+#pragma once
+#include <stdbool.h>
+#include "openthread/instance.h"
+
+// Opt-in Thread-local SRP server for the manual isolated lab (LAB_SRP=ON).
+// The caller holds the OT lock and has already checked eligibility.
+// No advertising proxy, no service update handler: registrations stay local.
+
+// Enable the SRP server only if it is disabled and nobody else controls it.
+// Returns true when this module owns a running/stopped server afterwards.
+bool lab_srp_start(otInstance *ot);
+// Disable the server only if this module enabled it. Never touches others'.
+void lab_srp_stop(otInstance *ot);
+// Read-only: state, ownership and aggregate live host/service counts.
+void lab_srp_status(otInstance *ot);

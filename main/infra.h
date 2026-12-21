@@ -4,6 +4,9 @@
 
 #include "eligibility.h"
 
+#ifdef LAB_SRP
+bool infra_srp_on(otInstance *ot); // caller holds the OpenThread lock
+#endif
 bool infra_reverse_on(otInstance *ot); // caller holds the OpenThread lock
 otError infra_publish(otInstance *ot); // caller holds the OpenThread lock
 void infra_disconnect(void);

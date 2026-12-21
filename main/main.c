@@ -3,6 +3,12 @@
 #include "boot.h"
 #include "restore.h"
 #include "health.h"
+#ifdef LAB_SRP
+#include "srp.h"
+#define SRP_HELP " | srp on/off/status"
+#else
+#define SRP_HELP ""
+#endif
 #ifdef LAB_OTA
 #include "trial.h"
 #define OTA_HELP " | ota"
@@ -97,6 +103,20 @@ static int lab_command(int argc, char **argv)
         return 0;
     }
 #endif
+#ifdef LAB_SRP
+    if (argc == 3 && !strcmp(argv[1], "srp")) {
+        if (!esp_openthread_lock_acquire(pdMS_TO_TICKS(2000))) return 1;
+        otInstance *ot = esp_openthread_get_instance();
+        bool ok = true;
+        if (!strcmp(argv[2], "on")) ok = mode == MANUAL && infra_srp_on(ot);
+        else if (!strcmp(argv[2], "off")) lab_srp_stop(ot);
+        else if (strcmp(argv[2], "status")) ok = false;
+        lab_srp_status(ot);
+        esp_openthread_lock_release();
+        if (!ok) puts("Use lab srp on/off/status. Start requires an active manual publication and an available server.");
+        return ok ? 0 : 1;
+    }
+#endif
     if (argc == 2 && !strcmp(argv[1], "health")) return lab_health();
     if (argc >= 2 && !strcmp(argv[1], "boot"))
         return boot_command(argc, argv, atomic_load(&mode) == AUTO);
@@ -171,7 +191,7 @@ static int lab_command(int argc, char **argv)
                CONFIG_IDF_TARGET, CONFIG_LAB_RCP_UART, CONFIG_LAB_RCP_RX,
                CONFIG_LAB_RCP_TX, CONFIG_LAB_RCP_BAUD, otThreadDeviceRoleToString(role), channel, radio);
     } else if (argc != 2 || strcmp(argv[1], "stats") != 0) {
-        puts("Usage: lab publish | reverse on/off | auto | stop | stats | status | health | boot" OTA_HELP ". Reboot to switch modes.");
+        puts("Usage: lab publish | reverse on/off | auto | stop | stats | status | health | boot" SRP_HELP OTA_HELP ". Reboot to switch modes.");
         return 1;
     }
     if (mode == AUTO) infra_status();
@@ -254,7 +274,7 @@ void app_main(void)
     ESP_ERROR_CHECK(err == OT_ERROR_NONE ? ESP_OK : ESP_FAIL);
     restore_bind(drivers[0], ethernet);
 
-    const esp_console_cmd_t cmd = { .command = "lab", .help = "publish | reverse on/off | auto | stop | stats | status | health | boot" OTA_HELP, .func = lab_command };
+    const esp_console_cmd_t cmd = { .command = "lab", .help = "publish | reverse on/off | auto | stop | stats | status | health | boot" SRP_HELP OTA_HELP, .func = lab_command };
     ESP_ERROR_CHECK(esp_console_cmd_register(&cmd));
     if (boot_join()) {
         atomic_store(&mode, WAITING);

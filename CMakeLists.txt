@@ -8,6 +8,10 @@ set(SDKCONFIG_DEFAULTS "sdkconfig.defaults;${profile}")
 # Opt-in dual OTA slots with app rollback. Use tools/build.sh --ota, which
 # keeps it in its own build directory (docs/ota-rollback.md).
 option(LAB_OTA "Dual OTA partition layout with app rollback" OFF)
+option(LAB_SRP "Thread-local SRP server experiment" OFF)
+if(LAB_SRP AND LAB_OTA)
+    message(FATAL_ERROR "Build the SRP experiment separately from OTA")
+endif()
 if(LAB_OTA)
     list(APPEND SDKCONFIG_DEFAULTS "sdkconfig.ota.defaults")
 endif()
@@ -53,3 +57,8 @@ set(br_dir "$ENV{IDF_PATH}/components/openthread/openthread/src/core/border_rout
 file(GLOB br_sources CONFIGURE_DEPENDS "${br_dir}/*.cpp")
 target_sources(${ot_lib} PRIVATE ${br_sources} "${CMAKE_CURRENT_SOURCE_DIR}/main/election.cpp")
 target_compile_definitions(${ot_lib} PUBLIC OPENTHREAD_CONFIG_BORDER_ROUTING_ENABLE=1)
+
+if(LAB_SRP)
+    # All users of the OpenThread instance must agree on the core layout.
+    target_compile_definitions(${ot_lib} PUBLIC OPENTHREAD_CONFIG_SRP_SERVER_ENABLE=1)
+endif()

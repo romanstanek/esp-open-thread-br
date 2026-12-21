@@ -160,6 +160,20 @@ def verify(build, status_log=None):
     if "esp_openthread_border_router_init" in names:
         raise SystemExit("Unexpected ESP BR entry point")
     layout, usage = verify_layout(build, cache, flags, names)
+    mode = cache.get("LAB_SRP", "OFF").upper()
+    srp = mode in ("ON", "1", "TRUE", "YES", "Y")
+    if not srp and mode not in ("OFF", "0", "FALSE", "NO", "N"):
+        raise SystemExit(f"Invalid LAB_SRP setting {mode!r}")
+    server = {"lab_srp_start", "lab_srp_stop", "lab_srp_status", "infra_srp_on",
+              "otSrpServerSetEnabled", "otSrpServerIsAutoEnableMode", "otSrpServerGetNextHost"}
+    if "ot::Srp::AdvertisingProxy::" in nm:
+        raise SystemExit("Unexpected SRP advertising proxy")
+    if srp:
+        if layout != "factory" or not server <= names:
+            raise SystemExit(f"Expected factory SRP build, missing symbols {sorted(server - names)}")
+        print("PASS  Thread-local SRP server linked")
+    elif server.intersection(names):
+        raise SystemExit("Unexpected SRP server in standard build")
     elf_digest = verify_app_image(build, flags)
     if status_log is not None:
         pairs = verify_status(status_log, flags, elf_digest)
