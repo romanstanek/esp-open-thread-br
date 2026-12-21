@@ -36,7 +36,8 @@ Run `lab auto` on Waveshare and set `ot br omrconfig custom <leader-OMR/64> low`
 there for a stable shared prefix. Check both publisher IDs in Network
 Data before testing. Use `ot br rioprf low` or `high` on Waveshare to
 select the initial gateway, then confirm the actual host route.
-These runtime settings need to be reapplied after a reboot.
+These trials reapplied runtime settings after each reboot. Newer firmware
+has an [opt-in startup profile](#unattended-lab-startup).
 
 | Controlled withdrawal with 1 Hz probes | First gateway change | Replies | 1,280-byte probes on survivor |
 | --- | ---: | ---: | ---: |
@@ -746,6 +747,40 @@ address cancellation races and recovery console commands. The same
 command runs `tools/test-routing.sh` for the upstream manager on its simulated
 platform. Hardware tests still need to cover task scheduling and real links.
 
+## Unattended lab startup
+
+The default remains idle. On a spare, first commission the private
+`OpenBR-Lab` dataset, start Thread and run `lab auto`. Wait for the
+border routing manager to be running. Configure the desired automatic or
+custom OMR /64 before saving. Choose the Route Information Option (RIO)
+preference for the next boot explicitly.
+
+| Command | Effect |
+| --- | --- |
+| `lab boot` | Show next-boot mode and preferences without printing credentials |
+| `lab boot save auto` | Save the current OMR configuration and let OpenThread choose RIO preference |
+| `lab boot save low`, `med` or `high` | Save the current OMR configuration and the selected fixed RIO preference |
+| `lab boot off` | Remove the profile for future boots, leaving the current session unchanged |
+| `lab stop` | Cancel a pending restore or stop active routing for this session only |
+
+The versioned profile lives in default NVS. It stores the OMR settings,
+RIO preference and a SHA-256 fingerprint of the active dataset TLVs.
+The dataset stays in `br_lab`. Erasing default NVS also disables unattended
+startup. A missing, invalid or mismatched profile leaves routing idle.
+A legitimate dataset change can require saving again.
+
+On a match the host starts Thread and waits for a router or leader role
+and Ethernet carrier. It rechecks identity before applying preferences
+and arming the existing neighbor and partition guards. Use `lab status`
+and `lab stats` to check progress. Stopping routing does not disable the
+Thread interface. Disable the boot profile before idle-boot trials.
+
+**Physical qualification pending.** On both boards, compare the configured
+OMR and RIO before and after a cold boot, repeat with delayed Ethernet,
+verify a changed dataset prevents startup, and verify that an isolated
+leader does not advertise. Check transit and counters after rejoining
+without console intervention. Keep the profile and flash backups private.
+
 ## NVS recovery over USB
 
 If startup cannot initialize `nvs` or `br_lab`, routing stays offline.
@@ -782,7 +817,7 @@ and application at the offsets in `build-s3/flash_args`.
 idf.py -B build-s3 -p "${S3_PORT:?Set the spare S3 USB port}" flash monitor
 ```
 
-Check for `open-br>`. Ethernet stays idle after a reboot so the MAC
+Check for `open-br>`. Without a boot profile, Ethernet stays idle after a reboot so the MAC
 will not answer neighbor probes for a previously advertised route.
 Expect `Ethernet up, IPv6 link-local configured` after starting a lab mode.
 Only a successful `lab publish` enables the fixed Ethernet address

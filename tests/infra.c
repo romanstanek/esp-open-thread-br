@@ -305,6 +305,12 @@ static void manual_tests(void)
     assert(!enabled && !assigned && !mesh_added && !route_added);
     puts("PASS  repeated publish, duplicate cancellation, recovery and stale DAD result");
 }
+static otError reject_restore(otInstance *ot)
+{
+    assert(locked && !armed && !enabled && state == OT_BORDER_ROUTING_STATE_DISABLED);
+    return OT_ERROR_INVALID_STATE;
+}
+
 static void auto_tests(void)
 {
     role = OT_DEVICE_ROLE_ROUTER;
@@ -312,6 +318,8 @@ static void auto_tests(void)
     stale = true;
     assert(infra_start(start) == OT_ERROR_INVALID_STATE);
     stale = false;
+    assert(infra_start_with(start, reject_restore) == OT_ERROR_INVALID_STATE);
+    assert(!armed && !enabled && !infra_configured());
     assert(infra_start(start) == OT_ERROR_NONE);
     neighbor = true;
     step(0);

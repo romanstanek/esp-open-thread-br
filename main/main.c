@@ -1,4 +1,6 @@
 #include <stdio.h>
+#include <stdatomic.h>
+#include "boot.h"
 #include "lwip/tcpip.h"
 #include <string.h>
 
@@ -34,14 +36,20 @@ static esp_netif_t *ethernet;
 static esp_eth_handle_t driver;
 
 // An idle reboot must not answer neighbor probes for a cached next hop.
-// Only the console starts Ethernet, once per boot.
-static bool start_ethernet(void)
+// Only the console or a verified opt-in boot profile starts Ethernet.
+static bool ensure_driver(void)
 {
     static bool started;
     if (!started) {
         if (esp_eth_start(driver) != ESP_OK) return false;
         started = true;
     }
+    return true;
+}
+
+static bool start_ethernet(void)
+{
+    if (!ensure_driver()) return false;
     for (unsigned i = 0; i < 60 && !esp_netif_is_netif_up(ethernet); i++)
         vTaskDelay(pdMS_TO_TICKS(100));
     return esp_netif_is_netif_up(ethernet);
@@ -76,9 +84,57 @@ static void ethernet_up(void *arg, esp_event_base_t base, int32_t event, void *d
     ESP_LOGI(TAG, "Ethernet up, IPv6 link-local configured");
 }
 
+// Exactly one owner may issue routing commands during boot. The console
+// remains usable while Thread attaches or the Ethernet cable is absent.
+enum mode { IDLE, MANUAL, AUTO, WAITING, STARTING };
+static atomic_int mode;
+
+static void restore_routing(void *arg)
+{
+    for (;;) {
+        if (atomic_load(&mode) != WAITING) break;
+        esp_openthread_lock_acquire(portMAX_DELAY);
+        otInstance *ot = esp_openthread_get_instance();
+        otDeviceRole role = otThreadGetDeviceRole(ot);
+        bool valid = role != OT_DEVICE_ROLE_DISABLED && boot_matches(ot);
+        esp_openthread_lock_release();
+        int expected = WAITING;
+        if (!valid) {
+            puts("Boot restore cancelled. Verify the active dataset and Thread state.");
+            atomic_compare_exchange_strong(&mode, &expected, IDLE);
+            break;
+        }
+        if (lab_role_allowed(role, true)) {
+            if (!atomic_compare_exchange_strong(&mode, &expected, STARTING)) break;
+            if (ensure_driver() && esp_netif_is_netif_up(ethernet)) {
+                otError err = infra_start_with(start_ethernet, boot_apply);
+                atomic_store(&mode, err == OT_ERROR_NONE ? AUTO : IDLE);
+                if (err != OT_ERROR_NONE) puts("Boot restore failed. Check lab status and dataset.");
+                break;
+            }
+            atomic_store(&mode, WAITING);
+        }
+        vTaskDelay(pdMS_TO_TICKS(1000));
+    }
+    vTaskDelete(NULL);
+}
+
 static int lab_command(int argc, char **argv)
 {
-    static enum { IDLE, MANUAL, AUTO } mode;
+    if (argc >= 2 && !strcmp(argv[1], "boot"))
+        return boot_command(argc, argv, atomic_load(&mode) == AUTO);
+    if (argc == 2 && !strcmp(argv[1], "stop")) {
+        int expected = WAITING;
+        if (atomic_compare_exchange_strong(&mode, &expected, IDLE)) {
+            puts("Boot restore cancelled for this session. Use lab boot off to disable future starts.");
+            return 0;
+        }
+    }
+    if (atomic_load(&mode) >= WAITING &&
+        !(argc == 2 && (!strcmp(argv[1], "status") || !strcmp(argv[1], "stats")))) {
+        puts("Boot restore pending. Retry lab stop between connection attempts.");
+        return 1;
+    }
     if (argc == 2 && strcmp(argv[1], "auto") == 0 && mode != MANUAL) {
         otError err = infra_start(start_ethernet);
         if (err != OT_ERROR_NONE) {
@@ -113,7 +169,7 @@ static int lab_command(int argc, char **argv)
                CONFIG_IDF_TARGET, CONFIG_LAB_RCP_UART, CONFIG_LAB_RCP_RX,
                CONFIG_LAB_RCP_TX, CONFIG_LAB_RCP_BAUD, otThreadDeviceRoleToString(role), channel, radio);
     } else if (argc != 2 || strcmp(argv[1], "stats") != 0) {
-        puts("Usage: lab publish | auto | stop | stats | status. Reboot to switch modes.");
+        puts("Usage: lab publish | auto | stop | stats | status | boot. Reboot to switch modes.");
         return 1;
     }
     if (mode == AUTO) infra_status();
@@ -182,8 +238,18 @@ void app_main(void)
     ESP_ERROR_CHECK(err == OT_ERROR_NONE ? ESP_OK : ESP_FAIL);
     driver = drivers[0];
 
-    const esp_console_cmd_t cmd = { .command = "lab", .help = "publish | auto | stop | stats | status", .func = lab_command };
+    const esp_console_cmd_t cmd = { .command = "lab", .help = "publish | auto | stop | stats | status | boot", .func = lab_command };
     ESP_ERROR_CHECK(esp_console_cmd_register(&cmd));
-    ESP_LOGI(TAG, "Thread idle. Configure a private " LAB_NAME " mesh before lab publish or lab auto.");
+    if (boot_join()) {
+        atomic_store(&mode, WAITING);
+        if (xTaskCreate(restore_routing, "br_restore", 6144, NULL, 3, NULL) != pdPASS) {
+            atomic_store(&mode, IDLE);
+            puts("Thread started but restore task unavailable. Use lab auto.");
+        } else {
+            puts("Boot restore waiting for Thread router or leader and Ethernet.");
+        }
+    } else {
+        ESP_LOGI(TAG, "Thread idle. Configure a private " LAB_NAME " mesh before lab publish or lab auto.");
+    }
     ESP_ERROR_CHECK(esp_console_start_repl(repl));
 }

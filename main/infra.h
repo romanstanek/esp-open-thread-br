@@ -9,6 +9,11 @@ void infra_disconnect(void);
 void infra_thread_changed(otChangedFlags flags, void *context);
 
 void infra_bind(esp_netif_t *eth);
-otError infra_start(bool (*start_ethernet)(void));
+// Optional restore hook runs under the OT lock after identity checks and before arming.
+otError infra_start_with(bool (*start_ethernet)(void), otError (*restore)(otInstance *));
+static inline otError infra_start(bool (*start_ethernet)(void))
+{
+    return infra_start_with(start_ethernet, NULL);
+}
 void infra_stop(void);
 void infra_status(void);

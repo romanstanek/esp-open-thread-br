@@ -528,7 +528,7 @@ static void worker(void *arg)
     }
 }
 
-otError infra_start(bool (*start_ethernet)(void))
+otError infra_start_with(bool (*start_ethernet)(void), otError (*restore)(otInstance *))
 {
     if (lab_enabled()) return OT_ERROR_NONE;
 
@@ -572,6 +572,7 @@ otError infra_start(bool (*start_ethernet)(void))
         puts("Routing identity changed or prefix stale. Verify the dataset and reboot before activation.");
         err = OT_ERROR_INVALID_STATE;
     }
+    if (err == OT_ERROR_NONE && restore) err = restore(ot);
     // The worker enables advertisements only after partition qualification.
     if (err == OT_ERROR_NONE) {
         // Publish the initial empty policy before enabling either packet path.
