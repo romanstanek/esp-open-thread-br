@@ -10,6 +10,7 @@
 #include "lwip/mld6.h"
 #include "lwip/netif.h"
 #include "lwip/pbuf.h"
+#include "lwip/prot/ip6.h"
 #include "lwip/tcpip.h"
 #include "lwip/udp.h"
 #include "policy.h"
@@ -27,9 +28,10 @@
 #endif
 
 enum {
-    RING = 16,       // events waiting for the poll; power of two
-    TX_PENDING = 8,  // datagrams waiting for the TCP/IP thread
+    RING = 16,          // events waiting for the poll; power of two
+    TX_PENDING = 8,     // datagrams waiting for the TCP/IP thread
     INSPECT_TICKS = 10, // address refresh, in polls
+    HOP_LIMIT = 255,    // required on TX and RX under the opt-in lab profile
 };
 
 enum kind { DATAGRAM, ADDRESSES };
@@ -134,12 +136,15 @@ static void receive(void *arg, struct udp_pcb *from_pcb, struct pbuf *p, const i
     (void)arg;
     if (!p) return;
     struct event *e = NULL;
-    const ip6_addr_t *dst = ip6_current_dest_addr();
-    bool multicast = ip6_addr_ismulticast(dst);
-    // Only this socket's session and link, only the mDNS group or unicast.
+    const struct ip6_hdr *hdr = ip6_current_header();
+    const ip6_addr_t *dst = hdr ? ip6_current_dest_addr() : NULL;
+    bool multicast = dst && ip6_addr_ismulticast(dst);
+    // Only this socket's session and link, only the mDNS group or unicast,
+    // and only hop limit 255 (conservative opt-in lab-profile receive policy).
     // The binding checks the source scope again under the OT lock.
     if (from_pcb == pcb && socket_usable() &&
-        ip_current_input_netif() == pcb_lan && addr && IP_IS_V6(addr) && port &&
+        ip_current_input_netif() == pcb_lan && hdr && IP6H_HOPLIM(hdr) == HOP_LIMIT &&
+        addr && IP_IS_V6(addr) && port &&
         (!multicast || !memcmp(dst->addr, group_bytes, 16)) &&
         p->tot_len >= LAB_MDNS_MIN_MESSAGE && p->tot_len <= LAB_MDNS_MAX_MESSAGE)
         e = malloc(sizeof(*e) + p->tot_len);
@@ -189,8 +194,8 @@ static bool setup(void)
     if (!pcb || udp_bind(pcb, IP6_ADDR_ANY, LAB_MDNS_PORT) != ERR_OK) return false;
     udp_bind_netif(pcb, lan);
     udp_set_multicast_netif_index(pcb, netif_get_index(lan));
-    udp_set_multicast_ttl(pcb, 255);
-    pcb->ttl = 255;
+    udp_set_multicast_ttl(pcb, HOP_LIMIT);
+    pcb->ttl = HOP_LIMIT;
     udp_set_flags(pcb, UDP_FLAGS_MULTICAST_LOOP);
     ip6_addr_t g;
     group(&g, lan);

@@ -162,8 +162,8 @@ static void set_address(struct netif *n, int slot, const uint8_t a[16], u8_t sta
     netif_ip6_addr_set_state(n, slot, state);
 }
 
-static void inject(struct netif *in, const uint8_t src[16], const uint8_t dst[16], uint16_t sport,
-                   uint16_t dport, uint16_t len)
+static void inject_hop(struct netif *in, const uint8_t src[16], const uint8_t dst[16], uint16_t sport,
+                       uint16_t dport, uint16_t len, uint8_t hop)
 {
     struct pbuf *p = pbuf_alloc(PBUF_RAW, (u16_t)(48 + len), PBUF_RAM);
     assert(p && p->len == p->tot_len);
@@ -173,7 +173,7 @@ static void inject(struct netif *in, const uint8_t src[16], const uint8_t dst[16
     b[4] = (uint8_t)((8 + len) >> 8);
     b[5] = (uint8_t)(8 + len);
     b[6] = 17;
-    b[7] = 255;
+    b[7] = hop;
     memcpy(b + 8, src, 16);
     memcpy(b + 24, dst, 16);
     b[40] = (uint8_t)(sport >> 8);
@@ -196,6 +196,12 @@ static void inject(struct netif *in, const uint8_t src[16], const uint8_t dst[16
     assert(!pbuf_add_header(p, 40));
     memcpy(b + 46, &sum, 2);
     ip6_input(p, in);
+}
+
+static void inject(struct netif *in, const uint8_t src[16], const uint8_t dst[16], uint16_t sport,
+                   uint16_t dport, uint16_t len)
+{
+    inject_hop(in, src, dst, sport, dport, len, 255);
 }
 
 static uint8_t payload[2048];
@@ -277,6 +283,7 @@ static void test_traffic(void)
     assert(removed_all == 2 && added == 2 && !memcmp(last_added, lan_global, 16));
 
     // Multicast: hop limit 255 from port 5353 and a copy back to OpenThread.
+    struct lab_mdns_lwip_stats before = lab_mdns_lwip_stats();
     otPlatMdnsSendMulticast(ot, dns(300), idx());
     assert(!udp_out); // queued, never sent under the OT lock
     run_tcpip();
@@ -285,6 +292,8 @@ static void test_traffic(void)
     assert(out_sport == LAB_MDNS_PORT && out_dport == LAB_MDNS_PORT && out_first == 0xa5 && out_last == 0x5a);
     netif_poll(&lan);
     assert(!received); // the TCP/IP thread only queues
+    assert(lab_mdns_lwip_stats().rx == before.rx + 1 &&
+           lab_mdns_lwip_stats().rx_dropped == before.rx_dropped);
     lab_mdns_lwip_poll(ot);
     assert(received == 1 && !last_unicast && last_len == 300 && last_from.mPort == LAB_MDNS_PORT);
     assert(last_from.mInfraIfIndex == idx() && !memcmp(last_from.mAddress.mFields.m8, lan_ll, 16));
@@ -299,29 +308,67 @@ static void test_traffic(void)
     assert(udp_out == 2 && out_hop == 255 && out_dport == 4000 && out_sport == LAB_MDNS_PORT);
     assert(out_len == LAB_MDNS_MAX_MESSAGE && !memcmp(out_dst, peer, 16) && received == 1);
 
-    // Receive: group and unicast from a link-local peer.
-    inject(&lan, peer, group, LAB_MDNS_PORT, LAB_MDNS_PORT, 100);
-    inject(&lan, peer, lan_ll, 4000, LAB_MDNS_PORT, LAB_MDNS_MAX_MESSAGE);
+    // Self-unicast loopback preserves hop limit 255 and passes the receive rule.
+    before = lab_mdns_lwip_stats();
+    otPlatMdnsAddressInfo self = {.mPort = LAB_MDNS_PORT, .mInfraIfIndex = idx()};
+    memcpy(self.mAddress.mFields.m8, lan_ll, 16);
+    otPlatMdnsSendUnicast(ot, dns(120), &self);
+    run_tcpip();
+    netif_poll(&lan);
     lab_mdns_lwip_poll(ot);
-    assert(received == 3 && last_unicast && last_from.mPort == 4000 && last_len == LAB_MDNS_MAX_MESSAGE);
-    assert(!memcmp(last_from.mAddress.mFields.m8, peer, 16));
+    assert(udp_out == 2 && lab_mdns_lwip_stats().tx == before.tx + 1);
+    assert(lab_mdns_lwip_stats().rx == before.rx + 1 &&
+           lab_mdns_lwip_stats().rx_dropped == before.rx_dropped);
+    assert(received == 2 && last_unicast && last_len == 120 && last_from.mPort == LAB_MDNS_PORT);
+    assert(!memcmp(last_from.mAddress.mFields.m8, lan_ll, 16));
 
-    // Refused on the TCP/IP thread: another group, bad sizes.
-    struct lab_mdns_lwip_stats before = lab_mdns_lwip_stats();
+    // Receive: group and unicast from a link-local peer with hop limit 255.
+    before = lab_mdns_lwip_stats();
+    inject_hop(&lan, peer, group, LAB_MDNS_PORT, LAB_MDNS_PORT, 100, 255);
+    lab_mdns_lwip_poll(ot);
+    assert(received == 3 && !last_unicast && last_from.mPort == LAB_MDNS_PORT && last_len == 100);
+    assert(!memcmp(last_from.mAddress.mFields.m8, peer, 16));
+    inject_hop(&lan, peer, lan_ll, 4000, LAB_MDNS_PORT, LAB_MDNS_MAX_MESSAGE, 255);
+    lab_mdns_lwip_poll(ot);
+    assert(received == 4 && last_unicast && last_from.mPort == 4000 && last_len == LAB_MDNS_MAX_MESSAGE);
+    assert(!memcmp(last_from.mAddress.mFields.m8, peer, 16));
+    assert(lab_mdns_lwip_stats().rx == before.rx + 2 &&
+           lab_mdns_lwip_stats().rx_dropped == before.rx_dropped);
+
+    // Refused on the TCP/IP thread: hop limit != 255 (multicast and unicast),
+    // another group, bad sizes. All dropped before the ring or binding.
+    before = lab_mdns_lwip_stats();
+    uint32_t binding_dropped = lab_srp_mdns_stats().rx_dropped;
+    for (unsigned hop = 0; hop < 255; hop++) {
+        inject_hop(&lan, peer, group, LAB_MDNS_PORT, LAB_MDNS_PORT, 100, hop);
+        inject_hop(&lan, peer, lan_ll, 4000, LAB_MDNS_PORT, 100, hop);
+        assert(lab_mdns_lwip_stats().rx_dropped == before.rx_dropped + 2 * (hop + 1));
+    }
+    before = lab_mdns_lwip_stats();
     inject(&lan, peer, all_nodes, LAB_MDNS_PORT, LAB_MDNS_PORT, 100);
     inject(&lan, peer, group, LAB_MDNS_PORT, LAB_MDNS_PORT, LAB_MDNS_MIN_MESSAGE - 1);
     inject(&lan, peer, group, LAB_MDNS_PORT, LAB_MDNS_PORT, LAB_MDNS_MAX_MESSAGE + 1);
     struct lab_mdns_lwip_stats after = lab_mdns_lwip_stats();
     assert(after.rx == before.rx && after.rx_dropped == before.rx_dropped + 3);
+    lab_mdns_lwip_poll(ot);
+    assert(received == 4 && lab_srp_mdns_stats().rx_dropped == binding_dropped);
+    // Hop-limit drops must not fence the session: valid 255 still passes.
+    inject_hop(&lan, peer, group, LAB_MDNS_PORT, LAB_MDNS_PORT, 100, 255);
+    inject_hop(&lan, peer, lan_ll, 4001, LAB_MDNS_PORT, 100, 255);
+    lab_mdns_lwip_poll(ot);
+    assert(received == 6 && last_unicast && last_from.mPort == 4001);
+    after = lab_mdns_lwip_stats();
+    assert(after.rx == before.rx + 2 && after.rx_dropped == before.rx_dropped + 3);
+    puts("PASS  lwIP mDNS accepts only hop limit 255 for unicast and multicast");
     // Never seen by the socket: other interface, other port.
     inject(&other, peer, group, LAB_MDNS_PORT, LAB_MDNS_PORT, 100);
     inject(&lan, peer, group, LAB_MDNS_PORT, 5354, 100);
     assert(lab_mdns_lwip_stats().rx_dropped == after.rx_dropped && lab_mdns_lwip_stats().rx == after.rx);
     // Refused by the binding under the OT lock: off-link source.
-    uint32_t binding_dropped = lab_srp_mdns_stats().rx_dropped;
+    binding_dropped = lab_srp_mdns_stats().rx_dropped;
     inject(&lan, global_peer, group, LAB_MDNS_PORT, LAB_MDNS_PORT, 100);
     lab_mdns_lwip_poll(ot);
-    assert(received == 3 && lab_srp_mdns_stats().rx_dropped == binding_dropped + 1);
+    assert(received == 6 && lab_srp_mdns_stats().rx_dropped == binding_dropped + 1);
 
     // A burst is bounded by the ring. The rest is dropped, not blocked on.
     before = lab_mdns_lwip_stats();
@@ -329,7 +376,7 @@ static void test_traffic(void)
     after = lab_mdns_lwip_stats();
     assert(after.rx == before.rx + 16 && after.rx_dropped == before.rx_dropped + 4);
     lab_mdns_lwip_poll(ot);
-    assert(received == 19);
+    assert(received == 22);
 
     // So is a burst of transmissions waiting for the TCP/IP thread.
     uint32_t tx_dropped = lab_srp_mdns_stats().tx_dropped;
@@ -341,7 +388,7 @@ static void test_traffic(void)
         netif_poll_all();
         lab_mdns_lwip_poll(ot);
     }
-    assert(received == 27 && !live);
+    assert(received == 30 && !live);
     puts("PASS  lwIP mDNS backend sends hop limit 255 and hears its own multicast");
 }
 
@@ -395,16 +442,46 @@ static void test_loss(void)
     srp_owned = true;
 
     // TX can close the backend before the worker sees ownership loss.
-    // Returning SRP ownership must not leave the stale core active.
+    // Returning SRP ownership must not leave the stale core active, and
+    // frames arriving during deferred teardown (valid 255 or 254) are dropped.
     start();
     settle();
+    unsigned got_before_fence = received;
+    inject_hop(&lan, peer, group, LAB_MDNS_PORT, LAB_MDNS_PORT, 100, 255); // queued before fence
     srp_owned = false;
     otPlatMdnsSendMulticast(ot, dns(100), idx());
-    assert(enabled); // disabling the core inside TX is unsafe
+    assert(enabled && socket_open()); // disabling the core inside TX is unsafe; PCB awaits TCP/IP thread
+    assert(!lab_mdns_lwip_bind(NULL, 0)); // fenced session still awaits finish_stop
+    before = lab_mdns_lwip_stats();
+    inject_hop(&lan, peer, group, LAB_MDNS_PORT, LAB_MDNS_PORT, 100, 255);
+    inject_hop(&lan, peer, lan_ll, 4000, LAB_MDNS_PORT, 100, 254);
+    assert(lab_mdns_lwip_stats().rx == before.rx &&
+           lab_mdns_lwip_stats().rx_dropped == before.rx_dropped + 2);
     srp_owned = true;
     lab_mdns_lwip_poll(ot);
+    assert(!enabled && received == got_before_fence &&
+           lab_mdns_lwip_stats().stale == before.stale + 1);
     run_tcpip();
-    assert(!enabled && !socket_open() && !member());
+    assert(!socket_open() && !member());
+
+    // Status check fencing SRP loss also blocks subsequent 255 input and
+    // finishes teardown on the next poll even if SRP returns first.
+    start();
+    settle();
+    inject_hop(&lan, peer, lan_ll, 4000, LAB_MDNS_PORT, 100, 255); // queued before fence
+    srp_owned = false;
+    lab_srp_mdns_status(ot);
+    assert(enabled && socket_open());
+    before = lab_mdns_lwip_stats();
+    inject_hop(&lan, peer, group, LAB_MDNS_PORT, LAB_MDNS_PORT, 100, 255);
+    assert(lab_mdns_lwip_stats().rx == before.rx &&
+           lab_mdns_lwip_stats().rx_dropped == before.rx_dropped + 1);
+    srp_owned = true;
+    lab_mdns_lwip_poll(ot);
+    assert(!enabled && received == got_before_fence &&
+           lab_mdns_lwip_stats().stale == before.stale + 1);
+    run_tcpip();
+    assert(!socket_open() && !member());
 
     // mDNS taken over while listening: the binding refuses to stop what it
     // no longer owns. The backend closes its own side regardless.
@@ -524,7 +601,17 @@ static void test_silent_loss(void)
     netif_ip6_addr_set_state(&lan, 0, IP6_ADDR_PREFERRED);
     settle();
     assert(!enabled && !socket_open() && !member() && udp_out == sent && received == got);
-    assert(!live && epoch == initial_epoch);
+    // A brief loss observed by a hop-limit-254 packet on RX still fences the
+    // session because socket_usable() runs before the hop-limit check.
+    start();
+    settle();
+    struct lab_mdns_lwip_stats before = lab_mdns_lwip_stats();
+    netif_set_link_down(&lan);
+    inject_hop(&lan, peer, group, LAB_MDNS_PORT, LAB_MDNS_PORT, 100, 254);
+    assert(lab_mdns_lwip_stats().rx_dropped == before.rx_dropped + 1);
+    netif_set_link_up(&lan);
+    settle();
+    assert(!enabled && !socket_open() && !member() && !live && epoch == initial_epoch);
     puts("PASS  lwIP mDNS stops on silent link and address loss");
 }
 

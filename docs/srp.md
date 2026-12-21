@@ -199,8 +199,13 @@ profile compiles it.
   withdraws the addresses and stops mDNS. Restart requires an explicit
   command. An outage between observations can still go undetected.
 - Received datagrams must arrive on the bound netif for `ff02::fb` or a
-  unicast address, with 12..1452 bytes and a nonzero source port. The
-  binding then applies its link-local source rule.
+  unicast address, with IPv6 hop limit 255, 12..1452 bytes and a nonzero
+  source port. Datagrams with any other hop limit are dropped and counted
+  in `rx_dropped` on the lwIP input path before queuing. This opt-in lab
+  policy also drops queries from on-link peers and legacy unicast clients
+  that send a lower hop limit. Looped copies of this backend's own transmissions
+  carry hop limit 255 and pass the check. The binding then applies its
+  link-local source rule.
 - Every queued frame carries the socket session and link epoch. Frames
   queued before a close or link loss are discarded on both sides instead
   of being sent or delivered.
@@ -221,12 +226,15 @@ delivers the looped multicast copy only through that loopback queue.
 
 `tests/mdns_lwip.sh` builds the backend and the real binding with the
 pinned lwIP core under ASan and UBSan, against fake OpenThread mDNS and a
-hand-driven TCP/IP mailbox. Set `LAB_MDNS_LWIP_BUILD` to use a build
-directory other than `build-host`. `tools/test.sh` runs it.
+hand-driven TCP/IP mailbox. It exercises multicast and unicast hop limit
+255 acceptance, drops at every hop limit from 0 through 254, loopback
+delivery and deferred session cleanup. Set `LAB_MDNS_LWIP_BUILD` to use a
+build directory other than `build-host`. `tools/test.sh` runs it.
 
 These are host simulation and firmware build results. No Ethernet
-announcement has been verified on hardware. The queues can consume
-roughly 36 KiB of temporary heap at maximum packet size.
+announcement or peer hop-limit behavior has been verified on hardware.
+The queues can consume roughly 36 KiB of temporary heap at maximum packet
+size.
 `lab_srp_mdns_start` returns true before the socket exists. A failed open shows up within one poll as a stop and
 in the `open_failed` counter of `lab_mdns_lwip_status`. A start while the
 link-local address is still tentative fails that way. More than 16

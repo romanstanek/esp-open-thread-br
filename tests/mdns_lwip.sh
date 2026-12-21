@@ -23,6 +23,7 @@ cc "${flags[@]}" "$build"/mdns_lwip.{backend,binding,test}.o \
     "$core"/ipv6/{ip6,ip6_addr,nd6,icmp6,mld6}.c -o "$build/test-mdns-lwip"
 "$build/test-mdns-lwip" > "$build/mdns-lwip.log"
 grep -Fxq 'PASS  lwIP mDNS backend stays closed until bound and started' "$build/mdns-lwip.log"
+grep -Fxq 'PASS  lwIP mDNS accepts only hop limit 255 for unicast and multicast' "$build/mdns-lwip.log"
 grep -Fxq 'PASS  lwIP mDNS backend sends hop limit 255 and hears its own multicast' "$build/mdns-lwip.log"
 grep -Fxq 'PASS  lwIP mDNS backend refuses stale frames and stops on link or SRP loss' "$build/mdns-lwip.log"
 grep -Fxq 'PASS  lwIP mDNS backend survives a full TCP/IP mailbox and failed opens' "$build/mdns-lwip.log"
