@@ -47,6 +47,7 @@ void infra_bind(esp_netif_t *net)
 }
 
 struct snapshot {
+    unsigned link_epoch;
     bool up;
     unsigned count;
     otIp6Address addr[LWIP_IPV6_NUM_ADDRESSES];
@@ -56,7 +57,7 @@ static struct nd_address onlink = { .owned = -1 };
 
 bool otPlatInfraIfHasAddress(otInstance *ot, uint32_t index, const otIp6Address *address)
 {
-    if (index != index_lan) return false;
+    if (index != index_lan || !current.up || current.link_epoch != lab_link_epoch()) return false;
     for (unsigned i = 0; i < current.count; i++)
         if (!memcmp(address, &current.addr[i], 16)) return true;
     return false;
@@ -75,9 +76,15 @@ otError otPlatInfraIfSendIcmp6Nd(otInstance *ot, uint32_t index, const otIp6Addr
                                 const uint8_t *data, uint16_t len)
 {
     if (!atomic_load(&configured) || index != index_lan || len < 8 || len > 1460) return OT_ERROR_INVALID_ARGS;
+    // The manager may still be running on its old snapshot between a
+    // disconnect and the worker reporting that edge to OpenThread.
+    if (!current.up || current.link_epoch != lab_link_epoch()) {
+        atomic_fetch_add(&dropped, 1);
+        return OT_ERROR_FAILED;
+    }
     struct nd_message *msg = calloc(1, sizeof(*msg) + len);
     if (!msg) return OT_ERROR_NO_BUFS;
-    msg->generation = lab_link_epoch();
+    msg->generation = current.link_epoch;
     memcpy(msg->address.addr, dest, 16);
     msg->length = len;
     memcpy(msg->data, data, len);
@@ -91,7 +98,8 @@ otError otPlatInfraIfSendIcmp6Nd(otInstance *ot, uint32_t index, const otIp6Addr
 static void receive(struct pbuf *p)
 {
     if (!atomic_load(&configured) || !lab_enabled()) return;
-    struct pending_nd item = {lab_generation(), nd_receive(lan, p)};
+    unsigned session = lab_generation();
+    struct pending_nd item = {session, nd_receive(lan, p)};
     if (item.msg && xQueueSend(rx, &item, 0) != pdTRUE) {
         atomic_fetch_add(&dropped, 1);
         free(item.msg);
@@ -464,8 +472,8 @@ static void worker_step(struct pending_nd item, unsigned *poll_ms)
         return;
     }
     struct nd_message *msg = item.msg;
-    struct snapshot next = {0};
     struct routes routes = { .session = lab_generation() };
+    struct snapshot next = { .link_epoch = lab_link_epoch() };
     if (tcpip_callback_wait(inspect, &next) != ERR_OK) next.up = false;
     esp_openthread_lock_acquire(portMAX_DELAY);
     otInstance *ot = esp_openthread_get_instance();

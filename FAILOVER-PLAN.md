@@ -13,7 +13,9 @@ Skipping the clear reproduced stale forwarding in simulation. The updated
 test invalidates the policy and injects a delayed snapshot between link
 transitions. The 500 ms worker now receives a wakeup on disconnect.
 The host harness exercises a bounded queue, callback failures and
-disconnects between samples. Manual mode also records the edge and
+disconnects between samples. It delays a send across a disconnect and
+requests a second send before the worker sees the change. Both must be
+rejected, even if carrier is back. The next fresh snapshot restores ND. Manual mode also records the edge and
 rechecks an owned gateway after reconnect. Real task scheduling and
 Ethernet event ordering still require a physical trial.
 

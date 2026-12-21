@@ -16,7 +16,8 @@ static otDeviceRole role = OT_DEVICE_ROLE_LEADER;
 static otOperationalDatasetTlvs dataset = {.mLength = 1, .mTlvs = {1}};
 static otExtendedPanId xpan;
 static otBorderRoutingState state = OT_BORDER_ROUTING_STATE_UNINITIALIZED;
-static bool fail_apply, invalidate_on_apply;
+static bool fail_apply, invalidate_on_apply, defer_transmit;
+static struct nd_message *delayed_tx;
 static bool foreign, fail_enable, fail_state, fail_callback, fail_address;
 static bool fail_register, fail_manual_add;
 static unsigned manual_adds, manual_removes;
@@ -30,6 +31,11 @@ static err_t tcpip_callback_wait(void (*fn)(void *), void *arg)
 {
     assert(!locked);
     if (fail_callback || (fail_apply && fn == apply)) return ERR_MEM;
+    if (defer_transmit && fn == transmit) {
+        assert(!delayed_tx);
+        delayed_tx = arg;
+        return ERR_OK;
+    }
     if (invalidate_on_apply && fn == apply) lab_invalidate();
     fn(arg);
     if (fn == sync_manual && replace_after_duplicate) {
@@ -414,14 +420,30 @@ static void auto_tests(void)
     unsigned before = downs;
     item = (struct pending_nd){lab_generation(), calloc(1, sizeof(struct nd_message))};
     assert(xQueueSend(rx, &item, 0));
+    defer_transmit = true;
+    assert(otPlatInfraIfSendIcmp6Nd(NULL, index_lan, &dst, packet, 8) == OT_ERROR_NONE);
+    defer_transmit = false;
     infra_disconnect();
     assert(rx->count == 2);
+    assert(delayed_tx);
+    transmit(delayed_tx);
+    delayed_tx = NULL;
+    assert(atomic_load(&sent) == 1);
+    // Carrier already returned, but the worker has not retired its old
+    // snapshot yet. A late RA from that snapshot must not cross links.
+    assert(current.up);
+    assert(!otPlatInfraIfHasAddress(NULL, index_lan, &current.addr[0]));
+    assert(otPlatInfraIfSendIcmp6Nd(NULL, index_lan, &dst, packet, 8) == OT_ERROR_FAILED);
+    assert(atomic_load(&sent) == 1);
     assert(lab_route(thread_prefix) == OTHER);
     step(5100);
     assert(downs > before && state == OT_BORDER_ROUTING_STATE_DISABLED);
     assert(rx->count == 1 && !current.up);
     step(8100);
     assert(atomic_load(&received) == 1 && !rx->count);
+    assert(otPlatInfraIfHasAddress(NULL, index_lan, &current.addr[0]));
+    assert(otPlatInfraIfSendIcmp6Nd(NULL, index_lan, &dst, packet, 8) == OT_ERROR_NONE);
+    assert(atomic_load(&sent) == 2);
     assert(lab_route(thread_prefix) == THREAD);
     role = OT_DEVICE_ROLE_DETACHED;
     infra_thread_changed(OT_CHANGED_THREAD_ROLE, NULL);
