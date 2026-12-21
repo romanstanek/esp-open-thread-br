@@ -206,6 +206,14 @@ stays in its original group. `late` counts first RTTs of at least 1,000 ms,
 uses only known first RTTs. The exit code still reflects probe loss.
 Report delayed service even if every sequence returned.
 
+For unattended analysis append `--require-timely` to the replay command.
+It returns success only with a matching transmission and receive summary,
+one timed reply per probe, every RTT below 1,000 ms and no duplicate
+markers or extra reply sequences. This checks the entire capture, including
+the baseline. A passing result alone cannot show that a fault occurred or
+that a particular gateway was selected. Keep the observed phase markers
+and independent route evidence.
+
 Use these windows only when the events are independently observed in
 that order. Events between the same two sends share a sequence. An
 empty window says `no probes sent` and provides no latency sample. If the

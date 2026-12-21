@@ -136,7 +136,23 @@ def report(output, count):
     return 0 if len(received) == count else 1
 
 
-def replay(directory, windows=None):
+def timely(output, count):
+    """Require exactly one timed reply per probe, below the 1 Hz interval."""
+    times = first_rtts(output, count)
+    sequences = re.findall(r"\bicmp_seq=(\d+)\s+hlim=\d+\b", output)
+    extra = len(sequences) - len(times)
+    untimed = sum(ms is None for ms in times.values())
+    late = sum(ms is not None and ms >= 1000 for ms in times.values())
+    summary = re.search(r"(?m)^\d+ packets? transmitted,\s*\d+ packets? received\b(.*)$", output)
+    duplicates = "(DUP!)" in output or (summary and re.search(r"\b[1-9]\d* duplicates?\b", summary[1]))
+    ok = bool(summary and len(times) == count and not (extra or duplicates or untimed or late))
+    print(f"Timely replies {'PASS' if ok else 'FAIL'} missing={count-len(times)} "
+          f"late={late} untimed={untimed} extra={extra} duplicate_marker={int(bool(duplicates))} "
+          f"summary={int(bool(summary))}")
+    return ok
+
+
+def replay(directory, windows=None, require_timely=False):
     # Never use a saved address or interface to launch a new probe.
     try:
         metadata = json.loads((directory / "trial.json").read_text())
@@ -151,6 +167,8 @@ def replay(directory, windows=None):
     status = report(output, count)
     if windows:
         summarize_windows(output, count, windows)
+    if require_timely and not timely(output, count):
+        return 1
     return status
 
 
@@ -162,6 +180,8 @@ def main():
     mode.add_argument("--replay", type=Path, help="summarize a saved trial offline")
     parser.add_argument("--windows", nargs=4, type=int, metavar=("FAULT", "HANDOFF", "PROMOTION", "SETTLED"),
                         help="first probe sequence of each observed phase (replay only)")
+    parser.add_argument("--require-timely", action="store_true",
+                        help="require one reply below 1000 ms for every probe (replay only)")
     parser.add_argument("--interface", default="en0")
     parser.add_argument("--count", type=int, default=300)
     parser.add_argument("--payload", type=int, default=8)
@@ -169,9 +189,9 @@ def main():
     if args.replay:
         if args.peer:
             parser.error("Replay uses the saved trial only. Omit the peer.")
-        return replay(args.replay, args.windows)
-    if args.windows:
-        parser.error("--windows requires --replay")
+        return replay(args.replay, args.windows, args.require_timely)
+    if args.windows or args.require_timely:
+        parser.error("--windows and --require-timely require --replay")
     if not args.peer:
         parser.error("A live trial requires a peer")
     if not 1 <= args.count <= 65535 or not 8 <= args.payload <= 1232:

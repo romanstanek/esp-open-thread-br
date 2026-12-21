@@ -156,3 +156,23 @@ with tempfile.TemporaryDirectory() as tmp:
         else:
             raise AssertionError("accepted concatenated probe trials")
 print("PASS  gateway and election windows, untimed duplicates, later loss and mixed runs")
+
+with tempfile.TemporaryDirectory() as tmp, patch("subprocess.run", side_effect=AssertionError), \
+        patch("subprocess.Popen", side_effect=AssertionError):
+    path = Path(tmp)
+    (path / "trial.json").write_text('{"count": 2}')
+    (path / "routes.log").write_text("")
+    clean = ("reply icmp_seq=0 hlim=63 time=999.9 ms\n"
+             "reply icmp_seq=1 hlim=63 time=32 ms\n"
+             "2 packets transmitted, 2 packets received\n")
+    for trial in (clean, clean.replace("999.9", "1000"), clean.replace(" time=32 ms", ""),
+                  clean + "reply icmp_seq=0 hlim=63 time=10 ms\n",
+                  clean.replace("received", "received, +1 duplicates"),
+                  clean.replace(", 2 packets received", ""),
+                  clean.replace("32 ms", "32 ms (DUP!)")):
+        (path / "ping.log").write_text(trial)
+        assert invoke("--replay", tmp)[0] == 0
+        status, out = invoke("--replay", tmp, "--require-timely")
+        assert status == (0 if trial == clean else 1)
+        assert ("Timely replies PASS" in out) == (trial == clean)
+print("PASS  optional timely replay rejects late, untimed, duplicate and incomplete evidence")
