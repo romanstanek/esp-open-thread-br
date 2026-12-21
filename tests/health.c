@@ -20,6 +20,20 @@
 #include "openthread/thread.h"
 #include "openthread/thread_ftd.h"
 
+// Expected watchlist per board profile, in output order. These names are the
+// literals passed to xTaskCreate*() in the pinned SDK and USB components.
+#if defined(LAB_HEALTH_TEST_P4)
+#define TEST_TASK_COUNT 8
+#define TEST_STACK_LINE \
+    "stack_min_bytes caller=console_repl:1944 ot_main=4816 infra=2480 tcpip=1620 sys_evt=1412" \
+    " emac_rx=3100 usb_events=2900 USB-CDC=2200 esp_timer=2704\n"
+#else
+#define TEST_TASK_COUNT 6
+#define TEST_STACK_LINE \
+    "stack_min_bytes caller=console_repl:1944 ot_main=4816 infra=2480 tcpip=1620 sys_evt=1412" \
+    " w5500_tsk=1180 esp_timer=2704\n"
+#endif
+
 struct mock_task {
     const char *name;
     UBaseType_t hwm;
@@ -35,7 +49,8 @@ static struct {
     bool caller_null;
     const char *caller_name;
     UBaseType_t caller_hwm;
-    struct mock_task tasks[6];
+    struct mock_task tasks[TEST_TASK_COUNT];
+    unsigned unknown_task_lookups;
 
     bool ot_locked;
     bool ot_lock_fail;
@@ -58,7 +73,7 @@ static struct {
 
 static int fake_ot_instance;
 static int fake_caller_handle;
-static int fake_task_handles[6];
+static int fake_task_handles[TEST_TASK_COUNT];
 
 static void reset_mocks(void)
 {
@@ -80,8 +95,15 @@ static void reset_mocks(void)
     m.tasks[1] = (struct mock_task){"infra", 2480, true};
     m.tasks[2] = (struct mock_task){"tcpip", 1620, true};
     m.tasks[3] = (struct mock_task){"sys_evt", 1412, true};
+#if defined(LAB_HEALTH_TEST_P4)
+    m.tasks[4] = (struct mock_task){"emac_rx", 3100, true};
+    m.tasks[5] = (struct mock_task){"usb_events", 2900, true};
+    m.tasks[6] = (struct mock_task){"USB-CDC", 2200, true};
+    m.tasks[7] = (struct mock_task){"esp_timer", 2704, true};
+#else
     m.tasks[4] = (struct mock_task){"w5500_tsk", 1180, true};
     m.tasks[5] = (struct mock_task){"esp_timer", 2704, true};
+#endif
 
     m.role = OT_DEVICE_ROLE_LEADER;
     m.buffers = (otBufferInfo){
@@ -159,6 +181,9 @@ TaskHandle_t xTaskGetHandle(const char *name)
             return m.tasks[i].present ? (TaskHandle_t)&fake_task_handles[i] : NULL;
         }
     }
+    // A name outside the profile means the firmware probes a task this board
+    // never creates (or a renamed one).
+    m.unknown_task_lookups++;
     return NULL;
 }
 
@@ -414,7 +439,7 @@ static void test_nominal_and_non_secret_output(void)
     assert_key_value_grammar(out);
     assert(strstr(out, "health uptime_s=3661 uptime=0d01h01m01s reset=poweron reset_code=1\n") != NULL);
     assert(strstr(out, "heap_internal free=184320 min_free=162400 largest=131072 alloc=98304 free_blocks=12 alloc_blocks=245\n") != NULL);
-    assert(strstr(out, "stack_min_bytes caller=console_repl:1944 ot_main=4816 infra=2480 tcpip=1620 sys_evt=1412 w5500_tsk=1180 esp_timer=2704\n") != NULL);
+    assert(strstr(out, TEST_STACK_LINE) != NULL);
     assert(strstr(out, "ot_buffers total=65 free=60 used=5 max_used=19 ip6_mb=1/2 6lo_tx_mb=2/3 6lo_rx_mb=0/0 mpl_mb=1/1 mle_mb=0/0 coap_mb=1/1 coap_sec_mb=0/0 app_coap_mb=0/0\n") != NULL);
     assert(strstr(out, "ot_children role=leader active=2 restoring=1 total=3 max=10 free=7 sleepy=2 queued_msgs=5\n") != NULL);
     assert(strstr(out, "ot_counters ip_tx_ok=120 ip_tx_err=2 ip_rx_ok=118 ip_rx_err=1 mle_attach=3 mle_part_chg=2 mle_parent_chg=1 mle_detached=1 mle_child=0 mle_router=1 mle_leader=2\n") != NULL);
@@ -448,6 +473,60 @@ static void test_task_edge_cases(void)
     assert(capture_lab_health(out, sizeof(out)) == 0);
     assert_key_value_grammar(out);
     assert(strstr(out, "caller=unknown:unknown") != NULL);
+}
+
+// The watchlist must match the board profile exactly: every expected task is
+// probed once, in order, and no task from another board is probed.
+static void test_board_watchlist(void)
+{
+    reset_mocks();
+    struct lab_health_snapshot snap;
+    assert(lab_health_collect(&snap));
+    assert(m.unknown_task_lookups == 0);
+    assert(snap.task_count == 1u + TEST_TASK_COUNT);
+    assert(snap.task_count <= LAB_HEALTH_MAX_TASKS);
+    assert(snap.tasks[0].is_caller);
+    for (size_t i = 0; i < TEST_TASK_COUNT; i++) {
+        const struct lab_health_task *t = &snap.tasks[1 + i];
+        assert(!t->is_caller);
+        assert(t->present);
+        assert(strcmp(t->name, m.tasks[i].name) == 0);
+        assert(t->min_free_bytes == m.tasks[i].hwm);
+        assert(strlen(m.tasks[i].name) < configMAX_TASK_NAME_LEN);
+    }
+
+    char out[4096];
+    assert(capture_lab_health(out, sizeof(out)) == 0);
+#if defined(LAB_HEALTH_TEST_P4)
+    assert(strstr(out, "w5500_tsk") == NULL);
+
+    // Before usb_rcp_start() and ethernet_init_all() the driver tasks do not
+    // exist yet; each is reported independently and the rest stay readable.
+    reset_mocks();
+    m.tasks[4].present = false;
+    m.tasks[5].present = false;
+    m.tasks[6].present = false;
+    assert(capture_lab_health(out, sizeof(out)) == 0);
+    assert_key_value_grammar(out);
+    assert(strstr(out, " sys_evt=1412 emac_rx=inactive usb_events=inactive USB-CDC=inactive esp_timer=2704\n") != NULL);
+
+    reset_mocks();
+    m.tasks[6].present = false;
+    assert(capture_lab_health(out, sizeof(out)) == 0);
+    assert(strstr(out, " emac_rx=3100 usb_events=2900 USB-CDC=inactive esp_timer=2704\n") != NULL);
+
+    // Driver stacks stay visible when OpenThread cannot be sampled, which is
+    // the state a wedged USB radio owner produces.
+    reset_mocks();
+    m.ot_lock_fail = true;
+    assert(capture_lab_health(out, sizeof(out)) == 1);
+    assert(strstr(out, TEST_STACK_LINE) != NULL);
+    assert(strstr(out, "ot_status state=unavailable reason=lock_timeout\n") != NULL);
+#else
+    assert(strstr(out, "emac_rx") == NULL);
+    assert(strstr(out, "usb_events") == NULL);
+    assert(strstr(out, "USB-CDC") == NULL);
+#endif
 }
 
 static void test_ot_unavailable_paths(void)
@@ -544,8 +623,13 @@ int main(int argc, char **argv)
     test_uptime_formatting();
     test_nominal_and_non_secret_output();
     test_task_edge_cases();
+    test_board_watchlist();
     test_ot_unavailable_paths();
     test_buffer_and_child_boundaries();
+#if defined(LAB_HEALTH_TEST_P4)
+    puts("PASS  health diagnostics host tests (p4 usb/ip101 profile)");
+#else
     puts("PASS  health diagnostics host tests");
+#endif
     return 0;
 }

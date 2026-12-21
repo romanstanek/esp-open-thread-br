@@ -7,7 +7,10 @@ from pathlib import Path
 import re
 import sys
 
-TASKS = "caller ot_main infra tcpip sys_evt w5500_tsk esp_timer".split()
+TASKS = {
+    "w5500": "caller ot_main infra tcpip sys_evt w5500_tsk esp_timer".split(),
+    "p4-usb": "caller ot_main infra tcpip sys_evt emac_rx usb_events USB-CDC esp_timer".split(),
+}
 QUEUES = "ip6_mb 6lo_tx_mb 6lo_rx_mb mpl_mb mle_mb coap_mb coap_sec_mb app_coap_mb".split()
 IP = "ip_tx_ok ip_tx_err ip_rx_ok ip_rx_err".split()
 MLE = "mle_attach mle_part_chg mle_parent_chg mle_detached mle_child mle_router mle_leader".split()
@@ -43,13 +46,17 @@ def decode(parts):
     heap = fields(parts[1], "free min_free largest alloc free_blocks alloc_blocks".split())
     heap = {k: number(v) for k, v in heap.items()}
     require(max(heap["min_free"], heap["largest"]) <= heap["free"])
-    stack = fields(parts[2], TASKS)
+    names = [token.partition("=")[0] for token in parts[2]]
+    profile = next((key for key, tasks in TASKS.items() if names == tasks), None)
+    require(profile is not None)
+    stack = fields(parts[2], TASKS[profile])
     caller, sep, value = stack["caller"].partition(":")
     require(caller and sep)
     stack["caller"] = value
     stack = {k: None if v == ("unknown" if k == "caller" else "inactive") else number(v)
              for k, v in stack.items()}
-    sample = dict(t=t, reset=header["reset"], code=code, heap=heap, stack=stack, counters={})
+    sample = dict(t=t, reset=header["reset"], code=code, heap=heap, stack=stack, counters={},
+                  task_profile=profile)
     if len(parts) == 4:
         status = fields(parts[3], ["state", "reason"])
         require(status["state"] == "unavailable" and status["reason"] in ("lock_timeout", "no_instance"))
@@ -120,6 +127,7 @@ def summarize(lines, min_span, max_gap, max_heap_drop=None):
     issues, roles, inactive = Counter(), Counter(), Counter()
     minima, peaks, queue_peaks, boots = {}, {}, {}, []
     previous = None
+    profile = None
     count = largest_gap = longest_run = 0
     run_start = 0
     first_issue = {}
@@ -129,6 +137,9 @@ def summarize(lines, min_span, max_gap, max_heap_drop=None):
         first_issue.setdefault(reason, count)
 
     for s in snapshots(lines):
+        if profile is not None and profile != s["task_profile"]:
+            raise ValueError("mixed health task profiles")
+        profile = s["task_profile"]
         count += 1
         heap = s["heap"]
         if not previous or s["t"] < previous["t"] or s["code"] != previous["code"]:
@@ -219,7 +230,7 @@ def summarize(lines, min_span, max_gap, max_heap_drop=None):
             boot["counter_delta"] = None
     if count < 2 or longest_run < min_span:
         flag("insufficient_span")
-    return dict(samples=count, required_span_s=min_span, allowed_gap_s=max_gap, largest_gap_s=largest_gap,
+    return dict(samples=count, task_profile=profile, required_span_s=min_span, allowed_gap_s=max_gap, largest_gap_s=largest_gap,
                 longest_run_s=longest_run, first_issue_sample=first_issue,
                 max_heap_drop=max_heap_drop, queue_buffer_peaks=queue_peaks,
                 segments=boots, roles=roles, minima=minima, peaks=peaks, missing_stacks=inactive, issues=issues)

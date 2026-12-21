@@ -34,6 +34,17 @@ static const char *const k_watch_tasks[] = {
 #if CONFIG_ETHERNET_SPI_DEV0_W5500
     "w5500_tsk",
 #endif
+#if CONFIG_ETHERNET_INTERNAL_SUPPORT
+    // Internal EMAC receive task (esp_eth_mac_esp.c). The IP101 PHY driver
+    // creates no task of its own.
+    "emac_rx",
+#endif
+#if CONFIG_OPENTHREAD_RADIO_SPINEL_CUSTOM
+    // USB host library event pump (esp_thread_usb_rcp) and the CDC-ACM class
+    // driver client task (usb_host_cdc_acm). Both live until reboot.
+    "usb_events",
+    "USB-CDC",
+#endif
     "esp_timer",
 };
 

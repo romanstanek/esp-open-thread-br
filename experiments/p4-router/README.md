@@ -8,7 +8,9 @@ lock and build directory. No KinCony checkout is required.
 
 From the repository root with the pinned ESP-IDF environment active, run
 `tools/build-p4-usb.sh`. The first build fetches the dependency through
-HTTPS. The script verifies the image, USB callbacks, PHY, routing hooks,
+HTTPS. The script checks the transport revision and Git source before
+building, then verifies both the cached component hash and a fresh hash
+of the installed component against the lock. It checks the image, USB callbacks, PHY, routing hooks,
 partition layout and absence of the vendor border-router archive. It never
 flashes a device.
 

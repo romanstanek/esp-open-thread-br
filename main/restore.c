@@ -45,26 +45,55 @@ static bool ensure_driver(void)
     return true;
 }
 
-bool start_ethernet(void)
+static bool wait_for_link(atomic_int *mode)
 {
-    if (!ensure_driver()) return false;
-    for (unsigned i = 0; i < 60 && !esp_netif_is_netif_up(ethernet); i++)
+    for (unsigned i = 0; i < 60 && !esp_netif_is_netif_up(ethernet); i++) {
+        if (mode && atomic_load(mode) != STARTING) return false;
         vTaskDelay(pdMS_TO_TICKS(100));
-    return esp_netif_is_netif_up(ethernet);
+    }
+    return (!mode || atomic_load(mode) == STARTING) && esp_netif_is_netif_up(ethernet);
 }
 
-// Hold STARTING until cleanup finishes so a console retry cannot race stop.
+bool start_ethernet(void)
+{
+    return ensure_driver() && wait_for_link(NULL);
+}
+
+// Keep the console out of driver operations through the entire cleanup.
 static void abandon_restore(atomic_int *mode)
 {
+    atomic_store(mode, STOPPING);
     atomic_store(mode, stop_driver() ? IDLE : STOP_FAILED);
 }
 
 bool cancel_restore(atomic_int *mode)
 {
-    int expected = WAITING;
-    if (!atomic_compare_exchange_strong(mode, &expected, STARTING)) return false;
-    abandon_restore(mode);
-    return true;
+    int expected = atomic_load(mode);
+    while (expected == WAITING || expected == STARTING) {
+        int next = expected == WAITING ? STOPPING : CANCEL_PENDING;
+        if (atomic_compare_exchange_strong(mode, &expected, next)) {
+            if (next == STOPPING) abandon_restore(mode);
+            return true;
+        }
+    }
+    return expected == CANCEL_PENDING;
+}
+
+// Only the single restore worker invokes these synchronous callbacks.
+// The console accesses the atomic mode directly, never this pointer.
+static atomic_int *worker_mode;
+
+static bool restore_link_ready(void)
+{
+    return wait_for_link(worker_mode);
+}
+
+static otError apply_if_pending(otInstance *ot)
+{
+    int expected = STARTING;
+    if (!atomic_compare_exchange_strong(worker_mode, &expected, APPLYING))
+        return OT_ERROR_INVALID_STATE;
+    return boot_apply(ot);
 }
 
 void restore_routing(void *arg)
@@ -90,13 +119,21 @@ void restore_routing(void *arg)
                 break;
             }
             if (esp_netif_is_netif_up(ethernet)) {
-                otError err = infra_start_with(start_ethernet, boot_apply);
+                worker_mode = mode;
+                otError err = infra_start_with(restore_link_ready, apply_if_pending);
+                worker_mode = NULL;
+                bool cancelled = atomic_load(mode) == CANCEL_PENDING;
                 if (err == OT_ERROR_NONE) atomic_store(mode, AUTO);
                 else abandon_restore(mode);
-                if (err != OT_ERROR_NONE) puts("Boot restore failed. Check lab status and dataset.");
+                if (err != OT_ERROR_NONE && !cancelled)
+                    puts("Boot restore failed. Check lab status and dataset.");
                 break;
             }
-            atomic_store(mode, WAITING);
+            expected = STARTING;
+            if (!atomic_compare_exchange_strong(mode, &expected, WAITING)) {
+                abandon_restore(mode);
+                break;
+            }
         }
         vTaskDelay(pdMS_TO_TICKS(1000));
     }

@@ -76,8 +76,43 @@ Each entry is labeled by its exact FreeRTOS task name:
 - **`tcpip`**: lwIP TCP/IP thread (`TCPIP_THREAD_NAME`, `"tcpip"` in IDF 6.2,
   3072 B). Runs the forwarding hooks and ND address management.
 - **`sys_evt`**: Default ESP event loop (`2304 B`). Handles Ethernet up/down.
-- **`w5500_tsk`**: W5500 Ethernet MAC RX task.
+- **`w5500_tsk`**: W5500 Ethernet MAC RX task. W5500 boards only.
+- **`emac_rx`**: Internal EMAC receive task (4096 B). P4 only.
+- **`usb_events`**: USB host library event task (4096 B). P4 only.
+- **`USB-CDC`**: CDC-ACM class driver task (4096 B). P4 only.
 - **`esp_timer`**: High-resolution timer callback task (`3584 B`).
+
+#### Board profiles
+
+The watchlist is selected at compile time. Field order is fixed per profile:
+
+| Profile | Selected by | Board-specific entries |
+| --- | --- | --- |
+| C3, S3, Waveshare | `CONFIG_ETHERNET_SPI_DEV0_W5500` | `w5500_tsk` |
+| P4 with IP101 and USB Spinel | `CONFIG_ETHERNET_INTERNAL_SUPPORT`, `CONFIG_OPENTHREAD_RADIO_SPINEL_CUSTOM` | `emac_rx`, `usb_events`, `USB-CDC` |
+
+A P4 line looks like this:
+
+```text
+stack_min_bytes caller=console_repl:1944 ot_main=4816 infra=2480 tcpip=1620 sys_evt=1412 emac_rx=3100 usb_events=2900 USB-CDC=2200 esp_timer=2704
+```
+
+The P4 names are the literals in the pinned sources:
+
+- `emac_rx` comes from `esp_eth_mac_esp.c` in ESP-IDF. The IP101 PHY driver
+  and `ethernet_init` create no task, so the MAC task is the only
+  Ethernet driver stack to watch.
+- `usb_events` comes from `usb_rcp_start()` in `esp_thread_usb_rcp`. It
+  runs `usb_host_lib_handle_events()` and parks in `usb_rcp_halt()` after
+  a fatal host error, so it stays present.
+- `USB-CDC` comes from `cdc_acm_host_install()` in `usb_host_cdc_acm`. It
+  is deleted only by `cdc_acm_host_uninstall()`, which the firmware never
+  calls, or when installation fails, which aborts the boot.
+
+The USB host library itself creates no task. All three entries read
+`inactive` until `ethernet_init_all()` and `usb_rcp_start()` have run.
+A wedged radio owner shows as `ot_status state=unavailable` while these
+stacks remain readable.
 
 Watchpoints for endurance runs:
 
@@ -143,7 +178,7 @@ Sampled via `otThreadGetIp6Counters()` and `otThreadGetMleCounters()`.
 Keep a separate private log for each router and build. Start after warmup
 and save complete, unprefixed `lab health` blocks in capture order. The
 analyzer accepts CRLF and unrelated console lines between records. It
-checks the current board profiles' field order, task list, counter widths
+checks the W5500 and P4 USB profiles' field order, task list, counter widths
 and uptime formatting. It rejects missing or duplicate sections, invalid
 fields and changes to a recorded `app_elf_sha256`. Check the build identity
 separately with the saved `lab status` records. Two devices running the
@@ -192,7 +227,13 @@ A clean summary cannot establish end-to-end delivery or physical endurance.
 Correlate the capture with independent probes and the fault schedule.
 The deterministic 48-hour and seven-day fixtures simulate timestamps only.
 
-## Known Limitations
+The analyzer labels the observed task list as `w5500` or `p4-usb` in
+`task_profile`. Missing fields or a change of profile within one file
+give exit 2, even across a reboot. An explicit `inactive` reading for an
+Ethernet or USB task counts as a missing stack reading. Task names alone
+cannot identify a firmware revision or distinguish the W5500 boards.
+
+## Known limitations
 
 - **Stack high-water marks are canary-based**: `uxTaskGetStackHighWaterMark()`
   counts untouched `0xa5` bytes from the stack limit. A function that allocates
@@ -206,7 +247,7 @@ The deterministic 48-hour and seven-day fixtures simulate timestamps only.
 - **Concurrent task deletion assumption**: Probing another task by handle via
   `xTaskGetHandle()` + `uxTaskGetStackHighWaterMark()` assumes the watched
   tasks live until reboot (true for `ot_main`, `infra`, `tcpip`, `sys_evt`,
-  `w5500_tsk`, and `esp_timer`). The temporary
+  `w5500_tsk`, `emac_rx`, `usb_events`, `USB-CDC`, and `esp_timer`). The temporary
   `br_restore` task deletes itself after startup or cancellation, so it is
   intentionally excluded even while waiting for Ethernet.
 - **Internal 8-bit heap scope**: `heap_internal` tracks `MALLOC_CAP_INTERNAL |

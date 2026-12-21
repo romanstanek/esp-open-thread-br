@@ -6,7 +6,8 @@
 
 enum {
     LAB_HEALTH_OT_LOCK_TIMEOUT_MS = 500,
-    LAB_HEALTH_MAX_TASKS = 7,
+    // Caller plus the largest board watchlist (P4: USB Spinel and internal EMAC).
+    LAB_HEALTH_MAX_TASKS = 9,
     LAB_HEALTH_TASK_NAME_LEN = 16,
     LAB_HEALTH_BUFFERS_UNKNOWN = 0xffffu,
 };

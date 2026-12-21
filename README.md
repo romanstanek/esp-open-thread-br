@@ -877,6 +877,10 @@ and Ethernet carrier. It rechecks identity before applying preferences
 and arming the existing neighbor and partition guards. Use `lab status`
 and `lab stats` to check progress. Cancelling a pending restore or failing
 to apply the saved settings stops Ethernet if the restore started it.
+During Ethernet startup, `lab stop` requests cancellation. The worker
+finishes driver cleanup before accepting another routing command. Once
+the worker starts applying the saved profile, cancellation is too late.
+If the console reports a busy restore, retry `lab stop` after startup.
 A missing cable keeps the restore pending. A driver startup error instead
 triggers cleanup and ends the attempt. If the driver fails to stop, reboot
 before retrying routing.
@@ -1078,8 +1082,8 @@ The automatic grant admits reverse echo for that exact pair. It does
 not correlate identifiers or sequence numbers. The manual shortcut
 `lab reverse on` cannot enable it. Reissue the grant after a route
 withdrawal, prefix change, session invalidation or reboot. In a two-router
-test each router needs its own grant. The separate P4 experiment is
-outside this procedure.
+test each router needs its own grant. The P4 build shares the console
+code, but its physical reverse path still needs qualification.
 
 ### Clean up the manual test
 

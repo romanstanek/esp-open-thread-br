@@ -213,7 +213,9 @@ subscribers and link-local multicast stays on its own link.
 
 The [opt-in startup profile](README.md#unattended-lab-startup) binds
 automatic routing settings to a commissioned lab dataset. NVS recovery
-commands and the profile have host coverage. Test both on spare hardware,
+commands and the profile have host coverage. Cancellation tests now
+interrupt Ethernet driver startup, a dropped link and the final step
+before applying the saved profile. Test both on spare hardware,
 including persistent opt-out and failure to restore the saved profile.
 Keep idle startup as the default until physical qualification.
 
@@ -226,7 +228,8 @@ headroom still require the sustained trials below.
 
 The [offline health analyzer](docs/health.md#offline-endurance-analysis)
 checks saved samples for coverage gaps, resets, resource pressure and
-counter discontinuities. Synthetic timestamp tests cover both durations.
+counter discontinuities. It recognizes both W5500 and P4 USB task lists
+and rejects mixed captures. Synthetic timestamp tests cover both durations.
 Physical soak and endurance evidence remains open.
 
 The [opt-in OTA trial](docs/ota-rollback.md) now checks local startup
@@ -264,7 +267,10 @@ links the shared CDC transport, custom Spinel callbacks and IP101 Ethernet
 without the vendor BR archive. It remains outside the UART build matrix.
 The December 21 bench test confirmed RCP identity, leader election, manual
 Network Data publication, wired IPv6, idle reboot and automatic forwarding
-to a C6 on both USB transport revisions. Verify link recovery, USB recovery
+to a C6 on both USB transport revisions. The newer factory build verifies
+the installed transport contents against the lock and records EMAC,
+USB host and CDC task stack headroom. These checks have build and host
+coverage only. Verify link recovery, USB recovery
 and peer-initiated traffic before qualifying the pairing.
 Evaluate the MP10 and native-radio
 ESP32-S31 hardware independently. Keep NAT64, Wi-Fi backbone support and

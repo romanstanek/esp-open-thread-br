@@ -165,8 +165,10 @@ static int lab_command(int argc, char **argv)
         return boot_command(argc, argv, atomic_load(&mode) == AUTO);
     if (argc == 2 && !strcmp(argv[1], "stop")) {
         if (cancel_restore(&mode)) {
-            if (atomic_load(&mode) == STOP_FAILED) return 1;
-            puts("Boot restore cancelled for this session. Use lab boot off to disable future starts.");
+            int result = atomic_load(&mode);
+            if (result == STOP_FAILED) return 1;
+            puts(result == IDLE ? "Boot restore cancelled for this session. Use lab boot off to disable future starts." :
+                 "Boot restore cancellation requested. Waiting for Ethernet cleanup.");
             return 0;
         }
     }

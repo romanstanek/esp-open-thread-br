@@ -45,6 +45,19 @@ assert clean["queue_buffer_peaks"]["6lo_tx_mb"] == 3
 assert clean["samples"] == 3 and clean["longest_run_s"] == 1200
 assert clean["segments"][0]["counter_delta"]["ip_tx_ok"] == 20
 assert clean["minima"]["stack_tcpip"] == 1620 and clean["roles"] == {"leader": 3}
+assert clean["task_profile"] == "w5500"
+p4 = Path(sys.argv[2]).read_text()
+usb = cli(p4, 0, "--min-span-s", "1200")
+assert usb["task_profile"] == "p4-usb" and usb["samples"] == 3
+for task, value in (("emac_rx", 3100), ("usb_events", 2900), ("USB-CDC", 2200)):
+    assert usb["minima"]["stack_" + task] == value
+    item = f"{task}={value}"
+    assert scan(p4.replace(item, f"{task}=inactive", 1))["issues"] == {"missing_stack": 1}
+    assert scan(p4.replace(item, f"{task}=511", 1))["issues"] == {"low_stack": 1}
+    cli(p4.replace(item, "", 1), 2)
+cli(raw + p4, 2)
+cli(p4 + raw, 2)
+print("PASS  P4 USB and EMAC stack minima, inactive tasks and mixed-profile rejection")
 assert cli(raw, 1)["issues"] == {"insufficient_span": 1}
 for hours in (48, 168):
     span = hours * 3600
