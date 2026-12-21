@@ -9,14 +9,18 @@ from pathlib import Path
 from ota_layout import LayoutError, check, check_flash_plan, parse
 
 
+def read_flags(build):
+    header = (build / "config/sdkconfig.h").read_text()
+    return dict(re.findall(r'^#define CONFIG_(\w+) (.+)$', header, re.M))
+
+
 def verify(build):
     cache = dict(re.findall(r"^(\w+):\w+=(.*)$", (build / "CMakeCache.txt").read_text(), re.M))
     board = cache.get("LAB_BOARD")
     if not re.fullmatch(r"[a-z0-9_-]+", board or ""):
         raise SystemExit("Missing or unknown LAB_BOARD. Rebuild with tools/build.sh")
     profile = Path(__file__).resolve().parents[1] / "boards" / f"{board}.defaults"
-    header = (build / "config/sdkconfig.h").read_text()
-    flags = dict(re.findall(r'^#define CONFIG_(\w+) (.+)$', header, re.M))
+    flags = read_flags(build)
     required = {
         "ESP_CONSOLE_USB_SERIAL_JTAG": 1,
         "OPENTHREAD_FTD": 1, "OPENTHREAD_PLATFORM_NETIF": 1,
@@ -97,21 +101,31 @@ def verify(build):
         print(hashlib.sha256(data).hexdigest(), len(data), path)
 
 
+def verify_settings(layout, flags, boot, names):
+    csv = '"partitions-ota.csv"' if layout == "ota" else '"partitions.csv"'
+    for component, config in (("application", flags), ("bootloader", boot)):
+        if "BOOTLOADER_APP_ANTI_ROLLBACK" in config:
+            raise SystemExit(f"Unexpected eFuse anti-rollback in {component}")
+        if (config.get("PARTITION_TABLE_FILENAME") != csv or
+                config.get("PARTITION_TABLE_CUSTOM_FILENAME") != csv or
+                config.get("PARTITION_TABLE_OFFSET") != "0x8000" or
+                config.get("PARTITION_TABLE_MD5") != "1" or config.get("PARTITION_TABLE_CUSTOM") != "1"):
+            raise SystemExit(f"Unexpected {component} partition table settings for {layout}")
+        if layout == "ota" and (config.get("BOOTLOADER_APP_ROLLBACK") != "1" or
+                                config.get("BOOTLOADER_APP_ROLLBACK_CONFIRM_ON_STARTUP") != "1"):
+            raise SystemExit(f"OTA {component} needs rollback with startup confirmation")
+    # Interim checkpoint until main/ confirms health (docs/ota-rollback.md).
+    hooks = {"esp_ota_auto_confirm_include", "esp_ota_mark_app_valid_cancel_rollback",
+             "_esysev_PRE_APP_MAIN_esp_ota_auto_confirm"}
+    if layout == "ota" and not hooks <= names:
+        raise SystemExit(f"Missing startup rollback confirmation symbols: {sorted(hooks - names)}")
+
+
 def verify_layout(build, cache, flags, names):
     """Check the generated partition table, rollback settings and flash file list."""
     ota = cache.get("LAB_OTA", "OFF").upper() in ("ON", "1", "TRUE", "YES", "Y")
     layout = "ota" if ota else "factory"
-    csv = '"partitions-ota.csv"' if ota else '"partitions.csv"'
-    if flags.get("PARTITION_TABLE_CUSTOM_FILENAME") != csv or flags.get("PARTITION_TABLE_OFFSET") != "0x8000":
-        raise SystemExit(f"Unexpected partition table settings for the {layout} layout")
-    if ota:
-        if flags.get("BOOTLOADER_APP_ROLLBACK") != "1" or "BOOTLOADER_APP_ANTI_ROLLBACK" in flags:
-            raise SystemExit("OTA build needs app rollback without eFuse anti-rollback")
-        # Interim checkpoint until main/ confirms health (docs/ota-rollback.md).
-        if flags.get("BOOTLOADER_APP_ROLLBACK_CONFIRM_ON_STARTUP") != "1":
-            raise SystemExit("OTA build needs the startup rollback confirmation until main/ confirms health")
-        if not {"esp_ota_auto_confirm_include", "esp_ota_mark_app_valid_cancel_rollback"} <= names:
-            raise SystemExit("OTA build lacks the startup rollback confirmation")
+    verify_settings(layout, flags, read_flags(build / "bootloader"), names)
     flash_size = int(flags["ESPTOOLPY_FLASHSIZE"].strip('"').removesuffix("MB")) << 20
     app_size = (build / "open_br_ping.bin").stat().st_size
     try:

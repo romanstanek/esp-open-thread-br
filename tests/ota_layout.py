@@ -13,6 +13,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
+from verify import verify_settings  # noqa: E402
 from ota_layout import (APP, DATA, LAYOUTS, MB, OTA_0, SUB_NVS, LayoutError,  # noqa: E402
                         build, check, check_flash_plan, check_flasher_args, parse)
 
@@ -107,6 +108,28 @@ class Layout(unittest.TestCase):
         finally:
             LAYOUTS.pop("test", None)
 
+    def test_resolved_settings(self):
+        hooks = {"esp_ota_auto_confirm_include", "esp_ota_mark_app_valid_cancel_rollback",
+                 "_esysev_PRE_APP_MAIN_esp_ota_auto_confirm"}
+        for layout, csv in (("factory", '"partitions.csv"'), ("ota", '"partitions-ota.csv"')):
+            flags = dict(PARTITION_TABLE_FILENAME=csv, PARTITION_TABLE_CUSTOM_FILENAME=csv,
+                         PARTITION_TABLE_MD5="1", PARTITION_TABLE_CUSTOM="1", PARTITION_TABLE_OFFSET="0x8000")
+            if layout == "ota":
+                flags.update(BOOTLOADER_APP_ROLLBACK="1", BOOTLOADER_APP_ROLLBACK_CONFIRM_ON_STARTUP="1")
+                for hook in hooks:
+                    with self.assertRaises(SystemExit):
+                        verify_settings(layout, flags, flags, hooks - {hook})
+            verify_settings(layout, flags, flags, hooks)
+            for key in [*flags, "BOOTLOADER_APP_ANTI_ROLLBACK"]:
+                bad = dict(flags)
+                if key in bad:
+                    del bad[key]
+                else:
+                    bad[key] = "1"
+                for app, boot in ((flags, bad), (bad, flags)):
+                    with self.subTest(layout=layout, key=key, app_bad=app is bad), self.assertRaises(SystemExit):
+                        verify_settings(layout, app, boot, hooks)
+
     def test_serial_flash_plan(self):
         options = "--flash-mode dio --flash-freq 80m --flash-size 8MB"
         files = {"0x0": "bootloader/bootloader.bin", "0x8000": "partition_table/partition-table.bin",
@@ -142,10 +165,18 @@ GENERATOR = Path(os.environ.get("IDF_PATH", "")) / "components/partition_table/g
 
 @unittest.skipUnless(GENERATOR.is_file(), "full ESP-IDF partition generator unavailable")
 class Generated(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        env = os.environ.get("IDF_PYTHON_ENV_PATH")
+        cls.python = Path(env) / "bin/python" if env else Path(sys.executable)
+        if not cls.python.is_file() or subprocess.run(
+                [cls.python, "-c", "import rich_click"], stderr=subprocess.DEVNULL).returncode:
+            raise RuntimeError("ESP-IDF partition tests need rich_click. Source tools/lab-env.sh or ESP-IDF export.sh.")
+
     def generate(self, name, flash):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / "table.bin"
-            subprocess.run([sys.executable, str(GENERATOR), "--quiet", "--flash-size", flash, str(ROOT / name), str(out)],
+            subprocess.run([self.python, str(GENERATOR), "--quiet", "--flash-size", flash, str(ROOT / name), str(out)],
                            check=True)
             return out.read_bytes()
 

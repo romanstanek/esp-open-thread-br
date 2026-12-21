@@ -57,8 +57,11 @@ The OTA profile pins:
 `CMakeLists.txt` adds `app_update` to `COMPONENTS` only for `LAB_OTA`. The
 factory build does not link it. Without it, the startup confirmation would
 not be linked and every OTA-installed image would roll back on its next reset.
-`verify.py` checks that `esp_ota_auto_confirm_include` and
-`esp_ota_mark_app_valid_cancel_rollback` are in the ELF.
+CMake rejects eFuse anti-rollback in either layout and requires startup
+confirmation for OTA builds. `verify.py` checks the resolved application
+and bootloader headers separately. It also checks the OTA ELF for
+`esp_ota_auto_confirm_include`, `esp_ota_mark_app_valid_cancel_rollback`
+and the registered `_esysev_PRE_APP_MAIN_esp_ota_auto_confirm` entry.
 
 With a previous valid slot, a reset before startup confirmation can
 trigger rollback. Physical behavior still needs bench validation.
@@ -79,7 +82,8 @@ check applies later defaults files on top of earlier ones. If the wrong
 
 `verify.py` now also checks the default factory builds. It requires the exact
 factory table, the 0x8000 table offset and a bootloader that ends before the
-table. It also checks that both `flash_args` and `flasher_args.json` allow only the expected flash options and write only the bootloader,
+table. It checks that both `flash_args` and `flasher_args.json` allow
+only the expected flash options and write only the bootloader,
 the partition table and the app at `0x20000`. The OTA build must also write
 `ota_data_initial.bin`, which is 8 KiB of `0xFF`, at `0xF000`.
 
