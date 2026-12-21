@@ -117,6 +117,8 @@ class Layout(unittest.TestCase):
             hooks = ota_hooks
             if layout == "ota":
                 flags.update(BOOTLOADER_APP_ROLLBACK="1", BOOTLOADER_APP_ROLLBACK_CONFIRM_BY_APP="1")
+                flags.update(ESP_TASK_WDT_EN="1", ESP_TASK_WDT_INIT="1", ESP_TASK_WDT_PANIC="1",
+                             ESP_TASK_WDT_CHECK_IDLE_TASK_CPU0="1", ESP_SYSTEM_PANIC_PRINT_REBOOT="1")
                 for hook in hooks:
                     with self.assertRaises(SystemExit):
                         verify_settings(layout, flags, flags, hooks - {hook})
@@ -135,7 +137,10 @@ class Layout(unittest.TestCase):
                     del bad[key]
                 else:
                     bad[key] = "1"
-                for app, boot in ((flags, bad), (bad, flags)):
+                pairs = [(bad, flags)]
+                if not key.startswith("ESP_"):
+                    pairs.append((flags, bad))
+                for app, boot in pairs:
                     with self.subTest(layout=layout, key=key, app_bad=app is bad), self.assertRaises(SystemExit):
                         verify_settings(layout, app, boot, hooks)
 

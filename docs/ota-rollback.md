@@ -84,10 +84,16 @@ recovery. A definite failure, including inability to arm the timer,
 requests invalidation and rollback. A failed confirmation write triggers
 a restart with the fallback available so the bootloader can read the
 result. Resets and panics before confirmation also leave recovery to the
-bootloader. This software timer requires a schedulable timer task.
+bootloader. The software timer requires a schedulable timer task.
+OTA builds also enable panic and reboot if CPU starvation prevents a
+monitored idle task from running for the watchdog timeout. This watchdog
+remains active after confirmation. A later reboot of a valid image does
+not trigger rollback.
 
 Without a fallback there is no deadline restart. Healthy pending images
 can still confirm. Failed checks leave the image unconfirmed for diagnosis.
+A later power cycle can mark an unconfirmed image aborted even when
+there is no usable alternative. Inspect the slot state before retrying.
 The trial never erases storage. On storage failure the existing recovery
 console remains available if rollback cannot proceed.
 

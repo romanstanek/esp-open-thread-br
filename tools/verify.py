@@ -189,6 +189,14 @@ def verify_settings(layout, flags, boot, names):
                                 config.get("BOOTLOADER_APP_ROLLBACK_CONFIRM_BY_APP") != "1" or
                                 "BOOTLOADER_APP_ROLLBACK_CONFIRM_ON_STARTUP" in config):
             raise SystemExit(f"OTA {component} needs rollback with application confirmation")
+    if layout == "ota":
+        watchdog = {"ESP_TASK_WDT_EN", "ESP_TASK_WDT_INIT", "ESP_TASK_WDT_PANIC",
+                    "ESP_TASK_WDT_CHECK_IDLE_TASK_CPU0", "ESP_SYSTEM_PANIC_PRINT_REBOOT"}
+        if flags.get("IDF_TARGET") == '"esp32s3"' and "FREERTOS_UNICORE" not in flags:
+            watchdog.add("ESP_TASK_WDT_CHECK_IDLE_TASK_CPU1")
+        for key in sorted(watchdog):
+            if flags.get(key) != "1":
+                raise SystemExit(f"OTA recovery requires {key}")
     startup = {"esp_ota_auto_confirm_include", "_esysev_PRE_APP_MAIN_esp_ota_auto_confirm"}
     if layout == "ota" and startup.intersection(names):
         raise SystemExit("Unexpected pre-app OTA confirmation")

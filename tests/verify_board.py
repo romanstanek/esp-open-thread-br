@@ -134,6 +134,11 @@ class VerifyBoardTests(unittest.TestCase):
         part.update(IDF_TARGET=target, IDF_FIRMWARE_CHIP_ID=hex(chip), ESPTOOLPY_FLASHSIZE=f'"{flash_size}"')
         flags = {**BASE_REQUIRED_FLAGS, "IDF_TARGET": target, **profile_flags,
                  "SOC_GPIO_PIN_COUNT": GPIO_COUNT.get(target, "49"), **part}
+        if ota:
+            flags.update(ESP_TASK_WDT_EN="1", ESP_TASK_WDT_INIT="1", ESP_TASK_WDT_PANIC="1",
+                         ESP_TASK_WDT_CHECK_IDLE_TASK_CPU0="1", ESP_SYSTEM_PANIC_PRINT_REBOOT="1")
+            if target == '"esp32s3"':
+                flags["ESP_TASK_WDT_CHECK_IDLE_TASK_CPU1"] = "1"
         if flag_overrides:
             flags.update(flag_overrides)
         for key in drop_flags:
@@ -375,6 +380,10 @@ class VerifyBoardTests(unittest.TestCase):
         for label, bad_data in (("dirty_byte", b"\xff" * 0x1FFF + b"\x00"), ("truncated", b"\xff" * 0x1000)):
             with self.subTest(ota_data=label):
                 self.assert_fail("Initial otadata is not erased", ota=True, ota_data=bad_data)
+        for key in ("ESP_TASK_WDT_EN", "ESP_TASK_WDT_INIT", "ESP_TASK_WDT_PANIC",
+                    "ESP_TASK_WDT_CHECK_IDLE_TASK_CPU0", "ESP_TASK_WDT_CHECK_IDLE_TASK_CPU1",
+                    "ESP_SYSTEM_PANIC_PRINT_REBOOT"):
+            self.assert_fail(f"OTA recovery requires {key}", ota=True, drop_flags=(key,))
         self.assert_fail("Missing application rollback confirmation symbols", ota=True, drop_symbols=(OTA_HOOKS[0],))
         self.assert_fail("ota layout mismatch", ota=True, table_blob=build_table(LAYOUTS["factory"]))
         self.assert_fail("Unexpected eFuse anti-rollback in bootloader",
