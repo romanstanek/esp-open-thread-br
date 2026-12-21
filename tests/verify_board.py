@@ -71,9 +71,11 @@ def format_header(flags):
     return "".join(f"#define CONFIG_{k} {v}\n" for k, v in flags.items())
 
 
-def make_app_image(elf_bytes, *, magic=0xe9, hash_appended=1, seg_len=256, desc_magic=0xabcd5432, elf_digest=None):
+def make_app_image(elf_bytes, *, chip=9, flash="8MB", magic=0xe9, hash_appended=1, seg_len=256, desc_magic=0xabcd5432, elf_digest=None):
     header = bytearray(24)
     header[0] = magic
+    header[3] = 0x4f if flash == "16MB" else 0x3f
+    header[12:14] = chip.to_bytes(2, "little")
     header[23] = hash_appended
     seg_header = (0).to_bytes(4, "little") + seg_len.to_bytes(4, "little")
     desc = bytearray(256)
@@ -128,6 +130,8 @@ class VerifyBoardTests(unittest.TestCase):
         if ota:
             part.update(BOOTLOADER_APP_ROLLBACK="1", BOOTLOADER_APP_ROLLBACK_CONFIRM_ON_STARTUP="1")
 
+        chip = 5 if target == '"esp32c3"' else 9
+        part.update(IDF_TARGET=target, IDF_FIRMWARE_CHIP_ID=hex(chip), ESPTOOLPY_FLASHSIZE=f'"{flash_size}"')
         flags = {**BASE_REQUIRED_FLAGS, "IDF_TARGET": target, **profile_flags,
                  "SOC_GPIO_PIN_COUNT": GPIO_COUNT.get(target, "49"), **part}
         if flag_overrides:
@@ -135,7 +139,7 @@ class VerifyBoardTests(unittest.TestCase):
         for key in drop_flags:
             flags.pop(key, None)
 
-        boot_flags = dict(part, **(boot_flag_overrides or {}))
+        boot_flags = {**part, **(boot_flag_overrides or {})}
 
         build = base / "build"
         for sub in ("config", "bootloader/config", "partition_table"):
@@ -161,8 +165,8 @@ class VerifyBoardTests(unittest.TestCase):
         symbols = [s for s in symbols if s not in set(drop_symbols)] + list(extra_symbols)
         elf_bytes = "".join(f"{0x42000000 + i * 4:08x} T {sym}\n" for i, sym in enumerate(symbols)).encode()
         (build / "open_br_ping.elf").write_bytes(elf_bytes)
-        (build / "bootloader/bootloader.bin").write_bytes(b"boot" * 512)
-        (build / "open_br_ping.bin").write_bytes(make_app_image(elf_bytes) if app_bytes is None else app_bytes)
+        (build / "bootloader/bootloader.bin").write_bytes(make_app_image(b"boot", chip=chip, flash=flash_size))
+        (build / "open_br_ping.bin").write_bytes(make_app_image(elf_bytes, chip=chip, flash=flash_size) if app_bytes is None else app_bytes)
         (build / "partition_table/partition-table.bin").write_bytes(
             build_table(LAYOUTS[layout]) if table_blob is None else table_blob
         )
@@ -175,7 +179,9 @@ class VerifyBoardTests(unittest.TestCase):
             (build / "ota_data_initial.bin").write_bytes(b"\xff" * 0x2000 if ota_data is None else ota_data)
             files["0xf000"] = "ota_data_initial.bin"
         options = ["--flash-mode", "dio", "--flash-freq", "80m", "--flash-size", flash_size]
-        (build / "flasher_args.json").write_text(json.dumps({"flash_files": files, "write_flash_args": options}))
+        (build / "flasher_args.json").write_text(json.dumps({
+            "flash_files": files, "write_flash_args": options, "extra_esptool_args": {"chip": target.strip('"')}
+        }))
         ordered = sorted(files.items(), key=lambda kv: int(kv[0], 16))
         (build / "flash_args").write_text(" ".join(options) + "\n" + "".join(f"{k} {v}\n" for k, v in ordered))
         return build, profile_root
@@ -239,10 +245,9 @@ class VerifyBoardTests(unittest.TestCase):
     def test_board_target_and_flash_size_mismatches_rejected(self):
         self.assert_fail('Unexpected IDF_TARGET = "esp32s3"', board="c3",
                          flag_overrides={"IDF_TARGET": '"esp32s3"', "SOC_GPIO_PIN_COUNT": "49"})
-        for board, pattern in (("s3", "Invalid GPIO 45 for ETHERNET_SPI_MOSI_GPIO"),
-                               ("waveshare", "GPIO 18 shared by USB Serial/JTAG and LAB_RCP_TX")):
+        for board in ("s3", "waveshare"):
             with self.subTest(board=board):
-                self.assert_fail(pattern, board=board,
+                self.assert_fail('Unexpected IDF_TARGET = "esp32c3"', board=board,
                                  flag_overrides={"IDF_TARGET": '"esp32c3"', "SOC_GPIO_PIN_COUNT": "22"})
         self.assert_fail('Unexpected ESPTOOLPY_FLASHSIZE = "16MB"',
                          flag_overrides={"ESPTOOLPY_FLASHSIZE": '"16MB"'})
@@ -352,6 +357,47 @@ class VerifyBoardTests(unittest.TestCase):
         self.assert_fail("ota layout mismatch", ota=True, table_blob=build_table(LAYOUTS["factory"]))
         self.assert_fail("Unexpected eFuse anti-rollback in bootloader",
                          boot_flag_overrides={"BOOTLOADER_APP_ANTI_ROLLBACK": "1"})
+
+    def test_malformed_profiles_and_settings(self):
+        self.assert_fail("Missing or unknown LAB_BOARD", cache_overrides={"LAB_BOARD": "ghost-board"})
+        self.assert_fail("Missing CMAKE_NM", drop_cache=("CMAKE_NM",))
+        self.assert_fail("SOC_GPIO_PIN_COUNT", drop_flags=("SOC_GPIO_PIN_COUNT",))
+        self.assert_fail("Invalid LAB_OTA", lab_ota="ENABLE")
+        for value in ("invalid", "22", "23", "24", "25"):
+            self.assert_fail("Invalid GPIO", profile_text=replace_line(
+                self.s3_profile, "LAB_RCP_RX", f"CONFIG_LAB_RCP_RX={value}"))
+        self.assert_fail("flash size choice", profile_text=replace_line(
+            self.s3_profile, "ESPTOOLPY_FLASHSIZE_8MB", 'CONFIG_ESPTOOLPY_FLASHSIZE="8MB"'))
+        with tempfile.TemporaryDirectory() as tmp:
+            build, root = self.build_fixture(tmp, profile_text=self.s3_profile)
+            (root / "boards/s3.defaults").write_text("CONFIG_LAB_RCP_RX")
+            with self.assertRaisesRegex(SystemExit, "Malformed setting"):
+                self._run(build, root)
+
+    def test_bootloader_and_flasher_target(self):
+        for key, value in (("IDF_TARGET", '"esp32c3"'), ("ESPTOOLPY_FLASHSIZE", '"16MB"'),
+                           ("IDF_FIRMWARE_CHIP_ID", "0x5")):
+            self.assert_fail("disagree on " + key, boot_flag_overrides={key: value})
+        with tempfile.TemporaryDirectory() as tmp:
+            build, root = self.build_fixture(tmp)
+            path = build / "flasher_args.json"
+            args = json.loads(path.read_text())
+            args["extra_esptool_args"]["chip"] = "esp32c3"
+            path.write_text(json.dumps(args))
+            with self.assertRaisesRegex(SystemExit, "Flasher chip"):
+                self._run(build, root)
+        with tempfile.TemporaryDirectory() as tmp:
+            build, root = self.build_fixture(tmp)
+            for bad in (b"", make_app_image(b"boot", chip=5), make_app_image(b"boot", flash="16MB"),
+                        make_app_image(b"boot")[:-1]):
+                (build / "bootloader/bootloader.bin").write_bytes(bad)
+                with self.assertRaisesRegex(SystemExit, "Invalid bootloader"):
+                    self._run(build, root)
+            (build / "bootloader/bootloader.bin").write_bytes(make_app_image(b"boot"))
+            elf = (build / "open_br_ping.elf").read_bytes()
+            (build / "open_br_ping.bin").write_bytes(make_app_image(elf, chip=5))
+            with self.assertRaisesRegex(SystemExit, "Application image target"):
+                self._run(build, root)
 
     def test_app_image_and_elf_binding_safeguards(self):
         bad_descriptors = [

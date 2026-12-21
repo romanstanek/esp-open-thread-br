@@ -14,7 +14,15 @@ def read_flags(build):
     return dict(re.findall(r'^#define CONFIG_(\w+) (.+)$', header, re.M))
 
 
-def verify_app_image(build):
+def matches_board(image, flags):
+    # ESP-IDF esp_app_format.h encodes log2(flash size in MB) in byte 3.
+    chip = {'"esp32c3"': 5, '"esp32s3"': 9}[flags["IDF_TARGET"]]
+    flash = {'"8MB"': 3, '"16MB"': 4}[flags["ESPTOOLPY_FLASHSIZE"]]
+    return (image[3] >> 4 == flash and int.from_bytes(image[12:14], "little") == chip and
+            re.fullmatch(f"0x0*{chip:x}", flags["IDF_FIRMWARE_CHIP_ID"].lower()) is not None)
+
+
+def verify_app_image(build, flags):
     """Match the unsigned IDF image to the ELF used for symbol checks."""
     image = (build / "open_br_ping.bin").read_bytes()
     # ESP image header (24), first segment header (8), esp_app_desc_t
@@ -29,6 +37,8 @@ def verify_app_image(build):
     digest = hashlib.sha256((build / "open_br_ping.elf").read_bytes()).digest()
     if desc[144:176] != digest:
         raise SystemExit("Application binary and verified ELF do not match")
+    if not matches_board(image, flags):
+        raise SystemExit("Application image target mismatch")
     return digest.hex()
 
 
@@ -38,6 +48,8 @@ def verify(build):
     if not re.fullmatch(r"[a-z0-9_-]+", board or ""):
         raise SystemExit("Missing or unknown LAB_BOARD. Rebuild with tools/build.sh")
     profile = Path(__file__).resolve().parents[1] / "boards" / f"{board}.defaults"
+    if not profile.is_file():
+        raise SystemExit("Missing or unknown LAB_BOARD. Rebuild with tools/build.sh")
     flags = read_flags(build)
     required = {
         "ESP_CONSOLE_USB_SERIAL_JTAG": 1,
@@ -61,23 +73,35 @@ def verify(build):
     for line in profile.read_text().splitlines():
         if not line.startswith("CONFIG_"):
             continue
-        name, value = line[7:].split("=", 1)
+        name, sep, value = line[7:].partition("=")
+        if not sep or not value:
+            raise SystemExit(f"Malformed setting {name} in {profile}")
+        if name == "ESPTOOLPY_FLASHSIZE":
+            raise SystemExit("Use the 8MB or 16MB flash size choice in the board profile")
         if name in ("ESPTOOLPY_FLASHSIZE_8MB", "ESPTOOLPY_FLASHSIZE_16MB") and value == "y":
             name, value = "ESPTOOLPY_FLASHSIZE", '"' + name.split("_")[-1] + '"'
         if name not in fields or name in required:
             raise SystemExit(f"Unknown or repeated setting {name} in {profile}")
         required[name] = value
+    if missing := fields - required.keys():
+        raise SystemExit(f"Missing settings in {profile}: {sorted(missing)}")
+    if flags["IDF_TARGET"] != required["IDF_TARGET"]:
+        raise SystemExit(f'Unexpected IDF_TARGET = {flags["IDF_TARGET"]} (expected {required["IDF_TARGET"]})')
+    if not flags.get("SOC_GPIO_PIN_COUNT", "").isdigit():
+        raise SystemExit("Missing or invalid SOC_GPIO_PIN_COUNT")
+    for name, value in required.items():
         if name.endswith("_GPIO") or name in ("LAB_RCP_RX", "LAB_RCP_TX"):
+            if not re.fullmatch(r"-?[0-9]+", value):
+                raise SystemExit(f"Invalid GPIO {value} for {name}")
             pin = int(value)
             if pin == -1 and name in ("ETHERNET_SPI_INT0_GPIO", "ETHERNET_SPI_PHY_RST0_GPIO"):
                 continue
-            if not 0 <= pin < int(flags["SOC_GPIO_PIN_COUNT"]):
+            if (not 0 <= pin < int(flags["SOC_GPIO_PIN_COUNT"]) or
+                    (flags["IDF_TARGET"] == '"esp32s3"' and 22 <= pin <= 25)):
                 raise SystemExit(f"Invalid GPIO {pin} for {name}")
             if pin in pins:
                 raise SystemExit(f"GPIO {value} shared by {pins[pin]} and {name}")
             pins[pin] = name
-    if missing := fields - required.keys():
-        raise SystemExit(f"Missing settings in {profile}: {sorted(missing)}")
     for name, value in required.items():
         if flags.get(name) != str(value):
             raise SystemExit(f"Unexpected {name} = {flags.get(name)} (expected {value})")
@@ -87,6 +111,8 @@ def verify(build):
     for filename in ["open_br_ping.map", "build.ninja"]:
         if "libopenthread_br.a" in (build / filename).read_text():
             raise SystemExit(f"Vendor BR archive in {filename}")
+    if not cache.get("CMAKE_NM"):
+        raise SystemExit("Missing CMAKE_NM in the build cache")
     nm = subprocess.check_output(
         [cache["CMAKE_NM"], "--defined-only", "--demangle", build / "open_br_ping.elf"], text=True)
     names = {line.split()[-1] for line in nm.splitlines() if line.strip()}
@@ -109,7 +135,7 @@ def verify(build):
     if "esp_openthread_border_router_init" in names:
         raise SystemExit("Unexpected ESP BR entry point")
     layout, usage = verify_layout(build, cache, flags, names)
-    elf_digest = verify_app_image(build)
+    elf_digest = verify_app_image(build, flags)
     print(f"board={board} app_elf_sha256={elf_digest}")
     print(f"PASS  {flags['IDF_TARGET']} + UART Spinel + W5500, no libopenthread_br.a, OT routing manager and lwIP hooks linked")
     print(f"PASS  {layout} layout, {usage}")
@@ -143,16 +169,30 @@ def verify_settings(layout, flags, boot, names):
 
 def verify_layout(build, cache, flags, names):
     """Check the generated partition table, rollback settings and flash file list."""
-    ota = cache.get("LAB_OTA", "OFF").upper() in ("ON", "1", "TRUE", "YES", "Y")
+    mode = cache.get("LAB_OTA", "OFF").upper()
+    ota = mode in ("ON", "1", "TRUE", "YES", "Y")
+    if not ota and mode not in ("OFF", "0", "FALSE", "NO", "N"):
+        raise SystemExit(f"Invalid LAB_OTA setting {mode!r}")
     layout = "ota" if ota else "factory"
-    verify_settings(layout, flags, read_flags(build / "bootloader"), names)
+    boot = read_flags(build / "bootloader")
+    verify_settings(layout, flags, boot, names)
+    for key in ("IDF_TARGET", "ESPTOOLPY_FLASHSIZE", "IDF_FIRMWARE_CHIP_ID"):
+        if key not in flags or boot.get(key) != flags[key]:
+            raise SystemExit(f"Bootloader and application disagree on {key}")
+    manifest = json.loads((build / "flasher_args.json").read_text())
+    if manifest.get("extra_esptool_args", {}).get("chip") != flags["IDF_TARGET"].strip('"'):
+        raise SystemExit("Flasher chip does not match the board target")
+    boot_image = (build / "bootloader/bootloader.bin").read_bytes()
+    if (len(boot_image) < 56 or boot_image[0] != 0xe9 or boot_image[23] != 1 or
+            not matches_board(boot_image, flags) or
+            hashlib.sha256(boot_image[:-32]).digest() != boot_image[-32:]):
+        raise SystemExit("Invalid bootloader image, target or digest")
     flash_size = int(flags["ESPTOOLPY_FLASHSIZE"].strip('"').removesuffix("MB")) << 20
     app_size = (build / "open_br_ping.bin").stat().st_size
     try:
         slot = check(parse((build / "partition_table/partition-table.bin").read_bytes()), layout, flash_size,
-                     app_size, (build / "bootloader/bootloader.bin").stat().st_size)
-        check_flash_plan(json.loads((build / "flasher_args.json").read_text()),
-                         (build / "flash_args").read_text(), layout, "open_br_ping.bin", flash_size)
+                     app_size, len(boot_image))
+        check_flash_plan(manifest, (build / "flash_args").read_text(), layout, "open_br_ping.bin", flash_size)
     except LayoutError as e:
         raise SystemExit(str(e))
     if ota and (build / "ota_data_initial.bin").read_bytes() != b"\xff" * 0x2000:
