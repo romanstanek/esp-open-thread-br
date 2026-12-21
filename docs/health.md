@@ -180,8 +180,8 @@ and save complete, unprefixed `lab health` blocks in capture order. The
 analyzer accepts CRLF and unrelated console lines between records. It
 checks the W5500 and P4 USB profiles' field order, task list, counter widths
 and uptime formatting. It rejects missing or duplicate sections, invalid
-fields and changes to a recorded `app_elf_sha256`. Check the build identity
-separately with the saved `lab status` records. Two devices running the
+fields and changes to a recorded `app_elf_sha256`. Save `lab status` before
+the first sample and after the last to check build identity. Two devices running the
 same binary cannot be distinguished by the digest.
 
 Run either command on the host with an existing capture. The first checks
@@ -191,6 +191,28 @@ Run either command on the host with an existing capture. The first checks
 python3 tools/endurance.py private/soak.log
 python3 tools/endurance.py private/week.log --min-span-s 604800 --max-gap-s 900
 ```
+
+For a sustained bidirectional workload, set `EXPECTED_ELF` to the full
+64-character lowercase `app_elf_sha256` from the independently verified
+firmware artifact and run
+
+```bash
+python3 tools/endurance.py private/soak.log --expected-elf "$EXPECTED_ELF" --require-ip-progress
+```
+
+`--expected-elf` requires a matching digest before the first complete
+sample and after the last. A missing endpoint, a mismatch or an identity
+line inside a snapshot gives exit 2. This checks the recorded identifiers
+only. It cannot detect a temporary swap between observations.
+
+`bidirectional_intervals` counts adjacent samples in one boot with a
+positive gap within the configured limit and increases in both successful
+IP counters. With `--require-ip-progress`, a flat or decreasing direction
+raises `ip_tx_ok_no_progress` or `ip_rx_ok_no_progress`. Missing readings
+raise `ip_progress_unknown`. Gaps, restarts and duplicate timestamps
+remain separate alerts. Leave this option off for intentional idle periods.
+Background traffic can also advance these counters. Retain independent
+end-to-end probes to measure delivery.
 
 | Exit | Meaning |
 | --- | --- |

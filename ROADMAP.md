@@ -256,7 +256,10 @@ headroom still require the sustained trials below.
 The [offline health analyzer](docs/health.md#offline-endurance-analysis)
 checks saved samples for coverage gaps, resets, resource pressure and
 counter discontinuities. It recognizes both W5500 and P4 USB task lists
-and rejects mixed captures. Synthetic timestamp tests cover both durations.
+and rejects mixed captures. Optional checks match the firmware digest
+at both ends of a capture and require successful IP traffic in both
+directions in each interval. Synthetic tests cover both durations with
+active and idle counters.
 Physical soak and endurance evidence remains open.
 
 The [opt-in OTA trial](docs/ota-rollback.md) now checks local startup

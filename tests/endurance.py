@@ -66,6 +66,13 @@ for hours in (48, 168):
     report = scan(series, span)
     assert report["samples"] == 1 + span // 900 and not report["issues"]
     assert scan(series, span + 1)["issues"] == {"insufficient_span": 1}
+    # Continuous timestamps alone are insufficient for an active traffic run.
+    workload = "".join(stamp(5000000 + i * 900).replace("ip_tx_ok=120", f"ip_tx_ok={120+i}")
+                       .replace("ip_rx_ok=118", f"ip_rx_ok={118+i}") for i in range(span // 900 + 1))
+    options = ("--min-span-s", str(span), "--expected-elf", "a" * 64, "--require-ip-progress")
+    assert cli(digest + workload + digest, 0, *options)["bidirectional_intervals"] == span // 900
+    idle = cli(digest + series + digest, 1, *options)
+    assert idle["issues"] == {"ip_tx_ok_no_progress": span // 900, "ip_rx_ok_no_progress": span // 900}
 print("PASS  firmware snapshots, CLI privacy, 48-hour and seven-day cadence")
 
 gap = scan(first + last)
@@ -131,3 +138,24 @@ for bad in ("", first + lines[6], raw + lines[5], raw + "time " + first,
 cli(raw.replace("ip_tx_ok=120", "ip_tx_ok=PRIVATE"), 2)
 cli(raw, 2, "--max-gap-s", "0")
 print("PASS  truncated, malformed, out-of-range and mixed-image logs rejected")
+
+strict = ("--min-span-s", "1200", "--expected-elf", "a" * 64, "--require-ip-progress")
+for capture in (raw, p4):
+    checked = cli(digest + capture + digest, 0, *strict)
+    assert checked["expected_elf"] == "a" * 64 and checked["bidirectional_intervals"] == 2
+    for incomplete in (capture, digest + capture, capture + digest, digest + first + digest + middle + last):
+        cli(incomplete, 2, *strict)
+cli(digest + raw + digest, 2, "--expected-elf", "b" * 64)
+cli(digest + raw + digest, 2, "--expected-elf", "PRIVATE")
+cli(digest + lines[0] + digest + "".join(lines[1:]) + digest, 2, *strict)
+for field, old, new in (("ip_tx_ok", 130, 120), ("ip_rx_ok", 128, 118)):
+    stalled = raw.replace(f"{field}={old}", f"{field}={new}")
+    assert not scan(stalled)["issues"]
+    checked = cli(digest + stalled + digest, 1, *strict)
+    assert checked["bidirectional_intervals"] == 1
+    assert checked["first_issue_sample"] == {field + "_no_progress": 2}
+checked = cli(digest + first + unavailable + last + digest, 1, *strict)
+assert checked["issues"]["ip_progress_unknown"] == 2 and not checked["bidirectional_intervals"]
+assert scan(first + last)["bidirectional_intervals"] == 0
+assert scan(raw + raw)["bidirectional_intervals"] == 4
+print("PASS  firmware identity at both endpoints and bidirectional IP progress per interval")

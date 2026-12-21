@@ -90,7 +90,8 @@ def decode(parts):
                 queued=c["queued_msgs"], children=c["total"])
 
 
-def snapshots(lines):
+def snapshots(lines, expected_elf=None):
+    bracket_open = False
     parts = []
     digest = None
     for line_no, line in enumerate(lines, 1):
@@ -105,12 +106,20 @@ def snapshots(lines):
         if section.startswith("app_elf_sha256="):
             if not re.fullmatch(r"app_elf_sha256=[0-9a-f]{64}", line.strip()) or digest not in (None, section):
                 raise ValueError(f"inconsistent build identity at line {line_no}")
+            if expected_elf is not None:
+                if parts or section != "app_elf_sha256=" + expected_elf:
+                    raise ValueError(f"unexpected build identity at line {line_no}")
+                bracket_open = False
             digest = section
         if section not in SECTIONS and section != "ot_status":
             continue
         unavailable = section == "ot_status" and len(parts) == 3
         if not unavailable and section != SECTIONS[len(parts)]:
             raise ValueError(f"unexpected health section at line {line_no}")
+        if expected_elf is not None and not parts:
+            if digest is None:
+                raise ValueError("missing build identity before first sample")
+            bracket_open = True
         parts.append(tokens[1:])
         if unavailable or len(parts) == len(SECTIONS):
             try:
@@ -121,9 +130,12 @@ def snapshots(lines):
             parts = []
     if parts:
         raise ValueError("truncated final snapshot")
+    if bracket_open:
+        raise ValueError("missing build identity after last sample")
 
 
-def summarize(lines, min_span, max_gap, max_heap_drop=None):
+def summarize(lines, min_span, max_gap, max_heap_drop=None, expected_elf=None, require_ip_progress=False):
+    active_intervals = 0
     issues, roles, inactive = Counter(), Counter(), Counter()
     minima, peaks, queue_peaks, boots = {}, {}, {}, []
     previous = None
@@ -136,7 +148,7 @@ def summarize(lines, min_span, max_gap, max_heap_drop=None):
         issues[reason] += 1
         first_issue.setdefault(reason, count)
 
-    for s in snapshots(lines):
+    for s in snapshots(lines, expected_elf):
         if profile is not None and profile != s["task_profile"]:
             raise ValueError("mixed health task profiles")
         profile = s["task_profile"]
@@ -161,6 +173,17 @@ def summarize(lines, min_span, max_gap, max_heap_drop=None):
             if gap > max_gap:
                 flag("sampling_gap")
                 run_start = s["t"]
+            if 0 < gap <= max_gap:
+                keys = ("ip_tx_ok", "ip_rx_ok")
+                if all(k in previous["counters"] and k in s["counters"] for k in keys):
+                    stalled = [k for k in keys if s["counters"][k] <= previous["counters"][k]]
+                    if not stalled:
+                        active_intervals += 1
+                    elif require_ip_progress:
+                        for k in stalled:
+                            flag(k + "_no_progress")
+                elif require_ip_progress:
+                    flag("ip_progress_unknown")
             if heap["min_free"] > previous["heap"]["min_free"]:
                 flag("heap_watermark_reset")
 
@@ -230,7 +253,9 @@ def summarize(lines, min_span, max_gap, max_heap_drop=None):
             boot["counter_delta"] = None
     if count < 2 or longest_run < min_span:
         flag("insufficient_span")
-    return dict(samples=count, task_profile=profile, required_span_s=min_span, allowed_gap_s=max_gap, largest_gap_s=largest_gap,
+    return dict(expected_elf=expected_elf, require_ip_progress=require_ip_progress,
+                bidirectional_intervals=active_intervals, samples=count, task_profile=profile,
+                required_span_s=min_span, allowed_gap_s=max_gap, largest_gap_s=largest_gap,
                 longest_run_s=longest_run, first_issue_sample=first_issue,
                 max_heap_drop=max_heap_drop, queue_buffer_peaks=queue_peaks,
                 segments=boots, roles=roles, minima=minima, peaks=peaks, missing_stacks=inactive, issues=issues)
@@ -242,14 +267,20 @@ def main():
     parser.add_argument("--min-span-s", type=int, default=48 * 3600, help="required continuous seconds (default 172800)")
     parser.add_argument("--max-gap-s", type=int, default=900, help="largest permitted interval (default 900)")
     parser.add_argument("--max-heap-drop", type=int, help="allowed drop in free bytes from segment start")
+    parser.add_argument("--expected-elf", help="require matching lab status ELF hashes before and after samples")
+    parser.add_argument("--require-ip-progress", action="store_true",
+                        help="require increasing IP TX and RX successes in each sampled interval")
     args = parser.parse_args()
+    if args.expected_elf is not None and not re.fullmatch(r"[0-9a-f]{64}", args.expected_elf):
+        parser.error("expected ELF must be 64 lowercase hexadecimal characters")
     if args.min_span_s < 0 or args.max_gap_s <= 0:
         parser.error("span must be nonnegative and gap must be positive")
     if args.max_heap_drop is not None and args.max_heap_drop < 0:
         parser.error("heap drop must be nonnegative")
     try:
         with args.log.open(encoding="utf-8", errors="replace") as lines:
-            report = summarize(lines, args.min_span_s, args.max_gap_s, args.max_heap_drop)
+            report = summarize(lines, args.min_span_s, args.max_gap_s, args.max_heap_drop,
+                               args.expected_elf, args.require_ip_progress)
     except OSError:
         parser.error("cannot read health log")
     except ValueError as error:
