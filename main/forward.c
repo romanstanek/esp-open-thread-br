@@ -32,6 +32,8 @@ enum { CLIENT_SLOTS = 8, CLIENT_MS = 30000, MAX_PENDING_ERRORS = 2 };
 struct client {
     uint8_t peer[16];
     uint16_t port;
+    // UDP length and checksum in wire order, oldest first.
+    uint8_t quotes[MAX_PENDING_ERRORS][4];
     uint8_t pending_errors;
     uint64_t since;
 };
@@ -61,9 +63,14 @@ static bool client_allowed(const uint8_t *peer, const uint8_t *p, unsigned epoch
         } else if (c->port == port && !memcmp(c->peer, peer, 16)) {
             if (action == SERVICE_REPLY) return true;
             if (action == PORT_ERROR) {
-                if (!c->pending_errors) return false;
-                c->pending_errors--;
-                return true;
+                for (unsigned j = 0; j < c->pending_errors; j++) {
+                    if (memcmp(c->quotes[j], p + 4, 4)) continue;
+                    c->pending_errors--;
+                    if (j < c->pending_errors)
+                        memmove(c->quotes[j], c->quotes[j + 1], (c->pending_errors - j) * 4);
+                    return true;
+                }
+                return false;
             }
             pending = c->pending_errors;
             slot = c;
@@ -71,7 +78,13 @@ static bool client_allowed(const uint8_t *peer, const uint8_t *p, unsigned epoch
         }
     }
     if (action == SERVICE_REPLY || action == PORT_ERROR || !slot) return false;
-    if (action == UDP_REQUEST && pending < MAX_PENDING_ERRORS) pending++;
+    if (action == UDP_REQUEST) {
+        if (pending == MAX_PENDING_ERRORS) {
+            pending--;
+            memmove(slot->quotes[0], slot->quotes[1], pending * 4);
+        }
+        memcpy(slot->quotes[pending++], p + 4, 4);
+    }
     slot->pending_errors = pending;
     memcpy(slot->peer, peer, 16);
     slot->port = port;

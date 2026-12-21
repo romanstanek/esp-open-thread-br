@@ -98,13 +98,14 @@ and a packet that fits both the Ethernet MTU and the 1,280-byte limit.
 The quoted request must include the complete IPv6 and UDP headers and
 a nonzero hop limit. Its addresses must reverse the outer
 addresses, and its ports must match the service and a live client entry.
-The quote may omit UDP data. The router matches the flow without tracking
-individual datagrams.
+The quote may omit UDP data. The quoted UDP length and checksum must match
+a pending request. Identical headers can still match multiple requests,
+so this check does not authenticate the sender.
 
 Each admitted wired UDP request allows one Port Unreachable response.
-Each peer and client port pair can accumulate at most two unused responses.
-A burst of three requests followed by three errors therefore passes only
-the first two errors. Invalid errors consume no allowance. Ordinary UDP
+Each peer and client port pair retains the two most recent unanswered
+requests. Errors may arrive in either order. A third request replaces
+the oldest pending entry. Invalid errors consume no allowance. Ordinary UDP
 replies remain independent. Errors never create or refresh client entries,
 and unused allowances expire with the entry.
 

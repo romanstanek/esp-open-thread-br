@@ -180,6 +180,7 @@ static err_t capture_service(struct netif *out, struct pbuf *p, const ip6_addr_t
 
 // UDP with eight data bytes or a bare 20-byte TCP SYN. lwIP forwards
 // without verifying transport checksums, so compare the bytes exactly.
+static uint8_t udp_variant;
 static uint8_t tcp_offset = 0x50, tcp_reply = 0x12;
 static void inject_service(struct netif *in, uint8_t proto, unsigned sport, unsigned dport,
                            unsigned ttl, struct netif *expected)
@@ -195,6 +196,7 @@ static void inject_service(struct netif *in, uint8_t proto, unsigned sport, unsi
     if (proto == SERVICE_UDP) {
         packet[45] = 16;
         memcpy(packet + 48, "lab-udp!", 8);
+        packet[48] ^= udp_variant;
     } else {
         packet[52] = tcp_offset;
         packet[53] = in == &eth ? 0x02 : tcp_reply;
@@ -293,7 +295,7 @@ static void test_service_errors(void)
 // UDP request as the mesh received it. Split across pbufs so the quote is
 // never contiguous with the outer header. Only BAD_SUM corrupts the outer checksum.
 enum flaw { CLEAN, BAD_SUM, QUOTED_HOST, QUOTED_SERVICE, OFF_PATH, MIN_QUOTE, SHORT_QUOTE, EXPIRED_HOP,
-            OTHER_HOST, ZERO_QUOTED_HOP };
+            OTHER_HOST, ZERO_QUOTED_HOP, VARIANT_ONE, VARIANT_TWO, WRONG_LENGTH };
 static void inject_unreachable(unsigned client, uint8_t code, enum flaw flaw, struct netif *expected)
 {
     ip6_addr_t host, peer, other, target;
@@ -309,9 +311,12 @@ static void inject_unreachable(unsigned client, uint8_t code, enum flaw flaw, st
     memcpy(packet + 56, host.addr, 16);
     memcpy(packet + 72, peer.addr, 16);
     memcpy(packet + 96, "lab-udp!", 8);
+    if (flaw == VARIANT_ONE) packet[96] ^= 1;
+    if (flaw == VARIANT_TWO) packet[96] ^= 2;
     struct pbuf udp = {.payload = packet + 88, .len = 16, .tot_len = 16};
     uint16_t sum = ip6_chksum_pseudo(&udp, SERVICE_UDP, 16, &host, &peer);
     memcpy(packet + 94, &sum, 2);
+    if (flaw == WRONG_LENGTH) packet[53] = packet[93] = 17;
     if (flaw == QUOTED_HOST) packet[71] ^= 1; // another wired source in the quote
     unsigned len = flaw == MIN_QUOTE ? 96 : flaw == SHORT_QUOTE ? 95 : sizeof(packet);
     packet[5] = len - 40;
@@ -344,12 +349,20 @@ static void test_unreachable(void)
     lab_service_arm(lab_generation(), SERVICE_UDP, 5683);
     inject_unreachable(49152, 4, CLEAN, NULL); // no wired request yet
     inject_service(&eth, SERVICE_UDP, 49152, 5683, 64, &ot);
+    inject_unreachable(49152, 4, VARIANT_ONE, NULL); // valid UDP, different payload
+    inject_unreachable(49152, 4, WRONG_LENGTH, NULL);
     inject_unreachable(49152, 4, CLEAN, &eth);
     inject_unreachable(49152, 4, CLEAN, NULL); // one request permits one error
     inject_service(&ot, SERVICE_UDP, 5683, 49152, 64, &eth); // ordinary replies remain open
-    for (int i = 0; i < 3; i++) inject_service(&eth, SERVICE_UDP, 49152, 5683, 64, &ot);
+    // Only the newest two requests survive. Consume them in reverse order.
+    for (int i = 2; i >= 0; i--) {
+        udp_variant = i;
+        inject_service(&eth, SERVICE_UDP, 49152, 5683, 64, &ot);
+    }
+    inject_unreachable(49152, 4, VARIANT_TWO, NULL); // oldest was evicted
     inject_unreachable(49152, 4, MIN_QUOTE, &eth);
-    inject_unreachable(49152, 4, CLEAN, &eth);
+    inject_unreachable(49152, 4, CLEAN, NULL);
+    inject_unreachable(49152, 4, VARIANT_ONE, &eth);
     inject_unreachable(49152, 4, CLEAN, NULL); // at most two pending
     inject_service(&eth, SERVICE_UDP, 49152, 5683, 64, &ot);
     inject_service(&eth, SERVICE_UDP, 49152, 5683, 64, &ot);
