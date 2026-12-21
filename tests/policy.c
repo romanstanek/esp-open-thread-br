@@ -239,7 +239,7 @@ static void test_manual_service(void)
     // Echo policy is unaffected by the service grant.
     assert(echo_route(ETHERNET, req, 48) == OTHER);
 
-    // Other ports, the other protocol and inbound connections are denied.
+    // The port rule is directional. The lwIP hook separately checks recent clients.
     build_port(pkt, SERVICE_UDP, host, peer, 49152, 5684);
     assert(service_route(ETHERNET, pkt, 48, 1280) == OTHER);
     build_port(pkt, SERVICE_UDP, peer, host, 5684, 49152);

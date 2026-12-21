@@ -288,8 +288,24 @@ static void test_service(void)
 
     lab_service_arm(lab_generation(), SERVICE_UDP, 5683);
     assert(lab_service_enabled(NULL, NULL) && !lab_reverse_enabled());
+    inject_service(&ot, SERVICE_UDP, 5683, 49152, 64, NULL);
     inject_service(&eth, SERVICE_UDP, 49152, 5683, 64, &ot);
     inject_service(&ot, SERVICE_UDP, 5683, 49152, 63, &eth);
+    inject_service(&ot, SERVICE_UDP, 5683, 49153, 63, NULL);
+    const char *saved_peer = peer_text;
+    peer_text = "fd5a:33b4:1701:2::dead";
+    inject_service(&ot, SERVICE_UDP, 5683, 49152, 63, NULL);
+    peer_text = saved_peer;
+    clock_ms += 29999;
+    inject_service(&ot, SERVICE_UDP, 5683, 49152, 63, &eth);
+    clock_ms++;
+    inject_service(&ot, SERVICE_UDP, 5683, 49152, 63, NULL);
+    for (unsigned i = 0; i < 8; i++)
+        inject_service(&eth, SERVICE_UDP, 49152 + i, 5683, 64, &ot);
+    inject_service(&eth, SERVICE_UDP, 49160, 5683, 64, NULL);
+    lab_service_arm(lab_generation(), SERVICE_UDP, 5683);
+    inject_service(&ot, SERVICE_UDP, 5683, 49152, 63, NULL);
+    inject_service(&eth, SERVICE_UDP, 49152, 5683, 64, &ot);
     inject_service(&eth, SERVICE_UDP, 49152, 5684, 64, NULL);
     inject_service(&ot, SERVICE_UDP, 49152, 5683, 64, NULL); // Thread client to wired port
     inject_service(&eth, SERVICE_TCP, 49152, 5683, 64, NULL);
@@ -320,6 +336,7 @@ static void test_service(void)
     netif_ip6_addr_set_state(&ot, 1, IP6_ADDR_INVALID);
 
     lab_service_arm(lab_generation(), SERVICE_TCP, 8080);
+    inject_service(&ot, SERVICE_TCP, 8080, 49152, 64, NULL);
     inject_service(&eth, SERVICE_TCP, 49152, 8080, 64, &ot);
     inject_service(&ot, SERVICE_TCP, 8080, 49152, 64, &eth);
     tcp_reply = 0x02;

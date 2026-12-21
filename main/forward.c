@@ -8,6 +8,9 @@
 #include "lwip/netif.h"
 #include "lwip/ip6.h"
 #include "lwip/sys.h"
+#ifdef ESP_PLATFORM
+#include "esp_timer.h"
+#endif
 #include "lwip_default_hooks.h"
 
 #if !LWIP_IPV6_FORWARD || defined(CONFIG_OPENTHREAD_BORDER_ROUTER)
@@ -17,7 +20,52 @@
 static struct netif *lan, *mesh;
 static atomic_bool enabled;
 static atomic_uint requests, replies, denied, reverse_requests, reverse_replies;
-static atomic_uint service_requests, service_replies;
+static atomic_uint service_requests, service_replies, service_errors;
+
+// Only lwIP touches these slots. The console invalidates them by changing
+// the grant epoch. Return packets never extend a wired client's window.
+enum { CLIENT_SLOTS = 8, CLIENT_MS = 30000 };
+struct client {
+    uint8_t peer[16];
+    uint16_t port;
+    uint64_t since;
+};
+static struct client clients[CLIENT_SLOTS];
+static unsigned client_epoch;
+
+static bool client_allowed(const uint8_t *h, enum link from, unsigned epoch, bool deliver)
+{
+#ifdef ESP_PLATFORM
+    uint64_t now = (uint64_t)esp_timer_get_time() / 1000;
+#else
+    uint64_t now = sys_now();
+#endif
+    if (epoch != client_epoch) {
+        memset(clients, 0, sizeof(clients));
+        client_epoch = epoch;
+    }
+    const uint8_t *peer = h + (from == THREAD ? 8 : 24);
+    const uint8_t *p = h + (from == THREAD ? 42 : 40);
+    uint16_t port = (uint16_t)((p[0] << 8) | p[1]);
+    struct client *slot = NULL;
+    for (size_t i = 0; i < CLIENT_SLOTS; i++) {
+        struct client *c = &clients[i];
+        if (!c->port || now - c->since >= CLIENT_MS) {
+            slot = c;
+        } else if (c->port == port && !memcmp(c->peer, peer, 16)) {
+            if (from == THREAD) return true;
+            slot = c;
+            break;
+        }
+    }
+    if (from == THREAD) return false;
+    if (!deliver) return true;
+    if (!slot) return false;
+    memcpy(slot->peer, peer, 16);
+    slot->port = port;
+    slot->since = now;
+    return true;
+}
 
 // Short ingress FIFO for a promoted router with no Thread neighbor yet.
 // Copy only validated requests, never pin Ethernet RX buffers. The OT
@@ -146,8 +194,8 @@ void lab_stats(void)
     char selected[12] = "off";
     if (service) snprintf(selected, sizeof(selected), "%s/%u", proto == SERVICE_TCP ? "tcp" : "udp",
                           (unsigned)port);
-    printf("manual_service=%s service_requests=%u service_replies=%u\n", selected,
-           atomic_load(&service_requests), atomic_load(&service_replies));
+    printf("manual_service=%s service_requests=%u service_replies=%u service_errors=%u\n", selected,
+           atomic_load(&service_requests), atomic_load(&service_replies), atomic_load(&service_errors));
     struct lab_hold_stats h = lab_hold_stats();
     printf("election promotions=%u enqueued=%u reinjected=%u expired=%u cancelled=%u "
            "full=%u no_memory=%u max_wait_ms=%u\n", lab_hold_token(), h.enqueued, h.reinjected,
@@ -198,6 +246,7 @@ int lwip_hook_ip6_input(struct pbuf *p, struct netif *in)
     enum link from = in == lan ? ETHERNET : in == mesh ? THREAD : OTHER;
     // Only ICMPv6 echo uses the election queue. Ports overlap the type byte.
     bool service = header[6] != 58;
+    unsigned epoch = service ? lab_service_epoch() : 0;
     unsigned mtu = mesh ? mesh->mtu : 0;
     enum link to = service ? service_route(from, header, p->tot_len, mtu) :
                              echo_route(from, header, p->tot_len);
@@ -252,8 +301,11 @@ int lwip_hook_ip6_input(struct pbuf *p, struct netif *in)
             goto drop;
         // lwIP returns Time Exceeded or Packet Too Big before output.
         unsigned length = 40u + ((unsigned)header[4] << 8) + header[5];
-        if (header[7] > 1 && (!out->mtu || length <= out->mtu))
-            atomic_fetch_add(to == THREAD ? &service_requests : &service_replies, 1);
+        bool deliver = header[7] > 1 && (!out->mtu || length <= out->mtu);
+        if (!client_allowed(header, from, epoch, deliver) || epoch != lab_service_epoch() ||
+            session != lab_generation()) goto drop;
+        if (deliver) atomic_fetch_add(to == THREAD ? &service_requests : &service_replies, 1);
+        else atomic_fetch_add(&service_errors, 1);
     } else if (reverse) {
         if (session != lab_generation() || !lab_reverse_enabled()) goto drop;
         atomic_fetch_add(header[40] == 128 ? &reverse_requests : &reverse_replies, 1);

@@ -8,7 +8,8 @@ const uint8_t ethernet_router[16] = { LAB_PREFIX, 1, [15] = 1 };
 static const uint8_t ethernet_host[16] = { LAB_PREFIX, 1, [15] = 2 };
 const uint8_t thread_prefix[8] = { LAB_PREFIX, 2 };
 
-static int automatic, have_routes;
+static atomic_int automatic;
+static int have_routes;
 // Shared by the Ethernet event, console, OT and TCP/IP tasks.
 static atomic_uint generation, link_epoch;
 static unsigned installed_generation;
@@ -16,9 +17,16 @@ static unsigned installed_generation;
 static atomic_uint reverse_session;
 // (session + 1) << 32 | protocol << 16 | port. Zero is off.
 static atomic_ullong service_grant;
+static atomic_uint service_epoch;
+
+unsigned lab_service_epoch(void)
+{
+    return atomic_load(&service_epoch);
+}
 
 void lab_service_arm(unsigned session, uint8_t proto, uint16_t port)
 {
+    lab_service_off();
     unsigned long long tag = automatic || !port ||
                              (proto != SERVICE_UDP && proto != SERVICE_TCP) ? 0 : session + 1u;
     atomic_store(&service_grant, tag ? tag << 32 | (unsigned)proto << 16 | port : 0);
@@ -27,6 +35,7 @@ void lab_service_arm(unsigned session, uint8_t proto, uint16_t port)
 void lab_service_off(void)
 {
     atomic_store(&service_grant, 0);
+    atomic_fetch_add(&service_epoch, 1);
 }
 
 int lab_service_enabled(uint8_t *proto, uint16_t *port)

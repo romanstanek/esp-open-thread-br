@@ -21,12 +21,14 @@ check as `lab reverse on`. Ports 1 to 65535 are accepted. A new `lab service`
 command replaces the previous selection. Example `lab stats` output follows.
 
 ```
-manual_service=udp/5683 service_requests=N service_replies=M
+manual_service=udp/5683 service_requests=N service_replies=M service_errors=E
 ```
 
 `service_requests` counts admitted wired-to-Thread packets.
-`service_replies` counts admitted Thread-to-wired packets. Both counters
-are cumulative since boot. `manual_service=off` disables application
+`service_replies` counts admitted Thread-to-wired packets. The `service_errors`
+counter tracks packets handed to lwIP for hop-limit or MTU rejection.
+Actual error delivery depends on source selection and output success.
+All three counters are cumulative since boot. `manual_service=off` disables application
 traffic. Echo policy is independent. `lab service off` works at any time, even while boot restore
 is pending.
 
@@ -56,9 +58,13 @@ The following rules also apply.
 - Neither endpoint is an address owned by the router. Multicast,
   link-local, other LAN hosts and the router's own `::1` are refused.
 
-The hook drops a Thread-originated TCP SYN without ACK. This is a
-stateless filter. A Thread peer can send unsolicited UDP or TCP data from
-the service port to the wired host. Use an isolated lab only.
+The hook drops a Thread-originated TCP SYN without ACK. Both UDP and TCP
+return packets must match a Thread peer and client port recently admitted
+from the wired host. Up to eight pairs can be active. A ninth pair is
+denied until a slot expires. Only admitted outbound traffic refreshes the
+30-second lab window. Reissuing the grant clears all pairs. This simple
+filter cannot authenticate a peer or track TCP sequence numbers. Idle
+connections and delayed replies can time out. Use an isolated lab only.
 
 ## Reset and isolation
 

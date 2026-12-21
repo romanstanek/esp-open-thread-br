@@ -17,6 +17,7 @@ enum { SERVICE_TCP = 6, SERVICE_UDP = 17 };
 // Grant one protocol and port for this routing session. Ignored in automatic mode.
 void lab_service_arm(unsigned session, uint8_t proto, uint16_t port);
 void lab_service_off(void);
+unsigned lab_service_epoch(void); // changes even on a same-port regrant
 // Fills proto and port when the current manual session allows a service.
 int lab_service_enabled(uint8_t *proto, uint16_t *port);
 
