@@ -163,6 +163,25 @@ dataset and profile, then repeat with the slots reversed. Check that the
 healthy trial survives another reset. Keep NVS formats backward-compatible
 and defer incompatible writes even when the new app boots successfully.
 
+## Offline app-only preflight
+
+Keep the clean qualification reports for the running and candidate revisions
+in separate directories. Save a single `lab status` followed by `lab ota`
+from the same boot in a private log. For example, for the S3 profile run
+
+```bash
+python3 tools/ota_preflight.py s3 private/running/report.json private/new/report.json \
+    private/slot.log build-ota-s3/open_br_ping.bin
+```
+
+The check matches the confirmed running ELF to the baseline, requires the
+same board and partition table, rejects a repeated ELF, and checks the
+candidate's embedded ELF digest, size and complete image hash. It reports
+the inactive slot without connecting to a device. Use trusted reports and
+a fresh capture. These files cannot establish provenance, capture freshness,
+bootloader compatibility or fallback health. Repeat on-device checks at
+update time. This tool neither signs nor installs an image.
+
 ## Later stages and limitations
 
 - **No update transport yet.** One option is a console-triggered
