@@ -1,8 +1,8 @@
-# Opt-in OTA rollback layout (P0 foundation)
+# Opt-in OTA trial and rollback
 
 This adds a second, opt-in flash layout with two OTA app slots and ESP-IDF app
-rollback. It is a build foundation only: nothing here downloads or installs
-updates, and default builds keep the factory layout.
+rollback. The application checks local startup health before confirming a pending
+image. Default builds keep the factory layout. No update transport is included.
 
 ## What changed
 
@@ -49,24 +49,52 @@ The default factory layout has no `otadata` partition or second app slot.
 The OTA profile pins:
 
 - `CONFIG_BOOTLOADER_APP_ROLLBACK=y`
-- `CONFIG_BOOTLOADER_APP_ROLLBACK_CONFIRM_ON_STARTUP=y`. This is temporary.
-  `app_update` marks a pending image valid just before `app_main`.
-- No `CONFIG_BOOTLOADER_APP_ANTI_ROLLBACK`. It burns eFuses, which can't be
-  undone, and it is out of scope for a lab.
+- `CONFIG_BOOTLOADER_APP_ROLLBACK_CONFIRM_BY_APP=y`
+- No eFuse anti-rollback. CMake and the verifier reject it in both layouts.
 
-`CMakeLists.txt` adds `app_update` to `COMPONENTS` only for `LAB_OTA`. The
-factory build does not link it. Without it, the startup confirmation would
-not be linked and every OTA-installed image would roll back on its next reset.
-CMake rejects eFuse anti-rollback in either layout and requires startup
-confirmation for OTA builds. `verify.py` checks the resolved application
-and bootloader headers separately. It also checks the OTA ELF for
-`esp_ota_auto_confirm_include`, `esp_ota_mark_app_valid_cancel_rollback`
-and the registered `_esysev_PRE_APP_MAIN_esp_ota_auto_confirm` entry.
+Only the OTA build links the trial code and requests `app_update`.
+The verifier checks the application and bootloader configuration separately,
+requires the trial entry points and both confirmation and rejection APIs,
+and rejects the SDK's automatic pre-`app_main` confirmation hook.
+Move older OTA build directories aside before rebuilding if they still
+select startup confirmation.
 
-With a previous valid slot, a reset before startup confirmation can
-trigger rollback. Physical behavior still needs bench validation.
-An image that reaches `app_main` can still fail later during storage
-initialization, RCP startup or routing. Stage 2 addresses these failures.
+## Trial health and recovery
+
+At entry to `app_main`, the image logs its slot, version and OTA state.
+Only `ESP_OTA_IMG_PENDING_VERIFY` starts a trial. With initially erased
+metadata and no factory partition, the pinned bootloader normally records
+the first bootable OTA slot as valid. Booting that image alone does not
+exercise rollback. An unavailable metadata record appears as `untracked`
+and the application leaves it untouched.
+
+The checkpoint requires both NVS partitions, network interfaces, OpenThread
+startup and callback registration, a nonempty Spinel version from the RCP
+handshake, and a started console. If a saved profile starts Thread, its
+restore task must also be created. An absent or mismatched profile can
+still boot idle. Ethernet carrier, attachment, neighbors and forwarding
+are deliberately outside this check. Routing workers start on demand.
+A cached version cannot establish continued radio responsiveness.
+
+With a verified fallback, a pending image gets 120 seconds to reach the
+checkpoint. A timer callback and the startup task compete for one decision.
+The startup task checks elapsed time too, so a delayed callback cannot
+allow late confirmation. A timeout restarts the system for bootloader
+recovery. A definite failure, including inability to arm the timer,
+requests invalidation and rollback. A failed confirmation write triggers
+a restart with the fallback available so the bootloader can read the
+result. Resets and panics before confirmation also leave recovery to the
+bootloader. This software timer requires a schedulable timer task.
+
+Without a fallback there is no deadline restart. Healthy pending images
+can still confirm. Failed checks leave the image unconfirmed for diagnosis.
+The trial never erases storage. On storage failure the existing recovery
+console remains available if rollback cannot proceed.
+
+Use `lab ota` on the normal OTA console. `ota_state` reads slot metadata,
+`trial` reports the local decision, `fallback` records availability at
+trial start (current availability outside a trial), and `deadline_s=-1`
+means no timer is active. Confirm the running build with `lab status`.
 
 ## Build and verify
 
@@ -118,38 +146,16 @@ Factory and OTA builds passed local verification for the 8 MB S3,
 S3. No physical OTA migration or rollback is established by these builds.
 Use `python3 tools/qualify.py` to regenerate all six build records.
 
-## Stage 2: health confirmation (design advice for main/)
+## Bench acceptance still required
 
-1. Switch `sdkconfig.ota.defaults` to
-   `CONFIG_BOOTLOADER_APP_ROLLBACK_CONFIRM_BY_APP=y`, and update the
-   confirm-mode checks in CMake, `verify.py` and the corresponding host
-   fixtures in the same change. Require an application confirmation call.
-   Never ship `CONFIRM_BY_APP` without that call: every OTA image would
-   silently revert on its next reset.
-2. At boot, read `esp_ota_get_state_partition(esp_ota_get_running_partition())`.
-   Run health checks only for `ESP_OTA_IMG_PENDING_VERIFY`, and log the slot
-   and version either way. An `ota-status` console command helps operators.
-3. **Confirm on self-consistency, not environment.** Good signals:
-   - NVS initialization for both partitions succeeded. The recovery-only
-     `storage-status` command appears only on failure.
-   - The OpenThread instance is up and the RCP answered over Spinel (for
-     example, a version string was read with no reset loop).
-   - The console and the routing worker are running.
-
-   Do not require Ethernet link, Thread neighbours or upstream reachability.
-   A cable pulled during an update must not roll back good firmware. Add
-   those signals later, only as an optional, longer secondary check.
-4. **Deadline.** Arm an `esp_timer` (about 2 minutes). On a definite failure,
-   call `esp_ota_mark_app_invalid_rollback_and_reboot()`. If the deadline
-   expires unconfirmed, call `esp_restart()` and the bootloader aborts the
-   image. Keep the task watchdog on so that hangs also reset.
-5. **Data compatibility.** The previous image must still boot on whatever
-   the new one wrote. Version NVS records (as `boot.c` does with
-   `VERSION`), make older images ignore unknown versions instead of erasing
-   them, and write a new format only after confirmation. Never
-   automatically erase `br_lab` on an OTA boot.
-6. **Test** the decision logic as a pure host-tested function (like
-   `policy.c`), then on device with an image that fails each check.
+Use a known-good fallback and record both slot identities. Test a healthy
+pending update with Ethernet disconnected, then a separate image for each
+failure case. Exercise storage failure, missing radio response, failure to
+create a requested restore task, a delayed checkpoint past 120 seconds,
+and an interrupted boot. After each failure verify the previous image,
+dataset and profile, then repeat with the slots reversed. Check that the
+healthy trial survives another reset. Keep NVS formats backward-compatible
+and defer incompatible writes even when the new app boots successfully.
 
 ## Later stages and limitations
 

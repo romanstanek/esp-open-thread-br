@@ -31,9 +31,9 @@ REQUIRED_FUNCS = (
     "otPlatInfraIfSendIcmp6Nd", "otPlatInfraIfRecvIcmp6Nd", "otPlatInfraIfStateChanged", "otPlatInfraIfHasAddress",
 )
 OTA_HOOKS = (
-    "esp_ota_auto_confirm_include",
+    "trial_begin", "trial_finish",
     "esp_ota_mark_app_valid_cancel_rollback",
-    "_esysev_PRE_APP_MAIN_esp_ota_auto_confirm",
+    "esp_ota_mark_app_invalid_rollback_and_reboot",
 )
 CXX_SYMBOLS = (
     "ot::AddressResolver::RestartAddressQueries()",
@@ -128,7 +128,7 @@ class VerifyBoardTests(unittest.TestCase):
             "PARTITION_TABLE_OFFSET": "0x8000", "PARTITION_TABLE_MD5": "1", "PARTITION_TABLE_CUSTOM": "1",
         }
         if ota:
-            part.update(BOOTLOADER_APP_ROLLBACK="1", BOOTLOADER_APP_ROLLBACK_CONFIRM_ON_STARTUP="1")
+            part.update(BOOTLOADER_APP_ROLLBACK="1", BOOTLOADER_APP_ROLLBACK_CONFIRM_BY_APP="1")
 
         chip = 5 if target == '"esp32c3"' else 9
         part.update(IDF_TARGET=target, IDF_FIRMWARE_CHIP_ID=hex(chip), ESPTOOLPY_FLASHSIZE=f'"{flash_size}"')
@@ -375,7 +375,7 @@ class VerifyBoardTests(unittest.TestCase):
         for label, bad_data in (("dirty_byte", b"\xff" * 0x1FFF + b"\x00"), ("truncated", b"\xff" * 0x1000)):
             with self.subTest(ota_data=label):
                 self.assert_fail("Initial otadata is not erased", ota=True, ota_data=bad_data)
-        self.assert_fail("Missing startup rollback confirmation symbols", ota=True, drop_symbols=(OTA_HOOKS[0],))
+        self.assert_fail("Missing application rollback confirmation symbols", ota=True, drop_symbols=(OTA_HOOKS[0],))
         self.assert_fail("ota layout mismatch", ota=True, table_blob=build_table(LAYOUTS["factory"]))
         self.assert_fail("Unexpected eFuse anti-rollback in bootloader",
                          boot_flag_overrides={"BOOTLOADER_APP_ANTI_ROLLBACK": "1"})

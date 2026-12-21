@@ -109,16 +109,25 @@ class Layout(unittest.TestCase):
             LAYOUTS.pop("test", None)
 
     def test_resolved_settings(self):
-        hooks = {"esp_ota_auto_confirm_include", "esp_ota_mark_app_valid_cancel_rollback",
-                 "_esysev_PRE_APP_MAIN_esp_ota_auto_confirm"}
+        ota_hooks = {"trial_begin", "trial_finish", "esp_ota_mark_app_valid_cancel_rollback",
+                 "esp_ota_mark_app_invalid_rollback_and_reboot"}
         for layout, csv in (("factory", '"partitions.csv"'), ("ota", '"partitions-ota.csv"')):
             flags = dict(PARTITION_TABLE_FILENAME=csv, PARTITION_TABLE_CUSTOM_FILENAME=csv,
                          PARTITION_TABLE_MD5="1", PARTITION_TABLE_CUSTOM="1", PARTITION_TABLE_OFFSET="0x8000")
+            hooks = ota_hooks
             if layout == "ota":
-                flags.update(BOOTLOADER_APP_ROLLBACK="1", BOOTLOADER_APP_ROLLBACK_CONFIRM_ON_STARTUP="1")
+                flags.update(BOOTLOADER_APP_ROLLBACK="1", BOOTLOADER_APP_ROLLBACK_CONFIRM_BY_APP="1")
                 for hook in hooks:
                     with self.assertRaises(SystemExit):
                         verify_settings(layout, flags, flags, hooks - {hook})
+                with self.assertRaises(SystemExit):
+                    verify_settings(layout, flags, flags, hooks | {"esp_ota_auto_confirm_include"})
+                with self.assertRaises(SystemExit):
+                    verify_settings(layout, flags, dict(flags, BOOTLOADER_APP_ROLLBACK_CONFIRM_ON_STARTUP="1"), hooks)
+            else:
+                with self.assertRaises(SystemExit):
+                    verify_settings(layout, flags, flags, hooks)
+                hooks = set()
             verify_settings(layout, flags, flags, hooks)
             for key in [*flags, "BOOTLOADER_APP_ANTI_ROLLBACK"]:
                 bad = dict(flags)

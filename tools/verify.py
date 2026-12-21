@@ -186,13 +186,18 @@ def verify_settings(layout, flags, boot, names):
                 config.get("PARTITION_TABLE_MD5") != "1" or config.get("PARTITION_TABLE_CUSTOM") != "1"):
             raise SystemExit(f"Unexpected {component} partition table settings for {layout}")
         if layout == "ota" and (config.get("BOOTLOADER_APP_ROLLBACK") != "1" or
-                                config.get("BOOTLOADER_APP_ROLLBACK_CONFIRM_ON_STARTUP") != "1"):
-            raise SystemExit(f"OTA {component} needs rollback with startup confirmation")
-    # Interim checkpoint until main/ confirms health (docs/ota-rollback.md).
-    hooks = {"esp_ota_auto_confirm_include", "esp_ota_mark_app_valid_cancel_rollback",
-             "_esysev_PRE_APP_MAIN_esp_ota_auto_confirm"}
+                                config.get("BOOTLOADER_APP_ROLLBACK_CONFIRM_BY_APP") != "1" or
+                                "BOOTLOADER_APP_ROLLBACK_CONFIRM_ON_STARTUP" in config):
+            raise SystemExit(f"OTA {component} needs rollback with application confirmation")
+    startup = {"esp_ota_auto_confirm_include", "_esysev_PRE_APP_MAIN_esp_ota_auto_confirm"}
+    if layout == "ota" and startup.intersection(names):
+        raise SystemExit("Unexpected pre-app OTA confirmation")
+    if layout == "factory" and {"trial_begin", "trial_finish"}.intersection(names):
+        raise SystemExit("Unexpected OTA trial in factory image")
+    hooks = {"trial_begin", "trial_finish", "esp_ota_mark_app_valid_cancel_rollback",
+             "esp_ota_mark_app_invalid_rollback_and_reboot"}
     if layout == "ota" and not hooks <= names:
-        raise SystemExit(f"Missing startup rollback confirmation symbols: {sorted(hooks - names)}")
+        raise SystemExit(f"Missing application rollback confirmation symbols: {sorted(hooks - names)}")
 
 
 def verify_layout(build, cache, flags, names):

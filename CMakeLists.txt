@@ -21,7 +21,7 @@ if(NOT IDF_TARGET STREQUAL "esp32s3")
 endif()
 set(COMPONENTS main)
 if(LAB_OTA)
-    # app_update provides otadata handling and the startup rollback confirmation.
+    # app_update provides otadata handling and the application rollback API.
     list(APPEND COMPONENTS app_update)
 endif()
 set(PROJECT_VER "0.1.0-lab")
@@ -38,7 +38,8 @@ if(NOT CONFIG_PARTITION_TABLE_CUSTOM OR NOT CONFIG_PARTITION_TABLE_MD5 OR
 endif()
 if(LAB_OTA)
     if(NOT CONFIG_PARTITION_TABLE_CUSTOM_FILENAME STREQUAL "partitions-ota.csv" OR
-       NOT CONFIG_BOOTLOADER_APP_ROLLBACK OR NOT CONFIG_BOOTLOADER_APP_ROLLBACK_CONFIRM_ON_STARTUP)
+       NOT CONFIG_BOOTLOADER_APP_ROLLBACK OR NOT CONFIG_BOOTLOADER_APP_ROLLBACK_CONFIRM_BY_APP OR
+       CONFIG_BOOTLOADER_APP_ROLLBACK_CONFIRM_ON_STARTUP)
         message(FATAL_ERROR "LAB_OTA needs its own build directory. Use tools/build.sh --ota")
     endif()
 elseif(NOT CONFIG_PARTITION_TABLE_CUSTOM_FILENAME STREQUAL "partitions.csv")

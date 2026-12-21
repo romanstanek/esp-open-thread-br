@@ -13,6 +13,11 @@ for test in boot restore; do
         "tests/$test.c" -o "build-host/test-$test"
     "build-host/test-$test"
 done
+cc -std=gnu11 "${sanitize[@]}" -Wall -Wextra -Werror -Wno-unused-parameter -I tests/trial -I tests/platform \
+    tests/trial.c -o build-host/test-trial
+for scenario in valid unreadable ok bad rollback alone alone-ok expired late write create start lost; do
+    build-host/test-trial "$scenario"
+done
 bash tests/health.sh
 
 lwip="$IDF_PATH/components/lwip/lwip"

@@ -767,8 +767,9 @@ platform. Hardware tests still need to cover task scheduling and real links.
 Run `tools/build.sh --ota s3` to build and verify two application slots
 in a separate directory. The default build retains the factory layout.
 The [rollback design and bench plan](docs/ota-rollback.md) describes
-migration, recovery and the limits of early boot confirmation. This stage
-does not install updates or validate application health after startup.
+migration and recovery. Pending OTA images confirm after local startup
+checks. Use `lab ota` to inspect the slot and trial status. No update
+transport is included, and physical rollback still needs bench testing.
 
 ## Runtime diagnostics
 

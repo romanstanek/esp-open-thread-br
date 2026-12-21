@@ -154,6 +154,10 @@ It checks forwarding on every 500 ms tick and counts stale messages and
 recoveries. Hardware endurance, radio stability, scheduling and memory
 headroom still require the sustained trials below.
 
+The [opt-in OTA trial](docs/ota-rollback.md) now checks local startup
+before confirmation. Host tests cover deadline races and rollback errors.
+Physical rollback to a known-good slot remains open.
+
 Protect the stored dataset across upgrades and restarts. Exercise cold
 power-up, delayed Ethernet, cable loss, RCP reset and interrupted UART
 communication. Capture [`lab health`](docs/health.md) before and after each

@@ -3,6 +3,12 @@
 #include "boot.h"
 #include "restore.h"
 #include "health.h"
+#ifdef LAB_OTA
+#include "trial.h"
+#define OTA_HELP " | ota"
+#else
+#define OTA_HELP ""
+#endif
 #include "lwip/tcpip.h"
 #include <string.h>
 
@@ -85,6 +91,12 @@ static void ethernet_up(void *arg, esp_event_base_t base, int32_t event, void *d
 
 static int lab_command(int argc, char **argv)
 {
+#ifdef LAB_OTA
+    if (argc == 2 && !strcmp(argv[1], "ota")) {
+        trial_status();
+        return 0;
+    }
+#endif
     if (argc == 2 && !strcmp(argv[1], "health")) return lab_health();
     if (argc >= 2 && !strcmp(argv[1], "boot"))
         return boot_command(argc, argv, atomic_load(&mode) == AUTO);
@@ -142,7 +154,7 @@ static int lab_command(int argc, char **argv)
                CONFIG_IDF_TARGET, CONFIG_LAB_RCP_UART, CONFIG_LAB_RCP_RX,
                CONFIG_LAB_RCP_TX, CONFIG_LAB_RCP_BAUD, otThreadDeviceRoleToString(role), channel, radio);
     } else if (argc != 2 || strcmp(argv[1], "stats") != 0) {
-        puts("Usage: lab publish | auto | stop | stats | status | health | boot. Reboot to switch modes.");
+        puts("Usage: lab publish | auto | stop | stats | status | health | boot" OTA_HELP ". Reboot to switch modes.");
         return 1;
     }
     if (mode == AUTO) infra_status();
@@ -152,6 +164,9 @@ static int lab_command(int argc, char **argv)
 
 void app_main(void)
 {
+#ifdef LAB_OTA
+    trial_begin();
+#endif
     ESP_ERROR_CHECK(esp_netif_init());
     ESP_ERROR_CHECK(esp_event_loop_create_default());
     esp_vfs_eventfd_config_t fds = { .max_fds = 4 };
@@ -164,7 +179,12 @@ void app_main(void)
     esp_console_dev_usb_serial_jtag_config_t usb = ESP_CONSOLE_DEV_USB_SERIAL_JTAG_CONFIG_DEFAULT();
     ESP_ERROR_CHECK(esp_console_new_repl_usb_serial_jtag(&usb, &repl_cfg, &repl));
 
-    if (!lab_storage_ready(repl)) return;
+    if (!lab_storage_ready(repl)) {
+#ifdef LAB_OTA
+        trial_finish(false);
+#endif
+        return;
+    }
 
     esp_eth_handle_t *drivers = NULL;
     uint8_t count = 0;
@@ -206,16 +226,25 @@ void app_main(void)
     infra_bind(ethernet);
     ESP_ERROR_CHECK(esp_openthread_lock_acquire(portMAX_DELAY) ? ESP_OK : ESP_FAIL);
     otInstance *instance = esp_openthread_get_instance();
+#ifdef LAB_OTA
+    // Spinel caches the RCP version during initialization, even on idle boots.
+    const char *version = instance ? otPlatRadioGetVersionString(instance) : NULL;
+    bool healthy = version && version[0];
+#endif
+    ESP_ERROR_CHECK(instance ? ESP_OK : ESP_ERR_INVALID_STATE);
     otError err = otSetStateChangedCallback(instance, infra_thread_changed, instance);
     esp_openthread_lock_release();
     ESP_ERROR_CHECK(err == OT_ERROR_NONE ? ESP_OK : ESP_FAIL);
     restore_bind(drivers[0], ethernet);
 
-    const esp_console_cmd_t cmd = { .command = "lab", .help = "publish | auto | stop | stats | status | health | boot", .func = lab_command };
+    const esp_console_cmd_t cmd = { .command = "lab", .help = "publish | auto | stop | stats | status | health | boot" OTA_HELP, .func = lab_command };
     ESP_ERROR_CHECK(esp_console_cmd_register(&cmd));
     if (boot_join()) {
         atomic_store(&mode, WAITING);
         if (xTaskCreate(restore_routing, "br_restore", 6144, &mode, 3, NULL) != pdPASS) {
+#ifdef LAB_OTA
+            healthy = false;
+#endif
             atomic_store(&mode, IDLE);
             puts("Thread started but restore task unavailable. Use lab auto.");
         } else {
@@ -225,4 +254,7 @@ void app_main(void)
         ESP_LOGI(TAG, "Thread idle. Configure a private " LAB_NAME " mesh before lab publish or lab auto.");
     }
     ESP_ERROR_CHECK(esp_console_start_repl(repl));
+#ifdef LAB_OTA
+    trial_finish(healthy);
+#endif
 }
