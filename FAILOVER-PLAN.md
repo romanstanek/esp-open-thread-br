@@ -148,9 +148,19 @@ distinct replies. A trailing gap has no observed recovery. The arrival
 interval includes the normal probe interval. Use the route log and board
 counters to identify the survivor, since replies can arrive out of order.
 
+For a repeatable record, append `--capture private/trial-01` to the
+live command. Each run requires a new directory. It contains the UTC
+start time, peer, interface, probe count and payload size in `trial.json`,
+monotonic route changes in `routes.log` and raw probe output in `ping.log`.
+Keep these files private because they contain network addresses.
+Run `python3 tools/watch-failover.py --replay private/trial-01` to recompute
+the summary offline. An interrupted run may retain partial logs. Replay
+rejects a missing or mismatched transmission count.
+
 Test a powered-off router and a freshly rebooted, idle router separately.
 Earlier images answered neighbor discovery while idle. Current images
-defer Ethernet startup until a lab command requests it.
+defer Ethernet startup until a lab command or a matching opt-in boot
+profile requests it. Disable the profile for the idle trial.
 Record the selected next hop and the idle board's denied counter before
 intervening. If the route remains stuck, report how long it was observed
 and when any intervention occurred. Do not count assisted recovery as an

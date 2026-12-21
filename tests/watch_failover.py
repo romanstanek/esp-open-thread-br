@@ -3,6 +3,8 @@ import contextlib
 import io
 import runpy
 import subprocess
+import tempfile
+import json
 from unittest.mock import patch
 from pathlib import Path
 
@@ -58,3 +60,50 @@ assert "Missing 1..1, next received sequence 2" in summary.getvalue()
 assert "Missing 4..5, next received sequence not observed" in summary.getvalue()
 assert "3.250s (sequence 0 to 3)" in summary.getvalue()
 print("PASS  reply gaps across midnight, reordering, duplicates and trailing outages")
+
+
+def invoke(*args):
+    with patch("sys.argv", ["watch-failover.py", *args]), contextlib.redirect_stdout(io.StringIO()) as buf:
+        result = watch["main"]()
+        return result, buf.getvalue()
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    dest = Path(tmp) / "private" / "run"
+    live = ("fd00::1", "--count", "3", "--payload", "1232", "--capture", str(dest))
+    with patch("subprocess.run") as lookup, patch("subprocess.Popen") as launch, patch("time.sleep"):
+        lookup.return_value.stdout = "gateway: fe80::1%en0\ninterface: en0\n"
+
+        def sender(cmd, stdout, **kwargs):
+            stdout.write(sample)
+            child = launch.return_value
+            child.__enter__.return_value.poll.side_effect = [None, 0, 0]
+            return child
+
+        launch.side_effect = sender
+        status, original = invoke(*live)
+        assert status == 1 and "route en0 fe80::1%en0" in original
+        assert dest.stat().st_mode & 0o077 == 0
+        assert json.loads((dest / "trial.json").read_text())["payload"] == 1232
+        with contextlib.redirect_stderr(io.StringIO()):
+            try:
+                invoke(*live)
+            except SystemExit as exc:
+                assert exc.code == 2
+            else:
+                raise AssertionError("reused an existing capture")
+        assert launch.call_count == 1
+    with patch("subprocess.run", side_effect=AssertionError), patch("subprocess.Popen", side_effect=AssertionError):
+        assert invoke("--replay", str(dest)) == (status, original)
+        (dest / "ping.log").write_text(timed + "3 packets transmitted, 3 packets received\n")
+        assert invoke("--replay", str(dest))[0] == 0
+        (dest / "ping.log").write_text(timed)
+        for expected in ("Incomplete probe run", "Invalid trial capture"):
+            try:
+                invoke("--replay", str(dest))
+            except SystemExit as exc:
+                assert expected in str(exc)
+            else:
+                raise AssertionError("accepted broken capture")
+            (dest / "trial.json").write_text('{"count":false}')
+print("PASS  private capture, overwrite refusal, offline replay, loss and incomplete trials")
