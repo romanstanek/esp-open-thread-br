@@ -6,6 +6,7 @@ static err_t tcpip_callback_wait(void (*fn)(void *), void *arg);
 #include "../main/infra.c"
 #include "storage.h"
 
+bool fail_task_create;
 static struct netif net;
 static uint32_t manager_index;
 static bool locked, enabled, neighbor, mesh_added, route_added, fail_route, stale;

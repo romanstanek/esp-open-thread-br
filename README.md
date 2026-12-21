@@ -796,7 +796,9 @@ and Ethernet carrier. It rechecks identity before applying preferences
 and arming the existing neighbor and partition guards. Use `lab status`
 and `lab stats` to check progress. Cancelling a pending restore or failing
 to apply the saved settings stops Ethernet if the restore started it.
-If the driver fails to stop, reboot before retrying routing.
+A missing cable keeps the restore pending. A driver startup error instead
+triggers cleanup and ends the attempt. If the driver fails to stop, reboot
+before retrying routing.
 Stopping routing does not disable the
 Thread interface. Disable the boot profile before idle-boot trials.
 

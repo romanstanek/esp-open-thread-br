@@ -1,6 +1,7 @@
 #include <stdio.h>
 #include <stdatomic.h>
 #include "boot.h"
+#include "restore.h"
 #include "health.h"
 #include "lwip/tcpip.h"
 #include <string.h>
@@ -51,27 +52,7 @@ _Static_assert(GPIO_IS_VALID_OUTPUT_GPIO(CONFIG_ETHERNET_SPI_PHY_RST0_GPIO), "In
 #endif
 
 static esp_netif_t *ethernet;
-static esp_eth_handle_t driver;
-static bool started;
-
-// An idle reboot must not answer neighbor probes for a cached next hop.
-// Only the console or a verified opt-in boot profile starts Ethernet.
-static bool ensure_driver(void)
-{
-    if (!started) {
-        if (esp_eth_start(driver) != ESP_OK) return false;
-        started = true;
-    }
-    return true;
-}
-
-static bool start_ethernet(void)
-{
-    if (!ensure_driver()) return false;
-    for (unsigned i = 0; i < 60 && !esp_netif_is_netif_up(ethernet); i++)
-        vTaskDelay(pdMS_TO_TICKS(100));
-    return esp_netif_is_netif_up(ethernet);
-}
+static atomic_int mode;
 
 static void router_interface(void *arg)
 {
@@ -102,69 +83,13 @@ static void ethernet_up(void *arg, esp_event_base_t base, int32_t event, void *d
     ESP_LOGI(TAG, "Ethernet up, IPv6 link-local configured");
 }
 
-// Exactly one owner may issue routing commands during boot. The console
-// remains usable while Thread attaches or the Ethernet cable is absent.
-enum mode { IDLE, MANUAL, AUTO, WAITING, STARTING, STOP_FAILED };
-static atomic_int mode;
-
-// Hold STARTING until cleanup finishes so a console retry cannot race stop.
-static void abandon_restore(void)
-{
-    if (started && esp_eth_stop(driver) != ESP_OK) {
-        puts("Ethernet stop failed. Reboot before retrying routing.");
-        atomic_store(&mode, STOP_FAILED);
-        return;
-    }
-    started = false;
-    atomic_store(&mode, IDLE);
-}
-
-static bool cancel_restore(void)
-{
-    int expected = WAITING;
-    if (!atomic_compare_exchange_strong(&mode, &expected, STARTING)) return false;
-    abandon_restore();
-    return true;
-}
-
-static void restore_routing(void *arg)
-{
-    for (;;) {
-        if (atomic_load(&mode) != WAITING) break;
-        esp_openthread_lock_acquire(portMAX_DELAY);
-        otInstance *ot = esp_openthread_get_instance();
-        otDeviceRole role = otThreadGetDeviceRole(ot);
-        bool valid = role != OT_DEVICE_ROLE_DISABLED && boot_matches(ot);
-        esp_openthread_lock_release();
-        int expected = WAITING;
-        if (!valid) {
-            puts("Boot restore cancelled. Verify the active dataset and Thread state.");
-            cancel_restore();
-            break;
-        }
-        if (lab_role_allowed(role, true)) {
-            if (!atomic_compare_exchange_strong(&mode, &expected, STARTING)) break;
-            if (ensure_driver() && esp_netif_is_netif_up(ethernet)) {
-                otError err = infra_start_with(start_ethernet, boot_apply);
-                if (err == OT_ERROR_NONE) atomic_store(&mode, AUTO);
-                else abandon_restore();
-                if (err != OT_ERROR_NONE) puts("Boot restore failed. Check lab status and dataset.");
-                break;
-            }
-            atomic_store(&mode, WAITING);
-        }
-        vTaskDelay(pdMS_TO_TICKS(1000));
-    }
-    vTaskDelete(NULL);
-}
-
 static int lab_command(int argc, char **argv)
 {
     if (argc == 2 && !strcmp(argv[1], "health")) return lab_health();
     if (argc >= 2 && !strcmp(argv[1], "boot"))
         return boot_command(argc, argv, atomic_load(&mode) == AUTO);
     if (argc == 2 && !strcmp(argv[1], "stop")) {
-        if (cancel_restore()) {
+        if (cancel_restore(&mode)) {
             if (atomic_load(&mode) == STOP_FAILED) return 1;
             puts("Boot restore cancelled for this session. Use lab boot off to disable future starts.");
             return 0;
@@ -284,13 +209,13 @@ void app_main(void)
     otError err = otSetStateChangedCallback(instance, infra_thread_changed, instance);
     esp_openthread_lock_release();
     ESP_ERROR_CHECK(err == OT_ERROR_NONE ? ESP_OK : ESP_FAIL);
-    driver = drivers[0];
+    restore_bind(drivers[0], ethernet);
 
     const esp_console_cmd_t cmd = { .command = "lab", .help = "publish | auto | stop | stats | status | health | boot", .func = lab_command };
     ESP_ERROR_CHECK(esp_console_cmd_register(&cmd));
     if (boot_join()) {
         atomic_store(&mode, WAITING);
-        if (xTaskCreate(restore_routing, "br_restore", 6144, NULL, 3, NULL) != pdPASS) {
+        if (xTaskCreate(restore_routing, "br_restore", 6144, &mode, 3, NULL) != pdPASS) {
             atomic_store(&mode, IDLE);
             puts("Thread started but restore task unavailable. Use lab auto.");
         } else {
