@@ -9,6 +9,7 @@ cc -I "$ot/include" -std=c11 -Wall -Wextra -Werror -I main main/policy.c tests/p
 build-host/test-policy
 cc -std=gnu11 -Wall -Wextra -Werror -Wno-unused-parameter -I tests/platform -I "$ot/include" -I main tests/boot.c -o build-host/test-boot
 build-host/test-boot
+bash tests/health.sh
 
 lwip="$IDF_PATH/components/lwip/lwip"
 core="$lwip/src/core"

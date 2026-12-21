@@ -1,0 +1,529 @@
+#define _POSIX_C_SOURCE 200809L
+
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#include "health.h"
+#include "esp_heap_caps.h"
+#include "esp_openthread.h"
+#include "esp_openthread_lock.h"
+#include "esp_system.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "openthread/message.h"
+#include "openthread/thread.h"
+#include "openthread/thread_ftd.h"
+
+struct mock_task {
+    const char *name;
+    UBaseType_t hwm;
+    bool present;
+};
+
+static struct {
+    int64_t time_us;
+    esp_reset_reason_t reset;
+    multi_heap_info_t heap;
+    uint32_t last_heap_caps;
+
+    bool caller_null;
+    const char *caller_name;
+    UBaseType_t caller_hwm;
+    struct mock_task tasks[6];
+
+    bool ot_locked;
+    bool ot_lock_fail;
+    unsigned ot_lock_acquires;
+    unsigned ot_lock_releases;
+    TickType_t last_lock_timeout;
+    bool ot_instance_null;
+    unsigned ot_api_calls;
+
+    otDeviceRole role;
+    otBufferInfo buffers;
+    uint16_t max_children;
+    otChildInfo children[16];
+    bool child_present[16];
+    bool ip_counters_null;
+    otIpCounters ip_counters;
+    bool mle_counters_null;
+    otMleCounters mle_counters;
+} m;
+
+static int fake_ot_instance;
+static int fake_caller_handle;
+static int fake_task_handles[6];
+
+static void reset_mocks(void)
+{
+    memset(&m, 0, sizeof(m));
+    m.time_us = 3661LL * 1000000LL;
+    m.reset = ESP_RST_POWERON;
+    m.heap = (multi_heap_info_t){
+        .total_free_bytes = 184320,
+        .total_allocated_bytes = 98304,
+        .largest_free_block = 131072,
+        .minimum_free_bytes = 162400,
+        .allocated_blocks = 245,
+        .free_blocks = 12,
+        .total_blocks = 257,
+    };
+    m.caller_name = "console_repl";
+    m.caller_hwm = 1944;
+    m.tasks[0] = (struct mock_task){"ot_main", 4816, true};
+    m.tasks[1] = (struct mock_task){"infra", 2480, true};
+    m.tasks[2] = (struct mock_task){"tcpip", 1620, true};
+    m.tasks[3] = (struct mock_task){"sys_evt", 1412, true};
+    m.tasks[4] = (struct mock_task){"w5500_tsk", 1180, true};
+    m.tasks[5] = (struct mock_task){"esp_timer", 2704, true};
+
+    m.role = OT_DEVICE_ROLE_LEADER;
+    m.buffers = (otBufferInfo){
+        .mTotalBuffers = 65,
+        .mFreeBuffers = 60,
+        .mMaxUsedBuffers = 19,
+        .mIp6Queue = {1, 2, 180},
+        .m6loSendQueue = {2, 3, 240},
+        .m6loReassemblyQueue = {0, 0, 0},
+        .mMplQueue = {1, 1, 64},
+        .mMleQueue = {0, 0, 0},
+        .mCoapQueue = {1, 1, 90},
+        .mCoapSecureQueue = {0, 0, 0},
+        .mApplicationCoapQueue = {0, 0, 0},
+    };
+    m.max_children = 10;
+    m.ip_counters = (otIpCounters){
+        .mTxSuccess = 120,
+        .mTxFailure = 2,
+        .mRxSuccess = 118,
+        .mRxFailure = 1,
+    };
+    m.mle_counters = (otMleCounters){
+        .mDetachedRole = 1,
+        .mChildRole = 0,
+        .mRouterRole = 1,
+        .mLeaderRole = 2,
+        .mAttachAttempts = 3,
+        .mPartitionIdChanges = 2,
+        .mParentChanges = 1,
+    };
+}
+
+// Non-OT platform mocks assert the OT lock is NOT held.
+int64_t esp_timer_get_time(void)
+{
+    assert(!m.ot_locked);
+    return m.time_us;
+}
+
+esp_reset_reason_t esp_reset_reason(void)
+{
+    assert(!m.ot_locked);
+    return m.reset;
+}
+
+void heap_caps_get_info(multi_heap_info_t *info, uint32_t caps)
+{
+    assert(!m.ot_locked);
+    assert(info != NULL);
+    m.last_heap_caps = caps;
+    *info = m.heap;
+}
+
+TaskHandle_t xTaskGetCurrentTaskHandle(void)
+{
+    assert(!m.ot_locked);
+    return m.caller_null ? NULL : (TaskHandle_t)&fake_caller_handle;
+}
+
+char *pcTaskGetName(TaskHandle_t handle)
+{
+    assert(!m.ot_locked);
+    assert(handle == (TaskHandle_t)&fake_caller_handle);
+    return (char *)m.caller_name;
+}
+
+TaskHandle_t xTaskGetHandle(const char *name)
+{
+    assert(!m.ot_locked);
+    assert(name != NULL);
+    assert(strlen(name) < configMAX_TASK_NAME_LEN);
+    for (size_t i = 0; i < sizeof(m.tasks) / sizeof(m.tasks[0]); i++) {
+        if (strcmp(m.tasks[i].name, name) == 0) {
+            return m.tasks[i].present ? (TaskHandle_t)&fake_task_handles[i] : NULL;
+        }
+    }
+    return NULL;
+}
+
+UBaseType_t uxTaskGetStackHighWaterMark(TaskHandle_t handle)
+{
+    assert(!m.ot_locked);
+    if (handle == (TaskHandle_t)&fake_caller_handle) return m.caller_hwm;
+    for (size_t i = 0; i < sizeof(m.tasks) / sizeof(m.tasks[0]); i++) {
+        if (handle == (TaskHandle_t)&fake_task_handles[i]) return m.tasks[i].hwm;
+    }
+    assert(!"unexpected task handle");
+    return 0;
+}
+
+// OpenThread lock and instance mocks assert strict lock discipline.
+bool esp_openthread_lock_acquire(TickType_t block_ticks)
+{
+    assert(!m.ot_locked);
+    m.last_lock_timeout = block_ticks;
+    m.ot_lock_acquires++;
+    if (m.ot_lock_fail) return false;
+    m.ot_locked = true;
+    return true;
+}
+
+void esp_openthread_lock_release(void)
+{
+    assert(m.ot_locked);
+    m.ot_locked = false;
+    m.ot_lock_releases++;
+}
+
+otInstance *esp_openthread_get_instance(void)
+{
+    assert(m.ot_locked);
+    return m.ot_instance_null ? NULL : (otInstance *)&fake_ot_instance;
+}
+
+otDeviceRole otThreadGetDeviceRole(otInstance *ot)
+{
+    assert(m.ot_locked);
+    assert(ot == (otInstance *)&fake_ot_instance);
+    m.ot_api_calls++;
+    return m.role;
+}
+
+const char *otThreadDeviceRoleToString(otDeviceRole role)
+{
+    switch (role) {
+    case OT_DEVICE_ROLE_DISABLED: return "disabled";
+    case OT_DEVICE_ROLE_DETACHED: return "detached";
+    case OT_DEVICE_ROLE_CHILD:    return "child";
+    case OT_DEVICE_ROLE_ROUTER:   return "router";
+    case OT_DEVICE_ROLE_LEADER:   return "leader";
+    default:                      return "unknown";
+    }
+}
+
+void otMessageGetBufferInfo(otInstance *ot, otBufferInfo *info)
+{
+    assert(m.ot_locked);
+    assert(ot == (otInstance *)&fake_ot_instance);
+    assert(info != NULL);
+    m.ot_api_calls++;
+    *info = m.buffers;
+}
+
+uint16_t otThreadGetMaxAllowedChildren(otInstance *ot)
+{
+    assert(m.ot_locked);
+    assert(ot == (otInstance *)&fake_ot_instance);
+    m.ot_api_calls++;
+    return m.max_children;
+}
+
+otError otThreadGetChildInfoByIndex(otInstance *ot, uint16_t index, otChildInfo *info)
+{
+    assert(m.ot_locked);
+    assert(ot == (otInstance *)&fake_ot_instance);
+    assert(info != NULL);
+    m.ot_api_calls++;
+    if (index >= m.max_children || index >= 16) return OT_ERROR_INVALID_ARGS;
+    if (!m.child_present[index]) return OT_ERROR_NOT_FOUND;
+    *info = m.children[index];
+    return OT_ERROR_NONE;
+}
+
+const otIpCounters *otThreadGetIp6Counters(otInstance *ot)
+{
+    assert(m.ot_locked);
+    assert(ot == (otInstance *)&fake_ot_instance);
+    m.ot_api_calls++;
+    return m.ip_counters_null ? NULL : &m.ip_counters;
+}
+
+const otMleCounters *otThreadGetMleCounters(otInstance *ot)
+{
+    assert(m.ot_locked);
+    assert(ot == (otInstance *)&fake_ot_instance);
+    m.ot_api_calls++;
+    return m.mle_counters_null ? NULL : &m.mle_counters;
+}
+
+static int capture_lab_health(char *buf, size_t buf_size)
+{
+    fflush(stdout);
+    FILE *tmp = tmpfile();
+    assert(tmp != NULL);
+    int saved = dup(STDOUT_FILENO);
+    assert(saved >= 0);
+    assert(dup2(fileno(tmp), STDOUT_FILENO) >= 0);
+
+    int rc = lab_health();
+    fflush(stdout);
+
+    assert(dup2(saved, STDOUT_FILENO) >= 0);
+    close(saved);
+
+    rewind(tmp);
+    size_t n = fread(buf, 1, buf_size - 1, tmp);
+    buf[n] = '\0';
+    fclose(tmp);
+    return rc;
+}
+
+static void assert_key_value_grammar(const char *output)
+{
+    char copy[4096];
+    assert(strlen(output) < sizeof(copy));
+    strcpy(copy, output);
+
+    unsigned line_count = 0;
+    char *save_line = NULL;
+    for (char *line = strtok_r(copy, "\n", &save_line); line != NULL;
+         line = strtok_r(NULL, "\n", &save_line)) {
+        line_count++;
+        char *save_tok = NULL;
+        char *section = strtok_r(line, " ", &save_tok);
+        assert(section != NULL);
+        assert(strchr(section, '=') == NULL);
+
+        unsigned kv_count = 0;
+        for (char *tok = strtok_r(NULL, " ", &save_tok); tok != NULL;
+             tok = strtok_r(NULL, " ", &save_tok)) {
+            char *eq = strchr(tok, '=');
+            assert(eq != NULL);
+            assert(eq != tok);
+            assert(eq[1] != '\0');
+            kv_count++;
+        }
+        assert(kv_count > 0);
+    }
+    assert(line_count >= 4);
+}
+
+static void test_reset_reasons(void)
+{
+    const struct {
+        int code;
+        const char *expected;
+    } cases[] = {
+        {ESP_RST_UNKNOWN, "unknown"},
+        {ESP_RST_POWERON, "poweron"},
+        {ESP_RST_EXT, "ext"},
+        {ESP_RST_SW, "sw"},
+        {ESP_RST_PANIC, "panic"},
+        {ESP_RST_INT_WDT, "int_wdt"},
+        {ESP_RST_TASK_WDT, "task_wdt"},
+        {ESP_RST_WDT, "wdt"},
+        {ESP_RST_DEEPSLEEP, "deepsleep"},
+        {ESP_RST_BROWNOUT, "brownout"},
+        {ESP_RST_SDIO, "sdio"},
+        {ESP_RST_USB, "usb"},
+        {ESP_RST_JTAG, "jtag"},
+        {ESP_RST_EFUSE, "efuse"},
+        {ESP_RST_PWR_GLITCH, "pwr_glitch"},
+        {ESP_RST_CPU_LOCKUP, "cpu_lockup"},
+        {-1, "unknown"},
+        {999, "unknown"},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        assert(strcmp(lab_health_reset_name(cases[i].code), cases[i].expected) == 0);
+    }
+}
+
+static void test_uptime_formatting(void)
+{
+    char buf[32];
+    lab_health_format_uptime(0, buf, sizeof(buf));
+    assert(strcmp(buf, "0d00h00m00s") == 0);
+
+    lab_health_format_uptime(59, buf, sizeof(buf));
+    assert(strcmp(buf, "0d00h00m59s") == 0);
+
+    lab_health_format_uptime(3661, buf, sizeof(buf));
+    assert(strcmp(buf, "0d01h01m01s") == 0);
+
+    // 7-day endurance run.
+    lab_health_format_uptime(7ULL * 86400ULL, buf, sizeof(buf));
+    assert(strcmp(buf, "7d00h00m00s") == 0);
+
+    // Past 32-bit millisecond wraparound (49.7 days = 4,294,967s).
+    lab_health_format_uptime(5000000ULL, buf, sizeof(buf));
+    assert(strcmp(buf, "57d20h53m20s") == 0);
+
+    // Negative timer value defensively clamped to 0.
+    reset_mocks();
+    m.time_us = -5000000LL;
+    struct lab_health_snapshot snap;
+    assert(lab_health_collect(&snap));
+    assert(snap.uptime_s == 0);
+}
+
+static void test_nominal_and_non_secret_output(void)
+{
+    reset_mocks();
+
+    // Populate sparse children with recognizable secret-like sentinels that must never print.
+    m.child_present[1] = true;
+    m.children[1] = (otChildInfo){
+        .mExtAddress = {.m8 = {0xde, 0xad, 0xbe, 0xef, 0x11, 0x22, 0x33, 0x44}},
+        .mRloc16 = 0x4321,
+        .mRxOnWhenIdle = true,
+        .mIsStateRestoring = false,
+        .mQueuedMessageCnt = 0,
+    };
+    m.child_present[4] = true;
+    m.children[4] = (otChildInfo){
+        .mExtAddress = {.m8 = {0xca, 0xfe, 0xba, 0xbe, 0x55, 0x66, 0x77, 0x88}},
+        .mRloc16 = 0x4324,
+        .mRxOnWhenIdle = false,
+        .mIsStateRestoring = false,
+        .mQueuedMessageCnt = 3,
+    };
+    m.child_present[9] = true;
+    m.children[9] = (otChildInfo){
+        .mExtAddress = {.m8 = {0xaa, 0xbb, 0xcc, 0xdd, 0x99, 0x00, 0x12, 0x34}},
+        .mRloc16 = 0x4329,
+        .mRxOnWhenIdle = false,
+        .mIsStateRestoring = true,
+        .mQueuedMessageCnt = 2,
+    };
+
+    char out[4096];
+    int rc = capture_lab_health(out, sizeof(out));
+    assert(rc == 0);
+    assert(!m.ot_locked);
+    assert(m.ot_lock_acquires == 1);
+    assert(m.ot_lock_releases == 1);
+    assert(m.last_lock_timeout == pdMS_TO_TICKS(LAB_HEALTH_OT_LOCK_TIMEOUT_MS));
+    assert(m.last_heap_caps == (MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+
+    assert_key_value_grammar(out);
+    assert(strstr(out, "health uptime_s=3661 uptime=0d01h01m01s reset=poweron reset_code=1\n") != NULL);
+    assert(strstr(out, "heap_internal free=184320 min_free=162400 largest=131072 alloc=98304 free_blocks=12 alloc_blocks=245\n") != NULL);
+    assert(strstr(out, "stack_min_bytes caller=console_repl:1944 ot_main=4816 infra=2480 tcpip=1620 sys_evt=1412 w5500_tsk=1180 esp_timer=2704\n") != NULL);
+    assert(strstr(out, "ot_buffers total=65 free=60 used=5 max_used=19 ip6_mb=1/2 6lo_tx_mb=2/3 6lo_rx_mb=0/0 mpl_mb=1/1 mle_mb=0/0 coap_mb=1/1 coap_sec_mb=0/0 app_coap_mb=0/0\n") != NULL);
+    assert(strstr(out, "ot_children role=leader active=2 restoring=1 total=3 max=10 free=7 sleepy=2 queued_msgs=5\n") != NULL);
+    assert(strstr(out, "ot_counters ip_tx_ok=120 ip_tx_err=2 ip_rx_ok=118 ip_rx_err=1 mle_attach=3 mle_part_chg=2 mle_parent_chg=1 mle_detached=1 mle_child=0 mle_router=1 mle_leader=2\n") != NULL);
+
+    // Ensure no child addresses or RLOCs leak into diagnostics.
+    assert(strstr(out, "deadbeef") == NULL);
+    assert(strstr(out, "cafebabe") == NULL);
+    assert(strstr(out, "4321") == NULL);
+}
+
+static void test_task_edge_cases(void)
+{
+    reset_mocks();
+    m.tasks[1].present = false; // infra not started yet (idle/manual mode)
+    m.caller_name = "Tmr Svc=1:2";
+
+    char out[4096];
+    assert(capture_lab_health(out, sizeof(out)) == 0);
+    assert_key_value_grammar(out);
+    assert(strstr(out, "caller=Tmr_Svc_1_2:1944") != NULL);
+    assert(strstr(out, "infra=inactive") != NULL);
+
+    reset_mocks();
+    m.caller_name = NULL;
+    assert(capture_lab_health(out, sizeof(out)) == 0);
+    assert_key_value_grammar(out);
+    assert(strstr(out, "caller=unknown:1944") != NULL);
+
+    reset_mocks();
+    m.caller_null = true;
+    assert(capture_lab_health(out, sizeof(out)) == 0);
+    assert_key_value_grammar(out);
+    assert(strstr(out, "caller=unknown:unknown") != NULL);
+}
+
+static void test_ot_unavailable_paths(void)
+{
+    char out[4096];
+
+    // Lock timeout: system metrics still reported, OT calls never made, returns 1.
+    reset_mocks();
+    m.ot_lock_fail = true;
+    m.reset = ESP_RST_TASK_WDT;
+    assert(capture_lab_health(out, sizeof(out)) == 1);
+    assert(!m.ot_locked);
+    assert(m.ot_lock_acquires == 1);
+    assert(m.ot_lock_releases == 0);
+    assert(m.ot_api_calls == 0);
+    assert_key_value_grammar(out);
+    assert(strstr(out, "reset=task_wdt reset_code=6") != NULL);
+    assert(strstr(out, "heap_internal free=184320") != NULL);
+    assert(strstr(out, "stack_min_bytes caller=console_repl:1944") != NULL);
+    assert(strstr(out, "ot_status state=unavailable reason=lock_timeout\n") != NULL);
+
+    // NULL OT instance: lock acquired AND released, zero OT API calls, returns 1.
+    reset_mocks();
+    m.ot_instance_null = true;
+    assert(capture_lab_health(out, sizeof(out)) == 1);
+    assert(!m.ot_locked);
+    assert(m.ot_lock_acquires == 1);
+    assert(m.ot_lock_releases == 1);
+    assert(m.ot_api_calls == 0);
+    assert_key_value_grammar(out);
+    assert(strstr(out, "ot_status state=unavailable reason=no_instance\n") != NULL);
+}
+
+static void test_buffer_and_child_boundaries(void)
+{
+    char out[4096];
+
+    // Unknown buffer sentinels + NULL counter pointers + full child table.
+    reset_mocks();
+    m.buffers.mTotalBuffers = 0xffff;
+    m.buffers.mFreeBuffers = 0xffff;
+    m.buffers.mMaxUsedBuffers = 42;
+    m.max_children = 2;
+    m.child_present[0] = true;
+    m.child_present[1] = true;
+    m.children[0].mRxOnWhenIdle = true;
+    m.children[1].mRxOnWhenIdle = false;
+    m.ip_counters_null = true;
+    m.mle_counters_null = true;
+
+    assert(capture_lab_health(out, sizeof(out)) == 0);
+    assert_key_value_grammar(out);
+    assert(strstr(out, "ot_buffers total=unknown free=unknown used=unknown max_used=42") != NULL);
+    assert(strstr(out, "ot_children role=leader active=2 restoring=0 total=2 max=2 free=0 sleepy=1 queued_msgs=0\n") != NULL);
+    assert(strstr(out, "ot_counters ip_counters=unavailable mle_counters=unavailable\n") != NULL);
+
+    // Defensive clamp if free > total (no unsigned underflow).
+    reset_mocks();
+    m.buffers.mTotalBuffers = 10;
+    m.buffers.mFreeBuffers = 12;
+    m.max_children = 0;
+    m.role = OT_DEVICE_ROLE_DETACHED;
+    assert(capture_lab_health(out, sizeof(out)) == 0);
+    assert_key_value_grammar(out);
+    assert(strstr(out, "ot_buffers total=10 free=12 used=0 ") != NULL);
+    assert(strstr(out, "ot_children role=detached active=0 restoring=0 total=0 max=0 free=0 sleepy=0 queued_msgs=0\n") != NULL);
+}
+
+int main(void)
+{
+    test_reset_reasons();
+    test_uptime_formatting();
+    test_nominal_and_non_secret_output();
+    test_task_edge_cases();
+    test_ot_unavailable_paths();
+    test_buffer_and_child_boundaries();
+    puts("PASS  health diagnostics host tests");
+    return 0;
+}

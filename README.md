@@ -755,6 +755,12 @@ The [rollback design and bench plan](docs/ota-rollback.md) describes
 migration, recovery and the limits of early boot confirmation. This stage
 does not install updates or validate application health after startup.
 
+## Runtime diagnostics
+
+Run [`lab health`](docs/health.md) to check uptime, reset cause, heap and
+stack headroom, Thread buffers, child capacity and packet counters. If
+the OpenThread lock times out, the command still reports system metrics.
+
 ## Unattended lab startup
 
 The default remains idle. On a spare, first commission the private

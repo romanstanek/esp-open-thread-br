@@ -18,7 +18,7 @@ and [test procedure](README.md#automatic-route-test).
 | 2. Automatic IPv6 routing | Lab echo transit demonstrated. Expiry, failover and renumbering tests open | A wired host reaches a peer without a static route |
 | 3. Service discovery | Planned | Services appear, update and expire on both networks |
 | 4. Multicast and Matter | Planned | A controller commissions and controls real Thread devices |
-| 5. Recovery and endurance | Opt-in startup and NVS recovery host-tested | The same devices recover after faults and pass a sustained test |
+| 5. Recovery and endurance | Startup, NVS recovery and diagnostics host-tested | The same devices recover after faults and pass a sustained test |
 | 6. Hardware portability | In progress | Each new hardware combination repeats the acceptance tests |
 
 ## Next qualification run
@@ -149,8 +149,9 @@ Keep idle startup as the default until physical qualification.
 
 Protect the stored dataset across upgrades and restarts. Exercise cold
 power-up, delayed Ethernet, cable loss, RCP reset and interrupted UART
-communication. Track free heap, stack headroom, message buffers, child
-capacity, packet loss and reset reasons.
+communication. Capture [`lab health`](docs/health.md) before and after each
+fault to track heap, stack headroom, message buffers, child capacity and
+reset reasons. Measure end-to-end packet loss with independent probes.
 
 **Pass when** the original mesh and Matter devices recover without manual
 repair or re-pairing. Run a 48-hour mixed-traffic soak followed by a
