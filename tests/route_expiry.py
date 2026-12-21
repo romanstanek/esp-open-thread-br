@@ -34,10 +34,10 @@ def packet(hop, lifetime, vlan=False, length=2):
     return bytes(12) + tag + bytes.fromhex("86dd6000000000203aff") + addresses + ra
 
 
-def capture(records):
+def capture(records, fraction=0):
     data = struct.pack("<IHHIIII", 0xa1b2c3d4, 2, 4, 0, 0, 65535, 1)
     for sec, frame in records:
-        data += struct.pack("<IIII", sec, 0, len(frame), len(frame)) + frame
+        data += struct.pack("<IIII", sec, fraction, len(frame), len(frame)) + frame
     return tool["frames"](io.BytesIO(data))
 
 
@@ -51,6 +51,19 @@ def trial(records, end=16, gone=12, switch=None, skip=()):
 
 normal = [(1, packet(a, 4)), (2, packet(a, 10, vlan=True))]
 assert trial(normal) == 0
+try:
+    list(capture(normal, fraction=1000000))
+except ValueError as error:
+    assert "timestamp fraction" in str(error)
+else:
+    raise AssertionError("accepted out-of-range microseconds")
+# A refresh must not retroactively excuse stale samples before it arrived.
+assert trial([(1, packet(a, 1)), (7, packet(a, 5))]) == 1
+assert trial([(1, packet(a, 0)), (7, packet(a, 5))]) == 1
+# A refresh at the same timestamp as the first otherwise-stale sample wins.
+assert trial([(1, packet(a, 1)), (5, packet(a, 7))]) == 0
+# A later refresh on a different gateway cannot cover stale use of a.
+assert trial([(1, packet(a, 1)), (2, packet(b, 10)), (8, packet(a, 4))], switch=7) == 1
 assert trial(normal, gone=16) == 1
 assert trial(normal, gone=5) == 2
 assert trial(normal, end=13) == 2

@@ -60,6 +60,8 @@ def frames(stream):
         if len(record) != 16:
             raise ValueError("partial packet header")
         sec, frac, size, original = struct.unpack(endian + "4I", record)
+        if frac >= scale:
+            raise ValueError("invalid packet timestamp fraction")
         if size > 1 << 20 or size != original:
             raise ValueError("oversized or truncated capture packet")
         data = stream.read(size)
@@ -115,6 +117,22 @@ def report(samples, packets, tolerance):
         if i and not 0 < row["at"] - samples[i-1]["at"] <= 3:
             raise ValueError("route sampling gap or clock change")
     last = {}
+    stale = {}
+    pending = iter(samples)
+    sample = next(pending)
+
+    def check_before(limit):
+        # Check each sample against only the advertisements seen by then.
+        # Process all RAs at the same timestamp before judging that sample.
+        nonlocal sample
+        while sample is not None and sample["at"] < limit:
+            for gateway in sample["gateways"]:
+                if gateway in last:
+                    received, lifetime = last[gateway]
+                    if lifetime != 0xffffffff and sample["at"] > received + lifetime + tolerance:
+                        stale.setdefault(gateway, (sample["at"], received + lifetime))
+            sample = next(pending, None)
+
     previous = None
     for at, frame in packets:
         if previous is not None and at < previous:
@@ -122,7 +140,9 @@ def report(samples, packets, tolerance):
         previous = at
         if first["at"] <= at <= samples[-1]["at"]:
             for hop, lifetime in routes(frame, prefix):
+                check_before(at)
                 last[hop] = at, lifetime
+    check_before(math.inf)
     observed = {hop for row in samples for hop in row["gateways"]}
     if not last or not observed or observed - last.keys():
         raise ValueError("missing matching advertisements or baseline gateway")
@@ -141,12 +161,10 @@ def report(samples, packets, tolerance):
         elif lifetime == 0xffffffff:
             print("  Infinite route lifetime")
             status = 2
-    for hop in observed:
-        at, lifetime = last[hop]
-        if any(hop in row["gateways"] and row["at"] > at + lifetime + tolerance
-               for row in samples):
-            print(f"STALE: {hop} remained beyond its deadline and tolerance")
-            return 1
+    if stale:
+        for hop, (seen, deadline) in sorted(stale.items()):
+            print(f"STALE: {hop} at +{seen-start:.2f}s exceeded deadline +{deadline-start:.2f}s and tolerance")
+        return 1
     if status:
         return status
     deadline = max(at + lifetime for at, lifetime in last.values())

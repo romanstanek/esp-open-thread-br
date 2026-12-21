@@ -113,8 +113,9 @@ to classic Ethernet pcap first if necessary.
 python3 tools/route-expiry.py report private/routes.jsonl private/expiry.pcap
 ```
 
-The report tracks the last matching /64 Route Information option per
-link-local advertiser. The router default lifetime and on-link prefix
+The report checks each gateway sample against the most recent matching
+/64 Route Information option from that advertiser at the sample time.
+A later refresh cannot hide a stale route observed earlier in the run. The router default lifetime and on-link prefix
 lifetime do not set the OMR deadline. The report ignores default routes,
 shows next-hop changes and brackets the final disappearance between samples.
 Exit 0 means timing is consistent with expiry. Exit 1 flags a gateway
