@@ -62,6 +62,31 @@ shared resolvers, invalid addresses and state changes. It checks specific test c
 because disabled test binaries can exit successfully. The proxies
 use simulated DNS-SD callbacks. No Ethernet multicast traffic is needed.
 
+### Simulated publishing lifecycle
+
+Run `tools/test-srp.sh` in the pinned environment. The local
+[lifecycle test](../tests/srp_lifecycle.cpp) reuses the upstream simulated
+radio and clock with the actual OpenThread SRP client, server and advertising
+proxy. It observes calls to the simulated DNS-SD platform. The build adds
+a separate executable without patching the SDK. Inspect
+`build-ot-srp/lifecycle.log` or repeat `build-ot-srp/openbr-lifecycle`.
+
+1. Publish `office._srv1._udp` on port 777. Remove the instance and wait
+   for its withdrawal before adding `studio._srv1._udp` on port 778.
+2. Stop and restart the DNS-SD platform. Expect one new registration of
+   `studio`. The old name's KEY lease survives removal, so the proxy can
+   register the `office` key again without publishing that service.
+3. Advance past the requested 180-second lease with the client active.
+   A successful renewal must produce no duplicate service registration.
+4. Clear the client without sending a delete. Read the server's remaining
+   lease. Check that the service is still published 1 ms before expiry
+   and withdrawn exactly once by 1 ms after expiry. Restart the platform
+   again and verify neither instance returns.
+
+The expected totals are three service registrations and two withdrawals.
+Platform shutdown discards its records directly. This exercise does not
+send Ethernet packets or measure browser cache expiry.
+
 ## Bench procedure still to run
 
 Use a dedicated isolated lab and a spare Thread client with no existing
@@ -254,7 +279,11 @@ ready state alone does not resume Ethernet advertisements. The
 worker polls at 100 ms in manual mode. Measure heap and stack headroom
 with registered services before expanding the experiment.
 
-Verify announcements, updates, name conflicts and expiry with an
-independent Ethernet browser before claiming LAN discovery. Reverse
+Repeat the rename with an independent Ethernet browser. Record the PTR
+instance set and resolve SRV, TXT and AAAA before and after each change.
+Check for stale names and ports after cache expiry. For silent loss, stop
+the client without deregistering and record the last renewal, granted
+lease, goodbye packets and browser removal time separately. Verify name
+conflicts on the isolated link before claiming LAN discovery. Reverse
 DNS-SD discovery of LAN services remains open. See the separate
 [manual application test](application.md) for UDP and TCP transit.

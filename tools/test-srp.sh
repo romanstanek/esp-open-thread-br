@@ -25,12 +25,18 @@ fi
 echo "PASS  Lab mDNS binding host checks"
 selection=-DOPENTHREAD_CONFIG_PLATFORM_DNSSD_ALLOW_RUN_TIME_SELECTION=1
 cmake -S "$ot" -B "$build" -G Ninja -DOT_PLATFORM=simulation \
+    -DCMAKE_PROJECT_openthread_INCLUDE="$PWD/tests/srp_lifecycle.cmake" \
     -DOT_BORDER_ROUTER=ON -DOT_BORDER_ROUTING=ON -DOT_COMPILE_WARNING_AS_ERROR=OFF \
     -DOT_SERVICE=ON -DOT_SRP_SERVER=ON -DOT_SRP_CLIENT=ON -DOT_ECDSA=ON -DOT_SRP_ADV_PROXY=ON \
     -DOT_DNS_CLIENT=ON -DOT_DNSSD_SERVER=ON -DOT_DNSSD_DISCOVERY_PROXY=ON \
     -DOT_MDNS=ON -DOT_PLATFORM_DNSSD=ON \
     -DCMAKE_C_FLAGS="$selection" -DCMAKE_CXX_FLAGS="$selection"
-cmake --build "$build" --target ot-test-srp_server ot-test-srp_adv_proxy ot-test-dnssd_discovery_proxy ot-test-mdns ot-test-dns_client
+cmake --build "$build" --target openbr-lifecycle ot-test-srp_server ot-test-srp_adv_proxy ot-test-dnssd_discovery_proxy ot-test-mdns ot-test-dns_client
+if ! "$build/openbr-lifecycle" > "$build/lifecycle.log" 2>&1; then
+    tail -n 25 "$build/lifecycle.log" >&2
+    exit 1
+fi
+grep -Fx 'PASS  simulated SRP rename, reconnect, renewal and silent lease expiry' "$build/lifecycle.log"
 for suite in srp_server srp_adv_proxy dnssd_discovery_proxy mdns dns_client; do
     # Keep the failing trace across reruns, including assertions on stderr.
     # Compiled-out tests also return zero, so check the completion marker.

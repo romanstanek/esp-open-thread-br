@@ -187,7 +187,9 @@ experimental `--mdns` profile connects the SRP advertising proxy to native
 mDNS through an Ethernet-bound lwIP socket without the vendor archive.
 Host tests cover the upstream proxies with simulated DNS-SD callbacks,
 the real lwIP socket code in a host harness and the worker's response to
-loss of gateway readiness.
+loss of gateway readiness. The [publishing lifecycle simulation](docs/srp.md#simulated-publishing-lifecycle)
+checks rename, a changed port, retained keys, renewal without duplicates,
+silent lease expiry and platform restart before and after expiry.
 
 Verify registration, advertisement and withdrawal on an isolated Ethernet
 link. Add DNS-SD discovery in the reverse direction, upstream DNS
