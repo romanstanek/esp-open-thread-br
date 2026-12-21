@@ -31,10 +31,11 @@ is compiled directly, so its SRP auto-enable mode must remain off.
 
 The host suite exercises the lab controls against a fake server, then
 runs `tools/test-srp.sh` against the pinned OpenThread simulation. The
-latter builds the upstream SRP server and advertising proxy tests in
-`build-ot-srp`. It checks specific test completions as well as exit codes
-because disabled test binaries can exit successfully. The proxy suite
-uses test DNS-SD callbacks. No Ethernet multicast traffic is needed.
+latter builds the upstream SRP server, advertising proxy, DNS-SD discovery
+proxy and mDNS tests in `build-ot-srp`. Discovery cases cover timeouts,
+shared resolvers, invalid addresses and state changes. It checks specific test completions as well as exit codes
+because disabled test binaries can exit successfully. The proxies
+use simulated DNS-SD callbacks. No Ethernet multicast traffic is needed.
 
 ## Bench procedure still to run
 
