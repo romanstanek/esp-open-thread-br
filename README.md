@@ -768,9 +768,11 @@ platform. Hardware tests still need to cover task scheduling and real links.
 ## Optional Thread-local SRP server
 
 Build with `tools/build.sh --srp s3` and follow the
-[registration experiment](docs/srp.md). The server starts disabled.
+[registration experiment](docs/srp.md). The SRP server starts disabled.
 After manual publication, `lab srp on`, `lab srp status` and `lab srp off`
-control the experiment. Ethernet mDNS advertising remains open.
+control registration. This build also starts the Thread-internal DNS-SD
+responder when the Thread IPv6 interface comes up. Ethernet mDNS
+advertising remains open.
 
 ## Optional dual-slot build
 

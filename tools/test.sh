@@ -60,9 +60,10 @@ EVENTS
 # One warning per outage, even if the worker polls repeatedly.
 [[ $(grep -cFx 'Manual Ethernet address unavailable' build-host/infra.log) == 1 ]]
 cc -std=gnu11 "${sanitize[@]}" -Wall -Wextra -Werror -Wno-unused-parameter -I tests/platform -I "$ot/include" \
-    -DLAB_SRP=1 -DOPENTHREAD_CONFIG_SRP_SERVER_ENABLE=1 -DOPENTHREAD_CONFIG_BORDER_ROUTING_ENABLE=1 \
+    -DLAB_SRP=1 -DOPENTHREAD_CONFIG_DNSSD_SERVER_ENABLE=1 -DOPENTHREAD_CONFIG_SRP_SERVER_ENABLE=1 -DOPENTHREAD_CONFIG_BORDER_ROUTING_ENABLE=1 \
     "${includes[@]}" main/policy.c main/storage.c main/srp.c tests/srp.c tests/infra.c -o build-host/test-srp
 build-host/test-srp > build-host/srp.log
 grep -Fx 'srp state=running owned=1 port=53535 mode=unicast hosts=2 services=2' build-host/srp.log
+grep -Fx 'dnssd_success=15 dnssd_srp=12 dnssd_name_error=2 dnssd_failure=1' build-host/srp.log
 tools/test-routing.sh
 tools/test-srp.sh

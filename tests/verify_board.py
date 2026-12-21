@@ -374,7 +374,7 @@ class VerifyBoardTests(unittest.TestCase):
 
     def test_srp_opt_in(self):
         symbols = ("lab_srp_start", "lab_srp_stop", "lab_srp_status", "infra_srp_on",
-                   "otSrpServerSetEnabled", "otSrpServerIsAutoEnableMode", "otSrpServerGetNextHost")
+                   "otSrpServerSetEnabled", "otSrpServerIsAutoEnableMode", "otSrpServerGetNextHost", "otDnssdGetCounters")
         flags = {"LAB_SRP": "ON"}
         self.assertIn("Thread-local SRP server linked", self.assert_pass(cache_overrides=flags, extra_symbols=symbols))
         self.assert_fail("Unexpected SRP server", extra_symbols=symbols)

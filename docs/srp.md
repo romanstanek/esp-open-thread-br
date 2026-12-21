@@ -1,9 +1,16 @@
-# Thread-local service registration
+# Thread-local registration and DNS-SD queries
 
 This experiment adds the upstream Service Registration Protocol (SRP)
 server to the manual lab. It accepts registrations on Thread. A successful
 registration says nothing about visibility on Ethernet or reachability
-of the registered port. The existing ICMPv6 transit policy stays in force.
+of the registered port. Application transit stays off by default.
+
+The SRP build also enables OpenThread's DNS-SD server on the internal
+Thread interface (UDP 53). OpenThread attempts to start this responder
+when its IPv6 interface comes up, even before registration is enabled.
+`lab srp off` stops lab-owned registrations only. The responder follows
+the interface lifetime. It can resolve local SRP entries. It has no LAN
+proxy or upstream resolver. Standard and OTA builds omit both servers.
 
 ## Build and test locally
 
@@ -22,7 +29,8 @@ advertising proxy in firmware.
 
 The pinned ESP port normally enables SRP server support inside its vendor
 BR configuration. The experiment instead defines
-`OPENTHREAD_CONFIG_SRP_SERVER_ENABLE=1` for the source-built OpenThread
+`OPENTHREAD_CONFIG_SRP_SERVER_ENABLE=1` and
+`OPENTHREAD_CONFIG_DNSSD_SERVER_ENABLE=1` for the source-built OpenThread
 component and its consumers. The pinned FTD profile already supplies the
 Network Data service publisher. Its default SRP client configuration
 enables ECDSA, which the server requires. The SRP server opens
@@ -32,7 +40,7 @@ is compiled directly, so its SRP auto-enable mode must remain off.
 The host suite exercises the lab controls against a fake server, then
 runs `tools/test-srp.sh` against the pinned OpenThread simulation. The
 latter builds the upstream SRP server, advertising proxy, DNS-SD discovery
-proxy and mDNS tests in `build-ot-srp`. Discovery cases cover timeouts,
+proxy, DNS client and mDNS tests in `build-ot-srp`. Discovery cases cover timeouts,
 shared resolvers, invalid addresses and state changes. It checks specific test completions as well as exit codes
 because disabled test binaries can exit successfully. The proxies
 use simulated DNS-SD callbacks. No Ethernet multicast traffic is needed.
@@ -60,9 +68,14 @@ and a successful `lab publish` on the leader. Reverse echo is unnecessary.
    ```
 
 3. Check that the peer reports registration and that `lab srp status`
-   gains one host and service. Remove the test service on that peer with
+   gains one host and service. From a Thread DNS client, explicitly query
+   the router's Thread address on port 53 for the PTR records of
+   `_demo._udp.default.service.arpa.`. Resolve the instance SRV and TXT
+   and the target AAAA. Compare `dnssd_srp` and `dnssd_success` before and
+   after the queries. Check the result matches the peer and port 12345.
+   Remove the test service on that peer with
    `ot srp client service remove bench _demo._udp`. Check the service
-   count returns to baseline. Remove the test host with
+   count returns to baseline and repeat the uncached browse to verify removal. Remove the test host with
    `ot srp client host remove 1` and restore the previous client autostart
    setting. Check the live host count. The lab summary excludes deleted
    records retained for a key lease and prints no names, addresses or TXT.
@@ -87,4 +100,5 @@ An Ethernet advertising proxy still needs an mDNS platform binding,
 interface selection, duplicate-name handling, and cleanup on link or
 dataset changes. Verify announcements, updates and expiry with an
 independent Ethernet browser before claiming LAN discovery. Reverse
-DNS-SD discovery and application forwarding remain separate work.
+DNS-SD discovery of LAN services remains open. See the separate
+[manual application test](application.md) for UDP and TCP transit.

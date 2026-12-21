@@ -4,6 +4,16 @@
 #include <stddef.h>
 #include <openthread/srp_server.h>
 #include "srp.h"
+#include <openthread/dnssd_server.h>
+
+const otDnssdCounters *otDnssdGetCounters(otInstance *ot)
+{
+    assert(ot);
+    static const otDnssdCounters counters = {
+        .mSuccessResponse = 15, .mResolvedBySrp = 12, .mNameErrorResponse = 2, .mServerFailureResponse = 1
+    };
+    return &counters;
+}
 
 struct otSrpServerHost { bool deleted; };
 struct otSrpServerService { bool deleted; };

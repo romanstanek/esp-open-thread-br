@@ -3,6 +3,12 @@
 #include <stdio.h>
 
 #include "openthread/srp_server.h"
+#include "openthread/dnssd_server.h"
+
+#if !OPENTHREAD_CONFIG_DNSSD_SERVER_ENABLE || OPENTHREAD_CONFIG_DNSSD_SERVER_BIND_UNSPECIFIED_NETIF || \
+    OPENTHREAD_CONFIG_DNS_UPSTREAM_QUERY_ENABLE || OPENTHREAD_CONFIG_DNSSD_DISCOVERY_PROXY_ENABLE
+#error "Use Thread-internal DNS-SD only in the SRP lab"
+#endif
 
 #if !defined(OPENTHREAD_CONFIG_SRP_SERVER_ENABLE) || !OPENTHREAD_CONFIG_SRP_SERVER_ENABLE
 #error "srp.c requires OPENTHREAD_CONFIG_SRP_SERVER_ENABLE=1 (LAB_SRP=ON)"
@@ -82,4 +88,8 @@ void lab_srp_status(otInstance *ot)
            mode == OT_SRP_SERVER_ADDRESS_MODE_UNICAST ? "unicast" :
            mode == OT_SRP_SERVER_ADDRESS_MODE_ANYCAST ? "anycast" : "forced",
            hosts, services);
+    const otDnssdCounters *dns = otDnssdGetCounters(ot);
+    printf("dnssd_success=%u dnssd_srp=%u dnssd_name_error=%u dnssd_failure=%u\n",
+           (unsigned)dns->mSuccessResponse, (unsigned)dns->mResolvedBySrp,
+           (unsigned)dns->mNameErrorResponse, (unsigned)dns->mServerFailureResponse);
 }

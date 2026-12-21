@@ -60,5 +60,6 @@ target_compile_definitions(${ot_lib} PUBLIC OPENTHREAD_CONFIG_BORDER_ROUTING_ENA
 
 if(LAB_SRP)
     # All users of the OpenThread instance must agree on the core layout.
-    target_compile_definitions(${ot_lib} PUBLIC OPENTHREAD_CONFIG_SRP_SERVER_ENABLE=1)
+    target_compile_definitions(${ot_lib} PUBLIC OPENTHREAD_CONFIG_SRP_SERVER_ENABLE=1
+        OPENTHREAD_CONFIG_DNSSD_SERVER_ENABLE=1)
 endif()
