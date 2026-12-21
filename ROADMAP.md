@@ -17,7 +17,7 @@ and [test procedure](README.md#automatic-route-test).
 | 1. Ethernet-to-Thread ping | Passed on S3/H2 | A separate Thread peer replies through the router |
 | 2. Automatic IPv6 routing | Lab echo transit demonstrated. Expiry, failover and renumbering tests open | A wired host reaches a peer without a static route |
 | 3. Service discovery | Opt-in Thread SRP and DNS-SD servers, proxies simulated | Services appear, update and expire on both networks |
-| 4. Multicast and Matter | Planned | A controller commissions and controls real Thread devices |
+| 4. Multicast and Matter | Host-tested listener decisions, live forwarding and Matter open | A controller commissions and controls real Thread devices |
 | 5. Recovery and endurance | Startup, NVS recovery, OTA trial decisions and soak analysis host-tested | The same devices recover after faults and pass a sustained test |
 | 6. Hardware portability | In progress | Each new hardware combination repeats the acceptance tests |
 
@@ -159,8 +159,10 @@ remove stale records without duplicating advertisements.
 
 ## 4. Validate multicast and Matter
 
-Implement listener tracking and scoped multicast forwarding. Test joins,
-leaves and duplicate suppression before enabling Matter group traffic.
+The [host-only listener tracker](docs/multicast.md) exercises scoped
+decisions, joins, expiry, leaves and duplicate suppression. Integrate
+MLD and Thread listener updates and test actual forwarding on both links
+before enabling Matter group traffic.
 Exercise commissioning, discovery, commands and subscriptions with a real
 Matter controller, one always-on Thread device and one sleepy device.
 
