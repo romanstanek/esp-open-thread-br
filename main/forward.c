@@ -7,6 +7,7 @@
 #include <stdbool.h>
 #include "lwip/netif.h"
 #include "lwip/ip6.h"
+#include "lwip/inet_chksum.h"
 #include "lwip/sys.h"
 #ifdef ESP_PLATFORM
 #include "esp_timer.h"
@@ -23,20 +24,23 @@ static atomic_bool enabled;
 static atomic_uint disable_epoch;
 #endif
 static atomic_uint requests, replies, denied, reverse_requests, reverse_replies;
-static atomic_uint service_requests, service_replies, service_errors;
+static atomic_uint service_requests, service_replies, service_errors, service_unreachable;
 
 // Only lwIP touches these slots. The console invalidates them by changing
 // the grant epoch. Return packets never extend a wired client's window.
-enum { CLIENT_SLOTS = 8, CLIENT_MS = 30000 };
+enum { CLIENT_SLOTS = 8, CLIENT_MS = 30000, MAX_PENDING_ERRORS = 2 };
 struct client {
     uint8_t peer[16];
     uint16_t port;
+    uint8_t pending_errors;
     uint64_t since;
 };
 static struct client clients[CLIENT_SLOTS];
 static unsigned client_epoch;
 
-static bool client_allowed(const uint8_t *h, enum link from, unsigned epoch, bool deliver)
+enum client_action { UDP_REQUEST, TCP_REQUEST, SERVICE_REPLY, PORT_ERROR };
+
+static bool client_allowed(const uint8_t *peer, const uint8_t *p, unsigned epoch, enum client_action action)
 {
 #ifdef ESP_PLATFORM
     uint64_t now = (uint64_t)esp_timer_get_time() / 1000;
@@ -47,23 +51,28 @@ static bool client_allowed(const uint8_t *h, enum link from, unsigned epoch, boo
         memset(clients, 0, sizeof(clients));
         client_epoch = epoch;
     }
-    const uint8_t *peer = h + (from == THREAD ? 8 : 24);
-    const uint8_t *p = h + (from == THREAD ? 42 : 40);
     uint16_t port = (uint16_t)((p[0] << 8) | p[1]);
     struct client *slot = NULL;
+    unsigned pending = 0;
     for (size_t i = 0; i < CLIENT_SLOTS; i++) {
         struct client *c = &clients[i];
         if (!c->port || now - c->since >= CLIENT_MS) {
             slot = c;
         } else if (c->port == port && !memcmp(c->peer, peer, 16)) {
-            if (from == THREAD) return true;
+            if (action == SERVICE_REPLY) return true;
+            if (action == PORT_ERROR) {
+                if (!c->pending_errors) return false;
+                c->pending_errors--;
+                return true;
+            }
+            pending = c->pending_errors;
             slot = c;
             break;
         }
     }
-    if (from == THREAD) return false;
-    if (!deliver) return true;
-    if (!slot) return false;
+    if (action == SERVICE_REPLY || action == PORT_ERROR || !slot) return false;
+    if (action == UDP_REQUEST && pending < MAX_PENDING_ERRORS) pending++;
+    slot->pending_errors = pending;
     memcpy(slot->peer, peer, 16);
     slot->port = port;
     slot->since = now;
@@ -201,8 +210,9 @@ void lab_stats(void)
     char selected[12] = "off";
     if (service) snprintf(selected, sizeof(selected), "%s/%u", proto == SERVICE_TCP ? "tcp" : "udp",
                           (unsigned)port);
-    printf("manual_service=%s service_requests=%u service_replies=%u service_errors=%u\n", selected,
-           atomic_load(&service_requests), atomic_load(&service_replies), atomic_load(&service_errors));
+    printf("manual_service=%s service_requests=%u service_replies=%u service_errors=%u service_unreachable=%u\n", selected,
+           atomic_load(&service_requests), atomic_load(&service_replies), atomic_load(&service_errors),
+           atomic_load(&service_unreachable));
     struct lab_hold_stats h = lab_hold_stats();
     printf("election promotions=%u enqueued=%u reinjected=%u expired=%u cancelled=%u "
            "full=%u no_memory=%u max_wait_ms=%u\n", lab_hold_token(), h.enqueued, h.reinjected,
@@ -312,6 +322,38 @@ void lab_pair_control(void *arg)
                      lab_pair_arm(pair->session, pair->host, pair->peer);
 }
 
+// Only the selected UDP endpoint may report a closed port. The quote may
+// stop after the UDP header, but cannot describe a packet above the mesh MTU.
+static bool port_unreachable(struct pbuf *p, const uint8_t h[48], unsigned session)
+{
+    unsigned epoch = lab_service_epoch();
+    unsigned len = ((unsigned)h[4] << 8) | h[5];
+    uint8_t q[48];
+    // ip6_chksum_pseudo sums the entire chain, so reject trailing bytes.
+    if (h[0] >> 4 != 6 || h[7] <= 1 || h[41] != 4 || len < 56 || len > 1240 ||
+        p->tot_len != 40 + len || p->len < 40 || !ready(mesh) || !ready(lan) ||
+        (lan->mtu && 40 + len > lan->mtu) ||
+        local_destination(mesh, h + 8) || local_destination(lan, h + 24) ||
+        pbuf_copy_partial(p, q, sizeof(q), 48) != sizeof(q)) return false;
+
+    unsigned original = 40u + ((unsigned)q[4] << 8) + q[5];
+    if (q[6] != SERVICE_UDP || !q[7] || original > 1280 || original < len - 8 ||
+        memcmp(q + 8, h + 24, 16) || memcmp(q + 24, h + 8, 16) ||
+        service_route(ETHERNET, q, original, mesh->mtu) != THREAD) return false;
+
+    // Borrow the chain without moving the original IPv6 header.
+    struct pbuf view = *p;
+    view.payload = (uint8_t *)view.payload + 40;
+    view.len -= 40;
+    view.tot_len -= 40;
+    ip6_addr_t src = {0}, dst = {0};
+    memcpy(src.addr, h + 8, 16);
+    memcpy(dst.addr, h + 24, 16);
+    return ip6_chksum_pseudo(&view, 58, len, &src, &dst) == 0 &&
+           client_allowed(q + 24, q + 40, epoch, PORT_ERROR) &&
+           epoch == lab_service_epoch() && session == lab_generation();
+}
+
 int lwip_hook_ip6_input(struct pbuf *p, struct netif *in)
 {
     uint8_t header[48];
@@ -332,6 +374,11 @@ int lwip_hook_ip6_input(struct pbuf *p, struct netif *in)
     // The Ethernet event task can advance the generation during ingress.
     unsigned session = lab_generation();
     enum link from = in == lan ? ETHERNET : in == mesh ? THREAD : OTHER;
+    if (from == THREAD && header[6] == 58 && header[40] == 1) {
+        if (!port_unreachable(p, header, session)) goto drop;
+        atomic_fetch_add(&service_unreachable, 1);
+        return 0;
+    }
     // Only ICMPv6 echo uses the election queue. Ports overlap the type byte.
     bool service = header[6] != 58;
     unsigned epoch = service ? lab_service_epoch() : 0;
@@ -390,8 +437,13 @@ int lwip_hook_ip6_input(struct pbuf *p, struct netif *in)
         // lwIP returns Time Exceeded or Packet Too Big before output.
         unsigned length = 40u + ((unsigned)header[4] << 8) + header[5];
         bool deliver = header[7] > 1 && (!out->mtu || length <= out->mtu);
-        if (!client_allowed(header, from, epoch, deliver) || epoch != lab_service_epoch() ||
-            session != lab_generation()) goto drop;
+        if (from == THREAD) {
+            if (!client_allowed(header + 8, header + 42, epoch, SERVICE_REPLY)) goto drop;
+        } else if (deliver) {
+            enum client_action action = header[6] == SERVICE_UDP ? UDP_REQUEST : TCP_REQUEST;
+            if (!client_allowed(header + 24, header + 40, epoch, action)) goto drop;
+        }
+        if (epoch != lab_service_epoch() || session != lab_generation()) goto drop;
         if (deliver) atomic_fetch_add(to == THREAD ? &service_requests : &service_replies, 1);
         else atomic_fetch_add(&service_errors, 1);
     } else if (reverse) {

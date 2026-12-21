@@ -128,16 +128,19 @@ class VerifyBoardTests(unittest.TestCase):
             "PARTITION_TABLE_OFFSET": "0x8000", "PARTITION_TABLE_MD5": "1", "PARTITION_TABLE_CUSTOM": "1",
         }
         if ota:
-            part.update(BOOTLOADER_APP_ROLLBACK="1", BOOTLOADER_APP_ROLLBACK_CONFIRM_BY_APP="1")
+            part.update(BOOTLOADER_WDT_ENABLE="1", BOOTLOADER_WDT_TIME_MS="9000",
+                        BOOTLOADER_APP_ROLLBACK="1", BOOTLOADER_APP_ROLLBACK_CONFIRM_BY_APP="1")
 
         chip = 5 if target == '"esp32c3"' else 9
         part.update(IDF_TARGET=target, IDF_FIRMWARE_CHIP_ID=hex(chip), ESPTOOLPY_FLASHSIZE=f'"{flash_size}"')
         flags = {**BASE_REQUIRED_FLAGS, "IDF_TARGET": target, **profile_flags,
                  "SOC_GPIO_PIN_COUNT": GPIO_COUNT.get(target, "49"), **part}
         if ota:
-            flags.update(ESP_TASK_WDT_EN="1", ESP_TASK_WDT_INIT="1", ESP_TASK_WDT_PANIC="1",
+            flags.update(ESP_INT_WDT="1", ESP_INT_WDT_TIMEOUT_MS="300", ESP_TASK_WDT_TIMEOUT_S="5",
+                         ESP_SYSTEM_PANIC_REBOOT_DELAY_SECONDS="0", ESP_TASK_WDT_EN="1", ESP_TASK_WDT_INIT="1", ESP_TASK_WDT_PANIC="1",
                          ESP_TASK_WDT_CHECK_IDLE_TASK_CPU0="1", ESP_SYSTEM_PANIC_PRINT_REBOOT="1")
             if target == '"esp32s3"':
+                flags["ESP_INT_WDT_CHECK_CPU1"] = "1"
                 flags["ESP_TASK_WDT_CHECK_IDLE_TASK_CPU1"] = "1"
         if flag_overrides:
             flags.update(flag_overrides)
@@ -418,6 +421,19 @@ class VerifyBoardTests(unittest.TestCase):
         self.assert_fail("ota layout mismatch", ota=True, table_blob=build_table(LAYOUTS["factory"]))
         self.assert_fail("Unexpected eFuse anti-rollback in bootloader",
                          boot_flag_overrides={"BOOTLOADER_APP_ANTI_ROLLBACK": "1"})
+
+    def test_ota_watchdog_regressions(self):
+        self.assert_pass(board="c3", ota=True)
+        for key in ("ESP_INT_WDT", "ESP_INT_WDT_CHECK_CPU1", "ESP_TASK_WDT_TIMEOUT_S",
+                    "ESP_INT_WDT_TIMEOUT_MS", "ESP_SYSTEM_PANIC_REBOOT_DELAY_SECONDS"):
+            self.assert_fail(f"OTA recovery requires {key}", ota=True, drop_flags=(key,))
+        for key, value in (("ESP_TASK_WDT_TIMEOUT_S", "120"), ("ESP_INT_WDT_TIMEOUT_MS", "0"),
+                           ("ESP_SYSTEM_PANIC_REBOOT_DELAY_SECONDS", "30")):
+            self.assert_fail(f"OTA recovery requires {key}", ota=True, flag_overrides={key: value})
+        for component, option in (("application", "flag_overrides"), ("bootloader", "boot_flag_overrides")):
+            for key, value in (("BOOTLOADER_WDT_TIME_MS", "0"), ("BOOTLOADER_WDT_ENABLE", "0"),
+                               ("BOOTLOADER_WDT_DISABLE_IN_USER_CODE", "1")):
+                self.assert_fail(f"Unexpected {component} boot watchdog", ota=True, **{option: {key: value}})
 
     def test_malformed_profiles_and_settings(self):
         self.assert_fail("Missing or unknown LAB_BOARD", cache_overrides={"LAB_BOARD": "ghost-board"})

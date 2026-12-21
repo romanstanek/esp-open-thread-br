@@ -71,8 +71,13 @@ and the application leaves it untouched.
 The checkpoint requires both NVS partitions, network interfaces, OpenThread
 startup and callback registration, a nonempty Spinel version from the RCP
 handshake, and a started console. If a saved profile starts Thread, its
-restore task must also be created. An absent or mismatched profile can
-still boot idle. Ethernet carrier, attachment, neighbors and forwarding
+restore task must also be created. A missing profile, an uncommissioned
+device or a different dataset permits an idle boot. A malformed or
+unreadable saved profile, failure to compute the dataset fingerprint,
+failure to acquire the startup lock, or failure to start IPv6 or Thread
+fails the local checkpoint. The saved profile remains available for
+diagnosis or a return to the previous firmware. Ethernet carrier,
+attachment, neighbors and forwarding
 are deliberately outside this check. Routing workers start on demand.
 A cached version cannot establish continued radio responsiveness.
 
@@ -95,6 +100,14 @@ OTA builds also enable panic and reboot if CPU starvation prevents a
 monitored idle task from running for the watchdog timeout. This watchdog
 remains active after confirmation. A later reboot of a valid image does
 not trigger rollback.
+
+The verifier checks the existing lab watchdog settings in the generated
+headers. Both bootloader and application must agree on a 9-second boot
+watchdog with the normal SDK handoff. The application requires a
+300 ms interrupt watchdog, a 5-second task watchdog monitoring each
+active CPU's idle task and no extra panic reboot delay. These settings
+are separate from the 120-second trial deadline. Header checks cannot
+demonstrate a physical watchdog reset or successful bootloader fallback.
 
 Without a fallback there is no deadline restart. Healthy pending images
 can still confirm. Failed checks leave the image unconfirmed for diagnosis.

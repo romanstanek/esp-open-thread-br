@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "thread_listeners.h"
+#include "mcast_fixture.h"
 
 static void parse_ip6(uint8_t out[16], const char *text)
 {
@@ -513,7 +514,7 @@ static void test_forwarding_stays_disabled(void)
     pkt[41] = 1;
     pkt[43] = 2;
     pkt[45] = 8;
-    pkt[46] = 0xab; // non-zero UDP checksum placeholder
+    set_udp_checksum(pkt, 8);
     assert(add(&f, g, 0, 0) == THREAD_LISTENERS_OK);
     mcast_set_enabled(&f.t, true);
     assert(mcast_decide(&f.t, MCAST_LINK_ETHERNET, pkt, sizeof(pkt), 0).reason == MCAST_ALLOW);

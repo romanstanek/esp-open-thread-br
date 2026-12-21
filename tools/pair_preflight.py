@@ -1,0 +1,97 @@
+#!/usr/bin/env python3
+"""Check saved pre-fault lab status and lab boot records against a trusted qualification."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import re
+
+from verify import parse_uart_status
+from qualify import BOARDS, PROFILES, ROOT, command_logs, sha256_hex
+
+
+def configuration(board, profile, row, root):
+    directory = f"build-{board}" if profile == "factory" else f"build-{profile}-{board}"
+    data = (root / directory / "sdkconfig").read_bytes()
+    if hashlib.sha256(data).hexdigest() != row["sdkconfig_sha256"]:
+        raise ValueError("local sdkconfig differs from qualification")
+    return dict(re.findall(r"^CONFIG_(\w+)=(.+)$", data.decode(), re.M))
+
+
+def capture(path, flags, elf):
+    # Only accept one pre-fault snapshot. A boot preference is not the current mode.
+    stage = 0
+    for line in path.read_text().splitlines():
+        line = line.strip()
+        if "app_elf_sha256=" in line:
+            if stage != 0 or line != "app_elf_sha256=" + elf:
+                raise ValueError("unexpected firmware identity")
+            stage = 1
+        elif "host=" in line:
+            if stage != 1:
+                raise ValueError("unexpected host record")
+            role, channel, radio = parse_uart_status(line, flags)
+            if role not in ("router", "leader") or not 11 <= channel <= 26:
+                raise ValueError("expected attached router or leader on a Thread channel")
+            if not radio or radio.lower() in ("unknown", "none", "n/a") or not radio.isprintable() or len(radio.encode()) >= 127:
+                raise ValueError("missing or possibly truncated radio version")
+            stage = 2
+        elif "Next boot:" in line:
+            if stage != 2:
+                raise ValueError("unexpected boot record")
+            auto = re.fullmatch(r"Next boot: automatic, OMR=(custom|auto) RIO=(low|med|high|auto) "
+                                r"\(requires matching dataset\)", line)
+            if not auto and line != "Next boot: idle":
+                raise ValueError("invalid boot record")
+            boot = dict(mode="automatic", omr=auto[1], rio=auto[2]) if auto else dict(mode="idle")
+            stage = 3
+        elif "Next boot setting updated." in line or "Boot profile error:" in line:
+            raise ValueError("boot preference changed or unreadable")
+    if stage != 3:
+        raise ValueError("need one lab status followed by lab boot")
+    return dict(role=role, channel=channel, next_boot=boot, app_elf_sha256=elf,
+                radio_version_sha256=hashlib.sha256(radio.encode()).hexdigest())
+
+
+def check(directory, profile, captures, root=ROOT):
+    report = json.loads((directory / "report.json").read_text())
+    checkout = report["checkout"]
+    if checkout["dirty"] is not False or not re.fullmatch("[0-9a-f]{40}", checkout["commit"]):
+        raise ValueError("clean qualification required")
+    if report["logs"] != command_logs(directory):
+        raise ValueError("qualification logs changed")
+    if len(captures) != 2 or not captures.keys() <= set(BOARDS) or profile not in PROFILES:
+        raise ValueError("select two distinct UART boards and one profile")
+    routers = {}
+    for board, path in captures.items():
+        rows = [r for r in report["builds"] if r["profile"] == profile and r["board"] == board]
+        if len(rows) != 1 or rows[0]["layout"] != ("ota" if profile == "ota" else "factory"):
+            raise ValueError("missing or ambiguous build record")
+        elf = rows[0]["app_elf_sha256"]
+        if not sha256_hex(elf) or sum(r["app_elf_sha256"] == elf for r in report["builds"]) != 1:
+            raise ValueError("invalid or ambiguous firmware identity")
+        log = directory / f"{profile}-{board}.log"
+        with log.open(errors="replace") as lines:
+            identities = [line.strip() for line in lines if line.startswith("board=")]
+        if identities != [f"board={board} app_elf_sha256={elf}"]:
+            raise ValueError("build log and qualification identity disagree")
+        flags = configuration(board, profile, rows[0], root)
+        routers[board] = capture(path, flags, elf)
+    a, b = routers.values()
+    if a["channel"] != b["channel"] or a["role"] == b["role"] == "leader":
+        raise ValueError("inconsistent pre-fault channel or two leaders")
+    return dict(commit=checkout["commit"], profile=profile, routers=routers)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("directory", type=Path)
+    parser.add_argument("--profile", choices=PROFILES, required=True)
+    for board in BOARDS:
+        parser.add_argument("--" + board, type=Path)
+    args = parser.parse_args()
+    try:
+        result = check(args.directory, args.profile, {b: getattr(args, b) for b in BOARDS if getattr(args, b)})
+    except (KeyError, TypeError, ValueError, OSError):
+        parser.error("check the qualification, matching sdkconfigs and two raw status/boot captures")
+    print(json.dumps(result, sort_keys=True, indent=2))

@@ -21,14 +21,15 @@ check as `lab reverse on`. Ports 1 to 65535 are accepted. A new `lab service`
 command replaces the previous selection. Example `lab stats` output follows.
 
 ```
-manual_service=udp/5683 service_requests=N service_replies=M service_errors=E
+manual_service=udp/5683 service_requests=N service_replies=M service_errors=E service_unreachable=U
 ```
 
 `service_requests` counts admitted wired-to-Thread packets.
 `service_replies` counts admitted Thread-to-wired packets. The `service_errors`
 counter tracks packets handed to lwIP for hop-limit or MTU rejection.
 Actual error delivery depends on source selection and output success.
-All three counters are cumulative since boot. `manual_service=off` disables application
+`service_unreachable` counts admitted UDP Port Unreachable messages from Thread.
+All four counters are cumulative since boot. `manual_service=off` disables application
 traffic. Echo policy is independent. `lab service off` works at any time, even while boot restore
 is pending.
 
@@ -88,6 +89,25 @@ A UDP source port from 32768 through 33023 shares its first byte with the echo
 request type, so the hook checks the next header first. During election
 these packets are forwarded or dropped immediately.
 
+## Closed UDP ports
+
+With an active UDP grant, a Thread peer may return ICMPv6 Destination
+Unreachable, Port Unreachable (type 1, code 4) to the wired client. The
+router verifies the ICMPv6 checksum and requires a hop limit above one
+and a packet that fits both the Ethernet MTU and the 1,280-byte limit.
+The quoted request must include the complete IPv6 and UDP headers and
+a nonzero hop limit. Its addresses must reverse the outer
+addresses, and its ports must match the service and a live client entry.
+The quote may omit UDP data. The router matches the flow without tracking
+individual datagrams.
+
+Each admitted wired UDP request allows one Port Unreachable response.
+Each peer and client port pair can accumulate at most two unused responses.
+A burst of three requests followed by three errors therefore passes only
+the first two errors. Invalid errors consume no allowance. Ordinary UDP
+replies remain independent. Errors never create or refresh client entries,
+and unused allowances expire with the entry.
+
 ## Tests
 
 `tests/policy.c` covers the default denial, invalid grants,
@@ -96,8 +116,11 @@ connections, header and length validation, address scope, invalidation,
 link loss, stale sessions and refusal in automatic mode.
 `tests/transit.c` runs UDP and TCP through the real lwIP input and
 forwarding path. It checks the hop limit and the exact forwarded bytes, and
-rejects router-owned peers. It also checks the election queue, link loss
-and `lab_disable()`.
+rejects router-owned peers. Tests verify generated ICMPv6 checksums and
+quoted endpoints, then confirm that rejected requests leave no reply
+window. Split-buffer tests cover complete and truncated quotes, incorrect
+checksums, endpoint substitution, expiry and regrant. The suite also
+checks the election queue, link loss and `lab_disable()`.
 
 ## Limitations
 
@@ -105,8 +128,8 @@ and `lab_disable()`.
   the Thread side. A service on the wired host cannot be reached from
   Thread.
 - The router generates Time Exceeded and Packet Too Big itself. ICMPv6
-  errors from peers, such as Destination Unreachable, are not forwarded
-  for these flows. UDP port unreachable signals do not cross the router.
+  errors from other routers and all peer errors except the UDP case above
+  are dropped.
   Thread-to-wired packets over 1,280 bytes are dropped without an error.
 - Endpoints remain responsible for transport checksum validation. lwIP forwards the bytes as
   received.

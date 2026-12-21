@@ -126,36 +126,11 @@ uint64_t mld_listener_id(const uint8_t src[16])
 
 #undef SIPROUND
 
-static uint32_t sum_be16_words(const uint8_t *buf, size_t len)
-{
-    uint32_t sum = 0;
-    size_t i = 0;
-    for (; i + 1u < len; i += 2u) {
-        sum += read_be16(buf + i);
-    }
-    if (i < len) {
-        sum += (uint32_t)buf[i] << 8;
-    }
-    return sum;
-}
-
 uint16_t mld_icmpv6_checksum(const uint8_t src[16], const uint8_t dst[16],
                              const uint8_t *icmp, size_t icmp_len)
 {
-    if (!src || !dst || (!icmp && icmp_len > 0)) return 0xffffu;
-    uint32_t sum = 0;
-    sum += sum_be16_words(src, 16u);
-    sum += sum_be16_words(dst, 16u);
-    uint32_t ulen = (uint32_t)icmp_len;
-    sum += (ulen >> 16) & 0xffffu;
-    sum += ulen & 0xffffu;
-    sum += IP6_NH_ICMPV6;
-    sum += sum_be16_words(icmp, icmp_len);
-
-    while (sum >> 16) {
-        sum = (sum & 0xffffu) + (sum >> 16);
-    }
-    return (uint16_t)(~sum & 0xffffu);
+    if (!src || !dst || (!icmp && icmp_len) || icmp_len > UINT16_MAX) return 0xffffu;
+    return mcast_ipv6_checksum(src, dst, IP6_NH_ICMPV6, icmp, (uint16_t)icmp_len);
 }
 
 struct mld_config mld_config_default(void)

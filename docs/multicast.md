@@ -235,8 +235,12 @@ RFC 4291, RFC 3306, RFC 3956, and Thread border-router scope boundaries:
   length `<= 1280` bytes (trailing Ethernet padding is tolerated), and
   `hop_limit > 1`.
 - **Protocol filter**: allows UDP (`17`) with `payload_len >= 8`, matching UDP
-  length, non-zero destination port, and non-zero RFC 8200 checksum, plus
+  length, non-zero destination port and a non-zero checksum, plus
   optional ICMPv6 Echo Request (`58`, type `128`, code `0`, enabled by default).
+  Both protocols require a valid IPv6 pseudo-header checksum. The tracker
+  checks exactly the declared payload, excluding link padding. A bad
+  checksum increments `denied_protocol` before the listener lookup or
+  duplicate cache insertion. Corrupt packets cannot evict valid entries.
   Extension headers, fragments (`44`), TCP (`6`), No Next Header (`59`),
   ICMPv6 errors, Echo Replies, MLD, and Neighbor Discovery are denied.
 - **Egress listener check**: a packet arriving on `ingress` may only forward to
@@ -266,7 +270,7 @@ RFC 4291, RFC 3306, RFC 3956, and Thread border-router scope boundaries:
 
 - **Passive observation only**. The hook does not transmit MLD
   Group-Specific Queries, decrement Hop Limit,
-  transmit forwarded frames, verify L4 UDP checksums, or update Ethernet
+  transmit forwarded frames or update Ethernet
   multicast MAC filters (W5500 multicast filter / promiscuous multicast).
 - **No internal locking**: callers must serialize access to both `struct
   mcast_tracker` and `struct mld_snooper` (for example, owning both on the lwIP

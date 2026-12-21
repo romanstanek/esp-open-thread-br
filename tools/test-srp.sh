@@ -24,7 +24,9 @@ if cc -std=gnu11 -fsyntax-only -I "$ot/include" -I main -DOPENTHREAD_CONFIG_MULT
 fi
 echo "PASS  Lab mDNS binding host checks"
 selection=-DOPENTHREAD_CONFIG_PLATFORM_DNSSD_ALLOW_RUN_TIME_SELECTION=1
-cmake -S "$ot" -B "$build" -G Ninja -DOT_PLATFORM=simulation \
+# INFO logs put the SRP client's actual tx jitter draws in the saved traces.
+# Logging draws no random numbers and simulated time does not depend on it.
+cmake -S "$ot" -B "$build" -G Ninja -DOT_PLATFORM=simulation -DOT_LOG_LEVEL=INFO \
     -DCMAKE_PROJECT_openthread_INCLUDE="$PWD/tests/srp_lifecycle.cmake" \
     -DOT_BORDER_ROUTER=ON -DOT_BORDER_ROUTING=ON -DOT_COMPILE_WARNING_AS_ERROR=OFF \
     -DOT_SERVICE=ON -DOT_SRP_SERVER=ON -DOT_SRP_CLIENT=ON -DOT_ECDSA=ON -DOT_SRP_ADV_PROXY=ON \

@@ -1,6 +1,6 @@
 """Offline gateway and survivor-counter correlation, no network or hardware."""
 from decimal import Decimal
-from itertools import permutations
+from itertools import permutations, product
 from pathlib import Path
 import runpy
 import subprocess
@@ -52,6 +52,17 @@ for a, b in permutations("swp", 2):
     assert together["reset_to_gateway_min_s"] == together["reset_to_reply_min_s"] == 0
     assert together["gateway_to_request_min_s"] == together["request_to_reply_min_s"] == 0
     assert together["gateway_to_request_max_s"] == together["request_to_reply_max_s"] == Decimal("1.2")
+    # A simultaneous switch and reply needs confirmation if more polls
+    # follow. A later return is fine once confirmed, but no third router is.
+    for tail in product("swp-x", repeat=3):
+        valid = tail[0] == b and set(tail) <= {a, b}
+        polls = [sample(t, gw, 41, 31) for t, gw in enumerate(tail, 33)]
+        try:
+            result = analyze([*baseline, sample(32, b, 41, 31), *polls])
+        except ValueError:
+            assert not valid, (a, b, tail)
+        else:
+            assert valid and result == together, (a, b, tail)
     # Dense polling: switch seen with no request yet, reply three probes after the first request.
     tight = analyze(dense(a, b, tail=["64 packets transmitted, 60 packets received"]))
     assert tight == dict(direction=f"{a}->{b}", reset_to_gateway_s=Decimal("23.41"),
@@ -101,6 +112,45 @@ for bad in ([], rows[1:], rows[:-2], rows + ["reset 99"], rows[:1] + rows[2:],
     else:
         raise AssertionError(bad)
 
+# A trailer is not a second observation. One concluding sample may stand alone.
+alone = analyze([*baseline, sample(32, b, 41, 31), "EVENT 33 takeover"])
+assert alone["direction"] == f"{a}->{b}" and alone["request_to_reply_s"] == 0
+# The next poll can confirm it without moving the first-reply bounds or the gap.
+confirmed = analyze([*baseline, sample(32, b, 41, 31), sample(33, b, 42, 32)])
+assert confirmed["request_to_reply_s"] == alone["request_to_reply_s"] == 0
+assert confirmed == alone
+# Confirmation on the first post-reply poll closes the ambiguity window.
+assert analyze([*baseline, sample(32, b, 41, 31), "EVENT 32.5 takeover",
+                sample(33, b, 42, 32), sample(90, a, 43, 33)]) == alone
+# Once the new gateway was sampled before the reply, a later return is another phase.
+held = [sample("29.0", a, 40, 30), "reset 30.8", sample(31, a, 40, 30), sample(32, b, 40, 30),
+        sample(33, b, 41, 30), sample(34, b, 42, 31), sample(40, a, 43, 32)]
+assert analyze(held)["direction"] == f"{a}->{b}" and analyze(held)["requests_before_reply_sample"] == 1
+# A later leader line is the election experiment; it must not widen the handoff gap.
+third = ({"s", "w", "p"} - {a, b}).pop()
+continued = analyze(rows[:-1] + [sample("90.0", b, 46, 32, 4).replace("router", "leader"),
+                                  "election_event at_ms=3070 event=promotion"])
+assert continued["max_sample_gap_s"] == sparse["max_sample_gap_s"] == Decimal("22.5")
+assert continued["reset_to_reply_min_s"] == sparse["reset_to_reply_min_s"]
+for contradicted, text in (
+        ([*baseline, sample(32, b, 41, 31), sample(33, a, 41, 31)], "single-sample"),
+        ([*baseline, sample(32, b, 41, 31), sample(33, third, 41, 31)], "third gateway"),
+        (rows[:-1] + [sample("90.0", "-", 46, 32, 4)], "known gateway"),
+        (rows[:-1] + [sample("90.0", b, 44, 31, 4)], "counter reset"),
+        (rows[:-1] + [sample("90.0", b, 45, 36, 4)], "unmatched replies"),
+        (rows + [sample(90, "x", 46, 32, 4)], "ambiguous sample"),
+        (rows + [sample(90, "sp", 46, 32, 4)], "ambiguous sample"),
+        (rows + [sample("bad-time", b, 46, 32, 4)], "ambiguous sample"),
+        (rows + ["reset invalid"], "ambiguous sample"),
+        (rows + [sample(90, b, 46, 32, 4).replace(" ", "\t")], "ambiguous sample"),
+        (rows[:-1] + [f"90.0 {b} router 1 requests=46 replies=32"], "ambiguous sample")):
+    try:
+        analyze(contradicted)
+    except ValueError as error:
+        assert text in str(error)
+    else:
+        raise AssertionError(contradicted)
+
 # The original invocation and leading fields still work; one long line is refused.
 with tempfile.TemporaryDirectory() as folder:
     logs = []
@@ -121,5 +171,10 @@ with tempfile.TemporaryDirectory() as folder:
     logs[0].write_text("\n".join(ambiguous) + "\n")
     failed = subprocess.run([sys.executable, str(TOOL), logs[0]], capture_output=True, text=True)
     assert failed.returncode == 2 and "trial 1: ambiguous third gateway" in failed.stderr
+    flicker = "\n".join((sample("29.0", "s", 0, 0, 0), "reset 30.8", sample(32, "w", 1, 1, 0),
+                         sample(33, "s", 1, 1, 0))) + "\n"
+    logs[0].write_text(flicker)
+    failed = subprocess.run([sys.executable, str(TOOL), logs[0]], capture_output=True, text=True)
+    assert failed.returncode == 2 and "trial 1: ambiguous single-sample gateway change" in failed.stderr
 print("PASS  handoff timing and observation bounds across s, w and p, simultaneous observations, "
-      "third gateways, stale, oversized and incomplete survivor logs")
+      "third gateways, stale, oversized and incomplete survivor logs, contradicted replies")

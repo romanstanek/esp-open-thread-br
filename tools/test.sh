@@ -38,6 +38,9 @@ cc -std=gnu11 "${includes[@]}" build-host/{listeners,mld,forward,nd,policy,trans
     "$core"/ipv6/{ip6,ip6_addr,nd6,icmp6,mld6}.c -o build-host/transit
 build-host/transit | tee build-host/transit.log
 grep -Fxq 'manual_reverse_echo=0 reverse_requests=1 reverse_replies=1' build-host/transit.log
+# lwIP also drops expired ICMP errors. Verify only the seven valid replies
+# passed the hook, even when a later drop would hide an incorrect admission.
+grep -Eq '^manual_service=.* service_unreachable=7$' build-host/transit.log
 # Validate the parser against the actual firmware format and a drained FIFO.
 python3 tools/election-delta.py build-host/transit.log | tee build-host/election.log
 grep -Fq 'balanced with enqueued +' build-host/election.log
@@ -50,6 +53,7 @@ python3 tests/expiry_replay.py
 python3 tests/ota_layout.py
 python3 tests/ota_preflight.py build-host/test-trial
 python3 tests/verify_board.py
+python3 tests/pair_preflight.py
 python3 tests/p4_transport.py
 python3 tests/qualify.py
 bash tests/lab-env.sh

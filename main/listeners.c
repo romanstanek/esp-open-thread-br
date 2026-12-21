@@ -603,8 +603,41 @@ static bool dedup_check_and_insert(struct mcast_tracker *t, const uint8_t src[16
     return false;
 }
 
-static bool protocol_allowed(const struct mcast_config *cfg, uint8_t next_header,
-                             const uint8_t *payload, uint16_t payload_len)
+static uint32_t sum_be16_words(const uint8_t *buf, size_t len)
+{
+    uint32_t sum = 0;
+    size_t i = 0;
+    for (; i + 1u < len; i += 2u) {
+        sum += ((uint32_t)buf[i] << 8) | buf[i + 1u];
+    }
+    if (i < len) {
+        sum += (uint32_t)buf[i] << 8;
+    }
+    return sum;
+}
+
+// RFC 8200 Section 8.1 / RFC 4443 Section 2.3 one's-complement checksum over
+// the IPv6 pseudo-header and upper-layer payload (excluding link padding).
+uint16_t mcast_ipv6_checksum(const uint8_t src[16], const uint8_t dst[16],
+                             uint8_t next_header, const uint8_t *payload, uint16_t payload_len)
+{
+    uint32_t sum = 0;
+    sum += sum_be16_words(src, 16u);
+    sum += sum_be16_words(dst, 16u);
+    sum += (uint32_t)payload_len;
+    sum += (uint32_t)next_header;
+    sum += sum_be16_words(payload, payload_len);
+
+    while (sum >> 16) {
+        sum = (sum & 0xffffu) + (sum >> 16);
+    }
+    return (uint16_t)(~sum & 0xffffu);
+}
+
+static bool protocol_allowed(const struct mcast_config *cfg,
+                             const uint8_t src[16], const uint8_t dst[16],
+                             uint8_t next_header, const uint8_t *payload,
+                             uint16_t payload_len)
 {
     // Exclude extension headers (0, 43, 44, 50, 51, 60, ...), TCP (6), No Next Header (59),
     // and link-control ICMPv6 (MLD, ND, errors).
@@ -613,13 +646,16 @@ static bool protocol_allowed(const struct mcast_config *cfg, uint8_t next_header
         uint16_t dst_port = (uint16_t)(((uint16_t)payload[2] << 8) | payload[3]);
         uint16_t udp_len = (uint16_t)(((uint16_t)payload[4] << 8) | payload[5]);
         uint16_t udp_cksum = (uint16_t)(((uint16_t)payload[6] << 8) | payload[7]);
-        // RFC 8200 Section 8.1 forbids zero IPv6 UDP checksums.
-        return dst_port != 0 && udp_len == payload_len && udp_cksum != 0;
+        // RFC 8200 Section 8.1 forbids zero IPv6 UDP checksums and requires
+        // pseudo-header checksum verification.
+        if (dst_port == 0u || udp_len != payload_len || udp_cksum == 0u) return false;
+        return mcast_ipv6_checksum(src, dst, next_header, payload, payload_len) == 0u;
     }
     if (next_header == 58u) { // ICMPv6
         if (!cfg->allow_icmp_echo || payload_len < 8u) return false;
         // Echo Request (128, code 0) only; Echo Replies are unicast, MLD/ND stay link-local.
-        return payload[0] == 128u && payload[1] == 0u;
+        if (payload[0] != 128u || payload[1] != 0u) return false;
+        return mcast_ipv6_checksum(src, dst, next_header, payload, payload_len) == 0u;
     }
     return false;
 }
@@ -696,7 +732,7 @@ struct mcast_decision mcast_decide(struct mcast_tracker *t, enum mcast_link ingr
 
     uint8_t next_header = pkt[6];
     const uint8_t *payload = pkt + 40;
-    if (!protocol_allowed(&t->cfg, next_header, payload, payload_len)) {
+    if (!protocol_allowed(&t->cfg, src, dst, next_header, payload, payload_len)) {
         t->stats.denied_protocol++;
         out.reason = MCAST_DENY_BAD_PROTOCOL;
         return out;

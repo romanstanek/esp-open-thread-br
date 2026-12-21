@@ -197,6 +197,66 @@ static void build_port(uint8_t out[48], uint8_t proto, const char *src, const ch
     }
 }
 
+static void set_service_length(uint8_t pkt[48], unsigned length)
+{
+    unsigned payload = length - 40u;
+    pkt[4] = (uint8_t)(payload >> 8);
+    pkt[5] = (uint8_t)payload;
+    if (pkt[6] == SERVICE_UDP) {
+        pkt[44] = pkt[4];
+        pkt[45] = pkt[5];
+    }
+}
+
+static void check_service_mtu(const uint8_t req[48], const uint8_t rep[48])
+{
+    uint8_t pkt[48];
+
+    // Policy admits 1280 bytes in both directions for each tested mesh MTU.
+    memcpy(pkt, req, 48);
+    set_service_length(pkt, 1280);
+    assert(service_route(ETHERNET, pkt, 1280, 1280) == THREAD);
+    assert(service_route(ETHERNET, pkt, 1280, 0) == THREAD);
+    assert(service_route(ETHERNET, pkt, 1280, 1500) == THREAD);
+    assert(service_route(ETHERNET, pkt, 1279, 1280) == OTHER);
+
+    memcpy(pkt, rep, 48);
+    set_service_length(pkt, 1280);
+    assert(service_route(THREAD, pkt, 1280, 1280) == ETHERNET);
+    assert(service_route(THREAD, pkt, 1280, 0) == ETHERNET);
+    assert(service_route(THREAD, pkt, 1280, 1500) == ETHERNET);
+    assert(service_route(THREAD, pkt, 1279, 1280) == OTHER);
+
+    // 1281..1500 bytes are admitted only from Ethernet while the mesh MTU is 1280
+    // so lwIP can return Packet Too Big. Oversize replies are always dropped.
+    static const unsigned oversize[] = {1281, 1500};
+    for (unsigned i = 0; i < sizeof(oversize) / sizeof(oversize[0]); i++) {
+        unsigned len = oversize[i];
+        memcpy(pkt, req, 48);
+        set_service_length(pkt, len);
+        assert(service_route(ETHERNET, pkt, len, 1280) == THREAD);
+        assert(service_route(ETHERNET, pkt, len - 1, 1280) == OTHER);
+        assert(service_route(ETHERNET, pkt, len, 0) == OTHER);
+        assert(service_route(ETHERNET, pkt, len, 1279) == OTHER);
+        assert(service_route(ETHERNET, pkt, len, 1281) == OTHER);
+        assert(service_route(ETHERNET, pkt, len, 1500) == OTHER);
+
+        memcpy(pkt, rep, 48);
+        set_service_length(pkt, len);
+        assert(service_route(THREAD, pkt, len, 1280) == OTHER);
+        assert(service_route(THREAD, pkt, len, 0) == OTHER);
+        assert(service_route(THREAD, pkt, len, 1500) == OTHER);
+    }
+
+    // Packets above 1500 bytes are always refused in both directions.
+    memcpy(pkt, req, 48);
+    set_service_length(pkt, 1501);
+    assert(service_route(ETHERNET, pkt, 1501, 1280) == OTHER);
+    memcpy(pkt, rep, 48);
+    set_service_length(pkt, 1501);
+    assert(service_route(THREAD, pkt, 1501, 1280) == OTHER);
+}
+
 static void grant_service(uint8_t proto, uint16_t port)
 {
     lab_service_arm(lab_generation(), proto, port);
@@ -233,10 +293,13 @@ static void test_manual_service(void)
     assert(service_route(ETHERNET, req, 48, 1280) == THREAD);
     assert(service_route(ETHERNET, req, 60, 1280) == THREAD); // padding
     assert(service_route(THREAD, rep, 48, 1280) == ETHERNET);
+    assert(service_route(THREAD, rep, 60, 1280) == ETHERNET); // padding
     assert(service_route(THREAD, req, 48, 1280) == OTHER);
     assert(service_route(ETHERNET, rep, 48, 1280) == OTHER);
     assert(service_route(OTHER, req, 48, 1280) == OTHER);
+    assert(service_route(OTHER, rep, 48, 1280) == OTHER);
     assert(service_route(ETHERNET, req, 47, 1280) == OTHER);
+    assert(service_route(THREAD, rep, 47, 1280) == OTHER);
     // Echo policy is unaffected by the service grant.
     assert(echo_route(ETHERNET, req, 48) == OTHER);
 
@@ -251,43 +314,45 @@ static void test_manual_service(void)
     assert(service_route(THREAD, pkt, 48, 1280) == OTHER);
     build_port(pkt, SERVICE_TCP, host, peer, 49152, 5683);
     assert(service_route(ETHERNET, pkt, 48, 1280) == OTHER);
+    build_port(pkt, SERVICE_TCP, peer, host, 5683, 49152);
+    assert(service_route(THREAD, pkt, 48, 1280) == OTHER);
     build_port(pkt, SERVICE_UDP, host, peer, 0, 5683);
     assert(service_route(ETHERNET, pkt, 48, 1280) == OTHER);
+    build_port(pkt, SERVICE_UDP, peer, host, 5683, 0);
+    assert(service_route(THREAD, pkt, 48, 1280) == OTHER);
 
     // Header validation: hop limit, lengths, UDP length, version, extension headers.
-    memcpy(pkt, req, 48);
-    for (unsigned ttl = 0; ttl <= 2; ttl++) {
-        pkt[7] = ttl;
-        assert(service_route(ETHERNET, pkt, 48, 1280) == THREAD);
-    }
-    memcpy(pkt, req, 48);
-    pkt[5] = 7;
-    assert(service_route(ETHERNET, pkt, 48, 1280) == OTHER);
-    pkt[45] = 7;
-    assert(service_route(ETHERNET, pkt, 48, 1280) == OTHER);
-    memcpy(pkt, req, 48);
-    pkt[47] = 0;
-    assert(service_route(ETHERNET, pkt, 48, 1280) == OTHER);
-    memcpy(pkt, req, 48);
-    pkt[45] = 9;
-    assert(service_route(ETHERNET, pkt, 48, 1280) == OTHER);
-    memcpy(pkt, req, 48);
-    pkt[4] = 4; pkt[5] = 216; pkt[44] = 4; pkt[45] = 216;
-    assert(service_route(ETHERNET, pkt, 1280, 1280) == THREAD);
-    assert(service_route(ETHERNET, pkt, 1279, 1280) == OTHER);
-    pkt[5]++; pkt[45]++;
-    assert(service_route(ETHERNET, pkt, 1281, 1280) == THREAD);
-    assert(service_route(ETHERNET, pkt, 1281, 0) == OTHER);
-    assert(service_route(ETHERNET, pkt, 1281, 1500) == OTHER);
     const uint8_t bad_next[] = {0, 6, 43, 44, 58, 59, 60};
-    for (unsigned i = 0; i < sizeof(bad_next); i++) {
-        memcpy(pkt, req, 48);
-        pkt[6] = bad_next[i];
-        assert(service_route(ETHERNET, pkt, 48, 1280) == OTHER);
+    for (unsigned dir = 0; dir < 2; dir++) {
+        enum link from = dir == 0 ? ETHERNET : THREAD;
+        enum link to = dir == 0 ? THREAD : ETHERNET;
+        const uint8_t *base = dir == 0 ? req : rep;
+        memcpy(pkt, base, 48);
+        for (unsigned ttl = 0; ttl <= 2; ttl++) {
+            pkt[7] = ttl;
+            assert(service_route(from, pkt, 48, 1280) == to);
+        }
+        memcpy(pkt, base, 48);
+        pkt[5] = 7;
+        assert(service_route(from, pkt, 48, 1280) == OTHER);
+        pkt[45] = 7;
+        assert(service_route(from, pkt, 48, 1280) == OTHER);
+        memcpy(pkt, base, 48);
+        pkt[47] = 0;
+        assert(service_route(from, pkt, 48, 1280) == OTHER);
+        memcpy(pkt, base, 48);
+        pkt[45] = 9;
+        assert(service_route(from, pkt, 48, 1280) == OTHER);
+        for (unsigned i = 0; i < sizeof(bad_next); i++) {
+            memcpy(pkt, base, 48);
+            pkt[6] = bad_next[i];
+            assert(service_route(from, pkt, 48, 1280) == OTHER);
+        }
+        memcpy(pkt, base, 48);
+        pkt[0] = 0x40;
+        assert(service_route(from, pkt, 48, 1280) == OTHER);
     }
-    memcpy(pkt, req, 48);
-    pkt[0] = 0x40;
-    assert(service_route(ETHERNET, pkt, 48, 1280) == OTHER);
+    check_service_mtu(req, rep);
 
     // Only the fixed wired host ::2 and Thread /64 peers.
     static const char *const bad_eth[] = {
@@ -311,16 +376,35 @@ static void test_manual_service(void)
     }
 
     // TCP needs a full 20-byte header; replacing the grant drops UDP.
+    uint8_t tcp_req[48], tcp_rep[48];
     grant_service(SERVICE_TCP, 8080);
     assert(lab_service_enabled(&proto, &port) && proto == SERVICE_TCP && port == 8080);
     assert(service_route(ETHERNET, req, 48, 1280) == OTHER);
-    build_port(pkt, SERVICE_TCP, host, peer, 49152, 8080);
-    assert(service_route(ETHERNET, pkt, 60, 1280) == THREAD);
-    assert(service_route(ETHERNET, pkt, 59, 1280) == OTHER);
+    assert(service_route(THREAD, rep, 48, 1280) == OTHER);
+    build_port(tcp_req, SERVICE_TCP, host, peer, 49152, 8080);
+    build_port(tcp_rep, SERVICE_TCP, peer, host, 8080, 49152);
+    assert(service_route(ETHERNET, tcp_req, 60, 1280) == THREAD);
+    assert(service_route(ETHERNET, tcp_req, 59, 1280) == OTHER);
+    memcpy(pkt, tcp_req, 48);
     pkt[5] = 19;
     assert(service_route(ETHERNET, pkt, 60, 1280) == OTHER);
-    build_port(pkt, SERVICE_TCP, peer, host, 8080, 49152);
-    assert(service_route(THREAD, pkt, 60, 1280) == ETHERNET);
+    assert(service_route(THREAD, tcp_rep, 60, 1280) == ETHERNET);
+    assert(service_route(THREAD, tcp_rep, 59, 1280) == OTHER);
+    assert(service_route(ETHERNET, tcp_rep, 60, 1280) == OTHER);
+    assert(service_route(OTHER, tcp_rep, 60, 1280) == OTHER);
+    memcpy(pkt, tcp_rep, 48);
+    pkt[5] = 19;
+    assert(service_route(THREAD, pkt, 60, 1280) == OTHER);
+    build_port(pkt, SERVICE_TCP, peer, host, 8081, 49152);
+    assert(service_route(THREAD, pkt, 60, 1280) == OTHER);
+    build_port(pkt, SERVICE_TCP, peer, host, 49152, 8080);
+    assert(service_route(THREAD, pkt, 60, 1280) == OTHER);
+    build_port(pkt, SERVICE_TCP, peer, host, 8080, 0);
+    assert(service_route(THREAD, pkt, 60, 1280) == OTHER);
+    build_port(pkt, SERVICE_UDP, peer, host, 8080, 49152);
+    assert(service_route(THREAD, pkt, 48, 1280) == OTHER);
+    check_service_mtu(tcp_req, tcp_rep);
+    memcpy(pkt, tcp_rep, 48);
 
     // Off, invalidation and link loss all clear the grant.
     lab_service_off();
@@ -398,12 +482,16 @@ static void test_auto_reverse_policy(void)
 
     build_port(pkt, SERVICE_UDP, "fd5a:33b4:1701:1::2", "fd5a:33b4:1701:2::1", 49152, 5683);
     assert(service_route(ETHERNET, pkt, 48, 1280) == OTHER);
+    build_port(pkt, SERVICE_UDP, "fd5a:33b4:1701:2::1", "fd5a:33b4:1701:1::2", 5683, 49152);
+    assert(service_route(THREAD, pkt, 48, 1280) == OTHER);
     lab_auto_routes(lab_generation(), NULL, NULL);
     assert(!lab_pair_arm(lab_generation(), lan, mesh));
     lab_auto_routes(lab_generation(), lan, mesh);
     assert(!lab_pair_arm(lab_generation(), mesh, lan));
     assert(lab_pair_arm(lab_generation(), lan, mesh));
     assert(!lab_reverse_enabled() && lab_pair_enabled());
+    assert(service_route(THREAD, pkt, 48, 1280) == OTHER);
+    build_port(pkt, SERVICE_UDP, "fd5a:33b4:1701:1::2", "fd5a:33b4:1701:2::1", 49152, 5683);
     assert(service_route(ETHERNET, pkt, 48, 1280) == OTHER);
     build_echo(pkt, 128, "fd5a:33b4:1701:2::1", "fd5a:33b4:1701:1::2");
     check_reverse_packet(THREAD, ETHERNET, pkt);

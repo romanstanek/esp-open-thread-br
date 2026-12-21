@@ -273,6 +273,16 @@ the upper bounds. In the example, the gateway changes between 1.1 and
 poll, so its delay from the change could be anywhere from 0 to 1 second.
 Route lookup and console reads are sequential. These estimates depend on
 poll timing. The reset marker precedes the USB reset command.
+Keep recording for at least one more poll if the gateway change and
+first reply appear together. An immediate return to the original gateway
+makes that single observation ambiguous. Once two polls have shown the
+new gateway, a later return is a separate event. A file ending at the
+first reply can establish timing but cannot show that the change held.
+
+The analyzer checks later samples for unknown or third gateways, counter
+resets, unmatched reply increments and non-increasing time. It rejects
+malformed sample records and additional reset markers. Election notes
+and ping summaries do not extend the measured intervals or polling gap.
 Later elections and probe loss require the separate ping analysis above.
 
 In ten saved S3 reset runs across firmware revisions the gateway change
@@ -375,3 +385,31 @@ For an established router promoted directly to leader, verify that:
   to distinguish reordering, delayed replies and missing packets.
 - Record every missed sequence. Repeat in both directions and with real
   power removal before declaring the election interruption eliminated.
+
+## Check both router identities
+
+Keep the clean qualification directory and the matching build directories
+on the same host. Before each fault, save one raw `lab status` followed
+by one `lab boot` from each attached router in separate private files.
+Use plain output without timestamps or prompt prefixes. For the default
+S3 and Waveshare images, run
+
+```bash
+python3 tools/pair_preflight.py "$QUALIFICATION_DIR" --profile factory \
+  --s3 private/s3-before.txt --waveshare private/waveshare-before.txt
+```
+
+Select the same profile for both boards. The tool also accepts `--c3`
+as either UART board. It checks the fourteen log hashes against the
+trusted report, each local sdkconfig against its recorded hash, and the
+captured ELF digest, target and UART wiring against that board's build.
+The S3 boards share UART settings, so the ELF identity matters.
+A channel mismatch, two leaders, a missing radio version or an ambiguous
+capture stops the check. The JSON includes a hash of the reported radio
+version. Retain the actual version in the private capture.
+
+The boot preference describes the next boot. Record the current startup
+mode separately. A matching channel cannot establish a shared partition,
+common dataset or reachability. Check those before the fault and retain
+independent probes. The tool reads local files only and cannot establish
+capture freshness or radio responsiveness.

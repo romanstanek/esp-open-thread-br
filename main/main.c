@@ -370,7 +370,7 @@ void app_main(void)
 #ifdef LAB_OTA
     // Spinel caches the RCP version during initialization, even on idle boots.
     const char *version = instance ? otPlatRadioGetVersionString(instance) : NULL;
-    bool healthy = version && version[0];
+    bool radio_ready = version && version[0];
 #endif
     ESP_ERROR_CHECK(instance ? ESP_OK : ESP_ERR_INVALID_STATE);
     otError err = otSetStateChangedCallback(instance, infra_thread_changed, instance);
@@ -380,12 +380,12 @@ void app_main(void)
 
     const esp_console_cmd_t cmd = { .command = "lab", .help = "publish | reverse on/off | reverse HOST PEER | service udp|tcp PORT/off | auto | stop | stats | status | health | boot" SRP_HELP OTA_HELP, .func = lab_command };
     ESP_ERROR_CHECK(esp_console_cmd_register(&cmd));
-    if (boot_join()) {
+    enum boot_result boot = boot_join();
+    bool restore_created = false;
+    if (boot == BOOT_JOINED) {
         atomic_store(&mode, WAITING);
-        if (xTaskCreate(restore_routing, "br_restore", 6144, &mode, 3, NULL) != pdPASS) {
-#ifdef LAB_OTA
-            healthy = false;
-#endif
+        restore_created = xTaskCreate(restore_routing, "br_restore", 6144, &mode, 3, NULL) == pdPASS;
+        if (!restore_created) {
             atomic_store(&mode, IDLE);
             puts("Thread started but restore task unavailable. Use lab auto.");
         } else {
@@ -396,6 +396,6 @@ void app_main(void)
     }
     ESP_ERROR_CHECK(esp_console_start_repl(repl));
 #ifdef LAB_OTA
-    trial_finish(healthy);
+    trial_finish(boot_checkpoint(boot, radio_ready, restore_created));
 #endif
 }

@@ -23,7 +23,7 @@ and [test procedure](README.md#automatic-route-test).
 
 ## Local verification on 21 December 2026
 
-The pinned SDK checks and full host suite passed at `fd9a083`. The suite
+The pinned SDK checks and 130 host checks passed at `3a96f5e`. The suite
 includes sanitizer runs, 168 simulated fault cycles, failover replay,
 OTA trial decisions, synthetic health logs and simulated SRP advertising.
 The following builds passed image and link checks with the vendor border
@@ -34,14 +34,12 @@ router archive excluded and the `br_lab` partition layout unchanged.
 | Default factory | Pass | Pass | Pass |
 | Opt-in dual-slot rollback | Pass | Pass | Pass |
 | Opt-in Thread SRP on factory layout | Pass | Pass | Pass |
+| Opt-in Ethernet mDNS on factory layout | Pass | Pass | Pass |
 
-Run `python3 tools/qualify.py` in the pinned lab environment for the SDK,
-host suite and all twelve builds. The runner now includes a separate
-experimental mDNS profile on each board in addition to the nine
-previously verified combinations above. A separate local integration run
-built and verified the experimental profile on S3, C3 and Waveshare S3/H2.
-These results cover compilation and image checks only. A single report for
-the expanded matrix is still pending. The report checks tracked edits and
+A clean `python3 tools/qualify.py` run at that revision recorded all
+twelve images in one local report. All fourteen command logs and all
+twelve build records matched on recheck. This covers compilation and
+image checks only. The report checks tracked edits and
 untracked file contents, modes and symlink targets at the start and end
 of the run. Ignored build products and private logs stay outside that
 fingerprint. OTA preflight still requires a clean checkout.
@@ -78,7 +76,8 @@ branch. Use the reset results as a baseline. Qualify both S3/H2
 hosts from the same candidate revision and record each image digest,
 radio version, board profile and startup mode. Repeat the manual and
 automatic checks after a cold boot. Published host-test results do not
-establish physical behavior.
+establish physical behavior. Run the [paired capture check](FAILOVER-PLAN.md#check-both-router-identities)
+on the pre-fault logs before comparing the two routers.
 
 1. Check default idle boot, opt-in startup with delayed Ethernet, wrong
    dataset rejection, isolated-leader suppression and two-router return
@@ -170,9 +169,12 @@ Host checks cover endpoint substitution, link loss, route withdrawal and
 renumbering. Verify peer-initiated echo on hardware. The manual
 [application experiment](docs/application.md) admits one UDP or TCP
 service port. Host tests cover transit through lwIP and locally generated
-Time Exceeded and Packet Too Big replies. Verify both directions, expired
+Time Exceeded and Packet Too Big replies. The manual UDP path also
+checks peer Port Unreachable replies against the active client window.
+Verify both directions, expired
 hop limits, MTU signaling and link-local isolation on the wire. General
-application routing and forwarding peer-generated errors remain open. Keep the restricted experiment available during development.
+application routing and other peer-generated errors remain open. Keep
+the restricted experiment available during development.
 
 **Pass when** a wired host learns the Thread route automatically, traffic
 works in both directions, and a cable disconnect and reconnect withdraws
@@ -220,7 +222,8 @@ remove stale records without duplicating advertisements.
 ## 4. Validate multicast and Matter
 
 The [listener tracker](docs/multicast.md) exercises scoped decisions,
-joins, expiry, leaves and duplicate suppression. The experimental mDNS
+joins, expiry, leaves and duplicate suppression. Host tests verify UDP
+and ICMPv6 checksums before a packet can enter the duplicate cache. The experimental mDNS
 image includes an opt-in passive Ethernet MLD monitor. Host tests combine
 MLDv2 reports with simulated Thread listener events in one tracker.
 A separate [BBR host simulation](docs/multicast.md#openthread-backbone-router-integration-on-the-host)
@@ -267,7 +270,10 @@ Physical soak and endurance evidence remains open.
 The [opt-in OTA trial](docs/ota-rollback.md) now checks local startup
 before confirmation. Host tests cover deadline races, timer setup
 failures and loss of the fallback during an OTA metadata write.
-Physical rollback to a known-good slot remains open.
+The checkpoint distinguishes intentional idle boots from failures to
+validate or start a saved profile. The verifier also checks the boot,
+interrupt and idle-task watchdog settings. Physical watchdog resets
+and rollback to a known-good slot remain open.
 
 Protect the stored dataset across upgrades and restarts. Exercise cold
 power-up, delayed Ethernet, cable loss, RCP reset and interrupted UART

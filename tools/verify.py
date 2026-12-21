@@ -42,10 +42,18 @@ def verify_app_image(build, flags):
     return digest.hex()
 
 
-def verify_status(path, flags, digest):
-    """Match every raw lab status pair without echoing serial log contents."""
+def parse_uart_status(line, flags):
     expected = (flags["IDF_TARGET"].strip('"'), flags["LAB_RCP_UART"], flags["LAB_RCP_RX"],
                 flags["LAB_RCP_TX"], flags["LAB_RCP_BAUD"])
+    match = re.fullmatch(r"host=(\S+) uart=([0-9]+) rx=([0-9]+) tx=([0-9]+) baud=([0-9]+) "
+                         r"role=(\S+) channel=([0-9]{1,3}) rcp=(.+)", line)
+    if not match or match.groups()[:5] != expected:
+        raise ValueError("mismatched UART/host")
+    return match[6], int(match[7]), match[8].strip()
+
+
+def verify_status(path, flags, digest):
+    """Match every raw lab status pair without echoing serial log contents."""
     pending = False
     pairs = 0
     with path.open(errors="replace") as log:
@@ -56,10 +64,12 @@ def verify_status(path, flags, digest):
                     raise SystemExit(f"Unexpected or unpaired ELF digest at status line {number}")
                 pending = True
             elif line.startswith("host="):
-                match = re.fullmatch(r"host=(\S+) uart=(\d+) rx=(\d+) tx=(\d+) baud=(\d+) "
-                                     r"role=\S+ channel=\d+ rcp=.+", line)
-                if not pending or not match or match.groups() != expected:
-                    raise SystemExit(f"Missing digest or mismatched UART/host at status line {number}")
+                try:
+                    if not pending:
+                        raise ValueError("missing digest")
+                    parse_uart_status(line, flags)
+                except ValueError:
+                    raise SystemExit(f"Missing digest or mismatched UART/host at status line {number}") from None
                 pending = False
                 pairs += 1
     if pending or not pairs:
@@ -249,11 +259,21 @@ def verify_settings(layout, flags, boot, names):
                                 config.get("BOOTLOADER_APP_ROLLBACK_CONFIRM_BY_APP") != "1" or
                                 "BOOTLOADER_APP_ROLLBACK_CONFIRM_ON_STARTUP" in config):
             raise SystemExit(f"OTA {component} needs rollback with application confirmation")
+        if layout == "ota" and (config.get("BOOTLOADER_WDT_ENABLE") != "1" or
+                                config.get("BOOTLOADER_WDT_TIME_MS") != "9000" or
+                                "BOOTLOADER_WDT_DISABLE_IN_USER_CODE" in config):
+            raise SystemExit(f"Unexpected {component} boot watchdog settings")
     if layout == "ota":
-        watchdog = {"ESP_TASK_WDT_EN", "ESP_TASK_WDT_INIT", "ESP_TASK_WDT_PANIC",
+        # Preserve the pinned lab timings even when a cached sdkconfig wins
+        # over defaults. A watchdog that merely exists can still fire too late.
+        for key, value in {"ESP_TASK_WDT_TIMEOUT_S": "5", "ESP_INT_WDT_TIMEOUT_MS": "300",
+                           "ESP_SYSTEM_PANIC_REBOOT_DELAY_SECONDS": "0"}.items():
+            if flags.get(key) != value:
+                raise SystemExit(f"OTA recovery requires {key}={value}")
+        watchdog = {"ESP_INT_WDT", "ESP_TASK_WDT_EN", "ESP_TASK_WDT_INIT", "ESP_TASK_WDT_PANIC",
                     "ESP_TASK_WDT_CHECK_IDLE_TASK_CPU0", "ESP_SYSTEM_PANIC_PRINT_REBOOT"}
         if flags.get("IDF_TARGET") == '"esp32s3"' and "FREERTOS_UNICORE" not in flags:
-            watchdog.add("ESP_TASK_WDT_CHECK_IDLE_TASK_CPU1")
+            watchdog.update({"ESP_TASK_WDT_CHECK_IDLE_TASK_CPU1", "ESP_INT_WDT_CHECK_CPU1"})
         for key in sorted(watchdog):
             if flags.get(key) != "1":
                 raise SystemExit(f"OTA recovery requires {key}")

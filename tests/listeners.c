@@ -1,13 +1,25 @@
 #include <assert.h>
 #include <arpa/inet.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "listeners.h"
+#include "mcast_fixture.h"
 
 static void parse_ip6(uint8_t out[16], const char *text)
 {
     assert(inet_pton(AF_INET6, text, out) == 1);
+}
+
+static void set_icmp_checksum(uint8_t *pkt, size_t payload_len)
+{
+    assert(payload_len >= 4u);
+    pkt[42] = 0;
+    pkt[43] = 0;
+    uint16_t ck = compute_ip6_checksum(pkt + 8, pkt + 24, 58u, pkt + 40, payload_len);
+    pkt[42] = (uint8_t)(ck >> 8);
+    pkt[43] = (uint8_t)(ck & 0xffu);
 }
 
 static size_t build_udp_packet(uint8_t *buf, size_t cap, const char *src, const char *dst,
@@ -32,21 +44,23 @@ static size_t build_udp_packet(uint8_t *buf, size_t cap, const char *src, const 
     buf[43] = (uint8_t)(dst_port & 0xffu);
     buf[44] = (uint8_t)(payload_len >> 8);
     buf[45] = (uint8_t)(payload_len & 0xffu);
-    buf[46] = 0xab; // non-zero RFC 8200 UDP checksum placeholder
-    buf[47] = 0xcd;
     if (data_len > 0) memcpy(buf + 48, data, data_len);
+    set_udp_checksum(buf, payload_len);
     return total;
 }
 
-static size_t build_icmp_packet(uint8_t *buf, size_t cap, const char *src, const char *dst,
-                                uint8_t hop_limit, uint8_t type, uint8_t code,
-                                uint16_t id, uint16_t seq)
+static size_t build_icmp_packet_data(uint8_t *buf, size_t cap, const char *src, const char *dst,
+                                     uint8_t hop_limit, uint8_t type, uint8_t code,
+                                     uint16_t id, uint16_t seq,
+                                     const uint8_t *data, size_t data_len)
 {
-    size_t total = 48u;
+    size_t payload_len = 8u + data_len;
+    size_t total = 40u + payload_len;
     assert(total <= cap);
     memset(buf, 0, total);
     buf[0] = 0x60;
-    buf[5] = 8u;
+    buf[4] = (uint8_t)(payload_len >> 8);
+    buf[5] = (uint8_t)(payload_len & 0xffu);
     buf[6] = 58u; // ICMPv6
     buf[7] = hop_limit;
     parse_ip6(buf + 8, src);
@@ -57,7 +71,16 @@ static size_t build_icmp_packet(uint8_t *buf, size_t cap, const char *src, const
     buf[45] = (uint8_t)(id & 0xffu);
     buf[46] = (uint8_t)(seq >> 8);
     buf[47] = (uint8_t)(seq & 0xffu);
+    if (data_len > 0) memcpy(buf + 48, data, data_len);
+    set_icmp_checksum(buf, payload_len);
     return total;
+}
+
+static size_t build_icmp_packet(uint8_t *buf, size_t cap, const char *src, const char *dst,
+                                uint8_t hop_limit, uint8_t type, uint8_t code,
+                                uint16_t id, uint16_t seq)
+{
+    return build_icmp_packet_data(buf, cap, src, dst, hop_limit, type, code, id, seq, NULL, 0);
 }
 
 static uint64_t sum_decisions(const struct mcast_stats *s)
@@ -683,8 +706,11 @@ static void test_dedup_loop_suppression_and_eviction(void)
     d = mcast_decide(&t, MCAST_LINK_ETHERNET, pkt, len, 3000);
     assert(d.reason == MCAST_ALLOW && d.egress == MCAST_LINK_THREAD);
 
-    // 5. 1-bit payload change is NOT falsely suppressed.
+    // 5. 1-bit payload change with recomputed checksum is NOT falsely suppressed;
+    //    before checksum update, the corrupted frame is rejected without poisoning dedup.
     pkt[len - 1] ^= 0x01;
+    assert(mcast_decide(&t, MCAST_LINK_ETHERNET, pkt, len, 3001).reason == MCAST_DENY_BAD_PROTOCOL);
+    set_udp_checksum(pkt, len - 40u);
     d = mcast_decide(&t, MCAST_LINK_ETHERNET, pkt, len, 3001);
     assert(d.reason == MCAST_ALLOW && d.egress == MCAST_LINK_THREAD);
 
@@ -801,8 +827,11 @@ static void test_omr_ingress(void)
     size_t n = build_udp_packet(pkt, sizeof(pkt), "fd00:2::1", "ff15::abcd", 64, 5540, 5540, NULL, 0);
     assert(mcast_decide(&t, MCAST_LINK_ETHERNET, pkt, n, 1).reason == MCAST_DENY_BAD_SOURCE);
     assert(mcast_decide(&t, MCAST_LINK_THREAD, pkt, n, 2).reason == MCAST_ALLOW);
-    parse_ip6(pkt + 8, "fd00:1::2");
+    parse_ip6(pkt + 8, "fd00:1::3");
     assert(mcast_decide(&t, MCAST_LINK_THREAD, pkt, n, 3).reason == MCAST_DENY_BAD_SOURCE);
+    // Changing IPv6 source without updating UDP checksum fails pseudo-header check.
+    assert(mcast_decide(&t, MCAST_LINK_ETHERNET, pkt, n, 4).reason == MCAST_DENY_BAD_PROTOCOL);
+    n = build_udp_packet(pkt, sizeof(pkt), "fd00:1::2", "ff15::abcd", 64, 5540, 5540, NULL, 0);
     assert(mcast_decide(&t, MCAST_LINK_ETHERNET, pkt, n, 4).reason == MCAST_ALLOW);
 }
 
@@ -926,6 +955,346 @@ static void test_rejected_calls_do_not_mutate_clock_or_age(void)
     puts("PASS  rejected and disabled calls preserve clock and expiry attribution");
 }
 
+static void test_checksum_verification(void)
+{
+    struct mcast_tracker t;
+    struct mcast_config cfg = mcast_config_default();
+    cfg.dedup_capacity = 4;
+    cfg.dedup_window_ms = 5000;
+    assert(mcast_tracker_init(&t, &cfg) == MCAST_OK);
+    mcast_set_enabled(&t, true);
+
+    const char *g1_str = "ff35:0040:fd12:3456:789a::1";
+    const char *g2_str = "ff35:0040:fd12:3456:789a::2";
+    const char *src_str = "fd5a:33b4:1701:1::2";
+    uint8_t g1[16], g2[16];
+    parse_ip6(g1, g1_str);
+    parse_ip6(g2, g2_str);
+    assert(mcast_join(&t, MCAST_LINK_THREAD, g1, 1, 60000, 0) == MCAST_OK);
+    assert(mcast_join(&t, MCAST_LINK_THREAD, g2, 1, 60000, 0) == MCAST_OK);
+
+    uint8_t pkt[1320];
+    uint8_t data[1232];
+    for (size_t i = 0; i < sizeof(data); i++) {
+        data[i] = (uint8_t)((i * 37u + 11u) & 0xffu);
+    }
+
+    uint64_t decisions = 0;
+    uint64_t now = 100;
+
+    // 1. Even and odd UDP payload lengths (including 0, 1, 2, 3, 1231, 1232=MTU)
+    //    with exact heap-sized buffers so ASan catches any 1-byte odd-length over-read.
+    const size_t lens[] = { 0u, 1u, 2u, 3u, 5u, 1231u, 1232u };
+    for (size_t i = 0; i < sizeof(lens) / sizeof(lens[0]); i++) {
+        size_t dlen = lens[i];
+        size_t wire = 40u + 8u + dlen;
+        uint8_t *exact = malloc(wire);
+        assert(exact != NULL);
+        size_t built = build_udp_packet(exact, wire, src_str, g1_str, 64,
+                                        (uint16_t)(5500u + i), 5540, data, dlen);
+        assert(built == wire);
+
+        // Corrupt checksum first -> denied, must NOT poison dedup.
+        exact[47] ^= 0x01u;
+        assert(mcast_decide(&t, MCAST_LINK_ETHERNET, exact, wire, now).reason == MCAST_DENY_BAD_PROTOCOL);
+        decisions++;
+        exact[47] ^= 0x01u;
+
+        // Corrupt last payload byte (especially odd trailing byte) -> denied.
+        if (dlen > 0) {
+            exact[wire - 1u] ^= 0x80u;
+            assert(mcast_decide(&t, MCAST_LINK_ETHERNET, exact, wire, now).reason == MCAST_DENY_BAD_PROTOCOL);
+            decisions++;
+            exact[wire - 1u] ^= 0x80u;
+        }
+
+        // Valid checksum -> allowed.
+        struct mcast_decision d = mcast_decide(&t, MCAST_LINK_ETHERNET, exact, wire, now);
+        assert(d.reason == MCAST_ALLOW && d.egress == MCAST_LINK_THREAD);
+        decisions++;
+
+        // For odd payloads with a non-zero last byte, a checksum computed as if
+        // the trailing byte were placed in the low octet (instead of high << 8)
+        // MUST be rejected.
+        if ((dlen & 1u) != 0u && exact[wire - 1u] != 0u) {
+            mcast_clear_dedup(&t);
+            uint32_t bad_sum = 0;
+            for (size_t b = 0; b < 16u; b += 2u) {
+                bad_sum += ((uint32_t)exact[8u + b] << 8) | exact[9u + b];
+                bad_sum += ((uint32_t)exact[24u + b] << 8) | exact[25u + b];
+            }
+            size_t plen = wire - 40u;
+            bad_sum += (uint32_t)plen + 17u;
+            exact[46] = 0;
+            exact[47] = 0;
+            for (size_t b = 0; b + 1u < plen; b += 2u) {
+                bad_sum += ((uint32_t)exact[40u + b] << 8) | exact[41u + b];
+            }
+            bad_sum += (uint32_t)exact[wire - 1u]; // buggy low-octet placement
+            while (bad_sum >> 16) bad_sum = (bad_sum & 0xffffu) + (bad_sum >> 16);
+            uint16_t bad_ck = (uint16_t)(~bad_sum & 0xffffu);
+            if (bad_ck == 0u) bad_ck = 0xffffu;
+            exact[46] = (uint8_t)(bad_ck >> 8);
+            exact[47] = (uint8_t)(bad_ck & 0xffu);
+            assert(mcast_decide(&t, MCAST_LINK_ETHERNET, exact, wire, now).reason ==
+                   MCAST_DENY_BAD_PROTOCOL);
+            decisions++;
+        }
+
+        free(exact);
+        mcast_clear_dedup(&t);
+        now += 10;
+    }
+
+    // 2. Even and odd ICMPv6 Echo Request payload lengths with exact heap-sized buffers.
+    for (size_t i = 0; i < sizeof(lens) / sizeof(lens[0]); i++) {
+        size_t dlen = lens[i];
+        size_t wire = 40u + 8u + dlen;
+        uint8_t *exact = malloc(wire);
+        assert(exact != NULL);
+        size_t built = build_icmp_packet_data(exact, wire, src_str, g1_str, 64, 128, 0,
+                                              (uint16_t)(0x1200u + i), (uint16_t)(i + 1u),
+                                              data, dlen);
+        assert(built == wire);
+
+        // Corrupt ICMPv6 checksum -> denied, must NOT poison dedup.
+        exact[42] ^= 0x01u;
+        assert(mcast_decide(&t, MCAST_LINK_ETHERNET, exact, wire, now).reason == MCAST_DENY_BAD_PROTOCOL);
+        decisions++;
+        exact[42] ^= 0x01u;
+
+        // Corrupt last byte (odd trailing byte for odd lengths) -> denied.
+        if (dlen > 0) {
+            exact[wire - 1u] ^= 0x01u;
+            assert(mcast_decide(&t, MCAST_LINK_ETHERNET, exact, wire, now).reason == MCAST_DENY_BAD_PROTOCOL);
+            decisions++;
+            exact[wire - 1u] ^= 0x01u;
+        }
+
+        struct mcast_decision d = mcast_decide(&t, MCAST_LINK_ETHERNET, exact, wire, now);
+        assert(d.reason == MCAST_ALLOW && d.egress == MCAST_LINK_THREAD);
+        decisions++;
+
+        free(exact);
+        mcast_clear_dedup(&t);
+        now += 10;
+    }
+
+    // 3. Trailing link-layer padding (non-zero bytes past IPv6 payload_len) for BOTH
+    //    even and odd payload lengths on UDP and ICMPv6.
+    const size_t pad_lens[] = { 1u, 2u, 3u, 4u, 1231u, 1232u };
+    for (size_t i = 0; i < sizeof(pad_lens) / sizeof(pad_lens[0]); i++) {
+        size_t dlen = pad_lens[i];
+        memset(pkt, 0xee, sizeof(pkt)); // non-zero padding right after wire_len
+        size_t wire = build_udp_packet(pkt, sizeof(pkt), src_str, g1_str, 64,
+                                       (uint16_t)(6000u + i), 5540, data, dlen);
+        assert(wire + 16u <= sizeof(pkt));
+        memset(pkt + wire, 0xa5, 16u);
+        // Valid padded UDP packet -> allowed (padding excluded from checksum).
+        assert(mcast_decide(&t, MCAST_LINK_ETHERNET, pkt, wire + 16u, now).reason == MCAST_ALLOW);
+        decisions++;
+        // Modifying only trailing padding is suppressed as duplicate (still valid checksum).
+        pkt[wire] = 0x5a;
+        assert(mcast_decide(&t, MCAST_LINK_ETHERNET, pkt, wire + 16u, now).reason == MCAST_DENY_DUPLICATE);
+        decisions++;
+        // Corrupting a byte inside IPv6 payload fails checksum even with padding present.
+        pkt[40] ^= 0x01u;
+        assert(mcast_decide(&t, MCAST_LINK_ETHERNET, pkt, wire + 16u, now).reason == MCAST_DENY_BAD_PROTOCOL);
+        decisions++;
+        mcast_clear_dedup(&t);
+
+        // Same check for padded ICMPv6 Echo Request (even & odd).
+        memset(pkt, 0xdd, sizeof(pkt));
+        wire = build_icmp_packet_data(pkt, sizeof(pkt), src_str, g1_str, 64, 128, 0,
+                                      (uint16_t)(0x2200u + i), 1, data, dlen);
+        memset(pkt + wire, 0xc3, 15u);
+        assert(mcast_decide(&t, MCAST_LINK_ETHERNET, pkt, wire + 15u, now).reason == MCAST_ALLOW);
+        decisions++;
+        pkt[wire] = 0x3c;
+        assert(mcast_decide(&t, MCAST_LINK_ETHERNET, pkt, wire + 15u, now).reason == MCAST_DENY_DUPLICATE);
+        decisions++;
+        pkt[44] ^= 0x01u; // flip Echo ID bit
+        assert(mcast_decide(&t, MCAST_LINK_ETHERNET, pkt, wire + 15u, now).reason == MCAST_DENY_BAD_PROTOCOL);
+        decisions++;
+        mcast_clear_dedup(&t);
+        now += 10;
+    }
+
+    // 4. Pseudo-header coverage and non-pseudo-header field invariance (UDP & ICMPv6).
+    size_t ulen = build_udp_packet(pkt, sizeof(pkt), src_str, g1_str, 64, 5540, 5540,
+                                   (const uint8_t *)"hdr", 3);
+    // Flip 1 bit in source (still valid ULA) -> checksum mismatch.
+    pkt[23] ^= 0x01u;
+    assert(mcast_decide(&t, MCAST_LINK_ETHERNET, pkt, ulen, now).reason == MCAST_DENY_BAD_PROTOCOL);
+    decisions++;
+    pkt[23] ^= 0x01u;
+    // Change destination to another joined group g2 -> checksum mismatch.
+    memcpy(pkt + 24, g2, 16u);
+    assert(mcast_decide(&t, MCAST_LINK_ETHERNET, pkt, ulen, now).reason == MCAST_DENY_BAD_PROTOCOL);
+    decisions++;
+    memcpy(pkt + 24, g1, 16u);
+    // Change Traffic Class / Flow Label / Hop Limit (excluded from pseudo-header) -> allowed.
+    pkt[0] = 0x6a; pkt[1] = 0xbc; pkt[2] = 0xde; pkt[3] = 0xf1; pkt[7] = 2u;
+    assert(mcast_decide(&t, MCAST_LINK_ETHERNET, pkt, ulen, now).reason == MCAST_ALLOW);
+    decisions++;
+    mcast_clear_dedup(&t);
+
+    size_t ilen = build_icmp_packet_data(pkt, sizeof(pkt), src_str, g1_str, 64, 128, 0,
+                                         0x3333, 0x4444, (const uint8_t *)"ping!", 5);
+    pkt[23] ^= 0x01u;
+    assert(mcast_decide(&t, MCAST_LINK_ETHERNET, pkt, ilen, now).reason == MCAST_DENY_BAD_PROTOCOL);
+    decisions++;
+    pkt[23] ^= 0x01u;
+    memcpy(pkt + 24, g2, 16u);
+    assert(mcast_decide(&t, MCAST_LINK_ETHERNET, pkt, ilen, now).reason == MCAST_DENY_BAD_PROTOCOL);
+    decisions++;
+    memcpy(pkt + 24, g1, 16u);
+    pkt[0] = 0x65; pkt[1] = 0x11; pkt[2] = 0x22; pkt[3] = 0x33; pkt[7] = 5u;
+    assert(mcast_decide(&t, MCAST_LINK_ETHERNET, pkt, ilen, now).reason == MCAST_ALLOW);
+    decisions++;
+    mcast_clear_dedup(&t);
+
+    // 5. RFC 8200 UDP 0xFFFF checksum edge case: craft a UDP packet whose raw
+    //    one's-complement checksum is 0x0000 -> 0xFFFF MUST be allowed, 0x0000 MUST be denied.
+    uint8_t zero_word[2] = { 0, 0 };
+    ulen = build_udp_packet(pkt, sizeof(pkt), src_str, g1_str, 64, 5540, 5540, zero_word, 2);
+    // Probe checksum with data word = 0x0000, then set data word = probe so sum folds to 0xFFFF.
+    pkt[46] = 0; pkt[47] = 0;
+    uint16_t probe = compute_ip6_checksum(pkt + 8, pkt + 24, 17u, pkt + 40, 10u);
+    pkt[48] = (uint8_t)(probe >> 8);
+    pkt[49] = (uint8_t)(probe & 0xffu);
+    assert(compute_ip6_checksum(pkt + 8, pkt + 24, 17u, pkt + 40, 10u) == 0u);
+    // Transmitting 0x0000 in UDP checksum field is forbidden by RFC 8200 Section 8.1.
+    pkt[46] = 0x00u; pkt[47] = 0x00u;
+    assert(mcast_decide(&t, MCAST_LINK_ETHERNET, pkt, ulen, now).reason == MCAST_DENY_BAD_PROTOCOL);
+    decisions++;
+    // Transmitting 0xFFFF is required and accepted.
+    pkt[46] = 0xffu; pkt[47] = 0xffu;
+    assert(mcast_decide(&t, MCAST_LINK_ETHERNET, pkt, ulen, now).reason == MCAST_ALLOW);
+    decisions++;
+    // 0xFFFF on a packet whose sum is NOT 0xFFFF must be rejected.
+    pkt[49] ^= 0x01u;
+    assert(mcast_decide(&t, MCAST_LINK_ETHERNET, pkt, ulen, now).reason == MCAST_DENY_BAD_PROTOCOL);
+    decisions++;
+    mcast_clear_dedup(&t);
+
+    // 6. RFC 4443 ICMPv6 0x0000 checksum edge case: craft an ICMPv6 Echo Request
+    //    whose computed checksum is literally 0x0000 -> MUST be allowed, 1-bit flip denied.
+    ilen = build_icmp_packet_data(pkt, sizeof(pkt), src_str, g1_str, 64, 128, 0, 0x1111, 0, NULL, 0);
+    pkt[42] = 0; pkt[43] = 0;
+    pkt[46] = 0; pkt[47] = 0;
+    uint16_t icmp_probe = compute_ip6_checksum(pkt + 8, pkt + 24, 58u, pkt + 40, 8u);
+    pkt[46] = (uint8_t)(icmp_probe >> 8);
+    pkt[47] = (uint8_t)(icmp_probe & 0xffu);
+    set_icmp_checksum(pkt, 8u);
+    assert(pkt[42] == 0x00u && pkt[43] == 0x00u);
+    assert(mcast_decide(&t, MCAST_LINK_ETHERNET, pkt, ilen, now).reason == MCAST_ALLOW);
+    decisions++;
+    pkt[45] ^= 0x01u;
+    assert(mcast_decide(&t, MCAST_LINK_ETHERNET, pkt, ilen, now).reason == MCAST_DENY_BAD_PROTOCOL);
+    decisions++;
+    mcast_clear_dedup(&t);
+
+    // 7. Malformed L4 headers: truncated UDP/ICMPv6 (payload_len < 8) and mismatched udp_len.
+    const uint16_t short_lens[] = { 0u, 1u, 7u };
+    for (size_t i = 0; i < sizeof(short_lens) / sizeof(short_lens[0]); i++) {
+        memset(pkt, 0, 64u);
+        pkt[0] = 0x60;
+        pkt[4] = 0;
+        pkt[5] = (uint8_t)short_lens[i];
+        pkt[6] = 17u;
+        pkt[7] = 64u;
+        parse_ip6(pkt + 8, src_str);
+        memcpy(pkt + 24, g1, 16u);
+        assert(mcast_decide(&t, MCAST_LINK_ETHERNET, pkt, 40u + short_lens[i], now).reason ==
+               MCAST_DENY_BAD_PROTOCOL);
+        decisions++;
+
+        pkt[6] = 58u;
+        if (short_lens[i] > 0) pkt[40] = 128u;
+        assert(mcast_decide(&t, MCAST_LINK_ETHERNET, pkt, 40u + short_lens[i], now).reason ==
+               MCAST_DENY_BAD_PROTOCOL);
+        decisions++;
+    }
+    // Mismatched UDP length even with recomputed checksum over IPv6 payload_len -> denied.
+    ulen = build_udp_packet(pkt, sizeof(pkt), src_str, g1_str, 64, 5540, 5540,
+                            (const uint8_t *)"mismatch", 8);
+    pkt[45] = 12u; // udp_len=12 != payload_len=16
+    set_udp_checksum(pkt, 16u);
+    assert(mcast_decide(&t, MCAST_LINK_ETHERNET, pkt, ulen, now).reason == MCAST_DENY_BAD_PROTOCOL);
+    decisions++;
+    // Truncated wire buffer (pkt_len < 40 + payload_len) -> MCAST_DENY_MALFORMED before checksum.
+    ulen = build_udp_packet(pkt, sizeof(pkt), src_str, g1_str, 64, 5540, 5540,
+                            (const uint8_t *)"trunc", 5);
+    assert(mcast_decide(&t, MCAST_LINK_ETHERNET, pkt, ulen - 1u, now).reason == MCAST_DENY_MALFORMED);
+    decisions++;
+
+    // 8. Dedup non-poisoning under single bad packet AND flood of bad-checksum packets.
+    mcast_clear_dedup(&t);
+    assert(mcast_dedup_count(&t, now) == 0);
+
+    // 8a. Bad-checksum UDP arrives before valid UDP -> valid UDP is still forwarded.
+    ulen = build_udp_packet(pkt, sizeof(pkt), src_str, g1_str, 64, 5540, 5540,
+                            (const uint8_t *)"nopoison", 8);
+    pkt[46] ^= 0xffu;
+    assert(mcast_decide(&t, MCAST_LINK_ETHERNET, pkt, ulen, now).reason == MCAST_DENY_BAD_PROTOCOL);
+    decisions++;
+    assert(mcast_dedup_count(&t, now) == 0);
+    pkt[46] ^= 0xffu;
+    assert(mcast_decide(&t, MCAST_LINK_ETHERNET, pkt, ulen, now).reason == MCAST_ALLOW);
+    decisions++;
+    assert(mcast_dedup_count(&t, now) == 1);
+
+    // 8b. Bad-checksum copy of already-forwarded packet is rejected as BAD_PROTOCOL, not DUPLICATE.
+    pkt[47] ^= 0x01u;
+    assert(mcast_decide(&t, MCAST_LINK_ETHERNET, pkt, ulen, now + 1u).reason == MCAST_DENY_BAD_PROTOCOL);
+    decisions++;
+    pkt[47] ^= 0x01u;
+    assert(mcast_decide(&t, MCAST_LINK_ETHERNET, pkt, ulen, now + 1u).reason == MCAST_DENY_DUPLICATE);
+    decisions++;
+
+    // 8c. Bad-checksum ICMPv6 arrives before valid ICMPv6 -> valid ICMPv6 is still forwarded.
+    ilen = build_icmp_packet_data(pkt, sizeof(pkt), src_str, g1_str, 64, 128, 0,
+                                  0x7777, 1, (const uint8_t *)"echo", 4);
+    pkt[43] ^= 0x55u;
+    assert(mcast_decide(&t, MCAST_LINK_ETHERNET, pkt, ilen, now + 2u).reason == MCAST_DENY_BAD_PROTOCOL);
+    decisions++;
+    assert(mcast_dedup_count(&t, now + 2u) == 1);
+    pkt[43] ^= 0x55u;
+    assert(mcast_decide(&t, MCAST_LINK_ETHERNET, pkt, ilen, now + 2u).reason == MCAST_ALLOW);
+    decisions++;
+    assert(mcast_dedup_count(&t, now + 2u) == 2);
+
+    // 8d. Flood of bad-checksum UDP & ICMPv6 packets (2x dedup_capacity) cannot evict valid entries.
+    uint32_t evictions_before = mcast_get_stats(&t).dedup_evictions;
+    for (uint8_t k = 0; k < 8u; k++) {
+        uint8_t flood_body[3] = { 'f', 'l', k };
+        uint8_t fpkt[64];
+        size_t flen = build_udp_packet(fpkt, sizeof(fpkt), src_str, g1_str, 64,
+                                       (uint16_t)(7000u + k), 5540, flood_body, sizeof(flood_body));
+        fpkt[46] ^= 0x01u;
+        assert(mcast_decide(&t, MCAST_LINK_ETHERNET, fpkt, flen, now + 3u + k).reason ==
+               MCAST_DENY_BAD_PROTOCOL);
+        decisions++;
+
+        flen = build_icmp_packet_data(fpkt, sizeof(fpkt), src_str, g1_str, 64, 128, 0,
+                                      0x8000u, k, flood_body, sizeof(flood_body));
+        fpkt[42] ^= 0x01u;
+        assert(mcast_decide(&t, MCAST_LINK_ETHERNET, fpkt, flen, now + 3u + k).reason ==
+               MCAST_DENY_BAD_PROTOCOL);
+        decisions++;
+    }
+    assert(mcast_dedup_count(&t, now + 20u) == 2);
+    assert(mcast_get_stats(&t).dedup_evictions == evictions_before);
+    // Previously forwarded valid UDP and ICMPv6 packets remain suppressed.
+    assert(mcast_decide(&t, MCAST_LINK_ETHERNET, pkt, ilen, now + 20u).reason == MCAST_DENY_DUPLICATE);
+    decisions++;
+
+    struct mcast_stats st = mcast_get_stats(&t);
+    assert(sum_decisions(&st) == decisions);
+    puts("PASS  IPv6 UDP/ICMPv6 checksum verification, odd/even, padding and dedup non-poisoning");
+}
+
 int main(void)
 {
     test_init_and_fail_closed();
@@ -936,6 +1305,7 @@ int main(void)
     test_rejected_calls_do_not_mutate_clock_or_age();
     test_bounded_capacity_and_fairness();
     test_packet_validation_and_forwarding();
+    test_checksum_verification();
     test_dedup_loop_suppression_and_eviction();
     test_deterministic_soak_cycles();
     puts("PASS  all M4 multicast listener and scoped forwarding tests");

@@ -166,7 +166,7 @@ static void round_trip(bool reverse)
                    "PASS  simulated peer returned a valid echo reply to the Ethernet host");
 }
 
-static uint8_t service_wire[60];
+static uint8_t service_wire[104];
 static unsigned service_len;
 
 static err_t capture_service(struct netif *out, struct pbuf *p, const ip6_addr_t *dst)
@@ -227,12 +227,21 @@ static err_t capture_error(struct netif *out, struct pbuf *p, const ip6_addr_t *
     ip6_addr_t host;
     assert(ip6addr_aton(host_text, &host) && ip6_addr_cmp(dst, &host));
     assert(!sent && out == &eth && expected_error);
-    uint8_t data[96];
-    assert(pbuf_copy_partial(p, data, sizeof(data), 0) == sizeof(data));
+    uint8_t data[1280];
+    assert(p->tot_len >= 96 && p->tot_len <= sizeof(data));
+    assert(pbuf_copy_partial(p, data, p->tot_len, 0) == p->tot_len);
+    unsigned len = ((unsigned)data[4] << 8) + data[5];
+    assert(len + 40 == p->tot_len);
+    ip6_addr_t router = {0}, peer;
+    memcpy(router.addr, ethernet_router, 16);
+    struct pbuf body = {.payload = data + 40, .len = len, .tot_len = len};
+    assert(ip6_chksum_pseudo(&body, 58, len, &router, &host) == 0);
     assert(data[6] == 58 && data[40] == expected_error && data[41] == 0);
     assert(!memcmp(data + 8, ethernet_router, 16));
     assert(!memcmp(data + 24, host.addr, 16));
     assert(!memcmp(data + 56, host.addr, 16) && data[54] == SERVICE_UDP);
+    assert(ip6addr_aton(peer_text, &peer) && !memcmp(data + 72, peer.addr, 16));
+    assert(data[88] == 0xc0 && data[89] == 0);
     assert(data[90] == 0x16 && data[91] == 0x33);
     if (expected_error == 2)
         assert(!memcmp(data + 44, (uint8_t[]){0, 0, 5, 0}, 4));
@@ -268,10 +277,124 @@ static void test_service_errors(void)
         sent = NULL;
         assert(ip6_input(p, &eth) == ERR_OK);
         assert(sent == (expected_error ? &eth : NULL));
+        // A rejected request must never open the return path.
+        if (expected_error) {
+            eth.output_ip6 = capture_service;
+            inject_service(&ot, SERVICE_UDP, 5683, 49152, 64, NULL);
+            eth.output_ip6 = capture_error;
+        }
     }
     eth.output_ip6 = capture;
     netif_ip6_addr_set_state(&eth, 1, IP6_ADDR_INVALID);
     puts("PASS  authorized UDP returns Time Exceeded and Packet Too Big to wired client");
+}
+
+// Destination Unreachable (type 1) from the Thread peer, quoting the wired
+// UDP request as the mesh received it. Split across pbufs so the quote is
+// never contiguous with the outer header. Only BAD_SUM corrupts the outer checksum.
+enum flaw { CLEAN, BAD_SUM, QUOTED_HOST, QUOTED_SERVICE, OFF_PATH, MIN_QUOTE, SHORT_QUOTE, EXPIRED_HOP,
+            OTHER_HOST, ZERO_QUOTED_HOP };
+static void inject_unreachable(unsigned client, uint8_t code, enum flaw flaw, struct netif *expected)
+{
+    ip6_addr_t host, peer, other, target;
+    assert(ip6addr_aton(host_text, &host) && ip6addr_aton(peer_text, &peer));
+    assert(ip6addr_aton(flaw == OTHER_HOST ? "fd5a:33b4:1701:1::3" : host_text, &target));
+    assert(ip6addr_aton(flaw == OFF_PATH ? "fd5a:33b4:1701:2::beef" : peer_text, &other));
+    uint8_t packet[104] = { 0x60, [5] = 64, [6] = 58, [7] = 64, [40] = 1, [41] = code,
+                            [48] = 0x60, [53] = 16, [54] = SERVICE_UDP, [55] = 63,
+                            [88] = (uint8_t)(client >> 8), [89] = (uint8_t)client,
+                            [90] = 0x16, [91] = flaw == QUOTED_SERVICE ? 0x34 : 0x33, [93] = 16 };
+    memcpy(packet + 8, other.addr, 16);
+    memcpy(packet + 24, target.addr, 16);
+    memcpy(packet + 56, host.addr, 16);
+    memcpy(packet + 72, peer.addr, 16);
+    memcpy(packet + 96, "lab-udp!", 8);
+    struct pbuf udp = {.payload = packet + 88, .len = 16, .tot_len = 16};
+    uint16_t sum = ip6_chksum_pseudo(&udp, SERVICE_UDP, 16, &host, &peer);
+    memcpy(packet + 94, &sum, 2);
+    if (flaw == QUOTED_HOST) packet[71] ^= 1; // another wired source in the quote
+    unsigned len = flaw == MIN_QUOTE ? 96 : flaw == SHORT_QUOTE ? 95 : sizeof(packet);
+    packet[5] = len - 40;
+    if (flaw == ZERO_QUOTED_HOP) packet[55] = 0;
+    if (flaw == EXPIRED_HOP) packet[7] = 1;
+    struct pbuf body = {.payload = packet + 40, .len = len - 40, .tot_len = len - 40};
+    sum = ip6_chksum_pseudo(&body, 58, len - 40, &other, &target);
+    if (flaw == BAD_SUM) sum ^= 0x0100;
+    memcpy(packet + 42, &sum, 2);
+    struct pbuf *p = pbuf_alloc(PBUF_LINK, 43, PBUF_RAM);
+    struct pbuf *tail = pbuf_alloc(PBUF_RAW, len - 43, PBUF_RAM);
+    assert(p && tail);
+    pbuf_cat(p, tail);
+    assert(pbuf_take(p, packet, len) == ERR_OK);
+    sent = NULL;
+    service_len = 0;
+    assert(ip6_input(p, &ot) == ERR_OK);
+    assert(sent == expected);
+    if (sent) {
+        packet[7]--;
+        assert(service_len == len && !memcmp(packet, service_wire, len));
+    }
+}
+
+static void test_unreachable(void)
+{
+    eth.output_ip6 = capture_service;
+    ot.output_ip6 = capture_service;
+    inject_unreachable(49152, 4, CLEAN, NULL); // no grant
+    lab_service_arm(lab_generation(), SERVICE_UDP, 5683);
+    inject_unreachable(49152, 4, CLEAN, NULL); // no wired request yet
+    inject_service(&eth, SERVICE_UDP, 49152, 5683, 64, &ot);
+    inject_unreachable(49152, 4, CLEAN, &eth);
+    inject_unreachable(49152, 4, CLEAN, NULL); // one request permits one error
+    inject_service(&ot, SERVICE_UDP, 5683, 49152, 64, &eth); // ordinary replies remain open
+    for (int i = 0; i < 3; i++) inject_service(&eth, SERVICE_UDP, 49152, 5683, 64, &ot);
+    inject_unreachable(49152, 4, MIN_QUOTE, &eth);
+    inject_unreachable(49152, 4, CLEAN, &eth);
+    inject_unreachable(49152, 4, CLEAN, NULL); // at most two pending
+    inject_service(&eth, SERVICE_UDP, 49152, 5683, 64, &ot);
+    inject_service(&eth, SERVICE_UDP, 49152, 5683, 64, &ot);
+    inject_unreachable(49152, 4, ZERO_QUOTED_HOP, NULL);
+    eth.mtu = 103;
+    inject_unreachable(49152, 4, CLEAN, NULL);
+    eth.mtu = 1500;
+    inject_unreachable(49152, 4, SHORT_QUOTE, NULL);
+    inject_unreachable(49152, 4, EXPIRED_HOP, NULL);
+    inject_unreachable(49152, 4, BAD_SUM, NULL);
+    inject_unreachable(49153, 4, CLEAN, NULL); // client port without a flow
+    inject_unreachable(49152, 4, QUOTED_HOST, NULL);
+    inject_unreachable(49152, 4, QUOTED_SERVICE, NULL);
+    inject_unreachable(49152, 4, OFF_PATH, NULL); // only the queried peer may answer
+    inject_unreachable(49152, 1, CLEAN, NULL); // other codes stay closed
+    const char *saved_peer = peer_text;
+    peer_text = "fd5a:33b4:1701:2::dead";
+    inject_unreachable(49152, 4, CLEAN, NULL); // peer the client never queried
+    peer_text = saved_peer;
+    const char *saved_host = host_text;
+    host_text = "fd5a:33b4:1701:1::3";
+    inject_unreachable(49152, 4, CLEAN, NULL); // another wired client
+    host_text = saved_host;
+    inject_unreachable(49152, 4, OTHER_HOST, NULL); // the client's quote sent to another wired host
+    // Invalid errors consumed neither allowance.
+    inject_unreachable(49152, 4, CLEAN, &eth);
+    inject_unreachable(49152, 4, CLEAN, &eth);
+    inject_service(&eth, SERVICE_UDP, 49152, 5683, 64, &ot);
+    inject_service(&eth, SERVICE_UDP, 49152, 5683, 64, &ot);
+    // Errors never extend the client's window.
+    clock_ms += 29999;
+    inject_unreachable(49152, 4, CLEAN, &eth);
+    clock_ms++;
+    inject_unreachable(49152, 4, CLEAN, NULL);
+    // A regrant or withdrawal forgets every flow.
+    inject_service(&eth, SERVICE_UDP, 49152, 5683, 64, &ot);
+    lab_service_arm(lab_generation(), SERVICE_UDP, 5683);
+    inject_unreachable(49152, 4, CLEAN, NULL);
+    inject_service(&eth, SERVICE_UDP, 49152, 5683, 64, &ot);
+    inject_unreachable(49152, 4, CLEAN, &eth);
+    lab_service_off();
+    inject_unreachable(49152, 4, CLEAN, NULL);
+    eth.output_ip6 = capture;
+    ot.output_ip6 = capture;
+    puts("PASS  Thread peer port unreachable reaches only the active wired UDP client");
 }
 
 static void test_service(void)
@@ -1094,6 +1217,7 @@ int main(void)
     lab_reverse_off();
     inject_echo(&eth, 64, NULL, 129);
     test_service_errors();
+    test_unreachable();
     test_service();
     lab_reverse_arm(lab_generation());
     lab_disable();

@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "mld.h"
+#include "mcast_fixture.h"
 #include "thread_listeners.h"
 
 static void parse_ip6(uint8_t out[16], const char *text)
@@ -153,9 +154,8 @@ static size_t build_udp_packet(uint8_t *buf, size_t cap, const char *src, const 
     write_be16(buf + 40, 5540u);
     write_be16(buf + 42, 5540u);
     write_be16(buf + 44, (uint16_t)payload_len);
-    buf[46] = 0x12;
-    buf[47] = 0x34;
     if (data_len > 0) memcpy(buf + 48, data, data_len);
+    set_udp_checksum(buf, payload_len);
     return total;
 }
 
@@ -393,6 +393,11 @@ static void test_mldv2_multi_record_and_multi_host(void)
     uint8_t udp[64];
     size_t ulen = build_udp_packet(udp, sizeof(udp), "fd5a:33b4:1701:2::cafe",
                                    "ff35:0040:fd12:3456:789a::1", 64, (const uint8_t *)"still", 5);
+    // Corrupted UDP checksum is denied without poisoning dedup; valid packet then forwards.
+    udp[47] ^= 0x01u;
+    assert(mcast_decide(&tracker, MCAST_LINK_THREAD, udp, ulen, 3000).reason == MCAST_DENY_BAD_PROTOCOL);
+    assert(mcast_dedup_count(&tracker, 3000) == 0);
+    udp[47] ^= 0x01u;
     assert(mcast_decide(&tracker, MCAST_LINK_THREAD, udp, ulen, 3000).reason == MCAST_ALLOW);
 
     // Unspecified :: leave cannot remove Host 2's per-host entry!
@@ -408,7 +413,8 @@ static void test_mldv2_multi_record_and_multi_host(void)
     assert(res.leaves_applied == 1);
     assert(!mcast_has_listener(&tracker, MCAST_LINK_ETHERNET, g_matter, 3200));
 
-    udp[48] = 'x';
+    ulen = build_udp_packet(udp, sizeof(udp), "fd5a:33b4:1701:2::cafe",
+                            "ff35:0040:fd12:3456:789a::1", 64, (const uint8_t *)"xtill", 5);
     assert(mcast_decide(&tracker, MCAST_LINK_THREAD, udp, ulen, 3200).reason == MCAST_DENY_NO_LISTENER);
 
     // Empty MLDv2 Report (0 records) is valid and harmless.

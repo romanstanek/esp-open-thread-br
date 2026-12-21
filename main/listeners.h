@@ -209,8 +209,13 @@ size_t mcast_dedup_count(const struct mcast_tracker *t, uint64_t now_ms);
 bool mcast_next_expiry_delay_ms(const struct mcast_tracker *t, uint64_t now_ms,
                                 uint64_t *delay_ms);
 
+// IPv6 pseudo-header checksum for non-jumbo payloads, excluding link padding.
+// Supply just the upper-layer bytes. A valid received packet returns zero.
+uint16_t mcast_ipv6_checksum(const uint8_t src[16], const uint8_t dst[16],
+                             uint8_t next_header, const uint8_t *payload, uint16_t payload_len);
+
 // Decide whether an IPv6 packet arriving on ingress may be forwarded to the
-// opposite link. Validates framing, scope, source, hop limit, protocol,
+// opposite link. Validates framing, scope, source, hop limit, protocol, checksum,
 // active egress listener, and duplicate suppression. The caller must
 // decrement Hop Limit once on egress. Serialize access and supply a single
 // monotonic clock. Reinitialize on clock reset or routing identity change.

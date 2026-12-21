@@ -29,6 +29,13 @@ Only a logged random delay counts as a jitter measurement. A requested
 maximum is a limit. The tool exits nonzero for failed or incomplete runs
 and requires all three monitored scenarios to finish for a pass.
 
+The host simulation now enables INFO logging and line-buffers the
+upstream suites. A recorded `PendingNameConflicts` failure had 1,288 ms
+left in the server-start jitter window when registration began. The
+client selected 1,269 ms against the test's 1,000 ms wait. This explains
+that missed check. Older traces without the draw remain inconclusive.
+The SDK sources, assertions and simulated waits are unchanged.
+
 ## Build and test locally
 
 With the pinned ESP-IDF environment active in Bash, run
