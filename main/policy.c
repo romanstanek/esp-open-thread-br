@@ -23,6 +23,11 @@ unsigned lab_invalidate(void)
     return atomic_fetch_add(&generation, 1) + 1;
 }
 
+void lab_invalidate_if_current(unsigned session)
+{
+    atomic_compare_exchange_strong(&generation, &session, session + 1);
+}
+
 static uint8_t lan64[8], mesh64[8];
 
 unsigned lab_link_epoch(void)

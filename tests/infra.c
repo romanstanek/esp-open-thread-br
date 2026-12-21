@@ -16,6 +16,7 @@ static otDeviceRole role = OT_DEVICE_ROLE_LEADER;
 static otOperationalDatasetTlvs dataset = {.mLength = 1, .mTlvs = {1}};
 static otExtendedPanId xpan;
 static otBorderRoutingState state = OT_BORDER_ROUTING_STATE_UNINITIALIZED;
+static bool fail_apply;
 static bool foreign, fail_enable, fail_state, fail_callback, fail_address;
 static bool fail_register, fail_manual_add;
 static unsigned manual_adds, manual_removes;
@@ -28,7 +29,7 @@ void esp_openthread_lock_release(void) { assert(locked); locked = false; }
 static err_t tcpip_callback_wait(void (*fn)(void *), void *arg)
 {
     assert(!locked);
-    if (fail_callback) return ERR_MEM;
+    if (fail_callback || (fail_apply && fn == apply)) return ERR_MEM;
     fn(arg);
     if (fn == sync_manual && replace_after_duplicate) {
         assert(*(bool *)arg);
@@ -345,6 +346,23 @@ static void auto_tests(void)
     fail_address = false;
     assert(step(3000) == 500);
     assert(lab_route(thread_prefix) == THREAD && partition.qualified_router);
+    // A lost withdrawal must close the old forwarding policy immediately.
+    unsigned old_session = lab_generation();
+    fail_apply = fail_state = true;
+    step(3010);
+    assert(!current.up && lab_route(thread_prefix) == OTHER);
+    assert(lab_generation() != old_session);
+    fail_apply = fail_state = false;
+    step(3020);
+    assert(lab_route(thread_prefix) == THREAD && partition.qualified_router);
+    fail_callback = true;
+    step(3030);
+    assert(lab_route(thread_prefix) == OTHER);
+    fail_callback = false;
+    step(3040);
+    assert(atomic_load(&apply_failures) == 2);
+    assert(lab_route(thread_prefix) == THREAD);
+    puts("PASS  missed route updates invalidate stale policy until fresh installation");
     assert(otPlatInfraIfHasAddress(NULL, index_lan, &current.addr[0]));
     assert(!otPlatInfraIfHasAddress(NULL, index_lan + 1, &current.addr[0]));
     otIp6Address dst = {0};

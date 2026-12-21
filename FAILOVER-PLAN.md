@@ -17,6 +17,13 @@ disconnects between samples. Manual mode also records the edge and
 rechecks an owned gateway after reconnect. Real task scheduling and
 Ethernet event ordering still require a physical trial.
 
+A failed lwIP route update closes forwarding for that session until a
+fresh update succeeds. The host test injects a lost withdrawal and a
+failure of both inspection and installation. Record the change in
+`Route update failures` from `lab stats` alongside the outage. This
+counter tracks failed worker callbacks, including allocation failures,
+and excludes normal withdrawals and duplicate address detection.
+
 - In automatic mode, close the forwarding gate on the disconnect event.
   Invalidate pending snapshots and received ND messages from the previous
   link using a generation number. Keep the operator's routing request set.

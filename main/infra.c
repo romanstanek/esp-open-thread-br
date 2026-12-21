@@ -32,7 +32,7 @@ struct pending_nd {
     unsigned session;
     struct nd_message *msg;
 };
-static atomic_uint sent, received, dropped;
+static atomic_uint sent, received, dropped, apply_failures;
 
 // IDF's source-built otPlatGetInfraIfLinkLayerAddress calls this accessor.
 esp_netif_t *esp_openthread_get_backbone_netif(void)
@@ -515,7 +515,12 @@ static void worker_step(struct pending_nd item, unsigned *poll_ms)
     *poll_ms = lab_retry_due(&partition, esp_timer_get_time() / 1000) ? 100 : 500;
     esp_openthread_lock_release();
     free(msg);
-    tcpip_callback_wait(apply, &routes);
+    if (tcpip_callback_wait(apply, &routes) != ERR_OK) {
+        // lwIP can fail to allocate its completion semaphore before apply
+        // runs. Block the previous prefixes until a fresh snapshot installs.
+        lab_invalidate_if_current(routes.session);
+        atomic_fetch_add(&apply_failures, 1);
+    }
 }
 
 static void worker(void *arg)
@@ -617,6 +622,7 @@ void infra_status(void)
     } else {
         puts("automatic routes inactive");
     }
+    printf("Route update failures=%u\n", atomic_load(&apply_failures));
     printf("ND sent=%u received=%u dropped=%u\n", atomic_load(&sent),
            atomic_load(&received), atomic_load(&dropped));
 }
