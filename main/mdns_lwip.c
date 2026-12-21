@@ -34,14 +34,18 @@ enum {
     HOP_LIMIT = 255,    // required on TX and RX under the opt-in lab profile
 };
 
-enum kind { DATAGRAM, ADDRESSES };
 struct event {
-    enum kind kind;
     unsigned session, epoch;
-    uint16_t port, len; // len: bytes for a datagram, entries for addresses
+    uint16_t port, len;
     bool unicast;
     uint8_t src[16];
     uint8_t data[];
+};
+
+struct addr_snapshot {
+    unsigned session, epoch;
+    uint16_t count;
+    uint8_t addrs[LAB_MDNS_MAX_ADDRESSES][16];
 };
 
 struct tx {
@@ -60,6 +64,8 @@ static unsigned open_session; // 0 while closed or fenced
 static unsigned open_epoch;
 static unsigned last_session;
 static unsigned addresses_session; // session whose address list reached OpenThread
+static uint16_t delivered_count;
+static uint8_t delivered[LAB_MDNS_MAX_ADDRESSES][16];
 static unsigned inspect_ticks;
 
 // Requested socket, written under the OT lock and read by the TCP/IP thread.
@@ -76,15 +82,22 @@ static atomic_uint tx_pending;
 // TCP/IP thread only.
 static struct udp_pcb *pcb;
 static struct netif *pcb_lan;
-static unsigned pcb_session, pcb_epoch;
+static unsigned pcb_index, pcb_session, pcb_epoch;
 static bool joined;
 static bool memo_valid;
 static uint16_t memo_count;
-static uint8_t memo[LWIP_IPV6_NUM_ADDRESSES][16];
+static uint8_t memo[LAB_MDNS_MAX_ADDRESSES][16];
 
 // Single producer (TCP/IP thread), single consumer (poll under the OT lock).
 static struct event *ring[RING];
 static atomic_uint ring_head, ring_tail;
+
+// Latest-snapshot triple buffer (TCP/IP producer, OT consumer).
+// Low bit = dirty, upper bits = slot index (0..2). Zero-init starts at slot 0 clean.
+static struct addr_snapshot snap_pool[3];
+static unsigned prod_slot = 1; // TCP/IP thread only
+static unsigned cons_slot = 2; // OT lock only
+static atomic_uint shared_snap;
 
 static atomic_uint n_opened, n_open_failed, n_tx, n_tx_dropped, n_rx, n_rx_dropped, n_stale, n_stops;
 
@@ -104,6 +117,103 @@ static struct event *pop(void)
     struct event *e = ring[head % RING];
     atomic_store(&ring_head, head + 1);
     return e;
+}
+
+static void publish_snapshot(unsigned session, unsigned epoch, const uint8_t addrs[LAB_MDNS_MAX_ADDRESSES][16],
+                             uint16_t count)
+{
+    struct addr_snapshot *s = &snap_pool[prod_slot];
+    s->session = session;
+    s->epoch = epoch;
+    s->count = count;
+    if (count) memcpy(s->addrs, addrs, (size_t)count * 16);
+    unsigned prev = atomic_exchange(&shared_snap, (prod_slot << 1) | 1u);
+    prod_slot = prev >> 1;
+}
+
+static const struct addr_snapshot *consume_snapshot(void)
+{
+    if (!(atomic_load(&shared_snap) & 1u)) return NULL;
+    unsigned prev = atomic_exchange(&shared_snap, cons_slot << 1);
+    cons_slot = prev >> 1;
+    return &snap_pool[cons_slot];
+}
+
+static uint8_t addr_rank(const uint8_t a[16], u8_t state)
+{
+    uint8_t rank = lab_mdns_link_local(a) ? 0u : 2u;
+    if (!ip6_addr_ispreferred(state)) rank |= 1u;
+    return rank;
+}
+
+static int compare_canonical(const uint8_t a[16], const uint8_t b[16])
+{
+    bool a_ll = lab_mdns_link_local(a), b_ll = lab_mdns_link_local(b);
+    if (a_ll != b_ll) return a_ll ? -1 : 1;
+    return memcmp(a, b, 16);
+}
+
+static uint16_t collect_addresses(struct netif *lan, uint8_t out[LAB_MDNS_MAX_ADDRESSES][16])
+{
+    struct {
+        uint8_t addr[16];
+        uint8_t rank;
+    } cand[LWIP_IPV6_NUM_ADDRESSES];
+    uint16_t n = 0;
+
+    for (int i = 0; i < LWIP_IPV6_NUM_ADDRESSES; i++) {
+        u8_t state = netif_ip6_addr_state(lan, i);
+        if (!ip6_addr_isvalid(state)) continue;
+        uint8_t addr[16];
+        memcpy(addr, netif_ip6_addr(lan, i)->addr, 16);
+        if (!lab_mdns_reportable(addr)) continue;
+        uint8_t rank = addr_rank(addr, state);
+        bool seen = false;
+        for (uint16_t j = 0; j < n; j++) {
+            if (!memcmp(cand[j].addr, addr, 16)) {
+                if (rank < cand[j].rank) cand[j].rank = rank;
+                seen = true;
+                break;
+            }
+        }
+        if (!seen) {
+            memcpy(cand[n].addr, addr, 16);
+            cand[n].rank = rank;
+            n++;
+        }
+    }
+
+    // Prioritize link-local and preferred addresses before applying the cap.
+    for (uint16_t i = 1; i < n; i++) {
+        uint8_t addr[16];
+        uint8_t rank = cand[i].rank;
+        memcpy(addr, cand[i].addr, 16);
+        uint16_t j = i;
+        while (j > 0 && (cand[j - 1].rank > rank ||
+                         (cand[j - 1].rank == rank && memcmp(cand[j - 1].addr, addr, 16) > 0))) {
+            cand[j] = cand[j - 1];
+            j--;
+        }
+        memcpy(cand[j].addr, addr, 16);
+        cand[j].rank = rank;
+    }
+
+    uint16_t count = n < LAB_MDNS_MAX_ADDRESSES ? n : LAB_MDNS_MAX_ADDRESSES;
+    for (uint16_t i = 0; i < count; i++) memcpy(out[i], cand[i].addr, 16);
+
+    // Canonicalize the selected set so preferred/deprecated flips or slot moves
+    // within the same effective set do not trigger duplicate refreshes.
+    for (uint16_t i = 1; i < count; i++) {
+        uint8_t addr[16];
+        memcpy(addr, out[i], 16);
+        uint16_t j = i;
+        while (j > 0 && compare_canonical(out[j - 1], addr) > 0) {
+            memcpy(out[j], out[j - 1], 16);
+            j--;
+        }
+        memcpy(out[j], addr, 16);
+    }
+    return count;
 }
 
 static void group(ip6_addr_t *g, struct netif *lan)
@@ -126,7 +236,9 @@ static bool usable(struct netif *lan)
 static bool socket_usable(void)
 {
     if (!pcb || pcb_session != atomic_load(&want) || pcb_session == atomic_load(&failed)) return false;
-    if (pcb_epoch == lab_link_epoch() && usable(pcb_lan)) return true;
+    if (pcb_epoch == lab_link_epoch() && pcb_index && netif_get_by_index((u8_t)pcb_index) == pcb_lan &&
+        usable(pcb_lan))
+        return true;
     atomic_store(&failed, pcb_session);
     return false;
 }
@@ -149,7 +261,6 @@ static void receive(void *arg, struct udp_pcb *from_pcb, struct pbuf *p, const i
         p->tot_len >= LAB_MDNS_MIN_MESSAGE && p->tot_len <= LAB_MDNS_MAX_MESSAGE)
         e = malloc(sizeof(*e) + p->tot_len);
     if (e) {
-        e->kind = DATAGRAM;
         e->session = pcb_session;
         e->epoch = pcb_epoch;
         e->port = port;
@@ -176,7 +287,9 @@ static void teardown(void)
     }
     joined = false;
     pcb_lan = NULL;
+    pcb_index = 0;
     memo_valid = false;
+    memo_count = 0;
 }
 
 static bool setup(void)
@@ -189,6 +302,7 @@ static bool setup(void)
     if (!lan || !index || netif_get_by_index((u8_t)index) != lan || !usable(lan) || pcb_epoch != lab_link_epoch())
         return false;
     pcb_lan = lan;
+    pcb_index = index;
     pcb = udp_new_ip_type(IPADDR_TYPE_V6);
     // No SO_REUSEADDR: fail rather than share 5353 with another responder.
     if (!pcb || udp_bind(pcb, IP6_ADDR_ANY, LAB_MDNS_PORT) != ERR_OK) return false;
@@ -254,25 +368,11 @@ static void inspect(void *arg)
     (void)arg;
     atomic_store(&inspect_pending, false);
     if (!socket_usable()) return;
-    uint8_t now[LWIP_IPV6_NUM_ADDRESSES][16];
-    uint16_t count = 0;
-    for (int i = 0; i < LWIP_IPV6_NUM_ADDRESSES; i++)
-        if (ip6_addr_isvalid(netif_ip6_addr_state(pcb_lan, i)))
-            memcpy(now[count++], netif_ip6_addr(pcb_lan, i)->addr, 16);
-    if (memo_valid && count == memo_count && !memcmp(now, memo, (size_t)count * 16)) return;
-    struct event *e = malloc(sizeof(*e) + (size_t)count * 16);
-    if (!e) return;
-    memset(e, 0, sizeof(*e));
-    e->kind = ADDRESSES;
-    e->session = pcb_session;
-    e->epoch = pcb_epoch;
-    e->len = count;
-    memcpy(e->data, now, (size_t)count * 16);
-    if (!push(e)) { // retried by the next inspection
-        free(e);
-        return;
-    }
-    memcpy(memo, now, (size_t)count * 16);
+    uint8_t now[LAB_MDNS_MAX_ADDRESSES][16];
+    uint16_t count = collect_addresses(pcb_lan, now);
+    if (memo_valid && count == memo_count && (!count || !memcmp(now, memo, (size_t)count * 16))) return;
+    publish_snapshot(pcb_session, pcb_epoch, now, count);
+    if (count) memcpy(memo, now, (size_t)count * 16);
     memo_count = count;
     memo_valid = true;
 }
@@ -285,6 +385,14 @@ static void request_sync(void)
     if (tcpip_try_callback(reconcile, NULL) != ERR_OK) atomic_store(&sync_pending, false); // poll retries
 }
 
+static bool request_inspect(void)
+{
+    if (atomic_exchange(&inspect_pending, true)) return false;
+    if (tcpip_try_callback(inspect, NULL) == ERR_OK) return true;
+    atomic_store(&inspect_pending, false);
+    return false;
+}
+
 static bool backend_open(uint32_t ifindex)
 {
     if (!bound_lan || !ifindex || ifindex != bound_index) return false;
@@ -292,6 +400,8 @@ static bool backend_open(uint32_t ifindex)
     open_session = last_session;
     open_epoch = lab_link_epoch();
     addresses_session = 0;
+    delivered_count = 0;
+    inspect_ticks = 0;
     atomic_store(&want_lan, bound_lan);
     atomic_store(&want_index, bound_index);
     atomic_store(&want_epoch, open_epoch);
@@ -305,6 +415,9 @@ static bool backend_open(uint32_t ifindex)
 static void backend_close(void)
 {
     open_session = 0;
+    addresses_session = 0;
+    delivered_count = 0;
+    inspect_ticks = 0;
     atomic_store(&want, 0);
     request_sync();
 }
@@ -367,26 +480,43 @@ void lab_mdns_lwip_poll(otInstance *ot)
         // OpenThread closes and the lab starts mDNS again.
         if (open_session == session) backend_close();
     }
+    const struct addr_snapshot *snap = consume_snapshot();
+    if (snap) {
+        if (!open_session || snap->session != open_session || snap->epoch != lab_link_epoch() ||
+            atomic_load(&failed) == open_session) {
+            atomic_fetch_add(&n_stale, 1);
+        } else if (addresses_session != snap->session || snap->count != delivered_count ||
+                   (snap->count && memcmp(snap->addrs, delivered, (size_t)snap->count * 16) != 0)) {
+            lab_srp_mdns_addresses(ot, bound_index, snap->count ? snap->addrs : NULL, snap->count);
+            if (open_session == snap->session) {
+                addresses_session = snap->session;
+                delivered_count = snap->count;
+                if (snap->count) memcpy(delivered, snap->addrs, (size_t)snap->count * 16);
+                inspect_ticks = 0;
+            }
+        }
+    }
     for (unsigned i = 0; i < RING; i++) {
         struct event *e = pop();
         if (!e) break;
         if (!open_session || e->session != open_session || e->epoch != lab_link_epoch() ||
             atomic_load(&failed) == open_session) {
             atomic_fetch_add(&n_stale, 1);
-        } else if (e->kind == DATAGRAM) {
-            lab_srp_mdns_rx(ot, bound_index, e->src, e->port, e->unicast, e->data, e->len);
         } else {
-            lab_srp_mdns_addresses(ot, bound_index, (const uint8_t (*)[16])e->data, e->len);
-            addresses_session = e->session;
+            lab_srp_mdns_rx(ot, bound_index, e->src, e->port, e->unicast, e->data, e->len);
         }
         free(e);
     }
     if (atomic_load(&applied) != atomic_load(&want)) {
         request_sync();
-    } else if (open_session && (addresses_session != open_session || ++inspect_ticks >= INSPECT_TICKS)) {
-        inspect_ticks = 0;
-        if (!atomic_exchange(&inspect_pending, true) && tcpip_try_callback(inspect, NULL) != ERR_OK)
-            atomic_store(&inspect_pending, false);
+    } else if (open_session && atomic_load(&failed) != open_session) {
+        if (addresses_session != open_session) {
+            inspect_ticks = 0;
+            request_inspect();
+        } else if (++inspect_ticks >= INSPECT_TICKS) {
+            if (request_inspect()) inspect_ticks = 0;
+            else inspect_ticks = INSPECT_TICKS;
+        }
     }
 }
 

@@ -5,7 +5,7 @@ server to the manual lab. It accepts registrations on Thread. A successful
 registration says nothing about visibility on Ethernet or reachability
 of the registered port. Application transit stays off by default.
 
-The SRP build also enables OpenThread's DNS-SD server on the internal
+The `--srp` build also enables OpenThread's DNS-SD server on the internal
 Thread interface (UDP 53). OpenThread attempts to start this responder
 when its IPv6 interface comes up, even before registration is enabled.
 `lab srp off` stops lab-owned registrations only. The responder follows
@@ -87,6 +87,17 @@ The expected totals are three service registrations and two withdrawals.
 Platform shutdown discards its records directly. This exercise does not
 send Ethernet packets or measure browser cache expiry.
 
+Run `build-ot-srp/openbr-lifecycle --expire-keys` to repeat the scenario
+with a 900-second KEY lease. The old name expires first, followed by the
+replacement and host keys while the server stays up. This override only
+affects the simulation. The normal run uses the SDK limit of 189 hours
+and checks key removal at shutdown.
+
+`build-ot-srp/openbr-reverse-discovery` exercises the opposite direction.
+A simulated Thread client browses a fake LAN through the DNS-SD proxy.
+The test checks for no LAN requests before link activation and rejects
+withdrawn records, late replies and answers on an old interface index.
+
 ## Bench procedure still to run
 
 Use a dedicated isolated lab and a spare Thread client with no existing
@@ -145,7 +156,7 @@ probing, announcing, conflict handling and expiry. No vendor mDNS library
 is used. Use `tools/build.sh --mdns s3` to build the separate factory
 profile in `build-mdns-s3`. Substitute `c3` or `waveshare` for the other
 boards. All three builds linked the native mDNS core, socket platform
-and advertising proxy with the pinned SDK. The verifier requires those
+and both advertising and discovery proxies with the pinned SDK. The verifier requires those
 symbols in this profile and rejects them in the ordinary `--srp`, OTA
 and default builds. Linking the platform alone does not open UDP 5353.
 
@@ -218,11 +229,12 @@ profile compiles it.
   The infrastructure worker also requires a ready manual gateway address
   in the same publication session. If readiness lapses, it stops Ethernet
   mDNS. Thread-local SRP can continue while its own conditions hold.
-  The backend also checks carrier and link-local address validity on
-  input, output and periodic address inspection. If it observes an outage
-  without a driver notification, it blocks queued traffic until the worker
-  withdraws the addresses and stops mDNS. Restart requires an explicit
-  command. An outage between observations can still go undetected.
+  The backend also checks carrier, bound netif index and link-local
+  address validity on input, output and periodic address inspection. If
+  it observes an outage or netif renumbering without a driver
+  notification, it blocks queued traffic until the worker withdraws the
+  addresses and stops mDNS. Restart requires an explicit command. An
+  outage between observations can still go undetected.
 - Received datagrams must arrive on the bound netif for `ff02::fb` or a
   unicast address, with IPv6 hop limit 255, 12..1452 bytes and a nonzero
   source port. Datagrams with any other hop limit are dropped and counted
@@ -231,18 +243,31 @@ profile compiles it.
   that send a lower hop limit. Looped copies of this backend's own transmissions
   carry hop limit 255 and pass the check. The binding then applies its
   link-local source rule.
-- Every queued frame carries the socket session and link epoch. Frames
-  queued before a close or link loss are discarded on both sides instead
-  of being sent or delivered.
-- The address list holds the valid addresses of the netif. It is reported
-  after each open and when it changes, checked once per second.
+- Every queued frame and address snapshot carries the socket session and
+  link epoch. Frames and snapshots queued before a close or link loss
+  are discarded on both sides instead of being sent or delivered.
+- The address list selects up to 8 distinct valid reportable IPv6
+  addresses from the netif. Link-local addresses come first. Within each
+  scope, preferred addresses precede deprecated ones, with ties broken
+  by address bytes. This keeps slot order from deciding which addresses
+  survive the cap during renumbering. The selected set is
+  canonicalized and deduplicated against the last delivered set so slot
+  reordering, duplicate or non-reportable lwIP slots, overflow churn and
+  preferred-to-deprecated flips within the same reported set do not
+  trigger duplicate refreshes. It is reported after each open and when
+  the effective set changes, checked once per second. If the TCP/IP
+  mailbox is full when inspection is due, the next 100 ms poll retries
+  immediately.
 
 Locking: the OT side never waits for lwIP. Socket changes, transmissions
 and address inspection are posted with `tcpip_try_callback`. The TCP/IP
-thread never takes the OT lock. It passes datagrams and address lists
-through a 16-entry single-producer ring that the poll drains. At most 8
-transmissions wait for the TCP/IP thread. Anything beyond these bounds is
-dropped and counted.
+thread never takes the OT lock. Received datagrams cross through a
+16-entry single-producer ring that the poll drains. Address snapshots
+cross separately through a three-slot buffer that keeps the newest snapshot with
+no heap allocation, so a full datagram ring cannot block or stall an
+address refresh and the poll applies the latest snapshot before draining
+datagrams. At most 8 transmissions wait for the TCP/IP thread. Anything
+beyond these bounds is dropped and counted.
 
 The file refuses to compile without lwIP IPv6, UDP, MLD,
 `LWIP_MULTICAST_TX_OPTIONS` and netif loopback
@@ -253,11 +278,17 @@ delivers the looped multicast copy only through that loopback queue.
 pinned lwIP core under ASan and UBSan, against fake OpenThread mDNS and a
 hand-driven TCP/IP mailbox. It exercises multicast and unicast hop limit
 255 acceptance, drops at every hop limit from 0 through 254, loopback
-delivery and deferred session cleanup. Set `LAB_MDNS_LWIP_BUILD` to use a
-build directory other than `build-host`. `tools/test.sh` runs it.
+delivery, deferred session cleanup, preferred-over-deprecated IPv6
+renumbering at the eight-address cap, duplicate-refresh suppression across
+slot churn, full-ring and full-mailbox address refresh retry, stale
+snapshot discard across link recovery and netif index renumbering. Set
+`LAB_MDNS_LWIP_BUILD` to use a build directory other than `build-host`.
+`tools/test.sh` runs it.
 
 These are host simulation and firmware build results. No Ethernet
-announcement or peer hop-limit behavior has been verified on hardware.
+announcement, IPv6 renumbering on wire or peer hop-limit behavior has
+been verified on hardware. Non-outage IPv6 address changes can wait up
+to one 1 s inspection interval before being sampled on the TCP/IP thread.
 The queues can consume roughly 36 KiB of temporary heap at maximum packet
 size.
 `lab_srp_mdns_start` returns true before the socket exists. A failed open shows up within one poll as a stop and
@@ -285,5 +316,8 @@ Check for stale names and ports after cache expiry. For silent loss, stop
 the client without deregistering and record the last renewal, granted
 lease, goodbye packets and browser removal time separately. Verify name
 conflicts on the isolated link before claiming LAN discovery. Reverse
-DNS-SD discovery of LAN services remains open. See the separate
+DNS-SD discovery of LAN services is compiled into `--mdns` and still
+needs [physical validation](../ROADMAP.md#3-make-services-discoverable).
+The manual session signals link readiness to OpenThread only after
+explicit mDNS startup. Automatic routing stays disabled. See the separate
 [manual application test](application.md) for UDP and TCP transit.

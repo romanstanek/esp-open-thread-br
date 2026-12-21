@@ -31,17 +31,6 @@ static struct lab_mdns_stats stats;
 
 static const uint8_t group[16] = {0xff, 0x02, [15] = 0xfb};
 
-static bool link_local(const uint8_t a[16]) { return a[0] == 0xfe && (a[1] & 0xc0) == 0x80; }
-
-static bool reportable(const uint8_t a[16])
-{
-    static const uint8_t zero[10];
-    if (a[0] == 0xff) return false;
-    // Unspecified, loopback, IPv4-compatible and IPv4-mapped.
-    if (!memcmp(a, zero, 10) && ((!a[10] && !a[11]) || (a[10] == 0xff && a[11] == 0xff))) return false;
-    return true;
-}
-
 static void close_socket(void)
 {
     if (listening) backend->close();
@@ -244,7 +233,7 @@ void otPlatMdnsSendUnicast(otInstance *ot, otMessage *message, const otPlatMdnsA
 {
     if (!message) return;
     // Replies go only to on-link IPv6 peers. This also drops IPv4-mapped.
-    if (!to || !to->mPort || !link_local(to->mAddress.mFields.m8)) {
+    if (!to || !to->mPort || !lab_mdns_link_local(to->mAddress.mFields.m8)) {
         otMessageFree(message);
         stats.tx_dropped++;
         return;
@@ -256,7 +245,7 @@ void lab_srp_mdns_rx(otInstance *ot, uint32_t ifindex, const uint8_t src[16], ui
                      bool unicast, const uint8_t *data, size_t len)
 {
     otMessage *message = NULL;
-    if (ensure_active(ot) && ifindex == bound_ifindex && src && data && port && link_local(src) &&
+    if (ensure_active(ot) && ifindex == bound_ifindex && src && data && port && lab_mdns_link_local(src) &&
         len >= LAB_MDNS_MIN_MESSAGE && len <= LAB_MDNS_MAX_MESSAGE)
         message = otIp6NewMessage(ot, NULL);
     if (message && otMessageAppend(message, data, (uint16_t)len) != OT_ERROR_NONE) {
@@ -280,7 +269,7 @@ void lab_srp_mdns_addresses(otInstance *ot, uint32_t ifindex, const uint8_t (*ad
     uint8_t seen[LAB_MDNS_MAX_ADDRESSES][16];
     size_t reported = 0;
     for (size_t i = 0; i < count && reported < LAB_MDNS_MAX_ADDRESSES; i++) {
-        if (!reportable(addrs[i])) continue;
+        if (!lab_mdns_reportable(addrs[i])) continue;
         bool duplicate = false;
         for (size_t j = 0; j < reported; j++) {
             if (!memcmp(seen[j], addrs[i], 16)) {

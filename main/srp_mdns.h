@@ -2,6 +2,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 #include "openthread/instance.h"
 
 // Opt-in Ethernet mDNS socket binding for the SRP lab (LAB_SRP_MDNS=ON).
@@ -21,6 +22,18 @@ enum {
     LAB_MDNS_MAX_MESSAGE = 1452, // Ethernet MTU - IPv6 - UDP, never fragmented
     LAB_MDNS_MAX_ADDRESSES = 8,
 };
+
+// Pure address filters shared by the TCP/IP and OpenThread threads.
+static inline bool lab_mdns_link_local(const uint8_t a[16]) { return a[0] == 0xfe && (a[1] & 0xc0) == 0x80; }
+
+static inline bool lab_mdns_reportable(const uint8_t a[16])
+{
+    static const uint8_t zero[10];
+    if (a[0] == 0xff) return false;
+    // Unspecified, loopback, IPv4-compatible and IPv4-mapped.
+    if (!memcmp(a, zero, 10) && ((!a[10] && !a[11]) || (a[10] == 0xff && a[11] == 0xff))) return false;
+    return true;
+}
 
 struct lab_mdns_backend {
     // Bind UDP 5353 on the interface and join ff02::fb. Multicast loopback

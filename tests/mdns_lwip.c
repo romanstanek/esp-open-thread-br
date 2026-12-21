@@ -86,15 +86,23 @@ otError otMdnsSetEnabled(otInstance *i, bool on, uint32_t ifindex)
     enabled = on;
     return otPlatMdnsSetListeningEnabled(i, on, ifindex);
 }
-static unsigned received, removed_all, added;
+static unsigned received, removed_all, added, last_rx_removed_all;
 static bool last_unicast;
 static otPlatMdnsAddressInfo last_from;
 static uint16_t last_len;
 static uint8_t last_added[16];
+static uint8_t added_addrs[LAB_MDNS_MAX_ADDRESSES][16];
+static bool has_added_addr(const uint8_t a[16])
+{
+    for (unsigned i = 0; i < added; i++)
+        if (!memcmp(added_addrs[i], a, 16)) return true;
+    return false;
+}
 void otPlatMdnsHandleReceive(otInstance *i, otMessage *m, bool unicast, const otPlatMdnsAddressInfo *from)
 {
     assert(m->len >= LAB_MDNS_MIN_MESSAGE && m->data[0] == 0xa5 && m->data[m->len - 1] == 0x5a);
     received++;
+    last_rx_removed_all = removed_all;
     last_unicast = unicast;
     last_from = *from;
     last_len = m->len;
@@ -107,7 +115,9 @@ void otPlatMdnsHandleHostAddressRemoveAll(otInstance *i, uint32_t ifindex)
 }
 void otPlatMdnsHandleHostAddressEvent(otInstance *i, const otIp6Address *a, bool add, uint32_t ifindex)
 {
-    assert(add);
+    assert(add && added < LAB_MDNS_MAX_ADDRESSES);
+    for (unsigned j = 0; j < added; j++) assert(memcmp(added_addrs[j], a->mFields.m8, 16) != 0);
+    memcpy(added_addrs[added], a->mFields.m8, 16);
     memcpy(last_added, a->mFields.m8, 16);
     added++;
 }
@@ -615,6 +625,273 @@ static void test_silent_loss(void)
     puts("PASS  lwIP mDNS stops on silent link and address loss");
 }
 
+static void clear_extra_addresses(struct netif *n)
+{
+    static const uint8_t zero[16];
+    for (int i = 1; i < LWIP_IPV6_NUM_ADDRESSES; i++) set_address(n, i, zero, IP6_ADDR_INVALID);
+}
+
+static void make_global(uint8_t out[16], uint8_t net, uint8_t prefix_id)
+{
+    static const uint8_t base[16] = {0x20, 0x01, 0x0d, 0xb8};
+    memcpy(out, base, 16);
+    out[6] = net;
+    out[7] = prefix_id;
+    out[15] = 1; // shared IID (SLAAC renumbering across prefixes)
+}
+
+static void test_address_changes(void)
+{
+    // Preferred addresses in high lwIP slots must not be truncated by older
+    // deprecated addresses in lower slots when LWIP_IPV6_NUM_ADDRESSES > 8.
+    clear_extra_addresses(&lan);
+    set_address(&lan, 0, lan_ll, IP6_ADDR_PREFERRED);
+    uint8_t dep[9][16], pref[9][16];
+    for (int i = 0; i < 9; i++) {
+        make_global(dep[i], 0x10, (uint8_t)(i + 1));
+        make_global(pref[i], 0x20, (uint8_t)(i + 1));
+    }
+    for (int i = 0; i < 7; i++) set_address(&lan, i + 1, dep[i], IP6_ADDR_DEPRECATED);
+    set_address(&lan, 8, pref[0], IP6_ADDR_PREFERRED);
+    set_address(&lan, 9, pref[1], IP6_ADDR_PREFERRED);
+
+    unsigned rem = removed_all;
+    start();
+    settle();
+    assert(removed_all == rem + 1 && added == LAB_MDNS_MAX_ADDRESSES);
+    assert(has_added_addr(lan_ll) && has_added_addr(pref[0]) && has_added_addr(pref[1]));
+    for (int i = 0; i < 5; i++) assert(has_added_addr(dep[i]));
+    assert(!has_added_addr(dep[5]) && !has_added_addr(dep[6]));
+
+    // Churn solely in truncated overflow slots must not cause duplicate refreshes.
+    set_address(&lan, 10, dep[7], IP6_ADDR_DEPRECATED);
+    set_address(&lan, 11, dep[8], IP6_ADDR_DEPRECATED);
+    settle();
+    set_address(&lan, 10, dep[7], IP6_ADDR_INVALID);
+    set_address(&lan, 11, dep[8], IP6_ADDR_INVALID);
+    settle();
+    assert(removed_all == rem + 1);
+
+    // Expiring a selected deprecated address promotes the next valid deprecated one.
+    set_address(&lan, 1, dep[0], IP6_ADDR_INVALID);
+    settle();
+    assert(removed_all == rem + 2 && added == LAB_MDNS_MAX_ADDRESSES);
+    assert(!has_added_addr(dep[0]) && has_added_addr(dep[5]) && has_added_addr(pref[0]) && has_added_addr(pref[1]));
+
+    // Preferred link-local is never evicted even with 8 preferred globals.
+    clear_extra_addresses(&lan);
+    for (int i = 0; i < 8; i++) set_address(&lan, i + 1, pref[i], IP6_ADDR_PREFERRED);
+    rem = removed_all;
+    settle();
+    assert(removed_all == rem + 1 && added == LAB_MDNS_MAX_ADDRESSES);
+    assert(has_added_addr(lan_ll));
+    for (int i = 0; i < 7; i++) assert(has_added_addr(pref[i]));
+    assert(!has_added_addr(pref[7]));
+
+    // Slot reordering, duplicate slots, non-reportable valid slots, and
+    // preferred->deprecated flips within the selected set cause no duplicate refresh.
+    clear_extra_addresses(&lan);
+    set_address(&lan, 1, pref[0], IP6_ADDR_PREFERRED);
+    set_address(&lan, 2, pref[1], IP6_ADDR_PREFERRED);
+    rem = removed_all;
+    settle();
+    assert(removed_all == rem + 1 && added == 3);
+    assert(has_added_addr(lan_ll) && has_added_addr(pref[0]) && has_added_addr(pref[1]));
+
+    // Swap slots and move pref[0] to slot 5.
+    static const uint8_t unspec[16] = {0};
+    static const uint8_t loopback[16] = {[15] = 1};
+    static const uint8_t v4mapped[16] = {[10] = 0xff, 0xff, 192, 0, 2, 1};
+    set_address(&lan, 1, pref[1], IP6_ADDR_PREFERRED);
+    set_address(&lan, 2, unspec, IP6_ADDR_INVALID);
+    set_address(&lan, 5, pref[0], IP6_ADDR_PREFERRED);
+    settle();
+    assert(removed_all == rem + 1);
+
+    // Add duplicate slots and non-reportable valid addresses.
+    set_address(&lan, 6, pref[0], IP6_ADDR_DEPRECATED);
+    set_address(&lan, 7, unspec, IP6_ADDR_PREFERRED);
+    set_address(&lan, 8, loopback, IP6_ADDR_PREFERRED);
+    set_address(&lan, 9, v4mapped, IP6_ADDR_PREFERRED);
+    set_address(&lan, 10, all_nodes, IP6_ADDR_PREFERRED);
+    settle();
+    assert(removed_all == rem + 1);
+
+    // Remove duplicates/non-reportable slots and deprecate pref[0] while still valid.
+    for (int i = 6; i <= 10; i++) set_address(&lan, i, unspec, IP6_ADDR_INVALID);
+    netif_ip6_addr_set_state(&lan, 5, IP6_ADDR_DEPRECATED);
+    settle();
+    assert(removed_all == rem + 1);
+
+    // Invalidating deprecated pref[0] withdraws it in one refresh.
+    netif_ip6_addr_set_state(&lan, 5, IP6_ADDR_INVALID);
+    settle();
+    assert(removed_all == rem + 2 && added == 2 && has_added_addr(lan_ll) && has_added_addr(pref[1]));
+
+    // Non-reportable and duplicate slots must not crowd out distinct reportable addresses.
+    clear_extra_addresses(&lan);
+    set_address(&lan, 1, unspec, IP6_ADDR_PREFERRED);
+    set_address(&lan, 2, loopback, IP6_ADDR_PREFERRED);
+    set_address(&lan, 3, v4mapped, IP6_ADDR_PREFERRED);
+    set_address(&lan, 4, all_nodes, IP6_ADDR_PREFERRED);
+    set_address(&lan, 5, lan_ll, IP6_ADDR_PREFERRED);
+    for (int i = 0; i < 6; i++) set_address(&lan, 6 + i, pref[i], IP6_ADDR_PREFERRED);
+    rem = removed_all;
+    settle();
+    assert(removed_all == rem + 1 && added == 7 && has_added_addr(lan_ll));
+    for (int i = 0; i < 6; i++) assert(has_added_addr(pref[i]));
+
+    lab_srp_mdns_stop(ot);
+    settle();
+    assert(!enabled && !socket_open() && !live);
+    puts("PASS  lwIP mDNS prioritizes preferred addresses without truncation or duplicate refreshes");
+}
+
+static void test_address_recovery(void)
+{
+    uint8_t g1[16], g2[16], g3[16], g4[16], g5[16], g6[16], g7[16];
+    make_global(g1, 0x30, 1);
+    make_global(g2, 0x30, 2);
+    make_global(g3, 0x30, 3);
+    make_global(g4, 0x30, 4);
+    make_global(g5, 0x30, 5);
+    make_global(g6, 0x30, 6);
+    make_global(g7, 0x30, 7);
+
+    // Full 16-entry datagram ring must neither drop datagrams nor leave
+    // OpenThread on a stale address snapshot during IPv6 renumbering.
+    clear_extra_addresses(&lan);
+    set_address(&lan, 0, lan_ll, IP6_ADDR_PREFERRED);
+    set_address(&lan, 1, g1, IP6_ADDR_PREFERRED);
+    start();
+    settle();
+    assert(added == 2 && has_added_addr(lan_ll) && has_added_addr(g1));
+
+    set_address(&lan, 1, g2, IP6_ADDR_PREFERRED);
+    for (int i = 0; i < 10; i++) lab_mdns_lwip_poll(ot); // queues inspect in mailbox
+    assert(mailbox_count == 1);
+    struct lab_mdns_lwip_stats before = lab_mdns_lwip_stats();
+    unsigned rx_before = received, rem = removed_all;
+    for (int i = 0; i < 16; i++) inject(&lan, peer, group, LAB_MDNS_PORT, LAB_MDNS_PORT, 64);
+    assert(lab_mdns_lwip_stats().rx == before.rx + 16 &&
+           lab_mdns_lwip_stats().rx_dropped == before.rx_dropped);
+    run_tcpip(); // inspect runs while the datagram ring is completely full
+    lab_mdns_lwip_poll(ot);
+    assert(received == rx_before + 16 && removed_all == rem + 1 && last_rx_removed_all == rem + 1);
+    assert(added == 2 && has_added_addr(lan_ll) && has_added_addr(g2) && !has_added_addr(g1));
+
+    // Pending address snapshot created right before link loss is discarded
+    // as stale and never delivered across link recovery.
+    set_address(&lan, 1, g3, IP6_ADDR_PREFERRED);
+    for (int i = 0; i < 10; i++) lab_mdns_lwip_poll(ot);
+    assert(mailbox_count == 1);
+    run_tcpip(); // snapshot with g3 is now pending for the next poll
+    epoch++;
+    set_address(&lan, 1, g4, IP6_ADDR_PREFERRED);
+    before = lab_mdns_lwip_stats();
+    rem = removed_all;
+    lab_mdns_lwip_poll(ot);
+    assert(!enabled && removed_all == rem + 1 && added == 0);
+    assert(lab_mdns_lwip_stats().stale == before.stale + 1);
+    run_tcpip();
+    assert(!socket_open() && !member());
+
+    // Link recovery delivers only the new g4 snapshot, never g3.
+    rem = removed_all;
+    start();
+    settle();
+    assert(removed_all == rem + 1 && added == 2 && has_added_addr(lan_ll) && has_added_addr(g4));
+    assert(!has_added_addr(g3));
+
+    // External stop + restart before poll consumes a pending snapshot discards
+    // the old session's snapshot and reports only the restarted session's addresses.
+    set_address(&lan, 1, g5, IP6_ADDR_PREFERRED);
+    for (int i = 0; i < 10; i++) lab_mdns_lwip_poll(ot);
+    assert(mailbox_count == 1);
+    run_tcpip(); // session N snapshot (g5) pending
+    lab_srp_mdns_stop(ot);
+    set_address(&lan, 1, g6, IP6_ADDR_PREFERRED);
+    assert(lab_srp_mdns_start(ot)); // session N+1 requested before poll runs
+    before = lab_mdns_lwip_stats();
+    rem = removed_all;
+    lab_mdns_lwip_poll(ot);
+    assert(lab_mdns_lwip_stats().stale == before.stale + 1 && removed_all == rem);
+    assert(!has_added_addr(g5));
+    settle();
+    assert(removed_all == rem + 1 && added == 2 && has_added_addr(lan_ll) && has_added_addr(g6));
+
+    // Full TCP/IP mailbox when periodic inspect fires retries on the very next
+    // poll once mailbox space returns, instead of waiting another full interval.
+    set_address(&lan, 1, g7, IP6_ADDR_PREFERRED);
+    rem = removed_all;
+    mailbox_full = true;
+    for (int i = 0; i < 10; i++) lab_mdns_lwip_poll(ot); // hits INSPECT_TICKS while mailbox is full
+    assert(!mailbox_count);
+    mailbox_full = false;
+    lab_mdns_lwip_poll(ot); // immediate retry on next poll
+    assert(mailbox_count == 1);
+    run_tcpip();
+    lab_mdns_lwip_poll(ot);
+    assert(removed_all == rem + 1 && added == 2 && has_added_addr(lan_ll) && has_added_addr(g7));
+
+    // Silent link loss with a pending address snapshot discards the snapshot
+    // and delivers only the post-recovery address after an explicit restart.
+    set_address(&lan, 1, g3, IP6_ADDR_PREFERRED);
+    for (int i = 0; i < 10; i++) lab_mdns_lwip_poll(ot);
+    assert(mailbox_count == 1);
+    run_tcpip(); // pending snapshot with g3
+    netif_set_link_down(&lan);
+    inject(&lan, peer, group, LAB_MDNS_PORT, LAB_MDNS_PORT, 64); // fences session silently
+    netif_set_link_up(&lan);
+    set_address(&lan, 1, g4, IP6_ADDR_PREFERRED);
+    before = lab_mdns_lwip_stats();
+    rem = removed_all;
+    lab_mdns_lwip_poll(ot);
+    assert(!enabled && removed_all == rem + 1 && added == 0 &&
+           lab_mdns_lwip_stats().stale == before.stale + 1);
+    run_tcpip();
+    rem = removed_all;
+    start();
+    settle();
+    assert(removed_all == rem + 1 && added == 2 && has_added_addr(lan_ll) && has_added_addr(g4));
+    assert(!has_added_addr(g3));
+
+    // Deferred close across a full mailbox still invalidates the old PCB memo
+    // so an explicit restart reports the interface addresses again.
+    mailbox_full = true;
+    lab_srp_mdns_stop(ot);
+    assert(!enabled && socket_open());
+    mailbox_full = false;
+    rem = removed_all;
+    assert(lab_srp_mdns_start(ot));
+    settle();
+    assert(enabled && socket_open() && removed_all == rem + 1 && added == 2 &&
+           has_added_addr(lan_ll) && has_added_addr(g4));
+
+    // Netif removal/renumbering while listening fences the old socket, stops
+    // mDNS, and recovers cleanly once rebound to the new interface index.
+    uint32_t old_index = idx();
+    netif_remove(&lan);
+    assert(netif_add_noaddr(&lan, NULL, setup, ip6_input) == &lan);
+    netif_set_up(&lan);
+    netif_set_link_up(&lan);
+    set_address(&lan, 0, lan_ll, IP6_ADDR_PREFERRED);
+    set_address(&lan, 1, g1, IP6_ADDR_PREFERRED);
+    assert(idx() != old_index);
+    settle();
+    assert(!enabled && !socket_open() && !member() && added == 0);
+    rem = removed_all;
+    start();
+    settle();
+    assert(enabled && socket_open() && member());
+    assert(removed_all == rem + 1 && added == 2 && has_added_addr(lan_ll) && has_added_addr(g1));
+
+    lab_srp_mdns_stop(ot);
+    settle();
+    assert(!enabled && !socket_open() && !live);
+    puts("PASS  lwIP mDNS avoids stale address snapshots across bursts, mailbox pressure and link recovery");
+}
+
 int main(void)
 {
     lwip_init();
@@ -631,5 +908,7 @@ int main(void)
     test_loss();
     test_failures();
     test_silent_loss();
+    test_address_changes();
+    test_address_recovery();
     return 0;
 }
