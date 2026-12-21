@@ -83,5 +83,6 @@ cc -std=gnu11 "${sanitize[@]}" -Wall -Wextra -Werror -Wno-unused-parameter -I te
 build-host/test-mdns-worker > build-host/mdns-worker.log
 grep -F 'PASS  mDNS worker' build-host/mdns-worker.log
 tools/test-routing.sh
+python3 tests/srp_trace.py
 tools/test-srp.sh
 bash tests/mdns_lwip.sh

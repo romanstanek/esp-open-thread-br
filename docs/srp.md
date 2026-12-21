@@ -12,6 +12,23 @@ when its IPv6 interface comes up, even before registration is enabled.
 the interface lifetime. It can resolve local SRP entries. It has no LAN
 proxy or upstream resolver. Standard and OTA builds omit both servers.
 
+## Diagnose a failed advertising proxy simulation
+
+The host runner preserves a failing proxy log under
+`build-ot-srp/srp_adv_proxy.failed.*` and prints a timing summary.
+To compare one saved run with another, supply each log as a separate
+argument to `python3 tools/srp-trace.py --json`. Use `--openthread` with
+the source directory used for that simulation to read the client timers
+and test waits. Without a local SDK cache, the tool uses embedded defaults.
+
+The report compares the first logged DNS-SD key registration with the
+test deadline. For `ReplacedEntries` it also reports time left after the
+first response timeout. The retry can reuse existing DNS-SD requests.
+A missing second key registration alone cannot establish a failed retry.
+Only a logged random delay counts as a jitter measurement. A requested
+maximum is a limit. The tool exits nonzero for failed or incomplete runs
+and requires all three monitored scenarios to finish for a pass.
+
 ## Build and test locally
 
 With the pinned ESP-IDF environment active in Bash, run

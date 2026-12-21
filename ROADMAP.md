@@ -65,6 +65,9 @@ That trace showed registration at 23.187 s and a client response timeout
 at 24.987 s, just before the 25.200 s check. The simulation runner
 now preserves failed traces in the build
 directory under `<suite>.failed.*` so a rerun cannot overwrite them.
+The [offline trace analyzer](docs/srp.md#diagnose-a-failed-advertising-proxy-simulation)
+measured 13 ms of margin at the first check and 213 ms remaining after
+the timeout in that run. The selected jitter was absent from the log.
 
 ## Next qualification run
 

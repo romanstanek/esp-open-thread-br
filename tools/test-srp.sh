@@ -43,6 +43,10 @@ for suite in srp_server srp_adv_proxy dnssd_discovery_proxy mdns dns_client; do
         # Buffered stdout can put the assertion well before the last event.
         grep -F 'FAILED ' "$trace" >&2 || true
         tail -n 15 "$trace" >&2
+        if [[ $suite == srp_adv_proxy ]]; then
+            # Diagnostics must never mask the original failure.
+            python3 tools/srp-trace.py --openthread "$ot" "$trace" >&2 || true
+        fi
         exit 1
     fi
 done
