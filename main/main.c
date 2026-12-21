@@ -16,6 +16,7 @@
 #include "esp_openthread_netif_glue.h"
 #include "esp_vfs_eventfd.h"
 #include "ethernet_init.h"
+#include "hal/gpio_types.h"
 #include "storage.h"
 #include "openthread/thread.h"
 #include "openthread/link.h"
@@ -32,6 +33,21 @@ _Static_assert(CONFIG_ETHERNET_SPI_HOST >= 1 &&
                "Select a general-purpose SPI host supported by this chip");
 _Static_assert(CONFIG_LAB_RCP_UART >= 0 && CONFIG_LAB_RCP_UART < CONFIG_SOC_UART_HP_NUM,
                "Invalid RCP UART on this chip");
+
+// Numeric Kconfig ranges include holes such as S3 GPIOs 22 through 25.
+// Use the chip header's masks, including output capability for driven pins.
+_Static_assert(GPIO_IS_VALID_GPIO(CONFIG_LAB_RCP_RX), "Invalid GPIO for RCP RX");
+_Static_assert(GPIO_IS_VALID_OUTPUT_GPIO(CONFIG_LAB_RCP_TX), "Invalid GPIO for RCP TX");
+_Static_assert(GPIO_IS_VALID_GPIO(CONFIG_ETHERNET_SPI_MISO_GPIO), "Invalid GPIO for MISO");
+_Static_assert(GPIO_IS_VALID_OUTPUT_GPIO(CONFIG_ETHERNET_SPI_MOSI_GPIO), "Invalid GPIO for MOSI");
+_Static_assert(GPIO_IS_VALID_OUTPUT_GPIO(CONFIG_ETHERNET_SPI_SCLK_GPIO), "Invalid GPIO for SCLK");
+_Static_assert(GPIO_IS_VALID_OUTPUT_GPIO(CONFIG_ETHERNET_SPI_CS0_GPIO), "Invalid GPIO for CS");
+#if CONFIG_ETHERNET_SPI_INT0_GPIO != -1
+_Static_assert(GPIO_IS_VALID_GPIO(CONFIG_ETHERNET_SPI_INT0_GPIO), "Invalid GPIO for Ethernet IRQ");
+#endif
+#if CONFIG_ETHERNET_SPI_PHY_RST0_GPIO != -1
+_Static_assert(GPIO_IS_VALID_OUTPUT_GPIO(CONFIG_ETHERNET_SPI_PHY_RST0_GPIO), "Invalid GPIO for PHY reset");
+#endif
 
 static esp_netif_t *ethernet;
 static esp_eth_handle_t driver;

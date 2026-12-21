@@ -677,8 +677,10 @@ To add another UART/W5500 board, copy a profile to `boards/<name>.defaults`,
 set its IDF target and wiring, install the matching toolchain and run
 `tools/build.sh <name>`. Use lowercase letters, digits, underscores or
 hyphens. Keep the generated dependency lock for each new target. Verify
-the chip supports the selected UART, USB Serial/JTAG and all assigned
-pins before testing on hardware.
+the chip supports the selected UART and USB Serial/JTAG. The compiler
+checks input and output capability against the chip's GPIO masks, including
+the gap at GPIOs 22–25 on the S3. Check the actual module schematic for
+reserved flash, PSRAM and strapping pins before testing on hardware.
 
 ## Automatic route test
 
