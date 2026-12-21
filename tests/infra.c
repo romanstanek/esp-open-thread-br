@@ -16,7 +16,7 @@ static otDeviceRole role = OT_DEVICE_ROLE_LEADER;
 static otOperationalDatasetTlvs dataset = {.mLength = 1, .mTlvs = {1}};
 static otExtendedPanId xpan;
 static otBorderRoutingState state = OT_BORDER_ROUTING_STATE_UNINITIALIZED;
-static bool fail_apply;
+static bool fail_apply, invalidate_on_apply;
 static bool foreign, fail_enable, fail_state, fail_callback, fail_address;
 static bool fail_register, fail_manual_add;
 static unsigned manual_adds, manual_removes;
@@ -30,6 +30,7 @@ static err_t tcpip_callback_wait(void (*fn)(void *), void *arg)
 {
     assert(!locked);
     if (fail_callback || (fail_apply && fn == apply)) return ERR_MEM;
+    if (invalidate_on_apply && fn == apply) lab_invalidate();
     fn(arg);
     if (fn == sync_manual && replace_after_duplicate) {
         assert(*(bool *)arg);
@@ -362,6 +363,21 @@ static void auto_tests(void)
     step(3040);
     assert(atomic_load(&apply_failures) == 2);
     assert(lab_route(thread_prefix) == THREAD);
+    fail_apply = true;
+    for (int i = 0; i < 5; i++) {
+        step(3050 + i);
+        assert(lab_route(thread_prefix) == OTHER);
+        if (i >= 2) assert(state == OT_BORDER_ROUTING_STATE_DISABLED);
+    }
+    fail_apply = false;
+    invalidate_on_apply = true;
+    step(3059); // Successful dispatch but obsolete snapshot.
+    invalidate_on_apply = false;
+    step(3060);
+    assert(state == OT_BORDER_ROUTING_STATE_DISABLED && lab_route(thread_prefix) == OTHER);
+    step(3070);
+    assert(lab_route(thread_prefix) == THREAD && partition.qualified_router);
+    puts("PASS  repeated apply failures suspend the manager until lwIP recovers");
     puts("PASS  missed route updates invalidate stale policy until fresh installation");
     assert(otPlatInfraIfHasAddress(NULL, index_lan, &current.addr[0]));
     assert(!otPlatInfraIfHasAddress(NULL, index_lan + 1, &current.addr[0]));
@@ -449,6 +465,7 @@ static void auto_tests(void)
     infra_stop();
     assert(!rx->count);
     assert(!enabled && !armed && !installed.valid && state == OT_BORDER_ROUTING_STATE_DISABLED);
+    assert(infra_publish(NULL) == OT_ERROR_INVALID_STATE && !atomic_load(&published));
 }
 
 static esp_err_t default_error, lab_error, erase_error;

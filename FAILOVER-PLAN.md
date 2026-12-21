@@ -23,6 +23,12 @@ failure of both inspection and installation. Record the change in
 `Route update failures` from `lab stats` alongside the outage. This
 counter tracks failed worker callbacks, including allocation failures,
 and excludes normal withdrawals and duplicate address detection.
+Even a single failure invalidates queued packets from that session.
+The TCP/IP thread releases those copies on the next successful drain
+or prune. After two consecutive failures the next worker iteration
+stops the routing manager. The worker must successfully apply an empty
+update before it can resume advertising. A host may retain an earlier
+advertisement until its lifetime expires if withdrawal fails.
 
 - In automatic mode, close the forwarding gate on the disconnect event.
   Invalidate pending snapshots and received ND messages from the previous

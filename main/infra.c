@@ -318,7 +318,9 @@ otError infra_publish(otInstance *ot)
 {
     bool existing = atomic_load(&published);
     otOperationalDatasetTlvs dataset;
-    if (armed || !lab_role_allowed(otThreadGetDeviceRole(ot), false) ||
+    // Automatic policy and its worker remain configured after lab stop.
+    // Only reboot can restore the manual forwarding path.
+    if (infra_configured() || armed || !lab_role_allowed(otThreadGetDeviceRole(ot), false) ||
         strcmp(otThreadGetNetworkName(ot), LAB_NAME) != 0 ||
         otDatasetGetActiveTlvs(ot, &dataset) != OT_ERROR_NONE || !dataset.mLength ||
         (existing && !lab_same_dataset(&active, &dataset))) {
@@ -439,6 +441,10 @@ static void retry_after_election(otInstance *ot, const otIp6Prefix *omr)
 
 static void worker_step(struct pending_nd item, unsigned *poll_ms)
 {
+    // Worker-owned. Allow one retry before withdrawing advertisements.
+    // A successful empty update proves lwIP can take callbacks again.
+    enum { APPLY_OK, APPLY_RETRY, APPLY_SUSPENDED };
+    static unsigned apply_state;
     if (!atomic_load(&configured)) {
         // Reconcile the latest intent on lwIP, including after link recovery
         // or a failed callback. No queued operation carries a stale address.
@@ -481,7 +487,7 @@ static void worker_step(struct pending_nd item, unsigned *poll_ms)
     bool ready = candidate && lab_partition_ready(&partition, otThreadGetPartitionId(ot),
                                                   has_neighbor(ot), esp_timer_get_time() / 1000);
     partition.qualified_router = false;
-    if (!ready) {
+    if (!ready || apply_state == APPLY_SUSPENDED) {
         if (otBorderRoutingGetState(ot) != OT_BORDER_ROUTING_STATE_DISABLED) {
             lab_invalidate();
             routes.session = lab_generation();
@@ -520,6 +526,9 @@ static void worker_step(struct pending_nd item, unsigned *poll_ms)
         // runs. Block the previous prefixes until a fresh snapshot installs.
         lab_invalidate_if_current(routes.session);
         atomic_fetch_add(&apply_failures, 1);
+        apply_state = apply_state == APPLY_OK ? APPLY_RETRY : APPLY_SUSPENDED;
+    } else if (routes.session == lab_generation()) {
+        apply_state = APPLY_OK;
     }
 }
 

@@ -639,6 +639,18 @@ static void test_promotion_fifo(void)
     lab_finish_hold(lab_hold_token(), true);
     assert(fifo_count == 1 && fifo_log[0].seq == 57);
 
+    // Restoring identical prefixes after a failed route callback cannot
+    // revive packets that were buffered before the failure.
+    reset_fifo_log();
+    lab_hold_transit();
+    inject_seq(&eth, 64, 58, host_text, peer_text);
+    inject_seq(&eth, 64, 59, host_text, peer_text);
+    unsigned prior_cancelled = lab_hold_stats().cancelled;
+    lab_invalidate_if_current(lab_generation());
+    lab_auto_routes(lab_generation(), (const uint8_t *)host_addr.addr, (const uint8_t *)peer_addr.addr);
+    lab_finish_hold(lab_hold_token(), true);
+    assert(!fifo_count && lab_hold_stats().cancelled == prior_cancelled + 2);
+
     // 6. Chained 1280-byte MTU requests fill the FIFO intact; 1281-byte drops without taking a slot.
     reset_fifo_log();
     lab_hold_transit();
@@ -691,7 +703,7 @@ static void test_promotion_fifo(void)
     ot.output_ip6 = capture;
     stats = lab_hold_stats();
     assert(stats.enqueued == stats.reinjected + stats.expired + stats.cancelled);
-    assert(stats.full == 3 && stats.expired == 2 && stats.cancelled == 5);
+    assert(stats.full == 3 && stats.expired == 2 && stats.cancelled == 7);
     puts("PASS  promotion FIFO order, capacity, expiry, cancellation, prefix changes and MTU");
 }
 
