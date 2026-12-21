@@ -672,6 +672,15 @@ helps identify mixed builds and does not authenticate firmware. Run `tools/build
 without arguments for the reference S3. Recheck an existing build with
 `python3 tools/verify.py build-s3` or `python3 tools/verify.py build-c3`.
 
+For a full local preflight run `python3 tools/qualify.py` in the pinned
+ESP-IDF environment. It checks the SDK, runs host tests and builds the
+factory and OTA variants of all three boards. Each run creates a new
+ignored `build-qualification-*` directory. Keep its logs private. A
+successful run writes `report.json` with SDK revisions, dependency
+versions, image hashes and the checkout state. Use a clean checkout
+for comparable candidates. A dirty run cannot identify untracked source
+contents. No board connection is needed.
+
 Board profiles supply wiring and serial settings on top of the shared
 [sdkconfig defaults](sdkconfig.defaults). ESP-IDF retains the generated
 sdkconfig across builds. If the build script reports stale settings, move
