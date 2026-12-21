@@ -53,13 +53,7 @@ int psa_hash_compute(int alg, const uint8_t *in, size_t len, uint8_t *out, size_
     return PSA_SUCCESS;
 }
 bool otDatasetIsCommissioned(otInstance *ot) { return identity != 0; }
-otError otDatasetGetActive(otInstance *ot, otOperationalDataset *data)
-{
-    *data = (otOperationalDataset){0};
-    data->mComponents.mIsNetworkNamePresent = true;
-    strcpy(data->mNetworkName.m8, wrong_name ? "other" : LAB_NAME);
-    return OT_ERROR_NONE;
-}
+const char *otThreadGetNetworkName(otInstance *ot) { return wrong_name ? "other" : LAB_NAME; }
 otError otDatasetGetActiveTlvs(otInstance *ot, otOperationalDatasetTlvs *tlvs)
 {
     tlvs->mLength = 1;

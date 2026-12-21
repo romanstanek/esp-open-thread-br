@@ -546,8 +546,10 @@ otError infra_start_with(bool (*start_ethernet)(void), otError (*restore)(otInst
     esp_openthread_lock_acquire(portMAX_DELAY);
     armed = false;
     partition = (struct lab_partition){0};
-    if (otBorderRoutingGetState(ot) == OT_BORDER_ROUTING_STATE_UNINITIALIZED) {
-        // lwIP assigns the actual index during driver start, after infra_bind.
+    // A cancelled restore stops Ethernet. lwIP may assign another index
+    // on the next start, even though the netif object is unchanged.
+    if (otBorderRoutingGetState(ot) == OT_BORDER_ROUTING_STATE_UNINITIALIZED ||
+        index_lan != netif_get_index(lan)) {
         index_lan = netif_get_index(lan);
         err = otBorderRoutingInit(ot, index_lan, false);
     } else {

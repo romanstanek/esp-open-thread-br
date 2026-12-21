@@ -31,7 +31,7 @@ static const char *const k_watch_tasks[] = {
     "infra",
     TCPIP_THREAD_NAME,
     "sys_evt",
-#if !defined(CONFIG_ETHERNET_SPI_DEV0_W5500) || CONFIG_ETHERNET_SPI_DEV0_W5500
+#if CONFIG_ETHERNET_SPI_DEV0_W5500
     "w5500_tsk",
 #endif
     "esp_timer",

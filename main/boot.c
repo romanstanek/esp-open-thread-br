@@ -33,14 +33,16 @@ static bool valid(const struct profile *p)
 static bool fingerprint(otInstance *ot, uint8_t out[32])
 {
     otOperationalDatasetTlvs tlvs;
-    otOperationalDataset data;
     size_t length = 0;
-    if (!otDatasetIsCommissioned(ot) || otDatasetGetActive(ot, &data) != OT_ERROR_NONE ||
-        !data.mComponents.mIsNetworkNamePresent || strcmp(data.mNetworkName.m8, LAB_NAME) ||
-        otDatasetGetActiveTlvs(ot, &tlvs) != OT_ERROR_NONE || !tlvs.mLength)
+    if (!otDatasetIsCommissioned(ot) || strcmp(otThreadGetNetworkName(ot), LAB_NAME))
         return false;
-    return psa_hash_compute(PSA_ALG_SHA_256, tlvs.mTlvs, tlvs.mLength, out, 32, &length)
-               == PSA_SUCCESS && length == 32;
+    bool ok = otDatasetGetActiveTlvs(ot, &tlvs) == OT_ERROR_NONE && tlvs.mLength &&
+              psa_hash_compute(PSA_ALG_SHA_256, tlvs.mTlvs, tlvs.mLength, out, 32, &length)
+                  == PSA_SUCCESS && length == 32;
+    // Clear even a partially written dataset on failure.
+    volatile unsigned char *bytes = (volatile unsigned char *)&tlvs;
+    for (size_t i = 0; i < sizeof(tlvs); i++) bytes[i] = 0;
+    return ok;
 }
 
 bool boot_matches(otInstance *ot)

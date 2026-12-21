@@ -7,6 +7,7 @@ static err_t tcpip_callback_wait(void (*fn)(void *), void *arg);
 #include "storage.h"
 
 static struct netif net;
+static uint32_t manager_index;
 static bool locked, enabled, neighbor, mesh_added, route_added, fail_route, stale;
 static unsigned token, delivered, retries, registrations, downs;
 static int64_t now;
@@ -136,6 +137,7 @@ otError otBorderRouterRegister(otInstance *ot)
 otBorderRoutingState otBorderRoutingGetState(otInstance *ot) { return state; }
 otError otBorderRoutingInit(otInstance *ot, uint32_t idx, bool up)
 {
+    manager_index = idx;
     state = OT_BORDER_ROUTING_STATE_DISABLED;
     return OT_ERROR_NONE;
 }
@@ -320,7 +322,10 @@ static void auto_tests(void)
     stale = false;
     assert(infra_start_with(start, reject_restore) == OT_ERROR_INVALID_STATE);
     assert(!armed && !enabled && !infra_configured());
+    net.num++; // Ethernet stopped after failed restore, then restarted.
+    assert(manager_index != netif_get_index(&net));
     assert(infra_start(start) == OT_ERROR_NONE);
+    assert(manager_index == netif_get_index(&net) && manager_index == index_lan);
     neighbor = true;
     step(0);
     step(2999);

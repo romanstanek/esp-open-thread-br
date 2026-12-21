@@ -779,19 +779,26 @@ preference for the next boot explicitly.
 
 The versioned profile lives in default NVS. It stores the OMR settings,
 RIO preference and a SHA-256 fingerprint of the active dataset TLVs.
-The dataset stays in `br_lab`. Erasing default NVS also disables unattended
+The dataset stays in `br_lab`. Protect both NVS backups. Someone with the
+fingerprint can check guesses of the complete dataset against it.
+Erasing default NVS also disables unattended
 startup. A missing, invalid or mismatched profile leaves routing idle.
 A legitimate dataset change can require saving again.
 
 On a match the host starts Thread and waits for a router or leader role
 and Ethernet carrier. It rechecks identity before applying preferences
 and arming the existing neighbor and partition guards. Use `lab status`
-and `lab stats` to check progress. Stopping routing does not disable the
+and `lab stats` to check progress. Cancelling a pending restore or failing
+to apply the saved settings stops Ethernet if the restore started it.
+If the driver fails to stop, reboot before retrying routing.
+Stopping routing does not disable the
 Thread interface. Disable the boot profile before idle-boot trials.
 
 **Physical qualification pending.** On both boards, compare the configured
 OMR and RIO before and after a cold boot, repeat with delayed Ethernet,
-verify a changed dataset prevents startup, and verify that an isolated
+cancel a pending restore and confirm that reconnecting the cable elicits
+no neighbor replies, then retry `lab auto`. Verify a changed dataset
+prevents startup and that an isolated
 leader does not advertise. Check transit and counters after rejoining
 without console intervention. Keep the profile and flash backups private.
 

@@ -152,7 +152,9 @@ Sampled via `otThreadGetIp6Counters()` and `otThreadGetMleCounters()`.
 - **Concurrent task deletion assumption**: Probing another task by handle via
   `xTaskGetHandle()` + `uxTaskGetStackHighWaterMark()` assumes the watched
   tasks live until reboot (true for `ot_main`, `infra`, `tcpip`, `sys_evt`,
-  `w5500_tsk`, and `esp_timer`). Do not add transient tasks to `k_watch_tasks`.
+  `w5500_tsk`, and `esp_timer`). The temporary
+  `br_restore` task deletes itself after startup or cancellation, so it is
+  intentionally excluded even while waiting for Ethernet.
 - **Internal 8-bit heap scope**: `heap_internal` tracks `MALLOC_CAP_INTERNAL |
   MALLOC_CAP_8BIT` only. External PSRAM (disabled in current board profiles)
   and IRAM-only heaps are not included.

@@ -35,12 +35,12 @@ _Static_assert(CONFIG_LAB_RCP_UART >= 0 && CONFIG_LAB_RCP_UART < CONFIG_SOC_UART
 
 static esp_netif_t *ethernet;
 static esp_eth_handle_t driver;
+static bool started;
 
 // An idle reboot must not answer neighbor probes for a cached next hop.
 // Only the console or a verified opt-in boot profile starts Ethernet.
 static bool ensure_driver(void)
 {
-    static bool started;
     if (!started) {
         if (esp_eth_start(driver) != ESP_OK) return false;
         started = true;
@@ -87,8 +87,28 @@ static void ethernet_up(void *arg, esp_event_base_t base, int32_t event, void *d
 
 // Exactly one owner may issue routing commands during boot. The console
 // remains usable while Thread attaches or the Ethernet cable is absent.
-enum mode { IDLE, MANUAL, AUTO, WAITING, STARTING };
+enum mode { IDLE, MANUAL, AUTO, WAITING, STARTING, STOP_FAILED };
 static atomic_int mode;
+
+// Hold STARTING until cleanup finishes so a console retry cannot race stop.
+static void abandon_restore(void)
+{
+    if (started && esp_eth_stop(driver) != ESP_OK) {
+        puts("Ethernet stop failed. Reboot before retrying routing.");
+        atomic_store(&mode, STOP_FAILED);
+        return;
+    }
+    started = false;
+    atomic_store(&mode, IDLE);
+}
+
+static bool cancel_restore(void)
+{
+    int expected = WAITING;
+    if (!atomic_compare_exchange_strong(&mode, &expected, STARTING)) return false;
+    abandon_restore();
+    return true;
+}
 
 static void restore_routing(void *arg)
 {
@@ -102,14 +122,15 @@ static void restore_routing(void *arg)
         int expected = WAITING;
         if (!valid) {
             puts("Boot restore cancelled. Verify the active dataset and Thread state.");
-            atomic_compare_exchange_strong(&mode, &expected, IDLE);
+            cancel_restore();
             break;
         }
         if (lab_role_allowed(role, true)) {
             if (!atomic_compare_exchange_strong(&mode, &expected, STARTING)) break;
             if (ensure_driver() && esp_netif_is_netif_up(ethernet)) {
                 otError err = infra_start_with(start_ethernet, boot_apply);
-                atomic_store(&mode, err == OT_ERROR_NONE ? AUTO : IDLE);
+                if (err == OT_ERROR_NONE) atomic_store(&mode, AUTO);
+                else abandon_restore();
                 if (err != OT_ERROR_NONE) puts("Boot restore failed. Check lab status and dataset.");
                 break;
             }
@@ -126,15 +147,16 @@ static int lab_command(int argc, char **argv)
     if (argc >= 2 && !strcmp(argv[1], "boot"))
         return boot_command(argc, argv, atomic_load(&mode) == AUTO);
     if (argc == 2 && !strcmp(argv[1], "stop")) {
-        int expected = WAITING;
-        if (atomic_compare_exchange_strong(&mode, &expected, IDLE)) {
+        if (cancel_restore()) {
+            if (atomic_load(&mode) == STOP_FAILED) return 1;
             puts("Boot restore cancelled for this session. Use lab boot off to disable future starts.");
             return 0;
         }
     }
     if (atomic_load(&mode) >= WAITING &&
         !(argc == 2 && (!strcmp(argv[1], "status") || !strcmp(argv[1], "stats")))) {
-        puts("Boot restore pending. Retry lab stop between connection attempts.");
+        puts(atomic_load(&mode) == STOP_FAILED ? "Ethernet stop failed. Reboot before retrying routing." :
+             "Boot restore pending. Retry lab stop between connection attempts.");
         return 1;
     }
     if (argc == 2 && strcmp(argv[1], "auto") == 0 && mode != MANUAL) {
