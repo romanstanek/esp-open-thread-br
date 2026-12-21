@@ -40,10 +40,11 @@ static void check_reverse_packet(enum link from, enum link to, const uint8_t ori
     assert(echo_route(from, pkt, 1281) == OTHER);
 
     // Mutate each checked header field, the full wired address, and
-    // the Thread prefix. The Thread interface identifier can vary.
+    // the Thread prefix. Only manual grants allow the Thread IID to vary.
     for (unsigned i = 0; i < 42; i++) {
         if ((i >= 1 && i <= 3) || i == 7) continue;
-        if (from == THREAD ? (i >= 16 && i < 24) : (i >= 32 && i < 40)) continue;
+        if (lab_reverse_enabled() &&
+            (from == THREAD ? (i >= 16 && i < 24) : (i >= 32 && i < 40))) continue;
         memcpy(pkt, original, sizeof(pkt));
         pkt[i] ^= 0xff;
         assert(echo_route(from, pkt, 48) == OTHER);
@@ -342,11 +343,11 @@ static void test_manual_service(void)
     puts("PASS  manual-only UDP/TCP service opt-in, port, host, header checks and resets");
 }
 
-static void test_auto_denies_reverse(void)
+static void test_auto_reverse_policy(void)
 {
     uint8_t lan[16], mesh[16], pkt[48];
 
-    // Automatic mode stays disabled for reverse even if lab_reverse_arm(lab_generation()) is called.
+    // The manual shortcut never grants automatic reverse transit.
     assert(!lab_reverse_enabled());
     assert(!lab_service_enabled(NULL, NULL));
     grant_service(SERVICE_UDP, 5683);
@@ -398,7 +399,23 @@ static void test_auto_denies_reverse(void)
     build_port(pkt, SERVICE_UDP, "fd5a:33b4:1701:1::2", "fd5a:33b4:1701:2::1", 49152, 5683);
     assert(service_route(ETHERNET, pkt, 48, 1280) == OTHER);
     lab_auto_routes(lab_generation(), NULL, NULL);
-    puts("PASS  automatic mode denies reverse echo and service forwarding even if requested");
+    assert(!lab_pair_arm(lab_generation(), lan, mesh));
+    lab_auto_routes(lab_generation(), lan, mesh);
+    assert(!lab_pair_arm(lab_generation(), mesh, lan));
+    assert(lab_pair_arm(lab_generation(), lan, mesh));
+    assert(!lab_reverse_enabled() && lab_pair_enabled());
+    assert(service_route(ETHERNET, pkt, 48, 1280) == OTHER);
+    build_echo(pkt, 128, "fd5a:33b4:1701:2::1", "fd5a:33b4:1701:1::2");
+    check_reverse_packet(THREAD, ETHERNET, pkt);
+    build_echo(pkt, 129, "fd5a:33b4:1701:1::2", "fd5a:33b4:1701:2::1");
+    check_reverse_packet(ETHERNET, THREAD, pkt);
+    lab_auto_routes(lab_generation(), lan, mesh);
+    assert(lab_pair_enabled());
+    lan[7]++;
+    lab_auto_routes(lab_generation(), lan, mesh);
+    assert(!lab_pair_enabled());
+    lab_auto_routes(lab_generation(), NULL, NULL);
+    puts("PASS  automatic reverse echo requires a pair and never enables service forwarding");
 }
 
 int main(void)
@@ -667,7 +684,7 @@ int main(void)
     assert(echo_route(THREAD, p, 48) == OTHER);
     lab_auto_routes(lab_generation(), NULL, NULL);
     assert(lab_route(p + 24) == OTHER);
-    test_auto_denies_reverse();
+    test_auto_reverse_policy();
     puts("PASS  automatic prefix replacement, overlap and withdrawal");
     puts("PASS  lab prefixes, echo directions, malformed and out-of-scope traffic");
 }

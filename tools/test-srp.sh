@@ -32,12 +32,23 @@ cmake -S "$ot" -B "$build" -G Ninja -DOT_PLATFORM=simulation \
     -DCMAKE_C_FLAGS="$selection" -DCMAKE_CXX_FLAGS="$selection"
 cmake --build "$build" --target ot-test-srp_server ot-test-srp_adv_proxy ot-test-dnssd_discovery_proxy ot-test-mdns ot-test-dns_client
 for suite in srp_server srp_adv_proxy dnssd_discovery_proxy mdns dns_client; do
-    "$build/tests/unit/ot-test-$suite" > "$build/$suite.log"
-    # Compiled-out tests also return zero.
-    grep -Fxq 'All tests passed' "$build/$suite.log"
+    # Keep the failing trace across reruns, including assertions on stderr.
+    # Compiled-out tests also return zero, so check the completion marker.
+    log="$build/$suite.log"
+    if ! "$build/tests/unit/ot-test-$suite" > "$log" 2>&1 ||
+       ! grep -Fxq 'All tests passed' "$log"; then
+        trace=$(mktemp "$build/$suite.failed.XXXXXX")
+        cp "$log" "$trace"
+        echo "FAILED  $suite simulation. Trace saved in $trace" >&2
+        # Buffered stdout can put the assertion well before the last event.
+        grep -F 'FAILED ' "$trace" >&2 || true
+        tail -n 15 "$trace" >&2
+        exit 1
+    fi
 done
 grep -Fq 'End of TestSrpServerRetainedServiceKeyLease' "$build/srp_server.log"
 grep -Fq 'End of TestSrpAdvProxyDelayedCallback' "$build/srp_adv_proxy.log"
+grep -Fq 'End of TestSrpAdvProxyReplacedEntries' "$build/srp_adv_proxy.log"
 grep -Fq 'End of TestSrpAdvProxyPendingNameConflicts' "$build/srp_adv_proxy.log"
 grep -Eq 'End of TestDnsClient$' "$build/dns_client.log"
 grep -Eq 'End of TestDnssdSoaNsResponse$' "$build/dns_client.log"

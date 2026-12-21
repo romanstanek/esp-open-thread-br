@@ -349,6 +349,8 @@ bool lab_mdns_lwip_bind(struct netif *lan, uint32_t index)
 void lab_mdns_lwip_poll(otInstance *ot)
 {
     if (!ot) return;
+    // A TX callback may already have closed the socket and cleared open_session.
+    lab_srp_mdns_finish_stop(ot);
     unsigned session = open_session;
     if (session && (open_epoch != lab_link_epoch() || atomic_load(&failed) == session || !lab_srp_owned(ot))) {
         atomic_fetch_add(&n_stops, 1);

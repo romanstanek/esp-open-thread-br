@@ -3,6 +3,21 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 tools/check-sdk.sh
+# IDF can reuse the previous Git revision even after updating manifest_hash.
+python3 - experiments/p4-router <<'PYTHON'
+import re
+import sys
+from pathlib import Path
+import yaml
+
+root = Path(sys.argv[1])
+name = "esp_thread_usb_rcp"
+dep = yaml.safe_load((root / "idf_component.yml").read_text())["dependencies"][name]
+lock = yaml.safe_load((root / "dependencies.esp32p4.lock").read_text())["dependencies"][name]
+if (not re.fullmatch("[0-9a-f]{40}", dep["version"]) or lock["version"] != dep["version"]
+        or lock["source"]["git"] != dep["git"]):
+    raise SystemExit("USB transport pin mismatch. Regenerate the P4 lock from a clean project.")
+PYTHON
 project="$PWD/build-p4-router-project"
 out="$PWD/build-p4-router"
 mkdir -p "$project/main" "$project/boards"

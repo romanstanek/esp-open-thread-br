@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "mld.h"
+#include "thread_listeners.h"
 
 static void parse_ip6(uint8_t out[16], const char *text)
 {
@@ -997,8 +998,48 @@ static void test_passive_groups(void)
     puts("PASS  passive MLD shares group slots and retains membership until expiry");
 }
 
+static void test_shared_listener_lifecycle(void)
+{
+    struct mcast_tracker tracker;
+    struct thread_listeners thread;
+    struct mld_snooper mld;
+    struct mld_config cfg = mld_config_default();
+    cfg.passive = true;
+    assert(mcast_tracker_init(&tracker, NULL) == MCAST_OK);
+    assert(mld_init(&mld, &cfg) == MLD_OK);
+    assert(thread_listeners_init(&thread, NULL) == THREAD_LISTENERS_OK);
+    thread_listeners_set_active(&thread, &tracker, true, 0);
+    const struct mldv2_rec_spec rec = {.type = 4, .group = "ff35:40:fd12:3456:789a::42"};
+    uint8_t pkt[128], group[16];
+    parse_ip6(group, rec.group);
+    size_t len = build_mldv2_report(pkt, sizeof(pkt), "fe80::1", &rec, 1);
+    assert(mld_process_packet(&mld, &tracker, MCAST_LINK_ETHERNET, pkt, len, 1, NULL) == MLD_OK);
+    assert(thread_listeners_event(&thread, &tracker, THREAD_LISTENERS_EVENT_ADDED,
+                                  group, 10000, 2) == THREAD_LISTENERS_OK);
+    assert(mcast_active_count(&tracker, MCAST_LINK_NONE, 2) == 2);
+    assert(!mcast_is_enabled(&tracker));
+    // Exercise decisions in memory only. Neither event source enables traffic.
+    mcast_set_enabled(&tracker, true);
+    uint8_t body[] = {1, 2, 3, 4};
+    len = build_udp_packet(pkt, sizeof(pkt), "fd12::a", rec.group, 64, body, sizeof(body));
+    assert(mcast_decide(&tracker, MCAST_LINK_ETHERNET, pkt, len, 3).egress == MCAST_LINK_THREAD);
+    assert(thread_listeners_set_active(&thread, &tracker, false, 4) == 1);
+    assert(mcast_decide(&tracker, MCAST_LINK_ETHERNET, pkt, len, 5).reason == MCAST_DENY_NO_LISTENER);
+    len = build_udp_packet(pkt, sizeof(pkt), "fd34::b", rec.group, 64, body, sizeof(body));
+    assert(mcast_decide(&tracker, MCAST_LINK_THREAD, pkt, len, 6).egress == MCAST_LINK_ETHERNET);
+    thread_listeners_set_active(&thread, &tracker, true, 7);
+    assert(thread_listeners_event(&thread, &tracker, THREAD_LISTENERS_EVENT_ADDED,
+                                  group, 300000, 8) == THREAD_LISTENERS_OK);
+    assert(mcast_decide(&tracker, MCAST_LINK_THREAD, pkt, len, 1 + MLD_DEFAULT_MALI_MS).reason ==
+           MCAST_DENY_NO_LISTENER);
+    assert(mcast_has_listener(&tracker, MCAST_LINK_THREAD, group, 300007));
+    assert(!mcast_has_listener(&tracker, MCAST_LINK_THREAD, group, 300008));
+    puts("PASS  passive MLD and Thread listener events share a group with independent lifetimes");
+}
+
 int main(void)
 {
+    test_shared_listener_lifecycle();
     test_passive_groups();
     test_init_fail_closed_and_default_disabled();
     test_cross_link_isolation();

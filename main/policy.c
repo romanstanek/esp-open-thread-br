@@ -15,6 +15,7 @@ static atomic_uint generation, link_epoch;
 static unsigned installed_generation;
 // Zero is always off, including at generation wrap.
 static atomic_uint reverse_session;
+static uint8_t pair_host[16], pair_peer[16];
 // (session + 1) << 32 | protocol << 16 | port. Zero is off.
 static atomic_ullong service_grant;
 static atomic_uint service_epoch;
@@ -58,10 +59,24 @@ void lab_reverse_off(void)
     atomic_store(&reverse_session, 0);
 }
 
-int lab_reverse_enabled(void)
+static int reverse_current(void)
 {
     unsigned tag = atomic_load(&reverse_session);
     return tag && tag == lab_generation() + 1;
+}
+
+int lab_reverse_enabled(void) { return !automatic && reverse_current(); }
+int lab_pair_enabled(void) { return automatic && reverse_current(); }
+
+int lab_pair_arm(unsigned session, const uint8_t host[16], const uint8_t peer[16])
+{
+    lab_reverse_off();
+    if (!automatic || session != lab_generation() || lab_route(host) != ETHERNET ||
+        lab_route(peer) != THREAD) return 0;
+    memcpy(pair_host, host, 16);
+    memcpy(pair_peer, peer, 16);
+    atomic_store(&reverse_session, session + 1);
+    return lab_pair_enabled();
 }
 
 unsigned lab_generation(void)
@@ -107,6 +122,8 @@ void lab_auto_routes(unsigned epoch, const uint8_t *lan, const uint8_t *mesh)
     if (epoch != lab_generation()) return;
     installed_generation = epoch;
     have_routes = lan && mesh && memcmp(lan, mesh, 8) != 0;
+    if (!have_routes || memcmp(lan64, lan, 8) || memcmp(mesh64, mesh, 8))
+        lab_reverse_off();
     if (have_routes) {
         memcpy(lan64, lan, 8);
         memcpy(mesh64, mesh, 8);
@@ -138,7 +155,11 @@ enum link echo_route(enum link ingress, const uint8_t h[48], size_t total)
     size_t length = 40u + ((unsigned)h[4] << 8) + h[5];
     if (length < 48 || length > total || length > 1280) return OTHER;
 
-    int reverse = !automatic && lab_reverse_enabled();
+    int reverse = lab_reverse_enabled();
+    if (lab_pair_enabled()) {
+        reverse = !memcmp(pair_host, h + (ingress == ETHERNET ? 8 : 24), 16) &&
+                  !memcmp(pair_peer, h + (ingress == THREAD ? 8 : 24), 16);
+    }
     if (ingress == ETHERNET && (h[40] == 128 || (reverse && h[40] == 129)) &&
         allowed_host(h + 8) && lab_route(h + 24) == THREAD)
         return THREAD;

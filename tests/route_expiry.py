@@ -19,6 +19,14 @@ fe80::%en0/64      link#4             UCI                   en0
 assert tool["gateways"](table, "en0", prefix) == [a]
 assert tool["gateways"](table, "en1", prefix) == [b]
 assert tool["gateways"](table, "en2", prefix) == []
+for malformed in (table.replace("fe80::1%en0", "fe80::1%en1"),
+                  table + "fd12:3456::/64     fe80::1%en0\n"):
+    try:
+        tool["gateways"](malformed, "en0", prefix)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("accepted ambiguous route evidence")
 
 
 def packet(hop, lifetime, vlan=False, length=2):
@@ -34,8 +42,8 @@ def packet(hop, lifetime, vlan=False, length=2):
     return bytes(12) + tag + bytes.fromhex("86dd6000000000203aff") + addresses + ra
 
 
-def capture(records, fraction=0):
-    data = struct.pack("<IHHIIII", 0xa1b2c3d4, 2, 4, 0, 0, 65535, 1)
+def capture(records, fraction=0, minor=4, snaplen=65535):
+    data = struct.pack("<IHHIIII", 0xa1b2c3d4, 2, minor, 0, 0, snaplen, 1)
     for sec, frame in records:
         data += struct.pack("<IIII", sec, fraction, len(frame), len(frame)) + frame
     return tool["frames"](io.BytesIO(data))
@@ -51,6 +59,13 @@ def trial(records, end=16, gone=12, switch=None, skip=()):
 
 normal = [(1, packet(a, 4)), (2, packet(a, 10, vlan=True))]
 assert trial(normal) == 0
+for options in (dict(minor=3), dict(snaplen=32)):
+    try:
+        list(capture(normal, **options))
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("accepted incompatible pcap header")
 try:
     list(capture(normal, fraction=1000000))
 except ValueError as error:
@@ -82,3 +97,28 @@ for records, options in [([], {}), ([(2, bad)], {}), ([(2, packet(a, 10, length=
         continue
     raise AssertionError("accepted unreliable expiry evidence")
 print("PASS  route expiry, refresh, withdrawal, stale gateways, handoff and incomplete captures")
+
+
+# Missing samples are different from positive observations of no route.
+# Neither an unsupported handoff nor a brief outage is clean expiry evidence.
+def replay(records, hops, end=16, tolerance=2):
+    rows = [dict(at=i, prefix=str(prefix), interface="en0", gateways=hops(i))
+            for i in range(end + 1)]
+    log = io.StringIO()
+    with contextlib.redirect_stdout(log):
+        result = tool["report"](rows, capture(records), tolerance)
+    return result, log.getvalue()
+
+
+assert replay(normal, lambda i: [a] if i < 12 and i != 8 else [])[0] == 2
+# The unseen longer-lived publisher cannot explain disappearance of a.
+assert replay([(1, packet(a, 9)), (2, packet(b, 10))], lambda i: [a] if i < 12 else [])[0] == 2
+# A future RA cannot establish eligibility at an earlier gateway switch.
+assert replay([(1, packet(a, 7)), (8, packet(b, 4))],
+              lambda i: [a] if i < 5 else [b] if i < 12 else [])[0] == 2
+# Withdrawal followed by immediate refresh must remain distinguishable from expiry.
+assert replay([(1, packet(a, 4)), (4, packet(a, 0)), (5, packet(a, 7))],
+              lambda i: [a] if i < 12 else [])[0] == 2
+# Report confirmed staleness even when a second, uncorrelated hop is present.
+assert replay([(1, packet(a, 2))], lambda i: [a, b] if i < 12 else [])[0] == 1
+print("PASS  continuous expiry evidence, causal handoffs and stale precedence")

@@ -10,7 +10,9 @@ build-host/test-policy
 sanitize=(-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer)
 cc -std=gnu11 "${sanitize[@]}" -Wall -Wextra -Werror -I main tests/listeners.c main/listeners.c -o build-host/test-listeners
 build-host/test-listeners
-cc -std=gnu11 "${sanitize[@]}" -Wall -Wextra -Werror -I main tests/mld.c main/mld.c main/listeners.c -o build-host/test-mld
+cc -std=gnu11 "${sanitize[@]}" -Wall -Wextra -Werror -I main tests/thread_listeners.c main/thread_listeners.c main/listeners.c -o build-host/test-thread-listeners
+build-host/test-thread-listeners
+cc -std=gnu11 "${sanitize[@]}" -Wall -Wextra -Werror -I main tests/mld.c main/mld.c main/thread_listeners.c main/listeners.c -o build-host/test-mld
 build-host/test-mld
 for test in boot restore; do
     cc -std=gnu11 "${sanitize[@]}" -Wall -Wextra -Werror -Wno-unused-parameter -I tests/platform -I "$ot/include" -I main \
@@ -43,6 +45,8 @@ python3 tests/watch_failover.py
 python3 tests/handoff.py
 python3 tests/election_delta.py
 python3 tests/route_expiry.py
+python3 tests/route_expiry_packets.py
+python3 tests/expiry_replay.py
 python3 tests/ota_layout.py
 python3 tests/ota_preflight.py build-host/test-trial
 python3 tests/verify_board.py

@@ -22,6 +22,7 @@
 #define OTA_HELP ""
 #endif
 #include "lwip/tcpip.h"
+#include "lwip/sockets.h"
 #include <string.h>
 #include <stdlib.h>
 
@@ -171,7 +172,7 @@ static int lab_command(int argc, char **argv)
     }
     if (argc == 3 && !strcmp(argv[1], "reverse") && !strcmp(argv[2], "off")) {
         lab_reverse_off();
-        puts("manual_reverse_echo=0");
+        puts("manual_reverse_echo=0\nauto_reverse_echo=0");
         return 0;
     }
     if (argc == 3 && !strcmp(argv[1], "service") && !strcmp(argv[2], "off")) {
@@ -184,6 +185,18 @@ static int lab_command(int argc, char **argv)
         puts(atomic_load(&mode) == STOP_FAILED ? "Ethernet stop failed. Reboot before retrying routing." :
              "Boot restore pending. Retry lab stop between connection attempts.");
         return 1;
+    }
+    if (argc == 4 && !strcmp(argv[1], "reverse") && mode == AUTO) {
+        struct lab_pair pair = { .session = lab_generation() };
+        lab_reverse_off();
+        if (inet_pton(AF_INET6, argv[2], pair.host) != 1 ||
+            inet_pton(AF_INET6, argv[3], pair.peer) != 1 ||
+            tcpip_callback_wait(lab_pair_control, &pair) != ERR_OK || !pair.accepted) {
+            puts("Use lab reverse HOST PEER with ready automatic routes and non-router IPv6 addresses.");
+            return 1;
+        }
+        puts("auto_reverse_echo=1");
+        return 0;
     }
     if (argc == 3 && !strcmp(argv[1], "reverse") && mode == MANUAL &&
         !strcmp(argv[2], "on")) {
@@ -262,7 +275,7 @@ static int lab_command(int argc, char **argv)
                CONFIG_LAB_RCP_TX, CONFIG_LAB_RCP_BAUD, otThreadDeviceRoleToString(role), channel, radio);
 #endif
     } else if (argc != 2 || strcmp(argv[1], "stats") != 0) {
-        puts("Usage: lab publish | reverse on/off | service udp|tcp PORT/off | auto | stop | stats | status | health | boot" SRP_HELP OTA_HELP ". Reboot to switch modes.");
+        puts("Usage: lab publish | reverse on/off | reverse HOST PEER | service udp|tcp PORT/off | auto | stop | stats | status | health | boot" SRP_HELP OTA_HELP ". Reboot to switch modes.");
         return 1;
     }
     if (mode == AUTO) infra_status();
@@ -358,7 +371,7 @@ void app_main(void)
     ESP_ERROR_CHECK(err == OT_ERROR_NONE ? ESP_OK : ESP_FAIL);
     restore_bind(drivers[0], ethernet);
 
-    const esp_console_cmd_t cmd = { .command = "lab", .help = "publish | reverse on/off | service udp|tcp PORT/off | auto | stop | stats | status | health | boot" SRP_HELP OTA_HELP, .func = lab_command };
+    const esp_console_cmd_t cmd = { .command = "lab", .help = "publish | reverse on/off | reverse HOST PEER | service udp|tcp PORT/off | auto | stop | stats | status | health | boot" SRP_HELP OTA_HELP, .func = lab_command };
     ESP_ERROR_CHECK(esp_console_cmd_register(&cmd));
     if (boot_join()) {
         atomic_store(&mode, WAITING);

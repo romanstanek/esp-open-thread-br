@@ -10,6 +10,9 @@ extern const uint8_t thread_prefix[8];
 void lab_reverse_arm(unsigned session);
 void lab_reverse_off(void);
 int lab_reverse_enabled(void);
+// Automatic mode pins both endpoints. Arm and inspect addresses only on lwIP.
+int lab_pair_arm(unsigned session, const uint8_t host[16], const uint8_t peer[16]);
+int lab_pair_enabled(void);
 
 // Volatile UDP or TCP unicast between the fixed wired host and a service
 // port on Thread /64 peers. Manual lab only, cleared with the session.

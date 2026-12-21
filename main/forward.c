@@ -194,6 +194,7 @@ void lab_stats(void)
            atomic_load(&replies), atomic_load(&denied));
     printf("manual_reverse_echo=%d reverse_requests=%u reverse_replies=%u\n",
            lab_reverse_enabled(), atomic_load(&reverse_requests), atomic_load(&reverse_replies));
+    printf("auto_reverse_echo=%d\n", lab_pair_enabled());
     uint8_t proto = 0;
     uint16_t port = 0;
     int service = lab_service_enabled(&proto, &port);
@@ -302,6 +303,15 @@ static bool local_destination(struct netif *in, const uint8_t *dst)
     return false;
 }
 
+void lab_pair_control(void *arg)
+{
+    struct lab_pair *pair = arg;
+    lab_reverse_off();
+    pair->accepted = lab_enabled() && ready(lan) && ready(mesh) &&
+                     !local_destination(lan, pair->host) && !local_destination(mesh, pair->peer) &&
+                     lab_pair_arm(pair->session, pair->host, pair->peer);
+}
+
 int lwip_hook_ip6_input(struct pbuf *p, struct netif *in)
 {
     uint8_t header[48];
@@ -385,7 +395,7 @@ int lwip_hook_ip6_input(struct pbuf *p, struct netif *in)
         if (deliver) atomic_fetch_add(to == THREAD ? &service_requests : &service_replies, 1);
         else atomic_fetch_add(&service_errors, 1);
     } else if (reverse) {
-        if (session != lab_generation() || !lab_reverse_enabled()) goto drop;
+        if (session != lab_generation() || to != echo_route(from, header, p->tot_len)) goto drop;
         atomic_fetch_add(header[40] == 128 ? &reverse_requests : &reverse_replies, 1);
     } else {
         atomic_fetch_add(to == THREAD ? &requests : &replies, 1);

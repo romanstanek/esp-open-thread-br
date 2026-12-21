@@ -4,4 +4,4 @@ dependencies:
   espressif/ip101: "1.1.0"
   esp_thread_usb_rcp:
     git: https://github.com/romanstanek/esp-thread-usb-rcp.git
-    version: "893f17cbc8fa4ebff520d9dc512f5c74fe49760e"
+    version: "31224791bebc54ca029b67f5465d2c231600211d"

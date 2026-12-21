@@ -58,6 +58,13 @@ test checks the first advertisement 1 s after adding the service. The
 client normally uses up to 500 ms of jitter, with longer windows for
 server and address changes. Trace the actual delay and client state on
 failure before attributing it to jitter. Keep the assertion enabled.
+Another run failed the key registration count in
+`TestSrpAdvProxyReplacedEntries` after a 1.2 s simulated wait and passed
+on rerun. The same scenario later failed the second advertisement count.
+That trace showed registration at 23.187 s and a client response timeout
+at 24.987 s, just before the 25.200 s check. The simulation runner
+now preserves failed traces in the build
+directory under `<suite>.failed.*` so a rerun cannot overwrite them.
 
 ## Next qualification run
 
@@ -127,6 +134,9 @@ withdrawal with the W5500 filter change. The Mac retained its route during
 the short outage. The [route expiry procedure](FAILOVER-PLAN.md#measure-route-expiry)
 now pairs Ethernet advertisements with host route samples. Offline fixtures
 cover refreshes, withdrawals, handoffs, stale routes and missing evidence.
+[Simulated 32-minute replays](tests/expiry_replay.py) exercise VLAN-tagged
+advertisements with overlapping 1,800-second lifetimes and up to three
+publishers. They check for interrupted routes and unsupported handoffs.
 Physical expiry remains open. Run a single-router outage longer than the
 advertised lifetime, then repeat with both routers on a shared OMR. The [dual-router bench](README.md#dual-border-router-failover)
 verified both directions of controlled handoff and sudden loss of the
@@ -150,9 +160,11 @@ the full deprecation period.
 A host retaining an old Ethernet source address can still lose reachability.
 
 The default filter passes Ethernet-initiated echoes and the matching
-direction of replies. An [opt-in manual test](README.md#optional-thread-initiated-echo)
+direction of replies. An [opt-in reverse test](README.md#optional-thread-initiated-echo)
 also passes Thread-initiated echo to one wired host in lwIP simulation.
-Automatic mode remains wired-initiated echo only. The manual
+Automatic mode pins the grant to one wired address and one Thread peer.
+Host checks cover endpoint substitution, link loss, route withdrawal and
+renumbering. Verify peer-initiated echo on hardware. The manual
 [application experiment](docs/application.md) admits one UDP or TCP
 service port. Host tests cover transit through lwIP and locally generated
 Time Exceeded and Packet Too Big replies. Verify both directions, expired
@@ -186,8 +198,9 @@ remove stale records without duplicating advertisements.
 
 The [listener tracker](docs/multicast.md) exercises scoped decisions,
 joins, expiry, leaves and duplicate suppression. The experimental mDNS
-image includes an opt-in passive Ethernet MLD monitor. Validate report
-visibility on hardware, integrate Thread listener updates and test actual
+image includes an opt-in passive Ethernet MLD monitor. Host tests combine
+MLDv2 reports with simulated Thread listener events in one tracker.
+Validate report visibility on hardware, connect live Thread listener updates and test actual
 forwarding on both links before enabling Matter group traffic.
 Exercise commissioning, discovery, commands and subscriptions with a real
 Matter controller, one always-on Thread device and one sleepy device.
@@ -250,8 +263,9 @@ The [Waveshare ESP32-P4-Module-DEV-KIT and ZBT-2 profile](experiments/p4-router/
 links the shared CDC transport, custom Spinel callbacks and IP101 Ethernet
 without the vendor BR archive. It remains outside the UART build matrix.
 The December 21 bench test confirmed RCP identity, leader election, manual
-Network Data publication, wired IPv6 and idle reboot. Verify independent
-peer traffic, link recovery and USB recovery before qualifying the pairing.
+Network Data publication, wired IPv6, idle reboot and automatic forwarding
+to a C6 on both USB transport revisions. Verify link recovery, USB recovery
+and peer-initiated traffic before qualifying the pairing.
 Evaluate the MP10 and native-radio
 ESP32-S31 hardware independently. Keep NAT64, Wi-Fi backbone support and
 a management UI separate from the initial Ethernet milestones.

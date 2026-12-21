@@ -1,6 +1,6 @@
 dependencies:
   esp_thread_usb_rcp:
-    component_hash: c7bd6b56d40a2c5bd5a433562a6efdde691636ef5a98d47e52e2e75dce713b24
+    component_hash: 9e30c4d038043f5edba751ef804ed5ebd69b148dbb335c626fe246c86e06c27a
     dependencies:
     - name: idf
       version: '>=6.2.0-beta1'
@@ -15,7 +15,7 @@ dependencies:
     targets:
     - esp32p4
     - esp32s3
-    version: 893f17cbc8fa4ebff520d9dc512f5c74fe49760e
+    version: 31224791bebc54ca029b67f5465d2c231600211d
   espressif/ethernet_init:
     component_hash: c9a443037d3e5d24604c7df191c7a02db11b29975a1385141da5d59d9aedcbad
     dependencies:
@@ -219,6 +219,6 @@ direct_dependencies:
 - espressif/ethernet_init
 - espressif/ip101
 - idf
-manifest_hash: c7bdf6d97b806ec11cd4a2ea7510aecd4b4810cc5a8e9c99fc6a81d3d3a7fd8e
+manifest_hash: 0d281f8edb29403da3e542703bb6aa5cf4d972d724a12d9882ca8a8f36fd62ad
 target: esp32p4
 version: 3.0.0

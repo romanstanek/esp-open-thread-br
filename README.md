@@ -9,7 +9,8 @@ with a W5500 Ethernet controller and an ESP32-H2 running UART Spinel.
 The separate [P4 and ZBT-2 experiment](experiments/p4-router/README.md)
 uses the [shared USB radio transport](https://github.com/romanstanek/esp-thread-usb-rcp)
 and IP101 Ethernet. A revision 1.0 host reached Thread leader and passed
-wired IPv6 checks. Forwarding to an independent peer remains untested on P4.
+wired IPv6 checks. The Mac received 30/30 replies from a separate C6
+through automatic P4 routing on each of two USB transport revisions.
 
 **Automatic IPv6 routing is experimental.** Run [the automatic route test](#automatic-route-test)
 on an isolated link. The manual baseline is still available after a reboot.
@@ -633,8 +634,9 @@ fd5a:33b4:1701:1::2  ──────  …:1::1 / lwIP ── UART RCP ── 
 - [policy.c](main/policy.c) by default allows direct ICMPv6 echo requests from the
   designated Ethernet host in manual mode or the selected Ethernet /64
   in automatic mode to the Thread /64, plus replies in the reverse direction.
-  Manual mode also offers an opt-in [Thread-initiated echo test](#optional-thread-initiated-echo)
-  and a [single UDP or TCP service](docs/application.md). Both are off at boot.
+  Both modes offer an opt-in [Thread-initiated echo test](#optional-thread-initiated-echo).
+  Manual mode also supports a [single UDP or TCP service](docs/application.md).
+  Both experiments are off at boot.
   Transit excludes extension headers, fragments and IPv6 packets
   over 1280 bytes. Local traffic and neighbor discovery stay with lwIP.
   This is a lab filter, with no session tracking.
@@ -1054,10 +1056,30 @@ While enabled, it accepts echo replies from the designated wired host to
 the Thread lab prefix even without a matching request.
 
 Run `lab reverse off` and repeat the peer ping as a negative control.
-Reverse echo starts off, clears on Ethernet disconnect or withdrawal of
-the manual publication, and is unavailable in automatic mode. The
-automatic leader-election queue never handles this experiment. The
-round trip has been tested in a host simulation only.
+Reverse echo starts off and clears on Ethernet disconnect or withdrawal of
+the manual publication. The leader-election queue never handles reverse
+echo. Both reverse paths have been tested in lwIP simulation only.
+
+#### Automatic mode with one endpoint pair
+
+On an isolated link, run `lab auto` and wait for `lab status` to show
+ready routes. Confirm wired-initiated echo first. Choose the Mac's address
+under the current Ethernet /64 and the peer's address under the OMR /64.
+
+1. On the peer, run `ot ping -I <peer-address> <wired-address> 8 5`.
+   Confirm it fails with reverse echo off and no other router active.
+2. On the router, run `lab reverse <wired-address> <peer-address>`.
+   Check `lab stats` for `auto_reverse_echo=1`. Repeat the peer ping and
+   check both reverse counters and the five replies.
+3. Run `lab reverse off` and confirm the peer ping fails again while
+   wired-initiated echo still works.
+
+The automatic grant admits reverse echo for that exact pair. It does
+not correlate identifiers or sequence numbers. The manual shortcut
+`lab reverse on` cannot enable it. Reissue the grant after a route
+withdrawal, prefix change, session invalidation or reboot. In a two-router
+test each router needs its own grant. The separate P4 experiment is
+outside this procedure.
 
 ### Clean up the manual test
 

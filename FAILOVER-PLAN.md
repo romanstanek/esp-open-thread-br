@@ -110,14 +110,17 @@ second terminal. The capture requires local packet-capture permissions.
 
 ```bash
 mkdir -p private
-tcpdump -i en0 -y EN10MB -s 0 -U -w private/expiry.pcap 'icmp6 and ip6[40] == 134'
+tcpdump -p -i en0 -y EN10MB -s 0 -U -w private/expiry.pcap 'icmp6 and ip6[40] == 134'
 ```
 
 ```bash
 python3 tools/route-expiry.py observe fd12:3456::/64 --interface en0 --seconds 3600 > private/routes.jsonl
 ```
 
-Replace the example prefix and duration. Allow time for a fresh advertisement
+Use a host-side capture without port mirroring. The report accepts unicast
+advertisements and assumes they were sent to this Mac. The `-p` flag avoids
+requesting promiscuous mode. Replace the example prefix and duration.
+Allow time for a fresh advertisement
 from each publisher, then disconnect their Ethernet cables without issuing
 `lab stop`. Keep the Mac awake and its clock stable. Continue past the
 longest advertised Route Information lifetime plus at least ten seconds.
@@ -129,14 +132,23 @@ to classic Ethernet pcap first if necessary.
 python3 tools/route-expiry.py report private/routes.jsonl private/expiry.pcap
 ```
 
+The sampler requires an IPv6 route table and an exact /64 on the selected
+interface. It excludes down, reject, blackhole and host routes. A missing
+IPv6 table or conflicting interface scope invalidates the sample.
 The report checks each gateway sample against the most recent matching
 /64 Route Information option from that advertiser at the sample time.
-A later refresh cannot hide a stale route observed earlier in the run. The router default lifetime and on-link prefix
+A later refresh cannot hide a stale route observed earlier in the run.
+The router default lifetime and on-link prefix
 lifetime do not set the OMR deadline. The report ignores default routes,
 shows next-hop changes and brackets the final disappearance between samples.
+Once a gateway matches a positive advertisement, each subsequent gateway
+must have a matching advertisement by the time it appears. The last
+nonempty sample must include a gateway with the latest expiry deadline.
 Exit 0 means timing is consistent with expiry. Exit 1 flags a gateway
-present past its deadline. Exit 2 means the run cannot establish natural
-expiry, including explicit withdrawal, missing evidence or an early end.
+present beyond its deadline and tolerance, even if another gateway lacks
+evidence. Exit 2 means the run cannot establish natural expiry. This
+includes a route disappearing and returning, an explicit withdrawal even
+if later refreshed, missing evidence or an early end.
 The default tolerance is three seconds. A sample gap over three seconds
 invalidates the trial. Treat a lossy capture as inconclusive regardless
 of the exit code.
@@ -236,7 +248,8 @@ Run `python3 tools/handoff.py private/reset-s.log private/reset-w.log`
 on the dual-router console monitor logs. This is a separate input from
 `watch-failover.py` captures. Each file must cover one reset and use the
 same monotonic clock for the reset marker and survivor status samples.
-Use `s` for Espressif and `w` for Waveshare. Record elapsed seconds,
+Use `s` for Espressif S3, `w` for Waveshare S3 and `p` for P4. Use only
+two gateway labels per reset trial. Record elapsed seconds,
 the Mac's selected gateway, the survivor's role, a routes-ready bit and
 its cumulative echo counters. A short example follows.
 
@@ -251,9 +264,15 @@ reset 30.8
 The tool measures the first observed gateway change, request and reply
 counter increments, and the largest polling gap through that reply.
 Use a single probe stream. The counters can include unrelated traffic.
-Same-sample events have zero observed separation. Route lookup and
-console reads are sequential. The timestamps describe observations,
-not exact packet times. The reset marker precedes the USB reset command.
+Same-sample events have zero observed separation but may occur apart.
+The `*_min_s` and `*_max_s` fields bound each interval using adjacent
+polls, assuming events follow the reset marker and occur in order.
+For reset-to-gateway and reset-to-reply, the observed delays also give
+the upper bounds. In the example, the gateway changes between 1.1 and
+2.1 seconds after the marker. The first request appears in that same
+poll, so its delay from the change could be anywhere from 0 to 1 second.
+Route lookup and console reads are sequential. These estimates depend on
+poll timing. The reset marker precedes the USB reset command.
 Later elections and probe loss require the separate ping analysis above.
 
 In ten saved S3 reset runs across firmware revisions the gateway change

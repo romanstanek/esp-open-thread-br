@@ -1,23 +1,34 @@
 #!/usr/bin/env python3
-"""Replay a single reset's monotonic route and survivor counter samples offline."""
+"""Replay a single reset's monotonic route and survivor counter samples offline.
+
+Gateway labels are s (Espressif), w (Waveshare) and p (P4). A trial covers two
+routers, so a third label after the change is rejected. Each first observation
+only shows that the event fell after the preceding sample (or the reset marker,
+if later) and no later than the sample that showed it. The *_min_s and *_max_s
+fields carry those bounds, assuming the handoff follows the marker.
+"""
 import argparse
 from decimal import Decimal
 from pathlib import Path
 import re
 
 TIME = r"[0-9]{1,10}(?:\.[0-9]{1,6})?"
-SAMPLE = re.compile(rf"({TIME}) ([sw-]) (router|leader|child|detached|disabled) ([01]) "
+MAX_LINES = 1_000_000  # 11 days of 1 s polling
+MAX_LINE = 4096
+SAMPLE = re.compile(rf"({TIME}) ([swp-]) (router|leader|child|detached|disabled) ([01]) "
                     r"requests=([0-9]{1,10}) replies=([0-9]{1,10}) denied=([0-9]{1,10})")
 
 
 def analyze(lines):
     """Measure first observations, never infer ping sequence numbers from time."""
-    reset = switched = first_request = first_reply = None
+    reset = switched = first_request = first_reply = target = None
     previous = initial = None
     last_time = Decimal(-1)
     last_sample = None
     max_gap = Decimal(0)
     for number, raw in enumerate(lines, 1):
+        if number > MAX_LINES or len(raw) > MAX_LINE:
+            raise ValueError(f"log too long at line {number}")
         line = raw.strip()
         marker = re.fullmatch(rf"reset ({TIME})", line)
         if marker:
@@ -41,6 +52,8 @@ def analyze(lines):
             raise ValueError(f"invalid time or counter on line {number}")
         if last_sample is not None:
             max_gap = max(max_gap, now - last_sample)
+            # An event first seen now happened after the prior sample and the marker.
+            after = last_sample if reset is None else max(last_sample, reset)
         last_sample = now
         if role != 'router' or ready != '1' or gateway == '-':
             raise ValueError("handoff requires a known gateway and a ready survivor router")
@@ -51,26 +64,35 @@ def analyze(lines):
         if reset is None and gateway != initial:
             raise ValueError("gateway changed before reset")
         if gateway != initial and switched is None:
-            switched = now
-        if switched is not None and gateway == initial:
-            raise ValueError("gateway switched back before recovery")
+            target, switched, switch_after = gateway, now, after
+        if switched is not None and gateway != target:
+            raise ValueError("gateway switched back before recovery" if gateway == initial
+                             else "ambiguous third gateway before recovery")
         if counters != baseline and switched is None:
             raise ValueError("survivor traffic before observed gateway change")
         if counters[0] > baseline[0] and first_request is None:
-            first_request = now
+            first_request, request_after = now, after
         if counters[1] > baseline[1]:
             if first_request is None or counters[1] - baseline[1] > counters[0] - baseline[0]:
                 raise ValueError("unmatched replies")
-            first_reply = now
+            first_reply, reply_after = now, after
             prior = previous[0] - baseline[0]
             denied = counters[2] - baseline[2]
         previous, last_time = counters, now
     if first_reply is None:
         raise ValueError("incomplete handoff: need reset, switch, request and reply")
-    return dict(direction=f"{initial}->{gateway}", reset_to_gateway_s=switched-reset,
+    zero = Decimal(0)
+    # The original fields keep their order; reset_to_*_s are also the upper bounds.
+    return dict(direction=f"{initial}->{target}", reset_to_gateway_s=switched-reset,
                 gateway_to_request_s=first_request-switched, request_to_reply_s=first_reply-first_request,
                 reset_to_reply_s=first_reply-reset, requests_before_reply_sample=prior,
-                denied=denied, max_sample_gap_s=max_gap)
+                denied=denied, max_sample_gap_s=max_gap,
+                reset_to_gateway_min_s=switch_after-reset,
+                gateway_to_request_min_s=max(request_after-switched, zero),
+                gateway_to_request_max_s=first_request-switch_after,
+                request_to_reply_min_s=max(reply_after-first_request, zero),
+                request_to_reply_max_s=first_reply-request_after,
+                reset_to_reply_min_s=reply_after-reset)
 
 
 def main():
@@ -79,8 +101,8 @@ def main():
     args = parser.parse_args()
     for i, path in enumerate(args.logs, 1):
         try:
-            with path.open() as lines:
-                metrics = analyze(lines)
+            with path.open() as stream:
+                metrics = analyze(iter(lambda: stream.readline(MAX_LINE + 1), ""))
         except (OSError, ValueError) as error:
             parser.error(f"trial {i}: {error}")
         print(f"trial={i}", *(f"{k}={v}" for k, v in metrics.items()))

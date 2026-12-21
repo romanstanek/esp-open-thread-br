@@ -117,14 +117,15 @@ The binding stays closed by default.
   the upstream CLI or any other controller gets no socket, and the lab
   will not adopt it. OpenThread still reports such a session as enabled.
   Nothing is sent or accepted for it.
-- `lab_srp_stop` stops lab mDNS first. An mDNS disable from anywhere
-  revokes the grant.
+- `lab_srp_stop` stops lab mDNS first. A disable from the owning
+  OpenThread instance revokes the grant. Other instances cannot reopen
+  or close that socket.
 - IPv6 only. Multicast goes to `ff02::fb`. Unicast replies go only to
   link-local peers. Received datagrams need a link-local source and a
   nonzero source port. Messages are limited to 12..1452 bytes in both
   directions, so nothing is fragmented.
 - The interface address list replaces the previous one and is capped at
-  8 unicast IPv6 addresses. IPv4 and IPv4-mapped entries are skipped.
+  8 distinct unicast IPv6 addresses. IPv4 and IPv4-mapped entries are skipped.
 - `lab srp status` gains one `mdns` line with state and drop counters. It
   prints no names or addresses.
 
@@ -144,6 +145,13 @@ Known-answer lists above 1452 bytes are dropped. The binding checks
 SRP ownership on each send and receive. If automatic mDNS control
 takes over the interface, the binding closes its own socket and leaves
 the other controller's mDNS core enabled.
+
+If a transmit callback or status check detects lost SRP ownership, the
+binding immediately blocks traffic and requests socket closure. The next
+worker poll finishes disabling the lab-owned core outside the callback,
+even if SRP has already restarted. An explicit `lab srp mdns on` is
+required to resume. Host tests simulate this race and failed socket
+cleanup. Physical advertisement withdrawal still needs a LAN browser.
 
 ## lwIP mDNS backend
 

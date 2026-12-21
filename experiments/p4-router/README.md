@@ -65,5 +65,45 @@ The native USB console reported application ELF SHA-256
   reported Thread disabled and forwarding off, and answered neither of
   two wired probes while idle.
 
-These checks stop at the P4. They do not establish forwarding to a
-Thread peer, automatic routing, USB hotplug recovery or failover.
+### Automatic forwarding to an independent C6
+
+The same installed image used transport `893f17c`. The C6 initially tried
+its cached parent. An explicit `ot state detached` triggered a new attachment.
+Both nodes reported partition 1688670744, with the P4 as leader and the
+C6 as child. The Mac learned the Thread /64 via the P4 link-local address
+on the isolated wired interface without manual route or address changes.
+
+| Mac to C6 echo probes | Replies |
+| --- | ---: |
+| Default payload | 10/10 |
+| 512-byte payload | 5/5 |
+| 1232-byte payload (1280-byte IPv6 packet) | 5/5 |
+| After `lab stop` and `lab auto` | 5/5 |
+| After stopping and starting Thread on the C6 | 5/5 |
+
+The P4 counted 30 requests, 30 replies and zero denials. Both explicit
+routing stops removed the learned route. During the short C6 outage its
+child entry remained cached with a 240-second timeout. This did not test
+withdrawal after child expiry. The C6 logged three receive failures after
+interface shutdown. Its original active dataset was restored and compared
+byte for byte. Both Thread interfaces finished down.
+
+### Repeat with USB transport 31224791
+
+The December 21 app-only update used ELF SHA-256
+`1fa58d3227c63e6b021b41c88bd40897d9da324794d820781c277889f9f2cba9`.
+The previous app slot and Thread storage were backed up and verified.
+Readback matched the new app, unchanged bootloader, partition table and
+Thread storage. The running console confirmed that ELF and RCP 2.7.2.0.
+
+The same five probe batches above passed again (30/30). Both nodes
+reported partition 1849315040 on channel 25. The P4 admitted 30 requests
+and 30 replies, with no denials or route update failures. The C6 reported
+zero MAC receive security errors. Both stops withdrew the wired route.
+The C6 reattached in under a second after the short stop, while the
+child entry was still cached. The three receive warnings after C6
+interface shutdown recurred. Both original datasets matched byte for
+byte after cleanup and both nodes were left disabled.
+
+Peer-initiated echo, physical USB hotplug and multi-router failover
+remain unverified on this P4.

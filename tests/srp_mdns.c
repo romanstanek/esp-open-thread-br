@@ -52,16 +52,20 @@ uint16_t otMessageRead(const otMessage *m, uint16_t offset, void *buf, uint16_t 
 void otMessageFree(otMessage *m) { live--; free(m); }
 
 // Fake upstream mDNS core: calls into the platform like the real one.
-static bool enabled, automatic;
+static bool enabled, automatic, fail_disable, fail_enable_after_open;
 static unsigned enables;
+static uint32_t expected_if = IF;
 bool otMdnsIsEnabled(otInstance *i) { return enabled; }
 bool otMdnsGetAutoEnableMode(otInstance *i) { return automatic; }
 otError otMdnsSetEnabled(otInstance *i, bool on, uint32_t ifindex)
 {
     enables++;
+    if (!on && fail_disable) return OT_ERROR_FAILED;
     if (on == enabled) return OT_ERROR_NONE;
     enabled = on; // like upstream, this sticks even when the platform refuses
-    return otPlatMdnsSetListeningEnabled(i, on, ifindex);
+    otError err = otPlatMdnsSetListeningEnabled(i, on, ifindex);
+    if (on && fail_enable_after_open) return OT_ERROR_FAILED;
+    return err;
 }
 static unsigned received, removed_all, added;
 static bool last_unicast;
@@ -75,24 +79,40 @@ void otPlatMdnsHandleReceive(otInstance *i, otMessage *m, bool unicast, const ot
     last_from = *from;
     otMessageFree(m);
 }
-void otPlatMdnsHandleHostAddressRemoveAll(otInstance *i, uint32_t ifindex) { assert(ifindex == IF); removed_all++; }
+void otPlatMdnsHandleHostAddressRemoveAll(otInstance *i, uint32_t ifindex)
+{
+    assert(ifindex == expected_if);
+    removed_all++;
+}
 void otPlatMdnsHandleHostAddressEvent(otInstance *i, const otIp6Address *a, bool add, uint32_t ifindex)
 {
-    assert(add && ifindex == IF);
+    assert(add && ifindex == expected_if);
     memcpy(last_added, a->mFields.m8, 16);
     added++;
 }
 
 // Fake socket backend.
 static unsigned opens, closes, sends;
-static bool open_ok = true, send_ok = true;
+static bool open_ok = true, send_ok = true, reenter_open;
 static uint8_t sent_dst[16];
 static uint16_t sent_port, sent_len;
-static bool fake_open(uint32_t ifindex) { assert(ifindex == IF); opens++; return open_ok; }
+static void rx(uint32_t ifindex, const uint8_t src[16], uint16_t port, size_t len);
+static bool fake_open(uint32_t ifindex)
+{
+    assert(ifindex == expected_if);
+    opens++;
+    if (reenter_open) {
+        static const uint8_t ll[16] = {0xfe, 0x80, [15] = 2};
+        lab_srp_mdns_addresses(ot, ifindex, &ll, 1);
+        rx(ifindex, ll, 5353, 100);
+        lab_srp_mdns_status(ot);
+    }
+    return open_ok;
+}
 static void fake_close(void) { closes++; }
 static bool fake_send(const uint8_t dst[16], uint16_t port, uint32_t ifindex, const uint8_t *data, uint16_t len)
 {
-    assert(ifindex == IF && data[0] == 0xa5 && data[len - 1] == 0x5a);
+    assert(ifindex == expected_if && data[0] == 0xa5 && data[len - 1] == 0x5a);
     sends++;
     memcpy(sent_dst, dst, 16);
     sent_port = port;
@@ -284,6 +304,157 @@ int main(void)
     automatic = false;
     assert(otMdnsSetEnabled(ot, false, IF) == OT_ERROR_NONE);
     assert(!live);
+
+    // Regression 1: SRP loss observed on TX must immediately close and fence
+    // the session so a later SRP restart cannot silently resume stale records.
+    assert(lab_srp_start(ot) && lab_srp_mdns_start(ot));
+    unsigned closes_before = closes, opens_before = opens, enables_before = enables;
+    sent_before = sends;
+    test_srp_set_state(OT_SRP_SERVER_STATE_DISABLED);
+    otPlatMdnsSendMulticast(ot, dns(100), IF);
+    assert(closes == closes_before + 1 && sends == sent_before && enabled);
+    assert(otPlatMdnsSetListeningEnabled(ot, true, IF) == OT_ERROR_FAILED && opens == opens_before);
+    assert(!lab_srp_mdns_bind(NULL, 0)); // fenced core still needs teardown
+    assert(lab_srp_start(ot));           // SRP returns without explicit mDNS restart
+    otPlatMdnsSendMulticast(ot, dns(100), IF);
+    otPlatMdnsSendUnicast(ot, dns(100), &to);
+    assert(sends == sent_before && enabled);
+    // Explicit mDNS restart tears down the stale core before re-enabling.
+    enables_before = enables;
+    assert(lab_srp_mdns_start(ot) && enables == enables_before + 2 && opens == opens_before + 1 && enabled);
+    otPlatMdnsSendMulticast(ot, dns(100), IF);
+    assert(sends == sent_before + 1);
+
+    // Regression 2: SRP loss observed via RX, addresses or status fences/stops cleanly.
+    test_srp_set_state(OT_SRP_SERVER_STATE_DISABLED);
+    unsigned rx_before = received, rem_before = removed_all, add_before = added;
+    closes_before = closes;
+    rx(IF, peer, 5353, 100);
+    assert(!enabled && closes == closes_before + 1 && received == rx_before);
+
+    assert(lab_srp_start(ot) && lab_srp_mdns_start(ot));
+    test_srp_set_state(OT_SRP_SERVER_STATE_DISABLED);
+    closes_before = closes;
+    lab_srp_mdns_addresses(ot, IF, &peer, 1);
+    assert(!enabled && closes == closes_before + 1 && removed_all == rem_before && added == add_before);
+
+    assert(lab_srp_start(ot) && lab_srp_mdns_start(ot));
+    test_srp_set_state(OT_SRP_SERVER_STATE_DISABLED);
+    closes_before = closes;
+    sent_before = sends;
+    lab_srp_mdns_status(ot); // closes socket and fences without disabling OT core
+    assert(enabled && closes == closes_before + 1);
+    assert(lab_srp_start(ot));
+    otPlatMdnsSendMulticast(ot, dns(100), IF);
+    assert(sends == sent_before);
+    lab_srp_mdns_stop(ot);
+    assert(!enabled && closes == closes_before + 1);
+
+    // Regression 3: Failed disable during stop or start rollback must never leak an open socket.
+    assert(lab_srp_mdns_start(ot));
+    closes_before = closes;
+    fail_disable = true;
+    lab_srp_mdns_stop(ot);
+    assert(closes == closes_before + 1 && enabled);
+    assert(lab_srp_mdns_bind(NULL, 0));
+    fail_disable = false;
+    assert(otMdnsSetEnabled(ot, false, IF) == OT_ERROR_NONE && !enabled);
+    assert(lab_srp_mdns_bind(&fake, IF));
+
+    opens_before = opens;
+    closes_before = closes;
+    fail_enable_after_open = true;
+    fail_disable = true;
+    assert(!lab_srp_mdns_start(ot) && opens == opens_before + 1 && closes == closes_before + 1);
+    assert(lab_srp_mdns_bind(NULL, 0));
+    fail_enable_after_open = false;
+    fail_disable = false;
+    assert(otMdnsSetEnabled(ot, false, IF) == OT_ERROR_NONE && !enabled);
+    assert(lab_srp_mdns_bind(&fake, IF));
+
+    // Regression 4: Re-entrant callbacks inside backend->open() must not corrupt ownership.
+    rx_before = received;
+    rem_before = removed_all;
+    reenter_open = true;
+    assert(lab_srp_mdns_start(ot) && enabled);
+    reenter_open = false;
+    assert(received == rx_before && removed_all == rem_before);
+    sent_before = sends;
+    otPlatMdnsSendMulticast(ot, dns(100), IF);
+    assert(sends == sent_before + 1);
+
+    // Regression 5: Stale/foreign enable while listening must revoke socket on auto takeover or SRP loss.
+    closes_before = closes;
+    automatic = true;
+    assert(otPlatMdnsSetListeningEnabled(ot, true, IF) == OT_ERROR_FAILED && closes == closes_before + 1 && enabled);
+    automatic = false;
+    assert(otMdnsSetEnabled(ot, false, IF) == OT_ERROR_NONE && !enabled);
+
+    assert(lab_srp_mdns_start(ot));
+    closes_before = closes;
+    test_srp_set_state(OT_SRP_SERVER_STATE_DISABLED);
+    assert(otPlatMdnsSetListeningEnabled(ot, true, IF) == OT_ERROR_FAILED && closes == closes_before + 1 && enabled);
+    lab_srp_mdns_stop(ot);
+    assert(!enabled && closes == closes_before + 1);
+
+    // Regression 6: Callbacks from a mismatched otInstance cannot hijack or disrupt active session.
+    otInstance *other_ot = (otInstance *)&other_ot;
+    assert(lab_srp_start(ot) && lab_srp_mdns_start(ot));
+    closes_before = closes;
+    sent_before = sends;
+    rx_before = received;
+    rem_before = removed_all;
+    assert(otPlatMdnsSetListeningEnabled(other_ot, false, IF) == OT_ERROR_NONE && closes == closes_before);
+    assert(otPlatMdnsSetListeningEnabled(other_ot, true, IF) == OT_ERROR_FAILED && closes == closes_before);
+    assert(!lab_srp_mdns_start(other_ot));
+    lab_srp_mdns_stop(other_ot);
+    otPlatMdnsSendMulticast(other_ot, dns(100), IF);
+    otPlatMdnsSendUnicast(other_ot, dns(100), &to);
+    lab_srp_mdns_rx(other_ot, IF, peer, 5353, false, payload, 100);
+    lab_srp_mdns_addresses(other_ot, IF, &peer, 1);
+    assert(enabled && closes == closes_before && sends == sent_before && received == rx_before && removed_all == rem_before);
+    otPlatMdnsSendMulticast(ot, dns(100), IF);
+    rx(IF, peer, 5353, 100);
+    assert(sends == sent_before + 1 && received == rx_before + 1);
+
+    // Regression 7: Duplicate IPv6 addresses are deduplicated before the 8-address cap,
+    // and malformed (NULL, count > 0) does not wipe existing addresses.
+    uint8_t dup_list[12][16];
+    for (int i = 0; i < 4; i++) memcpy(dup_list[i], peer, 16);
+    for (int i = 4; i < 6; i++) {
+        memcpy(dup_list[i], global, 16);
+        dup_list[i][15] = 2;
+    }
+    for (int i = 6; i < 12; i++) {
+        memcpy(dup_list[i], global, 16);
+        dup_list[i][15] = (uint8_t)(i - 3); // 3..8
+    }
+    rem_before = removed_all;
+    add_before = added;
+    lab_srp_mdns_addresses(ot, IF, dup_list, 12);
+    assert(removed_all == rem_before + 1 && added == add_before + LAB_MDNS_MAX_ADDRESSES && last_added[15] == 8);
+    lab_srp_mdns_addresses(ot, IF, NULL, 3);
+    assert(removed_all == rem_before + 1 && added == add_before + LAB_MDNS_MAX_ADDRESSES);
+    lab_srp_mdns_addresses(ot, IF, NULL, 0);
+    assert(removed_all == rem_before + 2);
+
+    // Regression 8: Reconnect onto a renumbered interface rejects stale ifindex traffic.
+    lab_srp_mdns_stop(ot);
+    expected_if = IF + 1;
+    assert(lab_srp_mdns_bind(&fake, expected_if) && lab_srp_mdns_start(ot));
+    sent_before = sends;
+    rx_before = received;
+    rem_before = removed_all;
+    otPlatMdnsSendMulticast(ot, dns(100), IF);
+    rx(IF, peer, 5353, 100);
+    lab_srp_mdns_addresses(ot, IF, &peer, 1);
+    assert(sends == sent_before && received == rx_before && removed_all == rem_before);
+    otPlatMdnsSendMulticast(ot, dns(100), expected_if);
+    rx(expected_if, peer, 5353, 100);
+    lab_srp_mdns_addresses(ot, expected_if, &peer, 1);
+    assert(sends == sent_before + 1 && received == rx_before + 1 && removed_all == rem_before + 1);
+    lab_srp_stop(ot);
+    assert(!enabled && !live);
     puts("PASS  Lab mDNS socket binding stays closed until bound and started");
     return 0;
 }

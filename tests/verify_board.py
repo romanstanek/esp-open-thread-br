@@ -389,7 +389,10 @@ class VerifyBoardTests(unittest.TestCase):
                  "otPlatMdnsSendUnicast", "otPlatMdnsSetListeningEnabled", "lab_srp_mdns_stop",
                  "lab_srp_mdns_status", "lab_mdns_lwip_poll", "lab_mdns_lwip_bind",
                  "infra_mdns_on", "lab_mld_control", "mld_process_packet")
-        self.assertIn("Native mDNS", self.assert_pass(cache_overrides=mdns, extra_symbols=bound))
+        self.assert_fail("CONFIG_LWIP_NETIF_LOOPBACK", cache_overrides=mdns, extra_symbols=bound,
+                         drop_flags=("LWIP_NETIF_LOOPBACK",))
+        self.assertIn("Native mDNS", self.assert_pass(cache_overrides=mdns, extra_symbols=bound,
+                                                     flag_overrides={"LWIP_NETIF_LOOPBACK": "1"}))
         self.assert_fail("Invalid LAB_SRP_MDNS", cache_overrides={"LAB_SRP_MDNS": "maybe"})
         self.assert_fail("Expected SRP advertising proxy", cache_overrides=mdns, extra_symbols=bound[:-1])
         self.assert_fail("Expected SRP advertising proxy", cache_overrides=mdns, extra_symbols=symbols)

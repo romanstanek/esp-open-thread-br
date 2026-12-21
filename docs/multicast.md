@@ -1,10 +1,24 @@
 # Multicast listener tracking and forwarding decisions
 
-This module pair (`main/listeners.h`, `main/listeners.c`, `main/mld.h`,
-`main/mld.c`) implements a portable, fixed-memory IPv6 multicast listener
-tracker, cross-link forwarding decision engine, and Ethernet MLDv1/MLDv2
-snooper for Milestone 4. Both modules are standalone C11/GNU11 with no
+The listener tracker, Ethernet MLDv1/MLDv2 snooper and Thread listener
+adapter use fixed memory. These modules are standalone C11/GNU11 with no
 ESP-IDF, lwIP, OpenThread, heap, or wall-clock dependencies.
+
+## Thread listener events in simulation
+
+[`thread_listeners.h`](../main/thread_listeners.h) accepts aggregate
+group additions, removals and complete snapshots. Activate the adapter
+only while its event source is authoritative. A role change clears
+Thread memberships. Reconcile a complete snapshot after activation or
+missed events. Check the result's `full` and `ignored` counts before
+treating a snapshot as complete. Supply remaining lifetimes in milliseconds.
+Zero selects the configured default. Use a removal for expired groups.
+
+Serialize both sources on the same tracker and monotonic clock. The
+combined host test joins one group through an Ethernet MLDv2 report and
+a simulated Thread event. It checks both egress decisions, role loss and
+independent expiry. There is no live Backbone Router callback or packet
+transmission in this test. The firmware monitor still observes Ethernet only.
 
 ## Passive Ethernet observation
 
@@ -43,7 +57,7 @@ ignored scratch directory such as `build-ag-mld`):
 mkdir -p build-ag-mld
 cc -std=gnu11 -Wall -Wextra -Werror -I main tests/listeners.c main/listeners.c -o build-ag-mld/test-listeners
 build-ag-mld/test-listeners
-cc -std=gnu11 -Wall -Wextra -Werror -I main tests/mld.c main/mld.c main/listeners.c -o build-ag-mld/test-mld
+cc -std=gnu11 -Wall -Wextra -Werror -I main tests/mld.c main/mld.c main/thread_listeners.c main/listeners.c -o build-ag-mld/test-mld
 build-ag-mld/test-mld
 ```
 
@@ -54,7 +68,7 @@ cc -std=gnu11 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-f
     -Wall -Wextra -Werror -I main tests/listeners.c main/listeners.c -o build-ag-mld/test-listeners-san
 build-ag-mld/test-listeners-san
 cc -std=gnu11 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer \
-    -Wall -Wextra -Werror -I main tests/mld.c main/mld.c main/listeners.c -o build-ag-mld/test-mld-san
+    -Wall -Wextra -Werror -I main tests/mld.c main/mld.c main/thread_listeners.c main/listeners.c -o build-ag-mld/test-mld-san
 build-ag-mld/test-mld-san
 ```
 

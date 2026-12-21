@@ -203,6 +203,8 @@ def verify(build, status_log=None):
     if mdns_mode == "ON":
         if not srp or not proxy or not binding <= names:
             raise SystemExit(f"Expected SRP advertising proxy and native mDNS, missing {sorted(binding - names)}")
+        if flags.get("LWIP_NETIF_LOOPBACK") != "1":
+            raise SystemExit("Native mDNS requires CONFIG_LWIP_NETIF_LOOPBACK")
         print("PASS  Native mDNS and SRP advertising proxy linked")
     elif proxy or binding.intersection(names):
         raise SystemExit("Unexpected SRP advertising proxy")

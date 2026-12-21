@@ -22,8 +22,11 @@
 // All state is guarded by the OT lock.
 static const struct lab_mdns_backend *backend;
 static uint32_t bound_ifindex;
-static bool listening; // socket open on bound_ifindex
-static bool owned;     // this module enabled upstream mDNS
+static otInstance *owner_ot; // instance whose mDNS core this module enabled
+static bool listening;       // socket open on bound_ifindex
+static bool owned;           // this module enabled upstream mDNS
+static bool opening;         // lab_srp_mdns_start is enabling upstream mDNS
+static bool stop_pending;    // SRP ownership lost; disable core on next safe call
 static struct lab_mdns_stats stats;
 
 static const uint8_t group[16] = {0xff, 0x02, [15] = 0xfb};
@@ -32,28 +35,80 @@ static bool link_local(const uint8_t a[16]) { return a[0] == 0xfe && (a[1] & 0xc
 
 static bool reportable(const uint8_t a[16])
 {
-    static const uint8_t zero[15];
+    static const uint8_t zero[10];
     if (a[0] == 0xff) return false;
     // Unspecified, loopback, IPv4-compatible and IPv4-mapped.
     if (!memcmp(a, zero, 10) && ((!a[10] && !a[11]) || (a[10] == 0xff && a[11] == 0xff))) return false;
     return true;
 }
 
+static void close_socket(void)
+{
+    if (listening) backend->close();
+    listening = false;
+}
+
+static void reset_session(void)
+{
+    close_socket();
+    owned = false;
+    stop_pending = false;
+    owner_ot = NULL;
+}
+
+// Never disable OpenThread mDNS re-entrantly from an OT TX callback or a
+// read-only status call. Close our socket immediately and fence the session
+// so a later SRP restart cannot silently resume stale advertisements.
+static void fence_srp_loss(void)
+{
+    close_socket();
+    stop_pending = true;
+}
+
 static bool reconcile(otInstance *ot)
 {
-    if (!listening || !otMdnsIsEnabled(ot) || otMdnsGetAutoEnableMode(ot)) {
+    if (opening) {
+        if (!listening || ot != owner_ot) return false;
+        if (!owned || stop_pending || !otMdnsIsEnabled(ot) || otMdnsGetAutoEnableMode(ot)) {
+            if (otMdnsGetAutoEnableMode(ot)) reset_session();
+            else close_socket();
+            return false;
+        }
+        return true;
+    }
+    if (ot != owner_ot) return false;
+    if (stop_pending) {
+        if (!owned || !otMdnsIsEnabled(ot) || otMdnsGetAutoEnableMode(ot)) reset_session();
+        return false;
+    }
+    if (!owned || !listening || !otMdnsIsEnabled(ot) || otMdnsGetAutoEnableMode(ot)) {
         // A controller can switch to automatic mode on the same interface
         // without a disable callback. Revoke our socket, not its core.
-        if (listening) backend->close();
-        listening = false;
-        owned = false;
+        reset_session();
     }
     return owned;
 }
 
+// Top-level active check under the OT lock (never from OT TX callbacks).
+// Finishes tearing down any fenced or SRP-orphaned lab mDNS session.
+static bool ensure_active(otInstance *ot)
+{
+    if (!ot || opening) return false;
+    if (stop_pending && owned && ot == owner_ot) {
+        lab_srp_mdns_finish_stop(ot);
+        return false;
+    }
+    if (!reconcile(ot)) return false;
+    if (!lab_srp_owned(ot)) {
+        lab_srp_mdns_stop(ot);
+        return false;
+    }
+    return true;
+}
+
 bool lab_srp_mdns_bind(const struct lab_mdns_backend *b, uint32_t ifindex)
 {
-    if (listening || owned) return false;
+    if (listening || owned || opening || stop_pending) return false;
     if (b && (!b->open || !b->close || !b->send || !ifindex)) return false;
     backend = ifindex ? b : NULL;
     bound_ifindex = backend ? ifindex : 0;
@@ -62,33 +117,49 @@ bool lab_srp_mdns_bind(const struct lab_mdns_backend *b, uint32_t ifindex)
 
 bool lab_srp_mdns_start(otInstance *ot)
 {
-    if (!ot) return false;
+    if (!ot || opening) return false;
+    lab_srp_mdns_finish_stop(ot);
     if (reconcile(ot)) {
         if (lab_srp_owned(ot)) return true;
         lab_srp_mdns_stop(ot);
         return false;
     }
+    if (owned || listening || stop_pending) return false;
     if (!backend || !lab_srp_owned(ot)) return false;
     if (otMdnsIsEnabled(ot) || otMdnsGetAutoEnableMode(ot)) {
         puts("mdns refused: already enabled and not owned by lab");
         return false;
     }
     // Set before the call. OpenThread opens the socket from inside it.
+    owner_ot = ot;
     owned = true;
-    if (otMdnsSetEnabled(ot, true, bound_ifindex) != OT_ERROR_NONE || !listening) {
-        // OpenThread stays marked enabled when the socket fails. Undo that.
-        if (otMdnsIsEnabled(ot) && otMdnsSetEnabled(ot, false, bound_ifindex) != OT_ERROR_NONE)
+    opening = true;
+    otError err = otMdnsSetEnabled(ot, true, bound_ifindex);
+    opening = false;
+    if (err != OT_ERROR_NONE || !listening || !owned || stop_pending || !otMdnsIsEnabled(ot) ||
+        otMdnsGetAutoEnableMode(ot) || !lab_srp_owned(ot)) {
+        // OpenThread stays marked enabled when the socket fails. Undo that
+        // unless another controller switched mDNS to automatic mode.
+        if (otMdnsIsEnabled(ot) && !otMdnsGetAutoEnableMode(ot) &&
+            otMdnsSetEnabled(ot, false, bound_ifindex) != OT_ERROR_NONE)
             puts("mdns rollback failed");
-        owned = false;
+        reset_session();
     }
     return owned;
 }
 
 void lab_srp_mdns_stop(otInstance *ot)
 {
-    if (!ot || !reconcile(ot)) return;
+    if (!ot || opening) return;
+    bool active = reconcile(ot);
+    if (!active && !(stop_pending && owned && ot == owner_ot)) return;
     if (otMdnsSetEnabled(ot, false, bound_ifindex) != OT_ERROR_NONE) puts("mdns stop failed");
-    owned = false;
+    reset_session();
+}
+
+void lab_srp_mdns_finish_stop(otInstance *ot)
+{
+    if (stop_pending && owned && ot == owner_ot) lab_srp_mdns_stop(ot);
 }
 
 struct lab_mdns_stats lab_srp_mdns_stats(void) { return stats; }
@@ -96,7 +167,11 @@ struct lab_mdns_stats lab_srp_mdns_stats(void) { return stats; }
 void lab_srp_mdns_status(otInstance *ot)
 {
     if (!ot) return;
-    bool mine = reconcile(ot);
+    bool mine = !opening && reconcile(ot);
+    if (mine && !lab_srp_owned(ot)) {
+        fence_srp_loss();
+        mine = false;
+    }
     printf("mdns enabled=%d owned=%d bound=%d listening=%d tx_multicast=%u tx_unicast=%u tx_dropped=%u "
            "rx=%u rx_dropped=%u open_failed=%u\n",
            otMdnsIsEnabled(ot), mine, backend != NULL, listening, (unsigned)stats.tx_multicast,
@@ -109,13 +184,26 @@ void lab_srp_mdns_status(otInstance *ot)
 otError otPlatMdnsSetListeningEnabled(otInstance *ot, bool enable, uint32_t ifindex)
 {
     if (!enable) {
-        if (listening) backend->close();
-        listening = false;
-        owned = false; // a later enable by anyone else must not reuse the grant
+        if (owner_ot && ot != owner_ot) return OT_ERROR_NONE;
+        reset_session(); // a later enable by anyone else must not reuse the grant
         return OT_ERROR_NONE;
     }
-    if (listening) return ifindex == bound_ifindex ? OT_ERROR_NONE : OT_ERROR_FAILED;
-    if (!owned || !backend || ifindex != bound_ifindex || !backend->open(ifindex)) {
+    if (!ot) {
+        stats.open_failed++;
+        return OT_ERROR_FAILED;
+    }
+    if (listening) {
+        if (ot == owner_ot && owned && !stop_pending && !otMdnsGetAutoEnableMode(ot) && lab_srp_owned(ot))
+            return ifindex == bound_ifindex ? OT_ERROR_NONE : OT_ERROR_FAILED;
+        if (ot == owner_ot) {
+            if (otMdnsGetAutoEnableMode(ot) || !owned) reset_session();
+            else fence_srp_loss();
+        }
+        stats.open_failed++;
+        return OT_ERROR_FAILED;
+    }
+    if (!opening || !owned || ot != owner_ot || !backend || ifindex != bound_ifindex ||
+        otMdnsGetAutoEnableMode(ot) || !lab_srp_owned(ot) || !backend->open(ifindex)) {
         stats.open_failed++;
         return OT_ERROR_FAILED;
     }
@@ -128,7 +216,12 @@ static bool transmit(otInstance *ot, otMessage *message, const uint8_t dst[16], 
 {
     static uint8_t buf[LAB_MDNS_MAX_MESSAGE]; // off the OT task stack
     uint16_t len = otMessageGetLength(message);
-    bool ok = ot && reconcile(ot) && lab_srp_owned(ot) && ifindex == bound_ifindex && len >= LAB_MDNS_MIN_MESSAGE && len <= sizeof(buf) &&
+    bool active = ot && reconcile(ot);
+    if (active && !lab_srp_owned(ot)) {
+        fence_srp_loss();
+        active = false;
+    }
+    bool ok = active && ifindex == bound_ifindex && len >= LAB_MDNS_MIN_MESSAGE && len <= sizeof(buf) &&
               otMessageRead(message, 0, buf, len) == len;
     otMessageFree(message);
     ok = ok && backend->send(dst, port, ifindex, buf, len);
@@ -158,7 +251,7 @@ void lab_srp_mdns_rx(otInstance *ot, uint32_t ifindex, const uint8_t src[16], ui
                      bool unicast, const uint8_t *data, size_t len)
 {
     otMessage *message = NULL;
-    if (ot && reconcile(ot) && lab_srp_owned(ot) && ifindex == bound_ifindex && src && data && port && link_local(src) &&
+    if (ensure_active(ot) && ifindex == bound_ifindex && src && data && port && link_local(src) &&
         len >= LAB_MDNS_MIN_MESSAGE && len <= LAB_MDNS_MAX_MESSAGE)
         message = otIp6NewMessage(ot, NULL);
     if (message && otMessageAppend(message, data, (uint16_t)len) != OT_ERROR_NONE) {
@@ -177,11 +270,21 @@ void lab_srp_mdns_rx(otInstance *ot, uint32_t ifindex, const uint8_t src[16], ui
 
 void lab_srp_mdns_addresses(otInstance *ot, uint32_t ifindex, const uint8_t (*addrs)[16], size_t count)
 {
-    if (!ot || !reconcile(ot) || !lab_srp_owned(ot) || ifindex != bound_ifindex) return;
+    if (!ensure_active(ot) || ifindex != bound_ifindex || (!addrs && count)) return;
     otPlatMdnsHandleHostAddressRemoveAll(ot, ifindex);
+    uint8_t seen[LAB_MDNS_MAX_ADDRESSES][16];
     size_t reported = 0;
-    for (size_t i = 0; addrs && i < count && reported < LAB_MDNS_MAX_ADDRESSES; i++) {
+    for (size_t i = 0; i < count && reported < LAB_MDNS_MAX_ADDRESSES; i++) {
         if (!reportable(addrs[i])) continue;
+        bool duplicate = false;
+        for (size_t j = 0; j < reported; j++) {
+            if (!memcmp(seen[j], addrs[i], 16)) {
+                duplicate = true;
+                break;
+            }
+        }
+        if (duplicate) continue;
+        memcpy(seen[reported], addrs[i], 16);
         otIp6Address a;
         memcpy(a.mFields.m8, addrs[i], 16);
         otPlatMdnsHandleHostAddressEvent(ot, &a, true, ifindex);

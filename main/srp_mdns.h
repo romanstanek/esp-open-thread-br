@@ -39,7 +39,7 @@ struct lab_mdns_stats {
 };
 
 // Select the backend and the only interface it may serve. NULL or index 0
-// disarms. Refused while listening. Returns false when refused.
+// disarms. Refused while listening or awaiting stop. Returns false when refused.
 bool lab_srp_mdns_bind(const struct lab_mdns_backend *backend, uint32_t ifindex);
 
 // Enable upstream mDNS on the bound interface. Requires a bound backend, a
@@ -47,7 +47,9 @@ bool lab_srp_mdns_bind(const struct lab_mdns_backend *backend, uint32_t ifindex)
 bool lab_srp_mdns_start(otInstance *ot);
 // Disable mDNS only if this module enabled it.
 void lab_srp_mdns_stop(otInstance *ot);
-// Read-only one-line summary. Prints no names or addresses.
+// Finish a stop deferred by TX or status. Call from the worker under the OT lock.
+void lab_srp_mdns_finish_stop(otInstance *ot);
+// One-line summary. Fences a lost session without disabling the core inline.
 void lab_srp_mdns_status(otInstance *ot);
 struct lab_mdns_stats lab_srp_mdns_stats(void);
 
@@ -57,5 +59,6 @@ struct lab_mdns_stats lab_srp_mdns_stats(void);
 void lab_srp_mdns_rx(otInstance *ot, uint32_t ifindex, const uint8_t src[16], uint16_t port,
                      bool unicast, const uint8_t *data, size_t len);
 // Backend to OpenThread. Complete current address list of the interface.
-// Call after open and on every change. Only unicast IPv6 is reported.
+// Call after open and on every change. Only distinct unicast IPv6 addresses
+// are reported. Pass NULL with count 0 to withdraw all addresses.
 void lab_srp_mdns_addresses(otInstance *ot, uint32_t ifindex, const uint8_t (*addrs)[16], size_t count);

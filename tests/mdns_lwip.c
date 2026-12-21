@@ -394,6 +394,18 @@ static void test_loss(void)
     assert(!lab_srp_mdns_start(ot)); // the binding refuses without SRP
     srp_owned = true;
 
+    // TX can close the backend before the worker sees ownership loss.
+    // Returning SRP ownership must not leave the stale core active.
+    start();
+    settle();
+    srp_owned = false;
+    otPlatMdnsSendMulticast(ot, dns(100), idx());
+    assert(enabled); // disabling the core inside TX is unsafe
+    srp_owned = true;
+    lab_mdns_lwip_poll(ot);
+    run_tcpip();
+    assert(!enabled && !socket_open() && !member());
+
     // mDNS taken over while listening: the binding refuses to stop what it
     // no longer owns. The backend closes its own side regardless.
     start();
