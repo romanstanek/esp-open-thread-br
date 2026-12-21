@@ -785,6 +785,8 @@ transport is included, and physical rollback still needs bench testing.
 Run [`lab health`](docs/health.md) to check uptime, reset cause, heap and
 stack headroom, Thread buffers, child capacity and packet counters. If
 the OpenThread lock times out, the command still reports system metrics.
+Run `python3 tools/endurance.py private/soak.log` for an
+[offline 48-hour coverage and health report](docs/health.md#offline-endurance-analysis).
 
 ## Unattended lab startup
 

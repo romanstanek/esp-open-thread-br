@@ -162,6 +162,11 @@ It checks forwarding on every 500 ms tick and counts stale messages and
 recoveries. Hardware endurance, radio stability, scheduling and memory
 headroom still require the sustained trials below.
 
+The [offline health analyzer](docs/health.md#offline-endurance-analysis)
+checks saved samples for coverage gaps, resets, resource pressure and
+counter discontinuities. Synthetic timestamp tests cover both durations.
+Physical soak and endurance evidence remains open.
+
 The [opt-in OTA trial](docs/ota-rollback.md) now checks local startup
 before confirmation. Host tests cover deadline races and rollback errors.
 Physical rollback to a known-good slot remains open.

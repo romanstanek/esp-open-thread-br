@@ -71,8 +71,8 @@ Each entry is labeled by its exact FreeRTOS task name:
 - **`caller=<name>:<bytes>`**: The task executing `lab health` (normally
   `console_repl`, 4096 B stack).
 - **`ot_main`**: OpenThread main loop (`CONFIG_OPENTHREAD_TASK_NAME`, 8192 B).
-- **`infra`**: Automatic border-routing worker (`main/infra.c`, 5120 B). Shows
-  `inactive` before `lab auto` starts.
+- **`infra`**: Shared routing worker (`main/infra.c`, 5120 B). It can be
+  `inactive` until manual publication or automatic routing starts.
 - **`tcpip`**: lwIP TCP/IP thread (`TCPIP_THREAD_NAME`, `"tcpip"` in IDF 6.2,
   3072 B). Runs the forwarding hooks and ND address management.
 - **`sys_evt`**: Default ESP event loop (`2304 B`). Handles Ethernet up/down.
@@ -137,6 +137,60 @@ Sampled via `otThreadGetIp6Counters()` and `otThreadGetMleCounters()`.
 - Take a baseline snapshot 30–60 minutes after steady-state traffic starts,
   another immediately after each fault injection (cold boot, cable loss, RCP
   reset, UART interruption), and final snapshots at 48 h and 7 d.
+
+## Offline endurance analysis
+
+Keep a separate private log for each router and build. Start after warmup
+and save complete, unprefixed `lab health` blocks in capture order. The
+analyzer accepts CRLF and unrelated console lines between records. It
+checks the current board profiles' field order, task list, counter widths
+and uptime formatting. It rejects missing or duplicate sections, invalid
+fields and changes to a recorded `app_elf_sha256`. Check the build identity
+separately with the saved `lab status` records. Two devices running the
+same binary cannot be distinguished by the digest.
+
+Run either command on the host with an existing capture. The first checks
+48 hours and the second checks seven days. Both write JSON to stdout.
+
+```bash
+python3 tools/endurance.py private/soak.log
+python3 tools/endurance.py private/week.log --min-span-s 604800 --max-gap-s 900
+```
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | At least two samples, required continuous span and no configured alerts |
+| 1 | Review the JSON for short coverage, gaps, restarts or health alerts |
+| 2 | Invalid arguments, unreadable input or malformed capture. No JSON report |
+
+- `segments` splits on decreasing uptime or a changed reset code.
+  `longest_run_s` counts sampled uptime within one segment, breaking at
+  intervals longer than `--max-gap-s` (default 900). A single excess
+  interval still triggers an alert even if a later span meets the target.
+  Equal timestamps trigger a duplicate warning. Reboots between polls
+  that preserve the reset cause and increase uptime may go undetected.
+- `issues` counts observations by reason and `first_issue_sample` gives
+  one-based sample locations. Insufficient coverage is assessed at EOF.
+  Review non-routing roles, unusual reset causes, missing OT samples,
+  increasing IP errors, unavailable counters, buffer exhaustion and
+  missing stack readings. An initially inactive `infra` is allowed.
+- `minima` reports internal heap and stack bytes and free buffers.
+  Watchpoints are below 512 bytes of stack and below 16 KiB for the
+  largest free block. `heap_free_change` and `largest_change` are signed
+  end-minus-start bytes per segment. Optionally set `--max-heap-drop N`
+  to flag any sample more than N bytes below its segment's initial free
+  heap. Choose N from a measured workload. There is no default drop limit.
+- `peaks` reports sampled buffer use, the firmware's lifetime high-water
+  mark, child count and queued child messages. `queue_buffer_peaks`
+  tracks the buffer component of each queue independently.
+- `counter_delta` is per segment. A missing reading or decrease makes the
+  affected delta `null`. This avoids guessing whether a counter reset or
+  wrapped. A one-sample segment has no deltas. OT lock timeouts still
+  contribute heap and stack observations.
+
+A clean summary cannot establish end-to-end delivery or physical endurance.
+Correlate the capture with independent probes and the fault schedule.
+The deterministic 48-hour and seven-day fixtures simulate timestamps only.
 
 ## Known Limitations
 

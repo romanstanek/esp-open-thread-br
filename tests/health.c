@@ -516,8 +516,30 @@ static void test_buffer_and_child_boundaries(void)
     assert(strstr(out, "ot_children role=detached active=0 restoring=0 total=0 max=0 free=0 sleepy=0 queued_msgs=0\n") != NULL);
 }
 
-int main(void)
+static int emit_soak_fixture(void)
 {
+    reset_mocks();
+    for (unsigned i = 0; i < 3; i++) {
+        m.time_us = (3600LL + (int64_t)i * 600LL) * 1000000LL;
+        if (i > 0) {
+            m.ip_counters.mTxSuccess += 10u;
+            m.ip_counters.mRxSuccess += 10u;
+        }
+        if (lab_health() != 0) return 1;
+    }
+    return 0;
+}
+
+int main(int argc, char **argv)
+{
+    if (argc == 2 && strcmp(argv[1], "--emit-soak") == 0) {
+        return emit_soak_fixture();
+    }
+    if (argc != 1) {
+        fprintf(stderr, "usage: %s [--emit-soak]\n", argv[0]);
+        return 2;
+    }
+
     test_reset_reasons();
     test_uptime_formatting();
     test_nominal_and_non_secret_output();

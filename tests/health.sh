@@ -26,3 +26,5 @@ cc -std=gnu11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame
     "$repo/main/health.c" "$repo/tests/health.c" \
     -o "$tmp/test-health-san"
 "$tmp/test-health-san"
+"$tmp/test-health-san" --emit-soak > "$tmp/soak.log"
+python3 "$repo/tests/endurance.py" "$tmp/soak.log"
