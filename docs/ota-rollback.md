@@ -33,7 +33,7 @@ tables, so switching layout never moves stored data or the Thread dataset.
 | `br_lab` `0x500000` + `0x8000` | same | same |
 
 The OTA table needs 8 MB flash, like the factory table (`br_lab` already
-sits at 5 MB). The app is about 0.95 MB, under half of a 2 MB slot.
+sits at 5 MB). The verifier reports the fraction of the 2 MB slot used by each build.
 
 There is deliberately no factory partition in the OTA table. A third 2 MB app
 copy would fit only after `br_lab`, and the rollback target is the previous
@@ -113,16 +113,17 @@ the partition table and the app at `0x20000`. The OTA build must also write
    Optionally run `esptool erase-region 0xF000 0x2000` to clear the stale
    otadata.
 
-Board coverage: S3 is the only board built with `--ota`. The C3 and
-Waveshare profiles have 8 MB and 16 MB flash, so the table fits both
-(covered by the host tests), but neither has been built.
+Factory and OTA builds passed local verification for the 8 MB S3,
+8 MB C3 and 16 MB Waveshare. The OTA procedure above uses the reference
+S3. No physical OTA migration or rollback is established by these builds.
+Use `python3 tools/qualify.py` to regenerate all six build records.
 
 ## Stage 2: health confirmation (design advice for main/)
 
 1. Switch `sdkconfig.ota.defaults` to
    `CONFIG_BOOTLOADER_APP_ROLLBACK_CONFIRM_BY_APP=y`, and update the
-   confirm-mode check in `verify.py` in the same change. That check now
-   expects `esp_ota_mark_app_valid_cancel_rollback` to be called from main/.
+   confirm-mode checks in CMake, `verify.py` and the corresponding host
+   fixtures in the same change. Require an application confirmation call.
    Never ship `CONFIRM_BY_APP` without that call: every OTA image would
    silently revert on its next reset.
 2. At boot, read `esp_ota_get_state_partition(esp_ota_get_running_partition())`.

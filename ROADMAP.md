@@ -168,7 +168,10 @@ deployment.
 
 ## 6. Expand hardware coverage
 
-Track host builds separately from hardware qualification. The S3 and C3
+All three board profiles passed factory and dual-slot build checks.
+The [qualification runner](tools/qualify.py) records hashes for all six image
+sets and SDK revisions. Record radio versions separately on hardware.
+The S3 and C3
 profiles exercise Xtensa and RISC-V builds. Next, test a second UART
 Spinel RCP on the reference host, then reuse a known working RCP on
 the C3. Record the RCP version, link settings, boot log, network data
