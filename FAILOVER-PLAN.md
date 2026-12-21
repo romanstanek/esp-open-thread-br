@@ -173,6 +173,24 @@ intervening. If the route remains stuck, report how long it was observed
 and when any intervention occurred. Do not count assisted recovery as an
 unattended pass. For each run record which node actually becomes leader.
 
+### Interpret the election counters
+
+Take `lab stats` on the surviving router before the fault, just after
+the gateway changes and again after election. Compare the `election`
+line within a single boot. `promotions` counts entries into the hold
+window. `enqueued` counts accepted copies. `full` and `no_memory` count
+requests refused before enqueueing. When the queue drains and traffic
+settles, the increase in `enqueued` should equal the sum of increases in
+`reinjected`, `expired` and `cancelled`. The counters are sampled separately.
+
+`reinjected` counts packets returned to lwIP for fresh checks. A prefix
+or link change can still prevent delivery. `max_wait_ms` is the largest
+queue residence time among reinjected packets since boot. It excludes
+radio delivery and address resolution. Match these readings against
+the gateway log, query restart messages and end-to-end RTTs. A loss
+before the surviving router sees a request cannot be attributed to
+its election queue from the missing sequence alone.
+
 ### Isolate leader election from initial gateway loss
 
 Start two routers on the same OMR and confirm the peer is a Thread router.

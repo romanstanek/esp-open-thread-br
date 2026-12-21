@@ -471,6 +471,9 @@ static void test_promotion_fifo(void)
     // Second finish with same token must be a no-op (no duplicates).
     lab_finish_hold(current_token, true);
     assert(fifo_count == 4);
+    struct lab_hold_stats stats = lab_hold_stats();
+    assert(stats.enqueued == 4 && stats.reinjected == 4 && stats.full == 2);
+    assert(!stats.no_memory && !stats.expired && !stats.cancelled);
     // Subsequent packet forwards immediately once hold is finished.
     inject_seq(&eth, 64, 7, host_text, peer_text);
     assert(fifo_count == 5 && fifo_log[4].seq == 7 && fifo_log[4].ttl == 63);
@@ -536,6 +539,9 @@ static void test_promotion_fifo(void)
     clock_ms += 3000u;
     lab_finish_hold(lab_hold_token(), true);
     assert(fifo_count == 0);
+
+    stats = lab_hold_stats();
+    assert(stats.max_wait_ms == 2999 && stats.expired == 2 && stats.cancelled == 1);
 
     // 4. Cancellation (deliver=false), disable, link loss, and router-owned target.
     reset_fifo_log();
@@ -683,6 +689,9 @@ static void test_promotion_fifo(void)
 
     eth.output_ip6 = capture;
     ot.output_ip6 = capture;
+    stats = lab_hold_stats();
+    assert(stats.enqueued == stats.reinjected + stats.expired + stats.cancelled);
+    assert(stats.full == 3 && stats.expired == 2 && stats.cancelled == 5);
     puts("PASS  promotion FIFO order, capacity, expiry, cancellation, prefix changes and MTU");
 }
 

@@ -22,6 +22,18 @@ static atomic_uint requests, replies, denied;
 // Copy only validated requests, never pin Ethernet RX buffers. The OT
 // callback publishes a token, all packet ownership stays on the TCP/IP task.
 static atomic_uint promotion;
+static atomic_uint enqueued, reinjected, expired_count, cancelled, full, no_memory, max_wait_ms;
+
+struct lab_hold_stats lab_hold_stats(void)
+{
+    return (struct lab_hold_stats){
+        .enqueued = atomic_load(&enqueued), .reinjected = atomic_load(&reinjected),
+        .expired = atomic_load(&expired_count), .cancelled = atomic_load(&cancelled),
+        .full = atomic_load(&full), .no_memory = atomic_load(&no_memory),
+        .max_wait_ms = atomic_load(&max_wait_ms),
+    };
+}
+
 static unsigned handled, queued_token, queued_session, queued;
 struct held_packet {
     struct pbuf *packet;
@@ -32,15 +44,17 @@ static struct held_packet held[HOLD_CAPACITY];
 
 static void prune_hold(unsigned token, uint32_t now)
 {
-    unsigned expired = 0;
-    while (expired < queued && (queued_token != token || queued_session != lab_generation() ||
-                                now - held[expired].since >= HOLD_MS)) {
-        pbuf_free(held[expired++].packet);
+    unsigned removed = 0;
+    while (removed < queued) {
+        bool stale = queued_token != token || queued_session != lab_generation();
+        if (!stale && now - held[removed].since < HOLD_MS) break;
+        atomic_fetch_add(stale ? &cancelled : &expired_count, 1);
+        pbuf_free(held[removed++].packet);
     }
-    if (expired) {
-        atomic_fetch_add(&denied, expired);
-        queued -= expired;
-        memmove(held, held + expired, queued * sizeof(*held));
+    if (removed) {
+        atomic_fetch_add(&denied, removed);
+        queued -= removed;
+        memmove(held, held + removed, queued * sizeof(*held));
     }
 }
 
@@ -65,11 +79,17 @@ void lab_finish_hold(unsigned token, bool deliver)
     queued = 0;
     for (unsigned i = 0; i < count; i++) {
         struct pbuf *p = batch[i].packet;
-        if (deliver && token == lab_hold_token() && token == queued_token && queued_session == lab_generation() &&
-            sys_now() - batch[i].since < HOLD_MS && lab_enabled()) {
+        uint32_t age = sys_now() - batch[i].since;
+        bool stale = !deliver || token != lab_hold_token() || token != queued_token ||
+                     queued_session != lab_generation() || !lab_enabled();
+        if (!stale && age < HOLD_MS) {
+            // Single writer on the TCP/IP thread.
+            if (age > atomic_load(&max_wait_ms)) atomic_store(&max_wait_ms, age);
+            atomic_fetch_add(&reinjected, 1);
             // Re-enter the input path for fresh prefix, link and hop checks.
             ip6_input(p, lan);
         } else {
+            atomic_fetch_add(stale ? &cancelled : &expired_count, 1);
             atomic_fetch_add(&denied, 1);
             pbuf_free(p);
         }
@@ -115,6 +135,10 @@ void lab_stats(void)
     printf("lab enabled=%u requests=%u replies=%u denied=%u\n",
            (unsigned)atomic_load(&enabled), atomic_load(&requests),
            atomic_load(&replies), atomic_load(&denied));
+    struct lab_hold_stats h = lab_hold_stats();
+    printf("election promotions=%u enqueued=%u reinjected=%u expired=%u cancelled=%u "
+           "full=%u no_memory=%u max_wait_ms=%u\n", lab_hold_token(), h.enqueued, h.reinjected,
+           h.expired, h.cancelled, h.full, h.no_memory, h.max_wait_ms);
 }
 
 // lwIP calls both hooks on its own TCP/IP thread. Never take the OT lock here.
@@ -176,9 +200,17 @@ int lwip_hook_ip6_input(struct pbuf *p, struct netif *in)
             queued_session = session;
         }
         if (queued_token != token || queued_session != session || session != lab_generation() ||
-            queued >= HOLD_CAPACITY || p->tot_len > 1280) goto drop;
+            p->tot_len > 1280) goto drop;
+        if (queued >= HOLD_CAPACITY) {
+            atomic_fetch_add(&full, 1);
+            goto drop;
+        }
         struct pbuf *copy = pbuf_clone(PBUF_LINK, PBUF_RAM, p);
-        if (!copy) goto drop;
+        if (!copy) {
+            atomic_fetch_add(&no_memory, 1);
+            goto drop;
+        }
+        atomic_fetch_add(&enqueued, 1);
         held[queued++] = (struct held_packet){copy, now};
         pbuf_free(p);
         return 1;
