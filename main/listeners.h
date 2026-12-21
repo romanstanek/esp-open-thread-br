@@ -82,6 +82,7 @@ struct mcast_stats {
     uint32_t refreshes;
     uint32_t leaves;
     uint32_t expiries;
+    uint32_t thread_expiries; // subset, including entries pruned by Ethernet activity
     uint32_t listener_full;
     uint32_t join_rejected;
     uint32_t forwarded_to_thread;

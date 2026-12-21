@@ -91,6 +91,7 @@ struct thread_listeners {
     bool active;
     struct thread_listeners_config cfg;
     struct thread_listeners_stats stats;
+    uint32_t seen_thread_expiries; // tracker counter at last synchronization
 };
 
 struct thread_listeners_config thread_listeners_config_default(void);
@@ -108,6 +109,7 @@ size_t thread_listeners_set_active(struct thread_listeners *a, struct mcast_trac
                                    bool active, uint64_t now_ms);
 bool thread_listeners_is_active(const struct thread_listeners *a);
 
+// REMOVED clears every Thread listener ID for the group.
 // Apply one listener event for group. ttl_ms applies to ADDED only (a repeated
 // ADDED refreshes the timeout) and is clamped by the tracker's max_ttl_ms.
 // Any error leaves the tracker's listener set unchanged, apart from entries
@@ -120,7 +122,9 @@ enum thread_listeners_status thread_listeners_event(struct thread_listeners *a,
 
 // Make the tracker's Thread entries match a full listener table snapshot:
 // entries absent from the snapshot are removed, present ones are added or
-// refreshed. Entries failing group or scope validation are ignored and
+// refreshed. Repeated valid groups use their longest resolved lifetime and
+// count once. Non-aggregate Thread entries are removed before joining.
+// Entries failing group or scope validation are ignored and
 // counted. count == 0 removes every Thread entry. A snapshot longer than
 // cfg.max_snapshot is rejected with zero mutations. out may be NULL.
 enum thread_listeners_status thread_listeners_reconcile(struct thread_listeners *a,

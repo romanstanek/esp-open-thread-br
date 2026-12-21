@@ -86,4 +86,5 @@ grep -F 'PASS  manual discovery binds the live interface' build-host/mdns-worker
 tools/test-routing.sh
 python3 tests/srp_trace.py
 tools/test-srp.sh
+bash tools/test-bbr.sh
 bash tests/mdns_lwip.sh

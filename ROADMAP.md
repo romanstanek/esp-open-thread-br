@@ -223,7 +223,11 @@ The [listener tracker](docs/multicast.md) exercises scoped decisions,
 joins, expiry, leaves and duplicate suppression. The experimental mDNS
 image includes an opt-in passive Ethernet MLD monitor. Host tests combine
 MLDv2 reports with simulated Thread listener events in one tracker.
-Validate report visibility on hardware, connect live Thread listener updates and test actual
+A separate [BBR host simulation](docs/multicast.md#openthread-backbone-router-integration-on-the-host)
+connects the pinned OpenThread listener table to the tracker. It checks
+silent renewals, expiry, scope filtering and recovery after capacity or
+role loss. Hardware report visibility and a serialized handoff from
+OpenThread to the Ethernet monitor remain open. Test actual
 forwarding on both links before enabling Matter group traffic.
 Exercise commissioning, discovery, commands and subscriptions with a real
 Matter controller, one always-on Thread device and one sleepy device.

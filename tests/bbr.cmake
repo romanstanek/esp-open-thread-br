@@ -1,0 +1,8 @@
+include("${CMAKE_CURRENT_LIST_DIR}/ot_simulation.cmake")
+function(openbr_bbr)
+    openbr_simulation(openbr-bbr ot-test-multicast_listeners_table bbr.cpp)
+    set(src "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../main")
+    target_include_directories(openbr-bbr PRIVATE "${src}")
+    target_sources(openbr-bbr PRIVATE "${src}/listeners.c" "${src}/thread_listeners.c" "${src}/bbr_observer.c")
+endfunction()
+cmake_language(DEFER CALL openbr_bbr)

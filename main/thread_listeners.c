@@ -10,28 +10,17 @@ static bool usable(const struct thread_listeners *a, const struct mcast_tracker 
     return a && a->initialized && tracker && tracker->initialized;
 }
 
-// Count stored Thread entries regardless of expiry. Paired with a prune, the
-// difference attributes expiries to the Thread link.
-static size_t stored_thread_entries(const struct mcast_tracker *tracker)
-{
-    size_t count = 0;
-    for (size_t i = 0; i < tracker->cfg.max_listeners; i++) {
-        const struct mcast_listener_entry *e = &tracker->listeners[i];
-        if (e->active && e->link == MCAST_LINK_THREAD) count++;
-    }
-    return count;
-}
-
-// Every mutating entry point prunes first, so Thread expiries are attributed
-// before the tracker's own implicit prune can hide them.
+// Ethernet operations can prune both links between adapter calls. Account
+// for those expiries once, but return only those pruned by this call.
 static size_t expire_thread(struct thread_listeners *a, struct mcast_tracker *tracker,
                             uint64_t now_ms)
 {
-    size_t before = stored_thread_entries(tracker);
+    uint32_t before = tracker->stats.thread_expiries;
     mcast_prune(tracker, now_ms);
-    size_t expired = before - stored_thread_entries(tracker);
-    a->stats.expired += (uint32_t)expired;
-    return expired;
+    uint32_t after = tracker->stats.thread_expiries;
+    a->stats.expired += after - a->seen_thread_expiries;
+    a->seen_thread_expiries = after;
+    return after - before;
 }
 
 static enum thread_listeners_status check_group(struct thread_listeners *a,
@@ -53,6 +42,11 @@ static enum thread_listeners_status check_group(struct thread_listeners *a,
     }
 }
 
+static uint32_t resolve_ttl(const struct thread_listeners *a, uint32_t ttl_ms)
+{
+    return ttl_ms == THREAD_LISTENERS_TTL_DEFAULT ? a->cfg.default_ttl_ms : ttl_ms;
+}
+
 // Caller has validated group and pruned at now_ms.
 static enum thread_listeners_status add_group(struct thread_listeners *a,
                                               struct mcast_tracker *tracker,
@@ -60,9 +54,8 @@ static enum thread_listeners_status add_group(struct thread_listeners *a,
                                               uint64_t now_ms, bool *refreshed)
 {
     uint32_t refreshes = tracker->stats.refreshes;
-    uint32_t ttl = ttl_ms == THREAD_LISTENERS_TTL_DEFAULT ? a->cfg.default_ttl_ms : ttl_ms;
     enum mcast_status st = mcast_join(tracker, MCAST_LINK_THREAD, group, THREAD_AGGREGATE_ID,
-                                      ttl, now_ms);
+                                      resolve_ttl(a, ttl_ms), now_ms);
     if (st == MCAST_ERR_FULL) {
         a->stats.tracker_full++;
         return THREAD_LISTENERS_ERR_FULL;
@@ -114,6 +107,7 @@ size_t thread_listeners_set_active(struct thread_listeners *a, struct mcast_trac
                                    bool active, uint64_t now_ms)
 {
     if (!usable(a, tracker) || a->active == active) return 0;
+    if (active) a->seen_thread_expiries = tracker->stats.thread_expiries;
     a->active = active;
     return clear_thread(a, tracker, now_ms);
 }
@@ -146,7 +140,9 @@ enum thread_listeners_status thread_listeners_event(struct thread_listeners *a,
         bool refreshed;
         return add_group(a, tracker, group, ttl_ms, now_ms, &refreshed);
     }
-    if (mcast_leave(tracker, MCAST_LINK_THREAD, group, THREAD_AGGREGATE_ID, now_ms) != MCAST_OK) {
+    // The adapter owns the whole Thread link: a removal drops the group under
+    // every listener_id, so no stray registration keeps it forwarding.
+    if (mcast_leave_group(tracker, MCAST_LINK_THREAD, group, now_ms) == 0) {
         a->stats.rejected_unknown++;
         return THREAD_LISTENERS_ERR_NOT_FOUND;
     }
@@ -161,6 +157,21 @@ static bool in_snapshot(const struct thread_listeners_entry *entries, size_t cou
         if (memcmp(entries[i].group, group, 16) == 0) return true;
     }
     return false;
+}
+
+// Longest timeout any snapshot entry from index first onward gives group, so
+// a repeated group ages the same way whatever order its entries arrive in.
+static uint32_t snapshot_ttl(const struct thread_listeners *a,
+                             const struct thread_listeners_entry *entries, size_t count,
+                             size_t first)
+{
+    uint32_t ttl = resolve_ttl(a, entries[first].ttl_ms);
+    for (size_t i = first + 1; i < count; i++) {
+        if (memcmp(entries[i].group, entries[first].group, 16) != 0) continue;
+        uint32_t other = resolve_ttl(a, entries[i].ttl_ms);
+        if (other > ttl) ttl = other;
+    }
+    return ttl;
 }
 
 enum thread_listeners_status thread_listeners_reconcile(struct thread_listeners *a,
@@ -186,11 +197,15 @@ enum thread_listeners_status thread_listeners_reconcile(struct thread_listeners 
     expire_thread(a, tracker, now_ms);
 
     // Remove first so departed groups free capacity for the snapshot's joins.
-    // The adapter owns the whole Thread link, whatever listener_id an entry has.
+    // The adapter owns the whole Thread link, whatever listener_id an entry has:
+    // a non-aggregate entry goes even when its group stays, or it would hold a
+    // second slot and outlive the snapshot's timeout.
     for (size_t i = 0; i < tracker->cfg.max_listeners; i++) {
         const struct mcast_listener_entry *e = &tracker->listeners[i];
         if (!e->active || e->link != MCAST_LINK_THREAD) continue;
-        if (in_snapshot(entries, count, e->group)) continue;
+        if (e->listener_id == THREAD_AGGREGATE_ID && in_snapshot(entries, count, e->group)) {
+            continue;
+        }
         uint8_t group[16];
         memcpy(group, e->group, sizeof(group));
         if (mcast_leave(tracker, MCAST_LINK_THREAD, group, e->listener_id, now_ms) == MCAST_OK) {
@@ -204,9 +219,13 @@ enum thread_listeners_status thread_listeners_reconcile(struct thread_listeners 
             r.ignored++;
             continue;
         }
+        // A repeated group is one registration: applied once, at its first
+        // entry, and not counted again as a refresh or a capacity failure.
+        if (in_snapshot(entries, i, entries[i].group)) continue;
         bool refreshed = false;
         enum thread_listeners_status st =
-            add_group(a, tracker, entries[i].group, entries[i].ttl_ms, now_ms, &refreshed);
+            add_group(a, tracker, entries[i].group, snapshot_ttl(a, entries, count, i), now_ms,
+                      &refreshed);
         if (st == THREAD_LISTENERS_ERR_FULL) {
             r.full++;
         } else if (st == THREAD_LISTENERS_OK && refreshed) {

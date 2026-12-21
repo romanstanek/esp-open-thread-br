@@ -13,12 +13,53 @@ Thread memberships. Reconcile a complete snapshot after activation or
 missed events. Check the result's `full` and `ignored` counts before
 treating a snapshot as complete. Supply remaining lifetimes in milliseconds.
 Zero selects the configured default. Use a removal for expired groups.
+A snapshot counts each valid group once and uses its longest remaining
+lifetime regardless of input order. The adapter owns the Thread side of
+the tracker. Reconciliation discards non-aggregate Thread listener IDs,
+and removing a group clears every Thread listener ID for that group.
 
-Serialize both sources on the same tracker and monotonic clock. The
+Serialize both sources on the same tracker and monotonic clock.
+The tracker counts Thread expiries even when Ethernet activity prunes
+both links. The adapter picks up those counts on its next prune. Its
+expiry function returns only the Thread entries removed during that call.
+Reinitialize the adapter when replacing or resetting its tracker.
+ The
 combined host test joins one group through an Ethernet MLDv2 report and
 a simulated Thread event. It checks both egress decisions, role loss and
 independent expiry. There is no live Backbone Router callback or packet
 transmission in this test. The firmware monitor still observes Ethernet only.
+
+## OpenThread Backbone Router integration on the host
+
+Run `bash tools/test-bbr.sh` after loading the pinned SDK environment.
+The test builds the upstream multicast listener table and the
+[observer](../main/bbr_observer.c) in `build-ot-bbr`. Set `LAB_BBR_BUILD`
+to select another directory. Only this simulation enables the Backbone
+Router (BBR) multicast options. It uses OpenThread's actual table,
+callback and public iterator with a simulated clock and injected BBR roles.
+It does not register devices over the radio or elect a Primary BBR.
+
+The caller must own the single callback, serialize access to the tracker
+and OpenThread, and stop the observer before releasing the instance.
+Pass the current role to each poll. Signal detach or dataset replacement
+by stopping the observer. A callback marks the table dirty so the next
+poll reads it after the mutation finishes. Registration can replay
+existing listeners synchronously. Renewals of existing registrations
+produce no callback in the pinned SDK, so poll at least once a second
+and before relying on membership after a change.
+
+The iterator reports whole seconds remaining. Dropping a zero-second
+entry can end observation up to one second early and prevents accidentally
+granting a new default lifetime. The adapter filters unsupported groups.
+On capacity loss the observer clears the Thread view and retries a full
+snapshot on the next poll. Neither overflow nor role loss clears unexpired
+Ethernet memberships. The observer never enables forwarding.
+
+The simulation checks a prefix-based site-local group, a rejected global
+group, silent renewal, independent expiry, explicit removal, overflow
+recovery, role changes and clock rollback. Before firmware integration,
+provide a serialized handoff to the Ethernet monitor on the TCP/IP thread.
+The OpenThread callback must never edit the live lwIP tracker directly.
 
 ## Passive Ethernet observation
 
@@ -88,7 +129,8 @@ build-ag-mld/test-mld-san
   Expiries use elapsed-time arithmetic (`now_ms - start_ms >= duration_ms`) so
   timestamps near `UINT64_MAX` cannot overflow. Backwards clock jumps are
   clamped to the last observed timestamp and counted in `clock_regressions`.
-  Use a trusted monotonic clock. A future timestamp can stall expiry until
+  Invalid joins, invalid link arguments and disabled forwarding decisions
+  do not advance the clock. Use a trusted monotonic clock. A future timestamp can stall expiry until
   the clock catches up. Reinitialize the tracker on clock resets, a change
   of routing identity or an implausible clock jump.
 
@@ -178,7 +220,10 @@ RFC 4291, RFC 3306, RFC 3956, and Thread border-router scope boundaries:
   permanent, `0x1` transient, `0x3` RFC 3306 prefix-based, `0x7` RFC 3956
   embedded-RP), rejects reserved group ID `0`, enforces `1 <= plen <= 64` with zero
   trailing prefix bits for `P=1`, and enforces RFC 3956 `riid` rules for `R=1`.
-  Source-specific groups require source lists and are rejected.
+  The lab additionally requires the entire embedded prefix to lie within
+  `2000::/3` or `fc00::/7`. Enabled OMR and mesh-local prefixes must be
+  from those blocks and must differ. This local filter does not establish
+  reachability. Source-specific groups require source lists and are rejected.
 - **Source address hygiene**: permits only IANA routable unicast sources
   (`2000::/3` GUA and `fc00::/7` ULA), rejecting `::`, `::1`, link-local
   `fe80::/10`, deprecated site-local `fec0::/10`, IPv4-mapped `::ffff:0:0/96`,
@@ -228,7 +273,7 @@ RFC 4291, RFC 3306, RFC 3956, and Thread border-router scope boundaries:
   TCP/IP thread and never taking the OpenThread lock from packet hooks).
 - **Remaining protocol pieces**: MLD querier transmission (when no external
   querier is present or `result.query_needed` is set), Thread Backbone Router
-  Multicast Listener Registration (MLR) callbacks, and MPL
+  Multicast Listener Registration (MLR) callbacks in firmware, and MPL
   encapsulation/decapsulation remain to be integrated.
 - **Small fixed tables**: linear scans over up to 32 listeners and 32 dedup
   entries are intentional for deterministic embedded memory usage; larger

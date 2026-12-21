@@ -123,6 +123,43 @@ static void test_init_and_fail_closed(void)
     cfg.dedup_window_ms = 0;
     assert(mcast_tracker_init(&t, &cfg) == MCAST_ERR_INVALID_TTL);
 
+    // Invalid configured OMR / mesh-local prefixes and contradictory equal prefixes rejected.
+    const char *bad_prefixes[] = {
+        "::", "fe80::", "fec0::", "ff05::", "1000::",
+    };
+    uint8_t pbuf[16];
+    for (size_t i = 0; i < sizeof(bad_prefixes) / sizeof(bad_prefixes[0]); i++) {
+        parse_ip6(pbuf, bad_prefixes[i]);
+        cfg = mcast_config_default();
+        cfg.has_omr_prefix = true;
+        memcpy(cfg.omr_prefix, pbuf, 8);
+        assert(mcast_tracker_init(&t, &cfg) == MCAST_ERR_INVALID_ARG);
+        assert(!t.initialized && !mcast_is_enabled(&t));
+
+        cfg = mcast_config_default();
+        cfg.has_mesh_local_prefix = true;
+        memcpy(cfg.mesh_local_prefix, pbuf, 8);
+        assert(mcast_tracker_init(&t, &cfg) == MCAST_ERR_INVALID_ARG);
+        assert(!t.initialized && !mcast_is_enabled(&t));
+    }
+    parse_ip6(pbuf, "fd11:2233:4455:6677::");
+    cfg = mcast_config_default();
+    cfg.has_omr_prefix = true;
+    cfg.has_mesh_local_prefix = true;
+    memcpy(cfg.omr_prefix, pbuf, 8);
+    memcpy(cfg.mesh_local_prefix, pbuf, 8);
+    assert(mcast_tracker_init(&t, &cfg) == MCAST_ERR_INVALID_ARG);
+    assert(!t.initialized);
+
+    // Unused prefix bytes are ignored and zeroed when their flag is false.
+    cfg = mcast_config_default();
+    memset(cfg.omr_prefix, 0xff, sizeof(cfg.omr_prefix));
+    memset(cfg.mesh_local_prefix, 0xfe, sizeof(cfg.mesh_local_prefix));
+    assert(mcast_tracker_init(&t, &cfg) == MCAST_OK);
+    for (size_t i = 0; i < 8u; i++) {
+        assert(t.cfg.omr_prefix[i] == 0 && t.cfg.mesh_local_prefix[i] == 0);
+    }
+
     // Default init succeeds and starts disabled.
     assert(mcast_tracker_init(&t, NULL) == MCAST_OK);
     assert(!mcast_is_enabled(&t));
@@ -225,14 +262,18 @@ static void test_scope_and_group_restrictions(void)
         "ff35:0040:fd12:3456:789a::1",
         "ff35:0030:fd12:3456:789a::1",       // plen=48, trailing 16 bits zero
         "ff35:0034:fd12:3456:789a:b000::1",  // plen=52, trailing 12 bits zero
+        "ff35:0003:2000::1",                 // GUA /3 exact minimum length
+        "ff35:0007:fc00::1",                 // ULA /7 exact minimum length
         "ff75:0140:2001:db8:1234:5678::1",   // embedded RP riid=1, plen=64
+        "ff75:0103:2000::1",                 // embedded RP GUA /3
+        "ff75:0107:fc00::1",                 // embedded RP ULA /7
     };
     for (size_t i = 0; i < sizeof(valid_groups) / sizeof(valid_groups[0]); i++) {
         parse_ip6(addr, valid_groups[i]);
         assert(mcast_validate_group(addr, MCAST_SCOPE_SITE_LOCAL) == MCAST_OK);
     }
 
-    // Invalid group IDs and malformed RFC 3306 / 3956 fields.
+    // Invalid group IDs and malformed RFC 3306 / 3956 fields (including non-routable embedded prefixes).
     const char *bad_groups[] = {
         "ff35:0000::1",                       // SSM requires per-source state
         "ff04::",                             // zero group ID
@@ -242,10 +283,21 @@ static void test_scope_and_group_restrictions(void)
         "ff35:0041:fd12:3456:789a::1",        // plen=65 > 64
         "ff35:0030:fd12:3456:789a:0001::1",   // non-zero bit past plen=48
         "ff35:0034:fd12:3456:789a:b100::1",   // non-zero nibble past plen=52
+        "ff35:0040::1",                       // unspecified ::/64 prefix
+        "ff35:0040:fe80::1",                  // link-local prefix in site-local multicast
+        "ff35:0040:fec0::1",                  // deprecated site-local prefix
+        "ff35:0040:ff02::1",                  // multicast prefix embedded in RFC 3306
+        "ff35:0040:1000::1",                  // unassigned non-routable prefix
+        "ff35:0006:fc00::1",                  // /6 spans link-local (fe80::/10) and multicast (ff00::/8)
         "ff75:0040:2001:db8:1234:5678::1",    // embedded RP riid=0
         "ff75:1140:2001:db8:1234:5678::1",    // embedded RP reserved upper nibble
         "ff75:0100::1",                       // embedded RP plen=0
         "ff75:0140:2001:db8:1234:5678::",     // embedded RP zero group ID
+        "ff75:0140::1",                       // embedded RP resolves to loopback ::1
+        "ff75:0140:fe80::1",                  // embedded RP resolves to link-local fe80::1
+        "ff75:0140:fec0::1",                  // embedded RP resolves to deprecated site-local
+        "ff75:0140:ff05::1",                  // embedded RP resolves to multicast
+        "ff75:0106:fc00::1",                  // embedded RP /6 spans link-local and multicast
     };
     for (size_t i = 0; i < sizeof(bad_groups) / sizeof(bad_groups[0]); i++) {
         parse_ip6(addr, bad_groups[i]);
@@ -811,6 +863,69 @@ static void test_shorten_ttl(void)
     puts("PASS  TTL shortening without creating or extending entries");
 }
 
+static void test_rejected_calls_do_not_mutate_clock_or_age(void)
+{
+    struct mcast_tracker t;
+    assert(mcast_tracker_init(&t, NULL) == MCAST_OK);
+
+    uint8_t good[16], bad_scope[16], bad_prefix[16], pkt[64];
+    parse_ip6(good, "ff35:0040:fd12:3456:789a::1");
+    parse_ip6(bad_scope, "ff02::fb");
+    parse_ip6(bad_prefix, "ff35:0040:fe80::1");
+    size_t len = build_udp_packet(pkt, sizeof(pkt), "fd5a:33b4:1701:1::2",
+                                  "ff35:0040:fd12:3456:789a::1", 64, 5540, 5540,
+                                  (const uint8_t *)"age", 3);
+
+    // Invalid and disabled calls on a fresh tracker must not seed last_now_ms.
+    assert(!t.has_time);
+    assert(mcast_join(&t, MCAST_LINK_NONE, good, 0, 5000, 999999) == MCAST_ERR_INVALID_LINK);
+    assert(mcast_join(&t, MCAST_LINK_THREAD, good, 0, 0, 999999) == MCAST_ERR_INVALID_TTL);
+    assert(mcast_join(&t, MCAST_LINK_THREAD, bad_scope, 0, 5000, 999999) == MCAST_ERR_BAD_SCOPE);
+    assert(mcast_join(&t, MCAST_LINK_THREAD, bad_prefix, 0, 5000, 999999) == MCAST_ERR_BAD_GROUP);
+    assert(mcast_leave(&t, MCAST_LINK_NONE, good, 0, 999999) == MCAST_ERR_INVALID_LINK);
+    assert(mcast_leave_group(&t, MCAST_LINK_NONE, good, 999999) == 0);
+    assert(mcast_shorten_ttl(&t, MCAST_LINK_NONE, good, 0, 1000, 999999) == MCAST_ERR_INVALID_LINK);
+    assert(mcast_shorten_group_ttl(&t, MCAST_LINK_NONE, good, 1000, 999999) == 0);
+    assert(mcast_clear_link(&t, (enum mcast_link)99, 999999) == 0);
+    assert(!mcast_has_listener(&t, MCAST_LINK_NONE, good, 999999));
+    assert(mcast_decide(&t, MCAST_LINK_ETHERNET, pkt, len, 999999).reason == MCAST_DENY_DISABLED);
+    assert(!t.has_time && t.last_now_ms == 0);
+
+    // A normal join at t=100 succeeds with zero clock regressions.
+    assert(mcast_join(&t, MCAST_LINK_THREAD, good, 0, 5000, 100) == MCAST_OK);
+    assert(t.has_time && t.last_now_ms == 100);
+    assert(mcast_get_stats(&t).clock_regressions == 0);
+
+    // Invalid or disabled calls past expiry (t=10000) must not advance the clock or prune
+    // entries ahead of an adapter's own expire/prune pass.
+    assert(mcast_join(&t, MCAST_LINK_NONE, good, 0, 5000, 10000) == MCAST_ERR_INVALID_LINK);
+    assert(mcast_join(&t, MCAST_LINK_THREAD, good, 0, 0, 10000) == MCAST_ERR_INVALID_TTL);
+    assert(mcast_join(&t, MCAST_LINK_THREAD, bad_prefix, 0, 5000, 10000) == MCAST_ERR_BAD_GROUP);
+    assert(mcast_leave(&t, MCAST_LINK_NONE, good, 0, 10000) == MCAST_ERR_INVALID_LINK);
+    assert(mcast_leave_group(&t, MCAST_LINK_NONE, good, 10000) == 0);
+    assert(mcast_shorten_ttl(&t, MCAST_LINK_NONE, good, 0, 1000, 10000) == MCAST_ERR_INVALID_LINK);
+    assert(mcast_shorten_group_ttl(&t, MCAST_LINK_NONE, good, 1000, 10000) == 0);
+    assert(mcast_clear_link(&t, (enum mcast_link)99, 10000) == 0);
+    assert(mcast_decide(&t, MCAST_LINK_ETHERNET, pkt, len, 10000).reason == MCAST_DENY_DISABLED);
+
+    mcast_set_enabled(&t, true);
+    assert(mcast_decide(&t, MCAST_LINK_NONE, pkt, len, 10000).reason == MCAST_DENY_INVALID_LINK);
+    assert(mcast_decide(&t, MCAST_LINK_ETHERNET, NULL, len, 10000).reason == MCAST_DENY_MALFORMED);
+    assert(t.last_now_ms == 100);
+    assert(mcast_get_stats(&t).expiries == 0);
+    assert(mcast_active_count(&t, MCAST_LINK_THREAD, 5099) == 1);
+
+    // Enabled packet with bad RFC 3306 prefix is denied as MCAST_DENY_BAD_GROUP.
+    size_t bad_len = build_udp_packet(pkt, sizeof(pkt), "fd5a:33b4:1701:1::2",
+                                      "ff35:0040:fe80::1", 64, 5540, 5540,
+                                      (const uint8_t *)"bad", 3);
+    assert(mcast_decide(&t, MCAST_LINK_ETHERNET, pkt, bad_len, 200).reason == MCAST_DENY_BAD_GROUP);
+    assert(t.last_now_ms == 200);
+    assert(mcast_prune(&t, 5100) == 1);
+    assert(mcast_get_stats(&t).expiries == 1);
+    puts("PASS  rejected and disabled calls preserve clock and expiry attribution");
+}
+
 int main(void)
 {
     test_init_and_fail_closed();
@@ -818,6 +933,7 @@ int main(void)
     test_scope_and_group_restrictions();
     test_joins_leaves_expiry_and_clock();
     test_shorten_ttl();
+    test_rejected_calls_do_not_mutate_clock_or_age();
     test_bounded_capacity_and_fairness();
     test_packet_validation_and_forwarding();
     test_dedup_loop_suppression_and_eviction();

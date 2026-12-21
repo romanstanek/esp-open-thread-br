@@ -43,6 +43,16 @@ static bool trailing_prefix_bits_zero(const uint8_t prefix[8], uint8_t plen)
     return true;
 }
 
+static bool valid_unicast_prefix(const uint8_t prefix[8], uint8_t plen)
+{
+    // Permit only IANA routable unicast blocks: GUA (2000::/3) and ULA (fc00::/7).
+    // Require plen >= block prefix length so short prefixes such as fc00::/6
+    // cannot span link-local (fe80::/10) or multicast (ff00::/8) space.
+    bool is_gua = plen >= 3u && (prefix[0] & 0xe0u) == 0x20u;
+    bool is_ula = plen >= 7u && (prefix[0] & 0xfeu) == 0xfcu;
+    return is_gua || is_ula;
+}
+
 enum mcast_status mcast_validate_group(const uint8_t group[16], uint8_t max_scope)
 {
     if (!group) return MCAST_ERR_INVALID_ARG;
@@ -65,12 +75,14 @@ enum mcast_status mcast_validate_group(const uint8_t group[16], uint8_t max_scop
         // group-only subscription cannot safely represent a source list.
         if (group[3] == 0 || group[3] > 64u) return MCAST_ERR_BAD_GROUP;
         if (!trailing_prefix_bits_zero(group + 4, group[3])) return MCAST_ERR_BAD_GROUP;
+        if (!valid_unicast_prefix(group + 4, group[3])) return MCAST_ERR_BAD_GROUP;
         if (all_zero(group + 12, 4)) return MCAST_ERR_BAD_GROUP;
         return MCAST_OK;
     case 0x7u: // RFC 3956 embedded-RP (R=1, P=1, T=1)
         if ((group[2] & 0xf0u) != 0 || (group[2] & 0x0fu) == 0) return MCAST_ERR_BAD_GROUP;
         if (group[3] == 0 || group[3] > 64u) return MCAST_ERR_BAD_GROUP;
         if (!trailing_prefix_bits_zero(group + 4, group[3])) return MCAST_ERR_BAD_GROUP;
+        if (!valid_unicast_prefix(group + 4, group[3])) return MCAST_ERR_BAD_GROUP;
         if (all_zero(group + 12, 4)) return MCAST_ERR_BAD_GROUP;
         return MCAST_OK;
     default:
@@ -82,9 +94,7 @@ static bool valid_source_addr(const struct mcast_config *cfg, const uint8_t src[
 {
     // Permit only IANA routable unicast blocks: GUA (2000::/3) and ULA (fc00::/7).
     // Automatically rejects ::, ::1, ::ffff:0:0/96, fe80::/10, fec0::/10, ff00::/8.
-    bool is_gua = (src[0] & 0xe0u) == 0x20u;
-    bool is_ula = (src[0] & 0xfeu) == 0xfcu;
-    if (!is_gua && !is_ula) return false;
+    if (!valid_unicast_prefix(src, 64u)) return false;
     if (cfg->has_mesh_local_prefix && memcmp(src, cfg->mesh_local_prefix, 8) == 0) return false;
     return true;
 }
@@ -121,6 +131,7 @@ static size_t prune_at(struct mcast_tracker *t, uint64_t eff_now)
     for (size_t i = 0; i < t->cfg.max_listeners; i++) {
         struct mcast_listener_entry *e = &t->listeners[i];
         if (e->active && elapsed_at_least(e->joined_ms, e->ttl_ms, eff_now)) {
+            if (e->link == MCAST_LINK_THREAD) t->stats.thread_expiries++;
             memset(e, 0, sizeof(*e));
             t->stats.expiries++;
             expired_listeners++;
@@ -235,6 +246,20 @@ enum mcast_status mcast_tracker_init(struct mcast_tracker *t, const struct mcast
     if (c.max_per_link == 0 || c.max_per_link > c.max_listeners) return MCAST_ERR_INVALID_ARG;
     if (c.dedup_capacity == 0 || c.dedup_capacity > MCAST_DEDUP_CAPACITY) return MCAST_ERR_INVALID_ARG;
     if (c.max_ttl_ms == 0 || c.dedup_window_ms == 0) return MCAST_ERR_INVALID_TTL;
+    if (c.has_omr_prefix) {
+        if (!valid_unicast_prefix(c.omr_prefix, 64u)) return MCAST_ERR_INVALID_ARG;
+    } else {
+        memset(c.omr_prefix, 0, sizeof(c.omr_prefix));
+    }
+    if (c.has_mesh_local_prefix) {
+        if (!valid_unicast_prefix(c.mesh_local_prefix, 64u)) return MCAST_ERR_INVALID_ARG;
+    } else {
+        memset(c.mesh_local_prefix, 0, sizeof(c.mesh_local_prefix));
+    }
+    if (c.has_omr_prefix && c.has_mesh_local_prefix &&
+        memcmp(c.omr_prefix, c.mesh_local_prefix, 8) == 0) {
+        return MCAST_ERR_INVALID_ARG;
+    }
 
     t->cfg = c;
     t->initialized = true;
@@ -258,9 +283,6 @@ enum mcast_status mcast_join(struct mcast_tracker *t, enum mcast_link link,
                              uint32_t ttl_ms, uint64_t now_ms)
 {
     if (!t || !t->initialized || !group) return MCAST_ERR_INVALID_ARG;
-    uint64_t eff_now = advance_clock(t, now_ms);
-    prune_at(t, eff_now);
-
     if (!valid_link(link)) {
         t->stats.join_rejected++;
         return MCAST_ERR_INVALID_LINK;
@@ -275,6 +297,9 @@ enum mcast_status mcast_join(struct mcast_tracker *t, enum mcast_link link,
         t->stats.join_rejected++;
         return v;
     }
+
+    uint64_t eff_now = advance_clock(t, now_ms);
+    prune_at(t, eff_now);
 
     uint32_t clamped_ttl = ttl_ms > t->cfg.max_ttl_ms ? t->cfg.max_ttl_ms : ttl_ms;
     size_t free_idx = t->cfg.max_listeners;
@@ -318,9 +343,9 @@ enum mcast_status mcast_leave(struct mcast_tracker *t, enum mcast_link link,
                               uint64_t now_ms)
 {
     if (!t || !t->initialized || !group) return MCAST_ERR_INVALID_ARG;
+    if (!valid_link(link)) return MCAST_ERR_INVALID_LINK;
     uint64_t eff_now = advance_clock(t, now_ms);
     prune_at(t, eff_now);
-    if (!valid_link(link)) return MCAST_ERR_INVALID_LINK;
 
     for (size_t i = 0; i < t->cfg.max_listeners; i++) {
         struct mcast_listener_entry *e = &t->listeners[i];
@@ -337,10 +362,9 @@ enum mcast_status mcast_leave(struct mcast_tracker *t, enum mcast_link link,
 size_t mcast_leave_group(struct mcast_tracker *t, enum mcast_link link,
                          const uint8_t group[16], uint64_t now_ms)
 {
-    if (!t || !t->initialized || !group) return 0;
+    if (!t || !t->initialized || !group || !valid_link(link)) return 0;
     uint64_t eff_now = advance_clock(t, now_ms);
     prune_at(t, eff_now);
-    if (!valid_link(link)) return 0;
 
     size_t removed = 0;
     for (size_t i = 0; i < t->cfg.max_listeners; i++) {
@@ -375,9 +399,9 @@ enum mcast_status mcast_shorten_ttl(struct mcast_tracker *t, enum mcast_link lin
                                     uint32_t max_remaining_ms, uint64_t now_ms)
 {
     if (!t || !t->initialized || !group) return MCAST_ERR_INVALID_ARG;
+    if (!valid_link(link)) return MCAST_ERR_INVALID_LINK;
     uint64_t eff_now = advance_clock(t, now_ms);
     prune_at(t, eff_now);
-    if (!valid_link(link)) return MCAST_ERR_INVALID_LINK;
 
     uint32_t clamped = max_remaining_ms > t->cfg.max_ttl_ms ? t->cfg.max_ttl_ms : max_remaining_ms;
     for (size_t i = 0; i < t->cfg.max_listeners; i++) {
@@ -395,10 +419,9 @@ size_t mcast_shorten_group_ttl(struct mcast_tracker *t, enum mcast_link link,
                                const uint8_t group[16], uint32_t max_remaining_ms,
                                uint64_t now_ms)
 {
-    if (!t || !t->initialized || !group) return 0;
+    if (!t || !t->initialized || !group || !valid_link(link)) return 0;
     uint64_t eff_now = advance_clock(t, now_ms);
     prune_at(t, eff_now);
-    if (!valid_link(link)) return 0;
 
     uint32_t clamped = max_remaining_ms > t->cfg.max_ttl_ms ? t->cfg.max_ttl_ms : max_remaining_ms;
     size_t matched = 0;
@@ -415,9 +438,9 @@ size_t mcast_shorten_group_ttl(struct mcast_tracker *t, enum mcast_link link,
 size_t mcast_clear_link(struct mcast_tracker *t, enum mcast_link link, uint64_t now_ms)
 {
     if (!t || !t->initialized) return 0;
+    if (link != MCAST_LINK_NONE && !valid_link(link)) return 0;
     uint64_t eff_now = advance_clock(t, now_ms);
     prune_at(t, eff_now);
-    if (link != MCAST_LINK_NONE && !valid_link(link)) return 0;
 
     size_t removed = 0;
     for (size_t i = 0; i < t->cfg.max_listeners; i++) {
@@ -610,9 +633,6 @@ struct mcast_decision mcast_decide(struct mcast_tracker *t, enum mcast_link ingr
         return out;
     }
 
-    uint64_t eff_now = advance_clock(t, now_ms);
-    prune_at(t, eff_now);
-
     if (!t->enabled) {
         t->stats.denied_disabled++;
         out.reason = MCAST_DENY_DISABLED;
@@ -625,7 +645,16 @@ struct mcast_decision mcast_decide(struct mcast_tracker *t, enum mcast_link ingr
         return out;
     }
 
-    if (!pkt || pkt_len < 40u || (pkt[0] >> 4) != 6u) {
+    if (!pkt) {
+        t->stats.denied_malformed++;
+        out.reason = MCAST_DENY_MALFORMED;
+        return out;
+    }
+
+    uint64_t eff_now = advance_clock(t, now_ms);
+    prune_at(t, eff_now);
+
+    if (pkt_len < 40u || (pkt[0] >> 4) != 6u) {
         t->stats.denied_malformed++;
         out.reason = MCAST_DENY_MALFORMED;
         return out;
