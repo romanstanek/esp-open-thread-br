@@ -127,8 +127,12 @@ void trial_status(void)
     int st = atomic_load(&state);
     int64_t left = st == PENDING && timer && esp_timer_is_active(timer) ?
                    (deadline_us - esp_timer_get_time()) / 1000000 : -1;
-    printf("ota_slot=%s version=%s ota_state=%s trial=%s fallback=%d deadline_s=%lld\n",
-           run ? run->label : "?", esp_app_get_description()->version, name, names[st],
+    const esp_app_desc_t *app = esp_app_get_description();
+    char digest[2 * sizeof(app->app_elf_sha256) + 1];
+    for (size_t i = 0; i < sizeof(app->app_elf_sha256); i++)
+        snprintf(digest + 2 * i, 3, "%02x", (unsigned)app->app_elf_sha256[i]);
+    printf("ota_slot=%s version=%s ota_state=%s trial=%s fallback=%d deadline_s=%lld elf=%s\n",
+           run ? run->label : "?", app->version, name, names[st],
            st == NONE ? (int)esp_ota_check_rollback_is_possible() : (int)fallback,
-           (long long)left);
+           (long long)left, digest);
 }

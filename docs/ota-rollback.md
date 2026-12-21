@@ -166,8 +166,9 @@ and defer incompatible writes even when the new app boots successfully.
 ## Offline app-only preflight
 
 Keep the clean qualification reports for the running and candidate revisions
-in separate directories. Save a single `lab status` followed by `lab ota`
-from the same boot in a private log. For example, for the S3 profile run
+in separate directories. Save one `lab ota` record including its `elf=` field
+in a private log. Older captures without this field and untracked slots
+are intentionally rejected. For example, for the S3 profile run
 
 ```bash
 python3 tools/ota_preflight.py s3 private/running/report.json private/new/report.json \
@@ -175,7 +176,7 @@ python3 tools/ota_preflight.py s3 private/running/report.json private/new/report
 ```
 
 The check matches the confirmed running ELF to the baseline, requires the
-same board and partition table, rejects a repeated ELF, and checks the
+same board, SDK revisions, patch, bootloader and partition table, rejects a repeated ELF, and checks the
 candidate's embedded ELF digest, size and complete image hash. It reports
 the inactive slot without connecting to a device. Use trusted reports and
 a fresh capture. These files cannot establish provenance, capture freshness,

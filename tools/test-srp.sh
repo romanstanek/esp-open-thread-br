@@ -21,7 +21,7 @@ grep -Fq 'End of TestSrpServerRetainedServiceKeyLease' "$build/srp_server.log"
 grep -Fq 'End of TestSrpAdvProxyDelayedCallback' "$build/srp_adv_proxy.log"
 grep -Fq 'End of TestSrpAdvProxyPendingNameConflicts' "$build/srp_adv_proxy.log"
 for scenario in Basic Timeout SharedResolver FilterInvalidAddresses StateChanges; do
-    grep -Fq "End of TestProxy$scenario" "$build/dnssd_discovery_proxy.log"
+    grep -Eq "End of TestProxy${scenario}$" "$build/dnssd_discovery_proxy.log"
 done
 grep -Fq 'End of TestRecordQuerierNullNextLabels' "$build/mdns.log"
 echo "PASS  Simulated DNS-SD discovery proxy and mDNS"

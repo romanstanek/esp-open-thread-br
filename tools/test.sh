@@ -38,7 +38,7 @@ python3 tests/watch_failover.py
 python3 tests/election_delta.py
 python3 tests/route_expiry.py
 python3 tests/ota_layout.py
-python3 tests/ota_preflight.py
+python3 tests/ota_preflight.py build-host/test-trial
 python3 tests/verify_board.py
 python3 tests/qualify.py
 bash tests/lab-env.sh

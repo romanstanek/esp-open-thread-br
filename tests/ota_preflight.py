@@ -14,16 +14,17 @@ from ota_preflight import check
 def fixture(tag):
     image = bytes(176) + bytes.fromhex(tag * 64) + bytes(112)
     row = {"board": "s3", "layout": "ota", "app_elf_sha256": tag * 64,
-           "flash_files": {"open_br_ping.bin": hashlib.sha256(image).hexdigest(),
+           "flash_files": {"bootloader/bootloader.bin": "d" * 64,
+                           "open_br_ping.bin": hashlib.sha256(image).hexdigest(),
                            "partition_table/partition-table.bin": "e" * 64}}
-    return {"checkout": {"commit": tag * 40, "dirty": False}, "builds": [row]}, image
+    return {"sdk": {"esp-idf": "a" * 40}, "idf_patch_sha256": "b" * 64,
+            "checkout": {"commit": tag * 40, "dirty": False}, "builds": [row]}, image
 
 
 old, original = fixture("a")
 new, image = fixture("b")
 new["builds"][0]["profile"] = "ota"
-log = ("app_elf_sha256=" + "a" * 64 + "\n"
-       "ota_slot=ota_0 version=v1 ota_state=valid trial=none fallback=0 deadline_s=-1\n")
+log = "ota_slot=ota_0 version=v1 ota_state=valid trial=none fallback=0 deadline_s=-1 elf=" + "a" * 64 + "\n"
 assert check("s3", old, new, log, image) == "ota_1"
 assert check("s3", old, new, log.replace("ota_0", "ota_1").replace("none", "valid"), image) == "ota_0"
 
@@ -36,12 +37,20 @@ def reject(candidate=new, capture=log, data=image):
     raise AssertionError("accepted invalid update")
 
 
-for bad in ("", log * 2, log.replace("valid", "pending_verify"), log.replace("none", "failed"),
+for bad in ("", log * 2, log.replace("valid", "pending_verify"), log.replace("valid", "untracked"), log.replace("none", "failed"),
             log.replace("ota_0", "factory"), log.replace("a" * 64, "b" * 64)):
     reject(capture=bad)
 for bad in (original, image[:-1], image + b"x", bytes(2097153)):
     reject(data=bad)
 reject(candidate=old, data=original)
+reject(candidate=dict(new, sdk={"esp-idf": "b" * 40}))
+reject(candidate=dict(new, idf_patch_sha256="c" * 64))
+changed = copy.deepcopy(new)
+changed["builds"][0]["flash_files"]["bootloader/bootloader.bin"] = "1" * 64
+reject(candidate=changed)
+if len(sys.argv) == 2:
+    actual = subprocess.check_output([sys.argv[1], "valid"], text=True).splitlines()
+    assert check("s3", old, new, actual[-1], image) == "ota_0"
 for key, value in (("board", "waveshare"), ("profile", "srp"), ("layout", "factory")):
     bad = copy.deepcopy(new)
     bad["builds"][0][key] = value

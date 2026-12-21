@@ -25,19 +25,24 @@ def qualified(report, board):
 
 def check(board, baseline, candidate, capture, image):
     old, new = (qualified(report, board) for report in (baseline, candidate))
+    for key in ("sdk", "idf_patch_sha256"):
+        if not baseline[key] or baseline[key] != candidate[key]:
+            raise ValueError("SDK or patch changed")
+    boot = "bootloader/bootloader.bin"
+    if not re.fullmatch("[0-9a-f]{64}", old["flash_files"][boot]) or old["flash_files"][boot] != new["flash_files"][boot]:
+        raise ValueError("bootloader changed")
     table = "partition_table/partition-table.bin"
     if old["flash_files"][table] != new["flash_files"][table]:
         raise ValueError("partition layout changed")
     if old["app_elf_sha256"] == new["app_elf_sha256"]:
         raise ValueError("candidate already running")
-    records = [line.strip() for line in capture.splitlines()
-               if line.strip().startswith(("app_elf_sha256=", "ota_slot="))]
-    if len(records) != 2 or records[0] != "app_elf_sha256=" + old["app_elf_sha256"]:
-        raise ValueError("need one matching lab status followed by lab ota")
+    records = [line.strip() for line in capture.splitlines() if line.strip().startswith("ota_slot=")]
+    if len(records) != 1:
+        raise ValueError("need one lab ota record")
     state = re.fullmatch(r"ota_slot=ota_([01]) version=\S+ ota_state=valid trial=(?:none|valid) "
-                         r"fallback=[01] deadline_s=-1", records[1])
-    if not state:
-        raise ValueError("expected confirmed running OTA slot")
+                         r"fallback=[01] deadline_s=-1 elf=([0-9a-f]{64})", records[0])
+    if not state or state[2] != old["app_elf_sha256"]:
+        raise ValueError("expected confirmed running OTA slot with baseline ELF")
     if not 320 <= len(image) <= 2 * 1024 * 1024 or image[176:208].hex() != new["app_elf_sha256"]:
         raise ValueError("candidate size or embedded ELF identity mismatch")
     if hashlib.sha256(image).hexdigest() != new["flash_files"]["open_br_ping.bin"]:

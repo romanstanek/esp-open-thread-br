@@ -6,7 +6,7 @@
 #include "../main/trial.c"
 
 static const esp_partition_t slot = {"ota_1"};
-static const esp_app_desc_t desc = {"fixture"};
+static const esp_app_desc_t desc = {.version = "fixture", .app_elf_sha256 = {[0 ... 31] = 0xaa}};
 static esp_ota_img_states_t image = ESP_OTA_IMG_PENDING_VERIFY;
 static bool available = true, unreadable, fail_create, fail_start, fail_confirm, lost;
 static jmp_buf reboot;
