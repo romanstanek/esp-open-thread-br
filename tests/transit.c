@@ -306,6 +306,22 @@ static void test_onlink(void)
     assert(nd_onlink(&eth, &address, prefix));
     assert(!nd_onlink(&eth, &address, NULL) && address.owned == -1);
     assert(ip6_addr_isinvalid(netif_ip6_addr_state(&eth, slot)));
+    ip6_addr_t fixed = {0};
+    memcpy(fixed.addr, ethernet_router, 16);
+    nd_static_address(&eth, &address, &fixed);
+    slot = address.owned;
+    assert(slot > 0 && ip6_addr_cmp(netif_ip6_addr(&eth, slot), &fixed));
+    netif_ip6_addr_set_state(&eth, slot, IP6_ADDR_PREFERRED);
+    assert(nd_static_address(&eth, &address, &fixed));
+    assert(!nd_static_address(&eth, &address, NULL));
+    assert(ip6_addr_isinvalid(netif_ip6_addr_state(&eth, slot)));
+    netif_ip6_addr_set(&eth, slot, &fixed);
+    netif_ip6_addr_set_state(&eth, slot, IP6_ADDR_PREFERRED);
+    assert(nd_static_address(&eth, &address, &fixed) && address.owned == -1);
+    assert(!nd_static_address(&eth, &address, NULL));
+    assert(ip6_addr_isvalid(netif_ip6_addr_state(&eth, slot)));
+    netif_ip6_addr_set_state(&eth, slot, IP6_ADDR_INVALID);
+    puts("PASS  cancellation removes owned manual gateway and preserves borrowed gateway");
     puts("PASS  borrowed address preserved, DAD gates routes, link loss removes owned address");
 }
 

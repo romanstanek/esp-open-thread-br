@@ -2,6 +2,10 @@
 #include <stdbool.h>
 #include <string.h>
 #include "nvs_flash.h"
+#include "esp_console.h"
+
+// On failure start a diagnostics-only console and keep routing offline.
+bool lab_storage_ready(esp_console_repl_t *repl);
 
 static inline esp_err_t lab_storage_init(const char **failed)
 {

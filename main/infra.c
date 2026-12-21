@@ -228,37 +228,84 @@ static bool same_active_dataset(otInstance *ot, const otOperationalDatasetTlvs *
     return otDatasetGetActiveTlvs(ot, &now) == OT_ERROR_NONE && lab_same_dataset(saved, &now);
 }
 
-static atomic_bool published;
+static void worker(void *arg);
 
-bool infra_manual_active(void)
+// Created by the console. Manual mode shares the worker so callbacks under
+// the OT lock never have to wait for lwIP, even if its mailbox is full.
+static otError ensure_worker(void)
 {
-    return atomic_load(&published);
+    static TaskHandle_t task;
+    if (!rx) rx = xQueueCreate(8, sizeof(struct pending_nd));
+    if (!rx) return OT_ERROR_NO_BUFS;
+    if (!task && xTaskCreate(worker, "infra", 5120, NULL, 4, &task) != pdPASS)
+        return OT_ERROR_NO_BUFS;
+    return OT_ERROR_NONE;
+}
+
+static atomic_bool published;
+static bool withdrawal_pending; // OT lock
+static struct nd_address manual = { .owned = -1 }; // TCP/IP thread
+
+static void set_published(bool value)
+{
+    atomic_store(&published, value);
+    struct pending_nd wake = {0};
+    xQueueSendToFront(rx, &wake, 0); // a full queue already wakes the worker
+}
+
+static void sync_manual(void *arg)
+{
+    ip6_addr_t address = {0};
+    memcpy(address.addr, ethernet_router, 16);
+    bool want = atomic_load(&published) && netif_is_up(lan) && netif_is_link_up(lan);
+    static bool warned;
+    bool ready = nd_static_address(lan, &manual, want ? &address : NULL);
+    // Cancellation can race with address assignment. Never leave a late add.
+    if (want && !atomic_load(&published)) {
+        nd_static_address(lan, &manual, NULL);
+        want = false;
+    }
+    bool unavailable = want && !ready && manual.owned < 0;
+    if (unavailable && !warned) puts("Manual Ethernet address unavailable");
+    warned = unavailable;
+}
+
+static bool attached(otInstance *ot)
+{
+    otDeviceRole role = otThreadGetDeviceRole(ot);
+    return role != OT_DEVICE_ROLE_DETACHED && role != OT_DEVICE_ROLE_DISABLED;
 }
 
 static void withdraw_manual(otInstance *ot, bool remove_route)
 {
     lab_disable();
-    atomic_store(&published, false);
+    set_published(false);
     otIp6Prefix mesh = { .mLength = 64 }, lan = { .mLength = 64 };
     memcpy(mesh.mPrefix.mFields.m8, thread_prefix, 8);
     memcpy(lan.mPrefix.mFields.m8, ethernet_router, 8);
     otError m = otBorderRouterRemoveOnMeshPrefix(ot, &mesh);
     otError l = remove_route ? otBorderRouterRemoveRoute(ot, &lan) : OT_ERROR_NONE;
-    otError reg = otBorderRouterRegister(ot);
-    if ((m && m != OT_ERROR_NOT_FOUND) || (l && l != OT_ERROR_NOT_FOUND) || reg)
-        puts("Manual withdrawal incomplete. Check Thread network data.");
+    if ((m && m != OT_ERROR_NOT_FOUND) || (l && l != OT_ERROR_NOT_FOUND))
+        puts("Manual withdrawal incomplete. Check local Thread network data.");
+    // Registration queues an update. It does not confirm delivery to peers.
+    withdrawal_pending = !attached(ot) || otBorderRouterRegister(ot) != OT_ERROR_NONE;
+    if (withdrawal_pending)
+        puts("Manual withdrawal deferred until Thread attaches. Peers may retain old routes.");
     memset(&active, 0, sizeof(active));
 }
 
 // Called with the OpenThread lock held, like infra_thread_changed.
 otError infra_publish(otInstance *ot)
 {
-    if (infra_manual_active()) withdraw_manual(ot, true);
+    if (atomic_load(&published)) withdraw_manual(ot, true);
     otOperationalDatasetTlvs dataset;
     if (armed || !lab_role_allowed(otThreadGetDeviceRole(ot), false) ||
         strcmp(otThreadGetNetworkName(ot), LAB_NAME) != 0 ||
         otDatasetGetActiveTlvs(ot, &dataset) != OT_ERROR_NONE || !dataset.mLength)
         return OT_ERROR_INVALID_STATE;
+
+    otError worker_error = ensure_worker();
+    if (worker_error != OT_ERROR_NONE) return worker_error;
 
     // A stable SLAAC prefix for the peer and a specific return route.
     // No default route or Ethernet router advertisements.
@@ -276,7 +323,8 @@ otError infra_publish(otInstance *ot)
     if (added_route) result = otBorderRouterRegister(ot);
     if (result == OT_ERROR_NONE) {
         active = dataset;
-        atomic_store(&published, true);
+        withdrawal_pending = false;
+        set_published(true);
         lab_enable();
     } else {
         withdraw_manual(ot, added_route);
@@ -287,7 +335,11 @@ otError infra_publish(otInstance *ot)
 void infra_thread_changed(otChangedFlags flags, void *context)
 {
     otInstance *ot = context;
-    if (!armed && !infra_manual_active()) return;
+    if (withdrawal_pending && attached(ot) && otBorderRouterRegister(ot) == OT_ERROR_NONE) {
+        withdrawal_pending = false;
+        puts("Thread reattached. Requested Network Data update for manual withdrawal.");
+    }
+    if (!armed && !atomic_load(&published)) return;
     if ((flags & OT_CHANGED_ACTIVE_DATASET) && same_active_dataset(ot, &active))
         flags &= ~OT_CHANGED_ACTIVE_DATASET;
     otDeviceRole role = otThreadGetDeviceRole(ot);
@@ -318,7 +370,7 @@ void infra_thread_changed(otChangedFlags flags, void *context)
         // A changed identity cancels rather than resumes the previous request.
         /* fall through */
     case LAB_CANCEL:
-        if (infra_manual_active()) {
+        if (atomic_load(&published)) {
             withdraw_manual(ot, true);
             puts("Manual routing cancelled. Verify the lab dataset and leader role, then run lab publish again.");
         } else {
@@ -364,6 +416,9 @@ static void retry_after_election(otInstance *ot, const otIp6Prefix *omr)
 static void worker_step(struct pending_nd item, unsigned *poll_ms)
 {
     if (!atomic_load(&configured)) {
+        // Reconcile the latest intent on lwIP, including after link recovery
+        // or a failed callback. No queued operation carries a stale address.
+        tcpip_callback_wait(sync_manual, NULL);
         free(item.msg);
         return;
     }
@@ -465,11 +520,8 @@ otError infra_start(bool (*start_ethernet)(void))
     esp_openthread_lock_release();
     if (err != OT_ERROR_NONE) return err;
 
-    static TaskHandle_t task;
-    if (!rx) rx = xQueueCreate(8, sizeof(struct pending_nd));
-    if (!rx) return OT_ERROR_NO_BUFS;
-    if (!task && xTaskCreate(worker, "infra", 5120, NULL, 4, &task) != pdPASS)
-        return OT_ERROR_NO_BUFS;
+    err = ensure_worker();
+    if (err != OT_ERROR_NONE) return err;
     drain();
     if (tcpip_callback_wait(prepare, NULL) != ERR_OK) return OT_ERROR_NO_BUFS;
     esp_openthread_lock_acquire(portMAX_DELAY);

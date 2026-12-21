@@ -97,29 +97,34 @@ bool nd_onlink(struct netif *lan, struct nd_address *state, const uint8_t *prefi
         memcpy(&next.addr[2], &ll->addr[2], 8);
     }
 
+    return nd_static_address(lan, state, active ? &next : NULL);
+}
+
+bool nd_static_address(struct netif *lan, struct nd_address *state, const ip6_addr_t *desired)
+{
     int old = state->owned;
     if (old >= 0) {
         bool ours = ip6_addr_cmp(netif_ip6_addr(lan, old), &state->assigned) &&
                     netif_ip6_addr_isstatic(lan, old);
         if (!ours || ip6_addr_isinvalid(netif_ip6_addr_state(lan, old))) {
             state->owned = -1;
-        } else if (!active || !ip6_addr_cmp(&next, &state->assigned)) {
+        } else if (!desired || !ip6_addr_cmp(desired, &state->assigned)) {
             netif_ip6_addr_set_state(lan, old, IP6_ADDR_INVALID);
             state->owned = -1;
         }
     }
-    if (!active) return false;
+    if (!desired) return false;
 
     // Never remove an existing address on withdrawal. Only static addresses
     // imply an on-link route for the entire /64 in lwIP.
-    s8_t slot = netif_get_ip6_addr_match(lan, &next);
+    s8_t slot = netif_get_ip6_addr_match(lan, desired);
     if (slot < 0) {
-        if (netif_add_ip6_address(lan, &next, &slot) != ERR_OK) return false;
+        if (netif_add_ip6_address(lan, desired, &slot) != ERR_OK) return false;
 #if LWIP_IPV6_ADDRESS_LIFETIMES
         netif_ip6_addr_set_valid_life(lan, slot, IP6_ADDR_LIFE_STATIC);
         netif_ip6_addr_set_pref_life(lan, slot, IP6_ADDR_LIFE_STATIC);
 #endif
-        state->assigned = next;
+        state->assigned = *desired;
         state->owned = slot;
     }
     return netif_ip6_addr_isstatic(lan, slot) && ip6_addr_isvalid(netif_ip6_addr_state(lan, slot));

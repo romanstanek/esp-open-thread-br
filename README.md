@@ -607,7 +607,10 @@ The election adapter in `main/election.cpp` uses OpenThread's internal
 `AddressResolver::RestartAddressQueries()` to keep queued packets. Before
 upgrading, check that it still restarts both pending lists, review the
 OMR-only filter and rerun the promotion tests. `tools/build.sh` checks the
-three Git revisions and host patch before building. The ELF verifier checks
+three Git revisions and compares the two host sources with a freshly
+patched copy from the pinned revision. It rejects unexpected staged,
+unstaged and non-ignored untracked changes in IDF, OpenThread and lwIP.
+The two radio-only files described below are exempt. The ELF verifier checks
 both the adapter and the resolver method.
 
 Start in the repository root. The patch adapts the IDF host port to updated
@@ -646,7 +649,8 @@ timestamps, so these hashes identify individual artifacts.
 For the existing isolated bundle, set `LAB` to the directory containing
 `esp-idf/` and `toolchain/` and source `tools/lab-env.sh` instead of
 installing tools again. The helper expects one IDF 6.2 Python environment
-and one ROM ELF version in the bundle.
+and one ROM ELF version in the bundle. It validates both before changing
+the caller's SDK variables or search path.
 
 The host tests require native C and C++ compilers, CMake, Ninja, Python 3
 and the SDK's lwIP Unix port. The firmware build checks resolved
@@ -727,18 +731,24 @@ A worker also samples Ethernet every 500 ms under normal load. The lwIP
 thread installs fresh routes only after address validation.
 Only direct ICMPv6 echo transit is enabled. Run `tools/test.sh` to exercise
 packet handling, policy, manual withdrawal, worker qualification, promotion,
-link loss, dataset changes and storage recovery checks. The harness runs
-`infra.c` with a controlled clock and synchronous platform stubs. The same
+link loss, dataset changes and storage recovery checks. The harness drives
+`infra.c` with a controlled clock, a bounded queue and injected failures.
+It exercises full-queue disconnects, promotion expiry, polling intervals,
+address cancellation races and recovery console commands. The same
 command runs `tools/test-routing.sh` for the upstream manager on its simulated
 platform. Hardware tests still need to cover task scheduling and real links.
 
 ## NVS recovery over USB
 
 If startup cannot initialize `nvs` or `br_lab`, routing stays offline.
+Connect to the USB console and run `storage-status` to see the failed
+partition and error, even if you missed the boot log. This read-only
+command is available for every NVS initialization failure.
 For a full partition or an incompatible NVS format, the USB console offers
 `reset-storage` for the failed partition only. Back up the board first.
 For a version mismatch, try the firmware that wrote the data before erasing it.
-The command requires the exact partition name and uppercase `ERASE`.
+Run `reset-storage` without arguments to repeat the error and data-loss
+warning. Erasure requires the exact partition name and uppercase `ERASE`.
 `reset-storage nvs ERASE` deletes default settings. **`reset-storage br_lab ERASE`
 permanently deletes the Thread dataset** and requires reprovisioning.
 A successful erase restarts the board. Other storage errors require diagnosis
@@ -800,8 +810,17 @@ Look for `fd5a:33b4:1701:2::/64` under Prefixes and
 with `ot ifconfig up` and `ot thread start`, then repeat `lab publish`.
 Loss of leadership, a network name or extended PAN ID change, or a changed
 active dataset disables forwarding. The host removes both manual entries
-from local Network Data, requests registration and logs cancellation.
-Peers may retain old routes until the update propagates. An unchanged
+from local Network Data and logs cancellation. The worker removes the
+manual Ethernet gateway address on the TCP/IP thread if it installed it.
+A pre-existing address is left alone. New addresses undergo lwIP duplicate
+address detection before use. The worker checks the latest state
+on wakeup and every 500 ms to handle cable changes and missed callbacks.
+
+For an attached router, withdrawal requests a Network Data update.
+If Thread is detached or disabled, the console logs the pending withdrawal
+and the host requests the update on reattachment. Peers may retain old
+routes until the update propagates or stale entries expire. Reattachment
+to a different network cannot update the old network. An unchanged
 dataset notification alone is ignored. Verify the lab network and repeat
 `lab publish` once the router is leader again. Reboot before switching datasets.
 

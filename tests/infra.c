@@ -15,7 +15,8 @@ static otDeviceRole role = OT_DEVICE_ROLE_LEADER;
 static otOperationalDatasetTlvs dataset = {.mLength = 1, .mTlvs = {1}};
 static otExtendedPanId xpan;
 static otBorderRoutingState state = OT_BORDER_ROUTING_STATE_UNINITIALIZED;
-static bool foreign;
+static bool foreign, fail_enable, fail_state, fail_callback, fail_address;
+static bool assigned, cancel_during_add;
 
 int64_t esp_timer_get_time(void) { return now * 1000; }
 otInstance *esp_openthread_get_instance(void) { return NULL; }
@@ -24,6 +25,7 @@ void esp_openthread_lock_release(void) { assert(locked); locked = false; }
 static err_t tcpip_callback_wait(void (*fn)(void *), void *arg)
 {
     assert(!locked);
+    if (fail_callback) return ERR_MEM;
     fn(arg);
     return ERR_OK;
 }
@@ -41,8 +43,21 @@ void lab_finish_hold(unsigned t, bool deliver)
     }
 }
 void lab_set_nd_receiver(void (*fn)(struct pbuf *)) {}
-bool nd_onlink(struct netif *n, struct nd_address *a, const uint8_t *p) { return p != NULL; }
-struct nd_message *nd_receive(struct netif *n, struct pbuf *p) { return NULL; }
+bool nd_onlink(struct netif *n, struct nd_address *a, const uint8_t *p) { return p && !fail_address; }
+bool nd_static_address(struct netif *n, struct nd_address *a, const ip6_addr_t *desired)
+{
+    assert(!locked);
+    if (desired) {
+        assert(!memcmp(desired->addr, ethernet_router, 16));
+        if (cancel_during_add) infra_thread_changed(OT_CHANGED_THREAD_NETWORK_NAME, NULL);
+    }
+    assigned = desired != NULL;
+    return assigned;
+}
+struct nd_message *nd_receive(struct netif *n, struct pbuf *p)
+{
+    return calloc(1, sizeof(struct nd_message));
+}
 err_t nd_send(struct netif *n, const struct nd_message *msg) { return ERR_OK; }
 struct mld_group *mld6_lookfor_group(struct netif *n, const ip6_addr_t *a) { return NULL; }
 err_t mld6_joingroup_netif(struct netif *n, const ip6_addr_t *a) { return ERR_OK; }
@@ -91,12 +106,14 @@ otError otBorderRouterAddRoute(otInstance *ot, const otExternalRouteConfig *c)
 otError otBorderRouterRemoveOnMeshPrefix(otInstance *ot, const otIp6Prefix *p)
 {
     assert(!memcmp(p->mPrefix.mFields.m8, thread_prefix, 8));
+    if (!mesh_added) return OT_ERROR_NOT_FOUND;
     mesh_added = false;
     return OT_ERROR_NONE;
 }
 otError otBorderRouterRemoveRoute(otInstance *ot, const otIp6Prefix *p)
 {
     assert(!memcmp(p->mPrefix.mFields.m8, ethernet_router, 8));
+    if (!route_added) return OT_ERROR_NOT_FOUND;
     route_added = false;
     return OT_ERROR_NONE;
 }
@@ -110,12 +127,14 @@ otError otBorderRoutingInit(otInstance *ot, uint32_t idx, bool up)
 otError otBorderRoutingSetEnabled(otInstance *ot, bool on)
 {
     assert(locked);
+    if (on && fail_enable) return OT_ERROR_FAILED;
     state = on ? OT_BORDER_ROUTING_STATE_RUNNING : OT_BORDER_ROUTING_STATE_DISABLED;
     return OT_ERROR_NONE;
 }
 otError otPlatInfraIfStateChanged(otInstance *ot, uint32_t idx, bool up)
 {
     assert(locked);
+    if (up && fail_state) return OT_ERROR_FAILED;
     if (!up) downs++;
     return OT_ERROR_NONE;
 }
@@ -140,21 +159,31 @@ otError otBorderRoutingGetFavoredOmrPrefix(otInstance *ot, otIp6Prefix *p, otRou
 
 static bool start(void) { assert(!locked); return true; }
 static bool change_identity(void) { dataset.mTlvs[0]++; return start(); }
-static void step(int64_t ms)
+static unsigned step(int64_t ms)
 {
     now = ms;
     unsigned poll = 500;
-    worker_step((struct pending_nd){0}, &poll);
+    struct pending_nd item = {0};
+    xQueueReceive(rx, &item, 0);
+    worker_step(item, &poll);
     assert(!locked);
+    return poll;
 }
 static void manual_tests(void)
 {
     assert(infra_publish(NULL) == OT_ERROR_NONE);
     infra_thread_changed(OT_CHANGED_ACTIVE_DATASET, NULL);
     assert(enabled && mesh_added && route_added && registrations == 1);
+    step(0);
+    assert(assigned);
     role = OT_DEVICE_ROLE_ROUTER;
     infra_thread_changed(OT_CHANGED_THREAD_ROLE, NULL);
     assert(!enabled && !mesh_added && !route_added && registrations == 2);
+    fail_callback = true;
+    step(0);
+    fail_callback = false;
+    step(500);
+    assert(!assigned);
     role = OT_DEVICE_ROLE_LEADER;
     infra_thread_changed(OT_CHANGED_THREAD_ROLE, NULL);
     assert(!enabled);
@@ -162,15 +191,35 @@ static void manual_tests(void)
     dataset.mTlvs[0]++;
     infra_thread_changed(OT_CHANGED_ACTIVE_DATASET, NULL);
     assert(!enabled && !mesh_added && !route_added);
+    assert(infra_publish(NULL) == OT_ERROR_NONE);
+    assert(infra_publish(NULL) == OT_ERROR_NONE);
+    cancel_during_add = true;
+    step(0);
+    cancel_during_add = false;
+    assert(!assigned && !enabled && !mesh_added && !route_added);
+    assert(infra_publish(NULL) == OT_ERROR_NONE);
+    mesh_added = route_added = false; // already absent
+    infra_thread_changed(OT_CHANGED_THREAD_EXT_PANID, NULL);
+    assert(!enabled && !withdrawal_pending);
+    for (int i = 0; i < 2; i++) {
+        assert(infra_publish(NULL) == OT_ERROR_NONE);
+        unsigned before = registrations;
+        role = i ? OT_DEVICE_ROLE_DISABLED : OT_DEVICE_ROLE_DETACHED;
+        infra_thread_changed(OT_CHANGED_THREAD_ROLE, NULL);
+        assert(!enabled && !mesh_added && !route_added && withdrawal_pending);
+        assert(registrations == before);
+        role = OT_DEVICE_ROLE_LEADER;
+        infra_thread_changed(OT_CHANGED_THREAD_ROLE, NULL);
+        infra_thread_changed(OT_CHANGED_THREAD_ROLE, NULL);
+        assert(!enabled && !withdrawal_pending && registrations == before + 1);
+    }
     fail_route = true;
     assert(infra_publish(NULL) == OT_ERROR_NO_BUFS);
+    fail_route = false;
     assert(!enabled && !mesh_added && !route_added);
 }
 static void auto_tests(void)
 {
-    net.flags = NETIF_FLAG_UP | NETIF_FLAG_LINK_UP;
-    net.ip6_addr_state[0] = IP6_ADDR_PREFERRED;
-    infra_bind(&net);
     role = OT_DEVICE_ROLE_ROUTER;
     assert(infra_start(change_identity) == OT_ERROR_INVALID_STATE);
     stale = true;
@@ -181,7 +230,19 @@ static void auto_tests(void)
     step(0);
     step(2999);
     assert(state == OT_BORDER_ROUTING_STATE_DISABLED);
+    fail_enable = true;
     step(3000);
+    assert(state == OT_BORDER_ROUTING_STATE_DISABLED && lab_route(thread_prefix) == OTHER);
+    fail_enable = false;
+    fail_state = true;
+    step(3000);
+    assert(!current.up && !partition.qualified_router && lab_route(thread_prefix) == OTHER);
+    fail_state = false;
+    fail_address = true;
+    step(3000);
+    assert(lab_route(thread_prefix) == OTHER);
+    fail_address = false;
+    assert(step(3000) == 500);
     assert(lab_route(thread_prefix) == THREAD && partition.qualified_router);
     assert(otPlatInfraIfHasAddress(NULL, index_lan, &current.addr[0]));
     assert(!otPlatInfraIfHasAddress(NULL, index_lan + 1, &current.addr[0]));
@@ -203,24 +264,29 @@ static void auto_tests(void)
     neighbor = false;
     infra_thread_changed(OT_CHANGED_THREAD_ROLE | OT_CHANGED_THREAD_PARTITION_ID |
                          OT_CHANGED_ACTIVE_DATASET, NULL);
-    step(3100);
+    assert(step(3100) == 100);
     assert(token && !delivered);
     neighbor = foreign = true;
     step(3200);
     assert(!token && delivered == 1 && retries == 0);
     foreign = false;
-    step(3300);
+    assert(step(3300) == 500);
     step(4049);
     assert(retries == 1);
-    step(4050);
+    assert(step(4050) == 500);
     step(5000);
     assert(retries == 2);
     unsigned before = downs;
+    item = (struct pending_nd){lab_generation(), calloc(1, sizeof(struct nd_message))};
+    assert(xQueueSend(rx, &item, 0));
     infra_disconnect();
+    assert(rx->count == 2);
     assert(lab_route(thread_prefix) == OTHER);
     step(5100);
     assert(downs > before && state == OT_BORDER_ROUTING_STATE_DISABLED);
+    assert(rx->count == 1 && !current.up);
     step(8100);
+    assert(atomic_load(&received) == 1 && !rx->count);
     assert(lab_route(thread_prefix) == THREAD);
     role = OT_DEVICE_ROLE_DETACHED;
     infra_thread_changed(OT_CHANGED_THREAD_ROLE, NULL);
@@ -238,7 +304,31 @@ static void auto_tests(void)
     assert(infra_start(start) == OT_ERROR_NONE);
     step(12000);
     step(15000);
+    role = OT_DEVICE_ROLE_LEADER;
+    neighbor = false;
+    id++;
+    infra_thread_changed(OT_CHANGED_THREAD_ROLE | OT_CHANGED_THREAD_PARTITION_ID, NULL);
+    assert(step(19999) == 100 && token);
+    assert(step(20000) == 500 && !token && delivered == 1);
+    assert(state == OT_BORDER_ROUTING_STATE_DISABLED && lab_route(thread_prefix) == OTHER);
+    role = OT_DEVICE_ROLE_ROUTER;
+    neighbor = true;
+    infra_thread_changed(OT_CHANGED_THREAD_ROLE, NULL);
+    step(21000);
+    step(24000);
+    assert(partition.qualified_router);
+    unsigned dropped_before = atomic_load(&dropped);
+    for (int i = 0; i < 9; i++) receive(NULL);
+    assert(rx->count == 8 && atomic_load(&dropped) == dropped_before + 1);
+    infra_disconnect(); // wake cannot fit, but the down edge must survive
+    role = OT_DEVICE_ROLE_LEADER;
+    id++;
+    infra_thread_changed(OT_CHANGED_THREAD_ROLE | OT_CHANGED_THREAD_PARTITION_ID, NULL);
+    assert(!token);
+    step(24100);
+    assert(!current.up && state == OT_BORDER_ROUTING_STATE_DISABLED);
     infra_stop();
+    assert(!rx->count);
     assert(!enabled && !armed && !installed.valid && state == OT_BORDER_ROUTING_STATE_DISABLED);
 }
 
@@ -249,8 +339,51 @@ esp_err_t nvs_flash_init_partition(const char *name)
     assert(!default_error && !strcmp(name, "br_lab"));
     return lab_error;
 }
+static int (*status_cmd)(int, char **), (*reset_cmd)(int, char **);
+static unsigned starts, erases, restarts;
+
+esp_err_t esp_console_cmd_register(const esp_console_cmd_t *cmd)
+{
+    if (!strcmp(cmd->command, "storage-status")) status_cmd = cmd->func;
+    else {
+        assert(!strcmp(cmd->command, "reset-storage"));
+        reset_cmd = cmd->func;
+    }
+    return ESP_OK;
+}
+esp_err_t esp_console_start_repl(esp_console_repl_t *repl) { starts++; return ESP_OK; }
+const char *esp_err_to_name(esp_err_t err) { return "simulated NVS error"; }
+esp_err_t nvs_flash_erase_partition(const char *name)
+{
+    assert(!strcmp(name, "br_lab"));
+    erases++;
+    return ESP_OK;
+}
+void esp_restart(void) { restarts++; }
+
+static void storage_tests(void)
+{
+    esp_console_repl_t repl = 0;
+    default_error = -1;
+    assert(!lab_storage_ready(&repl));
+    assert(starts == 1 && status_cmd && !reset_cmd && status_cmd(0, NULL) == 0);
+    status_cmd = NULL;
+    default_error = ESP_OK;
+    lab_error = ESP_ERR_NVS_NEW_VERSION_FOUND;
+    assert(!lab_storage_ready(&repl));
+    assert(starts == 2 && status_cmd && reset_cmd);
+    char *request[] = {"reset-storage", "nvs", "ERASE"};
+    assert(reset_cmd(1, request) && reset_cmd(3, request));
+    assert(!erases && !restarts);
+    request[1] = "br_lab";
+    assert(!reset_cmd(3, request) && erases == 1 && restarts == 1);
+    lab_error = ESP_OK;
+    assert(lab_storage_ready(&repl) && starts == 2);
+}
+
 int main(void)
 {
+    storage_tests();
     const char *failed;
     default_error = ESP_ERR_NVS_NO_FREE_PAGES;
     assert(lab_storage_init(&failed) == default_error && !strcmp(failed, "nvs"));
@@ -269,6 +402,9 @@ int main(void)
     assert(!lab_reset_confirmed(failed, 3, args));
     lab_error = ESP_OK;
     assert(lab_storage_init(&failed) == ESP_OK);
+    net.flags = NETIF_FLAG_UP | NETIF_FLAG_LINK_UP;
+    net.ip6_addr_state[0] = IP6_ADDR_PREFERRED;
+    infra_bind(&net);
     manual_tests();
     auto_tests();
     puts("PASS infrastructure and storage");

@@ -13,7 +13,6 @@
 #include "esp_openthread_netif_glue.h"
 #include "esp_vfs_eventfd.h"
 #include "ethernet_init.h"
-#include "esp_system.h"
 #include "storage.h"
 #include "openthread/thread.h"
 #include "openthread/link.h"
@@ -31,7 +30,6 @@ _Static_assert(CONFIG_ETHERNET_SPI_HOST >= 1 &&
 _Static_assert(CONFIG_LAB_RCP_UART >= 0 && CONFIG_LAB_RCP_UART < CONFIG_SOC_UART_HP_NUM,
                "Invalid RCP UART on this chip");
 
-
 static esp_netif_t *ethernet;
 static esp_eth_handle_t driver;
 
@@ -47,15 +45,6 @@ static bool start_ethernet(void)
     for (unsigned i = 0; i < 60 && !esp_netif_is_netif_up(ethernet); i++)
         vTaskDelay(pdMS_TO_TICKS(100));
     return esp_netif_is_netif_up(ethernet);
-}
-
-static void manual_address(void)
-{
-    esp_ip6_addr_t addr = {0};
-    memcpy(addr.addr, ethernet_router, 16);
-    esp_err_t err = esp_netif_add_ip6_address(ethernet, addr, true);
-    if (err != ESP_OK) ESP_LOGW(TAG, "Manual address failed: %s", esp_err_to_name(err));
-    else ESP_LOGI(TAG, "Manual Ethernet address fd5a:33b4:1701:1::1/64");
 }
 
 static void router_interface(void *arg)
@@ -85,7 +74,6 @@ static void ethernet_up(void *arg, esp_event_base_t base, int32_t event, void *d
         return;
     }
     ESP_LOGI(TAG, "Ethernet up, IPv6 link-local configured");
-    if (infra_manual_active()) manual_address();
 }
 
 static int lab_command(int argc, char **argv)
@@ -112,7 +100,6 @@ static int lab_command(int argc, char **argv)
         mode = MANUAL;
         // Manual publication can also be used before the cable is plugged in.
         if (!start_ethernet()) puts("Waiting for Ethernet. Retry lab publish if needed.");
-        if (infra_manual_active() && esp_netif_is_netif_up(ethernet)) manual_address();
     } else if (argc == 2 && strcmp(argv[1], "status") == 0) {
         if (!esp_openthread_lock_acquire(pdMS_TO_TICKS(2000))) return 1;
         otInstance *ot = esp_openthread_get_instance();
@@ -134,25 +121,6 @@ static int lab_command(int argc, char **argv)
     return 0;
 }
 
-// A failed partition stays offline until an operator explicitly resets it.
-static const char *failed_partition;
-
-static int reset_storage(int argc, char **argv)
-{
-    if (!lab_reset_confirmed(failed_partition, argc, argv)) {
-        printf("To permanently erase only the failed partition, enter reset-storage %s ERASE\n",
-               failed_partition);
-        return 1;
-    }
-    esp_err_t err = nvs_flash_erase_partition(failed_partition);
-    if (err != ESP_OK) {
-        printf("Erase failed (%s)\n", esp_err_to_name(err));
-        return 1;
-    }
-    esp_restart();
-    return 0;
-}
-
 void app_main(void)
 {
     ESP_ERROR_CHECK(esp_netif_init());
@@ -167,21 +135,7 @@ void app_main(void)
     esp_console_dev_usb_serial_jtag_config_t usb = ESP_CONSOLE_DEV_USB_SERIAL_JTAG_CONFIG_DEFAULT();
     ESP_ERROR_CHECK(esp_console_new_repl_usb_serial_jtag(&usb, &repl_cfg, &repl));
 
-    esp_err_t storage = lab_storage_init(&failed_partition);
-    if (storage != ESP_OK) {
-        ESP_LOGE(TAG, "NVS %s failed (%s). Routing offline. Check storage or restore a backup.",
-                 failed_partition, esp_err_to_name(storage));
-        if (lab_storage_recoverable(storage)) {
-            const esp_console_cmd_t reset = {
-                .command = "reset-storage", .help = "Erase failed NVS partition and restart", .func = reset_storage
-            };
-            ESP_ERROR_CHECK(esp_console_cmd_register(&reset));
-            printf("WARNING: reset-storage %s ERASE permanently deletes %s.\n", failed_partition,
-                   !strcmp(failed_partition, "br_lab") ? "the Thread dataset" : "default NVS data");
-            ESP_ERROR_CHECK(esp_console_start_repl(repl));
-        }
-        return;
-    }
+    if (!lab_storage_ready(repl)) return;
 
     esp_eth_handle_t *drivers = NULL;
     uint8_t count = 0;
