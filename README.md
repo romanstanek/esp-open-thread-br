@@ -13,7 +13,9 @@ on an isolated link. The manual baseline is still available after a reboot.
 Ethernet and reached an independent ESP32-C6 through the S3/H2. Recovery
 after cycling the C6 interface passed [direct Thread and wired retests](#c6-interface-recovery)
 with patched peer firmware.
-See the [roadmap](ROADMAP.md) for remaining tests.
+See the [roadmap](ROADMAP.md) for remaining tests and the
+[route expiry procedure](FAILOVER-PLAN.md#measure-route-expiry) for
+comparing captured advertisements with macOS routes.
 
 ## Bench results on December 20, 2026
 
@@ -610,7 +612,9 @@ OMR-only filter and rerun the promotion tests. `tools/build.sh` checks the
 three Git revisions and compares the two host sources with a freshly
 patched copy from the pinned revision. It rejects unexpected staged,
 unstaged and non-ignored untracked changes in IDF, OpenThread and lwIP.
-The two radio-only files described below are exempt. The ELF verifier checks
+For each radio-only file below, the index and working copy must match
+either the pinned IDF version or the reviewed lab version identified by
+its Git blob ID in `tools/check-sdk.sh`. The ELF verifier checks
 both the adapter and the resolver method.
 
 Start in the repository root. The patch adapts the IDF host port to updated
@@ -650,7 +654,11 @@ For the existing isolated bundle, set `LAB` to the directory containing
 `esp-idf/` and `toolchain/` and source `tools/lab-env.sh` instead of
 installing tools again. The helper expects one IDF 6.2 Python environment
 and one ROM ELF version in the bundle. It validates both before changing
-the caller's SDK variables or search path.
+the caller's SDK variables or search path. The build, verification and
+test scripts resolve relative `IDF_PATH` values from the caller's working
+directory. Run `tests/check-sdk.sh` with a full local SDK to test rejection
+of staged, unstaged and untracked changes in disposable local clones.
+The lightweight CI checkout only contains the two network stacks.
 
 The host tests require native C and C++ compilers, CMake, Ninja, Python 3
 and the SDK's lwIP Unix port. The firmware build checks resolved
@@ -815,6 +823,15 @@ manual Ethernet gateway address on the TCP/IP thread if it installed it.
 A pre-existing address is left alone. New addresses undergo lwIP duplicate
 address detection before use. The worker checks the latest state
 on wakeup and every 500 ms to handle cable changes and missed callbacks.
+A disconnect wakes the worker and forces fresh duplicate address detection
+for an owned gateway even if the link returns between polls.
+
+Repeating `lab publish` on the same active dataset and leader leaves a
+healthy gateway in place. If lwIP detects a duplicate gateway, the host
+logs the conflict, cancels manual routing and releases its own address
+slot. Resolve the conflict on Ethernet, then run `lab publish` to start
+a fresh duplicate address check. A borrowed address must be repaired
+by its owner.
 
 For an attached router, withdrawal requests a Network Data update.
 If Thread is detached or disabled, the console logs the pending withdrawal

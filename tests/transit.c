@@ -311,6 +311,14 @@ static void test_onlink(void)
     nd_static_address(&eth, &address, &fixed);
     slot = address.owned;
     assert(slot > 0 && ip6_addr_cmp(netif_ip6_addr(&eth, slot), &fixed));
+    assert(!address.duplicated);
+    netif_ip6_addr_set_state(&eth, slot, IP6_ADDR_DUPLICATED);
+    assert(!nd_static_address(&eth, &address, &fixed) && address.duplicated);
+    assert(!nd_static_address(&eth, &address, NULL) && !address.duplicated);
+    assert(ip6_addr_isinvalid(netif_ip6_addr_state(&eth, slot)));
+    assert(!nd_static_address(&eth, &address, &fixed));
+    slot = address.owned;
+    assert(slot > 0 && ip6_addr_istentative(netif_ip6_addr_state(&eth, slot)));
     netif_ip6_addr_set_state(&eth, slot, IP6_ADDR_PREFERRED);
     assert(nd_static_address(&eth, &address, &fixed));
     assert(!nd_static_address(&eth, &address, NULL));
@@ -318,6 +326,11 @@ static void test_onlink(void)
     netif_ip6_addr_set(&eth, slot, &fixed);
     netif_ip6_addr_set_state(&eth, slot, IP6_ADDR_PREFERRED);
     assert(nd_static_address(&eth, &address, &fixed) && address.owned == -1);
+    netif_ip6_addr_set_state(&eth, slot, IP6_ADDR_DUPLICATED);
+    assert(!nd_static_address(&eth, &address, &fixed) && address.duplicated);
+    assert(!nd_static_address(&eth, &address, NULL));
+    assert(ip6_addr_isduplicated(netif_ip6_addr_state(&eth, slot)));
+    netif_ip6_addr_set_state(&eth, slot, IP6_ADDR_PREFERRED);
     assert(!nd_static_address(&eth, &address, NULL));
     assert(ip6_addr_isvalid(netif_ip6_addr_state(&eth, slot)));
     netif_ip6_addr_set_state(&eth, slot, IP6_ADDR_INVALID);

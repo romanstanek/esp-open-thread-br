@@ -1,0 +1,198 @@
+#!/usr/bin/env python3
+"""Compare Ethernet Route Information lifetimes with a macOS route table."""
+import argparse
+import ipaddress
+import json
+import math
+import struct
+import subprocess
+import sys
+import time
+
+Address = ipaddress.IPv6Address
+Network = ipaddress.IPv6Network
+
+
+def gateways(table, interface, prefix):
+    """Only explicit routes to this /64 count. A default can mask expiry."""
+    if not any(row.split()[:4] == ["Destination", "Gateway", "Flags", "Netif"]
+               for row in table.splitlines()):
+        raise ValueError("unrecognized netstat output")
+    hops = set()
+    for row in table.splitlines():
+        fields = row.split()
+        if len(fields) < 4 or fields[3] != interface or "/" not in fields[0]:
+            continue
+        destination, length = fields[0].rsplit("/", 1)
+        if length != "64" or Network((destination.split("%")[0], 64), strict=False) != prefix:
+            continue
+        if not fields[1].startswith("link#"):
+            hops.add(str(Address(fields[1].split("%")[0])))
+        else:
+            hops.add("on-link")
+    return sorted(hops)
+
+
+def observe(args):
+    end = time.monotonic() + args.seconds
+    while True:
+        result = subprocess.run(["netstat", "-rn", "-f", "inet6"], text=True,
+                                capture_output=True, check=True, timeout=3)
+        hops = gateways(result.stdout, args.interface, args.prefix)
+        print(json.dumps(dict(at=time.time(), prefix=str(args.prefix),
+                              interface=args.interface, gateways=hops)), flush=True)
+        if time.monotonic() >= end:
+            break
+        time.sleep(1)
+
+
+def frames(stream):
+    """Read classic tcpdump Ethernet pcap, including nanosecond variants."""
+    header = stream.read(24)
+    formats = {bytes.fromhex("d4c3b2a1"): ("<", 1e6), bytes.fromhex("a1b2c3d4"): (">", 1e6),
+               bytes.fromhex("4d3cb2a1"): ("<", 1e9), bytes.fromhex("a1b23c4d"): (">", 1e9)}
+    if len(header) != 24 or header[:4] not in formats:
+        raise ValueError("expected classic pcap, not pcapng")
+    endian, scale = formats[header[:4]]
+    if struct.unpack_from(endian + "I", header, 20)[0] & 0xffff != 1:
+        raise ValueError("expected Ethernet capture")
+    while record := stream.read(16):
+        if len(record) != 16:
+            raise ValueError("partial packet header")
+        sec, frac, size, original = struct.unpack(endian + "4I", record)
+        if size > 1 << 20 or size != original:
+            raise ValueError("oversized or truncated capture packet")
+        data = stream.read(size)
+        if len(data) != size:
+            raise ValueError("partial packet")
+        yield sec + frac / scale, data
+
+
+def routes(frame, prefix):
+    """Extract matching /64 RIOs from direct ICMPv6 RAs on the bench."""
+    offset = 12
+    while frame[offset:offset+2] in (b"\x81\x00", b"\x88\xa8"):
+        offset += 4
+    if frame[offset:offset+2] != b"\x86\xdd":
+        return
+    ip = frame[offset+2:]
+    if len(ip) < 41 or ip[0] >> 4 != 6 or ip[6] != 58 or ip[40] != 134:
+        return
+    size = int.from_bytes(ip[4:6], "big")
+    src = Address(ip[8:24])
+    ra = ip[40:40+size]
+    if len(ra) != size or size < 16 or ip[7] != 255 or not src.is_link_local or ra[1]:
+        raise ValueError("invalid or incomplete router advertisement")
+    pseudo = ip[8:40] + struct.pack("!II", size, 58)
+    if size % 8 or sum(word for word, in struct.iter_unpack("!H", pseudo + ra)) % 65535:
+        raise ValueError("invalid RA length or checksum")
+    pos = 16
+    while pos < size:
+        length = ra[pos+1] * 8
+        if not length or pos + length > size:
+            raise ValueError("invalid RA option length")
+        opt = ra[pos:pos+length]
+        if opt[0] == 24 and opt[2] == 64:
+            if length not in (16, 24):
+                raise ValueError("invalid /64 route option")
+            if opt[8:16] == prefix.network_address.packed[:8]:
+                yield str(src), int.from_bytes(opt[4:8], "big")
+        pos += length
+
+
+def report(samples, packets, tolerance):
+    if len(samples) < 2:
+        raise ValueError("need at least two route samples")
+    first = samples[0]
+    prefix = Network(first["prefix"])
+    if prefix.prefixlen != 64:
+        raise ValueError("expected an OMR /64")
+    for i, row in enumerate(samples):
+        if not math.isfinite(row["at"]) or not isinstance(row["gateways"], list):
+            raise ValueError("invalid route sample")
+        if (row["interface"], row["prefix"]) != (first["interface"], first["prefix"]):
+            raise ValueError("mixed interfaces or prefixes")
+        if i and not 0 < row["at"] - samples[i-1]["at"] <= 3:
+            raise ValueError("route sampling gap or clock change")
+    last = {}
+    previous = None
+    for at, frame in packets:
+        if previous is not None and at < previous:
+            raise ValueError("capture timestamps out of order")
+        previous = at
+        if first["at"] <= at <= samples[-1]["at"]:
+            for hop, lifetime in routes(frame, prefix):
+                last[hop] = at, lifetime
+    observed = {hop for row in samples for hop in row["gateways"]}
+    if not last or not observed or observed - last.keys():
+        raise ValueError("missing matching advertisements or baseline gateway")
+    start = first["at"]
+    previous = None
+    for row in samples:
+        if row["gateways"] != previous:
+            previous = row["gateways"]
+            print(f"+{row['at']-start:.2f}s gateways {', '.join(previous) or 'none'}")
+    status = 0
+    for hop, (at, lifetime) in sorted(last.items()):
+        print(f"{hop} last advertisement +{at-start:.2f}s, lifetime {lifetime}s")
+        if not lifetime:
+            print("  Explicit withdrawal, not a natural expiry trial")
+            status = 2
+        elif lifetime == 0xffffffff:
+            print("  Infinite route lifetime")
+            status = 2
+    for hop in observed:
+        at, lifetime = last[hop]
+        if any(hop in row["gateways"] and row["at"] > at + lifetime + tolerance
+               for row in samples):
+            print(f"STALE: {hop} remained beyond its deadline and tolerance")
+            return 1
+    if status:
+        return status
+    deadline = max(at + lifetime for at, lifetime in last.values())
+    print(f"Last advertised route expires at +{deadline-start:.2f}s")
+    # A route can switch between advertisers. Only judge the final loss of
+    # the explicit prefix, never infer expiry from an individual next hop.
+    live = [i for i, row in enumerate(samples) if row["gateways"]]
+    final = live[-1]
+    if samples[-1]["at"] < deadline + tolerance or final + 1 == len(samples):
+        print("INCOMPLETE: keep sampling beyond the lifetime and tolerance")
+        return 2
+    before, after = samples[final]["at"], samples[final+1]["at"]
+    print(f"Final disappearance between +{before-start:.2f}s and +{after-start:.2f}s")
+    if after < deadline - tolerance or before < max(at for at, _ in last.values()):
+        print("INCONCLUSIVE: route disappeared early or no baseline after the last RA")
+        return 2
+    print("Observed route disappearance consistent with advertised expiry")
+    return 0
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="mode", required=True)
+    sample = commands.add_parser("observe")
+    sample.add_argument("prefix", type=Network)
+    sample.add_argument("--interface", required=True)
+    sample.add_argument("--seconds", type=int, required=True)
+    analyze = commands.add_parser("report")
+    analyze.add_argument("samples")
+    analyze.add_argument("capture")
+    analyze.add_argument("--tolerance", type=int, default=3)
+    args = parser.parse_args()
+    try:
+        if args.mode == "observe":
+            if args.prefix.prefixlen != 64 or args.seconds < 1:
+                parser.error("use a /64 and a positive duration")
+            observe(args)
+            return 0
+        if args.tolerance < 0:
+            parser.error("tolerance must be nonnegative")
+        with open(args.samples) as rows, open(args.capture, "rb") as capture:
+            return report([json.loads(line) for line in rows], frames(capture), args.tolerance)
+    except (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError) as exc:
+        print(f"Incomplete trial: {exc}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

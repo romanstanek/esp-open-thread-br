@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
+IDF_PATH=$(CDPATH= cd -- "${IDF_PATH:?Source ESP-IDF first}" && pwd -P)
+export IDF_PATH
 cd "$(dirname "$0")/.."
 mkdir -p build-host
-ot="${IDF_PATH:?Source ESP-IDF first}/components/openthread/openthread"
+ot="$IDF_PATH/components/openthread/openthread"
 cc -I "$ot/include" -std=c11 -Wall -Wextra -Werror -I main main/policy.c tests/policy.c -o build-host/test-policy
 build-host/test-policy
 
-lwip="${IDF_PATH:?Source ESP-IDF first}/components/lwip/lwip"
+lwip="$IDF_PATH/components/lwip/lwip"
 core="$lwip/src/core"
 includes=(-I tests/lwip -I main -I "$lwip/src/include" -I "$lwip/contrib/ports/unix/port/include")
 for src in main/forward.c main/nd.c main/policy.c tests/transit.c; do
@@ -17,9 +19,12 @@ cc -std=gnu11 "${includes[@]}" build-host/{forward,nd,policy,transit}.c.o "$lwip
     "$core"/ipv6/{ip6,ip6_addr,nd6,icmp6,mld6}.c -o build-host/transit
 build-host/transit
 python3 tests/watch_failover.py
+python3 tests/route_expiry.py
 bash tests/lab-env.sh
 
 cc -std=gnu11 -Wall -Wextra -Werror -Wno-unused-parameter -I tests/platform -I "$ot/include" \
     "${includes[@]}" main/policy.c main/storage.c tests/infra.c -o build-host/test-infra
-build-host/test-infra
+build-host/test-infra | tee build-host/infra.log
+# One warning per outage, even if the worker polls repeatedly.
+[[ $(grep -cFx 'Manual Ethernet address unavailable' build-host/infra.log) == 1 ]]
 tools/test-routing.sh

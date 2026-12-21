@@ -47,6 +47,51 @@ def slow_replies(output, count):
     return {seq: ms for seq, ms in timings.items() if ms >= 1000}
 
 
+def arrival_gaps(output, count):
+    """Intervals between first arrivals, preserving reordering across midnight."""
+    seen = set()
+    intervals = []
+    offset = 0
+    previous = None
+    for line in output.splitlines():
+        reply = re.search(r"\bicmp_seq=(\d+)\s+hlim=", line)
+        if not reply:
+            continue
+        seq = int(reply[1])
+        if seq >= count or seq in seen:
+            continue
+        seen.add(seq)
+        stamp = re.search(r"\b(\d{2}):(\d{2}):(\d{2}\.\d+)", line[:reply.start()])
+        if not stamp:
+            return None
+        now = offset + int(stamp[1]) * 3600 + int(stamp[2]) * 60 + float(stamp[3])
+        if previous:
+            last, prior = previous
+            if now < last - 43200:
+                offset += 86400
+                now += 86400
+            if now < last:
+                return None
+            intervals.append((now - last, prior, seq))
+        previous = now, seq
+    return intervals
+
+
+def summarize_gaps(output, received, count):
+    missing = gaps(received, count)
+    longest = max((end - start + 1 for start, end in missing), default=0)
+    print(f"Longest run of missing probes: {longest}")
+    for start, end in missing:
+        recovery = end + 1 if end + 1 < count else "not observed"
+        print(f"Missing {start}..{end}, next received sequence {recovery}")
+    intervals = arrival_gaps(output, count)
+    if intervals:
+        seconds, prior, seq = max(intervals, key=lambda item: item[0])
+        print(f"Longest interval between replies: {seconds:.3f}s (sequence {prior} to {seq})")
+    else:
+        print("Reply interval unavailable (need two timestamped replies and a stable clock)")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("peer", type=ipaddress.IPv6Address)
@@ -82,6 +127,7 @@ def main():
         output = log.read()
     received = replies(output, args.count)
     print(f"{len(received)}/{args.count} replies, missing sequence ranges {gaps(received, args.count)}")
+    summarize_gaps(output, received, args.count)
     late = slow_replies(output, args.count)
     print(f"Replies taking at least one probe interval (sequence to RTT in ms): {late}")
     return 0 if len(received) == args.count else 1

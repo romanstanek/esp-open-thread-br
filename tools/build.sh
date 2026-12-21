@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
+IDF_PATH=$(CDPATH= cd -- "${IDF_PATH:?Source ESP-IDF first}" && pwd -P)
+export IDF_PATH
 cd "$(dirname "$0")/.."
-: "${IDF_PATH:?Source ESP-IDF first}"
 board=${1-s3}
 if [[ $# -gt 1 || ! "$board" =~ ^[a-z0-9_-]+$ || ! -f "boards/$board.defaults" ]]; then
     echo "Usage: tools/build.sh [profile] (see boards/*.defaults)" >&2

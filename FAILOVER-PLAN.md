@@ -12,8 +12,10 @@ The original host test cleared routes before bringing carrier back.
 Skipping the clear reproduced stale forwarding in simulation. The updated
 test invalidates the policy and injects a delayed snapshot between link
 transitions. The 500 ms worker now receives a wakeup on disconnect.
-The host harness exercises the generation check directly. It does not
-simulate the FreeRTOS queue or Ethernet event ordering.
+The host harness exercises a bounded queue, callback failures and
+disconnects between samples. Manual mode also records the edge and
+rechecks an owned gateway after reconnect. Real task scheduling and
+Ethernet event ordering still require a physical trial.
 
 - In automatic mode, close the forwarding gate on the disconnect event.
   Invalidate pending snapshots and received ND messages from the previous
@@ -69,6 +71,51 @@ sequences, longest outage, first successful reply through the survivor,
 role and partition changes, and 1,280-byte IPv6 results. Report cold-start
 and steady-state trials separately. Keep raw captures and datasets private.
 
+### Measure route expiry
+
+Use an isolated Ethernet switch so that unplugging the router leaves the
+Mac's own link up. Start with one publisher. Use the actual OMR **network**
+and the Ethernet interface selected by the Mac. Keep samples and captures
+private. On the same Mac, start the capture first, then the sampler in a
+second terminal. The capture requires local packet-capture permissions.
+
+```bash
+mkdir -p private
+tcpdump -i en0 -y EN10MB -s 0 -U -w private/expiry.pcap 'icmp6 and ip6[40] == 134'
+```
+
+```bash
+python3 tools/route-expiry.py observe fd12:3456::/64 --interface en0 --seconds 3600 > private/routes.jsonl
+```
+
+Replace the example prefix and duration. Allow time for a fresh advertisement
+from each publisher, then disconnect their Ethernet cables without issuing
+`lab stop`. Keep the Mac awake and its clock stable. Continue past the
+longest advertised Route Information lifetime plus at least ten seconds.
+Stop the capture after sampling finishes. Check for dropped capture packets.
+Use classic Ethernet pcap with direct ICMPv6 advertisements. Convert pcapng
+to classic Ethernet pcap first if necessary.
+
+```bash
+python3 tools/route-expiry.py report private/routes.jsonl private/expiry.pcap
+```
+
+The report tracks the last matching /64 Route Information option per
+link-local advertiser. The router default lifetime and on-link prefix
+lifetime do not set the OMR deadline. The report ignores default routes,
+shows next-hop changes and brackets the final disappearance between samples.
+Exit 0 means timing is consistent with expiry. Exit 1 flags a gateway
+present past its deadline. Exit 2 means the run cannot establish natural
+expiry, including explicit withdrawal, missing evidence or an early end.
+The default tolerance is three seconds. A sample gap over three seconds
+invalidates the trial. Treat a lossy capture as inconclusive regardless
+of the exit code.
+
+Repeat with both publishers. Check the host route, both routers' forwarding
+counters and the peer separately. Restore the cables and confirm fresh
+advertisements, route installation and successful probes. A route-table
+measurement alone cannot establish recovery of the forwarding path.
+
 ### Check the guard against an isolated leader
 
 With the other hosts stopped, start a lone leader and issue `lab auto`.
@@ -95,6 +142,11 @@ continue through leader election and at least another minute of replies.
 Use `python3 tools/watch-failover.py <C6-OMR> --count 300` on macOS.
 Repeat with `--payload 1232` to exercise the IPv6 minimum MTU. A nonzero
 exit can mean missing replies or an incomplete trial. Check the summary.
+The monitor reports the longest run of missing sequences, the next received
+sequence after each run and the longest time between first arrivals of
+distinct replies. A trailing gap has no observed recovery. The arrival
+interval includes the normal probe interval. Use the route log and board
+counters to identify the survivor, since replies can arrive out of order.
 
 Test a powered-off router and a freshly rebooted, idle router separately.
 Earlier images answered neighbor discovery while idle. Current images

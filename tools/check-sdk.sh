@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # The election adapter uses the private C++ API at this exact revision.
 set -euo pipefail
+IDF_PATH=$(CDPATH= cd -- "${IDF_PATH:?Source ESP-IDF first}" && pwd -P)
+export IDF_PATH
 cd "$(dirname "$0")/.."
-idf=${IDF_PATH:?Source ESP-IDF first}
+idf=$IDF_PATH
 check_revision() {
     local actual
     actual=$(git -C "$1" rev-parse HEAD)
@@ -30,8 +32,26 @@ check_clean "$idf/components/openthread/openthread"
 check_clean "$idf/components/lwip/lwip"
 host=components/openthread/src/esp_openthread.cpp
 spinel=components/openthread/src/port/esp_openthread_radio_spinel.cpp
+ncp=components/openthread/src/ncp/esp_openthread_ncp.cpp
+radio=components/openthread/srcs_radio.cmake
 check_clean "$idf" ':!components/openthread/openthread' ":!$host" ":!$spinel" \
-    ':!components/openthread/src/ncp/esp_openthread_ncp.cpp' ':!components/openthread/srcs_radio.cmake'
+    ":!$ncp" ":!$radio"
+
+# Only the pristine SDK and the reviewed radio-only edits in the lab bundle
+# are supported. Check the index as well as the bytes used by the build.
+check_radio_source() {
+    local file=$1 lab_blob=$2 original staged actual
+    original=$(git -C "$idf" rev-parse "HEAD:$file")
+    staged=$(git -C "$idf" rev-parse ":$file")
+    actual=$(git -C "$idf" hash-object --no-filters -- "$file")
+    if [[ -L "$idf/$file" || ( "$actual" != "$original" && "$actual" != "$lab_blob" ) ||
+          ( "$staged" != "$original" && "$staged" != "$lab_blob" ) ]]; then
+        echo "Unexpected radio source in SDK: $file" >&2
+        exit 1
+    fi
+}
+check_radio_source "$ncp" 9e81dd3ae738ee087981bfafb9ed42baf3b3609f
+check_radio_source "$radio" 62d7fe139cc6d974db35c1270ff922f4d91f2e81
 
 # Reconstruct the two patched sources outside the SDK. Reverse-apply alone
 # would also accept unrelated modifications elsewhere in the same files.

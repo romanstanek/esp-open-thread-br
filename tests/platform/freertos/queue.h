@@ -5,10 +5,12 @@ typedef struct test_queue {
     unsigned char data[8][64];
 } *QueueHandle_t;
 
+static bool fail_queue_create;
 static QueueHandle_t xQueueCreate(unsigned capacity, size_t size)
 {
     static struct test_queue queue;
     assert(capacity == 8 && size <= sizeof(queue.data[0]));
+    if (fail_queue_create) return NULL;
     queue.size = size;
     return &queue;
 }

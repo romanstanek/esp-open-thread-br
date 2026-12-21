@@ -102,6 +102,7 @@ bool nd_onlink(struct netif *lan, struct nd_address *state, const uint8_t *prefi
 
 bool nd_static_address(struct netif *lan, struct nd_address *state, const ip6_addr_t *desired)
 {
+    state->duplicated = false;
     int old = state->owned;
     if (old >= 0) {
         bool ours = ip6_addr_cmp(netif_ip6_addr(lan, old), &state->assigned) &&
@@ -127,5 +128,6 @@ bool nd_static_address(struct netif *lan, struct nd_address *state, const ip6_ad
         state->assigned = *desired;
         state->owned = slot;
     }
+    state->duplicated = ip6_addr_isduplicated(netif_ip6_addr_state(lan, slot));
     return netif_ip6_addr_isstatic(lan, slot) && ip6_addr_isvalid(netif_ip6_addr_state(lan, slot));
 }

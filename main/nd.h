@@ -18,6 +18,7 @@ err_t nd_send(struct netif *lan, const struct nd_message *msg);
 struct nd_address {
     int owned; // -1 if borrowing an existing address or inactive
     ip6_addr_t assigned;
+    bool duplicated; // latest DAD result, including a borrowed address
 };
 bool nd_static_address(struct netif *lan, struct nd_address *state, const ip6_addr_t *desired);
 bool nd_onlink(struct netif *lan, struct nd_address *state, const uint8_t *prefix);

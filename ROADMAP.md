@@ -61,8 +61,11 @@ recovery cycles and [three wired cycles](README.md#ethernet-retest-with-the-patc
 without manual repair or a routing manager restart. The S3 also passed
 [Ethernet cable recovery](README.md#ethernet-cable-recovery) and connected
 withdrawal with the W5500 filter change. The Mac retained its route during
-the short outage. Capture advertisements and test an outage longer than
-the advertised lifetime to verify expiry. The [dual-router bench](README.md#dual-border-router-failover)
+the short outage. The [route expiry procedure](FAILOVER-PLAN.md#measure-route-expiry)
+now pairs Ethernet advertisements with host route samples. Offline fixtures
+cover refreshes, withdrawals, handoffs, stale routes and missing evidence.
+Physical expiry remains open. Run a single-router outage longer than the
+advertised lifetime, then repeat with both routers on a shared OMR. The [dual-router bench](README.md#dual-border-router-failover)
 verified both directions of controlled handoff and sudden loss of the
 Espressif Ethernet link with a shared OMR prefix. The [source-built pair](README.md#two-source-built-border-routers)
 also passed controlled handoffs in both directions with a shared OMR.

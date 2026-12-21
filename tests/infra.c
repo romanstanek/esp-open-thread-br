@@ -16,7 +16,9 @@ static otOperationalDatasetTlvs dataset = {.mLength = 1, .mTlvs = {1}};
 static otExtendedPanId xpan;
 static otBorderRoutingState state = OT_BORDER_ROUTING_STATE_UNINITIALIZED;
 static bool foreign, fail_enable, fail_state, fail_callback, fail_address;
-static bool assigned, cancel_during_add;
+static bool fail_register, fail_manual_add;
+static unsigned manual_adds, manual_removes;
+static bool assigned, cancel_during_add, duplicate_gateway, replace_after_duplicate;
 
 int64_t esp_timer_get_time(void) { return now * 1000; }
 otInstance *esp_openthread_get_instance(void) { return NULL; }
@@ -27,6 +29,11 @@ static err_t tcpip_callback_wait(void (*fn)(void *), void *arg)
     assert(!locked);
     if (fail_callback) return ERR_MEM;
     fn(arg);
+    if (fn == sync_manual && replace_after_duplicate) {
+        assert(*(bool *)arg);
+        infra_thread_changed(OT_CHANGED_THREAD_NETWORK_NAME, NULL);
+        assert(infra_publish(NULL) == OT_ERROR_NONE);
+    }
     return ERR_OK;
 }
 
@@ -51,8 +58,12 @@ bool nd_static_address(struct netif *n, struct nd_address *a, const ip6_addr_t *
         assert(!memcmp(desired->addr, ethernet_router, 16));
         if (cancel_during_add) infra_thread_changed(OT_CHANGED_THREAD_NETWORK_NAME, NULL);
     }
-    assigned = desired != NULL;
-    return assigned;
+    if (assigned && !desired) manual_removes++;
+    if (desired && !assigned && !fail_manual_add) manual_adds++;
+    assigned = desired && !fail_manual_add;
+    a->owned = assigned ? 1 : -1;
+    a->duplicated = assigned && duplicate_gateway;
+    return assigned && !a->duplicated;
 }
 struct nd_message *nd_receive(struct netif *n, struct pbuf *p)
 {
@@ -117,7 +128,11 @@ otError otBorderRouterRemoveRoute(otInstance *ot, const otIp6Prefix *p)
     route_added = false;
     return OT_ERROR_NONE;
 }
-otError otBorderRouterRegister(otInstance *ot) { registrations++; return OT_ERROR_NONE; }
+otError otBorderRouterRegister(otInstance *ot)
+{
+    registrations++;
+    return fail_register ? OT_ERROR_FAILED : OT_ERROR_NONE;
+}
 otBorderRoutingState otBorderRoutingGetState(otInstance *ot) { return state; }
 otError otBorderRoutingInit(otInstance *ot, uint32_t idx, bool up)
 {
@@ -171,11 +186,46 @@ static unsigned step(int64_t ms)
 }
 static void manual_tests(void)
 {
+    infra_disconnect(); // no worker or queue yet
+    fail_queue_create = true;
+    assert(infra_publish(NULL) == OT_ERROR_NO_BUFS && !rx && !enabled);
+    fail_queue_create = false;
+    fail_task_create = true;
+    assert(infra_publish(NULL) == OT_ERROR_NO_BUFS && rx && !enabled);
+    fail_task_create = false;
+    assert(!mesh_added && !route_added && !registrations);
     assert(infra_publish(NULL) == OT_ERROR_NONE);
     infra_thread_changed(OT_CHANGED_ACTIVE_DATASET, NULL);
     assert(enabled && mesh_added && route_added && registrations == 1);
     step(0);
     assert(assigned);
+    unsigned generation = lab_generation();
+    assert(infra_publish(NULL) == OT_ERROR_NONE);
+    assert(assigned && enabled && registrations == 1 && !rx->count);
+    assert(lab_generation() == generation);
+
+    // A short flap is invisible to polling. Preserve it across a failed callback.
+    infra_disconnect();
+    assert(rx->count == 1 && manual_link_lost);
+    fail_callback = true;
+    step(10);
+    assert(manual_link_lost && assigned);
+    fail_callback = false;
+    step(20);
+    assert(!manual_link_lost && assigned && manual_adds == 2 && manual_removes == 1);
+
+    net.flags &= ~NETIF_FLAG_LINK_UP;
+    infra_disconnect();
+    step(30);
+    assert(!assigned && enabled && manual_removes == 2);
+    net.flags |= NETIF_FLAG_LINK_UP;
+    fail_manual_add = true;
+    step(40);
+    step(50);
+    assert(!assigned && manual.owned == -1);
+    fail_manual_add = false;
+    step(60);
+    assert(assigned && manual_adds == 3 && registrations == 1);
     role = OT_DEVICE_ROLE_ROUTER;
     infra_thread_changed(OT_CHANGED_THREAD_ROLE, NULL);
     assert(!enabled && !mesh_added && !route_added && registrations == 2);
@@ -201,22 +251,59 @@ static void manual_tests(void)
     mesh_added = route_added = false; // already absent
     infra_thread_changed(OT_CHANGED_THREAD_EXT_PANID, NULL);
     assert(!enabled && !withdrawal_pending);
-    for (int i = 0; i < 2; i++) {
+    const otDeviceRole restored[] = {OT_DEVICE_ROLE_LEADER, OT_DEVICE_ROLE_ROUTER, OT_DEVICE_ROLE_CHILD};
+    for (unsigned i = 0; i < sizeof(restored) / sizeof(restored[0]); i++) {
         assert(infra_publish(NULL) == OT_ERROR_NONE);
         unsigned before = registrations;
         role = i ? OT_DEVICE_ROLE_DISABLED : OT_DEVICE_ROLE_DETACHED;
         infra_thread_changed(OT_CHANGED_THREAD_ROLE, NULL);
         assert(!enabled && !mesh_added && !route_added && withdrawal_pending);
         assert(registrations == before);
+        role = restored[i];
+        fail_register = true;
+        infra_thread_changed(OT_CHANGED_THREAD_ROLE, NULL);
+        assert(!enabled && withdrawal_pending && registrations == before + 1);
+        fail_register = false;
+        infra_thread_changed(OT_CHANGED_THREAD_ROLE, NULL);
+        infra_thread_changed(OT_CHANGED_THREAD_ROLE, NULL);
+        assert(!enabled && !withdrawal_pending && registrations == before + 2);
         role = OT_DEVICE_ROLE_LEADER;
-        infra_thread_changed(OT_CHANGED_THREAD_ROLE, NULL);
-        infra_thread_changed(OT_CHANGED_THREAD_ROLE, NULL);
-        assert(!enabled && !withdrawal_pending && registrations == before + 1);
     }
+    assert(infra_publish(NULL) == OT_ERROR_NONE);
+    fail_register = true;
+    infra_thread_changed(OT_CHANGED_THREAD_NETWORK_NAME, NULL);
+    assert(!enabled && withdrawal_pending && !mesh_added && !route_added);
+    fail_register = false;
+    infra_thread_changed(OT_CHANGED_THREAD_ROLE, NULL);
+    assert(!enabled && !withdrawal_pending);
     fail_route = true;
     assert(infra_publish(NULL) == OT_ERROR_NO_BUFS);
     fail_route = false;
     assert(!enabled && !mesh_added && !route_added);
+
+    assert(infra_publish(NULL) == OT_ERROR_NONE);
+    duplicate_gateway = true;
+    step(1000);
+    assert(!enabled && !assigned && !mesh_added && !route_added);
+    unsigned cancelled = registrations;
+    step(1500);
+    assert(registrations == cancelled);
+    duplicate_gateway = false;
+    assert(infra_publish(NULL) == OT_ERROR_NONE);
+    step(2000);
+    assert(enabled && assigned && mesh_added && route_added);
+
+    // A stale DAD result must not cancel a newer publication.
+    duplicate_gateway = replace_after_duplicate = true;
+    step(2500);
+    duplicate_gateway = replace_after_duplicate = false;
+    step(3000);
+    assert(enabled && assigned && mesh_added && route_added);
+    dataset.mTlvs[0]++;
+    assert(infra_publish(NULL) == OT_ERROR_INVALID_STATE);
+    step(3500);
+    assert(!enabled && !assigned && !mesh_added && !route_added);
+    puts("PASS  repeated publish, duplicate cancellation, recovery and stale DAD result");
 }
 static void auto_tests(void)
 {
@@ -233,6 +320,7 @@ static void auto_tests(void)
     fail_enable = true;
     step(3000);
     assert(state == OT_BORDER_ROUTING_STATE_DISABLED && lab_route(thread_prefix) == OTHER);
+    assert(!partition.qualified_router);
     fail_enable = false;
     fail_state = true;
     step(3000);
@@ -332,7 +420,7 @@ static void auto_tests(void)
     assert(!enabled && !armed && !installed.valid && state == OT_BORDER_ROUTING_STATE_DISABLED);
 }
 
-static esp_err_t default_error, lab_error;
+static esp_err_t default_error, lab_error, erase_error;
 esp_err_t nvs_flash_init(void) { return default_error; }
 esp_err_t nvs_flash_init_partition(const char *name)
 {
@@ -355,9 +443,9 @@ esp_err_t esp_console_start_repl(esp_console_repl_t *repl) { starts++; return ES
 const char *esp_err_to_name(esp_err_t err) { return "simulated NVS error"; }
 esp_err_t nvs_flash_erase_partition(const char *name)
 {
-    assert(!strcmp(name, "br_lab"));
+    assert(!strcmp(name, default_error ? "nvs" : "br_lab"));
     erases++;
-    return ESP_OK;
+    return erase_error;
 }
 void esp_restart(void) { restarts++; }
 
@@ -379,6 +467,16 @@ static void storage_tests(void)
     assert(!reset_cmd(3, request) && erases == 1 && restarts == 1);
     lab_error = ESP_OK;
     assert(lab_storage_ready(&repl) && starts == 2);
+    status_cmd = reset_cmd = NULL;
+    default_error = ESP_ERR_NVS_NO_FREE_PAGES;
+    assert(!lab_storage_ready(&repl) && starts == 3 && status_cmd && reset_cmd);
+    assert(reset_cmd(3, request) && erases == 1); // br_lab must stay untouched
+    request[1] = "nvs";
+    erase_error = -1;
+    assert(reset_cmd(3, request) && erases == 2 && restarts == 1);
+    erase_error = ESP_OK;
+    assert(!reset_cmd(3, request) && erases == 3 && restarts == 2);
+    default_error = ESP_OK;
 }
 
 int main(void)

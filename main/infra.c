@@ -26,6 +26,8 @@ static uint32_t index_lan;
 static QueueHandle_t rx;
 static atomic_bool configured;
 static atomic_bool link_lost;
+static atomic_bool published;
+static atomic_bool manual_link_lost;
 struct pending_nd {
     unsigned session;
     struct nd_message *msg;
@@ -192,8 +194,13 @@ static bool infra_configured(void)
 void infra_disconnect(void)
 {
     lab_link_down();
-    if (!infra_configured()) return;
-    atomic_store(&link_lost, true);
+    if (infra_configured()) {
+        atomic_store(&link_lost, true);
+    } else if (atomic_load(&published)) {
+        atomic_store(&manual_link_lost, true);
+    } else {
+        return;
+    }
     // A full queue already guarantees a wakeup. Preserve the down edge
     // even if the link has returned before the next netif inspection.
     struct pending_nd wake = {0};
@@ -242,7 +249,6 @@ static otError ensure_worker(void)
     return OT_ERROR_NONE;
 }
 
-static atomic_bool published;
 static bool withdrawal_pending; // OT lock
 static struct nd_address manual = { .owned = -1 }; // TCP/IP thread
 
@@ -257,6 +263,10 @@ static void sync_manual(void *arg)
 {
     ip6_addr_t address = {0};
     memcpy(address.addr, ethernet_router, 16);
+    // Consume the edge only on lwIP so a failed callback cannot lose it.
+    // Even a brief disconnect requires fresh DAD for an owned address.
+    if (atomic_exchange(&manual_link_lost, false))
+        nd_static_address(lan, &manual, NULL);
     bool want = atomic_load(&published) && netif_is_up(lan) && netif_is_link_up(lan);
     static bool warned;
     bool ready = nd_static_address(lan, &manual, want ? &address : NULL);
@@ -264,6 +274,14 @@ static void sync_manual(void *arg)
     if (want && !atomic_load(&published)) {
         nd_static_address(lan, &manual, NULL);
         want = false;
+    }
+    if (want && manual.duplicated) {
+        // A static duplicate never expires in lwIP. Release our slot so
+        // the next explicit publish can start a fresh address check.
+        nd_static_address(lan, &manual, NULL);
+        *(bool *)arg = true;
+        warned = false;
+        return;
     }
     bool unavailable = want && !ready && manual.owned < 0;
     if (unavailable && !warned) puts("Manual Ethernet address unavailable");
@@ -280,6 +298,7 @@ static void withdraw_manual(otInstance *ot, bool remove_route)
 {
     lab_disable();
     set_published(false);
+    lab_invalidate();
     otIp6Prefix mesh = { .mLength = 64 }, lan = { .mLength = 64 };
     memcpy(mesh.mPrefix.mFields.m8, thread_prefix, 8);
     memcpy(lan.mPrefix.mFields.m8, ethernet_router, 8);
@@ -297,12 +316,17 @@ static void withdraw_manual(otInstance *ot, bool remove_route)
 // Called with the OpenThread lock held, like infra_thread_changed.
 otError infra_publish(otInstance *ot)
 {
-    if (atomic_load(&published)) withdraw_manual(ot, true);
+    bool existing = atomic_load(&published);
     otOperationalDatasetTlvs dataset;
     if (armed || !lab_role_allowed(otThreadGetDeviceRole(ot), false) ||
         strcmp(otThreadGetNetworkName(ot), LAB_NAME) != 0 ||
-        otDatasetGetActiveTlvs(ot, &dataset) != OT_ERROR_NONE || !dataset.mLength)
+        otDatasetGetActiveTlvs(ot, &dataset) != OT_ERROR_NONE || !dataset.mLength ||
+        (existing && !lab_same_dataset(&active, &dataset))) {
+        if (existing) withdraw_manual(ot, true);
         return OT_ERROR_INVALID_STATE;
+    }
+    // Never expose a transient withdrawal to lwIP on an unchanged publish.
+    if (existing) return OT_ERROR_NONE;
 
     otError worker_error = ensure_worker();
     if (worker_error != OT_ERROR_NONE) return worker_error;
@@ -373,10 +397,10 @@ void infra_thread_changed(otChangedFlags flags, void *context)
         if (atomic_load(&published)) {
             withdraw_manual(ot, true);
             puts("Manual routing cancelled. Verify the lab dataset and leader role, then run lab publish again.");
-        } else {
-            printf("Automatic routing cancelled: role=%s flags=0x%08x\n",
-                   otThreadDeviceRoleToString(role), (unsigned)flags);
+            return;
         }
+        printf("Automatic routing cancelled: role=%s flags=0x%08x\n",
+               otThreadDeviceRoleToString(role), (unsigned)flags);
         memset(&active, 0, sizeof(active));
         armed = false;
         break;
@@ -418,7 +442,18 @@ static void worker_step(struct pending_nd item, unsigned *poll_ms)
     if (!atomic_load(&configured)) {
         // Reconcile the latest intent on lwIP, including after link recovery
         // or a failed callback. No queued operation carries a stale address.
-        tcpip_callback_wait(sync_manual, NULL);
+        unsigned session = lab_generation();
+        bool duplicate = false;
+        if (tcpip_callback_wait(sync_manual, &duplicate) == ERR_OK && duplicate) {
+            // A cancellation and new publish may have raced the lwIP callback.
+            esp_openthread_lock_acquire(portMAX_DELAY);
+            if (atomic_load(&published) && session == lab_generation()) {
+                withdraw_manual(esp_openthread_get_instance(), true);
+                puts("Duplicate Ethernet gateway fd5a:33b4:1701:1::1. Manual routing cancelled. "
+                     "Resolve the address conflict and run lab publish again.");
+            }
+            esp_openthread_lock_release();
+        }
         free(item.msg);
         return;
     }
@@ -445,7 +480,7 @@ static void worker_step(struct pending_nd item, unsigned *poll_ms)
     if (!candidate) partition = (struct lab_partition){0};
     bool ready = candidate && lab_partition_ready(&partition, otThreadGetPartitionId(ot),
                                                   has_neighbor(ot), esp_timer_get_time() / 1000);
-    partition.qualified_router = ready && next.up && otThreadGetDeviceRole(ot) == OT_DEVICE_ROLE_ROUTER;
+    partition.qualified_router = false;
     if (!ready) {
         if (otBorderRoutingGetState(ot) != OT_BORDER_ROUTING_STATE_DISABLED) {
             lab_invalidate();
@@ -459,7 +494,8 @@ static void worker_step(struct pending_nd item, unsigned *poll_ms)
         if (otPlatInfraIfStateChanged(ot, index_lan, next.up) != OT_ERROR_NONE) {
             next.up = false;
             current = (struct snapshot){0};
-            partition.qualified_router = false;
+        } else {
+            partition.qualified_router = next.up && otThreadGetDeviceRole(ot) == OT_DEVICE_ROLE_ROUTER;
         }
         if (next.up && msg && item.session == routes.session) {
             otIp6Address src;
