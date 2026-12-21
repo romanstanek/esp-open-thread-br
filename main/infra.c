@@ -28,6 +28,7 @@ static atomic_bool configured;
 static atomic_bool link_lost;
 static atomic_bool published;
 static atomic_bool manual_link_lost;
+static atomic_uint manual_ready_session; // generation + 1 after Ethernet DAD
 struct pending_nd {
     unsigned session;
     struct nd_message *msg;
@@ -275,6 +276,7 @@ static void set_published(bool value)
 
 static void sync_manual(void *arg)
 {
+    unsigned session = lab_generation();
     ip6_addr_t address = {0};
     memcpy(address.addr, ethernet_router, 16);
     // Consume the edge only on lwIP so a failed callback cannot lose it.
@@ -289,6 +291,7 @@ static void sync_manual(void *arg)
         nd_static_address(lan, &manual, NULL);
         want = false;
     }
+    atomic_store(&manual_ready_session, want && ready ? session + 1 : 0);
     if (want && manual.duplicated) {
         // A static duplicate never expires in lwIP. Release our slot so
         // the next explicit publish can start a fresh address check.
@@ -325,6 +328,22 @@ static void withdraw_manual(otInstance *ot, bool remove_route)
     if (withdrawal_pending)
         puts("Manual withdrawal deferred until Thread attaches. Peers may retain old routes.");
     memset(&active, 0, sizeof(active));
+}
+
+bool infra_reverse_on(otInstance *ot)
+{
+    // Never publish implicitly. Recheck identity before granting permission,
+    // including when the dataset callback has not yet been dispatched.
+    unsigned session = lab_generation();
+    if (!atomic_load(&published) || !lab_enabled() ||
+        atomic_load(&manual_ready_session) != session + 1 ||
+        otThreadGetDeviceRole(ot) != OT_DEVICE_ROLE_LEADER ||
+        !same_active_dataset(ot, &active)) {
+        lab_reverse_off();
+        return false;
+    }
+    lab_reverse_arm(session);
+    return lab_reverse_enabled();
 }
 
 // Called with the OpenThread lock held, like infra_thread_changed.

@@ -585,9 +585,11 @@ fd5a:33b4:1701:1::2  ──────  …:1::1 / lwIP ── UART RCP ── 
   lwIP decrements the hop limit and transmits via the selected interface.
   ESP-IDF's source-built OpenThread network interface handles transfer to and
   from OpenThread. The vendor BR option stays disabled.
-- [policy.c](main/policy.c) allows only direct ICMPv6 echo requests from the
+- [policy.c](main/policy.c) by default allows direct ICMPv6 echo requests from the
   designated Ethernet host in manual mode or the selected Ethernet /64
-  in automatic mode to the Thread /64, plus replies in the reverse direction. Transit excludes extension headers, fragments and IPv6 packets
+  in automatic mode to the Thread /64, plus replies in the reverse direction.
+  Manual mode also offers an opt-in [Thread-initiated echo test](#optional-thread-initiated-echo).
+  Transit excludes extension headers, fragments and IPv6 packets
   over 1280 bytes. Local traffic and neighbor discovery stay with lwIP.
   This is a lab filter, with no session tracking.
 - The automatic data path handles one pair of distinct /64s. It does not
@@ -965,7 +967,36 @@ on the router's other interface. Check actual replies at the host.
 observe both counters advance. Record the firmware digest, peer address,
 route output, packet loss and counter deltas. Aim for 5/5 replies. As a
 negative control, stop Thread on the spare peer and confirm replies stop,
-then restart the peer and retest. Remove only the temporary test settings.
+then restart the peer and retest.
+
+### Optional Thread-initiated echo
+
+Use the same isolated manual setup before removing the wired address and
+return route. Wait for the gateway ping to work. On the router, run
+`lab reverse on` after `lab publish`. Check `lab stats` for
+`manual_reverse_echo=1`. On the independent peer, substitute its actual
+address under `fd5a:33b4:1701:2::/64` and run
+
+```text
+ot ping -I <peer-address> fd5a:33b4:1701:1::2 8 5
+```
+
+Check the replies on the peer and compare `reverse_requests` and
+`reverse_replies` in `lab stats` before and after. These cumulative
+counters measure admissions. The original `requests` and `replies`
+still count only the wired-initiated direction. The filter is stateless.
+While enabled, it accepts echo replies from the designated wired host to
+the Thread lab prefix even without a matching request.
+
+Run `lab reverse off` and repeat the peer ping as a negative control.
+Reverse echo starts off, clears on Ethernet disconnect or withdrawal of
+the manual publication, and is unavailable in automatic mode. The
+automatic leader-election queue never handles this experiment. The
+round trip has been tested in a host simulation only.
+
+### Clean up the manual test
+
+Remove only the temporary test settings.
 
 ```bash
 sudo route -n delete -inet6 -net fd5a:33b4:1701:2::/64 "$GW"

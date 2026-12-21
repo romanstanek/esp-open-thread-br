@@ -10,6 +10,226 @@ static void address(uint8_t *out, const char *ip)
     assert(inet_pton(AF_INET6, ip, out) == 1);
 }
 
+static void build_echo(uint8_t out[48], uint8_t type, const char *src, const char *dst)
+{
+    memset(out, 0, 48);
+    out[0] = 0x60;
+    out[5] = 8;
+    out[6] = 58;
+    out[7] = 64;
+    address(out + 8, src);
+    address(out + 24, dst);
+    out[40] = type;
+}
+
+static void check_reverse_packet(enum link from, enum link to, const uint8_t original[48])
+{
+    uint8_t pkt[48];
+    memcpy(pkt, original, sizeof(pkt));
+    for (unsigned ttl = 0; ttl <= 2; ttl++) {
+        pkt[7] = ttl;
+        assert(echo_route(from, pkt, 48) == (ttl == 2 ? to : OTHER));
+    }
+    pkt[5] = 7;
+    assert(echo_route(from, pkt, 48) == OTHER);
+    pkt[4] = 4;
+    pkt[5] = 216;
+    assert(echo_route(from, pkt, 1280) == to);
+    assert(echo_route(from, pkt, 1279) == OTHER);
+    pkt[5]++;
+    assert(echo_route(from, pkt, 1281) == OTHER);
+
+    // Mutate each checked header field, the full wired address, and
+    // the Thread prefix. The Thread interface identifier can vary.
+    for (unsigned i = 0; i < 42; i++) {
+        if ((i >= 1 && i <= 3) || i == 7) continue;
+        if (from == THREAD ? (i >= 16 && i < 24) : (i >= 32 && i < 40)) continue;
+        memcpy(pkt, original, sizeof(pkt));
+        pkt[i] ^= 0xff;
+        assert(echo_route(from, pkt, 48) == OTHER);
+    }
+    memcpy(pkt, original, sizeof(pkt));
+    const uint8_t bad_next[] = {6, 17, 44, 59};
+    for (unsigned i = 0; i < sizeof(bad_next); i++) {
+        pkt[6] = bad_next[i];
+        assert(echo_route(from, pkt, 48) == OTHER);
+    }
+    pkt[6] = 58;
+    const uint8_t bad_types[] = {1, 2, 3, 133, 134, 135, 136};
+    for (unsigned i = 0; i < sizeof(bad_types); i++) {
+        pkt[40] = bad_types[i];
+        assert(echo_route(from, pkt, 48) == OTHER);
+    }
+}
+
+static void test_manual_reverse(void)
+{
+    static const char *const peer = "fd5a:33b4:1701:2:1234:5678:ab00:cdef";
+    static const char *const peer2 = "fd5a:33b4:1701:2::1";
+    static const char *const host = "fd5a:33b4:1701:1::2";
+    uint8_t fwd_req[48], fwd_rep[48], rev_req[48], rev_rep[48], pkt[48];
+
+    build_echo(fwd_req, 128, host, peer);
+    build_echo(fwd_rep, 129, peer, host);
+    build_echo(rev_req, 128, peer, host);
+    build_echo(rev_rep, 129, host, peer);
+
+    // Default off: forward flow works, reverse echo request and reply are denied.
+    assert(!lab_reverse_enabled());
+    assert(echo_route(ETHERNET, fwd_req, 48) == THREAD);
+    assert(echo_route(THREAD, fwd_rep, 48) == ETHERNET);
+    assert(echo_route(THREAD, rev_req, 48) == OTHER);
+    assert(echo_route(ETHERNET, rev_rep, 48) == OTHER);
+
+    // Enable only for the current session.
+    lab_reverse_arm(lab_generation());
+    assert(lab_reverse_enabled());
+
+    // Forward flow remains unchanged while reverse is enabled.
+    assert(echo_route(ETHERNET, fwd_req, 48) == THREAD);
+    assert(echo_route(THREAD, fwd_rep, 48) == ETHERNET);
+
+    // Reverse echo request (Thread lab /64 -> manual Ethernet ::2) and reply inverse.
+    assert(echo_route(THREAD, rev_req, 48) == ETHERNET);
+    assert(echo_route(THREAD, rev_req, 60) == ETHERNET); // padding
+    assert(echo_route(ETHERNET, rev_req, 48) == OTHER);
+    assert(echo_route(OTHER, rev_req, 48) == OTHER);
+    assert(echo_route(THREAD, rev_req, 47) == OTHER);
+
+    assert(echo_route(ETHERNET, rev_rep, 48) == THREAD);
+    assert(echo_route(ETHERNET, rev_rep, 60) == THREAD); // padding
+    assert(echo_route(THREAD, rev_rep, 48) == OTHER);
+    assert(echo_route(OTHER, rev_rep, 48) == OTHER);
+    assert(echo_route(ETHERNET, rev_rep, 47) == OTHER);
+
+    // Any IID in the Thread lab /64 is permitted.
+    build_echo(pkt, 128, peer2, host);
+    assert(echo_route(THREAD, pkt, 48) == ETHERNET);
+    build_echo(pkt, 129, host, peer2);
+    assert(echo_route(ETHERNET, pkt, 48) == THREAD);
+
+    check_reverse_packet(THREAD, ETHERNET, rev_req);
+    check_reverse_packet(ETHERNET, THREAD, rev_rep);
+
+    // Only manual Ethernet ::2 is allowed; router ::1, other LAN hosts, foreign,
+    // link-local, multicast and same-link addresses are denied.
+    static const char *const bad_eth[] = {
+        "fd5a:33b4:1701:1::1",
+        "fd5a:33b4:1701:1::3",
+        "fd5a:33b4:1701:1::",
+        "fd5a:33b4:1701:2::2",
+        "fd00:55::2",
+        "2001:db8::2",
+        "fe80::2",
+        "ff02::1",
+    };
+    for (unsigned i = 0; i < sizeof(bad_eth) / sizeof(bad_eth[0]); i++) {
+        build_echo(pkt, 128, peer, bad_eth[i]);
+        assert(echo_route(THREAD, pkt, 48) == OTHER);
+        build_echo(pkt, 129, bad_eth[i], peer);
+        assert(echo_route(ETHERNET, pkt, 48) == OTHER);
+    }
+
+    // Foreign, LAN, link-local and multicast Thread addresses are denied.
+    static const char *const bad_thread[] = {
+        "fd5a:33b4:1701:3::1",
+        "fd5a:33b4:1701:1::2",
+        "fd5a:33b4:1701:1::1",
+        "fd00:42::1234",
+        "2001:db8::1",
+        "fe80::1",
+        "ff02::1",
+    };
+    for (unsigned i = 0; i < sizeof(bad_thread) / sizeof(bad_thread[0]); i++) {
+        build_echo(pkt, 128, bad_thread[i], host);
+        assert(echo_route(THREAD, pkt, 48) == OTHER);
+        build_echo(pkt, 129, host, bad_thread[i]);
+        assert(echo_route(ETHERNET, pkt, 48) == OTHER);
+    }
+
+    // Explicit disable restores default denial while preserving forward flow.
+    lab_reverse_off();
+    assert(!lab_reverse_enabled());
+    assert(echo_route(THREAD, rev_req, 48) == OTHER);
+    assert(echo_route(ETHERNET, rev_rep, 48) == OTHER);
+    assert(echo_route(ETHERNET, fwd_req, 48) == THREAD);
+    assert(echo_route(THREAD, fwd_rep, 48) == ETHERNET);
+
+    // Policy invalidation and Ethernet link loss both clear volatile reverse opt-in.
+    lab_reverse_arm(lab_generation());
+    assert(lab_reverse_enabled());
+    lab_invalidate();
+    assert(!lab_reverse_enabled());
+    assert(echo_route(THREAD, rev_req, 48) == OTHER);
+    assert(echo_route(ETHERNET, rev_rep, 48) == OTHER);
+
+    lab_reverse_arm(lab_generation());
+    assert(lab_reverse_enabled());
+    lab_link_down();
+    assert(!lab_reverse_enabled());
+    assert(echo_route(THREAD, rev_req, 48) == OTHER);
+    assert(echo_route(ETHERNET, rev_rep, 48) == OTHER);
+
+    // Leave reverse enabled to verify lab_begin_auto() clears it.
+    lab_reverse_arm(lab_generation());
+    assert(lab_reverse_enabled());
+    puts("PASS  manual-only reverse echo opt-in, validation and resets");
+}
+
+static void test_auto_denies_reverse(void)
+{
+    uint8_t lan[16], mesh[16], pkt[48];
+
+    // Automatic mode stays disabled for reverse even if lab_reverse_arm(lab_generation()) is called.
+    assert(!lab_reverse_enabled());
+    lab_reverse_arm(lab_generation());
+    assert(!lab_reverse_enabled());
+
+    address(lan, "fd00:55::abcd");
+    address(mesh, "fd00:42::1234");
+    lab_auto_routes(lab_generation(), lan, mesh);
+
+    // Forward automatic flow remains permitted.
+    build_echo(pkt, 128, "fd00:55::abcd", "fd00:42::1234");
+    assert(echo_route(ETHERNET, pkt, 48) == THREAD);
+    build_echo(pkt, 129, "fd00:42::1234", "fd00:55::abcd");
+    assert(echo_route(THREAD, pkt, 48) == ETHERNET);
+
+    // Reverse automatic echo request and reply are denied.
+    build_echo(pkt, 128, "fd00:42::1234", "fd00:55::abcd");
+    assert(echo_route(THREAD, pkt, 48) == OTHER);
+    build_echo(pkt, 129, "fd00:55::abcd", "fd00:42::1234");
+    assert(echo_route(ETHERNET, pkt, 48) == OTHER);
+    build_echo(pkt, 128, "fd00:42::1234", "fd00:55::2");
+    assert(echo_route(THREAD, pkt, 48) == OTHER);
+    build_echo(pkt, 129, "fd00:55::2", "fd00:42::1234");
+    assert(echo_route(ETHERNET, pkt, 48) == OTHER);
+
+    // Manual lab prefixes are also denied for reverse in automatic mode, even
+    // if automatic routes happen to install the same /64 prefixes.
+    build_echo(pkt, 128, "fd5a:33b4:1701:2::1", "fd5a:33b4:1701:1::2");
+    assert(echo_route(THREAD, pkt, 48) == OTHER);
+    build_echo(pkt, 129, "fd5a:33b4:1701:1::2", "fd5a:33b4:1701:2::1");
+    assert(echo_route(ETHERNET, pkt, 48) == OTHER);
+
+    address(lan, "fd5a:33b4:1701:1::2");
+    address(mesh, "fd5a:33b4:1701:2::1");
+    lab_auto_routes(lab_generation(), lan, mesh);
+    lab_reverse_arm(lab_generation());
+    assert(!lab_reverse_enabled());
+    build_echo(pkt, 128, "fd5a:33b4:1701:1::2", "fd5a:33b4:1701:2::1");
+    assert(echo_route(ETHERNET, pkt, 48) == THREAD);
+    build_echo(pkt, 129, "fd5a:33b4:1701:2::1", "fd5a:33b4:1701:1::2");
+    assert(echo_route(THREAD, pkt, 48) == ETHERNET);
+    build_echo(pkt, 128, "fd5a:33b4:1701:2::1", "fd5a:33b4:1701:1::2");
+    assert(echo_route(THREAD, pkt, 48) == OTHER);
+    build_echo(pkt, 129, "fd5a:33b4:1701:1::2", "fd5a:33b4:1701:2::1");
+    assert(echo_route(ETHERNET, pkt, 48) == OTHER);
+
+    lab_auto_routes(lab_generation(), NULL, NULL);
+    puts("PASS  automatic mode denies reverse echo even if requested");
+}
+
 int main(void)
 {
     assert(lab_role_allowed(OT_DEVICE_ROLE_LEADER, false));
@@ -259,9 +479,11 @@ int main(void)
     address(p + 24, "ff02::1");
     assert(lab_route(p + 24) == OTHER);
     assert(echo_route(THREAD, p, 48) == OTHER);
+    test_manual_reverse();
     address(p + 8, "fd00:42::1234");
     address(p + 24, "fd00:55::abcd");
     lab_begin_auto();
+    assert(!lab_reverse_enabled());
     lab_auto_routes(lab_generation(), p + 24, p + 8);
     assert(echo_route(THREAD, p, 48) == ETHERNET);
     assert(lab_route(ethernet_router) == OTHER);
@@ -269,6 +491,7 @@ int main(void)
     assert(echo_route(THREAD, p, 48) == OTHER);
     lab_auto_routes(lab_generation(), NULL, NULL);
     assert(lab_route(p + 24) == OTHER);
+    test_auto_denies_reverse();
     puts("PASS  automatic prefix replacement, overlap and withdrawal");
     puts("PASS  lab prefixes, echo directions, malformed and out-of-scope traffic");
 }

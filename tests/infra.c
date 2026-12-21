@@ -20,7 +20,7 @@ static otBorderRoutingState state = OT_BORDER_ROUTING_STATE_UNINITIALIZED;
 static bool fail_apply, invalidate_on_apply, defer_transmit;
 static struct nd_message *delayed_tx;
 static bool foreign, fail_enable, fail_state, fail_callback, fail_address;
-static bool fail_register, fail_manual_add;
+static bool fail_register, fail_manual_add, disconnect_on_read;
 static unsigned manual_adds, manual_removes;
 static bool assigned, cancel_during_add, duplicate_gateway, replace_after_duplicate;
 
@@ -91,6 +91,10 @@ const otExtendedPanId *otThreadGetExtendedPanId(otInstance *ot) { return &xpan; 
 uint32_t otThreadGetPartitionId(otInstance *ot) { return id; }
 otError otDatasetGetActiveTlvs(otInstance *ot, otOperationalDatasetTlvs *out)
 {
+    if (disconnect_on_read) {
+        disconnect_on_read = false;
+        infra_disconnect();
+    }
     *out = dataset;
     return OT_ERROR_NONE;
 }
@@ -197,6 +201,7 @@ static unsigned step(int64_t ms)
 }
 static void manual_tests(void)
 {
+    assert(!infra_reverse_on(NULL));
     infra_disconnect(); // no worker or queue yet
     fail_queue_create = true;
     assert(infra_publish(NULL) == OT_ERROR_NO_BUFS && !rx && !enabled);
@@ -208,6 +213,7 @@ static void manual_tests(void)
     assert(infra_publish(NULL) == OT_ERROR_NONE);
     infra_thread_changed(OT_CHANGED_ACTIVE_DATASET, NULL);
     assert(enabled && mesh_added && route_added && registrations == 1);
+    assert(!infra_reverse_on(NULL));
     step(0);
     assert(assigned);
     unsigned generation = lab_generation();
@@ -215,8 +221,20 @@ static void manual_tests(void)
     assert(assigned && enabled && registrations == 1 && !rx->count);
     assert(lab_generation() == generation);
 
-    // A short flap is invisible to polling. Preserve it across a failed callback.
-    infra_disconnect();
+    assert(infra_reverse_on(NULL) && lab_reverse_enabled());
+    dataset.mTlvs[0]++;
+    assert(!infra_reverse_on(NULL) && !lab_reverse_enabled());
+    dataset.mTlvs[0]--;
+    assert(infra_reverse_on(NULL));
+    lab_reverse_off();
+    assert(!lab_reverse_enabled());
+    assert(infra_reverse_on(NULL));
+    // Disconnect between authorization and the final grant, then fail a
+    // reconciliation callback. A stale grant must not survive either.
+    disconnect_on_read = true;
+    assert(!infra_reverse_on(NULL));
+    assert(!infra_reverse_on(NULL));
+    assert(!lab_reverse_enabled());
     assert(rx->count == 1 && manual_link_lost);
     fail_callback = true;
     step(10);
@@ -224,6 +242,7 @@ static void manual_tests(void)
     fail_callback = false;
     step(20);
     assert(!manual_link_lost && assigned && manual_adds == 2 && manual_removes == 1);
+    assert(!lab_reverse_enabled());
 
     net.flags &= ~NETIF_FLAG_LINK_UP;
     infra_disconnect();
@@ -237,8 +256,10 @@ static void manual_tests(void)
     fail_manual_add = false;
     step(60);
     assert(assigned && manual_adds == 3 && registrations == 1);
+    assert(infra_reverse_on(NULL));
     role = OT_DEVICE_ROLE_ROUTER;
     infra_thread_changed(OT_CHANGED_THREAD_ROLE, NULL);
+    assert(!lab_reverse_enabled());
     assert(!enabled && !mesh_added && !route_added && registrations == 2);
     fail_callback = true;
     step(0);

@@ -107,11 +107,28 @@ static int lab_command(int argc, char **argv)
             return 0;
         }
     }
+    if (argc == 3 && !strcmp(argv[1], "reverse") && !strcmp(argv[2], "off")) {
+        lab_reverse_off();
+        puts("manual_reverse_echo=0");
+        return 0;
+    }
     if (atomic_load(&mode) >= WAITING &&
         !(argc == 2 && (!strcmp(argv[1], "status") || !strcmp(argv[1], "stats")))) {
         puts(atomic_load(&mode) == STOP_FAILED ? "Ethernet stop failed. Reboot before retrying routing." :
              "Boot restore pending. Retry lab stop between connection attempts.");
         return 1;
+    }
+    if (argc == 3 && !strcmp(argv[1], "reverse") && mode == MANUAL &&
+        !strcmp(argv[2], "on")) {
+        if (!esp_openthread_lock_acquire(pdMS_TO_TICKS(2000))) {
+            puts("OpenThread busy. Retry lab reverse on.");
+            return 1;
+        }
+        bool ok = infra_reverse_on(esp_openthread_get_instance());
+        esp_openthread_lock_release();
+        if (!ok) puts("Reverse echo requires lab publish and a ready Ethernet gateway.");
+        printf("manual_reverse_echo=%d\n", lab_reverse_enabled());
+        return ok ? 0 : 1;
     }
     if (argc == 2 && strcmp(argv[1], "auto") == 0 && mode != MANUAL) {
         otError err = infra_start(start_ethernet);
@@ -154,7 +171,7 @@ static int lab_command(int argc, char **argv)
                CONFIG_IDF_TARGET, CONFIG_LAB_RCP_UART, CONFIG_LAB_RCP_RX,
                CONFIG_LAB_RCP_TX, CONFIG_LAB_RCP_BAUD, otThreadDeviceRoleToString(role), channel, radio);
     } else if (argc != 2 || strcmp(argv[1], "stats") != 0) {
-        puts("Usage: lab publish | auto | stop | stats | status | health | boot" OTA_HELP ". Reboot to switch modes.");
+        puts("Usage: lab publish | reverse on/off | auto | stop | stats | status | health | boot" OTA_HELP ". Reboot to switch modes.");
         return 1;
     }
     if (mode == AUTO) infra_status();
@@ -237,7 +254,7 @@ void app_main(void)
     ESP_ERROR_CHECK(err == OT_ERROR_NONE ? ESP_OK : ESP_FAIL);
     restore_bind(drivers[0], ethernet);
 
-    const esp_console_cmd_t cmd = { .command = "lab", .help = "publish | auto | stop | stats | status | health | boot" OTA_HELP, .func = lab_command };
+    const esp_console_cmd_t cmd = { .command = "lab", .help = "publish | reverse on/off | auto | stop | stats | status | health | boot" OTA_HELP, .func = lab_command };
     ESP_ERROR_CHECK(esp_console_cmd_register(&cmd));
     if (boot_join()) {
         atomic_store(&mode, WAITING);

@@ -9,9 +9,27 @@ static const uint8_t ethernet_host[16] = { LAB_PREFIX, 1, [15] = 2 };
 const uint8_t thread_prefix[8] = { LAB_PREFIX, 2 };
 
 static int automatic, have_routes;
-// Only these counters are shared with the Ethernet event and OT tasks.
+// Shared by the Ethernet event, console, OT and TCP/IP tasks.
 static atomic_uint generation, link_epoch;
 static unsigned installed_generation;
+// Zero is always off, including at generation wrap.
+static atomic_uint reverse_session;
+
+void lab_reverse_arm(unsigned session)
+{
+    atomic_store(&reverse_session, automatic ? 0 : session + 1);
+}
+
+void lab_reverse_off(void)
+{
+    atomic_store(&reverse_session, 0);
+}
+
+int lab_reverse_enabled(void)
+{
+    unsigned tag = atomic_load(&reverse_session);
+    return tag && tag == lab_generation() + 1;
+}
 
 unsigned lab_generation(void)
 {
@@ -20,6 +38,7 @@ unsigned lab_generation(void)
 
 unsigned lab_invalidate(void)
 {
+    lab_reverse_off();
     return atomic_fetch_add(&generation, 1) + 1;
 }
 
@@ -43,6 +62,7 @@ void lab_link_down(void)
 
 void lab_begin_auto(void)
 {
+    lab_reverse_off();
     automatic = 1;
     have_routes = 0;
 }
@@ -83,10 +103,11 @@ enum link echo_route(enum link ingress, const uint8_t h[48], size_t total)
     size_t length = 40u + ((unsigned)h[4] << 8) + h[5];
     if (length < 48 || length > total || length > 1280) return OTHER;
 
-    if (ingress == ETHERNET && h[40] == 128 &&
+    int reverse = !automatic && lab_reverse_enabled();
+    if (ingress == ETHERNET && (h[40] == 128 || (reverse && h[40] == 129)) &&
         allowed_host(h + 8) && lab_route(h + 24) == THREAD)
         return THREAD;
-    if (ingress == THREAD && h[40] == 129 &&
+    if (ingress == THREAD && (h[40] == 129 || (reverse && h[40] == 128)) &&
         lab_route(h + 8) == THREAD && allowed_host(h + 24))
         return ETHERNET;
     return OTHER;

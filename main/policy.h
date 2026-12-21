@@ -6,6 +6,11 @@ enum link { OTHER, ETHERNET, THREAD };
 extern const uint8_t ethernet_router[16];
 extern const uint8_t thread_prefix[8];
 
+// Volatile opt-in for the fixed manual lab only.
+void lab_reverse_arm(unsigned session);
+void lab_reverse_off(void);
+int lab_reverse_enabled(void);
+
 // Once, while forwarding and the automatic worker are both disabled.
 void lab_begin_auto(void);
 // Queued withdrawals survive role changes, never Ethernet disconnects.

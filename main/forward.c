@@ -16,7 +16,7 @@
 
 static struct netif *lan, *mesh;
 static atomic_bool enabled;
-static atomic_uint requests, replies, denied;
+static atomic_uint requests, replies, denied, reverse_requests, reverse_replies;
 
 // Short ingress FIFO for a promoted router with no Thread neighbor yet.
 // Copy only validated requests, never pin Ethernet RX buffers. The OT
@@ -123,6 +123,7 @@ void lab_enable(void)
 void lab_disable(void)
 {
     atomic_store(&enabled, false);
+    lab_reverse_off();
 }
 
 static bool ready(const struct netif *n)
@@ -135,6 +136,8 @@ void lab_stats(void)
     printf("lab enabled=%u requests=%u replies=%u denied=%u\n",
            (unsigned)atomic_load(&enabled), atomic_load(&requests),
            atomic_load(&replies), atomic_load(&denied));
+    printf("manual_reverse_echo=%d reverse_requests=%u reverse_replies=%u\n",
+           lab_reverse_enabled(), atomic_load(&reverse_requests), atomic_load(&reverse_replies));
     struct lab_hold_stats h = lab_hold_stats();
     printf("election promotions=%u enqueued=%u reinjected=%u expired=%u cancelled=%u "
            "full=%u no_memory=%u max_wait_ms=%u\n", lab_hold_token(), h.enqueued, h.reinjected,
@@ -190,9 +193,12 @@ int lwip_hook_ip6_input(struct pbuf *p, struct netif *in)
     // lwIP can deliver an ingress packet to another local interface. A
     // reply from this router would give the bench operator a false pass.
     if (local_destination(out, header + 24)) goto drop;
+    // A reverse experiment must originate at a peer, never a router address.
+    bool reverse = (from == THREAD && header[40] == 128) || (from == ETHERNET && header[40] == 129);
+    if (reverse && local_destination(in, header + 8)) goto drop;
 
     unsigned token = lab_hold_token();
-    if (to == THREAD && token != handled) {
+    if (to == THREAD && header[40] == 128 && token != handled) {
         uint32_t now = sys_now();
         prune_hold(token, now);
         if (!queued) {
@@ -216,7 +222,12 @@ int lwip_hook_ip6_input(struct pbuf *p, struct netif *in)
         return 1;
     }
 
-    atomic_fetch_add(to == THREAD ? &requests : &replies, 1);
+    if (reverse) {
+        if (session != lab_generation() || !lab_reverse_enabled()) goto drop;
+        atomic_fetch_add(header[40] == 128 ? &reverse_requests : &reverse_replies, 1);
+    } else {
+        atomic_fetch_add(to == THREAD ? &requests : &replies, 1);
+    }
     // lwIP owns the packet, decrements hop limit and calls output_ip6.
     return 0;
 drop:

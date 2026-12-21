@@ -48,7 +48,7 @@ static err_t setup(struct netif *n)
     return ERR_OK;
 }
 
-static void inject(struct netif *in, unsigned ttl, struct netif *expected)
+static void inject_echo(struct netif *in, unsigned ttl, struct netif *expected, uint8_t type)
 {
     ip6_addr_t host, peer;
     assert(ip6addr_aton(host_text, &host));
@@ -56,7 +56,7 @@ static void inject(struct netif *in, unsigned ttl, struct netif *expected)
     ip6_addr_t *src = in == &eth ? &host : &peer;
     ip6_addr_t *dst = in == &eth ? &peer : &host;
     uint8_t packet[56] = { 0x60, 0, 0, 0, 0, 16, 58, ttl,
-                            [40] = in == &eth ? 128 : 129, [45] = 5, [47] = 1 };
+                            [40] = type, [45] = 5, [47] = 1 };
     memcpy(packet + 8, src->addr, 16);
     memcpy(packet + 24, dst->addr, 16);
     memcpy(packet + 48, "lab-ping", 8);
@@ -75,6 +75,11 @@ static void inject(struct netif *in, unsigned ttl, struct netif *expected)
         packet[7]--;
         assert(!memcmp(packet, wire, sizeof(wire)));
     }
+}
+
+static void inject(struct netif *in, unsigned ttl, struct netif *expected)
+{
+    inject_echo(in, ttl, expected, in == &eth ? 128 : 129);
 }
 
 static err_t capture_mtu(struct netif *out, struct pbuf *p, const ip6_addr_t *dst)
@@ -124,13 +129,15 @@ static void feed_capture(struct netif *in, struct netif *expected)
 
 // Temporarily present a separate peer endpoint to lwIP for local ICMP
 // processing. Never assign the target address to either router interface.
-static void round_trip(void)
+static void round_trip(bool reverse)
 {
-    inject(&eth, 64, &ot);
+    struct netif *from = reverse ? &ot : &eth;
+    struct netif *to = reverse ? &eth : &ot;
+    inject_echo(from, 64, to, 128);
     struct netif peer = {0};
     ip6_addr_t peer_ip, host_ip;
-    assert(ip6addr_aton(peer_text, &peer_ip));
-    assert(ip6addr_aton(host_text, &host_ip));
+    assert(ip6addr_aton(reverse ? host_text : peer_text, &peer_ip));
+    assert(ip6addr_aton(reverse ? peer_text : host_text, &host_ip));
     assert(netif_add_noaddr(&peer, NULL, setup, ip6_input) == &peer);
     ip6_addr_t ll;
     assert(ip6addr_aton("fe80::c", &ll));
@@ -146,7 +153,7 @@ static void round_trip(void)
 
     assert(wire[40] == 129);
     unsigned ttl = wire[7];
-    feed_capture(&ot, &eth);
+    feed_capture(to, from);
     assert(wire[7] == ttl - 1 && wire[40] == 129);
     assert(!memcmp(wire + 8, peer_ip.addr, 16));
     assert(!memcmp(wire + 24, host_ip.addr, 16));
@@ -155,7 +162,8 @@ static void round_trip(void)
     assert(echo && pbuf_take(echo, wire + 40, 16) == ERR_OK);
     assert(ip6_chksum_pseudo(echo, 58, 16, &peer_ip, &host_ip) == 0);
     pbuf_free(echo);
-    puts("PASS  simulated peer returned a valid echo reply to the Ethernet host");
+    puts(reverse ? "PASS  simulated wired host returned a valid echo reply to the Thread peer" :
+                   "PASS  simulated peer returned a valid echo reply to the Ethernet host");
 }
 
 static void test_nd(void)
@@ -765,8 +773,21 @@ int main(void)
     inject(&eth, 64, NULL);
     netif_ip6_addr_set_state(&ot, 1, IP6_ADDR_INVALID);
     inject(&eth, 64, &ot);
-    round_trip();
+    round_trip(false);
+    inject_echo(&ot, 64, NULL, 128);
+    inject_echo(&eth, 64, NULL, 129);
+    lab_reverse_arm(lab_generation());
+    round_trip(true);
+    inject_echo(&ot, 1, NULL, 128);
+    netif_ip6_addr_set_state(&ot, 1, IP6_ADDR_PREFERRED);
+    inject_echo(&ot, 64, NULL, 128); // spoofed router source
+    inject_echo(&eth, 64, NULL, 129); // router-owned target
+    netif_ip6_addr_set_state(&ot, 1, IP6_ADDR_INVALID);
+    lab_reverse_off();
+    inject_echo(&eth, 64, NULL, 129);
+    lab_reverse_arm(lab_generation());
     lab_disable();
+    assert(!lab_reverse_enabled());
     assert(!lwip_hook_ip6_route(NULL, &peer_addr));
     inject(&eth, 64, NULL);
     test_nd();
@@ -781,7 +802,7 @@ int main(void)
     assert(ip6addr_aton(host_text, &host_addr));
     assert(ip6addr_aton(peer_text, &peer_addr));
     lab_auto_routes(lab_generation(), (const uint8_t *)host_addr.addr, (const uint8_t *)peer_addr.addr);
-    round_trip();
+    round_trip(false);
     test_mtu();
     lab_stats(); // baseline for the offline election counter parser
     test_promotion_fifo();
@@ -797,7 +818,7 @@ int main(void)
     inject(&eth, 64, NULL);
     inject(&ot, 64, NULL);
     lab_auto_routes(lab_generation(), (const uint8_t *)host_addr.addr, (const uint8_t *)peer_addr.addr);
-    round_trip();
+    round_trip(false);
     ip6_addr_t replacement;
     assert(ip6addr_aton("fd42:23::cafe", &replacement));
     lab_auto_routes(lab_generation(), (const uint8_t *)host_addr.addr, (const uint8_t *)replacement.addr);

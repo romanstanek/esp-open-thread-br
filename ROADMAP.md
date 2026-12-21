@@ -108,8 +108,11 @@ neighbors and independent automatic prefixes over
 the full deprecation period.
 A host retaining an old Ethernet source address can still lose reachability.
 
-Today's filter passes Ethernet-initiated echoes and the matching direction
-of replies. Before expanding to application traffic, verify Thread-initiated
+The default filter passes Ethernet-initiated echoes and the matching
+direction of replies. An [opt-in manual test](README.md#optional-thread-initiated-echo)
+also passes Thread-initiated echo to one wired host in lwIP simulation.
+Automatic mode remains wired-initiated only. Before expanding to
+application traffic, verify Thread-initiated
 flows, expired hop limits, Packet Too Big signaling and link-local isolation
 on the wire. Keep the restricted experiment available during development.
 

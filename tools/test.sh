@@ -30,6 +30,7 @@ cc -std=gnu11 "${includes[@]}" build-host/{forward,nd,policy,transit}.c.o "$lwip
     "$core"/{init,def,ip,inet_chksum,mem,memp,netif,pbuf,stats}.c \
     "$core"/ipv6/{ip6,ip6_addr,nd6,icmp6,mld6}.c -o build-host/transit
 build-host/transit | tee build-host/transit.log
+grep -Fxq 'manual_reverse_echo=0 reverse_requests=1 reverse_replies=1' build-host/transit.log
 # Validate the parser against the actual firmware format and a drained FIFO.
 python3 tools/election-delta.py build-host/transit.log | tee build-host/election.log
 grep -Fq 'balanced with enqueued +' build-host/election.log
