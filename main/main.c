@@ -1,6 +1,7 @@
 #include <stdio.h>
 #include <stdatomic.h>
 #include "boot.h"
+#include "health.h"
 #include "lwip/tcpip.h"
 #include <string.h>
 
@@ -121,6 +122,7 @@ static void restore_routing(void *arg)
 
 static int lab_command(int argc, char **argv)
 {
+    if (argc == 2 && !strcmp(argv[1], "health")) return lab_health();
     if (argc >= 2 && !strcmp(argv[1], "boot"))
         return boot_command(argc, argv, atomic_load(&mode) == AUTO);
     if (argc == 2 && !strcmp(argv[1], "stop")) {
@@ -169,7 +171,7 @@ static int lab_command(int argc, char **argv)
                CONFIG_IDF_TARGET, CONFIG_LAB_RCP_UART, CONFIG_LAB_RCP_RX,
                CONFIG_LAB_RCP_TX, CONFIG_LAB_RCP_BAUD, otThreadDeviceRoleToString(role), channel, radio);
     } else if (argc != 2 || strcmp(argv[1], "stats") != 0) {
-        puts("Usage: lab publish | auto | stop | stats | status | boot. Reboot to switch modes.");
+        puts("Usage: lab publish | auto | stop | stats | status | health | boot. Reboot to switch modes.");
         return 1;
     }
     if (mode == AUTO) infra_status();
@@ -238,7 +240,7 @@ void app_main(void)
     ESP_ERROR_CHECK(err == OT_ERROR_NONE ? ESP_OK : ESP_FAIL);
     driver = drivers[0];
 
-    const esp_console_cmd_t cmd = { .command = "lab", .help = "publish | auto | stop | stats | status | boot", .func = lab_command };
+    const esp_console_cmd_t cmd = { .command = "lab", .help = "publish | auto | stop | stats | status | health | boot", .func = lab_command };
     ESP_ERROR_CHECK(esp_console_cmd_register(&cmd));
     if (boot_join()) {
         atomic_store(&mode, WAITING);
