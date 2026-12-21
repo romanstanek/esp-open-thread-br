@@ -1,4 +1,5 @@
 #include "trial.h"
+#include <stdint.h>
 #include <stdio.h>
 #include "esp_app_desc.h"
 #include "esp_log.h"
@@ -15,15 +16,22 @@
 #include "esp_timer.h"
 
 enum { TRIAL_DEADLINE_S = 120 };
+#define TRIAL_DEADLINE_US ((int64_t)TRIAL_DEADLINE_S * 1000000)
 
 // NONE: not pending (or not begun). PENDING: deadline armed or no fallback.
 // BUSY: trial_finish owns the decision, the deadline callback backs off.
 enum { NONE, PENDING, BUSY, VALID, FAILED, EXPIRED };
 static const char *const names[] = {"none", "pending", "busy", "valid", "failed", "expired"};
+_Static_assert(sizeof(names) / sizeof(names[0]) == EXPIRED + 1, "trial state names mismatch");
 static atomic_int state;
 static esp_timer_handle_t timer;
-static int64_t deadline_us;
+static int64_t start_us;
 static bool fallback;
+
+static bool deadline_passed(int64_t now)
+{
+    return now < start_us || (uint64_t)now - (uint64_t)start_us >= (uint64_t)TRIAL_DEADLINE_US;
+}
 
 static void expired(void *arg)
 {
@@ -34,9 +42,31 @@ static void expired(void *arg)
     esp_restart();
 }
 
-static const char *image_state(esp_ota_img_states_t *s)
+static void rollback(const char *reason)
 {
-    if (esp_ota_get_state_partition(esp_ota_get_running_partition(), s) != ESP_OK) {
+    if (!esp_ota_check_rollback_is_possible()) {
+        ESP_LOGE(TAG, "%s, no fallback slot: staying up, data untouched", reason);
+        return;
+    }
+    ESP_LOGE(TAG, "%s, rolling back", reason);
+    esp_err_t err = esp_ota_mark_app_invalid_rollback_and_reboot();
+    // IDF verifies the alternative again immediately before invalidation.
+    if (err == ESP_ERR_OTA_ROLLBACK_FAILED) {
+        ESP_LOGE(TAG, "Fallback unavailable, leaving image unconfirmed");
+        return;
+    }
+    // A failed metadata write may also have changed fallback availability.
+    if (esp_ota_check_rollback_is_possible()) {
+        ESP_LOGE(TAG, "Mark invalid failed (%s), restarting", esp_err_to_name(err));
+        esp_restart();
+    } else {
+        ESP_LOGE(TAG, "Mark invalid failed (%s), no fallback slot: staying up", esp_err_to_name(err));
+    }
+}
+
+static const char *image_state(const esp_partition_t *run, esp_ota_img_states_t *s)
+{
+    if (!run || esp_ota_get_state_partition(run, s) != ESP_OK) {
         *s = ESP_OTA_IMG_UNDEFINED;
         return "untracked";
     }
@@ -56,24 +86,35 @@ void trial_begin(void)
     if (atomic_flag_test_and_set(&once)) return;
     const esp_partition_t *run = esp_ota_get_running_partition();
     esp_ota_img_states_t s;
-    const char *name = image_state(&s);
-    ESP_LOGI(TAG, "slot=%s version=%s ota_state=%s", run ? run->label : "?",
-             esp_app_get_description()->version, name);
+    const char *name = image_state(run, &s);
+    const esp_app_desc_t *app = esp_app_get_description();
+    ESP_LOGI(TAG, "slot=%.*s version=%.*s ota_state=%s",
+             (int)sizeof(run->label), run ? run->label : "?",
+             (int)sizeof(app->version), app ? app->version : "?", name);
     if (s != ESP_OTA_IMG_PENDING_VERIFY) return;
     fallback = esp_ota_check_rollback_is_possible();
     if (!fallback) {
-        // A restart could only reboot into this same image. Stay up for diagnostics.
+        // A restart could abort the only bootable image. Stay up for diagnostics.
         ESP_LOGW(TAG, "Pending image has no fallback slot, deadline not armed");
         atomic_store(&state, PENDING);
         return;
     }
     const esp_timer_create_args_t args = {.callback = expired, .name = "ota_trial"};
-    deadline_us = esp_timer_get_time() + (int64_t)TRIAL_DEADLINE_S * 1000000;
-    atomic_store(&state, PENDING);
-    if (esp_timer_create(&args, &timer) != ESP_OK ||
-        esp_timer_start_once(timer, (uint64_t)TRIAL_DEADLINE_S * 1000000) != ESP_OK) {
+    esp_timer_handle_t handle = NULL;
+    if (esp_timer_create(&args, &handle) != ESP_OK || !handle) {
         ESP_LOGE(TAG, "Cannot enforce the trial deadline");
-        trial_finish(false);
+        atomic_store(&state, FAILED);
+        rollback("Deadline timer failed");
+        return;
+    }
+    timer = handle;
+    start_us = esp_timer_get_time();
+    atomic_store(&state, PENDING);
+    if (esp_timer_start_once(timer, (uint64_t)TRIAL_DEADLINE_US) != ESP_OK) {
+        ESP_LOGE(TAG, "Cannot enforce the trial deadline");
+        int expect = PENDING;
+        if (atomic_compare_exchange_strong(&state, &expect, FAILED))
+            rollback("Deadline timer failed");
     } else
         ESP_LOGW(TAG, "Trial started, confirm within %ds", TRIAL_DEADLINE_S);
 }
@@ -84,9 +125,15 @@ void trial_finish(bool healthy)
     if (!atomic_compare_exchange_strong(&state, &expect, BUSY)) return;
     if (timer) esp_timer_stop(timer);
     // The timer task may be delayed even after the deadline has passed.
-    if (fallback && esp_timer_get_time() >= deadline_us) {
+    if (fallback && deadline_passed(esp_timer_get_time())) {
         atomic_store(&state, EXPIRED);
-        esp_restart();
+        if (esp_ota_check_rollback_is_possible()) {
+            ESP_LOGE(TAG, "Unconfirmed after %ds, restarting so the bootloader aborts this image",
+                     TRIAL_DEADLINE_S);
+            esp_restart();
+        } else {
+            ESP_LOGE(TAG, "Deadline passed, no fallback slot: staying up, data untouched");
+        }
         return;
     }
     if (healthy) {
@@ -99,40 +146,47 @@ void trial_finish(bool healthy)
         // A write error leaves the on-flash state uncertain. Let the
         // bootloader re-read it rather than attempting a second write.
         atomic_store(&state, FAILED);
-        ESP_LOGE(TAG, "Confirm failed (%s)", esp_err_to_name(err));
-        if (fallback) esp_restart();
+        if (fallback && esp_ota_check_rollback_is_possible()) {
+            ESP_LOGE(TAG, "Confirm failed (%s), restarting", esp_err_to_name(err));
+            esp_restart();
+        } else {
+            ESP_LOGE(TAG, "Confirm failed (%s), no fallback slot: staying up", esp_err_to_name(err));
+        }
         return;
     }
     atomic_store(&state, FAILED);
-    if (!esp_ota_check_rollback_is_possible()) {
-        ESP_LOGE(TAG, "Health check failed, no fallback slot: staying up, data untouched");
-        return;
-    }
-    ESP_LOGE(TAG, "Health check failed, rolling back");
-    esp_err_t err = esp_ota_mark_app_invalid_rollback_and_reboot();
-    // IDF verifies the alternative again immediately before invalidation.
-    if (err == ESP_ERR_OTA_ROLLBACK_FAILED) {
-        ESP_LOGE(TAG, "Fallback unavailable, leaving image unconfirmed");
-        return;
-    }
-    ESP_LOGE(TAG, "Mark invalid failed (%s), restarting", esp_err_to_name(err));
-    esp_restart();
+    rollback("Health check failed");
 }
 
 void trial_status(void)
 {
     const esp_partition_t *run = esp_ota_get_running_partition();
     esp_ota_img_states_t s;
-    const char *name = image_state(&s);
+    const char *name = image_state(run, &s);
     int st = atomic_load(&state);
-    int64_t left = st == PENDING && timer && esp_timer_is_active(timer) ?
-                   (deadline_us - esp_timer_get_time()) / 1000000 : -1;
+    int64_t left = -1;
+    if (st == PENDING && timer && esp_timer_is_active(timer)) {
+        int64_t now = esp_timer_get_time();
+        if (now < start_us) {
+            left = 0;
+        } else {
+            uint64_t elapsed = (uint64_t)now - (uint64_t)start_us;
+            left = elapsed < (uint64_t)TRIAL_DEADLINE_US ?
+                   (int64_t)(((uint64_t)TRIAL_DEADLINE_US - elapsed) / 1000000) : 0;
+        }
+    }
     const esp_app_desc_t *app = esp_app_get_description();
     char digest[2 * sizeof(app->app_elf_sha256) + 1];
-    for (size_t i = 0; i < sizeof(app->app_elf_sha256); i++)
-        snprintf(digest + 2 * i, 3, "%02x", (unsigned)app->app_elf_sha256[i]);
-    printf("ota_slot=%s version=%s ota_state=%s trial=%s fallback=%d deadline_s=%lld elf=%s\n",
-           run ? run->label : "?", app->version, name, names[st],
+    if (app) {
+        for (size_t i = 0; i < sizeof(app->app_elf_sha256); i++)
+            snprintf(digest + 2 * i, 3, "%02x", (unsigned)app->app_elf_sha256[i]);
+    } else {
+        digest[0] = '?';
+        digest[1] = '\0';
+    }
+    printf("ota_slot=%.*s version=%.*s ota_state=%s trial=%s fallback=%d deadline_s=%lld elf=%s\n",
+           (int)sizeof(run->label), run ? run->label : "?",
+           (int)sizeof(app->version), app ? app->version : "?", name, names[st],
            st == NONE ? (int)esp_ota_check_rollback_is_possible() : (int)fallback,
            (long long)left, digest);
 }

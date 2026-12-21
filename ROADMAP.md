@@ -265,7 +265,8 @@ active and idle counters.
 Physical soak and endurance evidence remains open.
 
 The [opt-in OTA trial](docs/ota-rollback.md) now checks local startup
-before confirmation. Host tests cover deadline races and rollback errors.
+before confirmation. Host tests cover deadline races, timer setup
+failures and loss of the fallback during an OTA metadata write.
 Physical rollback to a known-good slot remains open.
 
 Protect the stored dataset across upgrades and restarts. Exercise cold

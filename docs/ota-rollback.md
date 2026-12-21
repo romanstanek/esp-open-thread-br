@@ -78,12 +78,18 @@ A cached version cannot establish continued radio responsiveness.
 
 With a verified fallback, a pending image gets 120 seconds to reach the
 checkpoint. A timer callback and the startup task compete for one decision.
-The startup task checks elapsed time too, so a delayed callback cannot
-allow late confirmation. A timeout restarts the system for bootloader
-recovery. A definite failure, including inability to arm the timer,
-requests invalidation and rollback. A failed confirmation write triggers
-a restart with the fallback available so the bootloader can read the
-result. Resets and panics before confirmation also leave recovery to the
+The startup task rejects confirmation at or beyond the deadline and
+if the clock moves behind its starting value. If it detects expiry,
+it rechecks the fallback before restarting. A definite failure, including
+inability to arm the timer, requests invalidation and rollback only if
+the fallback still verifies. After a failed confirmation or invalidation
+write, the startup task checks the fallback again before restarting.
+If verification fails, it stays up for diagnostics.
+
+The timer callback relies on the fallback verified at startup. It
+restarts without reading flash so it can still act if startup stalls
+on a flash operation. Keep the fallback intact throughout the trial.
+Resets and panics before confirmation also leave recovery to the
 bootloader. The software timer requires a schedulable timer task.
 OTA builds also enable panic and reboot if CPU starvation prevents a
 monitored idle task from running for the watchdog timeout. This watchdog
@@ -100,7 +106,8 @@ console remains available if rollback cannot proceed.
 Use `lab ota` on the normal OTA console. `ota_state` reads slot metadata,
 `trial` reports the local decision, `fallback` records availability at
 trial start (current availability outside a trial), and `deadline_s=-1`
-means no timer is active. Confirm the running build with `lab status`.
+means no active deadline was observed. A zero can mean less than a
+second remains or that the deadline has passed. Confirm the running build with `lab status`.
 
 ## Build and verify
 
