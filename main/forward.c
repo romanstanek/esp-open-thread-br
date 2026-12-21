@@ -155,6 +155,9 @@ int lwip_hook_ip6_input(struct pbuf *p, struct netif *in)
     }
     if (n != sizeof(header) || !atomic_load(&enabled)) goto drop;
 
+    // Bind any queued packet to the policy used for its original lookup.
+    // The Ethernet event task can advance the generation during ingress.
+    unsigned session = lab_generation();
     enum link from = in == lan ? ETHERNET : in == mesh ? THREAD : OTHER;
     enum link to = echo_route(from, header, p->tot_len);
     if (to == OTHER) goto drop;
@@ -170,9 +173,9 @@ int lwip_hook_ip6_input(struct pbuf *p, struct netif *in)
         prune_hold(token, now);
         if (!queued) {
             queued_token = token;
-            queued_session = lab_generation();
+            queued_session = session;
         }
-        if (queued_token != token || queued_session != lab_generation() ||
+        if (queued_token != token || queued_session != session || session != lab_generation() ||
             queued >= HOLD_CAPACITY || p->tot_len > 1280) goto drop;
         struct pbuf *copy = pbuf_clone(PBUF_LINK, PBUF_RAM, p);
         if (!copy) goto drop;

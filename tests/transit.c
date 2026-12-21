@@ -13,7 +13,15 @@
 #include "lwip_default_hooks.h"
 
 static uint32_t clock_ms;
-uint32_t sys_now(void) { return clock_ms; }
+static bool disconnect_on_timestamp;
+uint32_t sys_now(void)
+{
+    if (disconnect_on_timestamp) {
+        disconnect_on_timestamp = false;
+        lab_link_down();
+    }
+    return clock_ms;
+}
 static struct netif eth, ot;
 static struct netif *sent;
 static uint8_t wire[56];
@@ -611,6 +619,19 @@ static void test_promotion_fifo(void)
     lab_auto_routes(lab_generation(), (const uint8_t *)host_addr.addr, (const uint8_t *)peer_addr.addr);
     lab_finish_hold(lab_hold_token(), true);
     assert(fifo_count == 0);
+
+    // The Ethernet task can disconnect after policy lookup but before
+    // an empty FIFO records its first request. Reusing the same prefixes
+    // after reconnect must never replay that request into the new session.
+    reset_fifo_log();
+    lab_hold_transit();
+    disconnect_on_timestamp = true;
+    inject_seq(&eth, 64, 56, host_text, peer_text);
+    assert(!disconnect_on_timestamp);
+    lab_auto_routes(lab_generation(), (const uint8_t *)host_addr.addr, (const uint8_t *)peer_addr.addr);
+    inject_seq(&eth, 64, 57, host_text, peer_text);
+    lab_finish_hold(lab_hold_token(), true);
+    assert(fifo_count == 1 && fifo_log[0].seq == 57);
 
     // 6. Chained 1280-byte MTU requests fill the FIFO intact; 1281-byte drops without taking a slot.
     reset_fifo_log();
