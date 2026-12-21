@@ -729,9 +729,14 @@ three boards. The runner checks each resolved board and profile against
 the requested build before recording it. Each run creates a new
 ignored `build-qualification-*` directory. Keep its logs private. A
 successful run writes `report.json` with SDK revisions, dependency
-versions, image hashes and the checkout state. Use a clean checkout
-for comparable candidates. A dirty run cannot identify untracked source
-contents. No board connection is needed.
+versions, Ethernet component hashes from the lock file, image hashes,
+command log hashes and the checkout state. Each application must match
+the expected chip, flash size and ELF digest. The runner rechecks the logs
+before publishing. To check a retained directory against its trusted report,
+run `python3 tools/qualify.py --check-logs <directory>` without the SDK.
+This detects changed or missing logs but cannot authenticate a replaced
+report. Use a clean checkout for comparable candidates. No board connection
+is needed.
 
 Board profiles supply wiring and serial settings on top of the shared
 [sdkconfig defaults](sdkconfig.defaults). ESP-IDF retains the generated
