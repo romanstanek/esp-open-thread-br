@@ -15,11 +15,34 @@ and [test procedure](README.md#automatic-route-test).
 | Milestone | Status | Completion test |
 | --- | --- | --- |
 | 1. Ethernet-to-Thread ping | Passed on S3/H2 | A separate Thread peer replies through the router |
-| 2. Automatic IPv6 routing | Peer, cable and reset recovery observed. Split partitions and route expiry open | A wired host reaches a peer without a static route |
+| 2. Automatic IPv6 routing | Lab echo transit demonstrated. Expiry, failover and renumbering tests open | A wired host reaches a peer without a static route |
 | 3. Service discovery | Planned | Services appear, update and expire on both networks |
 | 4. Multicast and Matter | Planned | A controller commissions and controls real Thread devices |
-| 5. Recovery and endurance | Planned | The same devices recover after faults and pass a sustained test |
+| 5. Recovery and endurance | Opt-in startup and NVS recovery host-tested | The same devices recover after faults and pass a sustained test |
 | 6. Hardware portability | In progress | Each new hardware combination repeats the acceptance tests |
+
+## Next qualification run
+
+The last recorded buffered-election trials predate the recovery changes
+after `23585ed`. Keep the old results as a baseline. Qualify both S3/H2
+hosts from the same candidate revision and record each image digest,
+radio version, board profile and startup mode. Repeat the manual and
+automatic checks after a cold boot. Published host-test results do not
+establish physical behavior.
+
+1. Check default idle boot, opt-in startup with delayed Ethernet, wrong
+   dataset rejection, isolated-leader suppression and two-router return
+   without re-entering the OMR or route preference.
+2. Pull each Ethernet cable in turn with both routers running this project.
+   Measure brief outages, gateway reselection, explicit withdrawal and
+   natural expiry separately. Observe what happens after reconnect.
+3. Repeat actual power removal in both directions at 1 Hz with normal and
+   1,280-byte probes. Record the initial outage separately from election,
+   delayed replies, query restarts and any later losses. Keep cold and
+   steady-state runs separate.
+4. Test splits with neighbors on both sides, independent prefix expiry,
+   and A → B → A dataset changes with the manager enabled and disabled.
+   See the [failover plan](FAILOVER-PLAN.md) for the evidence required.
 
 ## 1. Prove the packet path
 
@@ -85,6 +108,11 @@ neighbors and independent automatic prefixes over
 the full deprecation period.
 A host retaining an old Ethernet source address can still lose reachability.
 
+Today's filter passes Ethernet-initiated echoes and the matching direction
+of replies. Before expanding to application traffic, verify Thread-initiated
+flows, expired hop limits, Packet Too Big signaling and link-local isolation
+on the wire. Keep the restricted experiment available during development.
+
 **Pass when** a wired host learns the Thread route automatically, traffic
 works in both directions, and a cable disconnect and reconnect withdraws
 and restores reachability without leaving a stale route. Test hop limits,
@@ -112,6 +140,12 @@ and reached after reconnecting. Verify group commands reach the intended
 subscribers and link-local multicast stays on its own link.
 
 ## 5. Qualify recovery and endurance
+
+The [opt-in startup profile](README.md#unattended-lab-startup) binds
+automatic routing settings to a commissioned lab dataset. NVS recovery
+commands and the profile have host coverage. Test both on spare hardware,
+including persistent opt-out and failure to restore the saved profile.
+Keep idle startup as the default until physical qualification.
 
 Protect the stored dataset across upgrades and restarts. Exercise cold
 power-up, delayed Ethernet, cable loss, RCP reset and interrupted UART
