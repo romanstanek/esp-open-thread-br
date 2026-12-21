@@ -169,6 +169,21 @@ enum mcast_status mcast_leave(struct mcast_tracker *t, enum mcast_link link,
 size_t mcast_leave_group(struct mcast_tracker *t, enum mcast_link link,
                          const uint8_t group[16], uint64_t now_ms);
 
+// Cap the remaining TTL of an active listener matching (link, group, listener_id)
+// to at most max_remaining_ms (clamped to cfg.max_ttl_ms). Never creates an entry
+// and never extends a shorter remaining TTL. If max_remaining_ms == 0, removes
+// the entry immediately (counting a leave).
+enum mcast_status mcast_shorten_ttl(struct mcast_tracker *t, enum mcast_link link,
+                                    const uint8_t group[16], uint64_t listener_id,
+                                    uint32_t max_remaining_ms, uint64_t now_ms);
+
+// Cap the remaining TTL of all active listeners for (link, group) to at most
+// max_remaining_ms. Removes immediately when max_remaining_ms == 0.
+// Returns the number of active entries matched.
+size_t mcast_shorten_group_ttl(struct mcast_tracker *t, enum mcast_link link,
+                               const uint8_t group[16], uint32_t max_remaining_ms,
+                               uint64_t now_ms);
+
 // Clear active listeners on link (or all links when link == MCAST_LINK_NONE).
 size_t mcast_clear_link(struct mcast_tracker *t, enum mcast_link link, uint64_t now_ms);
 

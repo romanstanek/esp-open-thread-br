@@ -9,6 +9,10 @@ set(SDKCONFIG_DEFAULTS "sdkconfig.defaults;${profile}")
 # keeps it in its own build directory (docs/ota-rollback.md).
 option(LAB_OTA "Dual OTA partition layout with app rollback" OFF)
 option(LAB_SRP "Thread-local SRP server experiment" OFF)
+option(LAB_SRP_MDNS "Experimental IPv6 Ethernet mDNS for manual SRP" OFF)
+if(LAB_SRP_MDNS AND NOT LAB_SRP)
+    message(FATAL_ERROR "LAB_SRP_MDNS requires LAB_SRP")
+endif()
 if(LAB_SRP AND LAB_OTA)
     message(FATAL_ERROR "Build the SRP experiment separately from OTA")
 endif()
@@ -30,7 +34,13 @@ if(LAB_OTA)
 endif()
 set(PROJECT_VER "0.1.0-lab")
 project(open_br_ping)
-if(CONFIG_OPENTHREAD_BORDER_ROUTER OR NOT CONFIG_OPENTHREAD_RADIO_SPINEL_UART)
+if(LAB_BOARD STREQUAL "p4")
+    if(NOT CONFIG_OPENTHREAD_RADIO_SPINEL_CUSTOM OR CONFIG_OPENTHREAD_BORDER_ROUTER
+       OR CONFIG_OPENTHREAD_RX_ON_WHEN_IDLE OR NOT CONFIG_ETHERNET_PHY_IP101
+       OR NOT CONFIG_ESP32P4_SELECTS_REV_LESS_V3 OR LAB_OTA OR LAB_SRP)
+        message(FATAL_ERROR "P4 requires the experimental pre-v3 USB Spinel/IP101 factory profile")
+    endif()
+elseif(CONFIG_OPENTHREAD_BORDER_ROUTER OR NOT CONFIG_OPENTHREAD_RADIO_SPINEL_UART)
     message(FATAL_ERROR "Requires UART Spinel with the ESP-IDF BR component disabled")
 endif()
 if(CONFIG_BOOTLOADER_APP_ANTI_ROLLBACK)
@@ -62,4 +72,12 @@ if(LAB_SRP)
     # All users of the OpenThread instance must agree on the core layout.
     target_compile_definitions(${ot_lib} PUBLIC OPENTHREAD_CONFIG_SRP_SERVER_ENABLE=1
         OPENTHREAD_CONFIG_DNSSD_SERVER_ENABLE=1)
+endif()
+
+if(LAB_SRP_MDNS)
+    target_compile_definitions(${ot_lib} PUBLIC
+        OPENTHREAD_CONFIG_MULTICAST_DNS_ENABLE=1
+        OPENTHREAD_CONFIG_MULTICAST_DNS_PUBLIC_API_ENABLE=1
+        OPENTHREAD_CONFIG_MULTICAST_DNS_AUTO_ENABLE_ON_INFRA_IF=0
+        OPENTHREAD_CONFIG_SRP_SERVER_ADVERTISING_PROXY_ENABLE=1)
 endif()

@@ -506,6 +506,15 @@ static void test_onlink(void)
     assert(slot > 0 && ip6_addr_cmp(netif_ip6_addr(&eth, slot), &existing));
     netif_ip6_addr_set_state(&eth, slot, IP6_ADDR_PREFERRED);
     uint8_t omr[8] = {0xfd, 0x42};
+    netif_ip6_addr_set_state(&eth, slot, IP6_ADDR_DUPLICATED);
+    assert(!nd_routes_ready(&eth, &address, prefix, omr) && address.duplicated);
+    assert(!nd_onlink(&eth, &address, NULL) && address.owned == -1);
+    assert(ip6_addr_isinvalid(netif_ip6_addr_state(&eth, slot)));
+    assert(!nd_onlink(&eth, &address, prefix) && !address.duplicated);
+    slot = address.owned;
+    assert(slot > 0 && ip6_addr_istentative(netif_ip6_addr_state(&eth, slot)));
+    netif_ip6_addr_set_state(&eth, slot, IP6_ADDR_PREFERRED);
+    puts("PASS  automatic duplicate removal permits a fresh tentative address");
     assert(nd_routes_ready(&eth, &address, prefix, omr));
     assert(!nd_routes_ready(&eth, &address, prefix, NULL));
     assert(address.owned == slot && netif_ip6_addr_state(&eth, slot) == IP6_ADDR_PREFERRED);
@@ -916,6 +925,101 @@ static void test_promotion_fifo(void)
     puts("PASS  promotion FIFO order, capacity, expiry, cancellation, prefix changes and MTU");
 }
 
+#ifdef LAB_MLD
+#include "mld.h"
+
+static void test_mld_ingress(void)
+{
+    // MLDv1 site-local report with Router Alert split over two pbufs.
+    uint8_t report[72] = {0x60, [5] = 32, [7] = 1, [8] = 0xfe, 0x80, [23] = 2,
+                          [24] = 0xff, 5, [39] = 0x55, [40] = 58, 0, 5, 2, 0, 0, 1, 0, 131};
+    memcpy(report + 56, report + 24, 16);
+    uint16_t sum = mld_icmpv6_checksum(report + 8, report + 24, report + 48, 24);
+    report[50] = sum >> 8;
+    report[51] = sum;
+    struct pbuf *p = pbuf_alloc(PBUF_RAW, 43, PBUF_RAM);
+    struct pbuf *tail = pbuf_alloc(PBUF_RAW, sizeof(report) - 43, PBUF_RAM);
+    assert(p && tail);
+    pbuf_cat(p, tail);
+    assert(pbuf_take(p, report, sizeof(report)) == ERR_OK);
+    struct lab_mld_snapshot s = {.action = LAB_MLD_START};
+    lab_mld_control(&s);
+    assert(!s.active && !lwip_hook_ip6_input(p, &eth));
+    lab_enable();
+    assert(!lwip_hook_ip6_input(p, &eth));
+    lab_mld_control(&s);
+    assert(!s.active);
+    s.action = LAB_MLD_START;
+    lab_mld_control(&s);
+    assert(s.active && !s.packets);
+    assert(!lwip_hook_ip6_input(p, &ot));
+    assert(!lwip_hook_ip6_input(p, &eth));
+    lab_mld_control(&s);
+    assert(s.listeners == 1 && s.packets == 1 && s.joins == 1 && !sent);
+    s.action = LAB_MLD_START;
+    lab_mld_control(&s);
+    assert(s.active && s.listeners == 1 && !s.querier && !s.queries);
+    pbuf_put_at(p, 50, report[50] ^ 1);
+    assert(!lwip_hook_ip6_input(p, &eth));
+    assert(pbuf_take(p, report, sizeof(report)) == ERR_OK);
+    struct pbuf *large = pbuf_alloc(PBUF_RAW, 1501, PBUF_RAM);
+    assert(large && pbuf_take(large, report, sizeof(report)) == ERR_OK);
+    assert(!lwip_hook_ip6_input(large, &eth));
+    pbuf_free(large);
+    lab_mld_control(&s);
+    assert(s.rejected == 2 && s.packets == 1);
+    uint8_t query[72];
+    memcpy(query, report, sizeof(query));
+    query[25] = 2;
+    query[39] = 1;
+    query[48] = 130;
+    query[50] = query[51] = 0;
+    memset(query + 56, 0, 16);
+    sum = mld_icmpv6_checksum(query + 8, query + 24, query + 48, 24);
+    query[50] = sum >> 8;
+    query[51] = sum;
+    assert(pbuf_take(p, query, sizeof(query)) == ERR_OK);
+    assert(!lwip_hook_ip6_input(p, &eth));
+    lab_mld_control(&s);
+    assert(s.querier && s.queries == 1 && s.listeners == 1);
+    query[39] = 2;
+    query[48] = 132;
+    query[50] = query[51] = 0;
+    memcpy(query + 56, report + 56, 16);
+    sum = mld_icmpv6_checksum(query + 8, query + 24, query + 48, 24);
+    query[50] = sum >> 8;
+    query[51] = sum;
+    assert(pbuf_take(p, query, sizeof(query)) == ERR_OK);
+    assert(!lwip_hook_ip6_input(p, &eth));
+    lab_mld_control(&s);
+    assert(s.leaves == 1 && s.listeners == 1);
+    assert(pbuf_take(p, report, sizeof(report)) == ERR_OK);
+    clock_ms += MLD_DEFAULT_MALI_MS;
+    lab_mld_control(&s);
+    assert(s.active && !s.listeners && !s.querier && s.queries == 1);
+    assert(!lwip_hook_ip6_input(p, &eth));
+    lab_disable();
+    lab_enable();
+    lab_mld_control(&s);
+    assert(!s.active && !s.packets && !s.listeners);
+    s.action = LAB_MLD_START;
+    lab_mld_control(&s);
+    assert(s.active && !s.rejected);
+    s.action = LAB_MLD_STOP;
+    lab_mld_control(&s);
+    assert(!s.active);
+    s.action = LAB_MLD_START;
+    lab_mld_control(&s);
+    assert(!lwip_hook_ip6_input(p, &eth));
+    lab_link_down();
+    lab_mld_control(&s);
+    assert(!s.active && !s.listeners && !s.packets);
+    assert(pbuf_free(p) == 2);
+    lab_disable();
+    puts("PASS  passive MLD observes only Ethernet, preserves chained pbufs and resets on link loss");
+}
+#endif
+
 int main(void)
 {
     lwip_init();
@@ -932,6 +1036,9 @@ int main(void)
         netif_set_up(n);
     }
     lab_bind(&eth, &ot);
+#ifdef LAB_MLD
+    test_mld_ingress();
+#endif
     ip6_addr_t peer_addr, host_addr;
     assert(ip6addr_aton(peer_text, &peer_addr));
     assert(ip6addr_aton(host_text, &host_addr));

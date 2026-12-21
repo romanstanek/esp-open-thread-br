@@ -144,6 +144,21 @@ class Layout(unittest.TestCase):
                     with self.subTest(layout=layout, key=key, app_bad=app is bad), self.assertRaises(SystemExit):
                         verify_settings(layout, app, boot, hooks)
 
+    def test_p4_factory_plan(self):
+        options = "--flash-mode dio --flash-freq 40m --flash-size 16MB"
+        files = {"0x2000": "bootloader/bootloader.bin", "0x8000": "partition_table/partition-table.bin",
+                 "0x20000": "open_br_ping.bin"}
+        plan = options + "\n" + "".join(f"{k} {v}\n" for k, v in files.items())
+        args = {"flash_files": files, "write_flash_args": options.split()}
+        check_flash_plan(args, plan, "factory", "open_br_ping.bin", 16 * MB, p4=True)
+        with self.assertRaises(LayoutError):
+            check_flash_plan(args, plan, "factory", "open_br_ping.bin", 16 * MB)
+        for bad in (plan.replace("0x2000 ", "0x0 "), plan.replace("40m", "80m")):
+            with self.assertRaises(LayoutError):
+                check_flash_plan(args, bad, "factory", "open_br_ping.bin", 16 * MB, p4=True)
+        with self.assertRaises(LayoutError):
+            check(parse(build(FACTORY)), "factory", 16 * MB, bootloader_size=0x6001, boot_offset=0x2000)
+
     def test_serial_flash_plan(self):
         options = "--flash-mode dio --flash-freq 80m --flash-size 8MB"
         files = {"0x0": "bootloader/bootloader.bin", "0x8000": "partition_table/partition-table.bin",

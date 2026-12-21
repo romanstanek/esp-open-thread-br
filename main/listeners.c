@@ -354,6 +354,64 @@ size_t mcast_leave_group(struct mcast_tracker *t, enum mcast_link link,
     return removed;
 }
 
+static void apply_shorten(struct mcast_tracker *t, struct mcast_listener_entry *e,
+                          uint32_t clamped_max, uint64_t eff_now)
+{
+    if (clamped_max == 0) {
+        memset(e, 0, sizeof(*e));
+        t->stats.leaves++;
+        return;
+    }
+    uint64_t elapsed = eff_now >= e->joined_ms ? (eff_now - e->joined_ms) : 0;
+    uint64_t rem = elapsed >= e->ttl_ms ? 0 : ((uint64_t)e->ttl_ms - elapsed);
+    if (rem > clamped_max) {
+        e->joined_ms = eff_now;
+        e->ttl_ms = clamped_max;
+    }
+}
+
+enum mcast_status mcast_shorten_ttl(struct mcast_tracker *t, enum mcast_link link,
+                                    const uint8_t group[16], uint64_t listener_id,
+                                    uint32_t max_remaining_ms, uint64_t now_ms)
+{
+    if (!t || !t->initialized || !group) return MCAST_ERR_INVALID_ARG;
+    uint64_t eff_now = advance_clock(t, now_ms);
+    prune_at(t, eff_now);
+    if (!valid_link(link)) return MCAST_ERR_INVALID_LINK;
+
+    uint32_t clamped = max_remaining_ms > t->cfg.max_ttl_ms ? t->cfg.max_ttl_ms : max_remaining_ms;
+    for (size_t i = 0; i < t->cfg.max_listeners; i++) {
+        struct mcast_listener_entry *e = &t->listeners[i];
+        if (e->active && e->link == link && e->listener_id == listener_id &&
+            memcmp(e->group, group, 16) == 0) {
+            apply_shorten(t, e, clamped, eff_now);
+            return MCAST_OK;
+        }
+    }
+    return MCAST_ERR_NOT_FOUND;
+}
+
+size_t mcast_shorten_group_ttl(struct mcast_tracker *t, enum mcast_link link,
+                               const uint8_t group[16], uint32_t max_remaining_ms,
+                               uint64_t now_ms)
+{
+    if (!t || !t->initialized || !group) return 0;
+    uint64_t eff_now = advance_clock(t, now_ms);
+    prune_at(t, eff_now);
+    if (!valid_link(link)) return 0;
+
+    uint32_t clamped = max_remaining_ms > t->cfg.max_ttl_ms ? t->cfg.max_ttl_ms : max_remaining_ms;
+    size_t matched = 0;
+    for (size_t i = 0; i < t->cfg.max_listeners; i++) {
+        struct mcast_listener_entry *e = &t->listeners[i];
+        if (e->active && e->link == link && memcmp(e->group, group, 16) == 0) {
+            apply_shorten(t, e, clamped, eff_now);
+            matched++;
+        }
+    }
+    return matched;
+}
+
 size_t mcast_clear_link(struct mcast_tracker *t, enum mcast_link link, uint64_t now_ms)
 {
     if (!t || !t->initialized) return 0;

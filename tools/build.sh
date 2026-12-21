@@ -4,9 +4,12 @@ IDF_PATH=$(CDPATH= cd -- "${IDF_PATH:?Source ESP-IDF first}" && pwd -P)
 export IDF_PATH
 cd "$(dirname "$0")/.."
 # --ota opts into the dual OTA layout in its own build directory.
-ota=OFF srp=OFF build_prefix=build
+ota=OFF srp=OFF mdns=OFF build_prefix=build
 if [[ ${1-} == --ota ]]; then
     ota=ON build_prefix=build-ota
+    shift
+elif [[ ${1-} == --mdns ]]; then
+    srp=ON mdns=ON build_prefix=build-mdns
     shift
 elif [[ ${1-} == --srp ]]; then
     srp=ON build_prefix=build-srp
@@ -14,7 +17,7 @@ elif [[ ${1-} == --srp ]]; then
 fi
 board=${1-s3}
 if [[ $# -gt 1 || ! "$board" =~ ^[a-z0-9_-]+$ || ! -f "boards/$board.defaults" ]]; then
-    echo "Usage: tools/build.sh [--ota|--srp] [profile] (see boards/*.defaults)" >&2
+    echo "Usage: tools/build.sh [--ota|--srp|--mdns] [profile] (see boards/*.defaults)" >&2
     exit 2
 fi
 tools/check-sdk.sh
@@ -36,5 +39,5 @@ if [[ -f "$build/sdkconfig" ]] && ! awk '
     echo "Settings changed. Move $build/sdkconfig aside and rebuild." >&2
     exit 1
 fi
-idf.py -B "$build" -DLAB_BOARD="$board" -DLAB_OTA="$ota" -DLAB_SRP="$srp" -DSDKCONFIG="$PWD/$build/sdkconfig" build
+idf.py -B "$build" -DLAB_BOARD="$board" -DLAB_OTA="$ota" -DLAB_SRP="$srp" -DLAB_SRP_MDNS="$mdns" -DSDKCONFIG="$PWD/$build/sdkconfig" build
 python3 tools/verify.py "$build"

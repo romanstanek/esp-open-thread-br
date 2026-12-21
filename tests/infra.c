@@ -13,7 +13,7 @@ bool fail_task_create;
 static struct netif net;
 static uint32_t manager_index;
 static bool locked, enabled, neighbor, mesh_added, route_added, fail_route, stale;
-static unsigned token, delivered, retries, registrations, downs;
+static unsigned token, handled, delivered, retries, registrations, downs;
 static int64_t now;
 static uint32_t id = 1;
 static otDeviceRole role = OT_DEVICE_ROLE_LEADER;
@@ -22,13 +22,38 @@ static otExtendedPanId xpan;
 static otBorderRoutingState state = OT_BORDER_ROUTING_STATE_UNINITIALIZED;
 static bool fail_apply, invalidate_on_apply, defer_transmit;
 static struct nd_message *delayed_tx;
+static bool child, no_omr, auto_duplicate;
 static bool foreign, fail_enable, fail_state, fail_callback, fail_address;
 static bool fail_register, fail_manual_add, disconnect_on_read;
 static unsigned manual_adds, manual_removes;
 static bool assigned, cancel_during_add, duplicate_gateway, replace_after_duplicate;
 
 int64_t esp_timer_get_time(void) { return now * 1000; }
-otInstance *esp_openthread_get_instance(void) { return NULL; }
+otInstance *esp_openthread_get_instance(void) { return (otInstance *)&net; }
+#ifdef LAB_SRP_MDNS
+// Exercise the real worker and SRP adapter. The UDP backend and native
+// binding have their own packet tests in tests/mdns_lwip.c.
+static bool mdns_active, lose_on_bind;
+static unsigned mdns_polls;
+bool lab_mdns_lwip_bind(struct netif *n, uint32_t index)
+{
+    assert(n == &net && index == netif_get_index(n));
+    if (lose_on_bind) infra_disconnect();
+    return true;
+}
+bool lab_srp_mdns_start(otInstance *ot)
+{
+    assert(lab_srp_owned(ot));
+    return mdns_active = true;
+}
+void lab_srp_mdns_stop(otInstance *ot) { mdns_active = false; }
+void lab_srp_mdns_status(otInstance *ot) {}
+void lab_mdns_lwip_poll(otInstance *ot)
+{
+    assert(locked && ot == esp_openthread_get_instance());
+    mdns_polls++;
+}
+#endif
 bool esp_openthread_lock_acquire(unsigned timeout) { assert(!locked); return locked = true; }
 void esp_openthread_lock_release(void) { assert(locked); locked = false; }
 static err_t tcpip_callback_wait(void (*fn)(void *), void *arg)
@@ -57,13 +82,17 @@ void lab_hold_transit(void) { token++; }
 unsigned lab_hold_token(void) { return token; }
 void lab_finish_hold(unsigned t, bool deliver)
 {
-    if (t && t == token) {
+    if (t != handled && t == token) {
         if (deliver) delivered++;
-        token = 0;
+        handled = t;
     }
 }
 void lab_set_nd_receiver(void (*fn)(struct pbuf *)) {}
-bool nd_onlink(struct netif *n, struct nd_address *a, const uint8_t *p) { return p && !fail_address; }
+bool nd_onlink(struct netif *n, struct nd_address *a, const uint8_t *p) {
+    a->owned = p ? 1 : -1;
+    a->duplicated = p && auto_duplicate;
+    return p && !fail_address && !a->duplicated;
+}
 bool nd_static_address(struct netif *n, struct nd_address *a, const ip6_addr_t *desired)
 {
     assert(!locked);
@@ -103,7 +132,9 @@ otError otDatasetGetActiveTlvs(otInstance *ot, otOperationalDatasetTlvs *out)
 }
 otError otThreadGetNextNeighborInfo(otInstance *ot, otNeighborInfoIterator *it, otNeighborInfo *info)
 {
-    return neighbor ? OT_ERROR_NONE : OT_ERROR_NOT_FOUND;
+    if (!neighbor || (*it)++) return OT_ERROR_NOT_FOUND;
+    *info = (otNeighborInfo){ .mIsChild = child, .mRloc16 = child ? 1 : 1024 };
+    return OT_ERROR_NONE;
 }
 otError otThreadGetNextCacheEntry(otInstance *ot, otCacheEntryInfo *entry, otCacheEntryIterator *it)
 {
@@ -185,7 +216,7 @@ otError otBorderRoutingGetFavoredOnLinkPrefix(otInstance *ot, otIp6Prefix *p)
 }
 otError otBorderRoutingGetFavoredOmrPrefix(otInstance *ot, otIp6Prefix *p, otRoutePreference *pref)
 {
-    p->mLength = 64;
+    p->mLength = no_omr ? 0 : 64;
     memcpy(p->mPrefix.mFields.m8, thread_prefix, 8);
     return OT_ERROR_NONE;
 }
@@ -364,6 +395,33 @@ static void manual_tests(void)
     step(3500);
     assert(!enabled && !assigned && !mesh_added && !route_added);
     puts("PASS  repeated publish, duplicate cancellation, recovery and stale DAD result");
+#ifdef LAB_SRP_MDNS
+    assert(!infra_mdns_on(instance));
+    assert(infra_publish(instance) == OT_ERROR_NONE);
+    assert(!infra_mdns_on(instance)); // SRP is opt-in
+    assert(infra_srp_on(instance) && !infra_mdns_on(instance)); // gateway pending
+    unsigned polls = mdns_polls;
+    assert(step(4000) == 100 && mdns_polls == polls + 1);
+    assert(infra_mdns_on(instance) && mdns_active);
+    fail_manual_add = true;
+    step(4100);
+    assert(!mdns_active && lab_srp_owned(instance));
+    fail_manual_add = false;
+    step(4200);
+    assert(!mdns_active); // address recovery never grants permission
+    lose_on_bind = true;
+    assert(!infra_mdns_on(instance) && !mdns_active);
+    lose_on_bind = false;
+    step(4300);
+    assert(infra_mdns_on(instance));
+    dataset.mTlvs[0]++;
+    step(4400); // identity check before notification
+    assert(!mdns_active);
+    infra_thread_changed(OT_CHANGED_ACTIVE_DATASET, instance);
+    assert(!enabled && !lab_srp_owned(instance));
+    step(4500);
+    puts("PASS  mDNS worker checks gateway readiness, disconnect during bind and dataset replacement");
+#endif
 }
 static otError reject_restore(otInstance *ot)
 {
@@ -452,14 +510,25 @@ static void auto_tests(void)
     assert(atomic_load(&received) == 1);
     role = OT_DEVICE_ROLE_LEADER;
     id++;
-    neighbor = false;
+    child = true;
     infra_thread_changed(OT_CHANGED_THREAD_ROLE | OT_CHANGED_THREAD_PARTITION_ID |
                          OT_CHANGED_ACTIVE_DATASET, NULL);
+    assert(rx->count == 1);
+    assert(!neighbor_ready(NULL, false, 4569));
+    assert(neighbor_ready(NULL, false, 4570));
     assert(step(3100) == 100);
-    assert(token && !delivered);
+    assert(!retries && token != handled && partition.election_until_ms);
+    no_omr = true;
+    step(3150);
+    assert(lab_route(thread_prefix) == OTHER && token != handled);
+    child = false;
+    step(3175);
+    assert(!partition.election_until_ms && token != handled && !retries);
+    no_omr = false;
+    assert(token != handled && !delivered);
     neighbor = foreign = true;
     step(3200);
-    assert(!token && delivered == 1 && retries == 0);
+    assert(token == handled && delivered == 1 && retries == 0);
     foreign = false;
     assert(step(3300) == 500);
     step(4049);
@@ -487,9 +556,16 @@ static void auto_tests(void)
     assert(atomic_load(&sent) == 1);
     assert(lab_route(thread_prefix) == OTHER);
     step(5100);
-    assert(downs > before && state == OT_BORDER_ROUTING_STATE_DISABLED);
+    assert(downs > before && state == OT_BORDER_ROUTING_STATE_RUNNING);
     assert(rx->count == 1 && !current.up);
-    step(8100);
+    step(5600);
+    assert(lab_route(thread_prefix) == THREAD);
+    before = downs;
+    neighbor = false;
+    step(6100);
+    neighbor = true;
+    step(6600);
+    assert(downs == before && state == OT_BORDER_ROUTING_STATE_RUNNING);
     assert(atomic_load(&received) == 1 && !rx->count);
     assert(otPlatInfraIfHasAddress(NULL, index_lan, &current.addr[0]));
     assert(otPlatInfraIfSendIcmp6Nd(NULL, index_lan, &dst, packet, 8) == OT_ERROR_NONE);
@@ -520,8 +596,8 @@ static void auto_tests(void)
     neighbor = false;
     id++;
     infra_thread_changed(OT_CHANGED_THREAD_ROLE | OT_CHANGED_THREAD_PARTITION_ID, NULL);
-    assert(step(19999) == 100 && token);
-    assert(step(20000) == 500 && !token && delivered == 1);
+    assert(step(19999) == 100 && token != handled);
+    assert(step(20000) == 500 && token == handled && delivered == 1);
     assert(state == OT_BORDER_ROUTING_STATE_DISABLED && lab_route(thread_prefix) == OTHER);
     role = OT_DEVICE_ROLE_ROUTER;
     neighbor = true;
@@ -536,13 +612,23 @@ static void auto_tests(void)
     role = OT_DEVICE_ROLE_LEADER;
     id++;
     infra_thread_changed(OT_CHANGED_THREAD_ROLE | OT_CHANGED_THREAD_PARTITION_ID, NULL);
-    assert(rx->count == 1 && token);
-    assert(step(24001) == 500 && !token && !rx->count);
+    assert(rx->count == 1 && token != handled);
+    assert(step(24001) == 500 && token == handled && !rx->count);
     assert(delivered == 2 && retries == 3);
     role = OT_DEVICE_ROLE_ROUTER;
     infra_thread_changed(OT_CHANGED_THREAD_ROLE, NULL);
     step(24002);
     assert(partition.qualified_router);
+    auto_duplicate = true;
+    step(24003);
+    assert(installed.dad_retry_ms && onlink.owned == -1 && lab_route(thread_prefix) == OTHER);
+    infra_status();
+    auto_duplicate = false;
+    step(34002);
+    assert(onlink.owned == -1);
+    step(34003);
+    assert(onlink.owned == 1 && lab_route(thread_prefix) == THREAD);
+    puts("PASS  neighbor debounce, link recovery, promotion wake, retained child, OMR gap and DAD retry");
     unsigned dropped_before = atomic_load(&dropped);
     for (int i = 0; i < 9; i++) receive(NULL);
     assert(rx->count == 8 && atomic_load(&dropped) == dropped_before + 1);
@@ -553,15 +639,15 @@ static void auto_tests(void)
     neighbor = false;
     id++;
     infra_thread_changed(OT_CHANGED_THREAD_ROLE | OT_CHANGED_THREAD_PARTITION_ID, NULL);
-    assert(token && rx->count == 8);
-    assert(step(24003) == 100 && token && rx->count == 7);
+    assert(token != handled && rx->count == 8);
+    assert(step(34004) == 100 && token != handled && rx->count == 7);
     assert(atomic_load(&received) == received_before + 1);
     neighbor = true;
-    step(24004);
-    assert(!token && delivered == 3 && rx->count == 6);
+    step(34005);
+    assert(token == handled && delivered == 3 && rx->count == 6);
     role = OT_DEVICE_ROLE_ROUTER;
     infra_thread_changed(OT_CHANGED_THREAD_ROLE, NULL);
-    step(24005);
+    step(34006);
     assert(partition.qualified_router);
     for (int i = 0; i < 3; i++) receive(NULL);
     assert(rx->count == 8 && atomic_load(&dropped) == dropped_before + 1);
@@ -569,8 +655,8 @@ static void auto_tests(void)
     role = OT_DEVICE_ROLE_LEADER;
     id++;
     infra_thread_changed(OT_CHANGED_THREAD_ROLE | OT_CHANGED_THREAD_PARTITION_ID, NULL);
-    assert(!token);
-    step(24100);
+    assert(token == handled);
+    step(34100);
     assert(!current.up && state == OT_BORDER_ROUTING_STATE_DISABLED);
     infra_stop();
     assert(!rx->count);
@@ -605,7 +691,7 @@ static void recovery_cycles(void)
             fail_apply = tick >= 400 && tick < 404;
             if (tick == 500) receive(NULL);
             step(start_ms + (hour * TICKS + tick) * 500LL);
-            bool blocked = (!hour && tick < 6) || (tick >= 200 && tick < 206) ||
+            bool blocked = (!hour && tick < 6) || tick == 200 ||
                            (tick >= 300 && tick < 308) || (tick >= 400 && tick < 405);
             assert(lab_route(thread_prefix) == (blocked ? OTHER : THREAD));
         }

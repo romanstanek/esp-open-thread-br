@@ -68,7 +68,7 @@ def build(rows, flags=0):
     return blob + b"\xff" * (TABLE_MAX - len(blob))
 
 
-def check(entries, layout, flash_size, app_size=None, bootloader_size=None):
+def check(entries, layout, flash_size, app_size=None, bootloader_size=None, *, boot_offset=0):
     """Raise LayoutError unless entries are exactly the named layout and fit."""
     if layout not in LAYOUTS:
         raise LayoutError(f"Unknown layout {layout}")
@@ -83,7 +83,7 @@ def check(entries, layout, flash_size, app_size=None, bootloader_size=None):
     regions = sorted((o, o + n, label) for label, _, _, o, n in rows)
     regions.insert(0, (TABLE_OFFSET, TABLE_OFFSET + 0x1000, "partition table"))
     if bootloader_size is not None:
-        regions.insert(0, (0, bootloader_size, "bootloader"))
+        regions.insert(0, (boot_offset, boot_offset + bootloader_size, "bootloader"))
     regions.sort()
     for (_, end, a), (start, _, b) in zip(regions, regions[1:]):
         if start < end:
@@ -103,27 +103,26 @@ def check(entries, layout, flash_size, app_size=None, bootloader_size=None):
     return slot
 
 
-def check_flasher_args(args, layout, app_file):
+def check_flasher_args(args, layout, app_file, *, boot_offset=0):
     """Check that a serial flash of this build writes exactly the expected regions."""
     files = {int(k, 16): v for k, v in args["flash_files"].items()}
-    want = {0x0: "bootloader/bootloader.bin", TABLE_OFFSET: "partition_table/partition-table.bin",
+    want = {boot_offset: "bootloader/bootloader.bin", TABLE_OFFSET: "partition_table/partition-table.bin",
             0x20000: app_file}
     if layout == "ota":
         # Initial otadata is erased, so the bootloader starts ota_0 and any
         # otadata left at 0xF000 by older firmware is cleared.
         want[0xF000] = "ota_data_initial.bin"
-    # Bootloaders sit at 0x0 on the supported C3/S3 targets.
     if files != want or len(args["flash_files"]) != len(want):
         raise LayoutError(f"Unexpected flash files {args['flash_files']}")
 
     return want
 
 
-def check_flash_plan(args, response, layout, app_file, flash_size):
+def check_flash_plan(args, response, layout, app_file, flash_size, *, p4=False):
     """Validate both ESP-IDF manifests, including the documented @flash_args."""
-    want = check_flasher_args(args, layout, app_file)
+    want = check_flasher_args(args, layout, app_file, boot_offset=0x2000 if p4 else 0)
     # The pinned generator orders the same three options differently in JSON.
-    options = {"--flash-mode": "dio", "--flash-freq": "80m", "--flash-size": f"{flash_size // MB}MB"}
+    options = {"--flash-mode": "dio", "--flash-freq": "40m" if p4 else "80m", "--flash-size": f"{flash_size // MB}MB"}
     lines = response.splitlines()
     for tokens in (args.get("write_flash_args", []), lines[0].split() if lines else []):
         if len(tokens) != 2 * len(options) or dict(zip(tokens[::2], tokens[1::2])) != options:

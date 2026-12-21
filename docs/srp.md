@@ -94,11 +94,134 @@ SRP port in its settings after the first successful registration.
 Use `lab health` to track heap headroom. Deleted registrations can
 consume memory until key leases expire even when live counts reach zero.
 
-## Remaining integration
+## Experimental Ethernet mDNS socket binding
 
-An Ethernet advertising proxy still needs an mDNS platform binding,
-interface selection, duplicate-name handling, and cleanup on link or
-dataset changes. Verify announcements, updates and expiry with an
+`main/srp_mdns.c` is the first step toward announcing Thread registrations
+on Ethernet. It implements OpenThread's `otPlatMdns*` socket platform, so
+the upstream native mDNS module and SRP advertising proxy can do the
+probing, announcing, conflict handling and expiry. No vendor mDNS library
+is used. Use `tools/build.sh --mdns s3` to build the separate factory
+profile in `build-mdns-s3`. Substitute `c3` or `waveshare` for the other
+boards. All three builds linked the native mDNS core, socket platform
+and advertising proxy with the pinned SDK. The verifier requires those
+symbols in this profile and rejects them in the ordinary `--srp`, OTA
+and default builds. Linking the platform alone does not open UDP 5353.
+
+The binding stays closed by default.
+
+- It refuses to compile unless
+  `OPENTHREAD_CONFIG_MULTICAST_DNS_AUTO_ENABLE_ON_INFRA_IF=0`, native mDNS
+  and its public API are set, and platform DNS-SD is off.
+- The socket opens only from `lab_srp_mdns_start`. That needs a bound
+  backend on one interface index and a lab-owned SRP server. An enable from
+  the upstream CLI or any other controller gets no socket, and the lab
+  will not adopt it. OpenThread still reports such a session as enabled.
+  Nothing is sent or accepted for it.
+- `lab_srp_stop` stops lab mDNS first. An mDNS disable from anywhere
+  revokes the grant.
+- IPv6 only. Multicast goes to `ff02::fb`. Unicast replies go only to
+  link-local peers. Received datagrams need a link-local source and a
+  nonzero source port. Messages are limited to 12..1452 bytes in both
+  directions, so nothing is fragmented.
+- The interface address list replaces the previous one and is capped at
+  8 unicast IPv6 addresses. IPv4 and IPv4-mapped entries are skipped.
+- `lab srp status` gains one `mdns` line with state and drop counters. It
+  prints no names or addresses.
+
+The UDP socket is not part of this file. A backend supplies `open`,
+`close` and `send` (see `struct lab_mdns_backend` in `main/srp_mdns.h`)
+and hands received datagrams and address lists to `lab_srp_mdns_rx` and
+`lab_srp_mdns_addresses` under the OT lock.
+
+`tools/test-srp.sh` builds the binding with the real SRP adapter against
+fake OpenThread mDNS, message and socket layers under ASan and UBSan. It
+covers the closed default, refusal paths, bounds, source and destination
+policy, message ownership, address replacement and stop ordering. Set
+`LAB_SRP_BUILD` to use a build directory other than `build-ot-srp`.
+
+Global or ULA mDNS sources are dropped, which is stricter than RFC 6762.
+Known-answer lists above 1452 bytes are dropped. The binding checks
+SRP ownership on each send and receive. If automatic mDNS control
+takes over the interface, the binding closes its own socket and leaves
+the other controller's mDNS core enabled.
+
+## lwIP mDNS backend
+
+`main/mdns_lwip.c` is the native IPv6 socket for the binding above. It
+uses one lwIP UDP PCB and no vendor mDNS library. Only the mDNS build
+profile compiles it.
+
+- `lab_mdns_lwip_bind(lan, index)` selects the Ethernet netif and its lwIP
+  index and registers the backend with `lab_srp_mdns_bind`. It opens
+  nothing. A null netif or index 0 disarms.
+- The socket is created only after `lab_srp_mdns_start`: port 5353, any
+  IPv6 address, bound to the Ethernet netif, hop limit 255 for multicast
+  and unicast, multicast loopback on and an MLD join of `ff02::fb`. It
+  does not set `SO_REUSEADDR`, so the open fails if another PCB holds 5353.
+- The open also fails when the netif is down, has no link, has no valid
+  link-local address, changed its index, or the link epoch moved since the
+  request.
+- `lab_mdns_lwip_poll(ot)` runs every 100 ms under the OT lock. It hands
+  received datagrams and the address list to the binding, retries socket
+  work that did not fit the TCP/IP mailbox and stops lab mDNS when
+  `lab_link_epoch()` changed, the open failed or `lab_srp_owned` is false.
+  The infrastructure worker also requires a ready manual gateway address
+  in the same publication session. If readiness lapses, it stops Ethernet
+  mDNS. Thread-local SRP can continue while its own conditions hold.
+  The backend also checks carrier and link-local address validity on
+  input, output and periodic address inspection. If it observes an outage
+  without a driver notification, it blocks queued traffic until the worker
+  withdraws the addresses and stops mDNS. Restart requires an explicit
+  command. An outage between observations can still go undetected.
+- Received datagrams must arrive on the bound netif for `ff02::fb` or a
+  unicast address, with 12..1452 bytes and a nonzero source port. The
+  binding then applies its link-local source rule.
+- Every queued frame carries the socket session and link epoch. Frames
+  queued before a close or link loss are discarded on both sides instead
+  of being sent or delivered.
+- The address list holds the valid addresses of the netif. It is reported
+  after each open and when it changes, checked once per second.
+
+Locking: the OT side never waits for lwIP. Socket changes, transmissions
+and address inspection are posted with `tcpip_try_callback`. The TCP/IP
+thread never takes the OT lock. It passes datagrams and address lists
+through a 16-entry single-producer ring that the poll drains. At most 8
+transmissions wait for the TCP/IP thread. Anything beyond these bounds is
+dropped and counted.
+
+The file refuses to compile without lwIP IPv6, UDP, MLD,
+`LWIP_MULTICAST_TX_OPTIONS` and netif loopback
+(`CONFIG_LWIP_NETIF_LOOPBACK=y`, set in `build-s3`). The pinned lwIP
+delivers the looped multicast copy only through that loopback queue.
+
+`tests/mdns_lwip.sh` builds the backend and the real binding with the
+pinned lwIP core under ASan and UBSan, against fake OpenThread mDNS and a
+hand-driven TCP/IP mailbox. Set `LAB_MDNS_LWIP_BUILD` to use a build
+directory other than `build-host`. `tools/test.sh` runs it.
+
+These are host simulation and firmware build results. No Ethernet
+announcement has been verified on hardware. The queues can consume
+roughly 36 KiB of temporary heap at maximum packet size.
+`lab_srp_mdns_start` returns true before the socket exists. A failed open shows up within one poll as a stop and
+in the `open_failed` counter of `lab_mdns_lwip_status`. A start while the
+link-local address is still tentative fails that way. More than 16
+datagrams per 100 ms are dropped. The looped copy of our own multicast
+shares lwIP's loopback queue (`CONFIG_LWIP_LOOPBACK_MAX_PBUFS`, 8 here).
+
+## Isolated bench procedure
+
+Use the isolated manual publication procedure and wait for the
+Ethernet address to pass duplicate address detection. Run `lab srp on`,
+then `lab srp mdns on`. Socket creation is asynchronous. Check
+`lab srp status` for `mdns_lwip` with `socket=1` before testing.
+Run `lab srp mdns off` to stop Ethernet discovery while retaining the
+Thread server. After link or gateway address loss, wait for address
+readiness again and explicitly restart mDNS. Verify that returning to a
+ready state alone does not resume Ethernet advertisements. The
+worker polls at 100 ms in manual mode. Measure heap and stack headroom
+with registered services before expanding the experiment.
+
+Verify announcements, updates, name conflicts and expiry with an
 independent Ethernet browser before claiming LAN discovery. Reverse
 DNS-SD discovery of LAN services remains open. See the separate
 [manual application test](application.md) for UDP and TCP transit.

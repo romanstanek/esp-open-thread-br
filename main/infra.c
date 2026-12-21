@@ -1,4 +1,8 @@
 #include "infra.h"
+#ifdef LAB_SRP_MDNS
+#include "mdns_lwip.h"
+#include "srp_mdns.h"
+#endif
 #ifdef LAB_SRP
 #include "srp.h"
 #endif
@@ -141,6 +145,7 @@ struct routes {
     otIp6Prefix link, omr;
     bool link_valid, valid, waiting;
     unsigned hold_token;
+    int64_t dad_retry_ms;
 };
 static struct routes installed; // TCP/IP thread only
 
@@ -158,10 +163,29 @@ static void apply(void *arg)
     const uint8_t *link = r->link.mPrefix.mFields.m8;
     const uint8_t *mesh = r->omr.mPrefix.mFields.m8;
     bool keep = lab_enabled() && r->link_valid;
+    int64_t now = esp_timer_get_time() / 1000;
+    if (!keep || installed.session != r->session ||
+        memcmp(link, installed.link.mPrefix.mFields.m8, 8))
+        installed.dad_retry_ms = 0;
+    if (now < installed.dad_retry_ms) {
+        lab_finish_hold(r->hold_token, false);
+        return;
+    }
+    installed.dad_retry_ms = 0;
     if (!nd_routes_ready(lan, &onlink, keep ? link : NULL, r->valid ? mesh : NULL)) {
+        if (onlink.duplicated) {
+            nd_onlink(lan, &onlink, NULL); // release only our own slot
+            installed.session = r->session;
+            installed.link = r->link;
+            installed.dad_retry_ms = now + 10000;
+            puts("Duplicate automatic Ethernet address. Retrying DAD in 10 seconds.");
+        }
         if (installed.valid) lab_auto_routes(r->session, NULL, NULL);
         installed.valid = false;
-        lab_finish_hold(r->hold_token, false);
+        // Transit stays closed. Retain only a bounded election batch while
+        // Network Data is rebuilt, never across link loss or a DAD failure.
+        if (!(keep && !r->valid && r->waiting && !installed.dad_retry_ms))
+            lab_finish_hold(r->hold_token, false);
         return;
     }
     if (!installed.valid || installed.session != r->session || memcmp(link, installed.link.mPrefix.mFields.m8, 8) ||
@@ -230,11 +254,28 @@ static bool eligible(otInstance *ot)
 static bool armed;
 static struct lab_partition partition;
 
-static bool has_neighbor(otInstance *ot)
+// A retained child is not evidence that the router table has recovered.
+// Child IDs occupy the low ten RLOC16 bits. Bound the wait for networks
+// whose only remaining peers are children.
+static uint32_t retained_children[32];
+
+static bool neighbor_ready(otInstance *ot, bool snapshot, int64_t now)
 {
     otNeighborInfoIterator it = OT_NEIGHBOR_INFO_ITERATOR_INIT;
     otNeighborInfo info;
-    return otThreadGetNextNeighborInfo(ot, &it, &info) == OT_ERROR_NONE;
+    if (snapshot) memset(retained_children, 0, sizeof(retained_children));
+    while (otThreadGetNextNeighborInfo(ot, &it, &info) == OT_ERROR_NONE) {
+        unsigned child = info.mRloc16 & 0x3ff;
+        uint32_t bit = UINT32_C(1) << (child % 32);
+        if (snapshot) {
+            if (info.mIsChild) retained_children[child / 32] |= bit;
+        } else if (!partition.election_until_ms || !info.mIsChild ||
+                   !(retained_children[child / 32] & bit) ||
+                   now >= partition.election_until_ms - LAB_ELECTION_MS + 1500) {
+            return true;
+        }
+    }
+    return false;
 }
 static otExtendedPanId bound;
 // Never log the active dataset. OpenThread also signals a dataset change
@@ -353,16 +394,35 @@ bool infra_srp_on(otInstance *ot)
 }
 #endif
 
-static bool manual_grant_ready(otInstance *ot, unsigned session)
+static bool manual_ready(otInstance *ot, unsigned session)
 {
     // Never publish implicitly. Recheck identity before granting permission,
     // including when the dataset callback has not yet been dispatched.
-    if (session + 1 && atomic_load(&manual_ready_session) == session + 1 &&
-        manual_session(ot) && session == lab_generation()) return true;
+    return session + 1 && atomic_load(&manual_ready_session) == session + 1 &&
+           manual_session(ot) && session == lab_generation();
+}
+
+static bool manual_grant_ready(otInstance *ot, unsigned session)
+{
+    if (manual_ready(ot, session)) return true;
     lab_reverse_off();
     lab_service_off();
     return false;
 }
+
+#ifdef LAB_SRP_MDNS
+bool infra_mdns_on(otInstance *ot)
+{
+    unsigned session = lab_generation();
+    // A disconnect can race binding. A backend opened after that edge
+    // sees the new link epoch, so check the original publication too.
+    if (lan && lab_srp_owned(ot) && manual_ready(ot, session) &&
+        lab_mdns_lwip_bind(lan, netif_get_index(lan)) && session == lab_generation() &&
+        lab_srp_mdns_start(ot) && session == lab_generation()) return true;
+    lab_srp_mdns_stop(ot);
+    return false;
+}
+#endif
 
 bool infra_service_on(otInstance *ot, uint8_t proto, uint16_t port)
 {
@@ -446,6 +506,7 @@ void infra_thread_changed(otChangedFlags flags, void *context)
             same_active_dataset(ot, &active) &&
             lab_takeover(&partition, otThreadGetPartitionId(ot), now_ms)) {
             lab_hold_transit();
+            neighbor_ready(ot, true, 0);
             // Start checking neighbors without waiting for the idle poll.
             struct pending_nd wake = {0};
             xQueueSendToFront(rx, &wake, 0); // a full queue already wakes the worker
@@ -493,7 +554,7 @@ static void retry_after_election(otInstance *ot, const otIp6Prefix *omr)
 {
     int64_t now = esp_timer_get_time() / 1000;
     if (!lab_retry_due(&partition, now) || otThreadGetDeviceRole(ot) != OT_DEVICE_ROLE_LEADER ||
-        !has_neighbor(ot)) return;
+        partition.election_until_ms || !neighbor_ready(ot, false, now)) return;
     otCacheEntryIterator it = {0};
     otCacheEntryInfo entry;
     unsigned count = 0;
@@ -531,6 +592,16 @@ static void worker_step(struct pending_nd item, unsigned *poll_ms)
             }
             esp_openthread_lock_release();
         }
+#ifdef LAB_SRP_MDNS
+        *poll_ms = 100;
+        esp_openthread_lock_acquire(portMAX_DELAY);
+        otInstance *instance = esp_openthread_get_instance();
+        // Ethernet discovery requires the manual gateway to remain ready.
+        // Thread-local SRP can continue while Ethernet is unavailable.
+        if (!manual_ready(instance, lab_generation())) lab_srp_mdns_stop(instance);
+        lab_mdns_lwip_poll(instance);
+        esp_openthread_lock_release();
+#endif
         free(item.msg);
         return;
     }
@@ -546,7 +617,7 @@ static void worker_step(struct pending_nd item, unsigned *poll_ms)
         return;
     }
     if (atomic_exchange(&link_lost, false)) {
-        partition = (struct lab_partition){0};
+        // Keep sampling Thread independently. Discard the LAN snapshot for fresh DAD.
         current = (struct snapshot){0};
         if (otPlatInfraIfStateChanged(ot, index_lan, false) != OT_ERROR_NONE)
             puts("Failed to report Ethernet down");
@@ -558,7 +629,7 @@ static void worker_step(struct pending_nd item, unsigned *poll_ms)
     bool waiting = partition.election_until_ms != 0;
     int64_t now_ms = esp_timer_get_time() / 1000;
     bool ready = candidate && lab_partition_ready(&partition, otThreadGetPartitionId(ot),
-                                                  has_neighbor(ot), now_ms);
+                                                  neighbor_ready(ot, false, now_ms), now_ms);
     bool ended = waiting && !partition.election_until_ms;
     partition.qualified_router = false;
     if (!ready || apply_state == APPLY_SUSPENDED) {
@@ -590,6 +661,9 @@ static void worker_step(struct pending_nd item, unsigned *poll_ms)
         routes.valid = routes.link_valid &&
             otBorderRoutingGetFavoredOmrPrefix(ot, &routes.omr, &pref) == OT_ERROR_NONE &&
             routes.omr.mLength == 64;
+        // A neighbor may return before the OMR. Neither event alone
+        // releases the hold, and neither extends the original deadline.
+        if (!routes.valid && now_ms < partition.retry_until_ms) routes.waiting = true;
         if (routes.valid && partition.retry_until_ms) retry_after_election(ot, &routes.omr);
     }
     *poll_ms = lab_retry_due(&partition, esp_timer_get_time() / 1000) ? 100 : 500;
@@ -707,7 +781,10 @@ void infra_status(void)
         otIp6PrefixToString(&r.omr, mesh, sizeof(mesh));
         printf("routes ready ethernet=%s thread=%s\n", link, mesh);
     } else {
-        puts("automatic routes inactive");
+        if (r.dad_retry_ms && r.session == lab_generation())
+            puts("automatic routes inactive: duplicate Ethernet address, DAD retry pending");
+        else
+            puts("automatic routes inactive");
     }
     printf("Route update failures=%u\n", atomic_load(&apply_failures));
     printf("ND sent=%u received=%u dropped=%u\n", atomic_load(&sent),

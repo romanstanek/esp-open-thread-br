@@ -16,7 +16,7 @@ def read_flags(build):
 
 def matches_board(image, flags):
     # ESP-IDF esp_app_format.h encodes log2(flash size in MB) in byte 3.
-    chip = {'"esp32c3"': 5, '"esp32s3"': 9}[flags["IDF_TARGET"]]
+    chip = {'"esp32c3"': 5, '"esp32s3"': 9, '"esp32p4"': 18}[flags["IDF_TARGET"]]
     flash = {'"8MB"': 3, '"16MB"': 4}[flags["ESPTOOLPY_FLASHSIZE"]]
     return (image[3] >> 4 == flash and int.from_bytes(image[12:14], "little") == chip and
             re.fullmatch(f"0x0*{chip:x}", flags["IDF_FIRMWARE_CHIP_ID"].lower()) is not None)
@@ -67,24 +67,7 @@ def verify_status(path, flags, digest):
     return pairs
 
 
-def verify(build, status_log=None):
-    cache = dict(re.findall(r"^(\w+):\w+=(.*)$", (build / "CMakeCache.txt").read_text(), re.M))
-    board = cache.get("LAB_BOARD")
-    if not re.fullmatch(r"[a-z0-9_-]+", board or ""):
-        raise SystemExit("Missing or unknown LAB_BOARD. Rebuild with tools/build.sh")
-    profile = Path(__file__).resolve().parents[1] / "boards" / f"{board}.defaults"
-    if not profile.is_file():
-        raise SystemExit("Missing or unknown LAB_BOARD. Rebuild with tools/build.sh")
-    flags = read_flags(build)
-    required = {
-        "ESP_CONSOLE_USB_SERIAL_JTAG": 1,
-        "OPENTHREAD_FTD": 1, "OPENTHREAD_PLATFORM_NETIF": 1,
-        "OPENTHREAD_RADIO_SPINEL_UART": 1, "OPENTHREAD_CLI": 1,
-        "LWIP_IPV6_NUM_ADDRESSES": 12, "LWIP_IPV6_FORWARD": 1, "LWIP_HOOK_IP6_ROUTE_CUSTOM": 1,
-        "LWIP_HOOK_IP6_INPUT_CUSTOM": 1,
-        "ETHERNET_SPI_DEV0_W5500": 1,
-        "LWIP_FORCE_ROUTER_FORWARDING": 1,
-    }
+def verify_uart_profile(profile, flags, required):
     fields = {
         "ESPTOOLPY_FLASHSIZE", "IDF_TARGET", "LAB_RCP_UART", "LAB_RCP_RX", "LAB_RCP_TX", "LAB_RCP_BAUD",
         "ETHERNET_SPI_HOST", "ETHERNET_SPI_CLOCK_MHZ", "ETHERNET_SPI_PHY_ADDR0",
@@ -127,6 +110,46 @@ def verify(build, status_log=None):
             if pin in pins:
                 raise SystemExit(f"GPIO {value} shared by {pins[pin]} and {name}")
             pins[pin] = name
+
+
+def verify(build, status_log=None):
+    cache = dict(re.findall(r"^(\w+):\w+=(.*)$", (build / "CMakeCache.txt").read_text(), re.M))
+    board = cache.get("LAB_BOARD")
+    if not re.fullmatch(r"[a-z0-9_-]+", board or ""):
+        raise SystemExit("Missing or unknown LAB_BOARD. Rebuild with tools/build.sh")
+    profile = Path(__file__).resolve().parents[1] / "boards" / f"{board}.defaults"
+    p4 = board == "p4"
+    if p4:
+        profile = profile.parents[1] / "experiments/p4-router/p4.defaults"
+    if not profile.is_file():
+        raise SystemExit("Missing or unknown LAB_BOARD. Rebuild with tools/build.sh")
+    flags = read_flags(build)
+    required = {
+        "OPENTHREAD_FTD": 1, "OPENTHREAD_PLATFORM_NETIF": 1,
+        "OPENTHREAD_CLI": 1,
+        "LWIP_IPV6_NUM_ADDRESSES": 12, "LWIP_IPV6_FORWARD": 1, "LWIP_HOOK_IP6_ROUTE_CUSTOM": 1,
+        "LWIP_HOOK_IP6_INPUT_CUSTOM": 1,
+        "LWIP_FORCE_ROUTER_FORWARDING": 1,
+    }
+    if p4:
+        required.update(IDF_TARGET='"esp32p4"', ESPTOOLPY_FLASHSIZE='"16MB"',
+                        P4_ZBT2_USB_VID="0x303a", P4_ZBT2_USB_PID="0x831a",
+                        P4_ZBT2_CDC_INTERFACE=0, P4_ZBT2_BAUDRATE=460800)
+        for line in profile.read_text().splitlines():
+            if not line.startswith("CONFIG_"):
+                continue
+            key, value = line[7:].split("=", 1)
+            if value == "n":
+                if key in flags:
+                    raise SystemExit(f"Unexpected P4 option {key}")
+            else:
+                required[key] = "1" if value == "y" else value
+        if status_log is not None:
+            raise SystemExit("UART RCP log verification does not apply to USB Spinel")
+    else:
+        required.update(ESP_CONSOLE_USB_SERIAL_JTAG=1, OPENTHREAD_RADIO_SPINEL_UART=1,
+                        ETHERNET_SPI_DEV0_W5500=1)
+        verify_uart_profile(profile, flags, required)
     for name, value in required.items():
         if flags.get(name) != str(value):
             raise SystemExit(f"Unexpected {name} = {flags.get(name)} (expected {value})")
@@ -149,6 +172,10 @@ def verify(build, status_log=None):
                       "otBorderRoutingGetFavoredOmrPrefix", "otBorderRoutingGetFavoredOnLinkPrefix",
                       "otPlatInfraIfSendIcmp6Nd", "otPlatInfraIfRecvIcmp6Nd",
                       "otPlatInfraIfStateChanged", "otPlatInfraIfHasAddress"}
+    if p4:
+        required_funcs.update({"usb_rcp_start", "usb_rcp_wait_ready", "usb_rcp_transport_rx",
+                               "usb_rcp_transport_tx", "esp_openthread_transport_notify_host_rx",
+                               "esp_eth_phy_new_ip101", "cdc_acm_host_install"})
     if missing := required_funcs - names:
         raise SystemExit(f"Missing functions: {sorted(missing)}")
     if "ot::AddressResolver::RestartAddressQueries()" not in names:
@@ -166,7 +193,18 @@ def verify(build, status_log=None):
         raise SystemExit(f"Invalid LAB_SRP setting {mode!r}")
     server = {"otDnssdGetCounters", "lab_srp_start", "lab_srp_stop", "lab_srp_status", "infra_srp_on",
               "otSrpServerSetEnabled", "otSrpServerIsAutoEnableMode", "otSrpServerGetNextHost"}
-    if "ot::Srp::AdvertisingProxy::" in nm:
+    mdns_mode = cache.get("LAB_SRP_MDNS", "OFF").upper()
+    if mdns_mode not in ("ON", "OFF"):
+        raise SystemExit(f"Invalid LAB_SRP_MDNS setting {mdns_mode!r}")
+    proxy = "ot::Srp::AdvertisingProxy::" in nm
+    binding = {"otPlatMdnsSendMulticast", "otPlatMdnsSendUnicast", "otPlatMdnsSetListeningEnabled",
+               "lab_srp_mdns_stop", "lab_srp_mdns_status", "lab_mdns_lwip_poll", "lab_mdns_lwip_bind",
+               "infra_mdns_on", "lab_mld_control", "mld_process_packet"}
+    if mdns_mode == "ON":
+        if not srp or not proxy or not binding <= names:
+            raise SystemExit(f"Expected SRP advertising proxy and native mDNS, missing {sorted(binding - names)}")
+        print("PASS  Native mDNS and SRP advertising proxy linked")
+    elif proxy or binding.intersection(names):
         raise SystemExit("Unexpected SRP advertising proxy")
     if srp:
         if layout != "factory" or not server <= names:
@@ -179,7 +217,8 @@ def verify(build, status_log=None):
         pairs = verify_status(status_log, flags, elf_digest)
         print(f"PASS  {pairs} lab status record(s) match the verified ELF, target and UART settings")
     print(f"board={board} app_elf_sha256={elf_digest}")
-    print(f"PASS  {flags['IDF_TARGET']} + UART Spinel + W5500, no libopenthread_br.a, OT routing manager and lwIP hooks linked")
+    link = "USB Spinel + IP101" if p4 else "UART Spinel + W5500"
+    print(f"PASS  {flags['IDF_TARGET']} + {link}, no libopenthread_br.a, OT routing manager and lwIP hooks linked")
     print(f"PASS  {layout} layout, {usage}")
     files = ["bootloader/bootloader.bin", "partition_table/partition-table.bin", "open_br_ping.bin"]
     if layout == "ota":
@@ -245,9 +284,10 @@ def verify_layout(build, cache, flags, names):
     flash_size = int(flags["ESPTOOLPY_FLASHSIZE"].strip('"').removesuffix("MB")) << 20
     app_size = (build / "open_br_ping.bin").stat().st_size
     try:
+        p4 = flags["IDF_TARGET"] == '"esp32p4"'
         slot = check(parse((build / "partition_table/partition-table.bin").read_bytes()), layout, flash_size,
-                     app_size, len(boot_image))
-        check_flash_plan(manifest, (build / "flash_args").read_text(), layout, "open_br_ping.bin", flash_size)
+                     app_size, len(boot_image), boot_offset=0x2000 if p4 else 0)
+        check_flash_plan(manifest, (build / "flash_args").read_text(), layout, "open_br_ping.bin", flash_size, p4=p4)
     except LayoutError as e:
         raise SystemExit(str(e))
     if ota and (build / "ota_data_initial.bin").read_bytes() != b"\xff" * 0x2000:

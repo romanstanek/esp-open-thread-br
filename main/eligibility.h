@@ -40,8 +40,10 @@ static inline bool lab_local_prefix_matches(const uint8_t *prefix, const uint8_t
 // A lone leader can have the correct dataset and still be on the wrong
 // partition. Require a neighbor continuously for three seconds before
 // advertising. This cannot detect a split with neighbors on both sides.
+enum { LAB_ELECTION_MS = 5000 };
 struct lab_partition {
-    bool tracking;
+    bool tracking, stable;
+    int64_t missing_until_ms;
     uint32_t id;
     int64_t since_ms;
     int64_t election_until_ms;
@@ -58,9 +60,10 @@ static inline bool lab_takeover(struct lab_partition *p, uint32_t id, int64_t no
 {
     if (!p->qualified_router || p->id == id) return false;
     p->qualified_router = false;
+    p->missing_until_ms = 0;
     p->id = id;
-    p->election_until_ms = now_ms + 5000;
-    p->retry_until_ms = now_ms + 5000;
+    p->election_until_ms = now_ms + LAB_ELECTION_MS;
+    p->retry_until_ms = now_ms + LAB_ELECTION_MS;
     p->next_query_ms = now_ms;
     p->restarts = 0;
     return true;
@@ -70,14 +73,24 @@ static inline bool lab_partition_ready(struct lab_partition *p, uint32_t id,
                                        bool neighbor, int64_t now_ms)
 {
     if (p->tracking && p->id == id && now_ms < p->election_until_ms) {
-        if (neighbor) p->election_until_ms = 0;
+        if (neighbor) {
+            p->election_until_ms = 0;
+            p->stable = true;
+        }
         return true;
+    }
+    // Debounce only a previously qualified, unchanged partition.
+    if (!p->election_until_ms && p->stable && p->id == id) {
+        if (neighbor) p->missing_until_ms = 0;
+        else if (!p->missing_until_ms) p->missing_until_ms = now_ms + 1500;
+        if (!p->missing_until_ms || now_ms < p->missing_until_ms) return true;
     }
     if (p->election_until_ms || !neighbor || !p->tracking || p->id != id) {
         *p = (struct lab_partition){.tracking = neighbor, .id = id, .since_ms = now_ms};
         return false;
     }
-    return now_ms - p->since_ms >= 3000;
+    p->stable = now_ms - p->since_ms >= 3000;
+    return p->stable;
 }
 
 // RestartAddressQueries operates on both pending lists. Ignore completed

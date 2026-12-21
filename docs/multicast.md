@@ -1,30 +1,61 @@
 # Multicast listener tracking and forwarding decisions
 
-This module (`main/listeners.h`, `main/listeners.c`) implements a portable,
-fixed-memory IPv6 multicast listener tracker and cross-link forwarding decision
-engine for Milestone 4. It is standalone C11/GNU11 with no ESP-IDF, lwIP,
-OpenThread, heap, or wall-clock dependencies.
+This module pair (`main/listeners.h`, `main/listeners.c`, `main/mld.h`,
+`main/mld.c`) implements a portable, fixed-memory IPv6 multicast listener
+tracker, cross-link forwarding decision engine, and Ethernet MLDv1/MLDv2
+snooper for Milestone 4. Both modules are standalone C11/GNU11 with no
+ESP-IDF, lwIP, OpenThread, heap, or wall-clock dependencies.
 
-**No live traffic changes.** This module is not yet wired into `main/forward.c`,
-`main/infra.c`, or firmware builds. The existing unicast ICMPv6 echo transit
-policy remains unchanged.
+## Passive Ethernet observation
+
+Only the experimental `--mdns` profile on each board includes this
+monitor. On an isolated lab link with routing active, use `lab mld on`,
+then `lab mld status` to inspect aggregate membership, report, join,
+leave and capacity counters. Use `lab mld off` to erase the observations.
+Disabling routing or changing the routing generation invalidates the
+session, even if routing restarts before the next packet. Restart the
+monitor explicitly.
+
+The passive monitor uses one slot per group across all reporting hosts.
+`leaves` counts observed in-scope leave records and Done messages. These
+do not shorten membership because the monitor cannot query remaining
+listeners. A group may therefore remain visible for 260 seconds after
+the last report. `queries` counts accepted queries and `querier=1` means
+one arrived within the last 260 seconds. Without periodic queries,
+memberships can expire even if hosts are still listening. `rejected`
+includes oversized candidates and parser failures. The hook can also
+see unrelated multicast with a Hop-by-Hop header and hop limit one.
+
+The lwIP input hook copies at most 1,500 bytes on the TCP/IP thread,
+including split buffers, and leaves the original packet with lwIP.
+The monitor observes only traffic delivered to the interface. It does
+not join additional groups, send queries, or forward traffic. The switch
+or Ethernet controller may filter reports before they reach the hook.
+Host tests cover the input path. Hardware capture remains open.
 
 ## Standalone host tests
 
-The host suite runs these tests under sanitizers. To run them separately from the repository root, use
+The host suite runs listener and MLD tests under sanitizers. To run both the listener
+tracker and MLD snooper tests standalone from the repository root (using an
+ignored scratch directory such as `build-ag-mld`):
 
 ```bash
-mkdir -p build-host
-cc -std=gnu11 -Wall -Wextra -Werror -I main tests/listeners.c main/listeners.c -o build-host/test-listeners
-build-host/test-listeners
+mkdir -p build-ag-mld
+cc -std=gnu11 -Wall -Wextra -Werror -I main tests/listeners.c main/listeners.c -o build-ag-mld/test-listeners
+build-ag-mld/test-listeners
+cc -std=gnu11 -Wall -Wextra -Werror -I main tests/mld.c main/mld.c main/listeners.c -o build-ag-mld/test-mld
+build-ag-mld/test-mld
 ```
 
 Sanitizer check (ASan + UBSan):
 
 ```bash
 cc -std=gnu11 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer \
-    -Wall -Wextra -Werror -I main tests/listeners.c main/listeners.c -o build-host/test-listeners-san
-build-host/test-listeners-san
+    -Wall -Wextra -Werror -I main tests/listeners.c main/listeners.c -o build-ag-mld/test-listeners-san
+build-ag-mld/test-listeners-san
+cc -std=gnu11 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer \
+    -Wall -Wextra -Werror -I main tests/mld.c main/mld.c main/listeners.c -o build-ag-mld/test-mld-san
+build-ag-mld/test-mld-san
 ```
 
 ## Design summary
@@ -63,10 +94,55 @@ build-host/test-listeners-san
   Active entries are never evicted by new joins; excess joins fail with
   `MCAST_ERR_FULL` and increment `listener_full`.
 - `mcast_leave_group()` removes all listeners for `(link, group)`.
+  `mcast_shorten_ttl()` and `mcast_shorten_group_ttl()` cap the remaining TTL
+  of existing active listeners (used for MLD Last Listener Query Time grace)
+  without creating absent entries or extending shorter lifetimes.
   `mcast_clear_link()` removes all listeners on one link (for Ethernet cable
   loss or Thread detach/dataset changes), or on both links for `MCAST_LINK_NONE`.
 - `mcast_next_expiry_delay_ms()` reports the earliest remaining listener expiry
   for scheduling timer wakeups.
+
+### Ethernet MLDv1/MLDv2 snooping (`main/mld.h`, `main/mld.c`)
+
+`mld_process_packet()` connects validated Ethernet-side MLDv1 (RFC 2710) and
+MLDv2 (RFC 3810) messages to `struct mcast_tracker` while keeping forwarding
+disabled by default:
+
+- **Strict cross-link isolation**: only `MCAST_LINK_ETHERNET` ingress is
+  accepted. MLD packets arriving on `MCAST_LINK_THREAD`, `MCAST_LINK_NONE`, or
+  invalid link values fail closed with `MLD_ERR_WRONG_LINK` without touching
+  tracker state or advancing its clock. Accepted Ethernet reports update only
+  `MCAST_LINK_ETHERNET` listeners (enabling Thread → Ethernet once forwarding
+  is enabled) and never affect `MCAST_LINK_THREAD` listeners. Raw MLD control
+  packets are always denied by `mcast_decide()`.
+- **Two-pass atomic validation**: before mutating tracker state, the snooper
+  verifies IPv6 version/length (`<= 1500` bytes, tolerating trailing Ethernet
+  padding), `hop_limit == 1`, Hop-by-Hop Options with a single RFC 2711 Router
+  Alert (`0x0000`) immediately followed by ICMPv6 (`58`), ICMPv6 code `0`,
+  RFC 8200 pseudo-header checksum, link-local source address (with RFC 3590
+  `::` allowed on Reports only, never on Queries or MLDv1 Done), exact RFC
+  destination address (`ff02::16` for MLDv2 Report, `ff02::2` for MLDv1 Done,
+  reported group for MLDv1 Report, `ff02::1` or queried group for Queries),
+  bounded record count (`<= 64`), and exact MLDv2 record framing. Any framing
+  error rejects the entire packet atomically.
+- **Scoped group filtering**: out-of-scope records common in real host reports
+  (such as mDNS `ff02::fb`, solicited-node `ff02::1:ff...`, realm-local
+  `ff03::1`, SSM `ff3x:0000::/32`, or global groups above `cfg.max_scope`) are
+  skipped and counted without aborting valid scoped records in the same report.
+- **Standalone tracker modes**: outside passive observation, by default (`track_per_host = true`),
+  each Ethernet `fe80::` host receives a deterministic non-zero 64-bit
+  `listener_id`, so one host's MLDv2 `CHANGE_TO_INCLUDE(0)` /
+  `MODE_IS_INCLUDE(0)` leave does not disrupt other subscribers in the same
+  group. For MLDv1 Done (RFC 2710 report suppression) and aggregate mode
+  (`track_per_host = false`), `leave_grace_ms` (default 2 s LLQT) shortens
+  remaining TTL via `mcast_shorten_group_ttl()` / `mcast_shorten_ttl()` and
+  sets `result.query_needed` with `result.query_group` so an integrated caller
+  can emit a Group-Specific Query. `BLOCK_OLD_SOURCES` and unknown record types
+  are ignored conservatively in `(*, G)` tracking, and unspecified `::` leaves
+  never remove named `fe80::` hosts or aggregate memberships.
+- **Queries**: valid MLDv1 and MLDv2 General and Group-Specific Queries record
+  the external querier address/timestamp (`mld_reset_querier()` clears it on
+  link loss) without adding, removing, or extending listeners.
 
 ### Safe scope and packet restrictions
 
@@ -129,20 +205,23 @@ RFC 4291, RFC 3306, RFC 3956, and Thread border-router scope boundaries:
 
 ## Limitations and remaining M4 integration
 
-- **Decision module only**: does not hook lwIP IPv6 input/output, decrement Hop
-  Limit, transmit frames, verify L4 checksums, or update Ethernet multicast
-  filters.
-- **No internal locking**: callers must serialize access to a `struct
-  mcast_tracker` instance (for example, owning it on the lwIP TCP/IP thread and
-  never taking the OpenThread lock from packet hooks).
-- **No protocol state machines**: Ethernet MLDv2 snooping/querier handling,
-  Thread Backbone Router Multicast Listener Registration (MLR) callbacks, and
-  MPL encapsulation/decapsulation remain to be integrated.
+- **Passive observation only**. The hook does not transmit MLD
+  Group-Specific Queries, decrement Hop Limit,
+  transmit forwarded frames, verify L4 UDP checksums, or update Ethernet
+  multicast MAC filters (W5500 multicast filter / promiscuous multicast).
+- **No internal locking**: callers must serialize access to both `struct
+  mcast_tracker` and `struct mld_snooper` (for example, owning both on the lwIP
+  TCP/IP thread and never taking the OpenThread lock from packet hooks).
+- **Remaining protocol pieces**: MLD querier transmission (when no external
+  querier is present or `result.query_needed` is set), Thread Backbone Router
+  Multicast Listener Registration (MLR) callbacks, and MPL
+  encapsulation/decapsulation remain to be integrated.
 - **Small fixed tables**: linear scans over up to 32 listeners and 32 dedup
   entries are intentional for deterministic embedded memory usage; larger
   deployments would need higher bounds or indexed structures.
-- **Deterministic fixed SipHash keys**: suitable for bounded loop and retransmit
-  suppression on a local border router, not a randomized WAN DoS defense.
+- **Deterministic fixed SipHash keys**: suitable for bounded loop, retransmit
+  suppression, and per-host MLD listener IDs on a local border router, not a
+  randomized WAN DoS defense.
 - **No hardware or Matter bench evidence yet**: physical commissioning,
   always-on and sleepy Matter devices, and wire captures showing link-local
   isolation are still required before marking Milestone 4 complete.

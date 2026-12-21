@@ -384,6 +384,18 @@ class VerifyBoardTests(unittest.TestCase):
         self.assert_fail("Unexpected SRP advertising proxy", cache_overrides=flags,
                          extra_symbols=(*symbols, "ot::Srp::AdvertisingProxy::Start()"))
 
+        mdns = dict(flags, LAB_SRP_MDNS="ON")
+        bound = (*symbols, "ot::Srp::AdvertisingProxy::Start()", "otPlatMdnsSendMulticast",
+                 "otPlatMdnsSendUnicast", "otPlatMdnsSetListeningEnabled", "lab_srp_mdns_stop",
+                 "lab_srp_mdns_status", "lab_mdns_lwip_poll", "lab_mdns_lwip_bind",
+                 "infra_mdns_on", "lab_mld_control", "mld_process_packet")
+        self.assertIn("Native mDNS", self.assert_pass(cache_overrides=mdns, extra_symbols=bound))
+        self.assert_fail("Invalid LAB_SRP_MDNS", cache_overrides={"LAB_SRP_MDNS": "maybe"})
+        self.assert_fail("Expected SRP advertising proxy", cache_overrides=mdns, extra_symbols=bound[:-1])
+        self.assert_fail("Expected SRP advertising proxy", cache_overrides=mdns, extra_symbols=symbols)
+        self.assert_fail("Expected SRP advertising proxy", cache_overrides={"LAB_SRP_MDNS": "ON"}, extra_symbols=bound)
+        self.assert_fail("Unexpected SRP advertising proxy", cache_overrides=flags, extra_symbols=bound)
+
     def test_ota_layout_and_bootloader_integration(self):
         for raw, expect_ota in (("ON", True), ("1", True), ("true", True), ("yes", True), ("y", True), ("OFF", False)):
             with self.subTest(lab_ota=raw):

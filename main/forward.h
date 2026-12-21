@@ -9,6 +9,16 @@ void lab_bind(struct netif *eth, struct netif *thread);
 void lab_enable(void);
 void lab_disable(void);
 void lab_stats(void);
+#ifdef LAB_MLD
+// Called only on the TCP/IP thread. Observation never turns on forwarding.
+struct lab_mld_snapshot {
+    enum { LAB_MLD_STATUS, LAB_MLD_START, LAB_MLD_STOP } action;
+    bool active;
+    bool querier;
+    unsigned listeners, packets, joins, leaves, full, queries, rejected;
+};
+void lab_mld_control(void *arg);
+#endif
 
 // Per-counter snapshots. Reinjection still goes through normal IP checks.
 struct lab_hold_stats {

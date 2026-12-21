@@ -6,6 +6,10 @@ OpenThread, ESP-IDF and lwIP without Espressif's precompiled
 `libopenthread_br.a` library. The first bench setup pairs an ESP32-S3
 with a W5500 Ethernet controller and an ESP32-H2 running UART Spinel.
 
+The separate [P4 and ZBT-2 experiment](experiments/p4-router/README.md)
+uses the [shared USB radio transport](https://github.com/romanstanek/esp-thread-usb-rcp)
+and IP101 Ethernet. Its image has passed build checks only.
+
 **Automatic IPv6 routing is experimental.** Run [the automatic route test](#automatic-route-test)
 on an isolated link. The manual baseline is still available after a reboot.
 
@@ -167,6 +171,46 @@ Requests held for three seconds or more are discarded. Delivery goes
 through normal lwIP input again to check the route, destination, link and
 hop limit. A session change invalidates the batch. No replies are
 synthesized. The queue can introduce latency and overflow under load.
+
+The latest changes wake the worker on promotion. A router
+neighbor or a new child ID allows immediate recovery. If only previously
+attached children remain, the worker waits 1.5 seconds before accepting
+them. While the favored OMR is missing, transit closes and the existing
+batch can wait within the original election and packet deadlines. The
+December 21 reset tests used these changes.
+
+#### December 21 controlled resets
+
+Both S3 hosts had verified full backups and application readbacks. Each
+trial started with a shared OMR, the C6 as a router and the selected
+gateway as leader. The Mac sent 205 probes at 1 Hz using normal source
+selection on en0. Only the selected S3 was reset about 31 s into each run.
+The H2s stayed powered.
+
+| Reset host → survivor | Lost at handoff | Longest reply gap | Lost at election | Late election reply | 1,280-byte follow-up |
+| --- | --- | ---: | ---: | --- | ---: |
+| Espressif → Waveshare | 31–57 (27) | 28.118 s | 0 | 157 at 1,818 ms | 5/5 |
+| Waveshare → Espressif | 32–57 (26) | 27.122 s | 0 | 159 at 1,341 ms | 5/5 |
+
+All other sequences arrived. In both runs, the survivor counted four
+requests before its first reply and the C6 reattached as a child at
+election. Neither election met a one-second deadline. A single trial
+in each direction cannot establish an improvement or isolate the effect
+of individual fixes. Duplicate addresses, transient OMR loss, Ethernet
+flaps and retained children were covered in host tests only on this build.
+
+After Espressif withdrew at cleanup, macOS again selected the idle
+Waveshare for the shared /64. Rejoining Waveshare and issuing a connected
+`lab stop` removed the route. This was assisted cleanup. The natural
+expiry time was not measured.
+
+Application SHA-256 digests were
+`b220ad97a6ee2bdca15d2f3b9df59579e72ab72a8154cd319a42c525f2f9064d`
+(Espressif) and
+`ba1b3dd0396ea79e51eebe95d25b9318e9b33702c65fb44141b3387d19bd5bf1`
+(Waveshare).
+
+#### Earlier buffered reset trials
 
 The first buffered S3 reset trial per direction used the same shared OMR and a C6
 starting as a router. Both survivors stayed selected through election,
@@ -677,7 +721,9 @@ without arguments for the reference S3. Recheck an existing build with
 
 For a full local preflight run `python3 tools/qualify.py` in the pinned
 ESP-IDF environment. It checks the SDK, runs host tests and builds the
-factory, OTA and SRP variants of all three boards. Each run creates a new
+factory, OTA, Thread-local SRP and experimental Ethernet mDNS variants of all
+three boards. The runner checks each resolved board and profile against
+the requested build before recording it. Each run creates a new
 ignored `build-qualification-*` directory. Keep its logs private. A
 successful run writes `report.json` with SDK revisions, dependency
 versions, image hashes and the checkout state. Use a clean checkout
@@ -711,11 +757,17 @@ automatic routing. Reboot to change modes after a successful start.
 1. Run `lab auto` and [join the separate peer](#2-join-the-independent-thread-peer)
    using the private dataset. A lone leader waits without advertising.
    Automatic routing requires a neighbor on the same observed partition
-   for three seconds. Check `ot partitionid` on both nodes.
+   for three seconds. Check `ot partitionid` on both nodes. After qualification,
+   a continuous neighbor outage of 1.5 seconds triggers withdrawal outside
+   election grace. Ethernet loss closes transit immediately while Thread
+   qualification continues independently.
 2. Check `lab status` and `ot netdata show`. Allow time for router discovery,
    prefix selection and duplicate address detection. Wait for
    `routes ready ethernet=… thread=…` and a rising ND sent count.
    `enabled=1` alone only means automatic routing was requested.
+   If the automatic Ethernet address is duplicated, `lab status` reports
+   the conflict. The router releases its own address and retries after
+   ten seconds. Resolve persistent conflicts on the isolated link.
    Choose the peer address under the **reported Thread /64**
    instead of the fixed example. Exclude the router's own `ot ipaddr` entries.
 3. On macOS, set `IFACE` to the isolated interface and `PEER` to that address.
@@ -1020,3 +1072,9 @@ Thread interface and `lab publish`. If only requests increase, check
 `ot netdata show` on the peer, its SLAAC address and radio connectivity.
 If both increase without a reply at the host, inspect Ethernet neighbor
 discovery and the host packet capture.
+
+## License
+
+Original OpenBR code is available under the [MIT License](LICENSE).
+ESP-IDF, OpenThread, lwIP and other third-party software retain their own
+licenses, including upstream code shown in patches.

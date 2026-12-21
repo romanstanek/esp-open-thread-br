@@ -16,8 +16,8 @@ and [test procedure](README.md#automatic-route-test).
 | --- | --- | --- |
 | 1. Ethernet-to-Thread ping | Passed on S3/H2 | A separate Thread peer replies through the router |
 | 2. Automatic IPv6 routing | Lab echo transit demonstrated. Expiry, failover and renumbering tests open | A wired host reaches a peer without a static route |
-| 3. Service discovery | Opt-in Thread SRP and DNS-SD servers, proxies simulated | Services appear, update and expire on both networks |
-| 4. Multicast and Matter | Host-tested listener decisions, live forwarding and Matter open | A controller commissions and controls real Thread devices |
+| 3. Service discovery | Opt-in SRP and Ethernet mDNS built for three boards, proxies simulated | Services appear, update and expire on both networks |
+| 4. Multicast and Matter | Passive Ethernet MLD monitor built for three boards, forwarding and Matter open | A controller commissions and controls real Thread devices |
 | 5. Recovery and endurance | Startup, NVS recovery, OTA trial decisions and soak analysis host-tested | The same devices recover after faults and pass a sustained test |
 | 6. Hardware portability | In progress | Each new hardware combination repeats the acceptance tests |
 
@@ -36,13 +36,35 @@ router archive excluded and the `br_lab` partition layout unchanged.
 | Opt-in Thread SRP on factory layout | Pass | Pass | Pass |
 
 Run `python3 tools/qualify.py` in the pinned lab environment for the SDK,
-host suite and all nine builds. All profiles retain idle startup
+host suite and all twelve builds. The runner now includes a separate
+experimental mDNS profile on each board in addition to the nine
+previously verified combinations above. A separate local integration run
+built and verified the experimental profile on S3, C3 and Waveshare S3/H2.
+These results cover compilation and image checks only. A single report for
+the expanded matrix is still pending. The report checks tracked edits and
+untracked file contents, modes and symlink targets at the start and end
+of the run. Ignored build products and private logs stay outside that
+fingerprint. OTA preflight still requires a clean checkout.
+All profiles retain idle startup
 by default. No hardware trials were performed in this run.
+
+The integrated host suite passed on rerun, but the pinned upstream
+`ot-test-srp_adv_proxy` simulation failed intermittently. One of twelve
+standalone repeats failed in `TestSrpAdvProxyPendingNameConflicts` at
+the first advertisement count. An earlier full run failed checking
+key registrations in the delayed callback test. The expanded host suite
+reproduced the pending-name failure at simulated time 23 s. The upstream
+test checks the first advertisement 1 s after adding the service. The
+client normally uses up to 500 ms of jitter, with longer windows for
+server and address changes. Trace the actual delay and client state on
+failure before attributing it to jitter. Keep the assertion enabled.
 
 ## Next qualification run
 
-The last recorded buffered-election trials predate the recovery changes
-after `23585ed`. Keep the old results as a baseline. Qualify both S3/H2
+The [December 21 resets](README.md#december-21-controlled-resets) used
+`1fe3e39` with the six routing fixes. The images did not include the
+additional startup, discovery and recovery work on the integration
+branch. Use the reset results as a baseline. Qualify both S3/H2
 hosts from the same candidate revision and record each image digest,
 radio version, board profile and startup mode. Repeat the manual and
 automatic checks after a cold boot. Published host-test results do not
@@ -118,9 +140,10 @@ also recovered without intervention, with 10 missed probes at failover
 and 16 at election. The [reverse trial](README.md#reverse-physical-power-loss)
 lost 20 consecutive probes at failover and 17 at election, plus one
 isolated miss. [Buffered election recovery](README.md#preserving-packets-during-leader-election)
-delivered all election probes in four reset trials. The slowest election
-reply took 1.497 s. Investigate a later isolated loss, reduce this delay,
-address the initial 21–29 missed probes, and repeat
+delivered all election probes in six reset trials. The slowest election
+reply took 1.818 s. Investigate a later isolated loss, reduce this delay,
+use the [handoff replay](FAILOVER-PLAN.md#separate-gateway-selection-from-survivor-traffic)
+to isolate the initial 21–29 missed probes, and repeat
 both physical power tests. Test splits where both partitions have
 neighbors and independent automatic prefixes over
 the full deprecation period.
@@ -144,14 +167,16 @@ MTU handling and link-local traffic isolation.
 ## 3. Make services discoverable
 
 The [Thread-local registration experiment](docs/srp.md) adds a manual
-SRP server and Thread-only DNS-SD responder to a separate build. The host suite exercises the upstream
-advertising and discovery proxies with simulated DNS-SD callbacks, plus
-the upstream mDNS suite. On-device registration
-and Ethernet announcements still require bench evidence.
+SRP server and Thread-only DNS-SD responder to a separate build. The
+experimental `--mdns` profile connects the SRP advertising proxy to native
+mDNS through an Ethernet-bound lwIP socket without the vendor archive.
+Host tests cover the upstream proxies with simulated DNS-SD callbacks,
+the real lwIP socket code in a host harness and the worker's response to
+loss of gateway readiness.
 
-Connect the Thread Service Registration Protocol (SRP) server and advertising
-proxy to Ethernet mDNS. Add DNS-SD discovery in the reverse direction,
-upstream DNS resolution and MeshCoP advertisements for commissioning.
+Verify registration, advertisement and withdrawal on an isolated Ethernet
+link. Add DNS-SD discovery in the reverse direction, upstream DNS
+resolution and MeshCoP advertisements for commissioning.
 
 **Pass when** a LAN client can browse and resolve a Thread service, a Thread
 client can find a LAN service, and renames, lease expiry and reconnection
@@ -159,10 +184,11 @@ remove stale records without duplicating advertisements.
 
 ## 4. Validate multicast and Matter
 
-The [host-only listener tracker](docs/multicast.md) exercises scoped
-decisions, joins, expiry, leaves and duplicate suppression. Integrate
-MLD and Thread listener updates and test actual forwarding on both links
-before enabling Matter group traffic.
+The [listener tracker](docs/multicast.md) exercises scoped decisions,
+joins, expiry, leaves and duplicate suppression. The experimental mDNS
+image includes an opt-in passive Ethernet MLD monitor. Validate report
+visibility on hardware, integrate Thread listener updates and test actual
+forwarding on both links before enabling Matter group traffic.
 Exercise commissioning, discovery, commands and subscriptions with a real
 Matter controller, one always-on Thread device and one sleepy device.
 
@@ -209,8 +235,8 @@ deployment.
 ## 6. Expand hardware coverage
 
 The [qualification runner](tools/qualify.py) records SDK revisions and
-hashes for factory, dual-slot and SRP images. The profile field distinguishes
-the two builds that share a factory layout. Record radio versions separately on hardware.
+hashes for factory, dual-slot, SRP and mDNS images. The profile field
+distinguishes the three builds that share a factory layout. Record radio versions separately on hardware.
 The S3 and C3 profiles exercise Xtensa and RISC-V builds. Next, test a second UART
 Spinel RCP on the reference host, then reuse a known working RCP on
 the C3. Record the RCP version, link settings, boot log, network data
@@ -218,7 +244,14 @@ and physical peer ping for each pairing. Change one variable at a time.
 
 The 16 MB Waveshare S3/H2 has a verified board profile and passed
 physical transit as a second router. Repeat with other board revisions
-before generalizing these results. Evaluate USB Spinel radios such as the ZBT-2, the MP10 and native-radio
+before generalizing these results.
+
+The [Waveshare ESP32-P4-Module-DEV-KIT and ZBT-2 profile](experiments/p4-router/README.md)
+links the shared CDC transport, custom Spinel callbacks and IP101 Ethernet
+without the vendor BR archive. It remains outside the UART build matrix.
+Verify radio identity, peer traffic, RMII link handling and USB recovery
+on hardware before counting it as a qualified pairing.
+Evaluate the MP10 and native-radio
 ESP32-S31 hardware independently. Keep NAT64, Wi-Fi backbone support and
 a management UI separate from the initial Ethernet milestones.
 

@@ -24,6 +24,7 @@ static bool automatic;
 static otSrpServerAddressMode mode = OT_SRP_SERVER_ADDRESS_MODE_UNICAST;
 static unsigned writes;
 
+void test_srp_set_state(otSrpServerState s) { state = s; }
 otSrpServerState otSrpServerGetState(otInstance *ot) { return state; }
 bool otSrpServerIsAutoEnableMode(otInstance *ot) { return automatic; }
 void otSrpServerSetEnabled(otInstance *ot, bool enable)

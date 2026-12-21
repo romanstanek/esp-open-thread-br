@@ -754,12 +754,70 @@ static void test_omr_ingress(void)
     assert(mcast_decide(&t, MCAST_LINK_ETHERNET, pkt, n, 4).reason == MCAST_ALLOW);
 }
 
+static void test_shorten_ttl(void)
+{
+    struct mcast_tracker t;
+    struct mcast_config cfg = mcast_config_default();
+    cfg.max_ttl_ms = 20000;
+    assert(mcast_tracker_init(&t, &cfg) == MCAST_OK);
+
+    uint8_t g1[16], g2[16];
+    parse_ip6(g1, "ff35:0040:fd12:3456:789a::1");
+    parse_ip6(g2, "ff04::77");
+
+    // Invalid args and absent entries fail cleanly without creating listeners.
+    assert(mcast_shorten_ttl(NULL, MCAST_LINK_ETHERNET, g1, 1, 1000, 0) == MCAST_ERR_INVALID_ARG);
+    assert(mcast_shorten_ttl(&t, MCAST_LINK_NONE, g1, 1, 1000, 0) == MCAST_ERR_INVALID_LINK);
+    assert(mcast_shorten_ttl(&t, MCAST_LINK_ETHERNET, g1, 1, 1000, 0) == MCAST_ERR_NOT_FOUND);
+    assert(mcast_shorten_group_ttl(&t, MCAST_LINK_ETHERNET, g1, 1000, 0) == 0);
+    assert(mcast_active_count(&t, MCAST_LINK_NONE, 0) == 0);
+
+    // Join two Ethernet subscribers and one Thread subscriber in g1.
+    assert(mcast_join(&t, MCAST_LINK_ETHERNET, g1, 10, 10000, 1000) == MCAST_OK);
+    assert(mcast_join(&t, MCAST_LINK_ETHERNET, g1, 20, 1500, 1000) == MCAST_OK);
+    assert(mcast_join(&t, MCAST_LINK_THREAD, g1, 30, 10000, 1000) == MCAST_OK);
+    assert(mcast_join(&t, MCAST_LINK_ETHERNET, g2, 10, 10000, 1000) == MCAST_OK);
+
+    // At t=2000: id 10 has 9000 ms left, id 20 has 500 ms left.
+    // Shortening group TTL on Ethernet to 2000 ms caps id 10 to 2000 ms,
+    // does NOT extend id 20 (stays 500 ms), and does NOT affect Thread or g2.
+    assert(mcast_shorten_group_ttl(&t, MCAST_LINK_ETHERNET, g1, 2000, 2000) == 2);
+    uint64_t delay = 0;
+    assert(mcast_next_expiry_delay_ms(&t, 2000, &delay) && delay == 500);
+    assert(mcast_active_count(&t, MCAST_LINK_ETHERNET, 2499) == 3);
+    assert(mcast_active_count(&t, MCAST_LINK_ETHERNET, 2500) == 2); // id 20 expired
+    assert(mcast_has_listener(&t, MCAST_LINK_ETHERNET, g1, 3999));
+    assert(!mcast_has_listener(&t, MCAST_LINK_ETHERNET, g1, 4000)); // id 10 expired at 2000+2000
+    assert(mcast_has_listener(&t, MCAST_LINK_THREAD, g1, 4000));    // Thread untouched
+    assert(mcast_has_listener(&t, MCAST_LINK_ETHERNET, g2, 4000));  // g2 untouched
+
+    // Shortening an already-expired entry returns NOT_FOUND.
+    assert(mcast_shorten_ttl(&t, MCAST_LINK_ETHERNET, g1, 10, 500, 4000) == MCAST_ERR_NOT_FOUND);
+
+    // max_remaining_ms == 0 removes immediately and counts a leave.
+    struct mcast_stats before = mcast_get_stats(&t);
+    assert(mcast_shorten_ttl(&t, MCAST_LINK_ETHERNET, g2, 10, 0, 4000) == MCAST_OK);
+    assert(!mcast_has_listener(&t, MCAST_LINK_ETHERNET, g2, 4000));
+    assert(mcast_get_stats(&t).leaves == before.leaves + 1);
+    assert(mcast_get_stats(&t).joins == before.joins);
+    assert(mcast_get_stats(&t).refreshes == before.refreshes);
+
+    // Group shorten with 0 removes all listeners for that group on that link only.
+    assert(mcast_join(&t, MCAST_LINK_ETHERNET, g1, 1, 5000, 5000) == MCAST_OK);
+    assert(mcast_join(&t, MCAST_LINK_ETHERNET, g1, 2, 5000, 5000) == MCAST_OK);
+    assert(mcast_shorten_group_ttl(&t, MCAST_LINK_ETHERNET, g1, 0, 5100) == 2);
+    assert(!mcast_has_listener(&t, MCAST_LINK_ETHERNET, g1, 5100));
+    assert(mcast_has_listener(&t, MCAST_LINK_THREAD, g1, 5100));
+    puts("PASS  TTL shortening without creating or extending entries");
+}
+
 int main(void)
 {
     test_init_and_fail_closed();
     test_omr_ingress();
     test_scope_and_group_restrictions();
     test_joins_leaves_expiry_and_clock();
+    test_shorten_ttl();
     test_bounded_capacity_and_fairness();
     test_packet_validation_and_forwarding();
     test_dedup_loop_suppression_and_eviction();

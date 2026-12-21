@@ -5,7 +5,13 @@
 #include "health.h"
 #ifdef LAB_SRP
 #include "srp.h"
+#ifdef LAB_SRP_MDNS
+#include "mdns_lwip.h"
+#include "srp_mdns.h"
+#define SRP_HELP " | srp on/off/status | srp mdns on/off | mld on/off/status"
+#else
 #define SRP_HELP " | srp on/off/status"
+#endif
 #else
 #define SRP_HELP ""
 #endif
@@ -43,6 +49,9 @@
 
 #define TAG "open_br"
 
+#if CONFIG_OPENTHREAD_RADIO_SPINEL_CUSTOM
+#include "usb_rcp_transport.h"
+#else
 _Static_assert(CONFIG_ETHERNET_SPI_HOST >= 1 &&
                CONFIG_ETHERNET_SPI_HOST < CONFIG_SOC_SPI_PERIPH_NUM,
                "Select a general-purpose SPI host supported by this chip");
@@ -62,6 +71,8 @@ _Static_assert(GPIO_IS_VALID_GPIO(CONFIG_ETHERNET_SPI_INT0_GPIO), "Invalid GPIO 
 #endif
 #if CONFIG_ETHERNET_SPI_PHY_RST0_GPIO != -1
 _Static_assert(GPIO_IS_VALID_OUTPUT_GPIO(CONFIG_ETHERNET_SPI_PHY_RST0_GPIO), "Invalid GPIO for PHY reset");
+#endif
+
 #endif
 
 static esp_netif_t *ethernet;
@@ -105,6 +116,33 @@ static int lab_command(int argc, char **argv)
     }
 #endif
 #ifdef LAB_SRP
+#ifdef LAB_SRP_MDNS
+    if (argc == 3 && !strcmp(argv[1], "mld")) {
+        struct lab_mld_snapshot s = {0};
+        bool start = !strcmp(argv[2], "on");
+        if (start) s.action = LAB_MLD_START;
+        else if (!strcmp(argv[2], "off")) s.action = LAB_MLD_STOP;
+        else if (strcmp(argv[2], "status")) return 1;
+        if (tcpip_callback_wait(lab_mld_control, &s) != ERR_OK) return 1;
+        printf("mld observing=%d forwarding=0 listeners=%u packets=%u joins=%u leaves=%u full=%u "
+               "querier=%d queries=%u rejected=%u\n",
+               s.active, s.listeners, s.packets, s.joins, s.leaves, s.full,
+               s.querier, s.queries, s.rejected);
+        return start && !s.active;
+    }
+    if (argc == 4 && !strcmp(argv[1], "srp") && !strcmp(argv[2], "mdns")) {
+        if (!esp_openthread_lock_acquire(pdMS_TO_TICKS(2000))) return 1;
+        otInstance *ot = esp_openthread_get_instance();
+        bool ok = true;
+        if (!strcmp(argv[3], "on")) ok = mode == MANUAL && infra_mdns_on(ot);
+        else if (!strcmp(argv[3], "off")) lab_srp_mdns_stop(ot);
+        else ok = false;
+        lab_srp_mdns_status(ot);
+        lab_mdns_lwip_status();
+        esp_openthread_lock_release();
+        return ok ? 0 : 1;
+    }
+#endif
     if (argc == 3 && !strcmp(argv[1], "srp")) {
         if (!esp_openthread_lock_acquire(pdMS_TO_TICKS(2000))) return 1;
         otInstance *ot = esp_openthread_get_instance();
@@ -113,6 +151,9 @@ static int lab_command(int argc, char **argv)
         else if (!strcmp(argv[2], "off")) lab_srp_stop(ot);
         else if (strcmp(argv[2], "status")) ok = false;
         lab_srp_status(ot);
+#ifdef LAB_SRP_MDNS
+        lab_mdns_lwip_status();
+#endif
         esp_openthread_lock_release();
         if (!ok) puts("Use lab srp on/off/status. Start requires an active manual publication and an available server.");
         return ok ? 0 : 1;
@@ -211,9 +252,15 @@ static int lab_command(int argc, char **argv)
         for (size_t i = 0; i < sizeof(app->app_elf_sha256); i++)
             snprintf(digest + 2 * i, 3, "%02x", (unsigned)app->app_elf_sha256[i]);
         printf("app_elf_sha256=%s\n", digest);
+#if CONFIG_OPENTHREAD_RADIO_SPINEL_CUSTOM
+        printf("host=%s usb_cdc=%04x:%04x baud=%d role=%s channel=%u rcp=%s\n",
+               CONFIG_IDF_TARGET, CONFIG_P4_ZBT2_USB_VID, CONFIG_P4_ZBT2_USB_PID,
+               CONFIG_P4_ZBT2_BAUDRATE, otThreadDeviceRoleToString(role), channel, radio);
+#else
         printf("host=%s uart=%d rx=%d tx=%d baud=%d role=%s channel=%u rcp=%s\n",
                CONFIG_IDF_TARGET, CONFIG_LAB_RCP_UART, CONFIG_LAB_RCP_RX,
                CONFIG_LAB_RCP_TX, CONFIG_LAB_RCP_BAUD, otThreadDeviceRoleToString(role), channel, radio);
+#endif
     } else if (argc != 2 || strcmp(argv[1], "stats") != 0) {
         puts("Usage: lab publish | reverse on/off | service udp|tcp PORT/off | auto | stop | stats | status | health | boot" SRP_HELP OTA_HELP ". Reboot to switch modes.");
         return 1;
@@ -237,9 +284,14 @@ void app_main(void)
     esp_console_repl_config_t repl_cfg = ESP_CONSOLE_REPL_CONFIG_DEFAULT();
     repl_cfg.prompt = "open-br>";
     repl_cfg.max_cmdline_length = 512;
+#if CONFIG_OPENTHREAD_RADIO_SPINEL_CUSTOM
+    esp_console_dev_uart_config_t uart = ESP_CONSOLE_DEV_UART_CONFIG_DEFAULT();
+    ESP_ERROR_CHECK(esp_console_new_repl_uart(&uart, &repl_cfg, &repl));
+#else
     esp_console_dev_usb_serial_jtag_config_t usb = ESP_CONSOLE_DEV_USB_SERIAL_JTAG_CONFIG_DEFAULT();
     ESP_ERROR_CHECK(esp_console_new_repl_usb_serial_jtag(&usb, &repl_cfg, &repl));
 
+#endif
     if (!lab_storage_ready(repl)) {
 #ifdef LAB_OTA
         trial_finish(false);
@@ -263,6 +315,14 @@ void app_main(void)
         .netif_config = ESP_NETIF_DEFAULT_OPENTHREAD(),
         .platform_config = {
             .radio_config = {
+#if CONFIG_OPENTHREAD_RADIO_SPINEL_CUSTOM
+                .radio_mode = RADIO_MODE_TRANSPORT,
+                .radio_transport_config = {
+                    .transport_tx = usb_rcp_transport_tx,
+                    .transport_rx = usb_rcp_transport_rx,
+                    .bus_speed = CONFIG_P4_ZBT2_BAUDRATE,
+                },
+#else
                 .radio_mode = RADIO_MODE_UART_RCP,
                 .radio_uart_config = {
                     .port = CONFIG_LAB_RCP_UART,
@@ -273,12 +333,17 @@ void app_main(void)
                         .flow_ctrl = UART_HW_FLOWCTRL_DISABLE, .source_clk = UART_SCLK_DEFAULT,
                     },
                 },
+#endif
             },
             .host_config.host_connection_mode = HOST_CONNECTION_MODE_NONE,
             .port_config = { .storage_partition_name = "br_lab", .netif_queue_size = 10,
                              .task_queue_size = 10 },
         },
     };
+#if CONFIG_OPENTHREAD_RADIO_SPINEL_CUSTOM
+    ESP_ERROR_CHECK(usb_rcp_start());
+    ESP_ERROR_CHECK(usb_rcp_wait_ready());
+#endif
     ESP_ERROR_CHECK(esp_openthread_start(&ot));
     struct netif *lan = esp_netif_get_netif_impl(ethernet);
     struct netif *mesh = esp_netif_get_netif_impl(esp_netif_get_handle_from_ifkey("OT_DEF"));

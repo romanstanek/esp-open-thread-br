@@ -4,6 +4,9 @@
 
 #include "openthread/srp_server.h"
 #include "openthread/dnssd_server.h"
+#ifdef LAB_SRP_MDNS
+#include "srp_mdns.h"
+#endif
 
 #if !OPENTHREAD_CONFIG_DNSSD_SERVER_ENABLE || OPENTHREAD_CONFIG_DNSSD_SERVER_BIND_UNSPECIFIED_NETIF || \
     OPENTHREAD_CONFIG_DNS_UPSTREAM_QUERY_ENABLE || OPENTHREAD_CONFIG_DNSSD_DISCOVERY_PROXY_ENABLE
@@ -45,6 +48,8 @@ static bool reconcile(otInstance *ot)
     return owned;
 }
 
+bool lab_srp_owned(otInstance *ot) { return ot && reconcile(ot); }
+
 bool lab_srp_start(otInstance *ot)
 {
     if (!ot) return false;
@@ -62,7 +67,11 @@ bool lab_srp_start(otInstance *ot)
 
 void lab_srp_stop(otInstance *ot)
 {
-    if (!ot || !reconcile(ot)) return;
+    if (!ot) return;
+#ifdef LAB_SRP_MDNS
+    lab_srp_mdns_stop(ot); // Ethernet announcements never outlive the lab server
+#endif
+    if (!reconcile(ot)) return;
     otSrpServerSetEnabled(ot, false);
     owned = false;
 }
@@ -92,4 +101,7 @@ void lab_srp_status(otInstance *ot)
     printf("dnssd_success=%u dnssd_srp=%u dnssd_name_error=%u dnssd_failure=%u\n",
            (unsigned)dns->mSuccessResponse, (unsigned)dns->mResolvedBySrp,
            (unsigned)dns->mNameErrorResponse, (unsigned)dns->mServerFailureResponse);
+#ifdef LAB_SRP_MDNS
+    lab_srp_mdns_status(ot);
+#endif
 }

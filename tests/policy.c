@@ -459,7 +459,11 @@ int main(void)
     assert(!lab_partition_ready(&isolated, 3, true, 23002));
     assert(lab_partition_ready(&partition, 3, false, 18002));
     assert(lab_partition_ready(&partition, 3, true, 19000));
-    assert(!lab_partition_ready(&partition, 3, false, 19001));
+    assert(lab_partition_ready(&partition, 3, false, 19001));
+    assert(lab_partition_ready(&partition, 3, true, 19501));
+    assert(lab_partition_ready(&partition, 3, false, 20000));
+    assert(lab_partition_ready(&partition, 3, false, 21499));
+    assert(!lab_partition_ready(&partition, 3, false, 21500));
     // Exact grace-period expiry and re-qualification after withdrawal.
     struct lab_partition timed = {.tracking = true, .id = 10, .since_ms = 0, .qualified_router = true};
     assert(lab_takeover(&timed, 11, 1000));
@@ -482,7 +486,7 @@ int main(void)
     assert(lab_partition_ready(&buzzer, 12, true, 5999));
     assert(buzzer.election_until_ms == 0);
     assert(lab_partition_ready(&buzzer, 12, true, 6000));
-    assert(!lab_partition_ready(&buzzer, 12, false, 6001));
+    assert(lab_partition_ready(&buzzer, 12, false, 6001));
     // Partition change during grace period immediately withdraws and clears retry state.
     struct lab_partition split = {.tracking = true, .id = 10, .since_ms = 0, .qualified_router = true};
     assert(lab_takeover(&split, 13, 1000));

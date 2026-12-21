@@ -230,12 +230,54 @@ intervening. If the route remains stuck, report how long it was observed
 and when any intervention occurred. Do not count assisted recovery as an
 unattended pass. For each run record which node actually becomes leader.
 
+### Separate gateway selection from survivor traffic
+
+Run `python3 tools/handoff.py private/reset-s.log private/reset-w.log`
+on the dual-router console monitor logs. This is a separate input from
+`watch-failover.py` captures. Each file must cover one reset and use the
+same monotonic clock for the reset marker and survivor status samples.
+Use `s` for Espressif and `w` for Waveshare. Record elapsed seconds,
+the Mac's selected gateway, the survivor's role, a routes-ready bit and
+its cumulative echo counters. A short example follows.
+
+```text
+29.0 s router 1 requests=0 replies=0 denied=0
+reset 30.8
+31.9 s router 1 requests=0 replies=0 denied=0
+32.9 w router 1 requests=1 replies=0 denied=0
+33.9 w router 1 requests=2 replies=1 denied=0
+```
+
+The tool measures the first observed gateway change, request and reply
+counter increments, and the largest polling gap through that reply.
+Use a single probe stream. The counters can include unrelated traffic.
+Same-sample events have zero observed separation. Route lookup and
+console reads are sequential. The timestamps describe observations,
+not exact packet times. The reset marker precedes the USB reset command.
+Later elections and probe loss require the separate ping analysis above.
+
+In ten saved S3 reset runs across firmware revisions the gateway change
+appeared 4.0–27.3 s after the marker. The first request increment preceded
+the first reply increment by 4.0–4.2 s in all ten. Each survivor counted
+four requests before the first sample with a reply and no new denials.
+The December 21 runs both measured 22.7 s to the gateway change, then
+1.0 s to the first request. Their largest polling gaps were 1.7 and 1.8 s.
+These counters advance before lwIP output. They cannot prove radio
+delivery or establish which requests received replies.
+
+For the next attended run, correlate the first five requests with
+survivor `lab health` IP transmit success and failure deltas, the peer's
+IP receive and transmit counters, and wired capture timestamps. Record
+the peer's route to the Ethernet prefix. Keep the gateway change and the
+later leader election separate when comparing changes.
+
 ### Interpret the election counters
 
 The surviving router logs `election_event at_ms=3070 event=promotion` when
-it enters the hold and wakes the routing worker. A neighbor already
-present can end the hold on that first worker pass. `neighbor_seen`
-records the worker observation and `grace_ended` means it left the grace
+it enters the hold and wakes the routing worker. A router or a new child ID
+can qualify on the first worker pass. Previously attached children
+alone qualify after 1.5 seconds. The `neighbor_seen` event records
+that qualification even if the favored OMR is still missing and `grace_ended` means it left the grace
 period without qualifying. A link or session reset can interrupt the
 pair. These timestamps are milliseconds since router boot. Use their
 difference for the observed wait and timestamp the console capture on
@@ -278,7 +320,22 @@ counters and peer replies through the election. Check whether the peer
 reattaches as a child. Keep the same destination and source selection.
 A stable gateway alone does not show continuous forwarding.
 
+On an established partition, sample an empty neighbor table briefly and
+then continuously. The first observation starts a 1.5 s timer. Sustained
+absence must withdraw routing. An Ethernet flap must close transit and
+run fresh address checks without restarting Thread qualification while
+the partition stays healthy. For an automatic address conflict, check
+`lab status` for a duplicate warning and a DAD retry after 10 s. Verify
+that a borrowed address is never removed.
+
 For an established router promoted directly to leader, verify that:
+
+- Promotion wakes the worker immediately. With only children retained
+  from promotion, wait 1.5 s before treating them as recovery evidence.
+  A router or a new child ID may satisfy this check sooner. Test both
+  orders of neighbor and OMR recovery. A missing OMR must close transit
+  without discarding the pending batch before the election deadline.
+  The three-second per-packet expiry still applies.
 
 - Losing neighbors for less than five seconds during promotion does not
   restart the routing manager. A lone fresh leader must still stay silent.

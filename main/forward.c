@@ -19,6 +19,9 @@
 
 static struct netif *lan, *mesh;
 static atomic_bool enabled;
+#ifdef LAB_MLD
+static atomic_uint disable_epoch;
+#endif
 static atomic_uint requests, replies, denied, reverse_requests, reverse_replies;
 static atomic_uint service_requests, service_replies, service_errors;
 
@@ -172,6 +175,9 @@ void lab_enable(void)
 void lab_disable(void)
 {
     atomic_store(&enabled, false);
+#ifdef LAB_MLD
+    atomic_fetch_add(&disable_epoch, 1);
+#endif
     lab_reverse_off();
     lab_service_off();
 }
@@ -214,6 +220,74 @@ struct netif *lwip_hook_ip6_route(const ip6_addr_t *src, const ip6_addr_t *dest)
     }
 }
 
+#ifdef LAB_MLD
+#include "mld.h"
+
+static struct mcast_tracker listeners;
+static struct mld_snooper snooper;
+static bool observing;
+static unsigned observation_session, observation_epoch, rejected;
+
+static uint64_t observe_time(void)
+{
+#ifdef ESP_PLATFORM
+    return (uint64_t)esp_timer_get_time() / 1000;
+#else
+    return sys_now();
+#endif
+}
+
+static bool observation_active(void)
+{
+    if (observing && (!lab_enabled() || !ready(lan) || observation_session != lab_generation() ||
+                      observation_epoch != atomic_load(&disable_epoch))) {
+        observing = false;
+        memset(&listeners, 0, sizeof(listeners));
+        memset(&snooper, 0, sizeof(snooper));
+    }
+    return observing;
+}
+
+void lab_mld_control(void *arg)
+{
+    struct lab_mld_snapshot *s = arg;
+    if (s->action == LAB_MLD_STOP) {
+        observing = false;
+        memset(&listeners, 0, sizeof(listeners));
+        memset(&snooper, 0, sizeof(snooper));
+    } else if (s->action == LAB_MLD_START && !observation_active()) {
+        struct mld_config cfg = mld_config_default();
+        cfg.passive = true;
+        rejected = 0;
+        observation_epoch = atomic_load(&disable_epoch);
+        observation_session = lab_generation();
+        observing = lab_enabled() && ready(lan) &&
+                    mcast_tracker_init(&listeners, NULL) == MCAST_OK && mld_init(&snooper, &cfg) == MLD_OK;
+    }
+    *s = (struct lab_mld_snapshot){.active = observation_active()};
+    if (!s->active) return;
+    uint64_t now = observe_time();
+    mcast_prune(&listeners, now);
+    s->listeners = mcast_active_count(&listeners, MCAST_LINK_ETHERNET, now);
+    s->packets = snooper.stats.packets_accepted;
+    s->joins = snooper.stats.joins_applied;
+    s->leaves = snooper.stats.leaves_seen;
+    s->full = snooper.stats.tracker_full;
+    s->queries = snooper.stats.queries_seen;
+    s->querier = snooper.has_querier && now - snooper.querier_last_seen_ms < snooper.cfg.membership_ttl_ms;
+    s->rejected = rejected;
+}
+
+static void observe_report(struct pbuf *p)
+{
+    static uint8_t packet[MLD_MAX_PACKET_LEN];
+    if (!observation_active()) return;
+    if (p->tot_len > sizeof(packet) || pbuf_copy_partial(p, packet, p->tot_len, 0) != p->tot_len ||
+        mld_process_packet(&snooper, &listeners, MCAST_LINK_ETHERNET, packet, p->tot_len,
+                           observe_time(), NULL) != MLD_OK) rejected++;
+}
+#endif
+
 static bool local_destination(struct netif *in, const uint8_t *dst)
 {
     // lwIP does not forward multicast or link-local destinations. Leave
@@ -234,6 +308,10 @@ int lwip_hook_ip6_input(struct pbuf *p, struct netif *in)
     unsigned n = pbuf_copy_partial(p, header, sizeof(header), 0);
     if (n < 40) goto drop;
     if (local_destination(in, header + 24)) {
+#ifdef LAB_MLD
+        if (in == lan && header[24] == 0xff && header[6] == 0 && header[7] == 1)
+            observe_report(p);
+#endif
         if (in == lan && receive_nd && header[6] == 58 && header[7] == 255)
             receive_nd(p);
         return 0;

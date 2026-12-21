@@ -10,6 +10,8 @@ build-host/test-policy
 sanitize=(-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer)
 cc -std=gnu11 "${sanitize[@]}" -Wall -Wextra -Werror -I main tests/listeners.c main/listeners.c -o build-host/test-listeners
 build-host/test-listeners
+cc -std=gnu11 "${sanitize[@]}" -Wall -Wextra -Werror -I main tests/mld.c main/mld.c main/listeners.c -o build-host/test-mld
+build-host/test-mld
 for test in boot restore; do
     cc -std=gnu11 "${sanitize[@]}" -Wall -Wextra -Werror -Wno-unused-parameter -I tests/platform -I "$ot/include" -I main \
         "tests/$test.c" -o "build-host/test-$test"
@@ -25,10 +27,11 @@ bash tests/health.sh
 lwip="$IDF_PATH/components/lwip/lwip"
 core="$lwip/src/core"
 includes=(-I tests/lwip -I main -I "$lwip/src/include" -I "$lwip/contrib/ports/unix/port/include")
-for src in main/forward.c main/nd.c main/policy.c tests/transit.c; do
-    cc -std=gnu11 -Wall -Wextra -Werror "${includes[@]}" -c "$src" -o "build-host/${src##*/}.o"
+cc -std=gnu11 -Wall -Wextra -Werror "${includes[@]}" -fsyntax-only main/forward.c
+for src in main/listeners.c main/mld.c main/forward.c main/nd.c main/policy.c tests/transit.c; do
+    cc -std=gnu11 -DLAB_MLD=1 -Wall -Wextra -Werror "${includes[@]}" -c "$src" -o "build-host/${src##*/}.o"
 done
-cc -std=gnu11 "${includes[@]}" build-host/{forward,nd,policy,transit}.c.o "$lwip/src/netif/ethernet.c" \
+cc -std=gnu11 "${includes[@]}" build-host/{listeners,mld,forward,nd,policy,transit}.c.o "$lwip/src/netif/ethernet.c" \
     "$core"/{init,def,ip,inet_chksum,mem,memp,netif,pbuf,stats}.c \
     "$core"/ipv6/{ip6,ip6_addr,nd6,icmp6,mld6}.c -o build-host/transit
 build-host/transit | tee build-host/transit.log
@@ -37,6 +40,7 @@ grep -Fxq 'manual_reverse_echo=0 reverse_requests=1 reverse_replies=1' build-hos
 python3 tools/election-delta.py build-host/transit.log | tee build-host/election.log
 grep -Fq 'balanced with enqueued +' build-host/election.log
 python3 tests/watch_failover.py
+python3 tests/handoff.py
 python3 tests/election_delta.py
 python3 tests/route_expiry.py
 python3 tests/ota_layout.py
@@ -50,13 +54,13 @@ cc -std=gnu11 "${sanitize[@]}" -Wall -Wextra -Werror -Wno-unused-parameter -I te
 build-host/test-infra | tee build-host/infra.log
 grep '^election_event ' build-host/infra.log | diff -u - <(cat <<'EVENTS'
 election_event at_ms=3070 event=promotion
-election_event at_ms=3200 event=neighbor_seen
+election_event at_ms=3175 event=neighbor_seen
 election_event at_ms=15000 event=promotion
 election_event at_ms=20000 event=grace_ended
 election_event at_ms=24001 event=promotion
 election_event at_ms=24001 event=neighbor_seen
-election_event at_ms=24002 event=promotion
-election_event at_ms=24004 event=neighbor_seen
+election_event at_ms=34003 event=promotion
+election_event at_ms=34005 event=neighbor_seen
 EVENTS
 )
 # One warning per outage, even if the worker polls repeatedly.
@@ -67,5 +71,12 @@ cc -std=gnu11 "${sanitize[@]}" -Wall -Wextra -Werror -Wno-unused-parameter -I te
 build-host/test-srp > build-host/srp.log
 grep -Fx 'srp state=running owned=1 port=53535 mode=unicast hosts=2 services=2' build-host/srp.log
 grep -Fx 'dnssd_success=15 dnssd_srp=12 dnssd_name_error=2 dnssd_failure=1' build-host/srp.log
+cc -std=gnu11 "${sanitize[@]}" -Wall -Wextra -Werror -Wno-unused-parameter -I tests/platform -I "$ot/include" \
+    -DLAB_SRP=1 -DLAB_SRP_MDNS=1 -DOPENTHREAD_CONFIG_DNSSD_SERVER_ENABLE=1 \
+    -DOPENTHREAD_CONFIG_SRP_SERVER_ENABLE=1 -DOPENTHREAD_CONFIG_BORDER_ROUTING_ENABLE=1 \
+    "${includes[@]}" main/policy.c main/storage.c main/srp.c tests/srp.c tests/infra.c -o build-host/test-mdns-worker
+build-host/test-mdns-worker > build-host/mdns-worker.log
+grep -F 'PASS  mDNS worker' build-host/mdns-worker.log
 tools/test-routing.sh
 tools/test-srp.sh
+bash tests/mdns_lwip.sh
