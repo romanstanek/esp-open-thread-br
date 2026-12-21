@@ -8,7 +8,8 @@ with a W5500 Ethernet controller and an ESP32-H2 running UART Spinel.
 
 The separate [P4 and ZBT-2 experiment](experiments/p4-router/README.md)
 uses the [shared USB radio transport](https://github.com/romanstanek/esp-thread-usb-rcp)
-and IP101 Ethernet. Its image has passed build checks only.
+and IP101 Ethernet. A revision 1.0 host reached Thread leader and passed
+wired IPv6 checks. Forwarding to an independent peer remains untested on P4.
 
 **Automatic IPv6 routing is experimental.** Run [the automatic route test](#automatic-route-test)
 on an isolated link. The manual baseline is still available after a reboot.

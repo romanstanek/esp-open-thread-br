@@ -249,8 +249,9 @@ before generalizing these results.
 The [Waveshare ESP32-P4-Module-DEV-KIT and ZBT-2 profile](experiments/p4-router/README.md)
 links the shared CDC transport, custom Spinel callbacks and IP101 Ethernet
 without the vendor BR archive. It remains outside the UART build matrix.
-Verify radio identity, peer traffic, RMII link handling and USB recovery
-on hardware before counting it as a qualified pairing.
+The December 21 bench test confirmed RCP identity, leader election, manual
+Network Data publication, wired IPv6 and idle reboot. Verify independent
+peer traffic, link recovery and USB recovery before qualifying the pairing.
 Evaluate the MP10 and native-radio
 ESP32-S31 hardware independently. Keep NAT64, Wi-Fi backbone support and
 a management UI separate from the initial Ethernet milestones.
