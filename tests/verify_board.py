@@ -1,0 +1,376 @@
+"""Isolated host tests for tools/verify.py board profile safeguards: python3 tests/verify_board.py"""
+import contextlib
+import hashlib
+import io
+import json
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tools"))
+import verify as verify_mod  # noqa: E402
+from ota_layout import LAYOUTS, build as build_table  # noqa: E402
+
+BASE_REQUIRED_FLAGS = {
+    "ESP_CONSOLE_USB_SERIAL_JTAG": "1", "OPENTHREAD_FTD": "1", "OPENTHREAD_PLATFORM_NETIF": "1",
+    "OPENTHREAD_RADIO_SPINEL_UART": "1", "OPENTHREAD_CLI": "1", "LWIP_IPV6_NUM_ADDRESSES": "12",
+    "LWIP_IPV6_FORWARD": "1", "LWIP_HOOK_IP6_ROUTE_CUSTOM": "1", "LWIP_HOOK_IP6_INPUT_CUSTOM": "1",
+    "ETHERNET_SPI_DEV0_W5500": "1", "LWIP_FORCE_ROUTER_FORWARDING": "1",
+}
+REQUIRED_FUNCS = (
+    "lab_restart_queries", "otBorderRouterRemoveOnMeshPrefix", "otBorderRouterRemoveRoute",
+    "otBorderRouterAddRoute", "otBorderRouterAddOnMeshPrefix", "otBorderRouterRegister",
+    "lwip_hook_ip6_route", "lwip_hook_ip6_input", "echo_route", "otIp6Send",
+    "otBorderRoutingInit", "otBorderRoutingSetEnabled", "mld6_joingroup_netif", "mld6_leavegroup_netif",
+    "otBorderRoutingGetFavoredOmrPrefix", "otBorderRoutingGetFavoredOnLinkPrefix",
+    "otPlatInfraIfSendIcmp6Nd", "otPlatInfraIfRecvIcmp6Nd", "otPlatInfraIfStateChanged", "otPlatInfraIfHasAddress",
+)
+OTA_HOOKS = (
+    "esp_ota_auto_confirm_include",
+    "esp_ota_mark_app_valid_cancel_rollback",
+    "_esysev_PRE_APP_MAIN_esp_ota_auto_confirm",
+)
+CXX_SYMBOLS = (
+    "ot::AddressResolver::RestartAddressQueries()",
+    "ot::BorderRouter::RoutingManager::SendRouterAdvertisement(ot::BorderRouter::RoutingManager::RouterAdvTxMode)",
+)
+GPIO_COUNT = {'"esp32c3"': "22", '"esp32s3"': "49"}
+
+
+def parse_profile(text):
+    flags = {}
+    for line in text.splitlines():
+        if not line.startswith("CONFIG_"):
+            continue
+        name, value = line[7:].split("=", 1)
+        if name in ("ESPTOOLPY_FLASHSIZE_8MB", "ESPTOOLPY_FLASHSIZE_16MB") and value == "y":
+            flags["ESPTOOLPY_FLASHSIZE"] = '"' + name.split("_")[-1] + '"'
+        else:
+            flags[name] = value
+    return flags
+
+
+def replace_line(text, key, replacement):
+    prefix = f"CONFIG_{key}="
+    out = []
+    for line in text.splitlines():
+        if line.startswith(prefix):
+            if replacement is not None:
+                out.append(replacement)
+        else:
+            out.append(line)
+    return "\n".join(out) + "\n"
+
+
+def format_header(flags):
+    return "".join(f"#define CONFIG_{k} {v}\n" for k, v in flags.items())
+
+
+def make_app_image(elf_bytes, *, magic=0xe9, hash_appended=1, seg_len=256, desc_magic=0xabcd5432, elf_digest=None):
+    header = bytearray(24)
+    header[0] = magic
+    header[23] = hash_appended
+    seg_header = (0).to_bytes(4, "little") + seg_len.to_bytes(4, "little")
+    desc = bytearray(256)
+    desc[0:4] = desc_magic.to_bytes(4, "little")
+    desc[144:176] = hashlib.sha256(elf_bytes).digest() if elf_digest is None else elf_digest
+    body = bytes(header) + seg_header + bytes(desc)
+    return body + hashlib.sha256(body).digest()
+
+
+class VerifyBoardTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls._tool_dir = tempfile.TemporaryDirectory()
+        cls.fake_nm = Path(cls._tool_dir.name) / "fake-nm"
+        cls.fake_nm.write_text(
+            '#!/bin/sh\n[ "$1" = "--defined-only" ] && [ "$2" = "--demangle" ] || exit 2\nexec cat "$3"\n'
+        )
+        cls.fake_nm.chmod(stat.S_IRWXU)
+        cls.c3_profile = (ROOT / "boards/c3.defaults").read_text()
+        cls.s3_profile = (ROOT / "boards/s3.defaults").read_text()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._tool_dir.cleanup()
+
+    def build_fixture(
+        self, tmp, *, board="s3", profile_text=None, ota=False, lab_ota=None,
+        cache_overrides=None, drop_cache=(), flag_overrides=None, drop_flags=(),
+        boot_flag_overrides=None, map_text="", ninja_text="", compile_commands="[]",
+        drop_symbols=(), extra_symbols=(), ota_data=None, table_blob=None, app_bytes=None,
+    ):
+        base = Path(tmp).resolve()
+        profile_root = None
+        if profile_text is not None:
+            profile_root = base / "repo"
+            (profile_root / "boards").mkdir(parents=True)
+            (profile_root / "boards" / f"{board}.defaults").write_text(profile_text)
+            raw_profile = profile_text
+        else:
+            raw_profile = (ROOT / "boards" / f"{board}.defaults").read_text()
+
+        profile_flags = parse_profile(raw_profile)
+        target = profile_flags.get("IDF_TARGET", '"esp32s3"')
+        flash_size = profile_flags.get("ESPTOOLPY_FLASHSIZE", '"8MB"').strip('"')
+        layout = "ota" if ota else "factory"
+        csv = '"partitions-ota.csv"' if ota else '"partitions.csv"'
+
+        part = {
+            "PARTITION_TABLE_FILENAME": csv, "PARTITION_TABLE_CUSTOM_FILENAME": csv,
+            "PARTITION_TABLE_OFFSET": "0x8000", "PARTITION_TABLE_MD5": "1", "PARTITION_TABLE_CUSTOM": "1",
+        }
+        if ota:
+            part.update(BOOTLOADER_APP_ROLLBACK="1", BOOTLOADER_APP_ROLLBACK_CONFIRM_ON_STARTUP="1")
+
+        flags = {**BASE_REQUIRED_FLAGS, "IDF_TARGET": target, **profile_flags,
+                 "SOC_GPIO_PIN_COUNT": GPIO_COUNT.get(target, "49"), **part}
+        if flag_overrides:
+            flags.update(flag_overrides)
+        for key in drop_flags:
+            flags.pop(key, None)
+
+        boot_flags = dict(part, **(boot_flag_overrides or {}))
+
+        build = base / "build"
+        for sub in ("config", "bootloader/config", "partition_table"):
+            (build / sub).mkdir(parents=True)
+
+        cache = {"CMAKE_NM": str(self.fake_nm), "LAB_BOARD": board}
+        if lab_ota is not None:
+            cache["LAB_OTA"] = lab_ota
+        elif ota:
+            cache["LAB_OTA"] = "ON"
+        if cache_overrides:
+            cache.update(cache_overrides)
+        for key in drop_cache:
+            cache.pop(key, None)
+        (build / "CMakeCache.txt").write_text("".join(f"{k}:STRING={v}\n" for k, v in cache.items()))
+        (build / "config/sdkconfig.h").write_text(format_header(flags))
+        (build / "bootloader/config/sdkconfig.h").write_text(format_header(boot_flags))
+        (build / "open_br_ping.map").write_text(map_text)
+        (build / "build.ninja").write_text(ninja_text)
+        (build / "compile_commands.json").write_text(compile_commands)
+
+        symbols = [*REQUIRED_FUNCS, *CXX_SYMBOLS, *(OTA_HOOKS if ota else ())]
+        symbols = [s for s in symbols if s not in set(drop_symbols)] + list(extra_symbols)
+        elf_bytes = "".join(f"{0x42000000 + i * 4:08x} T {sym}\n" for i, sym in enumerate(symbols)).encode()
+        (build / "open_br_ping.elf").write_bytes(elf_bytes)
+        (build / "bootloader/bootloader.bin").write_bytes(b"boot" * 512)
+        (build / "open_br_ping.bin").write_bytes(make_app_image(elf_bytes) if app_bytes is None else app_bytes)
+        (build / "partition_table/partition-table.bin").write_bytes(
+            build_table(LAYOUTS[layout]) if table_blob is None else table_blob
+        )
+        files = {
+            "0x0": "bootloader/bootloader.bin",
+            "0x8000": "partition_table/partition-table.bin",
+            "0x20000": "open_br_ping.bin",
+        }
+        if ota:
+            (build / "ota_data_initial.bin").write_bytes(b"\xff" * 0x2000 if ota_data is None else ota_data)
+            files["0xf000"] = "ota_data_initial.bin"
+        options = ["--flash-mode", "dio", "--flash-freq", "80m", "--flash-size", flash_size]
+        (build / "flasher_args.json").write_text(json.dumps({"flash_files": files, "write_flash_args": options}))
+        ordered = sorted(files.items(), key=lambda kv: int(kv[0], 16))
+        (build / "flash_args").write_text(" ".join(options) + "\n" + "".join(f"{k} {v}\n" for k, v in ordered))
+        return build, profile_root
+
+    def _run(self, build, profile_root=None):
+        buf = io.StringIO()
+        cm = (patch.object(verify_mod, "__file__", str(profile_root / "tools/verify.py"))
+              if profile_root is not None else contextlib.nullcontext())
+        with cm, contextlib.redirect_stdout(buf):
+            verify_mod.verify(build)
+        return buf.getvalue()
+
+    def assert_pass(self, **kwargs):
+        with tempfile.TemporaryDirectory() as tmp:
+            build, root = self.build_fixture(tmp, **kwargs)
+            return self._run(build, root)
+
+    def assert_fail(self, pattern, **kwargs):
+        with tempfile.TemporaryDirectory() as tmp:
+            build, root = self.build_fixture(tmp, **kwargs)
+            with self.assertRaisesRegex(SystemExit, pattern):
+                self._run(build, root)
+
+    def test_real_board_profiles_pass_factory_and_ota(self):
+        for board, target in (("c3", '"esp32c3"'), ("s3", '"esp32s3"'), ("waveshare", '"esp32s3"')):
+            for ota in (False, True):
+                with self.subTest(board=board, ota=ota), tempfile.TemporaryDirectory() as tmp:
+                    build, _ = self.build_fixture(tmp, board=board, ota=ota)
+                    out = self._run(build)
+                    elf_sha = hashlib.sha256((build / "open_br_ping.elf").read_bytes()).hexdigest()
+                    self.assertIn(f"board={board} app_elf_sha256={elf_sha}", out)
+                    self.assertIn(f"PASS  {target} + UART Spinel + W5500", out)
+                    self.assertIn(f"PASS  {'ota' if ota else 'factory'} layout", out)
+                    bins = ["bootloader/bootloader.bin", "partition_table/partition-table.bin", "open_br_ping.bin"]
+                    if ota:
+                        bins.insert(2, "ota_data_initial.bin")
+                    for rel in bins:
+                        data = (build / rel).read_bytes()
+                        self.assertIn(f"{hashlib.sha256(data).hexdigest()} {len(data)} {rel}", out)
+
+    def test_cli_entrypoint_passes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            build, _ = self.build_fixture(tmp, board="s3")
+            proc = subprocess.run([sys.executable, str(ROOT / "tools/verify.py"), str(build)],
+                                  capture_output=True, text=True)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn('PASS  "esp32s3"', proc.stdout)
+
+    def test_missing_and_invalid_lab_board_rejected(self):
+        self.assert_fail("Missing or unknown LAB_BOARD", drop_cache=("LAB_BOARD",))
+        for bad in ("", "S3", "../s3", "boards/s3", "s3.defaults", "bad board"):
+            with self.subTest(board=bad):
+                self.assert_fail("Missing or unknown LAB_BOARD", cache_overrides={"LAB_BOARD": bad})
+
+    def test_unsupported_or_missing_target_rejected(self):
+        for target in ('"esp32c6"', '"esp32"', None):
+            with self.subTest(target=target):
+                kw = {"drop_flags": ("IDF_TARGET",)} if target is None else {"flag_overrides": {"IDF_TARGET": target}}
+                self.assert_fail("Define USB Serial/JTAG pins", **kw)
+
+    def test_board_target_and_flash_size_mismatches_rejected(self):
+        self.assert_fail('Unexpected IDF_TARGET = "esp32s3"', board="c3",
+                         flag_overrides={"IDF_TARGET": '"esp32s3"', "SOC_GPIO_PIN_COUNT": "49"})
+        for board, pattern in (("s3", "Invalid GPIO 45 for ETHERNET_SPI_MOSI_GPIO"),
+                               ("waveshare", "GPIO 18 shared by USB Serial/JTAG and LAB_RCP_TX")):
+            with self.subTest(board=board):
+                self.assert_fail(pattern, board=board,
+                                 flag_overrides={"IDF_TARGET": '"esp32c3"', "SOC_GPIO_PIN_COUNT": "22"})
+        self.assert_fail('Unexpected ESPTOOLPY_FLASHSIZE = "16MB"',
+                         flag_overrides={"ESPTOOLPY_FLASHSIZE": '"16MB"'})
+
+    def test_usb_serial_jtag_pin_conflicts(self):
+        for board, base, key, pin in (("c3", self.c3_profile, "ETHERNET_SPI_SCLK_GPIO", 18),
+                                      ("c3", self.c3_profile, "LAB_RCP_TX", 19),
+                                      ("s3", self.s3_profile, "ETHERNET_SPI_SCLK_GPIO", 19),
+                                      ("s3", self.s3_profile, "LAB_RCP_RX", 20)):
+            with self.subTest(board=board, key=key, pin=pin):
+                text = replace_line(base, key, f"CONFIG_{key}={pin}")
+                self.assert_fail(f"GPIO {pin} shared by USB Serial/JTAG and {key}", board=board, profile_text=text)
+        # Pin 20 (S3 USB pin) is free on C3.
+        self.assert_pass(board="c3", profile_text=replace_line(self.c3_profile, "LAB_RCP_TX", "CONFIG_LAB_RCP_TX=20"))
+
+    def test_board_gpio_collisions_rejected(self):
+        for key, pin, other in (("LAB_RCP_TX", 17, "LAB_RCP_RX"),
+                                ("ETHERNET_SPI_MOSI_GPIO", 21, "ETHERNET_SPI_SCLK_GPIO"),
+                                ("LAB_RCP_RX", 41, "ETHERNET_SPI_CS0_GPIO"),
+                                ("ETHERNET_SPI_PHY_RST0_GPIO", 39, "ETHERNET_SPI_INT0_GPIO")):
+            with self.subTest(key=key, pin=pin):
+                text = replace_line(self.s3_profile, key, f"CONFIG_{key}={pin}")
+                self.assert_fail(f"GPIO {pin} shared by {other} and {key}", profile_text=text)
+
+    def test_gpio_bounds_and_optional_minus_one_pins(self):
+        # Both optional pins may be -1 simultaneously without colliding, and must match sdkconfig.h.
+        both_disabled = replace_line(
+            replace_line(self.s3_profile, "ETHERNET_SPI_INT0_GPIO", "CONFIG_ETHERNET_SPI_INT0_GPIO=-1"),
+            "ETHERNET_SPI_PHY_RST0_GPIO", "CONFIG_ETHERNET_SPI_PHY_RST0_GPIO=-1",
+        )
+        self.assert_pass(profile_text=both_disabled)
+        self.assert_fail(r"Unexpected ETHERNET_SPI_INT0_GPIO = 39 \(expected -1\)",
+                         profile_text=both_disabled, flag_overrides={"ETHERNET_SPI_INT0_GPIO": "39"})
+
+        for board, base, max_pin in (("c3", self.c3_profile, 21), ("s3", self.s3_profile, 48)):
+            with self.subTest(board=board, max_pin=max_pin):
+                text = replace_line(base, "ETHERNET_SPI_PHY_RST0_GPIO", f"CONFIG_ETHERNET_SPI_PHY_RST0_GPIO={max_pin}")
+                self.assert_pass(board=board, profile_text=text)
+
+        invalid = [("s3", self.s3_profile, k, -1) for k in (
+            "ETHERNET_SPI_SCLK_GPIO", "ETHERNET_SPI_MOSI_GPIO", "ETHERNET_SPI_MISO_GPIO",
+            "ETHERNET_SPI_CS0_GPIO", "LAB_RCP_RX", "LAB_RCP_TX")] + [
+            ("s3", self.s3_profile, "ETHERNET_SPI_INT0_GPIO", -2),
+            ("s3", self.s3_profile, "ETHERNET_SPI_PHY_RST0_GPIO", -2),
+            ("s3", self.s3_profile, "ETHERNET_SPI_SCLK_GPIO", 49),
+            ("c3", self.c3_profile, "ETHERNET_SPI_SCLK_GPIO", 22),
+        ]
+        for board, base, key, pin in invalid:
+            with self.subTest(board=board, key=key, pin=pin):
+                text = replace_line(base, key, f"CONFIG_{key}={pin}")
+                self.assert_fail(f"Invalid GPIO {pin} for {key}", board=board, profile_text=text)
+
+    def test_missing_profile_settings_rejected(self):
+        for line in self.s3_profile.splitlines():
+            key = line[7:].split("=", 1)[0]
+            missing = "ESPTOOLPY_FLASHSIZE" if key == "ESPTOOLPY_FLASHSIZE_8MB" else key
+            with self.subTest(omitted=key):
+                self.assert_fail(f"Missing settings .*'{missing}'", profile_text=replace_line(self.s3_profile, key, None))
+
+    def test_unknown_repeated_and_flash_size_profile_settings(self):
+        self.assert_pass(profile_text="# synthetic board\n\n" + self.s3_profile + "\n# end\n")
+        bad = [
+            ("unknown", self.s3_profile + "CONFIG_UNKNOWN_BOARD_FLAG=1\n", "UNKNOWN_BOARD_FLAG"),
+            ("overlaps_required", self.s3_profile + "CONFIG_OPENTHREAD_FTD=1\n", "OPENTHREAD_FTD"),
+            ("duplicate", self.s3_profile + "CONFIG_LAB_RCP_BAUD=460800\n", "LAB_RCP_BAUD"),
+            ("dual_flash", self.s3_profile + "CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y\n", "ESPTOOLPY_FLASHSIZE"),
+            ("4mb", replace_line(self.s3_profile, "ESPTOOLPY_FLASHSIZE_8MB", "CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y"),
+             "ESPTOOLPY_FLASHSIZE_4MB"),
+            ("8mb_n", replace_line(self.s3_profile, "ESPTOOLPY_FLASHSIZE_8MB", "CONFIG_ESPTOOLPY_FLASHSIZE_8MB=n"),
+             "ESPTOOLPY_FLASHSIZE_8MB"),
+        ]
+        for label, text, setting in bad:
+            with self.subTest(case=label):
+                self.assert_fail(f"Unknown or repeated setting {setting}", profile_text=text)
+
+    def test_required_and_forbidden_sdkconfig_flags(self):
+        for key in BASE_REQUIRED_FLAGS:
+            with self.subTest(dropped=key):
+                self.assert_fail(f"Unexpected {key} = None", drop_flags=(key,))
+        self.assert_fail(r"Unexpected LAB_RCP_BAUD = 115200 \(expected 460800\)",
+                         flag_overrides={"LAB_RCP_BAUD": "115200"})
+        for forbidden in ("OPENTHREAD_BORDER_ROUTER", "AUTO_UPDATE_RCP"):
+            with self.subTest(forbidden=forbidden):
+                self.assert_fail("Vendor BR or radio updater enabled", flag_overrides={forbidden: "1"})
+
+    def test_vendor_archive_ncp_and_symbol_safeguards(self):
+        self.assert_fail("Vendor BR archive in open_br_ping.map", map_text="archive libopenthread_br.a(ot_br.o)\n")
+        self.assert_fail("Vendor BR archive in build.ninja", ninja_text="LINK_LIBRARIES = libopenthread_br.a\n")
+        self.assert_fail("Unexpected radio-only NCP implementation",
+                         compile_commands='[{"file": "esp_openthread_ncp.cpp"}]')
+        self.assert_fail("Unexpected ESP BR entry point", extra_symbols=("esp_openthread_border_router_init",))
+        for func in REQUIRED_FUNCS:
+            with self.subTest(missing_func=func):
+                self.assert_fail(f"Missing functions: .*'{func}'", drop_symbols=(func,))
+        self.assert_fail("Missing pinned OpenThread AddressResolver", drop_symbols=(CXX_SYMBOLS[0],))
+        self.assert_fail("Missing upstream router advertisement code", drop_symbols=(CXX_SYMBOLS[1],))
+
+    def test_ota_layout_and_bootloader_integration(self):
+        for raw, expect_ota in (("ON", True), ("1", True), ("true", True), ("yes", True), ("y", True), ("OFF", False)):
+            with self.subTest(lab_ota=raw):
+                out = self.assert_pass(ota=expect_ota, lab_ota=raw)
+                self.assertIn(f"PASS  {'ota' if expect_ota else 'factory'} layout", out)
+        for label, bad_data in (("dirty_byte", b"\xff" * 0x1FFF + b"\x00"), ("truncated", b"\xff" * 0x1000)):
+            with self.subTest(ota_data=label):
+                self.assert_fail("Initial otadata is not erased", ota=True, ota_data=bad_data)
+        self.assert_fail("Missing startup rollback confirmation symbols", ota=True, drop_symbols=(OTA_HOOKS[0],))
+        self.assert_fail("ota layout mismatch", ota=True, table_blob=build_table(LAYOUTS["factory"]))
+        self.assert_fail("Unexpected eFuse anti-rollback in bootloader",
+                         boot_flag_overrides={"BOOTLOADER_APP_ANTI_ROLLBACK": "1"})
+
+    def test_app_image_and_elf_binding_safeguards(self):
+        bad_descriptors = [
+            ("truncated", b"\xe9" + b"\x00" * 100),
+            ("bad_magic", make_app_image(b"elf", magic=0x00)),
+            ("no_hash_flag", make_app_image(b"elf", hash_appended=0)),
+            ("short_segment", make_app_image(b"elf", seg_len=128)),
+            ("bad_desc_magic", make_app_image(b"elf", desc_magic=0x12345678)),
+        ]
+        for label, blob in bad_descriptors:
+            with self.subTest(case=label):
+                self.assert_fail("Missing ESP-IDF application descriptor or image digest", app_bytes=blob)
+
+        corrupt = bytearray(make_app_image(b"elf"))
+        corrupt[40] ^= 0x01
+        self.assert_fail("Application image digest mismatch", app_bytes=bytes(corrupt))
+        self.assert_fail("Application binary and verified ELF do not match",
+                         app_bytes=make_app_image(b"different-elf"))
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=1)

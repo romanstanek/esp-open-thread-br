@@ -14,6 +14,24 @@ def read_flags(build):
     return dict(re.findall(r'^#define CONFIG_(\w+) (.+)$', header, re.M))
 
 
+def verify_app_image(build):
+    """Match the unsigned IDF image to the ELF used for symbol checks."""
+    image = (build / "open_br_ping.bin").read_bytes()
+    # ESP image header (24), first segment header (8), esp_app_desc_t
+    # (256). The ELF SHA-256 field starts at byte 144 of the descriptor.
+    desc = image[32:288]
+    if (len(image) < 320 or image[0] != 0xe9 or image[23] != 1 or
+            int.from_bytes(image[28:32], "little") < 256 or
+            int.from_bytes(desc[:4], "little") != 0xabcd5432):
+        raise SystemExit("Missing ESP-IDF application descriptor or image digest")
+    if hashlib.sha256(image[:-32]).digest() != image[-32:]:
+        raise SystemExit("Application image digest mismatch")
+    digest = hashlib.sha256((build / "open_br_ping.elf").read_bytes()).digest()
+    if desc[144:176] != digest:
+        raise SystemExit("Application binary and verified ELF do not match")
+    return digest.hex()
+
+
 def verify(build):
     cache = dict(re.findall(r"^(\w+):\w+=(.*)$", (build / "CMakeCache.txt").read_text(), re.M))
     board = cache.get("LAB_BOARD")
@@ -91,6 +109,8 @@ def verify(build):
     if "esp_openthread_border_router_init" in names:
         raise SystemExit("Unexpected ESP BR entry point")
     layout, usage = verify_layout(build, cache, flags, names)
+    elf_digest = verify_app_image(build)
+    print(f"board={board} app_elf_sha256={elf_digest}")
     print(f"PASS  {flags['IDF_TARGET']} + UART Spinel + W5500, no libopenthread_br.a, OT routing manager and lwIP hooks linked")
     print(f"PASS  {layout} layout, {usage}")
     files = ["bootloader/bootloader.bin", "partition_table/partition-table.bin", "open_br_ping.bin"]

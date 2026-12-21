@@ -24,6 +24,7 @@ build-host/transit
 python3 tests/watch_failover.py
 python3 tests/route_expiry.py
 python3 tests/ota_layout.py
+python3 tests/verify_board.py
 bash tests/lab-env.sh
 
 cc -std=gnu11 -Wall -Wextra -Werror -Wno-unused-parameter -I tests/platform -I "$ot/include" \

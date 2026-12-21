@@ -5,6 +5,7 @@
 #include "lwip/tcpip.h"
 #include <string.h>
 
+#include "esp_app_desc.h"
 #include "esp_console.h"
 #include "esp_eth.h"
 #include "esp_event.h"
@@ -205,6 +206,13 @@ static int lab_command(int argc, char **argv)
         char radio[128];
         snprintf(radio, sizeof(radio), "%s", version ? version : "unknown");
         esp_openthread_lock_release();
+        // The IDF startup log normally abbreviates the ELF digest. Record
+        // all 32 bytes so bench runs can be paired with verified artifacts.
+        const esp_app_desc_t *app = esp_app_get_description();
+        char digest[2 * sizeof(app->app_elf_sha256) + 1];
+        for (size_t i = 0; i < sizeof(app->app_elf_sha256); i++)
+            snprintf(digest + 2 * i, 3, "%02x", (unsigned)app->app_elf_sha256[i]);
+        printf("app_elf_sha256=%s\n", digest);
         printf("host=%s uart=%d rx=%d tx=%d baud=%d role=%s channel=%u rcp=%s\n",
                CONFIG_IDF_TARGET, CONFIG_LAB_RCP_UART, CONFIG_LAB_RCP_RX,
                CONFIG_LAB_RCP_TX, CONFIG_LAB_RCP_BAUD, otThreadDeviceRoleToString(role), channel, radio);

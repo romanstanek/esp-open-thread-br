@@ -664,7 +664,11 @@ The lightweight CI checkout only contains the two network stacks.
 The host tests require native C and C++ compilers, CMake, Ninja, Python 3
 and the SDK's lwIP Unix port. The firmware build checks resolved
 GPIOs, SDK settings, the Ninja build graph, linker map, and ELF symbols.
-It prints SHA-256 hashes of the three host images. Run `tools/build.sh`
+It checks the application image digest and matches its embedded ELF hash
+to the ELF used for symbol checks. Compare the full `app_elf_sha256` in
+the build output with `lab status` on each router. Record the separate
+binary hashes for the files used during installation. This comparison
+helps identify mixed builds and does not authenticate firmware. Run `tools/build.sh`
 without arguments for the reference S3. Recheck an existing build with
 `python3 tools/verify.py build-s3` or `python3 tools/verify.py build-c3`.
 
@@ -859,8 +863,8 @@ ot state
 ```
 
 Wait for `leader`, then record `lab status` before publishing. It prints
-the host target, UART wiring and speed, Thread role and channel, RCP version and
-forwarding counters. The radio version comes from the Spinel handshake.
+the application ELF digest, host target, UART wiring and speed, Thread role
+and channel, RCP version and forwarding counters. The radio version comes from the Spinel handshake.
 Use a physical peer ping to check that the radio still passes traffic.
 
 ```text
