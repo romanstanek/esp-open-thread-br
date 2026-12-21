@@ -82,10 +82,12 @@ bool cancel_restore(atomic_int *mode)
 // Only the single restore worker invokes these synchronous callbacks.
 // The console accesses the atomic mode directly, never this pointer.
 static atomic_int *worker_mode;
+static bool link_wait_failed;
 
 static bool restore_link_ready(void)
 {
-    return wait_for_link(worker_mode);
+    link_wait_failed = !wait_for_link(worker_mode);
+    return !link_wait_failed;
 }
 
 static otError apply_if_pending(otInstance *ot)
@@ -108,8 +110,9 @@ void restore_routing(void *arg)
         esp_openthread_lock_release();
         int expected = WAITING;
         if (!valid) {
-            puts("Boot restore cancelled. Verify the active dataset and Thread state.");
-            cancel_restore(mode);
+            // A console cancellation may already have released the session.
+            if (cancel_restore(mode))
+                puts("Boot restore cancelled. Verify the active dataset and Thread state.");
             break;
         }
         if (lab_role_allowed(role, true)) {
@@ -119,15 +122,22 @@ void restore_routing(void *arg)
                 break;
             }
             if (esp_netif_is_netif_up(ethernet)) {
+                link_wait_failed = false;
                 worker_mode = mode;
                 otError err = infra_start_with(restore_link_ready, apply_if_pending);
                 worker_mode = NULL;
-                bool cancelled = atomic_load(mode) == CANCEL_PENDING;
-                if (err == OT_ERROR_NONE) atomic_store(mode, AUTO);
-                else abandon_restore(mode);
-                if (err != OT_ERROR_NONE && !cancelled)
-                    puts("Boot restore failed. Check lab status and dataset.");
-                break;
+                // Success counts only if the profile was applied. A start
+                // that skipped it must not overwrite an accepted cancellation.
+                expected = APPLYING;
+                if (err == OT_ERROR_NONE && atomic_compare_exchange_strong(mode, &expected, AUTO)) break;
+                // Only retry a failed link wait. Sampling carrier again here
+                // could mask an unrelated startup error or miss a reconnect.
+                if (err != OT_ERROR_INVALID_STATE || !link_wait_failed) {
+                    bool cancelled = atomic_load(mode) == CANCEL_PENDING;
+                    abandon_restore(mode);
+                    if (!cancelled) puts("Boot restore failed. Check lab status and dataset.");
+                    break;
+                }
             }
             expected = STARTING;
             if (!atomic_compare_exchange_strong(mode, &expected, WAITING)) {

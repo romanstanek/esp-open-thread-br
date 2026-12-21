@@ -887,8 +887,10 @@ During Ethernet startup, `lab stop` requests cancellation. The worker
 finishes driver cleanup before accepting another routing command. Once
 the worker starts applying the saved profile, cancellation is too late.
 If the console reports a busy restore, retry `lab stop` after startup.
-A missing cable keeps the restore pending. A driver startup error instead
-triggers cleanup and ends the attempt. If the driver fails to stop, reboot
+A missing cable keeps the restore pending. If the link drops during
+activation and the six-second link wait expires, the worker retries
+after one second and rechecks the dataset and Thread role. Other startup
+errors trigger cleanup and end the attempt even if the cable also drops. If the driver fails to stop, reboot
 before retrying routing.
 Stopping routing does not disable the
 Thread interface. Disable the boot profile before idle-boot trials.

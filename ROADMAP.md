@@ -242,7 +242,9 @@ The [opt-in startup profile](README.md#unattended-lab-startup) binds
 automatic routing settings to a commissioned lab dataset. NVS recovery
 commands and the profile have host coverage. Cancellation tests now
 interrupt Ethernet driver startup, a dropped link and the final step
-before applying the saved profile. Test both on spare hardware,
+before applying the saved profile. Host tests also check that a skipped
+profile cannot override an accepted cancellation and that only a failed
+link wait retries activation. Test startup and cancellation on spare hardware,
 including persistent opt-out and failure to restore the saved profile.
 Keep idle startup as the default until physical qualification.
 

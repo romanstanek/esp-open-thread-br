@@ -5,9 +5,10 @@
 static atomic_int state;
 static bool locked, carrier, active, fail_start, fail_stop, fail_apply, matching;
 static bool cancel_at_unlock, cancel_at_delay, change_dataset;
-static bool cancel_at_start, cancel_before_apply, lose_link;
+static bool cancel_at_start, cancel_before_apply, lose_link, cancel_at_poll, skip_restore;
+static bool fail_after_link, reconnect_after_timeout;
 static unsigned applies;
-static int starts, stops, attempts, delays, deleted;
+static int starts, stops, attempts, delays, polls, deleted;
 static otDeviceRole role;
 
 bool esp_openthread_lock_acquire(unsigned timeout)
@@ -33,8 +34,20 @@ otError boot_apply(otInstance *ot)
 otError infra_start_with(bool (*start)(void), otError (*restore)(otInstance *))
 {
     assert(!locked && active);
+    if (skip_restore) {
+        // Routing that is already enabled reports success without a profile.
+        assert(cancel_restore(&state) && state == CANCEL_PENDING);
+        return OT_ERROR_NONE;
+    }
     if (lose_link) carrier = false;
-    if (!start()) return OT_ERROR_INVALID_STATE;
+    if (!start()) {
+        if (reconnect_after_timeout) carrier = true;
+        return OT_ERROR_INVALID_STATE;
+    }
+    if (fail_after_link) {
+        carrier = false;
+        return OT_ERROR_INVALID_STATE;
+    }
     if (cancel_before_apply) assert(cancel_restore(&state) && state == CANCEL_PENDING);
     attempts++;
     return restore(NULL);
@@ -73,12 +86,13 @@ void vTaskDelay(unsigned ticks)
 {
     if (ticks == 100) {
         assert(lose_link && !locked && !delays && state == STARTING);
-        delays++;
-        assert(cancel_restore(&state));
+        assert(++polls <= 60);
+        if (cancel_at_poll) assert(cancel_restore(&state));
         return;
     }
     assert(ticks == 1000 && state == WAITING && !locked);
     assert(++delays <= 3);
+    lose_link = false;
     if (cancel_at_delay) assert(cancel_restore(&state));
     else if (change_dataset) matching = false;
     else if (role == OT_DEVICE_ROLE_CHILD) role = OT_DEVICE_ROLE_ROUTER;
@@ -89,7 +103,7 @@ void vTaskDelete(TaskHandle_t task) { assert(!task && !locked); deleted++; }
 static void run(enum mode expected)
 {
     state = WAITING;
-    delays = deleted = 0;
+    delays = polls = deleted = 0;
     restore_routing(&state);
     assert(deleted == 1 && state == (int)expected && !cancel_restore(&state));
 }
@@ -137,13 +151,37 @@ int main(void)
     run(IDLE);
     assert(!active && starts == 8 && stops == 7 && applies == 2);
     cancel_before_apply = false;
-    lose_link = true;
+    lose_link = cancel_at_poll = true;
     run(IDLE);
-    assert(!active && delays == 1 && starts == 9 && stops == 8 && applies == 2);
-    lose_link = false;
+    assert(!active && !delays && polls == 1 && starts == 9 && stops == 8 && applies == 2);
+    lose_link = cancel_at_poll = false;
     puts("PASS  restore cancellation during driver start and before profile application");
+    // An acknowledged cancellation wins over a start that applied no profile.
+    carrier = skip_restore = true;
+    run(IDLE);
+    assert(!active && starts == 10 && stops == 9 && attempts == 3 && applies == 2);
+    skip_restore = false;
+    puts("PASS  acknowledged cancellation survives a start that skips the profile");
+    // Carrier lost during activation is a missing cable, not a failed profile.
+    lose_link = reconnect_after_timeout = true;
+    run(AUTO);
+    assert(active && polls == 60 && delays == 1 && starts == 11 && stops == 9 && applies == 3);
+    puts("PASS  link loss during activation keeps the restore pending");
+    started = active = false;
+    reconnect_after_timeout = false;
+    fail_after_link = true;
+    run(IDLE);
+    assert(!active && !delays && starts == 12 && stops == 10 && applies == 3);
+    fail_after_link = false;
+    puts("PASS  carrier loss cannot mask a separate activation failure");
+    carrier = lose_link = change_dataset = true;
+    run(IDLE);
+    assert(!active && polls == 60 && delays == 1 && starts == 13 && stops == 11 && applies == 3);
+    change_dataset = false;
+    matching = true;
+    puts("PASS  restore rechecks dataset after link timeout before retrying");
     fail_stop = fail_start = true;
     run(STOP_FAILED);
-    assert(starts == 10 && stops == 9 && !start_ethernet());
+    assert(starts == 14 && stops == 12 && !start_ethernet());
     puts("PASS  restore ownership, cancellation, delayed link, partial start and failed cleanup");
 }
