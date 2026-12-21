@@ -676,7 +676,7 @@ without arguments for the reference S3. Recheck an existing build with
 
 For a full local preflight run `python3 tools/qualify.py` in the pinned
 ESP-IDF environment. It checks the SDK, runs host tests and builds the
-factory and OTA variants of all three boards. Each run creates a new
+factory, OTA and SRP variants of all three boards. Each run creates a new
 ignored `build-qualification-*` directory. Keep its logs private. A
 successful run writes `report.json` with SDK revisions, dependency
 versions, image hashes and the checkout state. Use a clean checkout

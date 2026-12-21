@@ -36,8 +36,7 @@ router archive excluded and the `br_lab` partition layout unchanged.
 | Opt-in Thread SRP on factory layout | Pass | Pass | Pass |
 
 Run `python3 tools/qualify.py` in the pinned lab environment for the SDK,
-host suite and first six builds. Run `tools/build.sh --srp BOARD` separately
-for each of `s3`, `c3` and `waveshare`. All profiles retain idle startup
+host suite and all nine builds. All profiles retain idle startup
 by default. No hardware trials were performed in this run.
 
 ## Next qualification run
@@ -205,8 +204,8 @@ deployment.
 ## 6. Expand hardware coverage
 
 The [qualification runner](tools/qualify.py) records SDK revisions and
-hashes for the factory and dual-slot images. Keep the separate SRP build
-logs alongside its report. Record radio versions separately on hardware.
+hashes for factory, dual-slot and SRP images. The profile field distinguishes
+the two builds that share a factory layout. Record radio versions separately on hardware.
 The S3 and C3 profiles exercise Xtensa and RISC-V builds. Next, test a second UART
 Spinel RCP on the reference host, then reuse a known working RCP on
 the C3. Record the RCP version, link settings, boot log, network data

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run local host tests and the six board/layout builds. Never touch devices."""
+"""Run local host tests and the nine board/profile builds. Never touch devices."""
 import hashlib
 import json
 import os
@@ -30,18 +30,19 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def record(board, ota):
+def record(board, profile):
     # The ESP-IDF environment provides PyYAML. Import only for real builds.
     import yaml
 
-    build = ROOT / (("build-ota-" if ota else "build-") + board)
+    build = ROOT / (("build-" if profile == "factory" else f"build-{profile}-") + board)
+    ota = profile == "ota"
     lock = ROOT / ("dependencies.esp32c3.lock" if board == "c3" else "dependencies.lock")
     deps = yaml.safe_load(lock.read_text())["dependencies"]
     files = ["bootloader/bootloader.bin", "partition_table/partition-table.bin", "open_br_ping.bin"]
     if ota:
         files.append("ota_data_initial.bin")
     return {
-        "board": board, "layout": "ota" if ota else "factory",
+        "board": board, "profile": profile, "layout": "ota" if ota else "factory",
         "app_elf_sha256": digest(build / "open_br_ping.elf"),
         "flash_files": {name: digest(build / name) for name in files},
         "sdkconfig_sha256": digest(build / "sdkconfig"),
@@ -65,11 +66,11 @@ def qualify(idf, directory):
         ("lwip", idf / "components/lwip/lwip"))}
     run(directory, "host", "tools/test.sh")
     builds = []
-    for ota in (False, True):
+    for profile in ("factory", "ota", "srp"):
         for board in BOARDS:
-            options = ["--ota"] if ota else []
-            run(directory, ("ota-" if ota else "factory-") + board, "tools/build.sh", *options, board)
-            builds.append(record(board, ota))
+            options = [] if profile == "factory" else ["--" + profile]
+            run(directory, f"{profile}-{board}", "tools/build.sh", *options, board)
+            builds.append(record(board, profile))
     if initial != checkout():
         raise SystemExit("Checkout changed during verification. Retained logs only.")
     report = {"scope": "host tests and builds only", "checkout": initial, "sdk": revisions,

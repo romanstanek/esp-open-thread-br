@@ -25,7 +25,7 @@ def fixture(directory, failure=None, change=False):
     final = {"commit": "b", "dirty": False} if change else initial
     with patch.object(qualify, "checkout", side_effect=[initial, final]), \
             patch.object(qualify, "git", return_value="revision"), \
-            patch.object(qualify, "record", side_effect=lambda board, ota: [board, ota]), \
+            patch.object(qualify, "record", side_effect=lambda board, profile: [board, profile]), \
             patch("subprocess.run", side_effect=command):
         with contextlib.redirect_stdout(io.StringIO()):
             qualify.qualify(Path("fake-sdk"), directory)
@@ -37,12 +37,13 @@ with tempfile.TemporaryDirectory() as tmp:
     calls = fixture(directory)
     assert calls[:2] == [("tools/check-sdk.sh",), ("tools/test.sh",)]
     assert calls[2:] == [("tools/build.sh", *mode, board)
-                         for mode in ((), ("--ota",)) for board in ("s3", "c3", "waveshare")]
+                         for mode in ((), ("--ota",), ("--srp",)) for board in ("s3", "c3", "waveshare")]
     report = json.loads((directory / "report.json").read_text())
-    assert len(report["builds"]) == 6 and not report["checkout"]["dirty"]
+    assert report["builds"] == [[b, p] for p in ("factory", "ota", "srp")
+                                for b in qualify.BOARDS] and not report["checkout"]["dirty"]
     assert not (directory / "report.tmp").exists()
 
-for failure in (1, 2, 5, 8, None):
+for failure in (1, 2, 5, 8, 9, 11, None):
     with tempfile.TemporaryDirectory() as tmp:
         directory = Path(tmp)
         try:
@@ -55,4 +56,4 @@ for failure in (1, 2, 5, 8, None):
             raise AssertionError("incomplete qualification accepted")
         assert not (directory / "report.json").exists()
 
-print("PASS  six build profiles, failure propagation and changed checkout rejection")
+print("PASS  nine build profiles, failure propagation and changed checkout rejection")
