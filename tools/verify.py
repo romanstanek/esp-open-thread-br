@@ -6,7 +6,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from ota_layout import LayoutError, check, check_flasher_args, parse
+from ota_layout import LayoutError, check, check_flash_plan, parse
 
 
 def verify(build):
@@ -117,7 +117,8 @@ def verify_layout(build, cache, flags, names):
     try:
         slot = check(parse((build / "partition_table/partition-table.bin").read_bytes()), layout, flash_size,
                      app_size, (build / "bootloader/bootloader.bin").stat().st_size)
-        check_flasher_args(json.loads((build / "flasher_args.json").read_text()), layout, "open_br_ping.bin")
+        check_flash_plan(json.loads((build / "flasher_args.json").read_text()),
+                         (build / "flash_args").read_text(), layout, "open_br_ping.bin", flash_size)
     except LayoutError as e:
         raise SystemExit(str(e))
     if ota and (build / "ota_data_initial.bin").read_bytes() != b"\xff" * 0x2000:

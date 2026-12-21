@@ -14,7 +14,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 from ota_layout import (APP, DATA, LAYOUTS, MB, OTA_0, SUB_NVS, LayoutError,  # noqa: E402
-                        build, check, check_flasher_args, parse)
+                        build, check, check_flash_plan, check_flasher_args, parse)
 
 FACTORY, OTA = LAYOUTS["factory"], LAYOUTS["ota"]
 
@@ -106,6 +106,23 @@ class Layout(unittest.TestCase):
                     check(parse(build(layout)), "test", 8 * MB)
         finally:
             LAYOUTS.pop("test", None)
+
+    def test_serial_flash_plan(self):
+        options = "--flash-mode dio --flash-freq 80m --flash-size 8MB"
+        files = {"0x0": "bootloader/bootloader.bin", "0x8000": "partition_table/partition-table.bin",
+                 "0xf000": "ota_data_initial.bin", "0x20000": "open_br_ping.bin"}
+        response = options + "\n" + "".join(f"{k} {v}\n" for k, v in files.items())
+        args = {"flash_files": files, "write_flash_args": options.split()}
+        def verify(plan):
+            check_flash_plan(args, plan, "ota", "open_br_ping.bin", 8 * MB)
+        verify(response)
+        for plan in (response + "0x9000 nvs.bin\n", response.replace("0xf000", "0x500000"),
+                     response.replace("8MB", "8MB --erase-all"), response.replace("8MB", "16MB"), ""):
+            with self.subTest(plan=plan), self.assertRaises(LayoutError):
+                verify(plan)
+        args["write_flash_args"].append("-e")
+        with self.assertRaises(LayoutError):
+            verify(response)
 
     def test_flasher_args(self):
         base = {"0x0": "bootloader/bootloader.bin", "0x8000": "partition_table/partition-table.bin",

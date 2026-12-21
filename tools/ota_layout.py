@@ -113,5 +113,21 @@ def check_flasher_args(args, layout, app_file):
         # otadata left at 0xF000 by older firmware is cleared.
         want[0xF000] = "ota_data_initial.bin"
     # Bootloaders sit at 0x0 on the supported C3/S3 targets.
-    if files != want:
+    if files != want or len(args["flash_files"]) != len(want):
         raise LayoutError(f"Unexpected flash files {args['flash_files']}")
+
+    return want
+
+
+def check_flash_plan(args, response, layout, app_file, flash_size):
+    """Validate both ESP-IDF manifests, including the documented @flash_args."""
+    want = check_flasher_args(args, layout, app_file)
+    # The pinned generator orders the same three options differently in JSON.
+    options = {"--flash-mode": "dio", "--flash-freq": "80m", "--flash-size": f"{flash_size // MB}MB"}
+    lines = response.splitlines()
+    for tokens in (args.get("write_flash_args", []), lines[0].split() if lines else []):
+        if len(tokens) != 2 * len(options) or dict(zip(tokens[::2], tokens[1::2])) != options:
+            raise LayoutError(f"Unexpected flash options {tokens}")
+    writes = [[hex(offset), path] for offset, path in sorted(want.items())]
+    if [line.split() for line in lines[1:]] != writes:
+        raise LayoutError("Unexpected writes in flash_args")
