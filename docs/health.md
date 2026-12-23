@@ -571,7 +571,10 @@ Use a new report directory outside both capture directories. The observer
 does not start either collector or contact the boards. It writes the
 initial `checkpoint.json`, then diagnostic `handoff.json`, then
 `final.json` only after both full runs pass together. It stops on invalid
-evidence, a stalled timeline or a missed deadline. The observer cannot
+evidence, a stalled timeline or a missed deadline. Deadlines use the event
+time so a later poll can still recognize an on-time marker. If replay
+encounters a partial board write, the observer retries once after 31 seconds
+only if another sample has closed. The observer cannot
 interrupt the collectors. Keep the original logs for manual replay if
 the observer exits during a write or the host restarts.
 

@@ -23,7 +23,7 @@ class Observer(unittest.TestCase):
         self.start = "2099-01-01T00:00:00+00:00"
 
     def test_order(self):
-        self.first.write_text('{"sample":1}\n{"completed":tr')
+        self.first.write_text('{"utc":"2099-01-03T00:05:09Z","sample":1}\n{"utc":"2099-01-03T00:00:03Z","completed":tr')
         events = []
         def advance(_):
             events.append(1)
@@ -31,7 +31,7 @@ class Observer(unittest.TestCase):
                 with self.first.open("a") as file:
                     file.write('ue}\n')
                 self.two.mkdir()
-                self.second.write_text('{"sample":0}\n{"sample":')
+                self.second.write_text('{"utc":"2099-01-03T00:05:09Z","sample":0}\n{"utc":"2099-01-03T00:05:09Z","sample":')
             elif len(events) == 2:
                 with self.second.open("a") as file:
                     file.write('1}\n')
@@ -39,7 +39,7 @@ class Observer(unittest.TestCase):
                 self.assertTrue((self.out / "handoff.json").is_file())
                 self.assertFalse((self.out / "final.json").exists())
                 with self.second.open("a") as file:
-                    file.write('{"completed":true}\n')
+                    file.write('{"utc":"2099-01-03T00:00:03Z","completed":true}\n')
             else:
                 self.fail("missed an event")
         snapshot = dict(start=self.start, health_issues=[], passed=False)
@@ -58,19 +58,40 @@ class Observer(unittest.TestCase):
         with self.assertRaises(FileExistsError):
             monitor.observe(self.one, self.two, self.out, self.home)
 
+    def test_deadline(self):
+        self.first.write_text('{"utc":"2026-01-01T00:00:00Z","completed":true}\n')
+        deadline = monitor.datetime.fromisoformat("2026-01-01T00:00:00+00:00").timestamp()
+        monitor.wait_for(self.one, deadline)
+        with self.assertRaisesRegex(ValueError, "late"):
+            monitor.wait_for(self.one, deadline - 1)
+
+    def test_retry_after_sample(self):
+        self.first.write_text('{"sample":1}\n')
+        def advance(_):
+            with self.first.open("a") as stream:
+                stream.write('{"sample":2}\n')
+        with patch.object(monitor.time, "sleep", side_effect=advance), \
+             patch.object(monitor, "report", side_effect=[ValueError("partial"), 42]) as replay:
+            self.assertEqual(monitor.diagnostic(self.one, replay), 42)
+        with patch.object(monitor.time, "sleep"), \
+             patch.object(monitor, "report", side_effect=ValueError("bad")) as replay:
+            with self.assertRaisesRegex(ValueError, "bad"):
+                monitor.diagnostic(self.one, replay)
+            replay.assert_called_once()
+
     def test_incomplete_or_failed(self):
         with self.assertRaises(ValueError):
             monitor.wait_for(self.two, time.time() - 1)
-        self.first.write_text('{"sample":0}\n')
+        self.first.write_text('{"utc":"2099-01-03T00:05:09Z","sample":0}\n')
         with patch.object(monitor.time, "time", return_value=time.time() + 400), self.assertRaises(ValueError):
             monitor.wait_for(self.one, self.home.stat().st_mtime + 500)
         with self.assertRaises(ValueError):
             monitor.observe(self.one, self.two, self.two, self.home)
         self.assertFalse(self.two.exists())
-        self.first.write_text('{"completed":true}\n')
+        self.first.write_text('{"utc":"2099-01-03T00:00:03Z","completed":true}\n')
         self.two.mkdir()
-        self.second.write_text('{"sample":1}\n')
-        with patch.object(monitor, "report", return_value=dict(start=self.start, health_issues=[])), \
+        self.second.write_text('{"utc":"2099-01-03T00:05:09Z","sample":1}\n')
+        with patch.object(monitor.time, "sleep"), patch.object(monitor, "report", return_value=dict(start=self.start, health_issues=[])), \
              patch.object(monitor, "transition", side_effect=ValueError("gap")), self.assertRaises(ValueError):
             monitor.observe(self.one, self.two, self.out, self.home)
         self.assertFalse((self.out / "handoff.json").exists())
