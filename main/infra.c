@@ -53,16 +53,22 @@ enum { RIO_POSITIVE = 1, RIO_ZERO = 2 };
 
 // Count each lifetime class at most once per all-nodes RA. A renumbering
 // RA can carry both. These observations never authorize a withdrawal.
-static uint8_t rio64_classes(const uint8_t *data, unsigned len)
+// Track positive lifetimes for every RIO independently of the /64
+// counters. The stop path must never extend a route via extra options.
+static uint8_t rio64_classes(const uint8_t *data, unsigned len, bool *positive)
 {
+    *positive = false;
     if (len < 16 || data[0] != 134 || data[1]) return 0;
     uint8_t classes = 0;
     for (unsigned pos = 16; pos < len;) {
         unsigned size = len - pos >= 2 ? 8u * data[pos + 1] : 0;
         if (!size || size > len - pos) return 0;
-        if (data[pos] == 24 && (size == 16 || size == 24) && data[pos + 2] == 64 &&
-            (data[pos + 3] & 0x18) != 0x10)
-            classes |= memcmp(data + pos + 4, (uint8_t[4]){0}, 4) ? RIO_POSITIVE : RIO_ZERO;
+        if (data[pos] == 24) {
+            bool live = memcmp(data + pos + 4, (uint8_t[4]){0}, 4) != 0;
+            if (live) *positive = true;
+            if ((size == 16 || size == 24) && data[pos + 2] == 64 && (data[pos + 3] & 0x18) != 0x10)
+                classes |= live ? RIO_POSITIVE : RIO_ZERO;
+        }
         pos += size;
     }
     return classes;
@@ -171,13 +177,27 @@ bool otPlatInfraIfHasAddress(otInstance *ot, uint32_t index, const otIp6Address 
     return false;
 }
 
+enum { ND_UNBOUND, ND_INSTALLED, ND_STOPPED };
+
+static bool route_output_allowed(const struct nd_message *msg)
+{
+    switch (msg->route_guard) {
+    case ND_UNBOUND: return true;
+    case ND_INSTALLED: return lab_auto_ready() && msg->route_epoch == lab_discovery_epoch();
+    case ND_STOPPED: return !lab_auto_ready();
+    default: return false;
+    }
+}
+
 // Never block the OpenThread main loop waiting for lwIP or vice versa.
 static void transmit(void *arg)
 {
     struct nd_message *msg = arg;
     unsigned token = msg->withdrawal;
     bool ok = (token ? token == atomic_load(&withdrawal_ra) : msg->session == lab_generation()) &&
-              msg->link_epoch == lab_link_epoch() && nd_send(lan, msg) == ERR_OK;
+              msg->link_epoch == lab_link_epoch() &&
+              route_output_allowed(msg) &&
+              nd_send(lan, msg) == ERR_OK;
     if (ok) atomic_fetch_add(&sent, 1);
     else atomic_fetch_add(&dropped, 1);
     if (ok) {
@@ -200,7 +220,15 @@ otError otPlatInfraIfSendIcmp6Nd(otInstance *ot, uint32_t index, const otIp6Addr
     unsigned token = 0;
     static const uint8_t all_nodes[16] = {0xff, 2, [15] = 1};
     bool multicast = !memcmp(dest, all_nodes, sizeof(all_nodes));
-    uint8_t classes = multicast ? rio64_classes(data, len) : 0;
+    // An installed prefix can disappear and return without a link or
+    // session change. Sample before the dataset check can yield to lwIP.
+    unsigned route_epoch = lab_discovery_epoch();
+    bool positive;
+    uint8_t lifetimes = rio64_classes(data, len, &positive);
+    uint8_t classes = multicast ? lifetimes : 0;
+    // Startup advertisements can precede the first lwIP installation.
+    // OpenThread need not retry them promptly after a send failure.
+    bool route_bound = positive && lab_auto_ready();
     if (withdrawing.active && withdrawing.known && multicast &&
         invalidating_ra(data, len, &withdrawing.omr)) {
         token = (atomic_load(&withdrawal_ra) & ~RA_MASK) | RA_QUEUED;
@@ -209,7 +237,7 @@ otError otPlatInfraIfSendIcmp6Nd(otInstance *ot, uint32_t index, const otIp6Addr
     // The old manager can keep running until the worker sees a disconnect
     // or dataset cancellation. Allow its own synchronous stop withdrawal.
     unsigned session = lab_generation();
-    if (!current.up || current.link_epoch != lab_link_epoch() ||
+    if (!current.up || current.link_epoch != lab_link_epoch() || (stopping_manager && positive) ||
         (!stopping_manager && (current.session != session || !lab_enabled() || !verify_binding(ot)))) {
         if (classes) atomic_fetch_add(&rio64_rejected, 1);
         atomic_fetch_add(&dropped, 1);
@@ -225,6 +253,11 @@ otError otPlatInfraIfSendIcmp6Nd(otInstance *ot, uint32_t index, const otIp6Addr
     msg->session = session;
     msg->withdrawal = token;
     msg->rio64 = classes;
+    // A delayed automatic stop shares a session with requalification.
+    // Do not withdraw a route that is already back in service.
+    msg->route_guard = stopping_manager && data[0] == 134 ? ND_STOPPED :
+                       route_bound ? ND_INSTALLED : ND_UNBOUND;
+    msg->route_epoch = route_epoch;
     // Still dispatch an unmatched final RA, but fence it across rearm.
     // RA_MISSING carries the attempt number without certifying output.
     if (!token && withdrawing.active && data[0] == 134)
