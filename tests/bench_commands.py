@@ -90,7 +90,7 @@ reject(controls, events=backwards + later[len(first):], retained=log(rows))
 
 # Keep the wire and both direction digests consistent. Public handshake
 # traffic alone cannot satisfy an encrypted unicast round trip.
-def reject_exchange(index, mutate):
+def check_exchange(index, mutate, check=reject):
     target = rows[index]
     start, end = target["started_ms"], target["completed_ms"]
     packets = [[start, *e[1:]] for e in initial if start <= e[0] <= end]
@@ -104,20 +104,20 @@ def reject_exchange(index, mutate):
         assert data
         digest = sha256(b"".join(len(d).to_bytes(2, "big") + d for d in data))
         altered[index][direction] = dict(count=len(data), sha256=digest.hexdigest())
-    reject(altered, events=[e for e in initial if e[0] < start] + replacement +
+    check(altered, events=[e for e in initial if e[0] < start] + replacement +
            [e for e in initial if e[0] > end])
 
 
 for index in (0, 2):
-    reject_exchange(index, lambda clear, encrypted: clear)
-    reject_exchange(index, lambda clear, encrypted: clear + sorted(encrypted, key=lambda p: p[1] == str(host)))
+    check_exchange(index, lambda clear, encrypted: clear)
+    check_exchange(index, lambda clear, encrypted: clear + sorted(encrypted, key=lambda p: p[1] == str(host)))
     for outbound in (True, False):
-        reject_exchange(index, lambda clear, encrypted: clear +
+        check_exchange(index, lambda clear, encrypted: clear +
                         [p for p in encrypted if (p[1] == str(host)) == outbound])
     # Nonzero session ID with one byte less than exchange header + MIC.
-    reject_exchange(index, lambda clear, encrypted: clear +
+    check_exchange(index, lambda clear, encrypted: clear +
                     [[*p[:-1], (b"\0\1" + bytes(27)).hex()] for p in encrypted])
-reject_exchange(0, lambda clear, encrypted: encrypted + clear)
+check_exchange(0, lambda clear, encrypted: encrypted + clear)
 
 # Relabel a valid control exchange as commissioning, then try the reverse.
 # Substitute the matching hashes as well so only the protocol check catches it.
@@ -130,4 +130,31 @@ for index, replacement in ((0, 2), (2, 0)):
                if substitute["started_ms"] <= event[0] <= substitute["completed_ms"]]
     reject(altered, events=[e for e in initial if e[0] < target["started_ms"]] + packets +
            [e for e in initial if e[0] > target["completed_ms"]])
+# Keep public CASE exchanges and recompute the direction digests, but
+# reuse all encrypted packets in one direction from the earlier On.
+earlier = [e for e in initial if rows[2]["started_ms"] <= e[0] <= rows[2]["completed_ms"]
+           and bytes.fromhex(e[-1])[1:3] != b"\0\0"]
+assert rows[2]["role"] == rows[4]["role"] and rows[4]["action"] == "off"
+for outbound in (True, False):
+    def stale(clear, encrypted):
+        result = list(clear)
+        for direction in (True, False):
+            source = earlier if direction == outbound else encrypted
+            result.extend([rows[4]["started_ms"], *e[1:]] for e in source
+                          if (e[1] == str(host)) == direction)
+        return result
+    check_exchange(4, stale)
+    # A repeated earlier datagram and a duplicate inside this command
+    # are both legal alongside the new ordered encrypted exchange.
+    def with_retry(clear, encrypted):
+        retry = next(e for e in earlier if (e[1] == str(host)) == outbound)
+        return clear + [[rows[4]["started_ms"], *retry[1:]]] + encrypted + encrypted[-1:]
+    check_exchange(4, with_retry, replay)
+
+# The earlier capture isn't supplied to the retained command checker.
+# An exact copy of a whole direction is still detectable from its log.
+for direction in ("outbound", "inbound"):
+    duplicate = list(rows)
+    duplicate[2] = dict(rows[2], **{direction: controls[0][direction]})
+    reject(controls, events=later, retained=log(duplicate))
 print("PASS  IPC commissioning and retained controls match synthetic Ethernet paths")

@@ -392,7 +392,12 @@ verify the tag or read the encrypted command. During pairing this
 exchange must follow a matching public Secure Channel parameter request
 and response. These parameter messages are rejected during control. Each direction has a count
 and SHA-256 digest over the ordered UDP payloads, each prefixed with its
-two-byte big-endian length. Missing or extra traffic, reordering within
+two-byte big-endian length. Retransmissions contribute to counts and
+digests. They cannot supply either half of a fresh exchange if already
+observed for that peer and direction. Across separate captures only
+the direction digests are available for comparison. The checker rejects
+a repeated whole direction but cannot detect reuse of individual
+datagrams from the older capture. Missing or extra traffic, reordering within
 a direction, or a path change can invalidate this strict observation.
 Keep the logs private. The CLI requires `node-udp6`. Packet matching
 correlates observations but cannot authenticate a log, establish the

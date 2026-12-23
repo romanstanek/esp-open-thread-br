@@ -8,7 +8,7 @@ python3 tools/matter_commands.py CAPTURE CONTROLLER ALWAYS_ON SLEEPY
 Save one JSON result per command in capture order. Both lights start off.
 Each executes pair, on and off, with no overlapping command windows. Use
 the same clock for the controller and tap. Each direction includes every
-UDP payload in order, including repeats. Every command needs encrypted
+UDP payload in order, including repeats. Every command needs fresh encrypted
 unicast traffic outbound then inbound in capture order. For pairing this
 must follow a PBKDF parameter exchange, matched by public Matter headers.
 Matching bytes do not authenticate devices or establish which datagram
@@ -99,6 +99,8 @@ def _commands(text, endpoints, transport, prior=None):
 
     progress = dict.fromkeys(ROLES, 0)
     lights = {} if prior is None else {row["role"]: row["endpoint"] for row in prior}
+    # Across separate captures only the whole direction digests survive.
+    seen = {(r["role"], direction, r[direction]["sha256"]) for r in (prior or ()) for direction in DIRECTIONS}
     previous = 0 if prior is None else prior[-1]["completed_ms"]
     reference = rows[0] if prior is None else prior[0]
     for row in rows:
@@ -128,6 +130,9 @@ def _commands(text, endpoints, transport, prior=None):
             require(isinstance(item, dict) and item.keys() == {"count", "sha256"})
             require(type(item["count"]) is int and item["count"] > 0)
             require(isinstance(item["sha256"], str) and re.fullmatch("[0-9a-f]{64}", item["sha256"]))
+            key = role, direction, item["sha256"]
+            require(key not in seen)
+            seen.add(key)
     return rows
 
 
@@ -143,6 +148,7 @@ def verify(stream, controller, always_on, sleepy, macs, expect_path, records, *,
     digests = [{direction: sha256() for direction in DIRECTIONS} for _ in rows]
     requests = [set() for _ in rows]
     paired, sent, ordered = set(), set(), set()
+    encrypted_seen = set()
     index = 0
 
     def observe(stamp, peer, direction, gateway, data):
@@ -155,7 +161,14 @@ def verify(stream, controller, always_on, sleepy, macs, expect_path, records, *,
         if index == len(rows) or ms < rows[index]["started_ms"] or peer != rows[index]["role"] or not data:
             raise ValueError("unexpected datagram outside the command or for the wrong peer")
         encrypted, pairing = _header(data, direction)
-        if encrypted and (rows[index]["action"] != "pair" or index in paired):
+        # Retransmissions count toward the recorded totals. A payload
+        # already observed cannot establish a fresh exchange, even when
+        # the public setup traffic or the ordering changes.
+        fingerprint = peer, direction, sha256(data).digest()
+        fresh = encrypted and fingerprint not in encrypted_seen
+        if fresh:
+            encrypted_seen.add(fingerprint)
+        if fresh and (rows[index]["action"] != "pair" or index in paired):
             if direction == "outbound":
                 sent.add(index)
             elif index in sent:
