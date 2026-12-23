@@ -827,7 +827,12 @@ Capture board replies privately. Twelve console reads and the host
 route lookup must fit the staged decision window. A late decision aborts.
 
 The collector expects MP10 on automatic OMR, P4 on the shared custom
-low-preference /64 and each spare on either setting. It records local
+low-preference /64 and each spare on either setting. It programs the
+shared /64 on each idle spare before arming routing and reads it back
+again after startup. Each of the four Network Data views must show
+both gateways advertising that /64 with low preference and the
+expected external routes. During recovery a spare stays up until the
+returning pair publishes both routes. The runner records local
 withdrawal receipts in `withdrawals.txt`, rechecks the initial pair and
 OMR policies, and requires three fresh full-size replies in
 `restored.large`. A failed return leaves any needed spare forwarding.

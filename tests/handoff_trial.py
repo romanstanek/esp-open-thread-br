@@ -56,9 +56,14 @@ class Lab:
         if command == "ot br omrconfig":
             return ("custom (fd22::/64, prf:low)" if k in self.custom else "auto") + "\nDone"
         if command == "ot br omrconfig auto":
-            self.custom.remove(k)
+            self.custom.discard(k)
         elif command.startswith("ot br omrconfig custom "):
+            assert k not in self.fleet.enabled
+            if self.fault == "ignored":
+                return "Done"
             self.custom.add(k)
+            if self.fault == "timeout":
+                raise TimeoutError("OMR acknowledgement lost")
         elif command == "lab stop":
             if self.start is not None:
                 self.departures.append(k)
@@ -67,7 +72,14 @@ class Lab:
                 return "withdrawal_ra=output_failed cleanup=failed"
             return "withdrawal_ra=sent cleanup=ok"
         elif command == "lab auto":
+            assert (k in self.custom) == (k != "m")
             self.fleet.enabled.add(k)
+            if self.fault == "arm" and k == "w":
+                return "Automatic routing failed (InvalidState)."
+            if self.fault == "reset" and k == "w":
+                self.custom.remove(k)
+            return ("Automatic routing armed. Waiting for a stable Thread partition with a neighbor.\n"
+                    "lab enabled=1 requests=0 replies=0 denied=0")
         elif command == "ot br routeprf low":
             self.fleet.low.add(k)
         elif command == "ot br routeprf clear":
@@ -156,6 +168,17 @@ class Collector(unittest.TestCase):
         self.assertEqual(self.lab.departures, ["m"])
         self.assertEqual(self.lab.fleet.enabled, set("mp"))
         self.assertIn("output_failed", (self.root / "withdrawals.txt").read_text())
+
+    def test_spare_startup(self):
+        for fault in ("ignored", "timeout", "arm", "reset"):
+            with self.subTest(fault=fault):
+                with self.assertRaises((ValueError, TimeoutError)):
+                    self.collect(fault=fault)
+                self.assertEqual(self.lab.departures, ["m"])
+                self.assertEqual(self.lab.fleet.enabled, set("mp"))
+                self.assertEqual(self.lab.custom, {"p"})
+                if fault in ("ignored", "timeout"):
+                    self.assertNotIn(("w", "lab auto"), self.lab.commands)
 
     def test_build_mismatch(self):
         with self.assertRaisesRegex(ValueError, "does not match build"):

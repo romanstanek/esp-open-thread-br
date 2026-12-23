@@ -37,7 +37,10 @@ fe80::{index} origin:thread plen:64 preferred:1 valid:1
 Done
 """
         if command == "ot netdata show":
-            rows = ["Prefixes:", "fd22::/64 paros med 0c00", "Routes:"]
+            rows = ["Prefixes:"]
+            rows.extend(f"fd22::/64 paos low {i<<10:04x}" for i, k in enumerate("swmp", 1)
+                        if k in self.enabled)
+            rows.append("Routes:")
             for i, k in enumerate("swmp", 1):
                 if k in self.enabled:
                     rows.append(f"fc00::/7 sa {'low' if k in self.low else 'med'} {i<<10:04x}")
@@ -75,6 +78,26 @@ class Topology(unittest.TestCase):
         self.assertTrue(parse_status(text).enabled)
         self.assertFalse(parse_status(text).ready)
         self.assertFalse(self.start["s"].enabled)
+
+    def test_omr_published_by_both_gateways_in_every_view(self):
+        self.lab.roles.update(m="leader", s="router")
+        baseline = snapshot(self.lab.exchange)
+        self.lab.low = {"m"}
+        check_pair(self.lab.exchange, "m", "p", baseline, steered=True)
+        survivor = "fd22::/64 paos low 1000"
+        for board in "swmp":
+            for replacement in ("", survivor.replace("1000", "0c00"), survivor.replace("1000", "0400"),
+                                survivor.replace("fd22", "fd11"), survivor.replace("low", "med"),
+                                survivor.replace("paos", "paros"), survivor.replace("paos", "pos"),
+                                survivor + "\nfd22::/64 paos low 0400"):
+                def changed(key, command):
+                    text = self.lab.exchange(key, command)
+                    if key == board and command == "ot netdata show":
+                        self.assertIn(survivor, text)
+                        return text.replace(survivor, replacement)
+                    return text
+                with self.subTest(board=board, replacement=replacement), self.assertRaises(ValueError):
+                    check_pair(changed, "m", "p", baseline, steered=True)
 
     def test_bad_snapshot(self):
         for key, command, old, new in [

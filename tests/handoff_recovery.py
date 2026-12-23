@@ -9,7 +9,7 @@ Lab, run, schedule = (fixture[k] for k in ("Lab", "run", "schedule"))
 
 
 class Recovery(unittest.TestCase):
-    def collect(self, mode, edge, *, fail_return=False, lost_clears=()):
+    def collect(self, mode, edge, *, fail_return=False, lost_clears=(), missing_prefix=False):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name) / "session"
@@ -31,6 +31,8 @@ class Recovery(unittest.TestCase):
                     if fail_return and k == "m":
                         raise TimeoutError("MP10 unavailable")
             reply = lab.exchange(k, command)
+            if missing_prefix and len(lab.departures) == edge and command == "ot netdata show":
+                return reply.replace("fd22::/64 paos low 0c00\n", "")
             if command == "lab stop":
                 survivors.append(set(lab.fleet.enabled))
                 if lab.start is not None and len(lab.departures) == edge and not lost_clears:
@@ -39,7 +41,8 @@ class Recovery(unittest.TestCase):
 
         message = ("MP10 unavailable" if fail_return else
                    "clear acknowledgement lost" if lost_clears else "withdrawal acknowledgement lost")
-        with self.assertRaisesRegex(TimeoutError, message):
+        failure = ValueError if missing_prefix else TimeoutError
+        with self.assertRaisesRegex(failure, "inconsistent handoff topology" if missing_prefix else message):
             run(root, mode, alternate=True, exchange=exchange, host=lab, clock=lab,
                 builds=lab.builds(root.parent), preflight=lambda: True)
         edges = schedule(True)[:edge]
@@ -50,9 +53,9 @@ class Recovery(unittest.TestCase):
             self.assertCountEqual(clears, [(edges[-1][0], f"ot br {key} clear") for key in ("routeprf", "rioprf")])
         transcript = (root / "runner.txt").read_text()
         self.assertEqual(transcript.count(" final "), edge - 1)
-        if fail_return:
+        if fail_return or missing_prefix:
             self.assertEqual(recovery, ["m", "p"])
-            self.assertEqual(lab.fleet.enabled, {"p", edges[-1][1]})
+            self.assertEqual(lab.fleet.enabled, ({"p"} if fail_return else {"m", "p"}) | {edges[-1][1]})
             self.assertIn(edges[-1][1], lab.custom)
             self.assertNotIn("restored True", transcript)
             self.assertFalse((root / "restored.large").exists())
@@ -70,6 +73,9 @@ class Recovery(unittest.TestCase):
     def test_failed_mp10_return_preserves_s3(self):
         # Edge seven takes P4 down with only S3 left to carry traffic.
         self.collect("staged", 7, fail_return=True)
+
+    def test_return_without_omr_publication_preserves_spare(self):
+        self.collect("staged", 7, missing_prefix=True)
 
     def test_clear_timeouts_still_attempt_both_and_restore(self):
         route, rio = "ot br routeprf clear", "ot br rioprf clear"

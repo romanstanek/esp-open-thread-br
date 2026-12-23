@@ -142,22 +142,37 @@ def snapshot(exchange):
     return result
 
 
-def check_pair(exchange, a, b, baseline, steered=False):
+def check_pair(exchange, a, b, baseline, steered=False, *, overlap=False):
     require(a in BOARDS and b in BOARDS and a != b and set(baseline) == set(BOARDS))
     current = snapshot(exchange)
-    require({k for k, s in current.items() if s.enabled} == {a, b})
+    active = {k for k, s in current.items() if s.enabled}
+    require({a, b} <= active if overlap else {a, b} == active)
+    allowed = {current[k].locator for k in active}
     require({s.routes for s in baseline.values() if s.ready} == {current[a].routes})
     expected = {current[a].locator: "low" if steered else "med", current[b].locator: "med"}
     for key, state in current.items():
         require(state.identity == baseline[key].identity)
         rows = ot(exchange, key, "ot netdata show")
-        require(rows.count("Routes:") == rows.count("Services:") == 1)
-        routes = rows[rows.index("Routes:")+1:rows.index("Services:")]
-        require(len(routes) == 2)
+        require(rows.count("Prefixes:") == rows.count("Routes:") == rows.count("Services:") == 1)
+        start, middle, end = (rows.index(section) for section in ("Prefixes:", "Routes:", "Services:"))
+        require(start == 0 < middle < end)
+        # A gateway can forward using another router's favored OMR without
+        # publishing it. Both the generated and custom OMRs must be low.
+        # With fc00::/7 (not ::/0) the manager leaves the default flag clear.
+        prefixes = rows[start+1:middle]
+        require(2 <= len(prefixes) <= len(allowed))
+        publishers = set()
+        for line in prefixes:
+            match = re.fullmatch(r"([0-9a-f:]+/64) paos low ([0-9a-f]{4})", line)
+            require(match and IPv6Network(match[1]) == current[a].routes[1])
+            publishers.add(int(match[2], 16))
+        require(len(publishers) == len(prefixes) and expected.keys() <= publishers <= allowed)
+        routes = rows[middle+1:end]
+        require(2 <= len(routes) <= len(allowed))
         observed = {}
         for line in routes:
             match = re.fullmatch(r"fc00::/7 sa? (low|med) ([0-9a-f]{4})", line)
             require(match)
             observed[int(match[2], 16)] = match[1]
-        require(observed == expected)
+        require(len(observed) == len(routes) and observed.keys() <= allowed and expected.items() <= observed.items())
     return current

@@ -135,14 +135,26 @@ def run(directory, mode, *, alternate, exchange, preflight, host, clock=time, bu
                 "incomplete local withdrawal")
 
     def enable(k):
-        if not status(k).enabled:
-            exchange(k, "lab auto")
-            if k != "m" and omr(k) == "auto":
-                if policies[k] == "auto":
-                    modified.add(k)
-                ot(k, f"omrconfig custom {prefix} low")
+        active = status(k).enabled
+        expected = "auto" if k == "m" else "custom"
+        current = omr(k)
+        if not active and current == "auto" and expected == "custom" and policies[k] == "auto":
+            # The manager retains this setting through Init. Configure it
+            # while stopped so a slow console cannot publish a different /64.
+            modified.add(k)
+            ot(k, f"omrconfig custom {prefix} low")
+            current = omr(k)
+        require(current == expected, "unexpected gateway OMR policy")
+        if not active:
+            reply = exchange(k, "lab auto").splitlines()
+            armed = "Automatic routing armed. Waiting for a stable Thread partition with a neighbor."
+            rows = [line.strip() for line in reply if line.strip().startswith("lab enabled=")]
+            require(reply.count(armed) == 1 and len(rows) == 1 and
+                    re.fullmatch(r"lab enabled=1 requests=\d+ replies=\d+ denied=\d+", rows[0]),
+                    "gateway did not acknowledge automatic routing")
         for _ in range(42):
             if status(k).routes == baseline["m"].routes:
+                require(omr(k) == expected, "OMR policy changed during startup")
                 return
             clock.sleep(.7)
         raise ValueError("gateway startup timed out")
@@ -152,6 +164,15 @@ def run(directory, mode, *, alternate, exchange, preflight, host, clock=time, bu
         if not status(k).enabled:
             ot(k, "omrconfig auto")
 
+    def converged(a, b, *, overlap=False):
+        # Allow Thread Network Data to converge before the next train.
+        for _ in range(10):
+            try:
+                return check_pair(exchange, a, b, baseline, overlap=overlap)
+            except ValueError:
+                clock.sleep(1)
+        return check_pair(exchange, a, b, baseline, overlap=overlap)
+
     def pair(a, b):
         with ExitStack() as actions:
             # Attempt both restorations even if one console fails.
@@ -159,17 +180,14 @@ def run(directory, mode, *, alternate, exchange, preflight, host, clock=time, bu
                 actions.callback(enable, k)
         for k in "swmp":
             if k not in (a, b) and status(k).enabled:
+                # Both returning gateways must publish the common OMR
+                # and external route before removing the spare.
+                converged(a, b, overlap=True)
                 ready(a)
                 ready(b)
                 stop(k)
                 require(not status(k).enabled, "unexpected active gateway")
-        # Allow Thread Network Data to converge before the next train.
-        for _ in range(10):
-            try:
-                return check_pair(exchange, a, b, baseline)
-            except ValueError:
-                clock.sleep(1)
-        return check_pair(exchange, a, b, baseline)
+        return converged(a, b)
 
     def large(target, path):
         with host.ping(target, 3, 1232, path):
