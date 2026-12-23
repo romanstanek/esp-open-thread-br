@@ -897,6 +897,15 @@ Removing the final proxy queries or truncating the capture before the
 callback failed replay on both variants. These runs used two host
 processes and no physical radios.
 
+The [disabled and silent-loss trial](docs/discovery-trial.md#disabled-browse-and-silent-publisher-loss)
+passed 20 additional runs per responder in simulation. While desk was
+advertised, a disabled proxy sent no LAN queries and the Thread client
+received `NotFound`. After activation the client resolved desk, its TXT
+update and the renamed lamp. Isolating the publisher for 245 simulated
+seconds without a goodbye led to fresh proxy queries and a successful
+empty browse. Physical link isolation, the original CLI transcript and
+the router's socket counters still need bench verification.
+
 **Pass when** a LAN client can browse and resolve a Thread service, a Thread
 client can find a LAN service, and renames, lease expiry and reconnection
 remove stale records without duplicating advertisements.

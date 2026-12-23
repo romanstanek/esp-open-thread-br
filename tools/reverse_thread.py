@@ -13,6 +13,9 @@ capture of the desk phase ending before rename. SOURCE is the publisher's
 unscoped link-local IPv6 address.
 With --lifecycle PCAP SOURCE PROXY MARKERS STATUS and --update, correlate
 the full capture with timed actions and two proxy socket observations.
+Add --silent DISABLED_STATUS for the separate disabled-proxy and silent
+expiry trial. Include its initial disabled browse in the transcript and
+a third active status line before publisher isolation in STATUS.
 The final named response must contain no instances and end in Done.
 Proxy shutdown can also complete a pending browse with an empty response.
 Verify continuous proxy operation and LAN withdrawal separately.
@@ -42,7 +45,7 @@ def address(value):
     return ip
 
 
-def verify(text, token, server, ipv6, *, update=False):
+def verify(text, token, server, ipv6, *, update=False, silent=False):
     """Return the explicit resolution TTL sets in trial order."""
     require(isinstance(token, str) and re.fullmatch("[0-9a-f]{8}", token), "invalid trial token")
     server, publisher = address(server), address(ipv6)
@@ -88,6 +91,10 @@ def verify(text, token, server, ipv6, *, update=False):
         return dict(srv=srv, txt=txt, aaaa=aaaa)
 
     results = []
+    if silent:
+        require(update, "silent trial requires update")
+        browse()
+        expect("Error 23: NotFound")
     stages = [("desk", 12345, 1), ("lamp", 12346, 2)]
     if update:
         stages.insert(1, ("desk", 12345, 3))
@@ -150,19 +157,22 @@ def verify_update(stream, source, token, ipv6):
 
 
 PHASES = ("desk", "update", "updated", "rename", "lamp", "remove", "empty", "done")
+SILENT_PHASES = ("disabled", "disabled_done", "desk", "update", "updated", "rename",
+                 "lamp", "isolate", "empty", "done")
 
 
-def verify_lifecycle(stream, source, proxy, token, ipv6, markers):
-    """Match a seven-command trial to a continuous, isolated Ethernet capture."""
+def verify_lifecycle(stream, source, proxy, token, ipv6, markers, *, silent=False):
+    """Check explicit withdrawal or silent expiry on an isolated Ethernet link."""
     source, proxy = IPv6Address(source), IPv6Address(proxy)
     require(source != proxy and all(ip.is_link_local and not ip.scope_id for ip in (source, proxy)),
             "invalid publisher or proxy")
     require(re.fullmatch("[0-9a-f]{8}", token), "invalid trial token")
-    require(set(markers) == set(PHASES), "missing trial markers")
-    times = [markers[p] for p in PHASES]
+    phases = SILENT_PHASES if silent else PHASES
+    require(set(markers) == set(phases), "missing trial markers")
+    times = [markers[p] for p in phases]
     require(all(type(t) is int and t > 0 for t in times) and times == sorted(set(times)),
             "invalid trial times")
-    desk, update, updated, rename, lamp, remove, empty, done = times
+    desk, update, updated, rename, lamp, stop_lamp, empty, done = times[-8:]
     require(check_link(stream, (source, proxy)) >= done, "capture ends before final browse")
     service = (b"_obrbench", b"_udp", b"local")
     old, new = ((label + token.encode(), *service) for label in (b"desk-", b"lamp-"))
@@ -171,9 +181,12 @@ def verify_lifecycle(stream, source, proxy, token, ipv6, markers):
                 (new, TXT): (b"v=2",), (host, AAAA): address(ipv6)}
     live, withdrawn, last = {}, set(), {}
     latest = desk_expiry = 0
-    changed = queried = False
+    changed = queried = enabled_query = False
     checks = deque([(desk, old), (update, old), (updated, old), (rename, old),
-                    (lamp, new), (remove, new)])
+                    (lamp, new), (stop_lamp, new)])
+    if silent:
+        disabled, disabled_done = times[:2]
+        checks.extendleft([(disabled_done, old), (disabled, old)])
     question = b"\x09_obrbench\x04_udp\x05local\0\0\x0c"
 
     def active(instance, stamp):
@@ -185,13 +198,18 @@ def verify_lifecycle(stream, source, proxy, token, ipv6, markers):
             stamp, instance = checks.popleft()
             require(active(instance, stamp), "missing live registration at marker")
         # A refresh at expiry cannot hide a gap in the live desk update.
-        if desk < now < rename:
+        if times[0] < now < rename:
             require(active(old, now), "registration expired during desk phase")
-        if empty < now < done and src == proxy and dst == GROUP:
+        if silent and disabled <= now <= disabled_done:
+            require(src != proxy, "proxy traffic during disabled browse")
+        if silent and stop_lamp <= now <= done:
+            require(src != source, "publisher still visible during isolation")
+        if src == proxy and dst == GROUP:
             # Isolated fresh browse, one PTR question without known answers.
             if (payload[:12] == bytes.fromhex("000000000001000000000000")
                     and payload[12:-2].lower() == question and payload[-2:] in (b"\0\1", b"\x80\1")):
-                queried = True
+                queried |= empty < now < done
+                enabled_query |= desk < now < update
         for owner, kind, ttl, value, flush in records(payload, with_flush=True):
             if owner == service and kind == PTR:
                 require(value in (old, new), "unexpected instance")
@@ -201,6 +219,8 @@ def verify_lifecycle(stream, source, proxy, token, ipv6, markers):
             else:
                 continue
             require(src == source and now not in times, "conflicting source or ambiguous timing")
+            if silent:
+                require(now < stop_lamp, "publisher traffic after isolation")
             key = instance, kind
             require(last.get(key, (None,))[0] != now or last[key] == (now, ttl, value),
                     "ambiguous record change")
@@ -215,7 +235,7 @@ def verify_lifecycle(stream, source, proxy, token, ipv6, markers):
                 require(value == expected[key], "unexpected service data")
             if instance == new:
                 require(now > rename, "premature lamp registration")
-            stop = rename if instance == old else remove
+            stop = rename if instance == old else stop_lamp
             if not ttl:
                 require(now > stop and dst == GROUP, "unexpected withdrawal")
                 if instance == old:
@@ -231,7 +251,9 @@ def verify_lifecycle(stream, source, proxy, token, ipv6, markers):
             if dst == GROUP:
                 live[key] = expiry
     require(not checks and changed and queried, "missing update or fresh proxy browse")
-    require(len(withdrawn) == 7, "missing service or host goodbye")
+    if silent:
+        require(enabled_query, "missing fresh browse after proxy activation")
+    require(len(withdrawn) == (3 if silent else 7), "missing service or host goodbye")
     require(lamp > desk_expiry and empty > latest, "browse before natural expiry")
 
 
@@ -249,6 +271,8 @@ def main():
                       help="also verify the desk advertisement and update with --update")
     wire.add_argument("--lifecycle", nargs=5, metavar=("PCAP", "SOURCE", "PROXY", "MARKERS", "STATUS"),
                       help="verify update, rename, removal and proxy browse with --update")
+    parser.add_argument("--silent", type=Path, metavar="DISABLED_STATUS",
+                        help="with --lifecycle check disabled browse and silent expiry instead of removal")
     parser.add_argument("transcript", type=Path)
     parser.add_argument("token")
     parser.add_argument("server")
@@ -256,9 +280,11 @@ def main():
     args = parser.parse_args()
     if (args.update_wire or args.lifecycle) and not args.update:
         parser.error("wire checks require --update")
+    if args.silent and not args.lifecycle:
+        parser.error("--silent requires --lifecycle")
     try:
         results = verify(args.transcript.read_text(encoding="utf-8"), args.token, args.server, args.ipv6,
-                         update=args.update)
+                         update=args.update, silent=bool(args.silent))
         if args.update_wire:
             path, source = args.update_wire
             with Path(path).open("rb") as stream:
@@ -272,14 +298,21 @@ def main():
                 require(phase not in markers and stamp.isdecimal(), "invalid trial marker")
                 markers[phase] = int(stamp)
             with Path(path).open("rb") as stream:
-                verify_lifecycle(stream, source, proxy, args.token, args.ipv6, markers)
+                verify_lifecycle(stream, source, proxy, args.token, args.ipv6, markers, silent=bool(args.silent))
             with Path(status).open(encoding="ascii") as lines:
-                verify_proxy(lines, markers["empty"], markers["done"])
+                if args.silent:
+                    from reverse_proxy import verify_silent
+                    with args.silent.open(encoding="ascii") as disabled:
+                        verify_silent(disabled, lines, markers)
+                else:
+                    verify_proxy(lines, markers["empty"], markers["done"])
     except (ValueError, OSError):
         parser.exit(2, "Invalid trial inputs or incomplete DNS evidence.\n")
     if args.update_wire:
         print("PASS  multicast desk TXT replacement with live PTR, SRV and AAAA")
-    if args.lifecycle:
+    if args.silent:
+        print("PASS  disabled browse, live discovery, silent expiry and fresh proxy query")
+    elif args.lifecycle:
         print("PASS  LAN update, rename, withdrawals and post-TTL proxy query with socket checks")
     for index, values in enumerate(results, 1):
         print(f"Resolution {index} TTLs SRV={values['srv']} TXT={values['txt']} AAAA={values['aaaa']}")

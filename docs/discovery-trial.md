@@ -612,3 +612,47 @@ original timed transcripts and boot history separately. Counter samples
 cannot exclude a reboot that reproduces the same values or establish
 that a particular Thread request caused the LAN query. This procedure
 has been tested with synthetic evidence only.
+
+### Disabled browse and silent publisher loss
+
+Run a separate trial with a fresh token. Keep the Thread DNS server
+running throughout. Use a dedicated wired publisher and a separate
+receiver on the router side of the link that will be isolated. Save a
+continuous capture and record markers on the same clock as above.
+
+1. Start with `lab srp mdns off`. Wait for `open=0 socket=0` and
+   `released=1`. Publish desk and check all four live records on the LAN.
+   Mark `disabled` just before the first Thread browse and `disabled_done`
+   on its completion. Expect the named browse header and
+   `Error 23: NotFound`. No proxy mDNS traffic should appear. Collect
+   two timestamped `mdns_lwip` rows bracketing this command within ten
+   seconds in `off.txt`. Keep this command and reply at the beginning of
+   the transcript.
+2. Enable the proxy once with `lab srp mdns on`. Wait for `socket=1`.
+   Follow the ordinary `desk`, `update`, `updated`, `rename` and `lamp`
+   steps. Require a fresh proxy PTR question during the first enabled
+   browse. The same live publisher must now resolve. Keep the desk
+   goodbyes from the rename.
+3. Save a timestamped active status row after lamp resolves and within
+   ten seconds before isolation. Replace the `remove` marker with
+   `isolate`. Disconnect only the dedicated publisher's Ethernet link
+   without stopping the publisher. Keep the proxy, receiver and client
+   connected. Any captured mDNS from the publisher through the final
+   response invalidates isolation. Do not use a lamp or host goodbye.
+4. Wait beyond the latest observed expiry, including refreshes. Record
+   `empty` and `done` and the two surrounding status rows as above.
+   Require a fresh proxy query and a successful empty Thread response.
+   The three active rows in `on.txt` must show one socket activation
+   since the disabled control, bidirectional discovery traffic and no
+   intervening restart or drops. End the capture before restoring the
+   dedicated link and cleaning up the publisher.
+
+```sh
+python3 tools/reverse_thread.py --update --silent private/off.txt \
+  --lifecycle private/silent.pcap "$MAC_LL" "$PROXY_LL" private/silent.times private/on.txt \
+  private/silent.txt "$TOKEN" "$SERVER" "$LAN_IP"
+```
+
+Retain independent link and boot observations. A quiet capture alone
+cannot prove the cable was disconnected. The native simulation tests
+the DNS packets and callbacks. The CLI and socket checks use fixtures.

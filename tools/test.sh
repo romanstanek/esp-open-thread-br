@@ -211,6 +211,7 @@ python3 tests/split_thread.py
 python3 tests/split_publishers.py
 python3 tests/reverse_thread.py
 python3 tests/reverse_proxy.py
+python3 tests/reverse_silent.py
 python3 tests/matter_dns.py
 python3 tests/split_wire.py
 python3 tests/split_trial.py

@@ -118,8 +118,9 @@ static void Receive(void)
         Transfer(&packet, offsetof(Datagram, data), false);
         VerifyOrQuit(packet.length >= LAB_MDNS_MIN_MESSAGE && packet.length <= LAB_MDNS_MAX_MESSAGE);
         Transfer(packet.data, packet.length, false);
-        if (!listening || isolated) continue;
+        if (isolated) continue;
         Trace(packet, "publisher");
+        if (!listening) continue;
         if (packet.data[2] & 0x80) receivedAnswers++;
         lab_srp_mdns_rx(sInstance, kLan, remote, LAB_MDNS_PORT, packet.unicast, packet.data, packet.length);
     }
@@ -670,6 +671,7 @@ int main(void)
     UnpairedMatter();
 #endif
     ReverseLifecycle(first);
+    ReverseLifecycle(first, true);
     lab_mdns_stats stats = lab_srp_mdns_stats();
     VerifyOrQuit(!stats.tx_dropped && !stats.rx_dropped && !stats.open_failed);
     lab_srp_stop(sInstance);
