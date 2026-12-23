@@ -680,10 +680,19 @@ synthetic 48-hour fixture exercises the combined report. The physical
 returned 480 wired echoes (240 each with 8 and 1232 bytes) and 240 mesh
 echoes. All 480 wired requests traversed P4 and all 480 replies
 traversed MP10. No new denials or health issues
-appeared. This partial interval report cannot qualify the full run.
+appeared. At 110 minutes the replay counted 880 wired and 440 mesh
+replies across 220 rounds. Two wired probes initially timed out and
+then replied after 1,024.124 ms (8-byte payload) and 1,092.228 ms
+(1,232-byte payload). Both pairs completed with zero loss. The cause
+of the delay remains unknown. This partial interval report cannot
+qualify the full run.
 
 The [opt-in OTA trial](docs/ota-rollback.md) now checks local startup
-before confirmation. A simulated deadline firing before timer startup
+before confirmation. Pending UART images with a fallback must also
+complete a live Spinel query. Host tests cover lock loss, missing radio
+instance, query failure, expiry during the query and loss of the fallback.
+A simulated 30-second delay in arming the absolute timer left 90 seconds.
+A 125-second delay triggered rejection. A simulated deadline firing before timer startup
 returns while flash checks are unavailable causes exactly one restart.
 Subsequent confirmation and rejection attempts leave the image pending.
 Host tests also inject a deadline callback during timer stop, timer

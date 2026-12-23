@@ -548,6 +548,6 @@ void app_main(void)
     }
     ESP_ERROR_CHECK(esp_console_start_repl(repl));
 #ifdef LAB_OTA
-    trial_finish(boot_checkpoint(boot, radio_ready, restore_created));
+    trial_checkpoint(boot_checkpoint(boot, radio_ready, restore_created));
 #endif
 }

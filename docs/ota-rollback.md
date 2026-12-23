@@ -54,7 +54,8 @@ The OTA profile pins:
 
 Only the OTA build links the trial code and requests `app_update`.
 The verifier checks the application and bootloader configuration separately,
-requires the trial entry points and both confirmation and rejection APIs,
+requires the trial entry points, absolute alarm, transmit-power query,
+and both confirmation and rejection APIs,
 and rejects the SDK's automatic pre-`app_main` confirmation hook.
 Move older OTA build directories aside before rebuilding if they still
 select startup confirmation.
@@ -79,10 +80,25 @@ fails the local checkpoint. The saved profile remains available for
 diagnosis or a return to the previous firmware. Ethernet carrier,
 attachment, neighbors and forwarding
 are deliberately outside this check. Routing workers start on demand.
-A cached version cannot establish continued radio responsiveness.
+The version string is cached. Before confirming a healthy pending UART
+image with a fallback, the checkpoint verifies the fallback again and
+waits up to two seconds for the OpenThread lock. It then issues a live
+Spinel transmit-power GET without enabling an idle radio. A missing
+instance, lock timeout or failed query fails the checkpoint. Look for
+`Trial radio query passed` before `Image confirmed valid`. The trial
+timer remains armed through the query. A timeout inside Spinel can also
+trigger SDK recovery or reset. This checks one transaction only. Test
+continued responsiveness separately during endurance.
+
+Non-trial boots skip the query. A pending boot that started without a
+fallback keeps the local startup checks and skips the extra transaction
+to avoid triggering a radio reset on the only bootable image. If the
+fallback disappears before the extra check, confirmation fails.
 
 With a verified fallback, a pending image gets 120 seconds to reach the
-checkpoint. A timer callback and the startup task compete for one decision.
+checkpoint. The absolute alarm is anchored to the trial start. A delay
+between reading the clock and arming the alarm consumes part of that
+budget. A timer callback and the startup task compete for one decision.
 The startup task rejects confirmation at or beyond the deadline and
 if the clock moves behind its starting value. If it detects expiry,
 it rechecks the fallback before restarting. A definite failure, including
@@ -172,7 +188,11 @@ the partition table and the app at `0x20000`. The OTA build must also write
 
 Factory and OTA builds passed local verification for the 8 MB S3,
 8 MB C3 and 16 MB Waveshare. The OTA procedure above uses the reference
-S3. No physical OTA migration or rollback is established by these builds.
+S3. The MP10 UART OTA image also passed standalone build verification.
+MP10 uses CH390 and falls outside the W5500 qualification reports and
+offline slot preflight. The P4 USB profile currently supports only the
+factory layout. No physical OTA migration or rollback is established
+by these builds.
 Run `python3 tools/qualify.py` in the pinned SDK environment to regenerate
 the twelve W5500 build records. The matrix includes three factory and
 three OTA builds, plus SRP and mDNS variants for each board. Only the
@@ -203,7 +223,10 @@ python3 tools/ota_preflight.py s3 private/running/report.json private/new/report
 
 The check matches the confirmed running ELF to the baseline, requires the
 same board, SDK revisions, patch, bootloader and partition table, rejects a repeated ELF, and checks the
-candidate's embedded ELF digest, size and complete image hash. It reports
+candidate's ESP descriptor, chip, flash size, embedded ELF digest, slot
+fit, appended image digest and complete image hash. It rejects the
+experimental fast neighbor timer and additional slot records even if
+a console prompt precedes the second record. It reports
 the inactive slot without connecting to a device. Use trusted reports and
 a fresh capture. These files cannot establish provenance, capture freshness,
 bootloader compatibility or fallback health. Repeat on-device checks at

@@ -109,7 +109,8 @@ class Layout(unittest.TestCase):
             LAYOUTS.pop("test", None)
 
     def test_resolved_settings(self):
-        ota_hooks = {"trial_begin", "trial_finish", "esp_ota_mark_app_valid_cancel_rollback",
+        ota_hooks = {"trial_begin", "trial_finish", "trial_checkpoint", "otPlatRadioGetTransmitPower",
+                     "esp_timer_start_once_at", "esp_ota_mark_app_valid_cancel_rollback",
                  "esp_ota_mark_app_invalid_rollback_and_reboot"}
         for layout, csv in (("factory", '"partitions.csv"'), ("ota", '"partitions-ota.csv"')):
             flags = dict(PARTITION_TABLE_FILENAME=csv, PARTITION_TABLE_CUSTOM_FILENAME=csv,

@@ -454,9 +454,10 @@ def verify_settings(layout, flags, boot, names):
     startup = {"esp_ota_auto_confirm_include", "_esysev_PRE_APP_MAIN_esp_ota_auto_confirm"}
     if layout == "ota" and startup.intersection(names):
         raise SystemExit("Unexpected pre-app OTA confirmation")
-    if layout == "factory" and {"trial_begin", "trial_finish"}.intersection(names):
+    if layout == "factory" and {"trial_begin", "trial_finish", "trial_checkpoint"}.intersection(names):
         raise SystemExit("Unexpected OTA trial in factory image")
-    hooks = {"trial_begin", "trial_finish", "esp_ota_mark_app_valid_cancel_rollback",
+    hooks = {"trial_begin", "trial_finish", "trial_checkpoint", "otPlatRadioGetTransmitPower",
+             "esp_timer_start_once_at", "esp_ota_mark_app_valid_cancel_rollback",
              "esp_ota_mark_app_invalid_rollback_and_reboot"}
     if layout == "ota" and not hooks <= names:
         raise SystemExit(f"Missing application rollback confirmation symbols: {sorted(hooks - names)}")

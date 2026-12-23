@@ -9,8 +9,11 @@
 // and, for a pending image with a fallback slot, arms the restart deadline.
 void trial_begin(void);
 
-// Call once with true after the REPL started, or with false on a definite
-// failure. true marks the image valid. false rolls back and reboots when a
+// After REPL startup, test the live radio while the deadline is still armed.
+void trial_checkpoint(bool healthy);
+
+// Earlier startup failures call trial_finish(false) directly.
+// true marks the image valid. false rolls back and reboots when a
 // fallback exists; without one it only logs and keeps running. Never erases.
 void trial_finish(bool healthy);
 

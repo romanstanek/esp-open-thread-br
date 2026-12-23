@@ -14,6 +14,10 @@
 #include "esp_ota_ops.h"
 #include "esp_system.h"
 #include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "openthread/platform/radio.h"
+#include "esp_openthread.h"
+#include "esp_openthread_lock.h"
 
 enum { TRIAL_DEADLINE_S = 120 };
 #define TRIAL_DEADLINE_US ((int64_t)TRIAL_DEADLINE_S * 1000000)
@@ -110,13 +114,47 @@ void trial_begin(void)
     timer = handle;
     start_us = esp_timer_get_time();
     atomic_store(&state, PENDING);
-    if (esp_timer_start_once(timer, (uint64_t)TRIAL_DEADLINE_US) != ESP_OK) {
+    // Preemption before arming must not extend the checkpoint deadline.
+    if (esp_timer_start_once_at(timer, (uint64_t)start_us + TRIAL_DEADLINE_US) != ESP_OK) {
         ESP_LOGE(TAG, "Cannot enforce the trial deadline");
         int expect = PENDING;
         if (atomic_compare_exchange_strong(&state, &expect, FAILED))
             rollback("Deadline timer failed");
     } else
         ESP_LOGW(TAG, "Trial started, confirm within %ds", TRIAL_DEADLINE_S);
+}
+
+static bool trial_radio_ready(void)
+{
+    if (!esp_openthread_lock_acquire(pdMS_TO_TICKS(2000))) {
+        ESP_LOGE(TAG, "Trial radio lock timed out");
+        return false;
+    }
+    if (atomic_load(&state) != PENDING || deadline_passed(esp_timer_get_time())) {
+        esp_openthread_lock_release();
+        return false;
+    }
+    otInstance *instance = esp_openthread_get_instance();
+    int8_t power;
+    // This uncached Spinel GET leaves an idle PHY disabled.
+    otError err = instance ? otPlatRadioGetTransmitPower(instance, &power) : OT_ERROR_INVALID_STATE;
+    esp_openthread_lock_release();
+    if (err != OT_ERROR_NONE) ESP_LOGE(TAG, "Trial radio query failed (%d)", err);
+    else ESP_LOGI(TAG, "Trial radio query passed");
+    return err == OT_ERROR_NONE;
+}
+
+void trial_checkpoint(bool healthy)
+{
+    if (atomic_load(&state) != PENDING) return;
+    // A stalled Spinel read can trigger SDK recovery or reset. Only add
+    // that transaction to trials protected by a verified alternate slot.
+    if (healthy && fallback) {
+        healthy = !deadline_passed(esp_timer_get_time()) && esp_ota_check_rollback_is_possible() &&
+                  atomic_load(&state) == PENDING && !deadline_passed(esp_timer_get_time()) &&
+                  trial_radio_ready();
+    }
+    trial_finish(healthy);
 }
 
 void trial_finish(bool healthy)

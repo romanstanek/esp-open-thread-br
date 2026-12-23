@@ -15,13 +15,46 @@ static const esp_app_desc_t desc = {.version = "fixture", .app_elf_sha256 = {[0 
 static const esp_app_desc_t *running_desc = &desc;
 static esp_ota_img_states_t image = ESP_OTA_IMG_PENDING_VERIFY;
 static bool available = true, unreadable, fail_create, null_create, fail_start, fail_confirm, lost;
-static bool jump_on_start, fire_on_stop, expire_before_start_returns;
+static int64_t jump_on_start_us;
+static bool fire_on_stop, expire_before_start_returns;
 static bool flash_stalled;
 static jmp_buf reboot_env;
 static bool rollback_ok, lose_during_reject;
 static int confirms, rejects, restarts, creates, starts, stops, state_reads;
 static int64_t now = 500000;
 static struct fake_timer { void (*fire)(void *); bool active; } clock_task;
+
+enum probe_mode { LIVE, BUSY_LOCK, NO_INSTANCE, NO_REPLY, EXPIRE_IN_GET, LATE_LOCK };
+static enum probe_mode probe;
+static bool locked;
+static int locks, queries;
+static otInstance *const radio = (otInstance *)&clock_task;
+
+bool esp_openthread_lock_acquire(unsigned timeout)
+{
+    assert(!locked && timeout == 2000 && clock_task.active);
+    locks++;
+    if (probe == LATE_LOCK) now = start_us + TRIAL_DEADLINE_US;
+    return locked = probe != BUSY_LOCK;
+}
+void esp_openthread_lock_release(void) { assert(locked); locked = false; }
+otInstance *esp_openthread_get_instance(void)
+{
+    assert(locked);
+    return probe == NO_INSTANCE ? NULL : radio;
+}
+otError otPlatRadioGetTransmitPower(otInstance *instance, int8_t *power)
+{
+    assert(locked && instance == radio && clock_task.active && atomic_load(&state) == PENDING);
+    queries++;
+    if (probe == EXPIRE_IN_GET) {
+        now = start_us + TRIAL_DEADLINE_US;
+        clock_task.active = false;
+        clock_task.fire(NULL);
+    }
+    *power = -7;
+    return probe == NO_REPLY ? OT_ERROR_FAILED : OT_ERROR_NONE;
+}
 
 static const char expected_elf[] =
     "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -73,7 +106,13 @@ esp_err_t esp_ota_mark_app_invalid_rollback_and_reboot(void)
     if (lose_during_reject) available = false;
     return lost ? ESP_ERR_OTA_ROLLBACK_FAILED : ESP_FAIL; // success never returns
 }
-int64_t esp_timer_get_time(void) { return now; }
+static bool bad_clock_once;
+int64_t esp_timer_get_time(void)
+{
+    if (!bad_clock_once) return now;
+    bad_clock_once = false;
+    return start_us - 1;
+}
 esp_err_t esp_timer_create(const esp_timer_create_args_t *args, esp_timer_handle_t *out)
 {
     creates++;
@@ -86,18 +125,19 @@ esp_err_t esp_timer_create(const esp_timer_create_args_t *args, esp_timer_handle
     *out = &clock_task;
     return ESP_OK;
 }
-esp_err_t esp_timer_start_once(esp_timer_handle_t t, uint64_t us)
+esp_err_t esp_timer_start_once_at(esp_timer_handle_t t, uint64_t alarm_us)
 {
     starts++;
     assert(t == &clock_task);
-    assert(us == 120000000);
-    if (jump_on_start) now += 125000000;
+    now += jump_on_start_us;
+    assert(alarm_us == (uint64_t)start_us + 120000000);
+    if (alarm_us < (uint64_t)now) return ESP_FAIL;
     t->active = !fail_start;
     if (expire_before_start_returns) {
         // The startup task was preempted after arming the one-shot. The
         // timer task must still restart without inspecting flash.
         assert(t->active && atomic_load(&state) == PENDING);
-        now += us;
+        now = (int64_t)alarm_us;
         t->active = false;
         flash_stalled = true;
         t->fire(NULL);
@@ -181,6 +221,39 @@ static void run_subboot(void (*fn)(void))
     int status = 0;
     assert(waitpid(pid, &status, 0) == pid);
     assert(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+}
+
+static void sub_radio(void)
+{
+    trial_begin();
+    trial_checkpoint(true);
+    trial_checkpoint(true);
+    assert(!locked && locks == 1 && !clock_task.active);
+    assert(queries == (probe == LIVE || probe == NO_REPLY || probe == EXPIRE_IN_GET));
+    if (probe == LIVE) {
+        assert(confirms == 1 && !rejects && !restarts && atomic_load(&state) == VALID);
+    } else if (probe == EXPIRE_IN_GET || probe == LATE_LOCK) {
+        assert(!confirms && !rejects && restarts == 1 && atomic_load(&state) == EXPIRED);
+    } else {
+        assert(!confirms && rejects == 1 && restarts == 1 && atomic_load(&state) == FAILED);
+    }
+}
+
+static void sub_radio_bad_clock(void)
+{
+    trial_begin();
+    bad_clock_once = true;
+    trial_checkpoint(true);
+    assert(!bad_clock_once && !locks && !queries && !confirms);
+    assert(rejects == 1 && restarts == 1 && atomic_load(&state) == FAILED);
+}
+
+static void sub_radio_lost_fallback(void)
+{
+    trial_begin();
+    available = false;
+    trial_checkpoint(true);
+    assert(!locks && !queries && !confirms && !rejects && !restarts && atomic_load(&state) == FAILED);
 }
 
 static void sub_finish_before_begin(void)
@@ -411,11 +484,22 @@ static void sub_start_rollback_ok(void)
 
 static void sub_start_clock_jump(void)
 {
-    fail_start = true;
-    jump_on_start = true;
+    jump_on_start_us = 125000000;
     trial_begin();
     assert(atomic_load(&state) == FAILED);
     assert(creates == 1 && starts == 1 && !stops && rejects == 1 && restarts == 1);
+    assert(!clock_task.active && !confirms);
+}
+
+static void sub_start_delayed_arm(void)
+{
+    jump_on_start_us = 30000000;
+    trial_begin();
+    assert(atomic_load(&state) == PENDING && clock_task.active);
+    assert_status("ota_1", "pending_verify", "pending", 1, 90, false);
+    trial_finish(true);
+    assert(atomic_load(&state) == VALID && !clock_task.active);
+    assert(confirms == 1 && stops == 1 && !rejects && !restarts);
 }
 
 static void sub_lost_during_rejection(void)
@@ -458,7 +542,13 @@ int main(int argc, char **argv)
         run_subboot(sub_null_partition);
         run_subboot(sub_null_app_desc);
     }
-    if (CASE("ok")) run_subboot(sub_ok_near_int64_max);
+    if (CASE("ok")) {
+        run_subboot(sub_ok_near_int64_max);
+        for (probe = LIVE; probe <= LATE_LOCK; probe++) run_subboot(sub_radio);
+        probe = LIVE;
+        run_subboot(sub_radio_lost_fallback);
+        run_subboot(sub_radio_bad_clock);
+    }
     if (CASE("alone-ok")) run_subboot(sub_alone_confirm_fail);
     if (CASE("expired")) run_subboot(sub_expire_during_start);
     if (CASE("late")) {
@@ -478,6 +568,7 @@ int main(int argc, char **argv)
         run_subboot(sub_start_lost_fallback);
         run_subboot(sub_start_rollback_ok);
         run_subboot(sub_start_clock_jump);
+        run_subboot(sub_start_delayed_arm);
     }
     if (CASE("lost")) {
         run_subboot(sub_lost_before_rollback);
@@ -545,7 +636,8 @@ int main(int argc, char **argv)
         assert_status("ota_1", "pending_verify", "pending", 1, 0, false);
     }
 
-    trial_finish(!rollback_ok && !CASE("bad") && !CASE("alone") && !lost);
+    trial_checkpoint(!rollback_ok && !CASE("bad") && !CASE("alone") && !lost);
+    if (!fallback || state_after_begin != PENDING || CASE("bad") || lost) assert(!locks && !queries);
     assert(!rollback_ok);
     trial_finish(true);
     trial_finish(false);

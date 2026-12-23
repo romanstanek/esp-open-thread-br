@@ -12,12 +12,18 @@ from ota_preflight import check
 
 
 def fixture(tag):
-    image = bytes(176) + bytes.fromhex(tag * 64) + bytes(112)
+    body = bytearray(288)
+    body[0], body[3], body[12], body[23] = 0xe9, 0x30, 9, 1  # S3, 8 MB, appended SHA
+    body[28:32] = (256).to_bytes(4, "little")
+    body[32:36] = (0xabcd5432).to_bytes(4, "little")
+    body[176:208] = bytes.fromhex(tag * 64)
+    image = bytes(body) + hashlib.sha256(body).digest()
     row = {"board": "s3", "layout": "ota", "app_elf_sha256": tag * 64,
            "flash_files": {"bootloader/bootloader.bin": "d" * 64,
                            "open_br_ping.bin": hashlib.sha256(image).hexdigest(),
                            "partition_table/partition-table.bin": "e" * 64}}
-    return {"sdk": {"esp-idf": "a" * 40}, "idf_patch_sha256": "b" * 64,
+    return {"sdk": {"esp-idf": "a" * 40, "openthread": "b" * 40, "lwip": "c" * 40},
+            "idf_patch_sha256": "b" * 64,
             "checkout": {"commit": tag * 40, "dirty": False}, "builds": [row]}, image
 
 
@@ -29,22 +35,43 @@ assert check("s3", old, new, log, image) == "ota_1"
 assert check("s3", old, new, log.replace("ota_0", "ota_1").replace("none", "valid"), image) == "ota_0"
 
 
-def reject(candidate=new, capture=log, data=image):
+def reject(candidate=new, capture=log, data=image, baseline=old):
     try:
-        check("s3", old, candidate, capture, data)
+        check("s3", baseline, candidate, capture, data)
     except ValueError:
         return
     raise AssertionError("accepted invalid update")
 
 
-for bad in ("", log * 2, log.replace("valid", "pending_verify"), log.replace("valid", "untracked"), log.replace("none", "failed"),
+for bad in ("", log * 2, log + "open-br> " + log.replace("ota_0", "ota_1"),
+            log.replace("valid", "pending_verify"), log.replace("valid", "untracked"), log.replace("none", "failed"),
             log.replace("ota_0", "factory"), log.replace("a" * 64, "b" * 64)):
     reject(capture=bad)
 for bad in (original, image[:-1], image + b"x", bytes(2097153)):
     reject(data=bad)
 reject(candidate=old, data=original)
-reject(candidate=dict(new, sdk={"esp-idf": "b" * 40}))
+reject(candidate=dict(new, sdk=dict(new["sdk"], lwip="d" * 40)))
 reject(candidate=dict(new, idf_patch_sha256="c" * 64))
+for fields in ({"sdk": True}, {"sdk": {"esp-idf": "a" * 40}},
+               {"sdk": dict(new["sdk"], lwip="g" * 40)}, {"sdk": dict(new["sdk"], extra="a" * 40)},
+               {"idf_patch_sha256": "junk"}):
+    reject(baseline=dict(old, **fields), candidate=dict(new, **fields))
+
+# Keep the report hash consistent even for an invalid application.
+for offset, replacement in ((0, b"\x00"), (3, b"\x40"), (12, b"\x05"), (32, b"\x00"),
+                            (176, b"\x00"), (208, b"Experimental RA reachable_time_ms="), (None, None)):
+    body = bytearray(image[:-32])
+    if offset is None:
+        data = bytes(body) + bytes(32)  # Bad appended digest.
+    else:
+        body[offset:offset + len(replacement)] = replacement
+        data = bytes(body) + hashlib.sha256(body).digest()
+    bad = copy.deepcopy(new)
+    bad["builds"][0]["flash_files"]["open_br_ping.bin"] = hashlib.sha256(data).hexdigest()
+    reject(candidate=bad, data=data)
+changed = copy.deepcopy(new)
+changed["builds"][0]["flash_files"]["open_br_ping.bin"] = "1" * 64
+reject(candidate=changed)
 changed = copy.deepcopy(new)
 changed["builds"][0]["flash_files"]["bootloader/bootloader.bin"] = "1" * 64
 reject(candidate=changed)

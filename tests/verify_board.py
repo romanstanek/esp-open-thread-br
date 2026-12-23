@@ -31,7 +31,7 @@ REQUIRED_FUNCS = (
     "otPlatInfraIfSendIcmp6Nd", "otPlatInfraIfRecvIcmp6Nd", "otPlatInfraIfStateChanged", "otPlatInfraIfHasAddress",
 )
 OTA_HOOKS = (
-    "trial_begin", "trial_finish",
+    "trial_begin", "trial_finish", "trial_checkpoint", "otPlatRadioGetTransmitPower", "esp_timer_start_once_at",
     "esp_ota_mark_app_valid_cancel_rollback",
     "esp_ota_mark_app_invalid_rollback_and_reboot",
 )
