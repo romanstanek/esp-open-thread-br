@@ -337,6 +337,9 @@ Ethernet event, rejected interface-down notifications and stale queued
 ND traffic after carrier returns. Repeat those cases on hardware.
 The [link-local setup retry](README.md#ethernet-link-local-recovery)
 passed host tests for missed Ethernet callbacks and duplicate addresses.
+Factory images at `4c8a266` passed local layout and linkage checks for
+S3, Waveshare S3, MP10 and P4. The same four profiles also passed with
+`--btmf` enabled. These builds have not been flashed.
 In [200 simulated cable outages](docs/renumbering.md#simulated-cable-return-during-renumbering)
 the returning router kept the survivor's automatic prefix in all 100
 automatic trials. A configured higher preference reclaimed the original
@@ -918,7 +921,7 @@ checks the timeline, raw echoes and counters alongside health. Synthetic
 fixtures cover both the 48-hour and seven-day durations.
 
 The physical 48-hour run started at 17:19 PST on December 22. Across
-the first 210 minutes all 1,680 wired and 840 mesh probes returned. P4
+the first 250 minutes all 2,000 wired and 1,000 mesh probes returned. P4
 counted all wired requests and MP10 counted all wired replies. No
 new denials or health issues appeared. Seven wired replies took at least
 a second. Five were final echoes without a timeout notice.
@@ -936,7 +939,7 @@ a second. Five were final echoes without a timeout notice.
 Each affected five-minute interval had 40 requests on P4 and 40 replies
 on MP10. The later mesh probes in those rounds took 33–46 ms. Separately,
 one P4-to-MP10 mesh probe took 1,010 ms in round 338. The 99th percentile
-in that direction was 45 ms across 420 rounds. The logs
+in that direction was 45 ms across 500 rounds. The logs
 show no routing change and do not locate the delay. This partial report
 cannot qualify the full run. The installed images predate the new
 [MAC diagnostics](docs/health.md), so these intervals lack MAC evidence.
