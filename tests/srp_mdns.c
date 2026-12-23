@@ -321,9 +321,10 @@ int main(void)
     assert(lab_srp_start(ot));           // SRP returns without explicit mDNS restart
     otPlatMdnsSendMulticast(ot, dns(100), IF);
     otPlatMdnsSendUnicast(ot, dns(100), &to);
-    assert(sends == sent_before && enabled);
-    // Explicit mDNS restart tears down the stale core before re-enabling.
-    enables_before = enables;
+    // Restarting SRP retires the fenced core. Only an explicit mDNS
+    // request may open a new socket and enable publication again.
+    assert(sends == sent_before && !enabled && enables == enables_before + 1);
+    assert(closes == closes_before + 1 && opens == opens_before);
     assert(lab_srp_mdns_start(ot) && enables == enables_before + 2 && opens == opens_before + 1 && enabled);
     otPlatMdnsSendMulticast(ot, dns(100), IF);
     assert(sends == sent_before + 1);
