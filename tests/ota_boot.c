@@ -158,6 +158,14 @@ static int select_slot(void)
     return index;
 }
 
+static void snapshot(const char *label)
+{
+    if (!getenv("OPENBR_METADATA_FIXTURE")) return;
+    printf("%s ", label);
+    for (size_t i = 0; i < sizeof(metadata); i++) printf("%02x", metadata[i]);
+    puts("");
+}
+
 #define CASE(name) (!strcmp(argv[2], name))
 int main(int argc, char **argv)
 {
@@ -185,6 +193,7 @@ int main(int argc, char **argv)
     }
     uint8_t saved[SPI_SEC_SIZE];
     memcpy(saved, metadata + baseline_sector * SPI_SEC_SIZE, sizeof(saved));
+    snapshot("before");
     assert(esp_rewrite_ota_data(ota_slots[candidate].subtype) == ESP_OK);
     assert(slot_state(candidate) == ESP_OTA_IMG_NEW);
     boot_fail_erase = CASE("boot-erase") || CASE("double-erase");
@@ -307,6 +316,7 @@ int main(int argc, char **argv)
     assert(select_slot() == expected);
     assert(!memcmp(saved, metadata + baseline_sector * SPI_SEC_SIZE, sizeof(saved)));
     assert(slot_state(baseline) == ESP_OTA_IMG_VALID);
+    snapshot("after");
     printf("PASS  SDK OTA %d -> %d %s, sector %u, next selection %d\n",
            baseline, candidate, argv[2], candidate_sector, expected);
     return 0;

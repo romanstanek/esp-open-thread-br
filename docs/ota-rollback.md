@@ -80,7 +80,10 @@ The checkpoint requires both NVS partitions, network interfaces, OpenThread
 startup and callback registration, a nonempty Spinel version from the RCP
 handshake, and a started console. If a saved profile starts Thread, its
 restore task must also be created. A missing profile, an uncommissioned
-device or a different dataset permits an idle boot. A malformed or
+device or a different dataset permits an idle boot. A matching saved
+dataset fingerprint with a different live OpenThread network name
+fails the checkpoint. This can expose a settings read failure during
+MLE initialization even when the later dataset read succeeds. A malformed or
 unreadable saved profile, a missing OpenThread instance during a
 configured restore, failure to compute the dataset fingerprint,
 failure to acquire the startup lock, or failure to start IPv6 or Thread
@@ -109,7 +112,11 @@ On the P4 the CDC link must be ready and free of latched faults before
 the query and after the reply. A fault racing an otherwise successful
 GET fails the checkpoint. Both P4 profiles check the link once more
 after the selected-slot read and any trial timer stop, before writing
-confirmation. A disconnect during the write can still go undetected.
+confirmation. The final deadline check follows this transport snapshot.
+In a host regression, a snapshot that consumed the last microsecond of
+the 120-second window previously allowed late confirmation. Both USB
+profiles now leave the slot pending and request restart at that boundary
+when the fallback is available. A disconnect during the write can still go undetected.
 If no fallback existed at startup, only the
 cached link state is checked in addition to local health. The plain
 `--ota` profile leaves the USB recovery supervisor disabled. Without a fallback, an absent
@@ -355,13 +362,60 @@ flash, so the trusted board-specific ELF is essential.
 The check matches the confirmed running ELF to the baseline, requires the
 same board, SDK revisions, patch, bootloader and partition table, rejects a repeated ELF, and checks the
 candidate's ESP descriptor, chip, flash size, embedded ELF digest, slot
-fit, appended image digest and complete image hash. It rejects the
+fit, segment count and boundaries, XOR checksum, trailer position,
+appended image digest and complete image hash. It rejects the
 experimental fast neighbor timer and additional slot records even if
 a console prompt precedes the second record. It reports
 the inactive slot without connecting to a device. Use trusted reports and
 a fresh capture. These files cannot establish provenance, capture freshness,
 bootloader compatibility or fallback health. Repeat on-device checks at
 update time. This tool neither signs nor installs an image.
+
+## Check a completed two-slot trial
+
+Run [the result checker](../tools/ota_result.py) offline for one
+app-only trial on an already migrated unit. Keep the original records
+private. Record the same physical device throughout and log all resets,
+including those caused by entering or leaving the ROM downloader.
+Reading flash during a pending boot can itself trigger rollback.
+Take the final readbacks only after the intended boot sequence.
+
+| File in the trial directory | Contents |
+| --- | --- |
+| `baseline.json`, `candidate.json` | Trusted build reports used for preflight |
+| `baseline.bin`, `candidate.bin` | Corresponding unpadded application images |
+| `before.log` | One `lab ota` result on the confirmed baseline before staging |
+| `before.otadata`, `after.otadata` | Both 4 KiB sectors together, 8 KiB at 0xf000, before staging and after the trial |
+| `confirmed.log` | Only for success, one `lab ota` after confirmation and before resetting |
+| `after.log` | One `lab ota` on the boot after confirmation or rollback |
+| `partition-table.bin` | Final 0xc00 bytes read from 0x8000 |
+| `ota_0.bin`, `ota_1.bin` | Final complete 2 MiB slots at 0x20000 and 0x220000 |
+
+For a saved-profile trial, also retain `before.tlv` and `after.tlv`
+as binary active dataset TLVs, plus `before.profile` and `after.profile`
+as the 44-byte `openbr/boot` NVS values. These files can contain keys.
+Keep each observation separate. Use `--saved-profile` to require identical
+bytes, the lab name, core dataset fields and the firmware's dataset
+fingerprint binding. Omitting it leaves preservation unchecked.
+
+```sh
+python3 tools/ota_result.py private/ota-trial p4 aborted --profile ota-recovery --saved-profile
+```
+
+Choose `confirmed` for a VALID candidate that survived reset,
+`rejected` for INVALID with the baseline running or `aborted` for
+ABORTED with the baseline running. The checker maps sequence numbers
+to slots independently of sector order. It requires the next sequence,
+valid sequence CRCs, an unchanged full baseline metadata sector and
+both expected application images. An unchanged prior failure record
+cannot establish another attempt. Erase failures, untracked images
+and incomplete transitions need separate diagnosis.
+
+The SDK host replay exercises 48 combinations of outcome, slot, sector
+order and transport profile with simulated flash and console input.
+The checker cannot establish when or how the fault was injected, who
+collected the files, whether a radio attached or whether Matter devices
+recovered. Retain independent fault timing and post-boot traffic evidence.
 
 ## Later stages and limitations
 
