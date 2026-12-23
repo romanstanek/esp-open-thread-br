@@ -8,6 +8,9 @@ static atomic_bool usb_quarantined;
 static atomic_uint usb_confirmations, usb_idle_attempts;
 static unsigned usb_attempt;
 static int64_t usb_deadline;
+// Protected by the OT lock. A free lock alone cannot distinguish a
+// normally idle owner from a main loop stuck outside platform_process.
+static int64_t usb_owner_us = -1;
 
 #ifdef LAB_OTA
 static atomic_bool usb_trial_interrupted;
@@ -57,6 +60,7 @@ static void lab_usb_reset_failed(void)
 // a command is sent can bypass RadioSpinel's response timeout entirely.
 static void lab_usb_owner(otInstance *instance)
 {
+    usb_owner_us = esp_timer_get_time();
     usb_rcp_link_state_t link = usb_rcp_get_link_state();
     if (link.fault) {
         atomic_fetch_add(&usb_idle_attempts, 1);
@@ -89,8 +93,13 @@ static usb_rcp_health_t lab_usb_health(bool started)
     if (!started || !lab_usb_available()) return USB_RCP_UNHEALTHY;
     if (!esp_openthread_lock_acquire(0)) return USB_RCP_HEALTH_UNKNOWN;
     bool available = lab_usb_available();
+    // usb_update caps select at 1 s and even idle timeouts run usb_process.
+    // Allow scheduling jitter without indefinitely reusing a previous tick.
+    int64_t now = esp_timer_get_time();
+    bool recent = usb_owner_us >= 0 && now >= usb_owner_us && now - usb_owner_us < 3000000;
     esp_openthread_lock_release();
-    return available ? USB_RCP_HEALTHY : USB_RCP_UNHEALTHY;
+    if (!available) return USB_RCP_UNHEALTHY;
+    return recent ? USB_RCP_HEALTHY : USB_RCP_HEALTH_UNKNOWN;
 }
 
 enum lab_usb_stage { LAB_USB_WAIT_CDC, LAB_USB_WAIT_OT, LAB_USB_RUNNING };

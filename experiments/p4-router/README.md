@@ -98,10 +98,18 @@ Two checks keep forwarding closed after reopening.
    invalidates its result. A successful response on the same attempt
    releases the USB guard. Normal routing qualification still applies.
 
-Exhausted retries, a failed reset write or a failed power query also
-park the owner. The supervisor restarts the host after 900 seconds of
+A second disconnect can interrupt a Spinel property write while the
+radio is still quarantined. The recovery transport parks the owner
+on such a write failure before the SDK can take its fatal exit.
+A failed IID 0 stack reset command still returns to the SDK so it can
+request hardware fallback. The transport's own reset after a reopen
+must succeed. Exhausted retries, a failed reopen reset or a failed
+power query also park the owner. The supervisor restarts the host after 900 seconds of
 persistent failure or unavailable samples. A busy lock counts as an
-unavailable sample. An unknown first sample starts a fresh grace period
+unavailable sample. So does an idle lock if the owner workflow has
+never run or its last entry is at least three seconds old. The owner
+normally wakes at least once per second, including idle select timeouts.
+This checks loop progress without sending new radio commands. An unknown first sample starts a fresh grace period
 so time spent waiting for the USB device cannot cause an immediate reset.
 After a healthy sample, a missed lock counts from the last healthy
 sample. A known fault observed first counts from its detection time.
@@ -118,6 +126,12 @@ USB statistics without taking the OpenThread lock. The OTA profile still
 requires a confirmed slot. On hardware verify the `usb_watch` stack
 low-water mark after a delayed first open. Its 4096-byte stack now also
 holds a startup statistics snapshot of roughly 1 KiB.
+
+The two recovery profiles disable console logging in the pinned USB
+transport component. This keeps its fault callbacks and restart path
+independent of a console writer holding the log lock. The build verifier
+checks that the transport object imports restart and no ESP logging
+functions. The event ring and statistics remain available.
 
 The additional `lab usb` lines show recovery episodes, scheduled restart
 uptime in milliseconds (zero means no deadline), `usb_quarantined`,
@@ -218,7 +232,13 @@ runs from the last healthy sample or boot. The tests check the final
 millisecond, a 32-bit uptime rollover, cancellation by a healthy
 sample and suppression in observation mode.
 
-The second links the SDK's custom Spinel interface, OpenThread's
+The second also runs `tests/p4_spinel_disconnect.sh`. This injects a
+second unplug at the PHY enable command during restoration. It checks
+the original fatal exit in a separate process, the guarded halt, a
+normal recovery and reset fallback. The simulated CDC host handles
+transmit and a scripted RCP supplies replies.
+
+The dispatch test links the SDK's custom Spinel interface, OpenThread's
 driver and HDLC codec to the same simulated USB host. With no failure
 handler, the interface returns success from `HardwareReset` without
 opening CDC. The test explicitly registers the recovery handler and

@@ -51,6 +51,40 @@ static bool trial_usb_restart_allowed(void) { return validated; }
 #endif
 #include "usb_watch.h"
 
+static void supervisor_at(uint64_t ms, uint64_t expected_due);
+
+static void stalled_owner(uint64_t start)
+{
+    const uint64_t grace = 900000, last_healthy = start + 3000;
+    const uint64_t due = last_healthy + grace;
+    // Nothing has processed a select timeout yet. An open CDC and free
+    // mutex cannot cancel the deadline started while waiting for OT.
+    int previous_closes = closes;
+    supervisor_at(start, start + grace);
+    clock_us = (int64_t)(start + 1) * 1000;
+    lab_usb_owner(&instance);
+    supervisor_at(start + 2, 0);
+    supervisor_at(last_healthy, 0); // age 2999 ms
+    supervisor_at(last_healthy + 1, due); // age 3000 ms
+    assert(lab_usb_health(true) == USB_RCP_HEALTH_UNKNOWN && !locked);
+    supervisor_at(due - 2, due);
+    clock_us = (int64_t)(due - 1) * 1000;
+    lab_usb_owner(&instance);
+    supervisor_at(due, 0);
+
+    // A second stall lasts the full grace. Neither a successful lock nor
+    // the passage of time alone counts as fresh progress.
+    supervisor_at(due + 2999, due + grace);
+    supervisor_at(due + grace - 1, due + grace);
+    assert(!busy && !locked && lab_usb_available() && !probes && closes == previous_closes);
+    clock_us = (int64_t)(due + grace) * 1000;
+    if (!setjmp(rebooted)) {
+        lab_usb_supervisor_step(LAB_USB_RUNNING);
+        assert(false);
+    }
+    assert(restarts == 1 && !probes && !locked);
+}
+
 static void initial_watch(bool fatal)
 {
     assert(usb_rcp_start() == ESP_OK);
@@ -74,8 +108,7 @@ static void initial_watch(bool fatal)
         clock_us = 1900000000;
         lab_usb_supervisor_step(LAB_USB_WAIT_OT);
         assert(s_stats.restart_due_uptime_ms == 2800000 && !restarts && !lock_attempts);
-        lab_usb_supervisor_step(LAB_USB_RUNNING);
-        assert(!s_stats.restart_due_uptime_ms && !restarts);
+        stalled_owner(1900000);
         return;
     }
 
@@ -129,6 +162,7 @@ static void gated_watch(void)
     lab_usb_supervisor_step(LAB_USB_RUNNING);
     assert(!restarts && s_stats.restart_due_uptime_ms == (uint64_t)clock_us / 1000 + 900000);
     busy = false;
+    lab_usb_owner(&instance);
     lab_usb_supervisor_step(LAB_USB_RUNNING);
     assert(!s_stats.restart_due_uptime_ms && !restarts);
     disconnect();
@@ -170,13 +204,17 @@ static void mixed_watch(const char *scenario)
     validated = true;
 #endif
     // Only a missed sample after a healthy one uses the last healthy time.
-    if (!initial) supervisor_at(start - 1000, 0);
+    if (!initial) {
+        clock_us = (int64_t)(start - 1000) * 1000;
+        lab_usb_owner(&instance);
+        supervisor_at(start - 1000, 0);
+    }
     const uint64_t due = start + grace - (initial || fault_first ? 0 : 1000);
     if (fault_first) disconnect();
     busy = !fault_first;
     supervisor_at(start, due);
     if (!fault_first) disconnect();
-    supervisor_at(due - 3000, due);
+    supervisor_at(due - 4000, due);
 
     // Successful reopen still needs a healthy supervisor sample. A busy
     // owner cannot cancel or extend the existing deadline.
@@ -189,12 +227,16 @@ static void mixed_watch(const char *scenario)
     supervisor_at(due - 2, due);
     if (cancel) {
         busy = false;
+        lab_usb_owner(&instance);
         supervisor_at(due - 1, 0);
         supervisor_at(due, 0);
         disconnect();
         supervisor_at(due + 1000, due + 1000 + grace);
         return;
     }
+    // A free lock with stale owner progress must retain a known fault's
+    // original deadline, even after quarantine cleared.
+    if (fault_first) busy = false;
     supervisor_at(due - 1, due);
     clock_us = (int64_t)due * 1000;
     if (!setjmp(rebooted)) {
@@ -211,6 +253,7 @@ static void radio_init(void)
     clock_us = 1800000000;
     usb_rcp_supervise(lab_usb_health(false));
     assert(s_stats.restart_due_uptime_ms == 2700000 && !restarts);
+    lab_usb_owner(&instance);
     usb_rcp_supervise(lab_usb_health(true));
     assert(!s_stats.restart_due_uptime_ms);
     assert(lab_usb_health(true) == USB_RCP_HEALTHY && lab_usb_available());
@@ -269,7 +312,7 @@ static void radio_negative(const char *scenario)
         return;
     }
     if (!strcmp(scenario, "silent")) {
-        clock_us = usb_deadline - 200;
+        clock_us = usb_deadline - 300;
         lab_usb_owner(&instance);
         assert(!s_stats.halted && !probes && !lab_usb_available());
         clock_us = usb_deadline;

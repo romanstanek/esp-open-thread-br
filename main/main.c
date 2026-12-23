@@ -83,6 +83,11 @@
 static _Atomic(enum lab_usb_stage) usb_stage = LAB_USB_WAIT_CDC;
 static uint64_t usb_boot_id;
 
+static esp_err_t lab_usb_tx(const void *buf, size_t length)
+{
+    return lab_usb_tx_guard(buf, length, atomic_load(&usb_quarantined));
+}
+
 static void usb_update(esp_openthread_mainloop_context_t *loop)
 {
     // Preserve shorter OT deadlines. CDC normally wakes select directly.
@@ -486,10 +491,11 @@ void app_main(void)
 #if CONFIG_OPENTHREAD_RADIO_SPINEL_CUSTOM
                 .radio_mode = RADIO_MODE_TRANSPORT,
                 .radio_transport_config = {
-                    .transport_tx = usb_rcp_transport_tx,
 #ifdef LAB_USB_RECOVERY
+                    .transport_tx = lab_usb_tx,
                     .transport_rx = lab_usb_rx,
 #else
+                    .transport_tx = usb_rcp_transport_tx,
                     .transport_rx = usb_rcp_transport_rx,
 #endif
                     .bus_speed = CONFIG_P4_ZBT2_BAUDRATE,

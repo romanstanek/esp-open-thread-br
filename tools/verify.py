@@ -235,6 +235,23 @@ def verify_split_browse(build, database, *, p4=False):
                 raise SystemExit(f"Missing or stale P4 split DNS-SD header {name}")
 
 
+def verify_watchdog_transport(build, nm):
+    # The rest of the image still uses ESP logging. Check the object
+    # implementing the watchdog, including its final call to esp_restart.
+    folder = build / "esp-idf/esp_thread_usb_rcp"
+    objects = list(folder.rglob("usb_rcp_transport.c.obj"))
+    if (len(objects) != 1 or objects[0].resolve() != build.resolve() / objects[0].relative_to(build)
+            or not objects[0].is_file()):
+        raise SystemExit("Expected one USB watchdog transport object")
+    symbols = subprocess.check_output([nm, objects[0]], text=True)
+    if not re.search(r"(?m)^\S+\s+T usb_rcp_supervise$", symbols):
+        raise SystemExit("Missing supervisor in USB watchdog transport object")
+    imports = set(re.findall(r"(?m)^\s*U (\S+)$", symbols))
+    if "esp_restart" not in imports or any(name.startswith("esp_log") or
+            name in ("printf", "vprintf", "puts", "fprintf", "fwrite") for name in imports):
+        raise SystemExit("USB watchdog requires restart without console logging")
+
+
 def verify_usb_recovery(cache, names):
     mode = cache.get("LAB_USB_RECOVERY", "OFF").upper()
     if mode not in ("ON", "OFF"):
@@ -250,7 +267,7 @@ def verify_usb_recovery(cache, names):
     elif trial & names:
         raise SystemExit("Unexpected OTA USB recovery hook outside combined profile")
     hooks = {"lab_usb_on_failure", "lab_usb_reset_failed", "usb_watch", "lab_usb_available",
-             "usb_update", "usb_process", "lab_usb_rx", "lab_usb_notice_begin", "lab_usb_notice_seen"}
+             "usb_update", "usb_process", "lab_usb_tx", "lab_usb_rx", "lab_usb_notice_begin", "lab_usb_notice_seen"}
     if mode == "OFF":
         if hooks & names:
             raise SystemExit("Unexpected USB recovery hook in standard image")
@@ -376,6 +393,8 @@ def verify(build, status_log=None, *, fleet_root=None):
         [cache["CMAKE_NM"], "--defined-only", "--demangle", build / "open_br_ping.elf"], text=True)
     names = {line.split()[-1] for line in nm.splitlines() if line.strip()}
     verify_usb_recovery(cache, names)
+    if cache.get("LAB_USB_RECOVERY", "OFF").upper() == "ON":
+        verify_watchdog_transport(build, cache["CMAKE_NM"])
     required_funcs = {"lab_spinel_metrics", "lab_restart_queries", "otBorderRouterRemoveOnMeshPrefix", "otBorderRouterRemoveRoute",
                       "otBorderRouterAddRoute", "otBorderRouterAddOnMeshPrefix",
                       "otBorderRouterRegister", "lwip_hook_ip6_route",

@@ -42,3 +42,6 @@ status=0
 result=$("$tmp/dispatch" silent) || status=$?
 [[ $status == 1 && "$result" == "reopened but no fresh reset notification" ]]
 echo "PASS  stale HDLC reset before disconnect cannot validate a silent reopened radio"
+
+# Exercise another unplug after a successful reopen during native PHY restoration.
+bash tests/p4_spinel_disconnect.sh

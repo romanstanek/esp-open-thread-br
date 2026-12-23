@@ -162,3 +162,11 @@ endif()
 if(LAB_BTMF)
     include(boards/btmf.cmake)
 endif()
+
+if(LAB_USB_RECOVERY)
+    # A stalled console must not block the transport's USB callbacks or
+    # its independent watchdog on the last log call before esp_restart.
+    # Preserve the pinned source, event ring and lab usb counters.
+    idf_component_get_property(usb_transport esp_thread_usb_rcp COMPONENT_LIB)
+    target_compile_definitions(${usb_transport} PRIVATE LOG_LOCAL_LEVEL=0)
+endif()

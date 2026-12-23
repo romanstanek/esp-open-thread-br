@@ -357,7 +357,7 @@ class VerifyBoardTests(unittest.TestCase):
 
     def test_p4_usb_recovery_isolated(self):
         hook = {"lab_usb_on_failure", "lab_usb_reset_failed", "usb_watch", "lab_usb_available",
-                "usb_update", "usb_process", "lab_usb_rx", "lab_usb_notice_begin", "lab_usb_notice_seen",
+                "usb_update", "usb_process", "lab_usb_tx", "lab_usb_rx", "lab_usb_notice_begin", "lab_usb_notice_seen",
                 "otPlatRadioGetTransmitPower", "esp_openthread_platform_workflow_register",
                 "usb_rcp_supervise", "usb_rcp_recover", "esp_openthread_register_rcp_failure_handler",
                 "esp_openthread_set_coprocessor_reset_failure_callback"}
@@ -641,6 +641,27 @@ class VerifyBoardTests(unittest.TestCase):
                 self.assert_fail("Unexpected Backbone TMF", extra_symbols=(symbol,))
                 with self.assertRaisesRegex(SystemExit, "Missing Backbone TMF.*" + symbol):
                     verify_mod.verify_btmf(ROOT, "[]", set(BTMF) - {symbol}, "ON", "ON")
+
+    def test_watchdog_object(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            build = Path(tmp).resolve()
+            obj = build / "esp-idf/esp_thread_usb_rcp/usb_rcp_transport.c.obj"
+            obj.parent.mkdir(parents=True)
+            obj.touch()
+            valid = "00000000 T usb_rcp_supervise\n         U esp_restart\n"
+            with patch.object(subprocess, "check_output", return_value=valid) as nm:
+                verify_mod.verify_watchdog_transport(build, "test-nm")
+                nm.assert_called_once_with(["test-nm", obj], text=True)
+                for bad in (valid.replace("esp_restart", "other"), valid.replace(" T ", " U "),
+                            valid + " U esp_log\n", valid + " U printf\n"):
+                    nm.return_value = bad
+                    with self.assertRaises(SystemExit):
+                        verify_mod.verify_watchdog_transport(build, "test-nm")
+                nm.return_value = valid
+                obj.unlink()
+                obj.symlink_to(Path(__file__).resolve())
+                with self.assertRaises(SystemExit):
+                    verify_mod.verify_watchdog_transport(build, "test-nm")
 
     def test_btmf_sources(self):
         with tempfile.TemporaryDirectory() as tmp:
