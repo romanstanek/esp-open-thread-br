@@ -1080,6 +1080,10 @@ During boot only, a failed Ethernet start with `ESP_FAIL`,
 `ESP_ERR_TIMEOUT` or `ESP_ERR_NO_MEM` allows two retries. Each needs
 a confirmed driver stop, a one-second delay and a fresh dataset and
 role check. Cancellation during cleanup or the delay stops the retry.
+A worker allocation or lwIP preparation failure with `OT_ERROR_NO_BUFS`
+shares that two-retry budget. It retains the live Ethernet driver and
+rechecks Thread after one second. No retry is allowed after the profile
+callback claims the operation.
 Manual startup still makes a single attempt. Disabling Thread, changing
 the dataset, a stale local prefix or a permanent startup error ends
 the attempt. A driver stop failure requires a reboot.

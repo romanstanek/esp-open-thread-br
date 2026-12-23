@@ -880,6 +880,24 @@ via the survivor 22–40 ms after peer receipt. With staged demotion,
 the peer selected the survivor and the replies took 9–23 ms. An
 observed lookup alone cannot identify the eventual return gateway.
 
+With `python3 tests/stop_path.py build-ot-radio --sweep --offsets`,
+stop forwarding 0–50 ms after accepting the full-size request in 5 ms
+steps. Across 100 seeds per offset and path, all 83 losses in 3,300
+trials occurred during the reply. The departing gateway rejected the
+reply 80–5,080 µs after stopping. Results at the other offsets were clean.
+
+| Stop after acceptance | Departing ingress | Survivor ingress | Staged |
+| --- | ---: | ---: | ---: |
+| 25 ms | 10 | 5 | 0 |
+| 30 ms | 23 | 15 | 0 |
+| 35 ms | 7 | 19 | 0 |
+| 40 ms | 0 | 4 | 0 |
+
+The tap report groups requests sent before withdrawal with no observed
+reply under `withdrawal_ra.unanswered_before` by ingress. A reply
+observed after withdrawal on either gateway excludes the request.
+Only the simulation can trace these rejections inside the gateway.
+
 Run `python3 tests/stop_wire.py build-ot-radio` after the radio-only
 build. The test wraps the simulated IPv6 packets in synthetic Ethernet
 headers and passes them to the tap reader without adjusting timestamps.
