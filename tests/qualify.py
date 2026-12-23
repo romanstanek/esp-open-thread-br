@@ -142,7 +142,7 @@ with tempfile.TemporaryDirectory() as tmp:
         cache = build / "CMakeCache.txt"
         cache.write_text("\n".join(lines))
         qualify.check_profile(build, "c3", profile)
-        for option in ("LAB_FAST_NUD", "LAB_BBR", "LAB_BTMF"):
+        for option in ("LAB_FAST_NUD", "LAB_BBR", "LAB_BTMF", "LAB_USB_RECOVERY", "LAB_OTA_RECOVERY"):
             cache.write_text("\n".join(lines + [f"{option}:BOOL=ON"]))
             try:
                 qualify.check_profile(build, "c3", profile)
@@ -152,6 +152,16 @@ with tempfile.TemporaryDirectory() as tmp:
                 raise AssertionError("experimental build accepted")
             cache.write_text("\n".join(lines + [f"{option}:BOOL=OFF"]))
             qualify.check_profile(build, "c3", profile)
+        for extra in ([lines[0]], ["LAB_OTA_RECOVERY:BOOL=OFF"] * 2,
+                      ["LAB_UNKNOWN:BOOL=ON"], ["LAB_OTA:STRING=ON"]):
+            cache.write_text("\n".join(lines + extra))
+            try:
+                qualify.check_profile(build, "c3", profile)
+            except SystemExit as error:
+                assert "LAB_" in str(error)
+            else:
+                raise AssertionError("ambiguous profile accepted")
+        cache.write_text("\n".join(lines))
         for board, variant in (("s3", profile), ("c3", "srp" if profile == "mdns" else "mdns"),
                                ("c3", profile)):
             if (board, variant) == ("c3", profile):

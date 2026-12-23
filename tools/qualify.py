@@ -117,14 +117,23 @@ def check_profile(build, board, profile):
         "LAB_SRP:BOOL": "ON" if profile in ("srp", "mdns") else "OFF",
         "LAB_SRP_MDNS:BOOL": "ON" if profile == "mdns" else "OFF",
     }
-    # Caches predating the experiment have no switch. Check the image too.
+    # Historical caches may predate individual experiments. Any switch
+    # present must be unambiguous and explicitly disabled in this matrix.
+    optional = {f"LAB_{name}:BOOL" for name in
+                ("FAST_NUD", "BBR", "BTMF", "OTA_RECOVERY", "USB_RECOVERY")}
+    seen = set()
     cache = {}
     for line in (build / "CMakeCache.txt").read_text().splitlines():
         key, _, value = line.partition("=")
-        if key.partition(":")[0] in ("LAB_FAST_NUD", "LAB_BBR", "LAB_BTMF") and value != "OFF":
-            raise SystemExit(f"Experimental {key} setting for {board}/{profile}")
+        if not key.startswith("LAB_"):
+            continue
+        if key in seen:
+            raise SystemExit(f"Repeated {key} setting for {board}/{profile}")
+        seen.add(key)
         if key in expected:
             cache[key] = value
+        elif key not in optional or value != "OFF":
+            raise SystemExit(f"Experimental {key} setting for {board}/{profile}")
     if cache != expected:
         raise SystemExit(f"Build configuration mismatch for {board}/{profile}: {cache}")
 
