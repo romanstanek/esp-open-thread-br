@@ -14,6 +14,7 @@ static struct
     otIp6Address address;
     char hostName[64];
     char instanceName[64];
+    const char *subtype;
     uint8_t txt[256];
     otMdnsRequestId hostId;
     bool hostReady;
@@ -45,7 +46,8 @@ static void Withdraw(void)
 }
 
 static void Publish(const char *instance, const char *host, uint16_t port, const char *address,
-                    const char *txt, unsigned ttl, const char *type = "_printer._tcp")
+                    const char *txt, unsigned ttl, const char *type = "_printer._tcp",
+                    const char *subtype = nullptr)
 {
     VerifyOrQuit(instance && *instance && host && *host && port && txt);
     const size_t length = strlen(txt);
@@ -74,6 +76,9 @@ static void Publish(const char *instance, const char *host, uint16_t port, const
     printer.service.mHostName = printer.hostName;
     printer.service.mServiceInstance = printer.instanceName;
     printer.service.mServiceType = type;
+    printer.subtype = subtype;
+    printer.service.mSubTypeLabels = subtype ? &printer.subtype : nullptr;
+    printer.service.mSubTypeLabelsLength = subtype ? 1 : 0;
     printer.service.mPort = port;
     printer.service.mTxtData = printer.txt;
     printer.service.mTxtDataLength = static_cast<uint16_t>(length + 1);

@@ -258,6 +258,57 @@ static void CheckMatter(const NativeBrowseResult &result, const char *address, u
     }
 }
 
+static void BenchController(const char *address)
+{
+    // Match tools/matter_publisher.c. Resolve the operational instance
+    // directly before any subtype browse can populate the proxy cache.
+    static constexpr char subtype[] = "_I0123456789ABCDEF";
+    static bool seen;
+    if (publisher) Publish(kNode, "02112233445A", 5550, address, "", kTtl, "_matter._tcp", subtype);
+    else lab_srp_mdns_stop(sInstance);
+    Tick(10000);
+    const unsigned queries = sentQueries, answers = receivedAnswers;
+    NativeBrowseResult cold{}, withdrawn{};
+    if (publisher) CheckPublished();
+    else {
+        Start();
+        ResolveMatter(cold);
+    }
+    Tick(8000);
+    otMdnsBrowser browser{};
+    if (!publisher) {
+        VerifyOrQuit(sentQueries > queries && receivedAnswers > answers && !otDnssdGetNextQuery(sInstance, nullptr));
+        CheckBrowse(kNode, "02112233445A", 5550, address, "", 10, cold);
+        browser.mServiceType = "_matter._tcp";
+        browser.mSubTypeLabel = subtype;
+        browser.mInfraIfIndex = kLan;
+        browser.mCallback = [](otInstance *ot, const otMdnsBrowseResult *result) {
+            VerifyOrQuit(ot == sInstance && result->mInfraIfIndex == kLan && result->mTtl &&
+                         result->mSubTypeLabel && !strcmp(result->mSubTypeLabel, subtype) &&
+                         !strcmp(result->mServiceType, "_matter._tcp") && !strcmp(result->mServiceInstance, kNode));
+            seen = true;
+        };
+        SuccessOrQuit(otMdnsStartBrowser(sInstance, &browser));
+    }
+    Tick(3000);
+    const unsigned prior = receivedAnswers;
+    if (publisher) Withdraw();
+    else {
+        VerifyOrQuit(seen);
+        SuccessOrQuit(otMdnsStopBrowser(sInstance, &browser));
+    }
+    Tick(5000);
+    if (!publisher) {
+        VerifyOrQuit(receivedAnswers > prior);
+        ResolveMatter(withdrawn);
+    }
+    Tick(8000);
+    if (!publisher) {
+        CheckMatter(withdrawn, address, 0);
+        VerifyOrQuit(!otDnssdGetNextQuery(sInstance, nullptr));
+    }
+}
+
 static void PendingMatter(bool goodbye, const char *address)
 {
     // Start cold, without a PTR browse. The host's address is learned
@@ -404,6 +455,7 @@ int main(void)
         PendingBrowse(action, second);
     PendingMatter(false, second);
     PendingMatter(true, second);
+    BenchController(first);
     lab_mdns_stats stats = lab_srp_mdns_stats();
     VerifyOrQuit(!stats.tx_dropped && !stats.rx_dropped && !stats.open_failed);
     lab_srp_stop(sInstance);
@@ -412,6 +464,7 @@ int main(void)
     if (publisher) _exit(0);
     int status;
     VerifyOrQuit(waitpid(child, &status, 0) == child && WIFEXITED(status) && !WEXITSTATUS(status));
+    puts("PASS  cold direct controller lookup verifies port 5550, empty TXT, fabric subtype and withdrawal");
 #ifdef OPENBR_SPLIT
     puts("PASS  pending LAN browse rechecks updates, goodbye, expiry and shutdown");
     puts("PASS  cold direct Matter resolution rechecks updates and withdrawal before returning an address");

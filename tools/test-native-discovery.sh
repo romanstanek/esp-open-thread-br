@@ -24,6 +24,9 @@ grep -Fx 'PASS  stock cold direct Matter resolution reproduces mixed and withdra
 grep -Fxq "$marker" "$build/reverse-split.log"
 grep -Fx 'PASS  pending LAN browse rechecks updates, goodbye, expiry and shutdown' "$build/reverse-split.log"
 grep -Fx 'PASS  cold direct Matter resolution rechecks updates and withdrawal before returning an address' "$build/reverse-split.log"
+controller='PASS  cold direct controller lookup verifies port 5550, empty TXT, fabric subtype and withdrawal'
+grep -Fx "$controller" "$build/reverse.log"
+grep -Fxq "$controller" "$build/reverse-split.log"
 echo "$marker (split responder)"
 python3 tests/mdns_wire.py
 python3 tests/test_mdns_pcap.py
