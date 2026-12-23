@@ -20,7 +20,8 @@ cmake -S "$ot" -B "$build" -G Ninja -DOT_PLATFORM=nexus -DOT_THREAD_VERSION=1.4 
     -DOT_APP_CLI=OFF -DOT_APP_NCP=OFF -DOT_APP_RCP=OFF -DOT_NEXUS_BUILD_TESTS=OFF \
     -DOPENBR_WEIGHT_BOARD_TIMERS="$timers" -DOPENBR_RADIO_ONLY=ON -DOT_PROJECT_CONFIG="$build/$config" \
     -DCMAKE_PROJECT_openthread_INCLUDE="$PWD/tools/weight-recovery.cmake" -DOT_COMPILE_WARNING_AS_ERROR=OFF
-targets=(openbr-return-path openbr-weight-register openbr-weight-recovery openbr-weight-restart)
+targets=(openbr-return-path openbr-weight-register openbr-weight-recovery openbr-weight-restart
+         openbr-weight-policy-stock openbr-weight-policy openbr-weight-policy-last openbr-weight-policy-expired)
 cmake --build "$build" --target "${targets[@]}"
 
 # The existing return-path controls use Nexus's deterministic default seed.
@@ -37,16 +38,24 @@ for target in "${targets[@]}"; do
     if [[ "$target" != openbr-return-path ]]; then
         diff -u "$build/openbr-return-path.log.controls" "$log.controls"
     fi
-    if [[ "$target" == openbr-weight-recovery || "$target" == openbr-weight-restart ]]; then
+    if [[ "$target" != openbr-return-path && "$target" != openbr-weight-register && "$target" != openbr-weight-policy-stock ]]; then
         [[ $(grep -c '^notifier aborted ' "$log") == 1 ]]
     fi
 done
 grep -q '^weighted query_restart ' "$build/openbr-weight-restart.log"
 grep -q '^weighted register_requested_ms=' "$build/openbr-weight-register.log"
-for mode in return-path weight-register; do
-    grep -E '^weighted (arrival_ms|simulated)=' "$build/openbr-$mode.log" > "$build/$mode.metrics"
+# Compare the first, second and sixth reply times and the routing
+# counters. Policy uses real Thread notifications and an assumed LAN.
+for target in "${targets[@]}"; do
+    grep -E '^weighted (arrival_ms|simulated)=' "$build/$target.log" > "$build/$target.metrics"
 done
-diff -u "$build/return-path.metrics" "$build/weight-register.metrics"
+compare_metrics() {
+    diff -u "$build/openbr-$1.metrics" "$build/openbr-$2.metrics"
+}
+compare_metrics return-path weight-register
+compare_metrics return-path weight-policy-stock
+compare_metrics weight-restart weight-policy
+compare_metrics weight-recovery weight-policy-expired
 awk -v expected="$expected" '
     /^weighted simulated=/ {
         n++

@@ -10,10 +10,18 @@
 #include "thread/neighbor_table.hpp"
 #include "thread/router_table.hpp"
 
+#ifdef OPENBR_WEIGHT_POLICY
+#include <openthread/netdata.h>
+#include "../main/election_neighbor.h"
+#endif
+
 namespace ot {
 namespace Nexus {
 
 #include "weight_queries.hpp"
+#ifdef OPENBR_WEIGHT_POLICY
+#include "weight_policy.hpp"
+#endif
 
 #ifdef OPENBR_WEIGHT_RECOVERY
 extern "C" void WeightTrialGateway(NetworkData::Notifier *owner, uint16_t leader);
@@ -91,7 +99,22 @@ static void Run(Loss loss, uint32_t interval, uint32_t idleMs = 0)
     Node &b = sim.CreateNode();
     Node &peer = sim.CreateNode();
     sim.AdvanceTime(0);
-    a.Form();
+#ifdef OPENBR_WEIGHT_POLICY
+    if (loss == Loss::WeightedLeader)
+    {
+        // Same startup sequence as Node::Form with the lab network name.
+        MeshCoP::Dataset::Info info;
+        SuccessOrQuit(info.GenerateRandom(a));
+        SuccessOrQuit(info.Update<MeshCoP::Dataset::kNetworkName>().Set(LAB_NAME));
+        a.Get<MeshCoP::ActiveDatasetManager>().SaveLocal(info);
+        a.Get<ThreadNetif>().Up();
+        SuccessOrQuit(a.Get<Mle::Mle>().Start());
+    }
+    else
+#endif
+    {
+        a.Form();
+    }
     sim.AdvanceTime(13000);
     b.Join(a);
     peer.Join(a);
@@ -111,7 +134,24 @@ static void Run(Loss loss, uint32_t interval, uint32_t idleMs = 0)
         Publish(a);
         Publish(b);
     }
-    sim.AdvanceTime(10000);
+#ifdef OPENBR_WEIGHT_POLICY
+    WeightPolicy policy;
+    if (weighted)
+    {
+        policy.Start(b);
+        for (unsigned i = 0; i < 20; ++i)
+        {
+            policy.Poll();
+            sim.AdvanceTime(500);
+        }
+        policy.Poll();
+        VerifyOrQuit(policy.partition.qualified_router);
+    }
+    else
+#endif
+    {
+        sim.AdvanceTime(10000);
+    }
 
     Ip6::Address src, dst;
     Address(peer, "fd01::1234", dst);
@@ -192,8 +232,8 @@ static void Run(Loss loss, uint32_t interval, uint32_t idleMs = 0)
         printf("replacement_leader=%d\n", lost.Get<Mle::Mle>().IsLeader());
     }
     uint32_t startExpiries = expiries();
-    // A matched simulation of the weight setting alone. There is no firmware
-    // eligibility check, wired forwarding or routing manager in this fixture.
+    // Policy variants also run the firmware's neighbor and retry gates.
+    // This fixture has neither wired forwarding nor a routing manager.
     if (leaderLoss)
     {
         auto *gateway = &live.GetInstance();
@@ -230,7 +270,20 @@ static void Run(Loss loss, uint32_t interval, uint32_t idleMs = 0)
         uint16_t before = next();
         uint32_t previous = expiries();
         live.SendEchoRequest(dst, i, 0, 64, &src);
-        sim.AdvanceTime(interval);
+#ifdef OPENBR_WEIGHT_POLICY
+        if (weighted)
+        {
+            for (unsigned step = 0; step < interval; ++step)
+            {
+                policy.Poll();
+                sim.AdvanceTime(1);
+            }
+        }
+        else
+#endif
+        {
+            sim.AdvanceTime(interval);
+        }
         auto *neighbor = peer.Get<NeighborTable>().FindNeighbor(failed);
         printf("probe=%u route=%04x after=%04x failures=%d reply=%u\n", i, before, next(),
                neighbor ? neighbor->GetLinkFailures() : -1, reply);
@@ -284,6 +337,9 @@ static void Run(Loss loss, uint32_t interval, uint32_t idleMs = 0)
             bool split = false;
             for (elapsed = 5 * interval; elapsed < 200000; ++elapsed)
             {
+#ifdef OPENBR_WEIGHT_POLICY
+                policy.Poll();
+#endif
                 const bool same = otThreadGetPartitionId(gateway) == otThreadGetPartitionId(endpoint);
                 if (!elected && mle.IsLeader())
                 {
@@ -366,6 +422,10 @@ static void Run(Loss loss, uint32_t interval, uint32_t idleMs = 0)
                 }
                 sim.AdvanceTime(1);
             }
+#ifdef OPENBR_WEIGHT_POLICY
+            VerifyOrQuit(policy.ot == gateway && policy.promotion - replies.start == elected);
+            policy.Finish(replies.start);
+#endif
             SuccessOrQuit(live.Get<Ip6::Icmp>().UnregisterHandler(extra));
             VerifyOrQuit(elapsed < 200000 && first && stale && absent && !replies.duplicates);
             VerifyOrQuit(replies.count == 6 && replies.last == first + 5);
@@ -375,7 +435,15 @@ static void Run(Loss loss, uint32_t interval, uint32_t idleMs = 0)
                    replies.at[first], replies.at[first + 1], replies.at[first + 5]);
 #ifdef OPENBR_WEIGHT_RECOVERY
             WeightTrialGateway(nullptr, 0);
-#ifdef OPENBR_WEIGHT_RESTART
+#if defined(OPENBR_PREFIX_DELAY)
+            if (OPENBR_PREFIX_DELAY < LAB_ELECTION_MS)
+            {
+                // Only the six-second resolver still retains probes 130–134.
+                VerifyOrQuit(first == (OPENTHREAD_CONFIG_TMF_ADDRESS_QUERY_TIMEOUT == 6 ? 130 : 135));
+                VerifyOrQuit(replies.at[first] > elected + OPENBR_PREFIX_DELAY);
+            }
+            else VerifyOrQuit(first > 135);
+#elif defined(OPENBR_WEIGHT_RESTART) || defined(OPENBR_WEIGHT_POLICY)
             // Two queued probes sent before route selection can arrive together.
             VerifyOrQuit(first == 130 && replies.at[131] < 131000);
 #else

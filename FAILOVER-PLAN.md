@@ -679,7 +679,30 @@ passing assertions for the existing cases.
    distinguish those delayed replies from fresh requests. The harness
    checks six consecutive replies without duplicates. All four variants
    recorded seven peer direct retry expiries, which include control traffic.
-   The bench still needs a wired trial of the actual eligibility window.
+
+   Four additional variants use actual OpenThread state callbacks and
+   the firmware neighbor, partition and resolver retry checks. The
+   gateway qualifies for three seconds on the lab network before the
+   cut. Its dataset bytes and extended PAN ID survive election. A queued
+   wake and 100 ms polls detect the returning child at 130.154 s. The
+   fixture assumes a working LAN and uses the local OMR entry visible
+   in Thread Network Data as a substitute for a routing manager.
+   A manager can favor a prefix before it appears in Network Data.
+
+   | Query eligibility | Attempts | Nexus first arrival | Board timers first arrival |
+   | --- | ---: | ---: | ---: |
+   | Stock notifier, OMR visible after deadline | 0 | 168.002 s | 168.002 s |
+   | Experimental notifier, first eligible poll | 1 | 130.157 s | 130.157 s |
+   | Experimental notifier, delayed until election + 4.9 s | 1 | 133.661 s | 134.001 s |
+   | Experimental notifier, delayed until election + 5 s | 0 | 139.001 s | 147.005 s |
+
+   The deadline is exclusive. With 4.9 s of delay, Nexus retained probe
+   130 while the board timers allowed the queued packets to expire and
+   probe 135 was the first to return. These probes enter OpenThread
+   directly. Withholding permission to retry does not model a lost cable
+   or establish wired packet retention. The bench still needs a wired
+   trial of the actual eligibility window.
+
 2. In the four-node Nexus relay test, the peer used the same MAC hop
    before and after switching border routers. All four direct retry
    expiries occurred at the relay. The peer counted zero. Replies resumed
