@@ -626,6 +626,18 @@ passing assertions for the existing cases.
    the router locator. Probe 228 succeeded without an additional retry
    expiry. A 1 Hz ping alone would have missed that gap. Next compare
    this timing with the firmware's router qualification and forwarding.
+
+   The matched radio-only Nexus control raised the survivor's local
+   leader weight from 65 to 66 immediately before the cut. It became
+   leader at 128.754 s. Restoring its local setting to 65 left the new
+   partition weight at 66. The peer joined as a child at 130.070 s,
+   but the survivor did not register the medium route until 167.273 s.
+   The peer selected it 3 ms later. The first reply came on probe 169
+   after 124 stale selections and 39 no-route samples following the
+   five initial misses. Both runs counted seven peer retry expiries.
+   These deterministic results isolate the weight setting. The probes
+   terminate on a Thread node and the fixture publishes routes directly.
+   Neither the 132 nor 169 result establishes wired recovery time.
 2. In the four-node Nexus relay test, the peer used the same MAC hop
    before and after switching border routers. All four direct retry
    expiries occurred at the relay. The peer counted zero. Replies resumed

@@ -1,6 +1,7 @@
 // Exercise the peer's Thread return path independently of host gateway selection.
 #include <openthread/link.h>
 #include <openthread/thread.h>
+#include <openthread/thread_ftd.h>
 #include "platform/nexus_core.hpp"
 #include "platform/nexus_node.hpp"
 #include "thread/network_data_local.hpp"
@@ -51,7 +52,10 @@ static void Reply(void *context, otMessage *, const otMessageInfo *, const otIcm
         *static_cast<uint16_t *>(context) = icmp.GetId();
 }
 
-enum class Loss { Alternate, Preferred, WithdrawImmediate, WithdrawConfirmed, Demote, LoseReplacement, LoseLeader };
+enum class Loss
+{
+    Alternate, Preferred, WithdrawImmediate, WithdrawConfirmed, Demote, LoseReplacement, LoseLeader, WeightedLeader
+};
 
 // Route selection can change after MAC failures while both routes are still
 // published. Check the peer's own Network Data to distinguish that case.
@@ -86,7 +90,9 @@ static void Run(Loss loss, uint32_t interval, uint32_t idleMs = 0)
     peer.Join(a);
     sim.AdvanceTime(200000);
     VerifyOrQuit(b.Get<Mle::Mle>().IsRouter() && peer.Get<Mle::Mle>().IsRouter());
-    if (loss == Loss::LoseLeader)
+    const bool weighted = loss == Loss::WeightedLeader;
+    const bool leaderLoss = weighted || loss == Loss::LoseLeader;
+    if (leaderLoss)
     {
         // Publish the nonleader first so it wins the initial equal-cost tie.
         Publish(b);
@@ -111,7 +117,7 @@ static void Run(Loss loss, uint32_t interval, uint32_t idleMs = 0)
     uint16_t old = next();
     VerifyOrQuit(old == a.Get<Mle::Mle>().GetRloc16() || old == b.Get<Mle::Mle>().GetRloc16());
     bool preferA = old == a.Get<Mle::Mle>().GetRloc16();
-    bool loseReplacement = loss == Loss::LoseReplacement || loss == Loss::LoseLeader;
+    bool loseReplacement = loss == Loss::LoseReplacement || leaderLoss;
     bool loseA = (loss == Loss::Alternate || loseReplacement) ? !preferA : preferA;
     Node &lost = loseA ? a : b;
     Node &live = loseA ? b : a;
@@ -170,11 +176,23 @@ static void Run(Loss loss, uint32_t interval, uint32_t idleMs = 0)
            lost.Get<Mle::Mle>().GetRloc16(), survivor, interval, action, elapsed);
     if (loseReplacement)
     {
-        VerifyOrQuit(lost.Get<Mle::Mle>().IsLeader() == (loss == Loss::LoseLeader));
+        VerifyOrQuit(lost.Get<Mle::Mle>().IsLeader() == leaderLoss);
         VerifyOrQuit(live.Get<Mle::Mle>().IsLeader() == (loss == Loss::LoseReplacement));
         printf("replacement_leader=%d\n", lost.Get<Mle::Mle>().IsLeader());
     }
     uint32_t startExpiries = expiries();
+    // A matched simulation of the weight setting alone. There is no firmware
+    // eligibility check, wired forwarding or routing manager in this fixture.
+    if (leaderLoss)
+    {
+        auto *gateway = &live.GetInstance();
+        VerifyOrQuit(otThreadGetLocalLeaderWeight(gateway) == 65 &&
+                     otThreadGetLocalLeaderWeight(&peer.GetInstance()) == 65);
+        if (weighted)
+            otThreadSetLocalLeaderWeight(gateway, 66);
+        VerifyOrQuit(otThreadGetLocalLeaderWeight(gateway) == (weighted ? 66 : 65));
+        VerifyOrQuit(otThreadGetLeaderWeight(gateway) == 65);
+    }
     if (idleMs)
         VerifyOrQuit(loss == Loss::Preferred && lost.Get<Mle::Mle>().IsLeader());
     lost.SetPowered(false);
@@ -222,7 +240,7 @@ static void Run(Loss loss, uint32_t interval, uint32_t idleMs = 0)
                 VerifyOrQuit(route(old) == Route::Low && route(survivor) == Route::Medium);
         }
     }
-    if (loss == Loss::LoseLeader)
+    if (leaderLoss)
     {
         PublishRoute(live, NetworkData::kRoutePreferenceMedium);
         NetworkData::Iterator it = NetworkData::kIteratorInit;
@@ -236,6 +254,89 @@ static void Run(Loss loss, uint32_t interval, uint32_t idleMs = 0)
         // route at all, even when the local router retained its publication.
         auto &mle = live.Get<Mle::Mle>();
         auto &pmle = peer.Get<Mle::Mle>();
+        if (weighted)
+        {
+            // Keep identical 1 Hz traffic and sample the election and Network
+            // Data independently. A joined child alone does not imply a route.
+            auto *gateway = &live.GetInstance();
+            auto *endpoint = &peer.GetInstance();
+            uint32_t elected = 0, joined = 0, registered = 0, selected = 0;
+            unsigned stale = 0, absent = 0;
+            uint16_t first = 0;
+            bool split = false;
+            for (elapsed = 5 * interval; elapsed < 200000; ++elapsed)
+            {
+                const bool same = otThreadGetPartitionId(gateway) == otThreadGetPartitionId(endpoint);
+                if (!elected && mle.IsLeader())
+                {
+                    elected = elapsed;
+                    VerifyOrQuit(otThreadGetLeaderWeight(gateway) == 66);
+                    // The new partition has already sampled the local weight.
+                    otThreadSetLocalLeaderWeight(gateway, 65);
+                }
+                if (elected)
+                {
+                    VerifyOrQuit(mle.IsLeader() && mle.GetRloc16() == survivor &&
+                                 otThreadGetLocalLeaderWeight(gateway) == 65 && otThreadGetLeaderWeight(gateway) == 66);
+                    if (!same && pmle.IsLeader() && otThreadGetLeaderWeight(endpoint) == 65)
+                        split = true;
+                    if (!joined && same && pmle.IsChild())
+                    {
+                        joined = elapsed;
+                        VerifyOrQuit(split && otThreadGetLeaderWeight(endpoint) == 66);
+                    }
+                    if (!registered && PeerRoute(live, survivor, prefix) == Route::Medium)
+                        registered = elapsed;
+                }
+                uint16_t hop = 0;
+                Error error = peer.Get<NetworkData::Leader>().RouteLookup(dst, src, hop);
+                if (!selected && error == kErrorNone && hop == survivor)
+                {
+                    selected = elapsed;
+                    VerifyOrQuit(joined && registered > joined);
+                }
+                if (selected)
+                {
+                    VerifyOrQuit(same && pmle.IsChild() && error == kErrorNone && hop == survivor);
+                    VerifyOrQuit(route(survivor) == Route::Medium && route(failed) == Route::Absent);
+                }
+                if (elapsed % interval == 0)
+                {
+                    const uint16_t seq = elapsed / interval + 1;
+                    if (reply)
+                    {
+                        VerifyOrQuit(reply == seq - 1 && selected);
+                        if (!first) first = reply;
+                        if (reply == first + 5) break;
+                    }
+                    else if (error == kErrorNone && hop == failed)
+                    {
+                        VerifyOrQuit(!absent && route(failed) == Route::Medium && route(survivor) == Route::Low);
+                        ++stale;
+                    }
+                    else if (error == kErrorNoRoute)
+                    {
+                        VerifyOrQuit(!selected && route(failed) == Route::Absent && route(survivor) == Route::Absent);
+                        ++absent;
+                    }
+                    else
+                    {
+                        VerifyOrQuit(selected && error == kErrorNone && hop == survivor);
+                    }
+                    live.SendEchoRequest(dst, seq, 0, 64, &src);
+                }
+                sim.AdvanceTime(1);
+            }
+            VerifyOrQuit(elapsed < 200000 && first && stale && absent && first == 6 + stale + absent);
+            VerifyOrQuit(expiries() - startExpiries == 7);
+            printf("weighted simulated=66 elected_ms=%u peer_child_ms=%u registered_ms=%u selected_ms=%u "
+                   "stale_after_rollback=%u no_route=%u first_reply=%u missed=%u roles=leader/child "
+                   "route=%04x peer_expiry_delta=%u\n",
+                   elected, joined, registered, selected, stale, absent, first, first - 1, survivor,
+                   expiries() - startExpiries);
+            SuccessOrQuit(live.Get<Ip6::Icmp>().UnregisterHandler(handler));
+            return;
+        }
         unsigned stale = 0;
         unsigned absent = 0;
         for (uint16_t i = 6; i <= 200000 / interval; ++i)
@@ -621,6 +722,10 @@ int main()
     Run(Loss::Demote, 1000);
     Run(Loss::LoseReplacement, 1000);
     Run(Loss::LoseLeader, 1000);
+#if !OPENTHREAD_CONFIG_RADIO_LINK_TREL_ENABLE
+    Run(Loss::WeightedLeader, 1000);
+    printf("PASS  simulated gateway weight reverses the election before the external route recovers\n");
+#endif
     Run(Loss::Preferred, 1000);
     Run(Loss::Preferred, 250);
     Run(Loss::Preferred, 1000, 10000);
