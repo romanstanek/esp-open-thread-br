@@ -547,6 +547,14 @@ sample count preserves the original error. Both progress and 60-second
 requires clean fleet health and complete matching traffic evidence.
 An invalid or incomplete capture exits 2. Preserve failed attempts.
 
+For a failed mesh echo, add `--diagnose-loss` to standalone
+`--progress`. Each false mesh result requires a matching one-second
+timeout in the CLI transcript. The report lists these in `mesh_losses`
+with direction (`m` from MP10 or `p` from P4), round and surrounding
+health interval. Only replies contribute to latency. Missing records,
+mismatches and wired losses still fail replay. This option exits 1 on
+valid diagnostic data and cannot qualify either stage.
+
 Use `--followed-by` to verify a handoff between completed runs.
 Both stages must pass against the same four ELFs. The seven-day run
 must start after or at completion of the 48-hour run. The last and

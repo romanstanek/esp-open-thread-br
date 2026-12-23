@@ -28,7 +28,8 @@ def unique_fields(items):
     return result
 
 
-def timeline(lines, mode, *, progress=False):
+def timeline(lines, mode, *, progress=False, mesh_losses=None):
+    require(mesh_losses is None or (progress and mesh_losses == {}), "mesh diagnostics require progress")
     span, interval = MODES[mode]
     events = iter(lines)
     previous = None
@@ -42,6 +43,11 @@ def timeline(lines, mode, *, progress=False):
             raise ValueError("missing or malformed timeline event") from None
         require(stamp.utcoffset() == timedelta(0) and (previous is None or stamp > previous),
                 "timeline must advance in UTC")
+        if mesh_losses is not None and "probes" in expected and isinstance(record.get("results"), dict):
+            missing = {k for k in ("m", "p") if record["results"].get(k) is False}
+            if missing:
+                mesh_losses[expected["probes"]] = missing
+                expected["results"].update(dict.fromkeys(missing, False))
         # JSON booleans compare equal to integers in Python.
         require(json.dumps(record, sort_keys=True) == json.dumps(expected, sort_keys=True),
                 "unexpected timeline event or unsuccessful probe")
@@ -171,10 +177,12 @@ def forwarding(traces, interval):
             for board, rows in changes.items()}
 
 
-def report(directory, root, mode, *, progress=False, btmf=False, boundary=None):
+def report(directory, root, mode, *, progress=False, btmf=False, boundary=None, diagnose_loss=False):
+    require(not diagnose_loss or (progress and boundary is None), "loss diagnostics require standalone progress")
+    losses = {} if diagnose_loss else None
     span, interval = MODES[mode]
     with (directory / "timeline.jsonl").open() as stream:
-        start, end, samples, rounds = timeline(stream, mode, progress=progress)
+        start, end, samples, rounds = timeline(stream, mode, progress=progress, mesh_losses=losses)
     logs = {board: directory / (board + ".log") for board in PROFILES}
     minimum = max(1, int(samples[-1] - samples[0]) - 10) if progress else span
     mac, radio = {}, {}
@@ -194,9 +202,9 @@ def report(directory, root, mode, *, progress=False, btmf=False, boundary=None):
     totals = forwarding(traces, interval)
     probes = verify_probes(directory, len(rounds), round_times=rounds, prefix_only=progress,
                            routes=traces["mp10"][0][2], round_starts=starts, latency=True,
-                           boundary=boundary)
+                           boundary=boundary, mesh_losses=losses)
     # Poll deltas describe the whole interval, never a single packet path.
-    for event in probes["slowest_wired_at_least_1s"]:
+    for event in probes["slowest_wired_at_least_1s"] + probes.get("mesh_losses", []):
         i = event["round"] // per_sample
         event["sample_bounds"] = [i, i + 1]
         event["interval_mac"] = {board: mac[board][i] for board in PROFILES}
@@ -298,6 +306,8 @@ def main():
     parser.add_argument("--btmf", action="store_true", help="use the isolated BTMF firmware ELFs for all boards")
     parser.add_argument("--progress", action="store_true",
                         help="diagnostic only, through the most recent completed health sample")
+    parser.add_argument("--diagnose-loss", action="store_true",
+                        help="include corroborated mesh timeouts in standalone --progress diagnostics")
     parser.add_argument("--wait-sample", action="store_true",
                         help="with --progress, retry once if another sample closes within 31 seconds of a read error")
     parser.add_argument("--followed-by", type=Path, metavar="ENDURANCE_DIR",
@@ -305,6 +315,8 @@ def main():
     args = parser.parse_args()
     if args.followed_by and args.mode != "soak":
         parser.error("--followed-by requires a completed soak")
+    if args.diagnose_loss and (not args.progress or args.followed_by):
+        parser.error("--diagnose-loss requires standalone --progress")
     if args.wait_sample and not args.progress:
         parser.error("--wait-sample requires --progress")
 
@@ -312,7 +324,8 @@ def main():
         if args.followed_by:
             return transition(args.directory, args.followed_by, args.build_root, btmf=args.btmf,
                               progress=args.progress)
-        return report(args.directory, args.build_root, args.mode, progress=args.progress, btmf=args.btmf)
+        return report(args.directory, args.build_root, args.mode, progress=args.progress, btmf=args.btmf,
+                      diagnose_loss=args.diagnose_loss)
 
     try:
         result = diagnostic(args.followed_by or args.directory, replay) if args.wait_sample else replay()
