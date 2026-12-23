@@ -30,6 +30,11 @@ struct lab_mdns_lwip_stats {
 // disarms. Refused while listening on a different binding. Opens nothing.
 bool lab_mdns_lwip_bind(struct netif *lan, uint32_t index);
 
+// TCP/IP thread only, before changing the installed prefixes. A requested
+// open is insufficient. As on RX/TX, observed link or membership loss
+// fences this socket even if the interface recovers before the next poll.
+bool lab_mdns_lwip_can_follow(struct netif *lan);
+
 // Call every 100 ms. Delivers received datagrams and address changes to
 // OpenThread, retries pending socket work and stops lab mDNS when the
 // Ethernet link epoch changed, lwIP observed link or address loss,

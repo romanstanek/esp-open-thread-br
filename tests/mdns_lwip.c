@@ -711,6 +711,67 @@ static void test_delayed_loopback(void)
     puts("PASS  delayed multicast loopback cannot cross mDNS renumbering or cable recovery");
 }
 
+static void test_follow_health(void)
+{
+    assert(!lab_mdns_lwip_can_follow(&lan));
+    assert(lab_srp_mdns_start(ot));
+    assert(!lab_mdns_lwip_can_follow(&lan)); // requested but no PCB
+    run_tcpip();
+    assert(!lab_mdns_lwip_can_follow(NULL) && !lab_mdns_lwip_can_follow(&other));
+    assert(lab_mdns_lwip_can_follow(&lan));
+    lab_srp_mdns_stop(ot);
+    assert(socket_open() && !lab_mdns_lwip_can_follow(&lan));
+    assert(lab_srp_mdns_start(ot));
+    assert(!lab_mdns_lwip_can_follow(&lan)); // previous PCB still bound
+    run_tcpip();
+    assert(lab_mdns_lwip_can_follow(&lan));
+    discovery++;
+    assert(!lab_mdns_lwip_can_follow(&lan));
+    settle();
+    assert(!enabled && !socket_open());
+
+    start();
+    assert(lab_mdns_lwip_can_follow(&lan));
+    epoch++;
+    assert(!lab_mdns_lwip_can_follow(&lan));
+    settle();
+    assert(!enabled && !socket_open());
+
+    start();
+    assert(lab_mdns_lwip_can_follow(&lan));
+    netif_set_link_down(&lan);
+    assert(!lab_mdns_lwip_can_follow(&lan));
+    netif_set_link_up(&lan);
+    assert(!lab_mdns_lwip_can_follow(&lan)); // observation latched
+    settle();
+    assert(!enabled && !socket_open());
+
+    start();
+    assert(lab_mdns_lwip_can_follow(&lan));
+    netif_ip6_addr_set_state(&lan, 0, IP6_ADDR_TENTATIVE);
+    assert(!lab_mdns_lwip_can_follow(&lan));
+    netif_ip6_addr_set_state(&lan, 0, IP6_ADDR_PREFERRED);
+    settle();
+    assert(!enabled && !socket_open());
+
+    start();
+    ip6_addr_t g = mdns_group();
+    assert(lab_mdns_lwip_can_follow(&lan));
+    assert(mld6_leavegroup_netif(&lan, &g) == ERR_OK && !member());
+    assert(!lab_mdns_lwip_can_follow(&lan));
+    assert(mld6_joingroup_netif(&lan, &g) == ERR_OK);
+    assert(!lab_mdns_lwip_can_follow(&lan));
+    settle();
+    assert(!enabled && !socket_open() && member()); // independent replacement
+    assert(mld6_leavegroup_netif(&lan, &g) == ERR_OK && !member());
+    start();
+    assert(lab_mdns_lwip_can_follow(&lan));
+    lab_srp_mdns_stop(ot);
+    settle();
+    assert(!enabled && !socket_open() && !member() && !live);
+    puts("PASS  mDNS follow requires a confirmed healthy socket on the same interface");
+}
+
 static void test_membership_loss(void)
 {
     const unsigned link = epoch, routes = discovery, sent = udp_out, got = received;
@@ -1289,6 +1350,7 @@ int main(void)
     test_failures();
     test_discovery_loss();
     test_delayed_loopback();
+    test_follow_health();
     test_membership_loss();
     test_removed_interface();
     test_silent_loss();

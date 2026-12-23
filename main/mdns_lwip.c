@@ -272,6 +272,12 @@ static bool socket_usable(void)
     return false;
 }
 
+bool lab_mdns_lwip_can_follow(struct netif *lan)
+{
+    return lan && lan == pcb_lan && pcb_session && pcb_session == atomic_load(&applied) &&
+           socket_usable() && pcb_session == atomic_load(&want);
+}
+
 static void receive(void *arg, struct udp_pcb *from_pcb, struct pbuf *p, const ip_addr_t *addr, u16_t port)
 {
     (void)arg;
