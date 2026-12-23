@@ -64,23 +64,10 @@ def switched_packets(stream, host, peer, macs, *, allow_gaps=False):
         if vlan is not None and tags != vlan:
             raise ValueError("mixed VLAN stacks in echo traffic")
         vlan = tags
-        length, protocol, hops = struct.unpack_from("!HBB", ip, 4)
-        if protocol != 58 or not 8 <= length <= 1240 or len(ip) != 40 + length:
-            raise ValueError("expected direct ICMPv6 echo within Thread MTU")
-        if hops < (2 if request else 1):
-            raise ValueError("invalid echo hop limit")
-        icmp = ip[40:]
-        typ, code, _, echo_id, seq = struct.unpack_from("!BBHHH", icmp)
-        if typ != (128 if request else 129) or code:
-            raise ValueError("unexpected ICMPv6 type or code")
-        pseudo = src + dst + struct.pack("!II", length, protocol)
-        padded = icmp + (b"\0" if length % 2 else b"")
-        if sum(word for word, in struct.iter_unpack("!H", pseudo + padded)) % 65535:
-            raise ValueError("invalid ICMPv6 checksum")
+        echo_id, seq, payload = decode_echo(ip, request)
         if identifier is not None and identifier != echo_id:
             raise ValueError("echo identifier changed")
         identifier = echo_id
-        payload = icmp[8:]
         if request:
             if count >= 65536 or (next_seq is not None and seq != next_seq and
                                   (not allow_gaps or seq < next_seq)):
@@ -95,3 +82,24 @@ def switched_packets(stream, host, peer, macs, *, allow_gaps=False):
         yield stamp, request, gateway, echo_id, seq, payload
     if not count:
         raise ValueError("no echo requests observed")
+
+
+def decode_echo(ip, request):
+    """Validate a complete routed ICMPv6 echo, excluding Ethernet headers."""
+    if len(ip) < 40 or ip[0] >> 4 != 6:
+        raise ValueError("invalid IPv6 header")
+    src, dst = ip[8:24], ip[24:40]
+    length, protocol, hops = struct.unpack_from("!HBB", ip, 4)
+    if protocol != 58 or not 8 <= length <= 1240 or len(ip) != 40 + length:
+        raise ValueError("expected direct ICMPv6 echo within Thread MTU")
+    if hops < (2 if request else 1):
+        raise ValueError("invalid echo hop limit")
+    icmp = ip[40:]
+    typ, code, _, echo_id, seq = struct.unpack_from("!BBHHH", icmp)
+    if typ != (128 if request else 129) or code:
+        raise ValueError("unexpected ICMPv6 type or code")
+    pseudo = src + dst + struct.pack("!II", length, protocol)
+    padded = icmp + (b"\0" if length % 2 else b"")
+    if sum(word for word, in struct.iter_unpack("!H", pseudo + padded)) % 65535:
+        raise ValueError("invalid ICMPv6 checksum")
+    return echo_id, seq, icmp[8:]

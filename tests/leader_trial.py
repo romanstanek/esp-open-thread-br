@@ -25,7 +25,7 @@ STEER, CUT, CLEAR = (BASE + n * S + S // 2 for n in (2, 4, 9))
 IDENT = 49183
 
 
-def echo(i, reply=False, *, gateway=None, ident=IDENT, seq=None, data=None, hops=None, code=0):
+def echo(i, reply=False, *, gateway=None, ident=IDENT, seq=None, data=None, hops=None, code=0, host=HOST, peer=PEER):
     # ping6-style timestamp followed by a stable fill pattern, one probe per second.
     if data is None:
         data = pack("!II", BASE // S + i, 0) + b"private-marker".ljust(48, b".")
@@ -33,7 +33,7 @@ def echo(i, reply=False, *, gateway=None, ident=IDENT, seq=None, data=None, hops
         gateway = A if reply and i in (3, 4) else B
     if hops is None:
         hops = 62 if reply else 64
-    src, dst = (PEER, HOST) if reply else (HOST, PEER)
+    src, dst = (peer, host) if reply else (host, peer)
     eth = (LOCAL + gateway if reply else gateway + LOCAL) + b"\x86\xdd"
     body = pack("!BBHHH", 129 if reply else 128, code, 0, ident, i if seq is None else seq) + data
     pseudo = src.packed + dst.packed + pack("!I3xB", len(body), 58) + body + bytes(len(body) % 2)

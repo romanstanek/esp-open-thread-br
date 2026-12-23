@@ -95,6 +95,7 @@ python3 tests/peer_retries.py
 python3 tests/maintenance.py
 python3 tests/planned_handoff.py
 python3 tests/leader_trial.py
+python3 tests/renumber_wire.py
 python3 tests/withdrawal_wire.py
 python3 tests/handoff_wire.py
 python3 tests/handoff_preflight.py
