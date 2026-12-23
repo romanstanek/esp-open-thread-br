@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Check saved cold-start evidence for one isolated, sole Ethernet gateway."""
+"""Check saved cold-start evidence for one isolated, sole Ethernet gateway.
+
+Both post-boot observations must be clean since startup. Legacy captures
+without Spinel metrics report zero coverage and cannot establish RCP health.
+"""
 import argparse
 import hashlib
 from ipaddress import IPv6Network
@@ -58,8 +62,11 @@ def snapshot(path, board, flags, elf):
                 and max(counts) < 2**32,
                 "inconsistent restore clock")
     if board == "p4":
-        one("usb ready=", r"usb ready=1 fault=0 halted=0 disconnects=\d+ errors=\d+ overflows=\d+ "
-                          r"tx_failures=\d+ attempts=\d+ reopens=\d+ restore_requests=\d+")
+        usb = one("usb ready=", r"usb ready=1 fault=0 halted=0 disconnects=([0-9]+) errors=([0-9]+) "
+                                r"overflows=([0-9]+) tx_failures=([0-9]+) attempts=([0-9]+) "
+                                r"reopens=([0-9]+) restore_requests=([0-9]+)")
+        health["usb"] = tuple(map(int, usb))
+        require(max(health["usb"]) < 2**32, "invalid USB counters")
     routes = tuple(map(IPv6Network, one("routes ready", r"routes ready ethernet=(\S+) thread=(\S+)")))
     require(all(net.prefixlen == 64 for net in routes) and routes[0] != routes[1] and
             not any("automatic routes inactive" in line for line in lines), "invalid active routes")
@@ -80,6 +87,19 @@ def verify(directory, board, flags, elf):
             ready[1]["t"] < after[1]["t"] < before[1]["t"], "expected a fresh power-on and increasing uptime")
     require(all(after[1]["counters"][key] >= value for key, value in ready[1]["counters"].items()),
             "Thread counters went backwards during the probe interval")
+    # The old boot may have had faults. On the new boot even identical
+    # nonzero samples indicate a problem before the first ready snapshot.
+    samples = (before[1], ready[1], after[1])
+    rcp_samples = sum("rcp" in sample for sample in samples)
+    require(rcp_samples in (0, 3), "mixed Spinel counter coverage")
+    for sample in samples[1:]:
+        require(not any(sample.get("rcp", {}).values()), "post-boot Spinel fault or recovery")
+        require(not any(sample.get("usb", ())), "post-boot USB fault or recovery")
+    require(len({"mac" in sample for sample in samples}) == 1, "mixed MAC counter formats")
+    if "mac" in ready[1]:
+        require(ready[1]["mac"] is not None and after[1]["mac"] is not None and
+                all(after[1]["mac"][key] >= value for key, value in ready[1]["mac"].items()),
+                "missing or decreasing MAC counters during probes")
     require(before[4] == ready[4] == after[4], "routes changed across boot")
     require(tuple(b - a for a, b in zip(ready[5], after[5])) == (2, 2, 0), "expected two forwarded echo pairs")
     with (directory / "wired.txt").open() as stream:
@@ -88,6 +108,7 @@ def verify(directory, board, flags, elf):
     require(source in ready[4][0] and target in ready[4][1], "echo endpoints outside installed routes")
     start, end, roles, links, role_retries, link_retries = ready[3]
     return dict(board=board, worker_started_ms=start, armed_ms=end, worker_elapsed_ms=end-start,
+                rcp_samples=rcp_samples, rcp_coverage_complete=rcp_samples == 3,
                 role_waits=roles, link_waits=links, role_retries=role_retries, link_retries=link_retries,
                 observed_ready_uptime_s=ready[1]["t"], wired_rtt_ms=rtts, interim_timeout=timeout)
 

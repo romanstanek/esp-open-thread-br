@@ -17,9 +17,12 @@ BOOT = "Next boot: automatic, OMR=auto RIO=med (requires matching dataset)"
 USB = ("usb ready=1 fault=0 halted=0 disconnects=0 errors=0 overflows=0 "
        "tx_failures=0 attempts=0 reopens=0 restore_requests=0\n")
 PING = wired(0, "fd22::ab", 8)
+MAC = (" mac_tx=10 mac_rx=8 mac_ack_req=6 mac_acked=5 mac_direct_exp=0 mac_indirect_exp=0"
+       " mac_cca=0 mac_abort=0 mac_busy=0 mac_dup=0 mac_fcs=0")
+SPINEL = " rcp_timeout=0 rcp_reset=0 rcp_restore=0 spinel_parse=0"
 
 
-def fixture(directory, board):
+def fixture(directory, board, *, counters=""):
     if board == "p4":
         flags = dict(IDF_TARGET='"esp32p4"', P4_ZBT2_USB_VID="0x303a", P4_ZBT2_USB_PID="0x831a",
                      P4_ZBT2_BAUDRATE="460800")
@@ -43,7 +46,8 @@ lab enabled=1 requests={count} replies={count} denied=0
 """
         if board == "p4":
             status += USB
-        (directory / f"{phase}.log").write_text(status + record(board, uptime // 60, 60))
+        health = record(board, uptime // 60, 60).replace(" sample_s=", counters + " sample_s=")
+        (directory / f"{phase}.log").write_text(status + health)
     (directory / "wired.txt").write_text(PING)
     return flags
 
@@ -56,9 +60,46 @@ class RestoreTrial(unittest.TestCase):
 
     def test_all_boards(self):
         for board in ("s3", "waveshare", "mp10", "p4"):
-            with self.subTest(board=board):
-                flags = fixture(self.root, board)
-                self.assertIsInstance(verify(self.root, board, flags, ELF), dict)
+            for counters in ("", MAC, MAC + SPINEL):
+                with self.subTest(board=board, counters=counters):
+                    flags = fixture(self.root, board, counters=counters)
+                    result = verify(self.root, board, flags, ELF)
+                    self.assertEqual(result["rcp_coverage_complete"], SPINEL in counters)
+                    self.assertEqual(result["rcp_samples"], 3 if SPINEL in counters else 0)
+
+    def test_radio_clean_since_power_on(self):
+        for field in SPINEL.split():
+            for phases in (("ready", "after"), ("ready",), ("after",)):
+                with self.subTest(field=field, phases=phases):
+                    flags = fixture(self.root, "s3", counters=MAC + SPINEL)
+                    for phase in phases:
+                        path = self.root / f"{phase}.log"
+                        path.write_text(path.read_text().replace(field, field[:-1] + "1"))
+                    with self.assertRaises(ValueError):
+                        verify(self.root, "s3", flags, ELF)
+        for phase in ("before", "ready", "after"):
+            flags = fixture(self.root, "p4", counters=MAC + SPINEL)
+            path = self.root / f"{phase}.log"
+            path.write_text(path.read_text().replace(SPINEL, ""))
+            with self.subTest(missing=phase), self.assertRaises(ValueError):
+                verify(self.root, "p4", flags, ELF)
+        flags = fixture(self.root, "p4", counters=MAC + SPINEL)
+        path = self.root / "before.log"
+        path.write_text(path.read_text().replace("rcp_reset=0", "rcp_reset=2")
+                        .replace("mac_tx=10", "mac_tx=90").replace("disconnects=0", "disconnects=1"))
+        self.assertTrue(verify(self.root, "p4", flags, ELF)["rcp_coverage_complete"])
+
+    def test_transport_continuity(self):
+        for key in ("disconnects", "errors", "overflows", "tx_failures", "attempts", "reopens", "restore_requests"):
+            for phase in ("ready", "after"):
+                self.reject(phase + ".log", key + "=0", key + "=1", "p4")
+        self.reject("before.log", "attempts=0", "attempts=4294967296", "p4")
+        for block in (MAC.replace("mac_tx=10", "mac_tx=9"), " mac_counters=unavailable"):
+            flags = fixture(self.root, "mp10", counters=MAC + SPINEL)
+            path = self.root / "after.log"
+            path.write_text(path.read_text().replace(MAC, block))
+            with self.subTest(block=block), self.assertRaises(ValueError):
+                verify(self.root, "mp10", flags, ELF)
 
     def reject(self, filename, old, new, board="s3"):
         with self.subTest(board=board, file=filename, old=old, new=new):
