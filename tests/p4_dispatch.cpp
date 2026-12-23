@@ -8,6 +8,7 @@
 #include "esp_radio_spinel_custom.hpp"
 #include "usb_recovery.h"
 #include "usb_notice.h"
+#include "lib/platform/exit_code.h"
 
 extern "C" void dispatch_test(void (*reset)(), void (*bind_handler)(), void (*send_frame)());
 extern "C" uint64_t otPlatTimeGet(void)
@@ -32,6 +33,7 @@ extern "C" void dispatch_tx_failure(void (*reset)());
 extern "C" esp_err_t dispatch_startup_tx(const void *, size_t);
 extern "C" esp_err_t dispatch_startup_result(esp_err_t);
 extern "C" void dispatch_startup_fault(void);
+extern "C" void dispatch_guard_startup(void);
 int wake_writer = -1;
 static unsigned queries, resets;
 static bool respond;
@@ -163,7 +165,7 @@ static void failed(void *)
     puts("reopened but no fresh reset notification");
 }
 
-static bool lose_write, unguarded, silent_query;
+static bool lose_write, unguarded, silent_query, incompatible, unrelated;
 
 static esp_err_t startup_write(const void *frame, size_t size)
 {
@@ -178,7 +180,14 @@ static esp_err_t startup_write(const void *frame, size_t size)
     hdlc({SPINEL_HEADER_FLAG | 1, SPINEL_CMD_PROP_VALUE_GET, SPINEL_PROP_PROTOCOL_VERSION}, frame, size);
     if (lose_write) dispatch_startup_fault();
     esp_err_t result = unguarded ? usb_rcp_transport_tx(frame, size) : dispatch_startup_tx(frame, size);
-    if (silent_query) return result;
+    if (silent_query || incompatible || unrelated) {
+        assert(result == ESP_OK);
+        if (unrelated) otExitNow(OT_EXIT_INVALID_ARGUMENTS);
+        if (incompatible)
+            hdlc({SPINEL_HEADER_FLAG | 1, SPINEL_CMD_PROP_VALUE_IS, SPINEL_PROP_PROTOCOL_VERSION,
+                  SPINEL_PROTOCOL_VERSION_THREAD_MAJOR + 1, SPINEL_PROTOCOL_VERSION_THREAD_MINOR});
+        return result;
+    }
     if (!lose_write) {
         assert(result == ESP_OK);
         dispatch_startup_fault();
@@ -199,8 +208,15 @@ int main(int argc, char **argv)
     static esp::radio_spinel::CustomSpinelInterface radio;
     if (argc == 2 && !strncmp(argv[1], "startup-", 8)) {
         lose_write = !strncmp(argv[1]+8, "tx", 2);
-        silent_query = !strcmp(argv[1], "startup-silent");
-        unguarded = strstr(argv[1], "-control") != nullptr;
+        silent_query = !strncmp(argv[1] + 8, "silent", 6);
+        incompatible = !strncmp(argv[1] + 8, "incompatible", 12);
+        unrelated = !strcmp(argv[1], "startup-unrelated");
+        bool control = strstr(argv[1], "-control") != nullptr;
+        // For silent and incompatible radios, both cases use the existing
+        // TX and RX guards. Vary only the OT fatal-exit handler.
+        unguarded = control && !silent_query && !incompatible;
+        if (!control) dispatch_guard_startup();
+        if (!strcmp(argv[1], "startup-before-query")) otExitNow(OT_EXIT_FAILURE);
         assert(usb_rcp_start() == ESP_OK && usb_rcp_wait_ready() == ESP_OK);
         assert(radio.Enable({startup_write, startup_read, CONFIG_P4_ZBT2_BAUDRATE}) == ESP_OK);
         ot::Spinel::SpinelDriver driver;
@@ -234,9 +250,12 @@ int main(int argc, char **argv)
         respond = !strcmp(argv[1], "fresh");
         assert(respond || !strcmp(argv[1], "silent"));
         ot::Spinel::SpinelDriver driver;
+        dispatch_guard_startup();
         driver.SetCoprocessorResetFailureCallback(failed, nullptr);
         const spinel_iid_t iid = 0;
         assert(driver.Init(radio, true, &iid, 1) == OT_COPROCESSOR_RCP);
+        otExitSetHandler(nullptr, nullptr);
+        assert(!otExitIsExiting());
         assert(!strcmp(argv[1], "fresh") && queries == 3 && !strcmp(driver.GetVersion(), "rcp"));
         puts("PASS  Spinel startup after CDC recovery and fresh HDLC reset notification");
         radio.Deinit();

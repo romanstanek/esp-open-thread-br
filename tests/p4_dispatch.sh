@@ -23,7 +23,7 @@ cat > "$tmp/usb_rcp_transport.c" <<'EOF'
 EOF
 flags=(-D_DEFAULT_SOURCE -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer
        -I"$tmp" -I"$component" -I"$component/tests" -Imain)
-cc -std=c11 -Wall -Wextra -Werror "${flags[@]}" -c tests/p4_dispatch.c -o "$tmp/fixture.o"
+cc -std=c11 -Wall -Wextra -Werror "${flags[@]}" -I"$ot/include" -I"$ot/src" -c tests/p4_dispatch.c -o "$tmp/fixture.o"
 flags+=(-I"$ot/include" -I"$ot/src" -I"$ot/src/core" -I"$ot/src/include"
         -DOPENTHREAD_SPINEL_CONFIG_COPROCESSOR_RESET_FAILURE_CALLBACK_ENABLE=1)
 cc -std=gnu11 "${flags[@]}" -c "$ot/src/lib/spinel/spinel.c" -o "$tmp/spinel.o"
@@ -47,11 +47,27 @@ for phase in tx rx; do
     }
     "$tmp/dispatch" "startup-$phase"
 done
-# A responsive CDC endpoint with a silent RCP still times out inside the driver.
-status=0
-output=$("$tmp/dispatch" startup-silent 2>&1) || status=$?
-[[ $status == 1 && "$output" == *"Init() at spinel_driver.cpp:"* ]]
-echo "PASS  silent property timeout reproduces SDK fatal exit with CDC still open"
+# A CDC connection can remain ready while the first property query times
+# out or reports an incompatible protocol. Exercise actual SDK fatal exits.
+for phase in silent incompatible; do
+    code=1
+    site=Init
+    if [[ $phase == incompatible ]]; then code=3; site=CheckSpinelVersion; fi
+    status=0
+    output=$("$tmp/dispatch" "startup-$phase-control" 2>&1) || status=$?
+    [[ $status == "$code" && $output == *"$site() at spinel_driver.cpp:"* ]]
+    output=$("$tmp/dispatch" "startup-$phase" 2>&1)
+    [[ $output == *"$site() at spinel_driver.cpp:"*"PASS  supervised Spinel startup exit $code with CDC still open" ]]
+    echo "PASS  supervised Spinel startup $phase with CDC still open"
+done
+for phase in before-query unrelated; do
+    code=1
+    if [[ $phase == unrelated ]]; then code=2; fi
+    status=0
+    output=$("$tmp/dispatch" "startup-$phase" 2>&1) || status=$?
+    [[ $status == "$code" && -z $output ]]
+done
+echo "PASS  unrelated and pre-query fatal exits keep their SDK status"
 status=0
 result=$("$tmp/dispatch" silent) || status=$?
 [[ $status == 1 && "$result" == "reopened but no fresh reset notification" ]]

@@ -126,3 +126,35 @@ esp_err_t dispatch_startup_result(esp_err_t err)
 }
 
 void dispatch_startup_fault(void) { disconnect(); }
+
+// Trap the real CDC halt without unwinding through C++ Spinel frames.
+// The SDK has already entered TerminateNow when this wrapper is invoked.
+static unsigned losses;
+static void lab_usb_lost(void) { ++losses; }
+#include "lib/platform/exit_code.h"
+#include "usb_exit.h"
+
+static void dispatch_exit(uint8_t code, void *context)
+{
+    assert(otExitIsExiting() && context == &startup_query);
+    if (!setjmp(parked)) {
+        lab_usb_startup_exit(code, context);
+        assert(!losses);
+        return; // Unrelated SDK exits must retain their original status.
+    }
+    usb_rcp_stats_t stats;
+    usb_rcp_get_stats(&stats);
+    assert(startup_query && losses == 1 && stats.halted && stats.fault && !stats.ready);
+    assert(!restarts && !stats.disconnects && !stats.tx_failures && !stats.recoveries && driver_open);
+    assert(!strcmp(stats.halt_reason.reason, "Spinel startup failed"));
+    assert(stats.halt_reason.code == ESP_FAIL);
+    assert(code == OT_EXIT_FAILURE || code == OT_EXIT_RADIO_SPINEL_INCOMPATIBLE);
+    printf("PASS  supervised Spinel startup exit %u with CDC still open\n", (unsigned)code);
+    exit(0);
+}
+
+void dispatch_guard_startup(void)
+{
+    assert(!startup_query && !otExitIsExiting());
+    otExitSetHandler(dispatch_exit, &startup_query);
+}
