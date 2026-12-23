@@ -1,0 +1,6 @@
+function(openbr_return_path)
+    add_executable(openbr-return-path "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/return_path.cpp")
+    target_link_libraries(openbr-return-path PRIVATE ot-nexus-platform)
+    target_include_directories(openbr-return-path PRIVATE "${CMAKE_SOURCE_DIR}/tests/nexus")
+endfunction()
+cmake_language(DEFER CALL openbr_return_path)
