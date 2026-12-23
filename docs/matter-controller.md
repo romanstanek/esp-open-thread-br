@@ -386,8 +386,8 @@ The second invocation checks continuity with the earlier results.
 It replays the original six commands on path A/B before checking the
 four recovery commands on path B/B. Keep both captures on the same tap
 with the same three MAC identities. Check for `paired_capture_verified`
-in the report. Keep the original capture and its separate replay result. The checker requires
-one endpoint per role, the same controller binding, port and fabric,
+in the report. Keep the original capture and its separate replay result.
+By default the checker requires one endpoint per role, the same address binding, port and fabric,
 a subscription, and reported state changes. Each command requires an
 outbound encrypted unicast packet followed by an inbound encrypted
 unicast packet in capture order. The checker requires nonzero session
@@ -398,14 +398,47 @@ and response. These parameter messages are rejected during control. Each directi
 and SHA-256 digest over the ordered UDP payloads, each prefixed with its
 two-byte big-endian length. Retransmissions contribute to counts and
 digests. They cannot supply either half of a fresh exchange if already
-observed for that peer and direction in either capture. If the earlier
-capture is unavailable, omit both `--paired-capture` and `--paired-path`.
+observed for that peer and direction in either capture. If the addresses
+are unchanged and the earlier capture is unavailable, omit both
+`--paired-capture` and `--paired-path`.
 That weaker comparison can reject a repeated whole direction using the
 earlier log but cannot detect individual datagrams reused across runs. Missing or extra traffic, reordering within
 a direction, or a path change can invalidate this strict observation.
 Keep the logs private. The CLI requires `node-udp6`. Packet matching
 correlates observations but cannot authenticate a log, establish the
 device's Thread role or prove physical actuation.
+
+### Replay controls after a Thread prefix change
+
+Keep the original six-command log and capture. Record the preferred
+addresses of both devices before and after the change. Verify which
+physical light owns each address independently. Once both lights use
+the new Thread /64, start a separate capture for the four retained
+`on` and `off` operations. Keep the address change itself and any status
+checks outside both command captures.
+
+For initial path A/B and recovery path B/B, supply the **new** addresses
+positionally and the **original** addresses after `--paired-peers`.
+Use always-on first and sleepy second in both pairs.
+
+```sh
+python3 tools/matter_commands.py private/renumbered.pcap "$CONTROLLER" "$NEW_AWAKE" "$NEW_SLEEPY" \
+  --macs "$HOST_MAC" "$A_MAC" "$B_MAC" --expect-path b b \
+  --commands private/renumbered.jsonl --retained-from private/initial.jsonl \
+  --paired-capture private/initial.pcap --paired-path a b \
+  --paired-peers "$OLD_AWAKE" "$OLD_SLEEPY"
+```
+
+This mode requires both captures. Look for `paired_capture_verified` and
+`thread_prefix_changed` both set to `true`. Each peer pair must share one
+Thread /64 and the two prefixes must differ. Interface identifiers may
+change. The controller address, port, fabric, MAC assignments and endpoint
+number for each role must stay fixed. Each log's binding must match its
+own address set. UDP 5540 traffic between the controller and either
+peer from the other address set invalidates that capture. Moving an
+earlier encrypted payload to another address cannot make it count as a
+fresh exchange. The replay cannot establish that the devices kept their
+identities or measure connectivity during the address change.
 
 ## Firmware handoff replay
 
