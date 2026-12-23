@@ -37,7 +37,9 @@ static bool check_refresh;
 static struct nd_message *delayed_tx;
 static struct nd_message *queued_tx;
 static bool emit_ra, fail_enqueue, fail_output, positive_rio, skip_ra, fail_disable, fast_output;
-static unsigned ra_outputs;
+static unsigned ra_outputs, unmatched_outputs;
+static enum { FINAL_NORMAL, FINAL_WRONG, FINAL_MULTIPLE, FINAL_RESERVED, FINAL_SHORT, FINAL_BAD_TAIL,
+              FINAL_WRONG_DEST, FINAL_NO_LOOKUP, FINAL_RENUMBER } final_ra;
 static bool child, no_omr, auto_duplicate;
 static unsigned auto_adds, auto_removes;
 static bool delay_auto_dad, auto_tentative;
@@ -256,8 +258,13 @@ err_t nd_send(struct netif *n, const struct nd_message *msg)
     assert(!locked || fast_output);
     if (msg->withdrawal) {
         assert(!enabled && msg->withdrawal == atomic_load(&withdrawal_ra));
-        assert(invalidating_ra(msg->data, msg->length));
-        ra_outputs++;
+        if ((msg->withdrawal & RA_MASK) == RA_QUEUED) {
+            assert(invalidating_ra(msg->data, msg->length, &(otIp6Prefix){0}));
+            ra_outputs++;
+        } else {
+            assert((msg->withdrawal & RA_MASK) == RA_MISSING);
+            unmatched_outputs++;
+        }
     }
     return fail_output ? ERR_IF : ERR_OK;
 }
@@ -367,8 +374,25 @@ otError otBorderRoutingSetEnabled(otInstance *ot, bool on)
         // The pinned Stop() sends a single multicast invalidation, then
         // disables the manager even if the platform rejected the send.
         otIp6Address dest = {.mFields.m8 = {0xff, 2, [15] = 1}};
-        uint8_t ra[40] = {134, [16] = 1, 1, [24] = 24, 2, 64, [31] = positive_rio, [32] = 0xfd};
-        otError result = otPlatInfraIfSendIcmp6Nd(ot, manager_index, &dest, ra, sizeof(ra));
+        uint8_t ra[56] = {134, [16] = 1, 1, [24] = 24, 2, 64, [31] = positive_rio};
+        memcpy(ra + 32, thread_prefix, 8);
+        unsigned len = 40;
+        switch (final_ra) {
+        case FINAL_MULTIPLE:
+            memcpy(ra + 40, ra + 24, 16);
+            len += 16;
+            ra[27] = 0x18; // deprecating prefix, low preference
+            ra[39]++;
+            break;
+        case FINAL_WRONG:
+        case FINAL_RENUMBER: ra[39]++; break;
+        case FINAL_RESERVED: ra[27] = 0x10; break;
+        case FINAL_SHORT: ra[26] = 63; break;
+        case FINAL_BAD_TAIL: ra[40] = 24; ra[41] = 2; len++; break;
+        case FINAL_WRONG_DEST: dest.mFields.m8[15] = 2; break;
+        default: break;
+        }
+        otError result = otPlatInfraIfSendIcmp6Nd(ot, manager_index, &dest, ra, len);
         assert(result == (fail_enqueue ? OT_ERROR_NO_BUFS : OT_ERROR_NONE));
     }
     state = on ? OT_BORDER_ROUTING_STATE_RUNNING : OT_BORDER_ROUTING_STATE_DISABLED;
@@ -407,8 +431,10 @@ otError otBorderRoutingGetFavoredOnLinkPrefix(otInstance *ot, otIp6Prefix *p)
 }
 otError otBorderRoutingGetFavoredOmrPrefix(otInstance *ot, otIp6Prefix *p, otRoutePreference *pref)
 {
+    if (final_ra == FINAL_NO_LOOKUP) return OT_ERROR_FAILED;
     p->mLength = no_omr ? 0 : 64;
     memcpy(p->mPrefix.mFields.m8, thread_prefix, 8);
+    if (final_ra == FINAL_RENUMBER) p->mPrefix.mFields.m8[7]++;
 #ifdef LAB_SRP_MDNS
     if (replace_omr) p->mPrefix.mFields.m8[7]++;
 #endif
@@ -1619,6 +1645,46 @@ static void withdrawal_tests(void)
     fail_disable = false;
     emit_ra = false;
     assert(!infra_stop() && state == OT_BORDER_ROUTING_STATE_DISABLED);
+    unsigned outputs = ra_outputs;
+    emit_ra = true;
+    unsigned unmatched = unmatched_outputs;
+    const int rejected[] = {FINAL_WRONG, FINAL_RESERVED, FINAL_SHORT, FINAL_BAD_TAIL,
+                            FINAL_WRONG_DEST, FINAL_NO_LOOKUP};
+    for (unsigned i = 0; i < sizeof(rejected) / sizeof(*rejected); ++i) {
+        start_for_stop();
+        final_ra = rejected[i];
+        stop_result(RA_MISSING, true);
+        final_ra = FINAL_NORMAL;
+        assert(ra_outputs == outputs && unmatched_outputs == unmatched + i + 1);
+    }
+    start_for_stop();
+    final_ra = FINAL_WRONG;
+    defer_transmit = true;
+    stop_result(RA_MISSING, true);
+    defer_transmit = false;
+    final_ra = FINAL_NORMAL;
+    assert(delayed_tx && (delayed_tx->withdrawal & RA_MASK) == RA_MISSING);
+    start_for_stop();
+    drops = atomic_load(&dropped);
+    transmit(delayed_tx);
+    delayed_tx = NULL;
+    assert(atomic_load(&dropped) == drops + 1 && !(atomic_load(&withdrawal_ra) & RA_MASK));
+    final_ra = FINAL_MULTIPLE;
+    stop_result(RA_SENT, true);
+    final_ra = FINAL_NORMAL;
+    start_for_stop();
+    final_ra = FINAL_RENUMBER; // manager has a newer prefix than the last worker sample
+    stop_result(RA_SENT, true);
+    final_ra = FINAL_NORMAL;
+    start_for_stop();
+    no_omr = true;
+    final_ra = FINAL_WRONG; // no favored OMR, still observe a previous RIO withdrawal
+    stop_result(RA_SENT, true);
+    no_omr = false;
+    final_ra = FINAL_NORMAL;
+    assert(ra_outputs == outputs + 3);
+    puts("PASS  final RA targets all nodes and withdraws the exact current OMR among previous routes");
+    emit_ra = false;
     puts("PASS  explicit stop distinguishes RA enqueue, local output, stale completion and cleanup failure");
 }
 

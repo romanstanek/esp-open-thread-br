@@ -52,7 +52,10 @@ static atomic_uint sent, received, dropped, apply_failures;
 // The low bits describe the result. A new arm retires outstanding callbacks.
 enum { RA_NONE, RA_MISSING, RA_ENQUEUE_FAILED, RA_QUEUED, RA_OUTPUT_FAILED, RA_SENT, RA_MASK = 7 };
 static atomic_uint withdrawal_ra;
-static bool withdrawing; // OT lock
+static struct {
+    bool active, known;
+    otIp6Prefix omr;
+} withdrawing; // OT lock, only during synchronous manager shutdown
 enum { CLEANUP_NONE, CLEANUP_OK, CLEANUP_FAILED };
 static atomic_uint withdrawal_cleanup;
 
@@ -64,7 +67,7 @@ static void begin_withdrawal_status(unsigned status)
     atomic_store(&withdrawal_ra, next | status);
 }
 
-static bool invalidating_ra(const uint8_t *data, unsigned len)
+static bool invalidating_ra(const uint8_t *data, unsigned len, const otIp6Prefix *omr)
 {
     if (len < 16 || data[0] != 134 || data[1]) return false;
     bool found = false;
@@ -72,9 +75,12 @@ static bool invalidating_ra(const uint8_t *data, unsigned len)
         unsigned size = len - pos >= 2 ? 8u * data[pos + 1] : 0;
         if (!size || size > len - pos) return false;
         if (data[pos] == 24) { // Route Information Option, RFC 4191
-            if (size > 24 || data[pos + 2] > (size - 8u) * 8u ||
+            if (size > 24 || data[pos + 2] > (size - 8u) * 8u || (data[pos + 3] & 0x18) == 0x10 ||
                 memcmp(data + pos + 4, (uint8_t[4]){0}, 4)) return false;
-            found = true;
+            // Stop() invalidates every previously advertised prefix, including
+            // deprecating routes. Only the current OMR proves its own withdrawal.
+            if (!omr->mLength || (data[pos + 2] == 64 &&
+                !memcmp(data + pos + 8, omr->mPrefix.mFields.m8, 8))) found = true;
         }
         pos += size;
     }
@@ -153,7 +159,7 @@ static void transmit(void *arg)
               msg->generation == lab_link_epoch() && nd_send(lan, msg) == ERR_OK;
     if (ok) atomic_fetch_add(&sent, 1);
     else atomic_fetch_add(&dropped, 1);
-    if (token) {
+    if ((token & RA_MASK) == RA_QUEUED) {
         unsigned completed = (token & ~RA_MASK) | (ok ? RA_SENT : RA_OUTPUT_FAILED);
         atomic_compare_exchange_strong(&withdrawal_ra, &token, completed);
     }
@@ -165,7 +171,9 @@ otError otPlatInfraIfSendIcmp6Nd(otInstance *ot, uint32_t index, const otIp6Addr
 {
     if (!atomic_load(&configured) || index != index_lan || len < 8 || len > 1460) return OT_ERROR_INVALID_ARGS;
     unsigned token = 0;
-    if (withdrawing && invalidating_ra(data, len)) {
+    static const uint8_t all_nodes[16] = {0xff, 2, [15] = 1};
+    if (withdrawing.active && withdrawing.known && !memcmp(dest, all_nodes, sizeof(all_nodes)) &&
+        invalidating_ra(data, len, &withdrawing.omr)) {
         token = (atomic_load(&withdrawal_ra) & ~RA_MASK) | RA_QUEUED;
         atomic_store(&withdrawal_ra, (token & ~RA_MASK) | RA_ENQUEUE_FAILED);
     }
@@ -182,6 +190,10 @@ otError otPlatInfraIfSendIcmp6Nd(otInstance *ot, uint32_t index, const otIp6Addr
     }
     msg->generation = current.link_epoch;
     msg->withdrawal = token;
+    // Still dispatch an unmatched final RA, but fence it across rearm.
+    // RA_MISSING carries the attempt number without certifying output.
+    if (!token && withdrawing.active && data[0] == 134)
+        msg->withdrawal = (atomic_load(&withdrawal_ra) & ~RA_MASK) | RA_MISSING;
     memcpy(msg->address.addr, dest, 16);
     msg->length = len;
     memcpy(msg->data, data, len);
@@ -1170,10 +1182,17 @@ bool infra_stop(void)
     lab_disable();
     lab_invalidate();
     otInstance *ot = esp_openthread_get_instance();
-    withdrawing = ot && otBorderRoutingGetState(ot) == OT_BORDER_ROUTING_STATE_RUNNING;
-    if (withdrawing) begin_withdrawal_status(RA_MISSING);
+    withdrawing.active = ot && otBorderRoutingGetState(ot) == OT_BORDER_ROUTING_STATE_RUNNING;
+    if (withdrawing.active) {
+        begin_withdrawal_status(RA_MISSING);
+        // Snapshot before disabling the manager. Its own stop clears the
+        // favored prefix. An empty prefix imposes no fixed lab address.
+        otRoutePreference pref;
+        withdrawing.known = otBorderRoutingGetFavoredOmrPrefix(ot, &withdrawing.omr, &pref) == OT_ERROR_NONE &&
+                            (!withdrawing.omr.mLength || withdrawing.omr.mLength == 64);
+    }
     bool ok = ot && stop_manager(ot);
-    withdrawing = false;
+    withdrawing.active = false;
     esp_openthread_lock_release();
     drain();
     struct routes empty = { .session = lab_generation(), .hold_token = lab_hold_token() };
