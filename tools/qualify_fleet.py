@@ -143,6 +143,11 @@ def main():
             recheck(idf, report, args.status_dir)
         else:
             qualify(idf)
+            import qualification_cleanup
+
+            regular(EVIDENCE, "report.json")
+            builds = [ROOT / build_directory(board, btmf=True) for board in PROFILES]
+            qualification_cleanup.cleanup(ROOT, builds, host=True)
     except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as error:
         sys.stdout.flush()
         parser.error(str(error))

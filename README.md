@@ -736,6 +736,16 @@ helps identify mixed builds and does not authenticate firmware. Run `tools/build
 without arguments for the reference S3. Recheck an existing build with
 `python3 tools/verify.py build-s3` or `python3 tools/verify.py build-c3`.
 
+After a successful build, `tools/qualify.py`, `tools/qualify_fleet.py`
+and `tools/qualify_ota.py` publish their report and automatically remove
+reproducible compiler objects and static libraries from the builds they
+qualified. Host cleanup applies only when the runner also ran host tests.
+Failed qualifications and read-only rechecks leave intermediates alone.
+The runners retain flash images, ELF files, maps, configuration, logs,
+host executables and the objects needed to verify OTA and USB restarts.
+A later incremental build or `idf.py flash` may recompile missing objects.
+Keep concurrent builds in separate checkouts.
+
 For a full local preflight run `python3 tools/qualify.py` in the pinned
 ESP-IDF environment. It checks the SDK, runs host tests and builds the
 factory, OTA, Thread-local SRP and experimental Ethernet mDNS variants of all

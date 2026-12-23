@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import tempfile
 
@@ -102,6 +103,12 @@ if __name__ == "__main__":
     directory = Path(tempfile.mkdtemp(prefix="build-qualification-ota-", dir=ROOT))
     try:
         qualify(Path(os.environ["IDF_PATH"]).resolve(), directory, args.board, args.profile)
+        import qualification_cleanup
+
+        if not stat.S_ISREG((directory / "report.json").lstat().st_mode):
+            raise ValueError("Missing OTA qualification report")
+        build, _, _ = build_spec(args.board, args.profile)
+        qualification_cleanup.cleanup(ROOT, [build], host=False)
     except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as exc:
         raise SystemExit(f"Qualification failed. See {directory}: {exc}") from exc
     print(f"Build report saved to {directory / 'report.json'}")

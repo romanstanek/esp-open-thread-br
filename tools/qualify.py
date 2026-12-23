@@ -139,11 +139,15 @@ def check_profile(build, board, profile):
         raise SystemExit(f"Build configuration mismatch for {board}/{profile}: {cache}")
 
 
+def matrix_build(board, profile):
+    return ROOT / (("build-" if profile == "factory" else f"build-{profile}-") + board)
+
+
 def record(board, profile):
     # The ESP-IDF environment provides PyYAML. Import only for real builds.
     import yaml
 
-    build = ROOT / (("build-" if profile == "factory" else f"build-{profile}-") + board)
+    build = matrix_build(board, profile)
     check_profile(build, board, profile)
     # A retained matrix is checked without rerunning the toolchain. Bind
     # the W5500 driver evidence to the same bytes we hash below.
@@ -299,6 +303,12 @@ if __name__ == "__main__":
     directory = Path(tempfile.mkdtemp(prefix="build-qualification-", dir=ROOT))
     try:
         qualify(Path(os.environ["IDF_PATH"]), directory)
+        import qualification_cleanup
+
+        if not stat.S_ISREG((directory / "report.json").lstat().st_mode):
+            raise ValueError("Missing matrix qualification report")
+        builds = [matrix_build(board, profile) for profile in PROFILES for board in BOARDS]
+        qualification_cleanup.cleanup(ROOT, builds, host=True)
     except (OSError, subprocess.CalledProcessError, ValueError, KeyError) as error:
         raise SystemExit(f"Qualification failed. See {directory}: {error}") from error
     print(f"Build report saved to {directory / 'report.json'}")
