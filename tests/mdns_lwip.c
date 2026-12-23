@@ -228,12 +228,17 @@ static otMessage *dns(uint16_t len)
     return new_message(payload, len);
 }
 
-static bool member(void)
+static ip6_addr_t mdns_group(void)
 {
     ip6_addr_t g;
     memset(&g, 0, sizeof(g));
     memcpy(g.addr, group, 16);
     ip6_addr_assign_zone(&g, IP6_MULTICAST, &lan);
+    return g;
+}
+static bool member(void)
+{
+    ip6_addr_t g = mdns_group();
     return mld6_lookfor_group(&lan, &g) != NULL;
 }
 static bool socket_open(void) { return udp_pcbs != NULL; }
@@ -645,6 +650,56 @@ static void test_discovery_loss(void)
     settle();
     assert(!enabled && !socket_open() && !member() && !live);
     puts("PASS  lwIP mDNS fences queued traffic on route changes with Ethernet still up");
+}
+
+static void test_membership_loss(void)
+{
+    const unsigned link = epoch, routes = discovery, sent = udp_out, got = received;
+    ip6_addr_t g = mdns_group();
+    start();
+    settle();
+    assert(enabled && socket_open() && member());
+    // Lose only the local membership. Even an idle socket must notice.
+    assert(mld6_leavegroup_netif(&lan, &g) == ERR_OK && !member());
+    settle();
+    assert(!enabled && !socket_open() && !member() && !added);
+
+    // Unicast can still reach the PCB while multicast reception is lost.
+    start();
+    settle();
+    unsigned dropped = lab_mdns_lwip_stats().rx_dropped;
+    assert(mld6_leavegroup_netif(&lan, &g) == ERR_OK && !member());
+    inject(&lan, peer, lan_ll, 4000, LAB_MDNS_PORT, 100);
+    assert(lab_mdns_lwip_stats().rx_dropped == dropped + 1);
+    settle();
+    assert(!enabled && !socket_open() && !member() && received == got);
+
+    start();
+    settle();
+    assert(enabled && socket_open() && member());
+    inject(&lan, peer, group, LAB_MDNS_PORT, LAB_MDNS_PORT, 100);
+    otPlatMdnsSendMulticast(ot, dns(100), idx());
+    assert(mld6_leavegroup_netif(&lan, &g) == ERR_OK && !member());
+    run_tcpip(); // pending send sees the missing membership
+    assert(udp_out == sent);
+    // A different user joins before teardown. Keep its reference intact
+    // and reject the old queued reply even though membership is back.
+    assert(mld6_joingroup_netif(&lan, &g) == ERR_OK);
+    settle();
+    assert(!enabled && !socket_open() && member() && received == got);
+    assert(mld6_leavegroup_netif(&lan, &g) == ERR_OK && !member());
+    settle();
+    assert(!enabled && !socket_open() && !member());
+
+    start();
+    settle();
+    inject(&lan, peer, group, LAB_MDNS_PORT, LAB_MDNS_PORT, 100);
+    lab_mdns_lwip_poll(ot);
+    assert(enabled && member() && received == got + 1 && epoch == link && discovery == routes);
+    lab_srp_mdns_stop(ot);
+    settle();
+    assert(!socket_open() && !member() && !live);
+    puts("PASS  lwIP mDNS stops on lost MLD membership and preserves a replacement join");
 }
 
 static void test_silent_loss(void)
@@ -1134,6 +1189,7 @@ int main(void)
     test_loss();
     test_failures();
     test_discovery_loss();
+    test_membership_loss();
     test_silent_loss();
     test_address_changes();
     test_address_recovery();

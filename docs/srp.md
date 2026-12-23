@@ -694,6 +694,13 @@ The routing worker catches an asynchronous socket failure on a
 subsequent poll. It leaves automatic routing running. Recovery requires
 explicitly starting SRP and mDNS again.
 
+The lwIP adapter also verifies local membership in `ff02::fb` on
+inspection and during traffic. The sanitized host test removes that
+membership with carrier and routing unchanged. The adapter stops on
+idle inspection, rejects queued traffic and preserves another user's
+join made after detecting the loss. Explicit restart restores reception.
+Loss and rejoin between inspections may go unseen.
+
 The option applies to that server session only. `lab srp mdns on` returns
 to independent operation. Explicit `lab srp mdns off` clears the
 requirement and retains local SRP. For planned maintenance use
