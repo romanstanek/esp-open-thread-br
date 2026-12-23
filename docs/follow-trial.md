@@ -76,7 +76,11 @@ and a final single host and service. The backend remains bound while
 closed. The new SRP server may briefly be `stopped` with port zero while
 waiting for Network Data. The pinned unicast server advances its port
 once on enable, wrapping from 53554 to 53535. The socket can open
-asynchronously. All counters must be monotonic. Open failures and forced
+asynchronously. Reject a run if a poll still shows `socket=0` and
+started at least three seconds after the first rearmed reply finished.
+A late first positive poll alone cannot establish a missed socket deadline.
+This setup interval is separate from the preceding pending interval.
+All counters must be monotonic. Open failures and forced
 stops cannot rise. Both multicast submissions and lwIP transmissions
 must advance after the pending interval.
 

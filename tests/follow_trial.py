@@ -118,6 +118,25 @@ class Follow(unittest.TestCase):
             with self.assertRaises(ValueError):
                 replay(rows, publication(NEW, second=116 if step > 500 else 114))
 
+    def test_socket_setup_deadline(self):
+        # Repeat the first post-rearm status. Only the time between
+        # command windows is certain, even with a late first positive poll.
+        for wait_ms in (2999, 3000):
+            rows = polls()
+            first = rows[10]
+            for row in rows[11:]:
+                row[0] += (wait_ms + 90) * MS
+                row[1] += (wait_ms + 90) * MS
+            for i in range(6):
+                start = first[1] + (wait_ms - i * 500) * MS
+                rows.insert(11, [start, start + 90 * MS, *first[2:]])
+            answer = publication(NEW, second=119)
+            if wait_ms < 3000:
+                replay(rows, answer)
+            else:
+                with self.assertRaisesRegex(ValueError, "socket setup"):
+                    replay(rows, answer)
+
     def test_wire(self):
         for pub in (publication(NEW, second=112), publication(NEW, second=114),
                     publication(NEW, second=118), publication(NEW, (0, 1, 2), second=116),

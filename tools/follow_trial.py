@@ -111,6 +111,12 @@ def verify(stream, lines, fault_ns, old_router, new_router, instance, host, txt,
             require(opened == current["socket"] and current["port"] in (0, expected)
                     and previous["port"] <= current["port"] and previous["live"] <= current["live"],
                     "unexpected rearm, port or registration change")
+            # Rearm requested the socket by the first reply's end. A
+            # later negative sample proves it was still closed at least
+            # until that command began. A late positive sample alone
+            # cannot tell us when the socket became usable.
+            if restarted and not current["socket"]:
+                require(start - restarted[0]["end"] < 3 * SECOND, "socket setup exceeded deadline")
             restarted.append(current)
         previous = current
         count += 1
