@@ -800,7 +800,12 @@ automatic routing. Reboot to change modes after a successful start.
 1. Run `lab auto` and [join the separate peer](#2-join-the-independent-thread-peer)
    using the private dataset. A lone leader waits without advertising.
    Automatic routing requires a neighbor on the same observed partition
-   for three seconds. Check `ot partitionid` on both nodes. After qualification,
+   for three seconds. For a router neighbor the candidate requires an
+   established direct link with positive quality in both directions. Check `Link`, `LQ In`
+   and `LQ Out` in `ot router table`. A listed router can have zero
+   outbound quality after failed transmissions. A different usable router
+   or an eligible child can still qualify the partition.
+   Check `ot partitionid` on both nodes. After qualification,
    a continuous neighbor outage of 1.5 seconds triggers withdrawal outside
    election grace. Ethernet loss closes transit immediately while Thread
    qualification continues independently.

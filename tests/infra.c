@@ -24,6 +24,8 @@ static otBorderRoutingState state = OT_BORDER_ROUTING_STATE_UNINITIALIZED;
 static bool fail_down, fail_apply, invalidate_on_apply, defer_transmit;
 static struct nd_message *delayed_tx;
 static bool child, no_omr, auto_duplicate;
+static enum { ROUTER_OK, ROUTER_LOOKUP_FAILED, ROUTER_UNLINKED, ROUTER_NO_INBOUND, ROUTER_NO_OUTBOUND } router_status;
+static bool alternate_router;
 static bool foreign, fail_enable, fail_state, fail_callback, fail_inspect, fail_address;
 static bool fail_register, fail_manual_add, disconnect_on_read;
 static unsigned manual_adds, manual_removes;
@@ -217,8 +219,23 @@ otError otDatasetGetActiveTlvs(otInstance *ot, otOperationalDatasetTlvs *out)
 }
 otError otThreadGetNextNeighborInfo(otInstance *ot, otNeighborInfoIterator *it, otNeighborInfo *info)
 {
-    if (!neighbor || (*it)++) return OT_ERROR_NOT_FOUND;
-    *info = (otNeighborInfo){ .mIsChild = child, .mRloc16 = child ? 1 : 1024 };
+    if (!neighbor || *it > (alternate_router ? 1 : 0)) return OT_ERROR_NOT_FOUND;
+    if ((*it)++ == 0)
+        *info = (otNeighborInfo){ .mIsChild = child, .mRloc16 = child ? 1 : 1024 };
+    else
+        *info = (otNeighborInfo){ .mRloc16 = 2048 };
+    return OT_ERROR_NONE;
+}
+otError otThreadGetRouterInfo(otInstance *ot, uint16_t rloc, otRouterInfo *info)
+{
+    assert(locked && ot && (rloc == 1024 || (alternate_router && rloc == 2048)));
+    if (rloc == 1024 && router_status == ROUTER_LOOKUP_FAILED) return OT_ERROR_NOT_FOUND;
+    *info = (otRouterInfo){
+        .mRloc16 = rloc,
+        .mLinkEstablished = rloc == 2048 || router_status != ROUTER_UNLINKED,
+        .mLinkQualityIn = rloc == 1024 && router_status == ROUTER_NO_INBOUND ? 0 : 3,
+        .mLinkQualityOut = rloc == 1024 && router_status == ROUTER_NO_OUTBOUND ? 0 : 1,
+    };
     return OT_ERROR_NONE;
 }
 otError otThreadGetNextCacheEntry(otInstance *ot, otCacheEntryInfo *entry, otCacheEntryIterator *it)
@@ -1215,6 +1232,47 @@ static void auto_tests(void)
     assert(infra_publish(NULL) == OT_ERROR_INVALID_STATE && !atomic_load(&published));
 }
 
+static void router_link_tests(void)
+{
+    role = OT_DEVICE_ROLE_ROUTER;
+    neighbor = true;
+    assert(infra_start(start) == OT_ERROR_NONE);
+    router_status = ROUTER_LOOKUP_FAILED;
+    step(35000);
+    assert(!partition.tracking);
+    router_status = ROUTER_UNLINKED;
+    step(38000);
+    assert(!partition.tracking);
+    router_status = ROUTER_NO_INBOUND;
+    step(39500);
+    assert(!partition.tracking);
+    router_status = ROUTER_NO_OUTBOUND;
+    step(41000);
+    assert(!partition.tracking && !lab_auto_ready());
+
+    // An unusable first entry must not hide a healthy second router.
+    alternate_router = true;
+    step(42000);
+    router_status = ROUTER_LOOKUP_FAILED;
+    step(45000);
+    assert(partition.qualified_router && lab_auto_ready());
+    alternate_router = false;
+    router_status = ROUTER_NO_OUTBOUND;
+    step(45500);
+    step(46999);
+    assert(lab_auto_ready());
+    step(47000);
+    assert(!lab_auto_ready() && state == OT_BORDER_ROUTING_STATE_DISABLED);
+    router_status = ROUTER_OK;
+    step(47500);
+    step(50499);
+    assert(!lab_auto_ready());
+    step(50500);
+    assert(partition.qualified_router && lab_auto_ready());
+    infra_stop();
+    puts("PASS  unusable router links, alternate neighbor, loss debounce and stable recovery");
+}
+
 // Advance the worker's deterministic clock over seven days, straddling
 // UINT32_MAX milliseconds. No wall-clock waits, devices or radio traffic.
 static void recovery_cycles(void)
@@ -1426,6 +1484,7 @@ int main(void)
     infra_bind(&net);
     manual_tests();
     auto_tests();
+    router_link_tests();
     recovery_cycles();
     puts("PASS infrastructure and storage");
 }

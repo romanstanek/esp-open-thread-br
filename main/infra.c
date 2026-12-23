@@ -308,11 +308,20 @@ static bool neighbor_ready(otInstance *ot, bool snapshot, int64_t now)
     otNeighborInfo info;
     if (snapshot) memset(retained_children, 0, sizeof(retained_children));
     while (otThreadGetNextNeighborInfo(ot, &it, &info) == OT_ERROR_NONE) {
+        if (!info.mIsChild) {
+            // OpenThread can retain a router and reset its age after repeated
+            // missing ACKs. OpenThread prices the link using the lower
+            // of its two qualities. Zero in either direction is unusable.
+            otRouterInfo router;
+            if (!snapshot && otThreadGetRouterInfo(ot, info.mRloc16, &router) == OT_ERROR_NONE &&
+                router.mLinkEstablished && router.mLinkQualityIn && router.mLinkQualityOut) return true;
+            continue;
+        }
         unsigned child = info.mRloc16 & 0x3ff;
         uint32_t bit = UINT32_C(1) << (child % 32);
         if (snapshot) {
-            if (info.mIsChild) retained_children[child / 32] |= bit;
-        } else if (!partition.election_until_ms || !info.mIsChild ||
+            retained_children[child / 32] |= bit;
+        } else if (!partition.election_until_ms ||
                    !(retained_children[child / 32] & bit) ||
                    now >= partition.election_until_ms - LAB_ELECTION_MS + 1500) {
             return true;
