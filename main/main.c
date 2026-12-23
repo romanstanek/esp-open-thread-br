@@ -83,10 +83,18 @@
 
 static _Atomic(enum lab_usb_stage) usb_stage = LAB_USB_WAIT_CDC;
 static uint64_t usb_boot_id;
+static bool usb_startup_query; // Spinel owner only
 
 static esp_err_t lab_usb_tx(const void *buf, size_t length)
 {
-    return lab_usb_tx_guard(buf, length, atomic_load(&usb_quarantined));
+    return lab_usb_tx_guard(buf, length, atomic_load(&usb_quarantined),
+                            atomic_load(&usb_stage) == LAB_USB_WAIT_OT ? &usb_startup_query : NULL);
+}
+
+static esp_err_t lab_usb_receive(void *buf, size_t length, size_t *received)
+{
+    esp_err_t err = lab_usb_rx(buf, length, received);
+    return lab_usb_rx_result(err, atomic_load(&usb_stage) == LAB_USB_WAIT_OT && usb_startup_query);
 }
 
 static void usb_update(esp_openthread_mainloop_context_t *loop)
@@ -512,7 +520,7 @@ void app_main(void)
                 .radio_transport_config = {
 #ifdef LAB_USB_RECOVERY
                     .transport_tx = lab_usb_tx,
-                    .transport_rx = lab_usb_rx,
+                    .transport_rx = lab_usb_receive,
 #else
                     .transport_tx = usb_rcp_transport_tx,
                     .transport_rx = usb_rcp_transport_rx,
@@ -549,6 +557,7 @@ void app_main(void)
 #ifdef LAB_USB_RECOVERY
     atomic_store(&usb_stage, LAB_USB_WAIT_OT);
     esp_openthread_register_rcp_failure_handler(lab_usb_on_failure);
+    esp_openthread_set_compatibility_error_callback(lab_usb_incompatible);
     esp_openthread_set_coprocessor_reset_failure_callback(lab_usb_reset_failed);
 #endif
 #endif

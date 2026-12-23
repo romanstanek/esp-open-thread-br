@@ -15,7 +15,7 @@ void reopen(void) { lab_usb_recover(); }
 esp_err_t guarded_write(const void *buf, size_t length, bool quarantine, bool expect_halt)
 {
     // Keep longjmp strictly inside this C call, never across SDK C++ frames.
-    if (!setjmp(parked)) return lab_usb_tx_guard(buf, length, quarantine);
+    if (!setjmp(parked)) return lab_usb_tx_guard(buf, length, quarantine, NULL);
     usb_rcp_stats_t stats;
     usb_rcp_get_stats(&stats);
     assert(expect_halt && quarantine && stats.halted && stats.fault && !stats.ready);

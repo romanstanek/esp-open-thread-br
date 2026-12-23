@@ -98,6 +98,16 @@ Two checks keep forwarding closed after reopening.
    invalidates its result. A successful response on the same attempt
    releases the USB guard. Normal routing qualification still applies.
 
+During initialization an unplug can interrupt a property write or
+the wait for its reply. Both recovery profiles park the Spinel owner
+on an explicit transport failure during those queries. They also park
+when RadioSpinel calls the SDK compatibility handler. This keeps the
+existing restart deadline and OTA validation guard in control. An
+empty nonblocking read is normal. If CDC stays open and the radio
+never answers a property query, the pinned driver's internal timeout
+can still exit fatally. Its early protocol-version check also bypasses
+the compatibility handler.
+
 A second disconnect can interrupt a Spinel property write while the
 radio is still quarantined. The recovery transport parks the owner
 on such a write failure before the SDK can take its fatal exit.
@@ -192,6 +202,8 @@ the same per-boot diagnostic ID, partition, routes and startup settings.
 It checks a single disconnect, recovery episode, reopen and successful
 Spinel confirmation, followed by exactly two forwarded echo pairs.
 A reconnect may change the router ID or role before the ready snapshot.
+From ready through the final snapshot, role and partition counters
+must stay stable. Both wired replies must fit the observed uptime window.
 The report separates native Spinel counters from USB events. Its time
 window spans the first two samples and includes any polling delay.
 Review the original records for event order and outage duration. A boot
@@ -237,6 +249,12 @@ second unplug at the PHY enable command during restoration. It checks
 the original fatal exit in a separate process, the guarded halt, a
 normal recovery and reset fallback. The simulated CDC host handles
 transmit and a scripted RCP supplies replies.
+
+Two startup controls unplug CDC just before or just after writing
+the first protocol query. Each unguarded process exits inside driver
+initialization. Each guarded process records one disconnect and parks.
+A third test keeps CDC connected but withholds the response, reproducing
+the remaining fatal timeout. These are simulated transport tests.
 
 The dispatch test links the SDK's custom Spinel interface, OpenThread's
 driver and HDLC codec to the same simulated USB host. With no failure

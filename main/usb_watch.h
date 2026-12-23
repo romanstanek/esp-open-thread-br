@@ -48,6 +48,14 @@ static void lab_usb_on_failure(void)
     usb_deadline = esp_timer_get_time() + 2000000;
 }
 
+// The IDF compatibility trampoline requires a registered callback.
+// Returning would let RadioSpinel exit immediately, bypassing supervision.
+static void lab_usb_incompatible(void)
+{
+    lab_usb_lost();
+    usb_rcp_halt("Incompatible Spinel radio", ESP_FAIL);
+}
+
 static void lab_usb_reset_failed(void)
 {
     // Returning leads directly to SpinelDriver's fatal exit. Park instead

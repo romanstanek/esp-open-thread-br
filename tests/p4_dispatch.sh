@@ -38,6 +38,20 @@ c++ -std=c++17 -Wall -Wextra -Werror "${flags[@]}" -include tests/p4_dispatch/st
 "$tmp/dispatch" notice
 "$tmp/dispatch" fresh
 "$tmp/dispatch" tx-failure
+for phase in tx rx; do
+    status=0
+    output=$("$tmp/dispatch" "startup-$phase-control" 2>&1) || status=$?
+    [[ $status == 1 && "$output" == *"Init() at spinel_driver.cpp:"* ]] || {
+        echo "Unexpected unguarded startup result: $status $output" >&2
+        exit 1
+    }
+    "$tmp/dispatch" "startup-$phase"
+done
+# A responsive CDC endpoint with a silent RCP still times out inside the driver.
+status=0
+output=$("$tmp/dispatch" startup-silent 2>&1) || status=$?
+[[ $status == 1 && "$output" == *"Init() at spinel_driver.cpp:"* ]]
+echo "PASS  silent property timeout reproduces SDK fatal exit with CDC still open"
 status=0
 result=$("$tmp/dispatch" silent) || status=$?
 [[ $status == 1 && "$result" == "reopened but no fresh reset notification" ]]

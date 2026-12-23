@@ -9,6 +9,7 @@ static esp_err_t dispatch_cdc_tx(cdc_acm_dev_hdl_t, const void *, size_t, unsign
 #undef esp_openthread_transport_notify_host_rx
 #undef main
 #pragma GCC diagnostic pop
+#include "usb_recovery.h"
 
 // Intercept only the first CDC write after reopening. Later writes carry
 // startup queries handled by the ordinary Spinel transport callback.
@@ -94,3 +95,34 @@ void dispatch_disconnect(void)
     assert(used);
     disconnect();
 }
+
+// Keep the simulated halt jump on the C side of the callbacks.
+static bool startup_query;
+
+static void check_startup_halt(bool rx)
+{
+    usb_rcp_stats_t stats;
+    usb_rcp_get_stats(&stats);
+    assert(startup_query && stats.halted && !stats.ready && stats.fault && !restarts);
+    assert(stats.disconnects == 1 && !stats.recoveries);
+    assert(!strcmp(stats.halt_reason.reason, rx ? "Spinel startup RX failed" : "Spinel startup TX failed"));
+    puts(rx ? "PASS  startup disconnect awaiting Spinel property reply parks under supervision"
+            : "PASS  startup disconnect writing Spinel property query parks under supervision");
+    exit(0);
+}
+
+esp_err_t dispatch_startup_tx(const void *buf, size_t length)
+{
+    if (!setjmp(parked)) return lab_usb_tx_guard(buf, length, false, &startup_query);
+    check_startup_halt(false);
+    abort();
+}
+
+esp_err_t dispatch_startup_result(esp_err_t err)
+{
+    if (!setjmp(parked)) return lab_usb_rx_result(err, startup_query);
+    check_startup_halt(true);
+    abort();
+}
+
+void dispatch_startup_fault(void) { disconnect(); }

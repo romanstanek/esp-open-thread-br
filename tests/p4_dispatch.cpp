@@ -17,12 +17,21 @@ extern "C" uint64_t otPlatTimeGet(void)
 }
 extern "C" otLogLevel otLoggingGetLevel(void) { return OT_LOG_LEVEL_NONE; }
 extern "C" void otLogPlatArgs(otLogLevel, const char *, const char *, va_list) {}
-extern "C" void otLogCritPlat(const char *, ...) {}
+extern "C" void otLogCritPlat(const char *format, ...)
+{
+    va_list args;
+    va_start(args, format);
+    vfprintf(stderr, format, args);
+    va_end(args);
+}
 extern "C" const char *otThreadErrorToString(otError) { return "test"; }
 extern "C" void dispatch_input(const uint8_t *, size_t);
 extern "C" void dispatch_disconnect(void);
 extern "C" void dispatch_expect_reset(void (*)(const void *, size_t, esp_err_t));
 extern "C" void dispatch_tx_failure(void (*reset)());
+extern "C" esp_err_t dispatch_startup_tx(const void *, size_t);
+extern "C" esp_err_t dispatch_startup_result(esp_err_t);
+extern "C" void dispatch_startup_fault(void);
 int wake_writer = -1;
 static unsigned queries, resets;
 static bool respond;
@@ -123,7 +132,7 @@ static void check_reset(const void *frame, size_t size, esp_err_t result)
 // Simulate an RCP that responds to the three startup queries in order.
 static esp_err_t transmit(const void *frame, size_t size)
 {
-    auto result = usb_rcp_transport_tx(frame, size);
+    auto result = dispatch_startup_tx(frame, size);
     if (result != ESP_OK) {
         // The initial software reset must fail on the disconnected endpoint.
         assert(!queries);
@@ -154,11 +163,53 @@ static void failed(void *)
     puts("reopened but no fresh reset notification");
 }
 
+static bool lose_write, unguarded, silent_query;
+
+static esp_err_t startup_write(const void *frame, size_t size)
+{
+    if (!resets) {
+        hdlc({SPINEL_HEADER_FLAG, SPINEL_CMD_RESET, SPINEL_RESET_STACK}, frame, size);
+        assert(dispatch_startup_tx(frame, size) == ESP_OK);
+        ++resets;
+        reset_notice();
+        return ESP_OK;
+    }
+    assert(resets == 1 && !queries++);
+    hdlc({SPINEL_HEADER_FLAG | 1, SPINEL_CMD_PROP_VALUE_GET, SPINEL_PROP_PROTOCOL_VERSION}, frame, size);
+    if (lose_write) dispatch_startup_fault();
+    esp_err_t result = unguarded ? usb_rcp_transport_tx(frame, size) : dispatch_startup_tx(frame, size);
+    if (silent_query) return result;
+    if (!lose_write) {
+        assert(result == ESP_OK);
+        dispatch_startup_fault();
+        uint64_t one = 1;
+        assert(write(wake_writer, &one, sizeof(one)) == sizeof(one));
+    }
+    return result;
+}
+
+static esp_err_t startup_read(void *buf, size_t length, size_t *received)
+{
+    auto err = lab_usb_rx(buf, length, received);
+    return unguarded ? err : dispatch_startup_result(err);
+}
+
 int main(int argc, char **argv)
 {
     static esp::radio_spinel::CustomSpinelInterface radio;
+    if (argc == 2 && !strncmp(argv[1], "startup-", 8)) {
+        lose_write = !strncmp(argv[1]+8, "tx", 2);
+        silent_query = !strcmp(argv[1], "startup-silent");
+        unguarded = strstr(argv[1], "-control") != nullptr;
+        assert(usb_rcp_start() == ESP_OK && usb_rcp_wait_ready() == ESP_OK);
+        assert(radio.Enable({startup_write, startup_read, CONFIG_P4_ZBT2_BAUDRATE}) == ESP_OK);
+        ot::Spinel::SpinelDriver driver;
+        const spinel_iid_t iid = 0;
+        driver.Init(radio, true, &iid, 1);
+        abort();
+    }
     const esp_openthread_transport_config_t transport = {
-        argc == 1 ? usb_rcp_transport_tx : transmit, lab_usb_rx, CONFIG_P4_ZBT2_BAUDRATE
+        argc == 1 ? usb_rcp_transport_tx : transmit, argc == 1 ? lab_usb_rx : startup_read, CONFIG_P4_ZBT2_BAUDRATE
     };
     assert(radio.Enable(transport) == ESP_OK);
     if (argc == 2) {

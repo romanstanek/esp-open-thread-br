@@ -144,6 +144,35 @@ static void initial_watch(bool fatal)
     assert(restarts == 1 && !probes && !lock_attempts);
 }
 
+static void incompatible_radio(void)
+{
+    // CDC is healthy. RadioSpinel rejects the reported radio capabilities
+    // during Init and the callback runs before the first owner tick.
+    assert(usb_rcp_start() == ESP_OK && usb_rcp_wait_ready() == ESP_OK);
+    assert(lab_usb_available());
+    if (!setjmp(parked)) {
+        lab_usb_incompatible();
+        assert(false);
+    }
+    assert(s_stats.halted && !strcmp(s_stats.halt_reason.reason, "Incompatible Spinel radio"));
+    assert(lost == 1 && usb_quarantined && !lab_usb_available() && !s_stats.recoveries);
+    clock_us = 1800000000;
+    lab_usb_supervisor_step(LAB_USB_WAIT_OT);
+#ifdef LAB_OTA
+    assert(usb_trial_interrupted && !lab_usb_trial_ready());
+    assert(!s_stats.restart_due_uptime_ms && !restarts);
+    validated = true;
+    lab_usb_supervisor_step(LAB_USB_WAIT_OT);
+#endif
+    assert(s_stats.restart_due_uptime_ms == 2700000 && !restarts);
+    clock_us = 2700000000LL;
+    if (!setjmp(rebooted)) {
+        lab_usb_supervisor_step(LAB_USB_WAIT_OT);
+        assert(false);
+    }
+    assert(restarts == 1 && !probes && !lock_attempts);
+}
+
 static void gated_watch(void)
 {
     assert(usb_rcp_start() == ESP_OK && usb_rcp_wait_ready() == ESP_OK);
@@ -383,6 +412,7 @@ int main(int argc, char **argv)
     if (argc == 2) {
         if (!strcmp(argv[1], "delayed") || !strcmp(argv[1], "halted"))
             initial_watch(!strcmp(argv[1], "halted"));
+        else if (!strcmp(argv[1], "incompatible")) incompatible_radio();
         else if (!strcmp(argv[1], "gate")) gated_watch();
         else if (!strncmp(argv[1], "mixed-", 6)) mixed_watch(argv[1]);
         else if (!strcmp(argv[1], "radio")) radio_fault();
