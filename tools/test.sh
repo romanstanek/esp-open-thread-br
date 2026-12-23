@@ -4,6 +4,7 @@ IDF_PATH=$(CDPATH= cd -- "${IDF_PATH:?Source ESP-IDF first}" && pwd -P)
 export IDF_PATH
 cd "$(dirname "$0")/.."
 mkdir -p build-host
+python3 tests/locked_idf.py
 ot="$IDF_PATH/components/openthread/openthread"
 cc -I "$ot/include" -std=c11 -Wall -Wextra -Werror -I main main/policy.c tests/policy.c -o build-host/test-policy
 build-host/test-policy

@@ -48,5 +48,5 @@ if [[ -f "$build/sdkconfig" ]] && ! awk '
     echo "Settings changed. Move $build/sdkconfig aside and rebuild." >&2
     exit 1
 fi
-idf.py -B "$build" -DLAB_BOARD="$board" -DLAB_FAST_NUD="$fast_nud" -DLAB_OTA="$ota" -DLAB_SRP="$srp" -DLAB_SRP_MDNS="$mdns" -DLAB_BBR="$bbr" -DLAB_BTMF="$btmf" -DSDKCONFIG="$PWD/$build/sdkconfig" build
+python3 tools/locked_idf.py -B "$build" -DLAB_BOARD="$board" -DLAB_FAST_NUD="$fast_nud" -DLAB_OTA="$ota" -DLAB_SRP="$srp" -DLAB_SRP_MDNS="$mdns" -DLAB_BBR="$bbr" -DLAB_BTMF="$btmf" -DSDKCONFIG="$PWD/$build/sdkconfig" build
 python3 tools/verify.py "$build"

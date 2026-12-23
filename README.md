@@ -694,6 +694,11 @@ tools/build.sh waveshare
 tools/build.sh c3
 ```
 
+The UART builds share `managed_components`. Concurrent invocations of
+`tools/build.sh` queue at the IDF step so switching Ethernet drivers
+cannot remove sources from another build. Direct `idf.py` invocations
+bypass the lock. P4 has a separate project tree.
+
 An IDF submodule warning is expected for the deliberate OpenThread override.
 The prepared lab SDK also has edits to `srcs_radio.cmake` and
 `src/ncp/esp_openthread_ncp.cpp` under `components/openthread`. Omit both

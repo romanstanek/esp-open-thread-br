@@ -1,4 +1,5 @@
 /build*/
+/build-idf.lock
 /managed_components/
 /sdkconfig
 /sdkconfig.old
