@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync,
+import { spawnSync } from "node:child_process";
+import { existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync,
     symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -58,6 +59,81 @@ test("promotion keeps a separate original and updates both group receipts", t =>
     for (const file of ["binding.json", "group-started.json", "group-ready.json"])
         assert.equal(read(path(file)).binding, bindingOf(next));
     assert.ok(!existsSync(path("network-next.json")) && !existsSync(candidate.path));
+});
+
+test("interruption after every promotion rename quarantines the workspace and preserves originals", t => {
+    const moduleUrl = JSON.stringify(new URL("./bench-store.mjs", import.meta.url).href);
+    const child = (root, script, ...args) => {
+        const result = spawnSync(process.execPath, ["--input-type=module", "-e", script, ...args],
+            { cwd: root, timeout: 10000 });
+        assert.ifError(result.error);
+        assert.ok(!result.stdout.length && !result.stderr.length, "workspace process emitted unexpected output");
+        return result.status;
+    };
+    // Fault only the child, after preflight, using the real filesystem for
+    // every rename. Normal exit releases the transient workspace lock so a
+    // fresh process must observe the pending marker itself, even when empty.
+    const interrupt = `
+        import fs from "node:fs";
+        import { syncBuiltinESMExports } from "node:module";
+        import { lockWorkspace, stageRenumber } from ${moduleUrl};
+        const root = process.cwd();
+        const verify = lockWorkspace(root);
+        const read = file => JSON.parse(fs.readFileSync(file, "utf8"));
+        const trial = stageRenumber(root, read("network.json"), read("network-next.json"), read("binding.json"));
+        fs.writeFileSync(trial.path + "/openbr-controller/state", JSON.stringify("verified"));
+        const move = fs.renameSync;
+        let remaining = Number(process.argv[1]);
+        fs.renameSync = (...args) => {
+            move(...args);
+            if (--remaining === 0) process.exit(73);
+        };
+        syncBuiltinESMExports();
+        verify();
+        trial.promote();
+    `;
+    const restart = `
+        import { lockWorkspace, privateStore } from ${moduleUrl};
+        privateStore(process.cwd());
+        try { lockWorkspace(process.cwd()); }
+        catch (error) { if (error.message === "Invalid controller workspace") process.exit(74); throw error; }
+    `;
+    const files = ["openbr-controller/state", "network.json", "binding.json", "group-started.json",
+        "group-ready.json", "network-next.json"];
+    // Five archive/install pairs, followed by archiving the proposal.
+    for (let step = 1; step <= 11; ++step) {
+        const { root, path } = workspace(t);
+        put(path("group-started.json"), saved);
+        put(path("group-ready.json"), { ...saved, address: "group" });
+        const credentials = "openbr-controller/credentials";
+        put(path(credentials), "synthetic-credential-marker");
+        const originalBytes = readFileSync(path(credentials));
+        const originals = files.map(name => readFileSync(path(name)));
+        assert.equal(child(root, interrupt, String(step)), 73);
+        const archives = readdirSync(root).filter(name => name.startsWith(".renumber-previous-"));
+        assert.equal(archives.length, 1);
+        const archive = path(archives[0]), pending = path(".renumber-pending");
+        assert.ok(existsSync(pending) && !existsSync(path(".bench-running")));
+        if (step === 2) {
+            assert.equal(read(path("openbr-controller/state")), "verified");
+            assert.deepEqual(read(path("network.json")), old); // genuinely mixed
+        }
+        if (step === 11) assert.deepEqual(readdirSync(pending), []);
+        for (const dir of [root, pending, archive]) assert.equal(child(dir, restart), 74);
+        assert.ok(!existsSync(path(".bench-running")));
+        privateStore(root); // includes candidate, archive, receipts and both SDK copies
+        for (const dir of [archive, step === 1 ? pending : root]) {
+            const copy = join(dir, credentials);
+            const stat = lstatSync(copy);
+            assert.ok(stat.isFile() && stat.nlink === 1 && !(stat.mode & 0o077));
+            assert.ok(readFileSync(copy).equals(originalBytes), "credential copy changed");
+        }
+        for (const [i, name] of files.entries()) {
+            const original = step > 2 * i ?
+                join(archive, name === "network.json" ? "network-previous.json" : name) : path(name);
+            assert.ok(readFileSync(original).equals(originals[i]), "original file changed during interruption");
+        }
+    }
 });
 
 test("rejects a busy store, incomplete group or stale receipt before staging", t => {
