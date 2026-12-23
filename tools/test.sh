@@ -91,6 +91,7 @@ python3 tests/handoff.py
 python3 tests/peer_retries.py
 python3 tests/maintenance.py
 python3 tests/planned_handoff.py
+python3 tests/leader_trial.py
 python3 tests/handoff_matrix.py
 python3 tests/election_delta.py
 python3 tests/route_expiry.py

@@ -1,0 +1,88 @@
+"""Read an isolated replacement-leader echo trial on the Mac's Ethernet segment.
+
+Use a full classic pcap from an independent tap after checksum offload.
+Supply the host and Thread peer IPv6Address objects and MAC strings in
+(host, B, A) order. Only direct ICMPv6 echo is allowed between this pair,
+on one VLAN stack and using one identifier for at most 65536 requests.
+Unanswered requests and reordered replies are permitted. Exhaust the
+iterator before trusting results. Timing and phase checks belong to the
+caller. The observed MACs identify wired paths, not radio acknowledgments.
+"""
+from ipaddress import IPv6Address
+import struct
+
+from matter_ports import _mac
+from mdns_pcap import _frames, ipv6_vlan
+
+
+def packets(stream, host, peer, macs):
+    """Yield (timestamp_ns, 'request' or reply gateway 'B'/'A', id, seq, payload)."""
+    for address in (host, peer):
+        if not isinstance(address, IPv6Address) or address.scope_id is not None:
+            raise ValueError("expected unscoped IPv6 endpoints")
+        data = address.packed
+        if not any(data[8:]) or not (data[0] & 0xfe == 0xfc or data[0] & 0xe0 == 0x20):
+            raise ValueError("expected unicast IPv6 endpoints")
+    if host.packed[:8] == peer.packed[:8]:
+        raise ValueError("expected separate wired and Thread prefixes")
+    if not isinstance(macs, (tuple, list)) or len(macs) != 3:
+        raise ValueError("expected host and two gateway MAC addresses")
+    client, b, a = map(_mac, macs)
+    if len({client, b, a}) != 3:
+        raise ValueError("expected distinct MAC addresses")
+
+    vlan = identifier = next_seq = None
+    outstanding = {}
+    count = 0
+    for stamp, frame in _frames(stream):
+        tags = ipv6_vlan(frame)
+        if tags is None:
+            continue
+        ip = frame[14 + 4 * len(tags):]
+        if len(ip) < 40 or ip[0] >> 4 != 6:
+            raise ValueError("invalid IPv6 header")
+        src, dst = ip[8:24], ip[24:40]
+        if src == host.packed and dst == peer.packed:
+            kind = "request"
+            if frame[:6] != b or frame[6:12] != client:
+                raise ValueError("request did not use fixed ingress B")
+        elif src == peer.packed and dst == host.packed:
+            if frame[:6] != client or frame[6:12] not in (b, a):
+                raise ValueError("unexpected reply Ethernet path")
+            kind = "B" if frame[6:12] == b else "A"
+        else:
+            continue
+        if vlan is not None and tags != vlan:
+            raise ValueError("mixed VLAN stacks in echo traffic")
+        vlan = tags
+        length, protocol, hops = struct.unpack_from("!HBB", ip, 4)
+        if protocol != 58 or not 8 <= length <= 1240 or len(ip) != 40 + length:
+            raise ValueError("expected direct ICMPv6 echo within Thread MTU")
+        request = kind == "request"
+        if hops < (2 if request else 1):
+            raise ValueError("invalid echo hop limit")
+        icmp = ip[40:]
+        typ, code, _, echo_id, seq = struct.unpack_from("!BBHHH", icmp)
+        if typ != (128 if request else 129) or code:
+            raise ValueError("unexpected ICMPv6 type or code")
+        pseudo = src + dst + struct.pack("!II", length, protocol)
+        padded = icmp + (b"\0" if length % 2 else b"")
+        if sum(word for word, in struct.iter_unpack("!H", pseudo + padded)) % 65535:
+            raise ValueError("invalid ICMPv6 checksum")
+        if identifier is not None and identifier != echo_id:
+            raise ValueError("echo identifier changed")
+        identifier = echo_id
+        payload = icmp[8:]
+        if request:
+            if count >= 65536 or (next_seq is not None and seq != next_seq):
+                raise ValueError("missing or repeated echo request")
+            count += 1
+            next_seq = (seq + 1) % 65536
+            outstanding[seq] = (stamp, payload)
+        else:
+            original = outstanding.pop(seq, None)
+            if original is None or original[0] >= stamp or original[1] != payload:
+                raise ValueError("unmatched, duplicate or ambiguous echo reply")
+        yield stamp, kind, echo_id, seq, payload
+    if not count:
+        raise ValueError("no echo requests observed")
