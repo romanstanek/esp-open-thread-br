@@ -147,6 +147,10 @@ selected. These checks cannot make separate flash operations atomic.
 
 The timer callback relies on the fallback verified at startup.
 The application arms the timer before its first trial status message.
+The OTA profiles disable logging in the SDK's `esp_ota_ops.c` only
+within the app_update component. Otherwise its success message after
+invalidation could block the reset. The build verifier checks that
+object for the rollback entry point, restart and direct console imports.
 The callback requests restart without logging or reading flash, so
 a startup task holding the console lock cannot block it there. A trial
 can reset without printing a final diagnostic. Check the selected slot

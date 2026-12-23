@@ -235,21 +235,23 @@ def verify_split_browse(build, database, *, p4=False):
                 raise SystemExit(f"Missing or stale P4 split DNS-SD header {name}")
 
 
-def verify_watchdog_transport(build, nm):
-    # The rest of the image still uses ESP logging. Check the object
-    # implementing the watchdog, including its final call to esp_restart.
-    folder = build / "esp-idf/esp_thread_usb_rcp"
-    objects = list(folder.rglob("usb_rcp_transport.c.obj"))
+def verify_restart_object(build, nm, component, source, symbol):
+    # Check direct imports on the reset path. Other objects still log.
+    objects = list((build / "esp-idf" / component).rglob(source + ".obj"))
     if (len(objects) != 1 or objects[0].resolve() != build.resolve() / objects[0].relative_to(build)
             or not objects[0].is_file()):
-        raise SystemExit("Expected one USB watchdog transport object")
+        raise SystemExit(f"Expected one {source} object")
     symbols = subprocess.check_output([nm, objects[0]], text=True)
-    if not re.search(r"(?m)^\S+\s+T usb_rcp_supervise$", symbols):
-        raise SystemExit("Missing supervisor in USB watchdog transport object")
+    if not re.search(rf"(?m)^\S+\s+T {symbol}$", symbols):
+        raise SystemExit(f"Missing {symbol} in {source}")
     imports = set(re.findall(r"(?m)^\s*U (\S+)$", symbols))
     if "esp_restart" not in imports or any(name.startswith("esp_log") or
             name in ("printf", "vprintf", "puts", "fprintf", "fwrite") for name in imports):
-        raise SystemExit("USB watchdog requires restart without console logging")
+        raise SystemExit(f"{source} requires restart without console logging")
+
+
+def verify_watchdog_transport(build, nm):
+    verify_restart_object(build, nm, "esp_thread_usb_rcp", "usb_rcp_transport.c", "usb_rcp_supervise")
 
 
 def verify_usb_recovery(cache, names):
@@ -429,6 +431,9 @@ def verify(build, status_log=None, *, fleet_root=None):
     if "esp_openthread_border_router_init" in names:
         raise SystemExit("Unexpected ESP BR entry point")
     layout, usage = verify_layout(build, cache, flags, names)
+    if layout == "ota":
+        verify_restart_object(build, cache["CMAKE_NM"], "app_update", "esp_ota_ops.c",
+                              "esp_ota_mark_app_invalid_rollback_and_reboot")
     if not p4 and layout == "ota":
         missing = {"trial_uart_restart_allowed", "trial_uart_fault"} - names
         if missing:

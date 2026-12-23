@@ -170,3 +170,11 @@ if(LAB_USB_RECOVERY)
     idf_component_get_property(usb_transport esp_thread_usb_rcp COMPONENT_LIB)
     target_compile_definitions(${usb_transport} PRIVATE LOG_LOCAL_LEVEL=0)
 endif()
+
+if(LAB_OTA)
+    # IDF logs after invalidating the trial and before calling esp_restart.
+    # Keep that write out of the reset path even when stdout is locked.
+    idf_component_get_property(update_lib app_update COMPONENT_LIB)
+    set_property(SOURCE "$ENV{IDF_PATH}/components/app_update/esp_ota_ops.c"
+        TARGET_DIRECTORY ${update_lib} APPEND PROPERTY COMPILE_DEFINITIONS LOG_LOCAL_LEVEL=0)
+endif()

@@ -118,7 +118,7 @@ class VerifyBoardTests(unittest.TestCase):
         cls._tool_dir = tempfile.TemporaryDirectory()
         cls.fake_nm = Path(cls._tool_dir.name) / "fake-nm"
         cls.fake_nm.write_text(
-            '#!/bin/sh\n[ "$1" = "--defined-only" ] && [ "$2" = "--demangle" ] || exit 2\nexec cat "$3"\n'
+            '#!/bin/sh\n[ "$#" = 1 ] && exec cat "$1"\n[ "$1" = "--defined-only" ] && [ "$2" = "--demangle" ] || exit 2\nexec cat "$3"\n'
         )
         cls.fake_nm.chmod(stat.S_IRWXU)
         cls.c3_profile = (ROOT / "boards/c3.defaults").read_text()
@@ -235,6 +235,9 @@ class VerifyBoardTests(unittest.TestCase):
         if ota:
             (build / "ota_data_initial.bin").write_bytes(b"\xff" * 0x2000 if ota_data is None else ota_data)
             files["0xf000"] = "ota_data_initial.bin"
+            obj = build / "esp-idf/app_update/esp_ota_ops.c.obj"
+            obj.parent.mkdir(parents=True)
+            obj.write_text("00000000 T esp_ota_mark_app_invalid_rollback_and_reboot\n U esp_restart\n")
         options = ["--flash-mode", "dio", "--flash-freq", "80m", "--flash-size", flash_size]
         (build / "flasher_args.json").write_text(json.dumps({
             "flash_files": files, "write_flash_args": options, "extra_esptool_args": {"chip": target.strip('"')}
@@ -641,6 +644,14 @@ class VerifyBoardTests(unittest.TestCase):
                 self.assert_fail("Unexpected Backbone TMF", extra_symbols=(symbol,))
                 with self.assertRaisesRegex(SystemExit, "Missing Backbone TMF.*" + symbol):
                     verify_mod.verify_btmf(ROOT, "[]", set(BTMF) - {symbol}, "ON", "ON")
+
+    def test_rollback_console_dependency(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            build, root = self.build_fixture(tmp, ota=True)
+            obj = build / "esp-idf/app_update/esp_ota_ops.c.obj"
+            obj.write_text(obj.read_text() + " U esp_log\n")
+            with self.assertRaisesRegex(SystemExit, "esp_ota_ops.c requires restart"):
+                self._run(build, root)
 
     def test_watchdog_object(self):
         with tempfile.TemporaryDirectory() as tmp:
