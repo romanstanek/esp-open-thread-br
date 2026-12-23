@@ -2198,6 +2198,17 @@ lookup timeouts for rounds 79 and 80 against copies of the new probe
 history verified the diagnostic on both peer slots. The live collector
 observed no such timeout in those rounds.
 
+At 105 minutes the second run had 840 of 840 wired and 420 of 420
+mesh replies with no health flags. A separate 68-second passive
+[routing socket observation](FAILOVER-PLAN.md#gateway-path-evidence)
+on the wired Mac saw two cached host and three /64 lookup replies.
+All five matched the gateway in the adjacent table samples. A longer
+observer started at 04:51 PST, after the endurance run began. Its
+first 90 seconds showed six matching lookups. No physical route
+withdrawal was observed in either window. An injected deletion,
+lookup miss and re-add between identical table observations were
+distinguishable in offline replay. The earlier failure remains unexplained.
+
 Two independent tests explored how a wired route could disappear.
 
 - Across five sanitized host profiles, an empty neighbor table led to

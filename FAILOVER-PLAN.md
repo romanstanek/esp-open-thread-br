@@ -175,6 +175,37 @@ The table can change between samples. It cannot establish which cached
 host route the Mac selected, delivery to either peer or why a route
 disappeared. Keep raw lookups and tables private.
 
+On Darwin, after the indexed table has its first row, run a second
+passive observer to catch kernel events between snapshots. Use a new
+private destination for each run. The observer opens an IPv6 routing
+socket for receipt only. It issues no lookups or probes and saves only
+messages matching the selected Thread /64. Start it separately from
+the sampler and leave both running through the fault.
+
+```bash
+python3 tools/route_events.py private/routes.jsonl private/events.jsonl --seconds 172800
+python3 tools/route-expiry.py continuity private/routes.jsonl --events private/events.jsonl
+python3 tools/route-expiry.py failure private/routes.jsonl "$RUN" --events private/events.jsonl
+```
+
+Use the last command only after a failed lookup. It reports messages
+received within two seconds either side of detection. For host and
+lookup messages, `same_destination` compares the destination to the
+failed peer's earlier probes. A /64 reply cannot identify a particular
+peer. Gateway numbers share the table's labels. A successful GET with
+the expected scope, flags and gateway in both surrounding samples
+counts toward `gets_matching_both_samples`. GET reports a lookup,
+not a route change. Inspect the error number before interpreting
+add, delete or change messages.
+
+The observer writes a heartbeat every ten seconds. Replay checks
+sequence, wall and elapsed clocks, and rejects heartbeat gaps over
+15 seconds. `ended` indicates a recorded normal stop. An incomplete
+file covers only the recorded interval. Kernel buffers may lose
+notifications and default-route responses outside the prefix are
+filtered out. Receipt times cannot identify the requesting process,
+prove uninterrupted availability or establish advertised lifetimes.
+
 If the collector stopped and saved `failed-route.json`, cross-check the
 interruption against the complete timeline prefix and both ping6 streams.
 

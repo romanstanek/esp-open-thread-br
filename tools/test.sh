@@ -117,6 +117,7 @@ python3 tests/handoff_trial.py
 python3 tests/handoff_recovery.py
 python3 tests/election_delta.py
 python3 tests/route_expiry.py
+python3 tests/route_events.py
 python3 tests/route_failure.py
 python3 tests/route_expiry_packets.py
 python3 tests/expiry_replay.py

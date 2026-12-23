@@ -56,4 +56,4 @@ def failure(directory, prefix, interface):
                         "inconsistent wired endpoints")
         require(len(set(targets.values())) == 2 and not stream.read(1), "incomplete or extra probes")
     return dict(round=index, peer={"s": "s3", "w": "waveshare"}[row["peer"]],
-                outcome=outcome, prior_mesh_losses=sum(map(len, losses.values()))), stamp.isoformat()
+                outcome=outcome, prior_mesh_losses=sum(map(len, losses.values()))), stamp.isoformat(), targets[row["peer"]]

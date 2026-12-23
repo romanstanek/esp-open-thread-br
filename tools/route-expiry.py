@@ -446,6 +446,8 @@ def main():
     failed = commands.add_parser("failure", help="bracket an interrupted soak lookup")
     failed.add_argument("samples")
     failed.add_argument("directory")
+    for command in (review, failed):
+        command.add_argument("--events", help="private Darwin route event JSONL for the same OMR")
     analyze = commands.add_parser("report")
     analyze.add_argument("samples")
     analyze.add_argument("capture")
@@ -467,19 +469,24 @@ def main():
                     outputs.append((other, stack.enter_context(open(args.also[1], "x"))))
                 observe(args, outputs)
             return 0
-        if args.mode == "failure":
-            from pathlib import Path
-            from route_failure import failure
+        if args.mode in ("failure", "continuity"):
             with open(args.samples, encoding="utf-8") as rows:
                 samples = read_samples(rows)
-            prefix = validate_samples(samples, require_index=True)
-            event, at = failure(Path(args.directory), prefix, samples[0]["interface"])
-            review = continuity(samples, at)
-            print(json.dumps(dict(diagnostic_only=True, **event, bracket=review["bracket"])))
-            return 0
-        if args.mode == "continuity":
-            with open(args.samples, encoding="utf-8") as rows:
-                print(json.dumps(continuity(read_samples(rows), args.at)))
+            if args.mode == "failure":
+                from pathlib import Path
+                from route_failure import failure
+                prefix = validate_samples(samples, require_index=True)
+                event, at, peer = failure(Path(args.directory), prefix, samples[0]["interface"])
+                result = dict(diagnostic_only=True, **event, bracket=continuity(samples, at)["bracket"])
+            else:
+                at = args.at
+                peer = None
+                result = continuity(samples, at)
+            if args.events:
+                from route_events import summarize
+                with open(args.events, encoding="utf-8") as events:
+                    result["events"] = summarize(read_samples(events), samples, at, peer)
+            print(json.dumps(result))
             return 0
         if args.mode == "paired":
             with open(args.old, encoding="utf-8") as old, open(args.new, encoding="utf-8") as new:

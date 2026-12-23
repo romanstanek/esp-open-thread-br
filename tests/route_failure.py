@@ -29,13 +29,16 @@ lookup = event(35, index=1, peer="s", code=0, hop="-", stdout="PRIVATE", stderr=
 with tempfile.TemporaryDirectory() as temp:
     d = Path(temp)
 
-    def run(failed=lookup, log=prior, events=timeline, table=rows, expected=None):
+    def run(failed=lookup, log=prior, events=timeline, table=rows, expected=None, kernel=None):
         for name, records in (("timeline.jsonl", events), ("routes", table)):
             (d / name).write_text("".join(json.dumps(rec) + "\n" for rec in records))
         (d / "failed-route.json").write_text(failed if isinstance(failed, str) else json.dumps(failed))
         (d / "wired.txt").write_text(log)
-        result = subprocess.run([sys.executable, tool, "failure", d / "routes", d],
-                                text=True, capture_output=True)
+        args = [sys.executable, tool, "failure", d / "routes", d]
+        if kernel is not None:
+            (d / "events").write_text("".join(json.dumps(r) + "\n" for r in kernel))
+            args.extend(["--events", d / "events"])
+        result = subprocess.run(args, text=True, capture_output=True)
         assert not any(token in result.stdout + result.stderr for token in
                        ("PRIVATE", "fd22", "fe80", str(d), "Traceback"))
         if expected is None:
@@ -47,11 +50,26 @@ with tempfile.TemporaryDirectory() as temp:
         assert out["round"] == 1 and out["prior_mesh_losses"] == 1
         assert out["peer"] == ("s3" if log == prior else "waveshare")
         assert [row["gateways"] for row in out["bracket"]] == [[1], [], [2]]
+        if kernel is not None:
+            nearby = out["events"]["within_two_seconds"]
+            assert [r["same_destination"] for r in nearby] == [log == prior, log != prior]
+            assert [r["gateway"] for r in nearby] == [2, None]
 
     run(expected="unrecognized_path")
     run(dict(lookup, code=1), expected="command_failed")
     timeout = event(35, index=1, peer="w", timeout=True)
     run(timeout, partial, expected="timeout")
+    kernel = [dict(kind="start", prefix="fd22::/64", interface="en0", index=7),
+              dict(kind="get", target="host", destination="fd22::2", error=0, flags=7,
+                   gateway="fe80::2", interface_match=True),
+              dict(kind="miss", target="lookup", destination="fd22::3", error=3, flags=0,
+                   gateway=None, interface_match=False), dict(kind="end")]
+    for seq, (row, tick) in enumerate(zip(kernel, (0, 2, 3, 6))):
+        row.update(seq=seq, at=start.timestamp()+32+tick, elapsed=tick)
+    run(expected="unrecognized_path", kernel=kernel)
+    run(timeout, partial, expected="timeout", kernel=kernel)
+    run(kernel=kernel[:-1])
+    run(kernel=kernel[:1] + kernel[2:])
     run(timeout)
     run(log=partial)
     run(log=prior.replace("fd22::3", "fd22::2"))
