@@ -58,6 +58,11 @@ export async function groups({ ctl, left, right, until, sleep, traffic, listen, 
             },
         };
     }
+    let radio;
+    if (process.env.OPENBR_MLR) {
+        const { nexus } = await import("./nexus.mjs");
+        radio = await nexus(address);
+    }
     const primary = router(), secondary = router();
     let active = primary;
     const frames = [];
@@ -89,14 +94,23 @@ export async function groups({ ctl, left, right, until, sleep, traffic, listen, 
         const inactive = active === primary ? secondary : primary;
         assert.equal(await inactive.transact(now + " " + frame), "DROP");
         const result = await active.transact(now + " " + frame);
+        const mask = allowed ? devices.reduce((bits, device, i) =>
+            bits | (members.includes(device) ? 1 << i : 0), 0) : 0;
         if (allowed) {
             assert.ok(result === "PASS " + frame, "group datagram changed or rejected");
             // Duplicate ingress must be suppressed before delivery to either endpoint.
             assert.equal(await active.transact((now + 1) + " " + frame), "DROP");
-            for (const dest of destinations) {
-                dest.router({ ...packet, payload: Uint8Array.from(Buffer.from(result.split(" ")[5], "hex")) });
-            }
         } else assert.equal(result, "DROP");
+        // The denied datagram is a negative probe at the standby's own Ethernet input.
+        const input = allowed ? result.split(" ")[5] : Buffer.from(packet.payload).toString("hex");
+        const receipts = radio ? await radio.transmit(mask, input) : undefined;
+        for (const [i, device] of devices.entries()) {
+            const bytes = receipts ? receipts[i] : mask & (1 << i) ? input : "-";
+            if (bytes === "-") continue;
+            const dest = destinations.find(net => net.shouldReceive(device.ip));
+            assert.ok(dest);
+            dest.router({ ...packet, payload: Uint8Array.from(Buffer.from(bytes, "hex")) });
+        }
         await sleep(600);
         for (const [i, device] of devices.entries()) {
             const changed = allowed && members.includes(device);
@@ -130,8 +144,8 @@ export async function groups({ ctl, left, right, until, sleep, traffic, listen, 
         assert.deepEqual(result, { status: 0, groupId });
         await sleep(600);
         await toggle([right]);
-        console.log("Encrypted group Toggle reached only members. Duplicate and revoked traffic dropped. Both subscriptions survived.");
     } finally {
-        await Promise.all([primary.close(), secondary.close()]);
+        await Promise.all([primary.close(), secondary.close(), radio?.close()]);
     }
+    console.log("Encrypted group Toggle reached only members. Duplicate and revoked traffic dropped. Both subscriptions survived.");
 }

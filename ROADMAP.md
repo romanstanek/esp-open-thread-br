@@ -778,8 +778,17 @@ commissioned two virtual lights. Group Toggle reached only enrolled
 members across an explicit gateway change. The firmware rejected duplicate
 ingress and traffic during revocation. Both subscriptions survived.
 The multicast test stops at the Thread transmit queue and uses simulated
-listener registrations. Physical commissioning, sleepy operation and
-over-the-air group control remain open.
+listener registrations.
+
+A [Nexus extension](docs/application.md#encrypted-group-delivery-through-nexus)
+carried encrypted group commands through MPL to a simulated awake router
+and its sleepy child. All six trials delivered to both after the primary
+lost power and to the sleepy child alone after the original gateway
+returned and the awake member left. Four needed a new multicast grant
+before the last command. Separate synthetic packet trials required
+renewal in 1/200 at takeover and another 125/200 after restoration.
+Physical commissioning, sleepy operation and over-the-air group control
+remain open.
 
 In [controller restart trials](docs/application.md#controller-restart-and-port-changes)
 a new Matter.js controller loaded the retained fabric, recovered both
@@ -867,7 +876,7 @@ checks the timeline, raw echoes and counters alongside health. Synthetic
 fixtures cover both the 48-hour and seven-day durations.
 
 The physical 48-hour run started at 17:19 PST on December 22. Across
-the first 205 minutes all 1,640 wired and 820 mesh probes returned. P4
+the first 210 minutes all 1,680 wired and 840 mesh probes returned. P4
 counted all wired requests and MP10 counted all wired replies. No
 new denials or health issues appeared. Seven wired replies took at least
 a second. Five were final echoes without a timeout notice.
@@ -885,7 +894,7 @@ a second. Five were final echoes without a timeout notice.
 Each affected five-minute interval had 40 requests on P4 and 40 replies
 on MP10. The later mesh probes in those rounds took 33–46 ms. Separately,
 one P4-to-MP10 mesh probe took 1,010 ms in round 338. The 99th percentile
-in that direction was 45 ms across 410 rounds. The logs
+in that direction was 45 ms across 420 rounds. The logs
 show no routing change and do not locate the delay. This partial report
 cannot qualify the full run. The installed images predate the new
 [MAC diagnostics](docs/health.md), so these intervals lack MAC evidence.

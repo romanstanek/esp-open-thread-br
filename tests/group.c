@@ -23,7 +23,11 @@ static unsigned notifications;
 static unsigned primary = 1, seq, queued;
 #endif
 static uint8_t expected[56];
+#ifdef GROUP_NEXUS
+static uint8_t group[16] = {0xff, 0x35, 0, 64, 0xfd, 1, [14] = 0x12, 0x34};
+#else
 static const uint8_t group[16] = {0xff, 0x35, 0, 64, 0xfd, 1, [14] = 0x12, 0x34};
+#endif
 
 u32_t sys_now(void) { return now; }
 unsigned lwip_port_rand(void) { return 42; }
@@ -620,6 +624,56 @@ void mlr_restart(otInstance *instance)
     assert(lab_btmf_start(instance, &lan));
     pump();
 }
+
+void mlr_set_group(const uint8_t addr[16])
+{
+    assert(!netif_list && addr && addr[1] == 0x35);
+    assert(mcast_validate_group(addr, MCAST_SCOPE_SITE_LOCAL) == MCAST_OK);
+    memcpy(group, addr, sizeof(group));
+}
+
+void mlr_matter_start(otInstance *instance, const uint8_t host[16])
+{
+    // Automatic prefixes must be installed before the adapter takes ownership.
+    initialize();
+    mlr_auto_start(host);
+    mlr_restart(instance);
+}
+
+void mlr_matter_off(void)
+{
+    struct lab_group_request state = command(GROUP_OFF, 0);
+    assert(!state.active && !state.pending && !state.joined && !lab_group_token());
+}
+
+void mlr_matter_send(otInstance *instance, const uint8_t host[16], const uint8_t *data,
+                     unsigned len, bool allowed)
+{
+    assert(data && len && len <= MCAST_MAX_PACKET_LEN - 48);
+    unsigned udp = len + 8;
+    uint8_t b[MCAST_MAX_PACKET_LEN] = {0x60, [4] = udp >> 8, udp, 17, 64,
+                                       [40] = 0x15, 0xae, 0x15, 0xa4, udp >> 8, udp};
+    memcpy(b + 8, host, 16);
+    memcpy(b + 24, group, 16);
+    memcpy(b + 48, data, len);
+    uint16_t sum = mcast_ipv6_checksum(b + 8, b + 24, 17, b + 40, udp);
+    if (!sum) sum = 0xffff;
+    b[46] = sum >> 8;
+    b[47] = sum;
+
+    struct lab_group_request before = command(GROUP_STATUS, 0);
+    for (unsigned copy = 0; copy < 2; ++copy) {
+        struct pbuf *p = pbuf_alloc(PBUF_LINK, len + 48, PBUF_RAM);
+        assert(p && pbuf_take(p, b, len + 48) == ERR_OK);
+        assert(ip6_input(p, &lan) == ERR_OK);
+        lab_group_drain(instance, now);
+        struct lab_group_request after = command(GROUP_STATUS, 0);
+        assert(after.sent == before.sent + allowed && after.queued == before.queued + allowed);
+        assert(after.errors == before.errors && after.dropped == before.dropped);
+        if (allowed) assert(after.rejected == before.rejected + copy);
+    }
+}
+
 bool mlr_active(void) { return command(GROUP_STATUS, 0).active; }
 void mlr_arm(void) { assert(command(GROUP_ON, 5540).active); }
 bool mlr_ready(void) { return command(GROUP_STATUS, 0).joined; }

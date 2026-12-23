@@ -56,3 +56,7 @@ jobs:
         run: tools/test-matter.sh
         env:
           IDF_PATH: ${{ github.workspace }}/build-sdk
+      - name: Encrypted group delivery through Nexus during primary loss and restoration
+        run: tools/test-matter-nexus.sh
+        env:
+          IDF_PATH: ${{ github.workspace }}/build-sdk

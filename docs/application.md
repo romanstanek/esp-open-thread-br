@@ -326,6 +326,66 @@ the sleepy poll interval, duplicate counts, subscription reports and
 any explicit regrant. Revoke temporary group and unicast grants at the
 end. Keep fabric keys, setup codes and captures private.
 
+### Encrypted group delivery through Nexus
+
+After running `tools/test-return-path.sh` with and without `--radio-only`
+and `tools/test-matter.sh`, run `tools/test-matter-nexus.sh` in the same
+SDK environment. It rebuilds the bridges and the Nexus target for both
+configurations. It runs the five steps above with seeds 1, 3 and 56 on
+each build. Only the group payloads take this additional path.
+
+The [bridge](../tests/matter/nexus.mjs) sends each SDK datagram to a
+[single simulated Thread partition](../tests/matter_mlr.hpp). The
+harness mirrors SDK membership on a Thread router and a sleepy child
+whose only radio link is to that router. The child polls every five
+seconds. Its parent must hold the sleepy child's group address. Both
+UDP sockets stay open even when the corresponding light is outside
+the group. A command can reach a light only through bytes read from
+its own socket. The test checks the tuple, hop limit, exact payload,
+poll counter and absence of duplicate or nonmember deliveries over
+20 simulated seconds per step.
+
+The initial primary is a native Nexus backbone router. It receives the
+first two packets from a simulated wired node after the separate host
+policy checks. The Thread leader runs the OpenBR firmware adapter as
+secondary. Two seconds after arming standby, the harness cuts power
+to the original primary. The next packet is a negative probe into
+the secondary and must stay blocked. The test waits for promotion,
+fresh multicast registration and a usable grant. The replacement's
+lwIP input and actual Thread transmit queue now carry the fourth
+command. The test restores the original router from retained settings,
+checks its secondary role, unsubscribes the awake member and requires
+the final command to reach the sleepy child alone.
+
+If the five-minute standby permission has expired at either send, the
+test first verifies rejection, explicitly grants access and resubmits
+the packet. The two `rearmed` values in the log refer to the fourth
+and fifth commands. A grant is independent of the controller's fabric.
+
+In six encrypted trials, both lights received the fourth command without
+renewing the Nexus standby grant. Four trials needed a new grant before
+the final command. All six preserved the controller subscriptions.
+The separate host bridges still switch explicitly. Discovery and unicast
+reports stay on the original host harness. The Nexus clock advances
+independently of Matter.js time, so this cannot establish subscription
+survival through a real outage or physical sleepy-device operation.
+
+The separate [packet regression](../tests/matter_mlr.py) uses fixed
+64-byte synthetic payloads with seeds 1–100 per build. Its results
+describe simulated packet delivery, independently of Matter encryption.
+The takeover interval starts at power loss and ends when ready to test
+the next command, including a snapshot wait if permission has expired.
+Reboot time ends when the returning gateway regains router status.
+
+| Simulated observation | Radio only | TREL enabled |
+| --- | ---: | ---: |
+| Takeover time | 180.5–299.8 s | 183.5–291.5 s |
+| Reboot time | 19.2–138.3 s | 19.4–138.6 s |
+| Delivery to both after takeover | 0.7–4.8 s | 0.7–4.8 s |
+| Sleepy-only delivery after reboot | 0.1–4.9 s | 0.1–5.0 s |
+| New grant needed at takeover | 1/100 | 0/100 |
+| Additional grant needed after reboot | 63/100 | 62/100 |
+
 ## Manual reset and isolation
 
 The grant is held in RAM only and is never saved. It is tied to the current
