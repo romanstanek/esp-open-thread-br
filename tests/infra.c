@@ -1408,6 +1408,7 @@ static void auto_tests(void)
     child = true;
     infra_thread_changed(OT_CHANGED_THREAD_ROLE | OT_CHANGED_THREAD_PARTITION_ID |
                          OT_CHANGED_ACTIVE_DATASET, NULL);
+    assert(!partition.qualified_router && weight == 65 && lab_auto_ready());
     assert(rx->count == 1);
     assert(!neighbor_ready(NULL, false, 4569));
     assert(neighbor_ready(NULL, false, 4570));
@@ -2210,6 +2211,35 @@ static void session_race_tests(void)
     puts("PASS  stale manager sends wait for requalification and disconnect fences mid-callback RX");
 }
 
+static void partition_weight_test(void)
+{
+    role = OT_DEVICE_ROLE_ROUTER;
+    neighbor = true;
+    assert(infra_start(start) == OT_ERROR_NONE);
+    step(now + 1);
+    step(now + 3000);
+    for (unsigned i = 0; i < 2; i++) {
+        assert(partition.qualified_router && weight == 66 && lab_auto_ready());
+        if (i) weight = 68; // operator choice made since the previous worker sample
+        id++;
+        infra_thread_changed(OT_CHANGED_THREAD_PARTITION_ID, esp_openthread_get_instance());
+        // A subsequent election can sample the local weight before the
+        // next worker iteration. The old partition no longer qualifies.
+        assert(!lab_auto_ready() && !partition.qualified_router && weight == (i ? 68 : 65));
+        step(now + 1);
+        step(now + 2999);
+        assert(!lab_auto_ready() && weight == (i ? 68 : 65));
+        step(now + 1);
+        assert(lab_auto_ready() && partition.qualified_router && weight == (i ? 68 : 66));
+    }
+    emit_ra = true;
+    stop_result(RA_SENT, true);
+    emit_ra = false;
+    assert(weight == 68);
+    weight = 65;
+    puts("PASS  partition change immediately releases only the managed election weight");
+}
+
 static void neighbor_withdrawal_test(void)
 {
     otInstance *ot = esp_openthread_get_instance();
@@ -2448,6 +2478,7 @@ int main(void)
     dataset_tx_tests();
     session_race_tests();
     neighbor_withdrawal_test();
+    partition_weight_test();
     assert(linklocal_warnings == 8);
     puts("PASS infrastructure and storage");
 }

@@ -839,6 +839,10 @@ void infra_thread_changed(otChangedFlags flags, void *context)
     otDeviceRole role = otThreadGetDeviceRole(ot);
     enum lab_action action = lab_transition(flags, role, armed);
     if (armed && (flags & OT_CHANGED_THREAD_PARTITION_ID)) {
+        // The new partition has already sampled its weight. Release our
+        // preference before another election can run ahead of the worker.
+        // Keep the previous qualification for the takeover check below.
+        prefer_gateway(ot, false);
 #ifdef LAB_BTMF
         // A promotion can retain the installed routes during election.
         // Do not carry a backbone service across the partition boundary.
