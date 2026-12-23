@@ -10,6 +10,48 @@ from pair_preflight import capture
 from verify import read_flags, verify
 
 
+def check_p4_stage(root):
+    """Check the project copied by build-p4-usb.sh --btmf against this checkout."""
+    root = Path(root).resolve()
+    stage = root / "build-p4-btmf-project"
+    experiment = root / "experiments/p4-router"
+    for directory in (stage, stage / "main", stage / "boards", root / "main",
+                      root / "boards", root / "experiments", experiment):
+        if directory.is_symlink() or not directory.is_dir():
+            raise ValueError(f"missing or linked P4 directory {directory.name}")
+
+    sources = {name: root / name for name in ("CMakeLists.txt", "partitions.csv", "sdkconfig.defaults",
+               "main/CMakeLists.txt", "boards/split_browse.cmake", "boards/btmf.cmake", "boards/btmf_udp.cmake")}
+    sources.update({"main/idf_component.yml": experiment / "idf_component.yml",
+                    "boards/p4.defaults": experiment / "p4.defaults",
+                    "dependencies.esp32p4.lock": experiment / "dependencies.esp32p4.lock"})
+    for path in (root / "main").iterdir():
+        if not path.name.startswith(".") and path.suffix in (".c", ".cpp", ".h"):
+            sources[f"main/{path.name}"] = path
+    for subdir in ("main", "boards"):
+        expected = {name for name in sources if name.startswith(subdir + "/")}
+        actual = {f"{subdir}/{path.name}" for path in (stage / subdir).iterdir()}
+        if actual != expected:
+            raise ValueError(f"unexpected P4 staged {subdir} file set")
+    allowed = {name.split("/")[0] for name in sources} | {"managed_components"}
+    for path in stage.iterdir():
+        if (path.is_symlink() or path.name not in allowed or
+                (path.name == "managed_components" and not path.is_dir())):
+            raise ValueError("unexpected P4 project entry")
+
+    excluded = (b"CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG", b"CONFIG_OPENTHREAD_RADIO_SPINEL_UART",
+                b"CONFIG_OPENTHREAD_TASK_SIZE", b"CONFIG_ETH_USE_SPI_ETHERNET", b"CONFIG_ETHERNET_SPI_")
+    for name, source in sources.items():
+        target = stage / name
+        if any(path.is_symlink() or not path.is_file() for path in (source, target)):
+            raise ValueError(f"missing or linked P4 input {name}")
+        data = source.read_bytes()
+        if name == "sdkconfig.defaults":
+            data = b"".join(line for line in data.splitlines(keepends=True) if not line.startswith(excluded))
+        if target.read_bytes() != data:
+            raise ValueError(f"stale P4 input {name}")
+
+
 def verify_fleet(root, status_dir=None):
     identities = {}
     for board in PROFILES:

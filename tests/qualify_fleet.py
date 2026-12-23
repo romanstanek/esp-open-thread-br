@@ -1,0 +1,111 @@
+"""Exercise candidate retention, with no devices or project builds."""
+from contextlib import ExitStack
+from hashlib import sha256
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+import qualify_fleet as fleet
+
+
+class FleetQualification(unittest.TestCase):
+    def setUp(self):
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        self.root = Path(stack.enter_context(tempfile.TemporaryDirectory())).resolve()
+        self.directory = self.root / "build-fleet-qualification"
+        self.directory.mkdir()
+        self.idf = self.root / "sdk"
+        self.idf.mkdir()
+        self.initial = dict(checkout=dict(commit="a"*40, dirty=False), sdk={}, idf_patch_sha256="b"*64)
+        self.report = dict(scope=fleet.SCOPE, logs={}, builds=[], **self.initial)
+        self.identities = {}
+        for name in fleet.LOGS:
+            (self.directory / (name + ".log")).write_text(name)
+        for board in fleet.PROFILES:
+            build = self.root / fleet.build_directory(board, btmf=True)
+            project = self.root / "build-p4-btmf-project" if board == "p4" else self.root
+            project.mkdir(exist_ok=True)
+            for path in (*fleet.INPUTS, *fleet.FLASH, "open_br_ping.elf"):
+                file = build / path
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.write_bytes((board + path).encode())
+            self.identities[board] = fleet.digest(build / "open_br_ping.elf")
+            (build / "project_description.json").write_text(json.dumps(dict(
+                project_path=str(project), build_dir=str(build), config_file=str(build / "sdkconfig"),
+                idf_path=str(self.idf))))
+            lock = self.root / {"mp10": "dependencies.mp10.lock",
+                                "p4": "experiments/p4-router/dependencies.esp32p4.lock"}.get(board, "dependencies.lock")
+            lock.parent.mkdir(parents=True, exist_ok=True)
+            lock.write_bytes(b"lock")
+            log = self.directory / f"btmf-{board}.log"
+            with log.open("w") as out:
+                print(f"board={board} app_elf_sha256={self.identities[board]}", file=out)
+                for name in fleet.FLASH:
+                    data = (build / name).read_bytes()
+                    print(sha256(data).hexdigest(), len(data), name, file=out)
+            self.report["builds"].append(fleet.record(self.root, self.directory, self.idf, board))
+        self.report["logs"] = {path.name: fleet.digest(path) for path in self.directory.glob("*.log")}
+        stack.enter_context(patch.multiple(fleet, ROOT=self.root, EVIDENCE=self.directory))
+        stack.enter_context(patch.object(fleet, "environment", return_value=self.initial))
+        stack.enter_context(patch.object(fleet.btmf_fleet, "check_p4_stage"))
+        stack.enter_context(patch.object(fleet.subprocess, "run"))
+        stack.enter_context(patch.object(fleet.btmf_fleet, "verify_fleet", return_value=self.identities))
+        self.attachment = stack.enter_context(patch.object(fleet.btmf_fleet, "check_attachment"))
+
+    def replay(self, status=None):
+        fleet.recheck(self.idf, self.report, status)
+
+    def test_full_cohort(self):
+        self.replay()
+        self.attachment.assert_not_called()
+        self.replay(self.root / "status")
+        self.attachment.assert_called_once_with(self.root, self.root / "status", self.identities)
+        self.identities["mp10"] = self.identities["s3"]
+        with self.assertRaises(ValueError):
+            self.replay()
+
+    def test_artifact_changes(self):
+        self.replay()
+        for name in (*fleet.INPUTS, *fleet.FLASH, "open_br_ping.elf"):
+            path = self.root / "build-btmf-waveshare" / name
+            data = path.read_bytes()
+            path.write_bytes(data + b"x")
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                self.replay()
+            path.write_bytes(data)
+        (self.root / "dependencies.mp10.lock").write_bytes(b"changed")
+        with self.assertRaises(ValueError):
+            self.replay()
+
+    def test_stale_build(self):
+        with self.assertRaises(ValueError):
+            fleet.fresh(self.root)
+        path = self.root / "build-p4-btmf/project_description.json"
+        doc = json.loads(path.read_text())
+        doc["project_path"] = str(self.root)
+        path.write_text(json.dumps(doc))
+        with self.assertRaisesRegex(ValueError, "wrong project_path"):
+            self.replay()
+
+    def test_provenance(self):
+        self.report["checkout"] = dict(self.initial["checkout"], dirty=True)
+        with self.assertRaises(ValueError):
+            self.replay()
+        self.report.update(self.initial)
+        path = self.directory / "host.log"
+        path.write_text("different")
+        with self.assertRaises(ValueError):
+            self.replay()
+        path.rename(self.directory / "elsewhere")
+        path.symlink_to("elsewhere")
+        with self.assertRaisesRegex(ValueError, "linked"):
+            self.replay()
+
+
+if __name__ == "__main__":
+    unittest.main()

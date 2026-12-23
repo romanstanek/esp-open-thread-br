@@ -1,5 +1,7 @@
 """Offline checks for the four distinct Backbone TMF build profiles."""
 from pathlib import Path
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -21,6 +23,77 @@ LAB_SRP:BOOL=ON
 LAB_SRP_MDNS:BOOL=ON
 LAB_USB_RECOVERY:BOOL=OFF
 """
+
+
+class Stage(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        project = Path(__file__).resolve().parents[1]
+        self.stage = self.root / "build-p4-btmf-project"
+        for name in ("main", "boards", "experiments/p4-router"):
+            (self.root / name).mkdir(parents=True)
+        for name in ("main", "boards", "managed_components"):
+            (self.stage / name).mkdir(parents=True)
+        for pattern in ("CMakeLists.txt", "partitions.csv", "main/CMakeLists.txt",
+                        "main/*.c", "main/*.cpp", "main/*.h", "boards/split_browse.cmake",
+                        "boards/btmf.cmake", "boards/btmf_udp.cmake"):
+            for path in project.glob(pattern):
+                relative = path.relative_to(project)
+                shutil.copyfile(path, self.root / relative)
+                shutil.copyfile(path, self.stage / relative)
+        for name in ("main/idf_component.yml", "boards/p4.defaults", "dependencies.esp32p4.lock"):
+            source = Path("experiments/p4-router") / Path(name).name
+            shutil.copyfile(project / source, self.root / source)
+            shutil.copyfile(project / source, self.stage / name)
+        defaults = self.root / "sdkconfig.defaults"
+        shutil.copyfile(project / defaults.name, defaults)
+        with defaults.open("ab") as stream:
+            stream.write(b"\nCONFIG_OPENTHREAD_TASK_SIZE=123\n# CONFIG_ETHERNET_SPI_ preserved\n")
+        filtered = subprocess.check_output([
+            "grep", "-vE", "^CONFIG_(ESP_CONSOLE_USB_SERIAL_JTAG|OPENTHREAD_RADIO_SPINEL_UART|"
+            "OPENTHREAD_TASK_SIZE|ETH_USE_SPI_ETHERNET|ETHERNET_SPI_)", defaults])
+        (self.stage / defaults.name).write_bytes(filtered)
+
+    def test_exact_project_and_each_staged_input(self):
+        btmf_fleet.check_p4_stage(self.root)
+        for path in self.stage.rglob("*"):
+            if not path.is_file():
+                continue
+            data = path.read_bytes()
+            path.write_bytes(data + b"\n")
+            with self.subTest(file=path.name), self.assertRaises(ValueError):
+                btmf_fleet.check_p4_stage(self.root)
+            path.write_bytes(data)
+        shutil.copyfile(self.root / "sdkconfig.defaults", self.stage / "sdkconfig.defaults")
+        with self.assertRaises(ValueError):
+            btmf_fleet.check_p4_stage(self.root)
+
+    def test_missing_extra_and_linked_inputs(self):
+        for name in ("main/obsolete.h", "main/old.c", "boards/old.cmake", "sdkconfig"):
+            extra = self.stage / name
+            extra.touch()
+            with self.subTest(extra=name), self.assertRaises(ValueError):
+                btmf_fleet.check_p4_stage(self.root)
+            extra.unlink()
+        path = self.stage / "main/main.c"
+        path.unlink()
+        with self.assertRaises(ValueError):
+            btmf_fleet.check_p4_stage(self.root)
+        path.symlink_to(self.root / "main/main.c")
+        with self.assertRaises(ValueError):
+            btmf_fleet.check_p4_stage(self.root)
+        path.unlink()
+        shutil.copyfile(self.root / "main/main.c", path)
+        for path in (self.stage / "main", self.stage / "boards", self.stage):
+            moved = path.with_name("moved")
+            path.rename(moved)
+            path.symlink_to(moved)
+            with self.subTest(directory=path.name), self.assertRaises(ValueError):
+                btmf_fleet.check_p4_stage(self.root)
+            path.unlink()
+            moved.rename(path)
 
 
 class Fleet(unittest.TestCase):

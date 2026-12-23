@@ -942,6 +942,23 @@ off during baseline unicast failover and endurance measurements.
 
 ### Four-board Backbone TMF preflight
 
+For a single candidate, use a fresh checkout at the chosen commit.
+Activate the pinned SDK and run `python3 tools/qualify_fleet.py`.
+It runs the host tests, builds all four images and checks their logs
+and artifacts against one clean revision. It rejects pre-existing
+Backbone TMF output directories. Keep the checkout in place because
+the generated project metadata includes absolute paths. Preserve
+`build-fleet-qualification/report.json`, its adjacent logs, the four
+build directories and the staged P4 project. These files are local
+build evidence. They contain no measurements from running routers.
+
+Recheck in that checkout with `python3 tools/qualify_fleet.py --check`.
+After collecting the four sessions below, add
+`--status-dir private/btmf-preflight` to match them to the retained
+candidate. Keep raw logs private. Build and replay never access boards.
+
+For incremental development, use the standalone checks below.
+
 Build each UART profile with `tools/build.sh --btmf BOARD` for `s3`,
 `waveshare` and `mp10`, then run `tools/build-p4-usb.sh --btmf`. In the
 same SDK shell, run `python3 tools/btmf_fleet.py`. This checks the exact
