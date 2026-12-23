@@ -3,10 +3,47 @@
 #pragma GCC diagnostic ignored "-Wreturn-type"
 #define main transport_test_main
 #define esp_openthread_transport_notify_host_rx fake_transport_notify_host_rx
+#include "stubs.h"
+static esp_err_t dispatch_cdc_tx(cdc_acm_dev_hdl_t, const void *, size_t, unsigned);
 #include "transport.c"
 #undef esp_openthread_transport_notify_host_rx
 #undef main
 #pragma GCC diagnostic pop
+
+// Intercept only the first CDC write after reopening. Later writes carry
+// startup queries handled by the ordinary Spinel transport callback.
+static void (*on_reset)(const void *, size_t, esp_err_t);
+void dispatch_expect_reset(void (*check)(const void *, size_t, esp_err_t))
+{
+    assert(!on_reset);
+    on_reset = check;
+}
+
+static esp_err_t dispatch_cdc_tx(cdc_acm_dev_hdl_t dev, const void *data, size_t len, unsigned timeout)
+{
+    esp_err_t result = cdc_acm_host_data_tx_blocking(dev, data, len, timeout);
+    if (on_reset) {
+        assert(driver_open && !used && opens == 2 && closes == 1 && resets == 1);
+        on_reset(data, len, result);
+        on_reset = NULL;
+    }
+    return result;
+}
+
+void dispatch_tx_failure(void (*reset)(void))
+{
+    tx_error = ESP_ERR_TIMEOUT;
+    if (!setjmp(parked)) {
+        reset();
+        assert(false);
+    }
+    usb_rcp_stats_t stats;
+    usb_rcp_get_stats(&stats);
+    assert(!on_reset && !restarts && stats.halted && stats.fault && !stats.ready);
+    assert(stats.recoveries == 1 && stats.tx_failures == 1 && !stats.tx_bytes);
+    assert(!strcmp(stats.halt_reason.reason, "Spinel reset TX failed"));
+    puts("PASS  failed Spinel stack reset write parks the recovered CDC transport");
+}
 
 void dispatch_test(void (*reset)(void), void (*bind_handler)(void), void (*send_frame)(void))
 {
@@ -27,9 +64,11 @@ void dispatch_test(void (*reset)(void), void (*bind_handler)(void), void (*send_
     assert(stats.ready && !stats.fault && !stats.halted && stats.recoveries == 1);
     assert(stats.recovery_attempts == 3 && opens == 4 && closes == 1 && resets == 1);
     assert(driver_open && !used && !stats.rcp_restorations);
+    uint32_t reset_bytes = stats.tx_bytes;
+    assert(reset_bytes == 7);
     send_frame();
     usb_rcp_get_stats(&stats);
-    assert(stats.tx_bytes > 0 && !stats.tx_failures);
+    assert(stats.tx_bytes > reset_bytes && !stats.tx_failures);
     puts("PASS  registered ESP Spinel reset purges stale RX and reopens CDC on attempt three");
 
     disconnect();

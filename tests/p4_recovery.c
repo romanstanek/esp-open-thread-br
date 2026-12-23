@@ -7,6 +7,61 @@
 #undef main
 #pragma GCC diagnostic pop
 #include "usb_status.h"
+#include "usb_recovery.h"
+
+static bool busy, locked, disconnect_on_lock;
+static unsigned lost;
+static void infra_disconnect(void) { lost++; }
+static bool esp_openthread_lock_acquire(unsigned timeout)
+{
+    assert(!timeout && !locked);
+    if (busy) return false;
+    if (disconnect_on_lock) disconnect();
+    locked = true;
+    return true;
+}
+static void esp_openthread_lock_release(void)
+{
+    assert(locked);
+    locked = false;
+}
+#include "usb_watch.h"
+
+static void radio_fault(void)
+{
+    assert(usb_rcp_start() == ESP_OK && usb_rcp_wait_ready() == ESP_OK);
+    // Connecting the radio after a long boot wait must not immediately restart the host.
+    clock_us = 1800000000;
+    usb_rcp_supervise(lab_usb_health(false));
+    assert(s_stats.restart_due_uptime_ms == 2700000 && !restarts);
+    usb_rcp_supervise(lab_usb_health(true));
+    assert(!s_stats.restart_due_uptime_ms);
+    assert(lab_usb_health(true) == USB_RCP_HEALTHY && lab_usb_available());
+    disconnect();
+    assert(!lab_usb_available());
+    assert(lab_usb_health(true) == USB_RCP_UNHEALTHY && lost == 1);
+    lab_usb_on_failure();
+    busy = true;
+    assert(lost == 1 && usb_rcp_get_link_state().ready && !lab_usb_available());
+    assert(lab_usb_health(true) == USB_RCP_HEALTH_UNKNOWN && !lab_usb_available());
+    busy = false;
+    assert(lab_usb_health(true) == USB_RCP_HEALTHY && lab_usb_available() && !locked);
+    // A full recovery between supervisor ticks still requires requalification.
+    disconnect();
+    lab_usb_on_failure();
+    assert(lost == 2 && !lab_usb_available());
+    assert(lab_usb_health(true) == USB_RCP_HEALTHY && lab_usb_available());
+    disconnect_on_lock = true;
+    assert(lab_usb_health(true) == USB_RCP_UNHEALTHY && !locked && lost == 3);
+    lab_usb_on_failure();
+    if (!setjmp(parked)) {
+        lab_usb_reset_failed();
+        assert(false);
+    }
+    assert(s_stats.halted && !restarts && lost == 3 && !lab_usb_available());
+    assert(lab_usb_health(true) == USB_RCP_UNHEALTHY);
+    puts("PASS  USB fault quarantine survives quick reopen, busy owner and lost reset notification");
+}
 
 // A simulated restart exits via longjmp. Run each case in its own process
 // so no previous grace period or transport state can leak into the next.
@@ -59,7 +114,8 @@ static void watchdog(const char *scenario)
 int main(int argc, char **argv)
 {
     if (argc == 2) {
-        watchdog(argv[1]);
+        if (!strcmp(argv[1], "radio")) radio_fault();
+        else watchdog(argv[1]);
         return 0;
     }
     assert(argc == 1);

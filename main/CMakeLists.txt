@@ -5,6 +5,10 @@ if(LAB_FAST_NUD)
     target_compile_definitions(${COMPONENT_LIB} PRIVATE LAB_FAST_NUD=1)
 endif()
 
+if(LAB_USB_RECOVERY)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE LAB_USB_RECOVERY=1)
+endif()
+
 if(LAB_OTA)
     target_sources(${COMPONENT_LIB} PRIVATE "trial.c")
     target_compile_definitions(${COMPONENT_LIB} PRIVATE LAB_OTA=1)

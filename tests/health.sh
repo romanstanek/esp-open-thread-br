@@ -36,4 +36,9 @@ build "$tmp/test-health-p4" -DLAB_HEALTH_TEST_P4
 build "$tmp/test-health-p4-san" -DLAB_HEALTH_TEST_P4 "${san[@]}"
 "$tmp/test-health-p4-san"
 "$tmp/test-health-p4-san" --emit-soak > "$tmp/p4.log"
-python3 "$repo/tests/endurance.py" "$tmp/soak.log" "$tmp/p4.log"
+
+# The opt-in recovery image adds the independent USB supervisor.
+build "$tmp/test-health-recovery" -DLAB_HEALTH_TEST_P4 -DLAB_USB_RECOVERY=1 "${san[@]}"
+"$tmp/test-health-recovery"
+"$tmp/test-health-recovery" --emit-soak > "$tmp/recovery.log"
+python3 "$repo/tests/endurance.py" "$tmp/soak.log" "$tmp/p4.log" "$tmp/recovery.log"

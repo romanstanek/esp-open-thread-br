@@ -14,8 +14,15 @@ for h in sdkconfig esp_err esp_check esp_intr_alloc esp_log esp_timer esp_system
          freertos/task usb/cdc_acm_host esp_openthread_types esp_ieee802154_types driver/uart soc/gpio_num; do
     echo '#include "stubs.h"' > "$tmp/$h.h"
 done
+# Keep the component's original mock CDC implementation. Redirect the
+# driver's call site only so the test can observe the bytes at the CDC API.
+cat > "$tmp/usb_rcp_transport.c" <<'EOF'
+#define cdc_acm_host_data_tx_blocking dispatch_cdc_tx
+#include_next "usb_rcp_transport.c"
+#undef cdc_acm_host_data_tx_blocking
+EOF
 flags=(-D_DEFAULT_SOURCE -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer
-       -I"$component" -I"$component/tests" -I"$tmp")
+       -I"$tmp" -I"$component" -I"$component/tests" -Imain)
 cc -std=c11 -Wall -Wextra -Werror "${flags[@]}" -c tests/p4_dispatch.c -o "$tmp/fixture.o"
 flags+=(-I"$ot/include" -I"$ot/src" -I"$ot/src/core" -I"$ot/src/include"
         -DOPENTHREAD_SPINEL_CONFIG_COPROCESSOR_RESET_FAILURE_CALLBACK_ENABLE=1)
@@ -29,6 +36,7 @@ c++ -std=c++17 -Wall -Wextra -Werror "${flags[@]}" -include tests/p4_dispatch/st
     tests/p4_dispatch.cpp "$tmp/fixture.o" -o "$tmp/dispatch"
 "$tmp/dispatch"
 "$tmp/dispatch" fresh
+"$tmp/dispatch" tx-failure
 status=0
 result=$("$tmp/dispatch" silent) || status=$?
 [[ $status == 1 && "$result" == "reopened but no fresh reset notification" ]]

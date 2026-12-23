@@ -710,8 +710,15 @@ on 22 December linked the SDK adapter and OpenThread driver to fake CDC.
 With explicit recovery registration, a fresh reset notification allowed
 startup. Without it a reopened endpoint failed startup even with a valid
 reset frame queued before disconnect. Supervision tests covered blocked
-and missing samples and the 15-minute deadline. The installed firmware
-does not register these hooks. Automatic recovery integration remains open.
+and missing samples and the 15-minute deadline. The [opt-in recovery candidate](experiments/p4-router/README.md#opt-in-usb-recovery-candidate)
+now registers the hooks, sends an explicit reset after reconnect, blocks
+transit while the transport is unavailable and supervises a parked owner.
+Host tests cover a failed reset write, stale data, missed lock samples and
+the restart deadline. The P4 recovery image passed link and layout
+checks with ELF prefix `519b19e3385b9a7d` and 54% slot usage. The stock
+and Backbone TMF artifacts passed the separate check for absence of the
+recovery hooks. The active four-board soak still uses the original
+P4 firmware. Physical USB recovery and automatic reattachment remain open.
 The P4 passed directed peer-initiated echo. Verify link and USB
 recovery before qualifying the pairing.
 The [MP10 bench](docs/mp10.md) now covers the TI CC2674P10 and CH390

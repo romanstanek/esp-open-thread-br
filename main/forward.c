@@ -205,6 +205,9 @@ void lab_set_nd_receiver(void (*receiver)(struct pbuf *))
 
 bool lab_enabled(void)
 {
+#ifdef LAB_USB_RECOVERY
+    if (!lab_usb_available()) return false;
+#endif
     return atomic_load(&enabled);
 }
 
@@ -234,7 +237,7 @@ static bool ready(const struct netif *n)
 void lab_stats(void)
 {
     printf("lab enabled=%u requests=%u replies=%u denied=%u\n",
-           (unsigned)atomic_load(&enabled), atomic_load(&requests),
+           (unsigned)lab_enabled(), atomic_load(&requests),
            atomic_load(&replies), atomic_load(&denied));
     printf("manual_reverse_echo=%d reverse_requests=%u reverse_replies=%u\n",
            lab_reverse_enabled(), atomic_load(&reverse_requests), atomic_load(&reverse_replies));
@@ -260,7 +263,7 @@ void lab_stats(void)
 struct netif *lwip_hook_ip6_route(const ip6_addr_t *src, const ip6_addr_t *dest)
 {
     (void)src;
-    if (!atomic_load(&enabled)) return NULL;
+    if (!lab_enabled()) return NULL;
     switch (lab_route(dest->addr)) {
     case ETHERNET: return ready(lan) ? lan : NULL;
     case THREAD: return ready(mesh) ? mesh : NULL;
@@ -559,7 +562,7 @@ int lwip_hook_ip6_input(struct pbuf *p, struct netif *in)
             receive_nd(p);
         return 0;
     }
-    if (n != sizeof(header) || !atomic_load(&enabled)) goto drop;
+    if (n != sizeof(header) || !lab_enabled()) goto drop;
 
     // Bind any queued packet to the policy used for its original lookup.
     // The Ethernet event task can advance the generation during ingress.

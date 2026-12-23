@@ -18,6 +18,9 @@ void lab_matter_control(void *arg);
 struct netif;
 struct pbuf;
 void lab_set_nd_receiver(void (*receiver)(struct pbuf *));
+#ifdef LAB_USB_RECOVERY
+bool lab_usb_available(void);
+#endif
 bool lab_enabled(void);
 
 void lab_bind(struct netif *eth, struct netif *thread);

@@ -195,6 +195,26 @@ def verify_uart_adapter(build, database, board):
         raise SystemExit("Expected stock UART Spinel adapter exactly once")
 
 
+def verify_usb_recovery(cache, names):
+    mode = cache.get("LAB_USB_RECOVERY", "OFF").upper()
+    if mode not in ("ON", "OFF"):
+        raise SystemExit("Invalid LAB_USB_RECOVERY setting")
+    hooks = {"lab_usb_on_failure", "lab_usb_reset_failed", "usb_watch", "lab_usb_available"}
+    if mode == "OFF":
+        if hooks & names:
+            raise SystemExit("Unexpected USB recovery hook in standard image")
+        return
+    other = ("LAB_OTA", "LAB_FAST_NUD", "LAB_SRP", "LAB_SRP_MDNS", "LAB_BBR", "LAB_BTMF")
+    if cache.get("LAB_BOARD") != "p4" or any(cache.get(key, "OFF").upper() != "OFF" for key in other):
+        raise SystemExit("LAB_USB_RECOVERY requires the isolated P4 factory profile")
+    required = hooks | {"usb_rcp_supervise", "usb_rcp_recover",
+                        "esp_openthread_register_rcp_failure_handler",
+                        "esp_openthread_set_coprocessor_reset_failure_callback"}
+    if required - names:
+        raise SystemExit("Missing USB recovery symbols " + ", ".join(sorted(required - names)))
+    print("PASS  Experimental P4 USB recovery hook linked")
+
+
 def verify_btmf(build, database, names, mode, bbr, *, p4=False):
     if mode not in ("ON", "OFF"):
         raise SystemExit("Invalid LAB_BTMF setting")
@@ -292,6 +312,7 @@ def verify(build, status_log=None):
     nm = subprocess.check_output(
         [cache["CMAKE_NM"], "--defined-only", "--demangle", build / "open_br_ping.elf"], text=True)
     names = {line.split()[-1] for line in nm.splitlines() if line.strip()}
+    verify_usb_recovery(cache, names)
     required_funcs = {"lab_restart_queries", "otBorderRouterRemoveOnMeshPrefix", "otBorderRouterRemoveRoute",
                       "otBorderRouterAddRoute", "otBorderRouterAddOnMeshPrefix",
                       "otBorderRouterRegister", "lwip_hook_ip6_route",

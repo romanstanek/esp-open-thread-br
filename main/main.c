@@ -61,6 +61,23 @@
 
 #if CONFIG_OPENTHREAD_RADIO_SPINEL_CUSTOM
 #include "usb_status.h"
+#ifdef LAB_USB_RECOVERY
+#include "esp_openthread_spinel.h"
+#include "freertos/task.h"
+#include "usb_recovery.h"
+#include "usb_watch.h"
+
+static atomic_bool usb_ot_started;
+
+static void usb_watch(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        usb_rcp_supervise(lab_usb_health(atomic_load(&usb_ot_started)));
+        vTaskDelay(pdMS_TO_TICKS(1000));
+    }
+}
+#endif
 #define USB_HELP " | usb"
 #else
 #define USB_HELP ""
@@ -454,8 +471,17 @@ void app_main(void)
 #if CONFIG_OPENTHREAD_RADIO_SPINEL_CUSTOM
     ESP_ERROR_CHECK(usb_rcp_start());
     ESP_ERROR_CHECK(usb_rcp_wait_ready());
+#ifdef LAB_USB_RECOVERY
+    ESP_ERROR_CHECK(xTaskCreate(usb_watch, "usb_watch", 4096, NULL, 3, NULL) == pdPASS
+                        ? ESP_OK : ESP_ERR_NO_MEM);
+    esp_openthread_register_rcp_failure_handler(lab_usb_on_failure);
+    esp_openthread_set_coprocessor_reset_failure_callback(lab_usb_reset_failed);
+#endif
 #endif
     ESP_ERROR_CHECK(esp_openthread_start(&ot));
+#ifdef LAB_USB_RECOVERY
+    atomic_store(&usb_ot_started, true);
+#endif
     struct netif *lan = esp_netif_get_netif_impl(ethernet);
     struct netif *mesh = esp_netif_get_netif_impl(esp_netif_get_handle_from_ifkey("OT_DEF"));
     ESP_ERROR_CHECK(lan && mesh && lan != mesh ? ESP_OK : ESP_ERR_INVALID_STATE);

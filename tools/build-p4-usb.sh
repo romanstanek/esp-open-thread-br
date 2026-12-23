@@ -5,6 +5,7 @@ cd "$(dirname "$0")/.."
 profile=p4-router
 mdns=OFF
 btmf=OFF
+recovery=OFF
 if [[ $# == 1 && $1 == --mdns ]]; then
     profile=p4-mdns
     mdns=ON
@@ -12,8 +13,11 @@ elif [[ $# == 1 && $1 == --btmf ]]; then
     profile=p4-btmf
     mdns=ON
     btmf=ON
+elif [[ $# == 1 && $1 == --usb-recovery ]]; then
+    profile=p4-recovery
+    recovery=ON
 elif [[ $# != 0 ]]; then
-    echo "Usage: tools/build-p4-usb.sh [--mdns|--btmf]" >&2
+    echo "Usage: tools/build-p4-usb.sh [--mdns|--btmf|--usb-recovery]" >&2
     exit 2
 fi
 tools/check-sdk.sh
@@ -32,7 +36,7 @@ fi
 cp experiments/p4-router/p4.defaults "$project/boards/"
 grep -vE '^CONFIG_(ESP_CONSOLE_USB_SERIAL_JTAG|OPENTHREAD_RADIO_SPINEL_UART|OPENTHREAD_TASK_SIZE|ETH_USE_SPI_ETHERNET|ETHERNET_SPI_)' sdkconfig.defaults > "$project/sdkconfig.defaults"
 idf.py -C "$project" -B "$out" -DIDF_TARGET=esp32p4 -DLAB_BOARD=p4 -DLAB_SRP="$mdns" -DLAB_SRP_MDNS="$mdns" \
-    -DLAB_BBR="$btmf" -DLAB_BTMF="$btmf" \
+    -DLAB_BBR="$btmf" -DLAB_BTMF="$btmf" -DLAB_USB_RECOVERY="$recovery" -DLAB_OTA=OFF -DLAB_FAST_NUD=OFF \
     -DSDKCONFIG="$out/sdkconfig" build
 cmp experiments/p4-router/dependencies.esp32p4.lock "$project/dependencies.esp32p4.lock"
 python3 tools/p4_transport.py "$project/managed_components/esp_thread_usb_rcp"

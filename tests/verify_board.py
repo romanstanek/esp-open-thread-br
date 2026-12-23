@@ -285,6 +285,32 @@ class VerifyBoardTests(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 verify_mod.verify_status(log, verify_mod.read_flags(build), digest)
 
+    def test_p4_usb_recovery_isolated(self):
+        hook = {"lab_usb_on_failure", "lab_usb_reset_failed", "usb_watch", "lab_usb_available",
+                "usb_rcp_supervise", "usb_rcp_recover", "esp_openthread_register_rcp_failure_handler",
+                "esp_openthread_set_coprocessor_reset_failure_callback"}
+        enabled = {"LAB_BOARD": "p4", "LAB_USB_RECOVERY": "ON"}
+        verify_mod.verify_usb_recovery({"LAB_BOARD": "p4"}, set())
+        with contextlib.redirect_stdout(io.StringIO()):
+            verify_mod.verify_usb_recovery(enabled, hook)
+        for missing in hook:
+            with self.subTest(missing=missing), self.assertRaisesRegex(SystemExit, "Missing USB recovery"):
+                verify_mod.verify_usb_recovery(enabled, hook - {missing})
+        for mode in (None, "OFF"):
+            cache = {"LAB_BOARD": "p4"}
+            if mode is not None:
+                cache["LAB_USB_RECOVERY"] = mode
+            with self.assertRaisesRegex(SystemExit, "Unexpected USB recovery"):
+                verify_mod.verify_usb_recovery(cache, hook)
+        with self.assertRaisesRegex(SystemExit, "Missing USB recovery"):
+            verify_mod.verify_usb_recovery(enabled, {"usb_rcp_recover"})
+        for option in ("LAB_OTA", "LAB_FAST_NUD", "LAB_SRP", "LAB_SRP_MDNS", "LAB_BBR", "LAB_BTMF"):
+            with self.subTest(option=option), self.assertRaisesRegex(SystemExit, "isolated P4"):
+                verify_mod.verify_usb_recovery({**enabled, option: "ON"}, hook)
+        self.assert_fail("Unexpected USB recovery", extra_symbols=hook)
+        self.assert_fail("isolated P4", cache_overrides={"LAB_USB_RECOVERY": "ON"}, extra_symbols=hook)
+        self.assert_fail("Invalid LAB_USB_RECOVERY", cache_overrides={"LAB_USB_RECOVERY": "maybe"})
+
     def test_p4_status_requires_matching_usb_transport(self):
         flags = dict(IDF_TARGET='"esp32p4"', P4_ZBT2_USB_VID="0x303a",
                      P4_ZBT2_USB_PID="0x831a", P4_ZBT2_BAUDRATE="460800")

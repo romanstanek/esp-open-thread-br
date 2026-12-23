@@ -14,4 +14,8 @@ static inline void lab_usb_status(void)
            " attempts=%" PRIu32 " reopens=%" PRIu32 " restore_requests=%" PRIu32 "\n",
            s.ready, s.fault, s.halted, s.disconnects, s.usb_errors, s.rx_overflows,
            s.tx_failures, s.recovery_attempts, s.recoveries, s.rcp_restorations);
+#ifdef LAB_USB_RECOVERY
+    printf("usb_recovery episodes=%" PRIu32 " restart_due_uptime_ms=%" PRIu64 "\n",
+           s.recovery_episodes, s.restart_due_uptime_ms);
+#endif
 }

@@ -23,10 +23,16 @@
 // Expected watchlist per board profile, in output order. These names are the
 // literals passed to xTaskCreate*() in the pinned SDK and USB components.
 #if defined(LAB_HEALTH_TEST_P4)
+#ifdef LAB_USB_RECOVERY
+#define TEST_TASK_COUNT 9
+#define TEST_P4_SUFFIX " esp_timer=2704 usb_watch=1560\n"
+#else
 #define TEST_TASK_COUNT 8
+#define TEST_P4_SUFFIX " esp_timer=2704\n"
+#endif
 #define TEST_STACK_LINE \
     "stack_min_bytes caller=console_repl:1944 ot_main=4816 infra=2480 tcpip=1620 sys_evt=1412" \
-    " emac_rx=3100 usb_events=2900 USB-CDC=2200 esp_timer=2704\n"
+    " emac_rx=3100 usb_events=2900 USB-CDC=2200" TEST_P4_SUFFIX
 #else
 #define TEST_TASK_COUNT 6
 #define TEST_STACK_LINE \
@@ -100,6 +106,9 @@ static void reset_mocks(void)
     m.tasks[5] = (struct mock_task){"usb_events", 2900, true};
     m.tasks[6] = (struct mock_task){"USB-CDC", 2200, true};
     m.tasks[7] = (struct mock_task){"esp_timer", 2704, true};
+#ifdef LAB_USB_RECOVERY
+    m.tasks[8] = (struct mock_task){"usb_watch", 1560, true};
+#endif
 #else
     m.tasks[4] = (struct mock_task){"w5500_tsk", 1180, true};
     m.tasks[5] = (struct mock_task){"esp_timer", 2704, true};
@@ -508,12 +517,21 @@ static void test_board_watchlist(void)
     m.tasks[6].present = false;
     assert(capture_lab_health(out, sizeof(out)) == 0);
     assert_key_value_grammar(out);
-    assert(strstr(out, " sys_evt=1412 emac_rx=inactive usb_events=inactive USB-CDC=inactive esp_timer=2704\n") != NULL);
+    assert(strstr(out, " sys_evt=1412 emac_rx=inactive usb_events=inactive USB-CDC=inactive" TEST_P4_SUFFIX) != NULL);
 
     reset_mocks();
     m.tasks[6].present = false;
     assert(capture_lab_health(out, sizeof(out)) == 0);
-    assert(strstr(out, " emac_rx=3100 usb_events=2900 USB-CDC=inactive esp_timer=2704\n") != NULL);
+    assert(strstr(out, " emac_rx=3100 usb_events=2900 USB-CDC=inactive" TEST_P4_SUFFIX) != NULL);
+
+#ifdef LAB_USB_RECOVERY
+    reset_mocks();
+    m.tasks[8].present = false;
+    assert(capture_lab_health(out, sizeof(out)) == 0);
+    assert(strstr(out, " USB-CDC=2200 esp_timer=2704 usb_watch=inactive\n") != NULL);
+#else
+    assert(strstr(out, "usb_watch") == NULL);
+#endif
 
     // Driver stacks stay visible when OpenThread cannot be sampled, which is
     // the state a wedged USB radio owner produces.
@@ -626,7 +644,9 @@ int main(int argc, char **argv)
     test_board_watchlist();
     test_ot_unavailable_paths();
     test_buffer_and_child_boundaries();
-#if defined(LAB_HEALTH_TEST_P4)
+#if defined(LAB_USB_RECOVERY)
+    puts("PASS  health diagnostics host tests (p4 USB recovery profile)");
+#elif defined(LAB_HEALTH_TEST_P4)
     puts("PASS  health diagnostics host tests (p4 usb/ip101 profile)");
 #else
     puts("PASS  health diagnostics host tests");

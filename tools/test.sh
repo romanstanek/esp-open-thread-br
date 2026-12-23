@@ -41,10 +41,11 @@ lwip="$IDF_PATH/components/lwip/lwip"
 core="$lwip/src/core"
 includes=(-I tests/lwip -I main -I "$lwip/src/include" -I "$lwip/contrib/ports/unix/port/include")
 cc -std=gnu11 -Wall -Wextra -Werror "${includes[@]}" -fsyntax-only main/forward.c
-for suffix in "" -fast-nud -bbr; do
+for suffix in "" -fast-nud -bbr -usb-recovery; do
     flags=(-DLAB_MLD=1)
     sources=(main/listeners.c main/mld.c main/forward.c main/nd.c main/policy.c tests/transit.c)
     if [[ $suffix == -fast-nud ]]; then flags+=(-DLAB_FAST_NUD=1); else flags+=(-DLAB_FAST_NUD=0); fi
+    if [[ $suffix == -usb-recovery ]]; then flags=(-DLAB_USB_RECOVERY=1 -DLAB_FAST_NUD=0); fi
     if [[ $suffix == -bbr ]]; then
         flags+=(-DLAB_BBR=1)
         sources+=(main/listener_snapshot.c main/listener_exchange.c main/thread_listeners.c)

@@ -48,6 +48,9 @@ static const char *const k_watch_tasks[] = {
     "USB-CDC",
 #endif
     "esp_timer",
+#ifdef LAB_USB_RECOVERY
+    "usb_watch",
+#endif
 };
 
 _Static_assert(1u + (sizeof(k_watch_tasks) / sizeof(k_watch_tasks[0])) <= LAB_HEALTH_MAX_TASKS,

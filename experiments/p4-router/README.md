@@ -55,6 +55,64 @@ Check the RCP version, Thread role, learned route and fresh peer replies
 separately. This command cannot diagnose a radio missing before the
 console starts.
 
+### Opt-in USB recovery candidate
+
+Run `tools/build-p4-usb.sh --usb-recovery` to stage
+`build-p4-recovery-project` and verify `build-p4-recovery`. This is a
+separate factory image. The default, mDNS and Backbone TMF images leave
+these hooks off. Only this profile can restart the host after a prolonged
+USB fault. Keep it off the running endurance bench.
+
+After the first CDC connection, the firmware starts `usb_watch` and
+registers both failure handlers before starting OpenThread. The initial
+wait for the device is unchanged. On Spinel hardware reset fallback,
+the owner invalidates forwarding grants, calls the pinned CDC recovery
+routine and sends one HDLC stack reset for IID zero. OpenThread still
+requires a reset notification and completes its own initialization or
+property restoration. The transport specifically allows three recovery
+episodes in a rolling 24-hour window per boot. Each has up to five open
+attempts with delays of 1, 2, 4, 8 and 12 seconds plus device open time.
+
+A lost link immediately blocks new transit at the lwIP input and route
+hooks. The owner hook and independent one-second monitor invalidate
+the route generation on a fault. A reopened link stays blocked until
+the monitor can acquire the OT lock and recheck the USB state. This
+allows normal routing qualification to proceed. Lock availability
+alone cannot establish that a peer is reachable.
+
+An idle unplug or a failed send may never reach the Spinel timeout
+path. The monitor also samples the USB fault directly. Exhausted
+retries, a failed reset write or a missing reset notification park the
+owner. The supervisor restarts the host after 900 seconds of persistent
+failure or unavailable samples. A busy lock counts as an unavailable
+sample. A healthy idle link needs no Thread attachment. The extra
+`lab usb` line reports recovery episodes and the scheduled restart time
+in milliseconds since boot, with zero meaning no deadline. The
+`restore_requests` counter counts explicit transport calls, so native
+OpenThread property restoration need not increment it.
+
+For physical qualification on an isolated bench, save the running
+digest, `lab usb`, `lab health`, Thread partition and wired routing
+table before each fault. Check the digest against `build-p4-recovery`.
+Keep the other gateway active and log numbered wired and peer probes.
+
+1. Disconnect the radio during traffic, reconnect within the retry
+   window and measure the last successful reply, alternate forwarding,
+   radio reset, reattachment and first new reply through the P4.
+   Confirm that old traffic permissions stay revoked. Check for a
+   second reset if the physical device also emits a startup notification
+   independently of the explicit reset request.
+2. Repeat during idle operation. Record whether the timeout hook ran or
+   only the supervisor detected the outage. An uninterrupted route
+   through the alternate cannot prove that the P4 recovered.
+3. Leave the radio disconnected through retry exhaustion. Check that
+   the supervisor remains runnable and the restart respects the full
+   grace interval. Reconnect, verify the dataset identity and startup
+   policy, then demonstrate fresh traffic through the P4. Record reset
+   cause, downtime and `usb_watch` stack minimum. Use
+   `tools/endurance.py` for this profile's separate health log.
+   The four-board soak checker remains bound to the stock P4 image.
+
 ### Offline radio recovery
 
 The host suite runs `bash tests/spinel_reset.sh` with the pinned
@@ -86,9 +144,12 @@ handler, the interface returns success from `HardwareReset` without
 opening CDC. The test explicitly registers the recovery handler and
 checks reopen on attempt three and a parked caller on exhaustion.
 Separate processes queue a valid reset frame before disconnecting.
-With a fresh reset notification after reopening, the driver exchanges
+The fixture verifies the new reset write byte for byte against
+OpenThread's HDLC encoder. With a fresh notification the driver exchanges
 version and capability messages with a scripted RCP. Without it,
-startup fails even though CDC reports ready. The old queued frame
+startup fails even though CDC reports ready. The dispatch fixture uses
+a returning failure callback to observe the driver exit. A separate
+test checks the firmware callback that parks the owner instead. The old queued frame
 cannot satisfy the new handshake.
 
 These tests exercise startup and explicitly invoked recovery hooks.
@@ -98,8 +159,8 @@ traffic still require testing on the board.
 **Experimental firmware.** The router image and standalone USB probe have
 different layouts. Neither should be written over an existing router
 without a separate attended backup and partition review. The host waits
-for the radio before starting OpenThread. No CDC reconnect or supervisory
-restart hooks are enabled in this OpenBR experiment. Do not infer physical
+for the radio before starting OpenThread. Only the opt-in recovery profile enables CDC reconnect and supervisory
+restart hooks. Do not infer physical
 radio traffic, recovery, or network interoperability from a passing build.
 
 ## Bench setup

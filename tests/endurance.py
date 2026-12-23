@@ -62,6 +62,17 @@ for task, value in (("emac_rx", 3100), ("usb_events", 2900), ("USB-CDC", 2200)):
 cli(raw + p4, 2)
 cli(p4 + raw, 2)
 print("PASS  P4 USB and EMAC stack minima, inactive tasks and mixed-profile rejection")
+recovery = Path(sys.argv[3]).read_text()
+watch = cli(recovery, 0, "--min-span-s", "1200")
+assert watch["task_profile"] == "p4-recovery" and watch["samples"] == 3
+assert watch["minima"]["stack_usb_watch"] == 1560 and "stack_usb_watch" not in usb["minima"]
+assert scan(recovery.replace("usb_watch=1560", "usb_watch=inactive", 1))["issues"] == {"missing_stack": 1}
+assert scan(recovery.replace("usb_watch=1560", "usb_watch=511"))["issues"] == {"low_stack": 3}
+cli(recovery.replace(" esp_timer=2704 usb_watch=1560", " usb_watch=1560 esp_timer=2704"), 2)
+cli(recovery.replace(" usb_watch=1560", "", 1), 2)
+cli(recovery + p4, 2)
+cli(p4 + recovery, 2)
+print("PASS  P4 recovery supervisor stack minima, missing tasks and strict profile separation")
 assert cli(raw, 1)["issues"] == {"insufficient_span": 1}
 for hours in (48, 168):
     span = hours * 3600
@@ -152,7 +163,7 @@ cli(raw, 2, "--max-gap-s", "0")
 print("PASS  truncated, malformed, out-of-range and mixed-image logs rejected")
 
 strict = ("--min-span-s", "1200", "--expected-elf", "a" * 64, "--require-ip-progress")
-for capture in (raw, p4):
+for capture in (raw, p4, recovery):
     checked = cli(digest + capture + digest, 0, *strict)
     assert checked["expected_elf"] == "a" * 64 and checked["bidirectional_intervals"] == 2
     for incomplete in (capture, digest + capture, capture + digest, digest + first + digest + middle + last):
@@ -174,7 +185,7 @@ print("PASS  firmware identity at both endpoints and bidirectional IP progress p
 
 # A transient loss of contiguous space can be hidden by stable total free
 # heap and identical first and last readings.
-for capture in (raw, p4):
+for capture in (raw, p4, recovery):
     start, mid, end = capture.split("health uptime_s=")[1:]
     drift = "health uptime_s=" + start + "health uptime_s=" + mid.replace(
         "largest=131072", "largest=98304") + "health uptime_s=" + end
@@ -205,7 +216,7 @@ assert scan(raised + unavailable + last)["first_issue_sample"]["buffer_watermark
 assert "buffer_watermark_reset" not in scan(raised + stamp(100))["issues"]
 print("PASS  contiguous heap drift, OT coverage gaps and buffer watermark resets")
 
-for capture in (raw, p4):
+for capture in (raw, p4, recovery):
     assert scan(capture)["sample_uptime_checked"]
     legacy = re.sub(r" sample_s=[0-9]+", "", capture)
     assert not scan(legacy)["sample_uptime_checked"]
@@ -235,6 +246,7 @@ for capture, checks in (
     (raw, (("w5500_tsk", 1180), ("tcpip", 1620))),
     (mp10, (("ch390_tsk", 1180),)),
     (p4, (("emac_rx", 3100), ("usb_events", 2900), ("USB-CDC", 2200))),
+    (recovery, (("usb_watch", 1560),)),
 ):
     s1, s2, s3 = ("health uptime_s=" + part for part in capture.split("health uptime_s=")[1:])
     for task, value in checks:

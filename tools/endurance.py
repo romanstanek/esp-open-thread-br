@@ -11,6 +11,7 @@ TASKS = {
     "w5500": "caller ot_main infra tcpip sys_evt w5500_tsk esp_timer".split(),
     "ch390": "caller ot_main infra tcpip sys_evt ch390_tsk esp_timer".split(),
     "p4-usb": "caller ot_main infra tcpip sys_evt emac_rx usb_events USB-CDC esp_timer".split(),
+    "p4-recovery": "caller ot_main infra tcpip sys_evt emac_rx usb_events USB-CDC esp_timer usb_watch".split(),
 }
 QUEUES = "ip6_mb 6lo_tx_mb 6lo_rx_mb mpl_mb mle_mb coap_mb coap_sec_mb app_coap_mb".split()
 IP = "ip_tx_ok ip_tx_err ip_rx_ok ip_rx_err".split()

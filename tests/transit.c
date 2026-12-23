@@ -12,6 +12,10 @@
 #include <stdlib.h>
 #include "lwip_default_hooks.h"
 
+#ifdef LAB_USB_RECOVERY
+static bool radio_ready = true;
+bool lab_usb_available(void) { return radio_ready; }
+#endif
 static uint32_t clock_ms;
 static bool disconnect_on_timestamp;
 uint32_t sys_now(void)
@@ -1557,6 +1561,17 @@ int main(void)
     inject(&eth, 1, NULL);
     assert(lwip_hook_ip6_route(NULL, &peer_addr) == &ot);
     assert(lwip_hook_ip6_route(NULL, &host_addr) == &eth);
+#ifdef LAB_USB_RECOVERY
+    radio_ready = false;
+    assert(!lab_enabled() && !lwip_hook_ip6_route(NULL, &host_addr));
+    assert(!lwip_hook_ip6_route(NULL, &peer_addr));
+    inject(&eth, 64, NULL);
+    inject(&ot, 64, NULL);
+    radio_ready = true;
+    inject(&eth, 64, &ot);
+    inject(&ot, 63, &eth);
+    puts("PASS  USB quarantine blocks both transit directions while netifs are up");
+#endif
     netif_set_down(&ot);
     assert(!lwip_hook_ip6_route(NULL, &peer_addr));
     inject(&eth, 64, NULL);
