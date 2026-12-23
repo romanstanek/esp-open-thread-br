@@ -109,7 +109,7 @@ def window(path, endpoints, port, exchange, *, exclusive, clock=time):
                 raise RuntimeError("verify grant cleanup on both routers") from None
 
 
-def review(paths, endpoints, rows, expected_path):
+def review_interval(paths, endpoints, rows, expected_path, *, after_ns=0):
     """Correlate serial exchanges with already tap-verified command results."""
     from matter_commands import _unique
     arm = grant_command(endpoints, rows[0]["port"])
@@ -146,6 +146,7 @@ def review(paths, endpoints, rows, expected_path):
                 if previous is not None:
                     require(wall > previous[0] and mono > previous[1], "overlapping grant evidence")
                 else:
+                    require(wall > after_ns, "overlapping commissioning and recovery grants")
                     offset = wall - mono
                 require(abs(wall - mono - offset) <= TOLERANCE, "grant clock changed")
                 previous = wall, mono
@@ -165,4 +166,8 @@ def review(paths, endpoints, rows, expected_path):
         windows.append(dict(commands=index - first, remaining_ms={r: after[r]["remaining_ms"] for r in ROUTERS}))
         prior = closing
     require(index == len(rows), "uncovered commands")
-    return windows
+    return windows, previous[0]
+
+
+def review(paths, endpoints, rows, expected_path):
+    return review_interval(paths, endpoints, rows, expected_path)[0]

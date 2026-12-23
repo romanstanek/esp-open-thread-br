@@ -5,6 +5,7 @@ python3 tools/matter_commands.py CAPTURE CONTROLLER ALWAYS_ON SLEEPY
     --macs CONTROLLER_MAC A_MAC B_MAC --expect-path a b --commands LOG
     [--retained-from PAIRED_LOG [--paired-capture PCAP --paired-path a b]]
     [--paired-peers OLD_ALWAYS_ON OLD_SLEEPY] [--grants WINDOW [WINDOW ...]]
+    [--paired-grants INITIAL_WINDOW [INITIAL_WINDOW ...]]
 
 Save one JSON result per command in capture order. Both lights start off.
 Each executes pair, on and off, with no overlapping command windows. Use
@@ -147,12 +148,14 @@ def _commands(text, endpoints, transport, prior=None):
 
 
 def verify(stream, controller, always_on, sleepy, macs, expect_path, records, *, expected_transport="node-udp6",
-           retained_from=None, paired_capture=None, paired_path=None, paired_peers=None, grants=None):
+           retained_from=None, paired_capture=None, paired_path=None, paired_peers=None, grants=None,
+           paired_grants=None):
     """Correlate the controller results and every matching datagram without disclosing identifiers."""
     endpoints = (controller, always_on, sleepy)
     require(all(isinstance(ip, IPv6Address) and ip.packed[0] == 0xfd for ip in endpoints))
     require(isinstance(macs, (tuple, list)) and isinstance(expect_path, (tuple, list)))
     require((paired_capture is None) == (paired_path is None))
+    require(paired_grants is None or (paired_capture is not None and grants is not None))
     original = endpoints
     if paired_peers is not None:
         require(retained_from is not None and paired_capture is not None)
@@ -173,9 +176,14 @@ def verify(stream, controller, always_on, sleepy, macs, expect_path, records, *,
     if paired_capture is not None and vlan != paired_vlan:
         raise ValueError("VLAN changed between commissioning and retained controls")
     if grants is not None:
-        from matter_grants import review
+        from matter_grants import review_interval
         try:
-            summary["grant_windows"] = review(grants, endpoints, rows, expect_path)
+            closed = 0
+            if paired_grants is not None:
+                summary["paired_grant_windows"], closed = review_interval(
+                    paired_grants, original, prior, paired_path)
+            summary["grant_windows"], _ = review_interval(grants, endpoints, rows, expect_path,
+                                                          after_ns=closed)
         except (ValueError, RecursionError):
             raise ValueError("inconsistent gateway grant evidence") from None
     if paired_peers is not None:
@@ -265,6 +273,8 @@ def main():
     parser.add_argument("--expect-path", nargs=2, choices=("a", "b"), required=True, metavar=("OUTBOUND", "INBOUND"))
     parser.add_argument("--commands", required=True, metavar="LOG")
     parser.add_argument("--grants", nargs="+", metavar="WINDOW", help="ordered gateway logs for current capture")
+    parser.add_argument("--paired-grants", nargs="+", metavar="WINDOW",
+                        help="earlier commissioning windows, requires --paired-capture and --grants")
     parser.add_argument("--retained-from", metavar="PAIRED_LOG", help="earlier six-command pairing JSONL")
     parser.add_argument("--paired-capture", metavar="PCAP", help="earlier commissioning and control tap")
     parser.add_argument("--paired-path", nargs=2, choices=("a", "b"), metavar=("OUTBOUND", "INBOUND"))
@@ -276,6 +286,8 @@ def main():
         parser.error("use --paired-capture and --paired-path together with --retained-from")
     if args["paired_peers"] is not None and earlier is None:
         parser.error("supply paired capture for a Thread prefix change")
+    if args["paired_grants"] is not None and (earlier is None or args["grants"] is None):
+        parser.error("use --paired-grants with --paired-capture and --grants")
     try:
         if args["retained_from"] is not None:
             with open(args["retained_from"], encoding="utf-8") as prior:

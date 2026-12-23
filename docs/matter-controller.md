@@ -717,9 +717,28 @@ and unused directions. Service errors or unreachable increments invalidate
 this clean run. Firmware counts admission before output. Independent
 controller and device evidence is still needed to show delivery. Console
 observations alone cannot prove uninterrupted access between reads.
-For retained controls, `--grants` covers the current four commands only.
-Check the original six separately with their own logs. Use the existing
-single-capture handoff procedure during active gateway loss.
+For retained controls, `--grants` covers the current four commands.
+To verify the original six in the same replay, include the initial
+capture and its grant logs. For example, after both gateways return
+with B handling both directions, run
+
+```sh
+python3 tools/matter_commands.py private/recovery.pcap "$CONTROLLER" "$AWAKE" "$SLEEPY" \
+  --macs "$HOST_MAC" "$A_MAC" "$B_MAC" --expect-path b b \
+  --commands private/recovery.jsonl --retained-from private/initial.jsonl \
+  --paired-capture private/initial.pcap --paired-path a b \
+  --paired-grants private/grants-01.jsonl private/grants-02.jsonl \
+  --grants private/recovery-grants.jsonl
+```
+
+Check that `paired_grant_windows` covers six commands and `grant_windows`
+covers four. The last initial cleanup must finish before the first
+recovery baseline on the shared wall clock. Each capture uses its own
+addresses and expected path. After a prefix change also supply
+`--paired-peers` as below. Counter continuity is checked within each
+phase. A reboot between phases can reset counters. Verify boot history
+separately and use the single-capture handoff procedure during active
+gateway loss.
 
 ### Replay controls after a Thread prefix change
 

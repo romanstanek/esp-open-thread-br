@@ -9,8 +9,9 @@ stats = run_path(str(Path(__file__).with_name("matter_stats.py")))["stats"]
 
 
 class Gateways:
-    def __init__(self, endpoints, port):
+    def __init__(self, endpoints, port, path=("a", "b")):
         self.endpoints = endpoints
+        self.path = path
         self.port = port
         self.calls = []
         self.started = {}
@@ -33,7 +34,8 @@ class Gateways:
         if command == "lab stats":
             remaining = 300000 - (self.ms - self.started[r]) if r in self.started else 0
             text = stats(self.grants[r], remaining, 2 if remaining else 0,
-                         requests=self.requests if r == "a" else 0, replies=self.replies if r == "b" else 0)
+                         requests=self.requests if r == self.path[0] else 0,
+                         replies=self.replies if r == self.path[1] else 0)
             for net, ip in zip(("fd00:1::/64", "fd00:2::/64"), self.endpoints):
                 text = text.replace(net, str(IPv6Network((ip, 64), strict=False)))
             return text
@@ -51,8 +53,8 @@ class Gateways:
             self.ms = rows[-1]["completed_ms"] + 1
 
 
-def through_lwip(binary, path, events, host, port):
-    """Replay original IPC datagrams through one pinned firmware instance per direction."""
+def through_lwip(binary, path, events, host, port, *, gateways=("a", "b"), renumber=False):
+    """Replay original IPC datagrams through one pinned firmware instance per gateway."""
     import json
     import subprocess
 
@@ -61,10 +63,13 @@ def through_lwip(binary, path, events, host, port):
     for gateway in "ab":
         # dual starts with an installed policy. Close it before the baseline.
         lines, expected = ["OFF"], ["OFF"]
+        if renumber:
+            lines.append("RENUMBER")
+            expected.append("RENUMBER")
         for index, row in enumerate(rows):
             if index == 6:
                 for ms, src, sport, dst, dport, payload in events:
-                    if (src == str(host)) != (gateway == "a"):
+                    if gateways[0 if src == str(host) else 1] != gateway:
                         continue
                     packet = f"{src} {sport} {dst} {dport} {payload}"
                     lines.append(f"{ms - origin} {packet}")

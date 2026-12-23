@@ -1,5 +1,6 @@
 """Synthetic grant observations on two isolated gateway consoles."""
 from io import BytesIO
+from hashlib import sha256
 import json
 from pathlib import Path
 from runpy import run_path
@@ -75,6 +76,55 @@ class GrantTest(unittest.TestCase):
         for paths in ((later,), (self.log,), (later, self.log), (self.log, self.log)):
             with self.assertRaises(ValueError):
                 self.review(*paths)
+
+    def test_paired_windows(self):
+        self.lab.run(self.log, self.rows)
+        controls, frames = [], []
+        for index, row in enumerate(self.rows):
+            if row["action"] == "pair":
+                continue
+            start = row["started_ms"] + 1000
+            result = dict(row, started_ms=start, completed_ms=start + 90)
+            peer = ENDPOINTS[1 if row["role"] == "always_on" else 2]
+            for j, direction in enumerate(("outbound", "inbound")):
+                body = fixture["secured"](5+j, index+1)
+                result[direction] = dict(count=1, sha256=sha256(len(body).to_bytes(2, "big") + body).hexdigest())
+                frames.append(((start+j+1)*10**6, fixture["packet"](peer, bool(j), fixture["B"], body)))
+            controls.append(result)
+        later = self.root / "recovered"
+        Gateways(ENDPOINTS, PORT, ("b", "b")).run(later, controls)
+        def check(initial, current, paired=True):
+            return verify(BytesIO(fixture["pcap"](frames)), *ENDPOINTS, MACS, ("b", "b"),
+                          fixture["serialize"](*controls), retained_from=self.records,
+                          paired_capture=BytesIO(self.wire) if paired else None,
+                          paired_path=("a", "b") if paired else None,
+                          paired_grants=initial, grants=current)
+        report = check([self.log], [later])
+        self.assertEqual(report["paired_grant_windows"][0]["commands"], 6)
+        self.assertEqual(report["grant_windows"][0]["commands"], 4)
+        for name, data in (("pair.pcap", self.wire), ("control.pcap", fixture["pcap"](frames)),
+                           ("pair.log", self.records.encode()), ("control.log", fixture["serialize"](*controls).encode())):
+            (self.root / name).write_bytes(data)
+        output = subprocess.check_output([sys.executable, HERE.parent / "tools/matter_commands.py",
+                                          "control.pcap", *map(str, ENDPOINTS), "--macs", *MACS,
+                                          "--expect-path", "b", "b", "--commands", "control.log",
+                                          "--paired-capture", "pair.pcap", "--paired-path", "a", "b",
+                                          "--retained-from", "pair.log", "--paired-grants", self.log,
+                                          "--grants", later], cwd=self.root)
+        self.assertEqual(json.loads(output), report)
+        for initial, current, paired in (([later], [self.log], True), ([self.log], None, True),
+                                         ([self.log], [later], False), ([], [later], True)):
+            with self.assertRaises(ValueError):
+                check(initial, current, paired)
+        # Initial cleanup can overlap recovery setup without overlapping
+        # either set of commands. Each individual replay still succeeds.
+        records = list(map(json.loads, self.log.read_text().splitlines()))
+        for stamp in records[-1]["start"], records[-1]["end"]:
+            stamp[:] = [value + 500 * 10**6 for value in stamp]
+        self.log.write_text(fixture["serialize"](*records))
+        self.review(self.log)
+        with self.assertRaises(ValueError):
+            check([self.log], [later])
 
     def test_inconsistent(self):
         self.lab.run(self.log, self.rows)

@@ -96,7 +96,7 @@ case "${1-}" in
             node build-matter-bench/bench-test.mjs --group-switch-transit
             node build-matter-bench/bench-test.mjs --transit
             node build-matter-bench/bench-test.mjs --paired-transit
-            node build-matter-bench/bench-test.mjs --renumber-transit
+            OPENBR_GRANT_BRIDGE="$PWD/build-host/matter-transit" node build-matter-bench/bench-test.mjs --renumber-transit
             node build-matter-bench/bench-test.mjs --lit-transit
             node build-matter-bench/bench-test.mjs --lit-symmetric-transit
             node build-matter-bench/bench-test.mjs --lit-expiry
