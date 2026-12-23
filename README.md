@@ -1125,7 +1125,7 @@ preference for the next boot explicitly.
 | `lab boot save auto` | Save the current OMR configuration and let OpenThread choose RIO preference |
 | `lab boot save low`, `med` or `high` | Save the current OMR configuration and the selected fixed RIO preference |
 | `lab boot off` | Remove the profile for future boots, leaving the current session unchanged |
-| `lab stop` | Cancel a pending restore or stop active routing for this session only |
+| `lab stop` | Cancel a pending restore or stop automatic routing for this session. Manual publication stays active. |
 
 The versioned profile lives in default NVS. It stores the OMR settings,
 RIO preference and a SHA-256 fingerprint of the active dataset TLVs.
