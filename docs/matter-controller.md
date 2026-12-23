@@ -528,9 +528,12 @@ and `ready_ms`, each peer needs encrypted unicast traffic outbound
 through A then inbound through B. Packets in either boundary millisecond
 cannot establish ordering. After the cut and before its first observed
 state change, each peer needs encrypted inbound traffic through A with
-an inbound session ID seen in that setup exchange. The same ordered
-encrypted exchange is required after restoration, when a restarted
-controller can use new session IDs. Public pairing parameter exchanges
+an inbound session ID seen in that setup exchange. Each peer also
+needs an encrypted outbound packet during the outage. After restoration
+require an ordered encrypted outbound and inbound exchange. Each direction
+must include a UDP payload absent from earlier phases for that peer and
+direction. Retries can accompany this exchange. A restarted controller
+can use new session IDs. Public pairing parameter exchanges
 are rejected from watch start onward. The replay checks visible header
 fields and lengths and cannot authenticate the ciphertext. The final states
 must be opposite the starting states with no reported subscription
