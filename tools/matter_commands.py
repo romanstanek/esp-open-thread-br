@@ -8,9 +8,9 @@ python3 tools/matter_commands.py CAPTURE CONTROLLER ALWAYS_ON SLEEPY
 Save one JSON result per command in capture order. Both lights start off.
 Each executes pair, on and off, with no overlapping command windows. Use
 the same clock for the controller and tap. Each direction includes every
-UDP payload in order, including repeats. Every command needs an outbound
-packet before a later inbound packet in capture order. Only pairing may
-include a PBKDF parameter exchange, matched by public Matter headers.
+UDP payload in order, including repeats. Every command needs encrypted
+unicast traffic outbound then inbound in capture order. For pairing this
+must follow a PBKDF parameter exchange, matched by public Matter headers.
 Matching bytes do not authenticate devices or establish which datagram
 caused an observed state change.
 
@@ -45,8 +45,8 @@ def _unique(pairs):
     return obj
 
 
-def _pairing_header(data, direction):
-    """Read only public unicast headers, following Matter.js MessageCodec."""
+def _header(data, direction):
+    """Return encrypted status and optional PBKDF evidence from public headers only."""
     require(len(data) >= 8)
     flags, security = data[0], data[3]
     require(flags & ~0x05 == 0 and security & ~0x20 == 0)
@@ -60,7 +60,10 @@ def _pairing_header(data, direction):
         offset = skip_extension(offset)
     require(offset + 6 <= len(data))
     if data[1:3] != b"\0\0":
-        return None  # Nonzero unicast session ID. The exchange header is encrypted.
+        # The ciphertext must cover at least the six-byte exchange header,
+        # followed by the 16-byte MIC. Neither contents nor tag are verified.
+        require(offset + 6 + 16 <= len(data))
+        return True, None
 
     # Unsecured unicast carries exactly one node ID, the initiator's.
     require(flags in (1, 4))
@@ -77,11 +80,11 @@ def _pairing_header(data, direction):
         end = skip_extension(end)
     require(end <= len(data))
     if not secure_channel or opcode not in (0x20, 0x21):
-        return None
+        return False, None
     request = opcode == 0x20
     require(end < len(data) and request == (direction == "outbound") and
             request == bool(exchange_flags & 1) and request == (flags == 4))
-    return request, (data[8:16], exchange)
+    return False, (request, (data[8:16], exchange))
 
 
 def _commands(text, endpoints, transport, prior=None):
@@ -139,7 +142,7 @@ def verify(stream, controller, always_on, sleepy, macs, expect_path, records, *,
     counts = [dict.fromkeys(DIRECTIONS, 0) for _ in rows]
     digests = [{direction: sha256() for direction in DIRECTIONS} for _ in rows]
     requests = [set() for _ in rows]
-    paired, ordered = set(), set()
+    paired, sent, ordered = set(), set(), set()
     index = 0
 
     def observe(stamp, peer, direction, gateway, data):
@@ -151,9 +154,12 @@ def verify(stream, controller, always_on, sleepy, macs, expect_path, records, *,
             index += 1
         if index == len(rows) or ms < rows[index]["started_ms"] or peer != rows[index]["role"] or not data:
             raise ValueError("unexpected datagram outside the command or for the wrong peer")
-        if direction == "inbound" and counts[index]["outbound"]:
-            ordered.add(index)
-        pairing = _pairing_header(data, direction)
+        encrypted, pairing = _header(data, direction)
+        if encrypted and (rows[index]["action"] != "pair" or index in paired):
+            if direction == "outbound":
+                sent.add(index)
+            elif index in sent:
+                ordered.add(index)
         if pairing is not None:
             require(rows[index]["action"] == "pair")
             request, key = pairing

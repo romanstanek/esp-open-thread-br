@@ -1,6 +1,7 @@
 """Match encrypted IPC datagrams to six command records using synthetic Ethernet framing."""
 from io import BytesIO
 from ipaddress import IPv6Address
+from hashlib import sha256
 import json
 import sys
 
@@ -86,6 +87,37 @@ first = [event for event in later if event[0] <= controls[0]["completed_ms"]]
 backwards = [[controls[0]["started_ms"], *event[1:]]
              for event in sorted(first, key=lambda event: event[1] == str(host))]
 reject(controls, events=backwards + later[len(first):], retained=log(rows))
+
+# Keep the wire and both direction digests consistent. Public handshake
+# traffic alone cannot satisfy an encrypted unicast round trip.
+def reject_exchange(index, mutate):
+    target = rows[index]
+    start, end = target["started_ms"], target["completed_ms"]
+    packets = [[start, *e[1:]] for e in initial if start <= e[0] <= end]
+    clear = [p for p in packets if bytes.fromhex(p[-1])[1:3] == b"\0\0"]
+    encrypted = [p for p in packets if p not in clear]
+    replacement = mutate(clear, encrypted)
+    altered = list(rows)
+    altered[index] = dict(target)
+    for direction in ("outbound", "inbound"):
+        data = [bytes.fromhex(p[-1]) for p in replacement if (p[1] == str(host)) == (direction == "outbound")]
+        assert data
+        digest = sha256(b"".join(len(d).to_bytes(2, "big") + d for d in data))
+        altered[index][direction] = dict(count=len(data), sha256=digest.hexdigest())
+    reject(altered, events=[e for e in initial if e[0] < start] + replacement +
+           [e for e in initial if e[0] > end])
+
+
+for index in (0, 2):
+    reject_exchange(index, lambda clear, encrypted: clear)
+    reject_exchange(index, lambda clear, encrypted: clear + sorted(encrypted, key=lambda p: p[1] == str(host)))
+    for outbound in (True, False):
+        reject_exchange(index, lambda clear, encrypted: clear +
+                        [p for p in encrypted if (p[1] == str(host)) == outbound])
+    # Nonzero session ID with one byte less than exchange header + MIC.
+    reject_exchange(index, lambda clear, encrypted: clear +
+                    [[*p[:-1], (b"\0\1" + bytes(27)).hex()] for p in encrypted])
+reject_exchange(0, lambda clear, encrypted: encrypted + clear)
 
 # Relabel a valid control exchange as commissioning, then try the reverse.
 # Substitute the matching hashes as well so only the protocol check catches it.

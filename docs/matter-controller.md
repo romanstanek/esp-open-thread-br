@@ -290,9 +290,12 @@ The second invocation checks continuity with the earlier results. Keep
 the original capture and its separate replay result. The checker requires
 one endpoint per role, the same controller binding, port and fabric,
 a subscription, and reported state changes. Each command requires an
-outbound packet followed by an inbound packet in capture order. Pairing also requires
-a matching public Secure Channel parameter request and response. These
-messages are rejected during the control operations. Each direction has a count
+outbound encrypted unicast packet followed by an inbound encrypted
+unicast packet in capture order. The checker requires nonzero session
+IDs and room for the exchange header and authentication tag. It cannot
+verify the tag or read the encrypted command. During pairing this
+exchange must follow a matching public Secure Channel parameter request
+and response. These parameter messages are rejected during control. Each direction has a count
 and SHA-256 digest over the ordered UDP payloads, each prefixed with its
 two-byte big-endian length. Missing or extra traffic, reordering within
 a direction, or a path change can invalidate this strict observation.
