@@ -182,6 +182,22 @@ Backbone TMF ELFs. Both rotation orders replayed with each map.
 This verifies build compatibility with the checker. It cannot
 supply the missing historical address records.
 
+On December 23 the [rotation collector](tools/handoff_trial.py)
+completed 48 simulated handoffs against the factory build identities
+and 48 more against the Backbone TMF build identities. Each set covered
+both peer choices for each direction in both modes. The consoles,
+route lookups, clocks and echo replies were synthetic. A separate
+recovery test left S3 forwarding when MP10 could not return and P4
+restarted. Failed preference cleanup prevented a successful restoration
+marker.
+
+For a historical cross-check, the initial traffic guard accepted all
+24 retained ping streams truncated at eight seconds from the first
+inferred send. The staged guard accepted the first 22 polls and ping
+events before the corresponding 22-second cutoff in all 12 staged
+trials. This reconstruction cannot establish what the live process
+had read at the decision instant. No new physical rotation ran.
+
 In every immediate trial the survivor counters were still unchanged
 at the first poll showing the new gateway. For all seven losses the
 first observed traffic followed withdrawal by 2.950–3.005 s and the
@@ -2262,6 +2278,17 @@ and C3 were incremental. All six passed image, segment and hash checks.
 At the 25-minute checkpoint on the separate physical `5c76c9d` soak,
 all 200 wired and 100 mesh probes returned with no health flags.
 MP10 forwarded requests and replies. No board changed slots.
+
+### Replacement endurance run on December 23
+
+The first hour of the new 48-hour run on `5c76c9d` returned all
+480 wired and 240 mesh probes. Thirteen health samples spanned
+3,600.092 seconds with no flags. MP10 forwarded 480 requests and
+480 replies. P4 recorded no transit traffic and neither gateway
+recorded denials. The passive host route observer saw one gateway
+and no missing or ambiguous entries in 3,466 samples over 3,551
+seconds. Its shorter observation window excludes the beginning of
+the run. This checkpoint leaves endurance and recovery open.
 
 ## Evidence for every milestone
 
