@@ -163,6 +163,46 @@ test("restore checks the individual peer before startup and after subscription",
         await assert.rejects(run("always_on", action), /wired path lost/);
 });
 
+test("direct commands reject a reversal during the final subscription check", async () => {
+    const identity = { fingerprint: "a".repeat(64), fabric: { fabricIndex: 1, icd: { wakefulnessFor() {} } } };
+    const operationalAddress = { type: "udp", ip: cfg.always_on.address, port: 5540 };
+    const lookup = { get: () => ({ descriptor: { operationalAddress } }), checkPath() {} };
+    for (const action of ["on", "off"]) {
+        const target = action === "on";
+        const state = { onOff: { onOff: !target } };
+        let invoked = false, revert = true;
+        const light = { state, async act(fn) {
+            await fn({ onOff: {
+                on() { state.onOff.onOff = true; },
+                off() { state.onOff.onOff = false; },
+            } });
+            invoked = true;
+        } };
+        const peer = {
+            peerAddress: { nodeId: 11n, fabricIndex: 1 },
+            async start() {}, maybeFeaturesOf() {}, endpoints: { for: () => light },
+            async act(fn) {
+                const result = fn({ network: { subscriptionActive: true } });
+                if (invoked && revert) {
+                    assert.equal(state.onOff.onOff, target);
+                    state.onOff.onOff = !target;
+                }
+                return result;
+            },
+        };
+        const node = { peers: { get: () => peer }, env: { get: () => lookup } };
+        const run = () => operate(node, cfg, "always_on", action, undefined, identity, "ipc");
+        await assert.rejects(run(), /Unexpected bench state/);
+        assert.ok(invoked);
+        revert = false;
+        for (const transitioned of [true, false]) {
+            const result = await run();
+            assert.equal(result.on, target);
+            assert.equal(result.transitioned, transitioned);
+        }
+    }
+});
+
 function fixture(role, witness) {
     const opened = [], sent = [], lookups = [];
     const socket = {

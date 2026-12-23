@@ -30,10 +30,11 @@ const groupRecover = process.argv[2] === "--group-recover";
 const groupRenumber = groupRecover || process.argv[2] === "--group-renumber";
 const groups = groupRenumber || groupTransit || process.argv[2] === "--groups";
 const commands = process.argv[2] === "--commands";
+const pairedTransit = process.argv[2] === "--paired-transit";
 const litRenumber = process.argv[2] === "--lit-renumber";
 const renumberTransit = process.argv[2] === "--renumber-transit";
 const renumber = litRenumber || renumberTransit || process.argv[2] === "--renumber";
-const watchdog = setTimeout(() => process.exit(2), lostClose ? 210000 : commands || groups || renumber ? 120000 : 60000);
+const watchdog = setTimeout(() => process.exit(2), lostClose ? 210000 : commands || pairedTransit || groups || renumber ? 120000 : 60000);
 const symmetric = process.argv[2] === "--lit-symmetric-transit";
 const litTransit = symmetric || process.argv[2] === "--lit-transit";
 const expiry = process.argv[2] === "--lit-expiry";
@@ -46,7 +47,7 @@ const cfg = { interface: "fake0", controller: "fd5a:33b4:1701:1::2", port: 5550,
     always_on: { address: "fd5a:33b4:1701:2::3", endpoint: nested ? 2 : 1 }, sleepy: { address: "fd5a:33b4:1701:2::4", endpoint: 1 } };
 const transit = renumberTransit ? (await import("./bench-handoff.mjs")).renumberTransit(cfg)
     : expiry ? (await import("./bench-handoff.mjs")).litExpiry(cfg)
-    : (litTransit || resolveProxy || process.argv[2] === "--transit") ? (await import("./bench-handoff.mjs")).handoff({ symmetric }) : undefined;
+    : (litTransit || pairedTransit || resolveProxy || process.argv[2] === "--transit") ? (await import("./bench-handoff.mjs")).handoff({ symmetric }) : undefined;
 const sim = new NetworkSimulator();
 const env = Environment.default;
 const devices = {}, lights = {};
@@ -236,8 +237,10 @@ async function command(role, action, expectFailure = false, pin) {
         assert.ok(Number.isSafeInteger(ready.started_ms) && ready.started_ms > 0 && ready.started_ms < ready.ready_ms);
         assert.ok(Number.isSafeInteger(ready.ready_ms) && ready.ready_ms > 0);
         assert.ok(Number.isSafeInteger(result.completed_ms) && result.completed_ms - ready.ready_ms <= 90000);
-        assert.deepEqual(ready.states, result.states.map(({ role, before }) => ({ role, before, interruptions: 0 })));
+        assert.deepEqual(ready.states, result.states.map(({ role, before }) =>
+            ({ role, endpoint: cfg[role].endpoint, before, interruptions: 0 })));
         for (const state of result.states) {
+            assert.equal(state.endpoint, cfg[state.role].endpoint);
             assert.ok(Number.isSafeInteger(state.changed_ms));
             assert.ok(ready.ready_ms <= state.changed_ms && state.changed_ms <= result.completed_ms);
             assert.equal(state.on, !state.before);
@@ -709,6 +712,27 @@ async function groupRestart() {
     if (groupNexus) console.log("PASS both Nexus peers received encrypted On before primary loss and Off after takeover");
 }
 
+async function jointHandoff(identity) {
+    const joint = await command("both", "watch");
+    assert.equal(joint.fabric, identity);
+    assert.deepEqual(joint.states.map(state => state.role), Object.keys(devices));
+    assert.ok(joint.states.every(state => state.on));
+    assert.equal(drops.size, 2);
+    for (const entry of drops.values()) assert.ok(entry.retried);
+    drops.clear();
+    console.log("PASS simultaneous subscriptions, two local changes and two identical datagram retries");
+    if (transit) {
+        await transit.restore();
+        for (const role of Object.keys(devices)) {
+            const restored = await command(role, "off");
+            assert.equal(restored.fabric, identity);
+            assert.ok(restored.before && !restored.on && restored.subscribed);
+            assert.equal(lights[role].state.onOff.onOff, false);
+        }
+        await transit.check(watch, cfg);
+    }
+}
+
 async function run() {
     for (const [i, role] of ["always_on", "sleepy"].entries()) {
         const local = new Environment(role);
@@ -750,9 +774,10 @@ async function run() {
     if (lit) return litRestart(devices.sleepy);
     if (renumber) return renumberPeers();
     if (groups) return groupRestart();
-    if (commands) {
+    if (commands || pairedTransit) {
         const rows = [];
-        for (const action of ["pair", "on", "off", "on", "off"]) {
+        const actions = pairedTransit ? ["pair", "on", "off"] : ["pair", "on", "off", "on", "off"];
+        for (const action of actions) {
             for (const role of Object.keys(devices)) {
                 const other = lights[role === "sleepy" ? "always_on" : "sleepy"];
                 const changed = other.events.onOff.onOff$Changed;
@@ -769,6 +794,10 @@ async function run() {
                     changed.off(record);
                 }
             }
+        }
+        if (pairedTransit) {
+            await transit.endCommissioning(rows);
+            return jointHandoff(rows[0].fabric);
         }
         execFileSync("python3", [fileURLToPath(new URL("../tests/bench_commands.py", import.meta.url))],
             { input: JSON.stringify({ rows, events }), stdio: ["pipe", "inherit", "inherit"] });
@@ -801,24 +830,7 @@ async function run() {
         console.log("PASS", role, action);
     }
     await command("both", "on", true);
-    const joint = await command("both", "watch");
-    assert.equal(joint.fabric, identity);
-    assert.deepEqual(joint.states.map(state => state.role), Object.keys(devices));
-    assert.ok(joint.states.every(state => state.on));
-    assert.equal(drops.size, 2);
-    for (const entry of drops.values()) assert.ok(entry.retried);
-    drops.clear();
-    console.log("PASS simultaneous subscriptions, two local changes and two identical datagram retries");
-    if (transit) {
-        await transit.restore();
-        for (const role of Object.keys(devices)) {
-            const restored = await command(role, "off");
-            assert.equal(restored.fabric, identity);
-            assert.ok(restored.before && !restored.on && restored.subscribed);
-            assert.equal(lights[role].state.onOff.onOff, false);
-        }
-        await transit.check(watch, cfg);
-    }
+    await jointHandoff(identity);
     const networkFile = join(dir, "network.json");
     writeFileSync(networkFile, JSON.stringify({ ...cfg, port: 5551 }));
     await command("always_on", "on", true);

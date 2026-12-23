@@ -42,10 +42,11 @@ def timeline(*, repeat_setup=False):
     rows = []
     for start, gateway, times in ((0, B, (3, 4)), (10, A, (13, 14)), (40, B, (45, 47))):
         counter = 100 if start == 40 else 1
-        outbound = secured(3, counter)
+        outbound = 0 if start == 0 else counter
         if start == 0 and not repeat_setup:
             counter = 0
-        rows.extend([(start + 1, packet(FIRST, payload=outbound)), (start + 2, packet(SECOND, payload=outbound)),
+        rows.extend([(start + 1, packet(FIRST, payload=secured(3, outbound))),
+                     (start + 2, packet(SECOND, payload=secured(4, outbound))),
                      (times[0], packet(FIRST, True, gateway, secured(1, counter))),
                      (times[1], packet(SECOND, True, gateway, secured(2, counter)))])
     return [(BASE + seconds*S, data) for seconds, data in rows]
@@ -62,7 +63,7 @@ def observations():
     binding = sha256(HOST.packed + FIRST.packed + SECOND.packed + PORT.to_bytes(2, "big")).hexdigest()
     common = dict(transport="node-udp6", role="both", fabric="abcdef0123456789", port=PORT, binding=binding,
                   started_ms=BASE // MS, ready_ms=CUT // MS - 2000)
-    states = [dict(role=name, before=bool(i), interruptions=0) for i, name in enumerate(("always_on", "sleepy"))]
+    states = [dict(role=name, endpoint=i + 1, before=bool(i), interruptions=0) for i, name in enumerate(("always_on", "sleepy"))]
     end = [dict(state, on=not state["before"], changed_ms=CUT // MS + delay)
            for state, delay in zip(states, (3001, 4001))]
     return (dict(common, waitingForChange=True, states=states),
@@ -82,7 +83,7 @@ def paired(*, port=PORT, tags=(), end=BASE // MS - 1, transport="node-udp6", fab
             start = end - 590 + n * 100
             row = dict(transport=transport, role=role, action=action, subscribed=True,
                        before=action == "off", on=action == "on", fabric=fabric, binding=binding,
-                       port=port, endpoint=1, started_ms=start, completed_ms=start + 90)
+                       port=port, endpoint=i + 1, started_ms=start, completed_ms=start + 90)
             packets = []
             if action == "pair":
                 # Matching public PBKDF request and response before the encrypted exchange.
@@ -163,6 +164,27 @@ class MatterHandoff(unittest.TestCase):
         bad["paired_commands"] = serialize(*commands)
         with self.assertRaises(ValueError):
             check(timeline(), watch=watch, **bad)
+
+    def test_watch_endpoints(self):
+        for i in range(2):
+            for endpoint in (0, True, 1.0, 65535, None):
+                ready, done = observations()
+                for row in (ready, done):
+                    row["states"][i]["endpoint"] = endpoint
+                with self.subTest(peer=i, endpoint=endpoint), self.assertRaises(ValueError):
+                    check(timeline(), watch=serialize(ready, done))
+            ready, done = observations()
+            done["states"][i]["endpoint"] = 65534
+            with self.assertRaises(ValueError):
+                check(timeline(), watch=serialize(ready, done))
+            ready["states"][i]["endpoint"] = 65534
+            check(timeline(), watch=serialize(ready, done))
+            with self.assertRaises(ValueError):
+                check(timeline(), watch=serialize(ready, done), **paired())
+            for row in (ready, done):
+                del row["states"][i]["endpoint"]
+            with self.assertRaises(ValueError):
+                check(timeline(), watch=serialize(ready, done))
 
     def test_paired_bytes_cannot_establish_watch(self):
         watch = serialize(*observations())
@@ -338,7 +360,24 @@ class MatterHandoff(unittest.TestCase):
             rows[i+2] = (ready["ready_ms"] * MS - 1, rows[i+2][1])
             rows.extend([(BASE - 1, timeline()[i][1]), (BASE, timeline()[i+2][1]),
                          (BASE + MS - 1, timeline()[i+2][1]), (CUT - 1, timeline()[i+2][1])])
-            check(sorted(rows), watch=watch)
+            with self.assertRaises(ValueError):
+                check(sorted(rows), watch=watch)  # setup copied from outside the window
+            check(sorted(rows[:12] + rows[-1:]), watch=watch)
+
+    def test_watch_rejects_echoes_and_copies_between_peers(self):
+        watch = serialize(*observations())
+        for phase in (0, 4, 8):
+            for i, peer in enumerate((FIRST, SECOND)):
+                rows = timeline()
+                stamp = rows[phase + 2 + i][0]
+                data = secured(3 + i, (0, 1, 100)[phase // 4])
+                rows[phase + 2 + i] = stamp, packet(peer, True, A if phase == 4 else B, data)
+                with self.subTest(phase=phase, peer=i), self.assertRaises(ValueError):
+                    check(rows, watch=watch)
+            rows = timeline()
+            rows[phase + 1] = rows[phase + 1][0], packet(SECOND, payload=secured(3, (0, 1, 100)[phase // 4]))
+            with self.assertRaises(ValueError):
+                check(rows, watch=watch)
 
     def test_watch_transport(self):
         ready, done = observations()
@@ -397,6 +436,28 @@ class MatterHandoff(unittest.TestCase):
                 with self.subTest(index=i), self.assertRaises(ValueError):
                     check(rows, watch=watch)
 
+    def test_watch_needs_fresh_outbound_per_peer_before_completion(self):
+        ready, done = observations()
+        done["completed_ms"] = (CUT + 5*S) // MS
+        deadline = done["completed_ms"] * MS
+        watch = serialize(ready, done)
+        for mode, build in (("split", retry_timeline), ("symmetric", symmetric_timeline)):
+            for i in range(2):
+                rows = build()
+                stamp, fresh = rows[6+i]
+                # Reuse setup bytes while retaining the survivor's MACs.
+                repeated = fresh[:12] + rows[i][1][12:]
+                rows[6+i] = stamp, repeated
+                check(rows, path_mode=mode, strict=True)
+                for late in (None, deadline, RESTORE - 1):
+                    trial = rows if late is None else sorted(rows + [(late, fresh)])
+                    with self.subTest(mode=mode, peer=i, late=late), self.assertRaises(ValueError):
+                        check(trial, watch=watch, path_mode=mode, strict=True)
+                # Extra retries and later activity are fine alongside a
+                # fresh request strictly before the completion millisecond.
+                check(sorted(rows + [(deadline - 1, fresh), (deadline, fresh)]),
+                      watch=watch, path_mode=mode, strict=True)
+
     def test_watch_restoration_is_not_just_earlier_retries(self):
         watch = serialize(*observations())
         for i in range(4):
@@ -428,7 +489,7 @@ class MatterHandoff(unittest.TestCase):
                     check(sorted(wrong), watch=watch)
             # The same directional ID on the other peer cannot substitute
             # for a matching session on this one.
-            rows[6+i] = rows[6+i][0], packet(peer, True, A, secured(2-i))
+            rows[6+i] = rows[6+i][0], packet(peer, True, A, secured(2-i, 9))
             with self.assertRaises(ValueError):
                 check(rows, watch=watch)
             deadline = done["states"][i]["changed_ms"] * MS

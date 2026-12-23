@@ -459,7 +459,8 @@ export async function operate(node, config, role, action, passcode, identity, tr
             let clock;
             const checks = [];
             const states = sessions.map(({ peer, light }, i) => {
-                const state = { role: roles[i], before: light.state.onOff.onOff, interruptions: 0 };
+                const state = { role: roles[i], endpoint: config[roles[i]].endpoint,
+                    before: light.state.onOff.onOff, interruptions: 0 };
                 checks.push(observeSession(node, peer, () => state.interruptions++, observers));
                 const status = peer.events.network.subscriptionStatusChanged;
                 const observe = active => { if (!active) state.interruptions++; };
@@ -510,7 +511,8 @@ export async function operate(node, config, role, action, passcode, identity, tr
     }
     const { peer, light } = await connect(node, config, role, action, passcode, identity);
     const before = light.state.onOff.onOff;
-    if (action === "on" || action === "off") {
+    const actuating = action === "on" || action === "off";
+    if (actuating) {
         node.env.get(Network).checkPath();
         await light.act(a => action === "on" ? a.onOff.on() : a.onOff.off());
         for (let i = 0; i < 300 && light.state.onOff.onOff !== (action === "on"); i++) await sleep(100);
@@ -519,8 +521,10 @@ export async function operate(node, config, role, action, passcode, identity, tr
     requireState(await peer.act(a => a.network.subscriptionActive));
     requirePeerBinding(node, peer, config, role, identity.fabric);
     const on = light.state.onOff.onOff;
+    // Another report can arrive during the final subscription check.
+    if (actuating) requireState(on === (action === "on"));
     return { transport, role, action, subscribed: true, before, on, fabric,
-        transitioned: action === "on" || action === "off" ? before !== on : undefined };
+        transitioned: actuating ? before !== on : undefined };
 }
 
 // Use fresh unicast subscriptions as witnesses. A successful group send has

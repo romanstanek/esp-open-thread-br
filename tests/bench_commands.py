@@ -109,7 +109,17 @@ def check_exchange(index, mutate, check=reject):
            [e for e in initial if e[0] > end])
 
 
+def reflected(clear, encrypted):
+    request = next(p for p in encrypted if p[1] == str(host))
+    reply = next(p for p in encrypted if p[1] != str(host))
+    # Distinct direction digests even though the only apparent replies
+    # are two byte-identical echoes of the outbound request.
+    echo = [*reply[:-1], request[-1]]
+    return clear + [request, echo, echo]
+
+
 for index in (0, 2):
+    check_exchange(index, reflected)
     check_exchange(index, lambda clear, encrypted: clear)
     check_exchange(index, lambda clear, encrypted: clear + sorted(encrypted, key=lambda p: p[1] == str(host)))
     for outbound in (True, False):
@@ -157,6 +167,8 @@ for outbound in (True, False):
 for direction in ("outbound", "inbound"):
     duplicate = list(rows)
     duplicate[2] = dict(rows[2], **{direction: controls[0][direction]})
+    reject(controls, events=later, retained=log(duplicate))
+    duplicate[2] = dict(rows[2], **{direction: controls[1]["inbound" if direction == "outbound" else "outbound"]})
     reject(controls, events=later, retained=log(duplicate))
 # Recheck both full captures. A copied exchange with additional retries
 # has different whole-direction digests and escapes a log-only comparison.

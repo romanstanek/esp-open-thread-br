@@ -80,6 +80,7 @@ case "${1-}" in
             bash tests/matter_group.sh
             node build-matter-bench/bench-test.mjs --group-transit
             node build-matter-bench/bench-test.mjs --transit
+            node build-matter-bench/bench-test.mjs --paired-transit
             node build-matter-bench/bench-test.mjs --renumber-transit
             node build-matter-bench/bench-test.mjs --lit-transit
             node build-matter-bench/bench-test.mjs --lit-symmetric-transit

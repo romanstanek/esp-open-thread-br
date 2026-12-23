@@ -110,7 +110,7 @@ def _commands(text, endpoints, transport, prior=None):
     progress = dict.fromkeys(ROLES, 0)
     lights = {} if prior is None else {row["role"]: row["endpoint"] for row in prior}
     # Across separate captures only the whole direction digests survive.
-    seen = {(r["role"], direction, r[direction]["sha256"]) for r in (prior or ()) for direction in DIRECTIONS}
+    seen = {r[direction]["sha256"] for r in (prior or ()) for direction in DIRECTIONS}
     previous = 0 if prior is None else prior[-1]["completed_ms"]
     reference = rows[0] if prior is None else prior[0]
     for row in rows:
@@ -140,7 +140,7 @@ def _commands(text, endpoints, transport, prior=None):
             require(isinstance(item, dict) and item.keys() == {"count", "sha256"})
             require(type(item["count"]) is int and item["count"] > 0)
             require(isinstance(item["sha256"], str) and re.fullmatch("[0-9a-f]{64}", item["sha256"]))
-            key = role, direction, item["sha256"]
+            key = item["sha256"]
             require(key not in seen)
             seen.add(key)
     return rows
@@ -213,9 +213,9 @@ def _match(stream, endpoints, macs, expect_path, rows, encrypted_seen, *, exclud
         # Retransmissions count toward the recorded totals. A payload
         # already observed cannot establish a fresh exchange, even when
         # the public setup traffic or the ordering changes.
-        # On a prefix change even a reassigned role cannot make an
-        # earlier encrypted payload fresh.
-        fingerprint = None if other else peer, direction, sha256(data).digest()
+        # Reflecting a request as a reply or changing the peer address
+        # cannot turn identical encrypted bytes into fresh evidence.
+        fingerprint = sha256(data).digest()
         fresh = encrypted and fingerprint not in encrypted_seen
         if fresh:
             encrypted_seen.add(fingerprint)

@@ -2300,6 +2300,23 @@ The handoff verifier now excludes encrypted copies of setup traffic
 from watch retries and progress. Commissioning and control of a physical
 always-on light and sleepy light remain unverified.
 
+### Commissioning and handoff on one virtual fabric
+
+The [paired transit rehearsal](docs/matter-controller.md#firmware-handoff-replay)
+passed twice with two virtual Matter.js lights. The first synthetic
+capture covered six commands through the host firmware bridges. The
+second covered two uninterrupted subscriptions, one repeated inbound
+datagram per light through the survivor and two Off commands after
+restoration. The replay matched the original fabric and endpoints 2
+and 1. Split and symmetric long-idle simulations also passed.
+
+The controller now rejects a reversal during its final subscription
+check. Capture tests reject echoes, cross-peer copies, endpoint changes
+and outbound evidence arriving only after watch completion. All 70
+controller unit tests and 24 handoff replay tests passed. These trials
+used IPC and synthetic Ethernet frames. Physical commissioning, radio
+role confirmation and independently observed actuation remain open.
+
 ### Clean Backbone TMF images at `9d7f142`
 
 The clean checkout passed the host suite and all four builds with

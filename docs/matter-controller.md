@@ -164,6 +164,9 @@ and tap capture. This check does not apply to ordinary sleepy children
 without LIT registration.
 
 For each role, establish the initial state and command a transition.
+The controller checks the requested state again after its final
+subscription check. If the light reverts during that check, the command
+fails even though the original write may have reached the device.
 Observe the intended physical light and confirm that the other stays
 unchanged. Repeat in the opposite direction. For `watch`, wait for
 `waitingForChange`, then switch that light locally after one minute.
@@ -521,7 +524,7 @@ and response. These parameter messages are rejected during control. Each directi
 and SHA-256 digest over the ordered UDP payloads, each prefixed with its
 two-byte big-endian length. Retransmissions contribute to counts and
 digests. They cannot supply either half of a fresh exchange if already
-observed for that peer and direction in either capture. If the addresses
+observed for either peer in either direction in either capture. If the addresses
 are unchanged and the earlier capture is unavailable, omit both
 `--paired-capture` and `--paired-path`.
 That weaker comparison can reject a repeated whole direction using the
@@ -611,7 +614,14 @@ that each specific withheld payload returns through A before the matching
 state change. The test controls the path change directly. Both lights are
 awake and no router election, physical link or Thread radio is timed.
 
-The second `transit` run configures the second light as a virtual LIT
+The `--paired-transit` run saves all six initial Pair, On and Off results
+and the corresponding forwarded datagrams in memory. It starts a separate
+capture for the joint watch and recovery on the same virtual fabric.
+The replay checks both captures together, including endpoint 2 below
+the aggregator on the first device and endpoint 1 on the second.
+The test requires `paired_capture_verified` and a retry from each light.
+
+The `--lit-transit` run configures the second light as a virtual LIT
 device. Each fresh controller handling that light after pairing must
 receive an accepted Check-In from the registered node. The harness also
 requires distinct Check-In messages forwarded through B during initial
@@ -716,20 +726,24 @@ python3 tools/matter_handoff.py "$PCAP" "$HOST" "$ALWAYS_ON" "$SLEEPY" \
 ```
 
 With `--watch-log`, the command requires `transport` to be `node-udp6` on
-both lines. It rejects IPC logs and older logs missing that field. Use
+both lines and a numeric On/Off `endpoint` for each light in both state
+lists. It rejects IPC logs and older logs missing these fields. Use
 path-only analysis for those older captures and collect a new watch log
 for a physical trial. The checker matches the ordered peer and controller
 addresses and controller port to the log. Both records must agree on
-fabric, starting states and the setup interval. Between `started_ms`
+fabric, per-role endpoints, starting states and the setup interval. Between `started_ms`
 and `ready_ms`, each peer needs encrypted unicast traffic outbound
 through the selected initial gateway then inbound through B. Packets in either boundary millisecond
 cannot establish ordering. After the cut and before its first observed
 state change, each peer needs encrypted inbound traffic through A with
 an inbound session ID seen in that setup exchange. Each peer also
-needs an encrypted outbound packet during the outage. After restoration
+needs a fresh encrypted outbound packet after the cut and strictly
+before the watch completion millisecond. A delayed setup retry or
+a later command cannot establish this. After restoration
 require an ordered encrypted outbound and inbound exchange. Each direction
-must include a UDP payload absent from earlier phases for that peer and
-direction. Retries can accompany this exchange. A restarted controller
+must include a UDP payload absent from earlier phases. A reflected
+request or a payload copied from the other peer cannot establish a new
+exchange. Retries can accompany this exchange. A restarted controller
 can use new session IDs. Public pairing parameter exchanges
 are rejected from watch start onward. The replay checks visible header
 fields and lengths and cannot authenticate the ciphertext. The final states
@@ -755,7 +769,7 @@ python3 tools/matter_handoff.py "$PCAP" "$HOST" "$ALWAYS_ON" "$SLEEPY" \
 
 Require `paired_capture_verified` to be true. This repeats the initial
 command replay and checks the reported fabric fingerprint prefix, ordered
-addresses, controller port and VLAN stack against the watch. The watch
+addresses, per-role On/Off endpoints, controller port and VLAN stack against the watch. The watch
 must start and its first matching datagram must arrive after the final
 command's completion millisecond. The second capture must be free of
 pairing parameter exchanges even before watch startup. Repeated

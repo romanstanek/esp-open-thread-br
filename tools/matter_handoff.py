@@ -24,13 +24,14 @@ for a repeat, or whether any device re-paired.
 For --watch-log, save both JSON lines from a single "both watch" on the
 same clock as the tap. The CLI requires transport=node-udp6 on both records.
 This excludes the IPC harness but cannot authenticate the devices or tap.
-Both records must include matching started_ms and
-ready_ms less than 180 seconds apart. For each peer require encrypted unicast
+Both records must agree on per-light endpoint numbers and include matching
+started_ms and ready_ms less than 180 seconds apart. For each peer require encrypted unicast
 outbound then inbound strictly between those milliseconds and again after
 restoration. Neither direction of the restored exchange can rely solely on
-copies of earlier UDP payloads for that peer and direction. Require encrypted
-outbound traffic during the outage. A survivor inbound must match a setup
-inbound session ID before the observed change. Inbound payloads already
+copies of earlier UDP payloads, including echoes or copies from the other
+peer. Each peer needs fresh encrypted outbound traffic through the
+survivor before the watch completion millisecond. A survivor inbound
+must match a setup inbound session ID before the observed change. Inbound payloads already
 seen through the readiness millisecond cannot establish a later change
 or a watch retry. Count only repeats in that session from after readiness
 until the change. Reject PBKDF from watch start onward. Require no reported
@@ -41,7 +42,7 @@ an application report. Keep the original log and capture private.
 
 The three --paired options require a watch log. Recheck six earlier
 pair/on/off commands on their independent path, the fabric prefix, ordered
-address binding, controller port, time order and VLAN stack. Reject fresh
+address binding, per-light endpoints, controller port, time order and VLAN stack. Reject fresh
 pairing exchanges throughout the second capture. Earlier encrypted payloads
 cannot establish the watch. Neither capture covers an unrecorded gap.
 """
@@ -113,12 +114,14 @@ def _watch(records, endpoints, cut_ns, restore_ns):
 
     changes = {}
     for role, initial, final in zip(PEERS, ready["states"], done["states"]):
-        fields = {"role", "before", "interruptions"}
+        fields = {"role", "endpoint", "before", "interruptions"}
         require(isinstance(initial, dict) and initial.keys() == fields)
         require(isinstance(final, dict) and final.keys() == fields | {"on", "changed_ms"})
         for state in (initial, final):
             require(state["role"] == role and type(state["before"]) is bool)
+            require(type(state["endpoint"]) is int and 1 <= state["endpoint"] <= 65534)
             require(type(state["interruptions"]) is int and state["interruptions"] == 0)
+        require(initial["endpoint"] == final["endpoint"])
         require(initial["before"] is final["before"] and final["on"] is (not initial["before"]))
         changed = final["changed_ms"]
         require(type(changed) is int and changed <= done["completed_ms"])
@@ -156,6 +159,8 @@ def verify(stream, controller, always_on, sleepy, macs, cut_ns, restore_ns, *, r
         require(initial[0]["fabric"] == records[0]["fabric"] and
                 initial[0]["binding"] == records[0]["binding"] and
                 initial[0]["port"] == records[0]["port"] and initial[-1]["completed_ms"] * MS < start)
+        commissioned = {row["role"]: row["endpoint"] for row in initial}
+        require(all(state["endpoint"] == commissioned[state["role"]] for state in records[0]["states"]))
         _, paired_vlan = _match(paired_capture, endpoints, macs, paired_path, initial, paired_payloads)
 
     def check_frame(stamp, frame, observed):
@@ -164,7 +169,7 @@ def verify(stream, controller, always_on, sleepy, macs, cut_ns, restore_ns, *, r
 
     requests, sessions = {}, set()
     survivor, survivor_out, restored = set(), set(), set()
-    prior_payloads, setup_inbound = set(), set()
+    prior_payloads, setup_inbound = {}, set()
     retries = dict.fromkeys(PEERS, 0)
     pending = defaultdict(deque)
 
@@ -183,21 +188,27 @@ def verify(stream, controller, always_on, sleepy, macs, cut_ns, restore_ns, *, r
         if records:
             # A retry can legitimately cross restoration, but cannot
             # establish that the follow-up status exchange occurred.
-            fingerprint = peer, direction, sha256(data).digest()
-            if phase != "restored":
-                prior_payloads.add(fingerprint)
+            fingerprint = sha256(data).digest()
+            fresh = fingerprint not in prior_payloads
+            # Allow genuine repeats across gateways, but a reflected
+            # request or another light's payload cannot stand in for one.
+            source = peer, direction
+            owner = prior_payloads.setdefault(fingerprint, source)
             if direction == "inbound" and stamp < ready + MS:
                 setup_inbound.add(fingerprint)
             if stamp < start and paired_capture is None:
                 return  # Standalone watches may include earlier commissioning.
             encrypted, pairing = _header(data, direction)
             require(pairing is None)
-            if not encrypted or stamp < start + MS or fingerprint in paired_payloads:
+            if not encrypted or stamp < start + MS or fingerprint in paired_payloads or owner != source:
                 return
-            if phase == "restored" and fingerprint in prior_payloads:
+            if (stamp < ready or phase == "restored") and not fresh:
                 return
             if phase == "survivor" and direction == "outbound":
-                survivor_out.add(peer)
+                # A delayed setup retry or later controller invocation
+                # cannot establish outbound progress during the watch.
+                if fresh and stamp < records[1]["completed_ms"] * MS:
+                    survivor_out.add(peer)
                 return
             # Directional session IDs need not be equal. Only compare the
             # inbound ID across the cut, never across a controller restart.
