@@ -341,6 +341,18 @@ cover refreshes, withdrawals, handoffs, stale routes and missing evidence.
 [Simulated 32-minute replays](tests/expiry_replay.py) exercise VLAN-tagged
 advertisements with overlapping 1,800-second lifetimes and up to three
 publishers. They check for interrupted routes and unsupported handoffs.
+
+In [100 Nexus simulations](tests/renumber.cpp) a connected router stopped
+border routing while a second router remained active. Each used a distinct
+configured OMR /64. The first withdrew its route immediately. The survivor
+advertised the replacement and lowered the old route's preference after
+2.004–3.714 s. Its first zero lifetime for the old route came after
+302.001–305.404 s. A sleepy child preferred the replacement within
+1.2–2.0 s and removed its deprecated address after 301.2–302.0 s.
+The independent Thread leader reached both addresses during overlap.
+After removal only the replacement answered. Repeat on Ethernet with
+automatic prefixes using the [paired route and peer trial](docs/renumbering.md).
+
 Physical expiry remains open. Run a single-router outage longer than the
 advertised lifetime, then repeat with both routers on a shared OMR. The [dual-router bench](README.md#dual-border-router-failover)
 verified both directions of controlled handoff and sudden loss of the
@@ -369,7 +381,10 @@ also passes Thread-initiated echo to one wired host in lwIP simulation
 and on the [four-board bench](README.md#four-board-reverse-echo-on-22-december-2026).
 Automatic mode pins the grant to one wired address and one Thread peer.
 Host checks cover endpoint substitution, link loss, route withdrawal and
-renumbering. Repeat those negative controls on hardware. The manual
+renumbering. The candidate also rejects queued reverse echo and Matter
+requests across a withdrawal, including requests issued while routes
+were unavailable, even if both /64s return unchanged. Repeat those
+negative controls on hardware. The manual
 [application experiment](docs/application.md) admits one UDP or TCP
 service port. Host tests cover transit through lwIP and locally generated
 Time Exceeded and Packet Too Big replies. The manual UDP path also
@@ -755,7 +770,7 @@ checks the timeline, raw echoes and counters alongside health. Synthetic
 fixtures cover both the 48-hour and seven-day durations.
 
 The physical 48-hour run started at 17:19 PST on December 22. Across
-the first 170 minutes all 1,360 wired and 680 mesh probes returned. P4
+the first 175 minutes all 1,400 wired and 700 mesh probes returned. P4
 counted all wired requests and MP10 counted all wired replies. No
 new denials or health issues appeared. Seven wired replies took at least
 a second. Five were final echoes without a timeout notice.
@@ -771,7 +786,9 @@ a second. Five were final echoes without a timeout notice.
 | 305 | Waveshare S3 | 1,232 | 1 | 1,321.014 | No |
 
 Each affected five-minute interval had 40 requests on P4 and 40 replies
-on MP10. The later mesh probes in those rounds took 33–46 ms. The logs
+on MP10. The later mesh probes in those rounds took 33–46 ms. Separately,
+one P4-to-MP10 mesh probe took 1,010 ms in round 338. The 99th percentile
+in that direction was 45 ms across 350 rounds. The logs
 show no routing change and do not locate the delay. This partial report
 cannot qualify the full run. The installed images predate the new
 [MAC diagnostics](docs/health.md), so these intervals lack MAC evidence.

@@ -7,9 +7,42 @@ cmake -S "$ot" -B "$build" -G Ninja -DOT_PLATFORM=nexus -DOT_THREAD_VERSION=1.4 
     -DOT_APP_CLI=OFF -DOT_APP_NCP=OFF -DOT_APP_RCP=OFF -DOT_NEXUS_BUILD_TESTS=OFF \
     -DOT_PROJECT_CONFIG="$ot/tests/nexus/openthread-core-nexus-config.h" \
     -DCMAKE_PROJECT_openthread_INCLUDE="$PWD/tests/return_path.cmake" -DOT_COMPILE_WARNING_AS_ERROR=OFF
-cmake --build "$build" --target openbr-return-path openbr-mlr openbr-srp-handoff openbr-srp-stock openbr-srp-split
+cmake --build "$build" --target openbr-return-path openbr-renumber openbr-mlr openbr-srp-handoff openbr-srp-stock openbr-srp-split
 "$build/openbr-return-path" > "$build/return.log"
 grep '^PASS  ' "$build/return.log"
+
+mkdir -p "$build/renumber"
+for seed in {1..100}; do
+    log="$build/renumber/$seed.log"
+    if ! OT_NEXUS_SEED="$seed" "$build/openbr-renumber" >"$log" 2>&1 ||
+       ! grep -Fxq 'PASS  two border routers replace the OMR, withdraw RIOs and renumber a sleepy child' "$log" ||
+       ! grep -Fxq 'PASS  sleepy child answers both OMR addresses during overlap and only the new address after expiry' "$log"; then
+        echo "Nexus renumbering failure with OT_NEXUS_SEED=$seed" >&2
+        cat "$log" >&2
+        exit 1
+    fi
+done
+grep '^PASS  ' "$build/renumber/1.log"
+awk '
+    /^renumber ms / {
+        for (i = 3; i <= NF; i++) {
+            split($i, f, "=")
+            key = f[1]
+            value = f[2] + 0
+            if (!seen[key] || value < low[key]) low[key] = value
+            if (!seen[key] || value > high[key]) high[key] = value
+            seen[key]++
+        }
+    }
+    END {
+        n = split("withdrawal new_rio old_rio_low old_rio_zero new_slaac old_slaac_low old_slaac_gone", keys)
+        for (i = 1; i <= n; i++) {
+            key = keys[i]
+            if (seen[key] != 100) exit 1
+            printf "PASS  100 Nexus seeds, %s at %d-%d ms after stop\n", key, low[key], high[key]
+        }
+    }
+' "$build"/renumber/{1..100}.log
 
 # Separate processes reset all firmware singletons and the simulated clock.
 mkdir -p "$build/seed-runs"
