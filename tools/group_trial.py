@@ -11,7 +11,7 @@ import socket
 import time
 
 from group_receipts import verify_receipts
-from group_wire import verify_wire
+from group_wire import wire_window
 
 PORT = 49170
 SOURCE = 49172
@@ -54,7 +54,7 @@ def send(interface, packets):
                 raise ValueError("incomplete UDP send")
 
 
-def check_router(lines, group):
+def check_router(lines, group, *, identify=False):
     pattern = (rf"group active=1 joined=1 port={PORT} "
                r"queued=([0-9]{1,10}) sent=([0-9]{1,10}) dropped=([0-9]{1,10}) "
                r"ethernet=([0-9]{1,10}) errors=([0-9]{1,10}) rejected=([0-9]{1,10}) pending=0")
@@ -62,12 +62,24 @@ def check_router(lines, group):
     transport = []
     # Keep the listener evidence adjacent to each group snapshot. The
     # router counters alone carry neither the group address nor the role.
-    records = iter(line.strip() for line in lines if line.strip() not in ("", "open-br>"))
+    rows_in = [line.strip() for line in lines if line.strip() not in ("", "open-br>")]
+    if rows_in and rows_in[0] in ("ot extaddr", "open-br> ot extaddr"):
+        identify = True
+    records = iter(rows_in)
 
     def expect(regex):
         if not re.fullmatch(regex, next(records, "")):
             raise ValueError("missing router command or unexpected role or transport")
 
+    def identity():
+        expect(r"(?:open-br> )?ot extaddr")
+        value = next(records, "")
+        if not re.fullmatch("[0-9a-f]{16}", value):
+            raise ValueError("missing primary identity")
+        expect("Done")
+        return value
+
+    primary = identity() if identify else None
     for _ in range(2):
         expect(r"(?:open-br> )?lab btmf status")
         counters = re.fullmatch(r"btmf requested=1 prepared=1 owned=1 subscribed=1 "
@@ -98,10 +110,13 @@ def check_router(lines, group):
         if not match or any(int(n) > 0xffffffff for n in match.groups()):
             raise ValueError("invalid or inactive router grant")
         rows.append(tuple(map(int, match.groups())))
+    if identify and identity() != primary:
+        raise ValueError("primary changed during trial")
     if any(a > b for a, b in zip(*transport)) or transport[0][2] != transport[1][2]:
         raise ValueError("Backbone TMF counter reset or new drop")
     if next(records, None) is not None or tuple(b - a for a, b in zip(*rows)) != (2, 2, 0, 0, 0, 3):
         raise ValueError("expected two forwarded packets and three same-group rejections")
+    return primary
 
 
 def check_receiver(lines, name, group, allowed):
@@ -150,19 +165,45 @@ def check_receiver(lines, name, group, allowed):
     return identity
 
 
-def replay(directory, packets):
+def replay(directory, packets, *, paired=False):
     with (directory / "wired.pcap").open("rb") as stream:
-        verify_wire(stream, packets)
+        _, sender, first, last = wire_window(stream, packets)
     with (directory / "router.log").open() as stream:
-        check_router(stream, packets[0][1])
+        primary = check_router(stream, packets[0][1], identify=paired)
     allowed = [(src, sport, data) for src, _, sport, _, _, data in (packets[0], packets[-1])]
-    devices = set()
+    devices = []
     for name in ("awake", "sleepy", "control"):
         with (directory / f"{name}.log").open() as stream:
-            devices.add(check_receiver(stream.readlines(), name, packets[0][1], allowed))
-    if len(devices) != 3:
+            devices.append(check_receiver(stream.readlines(), name, packets[0][1], allowed))
+    if len(set(devices)) != 3 or primary in devices:
         raise ValueError("expected three distinct Thread receivers")
-    return dict(wired_packets=6, router_sent=2, router_rejected=3, awake=2, sleepy=2, control=0)
+    result = dict(wired_packets=6, router_sent=2, router_rejected=3, awake=2, sleepy=2, control=0)
+    if paired:
+        return result, sender, first, last, devices, primary
+    return result
+
+
+def manifest(directory):
+    def unique(items):
+        if len(items) != len(dict(items)):
+            raise ValueError("duplicate run parameter")
+        return dict(items)
+    params = json.loads((directory / "trial.json").read_text(), object_pairs_hook=unique)
+    if (not isinstance(params, dict) or set(params) != {"host", "other", "group", "run"} or
+            not all(isinstance(s, str) for s in params.values())):
+        raise ValueError("invalid run parameters")
+    return probes(**params)
+
+
+def compare(before, after):
+    a, b = manifest(before), manifest(after)
+    if a[0][-1] == b[0][-1] or any(x[:-1] != y[:-1] for x, y in zip(a, b)):
+        raise ValueError("expected fresh markers on identical trial paths")
+    left, source, _, last, devices, primary = replay(before, a, paired=True)
+    right, second, first, _, peers, survivor = replay(after, b, paired=True)
+    if source != second or first <= last or devices != peers or primary == survivor:
+        raise ValueError("inconsistent trial order, sender, receivers or primary change")
+    return dict(before=left, after=right, primary_changed=True, marker_gap_ns=first - last)
 
 
 def main():
@@ -174,6 +215,8 @@ def main():
         if mode == "send":
             for name in ("interface", "host", "other", "group"):
                 sub.add_argument("--" + name, required=True)
+        else:
+            sub.add_argument("--after", type=Path, help="second trial with a different primary")
     args = parser.parse_args()
     path = args.directory / "trial.json"
     try:
@@ -185,11 +228,9 @@ def main():
             send(args.interface, packets)
             print("Six datagrams submitted. Check captures after draining the receivers.")
         else:
-            params = json.loads(path.read_text())
-            if (not isinstance(params, dict) or set(params) != {"host", "other", "group", "run"} or
-                    not all(isinstance(s, str) for s in params.values())):
-                raise ValueError("invalid run parameters")
-            print(json.dumps(replay(args.directory, probes(**params)), sort_keys=True))
+            result = (compare(args.directory, args.after) if args.after is not None
+                      else replay(args.directory, manifest(args.directory)))
+            print(json.dumps(result, sort_keys=True))
     except (OSError, UnicodeError, json.JSONDecodeError, AddressValueError):
         parser.error("check trial paths, interface, assigned addresses and input formats")
     except ValueError as error:

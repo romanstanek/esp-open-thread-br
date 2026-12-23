@@ -35,12 +35,12 @@ def _datagram(frame, tags):
     return src, dst, sport, dport, hops, udp[8:]
 
 
-def verify_wire(stream, expected):
-    """Match (src, dst, sport, dport, hops, payload) in order and return the count."""
+def wire_window(stream, expected):
+    """Match trial tuples and retain the sender and tap bounds for paired replay."""
     count = 0
     seen = set()
-    sender = None
-    for _, frame in _frames(stream):
+    sender = first = last = None
+    for stamp, frame in _frames(stream):
         if _MARKER not in frame:
             continue
         tags = ipv6_vlan(frame)
@@ -50,6 +50,9 @@ def verify_wire(stream, expected):
         if sender is not None and sender != current:
             raise ValueError("trial sender or VLAN changed")
         sender = current
+        if first is None:
+            first = stamp
+        last = stamp
         item = _datagram(frame, tags)
         if count >= len(expected) or item != expected[count] or item in seen:
             raise ValueError("unexpected trial frame")
@@ -57,4 +60,8 @@ def verify_wire(stream, expected):
         count += 1
     if count != len(expected):
         raise ValueError("missing trial frame")
-    return count
+    return count, sender, first, last
+
+
+def verify_wire(stream, expected):
+    return wire_window(stream, expected)[0]

@@ -491,6 +491,23 @@ an independent Ethernet capture point.
    After closing the capture and logs run
    `python3 tools/group_trial.py check private/group-before`.
 
+For a paired handoff comparison, include `ot extaddr`, its result and
+`Done` immediately before the first router snapshot and again after the
+second. Do this in each phase on the active primary. Keep the same
+receivers, sender interface, source addresses, test group and tap clock.
+Run the sender again in a new directory after takeover. Then run
+
+```sh
+python3 tools/group_trial.py check private/group-before --after private/group-after
+```
+
+The two phases require different primary extended addresses, fresh
+markers, matching receiver identities by role, the same Ethernet sender
+and VLAN stack, and strictly ordered marker windows. The output omits
+addresses. `marker_gap_ns` includes setup and operator time between
+the last pre-fault marker and the first post-fault marker. Measure
+recovery time separately against the recorded fault.
+
 | Sequence | Difference from permitted packet | Expected router outcome |
 | --- | --- | --- |
 | 0 | Selected sender, destination port 49170, hop limit 8 | Sent |

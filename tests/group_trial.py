@@ -16,11 +16,11 @@ ARGS = ["fd31:42::20", "fd31:42::21", GROUP, "1234567890abcdef"]
 PACKETS = trial.probes(*ARGS)
 
 
-def wire():
+def wire(packets=PACKETS, start=0):
     data = header()
-    for i, (src, dst, sport, dport, hops, payload) in enumerate(PACKETS):
+    for i, (src, dst, sport, dport, hops, payload) in enumerate(packets):
         raw = frame(payload, src, dst, (sport, dport), hops)
-        data += record(b"\x33\x33" + dst.packed[-4:] + raw[6:], i * 2)
+        data += record(b"\x33\x33" + dst.packed[-4:] + raw[6:], i * 2, sec=1700000000 + start)
     return data
 
 
@@ -65,6 +65,42 @@ class Trial(unittest.TestCase):
         with patch.object(sys, "argv", ["group_trial.py", "check", str(self.root)]), patch("builtins.print") as out:
             trial.main()
             self.assertEqual(json.loads(out.call_args.args[0])["sleepy"], 2)
+
+    def test_paired(self):
+        second = self.root / "second"
+        second.mkdir()
+        keys = ("host", "other", "group", "run")
+
+        def populate(directory, marker, primary, start):
+            args = [*ARGS[:3], marker]
+            (directory / "trial.json").write_text(json.dumps(dict(zip(keys, args))))
+            (directory / "wired.pcap").write_bytes(wire(trial.probes(*args), start))
+            ext = f"open-br> ot extaddr\n{primary:016x}\nDone\n"
+            (directory / "router.log").write_text(ext + router(0) + router(1) + ext)
+            for i, name in enumerate(("awake", "sleepy", "control"), 1):
+                (directory / f"{name}.log").write_text(receiver(i).replace(ARGS[3], marker))
+
+        populate(self.root, ARGS[3], 4, 0)
+        for marker, primary, start in ((ARGS[3], 5, 20), ("a"*16, 4, 20), ("a"*16, 2, 20), ("a"*16, 5, 0)):
+            populate(second, marker, primary, start)
+            with self.assertRaises(ValueError):
+                trial.compare(self.root, second)
+        populate(second, "a"*16, 5, 20)
+        result = trial.compare(self.root, second)
+        self.assertTrue(result["primary_changed"])
+        self.assertEqual(result["marker_gap_ns"], 20_000_000_000 - 10_000)
+        self.assertEqual(result["before"], trial.replay(self.root, PACKETS))
+        self.assertEqual(result["before"], result["after"])
+        for name, old, new, count in (("router.log", b"0000000000000005", b"0000000000000006", 1),
+                                      ("awake.log", b"0000000000000001", b"0000000000000006", 2),
+                                      ("wired.pcap", bytes.fromhex("020000000001"), bytes.fromhex("020000000002"), 6),
+                                      ("trial.json", b"{", b'{"run":"1111111111111111",', 1)):
+            path = second / name
+            original = path.read_bytes()
+            path.write_bytes(original.replace(old, new, count))
+            with self.subTest(file=name), self.assertRaises(ValueError):
+                trial.compare(self.root, second)
+            path.write_bytes(original)
 
     def test_mutations(self):
         for field in ("tx=1", "rx=0", "drops=1", "tx=4294967296"):
