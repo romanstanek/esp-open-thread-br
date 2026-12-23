@@ -345,6 +345,16 @@ leader preserved the existing five-second grace period. The
 [policy tests](tests/policy.c) also passed. The timing and effect on
 subsequent elections still need verification on hardware.
 
+Candidate `087fa79` also releases the preference if promotion retains
+the partition ID. A repeated role notification left the live hold
+token and deadline unchanged in all five host profiles. The lwIP
+ingress hook now requires the full IPv6 header in the first buffer
+before recording a UDP return path or queuing echo during election.
+Host tests rejected a split at byte 39 and retained a full-size echo
+split at byte 40. Incremental Backbone TMF builds passed the fleet
+checks for S3, Waveshare, MP10 and P4. None was installed during
+the endurance run.
+
 ## Next qualification run
 
 The [December 21 resets](README.md#december-21-controlled-resets) used
@@ -2066,6 +2076,11 @@ In the previous attempt P4 forwarded all 4,640 requests through sample
 as the sole gateway for the Thread /64. The change between runs is
 real, but its timing and the cause of the earlier failure are unknown.
 The sampler began after the failure and cannot reconstruct it.
+
+At 30 minutes, the new attempt had 240 of 240 wired replies, 120 of
+120 mesh replies and no health flags. MP10 forwarded both directions
+with no denials. The first 1,709 route snapshots showed one gateway
+with no observed change. These samples measure steady operation only.
 
 Two independent tests explored how a wired route could disappear.
 
