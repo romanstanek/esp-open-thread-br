@@ -7,7 +7,7 @@ import tempfile
 from soak_fixtures import mesh, wired
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-from soak_probes import latency_summary, verify_probes
+from soak_probes import latency_summary, verify_probes, wired_pair
 
 
 W = (wired(0, "fd22::1", 1232) + wired(2, "fd22::2", 8)
@@ -36,6 +36,33 @@ with tempfile.TemporaryDirectory() as tmp:
     assert verify_probes(root, 2) == dict(rounds=2, wired_replies=8, mesh_replies=4,
                                           wired_8_replies=4, wired_1232_replies=4,
                                           wired_interim_timeouts=0)
+    # The macOS footer can report nan for the spread of equal RTTs.
+    # Validate the two observations and all three aggregates independently.
+    original = wired(0, "fd22::1", 1232)
+    same = original.replace("time=30.000", "time=426.116").replace("time=32.000", "time=426.116")
+    same = same.replace("30.000/31.000/32.000/1.000", "426.116/426.116/426.116/nan")
+    (root / "wired.txt").write_text(W.replace(original, same))
+    result = verify_probes(root, 2, latency=True)
+    assert result["wired_equal_rtt_nan_stddev"] == [dict(round=0, payload=1232, rtt_ms=426.116)]
+    assert result["latency"]["wired_s3_1232"]["max_ms"] == 426.116
+    with (root / "wired.txt").open() as stream:
+        try:
+            wired_pair(stream, 1232, set(), None, None)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("unreported nonnumeric summary")
+    for invalid in (original.replace("/1.000 ms", "/nan ms"), same.replace("nan", "inf"),
+                    same.replace("nan", "NaN"), same.replace("time=426.116", "time=426.115", 1),
+                    same.replace("2 packets received", "1 packets received"),
+                    same.replace("icmp_seq=1", "icmp_seq=0")):
+        reject(W.replace(original, invalid))
+    for index in range(3):
+        parts = ["426.116"] * 3 + ["nan"]
+        parts[index] = "426.115"
+        reject(W.replace(original, same.replace("426.116/426.116/426.116/nan", "/".join(parts))))
+    (root / "wired.txt").write_text(W)
+    print("PASS  macOS nan spread requires equal wired RTTs and exact min/avg/max")
     routes = ("fd11::/64", "fd22::/64")
     assert verify_probes(root, 2, routes=routes)["wired_replies"] == 8
     # Preserve the address pair in every occurrence across both rounds.

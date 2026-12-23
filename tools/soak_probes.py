@@ -59,7 +59,7 @@ def elapsed_ms(start, end, completed):
     return delta.total_seconds() * 1000
 
 
-def wired_pair(stream, size, seen, completed, earliest):
+def wired_pair(stream, size, seen, completed, earliest, *, nan_events=None, index=None):
     source, target = read(stream, rf"PING6\({size+48}=40\+8\+{size} bytes\) {IP} --> {IP}")
     source, target = IPv6Address(source), IPv6Address(target)
     require_routed_pair(source, target)
@@ -118,10 +118,18 @@ def wired_pair(stream, size, seen, completed, earliest):
     (footer,) = read(stream, rf"--- {IP} ping6 statistics ---")
     require(IPv6Address(footer) == target)
     read(stream, r"2 packets transmitted, 2 packets received, 0\.0% packet loss")
-    stats = read(stream, rf"round-trip min/avg/max/std-dev = {MS}/{MS}/{MS}/{MS} ms")
-    expected = (min(times), sum(times) / 2, max(times), abs(times[0] - times[1]) / 2)
-    # Each printed RTT and its aggregate were independently rounded to 0.001 ms.
-    require(all(abs(float(actual) - wanted) <= 0.00101 for actual, wanted in zip(stats, expected)))
+    stats = read(stream, rf"round-trip min/avg/max/std-dev = {MS}/{MS}/{MS}/([0-9]{{1,6}}\.\d{{3}}|nan) ms")
+    if stats[3] == "nan":
+        # Observed on macOS for two identical printed RTTs. Accept only
+        # when every other statistic agrees exactly, with a visible audit
+        # record. Other callers (e.g. recovery trials) stay strict.
+        require(nan_events is not None and times[0] == times[1] and
+                all(float(value) == times[0] for value in stats[:3]))
+        nan_events.append(dict(round=index, payload=size, rtt_ms=times[0]))
+    else:
+        expected = (min(times), sum(times) / 2, max(times), abs(times[0] - times[1]) / 2)
+        # Each printed RTT and its aggregate were independently rounded to 0.001 ms.
+        require(all(abs(float(actual) - wanted) <= 0.00101 for actual, wanted in zip(stats, expected)))
     return source, target, timeout is not None, (replies[0], replies[1]), arrivals[-1]
 
 
@@ -181,6 +189,7 @@ def verify_probes(directory: Path, rounds: int, *, round_times=None, prefix_only
     endpoints = None
     seen = set()
     timeouts = 0
+    nan_events = []
     try:
         if routes is not None:
             lan, omr = map(IPv6Network, routes)
@@ -194,9 +203,10 @@ def verify_probes(directory: Path, rounds: int, *, round_times=None, prefix_only
                 earliest = round_times[index - 1] if index and completed else None
                 if round_starts is not None:
                     earliest = max(earliest or round_starts[index], round_starts[index])
-                host, a, first, s3, last = wired_pair(wired, sizes[0], seen, completed, earliest)
+                host, a, first, s3, last = wired_pair(
+                    wired, sizes[0], seen, completed, earliest, nan_events=nan_events, index=index)
                 other, b, second, wave, final_reply = wired_pair(
-                    wired, sizes[1], seen, completed, last if completed else None)
+                    wired, sizes[1], seen, completed, last if completed else None, nan_events=nan_events, index=index)
                 timeouts += first + second
                 c, previous[0], mp = mesh_echo(mesh, previous[0])
                 d, previous[1], p4 = mesh_echo(mesh, previous[1])
@@ -231,6 +241,8 @@ def verify_probes(directory: Path, rounds: int, *, round_times=None, prefix_only
     result = dict(rounds=rounds, wired_replies=4 * rounds, mesh_replies=2 * rounds,
                   wired_8_replies=2 * rounds, wired_1232_replies=2 * rounds,
                   wired_interim_timeouts=timeouts)
+    if nan_events:
+        result["wired_equal_rtt_nan_stddev"] = nan_events
     if latency:
         result["latency"] = {key: latency_summary(values) for key, values in sorted(timings.items())}
         result["wired_at_least_1s"] = len(slow)

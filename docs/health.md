@@ -599,6 +599,15 @@ round-trip statistics and a final 2/2 summary. Such a pair counts toward
 delivery and still indicates a delay of at least one second. Missing
 replies or a loss summary invalidate the capture.
 
+The live macOS capture included a `nan` standard deviation for a pair
+of identical printed RTTs. The soak verifier accepts this literal only
+when both measured RTTs, minimum, average and maximum agree exactly
+and all packet, timestamp and delivery checks pass. It flags each such
+pair under `wired_equal_rtt_nan_stddev` with the zero-based round,
+payload size and RTT. The observed values feed the latency report.
+No standard deviation is inferred for the original unrounded samples.
+Recovery trial parsers still require numeric summaries.
+
 The combined report also checks the order of the two wired commands
 and the earliest permissible reply time against the scheduled round,
 preceding completion and any health sample. It allows 5 ms of timestamp
