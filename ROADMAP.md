@@ -937,7 +937,11 @@ were `9b9ba815203325c4` for MP10, `f18d5cf192b5453b` for P4 and
 `09003b7d9900c2fa` for P4 with USB recovery. The partition tables
 matched. The P4 bootloader hashes differed between profiles. Each
 application passed inactive-slot selection using a synthetic baseline
-and slot record. The four physical boards remained on factory layouts.
+and slot record. A second P4 USB recovery build at `607719f` (ELF
+prefix `feeea8beff3a6283`) passed with the first recovery build's
+actual qualification report as baseline. Synthetic confirmed-slot
+records selected the opposite slot in both directions. The four
+physical boards remained on factory layouts.
 
 The [P4 dual-slot profile](experiments/p4-router/README.md#dual-slot-trial)
 passed offline verification on December 22. The pre-v3 IP101/USB
