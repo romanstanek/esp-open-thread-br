@@ -25,7 +25,7 @@ python3 tests/ota_sdk.py "$sdk/app_update/esp_ota_ops.c" \
 run_selection_tests() {
     local scenarios=(confirm reject timeout interrupted erase write reject-erase reject-write
                      boot-erase double-erase boot-write abort-erase corrupt lost-write persisted-error no-fallback
-                     pending-alternate new-alternate late-pending)
+                     pending-alternate new-alternate late-pending spinel-restore)
     local profile=$1
     shift
     if [[ $profile != uart ]]; then scenarios+=(usb-late-fault); fi

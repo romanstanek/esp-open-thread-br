@@ -9,6 +9,7 @@
 #include <string.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include "../main/spinel_metrics.h"
 #include "../main/trial.c"
 
 static const esp_partition_t slot = {"ota_1", 0x220000};
@@ -35,7 +36,8 @@ static int confirms, rejects, restarts, creates, starts, stops, state_reads;
 static int64_t now = 500000;
 static struct fake_timer { void (*fire)(void *); bool active; } clock_task;
 
-enum probe_mode { LIVE, BUSY_LOCK, NO_INSTANCE, NO_REPLY, EXPIRE_IN_GET, LATE_LOCK };
+enum probe_mode { LIVE, BUSY_LOCK, NO_INSTANCE, NO_REPLY, EXPIRE_IN_GET, LATE_LOCK,
+                  GET_TIMEOUT, GET_RESET, GET_RESTORE, GET_PARSE };
 static enum probe_mode probe;
 #if CONFIG_OPENTHREAD_RADIO_SPINEL_CUSTOM
 static usb_rcp_link_state_t link_state = {.ready = true};
@@ -64,7 +66,15 @@ bool lab_usb_trial_ready(void)
 }
 #endif
 static bool locked;
-static int locks, queries;
+static int locks, queries, snapshots;
+// Existing faults from before this checkpoint need not change during it.
+static struct lab_spinel_metrics metrics = {1, 2, 3, UINT32_MAX};
+void lab_spinel_metrics(struct lab_spinel_metrics *out)
+{
+    assert(locked);
+    snapshots++;
+    *out = metrics;
+}
 static otInstance *const radio = (otInstance *)&clock_task;
 
 bool esp_openthread_lock_acquire(unsigned timeout)
@@ -84,6 +94,10 @@ otError otPlatRadioGetTransmitPower(otInstance *instance, int8_t *power)
 {
     assert(locked && instance == radio && clock_task.active && atomic_load(&state) == PENDING);
     queries++;
+    if (probe == GET_TIMEOUT) metrics.timeout++;
+    if (probe == GET_RESET) metrics.reset++;
+    if (probe == GET_RESTORE) metrics.restore++;
+    if (probe == GET_PARSE) metrics.parse++; // wrap is a change too
 #ifdef LAB_USB_RECOVERY
     assert(!trial_usb_restart_allowed());
     if (quarantine_in_get) quarantine = true;
@@ -305,7 +319,8 @@ static void sub_radio(void)
     trial_checkpoint(true);
     trial_checkpoint(true);
     assert(!locked && locks == 1 && !clock_task.active);
-    assert(queries == (probe == LIVE || probe == NO_REPLY || probe == EXPIRE_IN_GET));
+    assert(snapshots == 2 * queries);
+    assert(queries == (probe == LIVE || probe == NO_REPLY || probe == EXPIRE_IN_GET || probe >= GET_TIMEOUT));
 #ifdef LAB_USB_RECOVERY
     assert(trial_usb_restart_allowed() == (probe == LIVE));
 #endif
@@ -858,7 +873,7 @@ int main(int argc, char **argv)
         recovery_trials();
 #endif
         run_subboot(sub_ok_near_int64_max);
-        for (probe = LIVE; probe <= LATE_LOCK; probe++) run_subboot(sub_radio);
+        for (probe = LIVE; probe <= GET_PARSE; probe++) run_subboot(sub_radio);
         probe = LIVE;
         run_subboot(sub_radio_lost_fallback);
         run_subboot(sub_radio_bad_clock);

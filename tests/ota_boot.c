@@ -74,7 +74,17 @@ static esp_err_t bootloader_flash_write(uint32_t offset, const void *p, size_t n
 void esp_restart(void) { restarts++; }
 #include "ota_app_shim.h"
 const char *esp_err_to_name(esp_err_t err);
+#include "../main/spinel_metrics.h"
 #include "../main/trial.c"
+
+static bool restore_during_probe;
+static struct lab_spinel_metrics radio_metrics;
+static unsigned metric_reads;
+void lab_spinel_metrics(struct lab_spinel_metrics *out)
+{
+    metric_reads++;
+    *out = radio_metrics;
+}
 
 #if CONFIG_OPENTHREAD_RADIO_SPINEL_CUSTOM
 static bool disconnect_at_stop, queried, disconnected;
@@ -134,6 +144,11 @@ otError otPlatRadioGetTransmitPower(otInstance *instance, int8_t *power)
         // Lose the candidate metadata after the last fallback check.
         metadata[candidate_sector * SPI_SEC_SIZE + offsetof(esp_ota_select_entry_t, crc)] ^= 1;
         corrupt_during_probe = false;
+    }
+    if (restore_during_probe) {
+        // The SDK recovered the RCP and retried the read transparently.
+        assert(metric_reads == 1 && radio_metrics.restore == 0);
+        radio_metrics.restore++;
     }
     *power = -7;
     return OT_ERROR_NONE;
@@ -265,7 +280,13 @@ int main(int argc, char **argv)
             assert(atomic_load(&state) == FAILED && slot_state(candidate) == ESP_OTA_IMG_INVALID);
         } else
 #endif
-        if (CASE("timeout")) {
+        if (CASE("spinel-restore")) {
+            restore_during_probe = true;
+            trial_checkpoint(true);
+            assert(radio_metrics.restore == 1 && metric_reads == 2);
+            assert(!deadline_timer.active && restarts == 1);
+            assert(atomic_load(&state) == FAILED && slot_state(candidate) == ESP_OTA_IMG_INVALID);
+        } else if (CASE("timeout")) {
             now += TRIAL_DEADLINE_US;
             deadline_timer.active = false;
             deadline_timer.fire(NULL);

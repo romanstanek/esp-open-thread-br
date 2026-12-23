@@ -1,4 +1,5 @@
 #include "trial.h"
+#include "spinel_metrics.h"
 #include <stdint.h>
 #include <stdio.h>
 #include "esp_app_desc.h"
@@ -244,12 +245,24 @@ static bool trial_radio_ready(void)
     }
     otInstance *instance = esp_openthread_get_instance();
     int8_t power;
-    // This uncached Spinel GET leaves an idle PHY disabled.
-    otError err = instance ? otPlatRadioGetTransmitPower(instance, &power) : OT_ERROR_INVALID_STATE;
+    // RadioSpinel can restore the RCP and retry a timed-out GET inside
+    // this call. Compare cached counters under the same lock so a retry
+    // cannot be mistaken for a clean checkpoint.
+    otError err = OT_ERROR_INVALID_STATE;
+    bool interrupted = false;
+    if (instance) {
+        struct lab_spinel_metrics before, after;
+        lab_spinel_metrics(&before);
+        err = otPlatRadioGetTransmitPower(instance, &power);
+        lab_spinel_metrics(&after);
+        interrupted = before.timeout != after.timeout || before.reset != after.reset ||
+                      before.restore != after.restore || before.parse != after.parse;
+    }
     esp_openthread_lock_release();
     if (err != OT_ERROR_NONE) ESP_LOGE(TAG, "Trial radio query failed (%d)", err);
+    else if (interrupted) ESP_LOGE(TAG, "Spinel fault during trial radio query");
     else ESP_LOGI(TAG, "Trial radio query passed");
-    return err == OT_ERROR_NONE;
+    return err == OT_ERROR_NONE && !interrupted;
 }
 
 void trial_checkpoint(bool healthy)
