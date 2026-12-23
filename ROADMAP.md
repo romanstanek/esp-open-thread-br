@@ -1213,6 +1213,35 @@ continuity, retry timing and post-recovery transit. The [physical replay
 procedure](experiments/p4-router/README.md#verify-a-single-live-usb-recovery)
 still needs a real disconnect and fresh peer traffic after the soak.
 
+### Independent OTA builds
+
+The clean 12-build matrices at `e547315` and `2b678fb` passed host tests
+and retained artifact and log checks. Comparing their OTA builds exposed
+a bootloader timestamp difference on S3, C3 and Waveshare. The exact
+hash check rejected those comparisons. Neither previous matrix proves
+compatibility with the new timestamp-free baseline.
+
+At `42a04a8`, two separate clean builds of each OTA profile produced
+identical bootloaders, partition tables and initial OTA data within
+each pair. The table gives SHA-256 prefixes. The retained reports have
+the full hashes. These are OTA-only builds, separate from the two
+earlier matrices.
+
+| Profile | Bootloader | Application ELF A | Application ELF B |
+| --- | --- | --- | --- |
+| S3 | `78629e3a9ebab3dd` | `d60f7a471b7f8b30` | `c6edd4f6e5b839d9` |
+| C3 | `74c0012be019ec65` | `7dc9f7429b11f6ee` | `1dab0a51783d86c5` |
+| Waveshare S3 | `f56ef2ff06eb3a88` | `53ca620ffa563c36` | `96d1b2a1a1bf4db3` |
+| MP10 | `f56ef2ff06eb3a88` | `2c68f4c06723a532` | `50e7449847af1524` |
+| P4 | `d9d3850a58374ff4` | `3b1af3464fea4c71` | `43964451232193b0` |
+| P4 with USB recovery | `d9d3850a58374ff4` | `2b0f29cce89a8d46` | `31de10c9b32770a5` |
+
+The [preflight](tools/ota_preflight.py) selected the opposite slot in
+24 offline checks covering A to B and B to A from each possible running
+slot. The images were real builds and the running-slot records were
+synthetic. No board was updated. Hardware rollback, dataset retention
+and recovery of commissioned devices remain open.
+
 ## Evidence for every milestone
 
 - Run [host tests](tools/test.sh) and [firmware verification](tools/verify.py)
