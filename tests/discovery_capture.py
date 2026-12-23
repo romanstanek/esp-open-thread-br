@@ -9,7 +9,7 @@ from unittest.mock import patch
 import socket
 
 from test_mdns_pcap import frame, header, record
-from discovery_trial import GROUP, PHASES, SECOND, QUERY, browse, markers, verify
+from discovery_trial import GROUP, PHASES, SECOND, QUERY, browse, markers, verify, verify_leases
 from mdns_pcap import packets
 from mdns_wire import AAAA, KEY, TXT, records
 
@@ -47,6 +47,57 @@ def capture(frames):
 
 
 class Trial(unittest.TestCase):
+    def test_server_lease(self):
+        result = verify(packets(BytesIO(capture(frames))), times, ROUTER, BROWSER, peer, leases=leases)
+        studio = result["studio"]
+        self.assertGreaterEqual(studio["renewals"], 1)
+        self.assertEqual(studio["renewals_observed_after_clear"], 0)
+        self.assertEqual(studio["deletion_bracket_ms"], 1000)
+        print("Native simulated studio lease", studio)
+
+    def test_early_goodbye(self):
+        # A deregistration immediately after clear can otherwise look like expiry.
+        with self.assertRaisesRegex(ValueError, "goodbye outside"):
+            verify_leases(leases, times, times[5] + 1)
+
+    def test_lease_evidence(self):
+        first_deleted = next(i for i, line in enumerate(leases) if line.endswith("deleted"))
+        early = leases[:first_deleted - 5] + [leases[first_deleted - 5].split()[0] + " deleted"]
+        returned = leases + [f"{times[6] - SECOND} 10000"]
+        for samples, reason in (([], "missing server deletion"), (leases[1:] + leases, "unordered"),
+                                (leases[:2] + leases[3:], "gap"), (early, "deletion outside"),
+                                (returned, "returned"), (leases[first_deleted:], "missing live")):
+            with self.subTest(reason=reason), self.assertRaisesRegex(ValueError, reason):
+                verify_leases(samples, times, times[5] + 1)
+
+    def test_frozen_remaining_lease(self):
+        # Elapsed time alone moves the estimated deadline for a stuck timer.
+        samples = leases.copy()
+        samples[1] = samples[1].split()[0] + " " + samples[0].split()[1]
+        with self.assertRaisesRegex(ValueError, "inconsistent"):
+            verify_leases(samples, times, times[5] + 1)
+        samples = leases.copy()
+        for index, offset in ((4, 1200), (5, -1200)):
+            stamp, ms = samples[index].split()
+            samples[index] = f"{stamp} {int(ms) + offset}"
+        with self.assertRaisesRegex(ValueError, "inconsistent lease countdown"):
+            verify_leases(samples, times, times[5] + 1)
+
+    def test_late_renewal(self):
+        # Two grants before clear and an in-flight renewal observed afterwards.
+        clear = times[5]
+        samples = []
+        for t in range(-200, 191, 10):
+            if t == 0:
+                t = 1
+            expiry = -25 if t < -110 else 65 if t < -20 else 155 if t < 10 else 189
+            remaining = (expiry - t) * 1000 if t < expiry else "deleted"
+            samples.append(f"{clear + t * SECOND} {remaining}")
+        with self.assertRaisesRegex(ValueError, "goodbye outside"):
+            verify_leases(samples, times, clear + 155 * SECOND)
+        result = verify_leases(samples, times, clear + 189 * SECOND)
+        self.assertEqual(result["renewals_observed_after_clear"], 1)
+
     def test_browser(self):
         with patch("socket.if_nametoindex", return_value=7), patch("socket.socket") as constructor:
             sock = constructor.return_value.__enter__.return_value
@@ -183,5 +234,8 @@ class Trial(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    times, frames, peer = load(Path(sys.argv.pop(1)))
+    path = Path(sys.argv.pop(1))
+    times, frames, peer = load(path)
+    leases = [f"{int(ms) * 10**6} {value}" for line in path.read_text().splitlines()
+              if line.startswith("LEASE ") for _, ms, value in [line.split()]]
     unittest.main()

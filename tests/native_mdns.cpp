@@ -103,6 +103,32 @@ static void Browse()
     if (listening) lab_srp_mdns_rx(sInstance, kLan, peer, LAB_MDNS_PORT, false, query, sizeof(query));
 }
 
+static void SampleStudioLease(void)
+{
+    const auto *host = otSrpServerGetNextHost(sInstance, nullptr);
+    VerifyOrQuit(host && !strcmp(otSrpServerHostGetFullName(host), "lab-node.default.service.arpa."));
+    // The earlier bench registration can still have a retained key.
+    const otSrpServerService *studio = nullptr;
+    for (const auto *entry = otSrpServerHostGetNextService(host, nullptr); entry;
+         entry = otSrpServerHostGetNextService(host, entry)) {
+        if (otSrpServerServiceMatchesInstanceName(entry, "studio._demo._udp.default.service.arpa.")) {
+            VerifyOrQuit(!studio);
+            studio = entry;
+        }
+    }
+    VerifyOrQuit(studio);
+    unsigned now = otPlatAlarmMilliGetNow();
+    if (otSrpServerServiceIsDeleted(studio)) {
+        printf("LEASE %u deleted\n", now);
+    } else {
+        otSrpServerLeaseInfo info{};
+        otSrpServerServiceGetLeaseInfo(studio, &info);
+        VerifyOrQuit(otSrpServerServiceGetPort(studio) == 12347 && info.mLease == 180000 &&
+                     info.mRemainingLease <= info.mLease);
+        printf("LEASE %u %u\n", now, unsigned(info.mRemainingLease));
+    }
+}
+
 static void RunTrial(Srp::Client &client, Srp::Client::Service &service)
 {
     Mark("off");
@@ -123,14 +149,24 @@ static void RunTrial(Srp::Client &client, Srp::Client::Service &service)
     VerifyOrQuit(service.GetState() == Srp::Client::kRemoved);
     Mark("rename");
     Register(client, service, 3);
+    SampleStudioLease();
     Browse();
-    Poll(190000);
+    for (unsigned i = 0; i < 19; i++) {
+        Poll(10000);
+        SampleStudioLease();
+    }
     VerifyOrQuit(service.GetState() == Srp::Client::kRegistered);
     Browse();
     Poll(3000);
     Mark("clear");
     client.ClearHostAndServices();
-    Poll(200000);
+    Poll(100);
+    SampleStudioLease();
+    for (unsigned i = 0; i < 199; i++) {
+        Poll(1000);
+        SampleStudioLease();
+    }
+    Poll(900);
     const auto *host = otSrpServerGetNextHost(sInstance, nullptr);
     VerifyOrQuit(host && otSrpServerHostIsDeleted(host));
     Browse();

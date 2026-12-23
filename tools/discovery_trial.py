@@ -55,7 +55,59 @@ def expected(version, address):
             (instance, TXT): (f"v={version}".encode(),), (host, AAAA): address}
 
 
-def verify(frames, times, router, browser, address, *, native_startup=False):
+def verify_leases(lines, times, goodbye):
+    """Correlate timestamped studio service observations with its first PTR goodbye."""
+    rename, clear, control = times[4:7]
+    first = deadline = previous = last_live = deleted = remaining = None
+    renewals = late = 0
+    # Samples are command completion times with up to one second of
+    # serial latency. Allow another 250 ms for clock skew and rounding.
+    tolerance = 1250 * 10**6
+    for line in lines:
+        fields = line.split()
+        require(len(fields) == 2 and fields[0].isdecimal(), "invalid studio lease sample")
+        stamp = int(fields[0])
+        require(rename < stamp < control and stamp != clear, "lease outside studio trial")
+        if previous is not None:
+            require(stamp > previous, "unordered lease samples")
+            if deleted is None:
+                require(stamp - previous <= 12 * SECOND, "gap in lease observations")
+        previous = stamp
+        if fields[1] == "deleted":
+            require(last_live and last_live > clear + SECOND, "missing live server after clear")
+            if deleted is None:
+                deleted = stamp
+            continue
+        require(deleted is None, "studio returned after deletion")
+        require(fields[1].isdecimal() and 0 < int(fields[1]) <= 180000, "invalid remaining lease")
+        duration = int(fields[1]) * 10**6
+        expiry = stamp + duration
+        if first is None:
+            require(stamp < clear, "missing original lease")
+            require(expiry >= rename + 180 * SECOND - tolerance, "lease predates rename")
+            first = earliest = deadline = expiry
+        elif expiry > deadline + tolerance:
+            require(stamp <= deadline + tolerance, "renewal after observed expiry")
+            require(duration > remaining and expiry >= last_live + 180 * SECOND - tolerance,
+                    "renewal inconsistent with a new 180-second grant")
+            renewals += 1
+            late += int(stamp > clear)
+            earliest = deadline = expiry
+        else:
+            earliest, deadline = min(earliest, expiry), max(deadline, expiry)
+            require(deadline - earliest <= tolerance, "inconsistent lease countdown")
+        last_live, remaining = stamp, duration
+    require(deleted is not None, "missing server deletion")
+    require(renewals > late and first < clear - tolerance, "missing renewal through original expiry")
+    require(deadline - tolerance <= deleted <= earliest + 12 * SECOND, "deletion outside lease window")
+    require(last_live < goodbye and deadline - tolerance <= goodbye <= earliest + 3 * SECOND,
+            "PTR goodbye outside lease window")
+    return {"renewals": renewals, "renewals_observed_after_clear": late,
+            "deletion_bracket_ms": (deleted - last_live) / 10**6,
+            "goodbye_minus_estimated_expiry_ms": (goodbye - deadline) / 10**6}
+
+
+def verify(frames, times, router, browser, address, *, native_startup=False, leases=None):
     require(len(times) == len(PHASES), "missing trial markers")
     require(router != browser and router.is_link_local and browser.is_link_local,
             "need distinct link-local router and browser")
@@ -144,6 +196,9 @@ def verify(frames, times, router, browser, address, *, native_startup=False):
     report = {"scope": "Ethernet mDNS records only", "answers": results,
               "first_goodbye_ms": {p: (t - times[PHASES.index(p)]) / 10**6 for p, t in goodbyes.items()},
               "post_ttl_browse_ms": (probes["clear"] - expires) / 10**6}
+    if leases is not None:
+        report["studio"] = verify_leases(leases, times, goodbyes["clear"])
+        report["scope"] = "Ethernet mDNS records and sampled studio server lease"
     if native_startup:
         require(advertised is not None and advertised < first_browse,
                 "on: missing complete unsolicited advertisement before browse")
@@ -163,6 +218,7 @@ def main():
     check = commands.add_parser("check")
     check.add_argument("timeline", type=Path)
     check.add_argument("capture", type=Path)
+    check.add_argument("--leases", type=Path, help="studio server sample times (ns) and remaining ms or deleted")
     for field in ("router", "browser", "peer"):
         check.add_argument(field, type=IPv6Address)
     args = parser.parse_args()
@@ -179,7 +235,9 @@ def main():
             return
         from mdns_pcap import packets
         with args.timeline.open(encoding="ascii") as stream, args.capture.open("rb") as capture:
-            print(json.dumps(verify(packets(capture), markers(stream), args.router, args.browser, args.peer), indent=2))
+            leases = args.leases.read_text(encoding="ascii").splitlines() if args.leases else None
+            print(json.dumps(verify(packets(capture), markers(stream), args.router, args.browser,
+                                    args.peer, leases=leases), indent=2))
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
 

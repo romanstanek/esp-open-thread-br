@@ -528,8 +528,13 @@ replayed 20 native OpenThread trials in synthetic Ethernet frames.
 Each run exercised a same-name port and TXT update, explicit removal,
 rename, a second browse beyond the initial lease, silent expiry and
 a fresh control registration. Tests rejected stale records, incomplete
-phases, a second publisher and a premature post-expiry browse. No
-physical discovery traffic was captured during the endurance run.
+phases, a second publisher and a premature post-expiry browse.
+In 20 additional simulations, each run sampled the server 220 times.
+Each showed two renewals and bounded deletion to one second. The first
+PTR goodbye matched the final projected expiry to the simulated
+millisecond. The [lease check](docs/discovery-trial.md#correlate-withdrawal-with-server-expiry)
+rejects immediate withdrawal and a frozen remaining lease. No physical
+discovery traffic was captured during the endurance run.
 
 The [startup timing experiment](docs/srp.md#follow-a-registration-beyond-the-first-second)
 followed 300 simulated SRP registrations through pending name conflicts,

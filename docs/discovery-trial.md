@@ -290,12 +290,46 @@ python3 tools/discovery_trial.py check private/trial.times private/trial.pcap fe
 ```
 
 Each positive probe needs matching multicast PTR, SRV, TXT and AAAA
-records within two seconds of the same query, with overlapping lifetimes.
+records strictly after and within two seconds of the same query, with
+overlapping lifetimes. Wait through the longest expiry of all prior
+`bench`, `studio` and `lab-node` records, including host refreshes between
+names, before the final quiet probe. A cache may have missed a goodbye.
 The report gives the first complete result time, observed TTLs and first
 PTR goodbye delay from each marker. A coincident announcement can fall
 in a probe window. Inspect the trace and corresponding client observations
 before attributing a response to a particular query. Missing evidence,
 unexpected addresses, stale data and conflicting publishers fail the check.
+
+### Correlate withdrawal with server expiry
+
+An immediate deregistration can produce the same Ethernet goodbye as
+silent expiry. For the expiry trial add `--leases private/studio.times`
+to the check command. Keep the full leader transcript and extract one
+line per completed `ot srp server service` query. Match the exact name
+`studio._demo._udp.default.service.arpa.` through the final `Done`.
+For live samples verify `lab-node.default.service.arpa.`, port 12347
+and the 180-second grant. Deleted entries omit host and port. Match
+by the same service name, since a deleted `bench` can also appear.
+Use the capture clock and two fields
+separated by a space. The first is the command completion time in Unix
+nanoseconds. The second is the remaining **service** lease in integer
+milliseconds (for example, convert `153.119` to `153119`) or the word
+`deleted` when the server retains the deleted entry. Never substitute
+a timeout, missing entry or remaining key lease.
+
+Start as soon as the replacement registers. Sample every ten seconds
+through renewal, immediately after clear and every second near expiry
+until deletion. Keep each command under one second. The checker allows
+12 seconds between samples, one second of command latency and 250 ms
+of timing uncertainty. It requires renewal before clear, a live record
+after clear, deletion near the last estimated expiry and a first PTR
+goodbye from 1.25 seconds before to three seconds after that estimate.
+A later observed renewal moves the deadline. These are trial tolerances.
+If the goodbye precedes completion of the last live command, the
+checker rejects the run as inconclusive. Preserve both timestamps.
+Retain the deletion interval and goodbye offset with the raw evidence.
+Sampling cannot rule out interruptions between observations or verify
+which command ran on the peer.
 
 ## LAN publisher to Thread client
 
