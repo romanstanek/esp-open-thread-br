@@ -161,8 +161,8 @@ def report(directory, root, mode, *, progress=False, btmf=False, boundary=None):
         start, end, samples, rounds = timeline(stream, mode, progress=progress)
     logs = {board: directory / (board + ".log") for board in PROFILES}
     minimum = max(1, int(samples[-1] - samples[0]) - 10) if progress else span
-    mac = {}
-    health = fleet(logs, root, minimum, interval + 30, mac_intervals=mac, btmf=btmf)
+    mac, radio = {}, {}
+    health = fleet(logs, root, minimum, interval + 30, mac_intervals=mac, rcp_intervals=radio, btmf=btmf)
     traces = {}
     for board, path in logs.items():
         with path.open() as stream:
@@ -183,6 +183,7 @@ def report(directory, root, mode, *, progress=False, btmf=False, boundary=None):
         i = event["round"] // per_sample
         event["sample_bounds"] = [i, i + 1]
         event["interval_mac"] = {board: mac[board][i] for board in PROFILES}
+        event["interval_rcp"] = {board: radio[board][i] for board in PROFILES}
         event["interval_forwarding"] = {}
         for board in GATEWAYS:
             before, after = traces[board][1][i:i+2]
@@ -198,6 +199,10 @@ def report(directory, root, mode, *, progress=False, btmf=False, boundary=None):
                 forwarding=totals, observed_span_s=samples[-1] - samples[0], probes=probes,
                 mac_intervals_observed={board: sum(row is not None for row in rows)
                                         for board, rows in mac.items()},
+                rcp_coverage_complete=health["rcp_coverage_complete"],
+                rcp_intervals_observed=health["rcp_intervals_observed"],
+                rcp_delta={board: row["segments"][0]["rcp_delta"] if len(row["segments"]) == 1 else None
+                           for board, row in health["boards"].items()},
                 diagnostic_only=progress or health["diagnostic_only"],
                 health_issues=health["boards_with_issues"], passed=not progress and health["health_checks_passed"])
 

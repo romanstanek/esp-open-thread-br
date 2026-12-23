@@ -18,6 +18,7 @@ IP = "ip_tx_ok ip_tx_err ip_rx_ok ip_rx_err".split()
 MLE = "mle_attach mle_part_chg mle_parent_chg mle_detached mle_child mle_router mle_leader".split()
 MAC = ("mac_tx mac_rx mac_ack_req mac_acked mac_direct_exp mac_indirect_exp mac_cca "
        "mac_abort mac_busy mac_dup mac_fcs").split()
+RCP = "rcp_timeout rcp_reset rcp_restore spinel_parse".split()
 RESETS = ("unknown poweron ext sw panic int_wdt task_wdt wdt deepsleep brownout sdio usb jtag "
           "efuse pwr_glitch cpu_lockup").split()
 SECTIONS = ("health", "heap_internal", "stack_min_bytes", "ot_buffers", "ot_children", "ot_counters")
@@ -95,10 +96,15 @@ def decode(parts):
             values = fields(tokens[:len(keys)], keys)
             sample["counters"].update({k: number(v, bits) for k, v in values.items()})
             tokens = tokens[len(keys):]
-    if tokens == ["mac_counters=unavailable"]:
+    if tokens[:1] == ["mac_counters=unavailable"]:
         sample["mac"] = None
+        tokens = tokens[1:]
     elif tokens:
-        sample["mac"] = {k: number(v) for k, v in fields(tokens, MAC).items()}
+        sample["mac"] = {k: number(v) for k, v in fields(tokens[:len(MAC)], MAC).items()}
+        tokens = tokens[len(MAC):]
+    if tokens:
+        require(tagged)
+        sample["rcp"] = {k: number(v) for k, v in fields(tokens, RCP).items()}
     return dict(sample, role=role, free=free, used=used, queues=queues, max_used=maximum, total=total,
                 queued=c["queued_msgs"], children=c["total"])
 
@@ -108,6 +114,7 @@ def snapshots(lines, expected_elf=None):
     parts = []
     digest = None
     mac_format = None
+    rcp_format = None
     for line_no, line in enumerate(lines, 1):
         # A prefixed snapshot cannot be safely ignored among raw samples.
         if any(marker in line and not line.lstrip().startswith(marker)
@@ -145,6 +152,10 @@ def snapshots(lines, expected_elf=None):
                 if mac_format is not None and mac_format != has_mac:
                     raise ValueError(f"mixed MAC counter formats at line {line_no}")
                 mac_format = has_mac
+                has_rcp = "rcp" in sample
+                if rcp_format is not None and rcp_format != has_rcp:
+                    raise ValueError(f"mixed Spinel counter formats at line {line_no}")
+                rcp_format = has_rcp
             yield sample
             parts = []
     if parts:
@@ -165,8 +176,9 @@ def mac_delta(previous, current, max_gap):
 
 
 def summarize(lines, min_span, max_gap, max_heap_drop=None, expected_elf=None, require_ip_progress=False,
-              max_largest_drop=None, *, mac_intervals=None):
+              max_largest_drop=None, *, mac_intervals=None, rcp_intervals=None):
     active_intervals = 0
+    rcp_samples = rcp_observed = 0
     issues, roles, inactive = Counter(), Counter(), Counter()
     minima, peaks, queue_peaks, boots = {}, {}, {}, []
     previous = None
@@ -203,7 +215,9 @@ def summarize(lines, min_span, max_gap, max_heap_drop=None, expected_elf=None, r
                         sampled_s=0, gap_s=0, complete_ot_s=0,
                         worst_free_drop=0, worst_largest_drop=0,
                         worst_free_drop_sample=None, worst_largest_drop_sample=None,
-                        counter_delta={k: 0 for k in IP + MLE}, mac_delta=None)
+                        counter_delta={k: 0 for k in IP + MLE}, mac_delta=None,
+                        rcp_start=s.get("rcp"), rcp_delta=None)
+            last_rcp = None
             last_max_used = None
             last_stack = {}
             boots.append(boot)
@@ -242,6 +256,29 @@ def summarize(lines, min_span, max_gap, max_heap_drop=None, expected_elf=None, r
                     flag("ip_progress_unknown")
             if heap["min_free"] > previous["heap"]["min_free"]:
                 flag("heap_watermark_reset")
+
+        # RCP restoration counts attempts. Check any growth since the last
+        # reading, but only give interval credit for adjacent valid readings.
+        radio = None
+        if "rcp" in s:
+            rcp_samples += 1
+            if last_rcp is not None:
+                diff = {key: s["rcp"][key] - last_rcp[key] for key in RCP}
+                for key, change in diff.items():
+                    if change > 0:
+                        flag(key + "_increased")
+                if min(diff.values()) < 0:
+                    flag("rcp_counter_decrease")
+                elif 0 < gap <= max_gap and "rcp" in previous:
+                    radio = diff
+                    rcp_observed += 1
+            last_rcp = s["rcp"]
+        if count > 1 and rcp_intervals is not None:
+            rcp_intervals.append(radio)
+        if boot["samples"] == 1 or radio is None:
+            boot["rcp_delta"] = radio
+        elif boot["rcp_delta"] is not None:
+            boot["rcp_delta"] = {k: boot["rcp_delta"][k] + radio[k] for k in RCP}
 
         # Track declines even when the segment ends back at its baseline.
         # Do not connect peaks and troughs across a missing interval.
@@ -335,6 +372,7 @@ def summarize(lines, min_span, max_gap, max_heap_drop=None, expected_elf=None, r
         flag("insufficient_span")
     return dict(sample_uptime_checked=tagged, expected_elf=expected_elf, require_ip_progress=require_ip_progress,
                 bidirectional_intervals=active_intervals, samples=count, task_profile=profile,
+                rcp_samples=rcp_samples, rcp_intervals_observed=rcp_observed,
                 required_span_s=min_span, allowed_gap_s=max_gap, largest_gap_s=largest_gap,
                 longest_run_s=longest_run, first_issue_sample=first_issue,
                 max_heap_drop=max_heap_drop, max_largest_drop=max_largest_drop, queue_buffer_peaks=queue_peaks,

@@ -49,8 +49,34 @@ assert clean["task_profile"] == "w5500"
 mac = clean["segments"][0]["mac_delta"]
 assert mac == dict(mac_tx=40, mac_rx=36, mac_ack_req=32, mac_acked=30, mac_direct_exp=0,
                    mac_indirect_exp=0, mac_cca=0, mac_abort=0, mac_busy=0, mac_dup=0, mac_fcs=0)
-mac_pattern = r" mac_tx=.*?(?= sample_s=)"
-legacy_mac = re.sub(mac_pattern, "", raw)
+radio_block = " rcp_timeout=0 rcp_reset=0 rcp_restore=0 spinel_parse=0"
+zeros = dict(rcp_timeout=0, rcp_reset=0, rcp_restore=0, spinel_parse=0)
+assert clean["rcp_samples"] == 3 and clean["rcp_intervals_observed"] == 2
+assert clean["segments"][0]["rcp_start"] == clean["segments"][0]["rcp_delta"] == zeros
+legacy = raw.replace(radio_block, "")
+old = scan(legacy)
+assert old["rcp_samples"] == old["rcp_intervals_observed"] == 0 and not old["issues"]
+assert old["segments"][0]["rcp_delta"] is None and old["segments"][0]["mac_delta"] == mac
+for key in zeros:
+    changed = (middle + last).replace(key + "=0", key + "=2")
+    observed = scan(first + changed)
+    assert observed["first_issue_sample"] == {key + "_increased": 2}
+    assert observed["segments"][0]["rcp_delta"] == dict(zeros, **{key: 2})
+    for bad in ("-1", "4294967296", "PRIVATE"):
+        cli(raw.replace(key + "=0", key + "=" + bad, 1), 2)
+for bad in ("", radio_block * 2, radio_block.replace(" rcp_reset=0", ""),
+            radio_block.replace("rcp_reset", "rcp_timeout"), radio_block.replace("rcp_timeout=0 rcp_reset=0", "rcp_reset=0 rcp_timeout=0")):
+    cli(first + middle.replace(radio_block, bad) + last, 2)
+cli(legacy + raw, 2)
+high = raw.replace("rcp_restore=0", "rcp_restore=4294967295")
+assert not scan(high)["issues"] and scan(high)["segments"][0]["rcp_start"]["rcp_restore"] == 4294967295
+decreased = scan(first.replace("rcp_restore=0", "rcp_restore=4294967295") + middle + last)
+assert decreased["issues"] == {"rcp_counter_decrease": 1}
+assert decreased["rcp_intervals_observed"] == 1 and decreased["segments"][0]["rcp_delta"] is None
+assert scan(high + raw)["issues"] == {"boot_discontinuity": 1}
+print("PASS  Spinel coverage, failure deltas, boot boundaries and legacy counter formats")
+mac_pattern = r" mac_tx=.*?(?= rcp_timeout=| sample_s=)"
+legacy_mac = re.sub(mac_pattern, "", legacy)
 assert scan(legacy_mac)["segments"][0]["mac_delta"] is None
 assert scan(first + last)["segments"][0]["mac_delta"] is None
 for change in (re.sub(mac_pattern, " mac_counters=unavailable", middle),
@@ -144,8 +170,11 @@ for reason in ("lock_timeout", "no_instance"):
     assert report["issues"] == {reason: 1, "low_stack": 2}
     assert report["minima"]["stack_tcpip"] == 511
     assert all(v is None for v in report["segments"][0]["counter_delta"].values())
+    assert report["rcp_intervals_observed"] == 0 and report["segments"][0]["rcp_delta"] is None
+    later = scan(first + unavailable + last.replace("rcp_reset=0", "rcp_reset=1"))
+    assert later["issues"]["rcp_reset_increased"] == 1
 unknown = middle.replace("total=65 free=60 used=5", "total=unknown free=unknown used=unknown")
-unknown = re.sub(r"ot_counters .*", "ot_counters ip_counters=unavailable mle_counters=unavailable mac_counters=unavailable sample_s=4200", unknown)
+unknown = re.sub(r"ot_counters .*?(?= rcp_timeout=)", "ot_counters ip_counters=unavailable mle_counters=unavailable mac_counters=unavailable", unknown)
 assert scan(first + unknown + last)["issues"] == {"unknown_buffers": 1, "missing_counters": 1}
 pressure = last.replace("largest=131072", "largest=16383").replace("free=184320", "free=180000")
 pressure = pressure.replace("free=60 used=5 max_used=19", "free=0 used=65 max_used=65")
@@ -227,7 +256,7 @@ for capture in (peak + stamp(5400), peak + first, peak + middle):
 seg = scan(first + last + stamp(5400))["segments"][0]
 assert seg["gap_s"] == 1200 and seg["sampled_s"] == seg["complete_ot_s"] == 600
 assert seg["span_s"] == seg["gap_s"] + seg["sampled_s"]
-for skipped in (unknown, unavailable, re.sub(r"mle_attach=.*", "mle_counters=unavailable mac_counters=unavailable sample_s=4200", middle)):
+for skipped in (unknown, unavailable, re.sub(r"mle_attach=.*?(?= rcp_timeout=)", "mle_counters=unavailable mac_counters=unavailable", middle)):
     seg = scan(first + skipped + last + stamp(5400))["segments"][0]
     assert seg["sampled_s"] == 1800 and seg["complete_ot_s"] == 600
 raised = first.replace("max_used=19", "max_used=25")
@@ -237,7 +266,9 @@ print("PASS  contiguous heap drift, OT coverage gaps and buffer watermark resets
 
 for capture in (raw, p4, recovery):
     assert scan(capture)["sample_uptime_checked"]
-    legacy = re.sub(r" sample_s=[0-9]+", "", capture)
+    untagged = re.sub(r" sample_s=[0-9]+", "", capture)
+    cli(untagged, 2)
+    legacy = untagged.replace(radio_block, "")
     assert not scan(legacy)["sample_uptime_checked"]
     cli(legacy, 2, "--require-sample-uptime")
     cli(capture, 0, "--require-sample-uptime", "--min-span-s", "1200")

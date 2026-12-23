@@ -42,8 +42,22 @@ with tempfile.TemporaryDirectory() as tmp:
     assert result["build_profile"] == "baseline"
     assert not result["diagnostic_only"] and not result["boards_with_issues"]
     assert all(row["bidirectional_intervals"] == 192 for row in result["boards"].values())
+    assert not result["rcp_coverage_complete"] and not any(result["rcp_intervals_observed"].values())
     run(2, "--btmf")  # Missing BTMF artifacts cannot fall back to baseline.
     baseline = {board: path.read_text() for board, path in logs.items()}
+    block = " mac_counters=unavailable rcp_timeout=0 rcp_reset=0 rcp_restore=0 spinel_parse=0"
+    for board, path in logs.items():
+        path.write_text(baseline[board].replace(" sample_s=", block + " sample_s="))
+    radio = run(0)
+    assert radio["rcp_coverage_complete"] and set(radio["rcp_intervals_observed"].values()) == {192}
+    p4 = logs["p4"].read_text()
+    logs["p4"].write_text(p4.replace(block, " mac_counters=unavailable", 1))
+    run(2)
+    logs["p4"].write_text(p4.replace("rcp_restore=0 spinel_parse=0 sample_s=172800",
+                                     "rcp_restore=1 spinel_parse=0 sample_s=172800"))
+    failure = run(1)
+    assert failure["boards_with_issues"] == ["p4"]
+    assert failure["boards"]["p4"]["issues"] == {"rcp_restore_increased": 1}
     for board, path in logs.items():
         folder = "build-p4-btmf" if board == "p4" else "build-btmf-" + board
         elf = root / folder / "open_br_ping.elf"

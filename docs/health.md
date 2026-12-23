@@ -19,7 +19,7 @@ heap_internal free=184320 min_free=162400 largest=131072 alloc=98304 free_blocks
 stack_min_bytes caller=console_repl:1944 ot_main=4816 infra=2480 tcpip=1620 sys_evt=1412 w5500_tsk=1180 esp_timer=2704
 ot_buffers total=65 free=60 used=5 max_used=19 ip6_mb=1/2 6lo_tx_mb=2/3 6lo_rx_mb=0/0 mpl_mb=1/1 mle_mb=0/0 coap_mb=1/1 coap_sec_mb=0/0 app_coap_mb=0/0
 ot_children role=leader active=2 restoring=1 total=3 max=10 free=7 sleepy=2 queued_msgs=5
-ot_counters ip_tx_ok=120 ip_tx_err=2 ip_rx_ok=118 ip_rx_err=1 mle_attach=3 mle_part_chg=2 mle_parent_chg=1 mle_detached=1 mle_child=0 mle_router=1 mle_leader=2 mac_tx=220 mac_rx=210 mac_ack_req=180 mac_acked=170 mac_direct_exp=1 mac_indirect_exp=2 mac_cca=3 mac_abort=4 mac_busy=5 mac_dup=6 mac_fcs=7 sample_s=3661
+ot_counters ip_tx_ok=120 ip_tx_err=2 ip_rx_ok=118 ip_rx_err=1 mle_attach=3 mle_part_chg=2 mle_parent_chg=1 mle_detached=1 mle_child=0 mle_router=1 mle_leader=2 mac_tx=220 mac_rx=210 mac_ack_req=180 mac_acked=170 mac_direct_exp=1 mac_indirect_exp=2 mac_cca=3 mac_abort=4 mac_busy=5 mac_dup=6 mac_fcs=7 rcp_timeout=0 rcp_reset=0 rcp_restore=0 spinel_parse=0 sample_s=3661
 ```
 
 If OpenThread cannot be sampled (for example, the OT task is wedged during an
@@ -189,6 +189,51 @@ block prints `mac_counters=unavailable`.
   aborts and busy channels. These categories can overlap. `mac_dup` and
   `mac_fcs` count duplicates and frame check failures visible to the host.
   A radio can discard corrupt frames before the host sees them.
+
+### Spinel faults and restoration
+
+The firmware copies four 32-bit counters from the host's RadioSpinel
+driver while holding the same OpenThread lock. A generated copy of the
+pinned ESP-IDF adapter exposes the cached values without sending anything
+over UART or USB. The SDK checkout stays unchanged.
+
+| Field | Event counted by the host |
+| --- | --- |
+| `rcp_timeout` | RadioSpinel response timeout |
+| `rcp_reset` | Unexpected coprocessor reset |
+| `rcp_restore` | Start of a restoration attempt, including failed attempts |
+| `spinel_parse` | Parse error counted by RadioSpinel |
+
+Record a baseline before a fault. After a reset, require new bidirectional
+traffic on the intended route before declaring recovery. The counters
+alone cannot show whether the radio restored its state. A wedged owner
+may prevent sampling until the next host boot. Preserve the serial log
+and reset reason separately.
+
+The endurance analyzer flags increases during a run and treats decreases
+within one boot as a discontinuity. The fleet and soak reports give
+`rcp_intervals_observed` and `rcp_coverage_complete`. A capture from an
+older image can pass the original checks with zero Spinel coverage.
+An incomplete or changing counter format in a single stream is rejected.
+Use a separate fault trial for expected increases.
+
+### Silent UART radio
+
+If the pinned driver receives no reset notification after both waits,
+the UART callback disables forwarding and invalidates the current link.
+It waits 30 seconds before restarting the host on a factory image or
+a confirmed OTA slot. On an unconfirmed slot the owner parks and leaves
+the existing trial deadline in control. Without a verified fallback
+the host can remain parked. A permanently silent radio can cause repeated
+host restarts on factory or confirmed images. The firmware does not
+toggle a physical reset pin. Normal restoration of a responsive radio
+remains with OpenThread.
+
+For an isolated trial retain the console through the outage. Compare
+the boot digest, dataset and boot policy, then verify the partition,
+routes and fresh traffic in each direction. An idle boot stays idle.
+The host simulation uses two 2-second waits and a virtual backoff clock.
+It cannot verify physical reset timing or reattachment.
 
 ## Automatic startup after a reset
 

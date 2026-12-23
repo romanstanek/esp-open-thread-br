@@ -106,6 +106,15 @@ so time spent waiting for the USB device cannot cause an immediate reset.
 No Thread attachment is needed for healthy idle
 operation. A power query cannot establish successful radio traffic.
 
+Both recovery profiles start supervision after USB host startup and
+before waiting for the first CDC open. An absent dongle or retryable
+open failure can wait indefinitely. Only a latched transport halt starts
+the 900-second countdown during this stage. The supervisor reads cached
+USB statistics without taking the OpenThread lock. The OTA profile still
+requires a confirmed slot. On hardware verify the `usb_watch` stack
+low-water mark after a delayed first open. Its 4096-byte stack now also
+holds a startup statistics snapshot of roughly 1 KiB.
+
 The additional `lab usb` lines show recovery episodes, scheduled restart
 uptime in milliseconds (zero means no deadline), `usb_quarantined`,
 `idle_attempts` and `spinel_confirmations`. The idle counter records

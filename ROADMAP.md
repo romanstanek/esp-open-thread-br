@@ -980,7 +980,7 @@ checks the timeline, raw echoes and counters alongside health. Synthetic
 fixtures cover both the 48-hour and seven-day durations.
 
 The physical 48-hour run started at 17:19 PST on December 22. Across
-the first 270 minutes all 2,160 wired and 1,080 mesh probes returned. P4
+the first 285 minutes all 2,280 wired and 1,140 mesh probes returned. P4
 counted all wired requests and MP10 counted all wired replies. No
 new denials or health issues appeared. Seven wired replies took at least
 a second. Five were final echoes without a timeout notice.
@@ -998,10 +998,22 @@ a second. Five were final echoes without a timeout notice.
 Each affected five-minute interval had 40 requests on P4 and 40 replies
 on MP10. The later mesh probes in those rounds took 33–46 ms. Separately,
 one P4-to-MP10 mesh probe took 1,010 ms in round 338. The 99th percentile
-in that direction was 45 ms across 540 rounds. The logs
+in that direction was 45 ms across 570 rounds. The logs
 show no routing change and do not locate the delay. This partial report
 cannot qualify the full run. The installed images predate the new
-[MAC diagnostics](docs/health.md), so these intervals lack MAC evidence.
+[MAC and Spinel diagnostics](docs/health.md#spinel-faults-and-restoration).
+There are zero intervals with those readings on each board.
+
+The newer host tests detect a Spinel timeout, unexpected reset,
+restoration attempt or parse error between samples. A synthetic
+restoration between the 48-hour and seven-day stages also failed the
+combined check. The UART failure test exercised the pinned driver
+with a silent simulated RCP. After two reset waits the handler closed
+forwarding. A factory image or verified OTA image restarted after
+a 30-second delay. An unconfirmed trial left the decision to the
+rollback deadline. On P4, a simulated halted USB host during initial
+CDC setup started the supervisor grace period. A missing radio alone
+continued waiting. These cases need physical fault injection.
 
 Separately, replaying the original physical reset captures with
 `tools/peer_retries.py --require-mac` passed in both directions between

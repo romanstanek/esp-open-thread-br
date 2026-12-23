@@ -131,6 +131,7 @@ def exercise_capture(root, mode, *, paired=False):
                              f"mac_busy=0 mac_dup={n} mac_fcs=0")
                     if board == "mp10" and n == 100:
                         block = "mac_counters=unavailable"
+                    block += " rcp_timeout=0 rcp_reset=0 rcp_restore=0 spinel_parse=0"
                     health = health.replace(" sample_s=", f" {block} sample_s=")
                 if board == "waveshare":
                     health = health.replace("role=router", "role=leader")
@@ -178,6 +179,11 @@ def exercise_capture(root, mode, *, paired=False):
         event = probes["slowest_wired_at_least_1s"][1]
         assert event["sample_bounds"] == [100, 101]
         assert result["mac_intervals_observed"] == dict(s3=2016, waveshare=0, mp10=2014, p4=0)
+        assert not result["rcp_coverage_complete"]
+        assert result["rcp_intervals_observed"] == dict(s3=2016, waveshare=0, mp10=2016, p4=0)
+        assert result["rcp_delta"]["p4"] is None and event["interval_rcp"]["waveshare"] is None
+        assert event["interval_rcp"]["mp10"] == result["rcp_delta"]["mp10"] == dict(
+            rcp_timeout=0, rcp_reset=0, rcp_restore=0, spinel_parse=0)
         assert event["interval_mac"]["s3"]["mac_direct_exp"] == 2
         assert all(event["interval_mac"][k] is None for k in ("mp10", "p4", "waveshare"))
         assert probes["slowest_wired_at_least_1s"][2]["interval_mac"]["mp10"]["mac_dup"] == 1
@@ -185,6 +191,15 @@ def exercise_capture(root, mode, *, paired=False):
                                                 "p4": dict(requests=40, replies=0)}
         return
     assert not any(result["mac_intervals_observed"].values())
+    assert not any(result["rcp_intervals_observed"].values()) and not result["rcp_coverage_complete"]
+    path = root / "s3.log"
+    original = path.read_text()
+    block = " mac_counters=unavailable rcp_timeout=1 rcp_reset=0 rcp_restore=0 spinel_parse=0"
+    path.write_text(original.replace(" sample_s=", block + " sample_s=").replace("rcp_timeout=1", "rcp_timeout=0", 1))
+    failed = report(root, root, mode)
+    assert not failed["passed"] and failed["health_issues"] == ["s3"]
+    assert failed["rcp_delta"]["s3"]["rcp_timeout"] == 1
+    path.write_text(original)
     assert probes["wired_at_least_1s"] == 0
     assert probes["slowest_wired_at_least_1s"] == []
     # These replies fit the 30 s window but the first predates the health sample.
@@ -229,6 +244,18 @@ with tempfile.TemporaryDirectory() as tmp:
     assert result["passed"] and result["unobserved_gap_s"] == 297
     assert result["mesh_sequences_continuous"] is True
     assert not any(value in output for value in ("fd11", "fd22", "fd33", "first_seq", "last_seq", "endpoints"))
+    # Each stage has a constant reading, with one recovery only in the gap.
+    for directory, restores in ((soak, 0), (follow, 1)):
+        path = directory / "s3.log"
+        block = f" mac_counters=unavailable rcp_timeout=0 rcp_reset=0 rcp_restore={restores} spinel_parse=0"
+        path.write_text(path.read_text().replace(" sample_s=", block + " sample_s="))
+    try:
+        transition(soak, follow, soak)
+    except ValueError as exc:
+        assert "s3: discontinuous health at handoff" in str(exc), exc
+    else:
+        raise AssertionError("Spinel recovery between runs accepted")
+    path.write_text(path.read_text().replace("rcp_restore=1", "rcp_restore=0"))
     # Exercise the boundary independently of the expensive packet replays.
     first, second = result["soak"], result["endurance"]
     end = datetime.fromisoformat(first["end"])

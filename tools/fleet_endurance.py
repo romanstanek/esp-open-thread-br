@@ -5,6 +5,8 @@ Each board needs a continuous 48-hour run with at most 900 seconds between
 samples and bidirectional IP progress in every interval. Weaker settings
 produce diagnostics only. Uptime clocks do not establish simultaneous
 coverage or independent end-to-end delivery. No device access.
+Legacy captures retain their original checks with zero Spinel coverage.
+When present, any Spinel error or recovery increase fails the run.
 """
 import argparse
 import hashlib
@@ -28,7 +30,8 @@ def build_directory(board, btmf=False):
     return ("build-btmf-" if btmf else "build-") + board
 
 
-def fleet(logs, root, min_span=SPAN, max_gap=GAP, require_ip_progress=True, *, mac_intervals=None, btmf=False):
+def fleet(logs, root, min_span=SPAN, max_gap=GAP, require_ip_progress=True, *, mac_intervals=None,
+          rcp_intervals=None, btmf=False):
     if set(logs) != set(PROFILES) or min_span <= 0 or max_gap <= 0:
         raise ValueError("require all four boards and positive span and gap")
     captures, digests, reports = set(), set(), {}
@@ -48,13 +51,17 @@ def fleet(logs, root, min_span=SPAN, max_gap=GAP, require_ip_progress=True, *, m
                 raise ValueError("reused firmware identity")
             digests.add(digest)
             intervals = [] if mac_intervals is not None else None
+            radio = [] if rcp_intervals is not None else None
             with log.open(encoding="utf-8", errors="replace") as lines:
                 report = endurance.summarize(lines, min_span, max_gap, expected_elf=digest,
-                                             require_ip_progress=require_ip_progress, mac_intervals=intervals)
+                                             require_ip_progress=require_ip_progress, mac_intervals=intervals,
+                                             rcp_intervals=radio)
             if report["task_profile"] != profile or not report["sample_uptime_checked"]:
                 raise ValueError("wrong board task profile or missing sample uptime")
             if mac_intervals is not None:
                 mac_intervals[board] = intervals
+            if rcp_intervals is not None:
+                rcp_intervals[board] = radio
             reports[board] = report
         except OSError as error:
             raise ValueError(f"{board}: cannot read capture or ELF") from error
@@ -63,6 +70,9 @@ def fleet(logs, root, min_span=SPAN, max_gap=GAP, require_ip_progress=True, *, m
     diagnostic = min_span < SPAN or max_gap > GAP or not require_ip_progress
     failed = [board for board, report in reports.items() if report["issues"]]
     return dict(build_profile="btmf" if btmf else "baseline",
+                rcp_intervals_observed={board: row["rcp_intervals_observed"] for board, row in reports.items()},
+                rcp_coverage_complete=all(row["samples"] > 1 and row["rcp_intervals_observed"] == row["samples"] - 1
+                                          for row in reports.values()),
                 health_checks_passed=not diagnostic and not failed, diagnostic_only=diagnostic,
                 boards_with_issues=failed, boards=reports)
 
