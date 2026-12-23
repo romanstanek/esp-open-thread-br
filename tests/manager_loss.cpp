@@ -25,6 +25,9 @@ using namespace ot::Nexus;
 
 static unsigned Now() { return Core::Get().GetNow().GetValue(); }
 
+#include "manager_commit.hpp"
+#include "manager_attach.hpp"
+
 struct Gateway
 {
     otInstance *ot;
@@ -156,7 +159,7 @@ struct Echo
 {
     Ip6::Address src, dst;
     unsigned sent = 0, first = 0, count = 0;
-    unsigned arrived[201]{};
+    unsigned arrived[301]{};
 
     static void Receive(otMessage *msg, void *ctx)
     {
@@ -179,8 +182,21 @@ struct Echo
     }
 };
 
-int main()
+int main(int argc, char **argv)
 {
+    const bool suppress = argc == 4 && !strcmp(argv[3], "--suppress-ack");
+    VerifyOrQuit(argc == 1 || ((argc == 3 || suppress) && !strcmp(argv[1], "--settle-ms")));
+    unsigned settle = 0;
+    if (argc >= 3)
+    {
+        VerifyOrQuit(*argv[2]);
+        for (const char *p = argv[2]; *p; ++p)
+        {
+            VerifyOrQuit(*p >= '0' && *p <= '9');
+            settle = settle * 10 + (*p - '0');
+            VerifyOrQuit(settle <= 60000);
+        }
+    }
     VerifyOrQuit(!OPENTHREAD_CONFIG_RADIO_LINK_TREL_ENABLE);
     Core sim;
     Node &a = sim.CreateNode(), &b = sim.CreateNode(), &peer = sim.CreateNode(), &lan = sim.CreateNode();
@@ -233,10 +249,27 @@ int main()
 #ifdef OPENBR_WEIGHT_RECOVERY
     WeightTrialGateway(&b.Get<NetworkData::Notifier>(), failed);
 #endif
+    ManagerCommit commit;
+    commit.suppress = suppress;
+    commit.Start(leader.ot, live.ot);
+    const auto startUs = sim.GetNowMicro64();
     const unsigned demote = Now();
     otBorderRoutingSetRoutePreference(live.ot, OT_ROUTE_PREFERENCE_LOW);
     while (Now() - demote < 15000 && (hop() != failed || !Route(peer, survivor, OT_ROUTE_PREFERENCE_LOW))) step();
     VerifyOrQuit(hop() == failed && Route(peer, survivor, OT_ROUTE_PREFERENCE_LOW) && Route(peer, failed, OT_ROUTE_PREFERENCE_MED));
+    const unsigned switched = Now();
+    while (Now() - switched < settle)
+    {
+        leader.Poll();
+        step();
+        VerifyOrQuit(hop() == failed && Route(peer, survivor, OT_ROUTE_PREFERENCE_LOW) &&
+                     Route(peer, failed, OT_ROUTE_PREFERENCE_MED));
+    }
+    VerifyOrQuit(leader.valid && live.valid && live.partition.qualified_router);
+    commit.BeforeCut();
+    VerifyOrQuit(commit.request >= startUs && commit.request <= startUs + (switched - demote) * 1000);
+    const bool observed = commit.ack != 0;
+    VerifyOrQuit(!suppress || observed);
     auto failures = [&]() { return otLinkGetCounters(&peer.GetInstance())->mTxDirectMaxRetryExpiry; };
     const unsigned initialFailures = failures();
     const unsigned cut = Now();
@@ -244,12 +277,19 @@ int main()
     WeightIngress ingress;
     weight_wire_init(echo.src.mFields.m8, echo.dst.mFields.m8);
 #endif
+    ManagerAttach attach(peer);
     a.SetPowered(false);
     unsigned published = 0, route = 0, selected = 0, joined = 0, local = 0;
-    for (unsigned id = 1; id <= 200; ++id)
+    for (unsigned id = 1; id <= 300; ++id)
     {
         if (id == 6)
         {
+            // Leave B's observer active until just before rollback. A frame
+            // already transmitted at cut time can still arrive at B.
+            commit.Stop();
+            printf("cut switch_ms=%u settle_ms=%u request_us=%u ack_us=%u observed=%d suppressed=%d\n",
+                   switched - demote, settle, unsigned(commit.request - startUs),
+                   commit.ack ? unsigned(commit.ack - startUs) : 0, observed, suppress);
             VerifyOrQuit(!echo.first && hop() == failed && failures() - initialFailures == 4);
             VerifyOrQuit(Route(peer, survivor, OT_ROUTE_PREFERENCE_LOW) && Route(peer, failed, OT_ROUTE_PREFERENCE_MED));
             otBorderRoutingClearRoutePreference(live.ot);
@@ -269,6 +309,7 @@ int main()
                 ingress.Release(b, echo.dst, echo.src, Now() - cut);
 #endif
             sim.AdvanceTime(1);
+            attach.Poll();
             if (id >= 6 && !local)
             {
                 otNetworkDataIterator it = OT_NETWORK_DATA_ITERATOR_INIT;
@@ -279,7 +320,7 @@ int main()
             if (!live.promotion) continue;
             if (live.favored) VerifyOrQuit(live.valid && live.omr == omr);
 #ifdef OPENBR_WEIGHT_WIRE
-            if (!ingress.holding && !ingress.queued)
+            if (!ingress.holding && !ingress.released)
                 ingress.Hold(live.promotion - cut);
 #endif
             if (!joined && peer.Get<Mle::Mle>().IsAttached() &&
@@ -292,6 +333,7 @@ int main()
         }
         if (echo.count >= 6) break;
     }
+    attach.Report(cut);
     auto elapsed = [&](unsigned time) { return time ? time - cut : 0; };
     printf("manager demote_ms=%u promotion_ms=%u neighbor_ms=%u favored_ms=%u published_ms=%u route_ms=%u selected_ms=%u "
            "dataset_events=%u restarts=%u first_reply=%u arrival_ms=%u\n", cut - demote, elapsed(live.promotion),
@@ -314,16 +356,18 @@ int main()
         printf("manager reply=%u sent_ms=%u arrival_ms=%u\n", i, (i - 1) * 1000, elapsed(echo.arrived[i]));
     }
 #ifdef OPENBR_WEIGHT_WIRE
-    VerifyOrQuit(ingress.submitted == echo.sent && !ingress.holding && ingress.queued == 2);
-    VerifyOrQuit(ingress.waited == 1228 && !live.partition.restarts);
-    weight_wire_check(ingress.queued, ingress.waited);
+    if (argc == 1) VerifyOrQuit(ingress.queued == 2 && ingress.waited == 1228 && !live.partition.restarts);
+    ingress.Check();
     printf("PASS  automatic manager wired ingress and six Ethernet replies\n");
 #endif
 #ifdef OPENBR_WEIGHT_RECOVERY
-    VerifyOrQuit(route == live.promotion && published == live.promotion && selected <= live.neighbor);
-    VerifyOrQuit(elapsed(echo.arrived[echo.first]) < 132000);
+    VerifyOrQuit(route == live.promotion && published == live.promotion);
+    // Arrival must follow selection. The parent can observe the new child
+    // a few milliseconds before the child finishes attaching.
+    if (argc == 1) VerifyOrQuit(selected <= live.neighbor && elapsed(echo.arrived[echo.first]) < 132000);
 #else
-    VerifyOrQuit(route > live.neighbor && published == route && echo.first == 174);
+    VerifyOrQuit(published == route);
+    if (argc == 1) VerifyOrQuit(route > live.neighbor && echo.first == 174);
 #endif
     printf("PASS  automatic manager leader loss\n");
 }

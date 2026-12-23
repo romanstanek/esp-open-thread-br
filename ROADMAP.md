@@ -424,7 +424,10 @@ measured a 42.649 s gap between leader promotion and route publication
 with the stock OpenThread notifier. With simulated wired traffic and
 the firmware lwIP queue, the first reply reached Ethernet at 173.002 s
 after the cut. An isolated notifier experiment reduced that to 131.230 s.
-The change is confined to Nexus. Verify the scenario on hardware.
+The change is confined to Nexus. The [100-seed comparison](FAILOVER-PLAN.md#varying-the-cut-time)
+found identical recovery times with a 10 ms delay after route selection.
+At the earliest observed switch 66 pairs improved and two slowed down.
+Verify the scenario on hardware before considering a firmware change.
 
 Physical expiry remains open. Run a single-router outage longer than the
 advertised lifetime, then repeat with both routers on a shared OMR. The [dual-router bench](README.md#dual-border-router-failover)

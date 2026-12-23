@@ -10,6 +10,7 @@ unsigned weight_wire_ping(uint16_t id, uint32_t now);
 unsigned weight_wire_release(uint32_t now);
 const uint8_t *weight_wire_packet(unsigned index);
 void weight_wire_reply(const uint8_t packet[48]);
+void weight_wire_check_expiry(unsigned enqueued, unsigned expired, unsigned max_wait_ms);
 void weight_wire_check(unsigned enqueued, unsigned max_wait_ms);
 void weight_wire_finish(void);
 #ifdef __cplusplus

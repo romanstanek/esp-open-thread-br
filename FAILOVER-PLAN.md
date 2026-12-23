@@ -656,6 +656,49 @@ interface. It excludes driver scheduling, physical radio interference,
 host route caching and real cable loss. Repeat on an idle bench before
 using the timings to set any hardware acceptance threshold.
 
+### Varying the cut time
+
+The [paired timing sweep](tests/manager_sweep.py) runs automatically
+with both forms of `tools/test-weight-recovery.sh`. Each invocation uses
+Nexus seeds 1–100, four timing conditions and two notifier builds. The
+same seed and traffic are used on both sides of a comparison. Both
+address-query timer configurations produced the same aggregate results.
+
+The observer matches the low-preference Server Data POST received by A
+and the corresponding CoAP acknowledgment at B by addresses, TMF ports,
+message ID and token. The timestamps are in microseconds from demotion.
+The delay starts at the first 1 ms sample showing that the peer selected
+A and learned B's low route. The observer remains on B until just before
+rollback. No matching ACK arrived during those five seconds after loss.
+
+| Delay after switch sample | ACK seen before cut | Pending requests canceled | Earlier / same / later first arrival | Median time saved |
+| --- | ---: | ---: | ---: | ---: |
+| 0 ms | 28 | 69 | 66 / 32 / 2 | 13.714 s |
+| 1 ms | 64 | 34 | 33 / 67 / 0 | 0 s |
+| 10 ms | 100 | 0 | 0 / 100 / 0 | 0 s |
+| 10 ms, first matching ACK consumed before CoAP dispatch | 100 | 99 | 97 / 1 / 2 | 24.121 s |
+
+The last row changes only delivery of the matched ACK to the CoAP client.
+It preserves the command, observed selection, request, ACK observation
+and power-cut times of the preceding row for each seed. It does not
+model radio packet loss. A missing acknowledgment alone did not predict
+a pending request at election in every run. The intervention had no
+effect in all acknowledged, unsuppressed pairs.
+
+Elapsed times include the wait for the peer to reattach. In immediate
+cuts with seeds 88 and 94, the peer first attempted attachment to the
+better partition 310 and 608 ms later in the experimental runs. The
+first replies arrived 299 and 597 ms later with unchanged probe IDs.
+With suppression, seeds 51 and 88 took 1 and 299 ms longer. A 1 ms
+difference is at the sampling resolution. These results do not justify
+enabling the modification on the shared bench. In particular the
+single-seed 41.772 s improvement does not predict a typical outage.
+
+Follow the [physical replacement-leader procedure](docs/replacement-leader.md)
+to verify fixed ingress and actual return paths. A CLI completion or
+a change of gateway on Ethernet cannot establish CoAP acknowledgment
+timing.
+
 ## Unattended development queue
 
 Work on `failover/return-path-recovery`. Keep simulation, retained bench
