@@ -144,6 +144,7 @@ static void CheckPartialAnswer(uint16_t instances)
 
 #ifdef __APPLE__
 #include "mac_reverse.hpp"
+#include "mac_matter_lookup.hpp"
 #endif
 
 int main(int argc, char **argv)
@@ -151,6 +152,15 @@ int main(int argc, char **argv)
 #ifndef __APPLE__
     (void)argv;
     VerifyOrQuit(argc == 1);
+#else
+    int resultFd = -1;
+    if (argc == 3 && !strcmp(argv[1], "--matter-local")) {
+        // Upstream unit logs include queried labels. Export only the
+        // verified synthetic endpoint after client and proxy teardown.
+        resultFd = dup(STDOUT_FILENO);
+        if (resultFd < 0 || !freopen("/dev/null", "w", stdout)) return 1;
+        alarm(10);
+    }
 #endif
     InitTest();
     auto &srpServer = sInstance->Get<Srp::Server>();
@@ -185,6 +195,13 @@ int main(int argc, char **argv)
     VerifyOrQuit(otBorderRoutingGetState(sInstance) == OT_BORDER_ROUTING_STATE_DISABLED);
 
 #ifdef __APPLE__
+    if (resultFd >= 0) {
+        MatterLookup lookup = {};
+        MacMatterLookup(client, argv[2], lookup);
+        FinalizeTest();
+        VerifyOrQuit(sHeapAllocatedPtrs.IsEmpty());
+        return dprintf(resultFd, "RESOLVED %s %u\n", lookup.ip, static_cast<unsigned>(lookup.port)) < 0;
+    }
     if (argc == 3 && !strcmp(argv[1], "--mac-local")) {
         MacReverse(client, argv[2]);
         FinalizeTest();

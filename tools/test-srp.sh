@@ -23,16 +23,7 @@ if cc -std=gnu11 -fsyntax-only -I "$ot/include" -I main -DOPENTHREAD_CONFIG_MULT
     exit 1
 fi
 echo "PASS  Lab mDNS binding host checks"
-selection=-DOPENTHREAD_CONFIG_PLATFORM_DNSSD_ALLOW_RUN_TIME_SELECTION=1
-# INFO logs put the SRP client's actual tx jitter draws in the saved traces.
-# Logging draws no random numbers and simulated time does not depend on it.
-cmake -S "$ot" -B "$build" -G Ninja -DOT_PLATFORM=simulation -DOT_LOG_LEVEL=INFO \
-    -DCMAKE_PROJECT_openthread_INCLUDE="$PWD/tests/srp_lifecycle.cmake" \
-    -DOT_BORDER_ROUTER=ON -DOT_BORDER_ROUTING=ON -DOT_COMPILE_WARNING_AS_ERROR=OFF \
-    -DOT_SERVICE=ON -DOT_SRP_SERVER=ON -DOT_SRP_CLIENT=ON -DOT_ECDSA=ON -DOT_SRP_ADV_PROXY=ON \
-    -DOT_DNS_CLIENT=ON -DOT_DNSSD_SERVER=ON -DOT_DNSSD_DISCOVERY_PROXY=ON \
-    -DOT_MDNS=ON -DOT_PLATFORM_DNSSD=ON \
-    -DCMAKE_C_FLAGS="$selection" -DCMAKE_CXX_FLAGS="$selection"
+tools/configure-srp.sh
 cmake --build "$build" --target openbr-lifecycle openbr-startup openbr-reverse-discovery ot-test-srp_server ot-test-srp_adv_proxy ot-test-dnssd_discovery_proxy ot-test-mdns ot-test-dns_client
 if ! "$build/openbr-lifecycle" > "$build/lifecycle.log" 2>&1; then
     tail -n 25 "$build/lifecycle.log" >&2

@@ -6,6 +6,35 @@ from subprocess import PIPE, Popen, run
 import sys
 
 
+def check_matter(build):
+    fabric = secrets.token_hex(8).upper()
+    instance = fabric + "-0000000000000001"
+    host = secrets.token_hex(6).upper()
+    proxy = build / "openbr-reverse-discovery"
+
+    def lookup(label, expected=False):
+        result = run([proxy, "--matter-local", label], capture_output=True, timeout=12)
+        if expected:
+            if result.returncode or result.stdout != b"RESOLVED fd11::42 5550\n" or result.stderr:
+                raise RuntimeError("incorrect LocalOnly controller resolution")
+        elif result.returncode <= 0 or result.stdout or label.encode() in result.stderr:
+            raise RuntimeError("unexpected LocalOnly controller lookup result")
+
+    with Popen([build / "matter-publisher", "--local-only"], stdin=PIPE, stdout=PIPE) as publisher:
+        publisher.stdin.write(f"{instance} {host} fd11::42 5550\n".encode())
+        publisher.stdin.flush()
+        if publisher.stdout.readline() != b"READY\n":
+            raise RuntimeError("missing LocalOnly controller")
+        lookup(instance, True)
+        lookup(fabric + "-0000000000000002")
+        lookup(instance, True)
+        publisher.communicate(b"quit\n", timeout=5)
+        if publisher.returncode:
+            raise RuntimeError("failed to withdraw LocalOnly controller")
+    lookup(instance)
+    print("PASS  simulated Thread client resolves the LocalOnly controller and rejects wrong and withdrawn instances")
+
+
 def check(build):
     token = secrets.token_hex(4)
     binary = build / "lan-publisher"
@@ -48,3 +77,5 @@ def check(build):
 if __name__ == "__main__":
     signal.alarm(45)
     check(Path(sys.argv[1]))
+    signal.alarm(45)
+    check_matter(Path(sys.argv[1]))
