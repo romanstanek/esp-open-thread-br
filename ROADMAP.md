@@ -1774,6 +1774,30 @@ The round 981 timeout still disqualifies the run.
 | MP10 | `35ea06fb3458ebe2` | 1,118,400 |
 | P4 | `cee65615c1e9d645` | 1,310,944 |
 
+### Discovery recovery integration
+
+The firmware and Nexus now use the [same recovery decision](main/discovery_follow.h).
+All ten SRP scenarios passed 100 seeds in each of two builds. In the
+200 rapid restart runs the decision requested restart after six 500 ms
+checks. The stale address interval remained 1.968–13.908 s after
+restart. Nexus supplies the transport and assumes a healthy survivor
+socket. The separate native adapter test injected the change with a
+live registration, stopped both services and verified an empty server
+on restart before registering a fresh service.
+
+The following incremental Backbone TMF images include `8a84368` and
+passed `tools/verify.py --require-follow` and synthetic status, cold
+start and split discovery replay. The [follow trial](docs/follow-trial.md)
+correlates console and multicast captures. It still needs physical
+evidence from the survivor and an independent Ethernet tap.
+
+| Board | ELF SHA-256 prefix | Application bytes |
+| --- | --- | ---: |
+| S3 | `c17c7d5a1394cde4` | 1,113,280 |
+| Waveshare S3 | `5f6cdd624df33d3b` | 1,113,296 |
+| MP10 | `efe24c73b8bc0a6f` | 1,118,544 |
+| P4 | `16a659501a453a04` | 1,311,136 |
+
 ## Evidence for every milestone
 
 - Run [host tests](tools/test.sh) and [firmware verification](tools/verify.py)

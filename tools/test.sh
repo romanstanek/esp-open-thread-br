@@ -178,6 +178,7 @@ python3 tests/discovered_udp.py
 python3 tests/discovered_wire.py
 python3 tests/discovery_trial.py
 python3 tests/discovery_gap.py
+python3 tests/follow_trial.py
 tools/test-native-discovery.sh
 tools/test-srp.sh
 bash tools/test-bbr.sh

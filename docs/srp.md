@@ -869,7 +869,18 @@ health check or automatic synchronization of server databases occurs.
 Use this experiment on an isolated automatic router with the mDNS
 profile. A cable cut on **another** router can change the survivor's
 favored Thread /64 while its own Ethernet link stays up. Once the
-survivor has installed routes, run these commands there.
+survivor has installed routes, save a complete `lab status` record.
+Check that the running image matches the intended candidate. Use the
+survivor's build directory in place of `build-btmf-s3`.
+
+```bash
+python3 tools/verify.py build-btmf-s3 --require-follow --status-log private/survivor.log
+```
+
+The optional flag requires the follow command help and status strings
+and the linked socket and ownership checks. It checks the firmware
+artifact and saved identity. Use the following commands on the survivor
+to exercise the feature.
 
 ```text
 lab srp on
@@ -901,7 +912,8 @@ disarmed. `lab srp off` cancels pending work and stops lab discovery.
 already running Thread server alone. Choosing a different startup mode
 or issuing `lab srp on` also clears follow.
 
-For the hardware trial, record status on both routers and the peer
+For the [hardware trial and offline replay](follow-trial.md), record
+status on both routers and the peer
 before the fault and during recovery. Keep the LAN tap and the warm
 browser running. Verify a fresh browse resolves the preferred NEW
 address and test delivery independently. Repeat with `require` as the
@@ -1031,8 +1043,8 @@ points and do not establish continuous delivery.
 The [cable tests](../tests/srp_cable.hpp) disconnect only the selected
 server's Ethernet. Its final LAN announcements are lost. The test runs
 the OpenThread protocols and the firmware's route and discovery epoch
-logic. It models the worker's stop decision at 100 ms intervals and the
-operator's explicit restart. Both configurations below passed 100 seeds
+logic. The control scenarios model the worker's stop decision at
+100 ms intervals and the operator's explicit restart. Both configurations below passed 100 seeds
 with TREL compiled out and 100 with TREL disabled at runtime.
 
 - In `cable-shared`, both gateways use the same configured OMR /64. The
@@ -1058,16 +1070,28 @@ the renumbering case. Save the time of each `lab srp on` and
 separately from the outage that began at cable loss. Verify the actual
 preferred peer address against the [paired route trial](renumbering.md).
 
-The separate `cable-rapid` scenario models follow by restarting the
-survivor three seconds after the first changed route sample, 3.1 s
-after the cut. In each of the same two builds, all 100 seeds switched
+The separate `cable-rapid` scenario calls the [firmware decision
+code](../main/discovery_follow.h) with the sampled routes and actual
+OpenThread service states. It holds the survivor's link and session
+constant and assumes a healthy socket. The first changed route sample
+occurs at 100 ms. With 500 ms polls while pending, the decision requests
+restart 3.1 s after the cut. In each of the same two builds, all 100 seeds switched
 the warm observer directly from OLD to NEW. OLD remained visible for
 another 1.968–13.908 s after restart (median 6.913 s). No callback
 reported both addresses and no 100 ms observation lacked a complete
 set. A fresh observer started after convergence resolved in 0.9–1.0 s.
-Thread UDP and final withdrawal passed. This models the restart time.
-Separate worker tests exercise the actual decision, socket checks and
-cancellation. Neither test measures physical LAN availability.
+Thread UDP and final withdrawal passed. Separate worker tests check
+the input conditions including simultaneous Ethernet and Thread prefix
+changes, ownership loss and cancellation.
+
+The [native adapter test](../tests/native_mdns.cpp) injects a prefix
+change while a live host and service remain registered. The client goes
+silent without deregistering. The lab adapter disables the real pinned
+SRP server, clears its host table and stops the publishing proxy. A
+browse after restart finds no stale service. A new registration then
+resolves with the expected host, port and AAAA. Run
+`tools/test-native-discovery.sh` for this check. Its Ethernet boundary
+is in memory. Neither simulation establishes physical LAN availability.
 
 ### Independent grants and delayed power loss
 
