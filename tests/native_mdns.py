@@ -20,11 +20,13 @@ GOODBYE = {"renamed": OFFICE, "expiry": STUDIO, "cleanup": OFFICE}
 INITIAL_TXT = (b"ABCD=a0", b"Z0=123", b"D=\0")
 
 
-def verify(lines, follow=False, *, pending=False):
+def verify(lines, follow=False, *, pending=False, renumber=False):
+    pending = pending or renumber
     require(not (follow and pending), "ambiguous follow mode")
     if pending:
         stages = ("replay", "browse", "update", "empty", "retry", "rebrowse", "cleanup")
-        marker = "PASS  native SRP pending update retries after discovery restart"
+        marker = ("PASS  native SRP pending update retries on a replacement OMR" if renumber else
+                  "PASS  native SRP pending update retries after discovery restart")
     elif follow:
         stages = ("replay", "browse", "empty", "fresh", "rebrowse")
         marker = "PASS  native SRP follow clears live registrations and accepts a fresh service"
@@ -34,6 +36,7 @@ def verify(lines, follow=False, *, pending=False):
     evidence = {stage: set() for stage in stages}
     observed = []
     registered = set()
+    replacement = None
     complete = retry_confirmed = False
     for number, line in enumerate(lines, 1):
         if line.startswith("PENDING "):
@@ -44,11 +47,21 @@ def verify(lines, follow=False, *, pending=False):
         if line.strip() == marker:
             require(not complete and (not pending or retry_confirmed), "unexpected completion marker")
             complete = True
-        if line.startswith("OMR "):
-            require(re.fullmatch(r"OMR [0-9a-f]{32}", line.strip()), "invalid OMR address")
-            address = IPv6Address(bytes.fromhex(line[4:]))
-            require(any(address in prefix for prefix in UNICAST), "non-routable OMR address")
-            registered.add(address)
+        if line.startswith(("OMR ", "NEW_OMR ")):
+            match = re.fullmatch(r"(OMR|NEW_OMR) ([0-9a-f]{32})", line.strip())
+            require(match, "invalid OMR address")
+            address = IPv6Address(bytes.fromhex(match[2]))
+            require(any(address in prefix for prefix in UNICAST) and any(address.packed[8:]),
+                    "non-routable OMR address")
+            if match[1] == "OMR":
+                require(not observed, "late initial OMR address")
+                registered.add(address)
+            else:
+                require(renumber and replacement is None and observed and
+                        observed[-1] in ("browse", "update", "empty") and registered and
+                        all(old.packed[:8] != address.packed[:8] for old in registered),
+                        "invalid replacement OMR")
+                replacement = address
             continue
         if not line.startswith("WIRE "):
             continue
@@ -62,6 +75,8 @@ def verify(lines, follow=False, *, pending=False):
         restarted = follow and stage in ("empty", "fresh", "rebrowse")
         target = REPLACEMENT if restarted else HOST
         initial = stage in ("replay", "browse", "update")
+        if renumber and stage != "empty":
+            require(initial == (replacement is None), "replacement OMR out of order")
         instance = OFFICE if initial or pending else STUDIO
         port = 777 if initial else 888
         txt = (b"v=2",) if pending and not initial else INITIAL_TXT
@@ -96,7 +111,10 @@ def verify(lines, follow=False, *, pending=False):
                 require(value == txt, f"{stage} conflicting live TXT")
                 seen.add("TXT")
             if owner == target and kind == AAAA:
-                require(value in registered, "AAAA does not match a registered OMR address")
+                if renumber and not initial:
+                    require(value == replacement, "AAAA does not match the replacement OMR address")
+                else:
+                    require(value in registered, "AAAA does not match a registered OMR address")
                 seen.add("AAAA")
 
     require(complete, "incomplete native mDNS run")
@@ -121,15 +139,17 @@ def verify(lines, follow=False, *, pending=False):
 if __name__ == "__main__":
     follow = len(sys.argv) == 3 and sys.argv[1] == "--follow"
     pending = len(sys.argv) == 3 and sys.argv[1] == "--follow-pending"
-    if len(sys.argv) != 2 and not (follow or pending):
-        sys.exit("usage: native_mdns.py [--follow | --follow-pending] LOG")
+    renumber = len(sys.argv) == 3 and sys.argv[1] == "--follow-renumber"
+    if len(sys.argv) != 2 and not (follow or pending or renumber):
+        sys.exit("usage: native_mdns.py [--follow | --follow-pending | --follow-renumber] LOG")
     try:
         with Path(sys.argv[-1]).open(encoding="ascii", errors="replace") as stream:
-            verify(stream, follow, pending=pending)
+            verify(stream, follow, pending=pending, renumber=renumber)
     except OSError:
         sys.exit("FAIL  could not read native mDNS log")
     except ValueError as error:
         sys.exit(f"FAIL  native mDNS: {error}")
-    print("PASS  native mDNS retry publishes only the updated service" if pending else
+    print("PASS  native mDNS retry publishes only the updated service on the replacement OMR" if renumber else
+          "PASS  native mDNS retry publishes only the updated service" if pending else
           "PASS  native mDNS follow keeps the old registration absent after restart" if follow else
           "PASS  native mDNS replay, browse, rename, restart and expiry")

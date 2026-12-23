@@ -10,7 +10,8 @@ the original OMR AAAA. For a prefix change, supply the preferred address
 on the replacement /64 with --new-peer. Use continuous, single-VLAN Ethernet
 capture, ending before the old publisher returns. Require distinct, stable
 publisher MACs and the mDNS multicast destination. Only multicast answers
-count. Each initial record must be live when the fault occurs.
+count. Each initial record must be live when the fault occurs. After the
+survivor first advertises the updated TXT, any live rollback fails replay.
 
 All reported times are signed nanoseconds relative to the fault. Null
 means unobserved. Natural expiry projects the last advertised TTL without
@@ -57,6 +58,7 @@ def report(stream, fault_ns, old_router, new_router, instance, host, txt, peer, 
     initial = {}
     replacement = {}
     complete = updated = None
+    saw_updated_txt = False
     last = {}
     for stamp, src, dst, message in packets(stream):
         if dst != GROUP:
@@ -95,6 +97,11 @@ def report(stream, fault_ns, old_router, new_router, instance, host, txt, peer, 
                 continue
             require(src == new, "unexpected post-fault publisher")
             if ttl:
+                if kind == TXT:
+                    # Remember the update even if it arrived before AAAA,
+                    # expired, or was subsequently withdrawn.
+                    require(changed or not saw_updated_txt, "stale live TXT after update")
+                    saw_updated_txt = changed
                 if info["first_replacement_ns"] is None:
                     info["first_replacement_ns"] = offset
                 replacement[kind] = (offset + ttl * SECOND, value)

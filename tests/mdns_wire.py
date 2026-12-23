@@ -66,9 +66,9 @@ class WireTests(unittest.TestCase):
         def message(stage, packet):
             return f"WIRE {stage} {packet.hex()}"
 
-        def response(stage, port, txt):
+        def response(stage, port, txt, peer=address):
             return message(stage, header(additional=3) + rr(service, PTR, office) +
-                           rr(office, SRV, srv(port)) + rr(office, TXT, txt) + rr(host, AAAA, address))
+                           rr(office, SRV, srv(port)) + rr(office, TXT, txt) + rr(host, AAAA, peer))
 
         lines = ["OMR " + address.hex(), response("replay", 777, original), response("browse", 777, original),
                  message("empty", header(0, flags=0)), response("retry", 888, b"\x03v=2"),
@@ -95,6 +95,22 @@ class WireTests(unittest.TestCase):
                             verify(trial, pending=True)
                     else:
                         verify(trial, pending=True)
+
+        new = IPv6Address("fd01::42").packed
+        moved = lines[:4] + ["NEW_OMR " + new.hex(), response("retry", 888, b"\x03v=2", new),
+                             response("rebrowse", 888, b"\x03v=2", new), *lines[6:8],
+                             "PASS  native SRP pending update retries on a replacement OMR"]
+        verify(moved, renumber=True)
+        for labels in ([], [moved[4]] * 2, ["NEW_OMR " + IPv6Address("fd00::43").packed.hex()],
+                       [moved[4], lines[0]], [moved[4], "NEW_OMR " + address.hex()]):
+            with self.subTest(labels=labels), self.assertRaises(ValueError):
+                verify(moved[:4] + labels + moved[5:], renumber=True)
+        for index, stage in ((6, "retry"), (7, "rebrowse"), (8, "cleanup")):
+            stale = message(stage, header() + rr(host, AAAA, address))
+            with self.subTest(stage=stage), self.assertRaisesRegex(ValueError, "replacement OMR"):
+                verify(moved[:index] + [stale] + moved[index:], renumber=True)
+        with self.assertRaises(ValueError):
+            verify(moved[:4] + [moved[5], moved[4]] + moved[6:], renumber=True)
 
     def test_reject_malformed(self):
         answer = rr(b"\0", TXT, b"\0")

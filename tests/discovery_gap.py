@@ -64,6 +64,28 @@ class Gap(unittest.TestCase):
         with self.assertRaises(ValueError):
             check(BASE, three, last)
 
+    def test_no_live_rollback_after_update(self):
+        update = publication(UPDATE, (2,), second=135)
+        stale = publication(NEW, (2,), second=140)
+        for prefix in ((RETURN, update), (update,), (update, publication(UPDATE, (2,), ttl=0, second=137)),
+                       (publication(UPDATE, (2,), ttl=2, second=135),)):
+            with self.assertRaisesRegex(ValueError, "stale live TXT"):
+                check(BASE, *prefix, stale, updated_txt="v=2")
+        # A late goodbye for the superseded value cannot remove the new one.
+        result = check(BASE, update, publication(NEW, (2,), ttl=0, second=140),
+                       publication(NEW, (0, 1, 3), second=145), updated_txt="v=2")
+        self.assertEqual(result["first_complete_updated_ns"], 35 * SECOND)
+
+    def test_renumbered_update_rejects_conflicting_refresh(self):
+        peer = RENUMBERED[-1]
+        fresh = publication((*UPDATE[:-1], peer), second=125)
+        for kind, conflicting in ((1, (*RENUMBERED[:3], "12345", *RENUMBERED[4:])),
+                                  (1, (NEW[0], NEW[1], "other", *RENUMBERED[3:])),
+                                  (2, RENUMBERED), (3, UPDATE)):
+            with self.subTest(kind=kind), self.assertRaises(ValueError):
+                check(BASE, fresh, publication(conflicting, (kind,), second=130),
+                      new_peer=peer, updated_txt="v=2")
+
     def test_no_replacement(self):
         goodbye = publication(OLD, ttl=0, second=111)
         result = check(BASE, goodbye, publication(NEW, second=115, flags=0),

@@ -19,6 +19,15 @@ static uint8_t queued[32][LAB_MDNS_MAX_MESSAGE];
 static uint16_t sizes[32];
 static unsigned count;
 
+// Let Router Solicitation finish on the otherwise empty simulated LAN.
+// Preserve the upstream failing transmit stub for the original controls.
+static bool acceptNd;
+extern "C" otError otPlatInfraIfSendIcmp6Nd(otInstance *, uint32_t index, const otIp6Address *,
+                                          const uint8_t *, uint16_t)
+{
+    return acceptNd && index == kLan ? OT_ERROR_NONE : OT_ERROR_FAILED;
+}
+
 static bool Open(uint32_t index)
 {
     VerifyOrQuit(index == kLan && !listening);
@@ -219,10 +228,34 @@ static void PendingUpdate(Srp::Client &client, Srp::Client::Service &service)
                  proxy.GetCounters().mAdvSuccessful == before.mAdvSuccessful);
 }
 
-static void RunFollow(Srp::Client &client, Srp::Client::Service &service, bool pending)
+static Ip6::Prefix FavoredOmr()
 {
-    // The worker tests supply real route observations. Here the transition
-    // is injected; the server, client, advertising proxy and timer are real.
+    Ip6::Prefix prefix;
+    otRoutePreference pref;
+    SuccessOrQuit(otBorderRoutingGetFavoredOmrPrefix(sInstance, &prefix, &pref));
+    VerifyOrQuit(prefix.GetLength() == 64);
+    return prefix;
+}
+
+static Ip6::Address Slaac(const Ip6::Prefix &prefix, bool preferred)
+{
+    Ip6::Address result;
+    bool found = false;
+    for (auto *ip = otIp6GetUnicastAddresses(sInstance); ip; ip = ip->mNext) {
+        if (!AsCoreType(&ip->mAddress).MatchesPrefix(prefix)) continue;
+        VerifyOrQuit(!found && ip->mValid && ip->mPreferred == preferred &&
+                     ip->mAddressOrigin == OT_ADDRESS_ORIGIN_SLAAC);
+        found = true;
+        result = AsCoreType(&ip->mAddress);
+    }
+    VerifyOrQuit(found);
+    return result;
+}
+
+static void RunFollow(Srp::Client &client, Srp::Client::Service &service, bool pending, bool renumber)
+{
+    // Session and epoch numbers stand in for the worker. The renumber
+    // case changes the manager's OMR while the update is in the proxy.
     lab_follow follow{};
     lab_follow_arm(&follow, 1, kLan, 1);
     auto &proxy = sInstance->Get<Srp::AdvertisingProxy>();
@@ -237,6 +270,19 @@ static void RunFollow(Srp::Client &client, Srp::Client::Service &service, bool p
     VerifyOrQuit(host && !otSrpServerHostIsDeleted(host));
     auto *entry = otSrpServerHostGetNextService(host, nullptr);
     VerifyOrQuit(entry && !otSrpServerServiceIsDeleted(entry) && otSrpServerServiceGetPort(entry) == 777);
+    Ip6::Prefix previous, next, link;
+    Ip6::Address oldAddress, nextAddress;
+    if (renumber) {
+        previous = FavoredOmr();
+        oldAddress = Slaac(previous, true);
+        SuccessOrQuit(otBorderRoutingGetFavoredOnLinkPrefix(sInstance, &link));
+        VerifyOrQuit(link.GetLength() == 64);
+        next = previous;
+        next.mPrefix.mFields.m8[7] ^= 0x40;
+        SuccessOrQuit(otBorderRoutingSetOmrConfig(sInstance, OT_BORDER_ROUTING_OMR_CONFIG_CUSTOM,
+                                                 &next, OT_ROUTE_PREFERENCE_MED));
+        VerifyOrQuit(next != link && FavoredOmr() == next && service.GetState() == Srp::Client::kAdding);
+    }
     auto now = otPlatAlarmMilliGetNow();
     VerifyOrQuit(lab_follow_step(&follow, now, 1, kLan, 2, true, true,
                  lab_srp_owned(sInstance) && lab_srp_mdns_active(sInstance), false) == LAB_FOLLOW_WITHDRAW);
@@ -248,10 +294,24 @@ static void RunFollow(Srp::Client &client, Srp::Client::Service &service, bool p
                  !otSrpServerGetNextHost(sInstance, nullptr));
     for (unsigned elapsed = 100; elapsed <= 3000; elapsed += 100) {
         Poll(100);
+        if (renumber) {
+            Ip6::Prefix current;
+            SuccessOrQuit(otBorderRoutingGetFavoredOnLinkPrefix(sInstance, &current));
+            VerifyOrQuit(current == link && FavoredOmr() == next);
+        }
         VerifyOrQuit(!listening && !client.IsRunning() && !otSrpServerGetNextHost(sInstance, nullptr));
         bool idle = lab_srp_idle(sInstance) && lab_srp_mdns_idle(sInstance);
         VerifyOrQuit(lab_follow_step(&follow, otPlatAlarmMilliGetNow(), 1, kLan, 2, true, false, false, idle) ==
                      (elapsed < 3000 ? LAB_FOLLOW_WAIT : LAB_FOLLOW_RESTART));
+    }
+    if (renumber) {
+        auto &leader = sInstance->Get<NetworkData::Leader>();
+        VerifyOrQuit(!leader.ContainsOmrPrefix(previous) && leader.ContainsOmrPrefix(next));
+        VerifyOrQuit(Slaac(previous, false) == oldAddress);
+        nextAddress = Slaac(next, true);
+        printf("NEW_OMR ");
+        for (uint8_t byte : nextAddress.mFields.m8) printf("%02x", byte);
+        putchar('\n');
     }
     VerifyOrQuit(lab_srp_start(sInstance));
     if (pending) {
@@ -269,6 +329,12 @@ static void RunFollow(Srp::Client &client, Srp::Client::Service &service, bool p
         host = otSrpServerGetNextHost(sInstance, nullptr);
         VerifyOrQuit(host && !otSrpServerHostIsDeleted(host) && !otSrpServerGetNextHost(sInstance, host) &&
                      !strcmp(otSrpServerHostGetFullName(host), "awesomehost.default.service.arpa."));
+        if (renumber) {
+            uint8_t num;
+            auto *addresses = otSrpServerHostGetAddresses(host, &num);
+            VerifyOrQuit(num == 1 && AsCoreType(addresses) == nextAddress &&
+                         Slaac(previous, false) == oldAddress && Slaac(next, true) == nextAddress);
+        }
         entry = otSrpServerHostGetNextService(host, nullptr);
         VerifyOrQuit(entry && !otSrpServerServiceIsDeleted(entry) && !otSrpServerHostGetNextService(host, entry) &&
                      otSrpServerServiceMatchesInstanceName(entry, "office._demo._udp.default.service.arpa.") &&
@@ -325,7 +391,9 @@ static void RunFollow(Srp::Client &client, Srp::Client::Service &service, bool p
 int main(int argc, char **argv)
 {
     trial = argc == 2 && !strcmp(argv[1], "--trial");
-    bool pending = argc == 2 && !strcmp(argv[1], "--follow-pending");
+    bool renumber = argc == 2 && !strcmp(argv[1], "--follow-renumber");
+    acceptNd = renumber;
+    bool pending = renumber || (argc == 2 && !strcmp(argv[1], "--follow-pending"));
     bool follow = pending || (argc == 2 && !strcmp(argv[1], "--follow"));
     VerifyOrQuit(argc == 1 || trial || follow);
     static const lab_mdns_backend backend = {Open, Close, Send};
@@ -392,9 +460,10 @@ int main(int argc, char **argv)
     Browse();
     Poll(1000);
     if (follow) {
-        RunFollow(client, service, pending);
+        RunFollow(client, service, pending, renumber);
         FinalizeTest();
-        puts(pending ? "PASS  native SRP pending update retries after discovery restart" :
+        puts(renumber ? "PASS  native SRP pending update retries on a replacement OMR" :
+             pending ? "PASS  native SRP pending update retries after discovery restart" :
                        "PASS  native SRP follow clears live registrations and accepts a fresh service");
         return 0;
     }

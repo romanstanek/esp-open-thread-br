@@ -1226,6 +1226,8 @@ For renumbering, keep the original address in `PEER` and append
 The old publisher's goodbye must still name OLD. A positive AAAA for
 OLD from the new publisher fails replay. The `expect_prefix_change`
 field describes the input. Check for an observed replacement separately.
+After the survivor advertises the updated TXT, a positive answer with
+the old TXT fails replay, even if the update expired or was withdrawn.
 
 The JSON uses signed nanoseconds relative to the fault. Check each
 record's last refresh, projected expiry, goodbye and first replacement.
@@ -1318,6 +1320,15 @@ one retry. A new browse must return the same host and instance with port
 even if the expected record is present too. This exercises restart
 timing in simulation. The Ethernet and Thread prefixes do not actually
 change in this scenario.
+
+The companion `--follow-renumber` run changes the routing manager's
+favored OMR while the update is pending. It verifies that the new
+/64 replaces the original in Network Data and the Ethernet prefix stays
+fixed. The old SLAAC address remains assigned but deprecated. The
+retried registration must contain only the new preferred address.
+The decoder checks this independently on both unsolicited answers and
+a later browse. This uses one simulated OpenThread instance for the
+leader, client and server, with successful ND sends on an empty LAN.
 
 The [reverse test](../tests/native_reverse.cpp) runs a DNS client and
 discovery proxy in one process and a native mDNS printer publisher in

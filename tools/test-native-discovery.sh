@@ -19,6 +19,8 @@ python3 tests/native_mdns.py "$build/wire.log"
 python3 tests/native_mdns.py --follow "$build/follow.log"
 "$build/openbr-native-mdns" --follow-pending >"$build/follow-pending.log"
 python3 tests/native_mdns.py --follow-pending "$build/follow-pending.log"
+"$build/openbr-native-mdns" --follow-renumber >"$build/follow-renumber.log"
+python3 tests/native_mdns.py --follow-renumber "$build/follow-renumber.log"
 marker='PASS  native Thread browse resolves Ethernet rename, withdrawal, silent expiry and restart'
 "$build/openbr-native-reverse" >"$build/reverse.log"
 grep -Fx "$marker" "$build/reverse.log"
