@@ -582,8 +582,12 @@ Automatic selection preserved the child's NEW address on every return.
 Reapplying high preference to A triggered a second renumbering and
 restored the child’s exact pre-cut OLD address. The leader reached both
 A and the child after the retired address stopped answering. The fixture
-starts Thread and routing explicitly.
-Physical recovery and host route selection remain open.
+starts Thread and routing explicitly. A separate [automatic return
+replay](docs/renumbering.md#capture-automatic-power-return-on-the-physical-bench)
+checks the two Mac route tables against each router's advertisements.
+Synthetic trials detected a short lapse between samples and an expired
+selected gateway even while the other router remained valid. Physical
+recovery and host route selection remain open.
 
 The [bounded probe comparison](docs/renumbering.md#compare-bounded-probes)
 used the same simulated topology with six successful eight-byte echoes

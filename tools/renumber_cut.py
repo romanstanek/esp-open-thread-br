@@ -16,7 +16,7 @@ from withdrawal_wire import ALL_NODES, ALL_NODES_MAC, direct_ra
 SECOND = 10**9
 
 
-def cut_window(events):
+def event_window(events, expected):
     # date +%s truncates. Even two identical stamps span a whole second.
     marks = []
     for line in events.splitlines():
@@ -24,25 +24,27 @@ def cut_window(events):
         require(stamp.isascii() and stamp.isdecimal(), "invalid event timestamp")
         marks.append((int(stamp) * SECOND, name))
     names = [name for _, name in marks]
-    require(names == ["baseline", "cut-begin", "cut-end", "new-preferred", "final-check"] and
-            all(a[0] <= b[0] for a, b in zip(marks, marks[1:])), "invalid cut sequence")
+    require(names == expected and
+            all(a[0] <= b[0] for a, b in zip(marks, marks[1:])), "invalid event sequence")
     return marks[1][0], marks[2][0] + SECOND, marks[-1][0]
 
 
-def advertisements(stream, old_prefix, new_prefix, macs, routers, start_ns, cut_begin_ns,
-                   cut_end_ns, end_ns, host_mac=None):
+def cut_window(events):
+    return event_window(events, ["baseline", "cut-begin", "cut-end", "new-preferred", "final-check"])
+
+
+def route_frames(stream, old_prefix, new_prefix, macs, routers, start_ns, silent, host_mac):
+    """Yield IPv6 frame times and validated OMR RIOs from a single LAN."""
     require(len(macs) == len(routers) == 2 and len(set(routers)) == 2 and
             all(r.is_link_local and not r.scope_id for r in routers), "invalid routers")
     a, b = map(_mac, macs)
     host = _mac(host_mac) if host_mac is not None else None
     require(len({a, b, host}) == 3, "ambiguous Ethernet identity")
     owners = dict(zip(routers, (a, b)))
-    records = {"A": [], "B": [], "new": []}
     vlan = None
-    last = None
     for stamp, frame in _frames(stream):
         source = frame[6:12]
-        if stamp >= cut_end_ns:
+        if silent(stamp):
             require(source != a, "A still transmitting")
         tags = ipv6_vlan(frame)
         if tags is None or stamp < start_ns:
@@ -50,16 +52,16 @@ def advertisements(stream, old_prefix, new_prefix, macs, routers, start_ns, cut_
         ip = frame[14 + 4 * len(tags):]
         require(len(ip) >= 40 and ip[0] >> 4 == 6, "invalid IPv6 frame")
         src = IPv6Address(ip[8:24])
-        if stamp >= cut_end_ns:
+        if silent(stamp):
             require(src != routers[0], "A still present")
         require(vlan is None or vlan == tags, "mixed VLANs")
-        last = stamp
+        yield stamp, None, None, None
         vlan = tags
         if not direct_ra(ip):
             continue
         if src in owners or source in (a, b):
             require(owners.get(src) == source, "router identity changed")
-        for key, prefix in (("A" if source == a else "B", old_prefix), ("new", new_prefix)):
+        for key, prefix in (("old", old_prefix), ("new", new_prefix)):
             matches = list(sampler["routes"](frame, prefix, check_source=True))
             if not matches:
                 continue
@@ -69,25 +71,38 @@ def advertisements(stream, old_prefix, new_prefix, macs, routers, start_ns, cut_
                     (not dst.is_multicast and frame[:6] == host), "wrong RA destination")
             lifetime = matches[0][1]
             require(lifetime != 0xffffffff, "infinite lifetime")
-            history = records[key]
-            # A trailing packet can establish capture coverage, but cannot
-            # supply a missing transition after route sampling has ended.
-            if stamp > end_ns:
-                require((key == "new" and lifetime) or (key == "B" and not lifetime),
-                        "contradictory advertisement after final snapshot")
-                continue
-            if key == "new":
-                require(source == b and stamp >= cut_end_ns and lifetime, "unexpected NEW RIO")
-            elif not lifetime:
-                require(key == "B" and stamp >= cut_end_ns, "unexpected OLD withdrawal")
-            elif stamp < cut_end_ns:
-                require(stamp + lifetime * SECOND > cut_end_ns or stamp < cut_begin_ns,
-                        "ambiguous lifetime inside cut window")
-            elif history:
-                require(history[-1][1], "OLD reappeared")
-            require(not history or history[-1][0] != stamp or history[-1][1] == lifetime,
-                    "conflicting simultaneous lifetimes")
-            history.append((stamp, lifetime))
+            yield stamp, "A" if source == a else "B", key, lifetime
+
+
+def advertisements(stream, old_prefix, new_prefix, macs, routers, start_ns, cut_begin_ns,
+                   cut_end_ns, end_ns, host_mac=None):
+    records = {"A": [], "B": [], "new": []}
+    last = None
+    for stamp, owner, prefix, lifetime in route_frames(
+            stream, old_prefix, new_prefix, macs, routers, start_ns, lambda t: t >= cut_end_ns, host_mac):
+        last = stamp
+        if owner is None:
+            continue
+        key = owner if prefix == "old" else "new"
+        history = records[key]
+        # A trailing packet can establish capture coverage, but cannot
+        # supply a missing transition after route sampling has ended.
+        if stamp > end_ns:
+            require((key == "new" and lifetime) or (key == "B" and not lifetime),
+                    "contradictory advertisement after final snapshot")
+            continue
+        if key == "new":
+            require(owner == "B" and stamp >= cut_end_ns and lifetime, "unexpected NEW RIO")
+        elif not lifetime:
+            require(key == "B" and stamp >= cut_end_ns, "unexpected OLD withdrawal")
+        elif stamp < cut_end_ns:
+            require(stamp + lifetime * SECOND > cut_end_ns or stamp < cut_begin_ns,
+                    "ambiguous lifetime inside cut window")
+        elif history:
+            require(history[-1][1], "OLD reappeared")
+        require(not history or history[-1][0] != stamp or history[-1][1] == lifetime,
+                "conflicting simultaneous lifetimes")
+        history.append((stamp, lifetime))
     for key in ("A", "B"):
         baseline = [(t, life) for t, life in records[key] if start_ns < t < cut_begin_ns]
         require(baseline and baseline[-1][0] + baseline[-1][1] * SECOND > cut_end_ns,
@@ -155,8 +170,8 @@ def analyze(stream, old, new, events, macs, routers, host_mac=None):
                 observed_past_deadlines_ns=min(times[-1], data["last_frame_ns"]) - max(deadline, zero))
 
 
-def main():
-    parser = PrivateParser(description=__doc__, allow_abbrev=False)
+def run_cli(analyzer, description):
+    parser = PrivateParser(description=description, allow_abbrev=False)
     for name in ("capture", "old", "new", "events"):
         parser.add_argument(name)
     parser.add_argument("--macs", nargs=2, required=True)
@@ -165,12 +180,16 @@ def main():
     args = parser.parse_args()
     try:
         with open(args.capture, "rb") as tap, open(args.old) as old, open(args.new) as new, open(args.events) as events:
-            result = analyze(tap, sampler["read_samples"](old), sampler["read_samples"](new),
+            result = analyzer(tap, sampler["read_samples"](old), sampler["read_samples"](new),
                              events.read(), args.macs, args.routers, args.host_mac)
     except (ValueError, KeyError, TypeError, OSError, OverflowError):
-        parser.exit(2, "Cannot verify silent renumbering evidence\n")
+        parser.exit(2, "Cannot verify renumbering evidence\n")
     print(json.dumps(result, sort_keys=True))
     return int(result["stale"])
+
+
+def main():
+    return run_cli(analyze, __doc__)
 
 
 if __name__ == "__main__":

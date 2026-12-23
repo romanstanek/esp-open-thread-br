@@ -296,20 +296,26 @@ def continuity(samples, at=None):
     return result
 
 
-def paired_bounds(old, new):
-    """Return indices of the first OLD absence and first NEW presence."""
+def validate_pair(old, new):
+    """Check synchronized observations without assuming a particular transition."""
     if validate_samples(old, require_index=True) == validate_samples(new, require_index=True):
         raise ValueError("expected two distinct /64s")
     if (len(old) != len(new) or old[0]["interface"] != new[0]["interface"] or
             old[0].get("interface_index") != new[0].get("interface_index")):
         raise ValueError("unmatched route timelines")
-    lost = gained = None
-    for i, (left, right) in enumerate(zip(old, new)):
+    for left, right in zip(old, new):
         if left["at"] != right["at"]:
             raise ValueError("unmatched route timestamps")
         for hop in left["gateways"] + right["gateways"]:
             if "%" in hop or not Address(hop).is_link_local:
                 raise ValueError("expected an unscoped link-local gateway")
+
+
+def paired_bounds(old, new):
+    """Return indices of the first OLD absence and first NEW presence."""
+    validate_pair(old, new)
+    lost = gained = None
+    for i, (left, right) in enumerate(zip(old, new)):
         if not i and (not left["gateways"] or right["gateways"]):
             raise ValueError("need an OLD-only baseline")
         if not left["gateways"] and not right["gateways"]:

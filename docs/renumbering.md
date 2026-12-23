@@ -340,6 +340,85 @@ deadline. The old address must stay silent for ten seconds. Both NEW
 addresses must answer. This uses distinct configured OMRs and a
 simulated network. It supplies no Darwin route samples.
 
+### Capture automatic power return on the physical bench
+
+Finish the silent-cut recording with A still off. Keep its files untouched.
+Use this trial when both managers were automatic and A's saved startup
+mode already enables routing. Keep B, the leader, peer and Mac running.
+Reuse the verified interface, prefixes, NEW peer address and Ethernet
+identities from the cut. In the same Bash shell start a separate capture.
+
+```bash
+umask 077
+RETURN_RUN=$(mktemp -d private/return.XXXXXX) || exit 1
+return_mark() { printf '%s %s\n' "$(date -u +%s)" "$1" >> "$RETURN_RUN/events.txt"; }
+tcpdump -p -i "$IFACE" -y EN10MB -s 0 -U -w "$RETURN_RUN/lan.pcap" \
+  'icmp6 and (ip6[40] == 134 or ip6[40] == 128 or ip6[40] == 129)' \
+  2> "$RETURN_RUN/capture.log" &
+RETURN_CAP_PID=$!
+```
+
+Confirm tcpdump is listening. Verify a reply through B before starting
+the fresh 15-minute sampler so the capture covers the first snapshot.
+
+```bash
+ping6 --apple-time -n -B "$IFACE" -c 1 -s 8 "$NEW_PEER" > "$RETURN_RUN/before.ping" 2>&1
+```
+
+Check `before.ping` for the expected reply, then start the sampler.
+
+```bash
+caffeinate -i python3 tools/route-expiry.py observe "$OLD" \
+  --also "$NEW" "$RETURN_RUN/new.jsonl" --interface "$IFACE" --seconds 900 \
+  > "$RETURN_RUN/old.jsonl" 2> "$RETURN_RUN/observe.log" &
+RETURN_OBS_PID=$!
+```
+
+Once both files are growing, run `return_mark baseline`. Verify OLD is
+absent and NEW is present via B. Wait for a fresh positive NEW RIO from
+B during sampling and a subsequent table snapshot. Inspect the capture
+with `tcpdump -nn -tt -vv -r "$RETURN_RUN/lan.pcap" 'icmp6 and ip6[40] == 134'`.
+Run `return_mark power-begin` immediately before restoring power to A and
+its radio, then `return_mark power-end` immediately afterward. Leave A to
+reattach without manual intervention.
+
+Wait for both A and B to advertise NEW after the power window and for
+at least eleven more seconds of paired samples after both advertisements
+to allow for whole-second timestamps.
+Confirm the original partition, both gateways' ready routes and the peer's
+preferred NEW address. While sampling continues, record the fourth and
+last marker. After sampling finishes, send five full-size probes to check
+delivery and establish capture coverage through the last route snapshot.
+
+```bash
+return_mark final-check
+wait "$RETURN_OBS_PID"
+printf 'return sampler exit %s\n' "$?"
+ping6 --apple-time -n -B "$IFACE" -c 5 -s 1232 "$NEW_PEER" > "$RETURN_RUN/final.ping" 2>&1
+jobs -l
+```
+
+Stop only the still-running return capture. Check for a successful sampler
+exit and zero capture drops before interpreting replay.
+
+```bash
+kill -INT "$RETURN_CAP_PID"
+wait "$RETURN_CAP_PID"
+python3 tools/renumber_return.py "$RETURN_RUN/lan.pcap" "$RETURN_RUN/old.jsonl" "$RETURN_RUN/new.jsonl" "$RETURN_RUN/events.txt" \
+  --macs "$A_MAC" "$B_MAC" --routers "$A_LL" "$B_LL" --host-mac "$HOST_MAC" > "$RETURN_RUN/return.json"
+```
+
+Keep exactly those four whole-second marks. The power window extends
+through the entire `power-end` second. Replay checks continuous sampled
+NEW presence with no OLD, B's refreshes on both sides of the window and
+A's fresh NEW advertisement after it. Each NEW RIO must have a finite
+lifetime above 300 seconds. Exit 0 confirms the sampled route checks.
+Exit 1 reports a route or lifetime failure, including an expired selected
+gateway even when another gateway is valid. Exit 2 means the capture is
+invalid or incomplete. The JSON times are relative to `power-begin`.
+Require five full-size replies separately. To identify the actual
+forwarding path, correlate the probes with gateway counters and Ethernet source and destination MACs.
+
 ### Simulate power return after expiry
 
 Use the same Nexus builds for a cut followed by a fresh instance of A.
