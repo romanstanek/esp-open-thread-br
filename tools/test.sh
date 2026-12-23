@@ -163,6 +163,7 @@ tools/test-routing.sh
 tools/test-return-path.sh
 python3 tests/srp_trace.py
 python3 tests/split_thread.py
+python3 tests/split_publishers.py
 python3 tests/reverse_thread.py
 python3 tests/split_wire.py
 python3 tests/discovered_udp.py

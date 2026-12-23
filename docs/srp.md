@@ -624,6 +624,40 @@ Check `hosts=1 services=1` in each server's `lab srp status` and inspect
 `ot srp server service` to confirm the intended split. Stop if a
 partition, prefix, registration or selected server changes unexpectedly.
 
+Before enabling mDNS, save a registration snapshot from all four boards.
+Use a separate private directory with `s3.log`, `waveshare.log`, `mp10.log`
+and `p4.log`. Keep the original console logs. For the offline replay,
+extract the following records in order, with command echoes starting
+at `lab` or `ot`, without prompts. Include every OT response through
+`Done`. Wait for all four boards to have router or leader roles, with
+one leader among them.
+
+1. On each publisher only, retain its original `ot srp client service add`
+   command above and its result. Do not add the service again.
+2. On every board, run `lab status`. Retain the command and just the
+   `app_elf_sha256=`, `host=`, `thread_router`, `routes ready` (servers
+   only) and `lab enabled=` lines. Require disabled lab forwarding on
+   publishers and enabled forwarding on servers.
+3. On each publisher, run `ot ipaddr -v`, `ot srp client state`,
+   `ot srp client server`, `ot srp client host` and `ot srp client service`.
+   Use a preferred, valid SLAAC address from the shared OMR prefix.
+4. On each server, run `ot ipaddr mleid`, `lab srp status` (retain the
+   command and only the `srp state=` line), then `ot srp server service`.
+
+With the verified Backbone TMF builds still present, use the same four
+addresses as for the Thread DNS checks below.
+
+```sh
+python3 tools/split_publishers.py "$REGISTRATION_DIR" \
+  "$MP10_MLEID" "$P4_MLEID" "$S3_OMR" "$WAVESHARE_OMR"
+```
+
+The replay checks firmware identities, one partition, matching routes,
+selected server addresses and SRP ports, registered client records and
+live server records including TXT and remaining leases. The excerpts
+cannot establish simultaneous capture or continued registration during
+later queries. Compare the timestamps and counter changes in the originals.
+
 From each publisher run the following browse once per server, substituting
 its mesh-local EID. Use DNS port 53. Wait for each query to finish and
 record both servers' `lab srp status` counter deltas. With mDNS off,

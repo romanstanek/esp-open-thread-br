@@ -1,0 +1,116 @@
+"""Replay synthetic pinned CLI excerpts for paired SRP publisher placement."""
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+import split_publishers as trial
+
+SERVERS = list(map(trial.address, ("fd00::1", "fd00::2")))
+PEERS = list(map(trial.address, ("fd10::1", "fd10::2")))
+DIGESTS = {board: str(i)*64 for i, board in enumerate(("mp10", "s3", "p4", "waveshare"), 1)}
+USB = dict(IDF_TARGET='"esp32p4"', P4_ZBT2_USB_VID="0x303a", P4_ZBT2_USB_PID="0x831a",
+           P4_ZBT2_BAUDRATE="460800")
+UART = dict(IDF_TARGET='"esp32s3"', LAB_RCP_UART="1", LAB_RCP_RX="17", LAB_RCP_TX="18",
+            LAB_RCP_BAUD="460800")
+
+
+def sample(board):
+    gateway = board in ("mp10", "p4")
+    radio = "esp32p4 usb_cdc=303a:831a" if board == "p4" else "esp32s3 uart=1 rx=17 tx=18"
+    if board == "mp10":
+        radio = "esp32s3 uart=1 rx=18 tx=17"
+    role = "leader" if board == "mp10" else "router"
+    routes = "routes ready ethernet=fd11:0:0:0::/64 thread=fd10:0:0:0::/64\n" if gateway else ""
+    status = f"""lab status
+app_elf_sha256={DIGESTS[board]}
+host={radio} baud=460800 role={role} channel=20 rcp=test
+thread_router rloc16={int(DIGESTS[board][0])*1024:04x} partition=42
+{routes}lab enabled={int(gateway)} requests=0 replies=0 denied=0
+"""
+    n, label, host = (1, "desk", "left") if board in ("mp10", "s3") else (2, "lamp", "right")
+    if gateway:
+        return status + f"""ot ipaddr mleid
+fd00::{n}
+Done
+lab srp status
+srp state=running owned=1 port=5353{n} mode=unicast hosts=1 services=1
+ot srp server service
+{label}._demo._udp.default.service.arpa.
+    deleted: false
+    subtypes: (null)
+    port: {12344+n}
+    priority: 0
+    weight: 0
+    ttl: 180
+    lease: 180
+    key-lease: 900
+    remaining lease: 171.567
+    remaining key-lease: 891.567
+    TXT: [v=3{n}]
+    host: {host}.default.service.arpa.
+    addresses: [fd10::{n}]
+Done
+"""
+    return f"""ot srp client service add {label} _demo._udp {12344+n} 0 0 03763d3{n}
+Done
+{status}ot ipaddr -v
+fd10:0:0:0:0:0:0:{n} origin:slaac plen:64 preferred:1 valid:1
+fe80::{n} origin:thread plen:64 preferred:1 valid:1
+Done
+ot srp client state
+Enabled
+Done
+ot srp client server
+[fd00:0:0:0:0:0:0:{n}]:5353{n}
+Done
+ot srp client host
+name:"{host}", state:Registered, addrs:[fd10::{n}]
+Done
+ot srp client service
+instance:"{label}", name:"_demo._udp", state:Registered, port:{12344+n}, priority:0, weight:0
+Done
+"""
+
+
+class Placement(unittest.TestCase):
+    def check(self, **overrides):
+        def flags(path):
+            if "mp10" in path.name:
+                return dict(UART, LAB_RCP_RX="18", LAB_RCP_TX="17")
+            return USB if "p4" in path.name else UART
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(trial, "verify_fleet", return_value=DIGESTS), \
+                patch.object(trial, "read_flags", side_effect=flags):
+            for board in DIGESTS:
+                (Path(tmp) / f"{board}.log").write_text(overrides.get(board, sample(board)))
+            trial.verify(Path(tmp), SERVERS, PEERS, Path(tmp))
+
+    def test_split(self):
+        self.check()
+
+    def test_swapped_publishers(self):
+        with self.assertRaises(ValueError):
+            self.check(s3=sample("waveshare"), waveshare=sample("s3"))
+
+    def test_invalid_registration(self):
+        for board, old, new in (
+            ("s3", "]:53531", "]:53532"), ("p4", "port=53532", "port=53531"),
+            ("waveshare", "0:2]:53532", "0:1]:53532"), ("s3", "preferred:1", "preferred:0"),
+            ("s3", "03763d31", "03763d32"), ("mp10", "TXT: [v=31]", "TXT: [v=32]"),
+            ("p4", "171.567", "0.000"), ("mp10", "addresses: [fd10::1]", "addresses: [fd10::2]"),
+            ("waveshare", "Registered", "Registering"), ("p4", "partition=42", "partition=43"),
+            ("s3", "rloc16=0800", "rloc16=0400"), ("p4", "fd11:", "fd12:"),
+            ("s3", "lab enabled=0", "lab enabled=1"), ("s3", DIGESTS["s3"], DIGESTS["waveshare"]),
+            ("waveshare", "Done\not srp client host", "Error 1: Failed\not srp client host"),
+        ):
+            with self.subTest(board=board, old=old):
+                self.assertIn(old, sample(board))
+                with self.assertRaises(ValueError):
+                    self.check(**{board: sample(board).replace(old, new, 1)})
+
+
+if __name__ == "__main__":
+    unittest.main()
