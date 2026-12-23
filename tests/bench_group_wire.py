@@ -9,7 +9,9 @@ from test_mdns_pcap import frame, header, record
 from matter_group_wire import verify
 
 
-host, always, sleepy = map(IPv6Address, ("fd5a:33b4:1701:1::2", "fd5a:33b4:1701:2::3", "fd5a:33b4:1701:2::4"))
+assert sys.argv[1:] in ([], ["--renumber"])
+prefix = "fd5a:33b4:1701:3::" if sys.argv[1:] else "fd5a:33b4:1701:2::"
+host, always, sleepy = map(IPv6Address, ("fd5a:33b4:1701:1::2", prefix + "3", prefix + "4"))
 macs = ("02:00:00:00:00:01", "02:00:00:00:00:02", "02:00:00:00:00:03")
 controller, a, b = (bytes.fromhex(m.replace(":", "")) for m in macs)
 trial = json.load(sys.stdin)

@@ -26,7 +26,8 @@ const immediate = process.argv[2] === "--recover-close";
 const lostClose = immediate || process.argv[2] === "--lost-close";
 const groupNexus = process.argv[2] === "--group-nexus";
 const groupTransit = groupNexus || process.argv[2] === "--group-transit";
-const groups = groupTransit || process.argv[2] === "--groups";
+const groupRenumber = process.argv[2] === "--group-renumber";
+const groups = groupRenumber || groupTransit || process.argv[2] === "--groups";
 const commands = process.argv[2] === "--commands";
 const litRenumber = process.argv[2] === "--lit-renumber";
 const renumber = litRenumber || process.argv[2] === "--renumber";
@@ -575,7 +576,9 @@ async function groupRestart() {
         const result = await command("both", action);
         if (action !== "enroll-group") {
             const fixture = name => fileURLToPath(new URL("../tests/" + name, import.meta.url));
-            const verified = execFileSync("python3", [fixture("bench_group_wire.py")],
+            const args = [fixture("bench_group_wire.py")];
+            if (groupRenumber) args.push("--renumber");
+            const verified = execFileSync("python3", args,
                 { input: JSON.stringify({ row: result, events }), encoding: "utf8" });
             evidence.push({ row: result, result: JSON.parse(verified) });
             if (action === "group-off") {
@@ -611,6 +614,22 @@ async function groupRestart() {
             writeFileSync(path, JSON.stringify({ ...receipt, address }));
             await refuse("group-on");
             writeFileSync(path, JSON.stringify(receipt));
+            if (groupRenumber) {
+                // Both multicast commands run after moving the enrolled
+                // devices. Keep the original group, keys and endpoints.
+                movePeers(nextNetwork());
+                const moved = await command("both", "renumber");
+                assert.equal(moved.fabric, fabric);
+                assert.equal(moved.binding, "6c6fe50acc5b9e88930a964e6cf80e7a6778e61f87c7fe5f1dbace425a86cae4");
+                assert.equal(moved.subscribed, true);
+                assert.equal(groupFrames, 0);
+                const saved = JSON.parse(readFileSync(join(dir, "binding.json"), "utf8"));
+                assert.notEqual(saved.binding, receipt.binding);
+                assert.equal(saved.fingerprint, receipt.fingerprint);
+                assert.deepEqual(JSON.parse(readFileSync(path, "utf8")), { ...receipt, binding: saved.binding });
+                assert.deepEqual(JSON.parse(readFileSync(join(dir, "group-started.json"), "utf8")), saved);
+                await refuse("enroll-group");
+            }
         } else await refuse(action); // Already at target, no second multicast.
         if (groupNexus) {
             // Independent synthetic UDP controls for the fixed five-step
@@ -641,6 +660,7 @@ async function groupRestart() {
     assert.equal(devices.always_on.stateOf("groupKeyManagement").groupTable.length, 1);
     await refuse("group-on");
     console.log("PASS fresh-process group enrollment, duplicate rejection and multicast On/Off on both lights");
+    if (groupRenumber) console.log("PASS retained group controlled both lights after a shared /64 change");
     console.log("PASS missing or changed receipt, already-at-target and removed member blocked before multicast");
     if (groupTransit) console.log("PASS encrypted group commands through lwIP, disabled grant and duplicate rejected");
     if (groupNexus) console.log("PASS both Nexus peers received encrypted On before primary loss and Off after takeover");
