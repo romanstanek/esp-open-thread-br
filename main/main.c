@@ -126,20 +126,6 @@ _Static_assert(GPIO_IS_VALID_OUTPUT_GPIO(CONFIG_ETHERNET_SPI_PHY_RST0_GPIO), "In
 static esp_netif_t *ethernet;
 static atomic_int mode;
 
-static void router_interface(void *arg)
-{
-#if CONFIG_ETHERNET_SPI_DEV0_W5500 && LWIP_IPV6_MLD
-    // The W5500 always accepts 33:33 frames and cannot remove an IPv6
-    // MAC filter. Keep lwIP MLD membership and IPv4 filtering intact.
-    netif_set_mld_mac_filter((struct netif *)arg, NULL);
-#endif
-#if LWIP_IPV6_AUTOCONFIG
-    // netif_add resets this flag when the Ethernet driver starts.
-    struct netif *net = arg;
-    netif_set_ip6_autoconfig_enabled(net, 0);
-#endif
-}
-
 static void ethernet_down(void *arg, esp_event_base_t base, int32_t event, void *data)
 {
     infra_disconnect();
@@ -147,12 +133,10 @@ static void ethernet_down(void *arg, esp_event_base_t base, int32_t event, void 
 
 static void ethernet_up(void *arg, esp_event_base_t base, int32_t event, void *data)
 {
-    if (tcpip_callback_wait(router_interface, esp_netif_get_netif_impl(ethernet)) != ERR_OK ||
-        esp_netif_create_ip6_linklocal(ethernet) != ESP_OK) {
-        ESP_LOGW(TAG, "Ethernet IPv6 setup failed, retry on reconnect");
-        return;
-    }
-    ESP_LOGI(TAG, "Ethernet up, IPv6 link-local configured");
+    if (tcpip_callback_wait(infra_router_interface, esp_netif_get_netif_impl(ethernet)) != ERR_OK)
+        ESP_LOGW(TAG, "Ethernet IPv6 setup deferred to routing worker");
+    else
+        ESP_LOGI(TAG, "Ethernet up, IPv6 link-local setup checked");
 }
 
 static uint16_t service_port(const char *text)

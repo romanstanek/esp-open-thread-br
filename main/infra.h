@@ -23,6 +23,7 @@ void infra_disconnect(void);
 void infra_thread_changed(otChangedFlags flags, void *context);
 
 void infra_bind(esp_netif_t *eth);
+void infra_router_interface(void *arg); // TCP/IP thread, Ethernet struct netif *
 // Optional restore hook runs under the OT lock after identity checks and before arming.
 // wait_for_role distinguishes a temporary demotion from other startup failures.
 otError infra_start_with(bool (*start_ethernet)(void), otError (*restore)(otInstance *), bool *wait_for_role);

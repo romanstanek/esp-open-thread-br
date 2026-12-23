@@ -58,6 +58,33 @@ void infra_bind(esp_netif_t *net)
     lan = esp_netif_get_netif_impl(net);
 }
 
+// The connect event and both worker modes run this on the TCP/IP thread.
+// A delayed event must not restart DAD or overwrite a duplicate address.
+void infra_router_interface(void *arg)
+{
+    struct netif *net = arg;
+    if (!net || !netif_is_up(net) || !netif_is_link_up(net)) return;
+#if CONFIG_ETHERNET_SPI_DEV0_W5500 && LWIP_IPV6_MLD
+    // The W5500 always accepts 33:33 frames and cannot remove an IPv6
+    // MAC filter. Keep lwIP MLD membership and IPv4 filtering intact.
+    netif_set_mld_mac_filter(net, NULL);
+#endif
+#if LWIP_IPV6_AUTOCONFIG
+    // netif_add resets this flag when the Ethernet driver starts.
+    netif_set_ip6_autoconfig_enabled(net, 0);
+#endif
+    if (ip6_addr_isinvalid(netif_ip6_addr_state(net, 0)))
+        netif_create_ip6_linklocal_address(net, 1);
+}
+
+static bool link_local_ready(void)
+{
+    // IDF clears slot zero on disconnect. Retry a missed connect callback
+    // while carrier remains up, without waiting for another cable cycle.
+    if (ip6_addr_isinvalid(netif_ip6_addr_state(lan, 0))) infra_router_interface(lan);
+    return ip6_addr_isvalid(netif_ip6_addr_state(lan, 0));
+}
+
 struct snapshot {
     unsigned link_epoch;
     bool up;
@@ -137,7 +164,7 @@ static void inspect(void *arg)
         atomic_store(&link_lost, true);
     }
     had_carrier = carrier;
-    if (!lab_enabled() || !carrier || !ip6_addr_isvalid(netif_ip6_addr_state(lan, 0))) {
+    if (!lab_enabled() || !carrier || !link_local_ready()) {
         if (joined_routers) {
             mld6_leavegroup_netif(lan, &routers);
             joined_routers = false;
@@ -380,7 +407,7 @@ static void sync_manual(void *arg)
     if (atomic_exchange(&manual_link_lost, false))
         nd_static_address(lan, &manual, NULL);
     bool publishing = atomic_load(&published);
-    bool want = publishing && netif_is_up(lan) && netif_is_link_up(lan);
+    bool want = publishing && netif_is_up(lan) && netif_is_link_up(lan) && link_local_ready();
     // Polling can observe a disconnect before the Ethernet event arrives.
     if (publishing && !want && atomic_load(&manual_ready_session)) lab_link_down();
     static bool warned;

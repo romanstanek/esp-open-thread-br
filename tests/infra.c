@@ -30,6 +30,17 @@ static bool foreign, fail_enable, fail_state, fail_callback, fail_inspect, fail_
 static bool fail_register, fail_manual_add, disconnect_on_read;
 static unsigned manual_adds, manual_removes;
 static bool assigned, cancel_during_add, duplicate_gateway, replace_after_duplicate;
+static unsigned linklocal_attempts;
+
+void netif_create_ip6_linklocal_address(struct netif *n, u8_t from_mac_48bit)
+{
+    assert(!locked && n == &net && from_mac_48bit == 1);
+    assert(netif_is_up(n) && netif_is_link_up(n));
+    assert(netif_ip6_addr_state(n, 0) == IP6_ADDR_INVALID);
+    linklocal_attempts++;
+    // DAD completes asynchronously. Re-running creation here would reset it.
+    n->ip6_addr_state[0] = IP6_ADDR_TENTATIVE;
+}
 
 int64_t esp_timer_get_time(void) { return now * 1000; }
 static unsigned lose_instance_in;
@@ -356,6 +367,56 @@ static unsigned step(int64_t ms)
     assert(!locked);
     return poll;
 }
+
+static void missed_ethernet_up(bool automatic, int64_t ms)
+{
+    const unsigned before = linklocal_attempts;
+    assert(netif_ip6_addr_state(&net, 0) == IP6_ADDR_INVALID);
+    assert(infra_configured() == automatic);
+    net.flags = NETIF_FLAG_UP | NETIF_FLAG_LINK_UP;
+    // A previously detected conflict stays latched until lwIP clears the slot.
+    net.ip6_addr_state[0] = IP6_ADDR_DUPLICATED;
+    step(ms);
+    assert(tcpip_callback_wait(infra_router_interface, &net) == ERR_OK);
+    step(ms);
+    assert(linklocal_attempts == before && net.ip6_addr_state[0] == IP6_ADDR_DUPLICATED);
+    assert(automatic ? !lab_auto_ready() : !assigned && !manual_ready_session);
+
+    // Start a clean connection with no successful IPv6 setup callback.
+    net.ip6_addr_state[0] = IP6_ADDR_INVALID;
+    fail_callback = true;
+    assert(tcpip_callback_wait(infra_router_interface, &net) == ERR_MEM);
+    fail_callback = false;
+    assert(linklocal_attempts == before);
+    step(ms);
+    assert(linklocal_attempts == before + 1 && net.ip6_addr_state[0] == IP6_ADDR_TENTATIVE);
+    const u8_t waiting[] = {IP6_ADDR_TENTATIVE, IP6_ADDR_TENTATIVE_1};
+    for (size_t i = 0; i < sizeof(waiting) / sizeof(waiting[0]); ++i) {
+        net.ip6_addr_state[0] = waiting[i];
+        step(ms);
+        assert(tcpip_callback_wait(infra_router_interface, &net) == ERR_OK);
+        step(ms);
+        assert(linklocal_attempts == before + 1 && net.ip6_addr_state[0] == waiting[i]);
+        if (automatic) {
+            assert(!current.up && !lab_auto_ready() && lab_route(thread_prefix) == OTHER);
+        } else {
+            assert(!assigned && !manual_ready_session && !infra_reverse_on(NULL));
+            assert(!infra_service_on(NULL, SERVICE_UDP, 5683));
+        }
+    }
+    net.ip6_addr_state[0] = IP6_ADDR_PREFERRED;
+    step(ms);
+    assert(automatic ? lab_auto_ready() : assigned && manual_ready_session);
+    assert(tcpip_callback_wait(infra_router_interface, &net) == ERR_OK);
+    step(ms);
+    assert(linklocal_attempts == before + 1 && net.ip6_addr_state[0] == IP6_ADDR_PREFERRED);
+    if (automatic) {
+        assert(current.up && lab_auto_ready() && lab_route(thread_prefix) == THREAD);
+    } else {
+        assert(assigned && manual_ready_session == lab_generation() + 1);
+    }
+}
+
 static void manual_tests(void)
 {
 #ifdef LAB_SRP
@@ -379,8 +440,12 @@ static void manual_tests(void)
     assert(!infra_reverse_on(NULL));
     assert(!infra_service_on(NULL, SERVICE_UDP, 5683));
     assert(!infra_service_reports_on(NULL) && !lab_service_reports_enabled());
+    net.flags = NETIF_FLAG_LINK_UP; // Admin down, even with physical carrier.
+    net.ip6_addr_state[0] = IP6_ADDR_INVALID;
     step(0);
-    assert(assigned);
+    assert(!assigned && net.ip6_addr_state[0] == IP6_ADDR_INVALID);
+    missed_ethernet_up(false, 0);
+    puts("PASS  manual worker repairs missed link-local setup and gates grants on DAD");
     unsigned generation = lab_generation();
     assert(infra_publish(NULL) == OT_ERROR_NONE);
     assert(assigned && enabled && registrations == 1 && !rx->count);
@@ -1269,6 +1334,13 @@ static void router_link_tests(void)
     assert(!lab_auto_ready());
     step(50500);
     assert(partition.qualified_router && lab_auto_ready());
+    net.flags = NETIF_FLAG_UP; // No carrier and no disconnect notification.
+    net.ip6_addr_state[0] = IP6_ADDR_INVALID;
+    step(51000);
+    step(51500);
+    assert(!current.up && !lab_auto_ready() && net.ip6_addr_state[0] == IP6_ADDR_INVALID);
+    missed_ethernet_up(true, 52000);
+    puts("PASS  automatic worker repairs missed link-local setup without resetting DAD");
     infra_stop();
     puts("PASS  unusable router links, alternate neighbor, loss debounce and stable recovery");
 }
@@ -1479,9 +1551,13 @@ int main(void)
     assert(!lab_reset_confirmed(failed, 3, args));
     lab_error = ESP_OK;
     assert(lab_storage_init(&failed) == ESP_OK);
-    net.flags = NETIF_FLAG_UP | NETIF_FLAG_LINK_UP;
-    net.ip6_addr_state[0] = IP6_ADDR_PREFERRED;
     infra_bind(&net);
+    net.flags = NETIF_FLAG_UP;
+    assert(tcpip_callback_wait(infra_router_interface, &net) == ERR_OK && !linklocal_attempts);
+    net.flags |= NETIF_FLAG_LINK_UP;
+    assert(tcpip_callback_wait(infra_router_interface, &net) == ERR_OK && linklocal_attempts == 1);
+    assert(net.ip6_addr_state[0] == IP6_ADDR_TENTATIVE);
+    net.ip6_addr_state[0] = IP6_ADDR_PREFERRED;
     manual_tests();
     auto_tests();
     router_link_tests();
