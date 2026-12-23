@@ -576,6 +576,18 @@ actual event time and record post-withdrawal gateway and counters.
 Restore the initial routing pair after the rotation and verify fresh
 end-to-end traffic.
 
+For the staged comparison send 36 probes at 1 Hz. At the eight-second
+poll lower both the departing gateway's Thread route preference and
+its Ethernet RIO preference. At 22 seconds recheck all identities,
+both ready routes, the independent peer's address and the two external
+publishers (low and medium). Require the last four gateway polls to
+select the survivor and three consecutive deltas of one request, one
+reply and zero denials. Require timely replies for probes 18 through
+21. Stop the departing gateway only if these checks finish before
+25 seconds while traffic continues. Otherwise abort the trial. Clear
+both overrides even on failure. Each poll samples several values in
+sequence. These guards do not establish a direct peer route lookup.
+
 Replay each mode separately in one report with
 `python3 tools/handoff_matrix.py private/trials/*.log`. Include only
 paired trial logs and sibling ping files. The report counts repeated

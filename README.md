@@ -1101,7 +1101,8 @@ the Thread lab prefix even without a matching request.
 Run `lab reverse off` and repeat the peer ping as a negative control.
 Reverse echo starts off and clears on Ethernet disconnect or withdrawal of
 the manual publication. The leader-election queue never handles reverse
-echo. Both reverse paths have been tested in lwIP simulation only.
+echo. Manual reverse echo has simulation coverage. Automatic reverse echo
+also has physical coverage below.
 
 #### Automatic mode with one endpoint pair
 
@@ -1121,8 +1122,40 @@ The automatic grant admits reverse echo for that exact pair. It does
 not correlate identifiers or sequence numbers. The manual shortcut
 `lab reverse on` cannot enable it. Reissue the grant after a route
 withdrawal, prefix change, session invalidation or reboot. In a two-router
-test each router needs its own grant. The P4 build shares the console
-code, but its physical reverse path still needs qualification.
+test each router needs its own grant. With both gateways active the two directions can use
+different routers. A test that steers both directions through one
+router can restrict the grant to that selected router.
+
+#### Four-board reverse echo on 22 December 2026
+
+With equal preferences, the MP10 handled both directions of five
+successful peer pings while the P4 counters stayed flat. With the two
+S3 gateways active, the reference S3 handled five requests and
+Waveshare returned all five replies. Both gateways needed grants in
+that split case.
+
+To isolate each board, raise its Thread external route and Ethernet
+RIO preferences temporarily. Wait for the peer to see the higher
+preference and the Mac to select the matching gateway on en0. Grant
+only that gateway the exact peer and wired addresses. Clear the grant
+after five probes, then clear both preference overrides after the
+controls. Leave the other gateway operational throughout.
+
+Each selected gateway counted five new reverse requests and five
+reverse replies. The partner counted zero. The peer received 5/5
+replies with the grant and 0/5 both before and after it. Wired echo
+still worked after revocation. The MP10 and P4 trials used the reference
+S3 as peer. The two S3 trials used MP10 as peer. These tests exercised
+ICMPv6 echo only.
+
+With the grant cleared, each selected router denied one wired request
+with hop limit 1 and forwarded the request with hop limit 2. A 1,232-byte
+payload returned through each gateway. At 1,233 bytes the Mac recorded
+one transmission, no reply and the gateway recorded two denials. The
+Mac rejected the no-fragment socket option before any traffic, so these
+results use the default fragmentation behavior. Without a capture we
+cannot distinguish fragment rejection from other causes or establish
+Packet Too Big signaling.
 
 ### Clean up the manual test
 

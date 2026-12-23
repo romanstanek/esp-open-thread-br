@@ -140,6 +140,17 @@ survivor in all twelve directions. Five trials delivered all 24 replies.
 The other seven missed one each (281/288 overall). No received reply
 took a second or longer. The longest gap between replies was 2.072 s.
 
+The second rotation lowered both preferences on the departing router
+after eight seconds. The first poll showing the new Mac gateway occurred
+11.280–12.306 seconds into each trial. Before withdrawal each survivor
+showed nine or ten consecutive intervals with one new request, one reply
+and no denials. The stop command followed at 24.165–24.254 seconds.
+All twelve directions returned 36/36 small probes each (432/432).
+The longest gap was 1.016 s and the highest RTT was 54.569 ms.
+The steering and immediate trials differed in duration. Each direction
+has only one observation per method in this rotation. Neither method
+cut power, removed Ethernet or forced a Thread election.
+
 After restoration, the four hosts retained their dataset, distinct
 locators and one partition. MP10 and P4 published medium preferences
 and five more full-size probes returned. Three health samples on each
@@ -354,10 +365,11 @@ A host retaining an old Ethernet source address can still lose reachability.
 
 The default filter passes Ethernet-initiated echoes and the matching
 direction of replies. An [opt-in reverse test](README.md#optional-thread-initiated-echo)
-also passes Thread-initiated echo to one wired host in lwIP simulation.
+also passes Thread-initiated echo to one wired host in lwIP simulation
+and on the [four-board bench](README.md#four-board-reverse-echo-on-22-december-2026).
 Automatic mode pins the grant to one wired address and one Thread peer.
 Host checks cover endpoint substitution, link loss, route withdrawal and
-renumbering. Verify peer-initiated echo on hardware. The manual
+renumbering. Repeat those negative controls on hardware. The manual
 [application experiment](docs/application.md) admits one UDP or TCP
 service port. Host tests cover transit through lwIP and locally generated
 Time Exceeded and Packet Too Big replies. The manual UDP path also
@@ -533,8 +545,8 @@ USB host and CDC task stack headroom. These checks have build and host
 coverage only. The P4-only `lab usb` command distinguishes CDC reopen
 counts from Spinel restoration requests. An [offline fixture](tests/p4_recovery.sh)
 exercises explicit recovery and retry exhaustion with simulated USB.
-Automatic recovery integration remains open. Verify link recovery, USB recovery
-and peer-initiated traffic before qualifying the pairing.
+Automatic recovery integration remains open. The P4 passed directed peer-initiated echo. Verify link and USB
+recovery before qualifying the pairing.
 The [MP10 bench](docs/mp10.md) now covers the TI CC2674P10 and CH390
 with a separate S3/H2 destination. Repeat with both gateways on one
 candidate revision, then test cold startup and physical link loss.
