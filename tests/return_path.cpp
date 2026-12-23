@@ -1,4 +1,5 @@
 // Exercise the peer's Thread return path independently of host gateway selection.
+#include <openthread/border_router.h>
 #include <openthread/link.h>
 #include <openthread/thread.h>
 #include <openthread/thread_ftd.h>
@@ -11,6 +12,12 @@
 
 namespace ot {
 namespace Nexus {
+
+#include "weight_queries.hpp"
+
+#ifdef OPENBR_WEIGHT_RECOVERY
+extern "C" void WeightTrialGateway(NetworkData::Notifier *owner, uint16_t leader);
+#endif
 
 static void PublishRoute(Node &node, int8_t preference)
 {
@@ -138,6 +145,10 @@ static void Run(Loss loss, uint32_t interval, uint32_t idleMs = 0)
     uint16_t target = loseReplacement ? failed : survivor;
     uint32_t elapsed = 0;
     const char *action = "none";
+#ifdef OPENBR_WEIGHT_RECOVERY
+    if (weighted)
+        WeightTrialGateway(&live.Get<NetworkData::Notifier>(), failed);
+#endif
     if (loss == Loss::Demote || loseReplacement)
     {
         action = loseReplacement ? "lose-replacement" : "demote";
@@ -195,6 +206,13 @@ static void Run(Loss loss, uint32_t interval, uint32_t idleMs = 0)
     }
     if (idleMs)
         VerifyOrQuit(loss == Loss::Preferred && lost.Get<Mle::Mle>().IsLeader());
+    WeightedReplies replies;
+    Ip6::Icmp::Handler extra(WeightedReplies::Receive, &replies);
+    if (weighted)
+    {
+        SuccessOrQuit(live.Get<Ip6::Icmp>().RegisterHandler(extra));
+        replies.start = sim.GetNow().GetValue();
+    }
     lost.SetPowered(false);
     if (idleMs)
     {
@@ -271,6 +289,10 @@ static void Run(Loss loss, uint32_t interval, uint32_t idleMs = 0)
                 {
                     elected = elapsed;
                     VerifyOrQuit(otThreadGetLeaderWeight(gateway) == 66);
+#ifdef OPENBR_WEIGHT_REGISTER
+                    SuccessOrQuit(otBorderRouterRegister(gateway));
+                    printf("weighted register_requested_ms=%u\n", elapsed);
+#endif
                     // The new partition has already sampled the local weight.
                     otThreadSetLocalLeaderWeight(gateway, 65);
                 }
@@ -293,21 +315,38 @@ static void Run(Loss loss, uint32_t interval, uint32_t idleMs = 0)
                 if (!selected && error == kErrorNone && hop == survivor)
                 {
                     selected = elapsed;
+#ifdef OPENBR_WEIGHT_RECOVERY
+                    VerifyOrQuit(joined && registered == elected && selected == joined);
+#else
                     VerifyOrQuit(joined && registered > joined);
+#endif
                 }
                 if (selected)
                 {
                     VerifyOrQuit(same && pmle.IsChild() && error == kErrorNone && hop == survivor);
                     VerifyOrQuit(route(survivor) == Route::Medium && route(failed) == Route::Absent);
                 }
+#ifdef OPENBR_WEIGHT_RESTART
+                // Match a single simulated 100 ms polling opportunity after
+                // child reattachment. The full firmware eligibility gate is absent.
+                if (elected && elapsed == elected + 1400)
+                {
+                    VerifyOrQuit(joined && selected && !replies.count);
+                    RestartWeightedQuery(live, dst);
+                }
+#endif
                 if (elapsed % interval == 0)
                 {
                     const uint16_t seq = elapsed / interval + 1;
                     if (reply)
                     {
                         VerifyOrQuit(reply == seq - 1 && selected);
-                        if (!first) first = reply;
-                        if (reply == first + 5) break;
+                        if (!first)
+                        {
+                            first = replies.first;
+                            VerifyOrQuit(expiries() - startExpiries == 7);
+                        }
+                        if (replies.count >= 6) break;
                     }
                     else if (error == kErrorNone && hop == failed)
                     {
@@ -327,7 +366,26 @@ static void Run(Loss loss, uint32_t interval, uint32_t idleMs = 0)
                 }
                 sim.AdvanceTime(1);
             }
-            VerifyOrQuit(elapsed < 200000 && first && stale && absent && first == 6 + stale + absent);
+            SuccessOrQuit(live.Get<Ip6::Icmp>().UnregisterHandler(extra));
+            VerifyOrQuit(elapsed < 200000 && first && stale && absent && !replies.duplicates);
+            VerifyOrQuit(replies.count == 6 && replies.last == first + 5);
+            for (unsigned id = first; id <= replies.last; ++id)
+                VerifyOrQuit(replies.at[id] >= selected && replies.at[id] >= (id - 1) * interval);
+            printf("weighted arrival_ms=%u next_ms=%u sixth_ms=%u\n",
+                   replies.at[first], replies.at[first + 1], replies.at[first + 5]);
+#ifdef OPENBR_WEIGHT_RECOVERY
+            WeightTrialGateway(nullptr, 0);
+#ifdef OPENBR_WEIGHT_RESTART
+            // Two queued probes sent before route selection can arrive together.
+            VerifyOrQuit(first == 130 && replies.at[131] < 131000);
+#else
+            // A valid route can precede a working echo path.
+            VerifyOrQuit(first >= 6 + stale + absent);
+            printf("weighted routed_misses=%u\n", first - 6 - stale - absent);
+#endif
+#else
+            VerifyOrQuit(first == 6 + stale + absent);
+#endif
             VerifyOrQuit(expiries() - startExpiries == 7);
             printf("weighted simulated=66 elected_ms=%u peer_child_ms=%u registered_ms=%u selected_ms=%u "
                    "stale_after_rollback=%u no_route=%u first_reply=%u missed=%u roles=leader/child "

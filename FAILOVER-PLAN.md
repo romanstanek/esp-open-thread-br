@@ -631,13 +631,55 @@ passing assertions for the existing cases.
    leader weight from 65 to 66 immediately before the cut. It became
    leader at 128.754 s. Restoring its local setting to 65 left the new
    partition weight at 66. The peer joined as a child at 130.070 s,
-   but the survivor did not register the medium route until 167.273 s.
+   but the medium route first appeared locally at 167.273 s.
    The peer selected it 3 ms later. The first reply came on probe 169
    after 124 stale selections and 39 no-route samples following the
    five initial misses. Both runs counted seven peer retry expiries.
    These deterministic results isolate the weight setting. The probes
    terminate on a Thread node and the fixture publishes routes directly.
    Neither the 132 nor 169 result establishes wired recovery time.
+
+   Run `tools/test-weight-recovery.sh` with the pinned SDK to repeat the
+   radio-only comparison with the default deterministic seed. At election,
+   calling `otBorderRouterRegister()` returned success but produced the same
+   timings as the stock run. The notifier was still waiting for the
+   previous Server Data transaction. Its destination is the Leader ALOC,
+   so the experiment records which leader held that role at submission.
+
+   A separate Nexus target builds a modified copy of the notifier under
+   the build directory. On becoming leader of a different partition the
+   selected gateway cancels its pending Network Data request from the
+   old election. The medium route appeared at 128.754 s and the peer
+   selected it at 130.070 s. Two no-route samples and eight further misses
+   with a selected route preceded the first reply on probe 140. Probe
+   numbers start at one at the instant of loss. The reduction from 169
+   to 140 is 29 seconds under this traffic pattern. The equal-weight
+   control remained unchanged. The SDK and firmware do not include
+   this experimental cancellation. Cancellation cannot recall packets
+   already sent or queued.
+
+   The remaining delay involved an address query started before the
+   peer rejoined. Repeat with `tools/test-weight-recovery.sh --board-timers`
+   to set the Nexus query timeout and initial retry delay to the board
+   settings (3 s and 15 s). The standard Nexus values are 6 s and 4 s.
+   Both use a 120 s maximum. These are simulations in both configurations.
+
+   | Intervention | Nexus first reply, ID and arrival | Board timers first reply, ID and arrival |
+   | --- | --- | --- |
+   | Stock | 169 at 168.002 s | 169 at 168.002 s |
+   | Public registration call at election | 169 at 168.002 s | 169 at 168.002 s |
+   | Cancel outstanding notification | 140 at 139.001 s | 148 at 147.005 s |
+   | Cancel and restart the pending address query | 130 at 130.157 s | 130 at 130.157 s |
+
+   The last trial calls the firmware's `lab_restart_queries` once at
+   130.154 s after verifying the peer has rejoined, selected the route
+   and is the sole pending target. This models a poll 1.4 seconds after
+   election. It does not run the firmware eligibility checks. Queued probes
+   130 and 131 both returned within 5 ms of that call. Per-ID timestamps
+   distinguish those delayed replies from fresh requests. The harness
+   checks six consecutive replies without duplicates. All four variants
+   recorded seven peer direct retry expiries, which include control traffic.
+   The bench still needs a wired trial of the actual eligibility window.
 2. In the four-node Nexus relay test, the peer used the same MAC hop
    before and after switching border routers. All four direct retry
    expiries occurred at the relay. The peer counted zero. Replies resumed
