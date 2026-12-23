@@ -37,9 +37,11 @@ def replay(binary, mode, *args, seed=4):
         frames.extend(record(dst + mac(source) + b"\x86\xdd" + packet, fraction * 1000, seconds))
     assert router and host and peer
     nodes = next(line for line in result.stdout.splitlines() if line.startswith(b"nodes ")).split()[1:]
+    trace = "".join(line + "\n" for line in result.stdout.decode().splitlines() if line.startswith("drop_trace="))
     def read(withdraw):
         return analyze(BytesIO(frames), host, peer, [mac(node).hex(":") for node in nodes], 24,
-                       1232 if "--mtu" in args else 8, withdraw_router=withdraw)
+                       1232 if "--mtu" in args else 8, withdraw_router=withdraw,
+                       drop_trace=trace if withdraw else None)
 
     if not args and mode == "ingress" and seed == 4:
         # On this seed the simulator processes request and reply 17 at
@@ -68,6 +70,14 @@ def replay(binary, mode, *args, seed=4):
     report = read(router)
     before = args == ("--after", "30", "--mtu")
     lost = before or (mode == "return" and args == ("1",))
+    drops = report["drop_trace"]
+    assert drops["rejected"] == ([9] if lost else [])
+    if lost:
+        # The lwIP host build samples sys_now() in ms. Nexus separately
+        # reports microseconds from its own clock at the same callbacks.
+        us = int(next(line.split(b"=")[1] for line in result.stdout.splitlines()
+                      if line.startswith(b"rejected after_us=")))
+        assert drops["first_seq"] == 9 and abs(drops["first_us"] - us) < 1000
     assert report["sustained"] and report["replies"] == (23 if lost else 24)
     assert report["first_new_request"] == {"staged": 6, "ingress": 10}.get(mode, 9)
     ra = report["withdrawal_ra"]

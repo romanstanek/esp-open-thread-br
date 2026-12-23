@@ -6,6 +6,7 @@
 #include "platform/nexus_core.hpp"
 #include "platform/nexus_node.hpp"
 #include "discovered_api.h"
+#include "../main/forward.h"
 
 using namespace ot;
 using namespace ot::Nexus;
@@ -227,13 +228,20 @@ int main(int argc, char **argv)
     }
     Ip6::Icmp::Handler handler(Trial::Request, &t);
     SuccessOrQuit(peer.Get<Ip6::Icmp>().RegisterHandler(handler));
+    lab_drop_trace trace{};
+    trace.start = true;
+    memcpy(trace.host, t.host.mFields.m8, 16);
+    memcpy(trace.peer, t.dst.mFields.m8, 16);
+    departing.api.drop_control(&trace);
+    VerifyOrQuit(trace.ok);
+    printf("drop_trace=armed\n");
     auto stop = [&]() {
         // Match infra_stop's ordering while leaving both Thread radios up.
         // No pause between disabling the policy and withdrawing the route.
         VerifyOrQuit(t.Hop() == (staged ? next : prior));
         t.stopped = Now();
         t.stoppedUs = sim.GetNowMicro64();
-        departing.api.stop();
+        departing.api.stop(Now());
         SuccessOrQuit(otBorderRoutingSetEnabled(old, false));
         SuccessOrQuit(otPlatInfraIfStateChanged(old, 1, false));
     };
@@ -316,6 +324,16 @@ int main(int argc, char **argv)
         }
     }
     VerifyOrQuit(a.Get<Mle::Mle>().IsRouter() && b.Get<Mle::Mle>().IsLeader() && peer.Get<Mle::Mle>().IsRouter());
+    trace = {};
+    departing.api.drop_control(&trace);
+    VerifyOrQuit(trace.ok && !trace.conflict);
+    bool rejected = !strcmp(outcome, "stale-return");
+    VerifyOrQuit(trace.rejected == (rejected ? 1ULL << 9 : 0));
+    if (rejected)
+        VerifyOrQuit(trace.identifier == 123 && trace.payload == t.bytes - 48u && trace.first_seq == 9);
+    printf("drop_trace=end id=%u payload=%u rejected=%016llx first_seq=%u first_us=%u conflict=%u\n",
+           trace.identifier, trace.payload, static_cast<unsigned long long>(trace.rejected),
+           trace.first_seq, trace.first_us, static_cast<unsigned>(trace.conflict));
     printf("PASS  stop mode=%s seq9=%s delivered=%u/24 rio_ms=%u lead_ms=%u\n",
            argv[1], outcome, replies, t.withdrawal - t.stopped, lead);
 }

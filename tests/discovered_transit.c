@@ -40,9 +40,11 @@ static void discovered_off(void)
     lab_service_off();
 }
 
-static void discovered_stop(void)
+static void discovered_stop(uint32_t now)
 {
-    lab_disable();
+    assert(now >= clock_ms);
+    clock_ms = now;
+    lab_stop_forwarding();
     lab_invalidate();
     assert(!lab_enabled() && !lab_auto_ready());
 }
@@ -109,5 +111,6 @@ __attribute__((visibility("default"))) const DiscoveredApi DISCOVERED_API = {
     .arm = discovered_arm,
     .off = discovered_off,
     .stop = discovered_stop,
+    .drop_control = lab_drop_control,
     .forward = discovered_forward,
 };

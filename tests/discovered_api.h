@@ -10,7 +10,8 @@ typedef struct DiscoveredApi {
     void (*init)(const uint8_t *host, const uint8_t *peer, uint32_t now);
     void (*arm)(uint32_t now);
     void (*off)(void);
-    void (*stop)(void);
+    void (*stop)(uint32_t now);
+    void (*drop_control)(void *);
     int (*forward)(bool from_lan, const uint8_t *packet, uint16_t length, uint32_t now, uint8_t *out);
 } DiscoveredApi;
 
