@@ -83,12 +83,13 @@ export async function main(interfacesOf = networkInterfaces, createNetwork) {
     }
     const { Network } = await import("@matter/general");
     const { NodeJsNetwork } = await import("@matter/nodejs");
-    const { BenchNetwork, openController, loadFabric, operate, closeLitSessions } = await import("./bench.mjs");
+    const { BenchNetwork, commandTrace, openController, loadFabric, operate, closeLitSessions } = await import("./bench.mjs");
     const env = Environment.default;
     env.vars.set("storage.lock", true);
     // Derive provenance from the selected adapter, never from trial input.
     const transport = createNetwork ? "ipc" : "node-udp6";
-    env.set(Network, new BenchNetwork(createNetwork ? await createNetwork(cfg) : new NodeJsNetwork(), cfg, role));
+    const trace = action === "watch" ? undefined : commandTrace(cfg, role);
+    env.set(Network, new BenchNetwork(createNetwork ? await createNetwork(cfg) : new NodeJsNetwork(), cfg, role, trace));
     let node, result;
     try {
         node = await openController(env, cfg);
@@ -108,6 +109,7 @@ export async function main(interfacesOf = networkInterfaces, createNetwork) {
         await node?.close();
         await env.runtime.close();
     }
+    if (trace) Object.assign(result, trace.finish());
     console.log(JSON.stringify(result));
 }
 if (import.meta.main) {

@@ -129,6 +129,50 @@ Restore the lights to their initial states. End with `lab service off`
 and check both live grant fields on each router. Retain the fabric for
 the planned recovery tests.
 
+## Match commands to the wired path
+
+Plan this capture **before pairing**. Use the private store, grants and
+independent device checks above. Begin with both lights off. Keep an
+isolated controller-side tap running on the same clock as the controller.
+Save one command's JSON output per line to a new private log, in order.
+For each light run `pair`, `on`, then `off` exactly once, with no other
+controller operations during the capture. The two roles can interleave.
+Avoid overlapping processes and confirm each physical transition.
+Keep status checks and watch sessions in separate captures. Do not pair
+a commissioned light again to recreate missing evidence.
+
+For example, if A forwarded all requests and B returned all replies,
+run the following against the six records and classic Ethernet pcap.
+
+```sh
+python3 tools/matter_commands.py private/initial.pcap "$CONTROLLER" "$AWAKE" "$SLEEPY" \
+  --macs "$HOST_MAC" "$A_MAC" "$B_MAC" --expect-path a b --commands private/initial.jsonl
+```
+
+After a fault or restoration, capture four operations on the same fabric.
+Start with both lights off and run `on` then `off` for each role without
+pairing. For a recovery using B in both directions, run
+
+```sh
+python3 tools/matter_commands.py private/recovery.pcap "$CONTROLLER" "$AWAKE" "$SLEEPY" \
+  --macs "$HOST_MAC" "$A_MAC" "$B_MAC" --expect-path b b \
+  --commands private/recovery.jsonl --retained-from private/initial.jsonl
+```
+
+The second invocation checks continuity with the earlier results. Keep
+the original capture and its separate replay result. The checker requires
+one endpoint per role, the same controller binding, port and fabric,
+a subscription, and reported state changes. Each command requires an
+outbound packet followed by an inbound packet in capture order. Pairing also requires
+a matching public Secure Channel parameter request and response. These
+messages are rejected during the control operations. Each direction has a count
+and SHA-256 digest over the ordered UDP payloads, each prefixed with its
+two-byte big-endian length. Missing or extra traffic, reordering within
+a direction, or a path change can invalidate this strict observation.
+Keep the logs private. The CLI requires `node-udp6`. Packet matching
+correlates observations but cannot authenticate a log, establish the
+device's Thread role or prove physical actuation.
+
 ## Firmware handoff replay
 
 After `tools/matter-bench.sh prepare`, source the pinned ESP-IDF

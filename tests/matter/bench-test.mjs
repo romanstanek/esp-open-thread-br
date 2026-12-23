@@ -1,7 +1,8 @@
 // Real Matter.js exchanges on an isolated IP simulator. No physical radios.
 import assert from "node:assert/strict";
-import { fork } from "node:child_process";
+import { fork, execFileSync } from "node:child_process";
 import { once } from "node:events";
+import { fileURLToPath } from "node:url";
 import { createInterface } from "node:readline";
 import { mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -23,7 +24,7 @@ Logger.level = LogLevel.ERROR;
 
 const immediate = process.argv[2] === "--recover-close";
 const lostClose = immediate || process.argv[2] === "--lost-close";
-const watchdog = setTimeout(() => process.exit(2), lostClose ? 210000 : 60000);
+const watchdog = setTimeout(() => process.exit(2), lostClose ? 210000 : process.argv[2] === "--commands" ? 120000 : 60000);
 const litTransit = process.argv[2] === "--lit-transit";
 const expiry = process.argv[2] === "--lit-expiry";
 const lit = lostClose || litTransit || expiry || process.argv[2] === "--lit";
@@ -36,6 +37,12 @@ const env = Environment.default;
 const devices = {};
 writeFileSync(join(dir, "network.json"), JSON.stringify(cfg));
 let child;
+const commands = process.argv[2] === "--commands";
+const events = [];
+function observe(packet) {
+    if (commands) events.push([Date.now(), packet.sourceAddress, packet.sourcePort, packet.destAddress,
+        packet.destPort, Buffer.from(packet.payload).toString("hex")]);
+}
 const drops = new Map();
 let watch, missedClose = 0, offlineReports = 0;
 function shouldDrop(packet) {
@@ -53,6 +60,7 @@ sim.router.add(packet => {
         if (missedClose && packet.sourceAddress === cfg.sleepy.address) offlineReports++;
         return;
     }
+    observe(packet);
     const receiver = child;
     if (transit) transit.route(packet, false, shouldDrop, result => {
         if (receiver.connected) receiver.send(result);
@@ -71,6 +79,7 @@ async function command(role, action, expectFailure = false, pin) {
     const done = once(child, "close");
     child.on("message", packet => {
         if (expiry && typeof packet === "string") return transit.signal(packet);
+        observe(packet);
         assert.equal(packet.sourceAddress, cfg.controller);
         assert.equal(packet.sourcePort, cfg.port);
         const roles = role === "both" ? Object.keys(devices) : [role];
@@ -273,6 +282,30 @@ async function run() {
         await dev.start();
     }
     if (lit) return litRestart(devices.sleepy);
+    if (commands) {
+        const rows = [];
+        for (const action of ["pair", "on", "off", "on", "off"]) {
+            for (const role of Object.keys(devices)) {
+                const other = [...devices[role === "sleepy" ? "always_on" : "sleepy"].parts][0];
+                const changed = other.events.onOff.onOff$Changed;
+                const before = other.state.onOff.onOff, changes = [];
+                const record = value => changes.push(value);
+                changed.on(record);
+                try {
+                    const result = await command(role, action);
+                    assert.equal([...devices[role].parts][0].state.onOff.onOff, result.on);
+                    assert.equal(other.state.onOff.onOff, before);
+                    assert.deepEqual(changes, []);
+                    rows.push(result);
+                } finally {
+                    changed.off(record);
+                }
+            }
+        }
+        execFileSync("python3", [fileURLToPath(new URL("../tests/bench_commands.py", import.meta.url))],
+            { input: JSON.stringify({ rows, events }), stdio: ["pipe", "inherit", "inherit"] });
+        return;
+    }
     await command("always_on", "pair", true, 12345678);
     let identity;
     for (const [role, action] of [["always_on", "pair"], ["sleepy", "pair"], ["always_on", "on"],

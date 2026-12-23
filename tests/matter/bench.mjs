@@ -23,11 +23,38 @@ function captureBinding(config) {
     return hash.update(port).digest("hex");
 }
 
+// Preserve message boundaries and order without saving any UDP payload.
+function datagrams() {
+    const hash = createHash("sha256");
+    let count = 0;
+    return {
+        add(data) {
+            const length = Buffer.alloc(2);
+            length.writeUInt16BE(data.byteLength);
+            hash.update(length).update(data);
+            ++count;
+        },
+        finish: () => ({ count, sha256: hash.digest("hex") }),
+    };
+}
+
+export function commandTrace(config, role) {
+    const started_ms = Date.now();
+    const outbound = datagrams(), inbound = datagrams();
+    return {
+        outbound, inbound,
+        finish: () => ({ started_ms, completed_ms: Date.now(), binding: captureBinding(config),
+            port: config.port, endpoint: config[role].endpoint,
+            outbound: outbound.finish(), inbound: inbound.finish() }),
+    };
+}
+
 // The SDK initializes mDNS even with scans disabled. Terminate that transport
 // locally and open only the specified point-to-point UDP socket.
 export class BenchNetwork extends Network {
-    constructor(base, config, role) {
+    constructor(base, config, role, trace) {
         super();
+        this.trace = trace;
         this.base = base;
         this.config = config;
         const roles = role === "both" ? Object.keys(ids) : [role];
@@ -51,6 +78,7 @@ export class BenchNetwork extends Network {
             opts.listeningAddress === controller &&
             (!opts.netInterface || opts.netInterface === this.config.interface));
         const socket = await this.base.createUdpSocket({ ...opts, reuseAddress: false });
+        const trace = this.trace;
         const allowed = (ip, service) => service === 5540 && !ip.includes("%") &&
             this.targets.has(normalized(ip));
         return {
@@ -58,10 +86,13 @@ export class BenchNetwork extends Network {
             supports: socket.supports.bind(socket), close: socket.close.bind(socket),
             addMembership() {}, dropMembership() {},
             onData: listener => socket.onData((iface, ip, service, data) => {
-                if (allowed(ip, service)) listener(iface, ip, service, data);
+                if (!allowed(ip, service)) return;
+                trace?.inbound.add(data);
+                listener(iface, ip, service, data);
             }),
             async send(ip, service, data) {
                 requireState(allowed(ip, service));
+                trace?.outbound.add(data);
                 await socket.send(ip, service, data);
             },
         };

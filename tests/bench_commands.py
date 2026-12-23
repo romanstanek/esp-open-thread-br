@@ -1,0 +1,101 @@
+"""Match encrypted IPC datagrams to six command records using synthetic Ethernet framing."""
+from io import BytesIO
+from ipaddress import IPv6Address
+import json
+import sys
+
+from test_mdns_pcap import frame, header, record
+from matter_commands import verify
+
+
+host, always, sleepy = map(IPv6Address, ("fd5a:33b4:1701:1::2", "fd5a:33b4:1701:2::3", "fd5a:33b4:1701:2::4"))
+macs = ("02:00:00:00:00:01", "02:00:00:00:00:02", "02:00:00:00:00:03")
+controller, a, b = (bytes.fromhex(m.replace(":", "")) for m in macs)
+trial = json.load(sys.stdin)
+rows = trial["rows"][:6]
+controls = trial["rows"][6:]
+initial = [event for event in trial["events"] if event[0] <= rows[-1]["completed_ms"]]
+later = trial["events"][len(initial):]
+
+
+def log(records):
+    return "".join(json.dumps(row) + "\n" for row in records)
+
+
+def capture(events, *, corrupt=False):
+    stream = BytesIO()
+    stream.write(header(nano=True))
+    for i, (ms, src, port, dst, service, payload) in enumerate(events):
+        src, dst = IPv6Address(src), IPv6Address(dst)
+        body = bytes.fromhex(payload)
+        if corrupt and not i:
+            body = bytes([body[0] ^ 1]) + body[1:]
+        outbound = src == host
+        data = frame(body, src, dst, (port, service), hops=64 if outbound else 63)
+        ethernet = a + controller if outbound else controller + b
+        sec, fraction = divmod(ms, 1000)
+        stream.write(record(ethernet + data[12:], fraction * 1000000, sec))
+    stream.seek(0)
+    return stream
+
+
+def replay(records, *, events=initial, corrupt=False, path=("a", "b"), physical=False, retained=None):
+    options = {} if physical else {"expected_transport": "ipc"}
+    return verify(capture(events, corrupt=corrupt), host, always, sleepy, macs, path,
+                  log(records), retained_from=retained, **options)
+
+
+def reject(records, **kw):
+    try:
+        replay(records, **kw)
+    except ValueError:
+        return
+    raise AssertionError("accepted inconsistent command evidence")
+
+
+report = replay(rows)
+assert report["transport"] == "ipc" and len(report["commands"]) == 6
+assert all(row["inbound"] and row["outbound"] for row in report["commands"])
+assert rows[0]["fabric"] not in json.dumps(report) and rows[0]["binding"] not in json.dumps(report)
+reject(rows, physical=True)
+reject(rows, corrupt=True)
+reject(rows, path=("a", "a"))
+reject(rows, events=initial[:-1])
+reject(rows, events=initial + initial[-1:])
+reject(rows[:-1])
+reject(rows[::-1])
+for patch in (dict(transport="node-udp6"), dict(subscribed=False), dict(transitioned=False),
+              dict(endpoint=2), dict(fabric="c" * 16), dict(binding="0" * 64), dict(port=1234),
+              dict(started_ms=rows[0]["started_ms"]), dict(on=False), dict(before=True),
+              dict(inbound=rows[0]["inbound"]), dict(outbound=rows[0]["outbound"])):
+    changed = list(rows)
+    changed[2] = dict(rows[2], **patch)
+    reject(changed)
+assert report["retained_control"] is False
+recovered = replay(controls, events=later, retained=log(rows))
+assert recovered["retained_control"] and len(recovered["commands"]) == 4
+reject(controls, events=later)
+reject(controls, events=later, retained=log(rows[:-1]))
+for patch in (dict(fabric="a" * 16), dict(endpoint=2), dict(transport="node-udp6"),
+              dict(completed_ms=controls[-1]["completed_ms"])):
+    amended = [dict(row, **patch) for row in rows]
+    reject(controls, events=later, retained=log(amended))
+# Keep both direction hashes and per-command times intact, but reverse
+# the direction groups of the first retained command.
+first = [event for event in later if event[0] <= controls[0]["completed_ms"]]
+backwards = [[controls[0]["started_ms"], *event[1:]]
+             for event in sorted(first, key=lambda event: event[1] == str(host))]
+reject(controls, events=backwards + later[len(first):], retained=log(rows))
+
+# Relabel a valid control exchange as commissioning, then try the reverse.
+# Substitute the matching hashes as well so only the protocol check catches it.
+for index, replacement in ((0, 2), (2, 0)):
+    target, substitute = rows[index], rows[replacement]
+    assert target["role"] == substitute["role"]
+    altered = list(rows)
+    altered[index] = dict(target, inbound=substitute["inbound"], outbound=substitute["outbound"])
+    packets = [[target["started_ms"], *event[1:]] for event in initial
+               if substitute["started_ms"] <= event[0] <= substitute["completed_ms"]]
+    reject(altered, events=[e for e in initial if e[0] < target["started_ms"]] + packets +
+           [e for e in initial if e[0] > target["completed_ms"]])
+print("PASS  IPC commissioning and retained controls match synthetic Ethernet paths")

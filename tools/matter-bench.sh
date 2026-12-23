@@ -18,6 +18,7 @@ case "${1-}" in
         node --test bench-config.test.mjs bench-network.test.mjs
         node bench-test.mjs
         node bench-test.mjs --lit
+        node bench-test.mjs --commands
         touch .ready
         ;;
     transit|lost-close|always_on|sleepy|both)

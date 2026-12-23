@@ -1,0 +1,206 @@
+#!/usr/bin/env python3
+"""Match direct Matter commands to one passive controller-side Ethernet capture.
+
+python3 tools/matter_commands.py CAPTURE CONTROLLER ALWAYS_ON SLEEPY
+    --macs CONTROLLER_MAC A_MAC B_MAC --expect-path a b --commands LOG
+    [--retained-from PAIRED_LOG]
+
+Save one JSON result per command in capture order. Both lights start off.
+Each executes pair, on and off, with no overlapping command windows. Use
+the same clock for the controller and tap. Each direction includes every
+UDP payload in order, including repeats. Every command needs an outbound
+packet before a later inbound packet in capture order. Only pairing may
+include a PBKDF parameter exchange, matched by public Matter headers.
+Matching bytes do not authenticate devices or establish which datagram
+caused an observed state change.
+
+With --retained-from, supply the six earlier pair/on/off results separately.
+Verify their capture in the original run. This replay checks continuity
+and matches only the four later on/off commands against the new capture.
+"""
+from argparse import RawDescriptionHelpFormatter
+from hashlib import sha256
+from ipaddress import IPv6Address
+import json
+import re
+
+from matter_ports import PrivateParser, verify as verify_ports
+
+
+ROLES = ("always_on", "sleepy")
+ACTIONS = ("pair", "on", "off")
+DIRECTIONS = ("outbound", "inbound")
+FIELDS = {"transport", "role", "action", "subscribed", "before", "on", "fabric", "binding",
+          "port", "endpoint", "started_ms", "completed_ms", *DIRECTIONS}
+
+
+def require(condition):
+    if not condition:
+        raise ValueError("invalid or inconsistent command evidence")
+
+
+def _unique(pairs):
+    obj = dict(pairs)
+    require(len(obj) == len(pairs))
+    return obj
+
+
+def _pairing_header(data, direction):
+    """Read only public unicast headers, following Matter.js MessageCodec."""
+    require(len(data) >= 8)
+    flags, security = data[0], data[3]
+    require(flags & ~0x05 == 0 and security & ~0x20 == 0)
+    offset = 8 + 8 * flags.bit_count()  # optional source and destination node IDs
+
+    def skip_extension(pos):
+        require(pos + 2 <= len(data))
+        return pos + 2 + int.from_bytes(data[pos:pos+2], "little")
+
+    if security & 0x20:
+        offset = skip_extension(offset)
+    require(offset + 6 <= len(data))
+    if data[1:3] != b"\0\0":
+        return None  # Nonzero unicast session ID. The exchange header is encrypted.
+
+    # Unsecured unicast carries exactly one node ID, the initiator's.
+    require(flags in (1, 4))
+    exchange_flags, opcode = data[offset:offset+2]
+    require(exchange_flags & ~0x1f == 0)
+    exchange = data[offset+2:offset+4]
+    protocol = offset + 4
+    end = protocol + (4 if exchange_flags & 0x10 else 2)  # optional vendor ID
+    require(end <= len(data))
+    secure_channel = not any(data[protocol:end])
+    if exchange_flags & 2:
+        end += 4  # acknowledged message counter
+    if exchange_flags & 8:
+        end = skip_extension(end)
+    require(end <= len(data))
+    if not secure_channel or opcode not in (0x20, 0x21):
+        return None
+    request = opcode == 0x20
+    require(end < len(data) and request == (direction == "outbound") and
+            request == bool(exchange_flags & 1) and request == (flags == 4))
+    return request, (data[8:16], exchange)
+
+
+def _commands(text, endpoints, transport, prior=None):
+    require(isinstance(text, str) and transport in ("node-udp6", "ipc"))
+    actions = ACTIONS if prior is None else ACTIONS[1:]
+    lines = text.removesuffix("\n").split("\n")
+    require(len(lines) == len(ROLES) * len(actions))
+    try:
+        rows = [json.loads(line, object_pairs_hook=_unique) for line in lines]
+    except (ValueError, RecursionError):
+        raise ValueError("invalid command JSON records") from None
+
+    progress = dict.fromkeys(ROLES, 0)
+    lights = {} if prior is None else {row["role"]: row["endpoint"] for row in prior}
+    previous = 0 if prior is None else prior[-1]["completed_ms"]
+    reference = rows[0] if prior is None else prior[0]
+    for row in rows:
+        require(isinstance(row, dict) and row.get("role") in ROLES)
+        role = row["role"]
+        require(progress[role] < len(actions))
+        action = actions[progress[role]]
+        progress[role] += 1
+        require(row.keys() == (FIELDS if action == "pair" else FIELDS | {"transitioned"}))
+        require(row["action"] == action and row["transport"] == transport and row["subscribed"] is True)
+        require(row["before"] is (action == "off") and row["on"] is (action == "on"))
+        require(action == "pair" or row["transitioned"] is True)
+        require(type(row["endpoint"]) is int and 1 <= row["endpoint"] <= 65534)
+        require(lights.setdefault(role, row["endpoint"]) == row["endpoint"])
+        require(isinstance(row["fabric"], str) and re.fullmatch("[0-9a-f]{16}", row["fabric"]))
+        require(row["fabric"] == reference["fabric"])
+        port = row["port"]
+        require(type(port) is int and port == reference["port"] and 1024 <= port <= 65535 and port not in (5353, 5540))
+        binding = sha256(b"".join(ip.packed for ip in endpoints) + port.to_bytes(2, "big")).hexdigest()
+        require(row["binding"] == binding)
+        start, end = row["started_ms"], row["completed_ms"]
+        require(type(start) is int and type(end) is int and previous < start < end <= 2**53 - 1)
+        require(end - start < 180_000)
+        previous = end
+        for direction in DIRECTIONS:
+            item = row[direction]
+            require(isinstance(item, dict) and item.keys() == {"count", "sha256"})
+            require(type(item["count"]) is int and item["count"] > 0)
+            require(isinstance(item["sha256"], str) and re.fullmatch("[0-9a-f]{64}", item["sha256"]))
+    return rows
+
+
+def verify(stream, controller, always_on, sleepy, macs, expect_path, records, *, expected_transport="node-udp6",
+           retained_from=None):
+    """Correlate the controller results and every matching datagram without disclosing identifiers."""
+    endpoints = (controller, always_on, sleepy)
+    require(all(isinstance(ip, IPv6Address) and ip.packed[0] == 0xfd for ip in endpoints))
+    require(isinstance(macs, (tuple, list)) and isinstance(expect_path, (tuple, list)))
+    prior = None if retained_from is None else _commands(retained_from, endpoints, expected_transport)
+    rows = _commands(records, endpoints, expected_transport, prior)
+    counts = [dict.fromkeys(DIRECTIONS, 0) for _ in rows]
+    digests = [{direction: sha256() for direction in DIRECTIONS} for _ in rows]
+    requests = [set() for _ in rows]
+    paired, ordered = set(), set()
+    index = 0
+
+    def observe(stamp, peer, direction, gateway, data):
+        nonlocal index
+        # The pcap is ordered. Both boundary milliseconds belong to the
+        # command, so even a packet in the last nanosecond must be counted.
+        ms = stamp // 1_000_000
+        while index < len(rows) and ms > rows[index]["completed_ms"]:
+            index += 1
+        if index == len(rows) or ms < rows[index]["started_ms"] or peer != rows[index]["role"] or not data:
+            raise ValueError("unexpected datagram outside the command or for the wrong peer")
+        if direction == "inbound" and counts[index]["outbound"]:
+            ordered.add(index)
+        pairing = _pairing_header(data, direction)
+        if pairing is not None:
+            require(rows[index]["action"] == "pair")
+            request, key = pairing
+            if request:
+                requests[index].add(key)
+            else:
+                require(key in requests[index])
+                paired.add(index)
+        counts[index][direction] += 1
+        digests[index][direction].update(len(data).to_bytes(2, "big"))
+        digests[index][direction].update(data)
+
+    summary = verify_ports(stream, *endpoints, macs=macs, expect_path=expect_path, observe=observe)
+    require(summary["controller_port"] == rows[0]["port"])
+    commands = []
+    for i, (row, count, digest) in enumerate(zip(rows, counts, digests)):
+        require(i in ordered and (row["action"] != "pair" or i in paired))
+        for direction in DIRECTIONS:
+            if count[direction] != row[direction]["count"] or digest[direction].hexdigest() != row[direction]["sha256"]:
+                raise ValueError("command datagram count or digest mismatch")
+        commands.append(dict(role=row["role"], action=row["action"],
+                             duration_ms=row["completed_ms"] - row["started_ms"], **count))
+    return dict(transport=expected_transport, retained_control=prior is not None, commands=commands, **summary)
+
+
+def main():
+    parser = PrivateParser(description=__doc__, allow_abbrev=False, formatter_class=RawDescriptionHelpFormatter)
+    parser.add_argument("capture")
+    for role in ("controller", *ROLES):
+        parser.add_argument(role, type=IPv6Address)
+    parser.add_argument("--macs", nargs=3, required=True, metavar=("CONTROLLER_MAC", "A_MAC", "B_MAC"))
+    parser.add_argument("--expect-path", nargs=2, choices=("a", "b"), required=True, metavar=("OUTBOUND", "INBOUND"))
+    parser.add_argument("--commands", required=True, metavar="LOG")
+    parser.add_argument("--retained-from", metavar="PAIRED_LOG", help="earlier six-command pairing JSONL")
+    args = vars(parser.parse_args())
+    try:
+        if args["retained_from"] is not None:
+            with open(args["retained_from"], encoding="utf-8") as prior:
+                args["retained_from"] = prior.read()
+        with open(args.pop("commands"), encoding="utf-8") as log, open(args.pop("capture"), "rb") as stream:
+            result = verify(stream, records=log.read(), **args)
+    except (OSError, UnicodeError):
+        parser.exit(2, "Cannot read capture or command log\n")
+    except ValueError as error:
+        parser.exit(2, f"Command check failed: {error}\n")
+    print(json.dumps(result, sort_keys=True))
+
+
+if __name__ == "__main__":
+    main()
