@@ -3045,6 +3045,39 @@ stopped at the missing private network configuration. The router
 addresses cannot substitute for the authorized lights. Verify the real
 devices' Thread roles, addresses and OnOff endpoints before commissioning.
 
+### Recovery and discovery on December 23
+
+On the physical `5c76c9d` fleet, the new run completed round 1165,
+where the preceding attempt stopped. The two Ethernet lookups in that
+round returned the same gateway as the surrounding table samples. This
+does not explain the previous lookup failure. At ten hours all 4,800
+wired probes and 2,400 mesh probes had replies, with no health flags.
+MP10 forwarded all wired requests and replies. No switch was observed.
+
+The separate `24c914f` host suite passed. Startup checks covered Ethernet
+failure before manual publication and after an idle request for automatic
+routing. The mDNS tests covered address delivery before first receive,
+link changes during refresh, pending replies and expired probes. Both
+mDNS and Backbone TMF preserved replacement group joins after observing
+membership loss during shutdown. Multicast tests covered concurrent
+enqueue and the 500 ms age limit after copying.
+
+Incremental Backbone TMF builds passed verification for five profiles.
+
+| Board | Application bytes | ELF SHA-256 |
+| --- | ---: | --- |
+| s3 | 1,117,616 | `d7f174c1cd2e400c2925568c47e316e5da42d6baefa6aa03ca1217b41a075204` |
+| waveshare | 1,117,648 | `566c8ceb673945b797c7dd9a056a9834b68dcb6dea7cd4c29ab77c4666c00e27` |
+| mp10 | 1,122,944 | `d3ecb99151e923b465ddc0a9db4f0e3a9b8fa1aad33f1d4d0be018e5a5d7a6e6` |
+| p4 | 1,316,240 | `ca6b5efb128d340e9cd54de2bdf4524d6faf9db75ff26f873049f6c32367d916` |
+| c3 | 1,221,568 | `99b414d5bc5c75f0f30bfff8ad7083b18f7cb55b3f045c83ed97d100fc67cbac` |
+
+Four-board offline replay passed 48 handoffs, four restorations, 24
+guarded cuts, 24 leader cuts with return and 48 DNS queries. Twelve
+virtual Matter group trials covered both simulated transports, prefix
+changes, primary loss and single-listener delivery. The candidate was
+not installed. Physical commissioning awaits the two test devices.
+
 ## Evidence for every milestone
 
 - Run [host tests](tools/test.sh) and [firmware verification](tools/verify.py)
