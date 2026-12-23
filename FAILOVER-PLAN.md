@@ -967,6 +967,44 @@ failover. For offline rehearsal use
 Backbone TMF build directories. The test generates the console, clock,
 route and ping observations locally.
 
+#### Radio health across a handoff campaign
+
+The console owner must support `lab health` for every board. In each
+pass, the collector samples all four boards before changing preferences
+and again after restoring MP10 and P4 and checking both wired targets.
+Health reads sit between the status polls used to verify each peer.
+They stay outside the timed ping loops. A failed trial still runs the
+existing restoration sequence, skipping the additional closing health
+reads so they cannot hide the original failure.
+
+The private `before` and `after` directories hold one `.health` file
+per board alongside the peer transcripts. Each includes the host
+monotonic read window in nanoseconds, the verified firmware digest
+and the six system and OpenThread lines. Keep the files together.
+The `transit sw radio swmp` runner entry requires these captures on
+replay. Older single-pass reports have null `radio_health` when no
+health records were collected.
+
+Replay the four passes independently of the saved matrix with the
+same local firmware artifacts. Add `--btmf` for Backbone TMF builds.
+
+```sh
+python3 tools/handoff_rotation.py campaign private/campaign --build-root "$BUILD_ROOT"
+```
+
+The replay checks the pair of board states surrounding each pass and
+the gaps between passes. Each board contributes eight samples and seven
+intervals. Uptime must advance consistently with the read windows,
+allowing for whole-second truncation. The common window must cover the
+observed ping span. A reset, topology change, Spinel fault or P4 USB
+reopen invalidates continuity. A fault detected at the next opening
+sample stops the campaign before another withdrawal. Check
+`rcp_intervals_observed` on each host and `usb_intervals_observed` on
+P4. Zero coverage on older firmware leaves those faults unobserved.
+IP error increases during a deliberate withdrawal appear separately
+in `ip_errors`. Use the ping records to assess actual loss. These
+samples cannot locate a fault within a particular handoff.
+
 Supply the four unscoped link-local gateway addresses in `next_hops`
 keyed by `s`, `w`, `m`, `p`. The owner must hold all four consoles and
 verify board identities against the installed builds, the shared active

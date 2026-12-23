@@ -8,6 +8,7 @@ import re
 import subprocess
 import time
 
+from handoff_health import radio_health
 from handoff_guard import guard, initial_guard, initial_polls
 from handoff_peers import BOARDS, peer_build, snapshot as peer_snapshot, stable_peers
 from qualify import ROOT
@@ -54,7 +55,7 @@ class MacHost:
                     proc.kill()
 
 
-def capture_peers(directory, exchange, baseline, prefix, builds, btmf):
+def capture_peers(directory, exchange, baseline, prefix, builds, btmf, clock, *, health=True):
     directory.mkdir(mode=0o700)
     for k, board in BOARDS.items():
         elf, flags = peer_build(builds, board, btmf)
@@ -73,12 +74,21 @@ def capture_peers(directory, exchange, baseline, prefix, builds, btmf):
                             print(line.strip(), file=f)
                 else:
                     print(data.strip(), file=f)
+                    if not health:
+                        continue
+                    start = round(clock.monotonic() * 1e9)
+                    reading = exchange(k, "lab health")
+                    end = round(clock.monotonic() * 1e9)
+                    with private(directory / (k + ".health")) as output:
+                        print(f"monotonic_ns={start} {end}", file=output)
+                        print("app_elf_sha256=" + elf, file=output)
+                        print(reading.strip(), file=output)
         _, address, mesh = peer_snapshot(path.read_text(), elf, flags, prefix)
         require((address, mesh) == (baseline[k].address, baseline[k].mesh), "changed peer address")
 
 
 def run(directory, mode, *, alternate, exchange, preflight, host, clock=time, builds=ROOT, btmf=False,
-        wired_source=None):
+        wired_source=None, prior_health=()):
     """Require an exclusive owner, verified dataset, automatic preferences and known OMR policy.
 
     exchange(label, command) returns bounded, echo-free replies or raises.
@@ -93,7 +103,8 @@ def run(directory, mode, *, alternate, exchange, preflight, host, clock=time, bu
     peers = {k: v.address for k, v in baseline.items()}
     prefix = IPv6Network(peers["m"] + "/64", strict=False)
     mapping = root / "peers.json"
-    capture_peers(root / "before", exchange, baseline, prefix, builds, btmf)
+    capture_peers(root / "before", exchange, baseline, prefix, builds, btmf, clock)
+    radio_health([*prior_health, root / "before"])
 
     def status(k):
         s = parse_status(exchange(k, "lab status"))
@@ -328,6 +339,7 @@ def run(directory, mode, *, alternate, exchange, preflight, host, clock=time, bu
         check_timing(lines, analyze(lines, small), scan(small, 8), mode)
         return small.splitlines()[-2]
 
+    complete = False
     summary = root / "runner.txt"
     with private(summary) as f, private(root / "withdrawals.txt") as receipts:
         try:
@@ -336,6 +348,7 @@ def run(directory, mode, *, alternate, exchange, preflight, host, clock=time, bu
                 with ExitStack() as cleanup:
                     result = trial(a, b, c, cleanup)
                 print(f"{a}{b} final {b} {[result]!r}", file=f, flush=True)
+            complete = True
         finally:
             with ExitStack() as recovery:
                 for k in sorted(modified):
@@ -361,12 +374,13 @@ def run(directory, mode, *, alternate, exchange, preflight, host, clock=time, bu
                     print(json.dumps(row), file=records, flush=True)
                     restored_probe(row, label, stream, source, IPv6Address(target))
                     previous = after
-            capture_peers(root / "after", exchange, restored, prefix, builds, btmf)
+            # Additional diagnostics must not mask an interrupted trial.
+            capture_peers(root / "after", exchange, restored, prefix, builds, btmf, clock, health=complete)
             verified = stable_peers(root / "before", root / "after", str(prefix), builds, btmf=btmf)
             require(verified == peers, "peer snapshot mismatch")
             with private(mapping) as output:
                 json.dump(verified, output)
-            print("transit sw", file=f)
+            print("transit sw radio swmp" if complete else "transit sw", file=f)
             print([(k, s.role, s.enabled) for k, s in restored.items()], file=f)
             print("restored", not pending, file=f)
     return review(summary, root / "session", mode, alternate=alternate, peer_map=mapping, transit=True)
@@ -385,6 +399,7 @@ def run_all(directory, *, exchange, preflight, host, clock=time, builds=ROOT, bt
     initial = None
     restorations = {}
     paths = []
+    health = []
     mapping = None
     wired_source = None
 
@@ -401,8 +416,13 @@ def run_all(directory, *, exchange, preflight, host, clock=time, builds=ROOT, bt
     for mode in MODES:
         for alternate in (False, True):
             session = root / (mode + ("-alternate" if alternate else "-first"))
+            if health:
+                # Even back-to-back reads must have distinct uptime seconds.
+                clock.sleep(1)
             result = run(session, mode, alternate=alternate, exchange=exchange, preflight=check_session,
-                         host=host, clock=clock, builds=builds, btmf=btmf, wired_source=wired_source)
+                         host=host, clock=clock, builds=builds, btmf=btmf, wired_source=wired_source,
+                         prior_health=health)
+            health.extend((session / "before", session / "after"))
             if wired_source is None:
                 wired_source, _ = endpoints((session / RESTORE_FILES["s"]).read_text())
             restorations[session.name] = result["restored_transit"]
@@ -416,6 +436,7 @@ def run_all(directory, *, exchange, preflight, host, clock=time, builds=ROOT, bt
                 coverage = report[mode]["peer_coverage"]
                 require(not coverage["missing"] and len(coverage["observed"]) == 24,
                         "missing handoff and peer combination")
+    report["radio_health"] = radio_health(health)
     report["restored_transit"] = restorations
     with private(root / "matrix.json") as out:
         json.dump(report, out, sort_keys=True, indent=2)

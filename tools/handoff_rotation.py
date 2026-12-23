@@ -108,7 +108,12 @@ def restored_probe(row, peer, stream, source, target):
 def review(summary, stem, mode, *, alternate=False, peer_map=None, transit=False):
     require(not alternate or peer_map is not None, "alternate rotation needs --peer-map")
     lines = summary.read_text().splitlines()
-    if len(lines) == 27 and lines[-3] == "transit sw":
+    radio = len(lines) == 27 and lines[-3] == "transit sw radio swmp"
+    if not radio:
+        require(not any((stem.parent / side / f"{label}.health").exists()
+                        for side in ("before", "after") for label in "swmp"),
+                "missing runner health marker")
+    if radio or (len(lines) == 27 and lines[-3] == "transit sw"):
         transit = True
         lines.pop(-3)
     restored(lines)
@@ -170,15 +175,61 @@ def review(summary, stem, mode, *, alternate=False, peer_map=None, transit=False
             duration += gap + stream.stamps_us[-1] - stream.earliest_us
             require(gap > tail and duration < day, "overlapping or stale restoration")
             last, tail = stream.stamps_us[-1], 0
-    return dict(mode=mode, restored_transit=evidence, peer_evidence="mapped" if peer_map else "runner_labels",
+    health = None
+    if radio:
+        from handoff_health import radio_health
+        health = radio_health([stem.parent / "before", stem.parent / "after"], span_s=duration / 1e6)
+    return dict(mode=mode, radio_health=health, restored_transit=evidence,
+                peer_evidence="mapped" if peer_map else "runner_labels",
                 by_peer=counts, observed_span_s=duration / 1_000_000,
                 runner_reported_restored=True, survivor_windows=windows, totals=report["totals"])
+
+
+def review_campaign(directory, builds, *, btmf=False):
+    """Reconstruct all 48 trials from raw files, ignoring any saved matrix."""
+    from handoff_health import radio_health
+    from handoff_peers import stable_peers
+    from handoff_preflight import endpoints
+
+    paths, health, restorations = [], [], {}
+    source, mapping = None, None
+    for mode in MODES:
+        for alternate in (False, True):
+            session = directory / (mode + ("-alternate" if alternate else "-first"))
+            peer_map = session / "peers.json"
+            roles = _peer_roles(peer_map)
+            expected = {label: str(addr) for addr, label in roles.items()}
+            prefix = IPv6Network(expected["m"] + "/64", strict=False)
+            before, after = session / "before", session / "after"
+            require(stable_peers(before, after, str(prefix), builds, btmf=btmf) == expected,
+                    "peer evidence disagrees with map")
+            mapping = mapping or peer_map
+            require(_peer_roles(mapping) == roles, "peers changed between passes")
+            result = review(session / "runner.txt", session / "session", mode,
+                            alternate=alternate, peer_map=peer_map, transit=True)
+            require(result["radio_health"], "campaign requires handoff health records")
+            wired, _ = endpoints((session / RESTORE_FILES["s"]).read_text())
+            require(source is None or wired == source, "wired source changed between passes")
+            source = wired
+            restorations[session.name] = result["restored_transit"]
+            health.extend((before, after))
+            paths.extend(session / f"session-{a}{b}.log" for a, b, _ in schedule(alternate))
+    report = matrix(paths, preflight=True, peer_map=mapping)
+    for mode in MODES:
+        require(not report[mode]["peer_coverage"]["missing"], "incomplete peer coverage")
+    report["radio_health"] = radio_health(health)
+    report["restored_transit"] = restorations
+    return report
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("plan")
+    campaign = commands.add_parser("campaign", help="replay four passes against local firmware builds")
+    campaign.add_argument("directory", type=Path)
+    campaign.add_argument("--build-root", type=Path, default=Path(__file__).resolve().parents[1])
+    campaign.add_argument("--btmf", action="store_true")
     check = commands.add_parser("review")
     check.add_argument("mode", choices=MODES)
     check.add_argument("summary", type=Path)
@@ -193,8 +244,11 @@ def main():
             print(a, b, first, second)
         return
     try:
-        result = review(args.summary, args.stem, args.mode, alternate=args.alternate,
-                        peer_map=args.peer_map, transit=args.transit)
+        if args.command == "campaign":
+            result = review_campaign(args.directory, args.build_root, btmf=args.btmf)
+        else:
+            result = review(args.summary, args.stem, args.mode, alternate=args.alternate,
+                            peer_map=args.peer_map, transit=args.transit)
     except (ValueError, OSError, RecursionError) as error:
         parser.error(str(error) if isinstance(error, ValueError) and not isinstance(error, UnicodeError)
                      else "unreadable rotation files")

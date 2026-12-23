@@ -72,6 +72,13 @@ class Topology(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     check_pair(self.lab.exchange, b, a, self.start, steered=True)
 
+    def test_fault_after_status(self):
+        status = self.lab.exchange("m", "lab status")
+        for banner in ("open-br> UART RCP reset failed. Forwarding disabled. Waiting 30 seconds.",
+                       "ESP-ROM:esp32s3-20210327", "Guru Meditation Error: Core 0 panic"):
+            with self.subTest(banner=banner), self.assertRaises(ValueError):
+                parse_status(status + banner + "\n")
+
     def test_inactive(self):
         text = self.lab.exchange("m", "lab status").replace(
             "routes ready ethernet=fd11::/64 thread=fd22::/64", "automatic routes inactive")

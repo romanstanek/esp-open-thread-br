@@ -1,19 +1,24 @@
 """Exercise the collector and independent offline replay without a network."""
 from contextlib import contextmanager
 from pathlib import Path
+import json
+import subprocess
 import runpy
 import sys
 import tempfile
 import unittest
 
+from soak_fixtures import record
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from handoff_peers import BOARDS, digest
 from handoff_trial import run, run_all
-from handoff_rotation import MODES, schedule
+from handoff_rotation import MODES, review, review_campaign, schedule
 
 capture = runpy.run_path(str(Path(__file__).with_name("handoff_preflight.py")))["capture"]
 Fleet = runpy.run_path(str(Path(__file__).with_name("handoff_topology.py")))["Fleet"]
 fixture_build = runpy.run_path(str(Path(__file__).with_name("handoff_peers.py")))["fixture_build"]
+HEALTH_FAULTS = ("usb_reconnect", "rcp_fault", "mixed_usb", "clock_jump")
 
 
 class Lab:
@@ -35,6 +40,35 @@ class Lab:
         self.custom = {"p"}
         self.departures = []
         self.restorations = []
+        self.health_reads = dict.fromkeys(BOARDS, 0)
+        self.usb_health = True
+
+    def health(self, k):
+        self.health_reads[k] += 1
+        n = self.health_reads[k]
+        uptime = int(self.t) + 3600
+        if self.fault == "clock_jump" and k == "s" and n > 1:
+            uptime += 300
+        formatted = f"{uptime//86400}d{uptime//3600%24:02}h{uptime//60%60:02}m{uptime%60:02}s"
+        text = record(BOARDS[k], n, 0).replace("role=router", "role=" + self.fleet.roles[k])
+        text = text.replace("uptime_s=0 uptime=0d00h00m00s", f"uptime_s={uptime} uptime={formatted}")
+        text = text.replace("sample_s=0", f"sample_s={uptime}")
+        if self.fault == "legacy_health":
+            return text
+        if k == "p" and self.usb_health and not (self.fault == "mixed_usb" and n > 1):
+            usb = (" usb_ready=1 usb_fault=0 usb_halted=0 usb_disconnects=0 usb_errors=0"
+                   " usb_overflows=0 usb_tx_failures=0 usb_attempts=0 usb_reopens=0 usb_restore_requests=0")
+            if self.fault == "usb_not_ready":
+                usb = usb.replace("usb_ready=1", "usb_ready=0")
+            if self.fault == "usb_reconnect" and n > 1:
+                # Transport looks healthy at both polls despite the intervening loss.
+                for key in ("usb_disconnects", "usb_attempts", "usb_reopens"):
+                    usb = usb.replace(key + "=0", key + "=1")
+            text = text.replace("alloc_blocks=20", "alloc_blocks=20" + usb)
+        radio = " mac_counters=unavailable rcp_timeout=0 rcp_reset=0 rcp_restore=0 spinel_parse=0"
+        if k == "w" and self.fault == "rcp_fault" and n > 1:
+            radio = radio.replace("rcp_reset=0", "rcp_reset=1")
+        return text.replace(" sample_s=", radio + " sample_s=")
 
     def monotonic(self):
         return self.t
@@ -60,6 +94,8 @@ class Lab:
 
     def exchange(self, k, command):
         self.commands.append((k, command))
+        if command == "lab health":
+            return self.health(k)
         if self.start is not None and command == "lab status":
             self.t += .015625
         if command == "ot br omrconfig":
@@ -186,6 +222,8 @@ def all_passes(root, *, builds=None, fault=None):
         from btmf_fleet import verify_fleet
         build_root = builds
         elfs = verify_fleet(build_root)
+        # A retained fleet may predate USB health reporting.
+        lab.usb_health = b"usb_restore_requests=" in (build_root / "build-p4-btmf/open_br_ping.bin").read_bytes()
         lab.elfs = {k: elfs[name] for k, name in BOARDS.items()}
 
     reservations = []
@@ -195,7 +233,7 @@ def all_passes(root, *, builds=None, fault=None):
         if len(reservations) == 2:
             if fault == "busy":
                 return False
-            if fault == "pass_source":
+            if fault == "pass_source" or fault in HEALTH_FAULTS:
                 lab.fault = fault
             if fault == "identity":
                 lab.fleet.roles.update(s="router", w="leader")
@@ -208,8 +246,14 @@ def all_passes(root, *, builds=None, fault=None):
         assert lab.fleet.enabled == set("mp") and lab.custom == {"p"}
         if fault:
             assert len(lab.departures) == 12
+            if fault in HEALTH_FAULTS:
+                assert reservations == [0, 12]
+                assert max(lab.health_reads.values()) == 3
     assert reservations == [0, 12, 24, 36]
     assert len(lab.departures) == 48
+    assert lab.health_reads == dict.fromkeys(BOARDS, 8)
+    assert report["radio_health"]["p4"]["usb_intervals_observed"] == (7 if lab.usb_health else 0)
+    assert all(report["radio_health"][board]["rcp_intervals_observed"] == 7 for board in BOARDS.values())
     assert len(report["restored_transit"]) == 4
     assert all(set(peers) == {"s", "w"} and sum(sum(peer["replies"].values()) for peer in peers.values()) == 6
                for peers in report["restored_transit"].values())
@@ -223,9 +267,36 @@ class Collector(unittest.TestCase):
     def test_four_passes(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            all_passes(root)
-            self.assertEqual((root / "campaign/matrix.json").stat().st_mode & 0o077, 0)
-        for fault in ("busy", "identity", "pass_source"):
+            original = all_passes(root)
+            campaign = root / "campaign"
+            self.assertEqual((campaign / "matrix.json").stat().st_mode & 0o077, 0)
+            (campaign / "matrix.json").write_text("{}")
+            tool = Path(__file__).resolve().parents[1] / "tools/handoff_rotation.py"
+            out = subprocess.check_output([sys.executable, tool, "campaign", campaign, "--build-root", root])
+            self.assertEqual(json.loads(out), json.loads(json.dumps(original)))
+            for private in (b"fd22:", b"fd11:", b"app_elf_sha256=", b"thread_router"):
+                self.assertNotIn(private, out)
+            # An entire pass with a different stable baseline can look
+            # clean alone. The cross-pass replay must catch the change.
+            last = campaign / "staged-alternate"
+            for side in ("before", "after"):
+                for label in BOARDS:
+                    log = last / side / (label + ".log")
+                    log.write_text(log.read_text().replace("partition=17", "partition=18"))
+            with self.assertRaisesRegex(ValueError, "identity changed"):
+                review_campaign(campaign, root)
+            for side in ("before", "after"):
+                for label in BOARDS:
+                    log = last / side / (label + ".log")
+                    log.write_text(log.read_text().replace("partition=18", "partition=17"))
+            for side in ("before", "after"):
+                path = last / side / "p.health"
+                path.write_text(path.read_text().replace("usb_reopens=0", "usb_reopens=1"))
+            review(last / "runner.txt", last / "session", "staged", alternate=True,
+                   peer_map=last / "peers.json", transit=True)
+            with self.assertRaisesRegex(ValueError, "usb_reopens_increased"):
+                review_campaign(campaign, root)
+        for fault in ("busy", "identity", "pass_source", *HEALTH_FAULTS):
             with tempfile.TemporaryDirectory() as tmp, self.subTest(fault=fault):
                 with self.assertRaises(ValueError):
                     all_passes(Path(tmp), fault=fault)
@@ -246,6 +317,16 @@ class Collector(unittest.TestCase):
                 with self.subTest(mode=mode, alternate=alt):
                     result = self.collect(mode, alt)
                     self.assertEqual(result["totals"]["received"], 12 * count)
+                    self.assertEqual(self.lab.health_reads, dict.fromkeys(BOARDS, 2))
+                    for i, (k, command) in enumerate(self.lab.commands):
+                        if command == "lab health":
+                            self.assertEqual(self.lab.commands[i-1], (k, "ot ipaddr -v"))
+                            self.assertEqual(self.lab.commands[i+1], (k, "lab status"))
+                    self.assertEqual(result["radio_health"]["p4"]["usb_intervals_observed"], 1)
+                    for side in ("before", "after"):
+                        path = self.root / side / "p.health"
+                        self.assertIn("usb_ready=1", path.read_text())
+                        self.assertEqual(path.stat().st_mode & 0o077, 0)
                     self.assertEqual(set(result["restored_transit"]), {"s", "w"})
                     self.assertEqual(self.lab.departures, [a for a, b, c in schedule(alt)])
                     self.assertEqual(self.lab.fleet.enabled, set("mp"))
@@ -255,6 +336,57 @@ class Collector(unittest.TestCase):
                     self.assertTrue((self.root / "restored.large").exists())
                     self.assertTrue((self.root / "restored-w.large").exists())
                     self.assertEqual(self.lab.restorations, ["fd22::1", "fd22::2"])
+
+    def test_radio_faults_during_pass(self):
+        for fault in HEALTH_FAULTS:
+            with self.subTest(fault=fault):
+                with self.assertRaises(ValueError):
+                    self.collect(fault=fault)
+                self.assertEqual(len(self.lab.departures), 12)
+                self.assertEqual(self.lab.fleet.enabled, set("mp"))
+                self.assertEqual(self.lab.custom, {"p"})
+
+    def test_initial_usb_fault_prevents_mutation(self):
+        with self.assertRaises(ValueError):
+            self.collect(fault="usb_not_ready")
+        self.assertEqual(self.lab.health_reads["p"], 1)
+        self.assertEqual(self.lab.departures, [])
+        self.assertFalse(any(cmd.startswith(("ot br routeprf ", "ot br rioprf ", "ot br omrconfig ",
+                                             "lab auto", "lab stop")) for _, cmd in self.lab.commands))
+
+    def test_legacy_health_has_unknown_usb_coverage(self):
+        result = self.collect(fault="legacy_health")
+        self.assertEqual(result["radio_health"]["p4"]["usb_intervals_observed"], 0)
+        for board in BOARDS.values():
+            self.assertEqual(result["radio_health"][board]["rcp_intervals_observed"], 0)
+
+    def test_health_replay(self):
+        original = self.collect()
+        summary = self.root / "runner.txt"
+
+        def replay():
+            return review(summary, self.root / "session", "staged", alternate=True,
+                          peer_map=self.root / "peers.json")
+
+        self.assertEqual(replay()["radio_health"], original["radio_health"])
+        path = self.root / "after/p.health"
+        saved = path.read_text()
+        for change in ("", saved.replace("usb_errors=0", "usb_errors=1"),
+                       saved.replace("mle_detached=0", "mle_detached=1"),
+                       saved.replace(self.lab.elfs["p"], self.lab.elfs["s"]),
+                       saved.replace("usb_ready=1", "usb_ready=0"),
+                       saved + "UART RCP reset failed.\n",
+                       (self.root / "before/p.health").read_text()):
+            path.write_text(change)
+            with self.assertRaises(ValueError):
+                replay()
+        # IP errors during planned withdrawals remain visible in the result.
+        path.write_text(saved.replace("ip_tx_err=0", "ip_tx_err=2"))
+        self.assertEqual(replay()["radio_health"]["p4"]["ip_errors"], {"ip_tx_err": 2, "ip_rx_err": 0})
+        path.write_text(saved)
+        summary.write_text(summary.read_text().replace("transit sw radio swmp", "transit sw"))
+        with self.assertRaisesRegex(ValueError, "marker"):
+            replay()
 
     def test_incomplete_restoration(self):
         for fault in ("missing_requests", "missing_replies", "restore_denial", "wrong_ingress", "restore_loss",
@@ -328,7 +460,10 @@ class Collector(unittest.TestCase):
 if __name__ == "__main__":
     if len(sys.argv) == 3 and sys.argv[1] == "--fleet":
         with tempfile.TemporaryDirectory() as tmp:
-            all_passes(Path(tmp), builds=Path(sys.argv[2]).resolve())
+            builds = Path(sys.argv[2]).resolve()
+            report = all_passes(Path(tmp), builds=builds)
+            assert review_campaign(Path(tmp) / "campaign", builds, btmf=True) == report
+            print("Simulated P4 USB intervals:", report["radio_health"]["p4"]["usb_intervals_observed"])
         print("PASS  retained BTMF fleet with 48 simulated handoffs and four verified restorations")
     else:
         unittest.main()

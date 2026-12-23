@@ -7,6 +7,14 @@ from pathlib import Path
 import re
 import sys
 
+BOOT_FAULT = re.compile(
+    r"(?:open-br>[ \t]*)?(?:ESP-ROM:esp32|rst:0x[0-9a-fA-F]+\b.*?,[ \t]*boot:0x[0-9a-fA-F]+\b"
+    r"|Guru Meditation Error:"
+    # uart_fault_stop disables forwarding before waiting for a restart.
+    r"|UART (?:RCP reset failed|RCP incompatible|OpenThread startup failed|restart withheld)\b"
+    r"|uart_restart\b)"
+)
+
 TASKS = {
     "w5500": "caller ot_main infra tcpip sys_evt w5500_tsk esp_timer".split(),
     "ch390": "caller ot_main infra tcpip sys_evt ch390_tsk esp_timer".split(),

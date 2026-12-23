@@ -2473,6 +2473,35 @@ rejected an exact copy of the lost payload as retry evidence. The new
 refused a missing membership in virtual trials. A physical timeout
 alone leaves the outcome unknown.
 
+### Four-board handoff health checks
+
+The [campaign replay](FAILOVER-PLAN.md#radio-health-across-a-handoff-campaign)
+reconstructed all 48 simulated withdrawals and four restorations from
+the private trial files. With the earlier Backbone TMF builds the P4
+simulation recorded zero USB intervals. The four new builds from the
+firmware at `ff66ebe` passed image checks and a separate rehearsal.
+
+| Board | Backbone TMF ELF SHA-256 prefix |
+| --- | --- |
+| S3 | `105bc00d23d4a982` |
+| Waveshare | `c6042773cadd6577` |
+| MP10 | `4eb23506128640b1` |
+| P4 | `d0474a35c08e981e` |
+
+The second rehearsal included seven simulated Spinel intervals on
+every board and seven USB intervals on P4. Replay caught an intervening
+USB reopen even when each pass looked stable by itself. The ELF
+identities came from local builds. The console output, route changes,
+clocks and probes were synthetic. The historical physical rotations
+lacked these health brackets, so radio continuity across the physical
+campaign remains open.
+
+The separate Nexus SRP regression passed 100 seeds in each of ten
+scenarios including power loss, planned withdrawal, cable loss and
+renumbering. The live four-board endurance test stayed on `5c76c9d`.
+At 190 minutes all 1,520 wired and 760 mesh probes had replies, with
+no health flags. MP10 remained the sole observed transit gateway.
+
 ### P4 USB transport monitoring
 
 The P4 factory and USB recovery builds include [USB transport readings

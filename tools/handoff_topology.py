@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from ipaddress import IPv6Address, IPv6Network
 import re
 
+from endurance import BOOT_FAULT
 from handoff_peers import BOARDS, ROW
 from pair_preflight import MISSING_RADIO, router_identity
 
@@ -63,6 +64,7 @@ class Board(Status):
 def parse_status(text):
     require(isinstance(text, str))
     lines = [line.strip() for line in text.splitlines()]
+    require(not any(BOOT_FAULT.match(line) for line in lines))
 
     def field(prefix, pattern, optional=False):
         rows = [line for line in lines if line.startswith(prefix)]

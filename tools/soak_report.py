@@ -9,6 +9,7 @@ import sys
 import time
 
 import endurance
+from endurance import BOOT_FAULT
 from fleet_endurance import PROFILES, fleet
 from soak_probes import verify_probes
 from pair_preflight import MISSING_RADIO, router_identity
@@ -105,13 +106,6 @@ RIO_STATUS = re.compile(r"RA rio64_positive=([0-9]+) rio64_zero=([0-9]+) rejecte
 ND_FIELDS = ("sent", "received", "dropped")
 ND_STATUS = re.compile(r"ND sent=([0-9]+) received=([0-9]+) dropped=([0-9]+)")
 CONTROL = {"nd": ("ND sent", ND_STATUS), "rio": ("RA rio64", RIO_STATUS)}
-BOOT_FAULT = re.compile(
-    r"(?:open-br>[ \t]*)?(?:ESP-ROM:esp32|rst:0x[0-9a-fA-F]+\b.*?,[ \t]*boot:0x[0-9a-fA-F]+\b"
-    r"|Guru Meditation Error:"
-    # uart_fault_stop disables forwarding before waiting for a restart.
-    r"|UART (?:RCP reset failed|RCP incompatible|OpenThread startup failed|restart withheld)\b"
-    r"|uart_restart\b)"
-)
 
 
 def board_trace(lines, board, samples, *, clocks_out=None, rio_out=None, nd_out=None, control_bounds=None):
