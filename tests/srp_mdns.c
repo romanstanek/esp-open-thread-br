@@ -410,6 +410,9 @@ int main(void)
     rem_before = removed_all;
     assert(otPlatMdnsSetListeningEnabled(other_ot, false, IF) == OT_ERROR_NONE && closes == closes_before);
     assert(otPlatMdnsSetListeningEnabled(other_ot, true, IF) == OT_ERROR_FAILED && closes == closes_before);
+    assert(!lab_srp_owned(other_ot) && !lab_srp_start(other_ot));
+    lab_srp_stop(other_ot);
+    assert(lab_srp_owned(ot) && lab_srp_mdns_active(ot));
     assert(!lab_srp_mdns_start(other_ot));
     lab_srp_mdns_stop(other_ot);
     otPlatMdnsSendMulticast(other_ot, dns(100), IF);

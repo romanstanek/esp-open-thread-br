@@ -70,6 +70,12 @@ void test_srp(otInstance *ot)
     assert(lab_srp_start(ot) && lab_srp_start(ot));
     assert(writes == 1 && state == OT_SRP_SERVER_STATE_STOPPED);
     state = OT_SRP_SERVER_STATE_RUNNING;
+    // Both instances report the same state. A second instance must
+    // neither inherit nor revoke this instance's discovery session.
+    otInstance *other = (otInstance *)&other;
+    assert(!lab_srp_owned(other) && !lab_srp_start(other));
+    lab_srp_stop(other);
+    assert(lab_srp_owned(ot) && state == OT_SRP_SERVER_STATE_RUNNING);
     lab_srp_status(ot);
     assert(writes == 1);
     automatic = true;

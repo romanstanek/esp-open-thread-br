@@ -24,7 +24,7 @@
 #endif
 
 // Set only after this module enabled a disabled server. Guarded by the OT lock.
-static bool owned;
+static otInstance *owner;
 
 static const char *state_name(otSrpServerState s)
 {
@@ -46,22 +46,24 @@ static bool lab_mode(otInstance *ot)
 
 static bool reconcile(otInstance *ot)
 {
+    if (ot != owner) return false;
     if (!lab_mode(ot) || otSrpServerGetState(ot) == OT_SRP_SERVER_STATE_DISABLED)
-        owned = false;
-    return owned;
+        owner = NULL;
+    return owner != NULL;
 }
 
 bool lab_srp_owned(otInstance *ot) { return ot && reconcile(ot); }
 
 bool lab_srp_idle(otInstance *ot)
 {
-    return ot && !owned && lab_mode(ot) && otSrpServerGetState(ot) == OT_SRP_SERVER_STATE_DISABLED;
+    return ot && !owner && lab_mode(ot) && otSrpServerGetState(ot) == OT_SRP_SERVER_STATE_DISABLED;
 }
 
 bool lab_srp_start(otInstance *ot)
 {
     if (!ot) return false;
     if (reconcile(ot)) return true;
+    if (owner) return false;
 #ifdef LAB_SRP_MDNS
     // An external disable can precede the worker's next ownership check.
     // Close our orphaned publisher before a new server can mask the loss.
@@ -74,8 +76,8 @@ bool lab_srp_start(otInstance *ot)
         return false;
     }
     otSrpServerSetEnabled(ot, true);
-    owned = otSrpServerGetState(ot) != OT_SRP_SERVER_STATE_DISABLED;
-    return owned;
+    if (otSrpServerGetState(ot) != OT_SRP_SERVER_STATE_DISABLED) owner = ot;
+    return owner != NULL;
 }
 
 void lab_srp_stop(otInstance *ot)
@@ -86,7 +88,7 @@ void lab_srp_stop(otInstance *ot)
 #endif
     if (!reconcile(ot)) return;
     otSrpServerSetEnabled(ot, false);
-    owned = false;
+    owner = NULL;
 }
 
 void lab_srp_status(otInstance *ot)

@@ -384,19 +384,19 @@ static void test_traffic(void)
     inject(&other, peer, group, LAB_MDNS_PORT, LAB_MDNS_PORT, 100);
     inject(&lan, peer, group, LAB_MDNS_PORT, 5354, 100);
     assert(lab_mdns_lwip_stats().rx_dropped == after.rx_dropped && lab_mdns_lwip_stats().rx == after.rx);
-    // Refused by the binding under the OT lock: off-link source.
+    // A burst from outside the binding's link-local source scope must
+    // leave all 16 slots available to legitimate peers before one poll.
+    before = lab_mdns_lwip_stats();
     binding_dropped = lab_srp_mdns_stats().rx_dropped;
-    inject(&lan, global_peer, group, LAB_MDNS_PORT, LAB_MDNS_PORT, 100);
-    lab_mdns_lwip_poll(ot);
-    assert(received == 6 && lab_srp_mdns_stats().rx_dropped == binding_dropped + 1);
+    for (int i = 0; i < 16; i++)
+        inject(&lan, global_peer, i % 2 ? group : lan_ll, LAB_MDNS_PORT, LAB_MDNS_PORT, 100);
 
     // A burst is bounded by the ring. The rest is dropped, not blocked on.
-    before = lab_mdns_lwip_stats();
     for (int i = 0; i < 20; i++) inject(&lan, peer, group, LAB_MDNS_PORT, LAB_MDNS_PORT, 64);
     after = lab_mdns_lwip_stats();
-    assert(after.rx == before.rx + 16 && after.rx_dropped == before.rx_dropped + 4);
+    assert(after.rx == before.rx + 16 && after.rx_dropped == before.rx_dropped + 16 + 4);
     lab_mdns_lwip_poll(ot);
-    assert(received == 22);
+    assert(received == 22 && lab_srp_mdns_stats().rx_dropped == binding_dropped);
 
     // So is a burst of transmissions waiting for the TCP/IP thread.
     uint32_t tx_dropped = lab_srp_mdns_stats().tx_dropped;

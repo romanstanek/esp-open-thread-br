@@ -288,10 +288,12 @@ static void receive(void *arg, struct udp_pcb *from_pcb, struct pbuf *p, const i
     bool multicast = dst && ip6_addr_ismulticast(dst);
     // Only this socket's session and link, only the mDNS group or unicast,
     // and only hop limit 255 (conservative opt-in lab-profile receive policy).
-    // The binding checks the source scope again under the OT lock.
+    // Reject out-of-scope sources before allocation so they cannot fill
+    // the RX ring between polls. The binding rechecks under the OT lock.
     if (from_pcb == pcb && socket_usable() &&
         ip_current_input_netif() == pcb_lan && hdr && IP6H_HOPLIM(hdr) == HOP_LIMIT &&
         addr && IP_IS_V6(addr) && port &&
+        lab_mdns_link_local((const uint8_t *)ip_2_ip6(addr)->addr) &&
         (!multicast || !memcmp(dst->addr, group_bytes, 16)) &&
         p->tot_len >= LAB_MDNS_MIN_MESSAGE && p->tot_len <= LAB_MDNS_MAX_MESSAGE)
         e = malloc(sizeof(*e) + p->tot_len);
