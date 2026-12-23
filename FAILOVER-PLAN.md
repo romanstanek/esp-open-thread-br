@@ -848,8 +848,10 @@ both gateways advertising that /64 with low preference and the
 expected external routes. During recovery a spare stays up until the
 returning pair publishes both routes. The runner records local
 withdrawal receipts in `withdrawals.txt`, rechecks the initial pair and
-OMR policies, and requires three fresh full-size replies in
-`restored.large`. A failed return leaves any needed spare forwarding.
+OMR policies, and requires three fresh 1,280-byte replies from S3 in
+`restored.large` and three from Waveshare in `restored-w.large`. Use
+one wired source on the installed Ethernet /64 throughout the pass.
+A failed return leaves any needed spare forwarding.
 A missing preference-clear acknowledgement prevents a successful
 restoration marker. Inspect partial sessions before retrying with a
 fresh directory. The runner checks the installed ELF digests against
@@ -866,6 +868,26 @@ as `m->p peer s arming` followed by the outcome in this format.
 
 ```text
 mp final p ['24 packets transmitted, 23 packets received, 4.2% packet loss']
+```
+
+The current collector adds `transit sw` before the final topology.
+Replay then requires a peer map and both restoration captures. Each
+private `restored.jsonl` row contains the peer label, Ethernet /64,
+initial gateway, initial counters, final gateway and final counters.
+Counter arrays list MP10 then P4, each with requests, replies and
+denials. Keep other transit quiet through both trains. For each peer,
+the host must select the same gateway at both observations and that
+gateway must count all three requests. Replies can return via either
+gateway. Require three in total, zero new denials and no counter
+changes between trains. Counters measure admission. Only a tap can
+establish the path taken by each packet.
+
+Use this command in a current immediate first-peer session directory.
+The explicit flag requires the evidence even if the marker is absent.
+Historical reviews without either return an empty `restored_transit`.
+
+```sh
+python3 /path/to/tools/handoff_rotation.py review immediate runner.txt session --peer-map peers.json --transit
 ```
 
 After the last trial, record the observed topology as a list of four

@@ -191,6 +191,16 @@ recovery test left S3 forwarding when MP10 could not return and P4
 restarted. Failed preference cleanup prevented a successful restoration
 marker.
 
+The December 23 follow-up rehearsed the four passes with the
+`20cb602` Backbone TMF firmware builds. The collector and replay
+checked 24 additional simulated full-size replies after the 48
+handoffs, three from each of S3 and Waveshare after every pass.
+The tests accepted asymmetric return paths and rejected stale or
+missing captures, a changed wired source, a request counted on the
+wrong gateway, counter discontinuities and new denials. The
+[restoration procedure](FAILOVER-PLAN.md) still needs an isolated
+physical run and packet captures.
+
 For a historical cross-check, the initial traffic guard accepted all
 24 retained ping streams truncated at eight seconds from the first
 inferred send. The staged guard accepted the first 22 polls and ping

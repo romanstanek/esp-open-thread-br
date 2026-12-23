@@ -71,6 +71,51 @@ class Rotation(unittest.TestCase):
             self.assertEqual(result["by_peer"]["p"]["trials"], 6)
             self.assertEqual(result["peer_evidence"], "mapped")
 
+    def test_restoration_capture_and_counters(self):
+        self.build()
+        old = self.summary.read_text().splitlines()
+        old.insert(-2, "transit sw")
+        self.summary.write_text("\n".join(old))
+        def replay():
+            return review(self.summary, self.stem, "staged", peer_map=self.mapping)
+
+        first = self.root / "restored.large"
+        second = self.root / "restored-w.large"
+        counters = self.root / "restored.jsonl"
+        zero = [[0, 0, 0], [0, 0, 0]]
+        mid = [[3, 0, 0], [0, 3, 0]]
+        end = [[3, 2, 0], [3, 4, 0]]
+        rows = [["s", "fd01::/64", "m", zero, "m", mid],
+                ["w", "fd01::/64", "p", mid, "p", end]]
+        payload = "\n".join(map(json.dumps, rows))
+        counters.write_text(payload)
+        first.write_text(capture(1232, 43915, [50]*3))
+        with self.assertRaises(OSError):
+            replay()
+        other = capture(1232, 43918, [60]*3).replace("fd02::2", self.addresses["w"])
+        second.write_text(other)
+        report = replay()
+        self.assertEqual(report["restored_transit"]["w"]["replies"], {"m": 2, "p": 1})
+        self.assertNotIn("fd01", json.dumps(report))
+        for path, bad in (
+            (first, (self.root / "session-mp.large").read_text()),
+            (second, other.replace("fd01::1", "fd01::9")),
+            (second, other.replace(self.addresses["w"], self.addresses["s"])),
+            (second, capture(1232, 43916, [60]*3).replace("fd02::2", self.addresses["w"])),
+            (counters, payload.splitlines()[0]),
+            (counters, payload.replace('"p"', '"m"', 1)),
+            (counters, payload.replace("[0, 0, 0]", "[false, 0, 0]", 1)),
+            (counters, payload.replace("[3, 0, 0]", "[3, 0, 1]")),
+            (counters, payload.replace("fd01::/64", "fd09::/64")),
+            (counters, payload.splitlines()[0] + "\n" + payload.splitlines()[1].replace(
+                "[3, 0, 0]", "[4, 0, 0]").replace("[3, 2, 0]", "[4, 2, 0]")),
+        ):
+            original = path.read_text()
+            path.write_text(bad)
+            with self.subTest(file=path.name), self.assertRaises(ValueError):
+                replay()
+            path.write_text(original)
+
     def test_bad_transcript_or_schedule(self):
         self.build()
         log = self.root / "session-mp.log"

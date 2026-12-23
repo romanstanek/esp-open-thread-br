@@ -7,9 +7,10 @@ Peer labels are claims by the runner unless corroborated by a peer map.
 import argparse
 import ast
 import json
+from ipaddress import IPv6Network
 from pathlib import Path
 
-from handoff_matrix import matrix
+from handoff_matrix import matrix, _peer_roles
 from handoff_preflight import scan
 from planned_handoff import analyze
 
@@ -77,9 +78,39 @@ def check_timing(lines, trial, stream, mode):
                 "observed sends inconsistent with one-second cadence")
 
 
-def review(summary, stem, mode, *, alternate=False, peer_map=None):
+RESTORE_FILES = {"s": "restored.large", "w": "restored-w.large"}
+
+
+def restored_probe(row, peer, stream, source, target):
+    """Check an isolated three-echo window. Return only public labels and counts."""
+    require(type(row) is list and len(row) == 6, "invalid restoration record")
+    label, network, first, before, last, after = row
+    require(label == peer and first in ("m", "p") and first == last, "unstable restored route")
+    require(isinstance(network, str) and network == str(IPv6Network((source, 64), strict=False))
+            and stream.pair == (source, target), "wrong restored endpoints")
+    for sample in (before, after):
+        require(type(sample) is list and len(sample) == 2 and
+                all(type(v) is list and len(v) == 3 and
+                    all(type(n) is int and 0 <= n < 2**32 for n in v) for v in sample),
+                "invalid restoration counters")
+    replies = {}
+    for k, old, new in zip("mp", before, after):
+        requests, replies[k], denied = (b - a for a, b in zip(old, new))
+        require(requests == (3 if k == first else 0) and replies[k] >= 0 and denied == 0,
+                "unexpected restored transit")
+    require(sum(replies.values()) == 3, "missing or extra restored replies")
+    for seq, send in stream.sends_us.items():
+        require(abs(send - stream.sends_us[0] - seq * 1_000_000) <= 500_000,
+                "invalid restoration cadence")
+    return dict(gateway=first, replies=replies, max_ms=max(stream.rtts_ms.values()))
+
+
+def review(summary, stem, mode, *, alternate=False, peer_map=None, transit=False):
     require(not alternate or peer_map is not None, "alternate rotation needs --peer-map")
     lines = summary.read_text().splitlines()
+    if len(lines) == 27 and lines[-3] == "transit sw":
+        transit = True
+        lines.pop(-3)
     restored(lines)
     triples = schedule(alternate)
     files = [stem.parent / f"{stem.name}-{a}{b}.log" for a, b, _ in triples]
@@ -120,7 +151,26 @@ def review(summary, stem, mode, *, alternate=False, peer_map=None):
         row["sent"] += trial["sent"]
         row["received"] += trial["received"]
         row["late"] += trial["late_1hz"]
-    return dict(mode=mode, peer_evidence="mapped" if peer_map else "runner_labels",
+    evidence = {}
+    if transit:
+        require(peer_map is not None, "restored transit needs --peer-map")
+        targets = {role: ip for ip, role in _peer_roles(peer_map).items()}
+        records = (stem.parent / "restored.jsonl").read_text().splitlines()
+        require(len(records) == 2, "incomplete restoration evidence")
+        # The final trial may have lost its last replies.
+        tail = max(0, small.sends_us[0] + (small.sent - 1) * 1_000_000 - 500_000 - last)
+        previous = None
+        for (peer, filename), record in zip(RESTORE_FILES.items(), records):
+            stream = scan((stem.parent / filename).read_text(), 1232, preflight=True)
+            row = json.loads(record)
+            evidence[peer] = restored_probe(row, peer, stream, small.pair[0], targets[peer])
+            require(previous is None or row[3] == previous, "discontinuous restoration counters")
+            previous = row[5]
+            gap = (stream.earliest_us - last) % day
+            duration += gap + stream.stamps_us[-1] - stream.earliest_us
+            require(gap > tail and duration < day, "overlapping or stale restoration")
+            last, tail = stream.stamps_us[-1], 0
+    return dict(mode=mode, restored_transit=evidence, peer_evidence="mapped" if peer_map else "runner_labels",
                 by_peer=counts, observed_span_s=duration / 1_000_000,
                 runner_reported_restored=True, survivor_windows=windows, totals=report["totals"])
 
@@ -134,6 +184,7 @@ def main():
     check.add_argument("summary", type=Path)
     check.add_argument("stem", type=Path)
     check.add_argument("--alternate", action="store_true")
+    check.add_argument("--transit", action="store_true", help="require both restored peer captures and counters")
     check.add_argument("--peer-map", type=Path)
     args = parser.parse_args()
     if args.command == "plan":
@@ -142,8 +193,9 @@ def main():
             print(a, b, first, second)
         return
     try:
-        result = review(args.summary, args.stem, args.mode, alternate=args.alternate, peer_map=args.peer_map)
-    except (ValueError, OSError) as error:
+        result = review(args.summary, args.stem, args.mode, alternate=args.alternate,
+                        peer_map=args.peer_map, transit=args.transit)
+    except (ValueError, OSError, RecursionError) as error:
         parser.error(str(error) if isinstance(error, ValueError) and not isinstance(error, UnicodeError)
                      else "unreadable rotation files")
     print(json.dumps(result, indent=2))

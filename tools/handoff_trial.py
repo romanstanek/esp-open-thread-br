@@ -12,7 +12,7 @@ from handoff_guard import guard, initial_guard
 from handoff_peers import BOARDS, peer_build, snapshot as peer_snapshot, stable_peers
 from qualify import ROOT
 from handoff_preflight import scan, verify
-from handoff_rotation import MODES, check_timing, require, review, schedule
+from handoff_rotation import MODES, RESTORE_FILES, check_timing, require, restored_probe, review, schedule
 from handoff_topology import check_pair, parse_status, snapshot
 from planned_handoff import analyze
 
@@ -189,12 +189,19 @@ def run(directory, mode, *, alternate, exchange, preflight, host, clock=time, bu
                 require(not status(k).enabled, "unexpected active gateway")
         return converged(a, b)
 
+    source = None
+
     def large(target, path):
+        nonlocal source
         with host.ping(target, 3, 1232, path):
             pass
         data = path.read_text()
-        require(scan(data, 1232, preflight=True).pair[1] == IPv6Address(target), "wrong preflight peer")
-        return data
+        stream = scan(data, 1232, preflight=True)
+        wired, peer = stream.pair
+        require(peer == IPv6Address(target), "wrong preflight peer")
+        require(wired in baseline["m"].routes[0] and source in (None, wired), "unexpected wired source")
+        source = wired
+        return data, stream
 
     def trial(a, b, c, cleanup):
         target = pair(a, b)[c].address
@@ -210,7 +217,7 @@ def run(directory, mode, *, alternate, exchange, preflight, host, clock=time, bu
                     break
                 clock.sleep(1)
         require(host.gateway(target) == a, "initial route unavailable")
-        full = large(target, stem.with_suffix(".large"))
+        full, _ = large(target, stem.with_suffix(".large"))
         require(host.gateway(target) == a, "route changed during preflight")
         staged = mode == "staged"
         polls = []
@@ -281,18 +288,33 @@ def run(directory, mode, *, alternate, exchange, preflight, host, clock=time, bu
                 pair("m", "p")
             restored = check_pair(exchange, "m", "p", baseline)
             require(all(omr(k) == policy for k, policy in policies.items()), "OMR policy changed")
-            target = restored["s"].address
-            require(host.gateway(target) in ("m", "p"), "restored gateway missing")
-            large(target, root / "restored.large")
-            require(host.gateway(target) in ("m", "p"), "restored gateway changed")
+
+            def counters():
+                return [list(ready(k).counters) for k in "mp"]
+
+            previous = None
+            with private(root / "restored.jsonl") as records:
+                for label, filename in RESTORE_FILES.items():
+                    target = restored[label].address
+                    gateway = host.gateway(target)
+                    require(gateway in ("m", "p"), "restored gateway missing")
+                    before = counters()
+                    require(previous is None or before == previous, "discontinuous restoration counters")
+                    _, stream = large(target, root / filename)
+                    after = counters()
+                    row = [label, str(baseline["m"].routes[0]), gateway, before, host.gateway(target), after]
+                    print(json.dumps(row), file=records, flush=True)
+                    restored_probe(row, label, stream, source, IPv6Address(target))
+                    previous = after
             capture_peers(root / "after", exchange, restored, prefix, builds, btmf)
             verified = stable_peers(root / "before", root / "after", str(prefix), builds, btmf=btmf)
             require(verified == peers, "peer snapshot mismatch")
             with private(mapping) as output:
                 json.dump(verified, output)
+            print("transit sw", file=f)
             print([(k, s.role, s.enabled) for k, s in restored.items()], file=f)
             print("restored", not pending, file=f)
-    return review(summary, root / "session", mode, alternate=alternate, peer_map=mapping)
+    return review(summary, root / "session", mode, alternate=alternate, peer_map=mapping, transit=True)
 
 
 def run_all(directory, *, exchange, preflight, host, clock=time, builds=ROOT, btmf=False):
@@ -306,6 +328,7 @@ def run_all(directory, *, exchange, preflight, host, clock=time, builds=ROOT, bt
     root = Path(directory)
     root.mkdir(mode=0o700)
     initial = None
+    restorations = {}
     paths = []
     mapping = None
 
@@ -322,8 +345,9 @@ def run_all(directory, *, exchange, preflight, host, clock=time, builds=ROOT, bt
     for mode in MODES:
         for alternate in (False, True):
             session = root / (mode + ("-alternate" if alternate else "-first"))
-            run(session, mode, alternate=alternate, exchange=exchange, preflight=check_session,
-                host=host, clock=clock, builds=builds, btmf=btmf)
+            result = run(session, mode, alternate=alternate, exchange=exchange, preflight=check_session,
+                         host=host, clock=clock, builds=builds, btmf=btmf)
+            restorations[session.name] = result["restored_transit"]
             peer_map = session / "peers.json"
             mapping = mapping or peer_map
             require(json.loads(mapping.read_text()) == json.loads(peer_map.read_text()),
@@ -334,6 +358,7 @@ def run_all(directory, *, exchange, preflight, host, clock=time, builds=ROOT, bt
                 coverage = report[mode]["peer_coverage"]
                 require(not coverage["missing"] and len(coverage["observed"]) == 24,
                         "missing handoff and peer combination")
+    report["restored_transit"] = restorations
     with private(root / "matrix.json") as out:
         json.dump(report, out, sort_keys=True, indent=2)
     return report

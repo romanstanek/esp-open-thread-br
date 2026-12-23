@@ -34,6 +34,7 @@ class Lab:
         self.commands = []
         self.custom = {"p"}
         self.departures = []
+        self.restorations = []
 
     def monotonic(self):
         return self.t
@@ -113,9 +114,33 @@ class Lab:
     @contextmanager
     def ping(self, target, count, size, path):
         times = [40] * count
+        if path.name in ("restored.large", "restored-w.large"):
+            second = path.name == "restored-w.large"
+            assert (target, count, size) == ("fd22::2" if second else "fd22::1", 3, 1232)
+            self.restorations.append(target)
+            gateway = self.gateway(target)
+            other = "p" if gateway == "m" else "m"
+            # Replies can legitimately return via a different border router.
+            ingress = other if self.fault == "wrong_ingress" else gateway
+            egress = gateway if second else other
+            for k in ("m", "p"):
+                req, rep, deny = self.fleet.counts[k]
+                if k == ingress and self.fault != "missing_requests":
+                    req += 3
+                if k == egress and not (second and self.fault == "missing_replies"):
+                    rep += 3
+                if k == other and self.fault == "restore_denial":
+                    deny += 1
+                self.fleet.counts[k] = (req, rep, deny)
+            if second and self.fault == "restore_loss":
+                times[2] = None
         if size == 8 and self.fault == "loss":
             times[19] = None
-        text = capture(size, self.t, times).replace("fd02::2", target)
+        text = capture(size, self.t, times).replace("fd02::2", target).replace("fd01::1", "fd11::1")
+        if self.fault == "off_link" and path.name == "session-mp.large":
+            text = text.replace("fd11::1", "fd13::1")
+        if self.fault == "new_source" and path.name == "restored.large":
+            text = text.replace("fd11::1", "fd11::9")
         if size == 8:
             self.a, self.b, c = next(self.edges)
             self.fleet.counts[self.b] = (0, 0, 0)
@@ -159,6 +184,9 @@ def all_passes(root, *, builds=None, fault=None):
             assert len(lab.departures) == 12
     assert reservations == [0, 12, 24, 36]
     assert len(lab.departures) == 48
+    assert len(report["restored_transit"]) == 4
+    assert all(set(peers) == {"s", "w"} and sum(sum(peer["replies"].values()) for peer in peers.values()) == 6
+               for peers in report["restored_transit"].values())
     for mode, count in MODES.items():
         assert report[mode]["totals"]["received"] == 24 * count
         assert all(row["received"] == 6 * count for row in report[mode]["peer_coverage"]["by_peer"].values())
@@ -192,12 +220,33 @@ class Collector(unittest.TestCase):
                 with self.subTest(mode=mode, alternate=alt):
                     result = self.collect(mode, alt)
                     self.assertEqual(result["totals"]["received"], 12 * count)
+                    self.assertEqual(set(result["restored_transit"]), {"s", "w"})
                     self.assertEqual(self.lab.departures, [a for a, b, c in schedule(alt)])
                     self.assertEqual(self.lab.fleet.enabled, set("mp"))
                     self.assertFalse(self.lab.fleet.low)
                     self.assertEqual(self.lab.custom, {"p"})
                     self.assertEqual((self.root / "peers.json").stat().st_mode & 0o077, 0)
                     self.assertTrue((self.root / "restored.large").exists())
+                    self.assertTrue((self.root / "restored-w.large").exists())
+                    self.assertEqual(self.lab.restorations, ["fd22::1", "fd22::2"])
+
+    def test_incomplete_restoration(self):
+        for fault in ("missing_requests", "missing_replies", "restore_denial", "wrong_ingress", "restore_loss",
+                      "new_source"):
+            with self.subTest(fault=fault):
+                with self.assertRaises(ValueError):
+                    self.collect(fault=fault)
+                self.assertEqual(len(self.lab.departures), 12)
+                self.assertEqual(self.lab.fleet.enabled, set("mp"))
+                self.assertNotIn("restored True", (self.root / "runner.txt").read_text())
+                expected = ["fd22::1", "fd22::2"] if fault in ("missing_replies", "restore_loss") else ["fd22::1"]
+                self.assertEqual(self.lab.restorations, expected)
+
+    def test_off_link_source_aborts_before_withdrawal(self):
+        with self.assertRaisesRegex(ValueError, "unexpected wired source"):
+            self.collect(fault="off_link")
+        self.assertEqual(self.lab.departures, [])
+        self.assertEqual(self.lab.fleet.enabled, set("mp"))
 
     def test_abort_before_withdrawal(self):
         for fault in ("loss", "slow", "dead", "console", "denial"):
