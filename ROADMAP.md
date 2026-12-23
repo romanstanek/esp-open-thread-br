@@ -2141,6 +2141,41 @@ directions, with no health flags on any board. All 1,123 sampled Mac
 route snapshots contained the same single gateway. These observations
 cover steady operation only. Both endurance durations remain open.
 
+### Restore and rollback at `bbc3d3d`
+
+The host startup test reproduced an inconsistent live Thread name
+despite a matching saved dataset. Startup now fails that checkpoint
+without changing the profile. A replaced dataset still selects idle.
+The final USB transport snapshot could also consume the last microsecond
+of the confirmation window after the alarm stopped. Both P4 profiles
+confirmed at 119,999,999 microseconds and requested restart at
+120,000,000 with a verified fallback. This measures the decision point.
+A fault during the flash write is still possible.
+
+The pinned SDK boot selection replay passed 240 cases. The new
+[OTA result checker](docs/ota-rollback.md#check-a-completed-two-slot-trial)
+also replayed 48 transitions with synthetic app and console records.
+Another 18 replays used the retained `75ac890` and `bbc3d3d` MP10 and
+P4 images, both directions, and three outcomes per profile. The SDK
+ran on RAM sectors. The slot readbacks and console captures were
+synthetic. Physical rollback and dataset preservation remain open.
+
+The MP10 and both P4 builds came from a clean checkout. S3, Waveshare
+and C3 were incremental. All six passed image, segment and hash checks.
+
+| Board | Profile | Application bytes | ELF SHA-256 |
+| --- | --- | ---: | --- |
+| s3 | ota | 997312 | `0bf5738a6d5e132304358467d5f0469e7213e87ef4c26589bb536a21a722d578` |
+| waveshare | ota | 997328 | `94960d4668974aad1d6a0fd4108b298afd6c569b4b79ba5e34128c562c38a08b` |
+| c3 | ota | 1080576 | `78b7262a18981cabe6208edb2ad3193ce8280acff8f2fc16e68beffd60b42453` |
+| mp10 | ota | 1002704 | `786ccdcd4eb5ac8094a853dee31b9dc51fc50f8f42eb098e955d65d8ed740d36` |
+| p4 | ota | 1171360 | `67dab76e191124e20a18821b68fb8be695ef2c3e3dc3556f0669399872cfcf48` |
+| p4 | ota-recovery | 1174944 | `590d3a99f4673c2fb2c607f505e4ae8615dfe3f0639cf9fc73abab7b41a6cb47` |
+
+At the 25-minute checkpoint on the separate physical `5c76c9d` soak,
+all 200 wired and 100 mesh probes returned with no health flags.
+MP10 forwarded requests and replies. No board changed slots.
+
 ## Evidence for every milestone
 
 - Run [host tests](tools/test.sh) and [firmware verification](tools/verify.py)
