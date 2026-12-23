@@ -1509,6 +1509,41 @@ The installed images stayed unchanged. Through 7 hours 40 minutes the
 ongoing physical soak recorded 3,680 wired and 1,840 mesh replies with
 no health flags. The new trace has no physical capture yet.
 
+## Cold discovery and Matter continuity on December 23
+
+A sleepy virtual light retained its client registration but lost its
+controller address. The next wake failed to deliver a Check-In. In a
+separate [LocalOnly replay](docs/matter-controller.md#publish-a-controller-for-a-cold-check-in),
+the light's registration supplied the operational name. A test resolver
+read the port, target and IPv6 address from macOS DNS-SD and populated
+the simulated light's cache. A fresh wake delivered one accepted Check-In
+and exactly one requested state change. The independent observer saw
+the service and subtype PTRs, SRV, TXT and AAAA added and removed.
+The publisher defaults to off. Physical wired publication, Thread DNS
+resolution by the device and real wake behavior are unverified.
+
+The earlier watch accepted a gap between CASE sessions while both
+subscription flags stayed active. The regression now rejects that gap.
+The controller and tap replay passed with virtual lights over simulated
+split, survivor and restored paths, including one matching retry from
+each light. Six Nexus group trials across radio-only and TREL-enabled
+builds delivered On before primary loss and Off after takeover.
+
+Four pending [Thread browse requests](docs/discovery-trial.md#updates-while-a-lan-browse-is-pending)
+reproduced a stale port and TXT paired with a new IPv6 address on the
+stock responder. The split responder returned the new tuple, suppressed
+withdrawn and expired entries and kept the unchanged partial service.
+A pending lookup occupies one of four slots until completion or timeout.
+Incremental Backbone TMF images with the `484fcb9` discovery changes
+passed local verification. None is installed on the endurance fleet.
+
+| Board | ELF SHA-256 prefix | Application bytes |
+| --- | --- | ---: |
+| S3 | `a2c81aacb2610511` | 1,109,888 |
+| Waveshare S3 | `23fe62b4a8946af8` | 1,109,920 |
+| MP10 | `4503bb040d4bb5a3` | 1,115,328 |
+| P4 | `f1fcda6d74e5dc2d` | 1,307,456 |
+
 ## Evidence for every milestone
 
 - Run [host tests](tools/test.sh) and [firmware verification](tools/verify.py)
