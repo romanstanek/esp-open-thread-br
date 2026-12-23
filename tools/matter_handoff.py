@@ -25,9 +25,12 @@ This excludes the IPC harness but cannot authenticate the devices or tap.
 Both records must include matching started_ms and
 ready_ms less than 180 seconds apart. For each peer require encrypted unicast
 outbound A then inbound B strictly between those milliseconds and again after
-restoration. A survivor inbound must match a setup inbound session ID before
-the observed change. Count only repeats in that session from after readiness
-until the change. Reject PBKDF from watch start onward. Require no reported
+restoration. Neither direction of the restored exchange can rely solely on
+copies of earlier UDP payloads for that peer and direction. Require encrypted
+outbound traffic during the outage. A survivor inbound must match a setup
+inbound session ID before the observed change. Count only repeats in that
+session from after readiness until the change. Reject PBKDF from watch
+start onward. Require no reported
 interruptions and completion before restoration. change_after_cut_ns uses the
 start of the reported millisecond.
 Timing correlates observations without identifying which datagram carried
@@ -130,7 +133,8 @@ def verify(stream, controller, always_on, sleepy, macs, cut_ns, restore_ns, *, r
         changes = _watch(records, (controller, always_on, sleepy), cut_ns, restore_ns)
         start, ready = records[0]["started_ms"] * MS, records[0]["ready_ms"] * MS
     requests, sessions = {}, set()
-    survivor, restored = set(), set()
+    survivor, survivor_out, restored = set(), set(), set()
+    prior_payloads = set()
     retries = dict.fromkeys(PEERS, 0)
     pending = defaultdict(deque)
 
@@ -149,11 +153,21 @@ def verify(stream, controller, always_on, sleepy, macs, cut_ns, restore_ns, *, r
             last[phase, peer] = stamp
 
         if records:
+            # A retry can legitimately cross restoration, but cannot
+            # establish that the follow-up status exchange occurred.
+            fingerprint = peer, direction, sha256(data).digest()
+            if phase != "restored":
+                prior_payloads.add(fingerprint)
             if stamp < start:
                 return  # Earlier commissioning can share this capture.
             encrypted, pairing = _header(data, direction)
             require(pairing is None)
             if not encrypted or stamp < start + MS:
+                return
+            if phase == "restored" and fingerprint in prior_payloads:
+                return
+            if phase == "survivor" and direction == "outbound":
+                survivor_out.add(peer)
                 return
             # Directional session IDs need not be equal. Only compare the
             # inbound ID across the cut, never across a controller restart.
@@ -206,7 +220,8 @@ def verify(stream, controller, always_on, sleepy, macs, cut_ns, restore_ns, *, r
     result = dict(controller_port=summary["controller_port"], peer_port=summary["peer_port"],
                   phases=counts, retries=retries, first_inbound_ns=delays, inbound_gap_ns=gaps)
     if records:
-        require(summary["controller_port"] == records[0]["port"] and survivor == restored == set(PEERS))
+        require(summary["controller_port"] == records[0]["port"] and
+                survivor == survivor_out == restored == set(PEERS))
         result["transport"] = records[0]["transport"]
         result["watch"] = changes
     return result

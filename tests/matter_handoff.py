@@ -41,9 +41,11 @@ def packet(peer, inbound=False, gateway=A, payload=secured(3), port=PORT, **opts
 def timeline():
     rows = []
     for start, gateway, times in ((0, B, (3, 4)), (10, A, (13, 14)), (40, B, (45, 47))):
-        rows.extend([(start + 1, packet(FIRST)), (start + 2, packet(SECOND)),
-                     (times[0], packet(FIRST, True, gateway, LEFT)),
-                     (times[1], packet(SECOND, True, gateway, RIGHT))])
+        counter = 100 if start == 40 else 1
+        outbound = secured(3, counter)
+        rows.extend([(start + 1, packet(FIRST, payload=outbound)), (start + 2, packet(SECOND, payload=outbound)),
+                     (times[0], packet(FIRST, True, gateway, secured(1, counter))),
+                     (times[1], packet(SECOND, True, gateway, secured(2, counter)))])
     return [(BASE + seconds*S, data) for seconds, data in rows]
 
 
@@ -272,7 +274,7 @@ class MatterHandoff(unittest.TestCase):
             for stamp in (BASE, RESTORE + 1):
                 with self.assertRaises(ValueError):
                     check(sorted(timeline() + [(stamp, frame)]), watch=watch)
-        for i in (0, 1, 2, 3, 6, 7, 8, 9, 10, 11):
+        for i in range(12):
             inbound = i % 4 >= 2
             gateway = B if inbound and i // 4 != 1 else A
             for data in (public(inbound, 0x30), secured(1)[:-1]):
@@ -280,6 +282,21 @@ class MatterHandoff(unittest.TestCase):
                 rows[i] = rows[i][0], packet((FIRST, SECOND)[i%2], inbound, gateway, data)
                 with self.subTest(index=i), self.assertRaises(ValueError):
                     check(rows, watch=watch)
+
+    def test_watch_restoration_is_not_just_earlier_retries(self):
+        watch = serialize(*observations())
+        for i in range(4):
+            for original in (i, i + 6):
+                rows = retry_timeline()
+                stamp, fresh = rows[10+i]
+                # Preserve restored gateway MACs and replay only the old UDP
+                # datagram. Even one missing fresh direction matters.
+                repeated = fresh[:12] + rows[original][1][12:]
+                rows[10+i] = stamp, repeated
+                check(rows, strict=True)
+                with self.subTest(index=i, original=original), self.assertRaises(ValueError):
+                    check(rows, strict=True, watch=watch)
+                check(sorted(rows + [(stamp+1, fresh)]), strict=True, watch=watch)
 
     def test_watch_inbound_session_and_restart(self):
         ready, done = observations()
