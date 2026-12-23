@@ -1,7 +1,9 @@
 """Check an app-only OTA candidate against trusted qualification and console records."""
 import argparse
+from functools import reduce
 import hashlib
 import json
+from operator import xor
 from pathlib import Path
 import re
 
@@ -35,6 +37,29 @@ def qualified(report, board, profile="ota"):
     return row
 
 
+def _check_segments(image):
+    """Check the unsigned ESP-IDF app layout after check_application verifies its SHA."""
+    count = image[1]
+    if not 1 <= count <= 16:  # ESP_IMAGE_MAX_SEGMENTS
+        raise ValueError("invalid ESP segment count")
+    offset = 24
+    trailer = len(image) - 33  # checksum byte followed by appended SHA-256
+    checksum = 0xef
+    view = memoryview(image)
+    for _ in range(count):
+        if offset + 8 > trailer:
+            raise ValueError("truncated ESP segment header")
+        size = int.from_bytes(image[offset + 4:offset + 8], "little")
+        offset += 8
+        if size % 4 or offset + size > trailer:
+            raise ValueError("invalid ESP segment length")
+        checksum = reduce(xor, view[offset:offset + size], checksum)
+        offset += size
+    # IDF process_checksum includes the checksum in the 16-byte alignment.
+    if (offset | 15) != trailer or image[trailer] != checksum:
+        raise ValueError("invalid ESP checksum or trailer position")
+
+
 def check(board, baseline, candidate, capture, image, profile="ota"):
     old, new = (qualified(report, board, profile) for report in (baseline, candidate))
     for key in ("sdk", "idf_patch_sha256"):
@@ -59,6 +84,7 @@ def check(board, baseline, candidate, capture, image, profile="ota"):
         raise ValueError("candidate exceeds slot size")
     try:
         check_application(image, new["app_elf_sha256"], board)
+        _check_segments(image)
         check_fast_nud(image)
     except SystemExit as exc:
         raise ValueError("invalid candidate application") from exc

@@ -1,6 +1,8 @@
 """Exercise app-only candidate selection without devices or an SDK."""
 import copy
+from functools import reduce
 import hashlib
+from operator import xor
 from pathlib import Path
 import subprocess
 import sys
@@ -12,7 +14,8 @@ from ota_preflight import check
 
 
 def fixture(tag, board="s3", profile="ota"):
-    body = bytearray(288)
+    body = bytearray(304)
+    body[1] = 2
     body[0], body[3], body[12], body[23] = 0xe9, 0x30, 9, 1  # S3, 8 MB, appended SHA
     if board == "mp10":
         body[3] = 0x40  # S3, 16 MB
@@ -23,6 +26,9 @@ def fixture(tag, board="s3", profile="ota"):
     body[28:32] = (256).to_bytes(4, "little")
     body[32:36] = (0xabcd5432).to_bytes(4, "little")
     body[176:208] = bytes.fromhex(tag * 64)
+    body[292:296] = (4).to_bytes(4, "little")
+    body[296:300] = b"data"
+    body[-1] = reduce(xor, body[32:288] + body[296:300], 0xef)
     image = bytes(body) + hashlib.sha256(body).digest()
     row = {"board": board, "profile": profile, "layout": "ota", "app_elf_sha256": tag * 64,
            "flash_files": {"bootloader/bootloader.bin": "d" * 64,
@@ -71,6 +77,8 @@ def altered(report, image, offset, replacement):
         data = bytes(body) + bytes(32)  # Bad appended digest.
     else:
         body[offset:offset + len(replacement)] = replacement
+        if offset in (32, 176, 208):  # Isolate descriptor and fast-NUD checks.
+            body[-1] = reduce(xor, body[32:288] + body[296:300], 0xef)
         data = bytes(body) + hashlib.sha256(body).digest()
     bad = copy.deepcopy(report)
     bad["builds"][0]["flash_files"]["open_br_ping.bin"] = hashlib.sha256(data).hexdigest()
@@ -79,6 +87,17 @@ def altered(report, image, offset, replacement):
 
 for offset, replacement in ((0, b"\x00"), (3, b"\x40"), (12, b"\x05"), (32, b"\x00"),
                             (176, b"\x00"), (208, b"Experimental RA reachable_time_ms="), (None, None)):
+    bad, data = altered(new, image, offset, replacement)
+    reject(candidate=bad, data=data)
+
+# Matching appended and report hashes do not prove the ESP segment table,
+# checksum or padding boundary. Include a corrupt non-descriptor segment.
+for offset, replacement in ((1, b"\x00"), (1, b"\x11"), (1, b"\x03"),
+                            (28, (4096).to_bytes(4, "little")),
+                            (292, (8).to_bytes(4, "little")),
+                            (292, (5).to_bytes(4, "little")),
+                            (296, b"X"), (303, bytes([image[303] ^ 1])),
+                            (304, bytes(15) + image[303:304])):
     bad, data = altered(new, image, offset, replacement)
     reject(candidate=bad, data=data)
 changed = copy.deepcopy(new)
