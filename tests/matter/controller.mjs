@@ -16,7 +16,9 @@ setTimeout(() => {
 }, 45000).unref();
 const reports = process.argv[2] === "reports";
 const matter = process.argv[2] === "matter";
-const dual = process.argv[2] === "dual";
+const queued = process.argv[2] === "delayed";
+const dual = queued || process.argv[2] === "dual";
+let intercept, expiry;
 const traffic = [];
 let now = 0, passed = 0, dropped = 0, firstAfterGap;
 const host = "fd5a:33b4:1701:1::2";
@@ -33,9 +35,23 @@ function router() {
     const pending = [];
     const counts = { wired: 0, thread: 0 };
     createInterface({ input: bridge.stdout }).on("line", line => {
-        const { packet, dest, frame, time } = pending.shift();
+        const { packet, dest, frame, time, grant } = pending.shift();
+        if (grant) {
+            assert.equal(line, "GRANTED");
+            grant();
+            return;
+        }
         if (time && !firstAfterGap) firstAfterGap = packet.sourceAddress;
         if (line === "DROP") {
+            if (expiry) {
+                assert.equal(counts, expiry.router.counts);
+                assert.equal(packet.sourceAddress, expiry.source);
+                assert.equal(packet.destAddress, expiry.destination);
+                assert.equal(time, expiry.deadline);
+                expiry.frames.add(frame);
+                dropped++;
+                return;
+            }
             assert.ok(!dual && !matter && (!reports || !counts.wired) && time && packet.sourceAddress === lamp,
                 `unexpected drop from UDP port ${packet.sourcePort} to ${packet.destPort} at ${time}ms`);
             dropped++;
@@ -67,10 +83,24 @@ function router() {
             }
             if (outage.frame === frame && counts === outage.survivor.counts) outage.recovered = true;
         }
-        dest.router({ ...packet, payload: Uint8Array.from(Buffer.from(line.split(" ")[5], "hex")) });
+        if (expiry && counts === expiry.router.counts) {
+            assert.ok(time > expiry.deadline, "traffic passed before explicit renewal");
+        }
+        if (expiry?.frames.has(frame)) {
+            assert.equal(counts, expiry.router.counts);
+            expiry.recovered = true;
+        }
+        const deliver = () => dest.router({ ...packet, payload: Uint8Array.from(Buffer.from(line.split(" ")[5], "hex")) });
+        if (!intercept?.({ packet, frame, deliver, counts })) deliver();
     });
     return {
         counts,
+        grant() {
+            return new Promise(grant => {
+                pending.push({ grant });
+                bridge.stdin.write("GRANT " + now + "\n");
+            });
+        },
         send(packet, dest) {
             const { sourceAddress, sourcePort, destAddress, destPort, payload } = packet;
             const frame = [sourceAddress, sourcePort, destAddress, destPort, Buffer.from(payload).toString("hex")].join(" ");
@@ -149,6 +179,17 @@ async function twoLights(ctl) {
     assert.notEqual(left.peer, right.peer);
     await sleep(600);
 
+    if (queued) {
+        const { delayed } = await import("./delayed.mjs");
+        const paths = {
+            use(out, back) { active = out; returning = back; },
+            intercept(fn) { intercept = fn; },
+        };
+        await delayed({ left, right, primary, secondary, paths, until, sleep, traffic, host });
+        assert.equal(dropped, 0);
+        return;
+    }
+
     async function change(target, other, command, gap = 60000) {
         assert.ok(primary.idle() && secondary.idle());
         assert.equal(target.light.state.onOff.onOff, !command);
@@ -216,6 +257,41 @@ async function twoLights(ctl) {
     }
     assert.equal(dropped, 0);
     console.log("Both subscriptions survived a command loss and a report loss on different lights through 299 seconds of policy time.");
+
+    // Renew only the wired path. The lamp acts while the response path
+    // remains closed. A later grant must pass an actual SDK retry.
+    [active, returning] = [primary, secondary];
+    now = 300000;
+    await active.grant();
+    expiry = { router: returning, source: left.ip, destination: host, deadline: now, frames: new Set() };
+    let completed = false;
+    const on = left.remote.act(a => a.onOff.on()).then(() => { completed = true; });
+    await until(() => left.light.state.onOff.onOff && expiry.frames.size);
+    assert.equal(completed, false);
+    assert.equal(right.light.state.onOff.onOff, false);
+    now += 1000;
+    await returning.grant();
+    await on;
+    await until(() => expiry.recovered && left.remote.state.onOff.onOff);
+    expiry = undefined;
+    await sleep(600);
+
+    // At the next boundary the earlier grant expires first. Swap paths
+    // and require an unsolicited report to fail before explicit renewal.
+    [active, returning] = [secondary, primary];
+    now = 600000;
+    expiry = { router: returning, source: right.ip, destination: host, deadline: now, frames: new Set() };
+    await right.light.set({ onOff: { onOff: true } });
+    await until(() => expiry.frames.size);
+    assert.equal(right.remote.state.onOff.onOff, false);
+    now += 500;
+    await returning.grant();
+    await until(() => expiry.recovered && right.remote.state.onOff.onOff);
+    expiry = undefined;
+    for (const { dev, peer } of [left, right]) {
+        assert.ok(dev.lifecycle.isCommissioned && await peer.act(a => a.network.subscriptionActive));
+    }
+    console.log("Split grants expired at 300s and 600s. Response and unsolicited report retries passed after explicit renewal.");
 }
 
 async function singleLight(ctl) {

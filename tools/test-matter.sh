@@ -4,10 +4,11 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 bash tests/matter_transit.sh
 mkdir -p build-matter
-cp tests/matter/{controller.mjs,package.json,package-lock.json} build-matter/
+cp tests/matter/{controller.mjs,delayed.mjs,package.json,package-lock.json} build-matter/
 cd build-matter
 npm ci --ignore-scripts --no-fund --no-audit --prefer-offline
 node controller.mjs
 node controller.mjs reports
 node controller.mjs matter
 node controller.mjs dual
+node controller.mjs delayed

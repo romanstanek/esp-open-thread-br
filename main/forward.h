@@ -10,7 +10,7 @@ struct lab_pair {
 void lab_pair_control(void *arg);
 struct lab_matter {
     uint8_t host[16], peer[16], second[16];
-    unsigned session;
+    unsigned session, discovery;
     uint16_t client_port;
     bool dual, accepted;
 };

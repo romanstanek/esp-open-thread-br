@@ -557,7 +557,8 @@ static void test_service_reports(void)
 
 static void test_auto_matter(const ip6_addr_t *host, const ip6_addr_t *peer)
 {
-    struct lab_matter pin = {.session = lab_generation(), .client_port = 49152};
+    struct lab_matter pin = {.session = lab_generation(), .discovery = lab_discovery_epoch(),
+                             .client_port = 49152};
     memcpy(pin.host, host->addr, 16);
     memcpy(pin.peer, peer->addr, 16);
     eth.output_ip6 = capture_service;
@@ -685,6 +686,13 @@ static void test_auto_matter(const ip6_addr_t *host, const ip6_addr_t *peer)
         case 3: lab_auto_routes(pin.session, pin.host, (const uint8_t *)replacement.addr); break;
         }
         lab_auto_routes(pin.session, pin.host, pin.peer);
+        if (i != 0) {
+            // A grant dispatched before the route change must also stay revoked.
+            assert(pin.session == lab_generation() && pin.discovery != lab_discovery_epoch());
+            lab_matter_control(&pin);
+            assert(!pin.accepted);
+            pin.discovery = lab_discovery_epoch();
+        }
         inject_service(&ot, SERVICE_UDP, 5540, 49152, 64, NULL);
         inject_service(&eth, SERVICE_UDP, 49152, 5540, 64, NULL);
     }

@@ -330,7 +330,8 @@ static int lab_command(int argc, char **argv)
     }
     if (argc >= 2 && !strcmp(argv[1], "service")) {
         if (argc >= 3 && !strcmp(argv[2], "matter") && mode == AUTO) {
-            struct lab_matter pin = { .session = lab_generation(), .dual = argc == 7 };
+            struct lab_matter pin = { .session = lab_generation(), .discovery = lab_discovery_epoch(),
+                                      .dual = argc == 7 };
             lab_service_off();
             if ((argc != 6 && !pin.dual) || !(pin.client_port = service_port(argv[4])) ||
                 inet_pton(AF_INET6, argv[3], pin.host) != 1 ||

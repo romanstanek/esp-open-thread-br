@@ -495,7 +495,8 @@ void lab_matter_control(void *arg)
 {
     struct lab_matter *pin = arg;
     lab_service_off();
-    pin->accepted = lab_enabled() && ready(lan) && ready(mesh) &&
+    pin->accepted = pin->discovery == lab_discovery_epoch() &&
+                    lab_enabled() && ready(lan) && ready(mesh) &&
                     remote_endpoint(pin->host) && remote_endpoint(pin->peer) &&
                     (!pin->dual || remote_endpoint(pin->second)) &&
                     lab_matter_arm_peers(pin->session, pin->host, pin->client_port, pin->peer,

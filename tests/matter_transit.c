@@ -134,8 +134,9 @@ int main(int argc, char **argv)
         lab_auto_routes(lab_generation(), ethernet_host, thread_prefix);
     }
     lab_enable();
+    struct lab_matter pin = {.session = lab_generation(), .discovery = lab_discovery_epoch(),
+                             .client_port = 5550};
     if (matter) {
-        struct lab_matter pin = {.session = lab_generation(), .client_port = 5550};
         memcpy(pin.host, ethernet_host, sizeof(pin.host));
         memcpy(pin.peer, thread_prefix, sizeof(thread_prefix));
         pin.peer[15] = 3;
@@ -154,6 +155,14 @@ int main(int argc, char **argv)
             int c;
             do c = getchar(); while (c != EOF && c != '\n');
             puts("DROP");
+        } else if (dual && !strncmp(line, "GRANT ", 6)) {
+            // Host harness only. Keep both the routing session and policy clock.
+            unsigned now;
+            line[strcspn(line, "\n")] = 0;
+            if (!number(line + 6, UINT32_MAX, &now) || now < clock_ms) return 2;
+            clock_ms = now;
+            lab_matter_control(&pin);
+            puts(pin.accepted ? "GRANTED" : "DENIED");
         } else if (!transit(line)) puts("DROP");
         fflush(stdout);
     }

@@ -147,6 +147,10 @@ form removes the second peer. A duplicate, malformed, router-owned or
 off-prefix second address closes the entire grant.
 Route withdrawal, prefix changes, invalidation, a replacement attempt in
 automatic mode or `lab service off` revoke it. Reboot does not restore it.
+If the prefixes change while a command waits for the lwIP thread, the
+command fails even if the original prefixes return. Expiry and revocation
+stop new admissions at the forwarding hook. Frames already handed to
+the OpenThread or neighbor discovery queues may still leave later.
 A changed controller address or port requires a new grant. This experiment
 assumes a known device address and controller socket. Discovery, network
 provisioning and controller port selection are separate requirements.
@@ -183,9 +187,21 @@ socket. It checks independent commands and reports before and after
 swapping the two paths. It loses a command for one light and a report
 from the other and checks the corresponding retries through the surviving
 router. Both subscriptions must remain active through 299 seconds of
-simulated policy time. These lights have no radio sleep cycle. The
-separate lwIP tests check the five-minute boundary, an unlisted third
-device, invalid replacements and returning to a single peer.
+simulated policy time. At 300 seconds only the outbound router gets a
+fresh grant. The light acts but the command cannot complete until the
+return router gets its own grant at 301 seconds. After swapping paths,
+an unsolicited report meets the earlier deadline at 600 seconds. The
+harness requires a byte-identical retry after explicit renewal at 600.5
+seconds. Only the policy clock jumps. Matter retries use real timers.
+
+The fifth case queues a Toggle after lwIP output while the other light
+remains controllable. It discards the first path's queue and delivers
+two identical controller retries together on a simulated poll through
+the survivor. The test requires exactly one state transition, a later
+unsolicited report and two live subscriptions. This delivery gate models
+delay and loss. It has no Thread radio, parent election or sleep schedule.
+Separate lwIP tests cover an unlisted third device, invalid replacements
+and returning to a single peer.
 
 ## Manual reset and isolation
 

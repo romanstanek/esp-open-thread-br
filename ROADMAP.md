@@ -602,8 +602,21 @@ command to one light and a lost report from the other, the controller
 and device retried through the respective surviving routers. Both
 subscriptions remained active at 299 seconds of simulated policy time.
 Separate lwIP tests rejected an unlisted third device and blocked both
-peers at 300 seconds. Both virtual lights were always awake. Physical
-commissioning, sleepy operation and group control remain open.
+peers at 300 seconds.
+
+In a subsequent split-path trial the outbound router received a new
+grant at 300 seconds. The command reached the light but its reply
+could not pass until the return router received a fresh grant. After
+a path swap the earlier grant expired at 600 seconds and blocked an
+unsolicited report. Both exchanges recovered through byte-identical
+retries after explicit renewal. The policy clock was simulated.
+
+In a separate virtual trial the harness discarded the first router's
+queued Toggle while the other light remained controllable. Releasing
+two retries together on the surviving path produced one state change.
+Both subscriptions survived. A delivery gate simulated a poll. Both
+virtual lights were always awake. Physical commissioning, sleepy
+operation and group control remain open.
 
 The [P4 USB Backbone TMF profile](experiments/p4-router/README.md)
 built and passed artifact checks on December 22. The factory image
