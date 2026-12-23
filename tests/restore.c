@@ -57,6 +57,12 @@ static otError role_lost(bool *wait_for_role)
 }
 otError infra_start_with(bool (*start)(void), otError (*restore)(otInstance *), bool *wait_for_role)
 {
+    if (!restore) {
+        assert(!locked && !wait_for_role && (state == APPLYING || state == AUTO));
+        assert(!cancel_restore(&state));
+        if (role != OT_DEVICE_ROLE_ROUTER || !start()) return OT_ERROR_INVALID_STATE;
+        return no_buffers ? OT_ERROR_NO_BUFS : OT_ERROR_NONE;
+    }
     assert(!locked && active && wait_for_role);
     *wait_for_role = false;
     if (skip_restore) {
@@ -101,7 +107,7 @@ int esp_eth_stop(esp_eth_handle_t handle)
     assert(!locked && active && handle == driver);
     if (fail_start) {
         // The driver can fail after partial startup and unwind in ensure_driver.
-        assert(state == STARTING);
+        assert(state == (restore_phase == RESTORE_PENDING ? STARTING : APPLYING));
         if (cancel_at_cleanup) assert(cancel_restore(&state) && state == CANCEL_PENDING);
     } else {
         assert(state == STOPPING && !cancel_restore(&state));
@@ -122,11 +128,12 @@ bool esp_netif_is_netif_up(esp_netif_t *netif)
 }
 void vTaskDelay(unsigned ticks)
 {
-    assert(restore_phase == RESTORE_PENDING);
+    assert(restore_phase == RESTORE_PENDING || state == APPLYING || state == STOPPING || state == MANUAL);
     elapsed_ms += ticks;
     if (ticks == 10) {
         assert(glue_pending && !active && !locked && !deleted);
-        assert(state == (fail_start ? STARTING : STOPPING));
+        if (fail_start) assert(state == (restore_phase == RESTORE_PENDING ? STARTING : APPLYING));
+        else assert(state == STOPPING);
         assert(++stop_waits <= 200);
         if (stop_waits == 1) restore_driver_stopped(&stops); // unrelated driver
         if (stop_waits == stop_after) {
@@ -136,7 +143,9 @@ void vTaskDelay(unsigned ticks)
         return;
     }
     if (ticks == 100) {
-        assert(lose_link && !locked && !delays && state == STARTING);
+        assert(!locked && !delays);
+        if (restore_phase == RESTORE_PENDING) assert(lose_link && state == STARTING);
+        else assert(state == APPLYING || state == MANUAL);
         assert(++polls <= 60);
         if (cancel_at_poll) assert(cancel_restore(&state));
         return;
@@ -351,6 +360,68 @@ static void test_role_churn(void)
     puts("PASS  dataset mismatch and cancellation during or after role loss prevent reactivation");
 }
 
+static void test_console_auto(void)
+{
+    int before = starts, stopped = stops;
+    int64_t finished = history.finished_ms;
+    delays = polls = deleted = stop_waits = 0;
+    role = OT_DEVICE_ROLE_CHILD;
+    state = IDLE;
+    assert(start_auto_routing(&state) == OT_ERROR_INVALID_STATE);
+    assert(state == IDLE && starts == before && stops == stopped);
+    role = OT_DEVICE_ROLE_ROUTER;
+    state = WAITING;
+    assert(start_auto_routing(&state) == OT_ERROR_INVALID_STATE && state == WAITING);
+
+    // A missing cable on first use used to leave the driver running in IDLE.
+    state = IDLE;
+    carrier = false;
+    stop_after = 4;
+    assert(start_auto_routing(&state) == OT_ERROR_INVALID_STATE);
+    assert(state == IDLE && polls == 60 && stop_waits == 4 && !glue_pending && !active && !started);
+    carrier = true;
+    no_buffers = 1;
+    stop_after = 0;
+    assert(start_auto_routing(&state) == OT_ERROR_NO_BUFS);
+    assert(state == IDLE && !active && !started && starts == before + 2 && stops == stopped + 2);
+    no_buffers = 0;
+    assert(start_auto_routing(&state) == OT_ERROR_NONE && state == AUTO && active);
+    no_buffers = 1;
+    assert(start_auto_routing(&state) == OT_ERROR_NO_BUFS && state == AUTO && active);
+    assert(starts == before + 3 && stops == stopped + 2);
+    no_buffers = 0;
+
+    // A separate manual publication intentionally waits for a late cable.
+    state = MANUAL;
+    active = started = carrier = false;
+    polls = 0;
+    assert(!start_ethernet() && polls == 60 && active && started);
+    assert(start_auto_routing(&state) == OT_ERROR_INVALID_STATE && state == MANUAL && active);
+    carrier = true;
+    assert(start_ethernet() && starts == before + 4 && stops == stopped + 2);
+
+    // A partial driver start gets one cleanup, no boot retries. Missing
+    // STOP on a later attempt blocks another start even after a late event.
+    state = IDLE;
+    active = started = false;
+    fail_start = ESP_ERR_TIMEOUT;
+    assert(start_auto_routing(&state) == OT_ERROR_INVALID_STATE && state == IDLE && !active);
+    fail_start = ESP_OK;
+    no_buffers = 1;
+    stop_waits = 0;
+    stop_after = 201;
+    assert(start_auto_routing(&state) == OT_ERROR_NO_BUFS);
+    assert(state == STOP_FAILED && stop_waits == 200 && glue_pending && !active);
+    glue_pending = false;
+    restore_driver_stopped(driver);
+    assert(start_auto_routing(&state) == OT_ERROR_INVALID_STATE && state == STOP_FAILED);
+    assert(starts == before + 6 && stops == stopped + 4 && !delays);
+    assert(history.finished_ms == finished && restore_phase == RESTORE_UNARMED);
+    no_buffers = stop_after = 0;
+    stop_failed = false; // next case is a fresh boot
+    puts("PASS  failed console auto start releases idle Ethernet without disturbing manual or automatic routing");
+}
+
 int main(void)
 {
     assert(restore_phase == RESTORE_NOT_STARTED);
@@ -444,6 +515,7 @@ int main(void)
     test_driver_retries();
     test_prepare_retries();
     test_delayed_stop();
+    test_console_auto();
     int before = starts, stopped = stops;
     fail_stop = true;
     fail_start = ESP_FAIL;

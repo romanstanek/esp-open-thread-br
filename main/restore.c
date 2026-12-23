@@ -106,10 +106,24 @@ bool start_ethernet(void)
 }
 
 // Keep the console out of driver operations through the entire cleanup.
-static void abandon_restore(atomic_int *mode)
+static void abandon_start(atomic_int *mode)
 {
     atomic_store(mode, STOPPING);
     atomic_store(mode, stop_driver() ? IDLE : STOP_FAILED);
+}
+
+otError start_auto_routing(atomic_int *mode)
+{
+    // The console runs this synchronously. Unlike a boot restore, it has
+    // no cancellable wait or profile to apply. Reserve the mode until the
+    // driver has either been handed to AUTO or finished cleanup.
+    int expected = IDLE;
+    if (!atomic_compare_exchange_strong(mode, &expected, APPLYING))
+        return expected == AUTO ? infra_start(start_ethernet) : OT_ERROR_INVALID_STATE;
+    otError err = infra_start(start_ethernet);
+    if (err == OT_ERROR_NONE) atomic_store(mode, AUTO);
+    else abandon_start(mode);
+    return err;
 }
 
 bool cancel_restore(atomic_int *mode)
@@ -118,7 +132,7 @@ bool cancel_restore(atomic_int *mode)
     while (expected == WAITING || expected == STARTING) {
         int next = expected == WAITING ? STOPPING : CANCEL_PENDING;
         if (atomic_compare_exchange_strong(mode, &expected, next)) {
-            if (next == STOPPING) abandon_restore(mode);
+            if (next == STOPPING) abandon_start(mode);
             return true;
         }
     }
@@ -186,7 +200,7 @@ void restore_routing(void *arg)
             enum driver_result result = ensure_driver();
             if (result != DRIVER_READY) {
                 if (result == DRIVER_RETRY && retry_startup(mode, &retries_left)) continue;
-                abandon_restore(mode);
+                abandon_start(mode);
                 break;
             }
             bool wait_for_role = false;
@@ -208,7 +222,7 @@ void restore_routing(void *arg)
                 // Link and role waits do not consume the startup budget.
                 if (err != OT_ERROR_INVALID_STATE || !(link_wait_failed || wait_for_role)) {
                     bool cancelled = atomic_load(mode) == CANCEL_PENDING;
-                    abandon_restore(mode);
+                    abandon_start(mode);
                     if (!cancelled) puts("Boot restore failed. Check lab status and dataset.");
                     break;
                 }
@@ -217,7 +231,7 @@ void restore_routing(void *arg)
             }
             expected = STARTING;
             if (!atomic_compare_exchange_strong(mode, &expected, WAITING)) {
-                abandon_restore(mode);
+                abandon_start(mode);
                 break;
             }
             if (wait_for_role) history.role_retries++;

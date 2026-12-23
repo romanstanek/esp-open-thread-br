@@ -426,12 +426,11 @@ static int lab_command(int argc, char **argv)
     }
     bool stop_ok = true;
     if (argc == 2 && strcmp(argv[1], "auto") == 0 && mode != MANUAL) {
-        otError err = infra_start(start_ethernet);
+        otError err = start_auto_routing(&mode);
         if (err != OT_ERROR_NONE) {
             printf("Automatic routing failed (%s). Check Ethernet, lab dataset and router or leader role.\n", otThreadErrorToString(err));
             return 1;
         }
-        mode = AUTO;
     } else if (argc == 2 && strcmp(argv[1], "stop") == 0 && mode == AUTO) {
         stop_ok = infra_stop();
     } else if (argc == 2 && strcmp(argv[1], "publish") == 0 && mode != AUTO) {

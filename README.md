@@ -1165,9 +1165,11 @@ A worker allocation or lwIP preparation failure with `OT_ERROR_NO_BUFS`
 shares that two-retry budget. It retains the live Ethernet driver and
 rechecks Thread after one second. No retry is allowed after the profile
 callback claims the operation.
-Manual startup still makes a single attempt. Disabling Thread, changing
-the dataset, a stale local prefix or a permanent startup error ends
-the attempt. A driver stop failure requires a reboot.
+An explicit `lab auto` from idle makes one attempt. If it starts Ethernet
+but activation fails, including a six-second link timeout, it waits for
+the driver to stop before returning to idle. A failed stop requires a
+reboot. Retrying `lab auto` in automatic mode preserves the existing
+driver. Manual `lab publish` can still wait for a late cable.
 
 `lab status` reports the [boot worker's recorded outcome](docs/health.md#automatic-startup-after-a-reset).
 It stays separate from the current routing state and the profile
