@@ -2039,6 +2039,48 @@ replies with no health flags. At 03:04 PST on December 23 a separate
 now saves failed gateway lookups privately. The seven-day workload
 requires a successful replay of the new 48-hour attempt.
 
+### Gateway change and missed advertisements on December 23
+
+During the first five minutes of the new physical attempt on `5c76c9d`,
+the wired host received 40 of 40 replies and the mesh returned 20 of 20.
+MP10 forwarded all 40 requests and 40 replies. P4 forwarded neither.
+In the previous attempt P4 forwarded all 4,640 requests through sample
+116 and MP10 forwarded the replies. A separate Mac table sampler began
+53 seconds into the new run. Its first 256 snapshots all showed MP10
+as the sole gateway for the Thread /64. The change between runs is
+real, but its timing and the cause of the earlier failure are unknown.
+The sampler began after the failure and cannot reconstruct it.
+
+Two independent tests explored how a wired route could disappear.
+
+- Across five sanitized host profiles, an empty neighbor table led to
+  a zero-lifetime OMR advertisement at 1,500 ms. Local forwarding
+  resumed after 3,000 ms of requalification with the same role, partition
+  and Ethernet link epoch. The mock explicitly injected the subsequent
+  positive advertisement. The worker recorded no route update failure.
+- In 100 matched Nexus pairs, a modeled wired observer missed nine or
+  ten refreshes from each router. The managers still emitted 1,800-second
+  RIOs. Observing only the second router preserved a usable route to the
+  sleepy child. Missing both let the last cached route expire. After
+  another eight seconds of filtering, the median wait for a fresh RIO
+  was 109.159 seconds passively and 155 ms with one Router Solicitation.
+  The respective maxima were 172.564 seconds and 475 ms. These are
+  simulated advertisement timings. The model excludes host default
+  routes and neighbor cache behavior.
+
+Incremental Backbone TMF builds at `f95d743` passed fleet verification
+and the discovery recovery checks. Each ELF linked the four new
+[local RIO counters](docs/health.md#local-route-advertisements). The
+installed firmware lacks these counters, so its replay reports null
+for each board. The active devices were left on the existing firmware.
+
+| Board | Application bytes | ELF SHA-256 |
+| --- | ---: | --- |
+| s3 | 1114752 | `62f91dc1221855ace7cc04f6cfe3ff543aedbacebc4b5ec1eb2274432d79a9ca` |
+| waveshare | 1114768 | `cc186c474acf29c1ff7587f0bb617e03b64c6066e0efe4821ec7a94657a13433` |
+| mp10 | 1120032 | `a313aa1357842c67fd867e568f2bf0d56d4331ec5fc23255f186b4b9fa5f9395` |
+| p4 | 1312608 | `f40769e4347e3b67ed1769dfa55c0fe94ce5225ac8a764cabce053860b6be42f` |
+
 ## Evidence for every milestone
 
 - Run [host tests](tools/test.sh) and [firmware verification](tools/verify.py)
