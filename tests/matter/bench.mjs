@@ -51,15 +51,34 @@ export function commandTrace(config, role) {
 }
 
 // The SDK initializes mDNS even with scans disabled. Terminate that transport
-// locally and open only the specified point-to-point UDP socket.
+// locally. The bound socket permits peer unicast and, only after an
+// explicit grant, a single datagram to the fabric-derived group.
 export class BenchNetwork extends Network {
+    #both;
+    #group;
+    #attempted = false;
+    #sent = 0;
     constructor(base, config, role, trace) {
         super();
         this.trace = trace;
         this.base = base;
         this.config = config;
-        const roles = role === "both" ? Object.keys(ids) : [role];
+        this.#both = role === "both";
+        const roles = this.#both ? Object.keys(ids) : [role];
         this.targets = new Set(roles.map(key => normalized(config[key].address)));
+    }
+    get groupSent() { return this.#sent; }
+    async allowGroup(address) {
+        requireState(this.#both && !this.#group && typeof address === "string" &&
+            isIPv6(address) && !address.includes("%"));
+        // Matter.js Groups.multicastAddress: ff35:0040, fd, fabric ID,
+        // a reserved zero byte and a non-universal application group ID.
+        const canonical = normalized(address).slice(1, -1);
+        const bytes = ipv6ToBytes(canonical);
+        const id = bytes[14] * 256 + bytes[15];
+        requireState(canonical.startsWith("ff35:40:") && bytes[4] === 0xfd &&
+            bytes.slice(5, 13).some(Boolean) && bytes[13] === 0 && id > 0 && id <= 0xfeff);
+        this.#group = canonical;
     }
     async getNetInterfaces() {
         return (await this.base.getNetInterfaces()).filter(i => i.name === this.config.interface);
@@ -78,10 +97,13 @@ export class BenchNetwork extends Network {
         requireState(opts.type === "udp6" && opts.listeningPort === port &&
             opts.listeningAddress === controller &&
             (!opts.netInterface || opts.netInterface === this.config.interface));
-        const socket = await this.base.createUdpSocket({ ...opts, reuseAddress: false });
+        const options = { ...opts, reuseAddress: false };
+        if (this.#both) options.netInterface = this.config.interface;
+        const socket = await this.base.createUdpSocket(options);
         const trace = this.trace;
-        const allowed = (ip, service) => service === 5540 && !ip.includes("%") &&
-            this.targets.has(normalized(ip));
+        const allowed = (ip, service) => service === 5540 && typeof ip === "string" &&
+            isIPv6(ip) && !ip.includes("%") && !/^ff/i.test(ip) && this.targets.has(normalized(ip));
+        const network = this;
         return {
             port: socket.port, maxPayloadSize: socket.maxPayloadSize,
             supports: socket.supports.bind(socket), close: socket.close.bind(socket),
@@ -92,7 +114,16 @@ export class BenchNetwork extends Network {
                 listener(iface, ip, service, data);
             }),
             async send(ip, service, data) {
-                requireState(allowed(ip, service));
+                if (!allowed(ip, service)) {
+                    requireState(network.#group && !network.#attempted && service === 5540 &&
+                        typeof ip === "string" && isIPv6(ip) && !ip.includes("%") &&
+                        normalized(ip).slice(1, -1) === network.#group);
+                    // Consume before yielding, including a send with uncertain outcome.
+                    network.#attempted = true;
+                    await socket.send(network.#group, service, data);
+                    network.#sent++;
+                    return;
+                }
                 trace?.outbound.add(data);
                 await socket.send(ip, service, data);
             },
@@ -347,4 +378,82 @@ export async function operate(node, config, role, action, passcode, identity, tr
     const on = light.state.onOff.onOff;
     return { transport, role, action, subscribed: true, before, on, fabric,
         transitioned: action === "on" || action === "off" ? before !== on : undefined };
+}
+
+// Use fresh unicast subscriptions as witnesses. A successful group send has
+// no command response and cannot establish that either light acted.
+export async function operateGroup(node, config, action, identity, transport, network, expectedAddress) {
+    requireState(["enroll-group", "group-on", "group-off"].includes(action));
+    const { groupId, enrollGroup, groupAddress, verifyGroupMembers } = await import("./bench-groups.mjs");
+    const { Invoke, InvokeResult, PeerAddress } = await import("@matter/main/protocol");
+    const { OnOff } = await import("@matter/main/clusters/on-off");
+    const { fabric } = identity;
+    const members = [], observers = [];
+    const enrolling = action === "enroll-group", target = action === "group-on";
+    let group, sent = false;
+    if (!enrolling) {
+        group = await groupAddress(node, fabric);
+        requireState(group === expectedAddress);
+    }
+    const started_ms = Date.now();
+    try {
+        for (const role of Object.keys(ids)) {
+            const { peer, light } = await connect(node, config, role, "watch", undefined, identity);
+            const before = light.state.onOff.onOff;
+            requireState(enrolling || before !== target);
+            const member = { role, peer, light, before, changes: [], interrupted: false };
+            const status = peer.events.network.subscriptionStatusChanged;
+            const change = light.events.onOff.onOff$Changed;
+            const monitor = active => { if (!active) member.interrupted = true; };
+            const record = value => member.changes.push({ sent, value, time: Date.now() });
+            status.on(monitor);
+            change.on(record);
+            observers.push(() => { status.off(monitor); change.off(record); });
+            members.push(member);
+        }
+        async function checkMembers() {
+            for (const m of members) {
+                requireState(await m.peer.act(a => a.network.subscriptionActive));
+                requirePeerBinding(node, m.peer, config, m.role, fabric);
+            }
+            requireState(members.every(m => !m.interrupted));
+        }
+        await checkMembers();
+        let invoked_ms;
+        if (enrolling) {
+            group = await enrollGroup(node, fabric, members);
+        } else {
+            await verifyGroupMembers(fabric, members);
+            const remote = await node.peers.forAddress(PeerAddress({
+                fabricIndex: fabric.fabricIndex, nodeId: NodeId.fromGroupId(groupId),
+            }));
+            const command = Invoke.WildcardCommandRequest({ cluster: OnOff.Cluster, command: target ? "on" : "off" });
+            await network.allowGroup(group);
+            await checkMembers();
+            requireState(members.every(m => !m.changes.length && m.light.state.onOff.onOff === m.before));
+            invoked_ms = Date.now();
+            sent = true;
+            const response = await InvokeResult.responseOfSingleCommand(remote.interaction.invoke(Invoke({ commands: [command] })));
+            requireState(response === undefined);
+            const deadline = performance.now() + 30000;
+            while (members.some(m => !m.changes.length)) {
+                requireState(performance.now() < deadline && members.every(m => !m.interrupted));
+                await sleep(100);
+            }
+            requireState(network.groupSent === 1);
+        }
+        await checkMembers();
+        const states = members.map(({ role, light, before, changes }) => {
+            const on = light.state.onOff.onOff;
+            requireState(enrolling ? !changes.length && before === on :
+                changes.length === 1 && changes[0].sent && changes[0].value === target && on === target);
+            return { role, before, on };
+        });
+        return { transport, role: "both", action, group, states, subscribed: true,
+            fabric: identity.fingerprint.slice(0, 16), binding: captureBinding(config),
+            started_ms, invoked_ms, changed_ms: enrolling ? undefined : members.map(m => m.changes[0].time),
+            completed_ms: Date.now() };
+    } finally {
+        for (const off of observers) off();
+    }
 }

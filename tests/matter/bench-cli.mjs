@@ -37,9 +37,9 @@ function checkWiredRoute(cfg, role) {
 
 export async function main(interfacesOf = networkInterfaces, createNetwork) {
     const [directory, role, action] = process.argv.slice(2);
-    check(process.argv.length === 5 &&
-        (["always_on", "sleepy"].includes(role) || (role === "both" && action === "watch")) &&
-        ["pair", "status", "on", "off", "watch"].includes(action));
+    const group = ["enroll-group", "group-on", "group-off"].includes(action);
+    check(process.argv.length === 5 && (role === "both" ? group || action === "watch" :
+        ["always_on", "sleepy"].includes(role) && ["pair", "status", "on", "off", "watch"].includes(action)));
     stage = "private workspace validation";
     const dir = resolve(directory);
     privateStore(dir);
@@ -62,6 +62,15 @@ export async function main(interfacesOf = networkInterfaces, createNetwork) {
     const saved = bound ? JSON.parse(readFileSync("binding.json", "utf8")) : undefined;
     if (bound) check(saved.binding === binding && existsSync("openbr-controller"));
     else check(action === "pair" && !existsSync("openbr-controller"));
+    const enrolling = action === "enroll-group";
+    let receipt;
+    if (group) {
+        if (enrolling) check(!existsSync("group-started.json") && !existsSync("group-ready.json"));
+        else {
+            receipt = JSON.parse(readFileSync("group-ready.json", "utf8"));
+            check(receipt.fingerprint === saved.fingerprint && receipt.binding === binding);
+        }
+    }
     let passcode;
     if (action === "pair") {
         stage = "pairing input";
@@ -83,13 +92,16 @@ export async function main(interfacesOf = networkInterfaces, createNetwork) {
     }
     const { Network } = await import("@matter/general");
     const { NodeJsNetwork } = await import("@matter/nodejs");
-    const { BenchNetwork, commandTrace, openController, loadFabric, operate, closeLitSessions } = await import("./bench.mjs");
+    const { BenchNetwork, commandTrace, openController, loadFabric, operate, operateGroup, closeLitSessions } = await import("./bench.mjs");
     const env = Environment.default;
     env.vars.set("storage.lock", true);
     // Derive provenance from the selected adapter, never from trial input.
     const transport = createNetwork ? "ipc" : "node-udp6";
-    const trace = action === "watch" ? undefined : commandTrace(cfg, role);
-    env.set(Network, new BenchNetwork(createNetwork ? await createNetwork(cfg) : new NodeJsNetwork(), cfg, role, trace));
+    const trace = action === "watch" || group ? undefined : commandTrace(cfg, role);
+    const Adapter = group && !enrolling && !createNetwork ?
+        (await import("./bench-wired.mjs")).GroupNetwork : NodeJsNetwork;
+    const network = new BenchNetwork(createNetwork ? await createNetwork(cfg) : new Adapter(), cfg, role, trace);
+    env.set(Network, network);
     let node, result;
     try {
         node = await openController(env, cfg);
@@ -100,7 +112,11 @@ export async function main(interfacesOf = networkInterfaces, createNetwork) {
             { flag: "wx" });
         stage = action;
         try {
-            result = await operate(node, cfg, role, action, passcode, identity, transport);
+            if (group) {
+                // Remote enrollment spans multiple writes. Never repeat a partial attempt automatically.
+                if (enrolling) writeFileSync("group-started.json", JSON.stringify(saved), { flag: "wx" });
+                result = await operateGroup(node, cfg, action, identity, transport, network, receipt?.address);
+            } else result = await operate(node, cfg, role, action, passcode, identity, transport);
         } finally {
             await closeLitSessions(node, identity, role);
         }
@@ -109,6 +125,8 @@ export async function main(interfacesOf = networkInterfaces, createNetwork) {
         await node?.close();
         await env.runtime.close();
     }
+    if (enrolling) writeFileSync("group-ready.json", JSON.stringify({ binding, fingerprint: saved.fingerprint,
+        address: result.group }), { flag: "wx" });
     if (trace) Object.assign(result, trace.finish());
     console.log(JSON.stringify(result));
 }

@@ -17,6 +17,7 @@ static struct netif lan, mesh;
 static uint32_t clock_ms;
 static uint8_t group[16], wire[MCAST_MAX_PACKET_LEN];
 static size_t captured;
+static uint8_t hops = 64;
 
 uint32_t sys_now(void) { return clock_ms; }
 unsigned lwip_port_rand(void) { return 42; }
@@ -128,7 +129,7 @@ static bool transit(char *line)
     if (digits % 2 || digits > 2 * (sizeof(wire) - 48) ||
         strspn(hex, "0123456789abcdefABCDEF") != digits) return false;
     size_t len = 48 + digits / 2, udp = len - 40;
-    uint8_t packet[sizeof(wire)] = {0x60, [4] = udp >> 8, udp, SERVICE_UDP, 64,
+    uint8_t packet[sizeof(wire)] = {0x60, [4] = udp >> 8, udp, SERVICE_UDP, hops,
                                    [40] = source >> 8, source, port >> 8, port, udp >> 8, udp};
     if (inet_pton(AF_INET6, src, packet + 8) != 1 || inet_pton(AF_INET6, dst, packet + 24) != 1)
         return false;
@@ -156,7 +157,9 @@ static bool transit(char *line)
 
 int main(int argc, char **argv)
 {
-    if (argc != 2 || inet_pton(AF_INET6, argv[1], group) != 1 || group[1] != 0x35 ||
+    if (argc == 3 && !strcmp(argv[2], "--hops-8")) hops = 8;
+    else if (argc != 2) return 2;
+    if (inet_pton(AF_INET6, argv[1], group) != 1 || group[1] != 0x35 ||
         mcast_validate_group(group, MCAST_SCOPE_SITE_LOCAL) != MCAST_OK) return 2;
     if (!initialize() || !authorize()) return 1;
     char line[2700];

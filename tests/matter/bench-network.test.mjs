@@ -254,3 +254,90 @@ for (const [role, other] of [["always_on", "sleepy"], ["sleepy", "always_on"]]) 
         assert.equal(socket.closed, true);
     });
 }
+
+const group = "ff35:40:fd01:2345:6789:abcd:ef00:1234";
+
+test("only both peers can authorize one Matter application group", async () => {
+    for (const role of ["always_on", "sleepy"]) {
+        const { network } = fixture(role);
+        await assert.rejects(network.allowGroup(group));
+    }
+    const { network, opened, sent, socket } = fixture("both");
+    const active = await network.createUdpSocket(bind);
+    assert.deepEqual(opened, [{ ...bind, netInterface: cfg.interface, reuseAddress: false }]);
+    assert.equal(network.groupSent, 0);
+    for (const bad of [undefined, {}, "ff02::fb", "ff05::fa", cfg.sleepy.address, group + "%fake0",
+                       "ff35:40:fd00::1234", "ff35:40::1", group.replace("fd01", "fc01"),
+                       group.replace("ef00", "ef01"), group.replace("1234", "0"), group.replace("1234", "ff00")])
+        await assert.rejects(network.allowGroup(bad));
+    await assert.rejects(active.send(group, 5540, payload));
+    await network.allowGroup(group);
+    await assert.rejects(network.allowGroup(group.replace("1234", "1235")));
+    const received = [];
+    const sub = active.onData((...args) => received.push(args));
+    active.addMembership(group);
+    for (const [ip, port] of [[group, 5541], [group, "5540"], [group + "%fake0", 5540],
+                              [group.replace("1234", "1235"), 5540], ["ff02::fb", 5353]]) {
+        await assert.rejects(active.send(ip, port, payload));
+        socket.listener(cfg.interface, ip, port, payload);
+    }
+    socket.listener(cfg.interface, group, 5540, payload);
+    assert.deepEqual(received, []);
+    assert.deepEqual(sent, []);
+    const first = active.send(group.toUpperCase(), 5540, payload);
+    const second = active.send(group, 5540, payload);
+    assert.equal(network.groupSent, 0);
+    await assert.rejects(second);
+    await first;
+    assert.equal(network.groupSent, 1);
+    assert.deepEqual(sent, [[group, 5540, payload]]);
+    await assert.rejects(network.allowGroup(group));
+    await assert.rejects(active.send(group, 5540, payload));
+    for (const peer of [cfg.sleepy.address, cfg.always_on.address]) {
+        await active.send(peer, 5540, payload);
+        socket.listener(cfg.interface, peer, 5540, payload);
+    }
+    assert.equal(received.length, 2);
+    assert.equal(sent.length, 3);
+    assert.equal(network.groupSent, 1);
+    await sub.close();
+    await active.close();
+});
+
+test("a failed group send consumes permission without counting success", async () => {
+    const { network, socket } = fixture("both");
+    let attempts = 0;
+    socket.send = async () => { ++attempts; throw new Error("uncertain send"); };
+    await network.allowGroup(group);
+    const active = await network.createUdpSocket(bind);
+    await assert.rejects(active.send(group, 5540, payload), /uncertain send/);
+    await assert.rejects(active.send(group, 5540, payload), /Unexpected bench state/);
+    assert.equal(attempts, 1);
+    assert.equal(network.groupSent, 0);
+    await active.close();
+});
+
+test("wired group socket configures IPv6 loopback without transmitting", async () => {
+    const { networkInterfaces } = await import("node:os");
+    const { ChannelType } = await import("@matter/general");
+    const { GroupNetwork } = await import("./bench-wired.mjs");
+    const local = Object.entries(networkInterfaces()).find(([, entries]) =>
+        entries.some(entry => entry.internal && entry.address === "::1"));
+    assert.ok(local);
+    const network = new GroupNetwork();
+    const options = { type: "udp6", listeningAddress: "::1", listeningPort: 0, netInterface: local[0], reuseAddress: false };
+    const active = await network.createUdpSocket(options);
+    try {
+        assert.ok(active.port > 0);
+        assert.equal(active.maxPayloadSize, 1232);
+        assert.ok(active.supports(ChannelType.UDP, group));
+        assert.equal(active.supports(ChannelType.UDP, "127.0.0.1"), false);
+        const sub = active.onData(() => assert.fail("unexpected input"));
+        await sub.close();
+        for (const change of [{ reuseAddress: true }, { netInterface: undefined }, { listeningAddress: "::" },
+                              { type: "udp4" }, { listeningPort: active.port }])
+            await assert.rejects(network.createUdpSocket({ ...options, ...change }));
+    } finally {
+        await active.close();
+    }
+});

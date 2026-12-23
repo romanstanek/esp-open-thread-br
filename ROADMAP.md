@@ -895,6 +895,19 @@ mismatched fabric. Both virtual lights were awake. A separate UDP6
 loopback check verified the selected source port. Physical commissioning,
 discovery and sleepy-device control remain open.
 
+On December 23 the [direct controller group trial](docs/matter-controller.md#two-light-group-control)
+paired two virtual lights, including one on nested endpoint 2. Fresh
+controller processes enrolled the lights, switched both on and then
+switched both off. Each command generated one encrypted multicast
+datagram and one change per light. A removed member, a changed or
+missing enrollment record and a repeated target state all prevented
+transmission. The lwIP replay dropped a disabled grant and a duplicate,
+then delivered only the accepted payload to the virtual listeners.
+The wired adapter passed IPv6 loopback binding and exclusive port
+checks. These tests used no physical group transmissions. Real
+enrollment, listener registration, delivery to a sleepy child and
+nonmember isolation still need independent bench evidence.
+
 In a separate virtual long-idle trial, shutting down the controller
 initially left a subscription on the light. It suppressed Check-In on
 the next wake. The controller now waits for registration, requests

@@ -289,6 +289,10 @@ separately. Omit credentials and setup codes. Finish with
 
 ### Encrypted Matter group commands
 
+For the direct controller, follow the [two-light group procedure](matter-controller.md#two-light-group-control).
+It derives the group address during enrollment. Group commands require a
+separate multicast grant in addition to the two unicast return paths.
+
 The final `tools/test-matter.sh` case commissions two virtual lights.
 The [controller](../tests/matter/group.mjs) provisions a fresh group key
 set and mapping, adds each endpoint through the Groups cluster, and grants

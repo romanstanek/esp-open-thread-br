@@ -10,8 +10,9 @@ controller checks the exact endpoint for a Boolean OnOff value after
 commissioning and subscription. A wrong number can therefore leave a
 fabric installed even when the pair command fails. Check the device and
 saved fabric before retrying. The controller pairs over IP.
-It does not provision Thread credentials, scan with BLE, discover peers
-or issue group commands. Keep the active endurance network undisturbed.
+It does not provision Thread credentials, scan with BLE or discover peers.
+The optional [group trial](#two-light-group-control) changes device settings.
+Keep the active endurance network undisturbed.
 
 ## Prepare and verify
 
@@ -142,6 +143,66 @@ Inspect both devices and the saved state before taking further action.
 Restore the lights to their initial states. End with `lab service off`
 and check both live grant fields on each router. Retain the fabric for
 the planned recovery tests.
+
+## Two-light group control
+
+Use a dedicated test fabric with two commissioned lights that support
+Groups, Group Key Management and Access Control. This procedure changes
+both lights permanently until the test fabric or its group settings are
+removed. Record the initial state of both lights. Confirm they can be
+controlled separately, put both in the off state and keep the two-peer
+unicast grants current throughout the test. Allow no concurrent device
+or fabric changes. Never use a production fabric for this procedure.
+
+```sh
+tools/matter-bench.sh both enroll-group
+```
+
+Enrollment checks both peers for existing group records on this fabric
+before installing a fresh key set with ID 1, mapping group 0x1234 and
+adding the configured endpoint on each light. It preserves the existing
+access list and adds group Operate permission only for that endpoint's
+OnOff cluster. It checks the resulting records. The SDK stores controller
+keys in the private workspace. The `group-started.json` marker prevents a
+second enrollment attempt. A successful shutdown also produces
+`group-ready.json`. If enrollment fails, inspect both devices and the
+controller store before any repair. The writes are separate and a
+failure can leave partial membership. Keep both markers intact.
+
+Use the returned `group` IPv6 address in the
+[automatic multicast procedure](multicast.md#multicast-with-automatic-routing).
+Confirm the intended primary, both listener registrations and the
+specific wired source. Grant only that group on UDP 5540. Check the
+unicast grants again. Capture both links before issuing each command.
+
+```sh
+tools/matter-bench.sh both group-on
+tools/matter-bench.sh both group-off
+```
+
+Run the second command after independently confirming the first result.
+Each invocation reopens the fabric, establishes both unicast subscriptions
+and checks group membership, access and key metadata. Both lights must
+start opposite the target. The controller permits one encrypted group
+datagram on the configured interface with multicast hop limit 8. It
+requires one reported change per light within the observation window
+and checks that both subscriptions are still active. A timeout can
+follow successful actuation. Check both lights before deciding how to
+restore their states.
+
+Compare the output times, ordered as always-on then sleepy, with the
+independent capture. Verify one delivery per member, no change on a
+nonmember and no link-local multicast forwarding. Repeat after gateway
+replacement and explicit regrant on the same fabric. Restore the
+initial states and revoke temporary grants on both gateways. The
+controller does not remove membership or erase the saved fabric.
+
+`prepare` exercises these operations on virtual lights. In `transit`
+the encrypted command also traverses the host-built lwIP forwarding
+code with a simulated listener. The disabled grant and immediate
+duplicate must both drop. The harness hands off at the Thread queue.
+It cannot demonstrate physical listener registration, radio delivery,
+sleep behavior or an actual change of primary.
 
 ## Match commands to the wired path
 

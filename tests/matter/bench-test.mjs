@@ -24,11 +24,14 @@ Logger.level = LogLevel.ERROR;
 
 const immediate = process.argv[2] === "--recover-close";
 const lostClose = immediate || process.argv[2] === "--lost-close";
-const watchdog = setTimeout(() => process.exit(2), lostClose ? 210000 : process.argv[2] === "--commands" ? 120000 : 60000);
+const groupTransit = process.argv[2] === "--group-transit";
+const groups = groupTransit || process.argv[2] === "--groups";
+const commands = process.argv[2] === "--commands";
+const watchdog = setTimeout(() => process.exit(2), lostClose ? 210000 : commands || groups ? 120000 : 60000);
 const litTransit = process.argv[2] === "--lit-transit";
 const expiry = process.argv[2] === "--lit-expiry";
 const lit = lostClose || litTransit || expiry || process.argv[2] === "--lit";
-const nested = !lit && process.argv[2] !== "--commands";
+const nested = !lit && !commands;
 const cfg = { interface: "fake0", controller: "fd5a:33b4:1701:1::2", port: 5550,
     always_on: { address: "fd5a:33b4:1701:2::3", endpoint: nested ? 2 : 1 }, sleepy: { address: "fd5a:33b4:1701:2::4", endpoint: 1 } };
 const transit = expiry ? (await import("./bench-handoff.mjs")).litExpiry(cfg)
@@ -38,7 +41,7 @@ const env = Environment.default;
 const devices = {}, lights = {};
 writeFileSync(join(dir, "network.json"), JSON.stringify(cfg));
 let child;
-const commands = process.argv[2] === "--commands";
+let groupAddress, groupFrames = 0;
 const events = [];
 function observe(packet) {
     if (commands) events.push([Date.now(), packet.sourceAddress, packet.sourcePort, packet.destAddress,
@@ -84,9 +87,32 @@ async function command(role, action, expectFailure = false, pin) {
         assert.equal(packet.sourceAddress, cfg.controller);
         assert.equal(packet.sourcePort, cfg.port);
         const roles = role === "both" ? Object.keys(devices) : [role];
-        assert.ok(roles.some(key => cfg[key].address === packet.destAddress));
         assert.equal(packet.destPort, 5540);
         assert.ok(packet.payload.byteLength <= 1232);
+        if (groups && packet.destAddress.startsWith("ff")) {
+            assert.equal(packet.kind, "udp");
+            assert.equal(role, "both");
+            assert.ok(action === "group-on" || action === "group-off");
+            assert.equal(packet.destAddress, groupAddress);
+            assert.equal(++groupFrames, 1);
+            // Deliver only through the SDK's enrolled multicast listeners.
+            // Calling sim.router as well would deliver the datagram twice.
+            const members = roles.map(key => devices[key].env.get(Network))
+                .filter(net => net.shouldReceive(packet.destAddress));
+            assert.equal(members.length, 2);
+            if (groupTransit) {
+                const frame = [packet.sourceAddress, packet.sourcePort, groupAddress, 5540,
+                    Buffer.from(packet.payload).toString("hex")].join(" ");
+                const lines = execFileSync(fileURLToPath(new URL("../build-host/matter-group", import.meta.url)),
+                    [groupAddress, "--hops-8"], { encoding: "utf8", timeout: 5000,
+                        input: "OFF\n0 " + frame + "\nON\n3000 " + frame + "\n3001 " + frame + "\n" });
+                assert.equal(lines, "OFF\nDROP\nON\nPASS " + frame + "\nDROP\n");
+                packet.payload = Uint8Array.from(Buffer.from(lines.split("\n")[3].split(" ")[5], "hex"));
+            }
+            for (const net of members) net.router(packet);
+            return;
+        }
+        assert.ok(roles.some(key => cfg[key].address === packet.destAddress));
         if (packet.loseClose) {
             assert.ok(lose && ++missedClose === 1);
             return;
@@ -257,6 +283,88 @@ async function litRestart(dev) {
     console.log("PASS virtual LIT registration, CASE closure, Check-In and fresh-process control");
 }
 
+async function groupRestart() {
+    const roles = Object.keys(devices);
+    let fabric;
+    for (const role of roles) {
+        const result = await command(role, "pair");
+        fabric ??= result.fabric;
+        assert.equal(result.fabric, fabric);
+        assert.ok(result.subscribed && devices[role].lifecycle.isCommissioned);
+        assert.equal(result.on, false);
+        assert.equal(lights[role].state.onOff.onOff, false);
+    }
+    const changes = roles.map(role => {
+        const values = [];
+        lights[role].events.onOff.onOff$Changed.on(value => {
+            assert.equal(groupFrames, 1, "light changed without a group datagram");
+            values.push(value);
+        });
+        return values;
+    });
+    async function refuse(action) {
+        const before = roles.map(role => lights[role].state.onOff.onOff);
+        groupFrames = 0;
+        for (const values of changes) values.length = 0;
+        await command("both", action, true);
+        assert.equal(groupFrames, 0);
+        assert.deepEqual(roles.map(role => lights[role].state.onOff.onOff), before);
+        assert.deepEqual(changes, [[], []]);
+    }
+    await refuse("group-on");
+    for (const action of ["enroll-group", "group-on", "group-off"]) {
+        const before = action === "group-off", on = action === "group-on";
+        groupFrames = 0;
+        for (const values of changes) values.length = 0;
+        for (const role of roles) assert.equal(lights[role].state.onOff.onOff, before);
+        const result = await command("both", action);
+        assert.equal(result.role, "both");
+        assert.equal(result.action, action);
+        assert.equal(result.fabric, fabric);
+        assert.equal(result.subscribed, true);
+        if (action === "enroll-group") {
+            assert.match(result.group, /^ff35:40:/);
+            groupAddress = result.group;
+        }
+        assert.equal(result.group, groupAddress);
+        assert.deepEqual(result.states, roles.map(role => ({ role, before, on })));
+        assert.equal(groupFrames, action === "enroll-group" ? 0 : 1);
+        for (const [i, role] of roles.entries()) {
+            assert.equal(lights[role].state.onOff.onOff, on);
+            assert.deepEqual(changes[i], before === on ? [] : [on]);
+        }
+        if (action === "enroll-group") {
+            await refuse(action);
+            const path = join(dir, "group-ready.json");
+            const receipt = JSON.parse(readFileSync(path, "utf8"));
+            assert.equal(receipt.address, groupAddress);
+            rmSync(path);
+            await refuse("group-on");
+            await refuse("enroll-group"); // The started marker alone blocks retries.
+            const address = groupAddress.replace(/:1234$/, ":1235");
+            assert.notEqual(address, groupAddress);
+            writeFileSync(path, JSON.stringify({ ...receipt, address }));
+            await refuse("group-on");
+            writeFileSync(path, JSON.stringify(receipt));
+        } else await refuse(action); // Already at target, no second multicast.
+    }
+    // Remove the remote membership locally, leaving the controller receipt
+    // and the other endpoint intact. A stale receipt cannot authorize a send.
+    const { FabricManager } = await import("@matter/main/protocol");
+    const { groupId } = await import("./bench-groups.mjs");
+    const dev = devices.sleepy;
+    const [memberFabric] = dev.env.get(FabricManager);
+    const removed = await dev.act(a => a.get(dev.behaviors.supported.groupKeyManagement)
+        .removeEndpoint(memberFabric, lights.sleepy.number, groupId));
+    assert.equal(removed, true);
+    assert.equal(dev.stateOf("groupKeyManagement").groupTable.length, 0);
+    assert.equal(devices.always_on.stateOf("groupKeyManagement").groupTable.length, 1);
+    await refuse("group-on");
+    console.log("PASS fresh-process group enrollment, duplicate rejection and multicast On/Off on both lights");
+    console.log("PASS missing or changed receipt, already-at-target and removed member blocked before multicast");
+    if (groupTransit) console.log("PASS encrypted group commands through lwIP, disabled grant and duplicate rejected");
+}
+
 async function run() {
     for (const [i, role] of ["always_on", "sleepy"].entries()) {
         const local = new Environment(role);
@@ -296,6 +404,7 @@ async function run() {
         }
     }
     if (lit) return litRestart(devices.sleepy);
+    if (groups) return groupRestart();
     if (commands) {
         const rows = [];
         for (const action of ["pair", "on", "off", "on", "off"]) {
