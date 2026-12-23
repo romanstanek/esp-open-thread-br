@@ -919,7 +919,10 @@ use `lab srp on`, then `lab srp mdns on`. Manual discovery leaves the
 routing manager disabled. Automatic discovery uses the running manager.
 In an automatic two-server trial, `lab srp mdns require` opts into
 [withdrawing SRP on mDNS failure](docs/srp.md#service-discovery-across-a-router-outage).
-A failed socket can then remove local registrations. For planned
+A failed socket can then remove local registrations. On the surviving
+router, `lab srp mdns follow` additionally permits a fresh start after
+a [direct change of Thread prefix](docs/srp.md#follow-a-replacement-thread-prefix).
+The setting expires on link loss or reboot. For planned
 maintenance, `lab srp off` withdraws the server and stops publishing.
 Stopping only mDNS leaves the Thread server available.
 The experimental responder [combines local and LAN instance names](docs/srp.md#browsing-when-registrations-are-split-across-routers)

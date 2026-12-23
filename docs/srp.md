@@ -864,10 +864,55 @@ loss of the local binding. Packet loss downstream, a filtered multicast
 group or a silent Ethernet peer can leave the socket open. No standby
 health check or automatic synchronization of server databases occurs.
 
+### Follow a replacement Thread prefix
+
+Use this experiment on an isolated automatic router with the mDNS
+profile. A cable cut on **another** router can change the survivor's
+favored Thread /64 while its own Ethernet link stays up. Once the
+survivor has installed routes, run these commands there.
+
+```text
+lab srp on
+lab srp mdns follow
+lab srp status
+```
+
+Wait for `state=running owned=1`, `socket=1`, `mdns_required=1` and
+`mdns_follow=1 pending=0`. The socket opens asynchronously. Follow
+includes the failure behavior of `require`. The additional permission
+exists only in RAM and only for the current automatic session.
+
+When one installed OMR /64 directly replaces another on the same
+Ethernet /64, the worker checks that the previous socket was usable.
+It withdraws the lab server and publisher. During `mdns_follow=1 pending=1`
+both are off. The worker observes the new routes for at least three
+seconds, checks the manager's live prefixes again and attempts one
+fresh start. On success follow stays armed for later independent
+changes. Clients must register again. No old registration database,
+Matter grants, reverse forwarding or multicast permissions are restored.
+
+A route gap, local cable loss, partition change, socket failure or
+second change during the wait cancels follow. The worker also cancels
+if it observes another controller managing the service, a missing
+neighbor or more than one second between pending checks. A failed
+restart gets no automatic retry. The follow line disappears when
+disarmed. `lab srp off` cancels pending work and stops lab discovery.
+`lab srp mdns off` cancels follow and stops publishing, leaving an
+already running Thread server alone. Choosing a different startup mode
+or issuing `lab srp on` also clears follow.
+
+For the hardware trial, record status on both routers and the peer
+before the fault and during recovery. Keep the LAN tap and the warm
+browser running. Verify a fresh browse resolves the preferred NEW
+address and test delivery independently. Repeat with `require` as the
+control and verify that it stays withdrawn after replacement. Repeat
+with the survivor's own cable disconnected during the wait and confirm
+that reconnecting alone does not enable discovery.
+
 ### Nexus measurements
 
 Run `tools/test-return-path.sh` in the pinned SDK shell. It builds
-`openbr-srp-handoff` and runs seeds 1–100 in each of nine independent
+`openbr-srp-handoff` and runs seeds 1–100 in each of ten independent
 scenarios. See `build-ot-return/srp-*` for the per-seed logs.
 The client is the stable Thread leader. Two routers advertise distinct
 unicast server addresses. A fourth simulated node uses native mDNS
@@ -1012,6 +1057,17 @@ the renumbering case. Save the time of each `lab srp on` and
 `lab srp mdns require` command. Measure recovery from those events
 separately from the outage that began at cable loss. Verify the actual
 preferred peer address against the [paired route trial](renumbering.md).
+
+The separate `cable-rapid` scenario models follow by restarting the
+survivor three seconds after the first changed route sample, 3.1 s
+after the cut. In each of the same two builds, all 100 seeds switched
+the warm observer directly from OLD to NEW. OLD remained visible for
+another 1.968–13.908 s after restart (median 6.913 s). No callback
+reported both addresses and no 100 ms observation lacked a complete
+set. A fresh observer started after convergence resolved in 0.9–1.0 s.
+Thread UDP and final withdrawal passed. This models the restart time.
+Separate worker tests exercise the actual decision, socket checks and
+cancellation. Neither test measures physical LAN availability.
 
 ### Independent grants and delayed power loss
 

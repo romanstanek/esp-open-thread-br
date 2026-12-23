@@ -1728,7 +1728,7 @@ the shared-prefix trials kept discovery available. In the 200 prefix
 changes both servers withdrew within 200 ms. The warm browser retained
 stale records for about 172 seconds. Explicitly starting discovery on
 the survivor restored the service with the new address in 1.2–14.0 s.
-Automatic recovery across renumbering remains open. The physical test
+The `require` mode needs manual restart. The physical test
 must distinguish a cached result from a fresh publication.
 
 The pinned lwIP host test reproduced an old AAAA reaching a replacement
@@ -1744,6 +1744,35 @@ by flat Thread traffic counters. These images have not been flashed.
 | Waveshare S3 | `7cbd48b469402023` | 1,112,048 |
 | MP10 | `473ea73a6a142964` | 1,117,360 |
 | P4 | `b04c96ef22303c82` | 1,309,648 |
+
+### Opt-in discovery recovery on the survivor
+
+The [follow experiment](docs/srp.md#follow-a-replacement-thread-prefix)
+at `33db5dc` makes one fresh start attempt after a direct OMR change
+and three seconds of stable observations. It requires a healthy previous
+socket and the same Ethernet link, /64 and routing session. Worker tests
+covered explicit cancellation, a second change, takeover by another
+controller, loss of the neighbor, local disconnect and a failed restart.
+The existing `on` and `require` modes still stay off after renumbering.
+
+In 200 Nexus runs modeling this restart at 3.1 s after the cut, the
+warm browser kept OLD for another 1.968–13.908 s before switching to
+NEW. Fresh resolution after convergence, Thread UDP and withdrawal
+passed. These timings model the restart decision separately from the
+firmware worker. Hardware timing and application recovery remain open.
+
+All four incremental Backbone TMF builds include the follow command and
+status line. Image checks, synthetic cold starts and split discovery
+replay passed. The physical fleet still runs `5c76c9d`. At 8 h 45 min
+all 4,200 wired probes and 2,099 of 2,100 mesh probes had returned.
+The round 981 timeout still disqualifies the run.
+
+| Board | ELF SHA-256 prefix | Application bytes |
+| --- | --- | ---: |
+| S3 | `f8385bf6c694ec54` | 1,113,056 |
+| Waveshare S3 | `1d1c00444c272e07` | 1,113,072 |
+| MP10 | `35ea06fb3458ebe2` | 1,118,400 |
+| P4 | `cee65615c1e9d645` | 1,310,944 |
 
 ## Evidence for every milestone
 
