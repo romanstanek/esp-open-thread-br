@@ -152,6 +152,58 @@ static void gated_watch(void)
     assert(restarts == 1);
 }
 
+static void supervisor_at(uint64_t ms, uint64_t expected_due)
+{
+    clock_us = (int64_t)ms * 1000;
+    lab_usb_supervisor_step(LAB_USB_RUNNING);
+    assert(!restarts && s_stats.restart_due_uptime_ms == expected_due);
+}
+
+static void mixed_watch(const char *scenario)
+{
+    const uint64_t start = 1800000, grace = 900000;
+    bool initial = !strcmp(scenario, "mixed-initial");
+    bool fault_first = !strcmp(scenario, "mixed-fault");
+    bool cancel = !strcmp(scenario, "mixed-cancel");
+    assert(usb_rcp_start() == ESP_OK && usb_rcp_wait_ready() == ESP_OK);
+#ifdef LAB_OTA
+    validated = true;
+#endif
+    // Only a missed sample after a healthy one uses the last healthy time.
+    if (!initial) supervisor_at(start - 1000, 0);
+    const uint64_t due = start + grace - (initial || fault_first ? 0 : 1000);
+    if (fault_first) disconnect();
+    busy = !fault_first;
+    supervisor_at(start, due);
+    if (!fault_first) disconnect();
+    supervisor_at(due - 3000, due);
+
+    // Successful reopen still needs a healthy supervisor sample. A busy
+    // owner cannot cancel or extend the existing deadline.
+    busy = false;
+    lab_usb_owner(&instance);
+    seen = true;
+    lab_usb_owner(&instance);
+    assert(lab_usb_available() && usb_confirmations == 1);
+    busy = true;
+    supervisor_at(due - 2, due);
+    if (cancel) {
+        busy = false;
+        supervisor_at(due - 1, 0);
+        supervisor_at(due, 0);
+        disconnect();
+        supervisor_at(due + 1000, due + 1000 + grace);
+        return;
+    }
+    supervisor_at(due - 1, due);
+    clock_us = (int64_t)due * 1000;
+    if (!setjmp(rebooted)) {
+        lab_usb_supervisor_step(LAB_USB_RUNNING);
+        assert(false);
+    }
+    assert(restarts == 1 && s_stats.restart_due_uptime_ms == due);
+}
+
 static void radio_init(void)
 {
     assert(usb_rcp_start() == ESP_OK && usb_rcp_wait_ready() == ESP_OK);
@@ -289,6 +341,7 @@ int main(int argc, char **argv)
         if (!strcmp(argv[1], "delayed") || !strcmp(argv[1], "halted"))
             initial_watch(!strcmp(argv[1], "halted"));
         else if (!strcmp(argv[1], "gate")) gated_watch();
+        else if (!strncmp(argv[1], "mixed-", 6)) mixed_watch(argv[1]);
         else if (!strcmp(argv[1], "radio")) radio_fault();
         else if (!strcmp(argv[1], "silent") || !strcmp(argv[1], "query") || !strcmp(argv[1], "unplug"))
             radio_negative(argv[1]);

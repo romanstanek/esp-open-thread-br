@@ -103,6 +103,10 @@ park the owner. The supervisor restarts the host after 900 seconds of
 persistent failure or unavailable samples. A busy lock counts as an
 unavailable sample. An unknown first sample starts a fresh grace period
 so time spent waiting for the USB device cannot cause an immediate reset.
+After a healthy sample, a missed lock counts from the last healthy
+sample. A known fault observed first counts from its detection time.
+Switching between those two conditions preserves the original deadline.
+Only a healthy sample cancels the running countdown.
 No Thread attachment is needed for healthy idle
 operation. A power query cannot establish successful radio traffic.
 

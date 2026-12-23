@@ -108,10 +108,11 @@ static inline void lab_usb_supervisor_step(enum lab_usb_stage stage)
         if (!stats.halted) return;
     }
     usb_rcp_health_t health = lab_usb_health(stage == LAB_USB_RUNNING);
-    // The transport otherwise counts an initial unknown sample from boot.
-    // A long wait for CDC or OTA validation must not consume this grace.
-    static bool sampled;
-    if (!sampled && health == USB_RCP_HEALTH_UNKNOWN) health = USB_RCP_UNHEALTHY;
-    sampled = true;
-    usb_rcp_supervise(health);
+    // The transport times UNKNOWN from the last healthy sample and
+    // UNHEALTHY from the first known fault. Keep the original clock until
+    // a healthy sample cancels it. At startup use a fresh fault interval
+    // so the wait for CDC or OTA validation never consumes the grace.
+    static usb_rcp_health_t interval = USB_RCP_UNHEALTHY;
+    if (health == USB_RCP_HEALTHY || interval == USB_RCP_HEALTHY) interval = health;
+    usb_rcp_supervise(interval);
 }

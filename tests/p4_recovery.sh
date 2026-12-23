@@ -27,13 +27,15 @@ usb ready=1 fault=0 halted=0 disconnects=1 errors=0 overflows=0 tx_failures=0 at
 usb ready=0 fault=1 halted=1 disconnects=2 errors=0 overflows=0 tx_failures=0 attempts=8 reopens=1 restore_requests=1
 STATUS
 echo "PASS  P4 USB disconnect, stale RX purge, reopen, restoration request and retry exhaustion"
-for scenario in delayed halted gate unsampled blocked fault cancel radio silent query unplug; do
+mixed=(mixed-busy mixed-fault mixed-initial mixed-cancel)
+for scenario in delayed halted gate unsampled blocked fault cancel radio silent query unplug "${mixed[@]}"; do
     "$tmp/recovery" "$scenario"
 done
 echo "PASS  P4 USB simulated watchdog grace, blocked owner, health recovery and observation mode"
 build_recovery -DLAB_OTA=1
-for scenario in delayed halted gate; do
+for scenario in delayed halted gate "${mixed[@]}"; do
     "$tmp/recovery" "$scenario"
 done
 echo "PASS  P4 USB initial CDC wait, retryable setup loss and supervised host halt"
 echo "PASS  P4 USB supervisor withheld until validation and granted a fresh restart interval"
+echo "PASS  P4 USB mixed fault and busy samples keep the first deadline until healthy"
