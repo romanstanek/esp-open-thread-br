@@ -54,6 +54,8 @@ python3 tests/soak_report.py
 python3 tests/watch_soak.py
 python3 tests/matter_ports.py
 python3 tests/matter_handoff.py
+bash tests/matter_transit.sh
+python3 tests/matter_prefix.py
 python3 tests/sleepy_child.py
 python3 tests/restore_trial.py
 python3 tests/usb_trial.py

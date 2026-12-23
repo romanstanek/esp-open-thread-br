@@ -1811,7 +1811,15 @@ using the actual IPC datagrams with synthetic Ethernet paths. Interrupting
 each of the eleven promotion renames left the workspace blocked and the
 original files recoverable in the test fixture.
 
-This evidence covers controller behavior. The hardware trial still needs
+The [host forwarding test](docs/matter-controller.md#firmware-handoff-replay)
+then routed the virtual exchanges through two lwIP processes. With A
+disconnected, B rejected the old addresses and blocked the new ones
+until an explicit grant. Both lights then accepted fresh commands through
+B. A separate 264-datagram policy test included a return to the original
+prefix in the same session. The old grant request stayed invalid even
+though both addresses matched again.
+
+The hardware trial still needs
 two physical lights, observed state changes, an independent capture
 and verified routes through the surviving border router.
 

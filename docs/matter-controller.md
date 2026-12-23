@@ -506,7 +506,26 @@ instances of the firmware forwarding and policy code. It uses the
 temporary controller store and virtual lights. No board or persistent
 bench store is accessed.
 
-The harness sends controller traffic through A and replies through B.
+The `--renumber-transit` case begins with requests through A and replies
+through B. It disables A's Ethernet link and replaces B's Thread prefix
+while B is still up. B must reject both addresses of each light until
+a new grant, then accept only the new pair. The test uses copies of
+earlier datagrams as isolated forwarding probes. Those probes never
+reach the devices or enter the capture comparison. The controller
+then verifies both devices and runs the retained controls through B
+in both directions. The harness chooses the gateway explicitly.
+It does not test host route selection or a real Thread election.
+
+For a shorter policy test without Node.js, run `bash tests/matter_transit.sh`
+and `python3 tests/matter_prefix.py` under the same SDK. This exercises
+both directions, a third ungranted peer, a change of controller port,
+reconnect, the exclusive five-minute deadline and 1,280-byte packets.
+A second run switches back to the original prefix without link loss.
+It submits the initial grant request again while the session and
+addresses match but the discovery epoch is stale. The firmware must
+reject that request, then accept an explicit current grant.
+
+The separate subscription test sends controller traffic through A and replies through B.
 Once both subscriptions are active, it changes both virtual lights,
 records the first inbound datagram from each at a simulated tap and
 withholds them from the controller. It then takes B's Ethernet link

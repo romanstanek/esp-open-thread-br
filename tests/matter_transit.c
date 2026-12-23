@@ -149,6 +149,7 @@ int main(int argc, char **argv)
         if (!pin.accepted) return 1;
     } else if (reports) lab_service_arm_reports(lab_generation());
     else lab_service_arm(lab_generation(), SERVICE_UDP, port);
+    const struct lab_matter original = pin;
     char line[2700];
     while (fgets(line, sizeof(line), stdin)) {
         if (!strchr(line, '\n') && !feof(stdin)) {
@@ -183,6 +184,19 @@ int main(int argc, char **argv)
                 lab_discovery_epoch() != epoch + 1 || lab_matter_enabled(clock_ms)) return 1;
             pin.discovery = lab_discovery_epoch();
             puts("RENUMBER");
+        } else if (dual && !strcmp(line, "RETURN\n")) {
+            // A queued two-peer request now has the right addresses and
+            // routing session again. Only the discovery epoch is stale.
+            if (!netif_is_link_up(&eth) || pin.peer[7] != 3 || pin.session != original.session) return 2;
+            unsigned epoch = lab_discovery_epoch();
+            pin = original;
+            lab_auto_routes(pin.session, ethernet_host, pin.peer);
+            if (!lab_auto_ready() || lab_generation() != pin.session ||
+                lab_discovery_epoch() != epoch + 1 || lab_matter_enabled(clock_ms)) return 1;
+            lab_matter_control(&pin);
+            if (pin.accepted || lab_matter_enabled(clock_ms)) return 1;
+            pin.discovery = lab_discovery_epoch();
+            puts("RETURN");
         } else if (dual && !strncmp(line, "GRANT ", 6)) {
             // Host harness only. Keep both the routing session and policy clock.
             unsigned now, client = pin.client_port;

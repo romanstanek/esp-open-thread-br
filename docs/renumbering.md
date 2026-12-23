@@ -235,6 +235,13 @@ Loss of a host route alone cannot prove the gateway rejects old traffic.
 Keep missing samples, ambiguous paths and incomplete deprecation windows
 inconclusive.
 
+For a separate application trial, [move two already commissioned lights](matter-controller.md#move-both-commissioned-lights-to-a-new-thread-prefix)
+after recording the original pairing and control evidence. Preserve the
+old controller binding until both preferred addresses have changed.
+Keep those command captures separate from the route trial. Successful
+Matter control does not establish OLD route expiry, and successful
+echoes do not establish retained Matter subscriptions.
+
 ## Silent power loss of the OLD publisher
 
 Repeat the paired capture in a fresh directory with an independent Thread
