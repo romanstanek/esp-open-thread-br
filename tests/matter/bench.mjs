@@ -7,6 +7,7 @@ import { IcdManagementClient } from "@matter/main/behaviors/icd-management";
 import { IcdManagement } from "@matter/main/clusters/icd-management";
 import { FabricAuthority, PeerSet, SessionManager } from "@matter/main/protocol";
 import { Network, ipv6ToBytes } from "@matter/general";
+import { validateRenumber } from "./bench-config.mjs";
 
 const ids = { always_on: NodeId(11n), sleepy: NodeId(12n) };
 const normalized = ip => new URL("http://[" + ip + "]/").hostname;
@@ -272,6 +273,53 @@ function requirePeerBinding(node, peer, config, role, fabric) {
     requireState(address?.type === "udp" && address.port === 5540 &&
         typeof address.ip === "string" && isIPv6(address.ip) && !address.ip.includes("%") &&
         normalized(address.ip) === normalized(config[role].address));
+}
+
+// Run only on the disposable trial controller. The SDK persists changes
+// to observable peer descriptors, even when a later subscription fails.
+export async function renumber(node, previous, cfg, identity, transport) {
+    validateRenumber(previous, cfg);
+    requireState(transport === "ipc" || transport === "node-udp6");
+    const { fabric, fingerprint } = identity;
+    const network = node.env.get(Network);
+    const peers = node.env.get(PeerSet);
+    const roles = Object.keys(ids);
+    requireState(network instanceof BenchNetwork && network.listening &&
+        network.config === cfg && network.targets.size === roles.length &&
+        node.peers.commissioned.length === roles.length);
+    // Check both old records synchronously before replacing either. Never
+    // construct a new client or let the first connection seed the second.
+    const entries = roles.map(role => {
+        const address = { fabricIndex: fabric.fabricIndex, nodeId: ids[role] };
+        const peer = node.peers.get(address), record = peers.get(address);
+        requireState(peer?.lifecycle.isCommissioned && peer.lifecycle.shouldBeOffline &&
+            !peer.lifecycle.isOnline && record?.sessions.size === 0 &&
+            network.targets.has(normalized(cfg[role].address)));
+        requirePeerBinding(node, peer, previous, role, fabric);
+        return { role, peer, record };
+    });
+    for (const { role, record } of entries)
+        record.descriptor.operationalAddress = { type: "udp", ip: cfg[role].address, port: 5540 };
+
+    for (const { role, peer } of entries)
+        requireState((await connect(node, cfg, role, "status", undefined, identity)).peer === peer);
+    for (const { peer } of entries) requireState(await peer.act(a => a.network.subscriptionActive));
+    // A persisted descriptor is only a hint. Require a live, authenticated
+    // channel to each replacement address after both subscriptions succeed.
+    for (const { role, peer, record } of entries) {
+        requirePeerBinding(node, peer, cfg, role, fabric);
+        requireState(peers.get(peer.peerAddress) === record && record.hasSession);
+        const session = record.newestSession();
+        const remote = session?.channel.networkAddress;
+        requireState(session?.isSecure && session.isPase === false && session.peerIs(peer.peerAddress) &&
+            session.channel.transportChannel.type === "udp" && remote?.port === 5540 &&
+            typeof remote.ip === "string" && !remote.ip.includes("%") && isIPv6(remote.ip) &&
+            normalized(remote.ip) === normalized(cfg[role].address));
+    }
+    requireState(network.listening);
+    network.checkPublication();
+    return { role: "both", action: "renumber", transport, fabric: fingerprint.slice(0, 16),
+        binding: captureBinding(cfg), subscribed: true };
 }
 
 async function connect(node, config, role, action, passcode, { fabric }) {
