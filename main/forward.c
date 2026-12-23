@@ -709,7 +709,8 @@ int lwip_hook_ip6_input(struct pbuf *p, struct netif *in)
 {
     uint8_t header[48];
     unsigned n = pbuf_copy_partial(p, header, sizeof(header), 0);
-    if (n < 40) goto drop;
+    // Match lwIP ingress before recording state or cloning a chain for election.
+    if (p->len < 40 || n < 40) goto drop;
     if (local_destination(in, header + 24)) {
         if (peer_output && in == mesh && n == sizeof(header)) {
             uint64_t bit = trace_bit(header, p->tot_len, false);

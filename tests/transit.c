@@ -757,6 +757,18 @@ static void test_service(void)
     lab_service_arm(lab_generation(), SERVICE_UDP, 5683);
     assert(lab_service_enabled(NULL, NULL) && !lab_reverse_enabled());
     inject_service(&ot, SERVICE_UDP, 5683, 49152, 64, NULL);
+    // Replay a valid datagram under a fresh grant but split its IPv6
+    // header. lwIP drops it, so it must not open the return path.
+    inject_service(&eth, SERVICE_UDP, 49152, 5683, 64, &ot);
+    lab_service_arm(lab_generation(), SERVICE_UDP, 5683);
+    struct pbuf *split = pbuf_alloc(PBUF_LINK, 39, PBUF_RAM);
+    struct pbuf *tail = pbuf_alloc(PBUF_RAW, service_len - 39, PBUF_RAM);
+    assert(split && tail);
+    pbuf_cat(split, tail);
+    assert(pbuf_take(split, service_wire, service_len) == ERR_OK);
+    sent = NULL;
+    assert(ip6_input(split, &eth) == ERR_OK && !sent);
+    inject_service(&ot, SERVICE_UDP, 5683, 49152, 64, NULL);
     inject_service(&eth, SERVICE_UDP, 49152, 5683, 64, &ot);
     inject_service(&ot, SERVICE_UDP, 5683, 49152, 63, &eth);
     inject_service(&ot, SERVICE_UDP, 5683, 49153, 63, NULL);
@@ -1142,7 +1154,7 @@ static void inject_seq(struct netif *in, unsigned ttl, uint16_t seq,
     assert(ip6_input(p, in) == ERR_OK);
 }
 
-static void inject_chained_mtu(unsigned len, uint16_t seq)
+static void inject_chained_mtu(unsigned len, uint16_t seq, unsigned first)
 {
     ip6_addr_t src, dst;
     assert(ip6addr_aton(host_text, &src) && ip6addr_aton(peer_text, &dst));
@@ -1155,8 +1167,8 @@ static void inject_chained_mtu(unsigned len, uint16_t seq)
     struct pbuf body = { .payload = packet + 40, .len = len - 40, .tot_len = len - 40 };
     uint16_t checksum = ip6_chksum_pseudo(&body, 58, len - 40, &src, &dst);
     memcpy(packet + 42, &checksum, 2);
-    struct pbuf *p = pbuf_alloc(PBUF_LINK, 43, PBUF_RAM);
-    struct pbuf *tail = pbuf_alloc(PBUF_RAW, len - 43, PBUF_RAM);
+    struct pbuf *p = pbuf_alloc(PBUF_LINK, first, PBUF_RAM);
+    struct pbuf *tail = pbuf_alloc(PBUF_RAW, len - first, PBUF_RAM);
     assert(p && tail);
     pbuf_cat(p, tail);
     assert(pbuf_take(p, packet, len) == ERR_OK);
@@ -1379,11 +1391,15 @@ static void test_promotion_fifo(void)
     lab_finish_hold(lab_hold_token(), true);
     assert(!fifo_count && lab_hold_stats().cancelled == prior_cancelled + 2);
 
-    // 6. Chained 1280-byte MTU requests fill the FIFO intact; 1281-byte drops without taking a slot.
+    // 6. lwIP requires the entire IPv6 header in the first pbuf. The
+    // election clone must not turn an otherwise rejected chain into a ping.
     reset_fifo_log();
+    inject_chained_mtu(1280, 59, 39);
+    assert(!fifo_count);
     lab_hold_transit();
-    inject_chained_mtu(1281, 60);
-    for (uint16_t s = 61; s <= 65; s++) inject_chained_mtu(1280, s);
+    inject_chained_mtu(1280, 59, 39);
+    inject_chained_mtu(1281, 60, 43);
+    for (uint16_t s = 61; s <= 65; s++) inject_chained_mtu(1280, s, s == 61 ? 40 : 43);
     assert(fifo_count == 0);
     lab_finish_hold(lab_hold_token(), true);
     assert(fifo_count == 4);
