@@ -2,6 +2,7 @@
 // independent partition leader. No synthetic Network Data or RAs.
 #include <openthread/border_routing.h>
 #include <openthread/netdata.h>
+#include <openthread/trel.h>
 #include <openthread/thread_ftd.h>
 #include "platform/nexus_core.hpp"
 #include "platform/nexus_node.hpp"
@@ -13,7 +14,7 @@ static Ip6::Prefix original, replacement;
 
 struct Trace {
     uint32_t retiring, survivor;
-    bool silent = false;
+    bool silent = false, healthy = false;
     unsigned lastDeadline = 0;
     bool initialA = false, initialB = false, stopped = false;
     unsigned start = 0, withdrawn = 0, deprecated = 0, advertised = 0, expired = 0;
@@ -39,6 +40,9 @@ static void Observe(const InfraIfPacketInfo &info, std::vector<uint8_t> &bytes, 
         Ip6::Prefix prefix;
         rio.GetPrefix(prefix);
         const uint32_t lifetime = rio.GetRouteLifetime();
+        if (t.healthy && t.start) {
+            VerifyOrQuit(prefix != replacement && (prefix != original || lifetime > 300));
+        }
         if (!t.stopped) {
             if (retiring && prefix == original) t.lastDeadline = now + lifetime * 1000;
             if (prefix == original && lifetime > 300) (retiring ? t.initialA : t.initialB) = true;
@@ -142,11 +146,24 @@ static void Reply(void *context, otMessage *, const otMessageInfo *info, const o
 
 int main(int argc, char **argv)
 {
-    const bool cut = argc == 2 && !strcmp(argv[1], "--power-cut");
-    VerifyOrQuit(argc == 1 || cut);
+    bool radioOnly = argc >= 2 && !strcmp(argv[1], "--radio-only");
+    if (radioOnly) { --argc; ++argv; }
+    auto mode = [&](const char *name) { return argc == 2 && !strcmp(argv[1], name); };
+    const bool asymmetric = mode("--one-way");
+    const bool stagger = mode("--stagger") || mode("--stagger-live");
+    const bool five = asymmetric || stagger || mode("--five") || mode("--five-live");
+    const bool healthy = asymmetric || mode("--healthy") || mode("--five-live") || mode("--stagger-live");
+    const bool fromLeader = five || healthy || mode("--both") || mode("--leader");
+    const bool fromB = five || healthy || mode("--both") || mode("--survivor");
+    const bool probing = fromLeader || fromB;
+    const bool cut = !healthy && (probing || mode("--power-cut"));
+    VerifyOrQuit((argc == 1 || cut || healthy) && (!asymmetric || radioOnly));
     Core sim;
     Node &leader = sim.CreateNode(), &a = sim.CreateNode(), &b = sim.CreateNode(), &child = sim.CreateNode();
     sim.AdvanceTime(0);
+    if (radioOnly) {
+        for (Node *node : {&leader, &a, &b, &child}) otTrelSetEnabled(&node->GetInstance(), false);
+    }
     AllowLinkBetween(leader, a);
     AllowLinkBetween(leader, b);
     AllowLinkBetween(a, b);
@@ -174,37 +191,134 @@ int main(int argc, char **argv)
     sim.AdvanceTime(60000);
     VerifyOrQuit(trace.initialA && Address(child, original) == Preferred);
     Start(b, replacement, OT_ROUTE_PREFERENCE_LOW);
-    sim.AdvanceTime(60000);
+    sim.AdvanceTime(30000);
+
+    // Match the proposed CLI trial. The senders need no indication of the fault.
+    struct Echoes {
+        uint16_t base;
+        Ip6::Address target;
+        unsigned mask = 0, sent = 0;
+
+        void Send(Node &node, unsigned ms, unsigned phase)
+        {
+            VerifyOrQuit(ms == phase + sent * 5000);
+            node.SendEchoRequest(target, base + sent, 8, 64);
+            ++sent;
+        }
+    };
+    const auto target = a.Get<Mle::Mle>().GetMeshLocalRloc();
+    Echoes left{100, target}, right{200, target};
+    auto record = [](void *context, otMessage *, const otMessageInfo *info, const otIcmp6Header *header) {
+        const auto &icmp = *AsCoreTypePtr(header);
+        if (icmp.GetType() != Ip6::Icmp6Header::kTypeEchoReply) return;
+        auto &seen = *static_cast<Echoes *>(context);
+        unsigned index = icmp.GetId() - seen.base;
+        VerifyOrQuit(index < 11 && !(seen.mask & (1u << index)) && AsCoreType(&info->mPeerAddr) == seen.target);
+        seen.mask |= 1u << index;
+    };
+    Ip6::Icmp::Handler first(record, &left), second(record, &right);
+    if (fromLeader) SuccessOrQuit(leader.Get<Ip6::Icmp>().RegisterHandler(first));
+    if (fromB) SuccessOrQuit(b.Get<Ip6::Icmp>().RegisterHandler(second));
+    auto tick = [&](unsigned ms) {
+        if (!probing || ms >= (five ? 55000u : 50000u)) return;
+        if (fromLeader && ms % 5000 == 1000) left.Send(leader, ms, 1000);
+        if (fromB && ms % 5000 == (stagger ? 3500u : 1000u)) right.Send(b, ms, stagger ? 3500 : 1000);
+    };
+    for (unsigned ms = 0; ms < 30000; ms += 100) {
+        tick(ms);
+        sim.AdvanceTime(100);
+    }
+    VerifyOrQuit(left.mask == (fromLeader ? 63u : 0u) && right.mask == (fromB ? 63u : 0u));
     VerifyOrQuit(trace.initialB && Favored(a, original) && Favored(b, original));
     VerifyOrQuit(Published(leader, original, aRloc) && !Published(leader, replacement, bRloc));
     Probes probes;
     probes.source = leader.Get<Mle::Mle>().GetMeshLocalEid();
     VerifyOrQuit(Address(child, original, &probes.oldAddr) == Preferred && Address(child, replacement) == Absent);
     Ip6::Icmp::Handler handler(Reply, &probes);
-    SuccessOrQuit(leader.Get<Ip6::Icmp>().RegisterHandler(handler));
+    if (!probing) SuccessOrQuit(leader.Get<Ip6::Icmp>().RegisterHandler(handler));
 
     // In the silent case A cannot send its final RA or remove Network Data.
     otRouterInfo info{};
     SuccessOrQuit(otThreadGetRouterInfo(&leader.GetInstance(), aRloc, &info));
-    VerifyOrQuit(info.mLinkEstablished);
+    VerifyOrQuit(info.mLinkEstablished && info.mLinkQualityOut);
+    SuccessOrQuit(otThreadGetRouterInfo(&b.GetInstance(), aRloc, &info));
+    VerifyOrQuit(info.mLinkEstablished && info.mLinkQualityOut);
+    VerifyOrQuit(otTrelIsEnabled(&a.GetInstance()) == !radioOnly &&
+                 otTrelIsEnabled(&b.GetInstance()) == !radioOnly);
     unsigned lost = 0, released = 0, unpublished = 0;
-    trace.stopped = true;
+    auto retries = [](Node &n) { return otLinkGetCounters(&n.GetInstance())->mTxDirectMaxRetryExpiry; };
+    unsigned beforeLeft = retries(leader), beforeRight = retries(b);
+    unsigned leaderZero = 0, survivorZero = 0;
+    trace.stopped = !healthy;
+    trace.healthy = healthy;
+    if (healthy) trace.initialA = trace.initialB = false; // Require fresh RIOs from both.
     trace.start = sim.GetNow().GetValue();
-    if (cut) {
+    struct Loss { uint32_t id; unsigned frames = 0, acks = 0; } loss{a.GetId()};
+    if (asymmetric) {
+        sim.SetRadioImpairmentHook([](const RadioPacketInfo &packet, std::vector<uint8_t> &,
+                                     PacketAction &action, void *context) {
+            auto &stats = *static_cast<Loss *>(context);
+            if (packet.mTxNodeId != stats.id) return;
+            action.mDrop = true;
+            ++(packet.mIsAck ? stats.acks : stats.frames);
+        }, &loss);
+    } else if (cut) {
         a.SetPowered(false);
-    } else {
+    } else if (!healthy) {
         SuccessOrQuit(otBorderRoutingSetEnabled(&a.GetInstance(), false));
     }
     unsigned deprecated = 0, preferred = 0, removed = 0;
     unsigned offset = 0;
     for (unsigned elapsed = 100; elapsed <= offset + 390000; elapsed += 100) {
+        tick(elapsed + 29900);
         sim.AdvanceTime(100);
+        if (asymmetric && elapsed == 25000) {
+            VerifyOrQuit(left.mask == 63 && right.mask == 63);
+            sim.SetRadioImpairmentHook(nullptr);
+            VerifyOrQuit(loss.frames && loss.acks);
+        }
+        if (cut && elapsed == 26000) {
+            printf("retry counts leader_retries=%u survivor_retries=%u\n",
+                   retries(leader) - beforeLeft, retries(b) - beforeRight);
+        }
+        if (probing && elapsed == 26000) {
+            unsigned count = five ? 11 : 10;
+            VerifyOrQuit(left.sent == (fromLeader ? count : 0) && right.sent == (fromB ? count : 0));
+            if (!asymmetric) {
+                unsigned expected = healthy ? (1u << count) - 1 : 63;
+                VerifyOrQuit(left.mask == (fromLeader ? expected : 0) && right.mask == (fromB ? expected : 0));
+            }
+        }
+        // Allow queued echoes to drain after the radio path recovers.
+        if (probing && elapsed == (asymmetric ? 360000u : 26000u)) {
+            if (fromLeader) SuccessOrQuit(leader.Get<Ip6::Icmp>().UnregisterHandler(first));
+            if (fromB) SuccessOrQuit(b.Get<Ip6::Icmp>().UnregisterHandler(second));
+            SuccessOrQuit(leader.Get<Ip6::Icmp>().RegisterHandler(handler));
+        }
         VerifyOrQuit(leader.Get<Mle::Mle>().IsLeader() && (cut ? !a.IsPowered() : a.Get<Mle::Mle>().IsRouter()) &&
                      b.Get<Mle::Mle>().IsRouter() && child.Get<Mle::Mle>().IsChild());
+        if (healthy || cut) {
+            auto observeLink = [&](Node &node, unsigned &zero) {
+                otRouterInfo router{};
+                otError err = otThreadGetRouterInfo(&node.GetInstance(), aRloc, &router);
+                VerifyOrQuit(err == OT_ERROR_NONE || (cut && err == OT_ERROR_NOT_FOUND));
+                if (!zero && err == OT_ERROR_NONE && !router.mLinkQualityOut) zero = elapsed;
+                if (healthy && (!asymmetric || elapsed >= 300000))
+                    VerifyOrQuit(router.mLinkEstablished && router.mLinkQualityIn && router.mLinkQualityOut);
+            };
+            observeLink(leader, leaderZero);
+            observeLink(b, survivorZero);
+        }
+        if (healthy) {
+            VerifyOrQuit(Published(leader, original, aRloc) && !Published(leader, replacement, bRloc));
+            VerifyOrQuit(Address(child, original) == Preferred && Address(child, replacement) == Absent);
+            if (elapsed == 370000) probes.Send(leader, 1);
+            continue;
+        }
         if (cut) {
             otError status = otThreadGetRouterInfo(&leader.GetInstance(), aRloc, &info);
             if (status == OT_ERROR_NOT_FOUND) {
-                VerifyOrQuit(lost);
+                VerifyOrQuit(lost || leaderZero);
                 if (!released) released = elapsed;
             } else {
                 VerifyOrQuit(status == OT_ERROR_NONE && !released);
@@ -256,6 +370,17 @@ int main(int argc, char **argv)
         }
     }
     SuccessOrQuit(leader.Get<Ip6::Icmp>().UnregisterHandler(handler));
+    if (healthy) {
+        VerifyOrQuit(probes.delay[1] && Favored(b, original) && trace.initialA && trace.initialB);
+        if (asymmetric) {
+            VerifyOrQuit(leaderZero && survivorZero);
+            printf("one-way quality leader_zero=%u survivor_zero=%u\n", leaderZero, survivorZero);
+            puts("PASS  live publisher survives 25 seconds of one-way radio loss");
+            return 0;
+        }
+        puts("PASS  bounded probes from each neighbor keep the live publisher and sleepy address intact");
+        return 0;
+    }
     VerifyOrQuit(trace.expired && trace.expired - trace.deprecated >= 299000 &&
                  trace.expired - trace.deprecated <= 310000);
     VerifyOrQuit(removed && removed - deprecated >= 299900 && removed - deprecated <= 300100);
@@ -263,6 +388,7 @@ int main(int argc, char **argv)
     VerifyOrQuit(Address(child, original) == Absent && Address(child, replacement) == Preferred);
     if (cut) {
         VerifyOrQuit(!trace.withdrawn && offset && released && unpublished && trace.lastDeadline > trace.start);
+        printf("quality ms leader_zero=%u survivor_zero=%u\n", leaderZero, survivorZero);
         printf("detection ms link_lost=%u released=%u unpublished=%u last_rio_remaining=%u\n",
                lost, released, unpublished, trace.lastDeadline - trace.start);
         printf("power-cut ms new_rio=%u old_rio_low=%u old_rio_zero=%u new_slaac=%u old_slaac_low=%u old_slaac_gone=%u\n",

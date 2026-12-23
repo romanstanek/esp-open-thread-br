@@ -342,7 +342,8 @@ cover refreshes, withdrawals, handoffs, stale routes and missing evidence.
 advertisements with overlapping 1,800-second lifetimes and up to three
 publishers. They check for interrupted routes and unsupported handoffs.
 
-In [100 Nexus simulations](tests/renumber.cpp) a connected router stopped
+In [100 Nexus simulations](tests/renumber.cpp) with Thread Radio Encapsulation
+Link (TREL) enabled, a connected router stopped
 border routing while a second router remained active. Each used a distinct
 configured OMR /64. The first withdrew its route immediately. The survivor
 advertised the replacement and lowered the old route's preference after
@@ -368,6 +369,45 @@ had 1,752–1,757 s left at power loss.** These are separate next hops.
 The advertised lifetime alone cannot establish how long a Mac retains
 or selects the failed next hop. Keep the host connected and record the
 route through that later deadline.
+
+The [bounded probe comparison](docs/renumbering.md#compare-bounded-probes)
+used the same simulated topology with six successful eight-byte echoes
+to the original router's mesh-local RLOC before failure. Senders continued
+every five seconds. Each row covers 100 seeds. Times run from power loss
+to the sleepy child preferring the replacement address.
+
+Nexus enables TREL by default. The compiled router configuration on all
+four candidate profiles has `OPENTHREAD_CONFIG_RADIO_LINK_TREL_ENABLE=0`.
+Disabling TREL at runtime on all four simulated nodes gives a closer
+radio comparison. Ethernet advertisements remain active in both runs.
+
+| Senders | Requests per sender after cut | TREL median (range), s | Radio only median (range), s |
+| --- | ---: | ---: | ---: |
+| None | 0 | 291.35 (271.4–326.6) | 293.8 (276.0–326.6) |
+| Leader | 4 | 291.3 (261.1–326.5) | 290.95 (266.0–326.1) |
+| Surviving border router | 4 | 291.15 (266.0–326.5) | 291.1 (266.1–336.4) |
+| Both together | 4 | 286.5 (261.0–316.0) | 216.1 (191.1–246.2) |
+| Both together | 5 | 111.1 (106.2–111.6) | 111.1 (106.2–111.7) |
+| Both 2.5 s apart | 5 | 111.2 (106.3–195.9) | 116.3 (115.9–116.7) |
+
+With five requests on each sender both outbound link qualities reached
+zero within 21.1 s. With TREL the leader still reported an established
+link until the router ID disappeared. Direct retry counters cover all
+interface traffic, including forwarding. They cannot identify which
+sender caused a specific failure. Healthy controls kept the original
+prefix and delivered every probe. A radio-only control dropped outbound
+IEEE 802.15.4 data and acknowledgments from the live publisher for
+25 seconds. Both neighbors saw zero outbound quality, yet the leader
+kept the prefix and both direct links recovered. These simulations run
+upstream OpenThread without the ESP partition guard.
+
+The firmware now skips router neighbors
+with failed lookups, no established link or zero quality in either direction when
+qualifying a partition. Host worker tests cover alternative neighbors,
+the 1.5 s loss debounce and three-second recovery. No recurring probes
+were added to the firmware. The simulated senders knew the target and
+used a fixed schedule. Verify radio load, asymmetric loss and real wired
+recovery before enabling automatic probes.
 
 Physical expiry remains open. Run a single-router outage longer than the
 advertised lifetime, then repeat with both routers on a shared OMR. The [dual-router bench](README.md#dual-border-router-failover)
@@ -786,7 +826,7 @@ checks the timeline, raw echoes and counters alongside health. Synthetic
 fixtures cover both the 48-hour and seven-day durations.
 
 The physical 48-hour run started at 17:19 PST on December 22. Across
-the first 175 minutes all 1,400 wired and 700 mesh probes returned. P4
+the first 180 minutes all 1,440 wired and 720 mesh probes returned. P4
 counted all wired requests and MP10 counted all wired replies. No
 new denials or health issues appeared. Seven wired replies took at least
 a second. Five were final echoes without a timeout notice.
@@ -804,7 +844,7 @@ a second. Five were final echoes without a timeout notice.
 Each affected five-minute interval had 40 requests on P4 and 40 replies
 on MP10. The later mesh probes in those rounds took 33–46 ms. Separately,
 one P4-to-MP10 mesh probe took 1,010 ms in round 338. The 99th percentile
-in that direction was 45 ms across 350 rounds. The logs
+in that direction was 45 ms across 360 rounds. The logs
 show no routing change and do not locate the delay. This partial report
 cannot qualify the full run. The installed images predate the new
 [MAC diagnostics](docs/health.md), so these intervals lack MAC evidence.

@@ -196,6 +196,73 @@ Loss of a host route alone cannot prove the gateway rejects old traffic.
 Keep missing samples, ambiguous paths and incomplete deprecation windows
 inconclusive.
 
+## Silent power loss of the OLD publisher
+
+Repeat the paired capture in a fresh directory with an independent Thread
+leader. A connected `lab stop` lets A withdraw on both links. Pulling only
+Ethernet leaves A able to update Thread Network Data. For this trial keep
+Ethernet connected and remove power from **both A and its radio**. Exclude
+USB back-power. Leave B, the leader, peer, switch and Mac up.
+
+Before the cut, poll the leader with `ot state`, `ot partitionid`,
+`ot router table` and `ot netdata show`. Require A's recorded RLOC16 to
+have Link 1, positive LQ In and LQ Out and own the only OLD entry under Prefixes,
+with NEW absent. Confirm B also has a direct usable link to A.
+Map both Ethernet next hops to their routers and capture a fresh positive
+OLD RIO from each. Start the OLD probes. Use `mark cut-begin` and
+`mark cut-end` around the
+physical cut **instead of** issuing `lab stop`. Check the capture for any
+withdrawal from A. Reject a silent-loss claim if A withdrew or kept sending.
+
+Repeat the leader polls and B's `ot router table` about once per second. Timestamp each request and
+completed reply on the Mac. Bracket each change between the last contrary
+and first confirming poll, allowing for the cut window. Record separately
+when LQ Out first reaches 0 on each neighbor, when A's Link becomes 0 on
+the leader, when its router ID disappears, when OLD leaves Network Data
+and when NEW appears under B's RLOC16. Link may remain 1 right up to ID
+release. Record that case separately. A missing or incomplete reply proves
+nothing. If the leader or partition changes, report an election trial
+separately. Record B's favored prefix, peer SLAAC changes and NEW probes
+as above. Require OLD to stay absent from Network Data while A is off.
+
+Keep A off through the last OLD RIO deadline plus ten seconds. B's
+zero-lifetime RIO cannot cancel A's outstanding lifetime. Track deadlines
+per advertiser even if the expiry report flags an explicit withdrawal.
+Finish the capture before restoring power. Check A's original boot mode
+and observe reattachment before any manual recovery.
+
+### Compare bounded probes
+
+Collect a passive run first. For each subsequent trial recover the same
+roles and links before starting a fresh capture. Obtain the mesh-local
+RLOC address with `ot ipaddr rloc` on A. Substitute it for `A_RLOC`
+below. The target is the router, independent of the peer's OMR addresses.
+Keep the leader and B's consoles separate. On both consoles run
+
+```text
+ot ping async A_RLOC 8 11 5
+```
+
+This requests eleven eight-byte echoes at five-second intervals. First
+run with A alive and require eleven replies per sender with no prefix
+change. On a fresh run cut A's power 29 seconds after the first requests.
+Require six initial replies per sender and record the actual cut relative
+to the last confirmed replies. Repeat with B starting 2.5 seconds after
+the leader, keeping the cut relative to the leader. In separate runs
+use a count of ten on both, then on the leader alone and B alone.
+Stop an unfinished sequence with `ot ping stop` before resetting the trial.
+
+Check the final transmitted count separately on each console. With
+asynchronous ping, `Done` confirms acceptance. The summary arrives later,
+possibly interleaved with polling. A local send error can reduce the count,
+and stopping early suppresses the summary. Treat either as incomplete.
+Save `ot counters mac` on each sender before and after the sequence.
+Keep counting the wired peer probes in every run. Record concurrent
+traffic because MAC counters cover the whole interface. A missing echo
+alone cannot establish a MAC retry failure. Record any difference between
+the OpenThread CLI and the Nexus sender, including scheduling and packet
+delivery. Do not treat this comparison as unattended failure detection.
+
 ## Separate silent-expiry control
 
 Repeat in a fresh directory with one publisher, then both publishers on a
