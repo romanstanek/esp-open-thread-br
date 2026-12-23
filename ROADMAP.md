@@ -554,6 +554,18 @@ The advertised lifetime alone cannot establish how long a Mac retains
 or selects the failed next hop. Keep the host connected and record the
 route through that later deadline.
 
+The [extended Nexus power cuts](docs/renumbering.md#replay-the-simulated-advertisements-through-as-deadline)
+continued past the failed router's independent RIO deadline. All 100
+TREL and 100 radio-only runs passed. The simulator's captured Ethernet
+advertisements agreed with the internal timing measurements. The final
+observed NEW advertisement came 38.455–165.574 seconds past the deadline
+with TREL and 34.065–197.771 seconds past it on radio alone. In each run
+the independent leader received replies from the sleepy child's NEW
+address and B's NEW address. No reply arrived during the ten-second
+OLD probe window. A [separate replay](docs/renumbering.md#optional-strict-replay-of-a-silent-cut)
+can now compare both advertisers with paired Mac route samples. That
+physical test remains open.
+
 The [bounded probe comparison](docs/renumbering.md#compare-bounded-probes)
 used the same simulated topology with six successful eight-byte echoes
 to the original router's mesh-local RLOC before failure. Senders continued

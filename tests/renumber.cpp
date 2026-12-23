@@ -16,7 +16,7 @@ static Ip6::Prefix original, replacement;
 struct Trace {
     uint32_t retiring, survivor;
     bool silent = false, healthy = false;
-    unsigned lastDeadline = 0;
+    unsigned lastDeadline = 0, lastNew = 0;
     bool initialA = false, initialB = false, stopped = false;
     unsigned start = 0, withdrawn = 0, deprecated = 0, advertised = 0, expired = 0;
 };
@@ -54,6 +54,7 @@ static void Observe(const InfraIfPacketInfo &info, std::vector<uint8_t> &bytes, 
             }
         } else if (prefix == replacement) {
             VerifyOrQuit(lifetime > 300);
+            t.lastNew = now;
             if (!t.advertised) t.advertised = now;
         } else if (prefix == original) {
             if (!lifetime) {
@@ -122,15 +123,17 @@ static AddressState Address(Node &child, const Ip6::Prefix &prefix, Ip6::Address
 // Retain the actual addresses across SLAAC removal, never pointers into
 // the child's mutable unicast list. Anchor all probes to one mesh-local EID.
 struct Probes {
-    Ip6::Address oldAddr, newAddr, source;
-    unsigned sent = 0, delay[5]{};
+    Ip6::Address oldAddr, newAddr, source, target;
+    unsigned sent = 0, delay[8]{};
     uint16_t id = 0;
 
-    void Send(Node &leader, uint16_t next)
+    void Send(Node &leader, uint16_t next, const Ip6::Address *other = nullptr)
     {
+        VerifyOrQuit(next < sizeof(delay) / sizeof(delay[0]));
         id = next;
         sent = Core::Get().GetNow().GetValue();
-        leader.SendEchoRequest(id % 2 ? oldAddr : newAddr, id, 8, 64, &source);
+        target = other ? *other : (id % 2 ? oldAddr : newAddr);
+        leader.SendEchoRequest(target, id, 8, 64, &source);
     }
 };
 
@@ -139,8 +142,8 @@ static void Reply(void *context, otMessage *, const otMessageInfo *info, const o
     const auto &icmp = *AsCoreTypePtr(header);
     if (icmp.GetType() != Ip6::Icmp6Header::kTypeEchoReply) return;
     auto &p = *static_cast<Probes *>(context);
-    VerifyOrQuit(icmp.GetId() == p.id && p.id != 3 && !p.delay[p.id]);
-    VerifyOrQuit(AsCoreType(&info->mPeerAddr) == (p.id % 2 ? p.oldAddr : p.newAddr));
+    VerifyOrQuit(icmp.GetId() == p.id && p.id != 3 && p.id != 5 && !p.delay[p.id]);
+    VerifyOrQuit(AsCoreType(&info->mPeerAddr) == p.target);
     VerifyOrQuit(AsCoreType(&info->mSockAddr) == p.source);
     p.delay[p.id] = Core::Get().GetNow().GetValue() - p.sent;
 }
@@ -152,6 +155,9 @@ int main(int argc, char **argv)
 {
     bool radioOnly = argc >= 2 && !strcmp(argv[1], "--radio-only");
     if (radioOnly) { --argc; ++argv; }
+    const bool throughDeadline = argc == 3 && !strcmp(argv[1], "--power-cut") &&
+                                 !strcmp(argv[2], "--through-deadline");
+    if (throughDeadline) --argc;
     bool sweep = argc == 4 && !strcmp(argv[2], "--offset-ms");
     int offsetMs = 0;
     if (sweep) {
@@ -306,6 +312,7 @@ int main(int argc, char **argv)
             ++(packet.mIsAck ? stats.acks : stats.frames);
         }, &loss);
     } else if (cut) {
+        printf("tap cut_ms=%u\n", trace.start);
         a.SetPowered(false);
     } else if (!healthy) {
         SuccessOrQuit(otBorderRoutingSetEnabled(&a.GetInstance(), false));
@@ -411,6 +418,45 @@ int main(int argc, char **argv)
         } else if (since == 350000) {
             VerifyOrQuit(probes.delay[4]);
         }
+    }
+    if (throughDeadline) {
+        // Wait for an actual survivor RA past the failed advertiser's
+        // independent lifetime. The periodic interval is at most 195 s.
+        const unsigned limit = trace.lastDeadline + 10000;
+        auto check = [&]() {
+            VerifyOrQuit(!a.IsPowered() && leader.Get<Mle::Mle>().IsLeader() && b.Get<Mle::Mle>().IsRouter());
+            VerifyOrQuit(child.Get<Mle::Mle>().IsChild() && !otThreadGetLinkMode(&child.GetInstance()).mRxOnWhenIdle);
+            VerifyOrQuit(Favored(b, replacement) && Published(leader, replacement, bRloc) &&
+                         !Published(leader, original, aRloc));
+            for (Node *node : {&b, &child}) {
+                Ip6::Address addr;
+                VerifyOrQuit(Address(*node, original) == Absent && Address(*node, replacement, &addr) == Preferred);
+                if (node == &child) VerifyOrQuit(addr == probes.newAddr);
+            }
+        };
+        VerifyOrQuit(trace.expired && trace.expired < trace.lastDeadline && trace.lastDeadline > trace.start);
+        while (trace.lastNew < limit) {
+            check();
+            VerifyOrQuit(sim.GetNow().GetValue() < limit + 200000);
+            sim.AdvanceTime(1000);
+        }
+        check();
+        probes.Send(leader, 5);
+        sim.AdvanceTime(10000);
+        VerifyOrQuit(!probes.delay[5]);
+        probes.Send(leader, 6);
+        sim.AdvanceTime(10000);
+        VerifyOrQuit(probes.delay[6]);
+        check();
+        Ip6::Address survivor;
+        VerifyOrQuit(Address(b, replacement, &survivor) == Preferred && survivor != probes.newAddr);
+        probes.Send(leader, 7, &survivor);
+        sim.AdvanceTime(10000);
+        VerifyOrQuit(probes.delay[7]);
+        check();
+        printf("tap last_new_ms=%u child_reply_ms=%u router_reply_ms=%u\n",
+               trace.lastNew, probes.delay[6], probes.delay[7]);
+        puts("PASS  survivor advertises NEW and sleepy child answers only NEW beyond A deadline");
     }
     SuccessOrQuit(leader.Get<Ip6::Icmp>().UnregisterHandler(handler));
     if (healthy) {

@@ -277,6 +277,69 @@ per advertiser even if the expiry report flags an explicit withdrawal.
 Finish the capture before restoring power. Check A's original boot mode
 and observe reattachment before any manual recovery.
 
+### Optional strict replay of a silent cut
+
+Use the Mac's `lan.pcap` and both route timelines from the same run.
+Supply each router's Ethernet MAC and unscoped link-local address in A,
+B order, plus the Mac's wired interface address as `HOST_MAC`. Check
+capture drops separately.
+
+```bash
+python3 tools/renumber_cut.py "$RUN/lan.pcap" "$RUN/old.jsonl" "$RUN/new.jsonl" "$RUN/events.txt" \
+  --macs "$A_MAC" "$B_MAC" --routers "$A_LL" "$B_LL" --host-mac "$HOST_MAC" > "$RUN/cut.json"
+printf 'cut replay exit %s\n' "$?"
+```
+
+Keep exactly five markers in `events.txt` in this order. Record `baseline`,
+`cut-begin`, `cut-end`, `new-preferred` and `final-check`.
+The shell records whole Unix seconds, so the cut window starts at
+`cut-begin` and extends up to but excludes `cut-end` plus one second.
+The JSON reports timing offsets in nanoseconds from `cut-begin`. The
+exact power-loss instant remains unknown within that window.
+
+Replay requires an uninterrupted paired transition from OLD only to
+NEW only. During sampling and before the cut window, both A and B must
+send fresh positive OLD RIOs that remain valid through the window.
+After the window, no captured frame may come from A. B must advertise
+NEW and send a zero-lifetime OLD RIO without subsequently advertising
+a positive OLD lifetime. Calculate A's deadline by adding its advertised
+lifetime to the time of its final positive OLD RIO. Compare that deadline
+with the time of B's first zero-lifetime OLD RIO. Keep recording until
+**both** a captured frame and a paired route sample occur at least ten
+seconds after the later of the two.
+
+The first B withdrawal cannot extend a positive B route that expired
+earlier. Repeated zeros leave the original withdrawal time unchanged.
+The `last_old_by_gateway_ns` brackets cover only gateways actually
+observed on the Mac. A missing entry does not prove that a router was
+never used.
+
+Exit 0 means the sampled transition completed without a stale route.
+Exit 1 flags a route still present more than three seconds past its
+advertiser's deadline. Exit 2 means the evidence is incomplete or invalid.
+The replay cannot establish natural expiry, packet delivery or route
+continuity between samples.
+
+### Replay the simulated advertisements through A’s deadline
+
+After building the Nexus targets with `tools/test-return-path.sh`
+and its `--radio-only` variant, repeat the full sweep with
+
+```bash
+python3 tests/renumber_cut_nexus.py build-ot-return/openbr-renumber --trel --seeds 100
+python3 tests/renumber_cut_nexus.py build-ot-radio/openbr-renumber --seeds 100
+```
+
+Each process captures the simulator's Ethernet frames in a temporary
+directory. Replay checks A's remaining lifetime, B's first NEW RIO,
+the first short OLD lifetime and the first OLD zero against the Nexus
+routing manager observations. The independent Thread leader probes
+the sleepy child's retired address, its preferred replacement and B's
+NEW address after an advertisement more than ten seconds beyond A's
+deadline. The old address must stay silent for ten seconds. Both NEW
+addresses must answer. This uses distinct configured OMRs and a
+simulated network. It supplies no Darwin route samples.
+
 ### Compare bounded probes
 
 Collect a passive run first. For each subsequent trial recover the same

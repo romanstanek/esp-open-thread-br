@@ -148,7 +148,7 @@ def frames(stream):
         yield sec + frac / scale, data
 
 
-def routes(frame, prefix):
+def routes(frame, prefix, *, check_source=False):
     """Extract matching /64 RIOs from direct ICMPv6 RAs on the bench."""
     if prefix.prefixlen != 64:
         raise ValueError("expected an OMR /64")
@@ -173,12 +173,17 @@ def routes(frame, prefix):
         raise ValueError("invalid RA length or checksum")
     # Validate the complete advertisement before exposing any route.
     matches = []
+    saw_mac = False
     pos = 16
     while pos < size:
         length = ra[pos+1] * 8
         if not length or pos + length > size:
             raise ValueError("invalid RA option length")
         opt = ra[pos:pos+length]
+        if check_source and opt[0] == 1:
+            if saw_mac or length != 8 or opt[2:] != frame[6:12]:
+                raise ValueError("ambiguous router link-layer identity")
+            saw_mac = True
         if opt[0] == 24 and opt[2] == 64:
             if length not in (16, 24):
                 raise ValueError("invalid /64 route option")
