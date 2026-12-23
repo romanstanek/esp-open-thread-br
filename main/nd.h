@@ -7,6 +7,7 @@
 struct nd_message {
     ip6_addr_t address; // RX source or TX destination
     unsigned generation; // queued TX only
+    unsigned withdrawal; // explicit stop completion token, zero for ordinary TX
     uint16_t length;
     uint8_t data[];
 };

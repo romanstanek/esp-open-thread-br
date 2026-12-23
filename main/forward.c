@@ -480,6 +480,74 @@ static bool local_destination(struct netif *in, const uint8_t *dst)
     return false;
 }
 
+// All accesses, including installing and restoring the output callback,
+// run on the TCP/IP thread. Keep the serial console out of the packet path.
+static struct lab_peer_trace trace;
+static unsigned trace_session;
+static netif_output_ip6_fn peer_output;
+
+static uint64_t trace_bit(const uint8_t h[48], unsigned size, bool reply)
+{
+    if (h[0] >> 4 != 6 || h[6] != 58 || h[40] != (reply ? 129 : 128) || h[41] ||
+        memcmp(h + 8, reply ? trace.peer : trace.host, 16) ||
+        memcmp(h + 24, reply ? trace.host : trace.peer, 16)) return 0;
+    unsigned id = (unsigned)h[44] << 8 | h[45];
+    unsigned seq = (unsigned)h[46] << 8 | h[47];
+    unsigned len = (unsigned)h[4] << 8 | h[5];
+    if (!trace.received && !reply) {
+        trace.identifier = id;
+        trace.payload = len >= 8 ? len - 8 : 0;
+    }
+    if (id != trace.identifier || seq >= 64 || size != 40 + len ||
+        (len != 16 && len != 1240) || len != trace.payload + 8u) {
+        trace.conflict = true;
+        return 0;
+    }
+    return UINT64_C(1) << seq;
+}
+
+static err_t traced_output(struct netif *out, struct pbuf *p, const ip6_addr_t *dst)
+{
+    uint8_t h[48];
+    uint64_t bit = pbuf_copy_partial(p, h, sizeof(h), 0) == sizeof(h) ?
+                   trace_bit(h, p->tot_len, true) : 0;
+    err_t result = peer_output(out, p, dst);
+    if (bit) {
+        if (!(trace.received & bit) || ((trace.accepted | trace.failed) & bit)) trace.conflict = true;
+        if (result == ERR_OK) trace.accepted |= bit;
+        else trace.failed |= bit;
+    }
+    return result;
+}
+
+void lab_peer_control(void *arg)
+{
+    struct lab_peer_trace *request = arg;
+    request->ok = false;
+    if (request->start) {
+        if (peer_output || !ready(mesh) || !mesh->output_ip6 || lab_enabled() ||
+            !lab_unicast_endpoint(request->host) || !lab_unicast_endpoint(request->peer) ||
+            !memcmp(request->host, request->peer, 8) || local_destination(mesh, request->host) ||
+            !local_destination(mesh, request->peer)) return;
+        memset(&trace, 0, sizeof(trace));
+        memcpy(trace.host, request->host, 16);
+        memcpy(trace.peer, request->peer, 16);
+        trace_session = lab_generation();
+        peer_output = mesh->output_ip6;
+        mesh->output_ip6 = traced_output;
+    } else {
+        if (!peer_output) return;
+        if (mesh->output_ip6 == traced_output) mesh->output_ip6 = peer_output;
+        else trace.conflict = true;
+        peer_output = NULL;
+        if (trace_session != lab_generation() || !ready(mesh) || lab_enabled() ||
+            !local_destination(mesh, trace.peer)) trace.conflict = true;
+        *request = trace;
+        memset(&trace, 0, sizeof(trace));
+    }
+    request->ok = true;
+}
+
 void lab_pair_control(void *arg)
 {
     struct lab_pair *pair = arg;
@@ -552,6 +620,11 @@ int lwip_hook_ip6_input(struct pbuf *p, struct netif *in)
     unsigned n = pbuf_copy_partial(p, header, sizeof(header), 0);
     if (n < 40) goto drop;
     if (local_destination(in, header + 24)) {
+        if (peer_output && in == mesh && n == sizeof(header)) {
+            uint64_t bit = trace_bit(header, p->tot_len, false);
+            if (trace.received & bit) trace.conflict = true;
+            trace.received |= bit;
+        }
 #ifdef LAB_MLD
         if (in == lan && header[24] == 0xff && header[6] == 0 && header[7] == 1)
             observe_report(p);

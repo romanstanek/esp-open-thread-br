@@ -4,7 +4,7 @@
 #include <string.h>
 #include "lwip/err.h"
 static err_t tcpip_callback_wait(void (*fn)(void *), void *arg);
-#define tcpip_try_callback tcpip_callback_wait
+static err_t tcpip_try_callback(void (*fn)(void *), void *arg);
 static unsigned linklocal_warnings;
 static int worker_puts(const char *line)
 {
@@ -35,6 +35,9 @@ static otBorderRoutingState state = OT_BORDER_ROUTING_STATE_UNINITIALIZED;
 static bool fail_down, fail_apply, invalidate_on_apply, defer_transmit;
 static bool check_refresh;
 static struct nd_message *delayed_tx;
+static struct nd_message *queued_tx;
+static bool emit_ra, fail_enqueue, fail_output, positive_rio, skip_ra, fail_disable, fast_output;
+static unsigned ra_outputs;
 static bool child, no_omr, auto_duplicate;
 static unsigned auto_adds, auto_removes;
 static bool delay_auto_dad, auto_tentative;
@@ -155,9 +158,29 @@ bool esp_openthread_lock_acquire(unsigned timeout)
     return locked = true;
 }
 void esp_openthread_lock_release(void) { assert(locked); locked = false; }
+static err_t tcpip_try_callback(void (*fn)(void *), void *arg)
+{
+    if (fn != transmit) return tcpip_callback_wait(fn, arg);
+    if (fail_enqueue) return ERR_MEM;
+    if (defer_transmit) {
+        assert(!delayed_tx);
+        delayed_tx = arg;
+    } else if (locked && !fast_output) {
+        assert(!queued_tx);
+        queued_tx = arg; // FIFO: dispatch before the next blocking callback
+    } else {
+        fn(arg);
+    }
+    return ERR_OK;
+}
+
 static err_t tcpip_callback_wait(void (*fn)(void *), void *arg)
 {
     assert(!locked);
+    if (queued_tx) {
+        transmit(queued_tx);
+        queued_tx = NULL;
+    }
     if (fail_callback || (fail_inspect && fn == inspect) || (fail_apply && fn == apply)) return ERR_MEM;
 #ifdef LAB_BBR
     if (fn == consume_observation) {
@@ -165,11 +188,6 @@ static err_t tcpip_callback_wait(void (*fn)(void *), void *arg)
         if (defer_observation) return ERR_OK;
     }
 #endif
-    if (defer_transmit && fn == transmit) {
-        assert(!delayed_tx);
-        delayed_tx = arg;
-        return ERR_OK;
-    }
     if (fn == apply && check_refresh) {
         // An election may race a routine policy refresh while OT is unlocked.
         assert(partition.qualified_router && lab_auto_ready());
@@ -233,7 +251,16 @@ struct nd_message *nd_receive(struct netif *n, struct pbuf *p)
 {
     return calloc(1, sizeof(struct nd_message));
 }
-err_t nd_send(struct netif *n, const struct nd_message *msg) { return ERR_OK; }
+err_t nd_send(struct netif *n, const struct nd_message *msg)
+{
+    assert(!locked || fast_output);
+    if (msg->withdrawal) {
+        assert(!enabled && msg->withdrawal == atomic_load(&withdrawal_ra));
+        assert(invalidating_ra(msg->data, msg->length));
+        ra_outputs++;
+    }
+    return fail_output ? ERR_IF : ERR_OK;
+}
 struct mld_group *mld6_lookfor_group(struct netif *n, const ip6_addr_t *a) { return NULL; }
 err_t mld6_joingroup_netif(struct netif *n, const ip6_addr_t *a) { return ERR_OK; }
 err_t mld6_leavegroup_netif(struct netif *n, const ip6_addr_t *a) { return ERR_OK; }
@@ -335,6 +362,15 @@ otError otBorderRoutingSetEnabled(otInstance *ot, bool on)
 {
     assert(locked);
     if (on && fail_enable) return OT_ERROR_FAILED;
+    if (!on && fail_disable) return OT_ERROR_FAILED;
+    if (!on && emit_ra && state == OT_BORDER_ROUTING_STATE_RUNNING && !skip_ra) {
+        // The pinned Stop() sends a single multicast invalidation, then
+        // disables the manager even if the platform rejected the send.
+        otIp6Address dest = {.mFields.m8 = {0xff, 2, [15] = 1}};
+        uint8_t ra[40] = {134, [16] = 1, 1, [24] = 24, 2, 64, [31] = positive_rio, [32] = 0xfd};
+        otError result = otPlatInfraIfSendIcmp6Nd(ot, manager_index, &dest, ra, sizeof(ra));
+        assert(result == (fail_enqueue ? OT_ERROR_NO_BUFS : OT_ERROR_NONE));
+    }
     state = on ? OT_BORDER_ROUTING_STATE_RUNNING : OT_BORDER_ROUTING_STATE_DISABLED;
     return OT_ERROR_NONE;
 }
@@ -1492,6 +1528,100 @@ static void recovery_cycles(void)
     puts("PASS  168 simulated hourly link, detach, overflow and callback recovery cycles");
 }
 
+static void start_for_stop(void)
+{
+    static int64_t t = (int64_t)UINT32_MAX + 8 * 86400000LL;
+    assert(infra_start(start) == OT_ERROR_NONE);
+    step(t);
+    step(t + 3000);
+    t += 4000;
+    assert(armed && enabled && current.up && installed.valid && lab_auto_ready());
+    assert(state == OT_BORDER_ROUTING_STATE_RUNNING && !(atomic_load(&withdrawal_ra) & RA_MASK));
+    assert(atomic_load(&withdrawal_cleanup) == CLEANUP_NONE);
+}
+
+static void stop_result(unsigned ra, bool cleaned)
+{
+    bool success = infra_stop();
+    assert(!locked && !armed && !enabled && !queued_tx && !lab_auto_ready());
+    assert(lab_route(thread_prefix) == OTHER);
+    assert(success == (cleaned && ra == RA_SENT));
+    assert((atomic_load(&withdrawal_ra) & RA_MASK) == ra);
+    assert(atomic_load(&withdrawal_cleanup) == (cleaned ? CLEANUP_OK : CLEANUP_FAILED));
+    infra_status();
+}
+
+static void withdrawal_tests(void)
+{
+    emit_ra = true;
+    start_for_stop();
+    stop_result(RA_SENT, true);
+    assert(ra_outputs == 1 && !installed.valid);
+
+    unsigned drops = atomic_load(&dropped);
+    start_for_stop();
+    fail_enqueue = true;
+    stop_result(RA_ENQUEUE_FAILED, true);
+    fail_enqueue = false;
+    stop_result(RA_ENQUEUE_FAILED, true); // a repeated stop cannot repair a missed RA
+    assert(ra_outputs == 1 && atomic_load(&dropped) == drops + 1);
+
+    start_for_stop();
+    fail_output = true;
+    stop_result(RA_OUTPUT_FAILED, true);
+    fail_output = false;
+    assert(ra_outputs == 2 && atomic_load(&dropped) == drops + 2);
+
+    start_for_stop();
+    skip_ra = true;
+    stop_result(RA_MISSING, true);
+    skip_ra = false;
+    start_for_stop();
+    positive_rio = true;
+    stop_result(RA_MISSING, true);
+    positive_rio = false;
+    assert(ra_outputs == 2);
+
+    start_for_stop();
+    defer_transmit = true;
+    stop_result(RA_QUEUED, true);
+    defer_transmit = false;
+    assert(delayed_tx && ra_outputs == 2);
+    start_for_stop();
+    transmit(delayed_tx); // never invalidate a rearmed session
+    delayed_tx = NULL;
+    assert(!(atomic_load(&withdrawal_ra) & RA_MASK) && ra_outputs == 2);
+    assert(atomic_load(&dropped) == drops + 3);
+
+    unsigned failures = atomic_load(&apply_failures);
+    fail_apply = true;
+    stop_result(RA_SENT, false);
+    fail_apply = false;
+    assert(atomic_load(&apply_failures) == failures + 1);
+    assert(ra_outputs == 3);
+    start_for_stop();
+    invalidate_on_apply = true;
+    stop_result(RA_SENT, false);
+    invalidate_on_apply = false;
+    assert(atomic_load(&apply_failures) == failures + 2);
+    start_for_stop();
+    fast_output = true; // completion before the enqueue call returns
+    stop_result(RA_SENT, true);
+    fast_output = false;
+    assert(ra_outputs == 5);
+    start_for_stop();
+    fail_down = true;
+    stop_result(RA_SENT, false);
+    fail_down = false;
+    start_for_stop();
+    fail_disable = true;
+    stop_result(RA_MISSING, false);
+    fail_disable = false;
+    emit_ra = false;
+    assert(!infra_stop() && state == OT_BORDER_ROUTING_STATE_DISABLED);
+    puts("PASS  explicit stop distinguishes RA enqueue, local output, stale completion and cleanup failure");
+}
+
 static esp_err_t default_error, lab_error, erase_error;
 esp_err_t nvs_flash_init(void) { return default_error; }
 esp_err_t nvs_flash_init_partition(const char *name)
@@ -1668,6 +1798,7 @@ int main(void)
     auto_tests();
     router_link_tests();
     recovery_cycles();
+    withdrawal_tests();
     assert(linklocal_warnings == 8);
     puts("PASS infrastructure and storage");
 }

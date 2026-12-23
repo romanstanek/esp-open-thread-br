@@ -1592,6 +1592,78 @@ static void test_mld_ingress(void)
 }
 #endif
 
+static unsigned peer_outputs;
+static err_t peer_reply(struct netif *out, struct pbuf *p, const ip6_addr_t *dst)
+{
+    assert(out == &ot && pbuf_get_at(p, 40) == 129 && pbuf_get_at(p, 45) == 5);
+    assert(!memcmp(dst->addr, wire + 8, 16));
+    peer_outputs++;
+    return pbuf_get_at(p, 47) == 9 ? ERR_IF : ERR_OK;
+}
+
+static void peer_request(unsigned seq, int corrupt, unsigned len)
+{
+    ip6_addr_t host, peer;
+    assert(ip6addr_aton(host_text, &host) && ip6addr_aton(peer_text, &peer));
+    uint8_t packet[1280] = {0x60, [4] = (len-40) >> 8, [5] = (uint8_t)(len-40),
+                            [6] = 58, [7] = 63, [40] = 128, [45] = 5, [47] = seq};
+    memcpy(packet + 8, host.addr, 16);
+    memcpy(packet + 24, peer.addr, 16);
+    memcpy(wire, packet, sizeof(wire));
+    struct pbuf body = {.payload = packet + 40, .len = len-40, .tot_len = len-40};
+    uint16_t checksum = ip6_chksum_pseudo(&body, 58, len-40, &host, &peer) ^ corrupt;
+    memcpy(packet + 42, &checksum, 2);
+    struct pbuf *p = pbuf_alloc(PBUF_LINK, len, PBUF_RAM);
+    assert(p && pbuf_take(p, packet, len) == ERR_OK);
+    assert(ip6_input(p, &ot) == ERR_OK);
+}
+
+static void test_peer_trace(void)
+{
+    ip6_addr_t host, peer;
+    assert(ip6addr_aton(host_text, &host) && ip6addr_aton(peer_text, &peer));
+    struct lab_peer_trace start = {.start = true}, end = {0};
+    memcpy(start.host, host.addr, 16);
+    memcpy(start.peer, peer.addr, 16);
+    lab_peer_control(&start);
+    assert(!start.ok);
+    netif_ip6_addr_set(&ot, 1, &peer);
+    netif_ip6_addr_set_state(&ot, 1, IP6_ADDR_PREFERRED);
+    ot.output_ip6 = peer_reply;
+    lab_peer_control(&start);
+    assert(start.ok);
+    lab_peer_control(&start);
+    assert(!start.ok);
+    peer_request(0, 0, 56);
+    peer_request(8, 1, 56);
+    peer_request(9, 0, 56);
+    peer_request(63, 0, 56);
+    lab_peer_control(&end);
+    assert(end.ok && !end.conflict && end.identifier == 5 && end.payload == 8);
+    assert(end.received == (UINT64_C(1) << 63 | 769) && end.failed == 512);
+    assert(end.accepted == (UINT64_C(1) << 63 | 1) && peer_outputs == 3);
+    assert(ot.output_ip6 == peer_reply);
+    lab_peer_control(&end);
+    assert(!end.ok);
+    for (unsigned i = 0; i < 3; i++) {
+        lab_peer_control(&start);
+        assert(start.ok);
+        peer_request(9, 0, 1280);
+        if (i) peer_request(i == 1 ? 9 : 64, 0, 1280);
+        lab_peer_control(&end);
+        assert(end.ok && end.conflict == (i != 0) && end.payload == 1232 && end.failed == 512);
+    }
+    lab_peer_control(&start);
+    assert(start.ok);
+    lab_invalidate();
+    lab_peer_control(&end);
+    assert(end.ok && end.conflict && ot.output_ip6 == peer_reply);
+    ot.output_ip6 = capture;
+    netif_ip6_addr_set_state(&ot, 1, IP6_ADDR_INVALID);
+    netif_ip6_addr_set_parts(&ot, 1, 0, 0, 0, 0);
+    puts("PASS  peer echo trace distinguishes input, checksum rejection and local output results");
+}
+
 int main(void)
 {
     lwip_init();
@@ -1608,6 +1680,7 @@ int main(void)
         netif_set_up(n);
     }
     lab_bind(&eth, &ot);
+    test_peer_trace();
 #ifdef LAB_MLD
     test_mld_ingress();
 #endif

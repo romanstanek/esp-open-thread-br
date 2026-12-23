@@ -2,6 +2,15 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+// One isolated echo stream at an independent Thread peer. Bit i denotes
+// sequence i, never an acknowledgement of radio or end-to-end delivery.
+struct lab_peer_trace {
+    uint8_t host[16], peer[16];
+    uint64_t received, accepted, failed;
+    unsigned identifier, payload;
+    bool start, ok, conflict;
+};
+void lab_peer_control(void *arg);
 struct lab_pair {
     uint8_t host[16], peer[16];
     unsigned session, discovery;

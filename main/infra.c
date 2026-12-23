@@ -48,6 +48,39 @@ struct pending_nd {
 };
 static atomic_uint sent, received, dropped, apply_failures;
 
+// Only an explicit stop observes the pinned manager's synchronous final RA.
+// The low bits describe the result. A new arm retires outstanding callbacks.
+enum { RA_NONE, RA_MISSING, RA_ENQUEUE_FAILED, RA_QUEUED, RA_OUTPUT_FAILED, RA_SENT, RA_MASK = 7 };
+static atomic_uint withdrawal_ra;
+static bool withdrawing; // OT lock
+enum { CLEANUP_NONE, CLEANUP_OK, CLEANUP_FAILED };
+static atomic_uint withdrawal_cleanup;
+
+static void begin_withdrawal_status(unsigned status)
+{
+    // OT owns the attempt number. A concurrent lwIP completion can
+    // change only its low result bits and must match the whole token.
+    unsigned next = (atomic_load(&withdrawal_ra) | RA_MASK) + 1u;
+    atomic_store(&withdrawal_ra, next | status);
+}
+
+static bool invalidating_ra(const uint8_t *data, unsigned len)
+{
+    if (len < 16 || data[0] != 134 || data[1]) return false;
+    bool found = false;
+    for (unsigned pos = 16; pos < len;) {
+        unsigned size = len - pos >= 2 ? 8u * data[pos + 1] : 0;
+        if (!size || size > len - pos) return false;
+        if (data[pos] == 24) { // Route Information Option, RFC 4191
+            if (size > 24 || data[pos + 2] > (size - 8u) * 8u ||
+                memcmp(data + pos + 4, (uint8_t[4]){0}, 4)) return false;
+            found = true;
+        }
+        pos += size;
+    }
+    return found;
+}
+
 // IDF's source-built otPlatGetInfraIfLinkLayerAddress calls this accessor.
 esp_netif_t *esp_openthread_get_backbone_netif(void)
 {
@@ -115,8 +148,15 @@ bool otPlatInfraIfHasAddress(otInstance *ot, uint32_t index, const otIp6Address 
 static void transmit(void *arg)
 {
     struct nd_message *msg = arg;
-    if (msg->generation == lab_link_epoch() && nd_send(lan, msg) == ERR_OK) atomic_fetch_add(&sent, 1);
+    unsigned token = msg->withdrawal;
+    bool ok = (!token || token == atomic_load(&withdrawal_ra)) &&
+              msg->generation == lab_link_epoch() && nd_send(lan, msg) == ERR_OK;
+    if (ok) atomic_fetch_add(&sent, 1);
     else atomic_fetch_add(&dropped, 1);
+    if (token) {
+        unsigned completed = (token & ~RA_MASK) | (ok ? RA_SENT : RA_OUTPUT_FAILED);
+        atomic_compare_exchange_strong(&withdrawal_ra, &token, completed);
+    }
     free(msg);
 }
 
@@ -124,6 +164,11 @@ otError otPlatInfraIfSendIcmp6Nd(otInstance *ot, uint32_t index, const otIp6Addr
                                 const uint8_t *data, uint16_t len)
 {
     if (!atomic_load(&configured) || index != index_lan || len < 8 || len > 1460) return OT_ERROR_INVALID_ARGS;
+    unsigned token = 0;
+    if (withdrawing && invalidating_ra(data, len)) {
+        token = (atomic_load(&withdrawal_ra) & ~RA_MASK) | RA_QUEUED;
+        atomic_store(&withdrawal_ra, (token & ~RA_MASK) | RA_ENQUEUE_FAILED);
+    }
     // The manager may still be running on its old snapshot between a
     // disconnect and the worker reporting that edge to OpenThread.
     if (!current.up || current.link_epoch != lab_link_epoch()) {
@@ -131,12 +176,20 @@ otError otPlatInfraIfSendIcmp6Nd(otInstance *ot, uint32_t index, const otIp6Addr
         return OT_ERROR_FAILED;
     }
     struct nd_message *msg = calloc(1, sizeof(*msg) + len);
-    if (!msg) return OT_ERROR_NO_BUFS;
+    if (!msg) {
+        atomic_fetch_add(&dropped, 1);
+        return OT_ERROR_NO_BUFS;
+    }
     msg->generation = current.link_epoch;
+    msg->withdrawal = token;
     memcpy(msg->address.addr, dest, 16);
     msg->length = len;
     memcpy(msg->data, data, len);
+    // lwIP can complete before the posting task returns.
+    if (token) atomic_store(&withdrawal_ra, token);
     if (tcpip_try_callback(transmit, msg) != ERR_OK) {
+        if (token) atomic_store(&withdrawal_ra, (token & ~RA_MASK) | RA_ENQUEUE_FAILED);
+        atomic_fetch_add(&dropped, 1);
         free(msg);
         return OT_ERROR_NO_BUFS;
     }
@@ -278,8 +331,9 @@ static void prefer_gateway(otInstance *ot, bool qualified)
 
 // Called under the OT lock. Let the manager send its withdrawal before
 // marking the interface down, even when Ethernet is still connected.
-static void stop_manager(otInstance *ot)
+static bool stop_manager(otInstance *ot)
 {
+    bool ok = true;
     prefer_gateway(ot, false);
 #ifdef LAB_BTMF
     lab_btmf_stop(ot);
@@ -288,14 +342,18 @@ static void stop_manager(otInstance *ot)
     lab_srp_stop(ot);
 #endif
     if (otBorderRoutingGetState(ot) != OT_BORDER_ROUTING_STATE_UNINITIALIZED) {
-        if (otBorderRoutingSetEnabled(ot, false) != OT_ERROR_NONE)
+        if (otBorderRoutingSetEnabled(ot, false) != OT_ERROR_NONE) {
+            ok = false;
             puts("Failed to disable the routing manager");
+        }
         if (otPlatInfraIfStateChanged(ot, index_lan, false) != OT_ERROR_NONE) {
+            ok = false;
             atomic_store(&link_lost, true);
             puts("Failed to report Ethernet down");
         }
     }
     current = (struct snapshot){0};
+    return ok;
 }
 
 static void drain(void)
@@ -1087,6 +1145,8 @@ otError infra_start_with(bool (*start_ethernet)(void), otError (*restore)(otInst
     if (err == OT_ERROR_NONE) {
         // Publish the initial empty policy before enabling either packet path.
         if (!atomic_load(&configured)) lab_begin_auto();
+        begin_withdrawal_status(RA_NONE);
+        atomic_store(&withdrawal_cleanup, CLEANUP_NONE);
         bound = identity;
         active = dataset;
         armed = true;
@@ -1098,24 +1158,40 @@ otError infra_start_with(bool (*start_ethernet)(void), otError (*restore)(otInst
     return err;
 }
 
-void infra_stop(void)
+bool infra_stop(void)
 {
-    esp_openthread_lock_acquire(portMAX_DELAY);
+    if (!esp_openthread_lock_acquire(portMAX_DELAY)) {
+        atomic_store(&withdrawal_cleanup, CLEANUP_FAILED);
+        return false;
+    }
     armed = false;
     memset(&active, 0, sizeof(active));
     partition = (struct lab_partition){0};
     lab_disable();
     lab_invalidate();
     otInstance *ot = esp_openthread_get_instance();
-    stop_manager(ot);
+    withdrawing = ot && otBorderRoutingGetState(ot) == OT_BORDER_ROUTING_STATE_RUNNING;
+    if (withdrawing) begin_withdrawal_status(RA_MISSING);
+    bool ok = ot && stop_manager(ot);
+    withdrawing = false;
     esp_openthread_lock_release();
     drain();
     struct routes empty = { .session = lab_generation(), .hold_token = lab_hold_token() };
-    tcpip_callback_wait(apply, &empty);
+    if (tcpip_callback_wait(apply, &empty) != ERR_OK || empty.session != lab_generation()) {
+        atomic_fetch_add(&apply_failures, 1);
+        ok = false;
+    }
+    atomic_store(&withdrawal_cleanup, ok ? CLEANUP_OK : CLEANUP_FAILED);
+    unsigned status = atomic_load(&withdrawal_ra) & RA_MASK;
+    return ok && (status == RA_NONE || status == RA_SENT);
 }
 
 void infra_status(void)
 {
+    static const char *const ra[] = {"none", "missing", "enqueue_failed", "queued", "output_failed", "sent"};
+    static const char *const cleanup[] = {"none", "ok", "failed"};
+    printf("withdrawal_ra=%s cleanup=%s\n", ra[atomic_load(&withdrawal_ra) & RA_MASK],
+           cleanup[atomic_load(&withdrawal_cleanup)]);
     struct routes r = {0};
     if (tcpip_callback_wait(read_routes, &r) == ERR_OK && r.valid && r.session == lab_generation() && lab_enabled()) {
         char link[OT_IP6_PREFIX_STRING_SIZE], mesh[OT_IP6_PREFIX_STRING_SIZE];

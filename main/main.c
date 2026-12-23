@@ -1,4 +1,5 @@
 #include <stdio.h>
+#include <inttypes.h>
 #include <stdatomic.h>
 #include "boot.h"
 #include "restore.h"
@@ -289,6 +290,22 @@ static int lab_command(int argc, char **argv)
         return 0;
     }
 #endif
+    if ((argc == 4 || argc == 3) && !strcmp(argv[1], "trace")) {
+        struct lab_peer_trace t = {.start = argc == 4};
+        if (t.start) {
+            int current = atomic_load(&mode);
+            // A former gateway stays in AUTO after lab stop. The TCP/IP
+            // callback also requires forwarding off and a local Thread address.
+            if ((current != IDLE && current != AUTO) || inet_pton(AF_INET6, argv[2], t.host) != 1 ||
+                inet_pton(AF_INET6, argv[3], t.peer) != 1) return 1;
+        } else if (strcmp(argv[2], "end")) return 1;
+        if (tcpip_callback_wait(lab_peer_control, &t) != ERR_OK || !t.ok) return 1;
+        if (t.start) puts("peer_trace=armed");
+        else printf("peer_trace=end id=%u payload=%u rx=%016" PRIx64 " ok=%016" PRIx64
+                    " err=%016" PRIx64 " conflict=%u\n", t.identifier, t.payload, t.received,
+                    t.accepted, t.failed, (unsigned)t.conflict);
+        return t.conflict ? 1 : 0;
+    }
     if (argc == 2 && !strcmp(argv[1], "health")) return lab_health();
     if (argc >= 2 && !strcmp(argv[1], "boot"))
         return boot_command(argc, argv, atomic_load(&mode) == AUTO);
@@ -381,6 +398,7 @@ static int lab_command(int argc, char **argv)
         lab_stats();
         return ok ? 0 : 1;
     }
+    bool stop_ok = true;
     if (argc == 2 && strcmp(argv[1], "auto") == 0 && mode != MANUAL) {
         otError err = infra_start(start_ethernet);
         if (err != OT_ERROR_NONE) {
@@ -389,7 +407,7 @@ static int lab_command(int argc, char **argv)
         }
         mode = AUTO;
     } else if (argc == 2 && strcmp(argv[1], "stop") == 0 && mode == AUTO) {
-        infra_stop();
+        stop_ok = infra_stop();
     } else if (argc == 2 && strcmp(argv[1], "publish") == 0 && mode != AUTO) {
         if (!esp_openthread_lock_acquire(pdMS_TO_TICKS(2000))) return 1;
         otError result = infra_publish(esp_openthread_get_instance());
@@ -440,12 +458,13 @@ static int lab_command(int argc, char **argv)
         if (role == OT_DEVICE_ROLE_ROUTER || role == OT_DEVICE_ROLE_LEADER)
             printf("thread_router rloc16=%04x partition=%u\n", rloc, partition);
     } else if (argc != 2 || strcmp(argv[1], "stats") != 0) {
-        puts("Usage: lab publish | reverse on/off | reverse HOST PEER | service udp|tcp PORT/reports/off | service matter HOST CLIENT_PORT PEER [SECOND] | auto | stop | stats | status | health | boot" SRP_HELP BTMF_HELP OTA_HELP USB_HELP ". Reboot to switch modes.");
+        puts("Usage: lab publish | reverse on/off | reverse HOST PEER | service udp|tcp PORT/reports/off | service matter HOST CLIENT_PORT PEER [SECOND] | trace HOST PEER | trace end | auto | stop | stats | status | health | boot" SRP_HELP BTMF_HELP OTA_HELP USB_HELP ". Reboot to switch modes.");
         return 1;
     }
     if (mode == AUTO) infra_status();
     lab_stats();
-    return 0;
+    if (!stop_ok) puts("Withdrawal incomplete. Verify gateway and peer routes before disconnecting.");
+    return stop_ok ? 0 : 1;
 }
 
 void app_main(void)
@@ -562,7 +581,7 @@ void app_main(void)
     // cleanup before a cancelled restore can expose IDLE to the console.
     ESP_ERROR_CHECK(esp_event_handler_register(ETH_EVENT, ETHERNET_EVENT_STOP, ethernet_stopped, NULL));
 
-    const esp_console_cmd_t cmd = { .command = "lab", .help = "publish | reverse on/off | reverse HOST PEER | service udp|tcp PORT/reports/off | service matter HOST CLIENT_PORT PEER [SECOND] | auto | stop | stats | status | health | boot" SRP_HELP BTMF_HELP OTA_HELP USB_HELP, .func = lab_command };
+    const esp_console_cmd_t cmd = { .command = "lab", .help = "publish | reverse on/off | reverse HOST PEER | service udp|tcp PORT/reports/off | service matter HOST CLIENT_PORT PEER [SECOND] | trace HOST PEER | trace end | auto | stop | stats | status | health | boot" SRP_HELP BTMF_HELP OTA_HELP USB_HELP, .func = lab_command };
     ESP_ERROR_CHECK(esp_console_cmd_register(&cmd));
     enum boot_result boot = boot_join();
     bool restore_created = false;
