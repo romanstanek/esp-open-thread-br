@@ -4,6 +4,7 @@ Both logs use numeric IPv6 addresses. Time-of-day stamps permit a midnight
 crossing and constrain proximity but cannot distinguish different dates.
 The small trial's expected transmission count is checked by planned_handoff.
 """
+from dataclasses import dataclass
 from ipaddress import IPv6Address
 import re
 from statistics import mean, pstdev
@@ -32,7 +33,20 @@ def _ip(value):
     return address
 
 
-def _scan(text, size):
+@dataclass
+class EchoLog:
+    pair: tuple[IPv6Address, IPv6Address]
+    sent: int
+    rtts_ms: dict[int, float]
+    sends_us: dict[int, int]
+    stamps_us: list[int]
+    first_reply_us: int
+    earliest_us: int
+
+
+def scan(text, size, *, preflight=False):
+    """Read one host stream. Times are microseconds since local midnight."""
+    _require(size in (8, 1232))
     _require(isinstance(text, str))
     lines = text.splitlines()
     _require(len(lines) >= 6 and lines[-4] == "")
@@ -47,7 +61,8 @@ def _scan(text, size):
     _require(summary and stats)
     sent, received = int(summary[1]), int(summary[2])
     _require(0 < received <= sent <= 65536 and abs(float(summary[3]) - 100 * (sent - received) / sent) <= 0.050001)
-    if size == 1232:
+    if preflight:
+        _require(size == 1232)
         _require(lines[-2] == "3 packets transmitted, 3 packets received, 0.0% packet loss")
 
     replies = {}
@@ -92,19 +107,20 @@ def _scan(text, size):
     ordered = [sends[i] for i in sorted(sends)]
     _require(all(a < b for a, b in zip(ordered, ordered[1:])))
     earliest = min([ordered[0]] + [stamp - 1_000_000 for stamp in timeouts.values()])
-    return (host, peer), stamps, times, first_reply, earliest
+    return EchoLog((host, peer), sent, replies, sends, stamps, first_reply, earliest)
 
 
 def endpoints(text: str) -> tuple[IPv6Address, IPv6Address]:
     """Return validated preflight endpoints for private matrix comparisons."""
-    return _scan(text, 1232)[0]
+    return scan(text, 1232, preflight=True).pair
 
 
 def verify(large: str, ping: str) -> dict:
     """Return the three large replies' RTT range and count at or above 1 s."""
-    pair, stamps, times, _, _ = _scan(large, 1232)
-    small_pair, small_stamps, _, first_reply, earliest = _scan(ping, 8)
-    gap = (small_stamps[0] - stamps[-1]) % _DAY
-    _require(pair == small_pair and gap > 0 and gap + first_reply - small_stamps[0] <= 5_000_000)
-    _require(gap + earliest - small_stamps[0] > 0)
+    full = scan(large, 1232, preflight=True)
+    small = scan(ping, 8)
+    gap = (small.stamps_us[0] - full.stamps_us[-1]) % _DAY
+    _require(full.pair == small.pair and gap > 0 and gap + small.first_reply_us - small.stamps_us[0] <= 5_000_000)
+    _require(gap + small.earliest_us - small.stamps_us[0] > 0)
+    times = full.rtts_ms.values()
     return dict(min_ms=min(times), max_ms=max(times), late_1hz=sum(ms >= 1000 for ms in times))

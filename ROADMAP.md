@@ -168,6 +168,12 @@ Ethernet destinations around the withdrawal to distinguish a stale
 host gateway from a return-path failure. Poll order alone cannot
 distinguish those causes.
 
+The [wired path replay](FAILOVER-PLAN.md#identify-the-gateway-for-each-probe)
+tested two synthetic captures with the same Mac log and sequence 9
+missing. One sent request 9 to the departing gateway and the other
+sent it to the survivor. Both matched the host observations. No tap
+capture was available for the original rotations.
+
 Replaying the 24 physical logs showed the survivor counting replies
 first in all twelve staged trials. By poll completion the first request
 increase followed the first reply increase by 2.828–3.908 seconds.

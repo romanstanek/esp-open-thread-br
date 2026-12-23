@@ -693,6 +693,49 @@ table groups smaller probes by the zero-based index of the first poll
 showing the survivor, excluding event markers. Its sequence numbers
 are also zero-based. Neither index gives a packet's gateway.
 
+### Identify the gateway for each probe
+
+On the next rotation, use an independent Ethernet tap on the Mac link.
+Capture both directions after checksum offload. Save a full classic
+Ethernet pcap without FCS, starting before sequence zero and continuing
+through the reply window after the last probe. Check capture drops and
+clock synchronization separately. Isolate one numeric ping6 stream per
+capture. Keep the three-probe preflight separate. Use the actual gateway
+Ethernet MACs, not Thread identifiers. Keep arguments and captures private.
+
+```sh
+python3 tools/handoff_wire.py private/rotation.pcap "$HOST_IP" "$PEER_IP" \
+  --macs "$HOST_MAC" "$DEPARTING_MAC" "$SURVIVOR_MAC" --count 24 \
+  --ping private/rotation.ping --zone America/Los_Angeles
+```
+
+Use 36 requests for staged withdrawal. The default payload is 8 bytes.
+Use `--size 1232` for a separate full-size trial. Requests must start
+at zero and arrive 0.9–1.1 seconds apart. The replay checks checksums,
+identifier, sequence continuity, matching payload and a single VLAN stack.
+Add `--withdraw-ns` only for an independently synchronized Unix nanosecond
+marker on the tap clock. This marks requests sent before withdrawal and
+replies that crossed it. An event tied with a packet is ambiguous.
+
+For each sequence, inspect the request destination and reply source.
+`old->new` is a request to the departing gateway answered through the
+survivor. A missing reply is grouped by the request gateway. Inspect
+sequence 9 and adjacent requests in immediate trials. `sustained` means
+requests switched once from old to new and the last two requests and
+their replies used the new gateway. Earlier loss or late replies can
+coexist with that result. Exit zero means the capture could be analyzed.
+
+With `--ping`, the numeric macOS `--apple-time` log must have at least
+one reply and agree on endpoints, probe count and every missing sequence.
+The comparison allows up to 100 ms difference in each arrival time and
+20 ms in each RTT. These are replay tolerances, not service objectives.
+The host time zone defaults to UTC. Verify dates separately because the
+host log contains only time of day. Without this log, a missing reply
+means only that the tap did not see it. A request to the survivor without
+a reply still needs Thread evidence to locate the failure.
+
+### Compare counter timing
+
 Use `counter_timing` to compare the first increases after steering or
 immediate withdrawal. A positive `request_minus_reply_s` means the
 survivor first counted replies. Inspect `before_marker` for unrelated

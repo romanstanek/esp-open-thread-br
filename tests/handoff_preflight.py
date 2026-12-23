@@ -93,6 +93,8 @@ class Preflight(unittest.TestCase):
 
     def test_trial_binding(self):
         for wrong in ("", PING.replace(HOST, "fd01::3"), PING.replace(PEER, "fd02::3"),
+                      PING.replace("40.000/40.000", "40.000/45.000"),
+                      PING.replace("12:00:03.040000", "12:00:03.010000 Request timeout for seq 0\n12:00:03.040000"),
                       PING.replace(f"--- {PEER}", "--- fd02::3"),
                       PING.replace(f"from {PEER}", "from fd02::3", 1), PING.replace("16 bytes", "1240 bytes", 1),
                       capture(1232, 3, SMALL), capture(8, 2, SMALL), capture(8, -30, SMALL)):

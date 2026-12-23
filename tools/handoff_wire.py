@@ -1,0 +1,112 @@
+"""Describe one 1 Hz echo stream across a two-gateway withdrawal.
+
+Use a full Ethernet tap capture with MACs ordered host, departing, survivor.
+Supply an optional withdrawal timestamp in Unix nanoseconds on the tap clock.
+Missing means unobserved in this capture. No result certifies delivery to the
+application, the cause of loss, or that it is safe to turn off a router.
+"""
+from collections import Counter
+from datetime import datetime
+from ipaddress import IPv6Address
+import json
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from handoff_preflight import scan
+from leader_wire import switched_packets
+from matter_ports import PrivateParser
+
+
+def compare_host(log, host, peer, sent, replies, size, zone):
+    trial = scan(log, size)
+    if trial.pair != (host, peer) or trial.sent != len(sent) or trial.rtts_ms.keys() != replies.keys():
+        raise ValueError("host and tap endpoints, counts or missing sequences disagree")
+    # Require synchronized clocks. ping6's --apple-time lacks a date.
+    timezone = ZoneInfo(zone)
+    errors = []
+    for seq, (arrival, _) in replies.items():
+        local = datetime.fromtimestamp(arrival // 1_000_000_000, timezone)
+        tap_us = ((local.hour * 60 + local.minute) * 60 + local.second) * 1_000_000 + arrival % 1_000_000_000 // 1000
+        host_us = trial.sends_us[seq] + round(trial.rtts_ms[seq] * 1000)
+        day = 86_400_000_000
+        offset = (host_us - tap_us + day // 2) % day - day // 2
+        rtt_diff = round(trial.rtts_ms[seq] * 1000) - (arrival - sent[seq][0]) // 1000
+        errors.append((abs(offset), abs(rtt_diff)))
+    arrival_error, rtt_error = map(max, zip(*errors))
+    if arrival_error > 100_000 or rtt_error > 20_000:
+        raise ValueError("host and tap timings disagree")
+    return dict(max_arrival_difference_us=arrival_error, max_rtt_difference_us=rtt_error)
+
+
+def analyze(stream, host, peer, macs, count, size, *, withdraw_ns=None, ping=None, zone="UTC"):
+    if type(count) is not int or not 1 <= count <= 65536 or type(size) is not int or size not in (8, 1232):
+        raise ValueError("invalid probe specification")
+    if withdraw_ns is not None and (type(withdraw_ns) is not int or withdraw_ns <= 0):
+        raise ValueError("invalid withdrawal time")
+    sent, replies = [], {}
+    for stamp, request, gateway, _, seq, payload in switched_packets(stream, host, peer, macs):
+        if len(payload) != size or stamp == withdraw_ns:
+            raise ValueError("unexpected payload size or ambiguous event timing")
+        path = "old" if gateway == "B" else "new"
+        if request:
+            if seq != len(sent) or seq >= count:
+                raise ValueError("unexpected request sequence")
+            if sent and not 900_000_000 <= stamp - sent[-1][0] <= 1_100_000_000:
+                raise ValueError("expected a continuous 1 Hz stream")
+            sent.append((stamp, path))
+        else:
+            replies[seq] = stamp, path
+    if len(sent) != count:
+        raise ValueError("incomplete request stream")
+    if withdraw_ns is not None and not sent[0][0] < withdraw_ns < sent[-1][0]:
+        raise ValueError("withdrawal must fall between requests")
+
+    changes = [i for i in range(1, count) if sent[i][1] != sent[i-1][1]]
+    first = next((i for i, (_, ingress) in enumerate(sent) if ingress == "new"), None)
+    paths = Counter()
+    missing = {"old": [], "new": []}
+    probes = []
+    for seq, (stamp, ingress) in enumerate(sent):
+        arrival, egress = replies.get(seq, (None, None))
+        if arrival is None:
+            missing[ingress].append(seq)
+        else:
+            paths[f"{ingress}->{egress}"] += 1
+        probe = dict(seq=seq, request=ingress, reply=egress, sent_ns=stamp - sent[0][0],
+                     rtt_ns=None if arrival is None else arrival - stamp)
+        if withdraw_ns is not None:
+            probe.update(sent_before_withdrawal=stamp < withdraw_ns,
+                         crossed_withdrawal=arrival is not None and stamp < withdraw_ns < arrival)
+        probes.append(probe)
+    sustained = (first is not None and 0 < first <= count - 2 and changes == [first]
+                 and all(p["reply"] == "new" for p in probes[-2:]))
+    comparison = None if ping is None else compare_host(ping, host, peer, sent, replies, size, zone)
+    return dict(first_new_request=first, changes=changes, missing_old=missing["old"], host_comparison=comparison,
+                missing_new=missing["new"], paths=dict(paths), sustained=sustained,
+                requests=count, replies=len(replies), payload_bytes=size, probes=probes)
+
+
+def main():
+    parser = PrivateParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("capture")
+    parser.add_argument("host", type=IPv6Address)
+    parser.add_argument("peer", type=IPv6Address)
+    parser.add_argument("--macs", nargs=3, required=True, metavar=("HOST", "OLD", "NEW"))
+    parser.add_argument("--count", type=int, required=True)
+    parser.add_argument("--size", type=int, choices=(8, 1232), default=8)
+    parser.add_argument("--withdraw-ns", type=int)
+    parser.add_argument("--ping", help="optional numeric ping6 --apple-time host log")
+    parser.add_argument("--zone", default="UTC", help="host log time zone (default UTC)")
+    args = vars(parser.parse_args())
+    try:
+        if args["ping"] is not None:
+            with open(args["ping"]) as log:
+                args["ping"] = log.read()
+        with open(args.pop("capture"), "rb") as stream:
+            result = analyze(stream, **args)
+    except (OSError, ValueError, ZoneInfoNotFoundError):
+        parser.exit(2, "Cannot verify handoff capture or arguments\n")
+    print(json.dumps(result, sort_keys=True))
+
+
+if __name__ == "__main__":
+    main()

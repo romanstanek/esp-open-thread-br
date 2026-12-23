@@ -17,6 +17,14 @@ from mdns_pcap import _frames, ipv6_vlan
 
 def packets(stream, host, peer, macs):
     """Yield (timestamp_ns, 'request' or reply gateway 'B'/'A', id, seq, payload)."""
+    for stamp, request, gateway, echo_id, seq, payload in switched_packets(stream, host, peer, macs):
+        if request and gateway != "B":
+            raise ValueError("request did not use fixed ingress B")
+        yield stamp, "request" if request else gateway, echo_id, seq, payload
+
+
+def switched_packets(stream, host, peer, macs):
+    """Yield (timestamp_ns, is_request, gateway 'B'/'A', id, seq, payload) for either ingress."""
     for address in (host, peer):
         if not isinstance(address, IPv6Address) or address.scope_id is not None:
             raise ValueError("expected unscoped IPv6 endpoints")
@@ -43,13 +51,15 @@ def packets(stream, host, peer, macs):
             raise ValueError("invalid IPv6 header")
         src, dst = ip[8:24], ip[24:40]
         if src == host.packed and dst == peer.packed:
-            kind = "request"
-            if frame[:6] != b or frame[6:12] != client:
-                raise ValueError("request did not use fixed ingress B")
+            request = True
+            if frame[:6] not in (b, a) or frame[6:12] != client:
+                raise ValueError("unexpected request Ethernet path")
+            gateway = "B" if frame[:6] == b else "A"
         elif src == peer.packed and dst == host.packed:
+            request = False
             if frame[:6] != client or frame[6:12] not in (b, a):
                 raise ValueError("unexpected reply Ethernet path")
-            kind = "B" if frame[6:12] == b else "A"
+            gateway = "B" if frame[6:12] == b else "A"
         else:
             continue
         if vlan is not None and tags != vlan:
@@ -58,7 +68,6 @@ def packets(stream, host, peer, macs):
         length, protocol, hops = struct.unpack_from("!HBB", ip, 4)
         if protocol != 58 or not 8 <= length <= 1240 or len(ip) != 40 + length:
             raise ValueError("expected direct ICMPv6 echo within Thread MTU")
-        request = kind == "request"
         if hops < (2 if request else 1):
             raise ValueError("invalid echo hop limit")
         icmp = ip[40:]
@@ -83,6 +92,6 @@ def packets(stream, host, peer, macs):
             original = outstanding.pop(seq, None)
             if original is None or original[0] >= stamp or original[1] != payload:
                 raise ValueError("unmatched, duplicate or ambiguous echo reply")
-        yield stamp, kind, echo_id, seq, payload
+        yield stamp, request, gateway, echo_id, seq, payload
     if not count:
         raise ValueError("no echo requests observed")
