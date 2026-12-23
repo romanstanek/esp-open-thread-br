@@ -1261,6 +1261,23 @@ invalidated the trial image and selected the earlier valid slot.
 Rebuilt P4 OTA images passed artifact checks at 1,165,344 bytes
 without the supervisor and 1,169,136 bytes with it. Neither was flashed.
 
+On December 23, [interrupted Spinel queries](docs/health.md#interruption-during-an-outstanding-query)
+returned success after a simulated timeout or an unexpected reset.
+Candidate firmware at `dd3fcec` checks four cached counters around the
+live read. The SDK replay covered 252 slot selections. In all 12 cases
+with an injected restoration during a successful read, the candidate
+was invalidated and the prior slot was selected twice. The metadata
+checker replayed 60 cases, including these 12. The P4 USB owner also
+rechecks the disconnect latch before declaring a reset notification
+timeout. In the host test another reopen retained the original watchdog
+deadline and required a fresh notification and power read.
+
+Incremental OTA builds passed for S3, Waveshare, MP10, C3 and P4,
+including the second P4 profile with USB recovery. The separate P4
+factory recovery build also passed. These checks used simulated faults
+and local images. Physical rollback, radio interruption and recovery of
+bidirectional traffic remain open.
+
 Protect the stored dataset across upgrades and restarts. Exercise cold
 power-up, delayed Ethernet, cable loss, RCP reset and interrupted UART
 communication. Capture [`lab health`](docs/health.md) before and after each
