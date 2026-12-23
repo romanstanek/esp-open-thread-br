@@ -3,7 +3,8 @@
 Use a full Ethernet tap capture with MACs ordered host, departing, survivor.
 Supply an optional withdrawal timestamp in Unix nanoseconds on the tap clock.
 Use --withdraw-router LINK_LOCAL to identify the departing router's first
-zero-lifetime advertisement of the peer /64 in the same capture. If both
+zero-lifetime advertisement of the peer /64 in the same capture. The
+last positive RIO before request zero must still be live then. If both
 are provided, --withdraw-ns marks the start of the stop command and must
 precede the wire event. Neither timestamp establishes host processing.
 unanswered_before lists observed pre-advertisement requests by ingress with
@@ -169,8 +170,6 @@ def analyze(stream, host, peer, macs, count, size, *, withdraw_ns=None, ping=Non
         raise ValueError("drop evidence requires an observed withdrawal advertisement")
     if withdraw_router is not None:
         start = stream.tell()
-        ra = withdrawal_ns(stream, host, peer, macs, withdraw_router)
-        stream.seek(start)
     sent, replies, unobserved = [], {}, []
     for stamp, request, gateway, identifier, seq, payload in switched_packets(stream, host, peer, macs,
                                                                              allow_gaps=diagnose_gaps):
@@ -227,6 +226,8 @@ def analyze(stream, host, peer, macs, count, size, *, withdraw_ns=None, ping=Non
     if diagnose_gaps:
         result.update(diagnostic=True, host_transmitted=count, unobserved_requests=unobserved)
     if withdraw_router is not None:
+        stream.seek(start)
+        ra = withdrawal_ns(stream, host, peer, macs, withdraw_router, first_request_ns=sent[0][0])
         result["withdrawal_ra"] = compare_withdrawal(ra, withdraw_ns, sent, replies)
     if peer_trace is not None:
         result["peer_trace"] = compare_peer(peer_trace, identifier, size, probes)

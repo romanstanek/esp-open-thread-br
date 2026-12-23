@@ -210,6 +210,25 @@ class UsbTrial(unittest.TestCase):
                 path.write_text(text)
             verify(self.root, FLAGS, ELF, idle=idle)
 
+    def test_intervening_permissions(self):
+        # Even when every grant reads off, these cumulative totals expose
+        # other forwarding or a new Matter grant between snapshots.
+        fields = ("reverse_requests", "reverse_replies", "service_requests", "service_replies",
+                  "service_errors", "service_unreachable", "matter_grants")
+        for idle in (False, True):
+            for key in fields:
+                for phases in (("ready", "after"), ("after",), ("before",)):
+                    self.reject(phases, key + "=0", key + "=1", idle=idle)
+            fixture(self.root, idle=idle)
+            for phase in PHASES:
+                path = self.root / f"{phase}.log"
+                text = path.read_text()
+                for key in fields:
+                    text = text.replace(key + "=0", key + "=17")
+                path.write_text(text)
+            verify(self.root, FLAGS, ELF, idle=idle)
+        self.reject(PHASES, "matter_grants=0", "matter_grants=4294967296")
+
     def test_probe_timing(self):
         for idle in (False, True):
             fixture(self.root, idle=idle)

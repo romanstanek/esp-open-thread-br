@@ -55,11 +55,13 @@ def _lifetime(ip, mac, prefix):
     return match
 
 
-def withdrawal_ns(stream, host, peer, macs, link_local):
+def withdrawal_ns(stream, host, peer, macs, link_local, *, first_request_ns=None):
     """Return the first matching withdrawal time in Unix nanoseconds.
 
     Use unscoped IPv6Address objects and Ethernet MAC strings ordered
     host, departing gateway, survivor. Exhausts the classic pcap stream.
+    When first_request_ns is supplied, the last matching advertisement
+    strictly before that request must still be live at launch.
     """
     require_routed_pair(host, peer)
     require(isinstance(macs, (list, tuple)) and len(macs) == 3)
@@ -67,6 +69,7 @@ def withdrawal_ns(stream, host, peer, macs, link_local):
     require(len({client, old, new}) == 3)
     require(isinstance(link_local, IPv6Address) and link_local.scope_id is None and
             link_local.packed[:8] == IPv6Address("fe80::").packed[:8] and any(link_local.packed[8:]))
+    live_at_start = False
     vlan = last = expiry = withdrawal = None
     for stamp, frame in _frames(stream):
         tags = ipv6_vlan(frame)
@@ -107,8 +110,12 @@ def withdrawal_ns(stream, host, peer, macs, link_local):
             require(withdrawal is None)
             last = stamp
             expiry = stamp + lifetime * 1_000_000_000
+            if first_request_ns is not None and stamp < first_request_ns:
+                live_at_start = first_request_ns < expiry
         elif withdrawal is None:
             require(last is not None and last < stamp < expiry)
             withdrawal = stamp
     require(withdrawal is not None)
+    if first_request_ns is not None:
+        require(live_at_start and first_request_ns < withdrawal)
     return withdrawal

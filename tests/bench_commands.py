@@ -23,7 +23,7 @@ def log(records):
     return "".join(json.dumps(row) + "\n" for row in records)
 
 
-def capture(events, *, corrupt=False, outgoing=a):
+def capture(events, *, corrupt=False, outgoing=a, tags=b""):
     stream = BytesIO()
     stream.write(header(nano=True))
     for i, (ms, src, port, dst, service, payload) in enumerate(events):
@@ -35,15 +35,15 @@ def capture(events, *, corrupt=False, outgoing=a):
         data = frame(body, src, dst, (port, service), hops=64 if outbound else 63)
         ethernet = outgoing + controller if outbound else controller + b
         sec, fraction = divmod(ms, 1000)
-        stream.write(record(ethernet + data[12:], fraction * 1000000, sec))
+        stream.write(record(ethernet + tags + data[12:], fraction * 1000000, sec))
     stream.seek(0)
     return stream
 
 
-def replay(records, *, events=initial, corrupt=False, path=("a", "b"), physical=False, retained=None,
+def replay(records, *, events=initial, corrupt=False, tags=b"", path=("a", "b"), physical=False, retained=None,
            peers=(always, sleepy), **pair):
     options = {} if physical else {"expected_transport": "ipc"}
-    return verify(capture(events, corrupt=corrupt), host, *peers, macs, path,
+    return verify(capture(events, corrupt=corrupt, tags=tags), host, *peers, macs, path,
                   log(records), retained_from=retained, **pair, **options)
 
 
@@ -161,14 +161,20 @@ for direction in ("outbound", "inbound"):
 # Recheck both full captures. A copied exchange with additional retries
 # has different whole-direction digests and escapes a log-only comparison.
 assert not recovered["paired_capture_verified"]
-def paired():
-    return dict(paired_capture=capture(initial), paired_path=("a", "b"))
+def paired(tags=b""):
+    return dict(paired_capture=capture(initial, tags=tags), paired_path=("a", "b"))
 
 strict = replay(controls, events=later, retained=log(rows), **paired())
 assert strict["paired_capture_verified"] and strict["commands"] == recovered["commands"]
 survivor = verify(capture(later, outgoing=b), host, always, sleepy, macs, ("b", "b"),
                   log(controls), expected_transport="ipc", retained_from=log(rows), **paired())
 assert survivor["paired_capture_verified"] and survivor["commands"] == recovered["commands"]
+# Same tap across both captures. Priority may change, VLAN identity cannot.
+vlan = bytes.fromhex("8100002a")
+assert replay(controls, events=later, retained=log(rows), tags=bytes.fromhex("8100a02a"),
+              **paired(vlan)) == strict
+for tags in (b"", bytes.fromhex("8100002b"), bytes.fromhex("88a8002a"), vlan + vlan):
+    reject(controls, events=later, retained=log(rows), tags=tags, **paired(vlan))
 reject(rows, **paired())
 for options in (dict(paired_path=("a", "b")), dict(paired_capture=capture(initial)),
                 dict(paired_capture=capture(initial[:-1]), paired_path=("a", "b")),
@@ -194,6 +200,7 @@ shifted, packets = renumber(controls, later)
 options = dict(events=packets, peers=current, retained=log(rows))
 renumbered = replay(shifted, **options, paired_peers=original, **paired())
 assert renumbered["thread_prefix_changed"] and renumbered["paired_capture_verified"]
+reject(shifted, **options, paired_peers=original, tags=vlan, **paired())
 assert renumbered["commands"] == strict["commands"]
 assert "thread_prefix_changed" not in strict
 reject(shifted, **options, **paired())  # no implicit change

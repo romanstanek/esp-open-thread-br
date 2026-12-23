@@ -16,8 +16,9 @@ Matching bytes do not authenticate devices or establish which datagram
 caused an observed state change.
 
 With --retained-from, supply the six earlier pair/on/off results separately.
-Supply --paired-capture and --paired-path to recheck the six commands and
-exclude earlier encrypted payloads from the four retained exchanges.
+Supply --paired-capture and --paired-path to recheck the six commands,
+require the same VLAN stack on both captures and exclude earlier
+encrypted payloads from the four retained exchanges.
 Otherwise only the earlier log and its direction digests are compared.
 
 After a Thread /64 change, give the current peer addresses positionally
@@ -33,6 +34,7 @@ import json
 import re
 
 from matter_ports import PrivateParser, _udp, verify as verify_ports
+from mdns_pcap import ipv6_vlan
 
 
 ROLES = ("always_on", "sleepy")
@@ -165,9 +167,11 @@ def verify(stream, controller, always_on, sleepy, macs, expect_path, records, *,
     seen = set()
     if paired_capture is not None:
         require(prior is not None and isinstance(paired_path, (list, tuple)))
-        _match(paired_capture, original, macs, paired_path, prior, seen,
-               excluded=endpoints[1:] if paired_peers is not None else ())
-    summary = _match(stream, endpoints, macs, expect_path, rows, seen, excluded=paired_peers or ())
+        _, paired_vlan = _match(paired_capture, original, macs, paired_path, prior, seen,
+                                excluded=endpoints[1:] if paired_peers is not None else ())
+    summary, vlan = _match(stream, endpoints, macs, expect_path, rows, seen, excluded=paired_peers or ())
+    if paired_capture is not None and vlan != paired_vlan:
+        raise ValueError("VLAN changed between commissioning and retained controls")
     if paired_peers is not None:
         summary["thread_prefix_changed"] = True
     return dict(transport=expected_transport, retained_control=prior is not None,
@@ -182,10 +186,18 @@ def _match(stream, endpoints, macs, expect_path, rows, encrypted_seen, *, exclud
     index = 0
     other = {ip.packed: role for ip, role in zip(excluded, ROLES)}
 
-    def check_prefix(stamp, frame, observed):
+    vlan = None
+
+    def check_frame(stamp, frame, observed):
+        nonlocal vlan
+        if observed is not None:
+            # verify_ports enforces one stack within this capture.
+            if vlan is None:
+                vlan = ipv6_vlan(frame)
+            return
         # An old-address attempt must not silently disappear from the
         # command transcript just because the other /64 also worked.
-        if observed is None:
+        if other:
             require(_udp(frame, endpoints[0].packed, other) is None)
 
     def observe(stamp, peer, direction, gateway, data):
@@ -225,7 +237,7 @@ def _match(stream, endpoints, macs, expect_path, rows, encrypted_seen, *, exclud
         digests[index][direction].update(data)
 
     summary = verify_ports(stream, *endpoints, macs=macs, expect_path=expect_path, observe=observe,
-                           observe_frame=check_prefix if other else None)
+                           observe_frame=check_frame)
     require(summary["controller_port"] == rows[0]["port"])
     commands = []
     for i, (row, count, digest) in enumerate(zip(rows, counts, digests)):
@@ -235,7 +247,7 @@ def _match(stream, endpoints, macs, expect_path, rows, encrypted_seen, *, exclud
                 raise ValueError("command datagram count or digest mismatch")
         commands.append(dict(role=row["role"], action=row["action"],
                              duration_ms=row["completed_ms"] - row["started_ms"], **count))
-    return dict(commands=commands, **summary)
+    return dict(commands=commands, **summary), vlan
 
 
 def main():

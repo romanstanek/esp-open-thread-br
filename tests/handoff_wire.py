@@ -184,6 +184,25 @@ class Handoff(unittest.TestCase):
             for private in (*MACS, str(HOST), str(PEER), "fe80::", str(path)):
                 self.assertNotIn(private, good.stdout + good.stderr + bad.stdout + bad.stderr)
 
+    def test_departing_route_must_be_live_at_launch(self):
+        router = IPv6Address("fe80::b")
+        prefix = IPv6Network((PEER, 64), strict=False)
+
+        def replay(*prior):
+            rows = timeline()
+            # A post-launch refresh validates the zero RIO in isolation,
+            # but cannot prove which route was live when probe zero left.
+            for offset, lifetime in (*prior, (500 * MS, 1800), (2010 * MS, 0)):
+                rows["ra", offset] = BASE + offset, ra_frame(
+                    src=str(router), src_mac=B, options=[rio_option(prefix, lifetime)])
+            return analyze(BytesIO(pcap(rows)), HOST, PEER, MACS, 8, 8, withdraw_router=router)
+
+        for initial in ((), ((0, 1800),), ((-S, 1),), ((-S - 1, 1),), ((-2*S, 1800), (-S, 1))):
+            with self.subTest(initial=initial), self.assertRaises(ValueError):
+                replay(*initial)
+        for initial in (((-S + 1, 1),), ((-2*S, 1), (-1, 1800))):
+            self.assertEqual(replay(*initial)["withdrawal_ra"]["observed_ns"], 2010 * MS)
+
     def test_ra_outside_or_ambiguous(self):
         for ms in (-100, 2000, 2025, 7000, 7200):
             with self.subTest(ms=ms), self.assertRaises(ValueError):
