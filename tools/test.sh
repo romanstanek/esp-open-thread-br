@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Parse the whole command list before running it. An in-place edit during a
+# long test can otherwise leave Bash reading from the middle of a command.
+{
 set -euo pipefail
 IDF_PATH=$(CDPATH= cd -- "${IDF_PATH:?Source ESP-IDF first}" && pwd -P)
 export IDF_PATH
@@ -201,3 +204,6 @@ python3 tests/group_trial.py
 bash tests/group.sh
 bash tests/group_tx.sh
 bash tools/test-mpl.sh
+# Exit inside the group so Bash never reads a newly appended tail.
+exit
+}
