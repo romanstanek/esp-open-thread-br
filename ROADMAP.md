@@ -3165,6 +3165,44 @@ post-recovery maximum-size IPv6 echo pairs. The fleet replay passed 48
 simulated handoffs, four restorations, 48 power-cut scenarios and 48 DNS
 queries. Physical radio interruption and restoration remain open.
 
+The successful `5923f78` fleet qualification automatically removed 8,658
+compiler intermediates (4,428.1 MiB). The checkout occupied about 870 MiB
+afterward, a roughly 84% reduction. The retained images supported the
+replays above.
+
+### Twelve-hour physical checkpoint on December 23
+
+The four boards running `5c76c9d` returned all 5,760 wired and 2,880 mesh
+probes over 43,200.165293 host seconds. None of the 145 five-minute
+health polls raised a flag. MP10 handled all observed forwarding.
+This interval provides no evidence of a gateway switch.
+
+| Board | Free heap change (B) | Free heap slope (B/h) | Minimum largest block (B) | Minimum stack headroom (B) | Minimum free Thread buffers |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| S3 | +76 | +4.27 | 241,664 | 1,232 | 63 |
+| Waveshare | +68 | +4.71 | 241,664 | 1,232 | 55 |
+| MP10 | −196 | −7.70 | 241,664 | 1,232 | 65 |
+| P4 | −60 | −7.23 | 303,104 | 1,792 | 65 |
+
+Slopes use least squares against scheduled poll times. The largest
+free block stayed constant on each board. The console caller had the
+least stack headroom on each. Longer observation is needed to assess
+whether the small declines persist.
+
+P4 uptime advanced 43,199 seconds. With the prior 117 timing samples,
+a constant rate and 250 ms of assumed polling variation, the whole-second
+model puts the 48-hour margin at −2 to 0 seconds with the current
+three-second delay and +7 to +9 seconds with a twelve-second delay.
+The projected seven-day lag is 11–19 seconds, beyond the ten-second
+limit. Assuming 500 ms of variation widens it to 7–23 seconds. Delaying
+the last poll cannot correct clock drift.
+
+The lab monitor allows one fresh attempt with the longer terminal delay
+only after an isolated [P4 duration shortfall](docs/health.md#p4-duration-shortfall)
+and successful preflight. It preserves the original samples and requires
+a new smoke test and full 48-hour pass before the week. All acceptance
+thresholds remain unchanged.
+
 ## Evidence for every milestone
 
 - Run [host tests](tools/test.sh) and [firmware verification](tools/verify.py)
