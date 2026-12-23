@@ -353,6 +353,11 @@ static bool setup(void)
     group(&g, lan);
     joined = mld6_joingroup_netif(lan, &g) == ERR_OK;
     if (!joined) return false;
+    // A full TCP/IP mailbox can defer lwIP's multicast loopback until a
+    // later send, even across PCB replacement. Service the interface queue
+    // here on the TCP/IP thread, while this PCB still has no RX callback.
+    // Otherwise old announcements acquire the new session on delivery.
+    netif_poll(lan);
     udp_recv(pcb, receive, NULL);
     return true;
 }

@@ -652,6 +652,65 @@ static void test_discovery_loss(void)
     puts("PASS  lwIP mDNS fences queued traffic on route changes with Ethernet still up");
 }
 
+static void unrelated_rx(void *arg, struct udp_pcb *pcb, struct pbuf *p, const ip_addr_t *addr, u16_t port)
+{
+    assert(p && p->tot_len == 1 && pbuf_get_at(p, 0) == 42 && port == 4242);
+    (*(unsigned *)arg)++;
+    pbuf_free(p);
+}
+
+static void test_delayed_loopback(void)
+{
+    // Cache-flush AAAA answer for old.local., TTL 120 s.
+    static const uint8_t old[] = {
+        0, 0, 0x84, 0, 0, 0, 0, 1, 0, 0, 0, 0,
+        3, 'o', 'l', 'd', 5, 'l', 'o', 'c', 'a', 'l', 0,
+        0, 28, 0x80, 1, 0, 0, 0, 120, 0, 16,
+        0xfd, 0xa1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2,
+    };
+    for (unsigned cable = 0; cable < 2; cable++) {
+        start();
+        settle();
+        const unsigned got = received, sent = udp_out;
+        otPlatMdnsSendMulticast(ot, new_message(old, sizeof(old)), idx());
+        run_tcpip();
+        // The pinned netif_loop_output retains the pbuf if scheduling
+        // netif_poll fails. Withhold the polled copy across socket close.
+        assert(udp_out == sent + 1 && out_len == sizeof(old) && lan.loop_first && received == got);
+        discovery++;
+        if (cable) {
+            epoch++;
+            netif_set_link_down(&lan);
+        }
+        settle();
+        assert(!enabled && !socket_open() && !member());
+        if (cable) netif_set_link_up(&lan);
+        // A shared loopback queue may also contain unrelated traffic.
+        unsigned unrelated = 0;
+        struct udp_pcb *local = udp_new_ip_type(IPADDR_TYPE_V6);
+        assert(local && udp_bind(local, IP6_ADDR_ANY, 4242) == ERR_OK);
+        udp_recv(local, unrelated_rx, &unrelated);
+        struct pbuf *p = pbuf_alloc(PBUF_TRANSPORT, 1, PBUF_RAM);
+        assert(p && pbuf_take(p, (uint8_t[]){42}, 1) == ERR_OK);
+        assert(udp_sendto_if(local, p, netif_ip_addr6(&lan, 0), 4242, &lan) == ERR_OK);
+        pbuf_free(p);
+        start();
+        settle();
+        assert(enabled && socket_open() && member());
+        otPlatMdnsSendMulticast(ot, dns(112), idx());
+        run_tcpip();
+        netif_poll(&lan);
+        lab_mdns_lwip_poll(ot);
+        assert(udp_out == sent + 2 && received == got + 1 && last_len == 112);
+        assert(unrelated == 1);
+        udp_remove(local);
+        lab_srp_mdns_stop(ot);
+        settle();
+        assert(!enabled && !socket_open() && !live);
+    }
+    puts("PASS  delayed multicast loopback cannot cross mDNS renumbering or cable recovery");
+}
+
 static void test_membership_loss(void)
 {
     const unsigned link = epoch, routes = discovery, sent = udp_out, got = received;
@@ -1229,6 +1288,7 @@ int main(void)
     test_loss();
     test_failures();
     test_discovery_loss();
+    test_delayed_loopback();
     test_membership_loss();
     test_removed_interface();
     test_silent_loss();
