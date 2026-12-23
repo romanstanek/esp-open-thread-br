@@ -3132,6 +3132,39 @@ four restorations, 24 guarded cuts, 24 leader cuts with return and 48
 synthetic DNS queries. The physical fleet continued running `5c76c9d`.
 None of these new images has been tested on hardware.
 
+### UART restoration and clock margin on December 23
+
+At 11 h 35 min the physical `5c76c9d` run had 140 health samples,
+5,560 wired replies and 2,780 mesh replies with no losses or health
+flags. MP10 handled both directions. P4 uptime advanced 41,699 seconds
+over 41,700.185105 seconds of host time.
+
+The [clock model](docs/health.md#mixed-traffic-replay) also used the
+117 polls of the previous interrupted attempt for timing only. With
+a constant rate and 250 ms of assumed poll delay variation, P4's
+modeled margin over 48 hours with three extra seconds was −2.255 to
+−0.334 seconds. At 500 ms the range was −3.347 to +0.694 seconds.
+These are sensitivity estimates. Keep the original duration and clock
+checks and inspect the actual endpoint before starting the week.
+
+The separate `5923f78` candidate passed clean qualification. Report
+SHA-256 was `b437b00acb5a590b6294d7d3553ecc09ff2845cf08a4bddc80697d1511942636`.
+
+| Board | Application bytes | ELF SHA-256 |
+| --- | ---: | --- |
+| s3 | 1,118,480 | `65fa9adb6c06f9b3f56c7a403b1968cfeb6fc5ecf9f3e2a0633d785406234320` |
+| waveshare | 1,118,496 | `0f64bd7d2ea475605f4ca8f09b79214154ab7082e3b611eb08d962809bb04c50` |
+| mp10 | 1,123,840 | `8969d0b8b3ab49929d57b76e31f8fbfddf4c2da9bfb91d8255cd7bb2c2668566` |
+| p4 | 1,317,216 | `860fa187f3707f8e30d1e9ea8957d367e0392132735555aef9ad5330fcc7358b` |
+
+After cleanup the [UART recovery checker](docs/health.md#responsive-uart-radio-recovery-on-the-same-host-boot)
+replayed one synthetic reset and one synthetic timeout against each of
+the three retained UART images. The firmware now exposes a per-boot
+identifier. The checker also requires fresh transmit-power reads and two
+post-recovery maximum-size IPv6 echo pairs. The fleet replay passed 48
+simulated handoffs, four restorations, 48 power-cut scenarios and 48 DNS
+queries. Physical radio interruption and restoration remain open.
+
 ## Evidence for every milestone
 
 - Run [host tests](tools/test.sh) and [firmware verification](tools/verify.py)
