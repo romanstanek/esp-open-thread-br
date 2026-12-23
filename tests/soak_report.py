@@ -10,7 +10,7 @@ import tempfile
 from soak_fixtures import TASKS, mesh, record, wired
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-from soak_report import MODES, board_trace, forwarding, report, timeline
+from soak_report import MODES, board_trace, forwarding, report, timeline, transition
 
 
 def reject(fn, *args):
@@ -21,11 +21,11 @@ def reject(fn, *args):
     raise AssertionError("inconsistent evidence accepted")
 
 
-def events(mode):
+def events(mode, offset=0):
     base = datetime(2026, 12, 22, 23, 59, 45, tzinfo=timezone.utc)
 
     def line(t, **fields):
-        return json.dumps(dict(utc=(base + timedelta(seconds=t)).isoformat(), **fields))
+        return json.dumps(dict(utc=(base + timedelta(seconds=t + offset)).isoformat(), **fields))
 
     span, interval = MODES[mode]
     yield line(0, mode=mode, span=span, interval=interval)
@@ -100,11 +100,12 @@ print("PASS  mixed-traffic UTC windows, status brackets and split gateway counte
 
 # Exercise both full durations across local midnights. In the seven-day
 # case slow the second reply of the first pair every thousand rounds.
-def exercise_capture(root, mode):
+def exercise_capture(root, mode, *, paired=False):
     span, interval = MODES[mode]
-    btmf = mode == "endurance"
+    btmf = mode == "endurance" and not paired
+    prior = MODES["soak"][0] // interval if paired and mode == "endurance" else 0
     rounds = span // 30
-    lines = list(events(mode))
+    lines = list(events(mode, (prior + 1) * interval if prior else 0))
     (root / "timeline.jsonl").write_text("\n".join(lines) + "\n")
     for i, board in enumerate(TASKS, 1):
         if btmf:
@@ -116,9 +117,9 @@ def exercise_capture(root, mode):
         digest = hashlib.sha256(board.encode()).hexdigest()
         with (root / (board + ".log")).open("w") as log:
             for n in range(span // interval + 1):
-                bracket = status(board, i, n * 10).replace("0" * 64, digest)
-                health = record(board, n, 300)
-                if mode == "endurance" and board in ("mp10", "s3"):
+                bracket = status(board, i, (n + prior) * 10).replace("0" * 64, digest)
+                health = record(board, n + prior + int(bool(prior)), 300)
+                if btmf and board in ("mp10", "s3"):
                     # One lost MP10 read makes both surrounding deltas unknown.
                     block = (f"mac_tx={n*60} mac_rx={n*70} mac_ack_req={n*51} mac_acked={n*49} "
                              f"mac_direct_exp={n*2} mac_indirect_exp=0 mac_cca=0 mac_abort=0 "
@@ -148,6 +149,8 @@ def exercise_capture(root, mode):
                     text = text.replace(f"12:00:0{seq}.000000", stamp.strftime("%H:%M:%S.%f"))
                 lan.write(text)
                 radio.write(mesh(f"fd33::{j+1}", n))
+    if paired:
+        return
     if btmf:
         reject(report, root, root, mode)
         tool = Path(__file__).resolve().parents[1] / "tools/soak_report.py"
@@ -196,3 +199,22 @@ for mode in ("soak", "endurance"):
     with tempfile.TemporaryDirectory() as tmp:
         exercise_capture(Path(tmp), mode)
     print(f"PASS  full synthetic {mode} replay checks health, timing, traffic and latency")
+
+with tempfile.TemporaryDirectory() as tmp:
+    soak, follow = Path(tmp) / "first", Path(tmp) / "next"
+    for directory, mode in ((soak, "soak"), (follow, "endurance")):
+        directory.mkdir()
+        exercise_capture(directory, mode, paired=True)
+    result = transition(soak, follow, soak)
+    assert result["passed"] and result["unobserved_gap_s"] == 297
+    # A different partition can be steady in each stage separately.
+    for board in TASKS:
+        path = follow / (board + ".log")
+        path.write_text(path.read_text().replace("partition=123", "partition=456"))
+    try:
+        transition(soak, follow, soak)
+    except ValueError as exc:
+        assert "topology or forwarding changed" in str(exc), exc
+    else:
+        raise AssertionError("changed partition accepted between runs")
+    print("PASS  full paired replay checks the gap and rejects a partition change between stages")

@@ -48,6 +48,22 @@ with tempfile.TemporaryDirectory() as tmp:
     valid = [start + timedelta(seconds=i) for i in (4, 34)]
     assert verify_probes(root, 2, round_times=valid)["rounds"] == 2
     assert verify_probes(root, 1, round_times=valid[:1], prefix_only=True)["wired_replies"] == 4
+    # The last wired reply is at second 3 or 33. Both 32 ms mesh probes
+    # must fit before completion, including the single 5 ms skew allowance.
+    boundary = [start + timedelta(seconds=i, milliseconds=59) for i in (3, 33)]
+    assert verify_probes(root, 2, round_times=boundary)["rounds"] == 2
+    for index in range(2):
+        short = boundary.copy()
+        short[index] -= timedelta(microseconds=1)
+        reject(times=short)
+    # Either mesh direction may be slow even though each echo individually
+    # fits the 1.3 s CLI timeout. Keep its summary consistent with its RTT.
+    for peer, seq in (("fd33::1", 65535), ("fd33::2", 8)):
+        fast = mesh(peer, seq)
+        slow = fast.replace("time=32ms", "time=1000ms").replace("32/32.000/32", "1000/1000.000/1000")
+        reject(m=M.replace(fast, slow), times=valid)
+    (root / "mesh.txt").write_text(M)
+    print("PASS  round completion allows both sequential mesh echoes after the last wired reply")
     notice = "12:00:01.005000 Request timeout for seq 0\n"
     late = "12:00:01.024000 1240 bytes from fd22::1, icmp_seq=0 hlim=254 time=1024.000 ms\n"
     second = "12:00:01.037000 1240 bytes from fd22::1, icmp_seq=1 hlim=254 time=32.000 ms\n"

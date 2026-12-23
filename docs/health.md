@@ -444,6 +444,7 @@ End with `completed` true and a `probe_anomalies` count. The synthetic
 python3 tools/soak_report.py soak private/soak --progress
 python3 tools/soak_report.py soak private/soak
 python3 tools/soak_report.py endurance private/endurance
+python3 tools/soak_report.py soak private/soak --followed-by private/endurance
 ```
 
 The progress option reviews only closed health intervals. Wait until
@@ -454,9 +455,21 @@ retrying after the next sample marker. Both progress and 60-second
 requires clean fleet health and complete matching traffic evidence.
 An invalid or incomplete capture exits 2. Preserve failed attempts.
 
+Use `--followed-by` to verify a handoff between completed runs.
+Both stages must pass against the same four ELFs. The seven-day run
+must start after or at completion of the 48-hour run. The last and
+first health samples may be at most 330 seconds apart. Each board's
+uptime delta must match that interval within ten seconds. Topology
+and forwarding counts must hold steady across the idle interval.
+Combined health replay checks reset history, counters and watermarks.
+The output reports `unobserved_gap_s` separately. No traffic coverage
+is inferred during that gap.
+
 The checker compares Mac reply times in America/Los_Angeles with UTC
 round completion, checks both payload streams and matches the wired
-endpoints to the announced prefixes. It sums forwarding deltas across
+endpoints to the announced prefixes. Both sequential mesh round trips
+must fit after the last wired reply with 5 ms of clock tolerance.
+It sums forwarding deltas across
 the two gateways because requests and replies can use different paths.
 The `wired_interim_timeouts` count flags a macOS timeout notice for the
 first sequence followed by both replies. A recovered pair must have

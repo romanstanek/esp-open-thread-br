@@ -2,10 +2,12 @@
 import argparse
 from datetime import datetime, timedelta
 import json
+from itertools import chain
 from pathlib import Path
 import re
 import sys
 
+import endurance
 from fleet_endurance import PROFILES, fleet
 from soak_probes import verify_probes
 
@@ -153,7 +155,7 @@ def forwarding(traces, interval):
             for board, rows in changes.items()}
 
 
-def report(directory, root, mode, *, progress=False, btmf=False):
+def report(directory, root, mode, *, progress=False, btmf=False, boundary=None):
     span, interval = MODES[mode]
     with (directory / "timeline.jsonl").open() as stream:
         start, end, samples, rounds = timeline(stream, mode, progress=progress)
@@ -185,6 +187,11 @@ def report(directory, root, mode, *, progress=False, btmf=False):
             before, after = traces[board][1][i:i+2]
             event["interval_forwarding"][board] = dict(requests=after[0] - before[0],
                                                         replies=after[1] - before[1])
+    if boundary is not None:
+        # Keep network identities internal to the replay.
+        boundary.update(first=start + timedelta(seconds=samples[0]),
+                        last=start + timedelta(seconds=samples[-1]),
+                        boards=health["boards"], traces=traces)
     return dict(mode=mode, build_profile=health["build_profile"], start=start.isoformat(), end=end.isoformat(),
                 samples=len(samples),
                 forwarding=totals, observed_span_s=samples[-1] - samples[0], probes=probes,
@@ -192,6 +199,34 @@ def report(directory, root, mode, *, progress=False, btmf=False):
                                         for board, rows in mac.items()},
                 diagnostic_only=progress or health["diagnostic_only"],
                 health_issues=health["boards_with_issues"], passed=not progress and health["health_checks_passed"])
+
+
+def transition(soak, followup, root, *, btmf=False):
+    before, after = {}, {}
+    first = report(soak, root, "soak", btmf=btmf, boundary=before)
+    second = report(followup, root, "endurance", btmf=btmf, boundary=after)
+    require(first["passed"] and second["passed"], "both completed runs must qualify")
+    require(datetime.fromisoformat(first["end"]) <= datetime.fromisoformat(second["start"]),
+            "overlapping runs")
+    gap = (after["first"] - before["last"]).total_seconds()
+    require(0 < gap <= MODES["soak"][1] + 30, "handoff exceeded sampling window")
+    for board in PROFILES:
+        old, new = (stage["traces"][board] for stage in (before, after))
+        require(old[0] == new[0] and old[1][-1] == new[1][0],
+                f"{board}: topology or forwarding changed between runs")
+        a, b = (stage["boards"][board] for stage in (before, after))
+        require(a["expected_elf"] == b["expected_elf"], f"{board}: changed firmware")
+        prior = a["segments"][-1]
+        elapsed = b["segments"][0]["start_s"] - prior["start_s"] - prior["sampled_s"]
+        require(abs(elapsed - gap) <= 10, f"{board}: handoff clock mismatch")
+        # Reuse reset, watermark and counter checks across the boundary.
+        # The idle gap itself has no scheduled traffic.
+        with (soak / (board + ".log")).open() as left, (followup / (board + ".log")).open() as right:
+            combined = endurance.summarize(chain(left, right), 1, MODES["soak"][1] + 30,
+                                           expected_elf=a["expected_elf"])
+        require(not combined["issues"], f"{board}: discontinuous health at handoff")
+    return dict(passed=True, build_profile=first["build_profile"], unobserved_gap_s=gap,
+                soak=first, endurance=second)
 
 
 def main():
@@ -202,9 +237,16 @@ def main():
     parser.add_argument("--btmf", action="store_true", help="use the isolated BTMF firmware ELFs for all boards")
     parser.add_argument("--progress", action="store_true",
                         help="diagnostic only, through the most recent completed health sample")
+    parser.add_argument("--followed-by", type=Path, metavar="ENDURANCE_DIR",
+                        help="check a completed soak and subsequent seven-day run together")
     args = parser.parse_args()
+    if args.followed_by and (args.mode != "soak" or args.progress):
+        parser.error("--followed-by requires a completed soak")
     try:
-        result = report(args.directory, args.build_root, args.mode, progress=args.progress, btmf=args.btmf)
+        if args.followed_by:
+            result = transition(args.directory, args.followed_by, args.build_root, btmf=args.btmf)
+        else:
+            result = report(args.directory, args.build_root, args.mode, progress=args.progress, btmf=args.btmf)
     except OSError:
         parser.error("unreadable run evidence")
     except (UnicodeError, OverflowError):

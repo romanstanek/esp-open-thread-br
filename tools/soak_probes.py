@@ -190,11 +190,15 @@ def verify_probes(directory: Path, rounds: int, *, round_times=None, prefix_only
                 if round_starts is not None:
                     earliest = max(earliest or round_starts[index], round_starts[index])
                 host, a, first, s3, last = wired_pair(wired, sizes[0], seen, completed, earliest)
-                other, b, second, wave, _ = wired_pair(wired, sizes[1], seen, completed,
-                                                       last if completed else None)
+                other, b, second, wave, final_reply = wired_pair(
+                    wired, sizes[1], seen, completed, last if completed else None)
                 timeouts += first + second
                 c, previous[0], mp = mesh_echo(mesh, previous[0])
                 d, previous[1], p4 = mesh_echo(mesh, previous[1])
+                if completed is not None:
+                    # Both mesh commands run sequentially after the last wired
+                    # reply. Allow 5 ms of timestamp skew across the round.
+                    require(completed - final_reply >= timedelta(milliseconds=mp + p4 - 5))
                 if latency:
                     timings["mp10_to_p4"].append(mp)
                     timings["p4_to_mp10"].append(p4)
