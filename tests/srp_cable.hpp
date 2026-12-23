@@ -1,6 +1,7 @@
-// Exercise production route invalidation and native SRP/mDNS. The platform
-// worker and its explicit discovery opt-in are modeled at 100 ms intervals.
+// Exercise production route invalidation and native SRP/mDNS. Observe the
+// client every 100 ms even while the pending worker polls every 500 ms.
 #pragma once
+#include "../main/discovery_follow.h"
 
 static void CableDiscovery(Core &sim, Node &first, Node &second, Node &peer, Node &lan,
                            const Ip6::SockAddr &old, const Ip6::SockAddr &replacement,
@@ -18,6 +19,29 @@ static void CableDiscovery(Core &sim, Node &first, Node &second, Node &peer, Nod
     discovered_b.init(source->mFields.m8, address.mFields.m8, WiredTrial::Now());
     discovered_b.off();
     unsigned epoch = discovered_b.discovery_epoch();
+    // B's session and Ethernet link stay up. Nexus supplies the mDNS
+    // transport directly, so no platform socket fault is modeled.
+    constexpr unsigned session = 1, linkEpoch = 1;
+    struct lab_follow follow = {};
+    auto step = [&](const Ip6::Prefix &current, const Ip6::Prefix &mesh, bool direct) {
+        bool ready = otBorderRoutingGetState(b) == OT_BORDER_ROUTING_STATE_RUNNING &&
+                     current.mLength == 64 && mesh.mLength == 64 && current != mesh;
+        bool proxy = second.Get<Srp::AdvertisingProxy>().IsRunning();
+        bool owned = otSrpServerGetState(b) == OT_SRP_SERVER_STATE_RUNNING && otMdnsIsEnabled(b) && proxy;
+        bool idle = otSrpServerGetState(b) == OT_SRP_SERVER_STATE_DISABLED && !otMdnsIsEnabled(b) && !proxy;
+        auto action = lab_follow_step(&follow, WiredTrial::Now(), session, linkEpoch,
+                                      discovered_b.discovery_epoch(), ready, direct, owned, idle);
+        VerifyOrQuit(action != LAB_FOLLOW_CANCEL);
+        if (action == LAB_FOLLOW_WITHDRAW) VerifyOrQuit(owned);
+        if (action == LAB_FOLLOW_RESTART) VerifyOrQuit(idle);
+        return action;
+    };
+    if (rapid) {
+        lab_follow_arm(&follow, session, linkEpoch, epoch);
+        VerifyOrQuit(step(link, original, false) == LAB_FOLLOW_WAIT && follow.state == FOLLOW_ACTIVE);
+    }
+    Ip6::Prefix previous = original;
+    bool restart = false;
     auto stop = [](otInstance *ot) {
         SuccessOrQuit(otMdnsSetEnabled(ot, false, 1));
         otSrpServerSetEnabled(ot, false);
@@ -41,13 +65,25 @@ static void CableDiscovery(Core &sim, Node &first, Node &second, Node &peer, Nod
         SuccessOrQuit(otBorderRoutingGetFavoredOnLinkPrefix(b, &current));
         SuccessOrQuit(otBorderRoutingGetFavoredOmrPrefix(b, &omr, &preference));
         VerifyOrQuit(current == link && (omr == original || omr == winner));
-        // Match apply() followed by poll_auto_discovery(): a changed
-        // discovery epoch ends the opt-in even if Ethernet remains up.
-        discovered_b.routes(current.mPrefix.mFields.m8, omr.mPrefix.mFields.m8);
-        if (!stopped && discovered_b.discovery_epoch() != epoch) {
-            VerifyOrQuit(renumber && omr == winner);
-            stopped = ms;
-            stop(b);
+        // Match apply() followed by poll_auto_discovery(). Only the
+        // rapid scenario grants permission to follow a direct OMR swap.
+        if (!rapid || !stopped || (ms - stopped) % 500 == 0) {
+            discovered_b.routes(current.mPrefix.mFields.m8, omr.mPrefix.mFields.m8);
+            unsigned installed = discovered_b.discovery_epoch();
+            bool withdraw = !stopped && installed != epoch;
+            if (rapid) {
+                auto action = step(current, omr, current == link && omr != previous);
+                withdraw = action == LAB_FOLLOW_WITHDRAW;
+                restart = action == LAB_FOLLOW_RESTART;
+                if (withdraw) VerifyOrQuit(!stopped && installed == epoch + 1 && follow.state == FOLLOW_PENDING);
+                if (restart) VerifyOrQuit(stopped && installed == epoch + 1 && follow.state == FOLLOW_OFF);
+                previous = omr;
+            }
+            if (withdraw) {
+                VerifyOrQuit(renumber && omr == winner);
+                stopped = ms;
+                stop(b);
+            }
         }
         if (renumber) {
             VerifyOrQuit((omr == winner) == bool(stopped));
@@ -60,7 +96,7 @@ static void CableDiscovery(Core &sim, Node &first, Node &second, Node &peer, Nod
                              !second.Get<Srp::AdvertisingProxy>().IsRunning());
                 if (Complete(1) && resolvedAddress == address) stale += 100;
             }
-            if (rapid && stopped && ms == stopped + 3000) break;
+            if (restart) break;
             if (!absent && !ptr && !aaaa && !srv && !txt) absent = ms;
             if (absent) VerifyOrQuit(!ptr && !aaaa && !srv && !txt);
         } else {
@@ -73,7 +109,7 @@ static void CableDiscovery(Core &sim, Node &first, Node &second, Node &peer, Nod
     if (renumber) {
         VerifyOrQuit(stopped && offline && stale);
         if (rapid) {
-            VerifyOrQuit(!absent && Complete(1) && resolvedAddress == address);
+            VerifyOrQuit(restart && !absent && Complete(1) && resolvedAddress == address);
             rapidCache.previous = address;
             rapidCache.hasOld = true;
             rapidCache.start = WiredTrial::Now();
@@ -93,7 +129,7 @@ static void CableDiscovery(Core &sim, Node &first, Node &second, Node &peer, Nod
             if (AsCoreType(&ip->mAddress) == address) deprecated = ip->mValid && !ip->mPreferred;
         VerifyOrQuit(deprecated && !client.IsRunning());
         address = PreferredAddress(peer, winner);
-        Start(second); // Explicit fresh opt-in, no client-side add or restart.
+        Start(second); // Policy restart or late manual opt-in, no client-side add or restart.
     } else {
         VerifyOrQuit(!stopped && committed && Live(second));
         SuccessOrQuit(otMdnsSetEnabled(&lan.GetInstance(), false, 1));
