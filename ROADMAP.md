@@ -1667,6 +1667,29 @@ the zero-loss requirement.** Preserve the failed run. Only the standalone
 CLI and timeline timeout records for analysis. A fresh 48-hour run must
 pass before the seven-day stage.
 
+### Retry monitoring and transient topology checks
+
+Through sample 110 (9 h 10 min), all 4,400 wired probes and 2,199 of
+2,200 mesh probes returned. The only loss remained round 981. No fleet
+health issue appeared under the stricter steady-state replay. The lowest
+observed board uptime offset from elapsed UTC was −1.095207 s on P4.
+The first sample closed 4.224070 s into its slot. The range across
+all 111 samples was 4.183147–4.469452 s. Whole-second board timestamps
+and serial latency limit any projection of the final span.
+
+The [file observer](docs/health.md#mixed-traffic-replay) recorded a
+diagnostic checkpoint for the failed attempt. A fresh 48-hour run
+is queued only if the remaining probes and health checks are clean
+and the duration and launch guards pass. A seven-day workload depends
+on successful validation of that fresh run. None of the failed
+attempt's elapsed time counts toward the new pair.
+
+A separate synthetic replay exercised the failed 48 hours, a clean
+retry and the full week. The observer kept the failure separate and
+matched the paired validator's final result. Injecting a detach and
+rejoin between steady stages failed the combined health check even
+when the next sampled role, router locator and partition were unchanged.
+
 ### Simulated drops and recovery checks
 
 The [departing gateway trace](FAILOVER-PLAN.md#trace-replies-rejected-on-the-departing-gateway)
