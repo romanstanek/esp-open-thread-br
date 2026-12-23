@@ -1,12 +1,12 @@
 // One explicit action per process. Never log SDK exceptions or pairing material.
 import { config } from "@matter/nodejs/config";
 import { processDeadline } from "./bench-deadline.mjs";
-import { checkEthernet } from "./bench-ethernet.mjs";
+import { controllerAddresses, wiredPath } from "./bench-ethernet.mjs";
 import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { networkInterfaces } from "node:os";
 import { resolve } from "node:path";
 import { privateStore, bindingOf, lockWorkspace, stageRenumber } from "./bench-store.mjs";
-import { parseConfig, validateRenumber } from "./bench-config.mjs";
+import { pairingInput, parseConfig, validateRenumber } from "./bench-config.mjs";
 
 process.umask(0o077);
 let stage = "arguments";
@@ -42,13 +42,8 @@ export async function main(interfacesOf = networkInterfaces, createNetwork, onLo
     const cfg = moving ? parseConfig(readFileSync("network-next.json", "utf8")) : previous;
     if (moving) validateRenumber(previous, cfg);
     stage = "controller interface validation";
-    const host = new URL("http://[" + cfg.controller + "]/").hostname;
-    const interfaces = Object.entries(interfacesOf()).filter(([, addresses]) =>
-        addresses.some(a => a.family === "IPv6" && !a.internal && !a.address.includes("%") &&
-            new URL("http://[" + a.address + "]/").hostname === host));
-    check(interfaces.length === 1 && interfaces[0][0] === cfg.interface);
-    const checkPath = () => checkEthernet(cfg, role, interfaces[0][1]);
-    if (!createNetwork) checkPath();
+    const checkPath = createNetwork ? () => controllerAddresses(cfg, interfacesOf) : wiredPath(cfg, role, interfacesOf);
+    checkPath();
     stage = "saved endpoint validation";
     const binding = bindingOf(previous);
     const bound = existsSync("binding.json");
@@ -67,11 +62,9 @@ export async function main(interfacesOf = networkInterfaces, createNetwork, onLo
     let passcode;
     if (action === "pair") {
         stage = "pairing input";
-        check(!process.stdin.isTTY);
-        const input = readFileSync(0, "utf8");
-        check(/^[0-9]{1,8}\r?\n?$/.test(input));
-        passcode = Number(input);
-        check(passcode > 0 && passcode <= 99999998);
+        passcode = await pairingInput(process.stdin);
+        stage = "controller interface validation";
+        checkPath();
     }
     stage = "staging controller copy";
     const candidate = moving ? stageRenumber(process.cwd(), previous, cfg, saved) : undefined;
@@ -96,7 +89,7 @@ export async function main(interfacesOf = networkInterfaces, createNetwork, onLo
     const Adapter = group && !enrolling && !createNetwork ?
         (await import("./bench-wired.mjs")).GroupNetwork : NodeJsNetwork;
     const witness = requireCheckIn ? checkInWitness() : undefined;
-    const network = new BenchNetwork(createNetwork ? await createNetwork(cfg) : new Adapter(), cfg, role, trace, witness);
+    const network = new BenchNetwork(createNetwork ? await createNetwork(cfg) : new Adapter(), cfg, role, trace, witness, checkPath);
     env.set(Network, network);
     let node, result, stopWitness;
     try {
@@ -107,6 +100,8 @@ export async function main(interfacesOf = networkInterfaces, createNetwork, onLo
         else writeFileSync("binding.json", JSON.stringify({ binding, fingerprint: identity.fingerprint }),
             { flag: "wx" });
         stopWitness = witness?.observe(identity.fabric);
+        stage = "controller interface validation";
+        checkPath();
         let withdraw;
         if (publish || (createNetwork && onLocalPublication)) {
             stage = "operational registration";
@@ -139,10 +134,8 @@ export async function main(interfacesOf = networkInterfaces, createNetwork, onLo
         await node?.close();
         await env.runtime.close();
     }
-    if (!createNetwork) {
-        stage = "final controller interface validation";
-        checkPath();
-    }
+    stage = "final controller interface validation";
+    checkPath();
     verifyLock();
     if (enrolling) writeFileSync("group-ready.json", JSON.stringify({ binding, fingerprint: saved.fingerprint,
         address: result.group }), { flag: "wx" });

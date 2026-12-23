@@ -1,6 +1,22 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { parseConfig } from "./bench-config.mjs";
+import { PassThrough, Readable } from "node:stream";
+import { pairingInput, parseConfig } from "./bench-config.mjs";
+
+test("pairing reads one bounded line without blocking the setup watchdog", async () => {
+    const stream = new PassThrough();
+    const input = pairingInput(stream);
+    stream.write("2020");
+    setImmediate(() => stream.end("2021\r\n"));
+    assert.equal(await input, 20202021);
+    for (const text of ["", "0", "99999999", "20202021\n1", "20202021\r", "20202021\n\n", "²"]) {
+        await assert.rejects(pairingInput(Readable.from([Buffer.from(text)])), /Invalid Matter bench/);
+    }
+    const oversized = new PassThrough();
+    oversized.write("12345678901");
+    await assert.rejects(pairingInput(oversized), /Invalid Matter bench/);
+    await assert.rejects(pairingInput({ isTTY: true }), /Invalid Matter bench/);
+});
 
 const base = {
     interface: "en0", controller: "fd00:1::2", port: 5550,

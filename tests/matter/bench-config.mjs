@@ -5,6 +5,21 @@ function requireValid(condition) {
     if (!condition) throw new Error("Invalid Matter bench configuration");
 }
 
+// A pipe can stay open while the setup deadline expires. Keep the
+// event loop available and retain at most eight digits plus CRLF.
+export async function pairingInput(stream) {
+    requireValid(!stream.isTTY);
+    let input = "";
+    for await (const chunk of stream) {
+        requireValid(chunk.length <= 10 - input.length);
+        input += chunk.toString("latin1");
+    }
+    requireValid(/^[0-9]{1,8}(?:\r?\n)?$/.test(input));
+    const code = Number(input);
+    requireValid(code > 0 && code <= 99999998);
+    return code;
+}
+
 const fields = ["interface", "controller", "port", "always_on", "sleepy"];
 const peerFields = ["address", "endpoint"];
 

@@ -29,13 +29,30 @@ function wiredRoute(output, name, address) {
         ipv6Key(fields.mask) === "ffffffffffffffff0000000000000000";
 }
 
-export function checkEthernet(cfg, role, addresses, run = execFileSync) {
+export function controllerAddresses(cfg, interfacesOf) {
+    const host = ipv6Key(cfg.controller);
+    const owners = Object.entries(interfacesOf()).filter(([, addresses]) =>
+        addresses.some(a => a.family === "IPv6" && !a.internal && ipv6Key(a.address) === host));
+    if (owners.length !== 1 || owners[0][0] !== cfg.interface) throw new Error("Invalid wired identity");
+    return owners[0][1];
+}
+
+// Keep the adapter fixed while allowing an OMR next hop to change.
+export function wiredPath(cfg, role, interfacesOf, run = execFileSync) {
+    let original;
+    return () => {
+        original = checkEthernet(cfg, role, controllerAddresses(cfg, interfacesOf), run, original);
+    };
+}
+
+export function checkEthernet(cfg, role, addresses, run = execFileSync, original) {
     const host = new URL("http://[" + cfg.controller + "]/").hostname;
     const matches = addresses.filter(a => a.family === "IPv6" && !a.internal &&
         !a.address.includes("%") && new URL("http://[" + a.address + "]/").hostname === host);
     const mac = matches[0]?.mac;
     if (matches.length !== 1 || typeof mac !== "string" || !/^(?:[a-f0-9]{2}:){5}[a-f0-9]{2}$/i.test(mac) ||
         mac === "00:00:00:00:00:00" || (parseInt(mac.slice(0, 2), 16) & 1)) throw new Error("Invalid wired identity");
+    if (original && original !== mac.toLowerCase()) throw new Error("Invalid wired identity");
     const input = mac.replaceAll(":", "").toUpperCase() + " " + cfg.controller + "\n";
     run(helper, ["--check-wired", cfg.interface], { input, timeout: 3000, stdio: ["pipe", "ignore", "ignore"] });
     for (const key of role === "both" ? ["always_on", "sleepy"] : [role]) {
@@ -43,4 +60,5 @@ export function checkEthernet(cfg, role, addresses, run = execFileSync) {
             { encoding: "utf8", timeout: 3000, stdio: ["ignore", "pipe", "ignore"] });
         if (!wiredRoute(route, cfg.interface, cfg[key].address)) throw new Error("Unexpected controller route");
     }
+    return mac.toLowerCase();
 }

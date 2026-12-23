@@ -116,8 +116,9 @@ export class BenchNetwork extends Network {
     }
     checkPublication() { this.#publication?.check(); }
     get listening() { return this.#bound.size > 0; }
-    constructor(base, config, role, trace, witness) {
+    constructor(base, config, role, trace, witness, checkPath) {
         super();
+        this.checkPath = checkPath;
         this.trace = trace;
         this.witness = witness;
         this.base = base;
@@ -370,6 +371,7 @@ async function connect(node, config, role, action, passcode, { fabric }) {
         peer = await node.peers.forDescriptor({ addresses: [address] });
         peers.added.on(seed);
         try {
+            node.env.get(Network).checkPath();
             await peer.commission({ passcode, fabric, nodeId, timeout: Seconds(60),
                 caseConnectionTimeout: Seconds(45),
                 onAttestationFailure: findings => findings.every(f => f.level !== "error") });
@@ -509,6 +511,7 @@ export async function operate(node, config, role, action, passcode, identity, tr
     const { peer, light } = await connect(node, config, role, action, passcode, identity);
     const before = light.state.onOff.onOff;
     if (action === "on" || action === "off") {
+        node.env.get(Network).checkPath();
         await light.act(a => action === "on" ? a.onOff.on() : a.onOff.off());
         for (let i = 0; i < 300 && light.state.onOff.onOff !== (action === "on"); i++) await sleep(100);
         requireState(light.state.onOff.onOff === (action === "on"));
@@ -565,7 +568,7 @@ export async function operateGroup(node, config, action, identity, transport, ne
         await checkMembers();
         let invoked_ms;
         if (enrolling) {
-            group = await enrollGroup(node, fabric, members);
+            group = await enrollGroup(node, fabric, members, network.checkPath);
         } else {
             await verifyGroupMembers(fabric, members);
             const remote = await node.peers.forAddress(PeerAddress({
@@ -575,6 +578,7 @@ export async function operateGroup(node, config, action, identity, transport, ne
             await network.allowGroup(group);
             await checkMembers();
             requireState(members.every(m => !m.changes.length && m.light.state.onOff.onOff === m.before));
+            network.checkPath();
             invoked_ms = Date.now();
             deadline = performance.now() + 30000;
             const response = await InvokeResult.responseOfSingleCommand(remote.interaction.invoke(Invoke({ commands: [command] })));

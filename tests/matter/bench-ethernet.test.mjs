@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { checkEthernet } from "./bench-ethernet.mjs";
+import { checkEthernet, wiredPath } from "./bench-ethernet.mjs";
 
 const cfg = { controller: "fd11::2", interface: "en7",
     always_on: { address: "fd22::3" }, sleepy: { address: "fd22::4" } };
@@ -31,6 +31,38 @@ test("physical preflight checks the selected wired ULA and every applicable rout
         assert.deepEqual(calls.slice(1).map(args => args.at(-1)), role === "both" ?
             ["fd22::3", "fd22::4"] : [cfg[role].address]);
     }
+});
+
+test("wired path rechecks controller address ownership and pins the original adapter", () => {
+    for (const changed of [
+        { en7: [{ ...entry, address: "fd11::9" }] },
+        { en0: [entry] },
+        { en7: [entry], en0: [{ ...entry, address: cfg.controller, mac: "02:11:22:33:44:5b" }] },
+        { en7: [{ ...entry, mac: "02:11:22:33:44:5b" }] },
+    ]) {
+        let inventory = { en7: [entry] };
+        const check = wiredPath(cfg, "both", () => inventory, () => route("en7"));
+        check();
+        inventory = changed;
+        assert.throws(check);
+    }
+});
+
+test("wired path permits gateway failover and checks both peer routes again", () => {
+    let gateway = "fe80::1";
+    const lookups = [];
+    const check = wiredPath(cfg, "both", () => ({ en7: [{ ...entry }] }), (file, args) => {
+        if (file !== "/sbin/route") return;
+        lookups.push(args.at(-1));
+        return route("en7").replace("fe80::1", gateway);
+    });
+    check();
+    lookups.length = 0;
+    gateway = "fe80::2";
+    check();
+    assert.deepEqual(lookups, [cfg.always_on.address, cfg.sleepy.address]);
+    gateway = "fd11::1";
+    assert.throws(check, /Unexpected controller route/);
 });
 
 test("the wired interface alone cannot authorize a fallback or a wrong-scope route", () => {

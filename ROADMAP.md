@@ -1707,6 +1707,18 @@ the survivor, then Off through the restored router. The fixture supplied
 the DNS result to the light and selected the paths explicitly.
 No board or physical light took part in this replay.
 
+The December 23 [controller](docs/matter-controller.md) follow-up
+rechecks the wired path after pairing input, at commissioning and
+actuation, and before each enrollment write. All 69 controller unit
+tests passed, including interruptions at nine group writes. File
+and pipe input with simulated address loss stopped before controller
+storage initialization. A stalled pipe left the watchdog responsive.
+The preparation and transit suites passed with virtual lights,
+including retained group control across renumbering, interrupted
+promotion recovery, symmetric and split return paths, expired grants
+and cold controller rediscovery. Real commissioning, physical
+actuation and independent path capture remain open.
+
 The following incremental Backbone TMF builds include the direct lookup
 fix and passed local verification. The endurance boards still run
 `5c76c9d`. Through sample 95 (7 h 55 min) the physical run recorded

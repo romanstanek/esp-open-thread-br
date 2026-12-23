@@ -4,6 +4,7 @@ import { test } from "node:test";
 import { enrollGroup, groupId, verifyGroupMembers } from "./bench-groups.mjs";
 
 function fixture() {
+    const events = [];
     const local = { groupKeySets: [], groupKeyMap: [], groupTable: [] };
     const keySets = new Map([[0, {}]]);
     keySets.forId = id => keySets.get(id);
@@ -16,6 +17,7 @@ function fixture() {
     const node = {
         stateOf: () => local,
         async setStateOf(_, patch) {
+            events.push("local");
             Object.assign(local, patch);
             keySets.set(1, local.groupKeySets[0]);
             groupKeyIdMap.set(groupId, 1);
@@ -28,6 +30,7 @@ function fixture() {
         };
         const writes = [];
         function wrote(field) {
+            events.push(`${index}:${field}`);
             writes.push(field);
             state.after?.(field);
         }
@@ -67,8 +70,23 @@ function fixture() {
         return { peer, light, state, writes };
     }
     const members = [member(2), member(7)];
-    return { members, fabric, address, run: () => enrollGroup(node, fabric, members) };
+    return { members, fabric, address, events, run: (checkPath = () => {}) => enrollGroup(node, fabric, members, checkPath) };
 }
+
+test("path loss before each enrollment write stops that write and all remaining writes", async () => {
+    const writes = ["local", "2:key", "2:groupKeyMap", "2:member", "2:acl",
+        "7:key", "7:groupKeyMap", "7:member", "7:acl"];
+    for (const [stop, blocked] of writes.entries()) {
+        const { run, events } = fixture();
+        let checks = 0;
+        const failure = new Error("wired path lost");
+        await assert.rejects(run(() => {
+            events.push("check");
+            if (checks++ === stop) throw failure;
+        }), error => error === failure);
+        assert.deepEqual(events, [...writes.slice(0, stop).flatMap(write => ["check", write]), "check"], blocked);
+    }
+});
 
 test("enrollment preserves CASE entries and uses each device's fabric index", async () => {
     const { members, fabric, address, run } = fixture();

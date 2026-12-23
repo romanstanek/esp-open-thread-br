@@ -156,6 +156,11 @@ test("restore checks the individual peer before startup and after subscription",
     assert.equal(starts, 1);
     saved = active = { descriptor: { operationalAddress: expected } };
     assert.equal((await run("always_on", "status")).on, false);
+    // An interface failure discovered after subscription must prevent
+    // entry into the light's actuation callback.
+    peers.checkPath = () => { throw new Error("wired path lost"); };
+    for (const action of ["on", "off"])
+        await assert.rejects(run("always_on", action), /wired path lost/);
 });
 
 function fixture(role, witness) {

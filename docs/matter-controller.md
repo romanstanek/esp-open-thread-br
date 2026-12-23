@@ -55,8 +55,12 @@ selected peer. Each route needs `UP` and `GATEWAY`, a link-local next
 hop scoped to that interface and either the exact peer host route or
 its Thread /64. A default route or a route flagged `REJECT` or
 `BLACKHOLE` fails. A cached host route cannot establish which router
-advertised the prefix. The Mac repeats these checks before reporting success. The
-checks do not advertise a service. They cannot detect a temporary path
+advertised the prefix. The Mac repeats these checks after reading the
+pairing input, after controller startup, before commissioning or
+actuation and before reporting success. It refreshes the interface
+inventory each time. A gateway change is allowed while the controller
+retains the same wired interface, MAC and sole ownership of its address.
+The checks do not advertise a service. They cannot detect a temporary path
 change between observations. Confirm the physical path independently
 with a tap. If a final check fails, inspect the device and fabric before
 retrying because the action may already have taken effect.
@@ -96,7 +100,9 @@ data. It cannot establish production device trust.
    corresponding command its numeric Matter setup PIN through redirected
    standard input. Use a protected source outside the checkout. Never pass
    the PIN in command arguments, configuration or logs. A manual pairing
-   code or QR payload is a different input format.
+   code or QR payload is a different input format. Supply one to eight
+   ASCII digits, optionally followed by LF or CRLF, then close the
+   input. The setup watchdog remains active while a pipe is open.
 3. Pair the other device in its own window. Save the returned role,
    action, fabric fingerprint prefix, subscription status and before/after
    values privately. Each pairing permanently adds a fabric to the device.
@@ -372,6 +378,9 @@ adding the configured endpoint on each light. It preserves the existing
 access list and adds group Operate permission only for that endpoint's
 OnOff cluster. The controller requests fresh records before writing,
 checks for intervening changes and reads back both peers at the end.
+It checks the wired path to both lights immediately before the local
+group write and before each remote key, mapping, membership and access
+list write. If a check fails, earlier writes can remain in place.
 These writes are unconditional. Keep exclusive access through shutdown. The SDK stores controller
 keys in the private workspace. The `group-started.json` marker prevents a
 second enrollment attempt. A successful shutdown also produces

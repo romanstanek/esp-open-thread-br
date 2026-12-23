@@ -98,20 +98,24 @@ async function inspect({ peer, light }, fabric, expectedEpoch, expectedAcl) {
 
     // These reads can detect drift, but writes are not conditional. This
     // test needs exclusive access to the fabric throughout enrollment.
-    return async groupKeySet => {
+    return async (groupKeySet, checkPath) => {
         check(await readIndex() === index && isDeepEqual(acl, await readAcl()));
         await checkEmptyMap();
         await checkKeys(false);
+        checkPath();
         await keys(k => k.keySetWrite({ groupKeySet }));
         await checkEpoch(groupKeySet.epochStartTime0);
         await checkKeys(true);
         await checkEmptyMap();
+        checkPath();
         await peer.setStateOf(groupKeyManagement, { groupKeyMap: [mapping(index)] });
+        checkPath();
         const result = await endpoint(g => g.addGroup({ groupId, groupName: "bench" }));
         check(result.status === 0 && result.groupId === groupId);
         checkMembership(await readMap());
         check(isDeepEqual(acl, await readAcl()));
         const updated = [...acl, grant];
+        checkPath();
         await peer.setStateOf(accessControl, { acl: updated });
         check(isDeepEqual(await readAcl(), updated));
         return updated;
@@ -128,7 +132,7 @@ export async function verifyGroupMembers(fabric, members) {
     for (const member of members) await inspect(member, fabric, epoch);
 }
 
-export async function enrollGroup(node, fabric, members) {
+export async function enrollGroup(node, fabric, members, checkPath) {
     check(members.length === 2 && members[0].peer.peerAddress.nodeId !== members[1].peer.peerAddress.nodeId);
     const local = node.stateOf("groupKeyManagement");
     check(!local.groupKeyMap.length && !local.groupKeySets.length && !local.groupTable.length &&
@@ -143,12 +147,13 @@ export async function enrollGroup(node, fabric, members) {
         epochKey1: null, epochKey2: null, epochStartTime1: null, epochStartTime2: null,
     };
     const { fabricIndex } = fabric;
+    checkPath();
     await node.setStateOf("groupKeyManagement", {
         groupKeySets: [{ ...groupKeySet, fabricIndex }], groupKeyMap: [mapping(fabricIndex)],
     });
     const address = await groupAddress(node, fabric);
     const expected = [];
-    for (const install of installers) expected.push(await install(groupKeySet));
+    for (const install of installers) expected.push(await install(groupKeySet, checkPath));
     // While the second device was being configured, the first may have
     // lost its membership or ACL. Verify both before issuing a receipt.
     for (const [i, member] of members.entries())
