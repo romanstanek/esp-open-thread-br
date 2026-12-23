@@ -17,6 +17,7 @@ import verify as verify_mod  # noqa: E402
 from ota_layout import LAYOUTS, build as build_table  # noqa: E402
 
 BASE_REQUIRED_FLAGS = {
+    "ETH_USE_SPI_ETHERNET": "1", "ETHERNET_SPI_SUPPORT": "1",
     "ESP_CONSOLE_USB_SERIAL_JTAG": "1", "OPENTHREAD_FTD": "1", "OPENTHREAD_PLATFORM_NETIF": "1",
     "OPENTHREAD_RADIO_SPINEL_UART": "1", "OPENTHREAD_CLI": "1", "LWIP_IPV6_NUM_ADDRESSES": "12",
     "LWIP_IPV6_FORWARD": "1", "LWIP_HOOK_IP6_ROUTE_CUSTOM": "1", "LWIP_HOOK_IP6_INPUT_CUSTOM": "1",
@@ -604,6 +605,10 @@ class VerifyBoardTests(unittest.TestCase):
         for board in ("mp10", "s3", "waveshare", "c3"):
             own, other = ("ch390", "w5500") if board == "mp10" else ("w5500", "ch390")
             with self.subTest(board=board):
+                self.assert_fail("Conflicting Spinel transport", board=board,
+                                 flag_overrides={"OPENTHREAD_RADIO_SPINEL_CUSTOM": "1"})
+                for key in ("ETH_USE_SPI_ETHERNET", "ETHERNET_SPI_SUPPORT"):
+                    self.assert_fail(f"Unexpected {key} = 0", board=board, flag_overrides={key: "0"})
                 for prefix in ("ETHERNET_SPI_DEV0_", "ETHERNET_SPI_DEV1_", "ETHERNET_SPI_USE_"):
                     self.assert_fail("Conflicting Ethernet driver", board=board,
                                      flag_overrides={prefix + other.upper(): "1"})

@@ -37,6 +37,7 @@ def header(board):
                      P4_ZBT2_CDC_INTERFACE=0, P4_ZBT2_BAUDRATE=460800)
     else:
         flags.update(SOC_UART_HP_NUM=3, SOC_GPIO_PIN_COUNT=49, ESP_CONSOLE_USB_SERIAL_JTAG=1,
+                     ETH_USE_SPI_ETHERNET=1, ETHERNET_SPI_SUPPORT=1,
                      OPENTHREAD_RADIO_SPINEL_UART=1, ETHERNET_SPI_DEV1_NONE=1)
         if board == "mp10":
             flags.update(ETHERNET_SPI_USE_CH390=1)
@@ -95,7 +96,9 @@ class Transition(unittest.TestCase):
     def slot(self, data):
         (self.evidence / "mp10.before.bin").write_bytes(data)
         (self.evidence / "mp10.before.sha256").write_text(sha256(data).hexdigest())
-        return transition.check_slot(self.evidence, self.board, self.app)
+        matched, digest = transition.check_slot(self.evidence, self.board, self.app)
+        self.assertEqual(digest, sha256(data).hexdigest())
+        return matched
 
     def test_readback(self):
         self.assertEqual(self.installed()[0], self.app)
@@ -200,14 +203,22 @@ class Transition(unittest.TestCase):
             with patch.object(transition, "git", side_effect=["c"*40, ""]), patch.object(transition, "check_p4_stage"):
                 return transition.compare(self.root, candidate, self.evidence, directory)["boards"]
 
-        self.assertTrue(all(not r["readback_checked"] for r in compare().values()))
+        self.assertTrue(all(not r["readback_checked"] and r["readback_slot_sha256"] is None
+                            for r in compare().values()))
         rows = compare(readback)
+        for board, row in rows.items():
+            for folder, key in ((self.evidence, "historical_slot_sha256"), (readback, "readback_slot_sha256")):
+                self.assertEqual(row[key], transition.digest(folder / (board + ".before.bin")))
         self.assertEqual(set(rows), set(transition.PROFILES))
         self.assertTrue(all(r["readback_checked"] and not r["historical_slot_matches_installed"] for r in rows.values()))
         # Keep each altered installation internally consistent. The board
         # defaults must still rule out another host's wiring or driver.
         wrong_uart = header("mp10").replace("LAB_RCP_RX 18", "LAB_RCP_RX 17").replace("LAB_RCP_TX 17", "LAB_RCP_TX 18")
         for board, bad, link in (
+            ("s3", header("s3") + "#define CONFIG_OPENTHREAD_RADIO_SPINEL_CUSTOM 1\n", LINKS["s3"]),
+            ("p4", header("p4") + "#define CONFIG_OPENTHREAD_RADIO_SPINEL_UART 1\n", LINKS["p4"]),
+            ("mp10", header("mp10").replace("ETH_USE_SPI_ETHERNET 1", "ETH_USE_SPI_ETHERNET 0"), LINKS["mp10"]),
+            ("waveshare", header("waveshare").replace("ETHERNET_SPI_SUPPORT 1", "ETHERNET_SPI_SUPPORT 0"), LINKS["waveshare"]),
             ("mp10", wrong_uart, LINKS["waveshare"]),
             ("waveshare", header("waveshare").replace("W5500", "CH390"), LINKS["waveshare"]),
             ("p4", header("p4").replace("0x831a", "0x831b"), LINKS["p4"].replace("831a", "831b")),

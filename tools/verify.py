@@ -357,6 +357,11 @@ def verify_board_flags(board, flags):
         profile = profile.parents[1] / "experiments/p4-router/p4.defaults"
     if not profile.is_file():
         raise SystemExit("Missing or unknown LAB_BOARD. Rebuild with tools/build.sh")
+    # main.c selects the custom USB path whenever CUSTOM is enabled,
+    # even if a contradictory header also claims UART support.
+    other_radio = "OPENTHREAD_RADIO_SPINEL_UART" if p4 else "OPENTHREAD_RADIO_SPINEL_CUSTOM"
+    if flags.get(other_radio, "0") != "0":
+        raise SystemExit(f"Conflicting Spinel transport {other_radio}")
     required = {}
     driver = None
     if p4:
@@ -373,7 +378,8 @@ def verify_board_flags(board, flags):
             else:
                 required[key] = "1" if value == "y" else value
     else:
-        required.update(ESP_CONSOLE_USB_SERIAL_JTAG=1, OPENTHREAD_RADIO_SPINEL_UART=1)
+        required.update(ESP_CONSOLE_USB_SERIAL_JTAG=1, OPENTHREAD_RADIO_SPINEL_UART=1,
+                        ETH_USE_SPI_ETHERNET=1, ETHERNET_SPI_SUPPORT=1)
         driver = "CH390" if board == "mp10" else "W5500"
         required["ETHERNET_SPI_USE_" + driver] = 1
         required["ETHERNET_SPI_DEV1_NONE"] = 1

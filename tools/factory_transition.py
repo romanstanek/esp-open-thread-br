@@ -75,7 +75,7 @@ def check_slot(directory, board, image):
             f"{board}: incomplete or corrupt factory backup")
     # Erased padding is not required. A previous, longer app can leave bytes
     # beyond the image's verified length in the factory partition.
-    return slot.startswith(image)
+    return slot.startswith(image), saved
 
 
 def compare(root, candidate, evidence, readback=None):
@@ -100,7 +100,8 @@ def compare(root, candidate, evidence, readback=None):
                 prior_files.add((info.st_dev, info.st_ino))
     for board in PROFILES:
         image, elf, table = installed(root, evidence, board)
-        historical = check_slot(evidence, board, image)
+        historical, historical_sha = check_slot(evidence, board, image)
+        readback_sha = None
         build, new, next_elf, new_table = artifact(candidate, board, True)
         check_btmf_profile(build, board)
         idf = Path(json.loads(regular(build, "project_description.json").read_text())["idf_path"]).resolve()
@@ -118,12 +119,14 @@ def compare(root, candidate, evidence, readback=None):
                 require(key not in prior_files, f"{board}: reused readback input")
                 prior_files.add(key)
             require(regular(readback, board + ".pt").read_bytes() == table, f"{board}: changed partition table")
-            require(check_slot(readback, board, image), f"{board}: backup is not the installed application")
+            matched, readback_sha = check_slot(readback, board, image)
+            require(matched, f"{board}: backup is not the installed application")
             flags = read_flags(baseline)
             require(verify_status(regular(readback, board + ".status"), flags, elf) == 1,
                     f"{board}: ambiguous readback status")
         results[board] = dict(installed_elf=elf, candidate_elf=next_elf, generated_bootloader=boot,
                               candidate_bytes=len(new), historical_slot_matches_installed=historical,
+                              historical_slot_sha256=historical_sha, readback_slot_sha256=readback_sha,
                               readback_checked=readback is not None)
     require(len(identities) == 2 * len(PROFILES), "repeated fleet identity or unchanged application")
     require(len(sdks) == 1, "mixed candidate SDK paths")

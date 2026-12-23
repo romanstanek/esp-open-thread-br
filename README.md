@@ -1080,7 +1080,10 @@ board in a new private directory. Verify the readbacks against the
 devices. Add `--readback-dir "$CURRENT"` to require a complete copy of
 the installed application at the start of each full slot. The checker
 allows a longer previous image to have left bytes after the current
-image. A missing or mismatched readback fails this check.
+image. A missing or mismatched readback fails this check. Retain the
+comparison report with the backups. Each board's `historical_slot_sha256`
+and `readback_slot_sha256` identify the full 2 MiB files checked, including
+any trailing bytes. The latter is null when no readback was supplied.
 
 This comparison reads local files only. It cannot establish when a
 file was captured, confirm the connected USB device, verify the
