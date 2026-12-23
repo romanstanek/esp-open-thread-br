@@ -440,6 +440,22 @@ a fresh control registration. Tests rejected stale records, incomplete
 phases, a second publisher and a premature post-expiry browse. No
 physical discovery traffic was captured during the endurance run.
 
+The [startup timing experiment](docs/srp.md#follow-a-registration-beyond-the-first-second)
+followed 300 simulated SRP registrations through pending name conflicts,
+commit and removal. Three of 200 baseline registrations and 68 of 100
+earlier registrations reached the platform after the first second.
+All completed. In another 200 trials, client retries reused the pending
+DNS-SD requests. Four first requests met the 1,200 ms checkpoint while
+their retries missed the 3,200 ms checkpoint. All 200 committed and
+then withdrew the service. The original upstream checks remain enabled
+and can still fail on these timing boundaries.
+
+Separately, 30 native mDNS trials replayed a registered
+service at startup. The first complete unsolicited PTR, SRV, TXT and
+OMR AAAA advertisement arrived after 771–990 simulated ms (median 909).
+The later browse took 29–114 ms for a complete answer (median 62.5).
+These timings cover different operations and exclude hardware latency.
+
 Follow the [physical discovery trial](docs/discovery-trial.md) for
 registration, advertisement and withdrawal on an isolated Ethernet link. For the reverse test, publish a uniquely named UDP service on the
 LAN with an IPv6 address reachable from Thread. Use a Thread client to

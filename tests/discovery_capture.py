@@ -10,6 +10,7 @@ import socket
 from test_mdns_pcap import frame, header, record
 from discovery_trial import GROUP, PHASES, SECOND, QUERY, browse, markers, verify
 from mdns_pcap import packets
+from mdns_wire import KEY, records
 
 ROUTER = IPv6Address("fe80::1")
 BROWSER = IPv6Address("fe80::2")
@@ -60,9 +61,53 @@ class Trial(unittest.TestCase):
             self.assertEqual(QUERY, next(f[3] for f in frames if f[1] == BROWSER))
 
     def test_full(self):
-        result = verify(packets(BytesIO(capture(frames))), times, ROUTER, BROWSER, peer)
+        result = verify(packets(BytesIO(capture(frames))), times, ROUTER, BROWSER, peer, native_startup=True)
         self.assertEqual(result["answers"]["rename"]["complete_browses"], 2)
         self.assertGreater(result["post_ttl_browse_ms"], 0)
+        startup = result["native_start_to_advertisement_ms"]
+        self.assertGreater(startup, 0)
+        print(f"Native simulation, mDNS start to complete unsolicited advertisement {startup:g} ms, "
+              f"first browse to complete answer {result['answers']['on']['first_response_ms']:g} ms")
+
+    def test_startup_requires_unsolicited_publication(self):
+        start = times[PHASES.index("on")]
+        query = next(t for t, src, _, data in frames if t >= start and src == BROWSER and data == QUERY)
+        # Preserve probing and every browse response. A response simultaneous
+        # with the browse is also insufficient evidence of an announcement.
+        for drop in (True, False):
+            changed = []
+            for stamp, src, dst, data in frames:
+                if start <= stamp < query and src == ROUTER and data[2] & 0x80:
+                    if drop:
+                        continue
+                    stamp = query
+                changed.append((stamp, src, dst, data))
+            with self.subTest(drop=drop):
+                result = verify(changed, times, ROUTER, BROWSER, peer)
+                self.assertNotIn("native_start_to_advertisement_ms", result)
+                with self.assertRaisesRegex(ValueError, "missing complete unsolicited"):
+                    verify(changed, times, ROUTER, BROWSER, peer, native_startup=True)
+
+    def test_control_key_withdrawals(self):
+        # The platform test sees two host KEY unregister calls. Check what
+        # native mDNS actually sent for the separate full-removal trial.
+        host = (b"lab-check", b"local")
+        service = (b"control", b"_demo", b"_udp", b"local")
+        for phase in ("control", "cleanup"):
+            start = times[PHASES.index(phase)]
+            stamps = {host: [], service: []}
+            for stamp, src, dst, payload in packets(BytesIO(capture(frames))):
+                if stamp < start or (phase == "control" and stamp >= times[-1]):
+                    continue
+                for owner, kind, ttl, _ in records(payload):
+                    if kind != KEY or owner not in stamps:
+                        continue
+                    self.assertEqual((src, dst), (ROUTER, GROUP))
+                    self.assertEqual(ttl, 180 if phase == "control" else 0)
+                    stamps[owner].append(stamp)
+            self.assertEqual(stamps[host], stamps[service])
+            self.assertEqual(len(stamps[host]), 3)
+            self.assertEqual(len(set(stamps[host])), 3)
 
     def test_gaps(self):
         for i, phase in enumerate(PHASES):

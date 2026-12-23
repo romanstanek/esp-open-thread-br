@@ -33,7 +33,7 @@ cmake -S "$ot" -B "$build" -G Ninja -DOT_PLATFORM=simulation -DOT_LOG_LEVEL=INFO
     -DOT_DNS_CLIENT=ON -DOT_DNSSD_SERVER=ON -DOT_DNSSD_DISCOVERY_PROXY=ON \
     -DOT_MDNS=ON -DOT_PLATFORM_DNSSD=ON \
     -DCMAKE_C_FLAGS="$selection" -DCMAKE_CXX_FLAGS="$selection"
-cmake --build "$build" --target openbr-lifecycle openbr-reverse-discovery ot-test-srp_server ot-test-srp_adv_proxy ot-test-dnssd_discovery_proxy ot-test-mdns ot-test-dns_client
+cmake --build "$build" --target openbr-lifecycle openbr-startup openbr-reverse-discovery ot-test-srp_server ot-test-srp_adv_proxy ot-test-dnssd_discovery_proxy ot-test-mdns ot-test-dns_client
 if ! "$build/openbr-lifecycle" > "$build/lifecycle.log" 2>&1; then
     tail -n 25 "$build/lifecycle.log" >&2
     exit 1
@@ -53,6 +53,44 @@ for log in lifecycle key-expiry; do
     grep -Fx 'PASS  late service conflict across two reconnects leaves the renewed registration intact' "$build/$log.log"
 done
 grep -Fx 'PASS  late AAAA after same-interface reconnect cannot answer for a replacement host' "$build/reverse-discovery.log"
+# Follow each initial SRP send through both conflicting names and
+# removal. Preserve the upstream suite and its one-second assertions.
+mkdir -p "$build/startup-runs"
+for mode in baseline early retry; do
+    for run in {1..12}; do
+        log="$build/startup-runs/$mode-$run.log"
+        if ! "$build/openbr-startup" "--$mode" >"$log" 2>&1 ||
+           ! awk -v mode="$mode" '
+             /Use random tx jitter/ { draw[++n] = $8 }
+             /^retry observed by / { retries++; retry = $4 }
+             /^PASS  startup pending at / { found++; elapsed = $5 }
+             END {
+                 if (found != 1 || draw[1] < 10 || draw[1] > 10000 || elapsed != draw[1]) exit 1
+                 if (mode == "retry") {
+                     # The proxy counter is sampled every 10 ms after the first deadline.
+                     delay = retry - elapsed - 1800 - draw[2]
+                     if (retries != 1 || draw[2] < 10 || delay < 0 || delay >= 10) exit 1
+                 } else if (retries) exit 1
+             }
+           ' "$log"; then
+            echo "Failed SRP startup timing or lifecycle check in $log" >&2
+            grep -E 'FAILED|Use random tx jitter|PASS  startup' "$log" >&2 || true
+            exit 1
+        fi
+    done
+    awk -v mode="$mode" '
+        /^retry observed by / && $4 > 3200 { second++ }
+        /^PASS  startup pending at / {
+            if ($5 > (mode == "retry" ? 1200 : 1000)) late++
+            if ($5 > longest) longest = $5
+        }
+        END {
+            printf "PASS  SRP %s startup, %d/12 past first deadline, longest %d ms, conflicts and removal checked\n",
+                   mode, late, longest
+            if (mode == "retry") printf "PASS  12 retries reused pending requests, %d beyond 3200 ms\n", second
+        }
+    ' "$build/startup-runs/$mode-"{1..12}.log
+done
 for suite in srp_server srp_adv_proxy dnssd_discovery_proxy mdns dns_client; do
     # Keep the failing trace across reruns, including assertions on stderr.
     # Compiled-out tests also return zero, so check the completion marker.

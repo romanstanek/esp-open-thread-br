@@ -55,7 +55,7 @@ def expected(version, address):
             (instance, TXT): (f"v={version}".encode(),), (host, AAAA): address}
 
 
-def verify(frames, times, router, browser, address):
+def verify(frames, times, router, browser, address, *, native_startup=False):
     require(len(times) == len(PHASES), "missing trial markers")
     require(router != browser and router.is_link_local and browser.is_link_local,
             "need distinct link-local router and browser")
@@ -65,6 +65,10 @@ def verify(frames, times, router, browser, address):
     goodbyes = {}
     answers = {phase: [] for phase in LIVE}
     probes = {}
+    # Only the native runner marks the actual start call and guarantees a
+    # query-free interval. Physical captures may begin browsing immediately.
+    startup_until = {}
+    advertised = first_browse = None
     # Track the last possible natural expiry even if a cache missed a goodbye.
     expires = 0
     for stamp, src, dst, payload in frames:
@@ -78,6 +82,8 @@ def verify(frames, times, router, browser, address):
             if phase == "clear" and phase in goodbyes and stamp > expires and stamp + 2 * SECOND <= times[6]:
                 probes[phase] = stamp
             if phase in LIVE:
+                if phase == "on" and first_browse is None:
+                    first_browse = stamp
                 probes[phase] = stamp
             continue
         for owner, kind, ttl, value in records(payload):
@@ -103,6 +109,10 @@ def verify(frames, times, router, browser, address):
                 require(phase == "clear" and phase not in goodbyes, f"{phase}: service still advertised")
             if version == 3:
                 expires = max(expires, stamp + ttl * SECOND)
+            if native_startup and phase == "on" and first_browse is None and advertised is None:
+                startup_until[kind] = stamp + ttl * SECOND
+                if len(startup_until) == len(wanted) and min(startup_until.values()) > stamp:
+                    advertised = stamp
             if phase in LIVE and phase in probes and stamp - probes[phase] <= 2 * SECOND:
                 answers[phase].append((probes[phase], stamp, kind, ttl))
     require("off" in probes, "missing ten-second disabled browse window")
@@ -128,9 +138,14 @@ def verify(frames, times, router, browser, address):
         results[phase] = {"complete_browses": len(complete),
                           "first_response_ms": (complete[0][1] - complete[0][0]) / 10**6,
                           "observed_ttls_s": sorted({event[3] for event in events})}
-    return {"scope": "Ethernet mDNS records only", "answers": results,
-            "first_goodbye_ms": {p: (t - times[PHASES.index(p)]) / 10**6 for p, t in goodbyes.items()},
-            "post_ttl_browse_ms": (probes["clear"] - expires) / 10**6}
+    report = {"scope": "Ethernet mDNS records only", "answers": results,
+              "first_goodbye_ms": {p: (t - times[PHASES.index(p)]) / 10**6 for p, t in goodbyes.items()},
+              "post_ttl_browse_ms": (probes["clear"] - expires) / 10**6}
+    if native_startup:
+        require(advertised is not None and advertised < first_browse,
+                "on: missing complete unsolicited advertisement before browse")
+        report["native_start_to_advertisement_ms"] = (advertised - times[PHASES.index("on")]) / 10**6
+    return report
 
 
 def main():

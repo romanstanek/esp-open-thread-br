@@ -61,6 +61,65 @@ The trace contains no first key registration. The 203 ms overrun is the
 difference between the scheduled delay and the wait.
 The SDK sources, assertions and simulated waits are unchanged.
 
+### Follow a registration beyond the first second
+
+The separate [startup simulation](../tests/srp_startup.cpp) uses the
+pinned advertising proxy harness with a fake DNS-SD platform. It checks
+the first second and continues on the same simulated client if the
+first request has yet to arrive. It records the first service registration
+request time and compares that with the client's logged send delay.
+This is the time to a pending platform request. It excludes the
+platform acknowledgment and any Ethernet transmission.
+
+With the first update pending, another client claims the same host and
+then the same service on another host. Both requests must be rejected.
+The update must stay uncommitted until the host acknowledgment
+arrives, even after the service and both key callbacks have succeeded.
+The test then checks successful registration, complete removal including
+key leases, and an empty heap after shutdown.
+
+`tools/test-srp.sh` runs twelve trials of each setup, including the retry case below. Logs are in
+`build-ot-srp/startup-runs` unless `LAB_SRP_BUILD` overrides the build
+directory. The original upstream tests run separately with their
+original deadlines. Failure in either suite fails the command.
+
+On December 22 the following independent trials used the OpenThread simulation
+clock and the client's own random delays.
+
+| Simulated service addition time | Trials | First request after 1 s | Range | Median |
+| --- | ---: | ---: | ---: | ---: |
+| 22 s, matching the pending-name test | 200 | 3 | 16–1,229 ms | 315 ms |
+| 18 s, earlier in the startup window | 100 | 68 | 37–5,168 ms | 1,731.5 ms |
+
+All 300 request delays matched the initial jitter draw. The three late
+baseline requests took 1,087, 1,185 and 1,229 ms. These are new trials.
+The earlier failed traces still end at the first check and supply no
+observation of eventual success in those particular executions.
+
+The `--retry` case starts at 22 s and uses the 1,200 ms and 3,200 ms
+checkpoints from `ReplacedEntries`. The fake platform withholds all
+callbacks through the first client timeout. The proxy must receive the
+retry and reuse its pending work. The test measures the proxy counter
+every 10 ms and checks the observation against the first request time
+plus the 1,800 ms response timeout and the second logged jitter draw.
+Both updates must complete with one host, one service and two KEY
+registration requests in total.
+
+In 200 retry trials one first request missed the 1,200 ms checkpoint.
+Four other trials met that deadline but the retry fell after 3,200 ms.
+The second update was observed 1,880–3,380 ms after adding the service.
+All 200 matched the scheduled retry to within the sampling interval.
+Both pending names remained protected and the original service was
+committed and removed in every trial.
+
+Full removal produced two host KEY unregister calls and one service
+KEY unregister call in the fake platform. The pinned advertising proxy
+unregisters the replaced host key and also processes the zero-lease
+host update. In 30 separate native mDNS simulations, the final control
+host and service each had three matching TTL-zero announcements at
+distinct times, with no additional host-only KEY message. These
+measurements compare record names, types, TTLs and timing.
+
 ## Build and test locally
 
 With the pinned ESP-IDF environment active in Bash, run
