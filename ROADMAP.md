@@ -2458,6 +2458,22 @@ rejected an exact copy of the lost payload as retry evidence. The new
 refused a missing membership in virtual trials. A physical timeout
 alone leaves the outcome unknown.
 
+### Partial Matter group delivery
+
+With seeds 1, 3 and 56 on radio-only Nexus and TREL, an encrypted group On
+reached only the always-on light before the sleepy listener joined.
+After takeover, renumbering and router restoration, a different On
+reached only the sleepy light after the always-on listener left.
+Both virtual lights retained Matter membership throughout.
+
+Each partial attempt timed out with one of two expected changes observed.
+The complete-loss control reported zero of two. A new controller process
+verified each mixed state on the original fabric. Both group commands
+were refused without another multicast. The test fixture then sent
+unicast Off to the one light that changed and verified both were off.
+[Replay these trials](docs/matter-controller.md#replay-with-virtual-lights)
+with virtual lights. Physical commissioning and control remain open.
+
 ### Clean Backbone TMF images at `9d7f142`
 
 The clean checkout passed the host suite and all four builds with

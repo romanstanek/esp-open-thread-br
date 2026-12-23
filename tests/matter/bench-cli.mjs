@@ -120,7 +120,7 @@ export async function main(interfacesOf = networkInterfaces, createNetwork, onLo
                 result = await operateGroup(node, cfg, action, identity, transport, network, receipt?.address);
             } else result = await operate(node, cfg, role, action, passcode, identity, transport, onWatchReady);
         } catch (error) {
-            if (error instanceof GroupReportTimeout) stage = "group report timeout";
+            if (error instanceof GroupReportTimeout) stage = `group report timeout (${error.message})`;
             throw error;
         } finally {
             try {

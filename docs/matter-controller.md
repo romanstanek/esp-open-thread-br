@@ -417,7 +417,10 @@ restore their states.
 ### Inspect an uncertain group outcome
 
 A `group report timeout` means at least one expected state change was
-missing at the 30-second deadline. The command may have reached neither,
+missing at the 30-second deadline. The count (for example, `1/2 changes
+observed`) includes only lights with exactly one change to the target
+after transmission and within the deadline. It measures subscription
+reports. The command may have reached neither,
 one or both lights. Do not infer that a retry is safe. Preserve the failed
 attempt separately and verify both physical states.
 
@@ -564,7 +567,24 @@ operator must assess any physical retry independently. The controller's
 real-time 30-second wait runs concurrently with the simulated clock.
 Their difference is not a measurement of physical downtime.
 
-To repeat the outage cases after preparation and the two Nexus builds,
+The `group-nexus` runner also exercises `--group-partial` with seed 3
+on both the radio-only and TREL builds. Both virtual lights belong to
+the Matter group. In each of the two windows below, one encrypted
+group On datagram reaches only the active Thread listener.
+
+| Simulated delivery window | Always-on light | Sleepy light |
+| --- | --- | --- |
+| Before the second Thread listener joins | On | Off |
+| After gateway recovery and the always-on listener leaves | Off | On |
+
+Each attempt must time out after 30 seconds. A fresh `both group-status`
+process checks the mixed state on the original fabric. The controller
+must refuse both `group-on` and `group-off` without sending another
+multicast. The fixture sends a unicast Off to the light that turned on
+and verifies both are off before continuing. These checks exercise
+virtual devices and simulated Thread delivery only.
+
+To repeat the outage and partial delivery cases after preparation and the two Nexus builds,
 run from the repository root with the ESP-IDF environment active.
 
 ```sh
@@ -575,6 +595,8 @@ for build in build-ot-radio build-ot-return; do
   for seed in 1 3 56; do
     OT_NEXUS_SEED="$seed" OPENBR_MLR="$PWD/$build/openbr-mlr" \
       node build-matter-bench/bench-test.mjs --group-outage || exit 1
+    OT_NEXUS_SEED="$seed" OPENBR_MLR="$PWD/$build/openbr-mlr" \
+      node build-matter-bench/bench-test.mjs --group-partial || exit 1
   done
 done
 ```

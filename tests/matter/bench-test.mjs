@@ -25,7 +25,8 @@ Logger.level = LogLevel.ERROR;
 const immediate = process.argv[2] === "--recover-close";
 const lostClose = immediate || process.argv[2] === "--lost-close";
 const groupOutage = process.argv[2] === "--group-outage";
-const switchNexus = groupOutage || process.argv[2] === "--group-switch-nexus";
+const groupPartial = process.argv[2] === "--group-partial";
+const switchNexus = groupPartial || groupOutage || process.argv[2] === "--group-switch-nexus";
 const groupNexus = switchNexus || process.argv[2] === "--group-nexus";
 const switchTransit = switchNexus || process.argv[2] === "--group-switch-transit";
 const groupTransit = switchTransit || groupNexus || process.argv[2] === "--group-transit";
@@ -38,7 +39,7 @@ const pairedTransit = process.argv[2] === "--paired-transit";
 const litRenumber = process.argv[2] === "--lit-renumber";
 const renumberTransit = process.argv[2] === "--renumber-transit";
 const renumber = litRenumber || renumberTransit || process.argv[2] === "--renumber";
-const watchdog = setTimeout(() => process.exit(2), lostClose ? 210000 : commands || pairedTransit || groups || renumber ? 120000 : 60000);
+const watchdog = setTimeout(() => process.exit(2), lostClose || groupPartial ? 210000 : commands || pairedTransit || groups || renumber ? 120000 : 60000);
 const symmetric = process.argv[2] === "--lit-symmetric-transit";
 const litTransit = symmetric || process.argv[2] === "--lit-transit";
 const expiry = process.argv[2] === "--lit-expiry";
@@ -57,6 +58,7 @@ const env = Environment.default;
 const devices = {}, lights = {};
 writeFileSync(join(dir, "network.json"), JSON.stringify(cfg));
 let child;
+const encryptedOns = new Set();
 let groupAddress, groupRadio, groupFrames = 0, waitingForSocket = false;
 const events = [];
 const requests = new Set(), replies = new Set();
@@ -163,22 +165,29 @@ async function command(role, action, expectFailure = false, pin) {
                 packet.payload = Uint8Array.from(Buffer.from(lines.split("\n")[3].split(" ")[5], "hex"));
             }
             if (groupNexus) {
-                // Only steps 1 and 3 carry Matter commands. Nexus checks the
-                // two independent UDP receipts and a new sleepy-child poll.
+                // Nexus verifies independent UDP receipts. Only deliver
+                // bytes returned for the corresponding Thread listener.
                 assert.deepEqual(roles, ["always_on", "sleepy"]);
                 assert.notEqual(members[0], members[1]);
-                const lost = groupOutage && expectFailure === "outage";
-                if (lost) {
-                    assert.equal(action, "group-off");
+                const mask = groupOutage && expectFailure === "outage" ? 0 :
+                    groupPartial && expectFailure === "awake-only" ? 1 :
+                    groupPartial && expectFailure === "sleepy-only" ? 2 : 3;
+                if (mask !== 3) {
+                    assert.equal(action, mask ? "group-on" : "group-off");
                     lostAt = performance.now();
                 }
-                delivery = groupRadio.transmit(lost ? 0 : 3, Buffer.from(packet.payload).toString("hex")).then(receipts => {
-                    if (lost) {
-                        assert.deepEqual(receipts, ["-", "-"]);
-                        return;
-                    }
+                const hex = Buffer.from(packet.payload).toString("hex");
+                if (groupPartial && action === "group-on") {
+                    assert.ok(!encryptedOns.has(hex), "reused group On datagram");
+                    encryptedOns.add(hex);
+                }
+                delivery = groupRadio.transmit(mask, hex).then(receipts => {
                     assert.ok(members.every(net => net.shouldReceive(groupAddress)));
                     for (const [i, net] of members.entries()) {
+                        if (!(mask & (1 << i))) {
+                            assert.equal(receipts[i], "-");
+                            continue;
+                        }
                         const payload = Uint8Array.from(Buffer.from(receipts[i], "hex"));
                         net.router({ ...packet, payload });
                     }
@@ -230,8 +239,9 @@ async function command(role, action, expectFailure = false, pin) {
         assert.equal(exit, 1);
         assert.equal(output.length, 0);
         assert.match(errors, /^Matter bench failed during /);
-        if (expectFailure === "outage") {
-            assert.match(errors, /^Matter bench failed during group report timeout\./);
+        if (["outage", "awake-only", "sleepy-only"].includes(expectFailure)) {
+            const observed = expectFailure === "outage" ? 0 : 1;
+            assert.ok(errors.startsWith(`Matter bench failed during group report timeout (${observed}/2 changes observed).`), errors);
             assert.ok(delivery && performance.now() - lostAt >= 29000);
         }
         if (expectFailure === "quarantine") {
@@ -634,6 +644,30 @@ async function groupRestart() {
         assert.equal(groupFrames, 0);
         assert.deepEqual(changes, [[], []]);
     }
+    async function partialOn(index) {
+        await inspectGroup([false, false]);
+        await command("both", "group-on", index === 0 ? "awake-only" : "sleepy-only");
+        assert.equal(groupFrames, 1);
+        const mixed = roles.map((_, i) => i === index);
+        assert.deepEqual(changes, mixed.map(on => on ? [true] : []));
+        assert.deepEqual(roles.map(role => lights[role].state.onOff.onOff), mixed);
+        await inspectGroup(mixed);
+        await refuse("group-on");
+        await refuse("group-off");
+        // A separate, explicit unicast restores the test fixture.
+        localChange = roles[index];
+        try {
+            const result = await command(localChange, "off");
+            assert.equal(result.fabric, fabric);
+            assert.ok(result.subscribed && result.transitioned && result.before && !result.on);
+        } finally {
+            localChange = undefined;
+        }
+        assert.equal(groupFrames, 0);
+        assert.deepEqual(changes, mixed.map(on => on ? [false] : []));
+        await inspectGroup([false, false]);
+        console.log("PASS encrypted On reached only " + roles[index] + ", mixed group refused and unicast Off verified");
+    }
     await refuse("group-on");
     await refuse("group-status");
     for (const action of ["enroll-group", "group-on", "group-off"]) {
@@ -744,14 +778,18 @@ async function groupRestart() {
             }
         }
         if (groupNexus) {
-            // Independent synthetic UDP controls for the fixed five-step
-            // simulator. These bytes never enter either Matter device.
+            // Use synthetic controls for single-listener windows unless
+            // testing partial delivery of an encrypted command.
             if (action === "enroll-group") {
                 const { nexus } = await import("./nexus.mjs");
                 groupRadio = await nexus(groupAddress, { outage: groupOutage });
-                await groupRadio.transmit(1, Buffer.from("awake-only").toString("hex"));
+                if (groupPartial) await partialOn(0);
+                else await groupRadio.transmit(1, Buffer.from("awake-only").toString("hex"));
             } else if (action === "group-off") {
-                await groupRadio.transmit(2, Buffer.from("sleepy-only").toString("hex"));
+                if (groupPartial) {
+                    await partialOn(1);
+                    assert.equal(encryptedOns.size, 3);
+                } else await groupRadio.transmit(2, Buffer.from("sleepy-only").toString("hex"));
                 await groupRadio.close();
                 groupRadio = undefined;
             }

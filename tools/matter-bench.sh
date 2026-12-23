@@ -81,6 +81,9 @@ case "${1-}" in
                 echo "Testing a command during primary loss with $build"
                 OT_NEXUS_SEED=3 OPENBR_MLR="$PWD/$build/openbr-mlr" \
                     node build-matter-bench/bench-test.mjs --group-outage
+                echo "Testing single-listener delivery with $build"
+                OT_NEXUS_SEED=3 OPENBR_MLR="$PWD/$build/openbr-mlr" \
+                    node build-matter-bench/bench-test.mjs --group-partial
             done
             exit 0
         fi

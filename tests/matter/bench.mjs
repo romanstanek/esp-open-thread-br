@@ -598,7 +598,11 @@ export async function operateGroup(node, config, action, identity, transport, ne
             while (members.some(m => !m.changes.length)) {
                 network.checkPublication();
                 requireState(members.every(m => !m.interrupted));
-                if (performance.now() >= deadline) throw new GroupReportTimeout();
+                if (performance.now() >= deadline) {
+                    const observed = members.filter(m => m.changes.length === 1 &&
+                        m.changes[0].afterSend && m.changes[0].value === target).length;
+                    throw new GroupReportTimeout(`${observed}/${members.length} changes observed`);
+                }
                 await sleep(100);
             }
             requireState(network.groupSent === 1);
