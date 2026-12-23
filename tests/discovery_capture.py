@@ -11,7 +11,7 @@ import socket
 from test_mdns_pcap import frame, header, record
 from discovery_trial import GROUP, PHASES, SECOND, QUERY, browse, markers, verify, verify_leases
 from mdns_pcap import packets
-from mdns_wire import AAAA, KEY, SRV, TXT, records
+from mdns_wire import AAAA, KEY, PTR, SRV, TXT, records
 
 ROUTER = IPv6Address("fe80::1")
 BROWSER = IPv6Address("fe80::2")
@@ -46,6 +46,16 @@ def capture(frames):
     return data
 
 
+def studio_goodbyes(address):
+    service = b"\x05_demo\x04_udp\x05local\0"
+    studio = b"\x06studio" + service
+    host = b"\x08lab-node\x05local\0"
+    for owner, kind, value in ((service, PTR, studio), (studio, TXT, b"\x03v=3"), (host, AAAA, address.packed),
+                               (studio, SRV, pack("!3H", 0, 0, 12347) + host)):
+        yield kind, (pack("!6H", 0, 0x8400, 0, 1, 0, 0) + owner
+                     + pack("!HHIH", kind, 1 if kind == PTR else 0x8001, 0, len(value)) + value)
+
+
 class Trial(unittest.TestCase):
     def test_server_lease(self):
         result = verify(packets(BytesIO(capture(frames))), times, ROUTER, BROWSER, peer, leases=leases)
@@ -60,16 +70,28 @@ class Trial(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "goodbye outside"):
             verify_leases(leases, times, times[5] + 1)
 
-    def test_early_partial_goodbye(self):
-        studio = b"\x06studio\x05_demo\x04_udp\x05local\0"
-        host = b"\x08lab-node\x05local\0"
-        for owner, kind, value in ((studio, TXT, b"\x03v=3"), (host, AAAA, peer.packed),
-                                   (studio, SRV, pack("!3H", 0, 0, 12347) + host)):
-            packet = (pack("!6H", 0, 0x8400, 0, 1, 0, 0) + owner
-                      + pack("!HHIH", kind, 0x8001, 0, len(value)) + value)
-            extra = (times[5] + SECOND, ROUTER, GROUP, packet)
-            with self.subTest(kind=kind), self.assertRaisesRegex(ValueError, "withdrawal outside"):
-                verify(sorted(frames + [extra]), times, ROUTER, BROWSER, peer, leases=leases)
+    def test_partial_goodbyes(self):
+        # Split the native compound goodbye into independent responses.
+        # A timely PTR must not hide a missing, premature or late record.
+        kept = []
+        goodbye = None
+        for stamp, src, dst, packet in frames:
+            if times[5] <= stamp < times[6] and any(k == PTR and not ttl for _, k, ttl, _ in records(packet)):
+                goodbye = goodbye or stamp
+            else:
+                kept.append((stamp, src, dst, packet))
+        self.assertIsNotNone(goodbye)
+        for kind in (TXT, SRV, AAAA):
+            for offset in (None, -10, 1, 10):
+                extra = [(goodbye + (offset * SECOND if k == kind else 0), ROUTER, GROUP, packet)
+                         for k, packet in studio_goodbyes(peer) if k != kind or offset is not None]
+                changed = sorted(kept + extra)
+                with self.subTest(kind=kind, offset=offset):
+                    if offset == 1:
+                        verify(changed, times, ROUTER, BROWSER, peer, leases=leases)
+                    else:
+                        with self.assertRaisesRegex(ValueError, "studio withdrawal"):
+                            verify(changed, times, ROUTER, BROWSER, peer, leases=leases)
 
     def test_lease_evidence(self):
         first_deleted = next(i for i, line in enumerate(leases) if line.endswith("deleted"))
