@@ -123,6 +123,67 @@ class Observer(unittest.TestCase):
         with self.assertRaises(ValueError):
             monitor.observe(self.one, self.two, self.out, self.home, after_loss=self.one)
 
+    def test_timeline_disappears_after_probe(self):
+        self.first.write_text('{"sample":1}\n{"probes":10')
+        def disappear(_):
+            if not self.first.exists():
+                self.fail("observer kept waiting after a collector timeline disappeared")
+            self.first.unlink()
+        with patch.object(monitor.time, "sleep", side_effect=disappear), \
+             self.assertRaisesRegex(ValueError, "disappeared"):
+            monitor.wait_for(self.one, time.time() + 172800)
+
+    def test_partial_probe_does_not_keep_collector_alive(self):
+        self.first.write_text('{"sample":1}\n{"probes":10')
+        elapsed = 0
+        def touch(seconds):
+            nonlocal elapsed
+            elapsed += seconds
+            self.assertLessEqual(elapsed, 360)
+            with self.first.open("a") as file:
+                file.write(" ")
+        with patch.object(monitor.time, "sleep", side_effect=touch), \
+             patch.object(monitor.time, "monotonic", side_effect=lambda: elapsed), \
+             self.assertRaisesRegex(ValueError, "stopped advancing"):
+            monitor.wait_for(self.one, time.time() + 172800)
+        self.assertGreaterEqual(elapsed, 330)
+
+    def test_probe_failure_after_checkpoint(self):
+        # The diagnostic checkpoint covers only closed sample intervals.
+        # A new failure can otherwise sit unseen for the entire week.
+        self.first.write_text('{"sample":1}\n{"probes":10,"results":{"m":true,"p":true,"w8":false')
+        def finish(_):
+            self.assertEqual(pause.call_count, 1)
+            with self.first.open("a") as file:
+                file.write(',"s1232":true}}\n')
+        with patch.object(monitor, "report", return_value=dict(start=self.start, health_issues=[])), \
+             patch.object(monitor.time, "sleep", side_effect=finish) as pause, \
+             self.assertRaisesRegex(ValueError, "probe"):
+            monitor.observe(self.one, self.two, self.out, self.home)
+        self.assertTrue((self.out / "checkpoint.json").exists())
+        self.assertFalse((self.out / "soak.json").exists())
+        self.assertFalse((self.out / "final.json").exists())
+
+    def test_only_confirmed_mesh_loss_can_be_ignored(self):
+        prior = self.failed_run()
+        event = dict(probes=981, results=dict(m=False, p=True, s8=True, w1232=True))
+        rows = self.footer.read_text().splitlines()
+        rows[0] = json.dumps(event)
+        self.footer.write_text("\n".join(rows) + "\n")
+        with patch.object(monitor, "report", return_value=prior):
+            self.out.mkdir()
+            monitor.wait_for_retry(self.prior, self.one, self.out, self.home)
+            for i, other in enumerate((event, dict(event, probes=982),
+                                       dict(event, results=dict(event["results"], p=False)),
+                                       dict(event, results=dict(event["results"], w1232=False)))):
+                rows[1] = json.dumps(other)
+                self.footer.write_text("\n".join(rows) + "\n")
+                target = self.home / f"retry{i}"
+                target.mkdir()
+                with self.subTest(i=i), self.assertRaisesRegex(ValueError, "probe"):
+                    monitor.wait_for_retry(self.prior, self.one, target, self.home)
+                self.assertFalse((target / "prior-failed.json").exists())
+
     def test_timeline_replaced_between_reads(self):
         self.first.write_text('{"sample":0}\n')
         def replace(_):

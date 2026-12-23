@@ -22,11 +22,12 @@ def save(directory, name, result):
     print(datetime.now(timezone.utc).isoformat(), name, flush=True)
 
 
-def wait_for(directory, deadline, *, first_interval=False):
+def wait_for(directory, deadline, *, first_interval=False, prior_loss=None):
     # Scan each complete timeline line once. Markers only trigger replay.
     path = directory / "timeline.jsonl"
     offset = 0
     identity = None
+    last_advance = None
     while True:
         if path.exists():
             with path.open("rb") as stream:
@@ -37,6 +38,7 @@ def wait_for(directory, deadline, *, first_interval=False):
                 identity = key
                 if current.st_size < offset:
                     raise ValueError("collector timeline truncated")
+                previous = offset
                 stream.seek(offset)
                 for line in stream:
                     if not line.endswith(b"\n"):
@@ -45,13 +47,32 @@ def wait_for(directory, deadline, *, first_interval=False):
                     event = json.loads(line, object_pairs_hook=unique_fields)
                     if not isinstance(event, dict):
                         raise ValueError("invalid timeline event")
+                    # Progress replay ends at a closed health interval. A
+                    # failed round after it already rules out qualification.
+                    if "probes" in event:
+                        results = event.get("results")
+                        if not isinstance(results, dict) or not results:
+                            raise ValueError("invalid collector probe")
+                        for direction, ok in results.items():
+                            if ok is True:
+                                continue
+                            if ok is not False or prior_loss != (event["probes"], direction):
+                                raise ValueError("unexpected collector probe failure")
+                            prior_loss = None  # Only the previously verified loss.
                     if event.get("completed") is True or (first_interval and event.get("sample") == 1):
                         stamp = datetime.fromisoformat(str(event.get("utc")).replace("Z", "+00:00"))
                         if stamp.tzinfo is None or stamp.timestamp() > deadline:
                             raise ValueError("late or undated collector event")
                         return stamp
-            if time.time() - current.st_mtime > 330:
+            # A partial line or a touched file is not evidence of progress.
+            now = time.monotonic()
+            if last_advance is None or offset != previous:
+                last_advance = now
+            if time.time() - current.st_mtime > 330 or now - last_advance > 330:
                 raise ValueError("collector timeline stopped advancing")
+        elif identity is not None or not first_interval:
+            # Only a future stage may not have created its timeline yet.
+            raise ValueError("collector timeline disappeared")
         if time.time() > deadline:
             raise ValueError("expected timeline event did not arrive")
         time.sleep(30)
@@ -75,7 +96,7 @@ def wait_for_retry(prior, soak, directory, root, *, btmf=False):
     save(directory, "prior-checkpoint", initial)
     start = datetime.fromisoformat(initial["start"])
     span, interval = MODES["soak"]
-    end = wait_for(prior, start.timestamp() + span + 330)
+    end = wait_for(prior, start.timestamp() + span + 330, prior_loss=loss)
     final, confirmed = snapshot()
     # Diagnostic replay ends at the last sample. Check the actual collector
     # footer separately, including its anomaly count and position.
