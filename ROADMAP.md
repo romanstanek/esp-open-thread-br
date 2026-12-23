@@ -160,6 +160,37 @@ negative control, all 552 incorrect file pairings failed, including
 trials, Waveshare in eight and MP10 in four. P4 participated as a
 gateway but never as the independent echo peer in these rotations.
 
+The [rotation replay](FAILOVER-PLAN.md#repeat-each-direction-with-the-other-echo-peer)
+matched all 24 runner labels, outcomes and restoration records to the
+retained logs. The labels give the following coverage. No complete
+four-board preferred address snapshot survives from this session.
+
+| Independent peer | Immediate replies | Staged replies | Directions measured per mode |
+| --- | ---: | ---: | ---: |
+| S3 | 141/144 | 216/216 | 6 |
+| Waveshare S3 | 94/96 | 144/144 | 4 |
+| MP10 | 46/48 | 72/72 | 2 |
+| P4 | No trials | No trials | 0 |
+
+Each mode covered 12 of 24 possible gateway and peer combinations.
+The two MP10 observations alone cannot establish a peer-specific
+effect. Repeat each direction with both peers on the next candidate.
+A host fixture exercised all 24 combinations with synthetic evidence.
+The [address snapshot check](docs/handoff-peers.md) also accepted
+synthetic console records tied to the eight local baseline and
+Backbone TMF ELFs. Both rotation orders replayed with each map.
+This verifies build compatibility with the checker. It cannot
+supply the missing historical address records.
+
+In every immediate trial the survivor counters were still unchanged
+at the first poll showing the new gateway. For all seven losses the
+first observed traffic followed withdrawal by 2.950–3.005 s and the
+survivor counted 13 requests and 13 replies. In the five lossless
+trials the corresponding figures were 1.990–2.003 s and 14 of each.
+No survivor recorded a denial. In the staged trials the polling
+interval across withdrawal lasted 3.467–3.567 s and covered four
+requests and four replies each.
+
 In the seven immediate trials where poll 10 first showed the survivor,
 sequence 9 was the only missing reply each time. The three trials
 switching by poll 8 and two by poll 9 lost none. Both indices start

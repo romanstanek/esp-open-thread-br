@@ -102,6 +102,7 @@ python3 tests/withdrawal_wire.py
 python3 tests/handoff_wire.py
 python3 tests/handoff_preflight.py
 python3 tests/handoff_matrix.py
+python3 tests/handoff_peers.py
 python3 tests/handoff_rotation.py
 python3 tests/election_delta.py
 python3 tests/route_expiry.py

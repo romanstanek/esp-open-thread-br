@@ -707,6 +707,63 @@ table groups smaller probes by the zero-based index of the first poll
 showing the survivor, excluding event markers. Its sequence numbers
 are also zero-based. Neither index gives a packet's gateway.
 
+### Repeat each direction with the other echo peer
+
+Use `python3 tools/handoff_rotation.py plan` to print the gateway order
+and the two eligible echo peers for each row. Run the full sequence
+with the first column of peers, restore the initial pair and repeat
+with the alternate column. Do this for both immediate and staged
+withdrawal. The two passes give 24 distinct triples per mode. Each
+board serves as the echo peer six times per mode. Use separate stems
+for each pass. Select the peer explicitly in the runner. A runner
+that always selects the first eligible board cannot run the alternate
+pass. Keep the same preflight and withdrawal guards in both passes.
+
+Record the runner output in order. For each trial save one line such
+as `m->p peer s arming` followed by the outcome in this format.
+
+```text
+mp final p ['24 packets transmitted, 23 packets received, 4.2% packet loss']
+```
+
+After the last trial, record the observed topology as a list of four
+tuples containing label, Thread role and routing enabled flag. The
+last line is `restored True` only if the runner verified the return
+to MP10 and P4. Keep the separate post-restore ping and board captures.
+The transcript alone does not establish successful restoration.
+
+For example, use the following commands for the original peer order.
+The last argument is the stem of the files before `-mp.log`,
+`-mp.large`, `-mp.ping` and the corresponding suffixes for other pairs.
+
+```sh
+python3 tools/handoff_rotation.py review immediate private/trials/run1.txt private/trials/r1
+python3 tools/handoff_rotation.py review staged private/trials/staged1.txt private/trials/t1
+```
+
+For new trials add `--peer-map private/peers.json` and, for the second
+pass, `--alternate`. The [peer snapshots](docs/handoff-peers.md) bind
+the targets to observations from all four consoles. Keep this file
+private. To list gaps across both passes, use
+`python3 tools/handoff_matrix.py --preflight --peer-map private/peers.json private/trials/*.log`
+with captures from one stable address session. Inspect
+`peer_coverage.missing` separately for each mode. A key such as
+`m->p@w` means MP10 departed, P4 survived and Waveshare was the peer.
+Without a map the rotation review checks the historical first-peer
+rule and reports `runner_labels`. Those labels cannot establish address
+ownership independently.
+
+Review checks the sequence, marker positions, poll schedule, preflight
+and small echo summaries, and survivor counters. It allows delayed polls
+at the eight-second event and a backlog during the staged guard. The
+small sends with replies must fall within half a second of their
+nominal offset from probe zero. The runner starts its clock before
+launching ping. A relative arrival time can therefore rule out a late
+guard reply but cannot establish exact alignment. The capture order
+check assumes one rotation shorter than a day. A successful replay
+can include lost replies. Review the counts, missing sequences and
+counter windows before drawing conclusions about delivery.
+
 ### Identify the gateway for each probe
 
 On the next rotation, use an independent Ethernet tap on the Mac link.
