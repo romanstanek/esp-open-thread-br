@@ -191,6 +191,8 @@ static void transmit(void *arg)
     free(msg);
 }
 
+static bool verify_binding(otInstance *ot);
+
 otError otPlatInfraIfSendIcmp6Nd(otInstance *ot, uint32_t index, const otIp6Address *dest,
                                 const uint8_t *data, uint16_t len)
 {
@@ -208,7 +210,7 @@ otError otPlatInfraIfSendIcmp6Nd(otInstance *ot, uint32_t index, const otIp6Addr
     // or dataset cancellation. Allow its own synchronous stop withdrawal.
     unsigned session = lab_generation();
     if (!current.up || current.link_epoch != lab_link_epoch() ||
-        (!stopping_manager && (current.session != session || !lab_enabled()))) {
+        (!stopping_manager && (current.session != session || !lab_enabled() || !verify_binding(ot)))) {
         if (classes) atomic_fetch_add(&rio64_rejected, 1);
         atomic_fetch_add(&dropped, 1);
         return OT_ERROR_FAILED;
@@ -491,6 +493,31 @@ static bool same_active_dataset(otInstance *ot, const otOperationalDatasetTlvs *
     return otDatasetGetActiveTlvs(ot, &now) == OT_ERROR_NONE && lab_same_dataset(saved, &now);
 }
 
+// OT lock. A notification can arrive after a worker sample or manager
+// output. Latch a mismatch here even if the old dataset returns before
+// the callback. Do not stop OpenThread re-entrantly from its send hook.
+static bool verify_binding(otInstance *ot)
+{
+    if (!armed) return false;
+    if (!strcmp(otThreadGetNetworkName(ot), LAB_NAME) &&
+        !memcmp(&bound, otThreadGetExtendedPanId(ot), sizeof(bound)) &&
+        same_active_dataset(ot, &active)) return true;
+    armed = false;
+    lab_disable();
+    lab_invalidate();
+    memset(&active, 0, sizeof(active));
+    puts("Automatic routing cancelled: cannot verify the active Thread dataset");
+    return false;
+}
+
+static bool binding_lost(otInstance *ot)
+{
+    if (!armed || verify_binding(ot)) return false;
+    partition = (struct lab_partition){0};
+    stop_manager(ot);
+    return true;
+}
+
 static void worker(void *arg);
 
 // Created by the console. Manual mode shares the worker so callbacks under
@@ -617,7 +644,9 @@ bool infra_mdns_required(otInstance *ot)
     return mdns_required && infra_configured() && lab_srp_owned(ot);
 }
 
-static bool auto_discovery_ready(otInstance *ot, unsigned epoch)
+// Worker polls share the identity check from this uninterrupted OT
+// lock interval. Explicit grants still perform their own dataset read.
+static bool discovery_path_ready(otInstance *ot, unsigned epoch)
 {
     return ot && armed && lab_enabled() && lab_auto_ready() && current.up &&
            !atomic_load(&link_lost) && current.link_epoch == lab_link_epoch() &&
@@ -626,7 +655,12 @@ static bool auto_discovery_ready(otInstance *ot, unsigned epoch)
            eligible(ot) && partition.stable && !partition.election_until_ms &&
            partition.id == otThreadGetPartitionId(ot) &&
            !memcmp(&bound, otThreadGetExtendedPanId(ot), sizeof(bound)) &&
-           same_active_dataset(ot, &active) && epoch == lab_discovery_epoch();
+           epoch == lab_discovery_epoch();
+}
+
+static bool auto_discovery_ready(otInstance *ot, unsigned epoch)
+{
+    return discovery_path_ready(ot, epoch) && same_active_dataset(ot, &active);
 }
 #endif
 
@@ -943,7 +977,7 @@ static void poll_follow(otInstance *ot, const struct routes *r)
     if (follow.state == FOLLOW_OFF) return;
     unsigned epoch = lab_discovery_epoch();
     bool ready = r && r->valid && !r->waiting && r->session == current.session &&
-                 r->session == lab_generation() && !partition.missing_until_ms && auto_discovery_ready(ot, epoch);
+                 r->session == lab_generation() && !partition.missing_until_ms && discovery_path_ready(ot, epoch);
     int64_t now_ms = esp_timer_get_time() / 1000;
     // Applying routes releases the OT lock. Revalidate every qualification
     // sample, including changes that may reverse before the next poll.
@@ -973,7 +1007,7 @@ static void poll_follow(otInstance *ot, const struct routes *r)
 static void poll_auto_discovery(otInstance *ot, unsigned *poll_ms, const struct routes *r)
 {
     poll_follow(ot, r);
-    if (lab_srp_owned(ot) && !auto_discovery_ready(ot, srp_epoch)) lab_srp_stop(ot);
+    if (lab_srp_owned(ot) && !discovery_path_ready(ot, srp_epoch)) lab_srp_stop(ot);
     lab_mdns_lwip_poll(ot);
     bool listening = lab_srp_mdns_active(ot);
     if (follow.state == FOLLOW_ACTIVE && !listening) follow.state = FOLLOW_OFF;
@@ -988,7 +1022,7 @@ static void poll_auto_discovery(otInstance *ot, unsigned *poll_ms, const struct 
     }
     if (listening && *poll_ms > 100) *poll_ms = 100;
 #ifdef LAB_BTMF
-    lab_btmf_poll(ot, lab_btmf_busy() && auto_discovery_ready(ot, btmf_epoch));
+    lab_btmf_poll(ot, lab_btmf_busy() && discovery_path_ready(ot, btmf_epoch));
     lab_group_drain(ot, esp_timer_get_time() / 1000);
     if (lab_btmf_busy() && *poll_ms > 100) *poll_ms = 100;
 #endif
@@ -1098,6 +1132,7 @@ static void worker_step(struct pending_nd item, unsigned *poll_ms)
         free(msg);
         return;
     }
+    if (binding_lost(ot)) *poll_ms = 0;
     if (routes.session != lab_generation()) {
         // A down edge detected by inspect invalidated this very sample.
         // Process it immediately even if no queue wakeup was posted.
@@ -1184,6 +1219,8 @@ static void worker_step(struct pending_nd item, unsigned *poll_ms)
     }
     if (esp_openthread_lock_acquire(portMAX_DELAY)) {
         if (ot && ot == esp_openthread_get_instance()) {
+            // A dataset replacement can race apply while the OT lock is free.
+            if (binding_lost(ot)) *poll_ms = 0;
             bool installed_here = router && armed && lab_enabled() && routes.session == lab_generation() &&
                 lab_auto_ready() && !atomic_load(&link_lost) && next.link_epoch == lab_link_epoch() &&
                 partition.stable && partition.id == otThreadGetPartitionId(ot) &&

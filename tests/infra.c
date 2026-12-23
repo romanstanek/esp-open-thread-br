@@ -31,6 +31,17 @@ static uint32_t id = 1;
 static otDeviceRole role = OT_DEVICE_ROLE_LEADER;
 static otOperationalDatasetTlvs dataset = {.mLength = 1, .mTlvs = {1}};
 static otExtendedPanId xpan;
+enum identity_fault { IDENTITY_OK, CHANGE_TLVS, CHANGE_XPAN, FAIL_DATASET_READ };
+static enum identity_fault after_apply;
+static bool fail_dataset_read;
+
+static void inject_identity_fault(enum identity_fault fault)
+{
+    // No state-change callback. Only a fresh locked read can catch this.
+    if (fault == CHANGE_TLVS) dataset.mTlvs[0] ^= 1;
+    if (fault == CHANGE_XPAN) xpan.m8[0] ^= 1;
+    if (fault == FAIL_DATASET_READ) fail_dataset_read = true;
+}
 static otBorderRoutingState state = OT_BORDER_ROUTING_STATE_UNINITIALIZED;
 static bool fail_down, fail_apply, invalidate_on_apply, invalidate_on_inspect, defer_transmit;
 static bool check_refresh;
@@ -210,6 +221,10 @@ static err_t tcpip_callback_wait(void (*fn)(void *), void *arg)
     }
     if (invalidate_on_apply && fn == apply) lab_invalidate();
     fn(arg);
+    if (fn == apply && after_apply != IDENTITY_OK) {
+        inject_identity_fault(after_apply);
+        after_apply = IDENTITY_OK;
+    }
 #ifdef LAB_SRP_MDNS
     if (fn == apply && change_omr_after_apply) {
         change_omr_after_apply = false;
@@ -310,6 +325,10 @@ const otExtendedPanId *otThreadGetExtendedPanId(otInstance *ot) { return &xpan; 
 uint32_t otThreadGetPartitionId(otInstance *ot) { return id; }
 otError otDatasetGetActiveTlvs(otInstance *ot, otOperationalDatasetTlvs *out)
 {
+    if (fail_dataset_read) {
+        fail_dataset_read = false;
+        return OT_ERROR_FAILED;
+    }
     if (disconnect_on_read) {
         disconnect_on_read = false;
         infra_disconnect();
@@ -1041,11 +1060,10 @@ static void follow_tests(otInstance *ot)
     neighbor = true;
     step(36200);
     assert(follow.state == FOLLOW_OFF && !lab_srp_owned(ot) && lab_auto_ready());
-    begin_follow(ot, 37000);
-    dataset.mTlvs[0]++;
-    step(37100);
-    dataset.mTlvs[0]--;
-    assert(follow.state == FOLLOW_OFF && !lab_srp_owned(ot));
+    // Restore the original OMR before the independent supersession case.
+    // A silent dataset change while pending now cancels the entire session.
+    replace_omr = false;
+    step(37000);
     assert(infra_srp_on(ot) && infra_mdns_follow(ot));
     assert(request_discovery(ot, true) && follow.state == FOLLOW_OFF);
     replace_omr = true;
@@ -1645,14 +1663,14 @@ static void auto_tests(void)
 #ifdef LAB_SRP_MDNS
     assert(infra_srp_on(instance) && start_discovery(instance) && mdns_active);
 #endif
-    dataset.mTlvs[0]++;
-    assert(!infra_matches_session(NULL, &dataset));
     // A rejected manager shutdown is not proof that Ethernet went
     // down. A later physical outage must invalidate queued traffic too.
     old_epoch = lab_link_epoch();
     defer_transmit = true;
     assert(otPlatInfraIfSendIcmp6Nd(NULL, index_lan, &dst, packet, 8) == OT_ERROR_NONE);
     defer_transmit = false;
+    dataset.mTlvs[0]++;
+    assert(!infra_matches_session(NULL, &dataset));
 #ifdef LAB_SRP_MDNS
     infra_thread_changed(OT_CHANGED_ACTIVE_DATASET, instance);
 #else
@@ -2235,6 +2253,73 @@ static void dataset_tx_tests(void)
     puts("PASS  dataset A-B-A fences queued and late advertisements but preserves final withdrawals");
 }
 
+static void silent_identity_tests(void)
+{
+    otInstance *ot = esp_openthread_get_instance();
+    const enum identity_fault faults[] = { CHANGE_TLVS, CHANGE_XPAN, FAIL_DATASET_READ };
+    for (unsigned i = 0; i < sizeof(faults) / sizeof(faults[0]); ++i) {
+        for (unsigned late = 0; late < 2; ++late) {
+            start_for_stop();
+            unsigned epoch = lab_link_epoch(), generation = lab_generation();
+            assert(partition.qualified_router && weight == 66);
+#ifdef LAB_SRP_MDNS
+            esp_openthread_lock_acquire(portMAX_DELAY);
+            assert(infra_srp_on(ot) && infra_mdns_follow(ot));
+            esp_openthread_lock_release();
+#endif
+            if (late) after_apply = faults[i];
+            else inject_identity_fault(faults[i]);
+            step(now + 1);
+            assert(after_apply == IDENTITY_OK && !fail_dataset_read);
+            assert(!armed && !enabled && !lab_auto_ready() && lab_route(thread_prefix) == OTHER);
+            assert(!partition.qualified_router && weight == 65);
+            assert(lab_generation() != generation && lab_link_epoch() == epoch);
+#ifdef LAB_SRP_MDNS
+            assert(follow.state == FOLLOW_OFF && !mdns_active && !lab_srp_owned(ot));
+#endif
+            // Restoring the original bytes must not resurrect the old request.
+            if (faults[i] != FAIL_DATASET_READ) inject_identity_fault(faults[i]);
+            step(now + 1);
+            assert(!armed && !enabled && !current.up && state == OT_BORDER_ROUTING_STATE_DISABLED);
+        }
+        // A manager send can be the first observation. Fence both a
+        // previously queued RA and this send, without stopping the
+        // manager from inside its own output callback.
+        start_for_stop();
+        otIp6Address dest = {.mFields.m8 = {0xff, 2, [15] = 1}};
+        uint8_t ra[32] = {134, [16] = 24, 2, 64, [23] = 60};
+        memcpy(ra + 24, thread_prefix, 8);
+        unsigned outputs = atomic_load(&sent);
+        defer_transmit = true;
+        assert(otPlatInfraIfSendIcmp6Nd(ot, index_lan, &dest, ra, sizeof(ra)) == OT_ERROR_NONE);
+        defer_transmit = false;
+        inject_identity_fault(faults[i]);
+        assert(otPlatInfraIfSendIcmp6Nd(ot, index_lan, &dest, ra, sizeof(ra)) == OT_ERROR_FAILED);
+        assert(!armed && !enabled && !lab_auto_ready() && state == OT_BORDER_ROUTING_STATE_RUNNING);
+        if (faults[i] != FAIL_DATASET_READ) inject_identity_fault(faults[i]);
+        transmit(delayed_tx);
+        delayed_tx = NULL;
+        assert(atomic_load(&sent) == outputs);
+        emit_ra = true;
+        step(now + 1);
+        emit_ra = false;
+        assert(!armed && !enabled && !current.up && state == OT_BORDER_ROUTING_STATE_DISABLED);
+        assert(atomic_load(&sent) == outputs + 1 && weight == 65);
+    }
+#ifdef LAB_SRP_MDNS
+    start_for_stop();
+    begin_follow(ot, now + 1);
+    inject_identity_fault(CHANGE_TLVS);
+    step(now + 100);
+    inject_identity_fault(CHANGE_TLVS);
+    assert(!armed && !enabled && follow.state == FOLLOW_OFF && !lab_srp_owned(ot));
+    replace_omr = false;
+    step(now + 100);
+    assert(!mdns_active && !lab_auto_ready() && state == OT_BORDER_ROUTING_STATE_DISABLED);
+#endif
+    puts("PASS  automatic worker fences silent dataset and XPAN changes and read failures before and after apply");
+}
+
 static void session_race_tests(void)
 {
     otInstance *ot = esp_openthread_get_instance();
@@ -2562,6 +2647,7 @@ int main(void)
     recovery_cycles();
     withdrawal_tests();
     dataset_tx_tests();
+    silent_identity_tests();
     session_race_tests();
     neighbor_withdrawal_test();
     partition_weight_test();
