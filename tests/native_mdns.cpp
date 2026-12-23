@@ -41,11 +41,22 @@ static void Close(void)
     count = 0;
 }
 
+static bool rejectProbe, checkProbeOrder;
+static unsigned probes, responses;
+
 static bool Send(const uint8_t *dst, uint16_t port, uint32_t index, const uint8_t *data, uint16_t length)
 {
     VerifyOrQuit(listening && index == kLan && port == LAB_MDNS_PORT);
     VerifyOrQuit(stage && dst[0] == 0xff && dst[1] == 2 && dst[15] == 0xfb);
     VerifyOrQuit(count < 32 && length <= LAB_MDNS_MAX_MESSAGE);
+    VerifyOrQuit(length >= 12);
+    if (data[2] & 0x80) {
+        if (checkProbeOrder) VerifyOrQuit(probes >= 3);
+        responses++;
+    } else if (data[8] || data[9]) {
+        probes++;
+        if (rejectProbe) return false;
+    }
     memcpy(queued[count], data, length);
     sizes[count++] = length;
     if (trial) printf("FRAME %u router ", unsigned(otPlatAlarmMilliGetNow()));
@@ -395,7 +406,8 @@ int main(int argc, char **argv)
     acceptNd = renumber;
     bool pending = renumber || (argc == 2 && !strcmp(argv[1], "--follow-pending"));
     bool follow = pending || (argc == 2 && !strcmp(argv[1], "--follow"));
-    VerifyOrQuit(argc == 1 || trial || follow);
+    bool missedProbe = argc == 2 && !strcmp(argv[1], "--missed-probe");
+    VerifyOrQuit(argc == 1 || trial || follow || missedProbe);
     static const lab_mdns_backend backend = {Open, Close, Send};
     InitTest();
 #if OPENTHREAD_CONFIG_BORDER_AGENT_ENABLE
@@ -448,6 +460,25 @@ int main(int argc, char **argv)
 
     stage = "replay";
     VerifyOrQuit(lab_srp_mdns_bind(&backend, kLan));
+    if (missedProbe) {
+        checkProbeOrder = true;
+        rejectProbe = true;
+        VerifyOrQuit(lab_srp_mdns_start(sInstance) && listening);
+        lab_srp_mdns_addresses(sInstance, kLan, &local, 1);
+        Poll(1500); // Delay the worker past the normal three-probe sequence.
+        VerifyOrQuit(probes == 1 && !responses && !listening);
+        lab_srp_mdns_finish_stop(sInstance);
+        VerifyOrQuit(lab_srp_mdns_idle(sInstance) && lab_srp_owned(sInstance));
+        VerifyOrQuit(service.GetState() == Srp::Client::kRegistered);
+        rejectProbe = false;
+        probes = 0;
+        Start();
+        VerifyOrQuit(probes >= 3 && responses && service.GetState() == Srp::Client::kRegistered);
+        lab_srp_stop(sInstance);
+        FinalizeTest();
+        puts("PASS  native mDNS stops after a rejected probe and probes again on explicit restart");
+        return 0;
+    }
     if (trial) {
         RunTrial(client, service);
         lab_srp_stop(sInstance);

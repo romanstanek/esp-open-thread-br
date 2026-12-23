@@ -369,7 +369,9 @@ profile compiles it.
   does not set `SO_REUSEADDR`, so the open fails if another PCB holds 5353.
 - The open also fails when the netif is down, has no link, has no valid
   link-local address, changed its index, or the link epoch moved since the
-  request.
+  request. After joining the multicast group and draining loopback,
+  setup rechecks membership, both epochs, the registered interface and
+  the original slot-zero link-local address before accepting input.
 - Socket setup must finish within three seconds of the initial request.
   Repeating the start command leaves that deadline in place. The TCP/IP
   callback rejects late requests and closes sockets that finish setup at
@@ -390,8 +392,9 @@ profile compiles it.
   socket traffic and address snapshots when either prefix changes, even
   when the Ethernet link stays up.
   The backend also checks carrier, bound netif index and link-local
-  address validity on input, output and periodic address inspection. If
-  it observes an outage or netif renumbering without a driver
+  address validity and identity on input, output and periodic address
+  inspection. If it observes an outage, a new netif index or a direct
+  switch between two preferred link-local addresses without a driver
   notification, it blocks queued traffic until the worker withdraws the
   addresses and stops mDNS. Restart requires an explicit command. An
   outage between observations can still go undetected.
@@ -433,8 +436,9 @@ profile compiles it.
   Closing the socket frees pending replies. Host tests inject a late
   advertisement, fill the transmit slots and TCP/IP mailbox, and check
   delivery at 1999 ms and expiry at 2000 ms across a timer wrap.
-- The address list selects up to 8 distinct valid reportable IPv6
-  addresses from the netif. Link-local addresses come first. Within each
+- While the slot-zero link-local address stays the same, other address
+  changes refresh the records in place. The list selects up to 8 distinct
+  valid reportable IPv6 addresses from the netif. Link-local addresses come first. Within each
   scope, preferred addresses precede deprecated ones, with ties broken
   by address bytes. This keeps slot order from deciding which addresses
   survive the cap during renumbering. The selected set is
@@ -456,6 +460,16 @@ address refresh and the poll applies the latest snapshot before draining
 datagrams. At most 8 transmissions wait for the TCP/IP thread. Anything
 beyond these bounds is dropped and counted.
 
+OpenThread advances its name conflict timer even when a send fails.
+A multicast query with proposed records in the authority section needs
+a ready socket immediately, even within the three-second setup window.
+A rejected probe, including an oversized one with a readable header,
+stops publication. The TCP/IP thread also rejects a probe queued for
+250 ms or longer (one probe interval) and stops the session on a failed
+probe send. Queued announcements cannot follow that failure. Restart
+explicitly to repeat probing. A successful local send cannot establish
+delivery or rule out a conflict on the LAN.
+
 The file refuses to compile without lwIP IPv6, UDP, MLD,
 `LWIP_MULTICAST_TX_OPTIONS` and netif loopback
 (`CONFIG_LWIP_NETIF_LOOPBACK=y`, set in `build-s3`). The pinned lwIP
@@ -471,9 +485,12 @@ slot churn, full-ring and full-mailbox address refresh retry, stale
 snapshot discard across link recovery and netif index renumbering.
 Same-link restart tests run the OpenThread poll both before and after
 socket replacement. When old and new datagrams share the receive queue,
-only the new session's datagram reaches OpenThread. These checks rely on
-a session change or an observed link event. A brief outage that leaves
-both identifiers unchanged between checks can go undetected. Set
+only the new session's datagram reaches OpenThread. Host tests also
+replace the link-local address during join, receive and queued output,
+inject a UDP output error and delay a probe across timer wrap. The native OpenThread test rejects
+a probe with a registered service, delays cleanup for 1.5 seconds and
+checks that three fresh probes precede the first response on restart.
+A brief outage between observations can go undetected. Set
 `LAB_MDNS_LWIP_BUILD` to use a build directory other than `build-host`.
 `tools/test.sh` runs it.
 

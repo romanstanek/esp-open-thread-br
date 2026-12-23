@@ -834,6 +834,13 @@ and verify no LAN browsing occurs. This checks discovery only. Application
 transit is separately restricted. Upstream DNS resolution and MeshCoP
 advertisements for commissioning remain open.
 
+On December 23, the four candidate builds at `fa434e4` passed artifact
+checks, 48 simulated split-discovery queries and 48 simulated handoffs
+with four restorations. The [mDNS recovery tests](docs/srp.md) also
+cover link-local replacement during socket setup and missed conflict
+probes. The physical endurance run still uses `5c76c9d`. The new builds
+have no physical discovery result yet.
+
 **Pass when** a LAN client can browse and resolve a Thread service, a Thread
 client can find a LAN service, and renames, lease expiry and reconnection
 remove stale records without duplicating advertisements.

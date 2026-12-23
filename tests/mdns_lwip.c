@@ -138,7 +138,7 @@ static const uint8_t group[16] = {0xff, 0x02, [15] = 0xfb};
 static const uint8_t all_nodes[16] = {0xff, 0x02, [15] = 1};
 
 static unsigned udp_out;
-static bool delay_join, replace_ll_on_join;
+static bool delay_join, replace_ll_on_join, fail_udp;
 static const uint8_t replacement_ll[16] = {0xfe, 0x80, [15] = 0x42};
 static void set_address(struct netif *n, int slot, const uint8_t a[16], u8_t state);
 static struct netif *out_netif;
@@ -160,6 +160,10 @@ static err_t capture(struct netif *n, struct pbuf *p, const ip6_addr_t *dst)
         set_address(&lan, 0, replacement_ll, IP6_ADDR_PREFERRED);
     }
     if (b[6] != 17) return ERR_OK; // MLD reports and other ICMPv6
+    if (fail_udp) {
+        fail_udp = false;
+        return ERR_IF;
+    }
     udp_out++;
     out_netif = n;
     out_hop = b[7];
@@ -703,8 +707,8 @@ static otMessage *probe(void)
 
 static void test_missed_probe(void)
 {
-    enum { OPENING, FULL, DELAYED, OVERSIZE };
-    for (int scenario = OPENING; scenario <= OVERSIZE; scenario++) {
+    enum { OPENING, FULL, DELAYED, OVERSIZE, OUTPUT_ERROR };
+    for (int scenario = OPENING; scenario <= OUTPUT_ERROR; scenario++) {
         unsigned sent = udp_out;
         if (scenario != OPENING) {
             start();
@@ -721,14 +725,18 @@ static void test_missed_probe(void)
         mailbox_full = false;
         // A delayed open can still meet the socket deadline but miss the
         // probing interval. Do not let a later announcement escape first.
-        clock_ms += scenario == DELAYED ? 250 : 1500;
-        if (scenario != DELAYED) run_tcpip();
+        if (scenario == DELAYED) clock_ms += 250;
+        else if (scenario == OUTPUT_ERROR) fail_udp = true;
+        else {
+            clock_ms += 1500;
+            run_tcpip();
+        }
         otMessage *announcement = dns(128);
         announcement->data[2] = 0x84;
         announcement->data[7] = 1;
         otPlatMdnsSendMulticast(ot, announcement, idx());
         run_tcpip();
-        assert(udp_out == sent);
+        assert(!fail_udp && udp_out == sent);
         settle();
         assert(!enabled && !socket_open() && !member() && !live);
         start();
@@ -1362,6 +1370,8 @@ static void test_address_recovery(void)
     rx_before = received;
     uint32_t binding_rx = lab_srp_mdns_stats().rx, binding_dropped = lab_srp_mdns_stats().rx_dropped;
     unsigned same_epoch = epoch;
+    // The old probe must neither escape nor abort the replacement session.
+    otPlatMdnsSendMulticast(ot, probe(), idx());
     inject(&lan, peer, group, LAB_MDNS_PORT, LAB_MDNS_PORT, 64); // queued by session N
     assert(lab_mdns_lwip_stats().rx == before.rx + 1);
     lab_srp_mdns_stop(ot);
@@ -1373,6 +1383,7 @@ static void test_address_recovery(void)
     assert(enabled && received == rx_before && lab_mdns_lwip_stats().stale == before.stale + 1);
     assert(lab_srp_mdns_stats().rx == binding_rx && lab_srp_mdns_stats().rx_dropped == binding_dropped);
     run_tcpip(); // session N+1 socket replaces the old one
+    assert(lab_mdns_lwip_stats().tx_dropped == before.tx_dropped + 1);
     assert(socket_open() && member() && lab_mdns_lwip_stats().opened == before.opened + 1);
     inject(&lan, peer, group, LAB_MDNS_PORT, LAB_MDNS_PORT, 64);
     lab_mdns_lwip_poll(ot);

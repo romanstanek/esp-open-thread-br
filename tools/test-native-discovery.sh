@@ -15,6 +15,8 @@ cmake --build "$build" --target openbr-native-mdns openbr-native-reverse openbr-
 "$build/openbr-native-mdns" >"$build/wire.log"
 grep -Fx 'PASS  native mDNS with the routing manager running' "$build/wire.log"
 python3 tests/native_mdns.py "$build/wire.log"
+"$build/openbr-native-mdns" --missed-probe >"$build/missed-probe.log"
+grep -Fx 'PASS  native mDNS stops after a rejected probe and probes again on explicit restart' "$build/missed-probe.log"
 "$build/openbr-native-mdns" --follow >"$build/follow.log"
 python3 tests/native_mdns.py --follow "$build/follow.log"
 "$build/openbr-native-mdns" --follow-pending >"$build/follow-pending.log"
