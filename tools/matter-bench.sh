@@ -35,7 +35,8 @@ case "${1-}" in
             [[ $# == 1 ]] || exit 2
             bash tests/matter_transit.sh
             node build-matter-bench/bench-test.mjs --transit
-            exec node build-matter-bench/bench-test.mjs --lit-transit
+            node build-matter-bench/bench-test.mjs --lit-transit
+            exec node build-matter-bench/bench-test.mjs --lit-expiry
         fi
         if [[ $1 == lost-close ]]; then
             [[ $# == 1 ]] || exit 2

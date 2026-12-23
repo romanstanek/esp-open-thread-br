@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { config } from "@matter/nodejs/config";
+import { checkInGuard } from "./bench-bridge.mjs";
 
 Object.assign(config, {
     installNetwork: false, initializeStorage: false, loadConfigFile: false,
@@ -9,6 +10,19 @@ Object.assign(config, {
 });
 const { BenchNetwork, closeLitSessions, requireLitRegistration, watchClock } = await import("./bench.mjs");
 const { IcdManagement } = await import("@matter/main/clusters/icd-management");
+
+test("a swallowed early send fails the missed-wake trial even after a successful retry", async () => {
+    let accepted = false, forwarded = 0;
+    const socket = { async send() { ++forwarded; } };
+    const order = checkInGuard(() => accepted);
+    order.observe(socket);
+    const premature = socket.send();
+    accepted = true; // Before the mock router's async delivery would run.
+    await assert.rejects(premature, /before a fresh Check-In/);
+    await socket.send();
+    assert.equal(forwarded, 1);
+    assert.throws(() => order.verify(), /before a fresh Check-In/);
+});
 
 test("LIT requires a committed registration and a restored receive path on restart", async () => {
     let active = true, registered = false, restoredPath = false, reads = 0;

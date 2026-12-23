@@ -25,10 +25,12 @@ const immediate = process.argv[2] === "--recover-close";
 const lostClose = immediate || process.argv[2] === "--lost-close";
 const watchdog = setTimeout(() => process.exit(2), lostClose ? 210000 : 60000);
 const litTransit = process.argv[2] === "--lit-transit";
-const transit = (litTransit || process.argv[2] === "--transit") ? (await import("./bench-handoff.mjs")).handoff() : undefined;
-const lit = lostClose || litTransit || process.argv[2] === "--lit";
+const expiry = process.argv[2] === "--lit-expiry";
+const lit = lostClose || litTransit || expiry || process.argv[2] === "--lit";
 const cfg = { interface: "fake0", controller: "fd5a:33b4:1701:1::2", port: 5550,
     always_on: { address: "fd5a:33b4:1701:2::3", endpoint: 1 }, sleepy: { address: "fd5a:33b4:1701:2::4", endpoint: 1 } };
+const transit = expiry ? (await import("./bench-handoff.mjs")).litExpiry(cfg)
+    : (litTransit || process.argv[2] === "--transit") ? (await import("./bench-handoff.mjs")).handoff() : undefined;
 const sim = new NetworkSimulator();
 const env = Environment.default;
 const devices = {};
@@ -62,11 +64,13 @@ async function command(role, action, expectFailure = false, pin) {
     const args = [dir, role, action];
     const lose = lostClose && !missedClose && role === "sleepy" && action === "status";
     if (lose) args.push("--lose-close");
+    else if (expiry && action === "on") args.push("--lit-expiry");
     else if (lit && role !== "always_on" && action !== "pair") args.push("--check-in");
     child = fork(new URL("./bench-ipc.mjs", import.meta.url), args,
         { silent: true, serialization: "advanced" });
     const done = once(child, "close");
     child.on("message", packet => {
+        if (expiry && typeof packet === "string") return transit.signal(packet);
         assert.equal(packet.sourceAddress, cfg.controller);
         assert.equal(packet.sourcePort, cfg.port);
         const roles = role === "both" ? Object.keys(devices) : [role];
@@ -152,6 +156,29 @@ async function litRestart(dev) {
         assert.equal(activeCount(), 0);
     };
     await checkClosed();
+    if (expiry) {
+        const light = [...dev.parts][0];
+        const changes = [];
+        light.events.onOff.onOff$Changed.on(on => changes.push(on));
+        const before = icd().icdCounter;
+        const wake = async () => {
+            await dev.act(a => a.icdManagement.enterIdleMode());
+            await dev.act(a => a.icdManagement.triggerUserActiveMode());
+        };
+        const result = await transit.run(() => command("sleepy", "on"), wake, () => {
+            assert.equal(activeCount(), 0);
+            assert.deepEqual(changes, []);
+            assert.equal(light.state.onOff.onOff, false);
+        });
+        await checkClosed();
+        assert.notEqual(icd().icdCounter, before);
+        assert.equal(result.fabric, first.fabric);
+        assert.ok(result.subscribed && result.transitioned && !result.before && result.on);
+        assert.equal(icd().registeredClients.length, 1);
+        assert.deepEqual(changes, [true]);
+        console.log("PASS expired grants dropped LIT Check-In on both routers, fresh wake restored control once");
+        return;
+    }
     async function wakeFor(role, action, expectStale = false) {
         const before = icd().icdCounter;
         const pending = command(role, action);

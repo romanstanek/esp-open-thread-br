@@ -3,6 +3,27 @@ import { spawn } from "node:child_process";
 import { isIPv6 } from "node:net";
 import { createInterface } from "node:readline";
 
+// MockUdpSocket.send yields before routing, and MockRouter catches listener
+// errors. Record the attempted send synchronously, then check again on exit.
+export function checkInGuard(accepted) {
+    let early = false;
+    return {
+        observe(socket) {
+            const send = socket.send.bind(socket);
+            socket.send = async (...args) => {
+                if (!accepted()) {
+                    early = true;
+                    throw new Error("Controller sent before a fresh Check-In");
+                }
+                return send(...args);
+            };
+        },
+        verify() {
+            if (early) throw new Error("Controller sent before a fresh Check-In");
+        },
+    };
+}
+
 export function bridge(binary) {
     const child = spawn(binary, ["dual"], { stdio: ["pipe", "pipe", "ignore"] });
     const pending = [];

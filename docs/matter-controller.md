@@ -162,6 +162,20 @@ the LIT light off through A. After restoration another switches it on,
 and a separate command switches the always-on light off. The simulator
 drives idle and wake transitions with the network still available.
 
+The third run (`--lit-expiry`) tests one missed wake. A fresh controller
+on the retained fabric requests On after its first process paired the
+light and closed the subscription. The simulator waits for the new UDP
+listener and restored Check-In registration before triggering a wake.
+Both firmware paths accept a test copy of that Check-In at 299,999 ms
+and reject it at 300,000 ms. The harness discards the earlier copies.
+After explicit renewal on both routers, the light must stay off for
+500 ms with no subscription or outgoing controller traffic. Only a
+distinct second Check-In may reach the controller. The SDK must accept
+it before the controller sends anything. The light must switch on once
+and retain one registration and no subscription after shutdown.
+Only the firmware clocks advance to expiry. The test does not measure
+physical sleep, a five-minute wait or the timing of real wake intervals.
+
 ## Lost session close replay
 
 After preparation, run `tools/matter-bench.sh lost-close` for two

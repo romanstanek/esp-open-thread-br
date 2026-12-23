@@ -9,6 +9,20 @@ import { bridge } from "./bench-bridge.mjs";
 
 // Check-In uses an unsecured unicast exchange with a protected application
 // payload. Identify the wire message here. The controller authenticates it.
+function checkInBody(config, src, sport, dst, dport, bytes) {
+    const packet = MessageCodec.decodePacket(bytes);
+    if (packet.header.sessionType !== SessionType.Unicast ||
+        packet.header.sessionId !== UNICAST_UNSECURE_SESSION_ID) return;
+    const { payloadHeader, payload } = MessageCodec.decodePayload(packet);
+    if (payloadHeader.protocolId !== SECURE_CHANNEL_PROTOCOL_ID ||
+        payloadHeader.messageType !== SecureMessageType.IcdCheckInMessage) return;
+    assert.ok(payloadHeader.isInitiatorMessage && !payloadHeader.requiresAck);
+    assert.ok(src === config.sleepy.address && sport === 5540 && dst === config.controller && dport === config.port);
+    // Pinned encodeIcd includes nonce, counter, active-mode threshold and MIC.
+    assert.equal(payload.byteLength, 13 + 4 + 2 + 16);
+    return Buffer.from(payload).toString("hex");
+}
+
 function checkInPaths(events, config) {
     const paths = ["b", "a", "b"];
     const seen = new Set(), bodies = new Set();
@@ -19,19 +33,10 @@ function checkInPaths(events, config) {
             ++phase;
             continue;
         }
-        const packet = MessageCodec.decodePacket(Buffer.from(hex, "hex"));
-        if (packet.header.sessionType !== SessionType.Unicast ||
-            packet.header.sessionId !== UNICAST_UNSECURE_SESSION_ID) continue;
-        const { payloadHeader, payload } = MessageCodec.decodePayload(packet);
-        if (payloadHeader.protocolId !== SECURE_CHANNEL_PROTOCOL_ID ||
-            payloadHeader.messageType !== SecureMessageType.IcdCheckInMessage) continue;
-        assert.ok(payloadHeader.isInitiatorMessage && !payloadHeader.requiresAck);
-        assert.ok(src === config.sleepy.address && sport === 5540 && dst === config.controller && dport === config.port);
+        const body = checkInBody(config, src, sport, dst, dport, Buffer.from(hex, "hex"));
+        if (!body) continue;
         assert.equal(via, paths[phase]);
         // A replay with a new exchange header cannot establish a fresh wake.
-        // Pinned encodeIcd includes nonce, counter, active-mode threshold and MIC.
-        assert.equal(payload.byteLength, 13 + 4 + 2 + 16);
-        const body = Buffer.from(payload).toString("hex");
         if (!bodies.has(body)) seen.add(phase);
         bodies.add(body);
     }
@@ -122,6 +127,89 @@ export function handoff() {
             const replay = spawnSync("python3", [script], { input: JSON.stringify({ epochMs, events, watch }), encoding: "utf8" });
             if (replay.status !== 0) throw new Error("Synthetic handoff capture failed verification");
             console.log(replay.stdout.trim());
+        },
+        async close() {
+            await pending;
+            await Promise.all([a.close(), b.close()]);
+        },
+    };
+}
+
+// Only firmware time advances to the five-minute boundary. Matter.js and
+// the simulated light keep their normal timers throughout this short trial.
+export function litExpiry(config) {
+    const binary = fileURLToPath(new URL("../build-host/matter-transit", import.meta.url));
+    const a = bridge(binary), b = bridge(binary);
+    const listening = Promise.withResolvers(), missed = Promise.withResolvers();
+    let phase = "pair", pending = Promise.resolve(), lostBody, outbound = 0;
+    return {
+        route(packet, sending, _drop, deliver) {
+            pending = pending.then(async () => {
+                const router = sending ? a : b;
+                if (phase === "pair") return deliver(await router.forward(packet, 0));
+                if (sending) {
+                    assert.equal(phase, "accepted");
+                    ++outbound;
+                } else if (phase !== "accepted") {
+                    const body = checkInBody(config, packet.sourceAddress, packet.sourcePort,
+                        packet.destAddress, packet.destPort, packet.payload);
+                    assert.ok(body, "Expected the registered light's Check-In");
+                    if (phase === "expired") {
+                        // Probe both identical grants without delivering these copies.
+                        for (const path of [a, b]) {
+                            await path.forward(packet, 299999);
+                            await path.forward(packet, 300000, false);
+                        }
+                        lostBody = body;
+                        phase = "missed";
+                        missed.resolve();
+                        return;
+                    }
+                    assert.equal(phase, "wake");
+                    assert.ok(body !== lostBody, "Expected a distinct second Check-In");
+                    phase = "forwarded";
+                }
+                deliver(await router.forward(packet, 300002));
+            });
+            pending.catch(() => {
+                console.error("LIT grant expiry bridge failed during " + phase);
+                process.exit(1);
+            });
+        },
+        signal(event) {
+            if (event === "listening") {
+                assert.equal(phase, "starting");
+                phase = "expired";
+                listening.resolve();
+            } else {
+                assert.equal(event, "accepted");
+                assert.equal(phase, "forwarded");
+                phase = "accepted";
+            }
+        },
+        async run(command, wake, unchanged) {
+            await pending;
+            phase = "starting";
+            const result = command();
+            const early = result.then(() => { throw new Error("Control completed before the second wake"); });
+            // Race only the setup steps against early process failure.
+            await Promise.race([early, (async () => {
+                await listening.promise;
+                await wake();
+                await missed.promise;
+                unchanged();
+                await Promise.all([a.grant(300001), b.grant(300001)]);
+                await delay(500);
+                unchanged();
+                assert.equal(phase, "missed");
+                phase = "wake";
+            })()]);
+            await wake();
+            const state = await result;
+            await pending;
+            assert.equal(phase, "accepted");
+            assert.ok(outbound);
+            return state;
         },
         async close() {
             await pending;
