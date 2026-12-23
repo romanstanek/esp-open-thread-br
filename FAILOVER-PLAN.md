@@ -369,9 +369,14 @@ sample's completion time `at_ms`. Record the departing board's effective
 Each view is `[Data Version, departing route preference]` from
 `ot leaderdata` and the departing locator's `fc00::/7` entry in
 `ot netdata show`. Use the full Data Version, an 8-bit number. Each
-update must advance by 1–127 modulo 256. All samples require stable
-roles, locators and partition, no elections, denials or retry expiries,
-and exactly two medium routes in the peer's view.
+gateway update must advance by 1–127 modulo 256. The peer misses the
+intermediate update, so the jump from its timeout version to its
+recovered version must also advance by 1–127. For example, 255 → 0 → 1
+passes, but 255 → 126 → 127 leaves the peer with an ambiguous jump of 128.
+The stale peer must be a router. The leader can be either gateway or
+another node outside the sample. All samples require stable roles,
+locators and partition, no elections, denials or retry expiries, and
+exactly two medium routes in the peer's view.
 
 1. At preflight require agreement on medium preferences, one common
    version and both peer and host selecting the departing gateway.

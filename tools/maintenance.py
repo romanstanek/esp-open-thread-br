@@ -113,6 +113,11 @@ def cancelled_sample(trial, i, previous, now):
             require(version == prior, "unstable Network Data after cancellation")
     expected = samples[0]["views"][old][0] if i == 1 else version
     require(views["peer"][0] == expected, "unexpected peer Network Data")
+    if i == 2:
+        # The peer missed the intermediate update. Two individually
+        # forward gateway steps can span half the serial space or more.
+        stale = samples[1]["views"]["peer"][0]
+        require(0 < (version - stale) % 256 < 128, "ambiguous or backward peer Network Data update")
 
 
 def check(trial, *, cancelled=False):
@@ -140,6 +145,8 @@ def check(trial, *, cancelled=False):
             cancelled_sample(trial, i, previous, now)
         nodes = row["nodes"]
         identities(nodes, {old, new})
+        if cancelled:
+            require(nodes["peer"][0] == "router", "the stale peer cannot be the Network Data leader")
         require(nodes == samples[0]["nodes"] and uint(row["elections"]) == 0, "identity change or election")
         departing, survivor = nodes[old][1], nodes[new][1]
         routes = {departing: "low" if i and not cancelled else "med", survivor: "med"}

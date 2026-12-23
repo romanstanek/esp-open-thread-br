@@ -120,7 +120,34 @@ for a, b in permutations(sorted(maintenance.BOARDS), 2):
             departing=a, survivor=b, verified_intervals=2, elapsed_ms=7900, cancelled=True,
             timeout_observed_ms=5300, cleared_ms=5550, recovered_ms=6000)
 
+
+def stale_leader(data, samples):
+    for row in samples:
+        row["nodes"][data["departing"]][0] = "router"
+        row["nodes"]["peer"][0] = "leader"
+
+
+def versions(data, demoted, restored):
+    samples = data["samples"]
+    for board in (data["departing"], data["survivor"]):
+        samples[1]["views"][board][0] = demoted
+    for row in samples[2:]:
+        for view in row["views"].values():
+            view[0] = restored
+
+
+# With an unsampled leader the peer can still miss a demotion. Allow
+# a 127-step peer advance across wrap, even with a 126-step first hop.
+boundary = cancellation()
+for row in boundary["samples"]:
+    row["nodes"]["s3"][0] = "router"
+versions(boundary, 125, 126)
+assert maintenance.check(boundary, cancelled=True)["verified_intervals"] == 2
+
 for edit in (
+    stale_leader,
+    lambda d, s: versions(d, 126, 127),  # peer 255 -> 127 is exactly half the range
+    lambda d, s: versions(d, 126, 253),  # two +127 gateway updates look like -2 at the peer
     lambda d, s: d.pop("automatic"),
     lambda d, s: d["automatic"].update(routeprf=False),
     lambda d, s: d["automatic"].update(rioprf=1),
