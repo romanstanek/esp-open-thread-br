@@ -40,7 +40,17 @@ static enum probe_mode probe;
 #if CONFIG_OPENTHREAD_RADIO_SPINEL_CUSTOM
 static usb_rcp_link_state_t link_state = {.ready = true};
 static bool unplug_in_get, unplug_at_stop, unplug_at_slot_read;
-usb_rcp_link_state_t usb_rcp_get_link_state(void) { return link_state; }
+static bool expire_in_snapshot;
+usb_rcp_link_state_t usb_rcp_get_link_state(void)
+{
+    if (expire_in_snapshot && atomic_load(&state) == BUSY) {
+        // Preemption during the final CDC snapshot, after stopping the timer.
+        assert(stops == 1 && !clock_task.active && now == start_us + TRIAL_DEADLINE_US - 1);
+        now++;
+        expire_in_snapshot = false;
+    }
+    return link_state;
+}
 #endif
 #ifdef LAB_USB_RECOVERY
 static bool quarantine, quarantine_in_get, quarantine_at_stop;
@@ -309,6 +319,21 @@ static void sub_radio(void)
 }
 
 #if CONFIG_OPENTHREAD_RADIO_SPINEL_CUSTOM
+static void sub_usb_snapshot_deadline(void)
+{
+    trial_begin();
+    now = start_us + TRIAL_DEADLINE_US - 1;
+    bool crosses = expire_in_snapshot;
+    trial_checkpoint(true);
+    assert(!expire_in_snapshot && queries == 1 && !locked);
+    assert(!rejects && confirms == !crosses && restarts == crosses);
+    assert(atomic_load(&state) == (crosses ? EXPIRED : VALID));
+    assert(image == (crosses ? ESP_OTA_IMG_PENDING_VERIFY : ESP_OTA_IMG_VALID));
+#ifdef LAB_USB_RECOVERY
+    assert(trial_usb_restart_allowed() == !crosses);
+#endif
+}
+
 static void sub_usb_fault(void)
 {
     trial_begin();
@@ -851,6 +876,12 @@ int main(int argc, char **argv)
         fire_on_stop = false;
     }
     if (CASE("late")) {
+#if CONFIG_OPENTHREAD_RADIO_SPINEL_CUSTOM
+        run_subboot(sub_usb_snapshot_deadline);
+        expire_in_snapshot = true;
+        run_subboot(sub_usb_snapshot_deadline);
+        expire_in_snapshot = false;
+#endif
         run_subboot(sub_stop_crosses_deadline);
         run_subboot(sub_late_exact_boundary);
         run_subboot(sub_late_backward_clock);

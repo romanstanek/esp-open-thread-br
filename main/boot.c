@@ -165,9 +165,13 @@ static enum boot_result join_saved(otInstance *ot)
     // lock. Contradictory reads cannot certify an intentional idle boot.
     if (!otDatasetIsCommissioned(ot))
         return otDatasetIsCommissioned(ot) ? BOOT_FAILED : BOOT_IDLE;
-    if (!lab_name(ot)) return BOOT_IDLE;
     if (!fingerprint(ot, hash, false)) return BOOT_FAILED;
     if (memcmp(hash, saved.dataset_hash, sizeof(hash))) return BOOT_IDLE;
+    // MLE restore can ignore a failed settings read. Commissioning and
+    // fingerprint checks reread storage, but the name is live state. If
+    // storage still matches this lab profile, a different live name is
+    // evidence of a startup failure.
+    if (!lab_name(ot)) return BOOT_FAILED;
     if (otIp6SetEnabled(ot, true) != OT_ERROR_NONE) return BOOT_FAILED;
     if (otThreadSetEnabled(ot, true) == OT_ERROR_NONE) return BOOT_JOINED;
     if (otIp6SetEnabled(ot, false) != OT_ERROR_NONE) puts("Could not disable Thread IPv6");

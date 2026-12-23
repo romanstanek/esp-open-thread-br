@@ -176,9 +176,20 @@ int main(void)
     assert(result == BOOT_FAILED && !boot_checkpoint(result, true, false) && commission_reads == 2);
     assert(!locked && !ipv6 && !thread_starts && !memcmp(&disk, &original, sizeof(disk)));
     puts("PASS  contradictory commissioning reads reject OTA confirmation and preserve the profile");
+    // A settings miss in MLE restore can leave the live network name at
+    // its default even though subsequent dataset reads succeed.
     wrong_name = true;
-    assert(boot_join() == BOOT_IDLE && !ipv6);
+    result = boot_join();
+    assert(result == BOOT_FAILED && !boot_checkpoint(result, true, false));
+    assert(!locked && !ipv6 && !thread_starts && !memcmp(&disk, &original, sizeof(disk)));
+    // Replacing the actual dataset with a different network still means idle.
+    identity = 2;
+    result = boot_join();
+    assert(result == BOOT_IDLE && boot_checkpoint(result, true, false));
+    assert(!locked && !ipv6 && !thread_starts && !memcmp(&disk, &original, sizeof(disk)));
+    identity = 1;
     wrong_name = false;
+    puts("PASS  a matching stored dataset requires the restored live network name");
     bool *faults[] = {&fail_read, &fail_crypto, &fail_lock, &fail_hash, &fail_ip};
     for (size_t i = 0; i < sizeof(faults) / sizeof(faults[0]); i++) {
         *faults[i] = true;

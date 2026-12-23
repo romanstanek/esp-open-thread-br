@@ -276,7 +276,9 @@ void trial_finish(bool healthy)
     int expect = PENDING;
     if (!atomic_compare_exchange_strong(&state, &expect, BUSY)) return;
     if (timer) esp_timer_stop(timer);
-    // The timer task may be delayed even after the deadline has passed.
+    // A fault can race the slot read or timer stop. Sample the clock last:
+    // the final CDC snapshot can itself cross the deadline with no alarm left.
+    if (healthy && !transport_ready(false)) healthy = false;
     if (fallback && deadline_passed(esp_timer_get_time())) {
         atomic_store(&state, EXPIRED);
         if (fallback_ready()) {
@@ -286,8 +288,6 @@ void trial_finish(bool healthy)
         }
         return;
     }
-    // A radio fault can arrive during the slot read or timer stop.
-    if (healthy && !transport_ready(false)) healthy = false;
     if (healthy) {
         if (!matched) {
             atomic_store(&state, FAILED);
