@@ -1182,6 +1182,60 @@ host log contains only time of day. Without this log, a missing reply
 means only that the tap did not see it. A request to the survivor without
 a reply still needs Thread evidence to locate the failure.
 
+### Replay synchronized captures for all 48 handoffs
+
+For a full campaign, collect **one combined pcap per trial**. Use the
+Mac link and Ethernet format above. Start early enough to see a live
+positive /64 RIO from the departing router and all three 1,232-byte
+preflight probes. Include the 24 or 36 small requests, the reply
+window and the departing router's zero-lifetime RIO. End before
+re-enabling that router. Exclude other ping streams between those
+endpoints. Verify tap clock synchronization with the controller and
+check capture drops independently.
+
+Under a private tap directory mirror the campaign's `immediate-first`,
+`immediate-alternate`, `staged-first` and `staged-alternate` directories.
+Match each `session-xy.log` with `session-xy.pcap`, where x departs
+and y survives. Save `inventory.json` at the tap root with the wired
+host MAC and the actual Ethernet MAC and link-local address for each
+router. The example uses synthetic addresses.
+
+```json
+{
+  "host": "02:00:00:00:00:01",
+  "routers": {
+    "s": {"mac": "02:00:00:00:00:0a", "link_local": "fe80::a"},
+    "w": {"mac": "02:00:00:00:00:0b", "link_local": "fe80::b"},
+    "m": {"mac": "02:00:00:00:00:0c", "link_local": "fe80::c"},
+    "p": {"mac": "02:00:00:00:00:0d", "link_local": "fe80::d"}
+  }
+}
+```
+
+```sh
+python3 tools/handoff_taps.py private/campaign private/taps \
+  --build-root "$BUILD_ROOT" --zone America/Los_Angeles
+```
+
+Use the controller's time zone and add `--btmf` for Backbone TMF builds.
+Each pass needs twelve ordered local acknowledgements in `withdrawals.txt`.
+The runner saves Unix nanoseconds in `session-xy.stop` at small ping
+launch, just before issuing the stop command and after handling the
+acknowledgement (`launch_ns`, `command_ns`, `ack_ns`). Preserve these
+private files. Replay checks monotonic log timing, the absolute launch
+date, packet order and elapsed board uptime. Older campaigns without
+timestamps remain unsuitable for synchronized replay.
+
+Inspect `command_to_ra_ns` and signed `ra_minus_ack_ns` for each event.
+A negative offset means the tap saw withdrawal before the controller
+finished processing the acknowledgement. A zero-lifetime advertisement
+alone cannot establish when macOS removed the route. For staged trials,
+`guard_on_survivor` requires sequences 18–21 to complete through the
+survivor in both directions before the stop command. `final_on_survivor`
+requires the last two requests to follow the observed withdrawal and
+use the survivor in both directions. Check loss counts separately even
+when the command succeeds.
+
 ### Trace replies rejected on the departing gateway
 
 After preflight, while automatic forwarding is ready, run

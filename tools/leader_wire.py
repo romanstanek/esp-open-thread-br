@@ -24,7 +24,7 @@ def packets(stream, host, peer, macs):
         yield stamp, "request" if request else gateway, echo_id, seq, payload
 
 
-def switched_packets(stream, host, peer, macs, *, allow_gaps=False):
+def switched_packets(stream, host, peer, macs, *, allow_gaps=False, train_size=None, hop_limits=None):
     """Yield (timestamp_ns, is_request, gateway 'B'/'A', id, seq, payload) for either ingress.
 
     Only the diagnostic handoff reader permits skipped request numbers.
@@ -65,6 +65,15 @@ def switched_packets(stream, host, peer, macs, *, allow_gaps=False):
             raise ValueError("mixed VLAN stacks in echo traffic")
         vlan = tags
         echo_id, seq, payload = decode_echo(ip, request)
+        if train_size is not None:
+            # Campaign replay scans both trains separately in the same
+            # capture. Validate every frame and the common VLAN first.
+            if train_size not in (8, 1232) or len(payload) not in (8, 1232):
+                raise ValueError("unexpected campaign echo size")
+            if len(payload) != train_size:
+                continue
+        if not request and hop_limits is not None:
+            hop_limits[seq] = ip[7]
         if identifier is not None and identifier != echo_id:
             raise ValueError("echo identifier changed")
         identifier = echo_id

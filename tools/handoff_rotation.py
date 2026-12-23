@@ -118,6 +118,15 @@ def review(summary, stem, mode, *, alternate=False, peer_map=None, transit=False
         lines.pop(-3)
     restored(lines)
     triples = schedule(alternate)
+    # These are the runner's local stop acknowledgements. Only the separate
+    # Ethernet capture can establish that an RA reached the wire.
+    receipts = stem.parent / "withdrawals.txt"
+    local_withdrawals = None
+    if radio or receipts.exists() or receipts.is_symlink():
+        expected = "".join(f"{a} ['withdrawal_ra=sent cleanup=ok']\n" for a, _, _ in triples).encode("ascii")
+        require(not receipts.is_symlink() and receipts.is_file() and receipts.stat().st_size == len(expected)
+                and receipts.read_bytes() == expected, "missing or invalid local withdrawal receipts")
+        local_withdrawals = len(triples)
     files = [stem.parent / f"{stem.name}-{a}{b}.log" for a, b, _ in triples]
     report = matrix(files, preflight=True, peer_map=peer_map)[mode]
     require(not report["missing"], "expected all twelve directions in the selected mode")
@@ -179,7 +188,7 @@ def review(summary, stem, mode, *, alternate=False, peer_map=None, transit=False
     if radio:
         from handoff_health import radio_health
         health = radio_health([stem.parent / "before", stem.parent / "after"], span_s=duration / 1e6)
-    return dict(mode=mode, radio_health=health, restored_transit=evidence,
+    return dict(mode=mode, radio_health=health, restored_transit=evidence, local_withdrawals=local_withdrawals,
                 peer_evidence="mapped" if peer_map else "runner_labels",
                 by_peer=counts, observed_span_s=duration / 1_000_000,
                 runner_reported_restored=True, survivor_windows=windows, totals=report["totals"])

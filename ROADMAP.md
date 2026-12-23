@@ -2473,6 +2473,17 @@ rejected an exact copy of the lost payload as retry evidence. The new
 refused a missing membership in virtual trials. A physical timeout
 alone leaves the outcome unknown.
 
+### Four-board Ethernet replay
+
+The [synchronized replay](FAILOVER-PLAN.md#replay-synchronized-captures-for-all-48-handoffs)
+matched 48 simulated local withdrawals to 48 synthetic Ethernet captures,
+144 full-size replies and 1,440 small replies. All 24 staged trials
+showed both directions on the survivor before withdrawal. Separate
+fixtures detected late or absent takeover, attributed a lost reply
+to the survivor, and rejected conflicting hop limits, reused captures
+and incorrect dates. The physical runs lack paired taps and synchronized
+stop timestamps. Physical packet paths remain unverified.
+
 ### Four-board handoff health checks
 
 The [campaign replay](FAILOVER-PLAN.md#radio-health-across-a-handoff-campaign)

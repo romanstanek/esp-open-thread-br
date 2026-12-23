@@ -1,0 +1,134 @@
+"""Replay one synchronized Ethernet tap per edge of a four-board campaign.
+
+Read-only. The controller and tap must share a clock. No address, raw
+capture, absolute timestamp or filesystem path belongs in the report.
+"""
+from ipaddress import IPv6Address
+import json
+from pathlib import Path
+from zoneinfo import ZoneInfoNotFoundError
+
+from handoff_preflight import endpoints
+from handoff_rotation import MODES, require, review_campaign, schedule
+from handoff_wire import analyze
+from matter_ports import PrivateParser, _mac
+from planned_handoff import analyze as analyze_polls
+from qualify_fleet import regular
+from soak_report import unique_fields
+
+
+def inventory(path):
+    data = json.loads(path.read_text(), object_pairs_hook=unique_fields)
+    require(type(data) is dict and data.keys() == {"host", "routers"}, "invalid inventory")
+    routers = data["routers"]
+    require(type(routers) is dict and routers.keys() == set("swmp"), "expected four routers")
+    macs = {_mac(data["host"])}
+    addresses = set()
+    for router in routers.values():
+        require(type(router) is dict and router.keys() == {"mac", "link_local"}
+                and isinstance(router["link_local"], str), "invalid router")
+        macs.add(_mac(router["mac"]))
+        addresses.add(IPv6Address(router["link_local"]))
+    require(len(macs) == 5 and len(addresses) == 4 and
+            all(a.is_link_local and not a.scope_id for a in addresses), "invalid gateway identities")
+    return data
+
+
+def inspect_edge(stem, capture, data, mode, old, new, zone):
+    large = stem.with_suffix(".large").read_text()
+    ping = stem.with_suffix(".ping").read_text()
+    host, peer = endpoints(large)
+    log = stem.with_suffix(".log").read_text().splitlines()
+    polls = analyze_polls(log, ping)
+    require(polls["direction"] == f"{old}->{new}" and (polls["steer_s"] is None) == (mode == "immediate"),
+            "wrong handoff trial")
+    times = json.loads(regular(stem.parent, stem.name + ".stop").read_text(), object_pairs_hook=unique_fields)
+    require(type(times) is dict and times.keys() == {"launch_ns", "command_ns", "ack_ns"}
+            and all(type(t) is int and t > 0 for t in times.values()), "invalid stop timing")
+    launch, command, ack = (times[k] for k in ("launch_ns", "command_ns", "ack_ns"))
+    # The stop command follows its monotonic log marker. The next poll
+    # completes after the reply. Allow 10 ms for logging and clock reads.
+    cut = next(i for i, line in enumerate(log) if line.split()[1] == "withdraw")
+    next_poll = float(log[cut + 1].split()[0])
+    require(launch < command <= ack and
+            abs(command - launch - round(polls["withdraw_s"] * 1e9)) <= 10_000_000 and
+            ack - launch <= round(next_poll * 1e9) + 10_000_000, "stop clocks disagree")
+
+    routers = data["routers"]
+    macs = [data["host"], routers[old]["mac"], routers[new]["mac"]]
+    pre, window = {}, {}
+    with capture.open("rb") as stream:
+        full = analyze(stream, host, peer, macs, 3, 1232, ping=large, zone=zone, campaign_window=pre)
+        stream.seek(0)
+        small = analyze(stream, host, peer, macs, MODES[mode], 8, ping=ping, zone=zone,
+                        withdraw_ns=command, withdraw_router=IPv6Address(routers[old]["link_local"]),
+                        campaign_window=window)
+    require(0 < window["first"] - pre["last"] <= 5_250_000_000
+            and pre["last"] <= launch + 100_000_000
+            and all(p["request"] == "old" for p in full["probes"]),
+            "unexpected preflight path or timing")
+    # The host log only has time of day. Bound the tap's date too.
+    require(launch - 100_000_000 <= window["first"] < launch + 1_000_000_000,
+            "tap outside ping launch window")
+    ra = small["withdrawal_ra"]
+    probes = small["probes"]
+    guard = None
+    if mode == "staged":
+        guard = all(p["request"] == p["reply"] == "new" and
+                    window["first"] + p["sent_ns"] + p["rtt_ns"] < command for p in probes[18:22])
+    final = all(p["sent_ns"] > ra["observed_ns"] and p["request"] == p["reply"] == "new"
+                for p in probes[-2:])
+    return dict(first_new_request=small["first_new_request"], changes=small["changes"],
+                sustained=small["sustained"], guard_on_survivor=guard, final_on_survivor=final,
+                missing_old=small["missing_old"], missing_new=small["missing_new"],
+                paths=small["paths"], preflight_paths=full["paths"], withdrawal_ra=ra,
+                ra_minus_ack_ns=ra["command_to_ra_ns"] - (ack - command)), pre["first"], window["last"]
+
+
+def review_taps(campaign, taps, builds, *, zone, btmf=False):
+    campaign, taps = campaign.resolve(), taps.resolve()
+    data = inventory(regular(taps, "inventory.json"))
+    local = review_campaign(campaign, builds, btmf=btmf)
+    seen, events = set(), {}
+    start = last = 0
+    for mode in MODES:
+        for alternate in (False, True):
+            session = mode + ("-alternate" if alternate else "-first")
+            for old, new, peer in schedule(alternate):
+                name = "session-" + old + new
+                capture = regular(taps / session, name + ".pcap")
+                info = capture.stat()
+                key = info.st_dev, info.st_ino
+                require(key not in seen, "reused tap")
+                seen.add(key)
+                result, first, end = inspect_edge(campaign / session / name, capture, data, mode, old, new, zone)
+                require(first > last, "overlapping or unordered echo trains")
+                start = start or first
+                last = end
+                events[f"{mode}/{old}->{new}@{peer}"] = result
+    # Board uptime truncates to seconds. Allow one additional second for
+    # differences between the tap and controller clocks.
+    span = min(row["uptime_span_s"] for row in local["radio_health"].values())
+    require(last - start <= (span + 2) * 10**9, "tap campaign exceeds board uptime")
+    small = sum(MODES[key.split("/")[0]] for key in events)
+    missed = sum(len(e["missing_old"]) + len(e["missing_new"]) for e in events.values())
+    return dict(trials=len(events), preflight_replies=sum(sum(e["preflight_paths"].values()) for e in events.values()),
+                small_requests=small, small_replies=small - missed, sustained=sum(e["sustained"] for e in events.values()),
+                final_on_survivor=sum(e["final_on_survivor"] for e in events.values()),
+                staged_guard_on_survivor=sum(e["guard_on_survivor"] is True for e in events.values()),
+                radio_health=local["radio_health"], events=events)
+
+
+if __name__ == "__main__":
+    parser = PrivateParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("campaign", type=Path)
+    parser.add_argument("taps", type=Path)
+    parser.add_argument("--build-root", type=Path, default=Path(__file__).resolve().parents[1])
+    parser.add_argument("--btmf", action="store_true")
+    parser.add_argument("--zone", required=True)
+    args = parser.parse_args()
+    try:
+        result = review_taps(args.campaign, args.taps, args.build_root, zone=args.zone, btmf=args.btmf)
+    except (OSError, ValueError, RecursionError, OverflowError, ZoneInfoNotFoundError):
+        parser.exit(2, "Cannot verify campaign and synchronized tap evidence\n")
+    print(json.dumps(result, indent=2, sort_keys=True))

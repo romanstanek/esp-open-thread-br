@@ -70,6 +70,10 @@ class Lab:
             radio = radio.replace("rcp_reset=0", "rcp_reset=1")
         return text.replace(" sample_s=", radio + " sample_s=")
 
+    def time_ns(self):
+        # Same synthetic 2026-01-01 noon UTC as the ping fixture.
+        return 1767268800 * 10**9 + round(self.t * 10**9)
+
     def monotonic(self):
         return self.t
 
@@ -317,6 +321,7 @@ class Collector(unittest.TestCase):
                 with self.subTest(mode=mode, alternate=alt):
                     result = self.collect(mode, alt)
                     self.assertEqual(result["totals"]["received"], 12 * count)
+                    self.assertEqual(result["local_withdrawals"], 12)
                     self.assertEqual(self.lab.health_reads, dict.fromkeys(BOARDS, 2))
                     for i, (k, command) in enumerate(self.lab.commands):
                         if command == "lab health":
@@ -386,6 +391,49 @@ class Collector(unittest.TestCase):
         path.write_text(saved)
         summary.write_text(summary.read_text().replace("transit sw radio swmp", "transit sw"))
         with self.assertRaisesRegex(ValueError, "marker"):
+            replay()
+
+    def test_local_withdrawal_receipts(self):
+        self.collect()
+        summary = self.root / "runner.txt"
+        path = self.root / "withdrawals.txt"
+
+        def replay():
+            return review(summary, self.root / "session", "staged", alternate=True,
+                          peer_map=self.root / "peers.json")["local_withdrawals"]
+
+        saved = path.read_text()
+        rows = saved.splitlines(keepends=True)
+        self.assertEqual(len(rows), 12)
+        for change in ("", saved[:-1], "".join(rows[1:]), saved + rows[0],
+                       "".join([rows[1], rows[0], *rows[2:]]),
+                       saved.replace("withdrawal_ra=sent", "withdrawal_ra=output_failed", 1),
+                       saved.replace("cleanup=ok", "cleanup=failed", 1),
+                       saved.replace("cleanup=ok", "cleanup=ok', 'withdrawal_ra=sent cleanup=ok", 1)):
+            path.write_text(change)
+            with self.subTest(change=change[:64]), self.assertRaisesRegex(ValueError, "withdrawal"):
+                replay()
+        path.unlink()
+        with self.assertRaisesRegex(ValueError, "withdrawal"):
+            replay()
+        copy = self.root / "copy.txt"
+        copy.write_text(saved)
+        path.symlink_to(copy)
+        with self.assertRaisesRegex(ValueError, "withdrawal"):
+            replay()
+        path.unlink()
+
+        # Older runner transcripts may lack receipts, but a supplied file
+        # must agree with the same ordered rotation.
+        summary.write_text(summary.read_text().replace("transit sw radio swmp", "transit sw"))
+        for side in ("before", "after"):
+            for label in BOARDS:
+                (self.root / side / f"{label}.health").unlink()
+        self.assertIsNone(replay())
+        path.write_text(saved)
+        self.assertEqual(replay(), 12)
+        path.write_text(saved + "\n")
+        with self.assertRaisesRegex(ValueError, "withdrawal"):
             replay()
 
     def test_incomplete_restoration(self):

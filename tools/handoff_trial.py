@@ -8,6 +8,7 @@ import re
 import subprocess
 import time
 
+from endurance import BOOT_FAULT
 from handoff_health import radio_health
 from handoff_guard import guard, initial_guard, initial_polls
 from handoff_peers import BOARDS, peer_build, snapshot as peer_snapshot, stable_peers
@@ -153,7 +154,8 @@ def run(directory, mode, *, alternate, exchange, preflight, host, clock=time, bu
         result = exchange(k, "lab stop")
         rows = [line.strip() for line in result.splitlines() if line.strip().startswith("withdrawal_ra=")]
         print(k, rows, file=receipts, flush=True)
-        require(rows == ["withdrawal_ra=sent cleanup=ok"] and "Withdrawal incomplete" not in result,
+        require(rows == ["withdrawal_ra=sent cleanup=ok"] and "Withdrawal incomplete" not in result
+                and not any(BOOT_FAULT.match(line.lstrip()) for line in result.splitlines()),
                 "incomplete local withdrawal")
 
     def enable(k):
@@ -290,6 +292,8 @@ def run(directory, mode, *, alternate, exchange, preflight, host, clock=time, bu
         polls = []
         with private(log) as out:
             start = clock.monotonic()
+            unix = getattr(clock, "time_ns", None)
+            timing = {"launch_ns": unix()} if unix else None
 
             def elapsed():
                 return clock.monotonic() - start
@@ -298,6 +302,14 @@ def run(directory, mode, *, alternate, exchange, preflight, host, clock=time, bu
                 stamp = elapsed()
                 print(f"{stamp:.6f}", *fields, file=out, flush=True)
                 return stamp
+
+            def withdraw():
+                record("withdraw", a)
+                if timing is not None:
+                    timing["command_ns"] = unix()
+                stop(a)
+                if timing is not None:
+                    timing["ack_ns"] = unix()
 
             with host.ping(target, MODES[mode], 8, path) as proc:
                 for i in range(MODES[mode]):
@@ -316,8 +328,7 @@ def run(directory, mode, *, alternate, exchange, preflight, host, clock=time, bu
                             ot(a, "routeprf low")
                             ot(a, "rioprf low")
                         else:
-                            record("withdraw", a)
-                            stop(a)
+                            withdraw()
                     if staged and i == 22:
                         current = check_pair(exchange, a, b, baseline, steered=True)
                         x, y, z = current[b].counters
@@ -326,12 +337,15 @@ def run(directory, mode, *, alternate, exchange, preflight, host, clock=time, bu
                         guard(polls, path.read_text(), target, b, preflight=preflight_stream)
                         require(host.gateway(target) == b and proc.poll() is None and 22 <= elapsed() < 25,
                                 "unsafe staged withdrawal")
-                        record("withdraw", a)
-                        stop(a)
+                        withdraw()
                     gateway = host.gateway(target)
                     counts = ready(b).counters
                     stamp = record(gateway, *counts)
                     polls.append((stamp, gateway, *counts))
+        # Defer file I/O until the last timed poll has finished.
+        if timing is not None:
+            with private(stem.with_suffix(".stop")) as output:
+                json.dump(timing, output)
         require(not status(a).enabled and host.gateway(target) == b, "withdrawal failed")
         small = path.read_text()
         verify(full, small)
