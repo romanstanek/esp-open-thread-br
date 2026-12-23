@@ -2486,6 +2486,34 @@ clocks. Separate fixtures covered explicit rearming between commands,
 a timed-out installation and failed cleanup. Real light commissioning,
 radio roles, physical actuation and wired packet evidence remain open.
 
+### Election and discovery recovery on December 23
+
+Host tests reproduced a premature queue release when a router briefly
+appeared before the OMR returned. All five worker profiles now keep the
+queue closed for a missing neighbor, a one-way router link or a retained
+child inside the first 1.5 seconds. With a usable neighbor, completing
+Ethernet duplicate address detection at 4,999 ms allowed release. At
+5,000 and 5,001 ms the worker cancelled the hold. The host test observes
+the release decision. Packet age and prefix checks still apply separately.
+
+The lwIP test observed `socket=0` immediately after either epoch changed,
+before teardown, and `socket=1` on a fresh session. The boot test recovered
+from one missing settings read during restore polling and rejected repeated
+misses and changed identities. Profile application still requires a match
+on the first attempt.
+
+The four Backbone TMF builds from `15613d3` passed verification. Offline
+replay checked their identities against simulated consoles for 48 handoffs,
+four restorations, 24 leader power cuts and 48 split discovery queries.
+These images have not been flashed.
+
+| Board | Application bytes | ELF SHA-256 |
+| --- | ---: | --- |
+| s3 | 1,116,240 | `2747f72c22fe515dd792b4e3b0b205544e79e1d53b8a0959198f54531c84801d` |
+| waveshare | 1,116,272 | `ff83a0f315785ad5a6369a456a43a682721e2997b33018ecd8c1b74518e740ae` |
+| mp10 | 1,121,568 | `ff3544420479b1da6b420f06dcf2b9e8f5e1c897b16501f58dfa6f798f957de5` |
+| p4 | 1,314,576 | `f55e630afb8b2839342e4be782a4e91d05129052fc84d87cf3c265b74ec4f81a` |
+
 ### Guarded leader loss and shared route lifetimes
 
 The [power-cut replay](FAILOVER-PLAN.md#derive-the-promotion-interval-from-the-surviving-console)
