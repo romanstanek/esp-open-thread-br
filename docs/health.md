@@ -490,7 +490,9 @@ Use this check for the fixed OpenBR-Lab bench on channel 20. It reads
 private files only. Keep the four health logs above, `timeline.jsonl`,
 `wired.txt` and `mesh.txt` in one directory per run. Every board sample
 must contain a complete `lab status`, `lab health`, `lab status` sequence.
-Keep the same partition, locators, roles and automatic route prefixes.
+Keep the same partition, router locators, roles, host and radio versions
+and automatic route prefixes. Each locator must identify a router with
+no child bits set. Router ID 63 is reserved.
 MP10 and P4 are the only gateways.
 
 Every 30 seconds the Mac sends two echoes each to the reference S3 and

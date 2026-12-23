@@ -72,7 +72,7 @@ def status(board, i, n):
     replies = n * 4 if board == "mp10" else 0
     return f"""app_elf_sha256={'0' * 64}
 host=esp32s3 role={role} channel=20 rcp=fixture
-thread_router rloc16={i:04x} partition=123
+thread_router rloc16={i << 10:04x} partition=123
 {routes}Route update failures=0
 lab enabled={int(gateway)} requests={requests} replies={replies} denied=0
 """
@@ -85,6 +85,12 @@ for i, board in enumerate(("s3", "waveshare", "mp10", "p4"), 1):
                    for n, t in enumerate(samples))
     traces[board] = board_trace(text.splitlines(), board, samples)
     reject(board_trace, text.splitlines(), board, samples[:-1])
+    for old, new in ((f"rloc16={i << 10:04x}", "rloc16=0401"),
+                     (f"rloc16={i << 10:04x}", "rloc16=fc00"),
+                     ("partition=123", "partition=4294967296"),
+                     ("rcp=fixture", "rcp=unknown")):
+        reject(board_trace, text.replace(old, new).splitlines(), board, samples)
+    reject(board_trace, text.replace("rcp=fixture", "rcp=changed", 1).splitlines(), board, samples)
     for old, new in (("partition=123", "partition=333"), ("role=router", "role=leader"),
                      ("failures=0", "failures=1"), ("uptime_s=134", "uptime_s=146"),
                      ("denied=0", "denied=1"), ("channel=20", "channel=25")):

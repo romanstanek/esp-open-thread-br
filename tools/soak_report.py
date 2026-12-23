@@ -10,6 +10,7 @@ import sys
 import endurance
 from fleet_endurance import PROFILES, fleet
 from soak_probes import verify_probes
+from pair_preflight import MISSING_RADIO, router_identity
 
 MODES = {"smoke": (60, 30), "soak": (172800, 300), "endurance": (604800, 300)}
 GATEWAYS = ("mp10", "p4")
@@ -91,6 +92,15 @@ def board_trace(lines, board, samples):
             continue
         if not blocks:
             continue
+        if line.startswith("thread_router"):
+            require("node" not in blocks[-1], "duplicate router identity")
+            blocks[-1]["node"] = router_identity(line.strip())
+        if line.startswith("host="):
+            require("host" not in blocks[-1], "duplicate host status")
+            radio = line.strip().partition(" rcp=")[2]
+            require(radio and radio.lower() not in MISSING_RADIO and radio.isprintable()
+                    and len(radio.encode()) < 127, "invalid radio version")
+            blocks[-1]["host"] = line.strip()
         for key, pattern in FIELDS.items():
             if match := pattern.fullmatch(line.strip()):
                 require(key not in blocks[-1], "duplicate status field")
@@ -104,13 +114,16 @@ def board_trace(lines, board, samples):
             "sample count disagrees with timeline")
     counters = []
     identity = None
+    expected = set(FIELDS) | {"host", "node"}
+    if not gateway:
+        expected.remove("routes")
     for i, block in enumerate(blocks):
-        require(set(block) == (set(FIELDS) if gateway else set(FIELDS) - {"routes"}),
+        require(set(block) == expected,
                 "missing or unexpected board status")
         enabled, *values = map(int, block["counts"])
         require(max(values) <= 0xffffffff, "out-of-range forwarding counter")
         require(enabled == int(gateway) and block["failures"] == ("0",), "unexpected routing state")
-        current = (block["node"], block["role"], block.get("routes"))
+        current = (block["node"], block["role"], block.get("routes"), block["host"])
         if identity is None:
             identity = current
         require(current == identity, "topology changed during steady workload")
@@ -129,7 +142,6 @@ def board_trace(lines, board, samples):
 
 FIELDS = {
     "role": re.compile(r"host=.+ role=(router|leader) channel=20 .*"),
-    "node": re.compile(r"thread_router rloc16=([a-fA-F0-9]{4}) partition=(\d+)"),
     "routes": re.compile(r"routes ready ethernet=(\S+) thread=(\S+)"),
     "counts": re.compile(r"lab enabled=([01]) requests=(\d+) replies=(\d+) denied=(\d+)"),
     "failures": re.compile(r"Route update failures=(\d+)"),
@@ -138,9 +150,9 @@ FIELDS = {
 
 def forwarding(traces, interval):
     identities = [v[0] for v in traces.values()]
-    require(len({int(node[0], 16) for node, _, _ in identities}) == 4 and
-            len({int(node[1]) for node, _, _ in identities}) == 1 and
-            sum(role == ("leader",) for _, role, _ in identities) == 1,
+    require(len({node[0] for node, _, _, _ in identities}) == 4 and
+            len({node[1] for node, _, _, _ in identities}) == 1 and
+            sum(role == ("leader",) for _, role, _, _ in identities) == 1,
             "expected one partition, one leader and four distinct routers")
     require(traces["mp10"][0][2] == traces["p4"][0][2], "gateway prefixes disagree")
     changes = {}
@@ -167,7 +179,7 @@ def report(directory, root, mode, *, progress=False, btmf=False, boundary=None):
     for board, path in logs.items():
         with path.open() as stream:
             traces[board] = board_trace(stream, board, samples)
-        (_, (role,), _), _ = traces[board]
+        (_, (role,), _, _), _ = traces[board]
         require(health["boards"][board]["roles"] == {role: len(samples)},
                 "health roles disagree with status polls")
     # Probes follow the scheduled round boundary and any health sample.

@@ -44,6 +44,17 @@ def configuration(board, profile, row, root):
     return flags
 
 
+def router_identity(line):
+    match = re.fullmatch(r"thread_router rloc16=([0-9a-f]{4}) partition=(0|[1-9][0-9]{0,9})", line)
+    if not match:
+        raise ValueError("malformed Thread router identity")
+    rloc, partition = int(match[1], 16), int(match[2])
+    # Router IDs 0..62 have no child bits. ID 63 is reserved.
+    if rloc & 0x3ff or rloc >= 0xfc00 or partition > 0xffffffff:
+        raise ValueError("invalid Thread router identity")
+    return rloc, partition
+
+
 def capture(path, flags, elf):
     # Only accept one pre-fault snapshot. A boot preference is not the current mode.
     identity = None
@@ -67,14 +78,9 @@ def capture(path, flags, elf):
                 raise ValueError("missing or possibly truncated radio version")
             stage = 2
         elif "thread_router" in line:
-            match = re.fullmatch(r"thread_router rloc16=([0-9a-f]{4}) partition=(0|[1-9][0-9]{0,9})", line)
-            if stage != 2 or identity is not None or not match:
+            if stage != 2 or identity is not None:
                 raise ValueError("ambiguous Thread router identity")
-            rloc, partition = int(match[1], 16), int(match[2])
-            # Router IDs 0..62 have no child bits. ID 63 is reserved.
-            if rloc & 0x3ff or rloc >= 0xfc00 or partition > 0xffffffff:
-                raise ValueError("invalid Thread router identity")
-            identity = (rloc, partition)
+            identity = router_identity(line)
         elif "Next boot:" in line:
             if stage != 2:
                 raise ValueError("unexpected boot record")
