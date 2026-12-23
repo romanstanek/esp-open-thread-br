@@ -2314,6 +2314,34 @@ changed partitions, lost registration ownership, capture drops, counter
 drift, missing probes and missing goodbyes. No physical mDNS or Matter
 trial ran. Physical updates and natural expiry still require observation.
 
+### Clean four-board candidate on December 23
+
+The full host suite and four Backbone TMF builds passed on `52e2be3`
+with ESP-IDF `9675f1c40ed1`, OpenThread `66adc00a6b3e` and lwIP
+`1fca0d20768f`. A second check verified the retained artifacts and logs.
+The local report is in
+`build-clean-fleet-52e2be3/build-fleet-qualification/report.json`.
+
+| Board | Application bytes | ELF SHA-256 |
+| --- | ---: | --- |
+| s3 | 1,114,848 | `dec3053767a9bd2d2fe5e3b041b30854f301a161b723c01333c9f90159d14130` |
+| waveshare | 1,114,864 | `fe1b0844c4b2a6648dc2a42652192bcc9559b0e589e57e276ba56dfa8ecf21bc` |
+| mp10 | 1,120,160 | `eb00c482e46498f9e9e4a017bc0f0d80fc88f8d12f8286569de087d6251062d9` |
+| p4 | 1,312,800 | `24d9c3a4d2a0dbcc3734ea62996d8c35afad0f80d196b210ee1f9711b5b53549` |
+
+The offline comparison against the four original installation records
+found matching partition tables and application header settings. Generated
+bootloaders differed only in the timestamp and trailer. No fresh slot
+readbacks or writes occurred. The later tooling at `ed0dae8` checks SPI
+mode and frequency and rehearsed all 48 handoffs, four restorations
+and 48 discovery queries against these exact builds using simulated
+consoles, routes and packets. Firmware and board sources stayed unchanged.
+
+At 85 minutes the separate `5c76c9d` endurance run returned 680 of 680
+wired probes and 340 of 340 mesh probes with no health flags. MP10
+carried all observed wired traffic. This gives no physical failover
+or endurance credit to the new candidate.
+
 ## Evidence for every milestone
 
 - Run [host tests](tools/test.sh) and [firmware verification](tools/verify.py)
