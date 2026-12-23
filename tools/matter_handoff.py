@@ -4,6 +4,7 @@
 python3 tools/matter_handoff.py CAPTURE CONTROLLER ALWAYS_ON SLEEPY
     --macs CONTROLLER_MAC A_MAC B_MAC --cut-ns CUT --restore-ns RESTORE
     [--path-mode split|symmetric] [--require-retries] [--watch-log WATCH_LOG]
+    [--paired-commands INITIAL_LOG --paired-capture INITIAL_PCAP --paired-path a b]
 
 Use a continuous, full classic Ethernet pcap after checksum offload. Supply
 independently verified MACs in colon notation and event times in Unix
@@ -37,15 +38,23 @@ interruptions and completion before restoration. change_after_cut_ns uses the
 start of the reported millisecond.
 Timing correlates observations without identifying which datagram carried
 an application report. Keep the original log and capture private.
+
+The three --paired options require a watch log. Recheck six earlier
+pair/on/off commands on their independent path, the fabric prefix, ordered
+address binding, controller port, time order and VLAN stack. Reject fresh
+pairing exchanges throughout the second capture. Earlier encrypted payloads
+cannot establish the watch. Neither capture covers an unrecorded gap.
 """
 from argparse import RawDescriptionHelpFormatter
 from collections import defaultdict, deque
+from contextlib import ExitStack
 from hashlib import sha256
 from ipaddress import IPv6Address
 import json
 import re
 
-from matter_commands import _header
+from matter_commands import _commands, _header, _match
+from mdns_pcap import ipv6_vlan
 from matter_ports import PrivateParser, verify as verify_ports
 
 
@@ -119,7 +128,8 @@ def _watch(records, endpoints, cut_ns, restore_ns):
 
 
 def verify(stream, controller, always_on, sleepy, macs, cut_ns, restore_ns, *, require_retries=False,
-           watch_log=None, expected_transport="node-udp6", path_mode="split"):
+           watch_log=None, expected_transport="node-udp6", path_mode="split",
+           paired_commands=None, paired_capture=None, paired_path=None):
     """Check a single capture and return counts and relative timing without addresses."""
     if type(cut_ns) is not int or type(restore_ns) is not int or not 0 < cut_ns < restore_ns:
         raise ValueError("expected increasing cut and restoration timestamps")
@@ -136,6 +146,22 @@ def verify(stream, controller, always_on, sleepy, macs, cut_ns, restore_ns, *, r
     if records:
         changes = _watch(records, (controller, always_on, sleepy), cut_ns, restore_ns)
         start, ready = records[0]["started_ms"] * MS, records[0]["ready_ms"] * MS
+    # Keep the earlier capture separate. Command replay validates the
+    # initial fabric, setup traffic, control transitions and both digests.
+    paired_payloads = set()
+    if any(value is not None for value in (paired_commands, paired_capture, paired_path)):
+        require(records and paired_capture is not None and isinstance(paired_path, (list, tuple)))
+        endpoints = controller, always_on, sleepy
+        initial = _commands(paired_commands, endpoints, expected_transport)
+        require(initial[0]["fabric"] == records[0]["fabric"] and
+                initial[0]["binding"] == records[0]["binding"] and
+                initial[0]["port"] == records[0]["port"] and initial[-1]["completed_ms"] * MS < start)
+        _, paired_vlan = _match(paired_capture, endpoints, macs, paired_path, initial, paired_payloads)
+
+    def check_frame(stamp, frame, observed):
+        if paired_capture is not None and observed is not None:
+            require(stamp // MS > initial[-1]["completed_ms"] and ipv6_vlan(frame) == paired_vlan)
+
     requests, sessions = {}, set()
     survivor, survivor_out, restored = set(), set(), set()
     prior_payloads, setup_inbound = set(), set()
@@ -162,11 +188,11 @@ def verify(stream, controller, always_on, sleepy, macs, cut_ns, restore_ns, *, r
                 prior_payloads.add(fingerprint)
             if direction == "inbound" and stamp < ready + MS:
                 setup_inbound.add(fingerprint)
-            if stamp < start:
-                return  # Earlier commissioning can share this capture.
+            if stamp < start and paired_capture is None:
+                return  # Standalone watches may include earlier commissioning.
             encrypted, pairing = _header(data, direction)
             require(pairing is None)
-            if not encrypted or stamp < start + MS:
+            if not encrypted or stamp < start + MS or fingerprint in paired_payloads:
                 return
             if phase == "restored" and fingerprint in prior_payloads:
                 return
@@ -212,7 +238,7 @@ def verify(stream, controller, always_on, sleepy, macs, cut_ns, restore_ns, *, r
                 del pending[key]
 
     summary = verify_ports(stream, controller, always_on, sleepy, macs=macs,
-                           require_return=True, observe=observe)
+                           require_return=True, observe=observe, observe_frame=check_frame)
     for phase in counts.values():
         if any(not traffic["inbound"] or not traffic["outbound"] for traffic in phase.values()):
             raise ValueError("both peers need bidirectional traffic in each phase")
@@ -231,6 +257,7 @@ def verify(stream, controller, always_on, sleepy, macs, cut_ns, restore_ns, *, r
                 survivor == survivor_out == restored == set(PEERS))
         result["transport"] = records[0]["transport"]
         result["watch"] = changes
+        result["paired_capture_verified"] = paired_capture is not None
     return result
 
 
@@ -245,12 +272,21 @@ def main():
     parser.add_argument("--path-mode", choices=("split", "symmetric"), default="split")
     parser.add_argument("--require-retries", action="store_true")
     parser.add_argument("--watch-log")
+    parser.add_argument("--paired-commands")
+    parser.add_argument("--paired-capture")
+    parser.add_argument("--paired-path", nargs=2, choices=("a", "b"))
     args = vars(parser.parse_args())
     try:
         if args["watch_log"] is not None:
             with open(args["watch_log"], encoding="utf-8") as watch:
                 args["watch_log"] = watch.read()
-        with open(args.pop("capture"), "rb") as stream:
+        with ExitStack() as stack:
+            if args["paired_commands"] is not None:
+                with open(args["paired_commands"], encoding="utf-8") as log:
+                    args["paired_commands"] = log.read()
+            if args["paired_capture"] is not None:
+                args["paired_capture"] = stack.enter_context(open(args["paired_capture"], "rb"))
+            stream = stack.enter_context(open(args.pop("capture"), "rb"))
             result = verify(stream, **args)
     except (OSError, UnicodeError):
         parser.exit(2, "Cannot read capture or watch log\n")

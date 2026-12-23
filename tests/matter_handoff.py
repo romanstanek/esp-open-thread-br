@@ -73,6 +73,35 @@ def serialize(*records):
     return "".join(json.dumps(record) + "\n" for record in records)
 
 
+def paired(*, port=PORT, tags=(), end=BASE // MS - 1, transport="node-udp6", fabric="abcdef0123456789"):
+    binding = sha256(HOST.packed + FIRST.packed + SECOND.packed + port.to_bytes(2, "big")).hexdigest()
+    commands, frames = [], []
+    for i, (role, peer) in enumerate((("always_on", FIRST), ("sleepy", SECOND))):
+        for action in ("pair", "on", "off"):
+            n = len(commands)
+            start = end - 590 + n * 100
+            row = dict(transport=transport, role=role, action=action, subscribed=True,
+                       before=action == "off", on=action == "on", fabric=fabric, binding=binding,
+                       port=port, endpoint=1, started_ms=start, completed_ms=start + 90)
+            packets = []
+            if action == "pair":
+                # Matching public PBKDF request and response before the encrypted exchange.
+                packets.extend(bytes((flag,)) + bytes(15) + bytes((1-j, 0x20+j, i, 0, 0, 0, 0x15, 0x18))
+                               for j, flag in enumerate((4, 1)))
+            else:
+                row["transitioned"] = True
+            packets.extend((secured(3, 200+n), secured(1+i, 200+n)))
+            for j, data in enumerate(packets):
+                raw = packet(peer, j % 2 == 1, B if j % 2 else A, data, port, tags=tags)
+                frames.append(((start + j + 1)*MS, raw))
+            for j, direction in enumerate(("outbound", "inbound")):
+                bodies = packets[j::2]
+                digest = sha256(b"".join(len(data).to_bytes(2, "big") + data for data in bodies))
+                row[direction] = dict(count=len(bodies), sha256=digest.hexdigest())
+            commands.append(row)
+    return dict(paired_commands=serialize(*commands), paired_capture=BytesIO(pcap(frames)), paired_path=("a", "b"))
+
+
 def retry_timeline():
     rows = timeline()
     for i, peer in enumerate((FIRST, SECOND)):
@@ -86,12 +115,69 @@ def symmetric_timeline():
 
 
 def check(rows, *, watch=None, strict=False, cut=CUT, restore=RESTORE, macs=MACS, second=SECOND,
-          path_mode="split"):
+          path_mode="split", **pair):
     return verify(BytesIO(pcap(rows)), HOST, FIRST, second, macs, cut, restore, require_retries=strict, watch_log=watch,
-                  path_mode=path_mode)
+                  path_mode=path_mode, **pair)
 
 
 class MatterHandoff(unittest.TestCase):
+    def test_paired_watch(self):
+        watch = serialize(*observations())
+        result = check(retry_timeline(), watch=watch, strict=True, **paired())
+        self.assertIs(result["paired_capture_verified"], True)
+        self.assertIs(check(timeline(), watch=watch)["paired_capture_verified"], False)
+        for patch in (dict(port=PORT+1), dict(fabric="a"*16), dict(transport="ipc"),
+                      dict(end=BASE//MS), dict(end=BASE//MS+1), dict(tags=(0x8100,))):
+            with self.subTest(patch=patch), self.assertRaises(ValueError):
+                check(timeline(), watch=watch, **paired(**patch))
+        tagged = [(stamp, raw[:12] + b"\x81\x00\x00\x2a" + raw[12:]) for stamp, raw in timeline()]
+        check(tagged, watch=watch, **paired(tags=(0x8100,)))
+        other_vlan = [(stamp, raw[:15] + b"\x2b" + raw[16:]) for stamp, raw in tagged]
+        with self.assertRaises(ValueError):
+            check(other_vlan, watch=watch, **paired(tags=(0x8100,)))
+        early = [(BASE - 1, packet(FIRST, payload=secured(3, 99)))] + timeline()
+        check(early, watch=watch, **paired(end=BASE//MS-2))
+        with self.assertRaises(ValueError):
+            check(early, watch=watch, **paired())
+        setup = bytes([4]) + bytes(15) + bytes((1, 0x20, 1, 0, 0, 0, 0x15, 0x18))
+        prewatch = [(BASE - 1, packet(FIRST, payload=setup))] + timeline()
+        check(prewatch, watch=watch)
+        with self.assertRaises(ValueError):
+            check(prewatch, watch=watch, **paired(end=BASE//MS-2))
+        for key in paired():
+            partial = paired()
+            del partial[key]
+            with self.subTest(missing=key), self.assertRaises(ValueError):
+                check(timeline(), watch=watch, **partial)
+        with self.assertRaises(ValueError):
+            check(timeline(), **paired())
+        with self.assertRaises(ValueError):
+            check(timeline(), watch=watch, **dict(paired(), paired_path=("b", "a")))
+        bad = paired()
+        bad["paired_commands"] = bad["paired_commands"].replace(observations()[0]["binding"], "0"*64)
+        with self.assertRaises(ValueError):
+            check(timeline(), watch=watch, **bad)
+        bad = paired()
+        commands = list(map(json.loads, bad["paired_commands"].splitlines()))
+        commands[-1]["inbound"]["sha256"] = "0"*64
+        bad["paired_commands"] = serialize(*commands)
+        with self.assertRaises(ValueError):
+            check(timeline(), watch=watch, **bad)
+
+    def test_paired_bytes_cannot_establish_watch(self):
+        watch = serialize(*observations())
+        for i, peer in enumerate((FIRST, SECOND)):
+            for inbound in (False, True):
+                rows = timeline()
+                index = 2 * inbound + i
+                stamp, fresh = rows[index]
+                repeated = secured(1+i if inbound else 3, 200+3*i)
+                rows[index] = stamp, packet(peer, inbound, B if inbound else A, repeated)
+                check(rows, watch=watch)
+                with self.subTest(role=i, inbound=inbound), self.assertRaises(ValueError):
+                    check(rows, watch=watch, **paired())
+                check(sorted(rows + [(stamp+1, fresh)]), watch=watch, **paired())
+
     def test_paths_and_measurements(self):
         rows = timeline(repeat_setup=True)
         rows.insert(4, (CUT - 1, ARP))
@@ -423,7 +509,14 @@ class MatterHandoff(unittest.TestCase):
             symmetric = Path(tmp) / "symmetric.pcap"
             symmetric.write_bytes(pcap(symmetric_timeline()))
             alternate = cmd[:2] + [str(symmetric)] + cmd[3:]
-            for args, passed in ((alternate, False),
+            original = paired()
+            initial_log, capture = Path(tmp) / "initial.jsonl", Path(tmp) / "initial.pcap"
+            initial_log.write_text(original["paired_commands"])
+            capture.write_bytes(original["paired_capture"].getvalue())
+            combined = alternate + ["--path-mode", "symmetric", "--watch-log", str(watch),
+                                    "--paired-commands", str(initial_log), "--paired-capture", str(capture),
+                                    "--paired-path", "a", "b"]
+            for args, passed in ((combined, True), (combined[:-3], False), (alternate, False),
                                  (alternate + ["--path-mode", "symmetric", "--watch-log", str(watch)], True),
                                  (cmd + ["--path-mode", "symmetric"], False), (cmd, True), (cmd + ["--watch-log", str(watch)], True),
                                  (cmd + ["--watch-log", str(ipc)], False),
@@ -437,6 +530,8 @@ class MatterHandoff(unittest.TestCase):
                                  (cmd[:-1] + [str(CUT)], False)):
                 result = subprocess.run(args, capture_output=True, text=True)
                 self.assertEqual(result.returncode == 0, passed)
+                if args == combined:
+                    self.assertTrue(json.loads(result.stdout)["paired_capture_verified"])
                 if passed:
                     self.assertEqual(json.loads(result.stdout)["retries"], dict(always_on=1, sleepy=1))
                 for secret in (observations()[0]["fabric"], observations()[0]["binding"], "private-marker", "Traceback", str(HOST), str(FIRST), str(SECOND), *MACS):

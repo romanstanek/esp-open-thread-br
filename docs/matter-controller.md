@@ -703,6 +703,29 @@ Clock skew can invalidate this comparison. Correlation alone cannot tell
 which encrypted packet carried an update. Omit `--watch-log` only for a
 path-only replay.
 
+To bind the watch to the [original six command results](#match-commands-to-the-wired-path),
+use all three pairing options together. For example, if B carried both
+directions for commissioning and the watched path moves to A and back,
+run the following with the same MAC assignments in both captures.
+
+```sh
+python3 tools/matter_handoff.py "$PCAP" "$HOST" "$ALWAYS_ON" "$SLEEPY" \
+    --macs "$HOST_MAC" "$A_MAC" "$B_MAC" --path-mode symmetric \
+    --cut-ns "$CUT_NS" --restore-ns "$RESTORE_NS" --watch-log "$WATCH" \
+    --paired-commands private/initial.jsonl --paired-capture private/initial.pcap --paired-path b b
+```
+
+Require `paired_capture_verified` to be true. This repeats the initial
+command replay and checks the reported fabric fingerprint prefix, ordered
+addresses, controller port and VLAN stack against the watch. The watch
+must start and its first matching datagram must arrive after the final
+command's completion millisecond. The second capture must be free of
+pairing parameter exchanges even before watch startup. Repeated
+encrypted datagrams from commissioning cannot establish a watch
+exchange. Preserve independent device identities, physical observations
+and any intervening logs. Two captures cannot rule out changes during
+an unrecorded gap.
+
 The checker requires a single VLAN stack and controller port. A packet
 at exactly a marker time is ambiguous. Record a failure if the actual
 paths differ from this scenario. Preserve the original event timestamps.
