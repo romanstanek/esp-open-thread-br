@@ -47,7 +47,8 @@ with tempfile.TemporaryDirectory() as temp:
         assert result.returncode == 0 and not result.stderr, result
         out = json.loads(result.stdout)
         assert out["diagnostic_only"] and out["outcome"] == expected
-        assert out["round"] == 1 and out["prior_mesh_losses"] == 1
+        assert out["round"] == 1 and out["prior_mesh_losses"] == sum(
+            not events[2]["results"][key] for key in ("m", "p"))
         assert out["peer"] == ("s3" if log == prior else "waveshare")
         assert [row["gateways"] for row in out["bracket"]] == [[1], [], [2]]
         if kernel is not None:
@@ -56,6 +57,14 @@ with tempfile.TemporaryDirectory() as temp:
             assert [r["gateway"] for r in nearby] == [2, None]
 
     run(expected="unrecognized_path")
+    # Last wired reply at :07. The two serial mesh probes must fit
+    # before completion, allowing the same 5 ms skew as soak_probes.
+    for lost in ("m", "p", "mp"):
+        results = dict(s1232=True, w8=True, m="m" not in lost, p="p" not in lost)
+        limit = 7 + len(lost) - 0.005
+        for stamp, accepted in ((7, False), (limit - 0.001, False), (limit, True)):
+            records = [*timeline[:2], event(stamp, probes=0, results=results), timeline[3]]
+            run(events=records, expected="unrecognized_path" if accepted else None)
     run(dict(lookup, code=1), expected="command_failed")
     timeout = event(35, index=1, peer="w", timeout=True)
     run(timeout, partial, expected="timeout")

@@ -112,6 +112,22 @@ assert forwarding(traces, 30)["p4"] == dict(requests=8, replies=0, denied=0)
 peer = status("s3", 1, 0)
 first = peer + "health uptime_s=3\n" + peer
 second = peer + "health uptime_s=28\n" + peer
+uart_faults = (
+    "UART RCP reset failed. Forwarding disabled. Waiting 30 seconds.",
+    "UART RCP incompatible. Forwarding disabled. Waiting 30 seconds.",
+    "UART OpenThread startup failed. Forwarding disabled. Waiting 30 seconds.",
+    "uart_restart start_us=12345 elapsed_us=30001234",
+    "UART restart withheld. No confirmed running slot.",
+)
+for fault in uart_faults:
+    # The last poll can precede a fatal radio failure by seconds. The
+    # recording may end during the 30-second delay before any ROM banner.
+    for prompt in ("", "open-br> "):
+        marker = prompt + fault + "\n"
+        reject(board_trace, (first + second + marker).splitlines(), "s3", [0, 30])
+        board_trace((marker + first + second).splitlines(), "s3", [0, 30])
+        board_trace((first + "note: " + marker + second).splitlines(), "s3", [0, 30])
+print("PASS  UART failure or restart after the closing poll disqualifies the run")
 for marker in ("ESP-ROM:esp32s3-20210327", "ESP-ROM:esp32p4-eco2-20240710",
                "rst:0x1 (POWERON),boot:0x8 (SPI_FAST_FLASH_BOOT)",
                "open-br> ESP-ROM:esp32s3-20210327",
@@ -433,17 +449,18 @@ with tempfile.TemporaryDirectory() as tmp:
     # streams is still disqualifying before the first follow-up poll.
     peer = follow / "mp10.log"
     original = peer.read_text()
-    for marker in ("open-br> ESP-ROM:esp32s3-20210327", "Guru Meditation Error: Core 0 panic"):
+    for marker in ("open-br> ESP-ROM:esp32s3-20210327", "Guru Meditation Error: Core 0 panic",
+                   *uart_faults, *("open-br> " + fault for fault in uart_faults)):
         peer.write_text("open-br>\n" + marker + "\n" + original)
         for progress_only in (True, False):
             try:
                 transition(soak, follow, soak, progress=progress_only)
             except ValueError as exc:
-                assert "mp10: boot or panic at handoff" in str(exc), exc
+                assert "mp10: boot, panic or UART fault at handoff" in str(exc), exc
             else:
-                raise AssertionError("follow-up boot or panic before first poll accepted")
+                raise AssertionError("follow-up fault before first poll accepted")
     peer.write_text(original)
-    print("PASS  boot or panic before the first follow-up poll disqualifies paired replay")
+    print("PASS  boot, panic or UART fault before the first follow-up poll disqualifies paired replay")
     for stage in ("soak", "endurance"):
         assert result[stage]["utc_span_margin_s"] == 3
         for timing in result[stage]["clocks"].values():

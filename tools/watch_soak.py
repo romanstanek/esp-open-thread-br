@@ -5,12 +5,50 @@ The output directory must be new. Only final.json can establish a paired pass.
 """
 import argparse
 from datetime import datetime, timezone
+import hashlib
 import json
 import os
 from pathlib import Path
 import time
 
-from soak_report import MODES, diagnostic, report, transition, unique_fields
+from fleet_endurance import PROFILES
+from soak_report import MODES, diagnostic, expected_probe_results, report, transition, unique_fields
+
+
+INPUTS = ("timeline.jsonl", "wired.txt", "mesh.txt", *(board + ".log" for board in PROFILES))
+
+
+class CaptureHistory:
+    """Bind replays to one append-only capture, without locking its writer."""
+
+    def __init__(self, directory):
+        self.directory = directory
+        self.files = {}
+        self.sealed = False
+
+    def check(self, *, seal=False):
+        for name in INPUTS:
+            path = self.directory / name
+            with path.open("rb") as stream:
+                info = os.fstat(stream.fileno())
+                identity = info.st_dev, info.st_ino
+                size = info.st_size
+                digest = hashlib.sha256()
+                old, length, expected = self.files.get(name, (identity, 0, digest.digest()))
+                if identity != old or size < length or (self.sealed and size != length):
+                    raise ValueError(f"capture changed or replaced: {name}")
+                # Read exactly the initial size. A growing file may already
+                # have another partial line while we check the saved prefix.
+                for end in (length, size):
+                    while stream.tell() < end:
+                        chunk = stream.read(min(end - stream.tell(), 1024 * 1024))
+                        if not chunk:
+                            raise ValueError(f"capture truncated: {name}")
+                        digest.update(chunk)
+                    if end == length and digest.digest() != expected:
+                        raise ValueError(f"capture history changed: {name}")
+                self.files[name] = identity, size, digest.digest()
+        self.sealed |= seal
 
 
 def save(directory, name, result):
@@ -49,16 +87,17 @@ def wait_for(directory, deadline, *, first_interval=False, prior_loss=None):
                         raise ValueError("invalid timeline event")
                     # Progress replay ends at a closed health interval. A
                     # failed round after it already rules out qualification.
-                    if "probes" in event:
+                    if "probes" in event or "results" in event:
+                        index = event.get("probes")
+                        expected = expected_probe_results(index)
                         results = event.get("results")
-                        if not isinstance(results, dict) or not results:
+                        if not isinstance(results, dict) or results.keys() != expected.keys():
                             raise ValueError("invalid collector probe")
-                        for direction, ok in results.items():
-                            if ok is True:
-                                continue
-                            if ok is not False or prior_loss != (event["probes"], direction):
-                                raise ValueError("unexpected collector probe failure")
+                        if prior_loss in ((index, "m"), (index, "p")):
+                            expected[prior_loss[1]] = False
                             prior_loss = None  # Only the previously verified loss.
+                        if any(results[key] is not ok for key, ok in expected.items()):
+                            raise ValueError("unexpected collector probe failure")
                     if event.get("completed") is True or (first_interval and event.get("sample") == 1):
                         stamp = datetime.fromisoformat(str(event.get("utc")).replace("Z", "+00:00"))
                         if stamp.tzinfo is None or stamp.timestamp() > deadline:
@@ -92,11 +131,15 @@ def wait_for_retry(prior, soak, directory, root, *, btmf=False):
             raise ValueError("expected one isolated mesh loss in failed soak")
         return result, (losses[0]["round"], losses[0]["direction"])
 
+    history = CaptureHistory(prior)
+    history.check()
     initial, loss = snapshot()
+    history.check()
     save(directory, "prior-checkpoint", initial)
     start = datetime.fromisoformat(initial["start"])
     span, interval = MODES["soak"]
     end = wait_for(prior, start.timestamp() + span + 330, prior_loss=loss)
+    history.check(seal=True)
     final, confirmed = snapshot()
     # Diagnostic replay ends at the last sample. Check the actual collector
     # footer separately, including its anomaly count and position.
@@ -113,6 +156,7 @@ def wait_for_retry(prior, soak, directory, root, *, btmf=False):
             or datetime.fromisoformat(footer["utc"].replace("Z", "+00:00")) != end
             or end <= datetime.fromisoformat(final["end"])):
         raise ValueError("inconsistent failed soak completion")
+    history.check()
     save(directory, "prior-failed", final)
     # Allow the retry collector five minutes to start, one interval to
     # collect the first ten rounds and thirty seconds to close the sample.
@@ -131,6 +175,8 @@ def observe(soak, followup, directory, root, *, btmf=False, after_loss=None):
     if after_loss is not None:
         end = wait_for_retry(after_loss, soak, directory, root, btmf=btmf)
     # Check the existing stream immediately, without consuming its writer lock.
+    baseline = CaptureHistory(soak)
+    baseline.check()
     snapshot = diagnostic(soak, lambda: report(soak, root, "soak", progress=True, btmf=btmf))
     if snapshot["health_issues"]:
         raise ValueError("current soak has health issues")
@@ -138,28 +184,39 @@ def observe(soak, followup, directory, root, *, btmf=False, after_loss=None):
         delay = (datetime.fromisoformat(snapshot["start"]) - end).total_seconds()
         if not 0 <= delay < 300:
             raise ValueError("retry overlaps prior run or started too late")
+    baseline.check()
     save(directory, "checkpoint", snapshot)
     start = datetime.fromisoformat(snapshot["start"]).timestamp()
     soak_end = start + MODES["soak"][0]
     wait_for(soak, soak_end + 330)
     # Stop here on a failed retry, even if no follow-up ever starts.
+    baseline.check(seal=True)
     qualified = report(soak, root, "soak", btmf=btmf)
     if not qualified["passed"] or qualified["diagnostic_only"] or qualified["start"] != snapshot["start"]:
         raise ValueError("completed soak did not qualify or changed identity")
+    baseline.check()
     save(directory, "soak", qualified)
     # Allow for the handoff and one full five-minute sample interval.
     wait_for(followup, soak_end + 990, first_interval=True)
+    week = CaptureHistory(followup)
+    week.check()
     handoff = diagnostic(followup, lambda: transition(soak, followup, root, btmf=btmf, progress=True))
     if handoff["soak"] != qualified:
         raise ValueError("soak evidence changed at handoff")
+    baseline.check()
+    week.check()
     save(directory, "handoff", handoff)
     next_start = datetime.fromisoformat(handoff["endurance"]["start"]).timestamp()
     wait_for(followup, next_start + MODES["endurance"][0] + 330)
+    week.check(seal=True)
+    baseline.check()
     final = transition(soak, followup, root, btmf=btmf)
     if not final["passed"] or final["diagnostic_only"]:
         raise ValueError("paired replay did not qualify")
     if final["soak"] != qualified or final["endurance"]["start"] != handoff["endurance"]["start"]:
         raise ValueError("paired evidence changed after handoff")
+    baseline.check()
+    week.check()
     save(directory, "final", final)
 
 

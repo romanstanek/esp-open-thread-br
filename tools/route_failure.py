@@ -59,6 +59,12 @@ def failure(directory, prefix, interface):
                     host = source
                 require(host == source and target in prefix and targets.setdefault(key, target) == target,
                         "inconsistent wired endpoints")
+            # Only completed rounds ran the two sequential mesh probes.
+            # Each recorded loss costs one second after the final wired
+            # reply. Match soak_probes' 5 ms allowance for timestamp skew.
+            if i in losses:
+                require(completed - earliest >= timedelta(milliseconds=1000 * len(losses[i]) - 5),
+                        "insufficient time for mesh timeouts")
         require(len(set(targets.values())) == 2 and not stream.read(1), "incomplete or extra probes")
     return dict(round=index, peer={"s": "s3", "w": "waveshare"}[row["peer"]],
                 outcome=outcome, prior_mesh_losses=sum(map(len, losses.values()))), stamp.isoformat(), targets[row["peer"]]

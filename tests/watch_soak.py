@@ -17,10 +17,53 @@ class Observer(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.home = Path(temp.name)
         self.one, self.two, self.out = [self.home / name for name in ("soak", "week", "reports")]
-        self.one.mkdir()
+        self.capture(self.one)
         self.first = self.one / "timeline.jsonl"
         self.second = self.two / "timeline.jsonl"
         self.start = "2099-01-01T00:00:00+00:00"
+
+    def capture(self, directory):
+        directory.mkdir()
+        for name in monitor.INPUTS:
+            if name != "timeline.jsonl":
+                (directory / name).write_bytes(b"original\n")
+
+    def test_capture_history(self):
+        self.first.write_bytes(b"partial")
+        history = monitor.CaptureHistory(self.one)
+        history.check()
+        with self.first.open("ab") as stream:
+            stream.write(b" line\n" + b"x" * 1048576)
+        history.check(seal=True)
+        history.check()
+        for name in monitor.INPUTS:
+            path = self.one / name
+            saved = path.read_bytes()
+            for changed in (saved[:-1], b"!" + saved[1:], saved + b"extra"):
+                path.write_bytes(changed)
+                with self.subTest(name=name), self.assertRaisesRegex(ValueError, "changed"):
+                    history.check()
+                path.write_bytes(saved)
+
+    def test_history_across_replays(self):
+        self.first.write_text('{"utc":"2099-01-03T00:00:03Z","completed":true}\n')
+        self.capture(self.two)
+        self.second.write_text('{"utc":"2099-01-03T00:05:09Z","sample":1}\n'
+                               '{"utc":"2099-01-08T00:00:03Z","completed":true}\n')
+        snapshot = dict(start=self.start, health_issues=[])
+        qualified = dict(start=self.start, passed=True, diagnostic_only=False)
+        def replay(*args, progress=False, **kwargs):
+            if progress:
+                replacement = self.home / "replacement"
+                replacement.write_bytes(self.second.read_bytes())
+                replacement.replace(self.second)
+            return dict(soak=qualified, endurance=dict(start=self.start), passed=not progress,
+                        diagnostic_only=progress)
+        with patch.object(monitor, "report", side_effect=[snapshot, qualified]), \
+             patch.object(monitor, "transition", side_effect=replay), self.assertRaisesRegex(ValueError, "replaced"):
+            monitor.observe(self.one, self.two, self.out, self.home)
+        self.assertFalse((self.out / "handoff.json").exists())
+        self.assertFalse((self.out / "final.json").exists())
 
     def test_order(self):
         self.first.write_text('{"utc":"2099-01-03T00:05:09Z","sample":1}\n{"utc":"2099-01-03T00:00:03Z","completed":tr')
@@ -30,7 +73,7 @@ class Observer(unittest.TestCase):
             if len(events) == 1:
                 with self.first.open("a") as file:
                     file.write('ue}\n')
-                self.two.mkdir()
+                self.capture(self.two)
                 self.second.write_text('{"utc":"2099-01-03T00:05:09Z","sample":0}\n{"utc":"2099-01-03T00:05:09Z","sample":')
             elif len(events) == 2:
                 with self.second.open("a") as file:
@@ -62,7 +105,7 @@ class Observer(unittest.TestCase):
     def failed_run(self):
         span, interval = monitor.MODES["soak"]
         self.prior = self.home / "failed"
-        self.prior.mkdir()
+        self.capture(self.prior)
         self.footer = self.prior / "timeline.jsonl"
         self.footer.write_text('{}\n' * (2 + span // interval + span // 30)
                                + '{"utc":"2099-01-03T00:00:08Z","completed":true,"probe_anomalies":1}\n')
@@ -164,6 +207,29 @@ class Observer(unittest.TestCase):
         self.assertFalse((self.out / "soak.json").exists())
         self.assertFalse((self.out / "final.json").exists())
 
+    def test_probe_results_match_round_on_both_stages(self):
+        even = dict(m=True, p=True, s1232=True, w8=True)
+        odd = dict(m=True, p=True, s8=True, w1232=True)
+        bad = [dict(probes=i, results=even) for i in (True, False, -2, 10.0, "10", 11)]
+        bad += [dict(probes=10, results=results) for results in (
+            None, [], dict(m=True), odd, dict(even, p=1), dict(even, s8=True))]
+        bad += [dict(results=even), dict(probes=10)]
+        self.capture(self.two)
+        for path in (self.first, self.second):
+            def scan(*events, prior_loss=None):
+                path.write_text('{"sample":1}\n' + "".join(json.dumps(row) + "\n" for row in events)
+                                + '{"utc":"2099-01-03T00:06:00Z","completed":true}\n')
+                monitor.wait_for(path.parent, monitor.datetime.fromisoformat(self.start).timestamp() + 604800,
+                                 prior_loss=prior_loss)
+            scan(dict(probes=10, results=even), dict(probes=11, results=odd))
+            for event in bad:
+                with self.subTest(stage=path.parent.name, event=event), self.assertRaisesRegex(ValueError, "probe"):
+                    scan(event)
+            for value in (True, 0):
+                with self.subTest(prior=value), self.assertRaisesRegex(ValueError, "probe"):
+                    scan(dict(probes=10, results=dict(even, p=value)), prior_loss=(10, "p"))
+            scan(dict(probes=10, results=dict(even, p=False)), prior_loss=(10, "p"))
+
     def test_only_confirmed_mesh_loss_can_be_ignored(self):
         prior = self.failed_run()
         event = dict(probes=981, results=dict(m=False, p=True, s8=True, w1232=True))
@@ -195,7 +261,7 @@ class Observer(unittest.TestCase):
 
     def test_paired_identity(self):
         self.first.write_text('{"utc":"2099-01-03T00:00:03Z","completed":true}\n')
-        self.two.mkdir()
+        self.capture(self.two)
         self.second.write_text('{"utc":"2099-01-03T00:05:09Z","sample":1}\n'
                                '{"utc":"2099-01-08T00:00:03Z","completed":true}\n')
         snapshot = dict(start=self.start, health_issues=[])
@@ -253,7 +319,7 @@ class Observer(unittest.TestCase):
             monitor.observe(self.one, self.two, self.two, self.home)
         self.assertFalse(self.two.exists())
         self.first.write_text('{"utc":"2099-01-03T00:00:03Z","completed":true}\n')
-        self.two.mkdir()
+        self.capture(self.two)
         self.second.write_text('{"utc":"2099-01-03T00:05:09Z","sample":1}\n')
         with patch.object(monitor.time, "sleep"), patch.object(monitor, "report", side_effect=[dict(start=self.start, health_issues=[]),
                 dict(start=self.start, passed=True, diagnostic_only=False)]), \

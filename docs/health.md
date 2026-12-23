@@ -230,10 +230,12 @@ be quiet. Inspect the tap for advertisements and test the alternate
 gateway before concluding it can take over.
 
 Paired soak and endurance replay requires unchanged coverage of each
-ND and RIO counter series and rejects decreases across the gap. A boot
-or panic banner before the first follow-up status poll invalidates the
-pair even if clock and counter samples appear continuous. Standalone
-runs can still begin with a boot preamble.
+ND and RIO counter series and rejects decreases across the gap. Boot,
+panic and fatal UART messages invalidate the run from its first status
+poll through the end of the log, including after the last closing poll.
+A UART failure can disable forwarding before the restart banner appears.
+The same checks apply before the first follow-up poll in a paired run.
+Standalone runs can still begin with a boot preamble.
 
 ### Local mesh echo observations
 
@@ -710,8 +712,14 @@ does not start either collector or contact the boards. It writes the
 initial `checkpoint.json`, the independently qualified `soak.json`,
 then diagnostic `handoff.json`. It writes `final.json` only after both
 full runs pass together. It checks the completed soak again at the
-handoff and at final replay. It stops on invalid
-evidence, a stalled timeline or a missed deadline. Deadlines use the event
+handoff and at final replay. It checks each complete probe record for
+both mesh results and the alternating wired payload sizes while waiting.
+At replay boundaries it checks the file identities and SHA-256 digests
+of previously observed bytes in the timeline, both probe transcripts and
+all four board logs. Active files may grow. Once a stage finishes, its
+files must remain unchanged. The observer keeps this history in memory
+from launch, so restarting loses earlier comparisons. It stops on
+invalid evidence, a stalled timeline or a missed deadline. Deadlines use the event
 time so a later poll can still recognize an on-time marker. If replay
 encounters a partial board write, the observer retries once after 31 seconds
 only if another sample has closed. The observer cannot

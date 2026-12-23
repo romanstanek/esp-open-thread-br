@@ -2298,6 +2298,21 @@ in all 116 complete intervals of the interrupted attempt, where all
 These observations cannot establish the cause of the earlier failure
 or P4's ability to take over during the new attempt.
 
+At three hours the December 23 run on `5c76c9d` had 1,440 of 1,440
+wired and 720 of 720 mesh replies, with no health flags. MP10 handled
+all wired requests and replies. Both gateways sent and received Neighbor
+Discovery messages in all 36 intervals with no reported drops. A
+[read-only replay](docs/health.md) across the three-hour sample found
+all seven capture files had grown with their earlier bytes intact.
+This check covered one sample boundary. It cannot establish earlier
+file history or qualify the full endurance run.
+
+Synthetic 48-hour and seven-day replays passed with the observer checking
+capture history across stages. Separate fault cases rejected same-length
+rewrites, replaced timelines, malformed probe results, impossible mesh
+timeouts before interrupted lookups and fatal UART messages after a
+closing poll. These cases did not interrupt the physical workload.
+
 At 155 minutes, all 1,240 wired and 620 mesh probes had replies and
 the four boards reported no health flags. MP10 forwarded all wired
 traffic in both directions with no denials. The first 9,039 passive

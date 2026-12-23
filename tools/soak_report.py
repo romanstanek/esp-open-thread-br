@@ -28,6 +28,12 @@ def unique_fields(items):
     return result
 
 
+def expected_probe_results(index):
+    require(type(index) is int and index >= 0, "invalid probe index")
+    return {"m": True, "p": True, "s8" if index % 2 else "s1232": True,
+            "w1232" if index % 2 else "w8": True}
+
+
 def timeline(lines, mode, *, progress=False, mesh_losses=None, interrupted=None):
     require(mesh_losses is None or (progress and mesh_losses == {}), "mesh diagnostics require progress")
     span, interval = MODES[mode]
@@ -80,9 +86,7 @@ def timeline(lines, mode, *, progress=False, mesh_losses=None, interrupted=None)
             samples.append((stamp - start).total_seconds())
             require(offset <= samples[-1] < offset + 30, "health sample outside its scheduled window")
         if i < last:
-            results = {"m": True, "p": True, "s8" if i % 2 else "s1232": True,
-                       "w1232" if i % 2 else "w8": True}
-            stamp = take(probes=i, results=results)
+            stamp = take(probes=i, results=expected_probe_results(i))
             rounds.append(stamp)
             require(offset <= (stamp - start).total_seconds() < offset + 30,
                     "probe outside its scheduled window")
@@ -103,7 +107,10 @@ ND_STATUS = re.compile(r"ND sent=([0-9]+) received=([0-9]+) dropped=([0-9]+)")
 CONTROL = {"nd": ("ND sent", ND_STATUS), "rio": ("RA rio64", RIO_STATUS)}
 BOOT_FAULT = re.compile(
     r"(?:open-br>[ \t]*)?(?:ESP-ROM:esp32|rst:0x[0-9a-fA-F]+\b.*?,[ \t]*boot:0x[0-9a-fA-F]+\b"
-    r"|Guru Meditation Error:)"
+    r"|Guru Meditation Error:"
+    # uart_fault_stop disables forwarding before waiting for a restart.
+    r"|UART (?:RCP reset failed|RCP incompatible|OpenThread startup failed|restart withheld)\b"
+    r"|uart_restart\b)"
 )
 
 
@@ -119,8 +126,8 @@ def board_trace(lines, board, samples, *, clocks_out=None, rio_out=None, nd_out=
         if not blocks:
             continue
         # A reset shortly after a low initial uptime can fit the clock
-        # tolerance. Never ignore explicit in-run boot or panic banners.
-        require(not BOOT_FAULT.match(line.lstrip()), f"{board}: boot or panic during observation")
+        # tolerance. Never ignore explicit in-run fault banners.
+        require(not BOOT_FAULT.match(line.lstrip()), f"{board}: boot, panic or UART fault during observation")
         for name, (prefix, pattern) in CONTROL.items():
             if line.startswith(prefix):
                 match = pattern.fullmatch(line.strip())
@@ -313,7 +320,7 @@ def transition(soak, followup, root, *, btmf=False, progress=False):
             for line in stream:
                 if line.startswith("app_elf_sha256="):
                     break  # board_trace checks the rest of the capture.
-                require(not BOOT_FAULT.match(line.lstrip()), f"{board}: boot or panic at handoff")
+                require(not BOOT_FAULT.match(line.lstrip()), f"{board}: boot, panic or UART fault at handoff")
     before, after = {}, {}
     first = report(soak, root, "soak", btmf=btmf, boundary=before)
     second = report(followup, root, "endurance", btmf=btmf, boundary=after, progress=progress)
