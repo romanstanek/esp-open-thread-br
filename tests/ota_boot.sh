@@ -18,13 +18,14 @@ python3 tests/ota_sdk.py "$bs/src/bootloader_utility.c" \
 python3 tests/ota_sdk.py "$sdk/app_update/esp_ota_ops.c" \
     is_ota_partition read_otadata image_validate set_new_state_otadata rewrite_ota_seq \
     compute_ota_seq_for_target_slot esp_ota_get_app_partition_count esp_rewrite_ota_data \
-    find_default_boot_partition esp_ota_get_boot_partition \
+    find_default_boot_partition esp_ota_get_boot_partition esp_ota_get_next_update_partition \
     esp_ota_check_rollback_is_possible esp_ota_current_ota_is_workable \
     esp_ota_mark_app_valid_cancel_rollback esp_ota_mark_app_invalid_rollback \
     esp_ota_mark_app_invalid_rollback_and_reboot esp_ota_get_state_partition >"$tmp/ota_app.inc"
 run_selection_tests() {
     local scenarios=(confirm reject timeout interrupted erase write reject-erase reject-write
-                     boot-erase double-erase boot-write abort-erase corrupt lost-write persisted-error no-fallback)
+                     boot-erase double-erase boot-write abort-erase corrupt lost-write persisted-error no-fallback
+                     pending-alternate new-alternate late-pending)
     local profile=$1
     shift
     if [[ $profile != uart ]]; then scenarios+=(usb-late-fault); fi

@@ -12,6 +12,10 @@
 #include "../main/trial.c"
 
 static const esp_partition_t slot = {"ota_1", 0x220000};
+static const esp_partition_t other = {"ota_0", 0x20000};
+static const esp_partition_t *alternate_part = &other;
+static esp_ota_img_states_t alternate_state = ESP_OTA_IMG_VALID;
+static bool alternate_unreadable;
 static const esp_partition_t *running_part = &slot;
 static const esp_partition_t *boot_part = &slot;
 static const esp_app_desc_t desc = {.version = "fixture", .app_elf_sha256 = {[0 ... 31] = 0xaa}};
@@ -39,7 +43,6 @@ static bool unplug_in_get, unplug_at_stop, unplug_at_slot_read;
 usb_rcp_link_state_t usb_rcp_get_link_state(void) { return link_state; }
 #endif
 #ifdef LAB_USB_RECOVERY
-static const esp_partition_t other = {"ota_0", 0x20000};
 static bool quarantine, quarantine_in_get, quarantine_at_stop;
 static bool caught_after_get;
 static bool fail_readback, change_boot_at_confirm, fail_second_read;
@@ -97,10 +100,21 @@ static void assert_status_full(const char *slot_name, const char *version, const
 const esp_app_desc_t *esp_app_get_description(void) { return running_desc; }
 const esp_partition_t *esp_ota_get_boot_partition(void) { return boot_part; }
 const esp_partition_t *esp_ota_get_running_partition(void) { return running_part; }
+uint8_t esp_ota_get_app_partition_count(void) { return 2; }
+const esp_partition_t *esp_ota_get_next_update_partition(const esp_partition_t *start_from)
+{
+    assert(start_from && start_from == running_part);
+    return alternate_part;
+}
 const char *esp_err_to_name(esp_err_t err) { return "fixture"; }
 esp_err_t esp_ota_get_state_partition(const esp_partition_t *part, esp_ota_img_states_t *out)
 {
     assert(!flash_stalled);
+    if (part == &other) {
+        if (alternate_unreadable) return ESP_FAIL;
+        *out = alternate_state;
+        return ESP_OK;
+    }
     state_reads++;
     assert(part != NULL && part == running_part);
 #if CONFIG_OPENTHREAD_RADIO_SPINEL_CUSTOM
@@ -465,7 +479,7 @@ static void sub_null_partition(void)
 #endif
     assert(atomic_load(&state) == NONE);
     assert(!creates && !starts && !stops && !clock_task.fire);
-    assert_status("?", "untracked", "none", 1, -1, false);
+    assert_status("?", "untracked", "none", 0, -1, false);
     assert(state_reads == 0);
     trial_finish(true);
     trial_finish(false);
@@ -755,6 +769,28 @@ static void sub_lost_before_rollback(void)
     assert(!confirms && !rejects && !restarts);
 }
 
+static void sub_unconfirmed_alternate(void)
+{
+    // The SDK image check alone would authorize rollback here.
+    assert(available);
+    trial_begin();
+    assert(!fallback && !starts && !creates && !clock_task.active);
+    assert_status("ota_1", "pending_verify", "pending", 0, -1, false);
+    trial_checkpoint(false);
+    assert(atomic_load(&state) == FAILED && image == ESP_OTA_IMG_PENDING_VERIFY);
+    assert(!confirms && !rejects && !restarts && !queries);
+}
+
+static void sub_alternate_changed_at_rejection(void)
+{
+    trial_begin();
+    assert(fallback && clock_task.active);
+    alternate_state = ESP_OTA_IMG_NEW;
+    trial_finish(false);
+    assert(atomic_load(&state) == FAILED && image == ESP_OTA_IMG_PENDING_VERIFY);
+    assert(!confirms && !rejects && !restarts && stops == 1);
+}
+
 #if !CONFIG_OPENTHREAD_RADIO_SPINEL_CUSTOM
 static void sub_uart_fault(void)
 {
@@ -836,6 +872,18 @@ int main(int argc, char **argv)
     if (CASE("lost")) {
         run_subboot(sub_lost_before_rollback);
         run_subboot(sub_lost_during_rejection);
+        run_subboot(sub_alternate_changed_at_rejection);
+        alternate_part = NULL;
+        run_subboot(sub_unconfirmed_alternate);
+        alternate_part = running_part;
+        run_subboot(sub_unconfirmed_alternate);
+        alternate_part = &other;
+        alternate_unreadable = true;
+        run_subboot(sub_unconfirmed_alternate);
+        alternate_unreadable = false;
+        alternate_state = ESP_OTA_IMG_UNDEFINED;
+        run_subboot(sub_unconfirmed_alternate);
+        alternate_state = ESP_OTA_IMG_VALID;
     }
 
     unreadable = CASE("unreadable");

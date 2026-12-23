@@ -129,6 +129,11 @@ fallback keeps the local startup checks and skips the extra transaction
 to avoid triggering a radio reset on the only bootable image. If the
 fallback disappears before the extra check, confirmation fails.
 
+A verified fallback requires two OTA partitions, a different slot
+marked VALID and the SDK's image eligibility check. The SDK alone can
+accept a NEW or PENDING_VERIFY alternate. The bootloader can abort
+both pending entries at the next reset.
+
 With a verified fallback, a pending image gets 120 seconds to reach the
 checkpoint. The absolute alarm is anchored to the trial start. A delay
 between reading the clock and arming the alarm consumes part of that
@@ -264,13 +269,17 @@ a physical brownout or prove that the selected image can start.
 
 Each run starts with erased metadata. The harness models either slot as
 the first successful load, so the first record in sector zero can refer
-to either image. It establishes a confirmed baseline, runs 16 scenarios
+to either image. It establishes a confirmed baseline, runs 19 scenarios
 in both directions with both sector orders and checks all 4 KiB of the
-baseline sector in each of the 64 cases. Both USB profiles repeat these
+baseline sector in each of the 76 cases. Both USB profiles repeat these
 cases and inject a CDC fault at timer stop after a successful query in
 all four slot and sector combinations. The combined USB profile also
-models four reopens during the query. All 204 cases preserved the
-baseline sector. All eight late faults and four reopens selected the
+models four reopens during the query. Across 240 cases, the application
+never changed the baseline sector. In 36 cases the harness injected a
+NEW or PENDING_VERIFY alternate before startup or a pending alternate
+before the checkpoint. Failed trials left both sectors untouched and
+requested no reset. The harness repaired the alternate before simulating
+an external reset. All eight late faults and four reopens selected the
 baseline. The combined profile kept its USB restart gate closed on
 these failures. The following outcomes were observed in both directions.
 

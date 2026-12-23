@@ -83,9 +83,23 @@ static bool selected_image(esp_ota_img_states_t expected)
            esp_ota_get_state_partition(run, &current) == ESP_OK && current == expected;
 }
 
+// The SDK verifies the alternative image, but a CRC-valid NEW or
+// PENDING_VERIFY record also passes its check. The next boot aborts every
+// pending record, so only trust a distinct confirmed slot in this layout.
+static bool fallback_ready(void)
+{
+    const esp_partition_t *run = esp_ota_get_running_partition();
+    if (!run || esp_ota_get_app_partition_count() != 2) return false;
+    const esp_partition_t *other = esp_ota_get_next_update_partition(run);
+    esp_ota_img_states_t alternate;
+    return other && other->address != run->address &&
+           esp_ota_get_state_partition(other, &alternate) == ESP_OK &&
+           alternate == ESP_OTA_IMG_VALID && esp_ota_check_rollback_is_possible();
+}
+
 static void rollback(const char *reason, esp_ota_img_states_t expected)
 {
-    if (!esp_ota_check_rollback_is_possible()) {
+    if (!fallback_ready()) {
         ESP_LOGE(TAG, "%s, no fallback slot: staying up, data untouched", reason);
         return;
     }
@@ -108,7 +122,7 @@ static void rollback(const char *reason, esp_ota_img_states_t expected)
         return;
     }
     // A failed metadata write may also have changed fallback availability.
-    if (esp_ota_check_rollback_is_possible()) {
+    if (fallback_ready()) {
         esp_restart();
     } else {
         ESP_LOGE(TAG, "Mark invalid failed (%s), no fallback slot: staying up", esp_err_to_name(err));
@@ -137,7 +151,7 @@ static void arm_trial(esp_ota_img_states_t s)
     // PENDING_VERIFY. Without a durable pending record a reset alone
     // would select this same untested image again.
     if (s == ESP_OTA_IMG_NEW && selected_image(s)) {
-        fallback = esp_ota_check_rollback_is_possible();
+        fallback = fallback_ready();
         atomic_store(&state, FAILED);
         if (fallback) rollback("Missing pending marker", s);
         else ESP_LOGE(TAG, "Missing pending marker and no fallback, staying up");
@@ -153,7 +167,7 @@ static void arm_trial(esp_ota_img_states_t s)
         ESP_LOGE(TAG, "Pending image differs from boot selection, leaving metadata untouched");
         return;
     }
-    fallback = esp_ota_check_rollback_is_possible();
+    fallback = fallback_ready();
     if (!fallback) {
         // A restart could abort the only bootable image. Stay up for diagnostics.
         ESP_LOGW(TAG, "Pending image has no fallback slot, deadline not armed");
@@ -244,7 +258,7 @@ void trial_checkpoint(bool healthy)
     // A stalled Spinel read can trigger SDK recovery or reset. Only add
     // that transaction to trials protected by a verified alternate slot.
     if (healthy && fallback) {
-        healthy = !deadline_passed(esp_timer_get_time()) && esp_ota_check_rollback_is_possible() &&
+        healthy = !deadline_passed(esp_timer_get_time()) && fallback_ready() &&
                   atomic_load(&state) == PENDING && !deadline_passed(esp_timer_get_time()) &&
                   trial_radio_ready();
     }
@@ -265,7 +279,7 @@ void trial_finish(bool healthy)
     // The timer task may be delayed even after the deadline has passed.
     if (fallback && deadline_passed(esp_timer_get_time())) {
         atomic_store(&state, EXPIRED);
-        if (esp_ota_check_rollback_is_possible()) {
+        if (fallback_ready()) {
             esp_restart();
         } else {
             ESP_LOGE(TAG, "Deadline passed, no fallback slot: staying up, data untouched");
@@ -297,7 +311,7 @@ void trial_finish(bool healthy)
         // A write error leaves the on-flash state uncertain. Let the
         // bootloader re-read it rather than attempting a second write.
         atomic_store(&state, FAILED);
-        if (fallback && esp_ota_check_rollback_is_possible()) {
+        if (fallback && fallback_ready()) {
             esp_restart();
         } else {
             ESP_LOGE(TAG, "Confirm failed (%s), no fallback slot: staying up", esp_err_to_name(err));
@@ -337,6 +351,6 @@ void trial_status(void)
     printf("ota_slot=%.*s version=%.*s ota_state=%s trial=%s fallback=%d deadline_s=%lld elf=%s\n",
            (int)sizeof(run->label), run ? run->label : "?",
            (int)sizeof(app->version), app ? app->version : "?", name, names[st],
-           st == NONE ? (int)esp_ota_check_rollback_is_possible() : (int)fallback,
+           st == NONE ? (int)fallback_ready() : (int)fallback,
            (long long)left, digest);
 }

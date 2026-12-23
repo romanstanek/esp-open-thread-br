@@ -9,6 +9,8 @@ typedef enum {
 const char *esp_err_to_name(esp_err_t err);
 const esp_partition_t *esp_ota_get_boot_partition(void);
 const esp_partition_t *esp_ota_get_running_partition(void);
+uint8_t esp_ota_get_app_partition_count(void);
+const esp_partition_t *esp_ota_get_next_update_partition(const esp_partition_t *start_from);
 esp_err_t esp_ota_get_state_partition(const esp_partition_t *part, esp_ota_img_states_t *state);
 bool esp_ota_check_rollback_is_possible(void);
 esp_err_t esp_ota_mark_app_valid_cancel_rollback(void);

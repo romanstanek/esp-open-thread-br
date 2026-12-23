@@ -46,6 +46,11 @@ static const esp_partition_t *esp_ota_get_running_partition(void)
     return &ota_slots[running];
 }
 
+static const esp_partition_t *esp_partition_verify(const esp_partition_t *part)
+{
+    return part == &ota_slots[0] || part == &ota_slots[1] ? part : NULL;
+}
+
 static const esp_partition_t *esp_partition_find_first(unsigned type, esp_partition_subtype_t subtype,
                                                        const char *label)
 {

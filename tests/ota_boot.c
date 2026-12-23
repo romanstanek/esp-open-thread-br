@@ -192,13 +192,33 @@ int main(int argc, char **argv)
     boot_fail_write = CASE("boot-write");
     assert(select_slot() == candidate);
     running = candidate;
+    bool damaged = CASE("pending-alternate") || CASE("new-alternate") || CASE("late-pending");
+    esp_ota_img_states_t alternate = CASE("new-alternate") ? ESP_OTA_IMG_NEW : ESP_OTA_IMG_PENDING_VERIFY;
+    uint8_t *baseline_state = metadata + baseline_sector * SPI_SEC_SIZE + offsetof(esp_ota_select_entry_t, ota_state);
+    if (damaged && !CASE("late-pending")) memcpy(baseline_state, &alternate, sizeof(alternate));
     if (CASE("no-fallback")) bootable[baseline] = false;
     trial_begin();
 #ifdef LAB_USB_RECOVERY
     assert(!trial_usb_restart_allowed());
 #endif
     int expected = baseline;
-    if (CASE("double-erase")) {
+    if (damaged) {
+        // The SDK checks the sequence CRC and image, but accepts an
+        // unconfirmed alternate. A pending record is aborted at next boot.
+        assert(fallback == CASE("late-pending") && deadline_timer.active == fallback);
+        if (CASE("late-pending")) memcpy(baseline_state, &alternate, sizeof(alternate));
+        assert(slot_state(baseline) == alternate && esp_ota_check_rollback_is_possible());
+        uint8_t before[sizeof(metadata)];
+        memcpy(before, metadata, sizeof(before));
+        trial_checkpoint(CASE("late-pending"));
+        assert(atomic_load(&state) == FAILED && !deadline_timer.active && !restarts);
+        assert(!memcmp(before, metadata, sizeof(before)));
+#if CONFIG_OPENTHREAD_RADIO_SPINEL_CUSTOM
+        assert(!queried);
+#endif
+        // Only external repair makes the subsequent manual reset safe.
+        memcpy(metadata + baseline_sector * SPI_SEC_SIZE, saved, sizeof(saved));
+    } else if (CASE("double-erase")) {
         assert(atomic_load(&state) == FAILED && !restarts && !ota_fail_erase);
         assert(slot_state(candidate) == ESP_OTA_IMG_NEW);
         // Manual reset once writes work again retries NEW. An interrupted
