@@ -31,12 +31,13 @@ def response(version, goodbye=False):
         for owner, kind, data in records)
 
 
-def capture(change):
+def capture(change, extra=()):
     data = bytearray(header())
     events = [(2, trial.QUERY), (24, response(2, True)), (221, response(3, True)),
               (224, trial.QUERY), (237, response(4, True))]
     for t, version in ((14, 1), (19, 2), (28, 3), (214, 3), (231, 4)):
         events.extend([(t, trial.QUERY), (t + 1, response(version))])
+    events.extend(extra)
     for t, packet in sorted(events):
         source = BROWSER if packet == trial.QUERY else ROUTER
         raw = bytearray(frame(packet, source, trial.GROUP, tags=(0x8100,)))
@@ -47,8 +48,24 @@ def capture(change):
 
 
 class Trial(unittest.TestCase):
-    def check(self, change):
-        return trial.verify_capture(capture(change), TIMES, ROUTER, BROWSER, PEER)
+    def check(self, change, extra=()):
+        return trial.verify_capture(capture(change, extra), TIMES, ROUTER, BROWSER, PEER)
+
+    def test_each_live_probe_requires_its_own_answer(self):
+        # The update already succeeded once. A second probe still needs
+        # a complete answer, even if withdrawal immediately follows.
+        for phase, when in (("update", 21), ("rename", 32), ("control", 233)):
+            with self.subTest(phase=phase), self.assertRaisesRegex(ValueError, phase + ": incomplete"):
+                self.check(lambda *_: None, [(when, trial.QUERY)])
+        # A PTR-only refresh cannot borrow the earlier SRV/TXT/AAAA.
+        instance = (b"bench",) + trial.SERVICE
+        data = name(instance)
+        ptr = (pack("!6H", 0, 0x8400, 0, 1, 0, 0) + name(trial.SERVICE)
+               + pack("!HHIH", PTR, 1, 3, len(data)) + data)
+        with self.assertRaisesRegex(ValueError, "update: incomplete"):
+            self.check(lambda *_: None, [(21, trial.QUERY), (22, ptr)])
+        report = self.check(lambda *_: None, [(21, trial.QUERY), (22, response(2))])
+        self.assertEqual(report["answers"]["update"]["complete_browses"], 2)
 
     def test_priority_does_not_change_the_vlan(self):
         def prioritize(raw, t, source):

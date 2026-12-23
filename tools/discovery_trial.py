@@ -122,7 +122,7 @@ def verify(frames, times, router, browser, address, *, native_startup=False, lea
     entries = {v: expected(v, address) for v in range(1, 5)}
     watched = set().union(*entries.values())
     goodbyes = {}
-    answers = {phase: [] for phase in LIVE}
+    answers = {phase: {} for phase in LIVE}
     probes = {}
     # Only the native runner marks the actual start call and guarantees a
     # query-free interval. Physical captures may begin browsing immediately.
@@ -144,6 +144,9 @@ def verify(frames, times, router, browser, address, *, native_startup=False, lea
             if phase in LIVE:
                 if phase == "on" and first_browse is None:
                     first_browse = stamp
+                # Keep unanswered probes too. A later success cannot cover
+                # a gap while the service should have remained available.
+                answers[phase].setdefault(stamp, [])
                 probes[phase] = stamp
             continue
         for owner, kind, ttl, value in records(payload):
@@ -176,30 +179,28 @@ def verify(frames, times, router, browser, address, *, native_startup=False, lea
                 if len(startup_until) == len(wanted) and min(startup_until.values()) > stamp:
                     advertised = stamp
             if phase in LIVE and phase in probes and 0 < stamp - probes[phase] <= 2 * SECOND:
-                answers[phase].append((probes[phase], stamp, kind, ttl))
+                answers[phase][probes[phase]].append((stamp, kind, ttl))
     require("off" in probes, "missing ten-second disabled browse window")
     require(set(goodbyes) == set(WITHDRAW), "missing PTR goodbye")
     require("clear" in probes, "missing post-TTL browse and quiet interval")
     results = {}
-    for phase, events in answers.items():
+    for phase, queries in answers.items():
         # Never combine unrelated queries or records with disjoint lifetimes.
         complete = []
-        for query in sorted({event[0] for event in events}):
+        for query, events in queries.items():
             until = {}
-            for q, stamp, kind, ttl in events:
-                if q != query:
-                    continue
+            for stamp, kind, ttl in events:
                 until[kind] = stamp + ttl * SECOND
                 if len(until) == 4 and min(until.values()) > stamp:
                     complete.append((query, stamp))
                     break
-        require(complete, f"{phase}: incomplete answer to fresh browse")
+        require(complete and len(complete) == len(queries), f"{phase}: incomplete answer to fresh browse")
         if phase == "rename":
             require(complete[-1][0] - complete[0][1] >= 180 * SECOND,
                     "need another complete browse after the initial lease")
         results[phase] = {"complete_browses": len(complete),
                           "first_response_ms": (complete[0][1] - complete[0][0]) / 10**6,
-                          "observed_ttls_s": sorted({event[3] for event in events})}
+                          "observed_ttls_s": sorted({ttl for events in queries.values() for _, _, ttl in events})}
     report = {"scope": "Ethernet mDNS records only", "answers": results,
               "first_goodbye_ms": {p: (t - times[PHASES.index(p)]) / 10**6 for p, t in goodbyes.items()},
               "post_ttl_browse_ms": (probes["clear"] - expires) / 10**6}
