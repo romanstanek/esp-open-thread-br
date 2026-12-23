@@ -64,6 +64,12 @@ static void lab_usb_reset_failed(void)
     usb_rcp_halt("No Spinel reset notification", ESP_FAIL);
 }
 
+static void lab_usb_idle_recover(void)
+{
+    atomic_fetch_add(&usb_idle_attempts, 1);
+    lab_usb_on_failure();
+}
+
 // Run after the SDK's radio workflow under the OT lock. An unplug before
 // a command is sent can bypass RadioSpinel's response timeout entirely.
 static void lab_usb_owner(otInstance *instance)
@@ -71,13 +77,16 @@ static void lab_usb_owner(otInstance *instance)
     usb_owner_us = esp_timer_get_time();
     usb_rcp_link_state_t link = usb_rcp_get_link_state();
     if (link.fault) {
-        atomic_fetch_add(&usb_idle_attempts, 1);
-        lab_usb_on_failure();
+        lab_usb_idle_recover();
         return;
     }
     if (!atomic_load(&usb_quarantined) || !link.ready) return;
     if (!lab_usb_notice_seen()) {
-        if (esp_timer_get_time() >= usb_deadline) lab_usb_reset_failed();
+        if (esp_timer_get_time() < usb_deadline) return;
+        // CDC callbacks run outside the OT lock. A second unplug since
+        // the first snapshot needs a fresh reopen, even at the deadline.
+        if (usb_rcp_get_link_state().fault) lab_usb_idle_recover();
+        else lab_usb_reset_failed();
         return;
     }
 

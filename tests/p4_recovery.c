@@ -261,6 +261,22 @@ static void mixed_watch(const char *scenario)
         supervisor_at(due, 0);
         disconnect();
         supervisor_at(due + 1000, due + 1000 + grace);
+        lab_usb_owner(&instance);
+        assert(!seen && s_stats.recoveries == 2 && !lab_usb_available());
+
+        // The disconnect callback wins just after the owner's first
+        // ready snapshot, at the deadline for the missing reset notice.
+        clock_us = usb_deadline;
+        armed = AFTER_READY;
+        if (setjmp(parked)) assert(false);
+        lab_usb_owner(&instance);
+        assert(!armed && !s_stats.halted && s_stats.recoveries == 3);
+        assert(!seen && !lab_usb_available() && usb_confirmations == 1 && probes == 1);
+        supervisor_at(due + 3100, due + 1000 + grace);
+        seen = true;
+        lab_usb_owner(&instance);
+        assert(lab_usb_available() && usb_confirmations == 2 && probes == 2);
+        supervisor_at(due + 3200, 0);
         return;
     }
     // A free lock with stale owner progress must retain a known fault's
