@@ -27,10 +27,13 @@ fi
 echo "PASS  silent Spinel RCP invokes the failure callback once and exits with OT_EXIT_FAILURE"
 check_restart() {
     local scenario output
-    for scenario in restart timeout uninstalled; do
+    for scenario in restart timeout busy uninstalled; do
         output=$("$build/test" "$scenario")
-        grep -Fxq 'uart_restart start_us=4000000 elapsed_us=30000000' <<<"$output"
-        grep -Fxq 'PASS  silent UART restarted' <<<"$output"
+        if [[ $scenario == busy || $scenario == uninstalled ]]; then
+            [[ $output == "PASS  silent UART restarted" ]]
+        else
+            [[ $output == $'UART RCP reset failed. Forwarding disabled. Waiting 30 seconds.\r\nuart_restart start_us=4000000 elapsed_us=30000000\r\nPASS  silent UART restarted' ]]
+        fi
         echo "PASS  silent UART restarted, console scenario $scenario"
     done
 }
@@ -38,5 +41,8 @@ check_restart
 build_reset -DLAB_OTA=1
 check_restart
 output=$("$build/test" park)
-if [[ $output == *uart_restart* ]]; then exit 1; fi
-grep -Fx 'PASS  silent UART parked' <<<"$output"
+[[ $output == $'UART RCP reset failed. Forwarding disabled. Waiting 30 seconds.\r\nUART restart withheld. No confirmed running slot.\r\nPASS  silent UART parked' ]]
+for scenario in park-busy park-uninstalled; do
+    [[ $("$build/test" "$scenario") == "PASS  silent UART parked" ]]
+done
+echo "PASS  silent UART parked with connected, busy and missing consoles"

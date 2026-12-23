@@ -1,5 +1,23 @@
 #pragma once
 
+// Avoid stdout and VFS locks while holding the OT lock. The installed
+// USB Serial JTAG driver accepts a complete line or drops it under pressure.
+static bool uart_fault_write(const char *line, size_t size)
+{
+    return usb_serial_jtag_is_driver_installed() &&
+           usb_serial_jtag_write_bytes(line, size, 0) == (int)size;
+}
+
+// Append at most 20 digits without taking any stdio locks.
+static char *uart_fault_number(char *end, uint64_t value)
+{
+    do {
+        *--end = (char)('0' + value % 10);
+        value /= 10;
+    } while (value);
+    return end;
+}
+
 // SpinelDriver calls this on the OT owner after both reset waits fail.
 // Returning from the callback goes directly to the driver's fatal exit.
 static void lab_uart_reset_failed(void)
@@ -9,7 +27,8 @@ static void lab_uart_reset_failed(void)
 #endif
     lab_disable();
     lab_link_down();
-    puts("UART RCP reset failed. Forwarding disabled. Waiting 30 seconds.");
+    static const char failure[] = "UART RCP reset failed. Forwarding disabled. Waiting 30 seconds.\r\n";
+    (void)uart_fault_write(failure, sizeof(failure) - 1);
     int64_t start = esp_timer_get_time();
     vTaskDelay(pdMS_TO_TICKS(30000));
     // The first tick may be partial. A task delay can also be aborted.
@@ -18,15 +37,26 @@ static void lab_uart_reset_failed(void)
     // The pending trial's deadline owns fallback. Never reboot an
     // unverified single slot just because its radio is still absent.
     if (!trial_uart_restart_allowed()) {
-        puts("UART restart withheld. No confirmed running slot.");
+        static const char withheld[] = "UART restart withheld. No confirmed running slot.\r\n";
+        (void)uart_fault_write(withheld, sizeof(withheld) - 1);
         for (;;) vTaskDelay(portMAX_DELAY);
     }
 #endif
-    printf("uart_restart start_us=%lld elapsed_us=%lld\n", (long long)start,
-           (long long)(esp_timer_get_time() - start));
-    // The newline submits the console line, but the USB driver can still
-    // have queued bytes. A missing host must never veto the restart.
-    if (usb_serial_jtag_is_driver_installed())
+    static const char prefix[] = "uart_restart start_us=";
+    static const char middle[] = " elapsed_us=";
+    char line[sizeof(prefix) - 1 + 20 + sizeof(middle) - 1 + 20 + 2];
+    char *end = line + sizeof(line);
+    char *p = end;
+    *--p = '\n';
+    *--p = '\r';
+    p = uart_fault_number(p, esp_timer_get_time() - start);
+    p -= sizeof(middle) - 1;
+    memcpy(p, middle, sizeof(middle) - 1);
+    p = uart_fault_number(p, start);
+    p -= sizeof(prefix) - 1;
+    memcpy(p, prefix, sizeof(prefix) - 1);
+    // Only wait for a decision that was actually enqueued.
+    if (uart_fault_write(p, end - p))
         (void)usb_serial_jtag_wait_tx_done(pdMS_TO_TICKS(50));
     esp_restart();
 }
