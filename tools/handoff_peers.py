@@ -66,6 +66,24 @@ def snapshot(text, elf, flags, network):
     return identity, hosts[0], mesh[0]
 
 
+def peer_build(root, board, btmf):
+    """Check the selected profile before trusting a board's reported identity."""
+    build = Path(root).resolve() / build_directory(board, btmf)
+    regular(build, "CMakeCache.txt")
+    if btmf:
+        check_btmf_profile(build, board)
+    else:
+        try:
+            check_profile(build, board, "factory")
+        except SystemExit:
+            raise ValueError("unexpected factory profile") from None
+    regular(build, "config/sdkconfig.h")
+    flags = read_flags(build)
+    require(flags["IDF_TARGET"] == ('"esp32p4"' if board == "p4" else '"esp32s3"'))
+    elf = digest(regular(build, "open_br_ping.elf"))
+    return elf, flags
+
+
 def stable_peers(before, after, omr, root=ROOT, *, btmf=False):
     """Return a private map suitable for handoff_matrix --peer-map."""
     try:
@@ -77,19 +95,7 @@ def stable_peers(before, after, omr, root=ROOT, *, btmf=False):
         leaders = 0
         result = {}
         for label, board in BOARDS.items():
-            build = Path(root).resolve() / build_directory(board, btmf)
-            regular(build, "CMakeCache.txt")
-            if btmf:
-                check_btmf_profile(build, board)
-            else:
-                try:
-                    check_profile(build, board, "factory")
-                except SystemExit:
-                    raise ValueError("unexpected factory profile") from None
-            regular(build, "config/sdkconfig.h")
-            flags = read_flags(build)
-            require(flags["IDF_TARGET"] == ('"esp32p4"' if board == "p4" else '"esp32s3"'))
-            elf = digest(regular(build, "open_br_ping.elf"))
+            elf, flags = peer_build(root, board, btmf)
             require(elf not in builds)
             builds.add(elf)
             pair = []

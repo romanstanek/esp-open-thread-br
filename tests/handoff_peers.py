@@ -22,6 +22,25 @@ def profile(board, btmf=False):
         f"LAB_{key}:BOOL={'ON' if btmf and key in features[:4] else 'OFF'}\n" for key in features)
 
 
+def fixture_build(root, board):
+    build = root / build_directory(board)
+    (build / "config").mkdir(parents=True)
+    (build / "CMakeCache.txt").write_text(profile(board))
+    elf = build / "open_br_ping.elf"
+    elf.write_bytes(board.encode())
+    if board == "p4":
+        flags = dict(IDF_TARGET='"esp32p4"', P4_ZBT2_USB_VID="0x303a",
+                     P4_ZBT2_USB_PID="0x831a", P4_ZBT2_BAUDRATE="460800")
+        host = "host=esp32p4 usb_cdc=303a:831a"
+    else:
+        rx, tx = (18, 17) if board == "mp10" else (17, 18)
+        flags = dict(IDF_TARGET='"esp32s3"', LAB_RCP_UART="1", LAB_RCP_RX=rx,
+                     LAB_RCP_TX=tx, LAB_RCP_BAUD="460800")
+        host = f"host=esp32s3 uart=1 rx={rx} tx={tx}"
+    (build / "config/sdkconfig.h").write_text("".join(f"#define CONFIG_{k} {v}\n" for k, v in flags.items()))
+    return elf, host
+
+
 class Peers(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -32,21 +51,7 @@ class Peers(unittest.TestCase):
         self.after.mkdir()
         self.expected = {}
         for index, (label, board) in enumerate(BOARDS.items()):
-            build = self.root / build_directory(board)
-            (build / "config").mkdir(parents=True)
-            (build / "CMakeCache.txt").write_text(profile(board))
-            elf = build / "open_br_ping.elf"
-            elf.write_bytes(board.encode())
-            if board == "p4":
-                flags = dict(IDF_TARGET='"esp32p4"', P4_ZBT2_USB_VID="0x1234",
-                             P4_ZBT2_USB_PID="0xabcd", P4_ZBT2_BAUDRATE="460800")
-                host = "host=esp32p4 usb_cdc=1234:abcd"
-            else:
-                rx, tx = (18, 17) if board == "mp10" else (17, 18)
-                flags = dict(IDF_TARGET='"esp32s3"', LAB_RCP_UART="1", LAB_RCP_RX=rx,
-                             LAB_RCP_TX=tx, LAB_RCP_BAUD="460800")
-                host = f"host=esp32s3 uart=1 rx={rx} tx={tx}"
-            (build / "config/sdkconfig.h").write_text("".join(f"#define CONFIG_{k} {v}\n" for k, v in flags.items()))
+            elf, host = fixture_build(self.root, board)
             role = "router" if index else "leader"
             rloc = index << 10
             status = (f"open-br> lab status\napp_elf_sha256={digest(elf)}\n"
@@ -103,7 +108,7 @@ class Peers(unittest.TestCase):
         host = "fd23:4567:0:0:0:0:0:4 origin:slaac plen:64 preferred:1 valid:1"
         for old, new in [
             ("Done", ""), ("Done", "Done\nDone"), ("ipaddr -v", "ipaddr"),
-            ("test radio", "unknown"), ("1234:abcd", "1234:abce"),
+            ("test radio", "unknown"), ("303a:831a", "303a:831b"),
             ("app_elf_sha256=", "app_elf_sha256=1"), ("partition=17", "partition=80"),
             ("role=router", "role=leader"), ("channel=20", "channel=21"),
             ("fe00:c00", "fe00:400"), ("fd10::", "fd11::"),

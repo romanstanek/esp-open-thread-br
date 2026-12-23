@@ -833,8 +833,11 @@ OMR policies, and requires three fresh full-size replies in
 `restored.large`. A failed return leaves any needed spare forwarding.
 A missing preference-clear acknowledgement prevents a successful
 restoration marker. Inspect partial sessions before retrying with a
-fresh directory. Keep `peers.json` private and compare it with the
-independent build-bound peer snapshots. Replay `runner.txt` with the
+fresh directory. The runner checks the installed ELF digests against
+factory builds under the repository root. Set `builds` to a different
+build root or `btmf=True` for the multicast profile. It writes private
+console excerpts in `before/` and `after/` and emits `peers.json` only
+after the build and address checks agree across both snapshots. Replay `runner.txt` with the
 `session` stem. Synthetic tests cover all 48 trials across the four
 passes, plus interrupted withdrawal and failed recovery. Physical
 qualification of this collector is still pending.

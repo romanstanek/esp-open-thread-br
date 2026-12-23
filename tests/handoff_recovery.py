@@ -40,7 +40,8 @@ class Recovery(unittest.TestCase):
         message = ("MP10 unavailable" if fail_return else
                    "clear acknowledgement lost" if lost_clears else "withdrawal acknowledgement lost")
         with self.assertRaisesRegex(TimeoutError, message):
-            run(root, mode, alternate=True, exchange=exchange, host=lab, clock=lab, preflight=lambda: True)
+            run(root, mode, alternate=True, exchange=exchange, host=lab, clock=lab,
+                builds=lab.builds(root.parent), preflight=lambda: True)
         edges = schedule(True)[:edge]
         self.assertEqual(lab.departures, [a for a, _, _ in edges])
         self.assertTrue(all(survivors))

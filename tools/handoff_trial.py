@@ -9,6 +9,8 @@ import subprocess
 import time
 
 from handoff_guard import guard, initial_guard
+from handoff_peers import BOARDS, peer_build, snapshot as peer_snapshot, stable_peers
+from qualify import ROOT
 from handoff_preflight import scan, verify
 from handoff_rotation import MODES, check_timing, require, review, schedule
 from handoff_topology import check_pair, parse_status, snapshot
@@ -49,7 +51,30 @@ class MacHost:
                     proc.kill()
 
 
-def run(directory, mode, *, alternate, exchange, preflight, host, clock=time):
+def capture_peers(directory, exchange, baseline, prefix, builds, btmf):
+    directory.mkdir(mode=0o700)
+    for k, board in BOARDS.items():
+        elf, flags = peer_build(builds, board, btmf)
+        require(elf == baseline[k].elf, "running board does not match build")
+        path = directory / (k + ".log")
+        with private(path) as f:
+            for cmd in ("lab status", "ot ipaddr -v", "lab status"):
+                data = exchange(k, cmd)
+                print(cmd, file=f)
+                if cmd == "lab status":
+                    status = parse_status(data)
+                    require(status.router == baseline[k].router and status.enabled == baseline[k].enabled
+                            and status.routes == baseline[k].routes, "unstable peer")
+                    for line in data.splitlines():
+                        if line.strip().startswith(("app_elf_sha256=", "host=", "thread_router ")):
+                            print(line.strip(), file=f)
+                else:
+                    print(data.strip(), file=f)
+        _, address, mesh = peer_snapshot(path.read_text(), elf, flags, prefix)
+        require((address, mesh) == (baseline[k].address, baseline[k].mesh), "changed peer address")
+
+
+def run(directory, mode, *, alternate, exchange, preflight, host, clock=time, builds=ROOT, btmf=False):
     """Require an exclusive owner, verified dataset, automatic preferences and known OMR policy.
 
     exchange(label, command) returns bounded, echo-free replies or raises.
@@ -64,14 +89,12 @@ def run(directory, mode, *, alternate, exchange, preflight, host, clock=time):
     peers = {k: v.address for k, v in baseline.items()}
     prefix = IPv6Network(peers["m"] + "/64", strict=False)
     mapping = root / "peers.json"
-    with private(mapping) as f:
-        json.dump(peers, f)
+    capture_peers(root / "before", exchange, baseline, prefix, builds, btmf)
 
     def status(k):
         s = parse_status(exchange(k, "lab status"))
         old = baseline[k]
-        require((s.role, s.partition, s.locator, s.channel, s.elf, s.host, s.radio) == old.identity[:7],
-                "router identity changed")
+        require(s.router == old.router, "router identity changed")
         return s
 
     def ready(k):
@@ -244,6 +267,11 @@ def run(directory, mode, *, alternate, exchange, preflight, host, clock=time):
             require(host.gateway(target) in ("m", "p"), "restored gateway missing")
             large(target, root / "restored.large")
             require(host.gateway(target) in ("m", "p"), "restored gateway changed")
+            capture_peers(root / "after", exchange, restored, prefix, builds, btmf)
+            verified = stable_peers(root / "before", root / "after", str(prefix), builds, btmf=btmf)
+            require(verified == peers, "peer snapshot mismatch")
+            with private(mapping) as output:
+                json.dump(verified, output)
             print([(k, s.role, s.enabled) for k, s in restored.items()], file=f)
             print("restored", not pending, file=f)
     return review(summary, root / "session", mode, alternate=alternate, peer_map=mapping)

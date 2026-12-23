@@ -7,14 +7,22 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+from handoff_peers import BOARDS, digest
 from handoff_trial import run
 from handoff_rotation import MODES, schedule
 
 capture = runpy.run_path(str(Path(__file__).with_name("handoff_preflight.py")))["capture"]
 Fleet = runpy.run_path(str(Path(__file__).with_name("handoff_topology.py")))["Fleet"]
+fixture_build = runpy.run_path(str(Path(__file__).with_name("handoff_peers.py")))["fixture_build"]
 
 
 class Lab:
+    def builds(self, root):
+        self.elfs = {k: digest(fixture_build(root, name)[0]) for k, name in BOARDS.items()}
+        if self.fault == "mismatch":
+            self.elfs["p"] = "a" * 64
+        return root
+
     def __init__(self, mode, alternate, fault=None):
         self.fleet = Fleet()
         self.mode = mode
@@ -76,7 +84,10 @@ class Lab:
                 self.t += 3
             if self.fault == "denial" and self.start is not None and self.t - self.start >= 22:
                 self.fleet.counts[self.b] = (12, 12, 1)
-            return self.fleet.exchange(k, command)
+            data = self.fleet.exchange(k, command)
+            if command == "lab status":
+                data = data.replace(str("swmp".index(k) + 1) * 64, self.elfs[k])
+            return data
         return "Done"
 
     def gateway(self, target):
@@ -112,7 +123,8 @@ class Collector(unittest.TestCase):
         self.root = Path(tmp.name) / "session"
         self.lab = Lab(mode, alternate, fault)
         return run(self.root, mode, alternate=alternate, exchange=self.lab.exchange,
-                   host=self.lab, clock=self.lab, preflight=lambda: fault != "unsafe")
+                   host=self.lab, clock=self.lab, builds=self.lab.builds(self.root.parent),
+                   preflight=lambda: fault != "unsafe")
 
     def test_full_rotation(self):
         for mode, count in MODES.items():
@@ -144,6 +156,12 @@ class Collector(unittest.TestCase):
         self.assertEqual(self.lab.departures, ["m"])
         self.assertEqual(self.lab.fleet.enabled, set("mp"))
         self.assertIn("output_failed", (self.root / "withdrawals.txt").read_text())
+
+    def test_build_mismatch(self):
+        with self.assertRaisesRegex(ValueError, "does not match build"):
+            self.collect(fault="mismatch")
+        self.assertFalse(any(cmd.startswith(("ot br ", "lab auto", "lab stop"))
+                             for _, cmd in self.lab.commands))
 
     def test_owner_preflight(self):
         with self.assertRaises(ValueError):

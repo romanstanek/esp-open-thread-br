@@ -30,6 +30,10 @@ class Status:
     counters: tuple
 
     @property
+    def router(self):
+        return self.role, self.partition, self.locator, self.channel, self.elf, self.host, self.radio
+
+    @property
     def ready(self):
         return self.enabled and bool(self.routes)
 
@@ -53,8 +57,7 @@ class Board(Status):
 
     @property
     def identity(self):
-        return (self.role, self.partition, self.locator, self.channel, self.elf,
-                self.host, self.radio, self.address, self.mesh)
+        return self.router, self.address, self.mesh
 
 
 def parse_status(text):
