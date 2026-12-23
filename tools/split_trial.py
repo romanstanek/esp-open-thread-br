@@ -35,8 +35,10 @@ class Snapshot(NamedTuple):
 
 
 def status(reply, port, enabled, live):
-    """Read the five lines produced by lab srp status in the BTMF profile."""
+    """Require the five-line manual mDNS session used by the split trial."""
     rows = [line.strip() for line in reply.splitlines() if line.strip()]
+    require(not any(line.startswith("mdns_follow=") for line in rows),
+            "unexpected automatic mDNS rearm in split trial")
     require(len(rows) == 5)
     count = int(live)
     require(rows[0] == f"srp state=running owned=1 port={port} mode=unicast hosts={count} services={count}")

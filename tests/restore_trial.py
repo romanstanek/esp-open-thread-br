@@ -115,6 +115,8 @@ class RestoreTrial(unittest.TestCase):
         self.assertEqual(verify(self.root, "s3", flags, ELF, uart_restart=True)["uart_delay_us"], 30000000)
         for text in ("", UART_FAULT, UART_RESTART, UART_RESTART + UART_FAULT,
                      UART_FAULT + "open-br> lab   auto\n" + UART_RESTART,
+                     UART_FAULT + "open-br> lab srp mdns follow\n" + UART_RESTART,
+                     UART_FAULT + "mdns_follow=1 pending=1\n" + UART_RESTART,
                      "open-br>" + valid, "open-br> open-br> " + valid, "some log " + valid,
                      UART_FAULT + "open-br> " + UART_RESTART,
                      UART_FAULT + valid, valid + UART_RESTART, valid + WITHHELD,
@@ -343,15 +345,18 @@ class RestoreTrial(unittest.TestCase):
 
     def test_permission_and_forwarding(self):
         for command in ("auto", "stop", "publish", "boot save", "boot off", "  stop", "boot\toff",
-                        "reverse on", "service udp 5540", "srp on", "srp mdns require",
+                        "reverse on", "service udp 5540", "srp on", "srp mdns require", "srp  mdns\tfollow",
                         "mld off", "btmf on", "group standby ff35::1 5540 fd11::1"):
             self.reject("ready.log", BOOT, f"open-br> lab {command}\n{BOOT}")
         for command in ("ot thread start", "ot dataset commit active", "ot state router",
                         "open-br> ot ifconfig up", "open-br> ot reset"):
             self.reject("ready.log", BOOT, f"{command}\n{BOOT}")
+        for stage in ("before", "ready", "after"):
+            for pending in (0, 1):
+                self.reject(stage + ".log", BOOT, f"mdns_follow=1 pending={pending}\n{BOOT}")
         flags = fixture(self.root, "s3")
         path = self.root / "ready.log"
-        path.write_text(path.read_text() + "open-br> ot state\nopen-br> lab group status\n")
+        path.write_text(path.read_text() + "open-br> ot state\nopen-br> lab group status\nopen-br> lab srp status\n")
         verify(self.root, "s3", flags, ELF)
         self.reject("before.log", BOOT, "Next boot: idle")
         self.reject("after.log", "RIO=med", "RIO=low")

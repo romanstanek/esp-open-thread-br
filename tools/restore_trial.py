@@ -30,10 +30,12 @@ def require(condition, reason):
 def check_commands(lines):
     # Read-only status polls are allowed. An explicit intervention can
     # restore a route or re-arm a service before the next snapshot.
+    # The optional mdns_follow row appears only when rearming is enabled,
+    # even if the worker is currently waiting for a usable route.
     change = re.compile(
         r"\blab\s+(?:auto|stop|publish|reverse|service|boot\s+(?:save|off)|"
-        r"(?:btmf|mld|srp)\s+(?:on|off)|srp\s+mdns\s+(?:on|off|require)|group\s+(?!status\b)\S+)"
-        r"\b|(?:^|open-br>\s*)ot\s+(?:thread\s+(?:start|stop)|ifconfig\s+(?:up|down)|"
+        r"(?:btmf|mld|srp)\s+(?:on|off)|srp\s+mdns\s+(?:on|off|require|follow)|group\s+(?!status\b)\S+)"
+        r"\b|\bmdns_follow\s*=|(?:^|open-br>\s*)ot\s+(?:thread\s+(?:start|stop)|ifconfig\s+(?:up|down)|"
         r"reset|factoryreset|state\s+\w+|dataset\s+(?:set|commit|init|clear))\b")
     require(not any(change.search(line.strip()) for line in lines), "unexpected recovery intervention")
 

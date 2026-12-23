@@ -183,6 +183,8 @@ class UsbTrial(unittest.TestCase):
         self.reject(("before",), "requests=10 replies=10", "requests=9 replies=9", idle=True)
 
     def test_permissions_and_transit(self):
+        self.reject(("ready",), AUTO, "open-br> lab srp mdns follow\n" + AUTO)
+        self.reject(("after",), AUTO, "mdns_follow=1 pending=0\n" + AUTO, idle=True)
         for name in ("manual_reverse_echo", "auto_reverse_echo", "auto_matter", "matter_remaining_ms",
                      "matter_peers", "manual_service_reports"):
             self.reject(("ready", "after"), name + "=0", name + "=1")

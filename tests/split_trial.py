@@ -146,6 +146,29 @@ class Replay(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.verify()
 
+    def test_follow_mode_and_unexpected_reopen(self):
+        for phase in trial.PHASES:
+            path = self.root / (phase + ".jsonl")
+            original = path.read_text()
+            rows = [json.loads(line) for line in original.splitlines()]
+            for index in (4, 5, 7, 8):  # both gateway baselines and their first query snapshots
+                reply = rows[index][-1]
+                self.assertEqual(rows[index][-2], "lab srp status")
+                for extra in ("mdns_follow=1 pending=0", "mdns_follow=1 pending=1", "lab srp mdns follow"):
+                    rows[index][-1] = reply + "\n" + extra
+                    path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+                    with self.subTest(phase=phase, index=index, extra=extra), self.assertRaises(ValueError):
+                        self.verify()
+                rows[index][-1] = reply
+            if phase == "both":
+                # Follow may already have been turned off again by the next
+                # poll. Its extra socket open must still invalidate the trial.
+                rows[7][-1] = rows[7][-1].replace("opened=1", "opened=2")
+                path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+                with self.assertRaisesRegex(ValueError, "session changed"):
+                    self.verify()
+            path.write_text(original)
+
     def test_capture_continuity(self):
         for second, mac in ((31, 1), (20, 9)):
             first = bytearray(wire.publication(routers[0], second=second))
