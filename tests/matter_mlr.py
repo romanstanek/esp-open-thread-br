@@ -56,5 +56,8 @@ if __name__ == "__main__":
     for name, values in zip(("takeover", "reboot", "before", "after", "sleepy_only"), zip(*results)):
         print(f"{name} ms min={min(values)} median={statistics.median(values)} max={max(values)}")
     print("Explicit grants at takeover", sum(row[5] for row in results))
-    print("Additional grants after reboot", sum(row[6] for row in results))
+    renewals = sum(row[6] for row in results)
+    if renewals in (0, len(results)):
+        raise SystemExit("Restoration trials must cover both retained and renewed grants")
+    print("Additional grants after reboot", renewals)
     print("PASS  100 Nexus power cuts with synthetic multicast payloads")

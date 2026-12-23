@@ -646,6 +646,24 @@ void mlr_matter_off(void)
     assert(!state.active && !state.pending && !state.joined && !lab_group_token());
 }
 
+void mlr_regrant_queued(otInstance *instance, const uint8_t host[16], unsigned fresh_id)
+{
+    // Both packets have the same tuple, listener, timestamp and primary.
+    // Only the grant changes. Use different payloads to avoid deduplication.
+    struct lab_group_request before = command(GROUP_STATUS, 0);
+    unsigned token = lab_group_token();
+    assert(before.automatic && before.port == 5540 && !memcmp(before.host, host, 16));
+    assert(!memcmp(before.address, group, 16) && fresh_id != 97);
+    unsigned drops = mlr_queue_before_deadline(host); // payload 97, still queued
+    mlr_matter_off();
+    assert(auto_grant(host).joined && lab_group_token() && lab_group_token() != token);
+    inject_from(&lan, fresh_id, 64, 5540, false, host);
+    struct lab_group_request queued = command(GROUP_STATUS, 0);
+    assert(queued.queued == before.queued + 2 && queued.sent == before.sent && queued.dropped == drops);
+    lab_group_drain(instance, now);
+    assert(lab_group_dropped() == drops + 1 && lab_group_sent() == before.sent + 1);
+}
+
 void mlr_matter_send(otInstance *instance, const uint8_t host[16], const uint8_t *data,
                      unsigned len, bool allowed)
 {

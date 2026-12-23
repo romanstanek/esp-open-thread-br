@@ -31,7 +31,8 @@ def check(log, mode):
     if mode in ("healthy-probe", "asymmetric-probe"):
         require(lines[-1:] == ["PASS  live primary retained during probe control"], "Control failed")
         return None
-    require(lines[-2:] == ["PASS  restored router stays secondary and sleepy delivery uses the survivor",
+    require(lines[-3:] == ["PASS  regrant after restoration drops the old queued packet and delivers the fresh packet once",
+                           "PASS  restored router stays secondary and sleepy delivery uses the survivor",
                            "PASS  sleepy proxy recovers after abrupt primary power cut"], "Recovery failed")
     primary = time("standby primary")
     registered = time("original registration observed")

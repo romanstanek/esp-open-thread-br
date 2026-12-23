@@ -386,6 +386,17 @@ Reboot time ends when the returning gateway regains router status.
 | New grant needed at takeover | 1/100 | 0/100 |
 | Additional grant needed after reboot | 63/100 | 62/100 |
 
+A separate [queue regression](../tests/mlr_recovery.py) covers five
+power-cut scenarios and two live-router controls with 100 seeds each,
+both radio-only and with TREL. After the original router returns as
+secondary, the survivor queues a datagram, revokes the grant and grants
+the same tuple again before draining the queue. A new datagram uses
+a distinct payload. In all 1,000 simulated power-cut runs the old packet
+was dropped and the sleepy subscriber received the new packet once.
+The awake nonmember received neither packet during the 20-second
+observation. The grant change is deliberate and does not extend the
+five-minute permission.
+
 ## Manual reset and isolation
 
 The grant is held in RAM only and is never saved. It is tied to the current

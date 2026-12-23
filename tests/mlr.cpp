@@ -19,6 +19,7 @@ void mlr_withdraw(otInstance *);
 void mlr_restart(otInstance *);
 void mlr_auto_start(const uint8_t host[16]);
 void mlr_auto_arm(const uint8_t host[16]);
+void mlr_regrant_queued(otInstance *, const uint8_t host[16], unsigned fresh_id);
 unsigned mlr_queue_before_deadline(const uint8_t host[16]);
 bool mlr_expired(unsigned drops);
 void mlr_standby(otInstance *, const uint8_t host[16]);
@@ -521,6 +522,17 @@ int main(int argc, char **argv)
         }
         VerifyOrQuit(received && sleepyRx.received == 6 && routerRx.received == 1);
         printf("restored delivery by %u ms\n", received);
+        // A stale queue entry must not acquire the replacement permission.
+        // The receiver checks the payload ID as well as the delivery count.
+        sleepyRx.id = 12;
+        mlr_regrant_queued(instance, host.mFields.m8, sleepyRx.id);
+        for (unsigned i = 0; i < 200; ++i) {
+            advance(100);
+            stable();
+            VerifyOrQuit(mlr_joined() && routerRx.received == 1);
+        }
+        VerifyOrQuit(sleepyRx.received == 7);
+        puts("PASS  regrant after restoration drops the old queued packet and delivers the fresh packet once");
         puts("PASS  restored router stays secondary and sleepy delivery uses the survivor");
         SuccessOrQuit(otUdpClose(&peer.GetInstance(), &routerRx.socket));
         SuccessOrQuit(otUdpClose(&sleepy.GetInstance(), &sleepyRx.socket));
