@@ -204,6 +204,39 @@ def verify_uart_adapter(build, database, board):
         raise SystemExit("Expected stock UART Spinel adapter exactly once")
 
 
+def verify_split_browse(build, database, *, p4=False):
+    generated = build.resolve() / "split_dnssd.cpp"
+    sources = list(compilation_sources(database, {generated.name, "dnssd_server.cpp"}))
+    if (len(sources) != 1 or sources[0].is_symlink() or sources[0].resolve() != generated
+            or generated.is_symlink() or not generated.is_file()):
+        raise SystemExit("Expected only this build's split DNS-SD responder exactly once")
+
+    # Match the insertion points in boards/split_browse.cmake. An old copy
+    # of the stock responder under the generated filename must fail too.
+    code = generated.read_text()
+    hooks = ('#include "net/dnssd_server.hpp"\n#include <openthread/mdns.h>',
+             'RegisterLogModule("DnssdServer");\n#include "split_browse.h"',
+             '#include "split_begin.h"\n    switch (response.ResolveBySrp())',
+             '#include "split_finish.h"\n    response.SetResponseCode(aResponseCode);',
+             'if (canAnswer && !SplitOwns(query))',
+             'if (mQueryUnsubscribe.IsSet() && !SplitOwns(aQuery))')
+    headers = ["split_browse.h", "split_begin.h", "split_finish.h"]
+    includes = re.findall(r'^[ \t]*#[ \t]*include[ \t]*[<"](split_\w+\.h)[>"]', code, re.M)
+    if (includes != headers or
+            any(len(re.findall(r"^[ \t]*" + re.escape(hook) + r"$", code, re.M)) != 1 for hook in hooks)):
+        raise SystemExit("Missing or unexpected split DNS-SD responder hooks")
+    # Quoted includes search the generated source's directory before main/.
+    if any((generated.parent / name).exists() for name in headers):
+        raise SystemExit("Unexpected local split DNS-SD header in build directory")
+    if p4:
+        main = Path(__file__).resolve().parents[1] / "main"
+        staged = build.resolve().with_name(build.name + "-project") / "main"
+        for name in headers:
+            path = staged / name
+            if path.resolve() != path or not path.is_file() or path.read_bytes() != (main / name).read_bytes():
+                raise SystemExit(f"Missing or stale P4 split DNS-SD header {name}")
+
+
 def verify_usb_recovery(cache, names):
     mode = cache.get("LAB_USB_RECOVERY", "OFF").upper()
     if mode not in ("ON", "OFF"):
@@ -393,6 +426,7 @@ def verify(build, status_log=None):
             raise SystemExit("Missing DNS-SD discovery proxy")
         if flags.get("LWIP_NETIF_LOOPBACK") != "1":
             raise SystemExit("Native mDNS requires CONFIG_LWIP_NETIF_LOOPBACK")
+        verify_split_browse(build, commands, p4=p4)
         print("PASS  Native mDNS, SRP advertising proxy and DNS-SD discovery proxy linked")
     elif proxy or binding.intersection(names):
         raise SystemExit("Unexpected SRP advertising proxy")

@@ -146,6 +146,8 @@ grep -F 'PASS  BTMF remains off' build-host/btmf-worker.log
 tools/test-routing.sh
 tools/test-return-path.sh
 python3 tests/srp_trace.py
+python3 tests/split_thread.py
+python3 tests/split_wire.py
 tools/test-native-discovery.sh
 tools/test-srp.sh
 bash tools/test-bbr.sh

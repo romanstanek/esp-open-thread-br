@@ -1,0 +1,307 @@
+// Two independent SRP registries on one simulated Thread partition and LAN.
+#include <openthread/dns_client.h>
+#include <openthread/mdns.h>
+#include <openthread/dnssd_server.h>
+#include <openthread/srp_server.h>
+#include "platform/nexus_core.hpp"
+#include "platform/nexus_node.hpp"
+
+using namespace ot;
+using namespace ot::Nexus;
+
+static const char type[] = "_demo._udp";
+static const char fqdn[] = "_demo._udp.default.service.arpa.";
+static const char *labels[] = {"desk", "lamp"};
+static const char *hosts[] = {"left", "right"};
+static Ip6::Address addresses[2];
+static unsigned lanMask;
+
+static unsigned Index(const char *label)
+{
+    for (unsigned i = 0; i < 2; ++i)
+        if (!strcmp(label, labels[i])) return i;
+    VerifyOrQuit(false);
+    return 2;
+}
+
+struct Browse {
+    bool done = false;
+    unsigned mask = 0;
+    const char (*extras)[10] = nullptr;
+};
+
+static void Results(otError error, const otDnsBrowseResponse *response, void *context)
+{
+    Browse &b = *static_cast<Browse *>(context);
+    VerifyOrQuit(!b.done);
+    SuccessOrQuit(error);
+    for (unsigned i = 0; ; ++i) {
+        char label[64];
+        error = otDnsBrowseResponseGetServiceInstance(response, i, label, sizeof(label));
+        if (error == OT_ERROR_NOT_FOUND) break;
+        SuccessOrQuit(error);
+        unsigned bit = 0;
+        if (b.extras) {
+            for (unsigned j = 0; j < 8; ++j)
+                if (!strcmp(label, b.extras[j])) bit = 1u << (j + 2);
+        }
+        if (!bit) bit = 1u << Index(label);
+        VerifyOrQuit(!(b.mask & bit));
+        b.mask |= bit;
+    }
+    b.done = true;
+}
+
+struct Resolution {
+    unsigned expected;
+    bool done;
+};
+
+static void Resolved(otError error, const otDnsServiceResponse *response, void *context)
+{
+    Resolution &r = *static_cast<Resolution *>(context);
+    VerifyOrQuit(!r.done);
+    SuccessOrQuit(error);
+    otDnsServiceInfo info{};
+    uint8_t text[32];
+    char name[128];
+    info.mHostNameBuffer = name;
+    info.mHostNameBufferSize = sizeof(name);
+    info.mTxtData = text;
+    info.mTxtDataSize = sizeof(text);
+    SuccessOrQuit(otDnsServiceResponseGetServiceInfo(response, &info));
+    VerifyOrQuit(info.mTtl && info.mHostAddressTtl && info.mTxtDataTtl && !info.mTxtDataTruncated);
+    VerifyOrQuit(info.mPort == 12345 + r.expected && otIp6IsAddressEqual(&info.mHostAddress, &addresses[r.expected]));
+    VerifyOrQuit(!strcmp(name, r.expected ? "right.default.service.arpa." : "left.default.service.arpa."));
+    VerifyOrQuit(info.mTxtDataSize == 4 && !memcmp(text, "\003v=", 3) && text[3] == '1' + r.expected);
+    r.done = true;
+}
+
+int main()
+{
+    Core sim;
+    Node &reader = sim.CreateNode();
+    Node *routers[] = {&sim.CreateNode(), &sim.CreateNode()};
+    Node *publishers[] = {&sim.CreateNode(), &sim.CreateNode()};
+    Node &lan = sim.CreateNode();
+    reader.Form();
+    sim.AdvanceTime(15000);
+    VerifyOrQuit(reader.Get<Mle::Mle>().IsLeader());
+    for (auto *router : routers) router->Join(reader, Node::kAsFtd);
+    sim.AdvanceTime(200000);
+    for (auto *node : publishers) node->Join(reader, Node::kAsFed);
+    sim.AdvanceTime(30000);
+    otDnsQueryConfig configs[2]{};
+    auto *observer = &reader.GetInstance();
+    for (unsigned i = 0; i < 2; ++i) {
+        auto &node = *routers[i];
+        VerifyOrQuit(node.Get<Mle::Mle>().IsRouter());
+        node.Get<BorderRouter::InfraIf>().Init(1, true);
+        SuccessOrQuit(otMdnsSetEnabled(&node.GetInstance(), true, 1));
+        auto &server = node.Get<Srp::Server>();
+        SuccessOrQuit(server.SetAddressMode(Srp::Server::kAddressModeUnicast));
+        server.SetEnabled(true);
+        configs[i] = *otDnsClientGetDefaultConfig(observer);
+        configs[i].mServerSockAddr.mAddress = node.Get<Mle::Mle>().GetMeshLocalEid();
+        configs[i].mServerSockAddr.mPort = OPENTHREAD_CONFIG_DNSSD_SERVER_PORT;
+        configs[i].mServiceMode = OT_DNS_SERVICE_MODE_SRV_TXT;
+    }
+    sim.AdvanceTime(30000);
+    Srp::Client::Service services[2]{};
+    const uint8_t versions[] = {'1', '2'};
+    otDnsTxtEntry entries[2] = {{"v", versions, 1}, {"v", versions + 1, 1}};
+    for (unsigned i = 0; i < 2; ++i) {
+        auto &server = routers[i]->Get<Srp::Server>();
+        VerifyOrQuit(server.GetState() == Srp::Server::kStateRunning);
+        Ip6::SockAddr target;
+        target.SetAddress(routers[i]->Get<Mle::Mle>().GetMeshLocalEid());
+        target.SetPort(server.GetPort());
+        auto &client = publishers[i]->Get<Srp::Client>();
+        SuccessOrQuit(client.Start(target));
+        SuccessOrQuit(addresses[i].FromString(i ? "fd31:42:1::2" : "fd31:42:1::1"));
+        SuccessOrQuit(client.SetHostName(hosts[i]));
+        SuccessOrQuit(client.SetHostAddresses(&addresses[i], 1));
+        auto &s = services[i];
+        s.mName = type;
+        s.mInstanceName = labels[i];
+        s.mPort = 12345 + i;
+        s.mTxtEntries = &entries[i];
+        s.mNumTxtEntries = 1;
+        SuccessOrQuit(client.AddService(s));
+    }
+    sim.AdvanceTime(20000);
+    for (auto &s : services) VerifyOrQuit(s.GetState() == Srp::Client::kRegistered);
+    SuccessOrQuit(otMdnsSetEnabled(&lan.GetInstance(), true, 1));
+    otMdnsBrowser browser{type, nullptr, 1, [](otInstance *, const otMdnsBrowseResult *r) {
+        unsigned bit = 1u << Index(r->mServiceInstance);
+        if (r->mTtl) lanMask |= bit;
+        else lanMask &= ~bit;
+    }};
+    SuccessOrQuit(otMdnsStartBrowser(&lan.GetInstance(), &browser));
+    sim.AdvanceTime(5000);
+    VerifyOrQuit(lanMask == 3);
+    for (unsigned i = 0; i < 2; ++i) {
+        const auto &counters = *otDnssdGetCounters(&routers[i]->GetInstance());
+        const auto &other = *otDnssdGetCounters(&routers[1-i]->GetInstance());
+        auto before = counters;
+        auto untouched = other;
+        Browse b;
+        SuccessOrQuit(otDnsClientBrowse(observer, fqdn, Results, &b, &configs[i]));
+        sim.AdvanceTime(10000);
+        printf("server=%u thread=%u lan=%u\n", i, b.mask, lanMask);
+        VerifyOrQuit(b.done && counters.mResolvedBySrp == before.mResolvedBySrp + 1);
+        VerifyOrQuit(counters.mSuccessResponse == before.mSuccessResponse + 1);
+        VerifyOrQuit(other.mSuccessResponse == untouched.mSuccessResponse);
+#ifdef STOCK_DNSSD
+        VerifyOrQuit(b.mask == (1u << i));
+#else
+        VerifyOrQuit(lanMask == 3 && b.mask == 3);
+#endif
+        for (unsigned j = 0; j < 2; ++j) {
+            Resolution result{j, false};
+            unsigned successes = counters.mSuccessResponse;
+            SuccessOrQuit(otDnsClientResolveServiceAndHostAddress(observer, labels[j], fqdn,
+                                                                 Resolved, &result, &configs[i]));
+            sim.AdvanceTime(10000);
+            VerifyOrQuit(result.done && counters.mSuccessResponse > successes);
+            VerifyOrQuit(other.mSuccessResponse == untouched.mSuccessResponse);
+        }
+    }
+#ifdef STOCK_DNSSD
+    puts("PASS  pinned Thread browsers see only their local registration");
+#else
+    auto *server = &routers[0]->GetInstance();
+    auto checkQueue = [server](unsigned expected) {
+        unsigned count = 0;
+        for (auto *q = otDnssdGetNextQuery(server, nullptr); q; q = otDnssdGetNextQuery(server, q)) {
+            char name[OT_DNS_MAX_NAME_SIZE];
+            VerifyOrQuit(otDnssdGetQueryTypeAndName(q, &name) == OT_DNSSD_QUERY_TYPE_BROWSE);
+            VerifyOrQuit(!strcmp(name, fqdn));
+            ++count;
+        }
+        VerifyOrQuit(count == expected);
+    };
+    // Overlapping browsers on the same type must not steal a callback
+    // or miss the second cached result.
+    Browse overlap[4];
+    for (auto &b : overlap)
+        SuccessOrQuit(otDnsClientBrowse(observer, fqdn, Results, &b, &configs[0]));
+    bool busy = false;
+    auto reject = [](otError err, const otDnsBrowseResponse *, void *ctx) {
+        VerifyOrQuit(err == OT_ERROR_FAILED);
+        *static_cast<bool *>(ctx) = true;
+    };
+    auto *stats = otDnssdGetCounters(&routers[0]->GetInstance());
+    unsigned failures = stats->mServerFailureResponse;
+    SuccessOrQuit(otDnsClientBrowse(observer, fqdn, reject, &busy, &configs[0]));
+    sim.AdvanceTime(200);
+    checkQueue(4);
+    sim.AdvanceTime(1800);
+    checkQueue(0);
+    VerifyOrQuit(busy && stats->mServerFailureResponse == failures + 1);
+    for (auto &b : overlap) VerifyOrQuit(b.done && b.mask == 3);
+    // A custom handler installed after submission did not subscribe to
+    // this request and must never get a spurious unsubscribe.
+    Browse pending;
+    SuccessOrQuit(otDnsClientBrowse(observer, fqdn, Results, &pending, &configs[0]));
+    sim.AdvanceTime(100);
+    VerifyOrQuit(!pending.done);
+    auto unexpected = [](void *, const char *) { VerifyOrQuit(false); };
+    checkQueue(1);
+    otDnssdQuerySetCallbacks(server, unexpected, unexpected, nullptr);
+    sim.AdvanceTime(1000);
+    checkQueue(0);
+    VerifyOrQuit(pending.done && pending.mask == 3);
+    otDnssdQuerySetCallbacks(server, nullptr, nullptr, nullptr);
+    Browse down;
+    SuccessOrQuit(otDnsClientBrowse(observer, fqdn, Results, &down, &configs[0]));
+    sim.AdvanceTime(100);
+    VerifyOrQuit(!down.done);
+    checkQueue(1);
+    SuccessOrQuit(otPlatInfraIfStateChanged(server, 1, false));
+    sim.AdvanceTime(1000);
+    checkQueue(0);
+    VerifyOrQuit(otMdnsIsEnabled(server) && down.done && down.mask == 1);
+    SuccessOrQuit(otPlatInfraIfStateChanged(server, 1, true));
+    sim.AdvanceTime(2000);
+    // Tear down the LAN socket during a pending query. No remote record
+    // should escape after the session ends, even if it was cached.
+    Browse stopped;
+    SuccessOrQuit(otDnsClientBrowse(observer, fqdn, Results, &stopped, &configs[0]));
+    sim.AdvanceTime(100);
+    VerifyOrQuit(!stopped.done);
+    checkQueue(1);
+    SuccessOrQuit(otMdnsSetEnabled(&routers[0]->GetInstance(), false, 1));
+    // Restart before the pending query's original deadline.
+    SuccessOrQuit(otMdnsSetEnabled(&routers[0]->GetInstance(), true, 1));
+    sim.AdvanceTime(2000);
+    checkQueue(0);
+    VerifyOrQuit(stopped.done && stopped.mask == 1);
+    sim.AdvanceTime(5000);
+    Browse restarted;
+    SuccessOrQuit(otDnsClientBrowse(observer, fqdn, Results, &restarted, &configs[0]));
+    sim.AdvanceTime(2000);
+    VerifyOrQuit(restarted.done && restarted.mask == 3);
+    SuccessOrQuit(publishers[1]->Get<Srp::Client>().RemoveHostAndServices(true));
+    sim.AdvanceTime(15000);
+    VerifyOrQuit(lanMask == 1);
+    Browse after;
+    SuccessOrQuit(otDnsClientBrowse(observer, fqdn, Results, &after, &configs[0]));
+    sim.AdvanceTime(2000);
+    VerifyOrQuit(after.done && after.mask == 1);
+    // More distinct LAN answers than the bounded collector can hold
+    // must not look like a successful but incomplete browse.
+    SuccessOrQuit(otMdnsStopBrowser(&lan.GetInstance(), &browser));
+    otMdnsService extra{};
+    extra.mHostName = "overflow";
+    extra.mServiceType = type;
+    extra.mPort = 32123;
+    char names[9][10];
+    for (unsigned i = 0; i < 9; ++i) {
+        snprintf(names[i], sizeof(names[i]), "extra%u", i);
+        extra.mServiceInstance = names[i];
+        SuccessOrQuit(otMdnsRegisterService(&lan.GetInstance(), &extra, i, nullptr));
+    }
+    sim.AdvanceTime(5000);
+    busy = false;
+    SuccessOrQuit(otDnsClientBrowse(observer, fqdn, reject, &busy, &configs[0]));
+    sim.AdvanceTime(2000);
+    VerifyOrQuit(busy && stats->mServerFailureResponse == failures + 2);
+    checkQueue(0);
+    // Removing just the ninth name must admit all eight remote PTRs
+    // alongside the local desk, without duplicates or silent truncation.
+    extra.mServiceInstance = names[8];
+    SuccessOrQuit(otMdnsUnregisterService(&lan.GetInstance(), &extra));
+    sim.AdvanceTime(5000);
+    Browse full;
+    full.extras = names;
+    SuccessOrQuit(otDnsClientBrowse(observer, fqdn, Results, &full, &configs[0]));
+    sim.AdvanceTime(2000);
+    VerifyOrQuit(full.done && full.mask == (1u | (0xffu << 2)));
+    checkQueue(0);
+    for (unsigned i = 0; i < 8; ++i) {
+        extra.mServiceInstance = names[i];
+        SuccessOrQuit(otMdnsUnregisterService(&lan.GetInstance(), &extra));
+    }
+    sim.AdvanceTime(5000);
+    Browse recovered;
+    SuccessOrQuit(otDnsClientBrowse(observer, fqdn, Results, &recovered, &configs[0]));
+    sim.AdvanceTime(2000);
+    VerifyOrQuit(recovered.done && recovered.mask == 1);
+    // Withdraw the last local registration while DNS-SD is still
+    // collecting. Its earlier looped-back LAN advertisement must not
+    // resurrect the withdrawn service when the response is finalized.
+    Browse withdrawn;
+    SuccessOrQuit(otDnsClientBrowse(observer, fqdn, Results, &withdrawn, &configs[0]));
+    sim.AdvanceTime(100);
+    checkQueue(1);
+    VerifyOrQuit(!withdrawn.done && otSrpServerGetNextHost(server, nullptr));
+    routers[0]->Get<Srp::Server>().SetEnabled(false);
+    VerifyOrQuit(!otSrpServerGetNextHost(server, nullptr) && otMdnsIsEnabled(server));
+    checkQueue(1);
+    sim.AdvanceTime(2000);
+    checkQueue(0);
+    VerifyOrQuit(withdrawn.done && !withdrawn.mask);
+    puts("PASS  split registrations merge on both routers and withdrawals clear remote answers");
+#endif
+}

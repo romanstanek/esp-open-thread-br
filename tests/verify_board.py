@@ -41,6 +41,17 @@ CXX_SYMBOLS = (
 )
 GPIO_COUNT = {'"esp32c3"': "22", '"esp32s3"': "49"}
 UART_HP_NUM = {'"esp32c3"': "2", '"esp32s3"': "3"}
+SPLIT_SOURCE = """#include "net/dnssd_server.hpp"
+#include <openthread/mdns.h>
+RegisterLogModule("DnssdServer");
+#include "split_browse.h"
+    #include "split_begin.h"
+    switch (response.ResolveBySrp())
+    if (mQueryUnsubscribe.IsSet() && !SplitOwns(aQuery))
+        if (canAnswer && !SplitOwns(query))
+    #include "split_finish.h"
+    response.SetResponseCode(aResponseCode);
+"""
 
 
 def parse_profile(text):
@@ -193,7 +204,12 @@ class VerifyBoardTests(unittest.TestCase):
         adapter = build / ("mp10_radio_spinel.cpp" if board == "mp10" else "esp_openthread_radio_spinel.cpp")
         adapter.touch()
         if compile_commands is None:
-            compile_commands = json.dumps([{"file": str(adapter)}])
+            rows = [{"file": str(adapter)}]
+            if cache.get("LAB_SRP_MDNS") == "ON":
+                generated = build / "split_dnssd.cpp"
+                generated.write_text(SPLIT_SOURCE)
+                rows.append({"file": str(generated)})
+            compile_commands = json.dumps(rows)
         (build / "compile_commands.json").write_text(compile_commands)
 
         symbols = [*REQUIRED_FUNCS, *CXX_SYMBOLS, *(OTA_HOOKS if ota else ())]
@@ -639,6 +655,74 @@ class VerifyBoardTests(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 check(staged)
 
+    def test_split_responder_sources(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            build = Path(tmp).resolve()
+            generated = build / "split_dnssd.cpp"
+            generated.write_text(SPLIT_SOURCE)
+            split = {"file": generated.name, "directory": str(build)}
+            stock = {"file": "/sdk/dnssd_server.cpp"}
+
+            def check(rows):
+                verify_mod.verify_split_browse(build, json.dumps(rows))
+
+            check([split])
+            shadow = build / "split_finish.h"
+            shadow.touch()
+            with self.assertRaisesRegex(SystemExit, "local split DNS-SD header"):
+                check([split])
+            shadow.unlink()
+            for rows in ([], [stock], [stock, split], [split, split], [{"file": "/other/split_dnssd.cpp"}],
+                         [{"file": "/other.cpp", "command": "cc split_dnssd.cpp"}]):
+                with self.subTest(rows=rows), self.assertRaisesRegex(SystemExit, "split DNS-SD responder"):
+                    check(rows)
+            for line in SPLIT_SOURCE.splitlines(keepends=True):
+                generated.write_text(SPLIT_SOURCE.replace(line, ""))
+                with self.subTest(line=line), self.assertRaisesRegex(SystemExit, "responder hooks"):
+                    check([split])
+            generated.write_text(SPLIT_SOURCE + '#include "split_begin.h"\n')
+            with self.assertRaisesRegex(SystemExit, "responder hooks"):
+                check([split])
+            generated.unlink()
+            with self.assertRaises(SystemExit):
+                check([split])
+            other = build / "copy.cpp"
+            other.write_text(SPLIT_SOURCE)
+            generated.symlink_to(other)
+            with self.assertRaises(SystemExit):
+                check([split])
+
+    def test_p4_split_responder_headers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            build = Path(tmp).resolve() / "build-p4-mdns"
+            build.mkdir()
+            generated = build / "split_dnssd.cpp"
+            generated.write_text(SPLIT_SOURCE)
+            staged = build.with_name("build-p4-mdns-project") / "main"
+            staged.mkdir(parents=True)
+            headers = [ROOT / "main" / name for name in ("split_browse.h", "split_begin.h", "split_finish.h")]
+
+            def check():
+                verify_mod.verify_split_browse(build, json.dumps([{"file": str(generated)}]), p4=True)
+
+            for header in headers:
+                (staged / header.name).write_bytes(header.read_bytes())
+            check()
+            for header in headers:
+                path = staged / header.name
+                path.unlink()
+                with self.assertRaisesRegex(SystemExit, header.name):
+                    check()
+                path.write_bytes(b"stale")
+                with self.assertRaisesRegex(SystemExit, header.name):
+                    check()
+                path.unlink()
+                path.symlink_to(header)
+                with self.assertRaisesRegex(SystemExit, header.name):
+                    check()
+                path.unlink()
+                path.write_bytes(header.read_bytes())
+
     def test_srp_opt_in(self):
         symbols = ("lab_srp_start", "lab_srp_stop", "lab_srp_status", "infra_srp_on",
                    "otSrpServerSetEnabled", "otSrpServerIsAutoEnableMode", "otSrpServerGetNextHost", "otDnssdGetCounters")
@@ -663,6 +747,10 @@ class VerifyBoardTests(unittest.TestCase):
                          drop_flags=("LWIP_NETIF_LOOPBACK",))
         self.assertIn("Native mDNS", self.assert_pass(cache_overrides=mdns, extra_symbols=bound,
                                                      flag_overrides={"LWIP_NETIF_LOOPBACK": "1"}))
+        self.assert_fail("split DNS-SD responder", cache_overrides=mdns, extra_symbols=bound,
+                         flag_overrides={"LWIP_NETIF_LOOPBACK": "1"},
+                         compile_commands=json.dumps([{"file": "/sdk/esp_openthread_radio_spinel.cpp"},
+                                                      {"file": "/sdk/dnssd_server.cpp"}]))
         monitor = ("lab_mld_session", "lab_mld_post", "lab_mld_service", "bbr_capture",
                    "listener_exchange_post", "listener_exchange_take", "listener_snapshot_service",
                    "otBackboneRouterMulticastListenerGetNext", "otBackboneRouterGetState")

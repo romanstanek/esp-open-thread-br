@@ -7,7 +7,7 @@ cmake -S "$ot" -B "$build" -G Ninja -DOT_PLATFORM=nexus -DOT_THREAD_VERSION=1.4 
     -DOT_APP_CLI=OFF -DOT_APP_NCP=OFF -DOT_APP_RCP=OFF -DOT_NEXUS_BUILD_TESTS=OFF \
     -DOT_PROJECT_CONFIG="$ot/tests/nexus/openthread-core-nexus-config.h" \
     -DCMAKE_PROJECT_openthread_INCLUDE="$PWD/tests/return_path.cmake" -DOT_COMPILE_WARNING_AS_ERROR=OFF
-cmake --build "$build" --target openbr-return-path openbr-mlr openbr-srp-handoff
+cmake --build "$build" --target openbr-return-path openbr-mlr openbr-srp-handoff openbr-srp-stock openbr-srp-split
 "$build/openbr-return-path" > "$build/return.log"
 grep '^PASS  ' "$build/return.log"
 
@@ -82,3 +82,25 @@ awk '
 ' "$build"/power-cut/{1..100}.log
 
 python3 tests/srp_handoff.py "$build"
+
+# Compare the same devices and traffic with the SDK responder and with
+# the opt-in native mDNS responder used on the four candidate builds.
+for variant in stock split; do
+    directory="$build/$variant-browse"
+    mkdir -p "$directory"
+    if [[ "$variant" == stock ]]; then
+        marker='PASS  pinned Thread browsers see only their local registration'
+    else
+        marker='PASS  split registrations merge on both routers and withdrawals clear remote answers'
+    fi
+    for seed in {1..100}; do
+        log="$directory/$seed.log"
+        if ! OT_NEXUS_SEED="$seed" "$build/openbr-srp-$variant" >"$log" 2>&1 ||
+           ! grep -Fxq "$marker" "$log"; then
+            echo "Nexus $variant browse failure with OT_NEXUS_SEED=$seed" >&2
+            cat "$log" >&2
+            exit 1
+        fi
+    done
+    echo "$marker (100 seeds)"
+done

@@ -95,6 +95,8 @@ if(LAB_SRP)
 endif()
 
 if(LAB_SRP_MDNS)
+    include(boards/split_browse.cmake)
+    openbr_install_split_browse(${ot_lib})
     # Resolve link-local mDNS peers without putting revocable packets into
     # the stack's untagged ND queue. Only the mDNS profile needs this shim.
     idf_component_get_property(lwip_lib lwip COMPONENT_LIB)

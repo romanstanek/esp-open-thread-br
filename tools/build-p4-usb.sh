@@ -37,6 +37,9 @@ fi
 cp main/*.{c,cpp,h} main/CMakeLists.txt "$project/main/"
 cp experiments/p4-router/dependencies.esp32p4.lock "$project/"
 cp experiments/p4-router/idf_component.yml "$project/main/"
+if [[ $mdns == ON ]]; then
+    cp boards/split_browse.cmake "$project/boards/"
+fi
 if [[ $btmf == ON ]]; then
     cp boards/btmf.cmake boards/btmf_udp.cmake "$project/boards/"
 fi

@@ -500,6 +500,187 @@ dataset identity and the Ethernet interface. Starting or stopping discovery
 never reinitializes the automatic routing manager or signals link down.
 These commands do not enable application transit or group forwarding.
 
+## Browsing when registrations are split across routers
+
+Two independent SRP servers can each hold one instance of the same
+service type. With the pinned OpenThread responder, a Thread PTR query
+that matches any local registration finishes before consulting the
+Ethernet discovery proxy. The LAN sees both services. A Thread client
+can resolve either instance by name through either server but discovers
+only the local name in a browse.
+
+The experimental native mDNS profiles build a project-local copy of
+the [DNS-SD responder](../boards/split_browse.cmake) from the pinned
+SDK. The build checks the source digest and leaves the SDK intact.
+While the discovery proxy is running, a base service PTR query with
+a local match opens a native browser for 500 ms of cached and newly
+received Ethernet results. This adds latency even with one instance.
+The default, Thread-only SRP and OTA builds keep the original responder.
+
+- Each pending query owns a distinct callback. The existing OpenThread
+  query queue and timer retain and release its response message.
+- Instance labels are compared case-insensitively within the queried
+  service type. Live local registrations take precedence. A zero TTL
+  removes a collected label. On completion the responder checks the
+  infrastructure interface again and reads the current SRP records.
+  Remote answers use the discovery proxy's ten-second TTL cap.
+- Only one total PTR answer from a local registration can carry the
+  local SRV, TXT and address records in the additional section. For
+  multiple answers resolve each instance explicitly. Equal instance
+  names with conflicting metadata require independent investigation.
+- The lab supports four concurrent merged queries, each holding up to
+  eight distinct remote labels. A capacity failure returns DNS server
+  failure. The client should retry later. A shutdown before the deadline
+  discards pending LAN answers. A server shutdown can fail the query.
+- Subtypes, types of 48 bytes or longer after removing the domain,
+  direct resolution, custom query handlers and queries without a local
+  registration keep the pinned behavior. The original discovery proxy
+  can return just the first remote instance. Packet loss, late multicast
+  replies and still-valid cache entries can affect this bounded sample.
+
+### Reproduce the comparison
+
+Run `tools/test-return-path.sh` with the pinned SDK. The
+[split registration scenario](../tests/srp_split.cpp) runs the stock
+and adapted responders in separate Nexus processes with the same seeds.
+Logs are in `build-ot-return/{stock,split}-browse/<seed>.log`. The
+two Thread publishers explicitly select different unicast servers.
+Each registers a unique host, instance, port, TXT value and IPv6 address.
+An independent Thread leader browses via each server's mesh-local
+address on DNS port 53. A sixth node browses the simulated LAN.
+The result masks use bit 0 for `desk` and bit 1 for `lamp`.
+
+### Four-board split registration trial
+
+Use an isolated bench after the endurance run and attended installation
+of the [verified Backbone TMF images](../README.md#four-board-backbone-tmf-preflight).
+Keep the four boards on one `OpenBR-Lab` partition. Use MP10 and P4 as
+servers on the same Ethernet link as a Mac. Keep the S3 and Waveshare
+attached to Thread with lab routing idle. They publish and also issue
+the DNS queries. Add a fifth Thread node for an independent observer
+if available. Leave group forwarding off.
+
+Before starting either server, check `ot srp client state`,
+`ot srp client host`, `ot srp client service` and `ot srp client autostart`
+on both publishers. Require idle clients without a host name or services.
+Save the autostart settings, then run `ot srp client autostart disable`
+and `ot srp client stop`. Check for unexpected SRP servers in
+`ot netdata show`. Use fresh names if the examples below are occupied.
+Keep console logs and captures private.
+
+On **each server**, run `lab auto` and poll `lab status` for `routes ready`.
+Require the same Ethernet and Thread prefixes on both routers. Manual
+`lab publish` requires the sole leader and cannot support this pairing.
+Record each `ot ipaddr mleid`. Run `lab srp on` and poll `lab srp status`
+for `state=running owned=1`, `mode=unicast`, a nonzero port and zero
+hosts and services. Confirm both entries in `ot netdata show`. Keep mDNS
+off for the first check.
+
+Substitute each server's own mesh-local EID and SRP port below. On each
+publisher use `ot ipaddr -v` to select its preferred address on the
+shared Thread OMR /64. After each `start`, check `ot srp client server`
+before adding the corresponding records.
+
+| Publisher | Server | Host | Instance | Port | TXT |
+| --- | --- | --- | --- | ---: | --- |
+| S3 | MP10 | left | desk | 12345 | v=1 |
+| Waveshare | P4 | right | lamp | 12346 | v=2 |
+
+On the S3 run
+
+```text
+ot srp client start <mp10-mleid> <mp10-srp-port>
+ot srp client server
+ot srp client host name left
+ot srp client host address <s3-omr-address>
+ot srp client service add desk _demo._udp 12345 0 0 03763d31
+```
+
+On the Waveshare run
+
+```text
+ot srp client start <p4-mleid> <p4-srp-port>
+ot srp client server
+ot srp client host name right
+ot srp client host address <waveshare-omr-address>
+ot srp client service add lamp _demo._udp 12346 0 0 03763d32
+```
+
+Wait for `state:Registered` in `ot srp client service` on each publisher.
+Check `hosts=1 services=1` in each server's `lab srp status` and inspect
+`ot srp server service` to confirm the intended split. Stop if a
+partition, prefix, registration or selected server changes unexpectedly.
+
+From each publisher run the following browse once per server, substituting
+its mesh-local EID. Use DNS port 53. Wait for each query to finish and
+record both servers' `lab srp status` counter deltas. With mDNS off,
+expect only `desk` through MP10 and only `lamp` through P4.
+
+```text
+ot dns browse _demo._udp.default.service.arpa. <server-mleid> 53
+```
+
+Start a LAN browse with `dns-sd -i en0 -B _demo._udp local.` using the
+actual isolated interface. Capture IPv6 UDP 5353 there. On both servers
+run `lab srp mdns on` and wait for `listening=1` and `socket=1` in
+`lab srp status`. Require both names on the LAN and exactly one of each
+in every fresh Thread browse through either server. Resolve both through
+each server separately, since a multi-instance browse can omit details.
+
+```text
+ot dns servicehost desk _demo._udp.default.service.arpa. <server-mleid> 53
+ot dns servicehost lamp _demo._udp.default.service.arpa. <server-mleid> 53
+```
+
+Compare the host, port, TXT and OMR AAAA on both links using the
+[LAN resolution commands](discovery-trial.md) with the names above.
+Record response times, sources and TTLs. Save a separate classic Ethernet
+pcap for the interval when both services are live. Save the six successful
+queries per observer (one browse and two servicehost commands per server)
+as a plain text transcript. Include each command starting with `ot dns`
+and the complete response through `Done`. Omit prompts and unrelated
+console messages. Keep the original logs for timing and counter checks.
+For the example names and values above, substitute the measured addresses
+and run the offline checks from the repository root.
+
+```sh
+python3 tools/split_wire.py lan.pcap _demo._udp \
+  --router "$MP10_LINK_LOCAL" desk left 12345 v=1 "$S3_OMR" \
+  --router "$P4_LINK_LOCAL" lamp right 12346 v=2 "$WAVESHARE_OMR"
+for observer in s3 waveshare; do
+  python3 tools/split_thread.py "$observer.txt" "$MP10_MLEID" "$P4_MLEID" \
+    "$S3_OMR" "$WAVESHARE_OMR" || break
+done
+```
+
+The LAN check requires simultaneous unexpired multicast records from the
+assigned link-local sources. The Thread check requires exactly two labels
+in each browse, the expected SRV, TXT and AAAA values and positive TTLs.
+It assumes a PTR-only browse response. Verify server counter changes
+separately because the command alone cannot prove the reply source.
+For separate control transcripts, use the same Thread command with
+`--phase local` while mDNS is off or `--phase withdrawn` after removing
+`lamp` and waiting for expiry. Include one browse and one explicit
+servicehost query for each server's expected singleton. The local control
+expects `desk` on MP10 and `lamp` on P4, the withdrawal control expects
+`desk` on both. Neither snapshot measures the time to expiry.
+
+Run `lab srp mdns off` on both servers, wait for `open=0 socket=0`,
+then repeat the local-only check with both registrations intact. Restore
+mDNS on both and repeat the two-name check. On Waveshare run
+`ot srp client host remove 1` while P4 is reachable. Verify P4 has no
+live records and MP10 still has `desk`. Measure how long `lamp` remains
+visible on each link. After expiry require fresh browses through both
+servers and on the LAN to return only `desk`. A timeout cannot establish
+withdrawal.
+
+Remove the S3 host the same way. Verify both server counts reach zero,
+stop both clients, then run `lab srp off` on each server. Verify the
+sockets close and both SRP entries disappear from Network Data. Restore
+the saved client autostart settings, stop the Mac tools and run
+`lab stop` on the two gateways if they began idle. Use a separate
+autostart-enabled client trial for automatic server selection after loss.
+
 ## Service discovery across a router outage
 
 For an isolated automatic-routing trial with **two** working unicast

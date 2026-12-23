@@ -468,6 +468,16 @@ withdraws the required service without stopping automatic routes.
 The four isolated Backbone TMF builds passed artifact checks. The
 endurance images are unchanged. Physical discovery takeover remains open.
 
+[Split registration tests](docs/srp.md#browsing-when-registrations-are-split-across-routers)
+ran Nexus seeds 1–100 with each responder. Two Thread publishers
+registered different instances of one type on separate SRP servers.
+The LAN saw both. With stock OpenThread, a Thread browse through each
+router returned only its local instance, although both names resolved
+individually. The experimental responder returned both names through
+either router. Tests also covered concurrent requests, capacity limits,
+withdrawal and interface or mDNS shutdown. The merge adds 500 ms and
+accepts up to eight remote names per query. Hardware validation is open.
+
 Follow the [physical discovery trial](docs/discovery-trial.md) for
 registration, advertisement and withdrawal on an isolated Ethernet link. For the reverse test, publish a uniquely named UDP service on the
 LAN with an IPv6 address reachable from Thread. Use a Thread client to
@@ -699,24 +709,24 @@ checks the timeline, raw echoes and counters alongside health. Synthetic
 fixtures cover both the 48-hour and seven-day durations.
 
 The physical 48-hour run started at 17:19 PST on December 22. Across
-the first two hours all 960 wired and 480 mesh probes returned. P4
+the first 150 minutes all 1,200 wired and 600 mesh probes returned. P4
 counted all wired requests and MP10 counted all wired replies. No
-new denials or health issues appeared. Three replies took at least a
-second, including a final echo that produced no timeout notice.
+new denials or health issues appeared. Six wired replies took at least
+a second. Four were final echoes without a timeout notice.
 
 | Zero-based round | Wired peer | Payload bytes | Sequence | RTT (ms) | Timeout notice |
 | ---: | --- | ---: | ---: | ---: | --- |
 | 153 | Reference S3 | 8 | 0 | 1,024.124 | Yes |
 | 157 | Reference S3 | 8 | 1 | 1,034.992 | No |
 | 215 | Waveshare S3 | 1,232 | 0 | 1,092.228 | Yes |
+| 277 | Waveshare S3 | 1,232 | 1 | 1,350.819 | No |
+| 285 | Waveshare S3 | 1,232 | 1 | 1,326.239 | No |
+| 291 | Waveshare S3 | 1,232 | 1 | 1,384.996 | No |
 
 Each affected five-minute interval had 40 requests on P4 and 40 replies
 on MP10. The later mesh probes in those rounds took 33–46 ms. The logs
 show no routing change and do not locate the delay. This partial report
-cannot qualify the full run. At 140 minutes all 1,120 wired and 560
-mesh probes had returned. A fourth slow wired reply occurred in round
-277 on Waveshare S3, sequence 1 with 1,232 payload bytes. It took
-1,350.819 ms without a timeout notice. The installed images predate the new
+cannot qualify the full run. The installed images predate the new
 [MAC diagnostics](docs/health.md), so these intervals lack MAC evidence.
 
 Separately, replaying the original physical reset captures with
