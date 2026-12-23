@@ -28,7 +28,9 @@ case "${1-}" in
         fi
         node bench-test.mjs --commands
         node bench-test.mjs --renumber
+        node bench-test.mjs --lit-renumber
         node bench-test.mjs --groups
+        node bench-test.mjs --group-renumber
         touch .ready
         ;;
     group-nexus|transit|lost-close|always_on|sleepy|both)

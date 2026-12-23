@@ -25,6 +25,13 @@ the light. A separate replay enables long idle time (LIT) mode for one light.
 A fresh controller process performs each operation using temporary
 storage. No controller credentials are required for preparation.
 
+Preparation also moves both virtual lights to a new /64 in three
+separate trials. The first replays the original six commands and four
+retained controls using their IPC payloads and synthetic Ethernet
+paths. The second checks a registered long-idle light through two
+Check-Ins. The third verifies multicast On/Off with the original group
+after the move. These trials use separate temporary fabrics.
+
 Every controller result includes a `transport` field. The direct controller
 reports `node-udp6`. Virtual lights report `ipc`, including when the harness
 forwards their datagrams through simulated routers. Keep the two sets of

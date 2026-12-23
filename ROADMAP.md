@@ -1798,6 +1798,34 @@ evidence from the survivor and an independent Ethernet tap.
 | MP10 | `efe24c73b8bc0a6f` | 1,118,544 |
 | P4 | `16a659501a453a04` | 1,311,136 |
 
+### Retained Matter control across a prefix change
+
+The [controller migration](docs/matter-controller.md#move-both-commissioned-lights-to-a-new-thread-prefix)
+checks both commissioned identities on a private copy before replacing
+the active store. In separate Matter.js trials on December 23, both
+virtual lights responded to fresh controller processes on a new /64,
+a long-idle light completed two Check-Ins with its existing registration,
+and both group members accepted multicast On/Off without re-enrollment.
+Replay matched the original six commands and four subsequent controls
+using the actual IPC datagrams with synthetic Ethernet paths. Interrupting
+each of the eleven promotion renames left the workspace blocked and the
+original files recoverable in the test fixture.
+
+This evidence covers controller behavior. The hardware trial still needs
+two physical lights, observed state changes, an independent capture
+and verified routes through the surviving border router.
+
+### Four-board latency through sample 106
+
+In 8 h 50 min the collector received 4,240 of 4,240 wired replies and
+2,119 of 2,120 mesh replies. The [payload order breakdown](docs/health.md#mixed-traffic-replay)
+shows eight slow wired rounds among the 530 with the small payload on S3
+and the large payload on Waveshare. None of the 530 rounds in the reverse
+order had a wired RTT of one second or more. Neither the single slow mesh
+reply nor the round 981 timeout occurred in a slow wired round. The
+alternating schedule confounds device, timing and packet size. This
+observation does not explain the loss or qualify the run.
+
 ## Evidence for every milestone
 
 - Run [host tests](tools/test.sh) and [firmware verification](tools/verify.py)
