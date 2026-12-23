@@ -1680,6 +1680,42 @@ static void router_link_tests(void)
     puts("PASS  unusable router links, alternate neighbor, loss debounce and stable recovery");
 }
 
+static void missed_thread_tests(void)
+{
+    role = OT_DEVICE_ROLE_ROUTER;
+    neighbor = true;
+    assert(infra_start(start) == OT_ERROR_NONE);
+    step(53000);
+    step(56000);
+    for (int i = 0; i < 2; i++) {
+        int64_t at = 56500 + i * 4000;
+        assert(partition.qualified_router && lab_auto_ready() && weight == 66);
+        unsigned session = lab_generation(), failures = atomic_load(&apply_failures);
+        unsigned inbound = atomic_load(&received);
+        receive(NULL);
+        receive(NULL);
+        if (i) lose_instance_in = 1;
+        else fail_lock_in = 1;
+        assert(step(at) == 500);
+        assert(!lose_instance_in && !fail_lock_in && armed && enabled);
+        assert(session != lab_generation() && !lab_auto_ready() && lab_route(thread_prefix) == OTHER);
+        assert(atomic_load(&apply_failures) == failures + 1);
+        assert(state == OT_BORDER_ROUTING_STATE_RUNNING && rx->count == 1);
+        // Recovery may consume the next queued ND immediately, but it
+        // cannot use stale traffic or retain the old qualification.
+        step(at + 1);
+        assert(!rx->count && atomic_load(&received) == inbound);
+        assert(state == OT_BORDER_ROUTING_STATE_DISABLED && !installed.valid);
+        assert(!partition.qualified_router && weight == 65);
+        step(at + 3000);
+        assert(!lab_auto_ready() && !partition.stable);
+        step(at + 3001);
+        assert(lab_auto_ready() && lab_route(thread_prefix) == THREAD && weight == 66);
+    }
+    infra_stop();
+    puts("PASS  automatic worker fences stale routes and requalifies after missing lock or instance");
+}
+
 // Advance the worker's deterministic clock over seven days, straddling
 // UINT32_MAX milliseconds. No wall-clock waits, devices or radio traffic.
 static void recovery_cycles(void)
@@ -2131,6 +2167,7 @@ int main(void)
     manual_tests();
     auto_tests();
     router_link_tests();
+    missed_thread_tests();
     recovery_cycles();
     withdrawal_tests();
     dataset_tx_tests();

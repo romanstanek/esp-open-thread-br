@@ -945,6 +945,7 @@ static void worker_step(struct pending_nd item, unsigned *poll_ms)
     // A successful empty update proves lwIP can take callbacks again.
     enum { APPLY_OK, APPLY_RETRY, APPLY_SUSPENDED };
     static unsigned apply_state;
+    static bool missed_thread_sample;
     if (!atomic_load(&configured)) {
         // Reconcile the latest intent on lwIP, including after link recovery
         // or a failed callback. No queued operation carries a stale address.
@@ -992,8 +993,19 @@ static void worker_step(struct pending_nd item, unsigned *poll_ms)
     struct routes routes = { .session = lab_generation() };
     struct snapshot next = { .link_epoch = lab_link_epoch(), .session = routes.session };
     bool inspected = tcpip_callback_wait(inspect, &next) == ERR_OK;
-    esp_openthread_lock_acquire(portMAX_DELAY);
-    otInstance *ot = esp_openthread_get_instance();
+    bool acquired = esp_openthread_lock_acquire(portMAX_DELAY);
+    otInstance *ot = acquired ? esp_openthread_get_instance() : NULL;
+    if (!ot) {
+        // No safe manager access. Fence the sampled routes and queued ND
+        // now, then withdraw and qualify anew on the next locked sample.
+        lab_invalidate_if_current(routes.session);
+        atomic_fetch_add(&apply_failures, 1);
+        missed_thread_sample = true;
+        *poll_ms = 500;
+        if (acquired) esp_openthread_lock_release();
+        free(msg);
+        return;
+    }
     if (routes.session != lab_generation()) {
         // A down edge detected by inspect invalidated this very sample.
         // Process it immediately even if no queue wakeup was posted.
@@ -1024,7 +1036,8 @@ static void worker_step(struct pending_nd item, unsigned *poll_ms)
     }
     routes.hold_token = lab_hold_token();
     bool candidate = armed && lab_enabled() && eligible(ot);
-    if (!candidate) partition = (struct lab_partition){0};
+    if (!candidate || missed_thread_sample) partition = (struct lab_partition){0};
+    missed_thread_sample = false;
     bool waiting = partition.election_until_ms != 0;
     int64_t now_ms = esp_timer_get_time() / 1000;
     bool ready = candidate && lab_partition_ready(&partition, otThreadGetPartitionId(ot),
