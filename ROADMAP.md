@@ -1888,6 +1888,53 @@ reply nor the round 981 timeout occurred in a slow wired round. The
 alternating schedule confounds device, timing and packet size. This
 observation does not explain the loss or qualify the run.
 
+### Prefix replacement and recovery on December 23
+
+In a host replay, four queued echo requests for a previous OMR filled
+the election queue. All four requests for its replacement were refused.
+With firmware through `1e6be62`, all four transit profiles cancelled the
+old batch and delivered all four new requests with one hop decrement.
+Changing either /64 and then changing it back did not revive a batch.
+All five worker profiles preserved the election window during tentative
+Ethernet address replacement and cancelled it on a duplicate. The
+reproduction on the previous implementation ended the hold too early.
+
+Missing OpenThread access forced fresh automatic partition qualification.
+The manual worker retained a pending duplicate result across missed
+samples and discarded it on a session change. Ordinary echo can continue
+until manual withdrawal completes. The OTA boot check rejected conflicting
+commissioning reads. A persistent read failure can still look like absence.
+
+The [native discovery simulation](docs/srp.md#native-mdns-simulation)
+passed 500 repeated pending-update runs. The client retried without a
+manual restart. Fresh answers contained the new port and TXT for the
+original instance. The injected transition did not change the real
+prefix. The virtual Matter transit suite also passed group control,
+renumbering, subscriptions, sleepy-device recovery and controller lookup.
+
+The following local incremental builds passed verification. ELF hashes,
+application sizes and binary hashes matched the files. The P4 rows use
+refreshed project copies checked against the checkout. An initial direct
+CMake rebuild had reused stale P4 sources. The OTA qualification runner now
+checks both the copied inputs and the build's project path. The four-board
+rotation replay used local ELF identities with synthetic peer records.
+
+| Build directory | Application bytes | ELF SHA-256 |
+| --- | ---: | --- |
+| `build-btmf-mp10` | 1119040 | `821221a1088d72cb00b28225e0379e060b0b605e00408a440fbf7e1db186ff6e` |
+| `build-btmf-s3` | 1113776 | `31df5d9613f67d2ff1f61f6e80024cd27a8ab25585b3e60ba09b2eee7d2173b3` |
+| `build-btmf-waveshare` | 1113792 | `5ef6b80cc33b55b87a36c149a3b517a50be13c1f2b90c064e742ef8b114dea96` |
+| `build-ota-mp10` | 1001712 | `fffacb3e17f2f7635408aea83808a9b6eea076c805ae391898659646cc229793` |
+| `build-ota-s3` | 996304 | `dc1fe1542041e9e95190d129e876179fc2451eec710856af73486d88073bad7d` |
+| `build-ota-waveshare` | 996320 | `83c687540681bc1026615fe59aa0b29c1d45f3c3941cd9d012d53778a6568c30` |
+| `build-p4-btmf` | 1311680 | `5882cf168ed9346cefadd9dd64c5a7ac518294e4aeab2a0b8ab28e2709f35372` |
+| `build-p4-ota-recovery` | 1173952 | `ab0bb3e00a893b822b21c4cf2f6ffefddce593644827ddad0900a853cc4a27c8` |
+| `build-p4-ota` | 1170384 | `1bac53d7f8abdc3d5a62d7cf4ee8f8813398a87a097934ac3daac8b2f77bf753` |
+
+No candidate was flashed. At 9 h 20 min the physical run on `5c76c9d`
+had 4,480 of 4,480 wired replies and 2,239 of 2,240 mesh replies.
+The MP10-to-P4 timeout in round 981 rules out a zero-loss pass.
+
 ## Evidence for every milestone
 
 - Run [host tests](tools/test.sh) and [firmware verification](tools/verify.py)
