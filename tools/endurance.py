@@ -16,6 +16,9 @@ TASKS = {
 QUEUES = "ip6_mb 6lo_tx_mb 6lo_rx_mb mpl_mb mle_mb coap_mb coap_sec_mb app_coap_mb".split()
 IP = "ip_tx_ok ip_tx_err ip_rx_ok ip_rx_err".split()
 MLE = "mle_attach mle_part_chg mle_parent_chg mle_detached mle_child mle_router mle_leader".split()
+# The pinned MLE implementation counts actual role entries and partition
+# changes. An attach attempt by itself does not establish a transition.
+TOPOLOGY = {"mle_part_chg", "mle_detached", "mle_child", "mle_router", "mle_leader"}
 MAC = ("mac_tx mac_rx mac_ack_req mac_acked mac_direct_exp mac_indirect_exp mac_cca "
        "mac_abort mac_busy mac_dup mac_fcs").split()
 RCP = "rcp_timeout rcp_reset rcp_restore spinel_parse".split()
@@ -186,7 +189,8 @@ def mac_delta(previous, current, max_gap):
 
 
 def summarize(lines, min_span, max_gap, max_heap_drop=None, expected_elf=None, require_ip_progress=False,
-              max_largest_drop=None, *, mac_intervals=None, rcp_intervals=None, ip_intervals=None):
+              max_largest_drop=None, *, mac_intervals=None, rcp_intervals=None, ip_intervals=None,
+              require_stable_topology=False):
     active_intervals = 0
     rcp_samples = rcp_observed = 0
     issues, roles, inactive = Counter(), Counter(), Counter()
@@ -330,6 +334,8 @@ def summarize(lines, min_span, max_gap, max_heap_drop=None, expected_elf=None, r
                 deltas[key] += change
             if key in ("ip_tx_err", "ip_rx_err") and change > 0:
                 flag("ip_errors_increased")
+            if require_stable_topology and key in TOPOLOGY and change > 0:
+                flag(key + "_increased")
         for key in ("free", "min_free", "largest"):
             minima["heap_" + key] = min(minima.get("heap_" + key, heap[key]), heap[key])
         if heap["largest"] < 16384:
@@ -383,6 +389,7 @@ def summarize(lines, min_span, max_gap, max_heap_drop=None, expected_elf=None, r
     if count < 2 or longest_run < min_span:
         flag("insufficient_span")
     return dict(sample_uptime_checked=tagged, expected_elf=expected_elf, require_ip_progress=require_ip_progress,
+                require_stable_topology=require_stable_topology,
                 bidirectional_intervals=active_intervals, samples=count, task_profile=profile,
                 rcp_samples=rcp_samples, rcp_intervals_observed=rcp_observed,
                 required_span_s=min_span, allowed_gap_s=max_gap, largest_gap_s=largest_gap,

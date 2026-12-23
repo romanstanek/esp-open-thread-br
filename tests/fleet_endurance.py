@@ -45,6 +45,18 @@ with tempfile.TemporaryDirectory() as tmp:
     assert not result["rcp_coverage_complete"] and not any(result["rcp_intervals_observed"].values())
     run(2, "--btmf")  # Missing BTMF artifacts cannot fall back to baseline.
     baseline = {board: path.read_text() for board, path in logs.items()}
+    # Legacy hardware can expose a transient topology change even when
+    # traffic progressed and every polled role remained a router.
+    left, right = baseline["mp10"].split("sample_s=86400")
+    logs["mp10"].write_text(left + "sample_s=86400" + right.replace("mle_router=1", "mle_router=2")
+                           .replace("mle_detached=0", "mle_detached=1").replace("mle_part_chg=0", "mle_part_chg=2"))
+    churn = run(1)
+    assert churn["boards_with_issues"] == ["mp10"]
+    board = churn["boards"]["mp10"]
+    assert board["require_stable_topology"] and board["bidirectional_intervals"] == 192
+    assert board["first_issue_sample"] == {"mle_part_chg_increased": 98, "mle_detached_increased": 98,
+                                           "mle_router_increased": 98}
+    assert not run(1, "--allow-idle")["boards_with_issues"]
     block = " mac_counters=unavailable rcp_timeout=0 rcp_reset=0 rcp_restore=0 spinel_parse=0"
     for board, path in logs.items():
         path.write_text(baseline[board].replace(" sample_s=", block + " sample_s="))

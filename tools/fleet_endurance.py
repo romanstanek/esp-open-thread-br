@@ -2,10 +2,11 @@
 """Replay four independent health logs against trusted local firmware ELFs.
 
 Each board needs a continuous 48-hour run with at most 900 seconds between
-samples and bidirectional IP progress in every interval. Weaker settings
+samples, bidirectional IP progress in every interval, and no Thread role
+or partition changes during the steady workload. Weaker settings
 produce diagnostics only. Uptime clocks do not establish simultaneous
 coverage or independent end-to-end delivery. No device access.
-Legacy captures retain their original checks with zero Spinel coverage.
+Legacy captures support the topology checks with zero Spinel coverage.
 When present, any Spinel error or recovery increase fails the run.
 """
 import argparse
@@ -56,7 +57,8 @@ def fleet(logs, root, min_span=SPAN, max_gap=GAP, require_ip_progress=True, *, m
             with log.open(encoding="utf-8", errors="replace") as lines:
                 report = endurance.summarize(lines, min_span, max_gap, expected_elf=digest,
                                              require_ip_progress=require_ip_progress, mac_intervals=intervals,
-                                             rcp_intervals=radio, ip_intervals=ip)
+                                             rcp_intervals=radio, ip_intervals=ip,
+                                             require_stable_topology=require_ip_progress)
             if report["task_profile"] != profile or not report["sample_uptime_checked"]:
                 raise ValueError("wrong board task profile or missing sample uptime")
             if mac_intervals is not None:

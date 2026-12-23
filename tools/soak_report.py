@@ -245,7 +245,8 @@ def transition(soak, followup, root, *, btmf=False, progress=False):
         # The idle gap itself has no scheduled traffic.
         with (soak / (board + ".log")).open() as left, (followup / (board + ".log")).open() as right:
             combined = endurance.summarize(chain(left, right), 1, MODES["soak"][1] + 30,
-                                           expected_elf=before["boards"][board]["expected_elf"])
+                                           expected_elf=before["boards"][board]["expected_elf"],
+                                           require_stable_topology=True)
         require(not combined["issues"], f"{board}: discontinuous health at handoff")
     return dict(passed=not progress, diagnostic_only=progress, build_profile=first["build_profile"], unobserved_gap_s=gap,
                 mesh_sequences_continuous=mesh_sequences_continuous(before, after),

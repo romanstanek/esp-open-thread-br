@@ -418,6 +418,20 @@ with tempfile.TemporaryDirectory() as tmp:
     else:
         raise AssertionError("Spinel recovery between runs accepted")
     path.write_text(path.read_text().replace("rcp_restore=1", "rcp_restore=0"))
+    # Same role, locator and partition at both endpoints. The installed
+    # legacy counter format still reveals a detach and return in the gap.
+    peer = follow / "mp10.log"
+    unchanged = peer.read_text()
+    peer.write_text(unchanged.replace("mle_detached=0", "mle_detached=1")
+                    .replace("mle_router=1", "mle_router=2").replace("mle_part_chg=0", "mle_part_chg=2"))
+    try:
+        transition(soak, follow, soak)
+    except ValueError as exc:
+        assert "mp10: discontinuous health at handoff" in str(exc), exc
+    else:
+        raise AssertionError("transient topology change accepted between runs")
+    peer.write_text(unchanged)
+    print("PASS  paired replay detects a transient detach and return between stable stages")
     # Exercise the boundary independently of the expensive packet replays.
     first, second = result["soak"], result["endurance"]
     end = datetime.fromisoformat(first["end"])

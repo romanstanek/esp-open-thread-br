@@ -135,6 +135,25 @@ for hours in (48, 168):
     assert idle["issues"] == {"ip_tx_ok_no_progress": span // 900, "ip_rx_ok_no_progress": span // 900}
 print("PASS  firmware snapshots, CLI privacy, 48-hour and seven-day cadence")
 
+# Both status polls can show the same topology after a brief detachment.
+# Nonzero startup counts, attach attempts and exhausted retry budgets alone
+# must not be confused with new role entries in the steady-workload check.
+for key in ("mle_part_chg", "mle_detached", "mle_child", "mle_router", "mle_leader",
+            "mle_attach", "mac_direct_exp", "mac_indirect_exp"):
+    change = re.sub(key + r"=([0-9]+)", lambda m: f"{key}={int(m[1]) + 1}", middle + last)
+    assert change != middle + last
+    text = first + change
+    assert not scan(text)["issues"]
+    steady = summarize(text.splitlines(), 1200, 900, require_stable_topology=True)
+    if key in ("mle_attach", "mac_direct_exp", "mac_indirect_exp"):
+        assert not steady["issues"]
+        if key.startswith("mac_"):
+            assert steady["segments"][0]["mac_delta"][key] == 1
+    else:
+        assert steady["issues"] == {key + "_increased": 1}
+        assert steady["first_issue_sample"] == {key + "_increased": 2}
+print("PASS  steady topology check separates role and partition changes from retry diagnostics")
+
 gap = scan(first + last)
 assert gap["longest_run_s"] == 0 and gap["largest_gap_s"] == 1200
 assert gap["issues"] == {"sampling_gap": 1, "insufficient_span": 1}
