@@ -1988,6 +1988,57 @@ used the four local Backbone TMF identities. No board was reflashed.
 | `build-p4-ota-recovery` | 1174416 | `7b7c1056054a8077b8bec39320009517781ea22805a5b6c8732be58f42013f23` |
 | `build-p4-ota` | 1170832 | `d9735b332eca614b87cc2d44a8a404b8a2ec3e414ddd1c35a9439902a16fe8b5` |
 
+### Clean four-board candidate and route observations on December 23
+
+The clean Backbone TMF checkout at `c297d03` passed the host suite, all
+four builds and a second check of the artifacts and logs against
+`build-fleet-qualification/report.json`. It used ESP-IDF `9675f1c`,
+OpenThread `66adc00` and lwIP `1fca0d2`. Each ELF passed
+`verify.py --require-follow` and contained the echo observer, health
+counters, link fence and manual conflict handler. The full host suite
+also passed at `7e78dae` with the updated evidence checks and paired
+route observer. Firmware sources were unchanged between those commits.
+
+| Board | Application bytes | ELF SHA-256 |
+| --- | ---: | --- |
+| s3 | 1114176 | `36f4d66ce587f4c84af484d75d497a6521da3fceb0df5bde105fa38a6210386c` |
+| waveshare | 1114208 | `4f000f7dd976b860da42b67f274e644150488242c2e9fe95bc4175360a9f7fe3` |
+| mp10 | 1119440 | `c443d5c615670af16b4475d7f8bba8f42af015ee8c6a3e5a418e168c8ce0f627` |
+| p4 | 1312208 | `f0e7cef1142bd83095434e454dcf2c45057a4ddb8eb3f4fdd427f82e6da8774f` |
+
+[Factory comparison](tools/factory_transition.py) matched all four saved
+installation identities and partition tables. The generated bootloaders
+differed only in timestamps and trailers. On-device bootloaders remain
+unverified. The four saved 2 MiB backups passed their hash checks but
+predate the installed `5c76c9d` applications. Obtain a fresh full-slot
+readback for each board before replacing those applications. Synthetic
+backups passed with the expected images and failed when the MP10 and
+Waveshare images were exchanged.
+
+Both peer rotations passed immediate and staged handoff replay using
+these ELFs and synthetic attachments. The Matter bench passed 40 tests.
+In six Nexus trials both simulated lights received encrypted On before
+primary loss and Off after takeover. Physical commissioning and control
+still require a controller and real Thread devices.
+
+On the live bench, 121 paired route observations over 120.014 seconds
+returned 242 cached host routes through one gateway. No samples were
+skipped. The observer added no pings. This measured steady routing to
+two Thread peers during the soak. The observer saw no gateway change.
+
+The last complete five-minute interval ended at 9 h 40 min with 4,640
+of 4,640 wired and 2,319 of 2,320 mesh replies. After round 1164, the
+collector stopped at the next gateway check before sending the first
+wired probe of round 1165. The original lookup was not saved. Both
+routes subsequently resolved through MP10. The cause remains unknown.
+The incomplete capture cannot qualify for endurance.
+
+A fresh one-minute diagnostic returned all eight wired and four mesh
+replies with no health flags. At 03:04 PST on December 23 a separate
+48-hour attempt began on the same four `5c76c9d` boards. The collector
+now saves failed gateway lookups privately. The seven-day workload
+requires a successful replay of the new 48-hour attempt.
+
 ## Evidence for every milestone
 
 - Run [host tests](tools/test.sh) and [firmware verification](tools/verify.py)
