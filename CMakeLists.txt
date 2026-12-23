@@ -90,6 +90,20 @@ if(LAB_SRP)
 endif()
 
 if(LAB_SRP_MDNS)
+    # Resolve link-local mDNS peers without putting revocable packets into
+    # the stack's untagged ND queue. Only the mDNS profile needs this shim.
+    idf_component_get_property(lwip_lib lwip COMPONENT_LIB)
+    get_target_property(lwip_sources ${lwip_lib} SOURCES)
+    set(nd_sources "${lwip_sources}")
+    list(FILTER nd_sources INCLUDE REGEX "(^|/)core/ipv6/nd6[.]c$")
+    list(LENGTH nd_sources nd_count)
+    if(NOT nd_count EQUAL 1)
+        message(FATAL_ERROR "Expected one pinned lwIP ND6 implementation")
+    endif()
+    list(REMOVE_ITEM lwip_sources "${nd_sources}")
+    set_property(TARGET ${lwip_lib} PROPERTY SOURCES "${lwip_sources}")
+    target_sources(${lwip_lib} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/main/mdns_nd6.c")
+    target_include_directories(${lwip_lib} PRIVATE "$ENV{IDF_PATH}/components/lwip/lwip/src/core/ipv6")
     target_compile_definitions(${ot_lib} PUBLIC
         OPENTHREAD_CONFIG_MULTICAST_DNS_ENABLE=1
         OPENTHREAD_CONFIG_MULTICAST_DNS_PUBLIC_API_ENABLE=1

@@ -309,6 +309,16 @@ profile compiles it.
   with the drain still faces the session check at delivery. The host
   test also queues publications on either side of the restart and
   checks that only the new datagram leaves the simulated interface.
+- Ethernet unicast replies stay in the same eight transmit slots while
+  the browser's link-layer address is unknown. The mDNS build compiles
+  the pinned lwIP ND6 source through [a small adapter](../main/mdns_nd6.c)
+  to start neighbor solicitation without handing the datagram to ND6.
+  Otherwise a late advertisement can release a reply after socket close.
+  The TCP/IP thread retries resolution on request from the 100 ms poll,
+  rechecks the session and epoch, and drops replies aged 2000 ms or more.
+  Closing the socket frees pending replies. Host tests inject a late
+  advertisement, fill the transmit slots and TCP/IP mailbox, and check
+  delivery at 1999 ms and expiry at 2000 ms across a timer wrap.
 - The address list selects up to 8 distinct valid reportable IPv6
   addresses from the netif. Link-local addresses come first. Within each
   scope, preferred addresses precede deprecated ones, with ties broken
@@ -412,9 +422,17 @@ goodbyes for the old name and expired replacement. Retained KEY and
 NSEC records may outlive a removed service. The harness continues
 routing through mDNS shutdown and restart, then browses after expiry.
 
-This single-instance simulation has no physical radio or Ethernet
-traffic. The lwIP socket and automatic worker have separate host tests.
-The reverse discovery simulation still uses platform callbacks.
+The [reverse test](../tests/native_reverse.cpp) runs a DNS client and
+discovery proxy in one process and a native mDNS printer publisher in
+another. They exchange mDNS datagrams over a local socket. A Thread
+browse checks the instance, host, port, TXT bytes, IPv6 address and
+record lifetimes. The test withdraws the old name, publishes a new one,
+updates the same name in place and cuts communication for 125 simulated
+seconds. It checks expiry, rediscovery, proxy restart and final withdrawal.
+
+Both tests simulate the LAN and radio. The reverse test accepts outbound
+neighbor discovery without simulating competing routers. The lwIP socket
+and automatic worker have separate host tests.
 
 ## Isolated manual bench procedure
 

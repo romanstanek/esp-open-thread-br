@@ -26,4 +26,6 @@
 #define MEM_LIBC_MALLOC 1
 #define MEM_ALIGNMENT 8
 #define LWIP_ARP 0
+#ifndef LWIP_ETHERNET
 #define LWIP_ETHERNET 0
+#endif

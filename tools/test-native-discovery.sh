@@ -11,7 +11,9 @@ cmake -S "$ot" -B "$build" -G Ninja -DOT_PLATFORM=simulation \
     -DOT_SERVICE=ON -DOT_SRP_SERVER=ON -DOT_SRP_CLIENT=ON -DOT_ECDSA=ON -DOT_SRP_ADV_PROXY=ON \
     -DOT_DNS_CLIENT=ON -DOT_DNSSD_SERVER=ON -DOT_DNSSD_DISCOVERY_PROXY=ON \
     -DOT_MDNS=ON -DOT_PLATFORM_DNSSD=OFF -DCMAKE_C_FLAGS="$flags" -DCMAKE_CXX_FLAGS="$flags"
-cmake --build "$build" --target openbr-native-mdns
+cmake --build "$build" --target openbr-native-mdns openbr-native-reverse
 "$build/openbr-native-mdns" >"$build/wire.log"
 grep -Fx 'PASS  native mDNS with the routing manager running' "$build/wire.log"
 python3 tests/native_mdns.py "$build/wire.log"
+"$build/openbr-native-reverse" >"$build/reverse.log"
+grep -Fx 'PASS  native Thread browse resolves Ethernet rename, withdrawal, silent expiry and restart' "$build/reverse.log"

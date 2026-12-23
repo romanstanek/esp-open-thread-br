@@ -547,7 +547,7 @@ class VerifyBoardTests(unittest.TestCase):
         bound = (discovery, *symbols, "ot::Srp::AdvertisingProxy::Start()", "otPlatMdnsSendMulticast",
                  "otPlatMdnsSendUnicast", "otPlatMdnsSetListeningEnabled", "lab_srp_mdns_stop",
                  "lab_srp_mdns_status", "lab_mdns_lwip_poll", "lab_mdns_lwip_bind",
-                 "infra_mdns_on", "infra_mdns_off", "lab_srp_mdns_active", "lab_mld_control", "mld_process_packet")
+                 "infra_mdns_on", "infra_mdns_off", "lab_srp_mdns_active", "lab_mld_control", "lab_mdns_resolve", "mld_process_packet")
         self.assert_fail("Missing DNS-SD discovery proxy", cache_overrides=mdns, extra_symbols=bound[1:])
         self.assert_fail("Unexpected DNS-SD discovery proxy", cache_overrides=flags, extra_symbols=(*symbols, discovery))
         self.assert_fail("CONFIG_LWIP_NETIF_LOOPBACK", cache_overrides=mdns, extra_symbols=bound,

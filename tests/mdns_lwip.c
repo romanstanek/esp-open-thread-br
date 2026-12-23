@@ -9,11 +9,13 @@
 #include <openthread/mdns.h>
 #include <openthread/message.h>
 #include <openthread/platform/mdns_socket.h>
+#include "lwip/ethip6.h"
 #include "lwip/init.h"
 #include "lwip/inet_chksum.h"
 #include "lwip/ip6.h"
 #include "lwip/mld6.h"
 #include "lwip/netif.h"
+#include "lwip/nd6.h"
 #include "lwip/tcpip.h"
 #include "lwip/udp.h"
 #include "mdns_lwip.h"
@@ -46,6 +48,8 @@ static bool srp_owned = true;
 unsigned lab_link_epoch(void) { return epoch; }
 unsigned lab_discovery_epoch(void) { return discovery; }
 bool lab_srp_owned(otInstance *i) { return srp_owned; }
+static uint32_t clock_ms;
+uint32_t sys_now(void) { return clock_ms; }
 u32_t lwip_port_rand(void) { return 4; }
 
 // Fake message pool.
@@ -997,6 +1001,123 @@ static void test_address_recovery(void)
     puts("PASS  lwIP mDNS avoids stale address snapshots across bursts, mailbox pressure and link recovery");
 }
 
+// Capture below ethip6_output so an unresolved destination exercises lwIP's
+// real ND6 queue, including its replay after the UDP PCB has been removed.
+static const uint8_t browser_mac[6] = {2, 0, 0, 0, 0, 0x99};
+static unsigned solicitations, replies, reply_size;
+static err_t ethernet_capture(struct netif *n, struct pbuf *p)
+{
+    uint8_t frame[1500];
+    assert(n == &lan && p->tot_len >= 54 && p->tot_len <= sizeof(frame));
+    assert(pbuf_copy_partial(p, frame, p->tot_len, 0) == p->tot_len);
+    assert(frame[12] == 0x86 && frame[13] == 0xdd);
+    const uint8_t *ip = frame + 14;
+    if (ip[6] == 58 && p->tot_len >= 78 && ip[40] == 135 && !memcmp(ip + 48, peer, 16))
+        solicitations++;
+    if (ip[6] == 17) {
+        assert(!memcmp(frame, browser_mac, 6) && !memcmp(ip + 24, peer, 16) && ip[7] == 255);
+        assert(p->tot_len >= 62 && (ip[40] << 8 | ip[41]) == LAB_MDNS_PORT &&
+               (ip[42] << 8 | ip[43]) == 4000);
+        reply_size = p->tot_len - 62;
+        replies++;
+    }
+    return ERR_OK;
+}
+
+static void advertise_browser(void)
+{
+    // Solicited NA with override and a target link-layer address option.
+    uint8_t packet[72] = {0x60, [5] = 32, [6] = 58, [7] = 255,
+                          [40] = 136, [44] = 0x60, [64] = 2, [65] = 1};
+    memcpy(packet + 8, peer, 16);
+    memcpy(packet + 24, lan_ll, 16);
+    memcpy(packet + 48, peer, 16);
+    memcpy(packet + 66, browser_mac, 6);
+    ip6_addr_t src = {0}, dst = {0};
+    memcpy(src.addr, peer, 16);
+    memcpy(dst.addr, lan_ll, 16);
+    struct pbuf body = {.payload = packet + 40, .len = 32, .tot_len = 32};
+    uint16_t sum = ip6_chksum_pseudo(&body, 58, 32, &src, &dst);
+    memcpy(packet + 42, &sum, 2);
+    struct pbuf *p = pbuf_alloc(PBUF_RAW, sizeof(packet), PBUF_RAM);
+    assert(p && pbuf_take(p, packet, sizeof(packet)) == ERR_OK);
+    assert(ip6_input(p, &lan) == ERR_OK);
+}
+
+static void test_late_neighbor(void)
+{
+    lan.flags |= NETIF_FLAG_ETHERNET;
+    lan.hwaddr_len = 6;
+    memcpy(lan.hwaddr, (uint8_t[]){2, 0, 0, 0, 0, 1}, 6);
+    lan.output_ip6 = ethip6_output;
+    lan.linkoutput = ethernet_capture;
+    start();
+    settle();
+    assert(enabled && socket_open() && member());
+    otPlatMdnsAddressInfo to = {.mPort = 4000, .mInfraIfIndex = idx()};
+    memcpy(to.mAddress.mFields.m8, peer, 16);
+    otPlatMdnsSendUnicast(ot, dns(100), &to);
+    run_tcpip();
+    assert(solicitations == 1 && replies == 0);
+
+    discovery++;
+    settle();
+    assert(!enabled && !socket_open() && !member());
+    advertise_browser();
+    assert(replies == 0);
+
+    // The late NA must have resolved the peer. A fresh reply needs no NS.
+    start();
+    settle();
+    otPlatMdnsSendUnicast(ot, dns(120), &to);
+    run_tcpip();
+    assert(solicitations == 1 && replies == 1 && reply_size == 120);
+    lab_srp_mdns_stop(ot);
+    settle();
+    assert(!enabled && !socket_open() && !member() && !live);
+    puts("PASS  lwIP mDNS suppresses stale unicast after late neighbor resolution");
+}
+
+static void test_pending_neighbor(void)
+{
+    otPlatMdnsAddressInfo to = {.mPort = 4000, .mInfraIfIndex = idx()};
+    memcpy(to.mAddress.mFields.m8, peer, 16);
+    for (unsigned expired = 0; expired <= 1; ++expired) {
+        nd6_cleanup_netif(&lan);
+        start();
+        settle();
+        unsigned sent = replies, ns = solicitations;
+        struct lab_mdns_lwip_stats before = lab_mdns_lwip_stats();
+        clock_ms = UINT32_MAX - 500;
+        for (unsigned i = 0; i < 8; ++i)
+            otPlatMdnsSendUnicast(ot, dns(100 + i), &to);
+        run_tcpip();
+        otPlatMdnsSendUnicast(ot, dns(108), &to);
+        lab_mdns_lwip_poll(ot);
+        run_tcpip();
+        assert(solicitations == ns + 1 && replies == sent);
+        assert(lab_mdns_lwip_stats().tx_dropped == before.tx_dropped + 1);
+        advertise_browser();
+        mailbox_full = true;
+        lab_mdns_lwip_poll(ot);
+        mailbox_full = false;
+        run_tcpip();
+        assert(replies == sent);
+        clock_ms += 1999 + expired;
+        lab_mdns_lwip_poll(ot);
+        run_tcpip();
+        settle();
+        unsigned delivered = expired ? 0 : 8;
+        assert(replies == sent + delivered && (expired || reply_size == 107));
+        assert(lab_mdns_lwip_stats().tx == before.tx + delivered);
+        assert(lab_mdns_lwip_stats().tx_dropped == before.tx_dropped + 9 - delivered);
+        lab_srp_mdns_stop(ot);
+        settle();
+        assert(!enabled && !socket_open() && !live);
+    }
+    puts("PASS  lwIP mDNS bounds unresolved replies and expires them across clock wrap");
+}
+
 int main(void)
 {
     lwip_init();
@@ -1016,5 +1137,7 @@ int main(void)
     test_silent_loss();
     test_address_changes();
     test_address_recovery();
+    test_late_neighbor();
+    test_pending_neighbor();
     return 0;
 }

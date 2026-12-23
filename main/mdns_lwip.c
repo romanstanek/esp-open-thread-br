@@ -5,6 +5,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "lwip/ethip6.h"
+#include "lwip/sys.h"
+#include "mdns_nd6.h"
 #include "lwip/ip.h"
 #include "lwip/ip6_addr.h"
 #include "lwip/mld6.h"
@@ -29,7 +32,8 @@
 
 enum {
     RING = 16,          // events waiting for the poll; power of two
-    TX_PENDING = 8,     // datagrams waiting for the TCP/IP thread
+    TX_PENDING = 8,     // pending callbacks and unresolved destinations combined
+    RESOLVE_MS = 2000,
     INSPECT_TICKS = 10, // address refresh, in polls
     HOP_LIMIT = 255,    // required on TX and RX under the opt-in lab profile
 };
@@ -49,6 +53,7 @@ struct addr_snapshot {
 };
 
 struct tx {
+    uint32_t created;
     unsigned session, epoch;
     uint16_t port, len;
     uint8_t dst[16];
@@ -78,6 +83,9 @@ static atomic_uint applied; // last session the TCP/IP thread processed
 static atomic_uint failed;  // session whose socket failed to open or lost its link
 static atomic_bool sync_pending, inspect_pending;
 static atomic_uint tx_pending;
+static atomic_bool waiting, retry_pending;
+static struct tx *deferred[TX_PENDING]; // TCP/IP thread only
+static unsigned deferred_count;
 
 // TCP/IP thread only.
 static struct udp_pcb *pcb;
@@ -283,8 +291,17 @@ static void receive(void *arg, struct udp_pcb *from_pcb, struct pbuf *p, const i
     pbuf_free(p);
 }
 
+static void finish_tx(struct tx *m, bool ok)
+{
+    atomic_fetch_sub(&tx_pending, 1);
+    atomic_fetch_add(ok ? &n_tx : &n_tx_dropped, 1);
+    free(m);
+}
+
 static void teardown(void)
 {
+    while (deferred_count) finish_tx(deferred[--deferred_count], false);
+    atomic_store(&waiting, false);
     if (pcb) udp_remove(pcb);
     pcb = NULL;
     if (joined) {
@@ -350,24 +367,48 @@ static void reconcile(void *arg)
 static void transmit(void *arg)
 {
     struct tx *m = arg;
-    struct pbuf *p = NULL;
-    atomic_fetch_sub(&tx_pending, 1);
-    // A close, link loss or route change after the datagram was queued refuses it here.
-    if (m->session == pcb_session && m->epoch == pcb_epoch && socket_usable())
-        p = pbuf_alloc(PBUF_TRANSPORT, m->len, PBUF_RAM);
-    bool ok = false;
-    if (p) {
-        ip_addr_t dst;
-        memset(&dst, 0, sizeof(dst));
-        memcpy(ip_2_ip6(&dst)->addr, m->dst, 16);
-        IP_SET_TYPE_VAL(dst, IPADDR_TYPE_V6);
-        ip6_addr_assign_zone(ip_2_ip6(&dst), IP6_UNKNOWN, pcb_lan);
-        ok = pbuf_take(p, m->data, m->len) == ERR_OK && socket_usable() &&
-             udp_sendto_if(pcb, p, &dst, m->port, pcb_lan) == ERR_OK;
-        pbuf_free(p);
+    if (m->session != pcb_session || m->epoch != pcb_epoch || !socket_usable()) {
+        finish_tx(m, false);
+        return;
     }
-    atomic_fetch_add(ok ? &n_tx : &n_tx_dropped, 1);
-    free(m);
+    ip_addr_t dst = {0};
+    memcpy(ip_2_ip6(&dst)->addr, m->dst, 16);
+    IP_SET_TYPE_VAL(dst, IPADDR_TYPE_V6);
+    ip6_addr_assign_zone(ip_2_ip6(&dst), IP6_UNKNOWN, pcb_lan);
+    if (m->dst[0] != 0xff && pcb_lan->output_ip6 == ethip6_output) {
+        // No packet reaches ND6 while its destination is unresolved.
+        // Lookup and send share the TCP/IP thread, with no intervening wait.
+        if ((uint32_t)(sys_now() - m->created) >= RESOLVE_MS) {
+            finish_tx(m, false);
+            return;
+        }
+        err_t result = lab_mdns_resolve(pcb_lan, ip_2_ip6(&dst));
+        if (result == ERR_INPROGRESS && deferred_count < TX_PENDING) {
+            deferred[deferred_count++] = m;
+            atomic_store(&waiting, true);
+            return;
+        }
+        if (result != ERR_OK) {
+            finish_tx(m, false);
+            return;
+        }
+    }
+    struct pbuf *p = pbuf_alloc(PBUF_TRANSPORT, m->len, PBUF_RAM);
+    bool ok = p && pbuf_take(p, m->data, m->len) == ERR_OK && socket_usable() &&
+              udp_sendto_if(pcb, p, &dst, m->port, pcb_lan) == ERR_OK;
+    if (p) pbuf_free(p);
+    finish_tx(m, ok);
+}
+
+static void retry_unicast(void *arg)
+{
+    (void)arg;
+    atomic_store(&retry_pending, false);
+    atomic_store(&waiting, false);
+    unsigned count = deferred_count;
+    deferred_count = 0;
+    // transmit can reappend only the current entry, never overwrite a later one.
+    for (unsigned i = 0; i < count; ++i) transmit(deferred[i]);
 }
 
 static void inspect(void *arg)
@@ -453,6 +494,7 @@ static bool backend_send(const uint8_t dst[16], uint16_t port, uint32_t ifindex,
         atomic_load(&tx_pending) < TX_PENDING)
         m = malloc(sizeof(*m) + len);
     if (m) {
+        m->created = sys_now();
         m->session = open_session;
         m->epoch = open_epoch;
         m->port = port;
@@ -531,6 +573,9 @@ void lab_mdns_lwip_poll(otInstance *ot)
     if (atomic_load(&applied) != atomic_load(&want)) {
         request_sync();
     } else if (session_current()) {
+        if (atomic_load(&waiting) && !atomic_exchange(&retry_pending, true) &&
+            tcpip_try_callback(retry_unicast, NULL) != ERR_OK)
+            atomic_store(&retry_pending, false);
         if (addresses_session != open_session) {
             inspect_ticks = 0;
             request_inspect();

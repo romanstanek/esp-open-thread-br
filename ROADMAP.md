@@ -16,7 +16,7 @@ and [test procedure](README.md#automatic-route-test).
 | --- | --- | --- |
 | 1. Ethernet-to-Thread ping | Passed on S3/H2 | A separate Thread peer replies through the router |
 | 2. Automatic IPv6 routing | Lab echo transit and physical handoffs demonstrated. Expiry replayed offline. Repeat failover and renumbering on candidate hardware | A wired host reaches a peer without a static route |
-| 3. Service discovery | Opt-in mDNS built for four bench profiles. Native advertisements decoded in simulation | Services appear, update and expire on both networks |
+| 3. Service discovery | Opt-in mDNS built for four bench profiles. Native discovery tested both ways in simulation | Services appear, update and expire on both networks |
 | 4. Multicast and Matter | Host multicast and virtual Matter commissioning, commands and reports tested. Physical forwarding and Matter open | A controller commissions and controls real Thread devices |
 | 5. Recovery and endurance | Startup, NVS recovery, OTA trial decisions and soak analysis host-tested | The same devices recover after faults and pass a sustained test |
 | 6. Hardware portability | S3, Waveshare, P4 and MP10 flashed and boot-verified. C3 build verified. Candidate recovery trials remain open | Each new hardware combination repeats the acceptance tests |
@@ -424,6 +424,14 @@ and silent expiry. The Ethernet socket was simulated. The mDNS build
 passed artifact checks for S3, Waveshare S3, MP10 and P4. The four
 endurance images remain unchanged.
 
+All 20 runs of the [native reverse test](tests/native_reverse.cpp)
+resolved a simulated LAN printer from a Thread DNS client. The tests
+covered rename, same-name replacement of port, TXT and address, silent
+expiry, restart and withdrawal. A separate lwIP regression reproduced
+a stale unicast reply when a neighbor advertisement arrived after
+shutdown. The mDNS adapter now retains unresolved replies until it can
+recheck the session and route. Physical discovery remains open.
+
 Follow the [physical discovery trial](docs/discovery-trial.md) for
 registration, advertisement and withdrawal on an isolated Ethernet link. For the reverse test, publish a uniquely named UDP service on the
 LAN with an IPv6 address reachable from Thread. Use a Thread client to
@@ -582,9 +590,9 @@ echo replies over Thread. All four showed bidirectional IP progress
 in both intervals. The [workload replay](docs/health.md#mixed-traffic-replay)
 checks the timeline, raw echoes and counters alongside health. A
 synthetic 48-hour fixture exercises the combined report. The physical
-48-hour run started at 17:19 PST on December 22. The first 35 minutes
-returned 280 wired echoes (140 each with 8 and 1232 bytes) and 140 mesh
-echoes. All 280 wired requests traversed P4 and all 280 replies
+48-hour run started at 17:19 PST on December 22. The first hour
+returned 480 wired echoes (240 each with 8 and 1232 bytes) and 240 mesh
+echoes. All 480 wired requests traversed P4 and all 480 replies
 traversed MP10. No new denials or health issues
 appeared. This partial interval report cannot qualify the full run.
 

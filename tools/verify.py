@@ -328,7 +328,7 @@ def verify(build, status_log=None):
     discovery = "ot::Dns::ServiceDiscovery::Server::DiscoveryProxy::" in nm
     binding = {"otPlatMdnsSendMulticast", "otPlatMdnsSendUnicast", "otPlatMdnsSetListeningEnabled",
                "lab_srp_mdns_stop", "lab_srp_mdns_status", "lab_mdns_lwip_poll", "lab_mdns_lwip_bind",
-               "infra_mdns_on", "infra_mdns_off", "lab_srp_mdns_active", "lab_mld_control", "mld_process_packet"}
+               "infra_mdns_on", "infra_mdns_off", "lab_srp_mdns_active", "lab_mld_control", "lab_mdns_resolve", "mld_process_packet"}
     bbr = cache.get("LAB_BBR", "OFF").upper()
     monitor = {"lab_mld_session", "lab_mld_post", "lab_mld_service", "bbr_capture",
                "listener_exchange_post", "listener_exchange_take", "listener_snapshot_service",
