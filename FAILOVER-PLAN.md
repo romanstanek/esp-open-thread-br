@@ -544,20 +544,27 @@ evidence and live tests distinct. For each item record the observed route,
 role, lost replies and retry deltas. Add a negative control and keep
 passing assertions for the existing cases.
 
-1. Characterize rollback with the replacement also acting as leader.
-   Verify the role at power-off. Compare local restoration, peer Network
-   Data and first reply through election. Bound simulated time and
-   distinguish no route from a stale preference.
+1. Leader-loss control implemented in Nexus. With the replacement as
+   leader, restoring medium preference locally after five misses left
+   the peer selecting the dead router for 124 additional samples. Both
+   nodes became leaders of different partitions for two no-route samples.
+   Probe 132 received the first reply after the survivor rejoined as a
+   child with a new locator. This is a simulated 1 Hz run. It does not
+   demonstrate recovery of the firmware's router-only forwarding policy.
+   Next test the time from child reattachment to a qualified router.
 2. Vary relative topology and traffic. Include a peer with an intermediate
    next hop, different probe rates and an idle period before resumption.
    Record destination border router separately from the actual MAC hop.
 3. Exercise delayed or missing Network Data updates and failures before
    demotion has propagated. Check that a maintenance timeout cannot
    authorize shutdown on stale evidence or leave a persistent preference.
-4. Prototype a host-only maintenance decision test using peer route
-   observations, host gateway, survivor counters and independent replies.
-   Reject wrong partitions, changed locators, repeated samples and
-   election during the proof window. Never invoke a device command.
+4. The offline `python3 tools/maintenance.py TRIAL.json` checker now
+   tests steering evidence for all twelve directed pairs across S3,
+   Waveshare, MP10 and P4. See `--help` and `tests/maintenance.py` for
+   the sample schema. It checks observed peer choice, both route
+   preferences, host gateway, stable identities and matched probe
+   intervals. A pass cannot predict subsequent leader loss or authorize
+   live shutdown. Next compare raw captures with the synthetic fixtures.
 5. Compare against immediate stop and the unmodified equal-preference
    policy. Document safe and unsafe cases before proposing any firmware
    behavior change. Reserve bench evaluation for a supervised session.

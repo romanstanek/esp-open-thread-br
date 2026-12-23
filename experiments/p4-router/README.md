@@ -22,6 +22,12 @@ pins and USB transport contents. It rejects local overrides, symlinks and
 extra component files even in normally excluded directories. It does
 not inspect the connected radio or verify installed Ethernet driver files.
 
+Save a raw `lab status` privately after boot. Run
+`python3 tools/verify.py build-p4-router --status-log private/p4.status`
+to compare the running ELF digest, host target, configured USB VID/PID
+and baud rate against the verified build. The VID/PID fields describe
+the configured transport. Check actual radio readiness separately.
+
 ### USB recovery diagnostics
 
 Once the console is running, use `lab usb` before and after a suspected

@@ -1,5 +1,6 @@
 // Exercise the peer's Thread return path independently of host gateway selection.
 #include <openthread/link.h>
+#include <openthread/thread.h>
 #include "platform/nexus_core.hpp"
 #include "platform/nexus_node.hpp"
 #include "thread/network_data_local.hpp"
@@ -49,7 +50,7 @@ static void Reply(void *context, otMessage *, const otMessageInfo *, const otIcm
         *static_cast<uint16_t *>(context) = icmp.GetId();
 }
 
-enum class Loss { Alternate, Preferred, WithdrawImmediate, WithdrawConfirmed, Demote, LoseReplacement };
+enum class Loss { Alternate, Preferred, WithdrawImmediate, WithdrawConfirmed, Demote, LoseReplacement, LoseLeader };
 
 // Route selection can change after MAC failures while both routes are still
 // published. Check the peer's own Network Data to distinguish that case.
@@ -84,8 +85,18 @@ static void Run(Loss loss, uint32_t interval)
     peer.Join(a);
     sim.AdvanceTime(200000);
     VerifyOrQuit(b.Get<Mle::Mle>().IsRouter() && peer.Get<Mle::Mle>().IsRouter());
-    Publish(a);
-    Publish(b);
+    if (loss == Loss::LoseLeader)
+    {
+        // Publish the nonleader first so it wins the initial equal-cost tie.
+        Publish(b);
+        sim.AdvanceTime(10000);
+        Publish(a);
+    }
+    else
+    {
+        Publish(a);
+        Publish(b);
+    }
     sim.AdvanceTime(10000);
 
     Ip6::Address src, dst;
@@ -99,7 +110,7 @@ static void Run(Loss loss, uint32_t interval)
     uint16_t old = next();
     VerifyOrQuit(old == a.Get<Mle::Mle>().GetRloc16() || old == b.Get<Mle::Mle>().GetRloc16());
     bool preferA = old == a.Get<Mle::Mle>().GetRloc16();
-    bool loseReplacement = loss == Loss::LoseReplacement;
+    bool loseReplacement = loss == Loss::LoseReplacement || loss == Loss::LoseLeader;
     bool loseA = (loss == Loss::Alternate || loseReplacement) ? !preferA : preferA;
     Node &lost = loseA ? a : b;
     Node &live = loseA ? b : a;
@@ -156,6 +167,13 @@ static void Run(Loss loss, uint32_t interval)
     }
     printf("lost=%04x survivor=%04x interval_ms=%u action=%s convergence_wait_ms=%u\n",
            lost.Get<Mle::Mle>().GetRloc16(), survivor, interval, action, elapsed);
+    if (loseReplacement)
+    {
+        VerifyOrQuit(lost.Get<Mle::Mle>().IsLeader() == (loss == Loss::LoseLeader));
+        VerifyOrQuit(live.Get<Mle::Mle>().IsLeader() == (loss == Loss::LoseReplacement));
+        printf("replacement_leader=%d\n", lost.Get<Mle::Mle>().IsLeader());
+    }
+    uint32_t startExpiries = expiries();
     lost.SetPowered(false);
     for (uint16_t i = 1; i <= 5; ++i)
     {
@@ -190,7 +208,62 @@ static void Run(Loss loss, uint32_t interval)
                 VerifyOrQuit(route(old) == Route::Low && route(survivor) == Route::Medium);
         }
     }
-    if (loseReplacement)
+    if (loss == Loss::LoseLeader)
+    {
+        PublishRoute(live, NetworkData::kRoutePreferenceMedium);
+        NetworkData::Iterator it = NetworkData::kIteratorInit;
+        NetworkData::ExternalRouteConfig local;
+        SuccessOrQuit(live.Get<NetworkData::Local>().GetNext(it, local));
+        VerifyOrQuit(local.GetPrefix() == prefix && local.mPreference == NetworkData::kRoutePreferenceMedium);
+        VerifyOrQuit(route(survivor) == Route::Low && next() == failed);
+        printf("rollback_ms=%u local=medium peer=low selected=%04x\n", 5 * interval, failed);
+
+        // Sample before each probe. A split partition can have no external
+        // route at all, even when the local router retained its publication.
+        auto &mle = live.Get<Mle::Mle>();
+        auto &pmle = peer.Get<Mle::Mle>();
+        unsigned stale = 0;
+        unsigned absent = 0;
+        for (uint16_t i = 6; i <= 200000 / interval; ++i)
+        {
+            uint16_t hop = 0;
+            Error error = peer.Get<NetworkData::Leader>().RouteLookup(dst, src, hop);
+            bool samePartition = otThreadGetPartitionId(&live.GetInstance()) ==
+                                 otThreadGetPartitionId(&peer.GetInstance());
+            if (error == kErrorNoRoute)
+            {
+                VerifyOrQuit(stale > 0 && !samePartition && mle.IsLeader() && pmle.IsLeader());
+                VerifyOrQuit(route(failed) == Route::Absent && route(mle.GetRloc16()) == Route::Absent);
+                if (++absent == 1)
+                    printf("probe=%u route=none roles=leader/leader partitions=split\n", i);
+            }
+            else if (error == kErrorNone && hop == failed)
+            {
+                VerifyOrQuit(absent == 0 && samePartition && mle.IsRouter() && pmle.IsRouter());
+                VerifyOrQuit(route(failed) == Route::Medium && route(survivor) == Route::Low);
+                ++stale;
+            }
+            else
+            {
+                VerifyOrQuit(error == kErrorNone && absent > 0 && samePartition);
+                VerifyOrQuit(pmle.IsLeader() && mle.IsChild() && hop == mle.GetRloc16() && hop != survivor);
+                VerifyOrQuit(route(hop) == Route::Medium && route(failed) == Route::Absent);
+            }
+            live.SendEchoRequest(dst, i, 0, 64, &src);
+            sim.AdvanceTime(interval);
+            if (error == kErrorNone && hop != failed)
+            {
+                VerifyOrQuit(reply == i && next() == hop);
+                printf("first_reply=%u missed=%u stale_after_rollback=%u no_route=%u roles=child/leader "
+                       "route=%04x peer_expiry_delta=%u\n",
+                       i, i - 1, stale, absent, hop, expiries() - startExpiries);
+                break;
+            }
+            VerifyOrQuit(reply == 0);
+        }
+        VerifyOrQuit(reply != 0);
+    }
+    else if (loseReplacement)
     {
         PublishRoute(live, NetworkData::kRoutePreferenceMedium);
         elapsed = 0;
@@ -220,8 +293,10 @@ int main()
     Run(Loss::WithdrawConfirmed, 1000);
     Run(Loss::Demote, 1000);
     Run(Loss::LoseReplacement, 1000);
+    Run(Loss::LoseLeader, 1000);
     Run(Loss::Preferred, 1000);
     Run(Loss::Preferred, 250);
+    printf("PASS  leader loss delays rollback through stale route, partition split and renewed registration\n");
     printf("PASS  failed replacement blocks low route past four failures until equal preference is restored\n");
     printf("PASS  low preference keeps both routes and delivers replies before and after shutdown\n");
     printf("PASS  immediate power loss after withdrawal still costs four replies, peer-confirmed withdrawal loses none\n");

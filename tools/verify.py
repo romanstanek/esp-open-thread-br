@@ -54,6 +54,16 @@ def parse_uart_status(line, flags):
     return match[6], int(match[7]), match[8].strip()
 
 
+def parse_usb_status(line, flags):
+    expected = (flags["IDF_TARGET"].strip('"'), format(int(flags["P4_ZBT2_USB_VID"], 0), "04x"),
+                format(int(flags["P4_ZBT2_USB_PID"], 0), "04x"), flags["P4_ZBT2_BAUDRATE"])
+    match = re.fullmatch(r"host=(\S+) usb_cdc=([0-9a-f]{4}):([0-9a-f]{4}) baud=([0-9]+) "
+                         r"role=(\S+) channel=([0-9]{1,3}) rcp=(.+)", line)
+    if not match or match.groups()[:4] != expected:
+        raise ValueError("mismatched USB/host")
+    return match[5], int(match[6]), match[7].strip()
+
+
 def verify_status(path, flags, digest):
     """Match every raw lab status pair without echoing serial log contents."""
     pending = False
@@ -69,9 +79,12 @@ def verify_status(path, flags, digest):
                 try:
                     if not pending:
                         raise ValueError("missing digest")
-                    parse_uart_status(line, flags)
+                    if flags["IDF_TARGET"] == '"esp32p4"':
+                        parse_usb_status(line, flags)
+                    else:
+                        parse_uart_status(line, flags)
                 except ValueError:
-                    raise SystemExit(f"Missing digest or mismatched UART/host at status line {number}") from None
+                    raise SystemExit(f"Missing digest or mismatched transport/host at status line {number}") from None
                 pending = False
                 pairs += 1
     if pending or not pairs:
@@ -211,8 +224,6 @@ def verify(build, status_log=None):
                     raise SystemExit(f"Unexpected P4 option {key}")
             else:
                 required[key] = "1" if value == "y" else value
-        if status_log is not None:
-            raise SystemExit("UART RCP log verification does not apply to USB Spinel")
     else:
         required.update(ESP_CONSOLE_USB_SERIAL_JTAG=1, OPENTHREAD_RADIO_SPINEL_UART=1)
         driver = "CH390" if board == "mp10" else "W5500"
@@ -311,7 +322,7 @@ def verify(build, status_log=None):
         print("Experimental RA reachable time enabled. Use an isolated LAN only.")
     if status_log is not None:
         pairs = verify_status(status_log, flags, elf_digest)
-        print(f"PASS  {pairs} lab status record(s) match the verified ELF, target and UART settings")
+        print(f"PASS  {pairs} lab status record(s) match the verified ELF, target and transport settings")
     print(f"board={board} app_elf_sha256={elf_digest}")
     link = "USB Spinel + IP101" if p4 else f"UART Spinel + {driver}"
     print(f"PASS  {flags['IDF_TARGET']} + {link}, no libopenthread_br.a, OT routing manager and lwIP hooks linked")

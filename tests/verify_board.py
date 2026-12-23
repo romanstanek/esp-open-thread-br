@@ -277,6 +277,23 @@ class VerifyBoardTests(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 verify_mod.verify_status(log, verify_mod.read_flags(build), digest)
 
+    def test_p4_status_requires_matching_usb_transport(self):
+        flags = dict(IDF_TARGET='"esp32p4"', P4_ZBT2_USB_VID="0x303a",
+                     P4_ZBT2_USB_PID="0x831a", P4_ZBT2_BAUDRATE="460800")
+        digest = "b" * 64
+        record = (f"app_elf_sha256={digest}\n"
+                  "host=esp32p4 usb_cdc=303a:831a baud=460800 role=router channel=20 rcp=lab radio\n")
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "status.log"
+            log.write_text(record)
+            self.assertEqual(verify_mod.verify_status(log, flags, digest), 1)
+            for old, new in [(digest, "c" * 64), ("esp32p4", "esp32s3"), ("303a", "303b"),
+                             ("831a", "831b"), ("460800", "115200"),
+                             ("usb_cdc=303a:831a", "uart=1 rx=17 tx=18")]:
+                log.write_text(record.replace(old, new))
+                with self.assertRaises(SystemExit):
+                    verify_mod.verify_status(log, flags, digest)
+
     def test_missing_and_invalid_lab_board_rejected(self):
         self.assert_fail("Missing or unknown LAB_BOARD", drop_cache=("LAB_BOARD",))
         for bad in ("", "S3", "../s3", "boards/s3", "s3.defaults", "bad board"):

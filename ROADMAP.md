@@ -19,7 +19,41 @@ and [test procedure](README.md#automatic-route-test).
 | 3. Service discovery | Opt-in SRP and Ethernet mDNS built for three boards, proxies simulated | Services appear, update and expire on both networks |
 | 4. Multicast and Matter | Passive Ethernet MLD monitor built for three boards. Bidirectional forwarding simulated. Physical forwarding and Matter open | A controller commissions and controls real Thread devices |
 | 5. Recovery and endurance | Startup, NVS recovery, OTA trial decisions and soak analysis host-tested | The same devices recover after faults and pass a sustained test |
-| 6. Hardware portability | S3 and C3 builds verified. Waveshare, P4 and MP10 have bench results on earlier images. Candidate recovery trials remain open | Each new hardware combination repeats the acceptance tests |
+| 6. Hardware portability | S3, Waveshare, P4 and MP10 flashed and boot-verified. C3 build verified. Candidate recovery trials remain open | Each new hardware combination repeats the acceptance tests |
+
+## Four-board installation on 22 December 2026
+
+The factory applications built from the firmware at `5c76c9d` passed
+artifact checks. Each device matched its USB identity, chip and factory
+partition table. The previous 2 MiB application slots were backed up
+and verified. Only the application at `0x20000` was written. Flash
+verification and the running ELF digest matched on all four hosts.
+The bootloaders, partition tables and radio firmware were left in place.
+
+| Host | Ethernet and radio | ELF SHA-256 prefix |
+| --- | --- | --- |
+| Reference S3 | W5500 and H2 | `09a12d7e3e4d8655` |
+| Waveshare S3 | W5500 and H2 | `2426ab7f882313cc` |
+| SONOFF MP10 | CH390 and CC2674P10 | `aec18325764b6e0c` |
+| Waveshare P4 | IP101 and USB EFR32 | `ae867832d1e2baa7` |
+
+All four reported idle boot settings. The P4 reported a ready USB radio
+without faults. Its saved channel-25 dataset differs from the matching
+channel-20 dataset on the other three hosts. Preserve this separation
+when interpreting bench results. The experimental five-second neighbor
+timer is disabled on all four images.
+
+On the first channel-20 attachment attempt the MP10 was still a child
+when the short observation window closed. A longer second trial observed
+Waveshare as leader, MP10 and reference S3 as routers, three distinct
+router locators and one partition. Ethernet forwarding stayed off. The
+three hosts returned to disabled Thread state after each trial. P4
+remained idle throughout.
+
+The [failover queue](FAILOVER-PLAN.md#unattended-development-queue)
+tracks the simulated leader-loss regression and the offline handoff
+checker. The twelve directed board pairs currently have synthetic test
+coverage. They still need physical handoff and endurance measurements.
 
 ## Offline qualification on 22 December 2026
 
