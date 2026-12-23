@@ -1,0 +1,114 @@
+"""Locate a departing gateway's multicast OMR withdrawal on an Ethernet tap.
+
+Only direct ICMPv6 RAs to all nodes count. The first matching zero-lifetime
+RIO must follow an unexpired positive RIO from the same MAC and link-local
+address. Do not include a later restart in this capture. This establishes
+wire timing only, not host receipt or route removal. Validate the echo
+stream separately with handoff_wire on the same capture.
+"""
+from ipaddress import IPv6Address
+import struct
+
+from echo_endpoints import require_routed_pair
+from matter_ports import _mac
+from mdns_pcap import _frames, ipv6_vlan
+
+
+ALL_NODES = IPv6Address("ff02::1").packed
+ALL_NODES_MAC = bytes.fromhex("333300000001")
+
+
+def require(condition):
+    if not condition:
+        raise ValueError("invalid or inconsistent gateway withdrawal evidence")
+
+
+def _lifetime(ip, mac, prefix):
+    size = int.from_bytes(ip[4:6], "big")
+    ra = ip[40:]
+    require(ip[7] == 255 and size == len(ra) and size >= 16 and size % 8 == 0 and ra[1] == 0)
+    pseudo = ip[8:40] + struct.pack("!II", size, 58)
+    require(sum(word for word, in struct.iter_unpack("!H", pseudo + ra)) % 65535 == 0)
+    match = None
+    positive = False
+    saw_mac = False
+    pos = 16
+    while pos < size:
+        kind, units = ra[pos:pos+2]
+        end = pos + units * 8
+        require(units and end <= size)
+        option = ra[pos:end]
+        pos = end
+        if kind == 1:  # If present, the source link-layer address must agree.
+            require(not saw_mac and units == 1 and option[2:] == mac)
+            saw_mac = True
+        elif kind == 24:
+            bits, flags, lifetime = struct.unpack_from("!BBI", option, 2)
+            require(units <= 3 and bits <= (units - 1) * 64 and flags & 0x18 != 0x10)
+            positive |= lifetime > 0
+            # RFC 4191 permits a 24-byte /64 RIO with unused trailing bits.
+            if bits == 64 and option[8:16] == prefix:
+                require(match is None)
+                match = lifetime
+    # Match the firmware's invalidating_ra rule for ALL RIOs in this RA.
+    require(match != 0 or not positive)
+    return match
+
+
+def withdrawal_ns(stream, host, peer, macs, link_local):
+    """Return the first matching withdrawal time in Unix nanoseconds.
+
+    Use unscoped IPv6Address objects and Ethernet MAC strings ordered
+    host, departing gateway, survivor. Exhausts the classic pcap stream.
+    """
+    require_routed_pair(host, peer)
+    require(isinstance(macs, (list, tuple)) and len(macs) == 3)
+    client, old, new = map(_mac, macs)
+    require(len({client, old, new}) == 3)
+    require(isinstance(link_local, IPv6Address) and link_local.scope_id is None and
+            link_local.packed[:8] == IPv6Address("fe80::").packed[:8] and any(link_local.packed[8:]))
+    vlan = last = expiry = withdrawal = None
+    for stamp, frame in _frames(stream):
+        tags = ipv6_vlan(frame)
+        if tags is None:
+            continue
+        ip = frame[14 + 4 * len(tags):]
+        require(len(ip) >= 40 and ip[0] >> 4 == 6)
+        src, dst = ip[8:24], ip[24:40]
+        if (src, dst) in ((host.packed, peer.packed), (peer.packed, host.packed)):
+            require(vlan is None or tags == vlan)
+            vlan = tags
+            continue
+        if frame[6:12] != old and src != link_local.packed:
+            continue
+        # Allow unrelated traffic such as MLD, but never silently skip an
+        # extension-wrapped RA from the departing gateway.
+        protocol, offset = ip[6], 40
+        while protocol in (0, 43, 60, 51):
+            require(offset + 2 <= len(ip))
+            following, length = ip[offset:offset+2]
+            offset += (length + 2) * 4 if protocol == 51 else (length + 1) * 8
+            require(offset <= len(ip))
+            protocol = following
+        require(protocol != 44)
+        if protocol != 58:
+            continue
+        require(offset < len(ip))
+        if ip[offset] != 134:
+            continue
+        require(offset == 40 and src == link_local.packed and frame[6:12] == old)
+        require(dst == ALL_NODES and frame[:6] == ALL_NODES_MAC)
+        require(vlan is None or tags == vlan)
+        vlan = tags
+        lifetime = _lifetime(ip, old, peer.packed[:8])
+        if lifetime is None:
+            continue
+        if lifetime:
+            require(withdrawal is None)
+            last = stamp
+            expiry = stamp + lifetime * 1_000_000_000
+        elif withdrawal is None:
+            require(last is not None and last < stamp < expiry)
+            withdrawal = stamp
+    require(withdrawal is not None)
+    return withdrawal
