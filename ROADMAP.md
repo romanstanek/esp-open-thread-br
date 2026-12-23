@@ -1309,6 +1309,63 @@ five-minute interval. Only a successful replay of both completed runs
 qualifies the paired result. The installed firmware predates the
 four-board Backbone TMF candidate.
 
+### Recovery changes at `75ac890`
+
+The cancellation regression reproduced a restart before Ethernet STOP
+delivery with the new wait removed. The firmware now waits for the
+matching driver event after the SDK netif handler. The simulated final
+permitted callback released the driver. A later callback left routing
+blocked until reboot. Physical cancellation with an immediate retry
+still needs a new interface index and fresh traffic verified on the bench.
+
+The UART failure handler uses zero-wait USB Serial JTAG writes so a
+blocked console cannot postpone the restart decision. The host tests
+exercised busy and absent consoles, a drain timeout and a pending OTA
+image without restart permission. For P4, a simulated USB fault after
+missed lock samples previously started a second 900-second interval.
+Both recovery profiles now keep the first deadline until a healthy
+sample, including a recovery one millisecond before expiry.
+
+Clean recovery builds passed offline verification. The ELF prefixes
+below identify the new artifacts. The live endurance bench still runs
+the earlier factory images.
+
+| Profile | ELF SHA-256 prefix | Application bytes |
+| --- | --- | ---: |
+| S3 OTA | `9b3c8f0c65f50928` | 992,160 |
+| Waveshare S3 OTA | `7e4a98c0fae69600` | 992,176 |
+| C3 OTA | `94bd44b7c4ec6247` | 1,074,736 |
+| MP10 OTA | `e951286defd5b1e9` | 997,440 |
+| P4 OTA | `a9c5514b5ac6f013` | 1,165,904 |
+| P4 USB recovery | `372c6211d9d45109` | 1,155,536 |
+| P4 OTA with USB recovery | `46c642713ced28a3` | 1,169,824 |
+
+The first fleet qualification stopped in the upstream simulated
+`TestSrpAdvProxyReplacedEntries` advertisement count check. The
+retained INFO trace recorded a 1,030 ms initial delay, a timeout at
+24.830 s and a 485 ms retry delay. The scheduled retry at 25.315 s
+fell 115 ms after the 25.200 s check. The assertion remains enabled.
+The unchanged host suite passed on the next run. All four clean
+Backbone TMF builds passed the artifact and log recheck on December 23.
+
+| Backbone TMF | ELF SHA-256 prefix | Application bytes |
+| --- | --- | ---: |
+| S3 | `873ae77e23ca7baa` | 1,106,896 |
+| Waveshare S3 | `a1d0bc76da0c9e6d` | 1,106,928 |
+| MP10 | `d0178cd6f54de276` | 1,112,304 |
+| P4 | `97f33d656fd061d6` | 1,304,112 |
+
+Synthetic attachment, split registration and sleepy child migration
+passed against these ELFs. The replay rejected a USB error and a wrong
+SRP port. For the MP10 and two P4 OTA profiles, the app-only preflight
+matched both retained `42a04a8` baselines. All 12 synthetic valid-slot
+cases selected the other slot and all 12 pending cases were rejected.
+No physical rollback or recovery was attempted.
+
+Through 6 hours 50 minutes the original physical soak recorded 3,280
+wired and 1,640 mesh replies with no health flags. These observations
+do not cover the new firmware or complete the required durations.
+
 ## Evidence for every milestone
 
 - Run [host tests](tools/test.sh) and [firmware verification](tools/verify.py)
