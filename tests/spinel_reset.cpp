@@ -106,9 +106,11 @@ private:
 #define pdMS_TO_TICKS(ms) ((ms) / 10u)
 #define portMAX_DELAY UINT32_MAX
 enum Action { ReturnToDriver, Restart, Park };
-enum Step { Initial, Disabled, Down, Delayed, Checked };
+enum Step { Initial, Disabled, Down, Delayed, Checked, Draining, Drained };
+enum Console { Connected, TimedOut, Uninstalled };
 static Action action;
 static Step step;
+static Console console;
 #ifdef LAB_OTA
 static bool faulted;
 static void trial_uart_fault()
@@ -160,7 +162,7 @@ static bool trial_uart_restart_allowed()
     return action == Restart;
 }
 #endif
-[[noreturn]] static void esp_restart()
+static bool usb_serial_jtag_is_driver_installed()
 {
     assert(action == Restart && now == 34000000);
 #ifdef LAB_OTA
@@ -168,6 +170,20 @@ static bool trial_uart_restart_allowed()
 #else
     assert(step == Delayed);
 #endif
+    step = console == Uninstalled ? Drained : Draining;
+    return console != Uninstalled;
+}
+static int usb_serial_jtag_wait_tx_done(uint32_t ticks)
+{
+    assert(step == Draining && ticks == pdMS_TO_TICKS(50));
+    step = Drained;
+    if (console == TimedOut) now += ticks * 10000ULL;
+    return console == TimedOut ? -1 : 0;
+}
+[[noreturn]] static void esp_restart()
+{
+    assert(action == Restart && step == Drained);
+    assert(now == (console == TimedOut ? 34050000u : 34000000u));
     puts("PASS  silent UART restarted");
     std::exit(0);
 }
@@ -185,6 +201,8 @@ int main(int argc, char **argv)
 {
     assert(argc == 2);
     if (!strcmp(argv[1], "restart")) action = Restart;
+    else if (!strcmp(argv[1], "timeout")) { action = Restart; console = TimedOut; }
+    else if (!strcmp(argv[1], "uninstalled")) { action = Restart; console = Uninstalled; }
 #ifdef LAB_OTA
     else if (!strcmp(argv[1], "park")) action = Park;
 #endif

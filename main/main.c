@@ -60,6 +60,7 @@
 #define TAG "open_br"
 
 #if CONFIG_OPENTHREAD_RADIO_SPINEL_UART
+#include "driver/usb_serial_jtag.h"
 #include "esp_openthread_spinel.h"
 #include "esp_system.h"
 #include "esp_timer.h"

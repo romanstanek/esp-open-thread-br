@@ -24,5 +24,9 @@ static void lab_uart_reset_failed(void)
 #endif
     printf("uart_restart start_us=%lld elapsed_us=%lld\n", (long long)start,
            (long long)(esp_timer_get_time() - start));
+    // The newline submits the console line, but the USB driver can still
+    // have queued bytes. A missing host must never veto the restart.
+    if (usb_serial_jtag_is_driver_installed())
+        (void)usb_serial_jtag_wait_tx_done(pdMS_TO_TICKS(50));
     esp_restart();
 }

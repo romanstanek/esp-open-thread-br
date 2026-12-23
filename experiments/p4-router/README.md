@@ -158,8 +158,10 @@ nested disconnects, retry exhaustion or an OTA reboot.
 1. Record unprefixed output of `lab status`, `lab boot`, `lab usb` and
    `lab health` in order as `before.log`, starting at `boot_restore=`.
    Confirm active routes. Disconnect and reconnect only the USB radio.
-2. Once routing returns and quarantine clears, record the same commands
-   as `ready.log`. Stop background probes. Run
+2. Once routing returns, stop background probes and wait for in-flight
+   replies to finish. Check that `usb_quarantined=0` and
+   `restart_due_uptime_ms=0`. Keep those polling records separate.
+   Record the same commands as `ready.log` on the quiet link. Then run
    `ping6 --apple-time -n -B "$INTERFACE" -c 2 -s 1232 "$THREAD_PEER"`
    on the Mac, saving stdout as `wired.txt`. Record `after.log` using
    the same command sequence. Allow uptime to advance between snapshots.

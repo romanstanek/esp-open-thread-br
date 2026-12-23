@@ -100,7 +100,11 @@ class RestoreTrial(unittest.TestCase):
         path.write_text(UART_FAULT + "uart_restart start_us=900000000 elapsed_us=31000000\n")
         self.assertEqual(verify(self.root, "s3", flags, ELF, uart_restart=True)["uart_delay_us"], 31000000)
         valid = UART_FAULT + UART_RESTART
+        path.write_text("open-br> " + valid)
+        self.assertEqual(verify(self.root, "s3", flags, ELF, uart_restart=True)["uart_delay_us"], 30000000)
         for text in ("", UART_FAULT, UART_RESTART, UART_RESTART + UART_FAULT,
+                     "open-br>" + valid, "open-br> open-br> " + valid, "some log " + valid,
+                     UART_FAULT + "open-br> " + UART_RESTART,
                      UART_FAULT + valid, valid + UART_RESTART, valid + WITHHELD,
                      UART_FAULT + WITHHELD + UART_RESTART,
                      valid.replace("905000000", "899999999"), valid.replace("30000000", "29999999"),

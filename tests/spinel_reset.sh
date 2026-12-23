@@ -25,13 +25,18 @@ if [[ $status != 1 || "$output" != "reset failure callback" ]]; then
     exit 1
 fi
 echo "PASS  silent Spinel RCP invokes the failure callback once and exits with OT_EXIT_FAILURE"
-output=$("$build/test" restart)
-grep -Fx 'uart_restart start_us=4000000 elapsed_us=30000000' <<<"$output"
-grep -Fx 'PASS  silent UART restarted' <<<"$output"
+check_restart() {
+    local scenario output
+    for scenario in restart timeout uninstalled; do
+        output=$("$build/test" "$scenario")
+        grep -Fxq 'uart_restart start_us=4000000 elapsed_us=30000000' <<<"$output"
+        grep -Fxq 'PASS  silent UART restarted' <<<"$output"
+        echo "PASS  silent UART restarted, console scenario $scenario"
+    done
+}
+check_restart
 build_reset -DLAB_OTA=1
-output=$("$build/test" restart)
-grep -Fx 'uart_restart start_us=4000000 elapsed_us=30000000' <<<"$output"
-grep -Fx 'PASS  silent UART restarted' <<<"$output"
+check_restart
 output=$("$build/test" park)
 if [[ $output == *uart_restart* ]]; then exit 1; fi
 grep -Fx 'PASS  silent UART parked' <<<"$output"

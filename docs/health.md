@@ -244,6 +244,10 @@ wait. Save continuous console output between the before and ready
 snapshots as `fault.log`. Retain both the failure line and the final
 `uart_restart` line with the old boot's monotonic start and elapsed
 microseconds. Capture the new boot with software reset reason `sw`.
+The initial failure line may follow the idle `open-br> ` prompt on
+the same line. After printing its restart decision the firmware allows
+up to 50 ms for the USB Serial JTAG driver to drain. A timeout still
+permits restart. A missing or truncated decision cannot qualify the run.
 
 Run `python3 tools/restore_trial.py s3 "$DIRECTORY" --uart-restart`
 or substitute `waveshare` or `mp10`. This requires one restart decision,

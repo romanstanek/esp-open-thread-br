@@ -82,7 +82,9 @@ def snapshot(path, board, flags, elf, *, live_usb=False):
 def uart_delay(path, uptime):
     markers = ("UART RCP reset failed", "uart_restart", "UART restart withheld")
     rows = [line.strip() for line in path.read_text().splitlines() if any(m in line for m in markers)]
-    require(len(rows) == 2 and rows[0] == "UART RCP reset failed. Forwarding disabled. Waiting 30 seconds.",
+    # An idle REPL prints its prompt without a newline before this asynchronous fault.
+    require(len(rows) == 2 and rows[0].removeprefix("open-br> ") ==
+            "UART RCP reset failed. Forwarding disabled. Waiting 30 seconds.",
             "expected a single UART reset failure")
     match = re.fullmatch(r"uart_restart start_us=([0-9]{1,19}) elapsed_us=([0-9]{1,19})", rows[1])
     require(match, "missing UART restart decision")
