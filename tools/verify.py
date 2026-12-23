@@ -418,7 +418,9 @@ def verify(build, status_log=None, *, fleet_root=None):
         raise SystemExit("Unexpected radio-only NCP implementation in host build")
     verify_spinel_adapter(build, commands, board)
     if not p4:
-        required_funcs.update({"lab_uart_reset_failed", "esp_openthread_set_coprocessor_reset_failure_callback"})
+        required_funcs.update({"lab_uart_reset_failed", "lab_uart_incompatible",
+                               "esp_openthread_set_compatibility_error_callback",
+                               "esp_openthread_set_coprocessor_reset_failure_callback"})
         if any(symbol.startswith("usb_rcp_") for symbol in names):
             raise SystemExit("Unexpected USB RCP implementation in UART image")
         other = "w5500" if driver == "CH390" else "ch390"

@@ -229,6 +229,13 @@ host restarts on factory or confirmed images. The firmware does not
 toggle a physical reset pin. Normal restoration of a responsive radio
 remains with OpenThread.
 
+A radio that completes the initial handshake but fails RadioSpinel's
+compatibility check triggers the same delay and OTA restart rules. Its
+warning starts with `UART RCP incompatible`. The restore checker rejects
+this warning in missing-radio trials, even alongside a reset failure.
+A protocol version mismatch earlier in SpinelDriver can still exit
+before the compatibility handler runs.
+
 For an isolated trial retain the console through the outage. Compare
 the boot digest, dataset and boot policy, then verify the partition,
 routes and fresh traffic in each direction. An idle boot stays idle.

@@ -219,7 +219,9 @@ class VerifyBoardTests(unittest.TestCase):
         (build / "compile_commands.json").write_text(compile_commands)
 
         symbols = [*REQUIRED_FUNCS, *CXX_SYMBOLS, *(OTA_HOOKS if ota else ())]
-        symbols.extend(["lab_uart_reset_failed", "esp_openthread_set_coprocessor_reset_failure_callback"])
+        symbols.extend(["lab_uart_reset_failed", "lab_uart_incompatible",
+                        "esp_openthread_set_compatibility_error_callback",
+                        "esp_openthread_set_coprocessor_reset_failure_callback"])
         if ota:
             symbols.extend(["trial_uart_restart_allowed", "trial_uart_fault"])
         symbols.extend(["esp_eth_mac_new_" + driver, "esp_eth_phy_new_" + driver])
@@ -927,7 +929,9 @@ class VerifyBoardTests(unittest.TestCase):
                 self._run(build, root)
 
     def test_uart_recovery(self):
-        for hook in ("lab_uart_reset_failed", "esp_openthread_set_coprocessor_reset_failure_callback",
+        for hook in ("lab_uart_reset_failed", "lab_uart_incompatible",
+                     "esp_openthread_set_compatibility_error_callback",
+                     "esp_openthread_set_coprocessor_reset_failure_callback",
                      "lab_spinel_metrics"):
             self.assert_fail(hook, drop_symbols=(hook,))
         for hook in ("trial_uart_restart_allowed", "trial_uart_fault"):
