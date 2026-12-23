@@ -70,6 +70,25 @@ Sampled via `heap_caps_get_info(..., MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)`.
   cause lwIP, SPI Ethernet, or TLS allocations to fail late in a soak. Keep
   `largest` comfortably above maximum single allocations (e.g. >16 KB).
 
+For a mixed four-board capture, run
+`python3 tools/soak_memory.py soak private/soak --progress` after at
+least 25 polls. Omit `--progress` for a completed run, use `endurance`
+for the week and add `--btmf` for those firmware builds. The tool
+replays the traffic, board identities and health checks first. It
+requires unchanged health logs and one continuous observed segment per
+board. A missing UART boot ID leaves continuity inferred from telemetry.
+
+The diagnostic skips the first 12 polls for warmup. It fits each field
+against elapsed board uptime by least squares, in bytes or blocks per
+hour. `median_change` compares the last 12 readings with the first 12
+remaining readings. These windows overlap on short runs, as indicated
+by `median_windows_overlap`. The hourly medians end at the latest poll
+and count samples from zero. Check whether a decline reverses as
+allocated block counts fall, and whether the largest block shrinks.
+A changing lifetime minimum records a new low. Neither a fitted slope
+nor a recovery establishes the cause. These diagnostics do not change
+the endurance acceptance checks.
+
 ### Task Stack Headroom (`stack_min_bytes`)
 
 Sampled outside the OT lock via `uxTaskGetStackHighWaterMark()` (bytes on
