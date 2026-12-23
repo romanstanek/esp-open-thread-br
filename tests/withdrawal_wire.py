@@ -82,6 +82,25 @@ class Withdrawal(unittest.TestCase):
         with self.assertRaises(ValueError):
             verify((S, ra_frame(options=[rio_option(OTHER_PREFIX, 10)])), (2*S, ra()))
 
+    def test_longer_route_cannot_survive_the_prefix_withdrawal(self):
+        def longer(bits, lifetime):
+            return rio_option(IPv6Network((PEER, bits), strict=False), lifetime, length=3)
+
+        for bits in (65, 80, 127, 128):
+            live = ra_frame(options=[rio_option(PREFIX, 1800), longer(bits, 2)])
+            remove = ra_frame(options=[longer(bits, 0)])
+            combined = ra_frame(options=[rio_option(PREFIX, 0), longer(bits, 0)])
+            with self.subTest(bits=bits), self.assertRaises(ValueError):
+                verify((S, live), (3*S-1, ra()))
+            self.assertEqual(verify((S, live), (3*S, ra())), 3*S)
+            self.assertEqual(verify((S, live), (2*S, remove), (2*S+1, ra())), 2*S+1)
+            self.assertEqual(verify((S, live), (2*S, combined)), 2*S)
+            with self.assertRaises(ValueError):
+                verify((S, live), (S, remove), (2*S, ra()))
+        both = ra_frame(options=[longer(80, 3), longer(128, 3)])
+        with self.assertRaises(ValueError):
+            verify((S, ra(1800)), (S+1, both), (2*S, combined))
+
     def test_capture_integrity(self):
         body = ra()[54:]
         wrapped = eth_frame(ipv6_packet(BR_A, "ff02::1", 0, b"\x3a" + bytes(7) + body))

@@ -211,9 +211,20 @@ or unresolved preference left both spares active. These are injected
 host scenarios. Repeat the interruption on hardware and confirm the
 paths independently before crediting recovery.
 
-For a historical cross-check, the initial traffic guard accepted all
+The [handoff collector](FAILOVER-PLAN.md#repeat-each-direction-with-the-other-echo-peer)
+previously stopped the simulated MP10 before rejecting a changed wired
+source, stale or overlapping preflight, reset counter or delayed poll.
+These now abort before the first event. A rejected Mac route via the
+same gateway or an overdue last lookup also kept the final spare active
+in recovery tests. The four simulated passes against `d3412e7` build
+identities completed 48 handoffs and four restorations. The tap checker
+rejected peer-covering routes more specific than /64 that remained live
+or reappeared after withdrawal. Ten simulated tap cases passed.
+
+For a historical cross-check, the updated poll and ping checks matched all
 24 retained ping streams truncated at eight seconds from the first
-inferred send. The staged guard accepted the first 22 polls and ping
+inferred send, including the large-probe endpoint and timing checks.
+The staged guard accepted the first 22 polls and ping
 events before the corresponding 22-second cutoff in all 12 staged
 trials. This reconstruction cannot establish what the live process
 had read at the decision instant. No new physical rotation ran.

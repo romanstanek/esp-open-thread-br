@@ -8,13 +8,13 @@ import re
 import subprocess
 import time
 
-from handoff_guard import guard, initial_guard
+from handoff_guard import guard, initial_guard, initial_polls
 from handoff_peers import BOARDS, peer_build, snapshot as peer_snapshot, stable_peers
 from qualify import ROOT
-from handoff_preflight import scan, verify
+from handoff_preflight import endpoints, scan, verify
 from handoff_rotation import MODES, RESTORE_FILES, check_timing, require, restored_probe, review, schedule
 from handoff_topology import check_pair, parse_status, snapshot
-from planned_handoff import analyze
+from planned_handoff import PING, analyze
 
 
 def private(path):
@@ -30,12 +30,15 @@ class MacHost:
                 "expected four distinct unscoped link-local next hops")
 
     def gateway(self, target):
-        raw = subprocess.check_output(["route", "-n", "get", "-inet6", target], text=True, timeout=2)
-        fields = re.findall(r"^\s*gateway:\s*([a-fA-F0-9:]+)%([a-z0-9]+)\s*$", raw, re.M)
-        require(len(re.findall(r"^\s*gateway:", raw, re.M)) == len(fields) == 1 and fields[0][1] == self.interface and
-                re.findall(r"^\s*interface:\s*(\S+)\s*$", raw, re.M) == [self.interface],
-                "unexpected gateway scope")
-        label = self.labels.get(IPv6Address(fields[0][0]))
+        raw = subprocess.check_output(["route", "-n", "get", "-inet6", target],
+                                      text=True, timeout=2, stderr=subprocess.PIPE)
+        # A default route through the same gateway can outlive the OMR.
+        try:
+            interface, hop = PING["parse_route"](raw, target)
+        except (KeyError, ValueError):
+            raise ValueError("missing or unusable peer route") from None
+        require(interface == self.interface, "unexpected gateway scope")
+        label = self.labels.get(IPv6Address(hop.partition("%")[0]))
         require(label, "unrecognized gateway")
         return label
 
@@ -74,7 +77,8 @@ def capture_peers(directory, exchange, baseline, prefix, builds, btmf):
         require((address, mesh) == (baseline[k].address, baseline[k].mesh), "changed peer address")
 
 
-def run(directory, mode, *, alternate, exchange, preflight, host, clock=time, builds=ROOT, btmf=False):
+def run(directory, mode, *, alternate, exchange, preflight, host, clock=time, builds=ROOT, btmf=False,
+        wired_source=None):
     """Require an exclusive owner, verified dataset, automatic preferences and known OMR policy.
 
     exchange(label, command) returns bounded, echo-free replies or raises.
@@ -202,7 +206,7 @@ def run(directory, mode, *, alternate, exchange, preflight, host, clock=time, bu
                     extras.pop(0)
         return converged(a, b)
 
-    source = None
+    source = wired_source
 
     def large(target, path):
         nonlocal source
@@ -231,6 +235,9 @@ def run(directory, mode, *, alternate, exchange, preflight, host, clock=time, bu
         before = check_pair(exchange, "m", "p", baseline, overlap=True, demoted=extras)
         gateway = host.gateway(target)
         require(gateway in ("m", "p"), "spare still selected")
+        # Three one-second probe slots plus the same three-second
+        # decision budget as staged withdrawal. Include the final lookup.
+        started = clock.monotonic()
         _, stream = large(target, root / f"overlap-{spare}.large")
         after = check_pair(exchange, "m", "p", baseline, overlap=True, demoted=extras)
 
@@ -248,6 +255,7 @@ def run(directory, mode, *, alternate, exchange, preflight, host, clock=time, bu
         for board in ["m", "p", *extras]:
             require(ready(board).counters == after[board].counters, "traffic changed before spare withdrawal")
         require(host.gateway(target) == gateway, "route changed before spare withdrawal")
+        require(0 <= clock.monotonic() - started < 6, "stale overlap probes")
         stop(spare)
         require(not status(spare).enabled, "unexpected active gateway")
 
@@ -265,7 +273,7 @@ def run(directory, mode, *, alternate, exchange, preflight, host, clock=time, bu
                     break
                 clock.sleep(1)
         require(host.gateway(target) == a, "initial route unavailable")
-        full, _ = large(target, stem.with_suffix(".large"))
+        full, preflight_stream = large(target, stem.with_suffix(".large"))
         require(host.gateway(target) == a, "route changed during preflight")
         staged = mode == "staged"
         polls = []
@@ -285,9 +293,8 @@ def run(directory, mode, *, alternate, exchange, preflight, host, clock=time, bu
                     clock.sleep(max(0, i - elapsed()))
                     if i == 8:
                         live = ready(b)
-                        require(all(row[1] == a and row[4] == live.denied for row in polls),
-                                "initial gateway or denial count changed")
-                        initial_guard(path.read_text(), target)
+                        initial_polls(polls, a, b, live.counters)
+                        initial_guard(path.read_text(), target, preflight=preflight_stream)
                         require(host.gateway(target) == a and proc.poll() is None, "missing initial traffic")
                         require(8 <= elapsed() < 9, "missed first event")
                         if staged:
@@ -305,7 +312,7 @@ def run(directory, mode, *, alternate, exchange, preflight, host, clock=time, bu
                         x, y, z = current[b].counters
                         require(x >= polls[-1][2] and y >= polls[-1][3] and z == polls[-1][4],
                                 "survivor reset or denial during guard")
-                        guard(polls, path.read_text(), target, b)
+                        guard(polls, path.read_text(), target, b, preflight=preflight_stream)
                         require(host.gateway(target) == b and proc.poll() is None and 22 <= elapsed() < 25,
                                 "unsafe staged withdrawal")
                         record("withdraw", a)
@@ -379,6 +386,7 @@ def run_all(directory, *, exchange, preflight, host, clock=time, builds=ROOT, bt
     restorations = {}
     paths = []
     mapping = None
+    wired_source = None
 
     def check_session():
         nonlocal initial
@@ -394,7 +402,9 @@ def run_all(directory, *, exchange, preflight, host, clock=time, builds=ROOT, bt
         for alternate in (False, True):
             session = root / (mode + ("-alternate" if alternate else "-first"))
             result = run(session, mode, alternate=alternate, exchange=exchange, preflight=check_session,
-                         host=host, clock=clock, builds=builds, btmf=btmf)
+                         host=host, clock=clock, builds=builds, btmf=btmf, wired_source=wired_source)
+            if wired_source is None:
+                wired_source, _ = endpoints((session / RESTORE_FILES["s"]).read_text())
             restorations[session.name] = result["restored_transit"]
             peer_map = session / "peers.json"
             mapping = mapping or peer_map

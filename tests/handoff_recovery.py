@@ -4,9 +4,11 @@ from pathlib import Path
 import runpy
 import tempfile
 import unittest
+from unittest.mock import patch
 
 fixture = runpy.run_path(str(Path(__file__).with_name("handoff_trial.py")))
 Lab, run, schedule = (fixture[k] for k in ("Lab", "run", "schedule"))
+from handoff_trial import MacHost
 
 
 class Recovery(unittest.TestCase):
@@ -96,7 +98,8 @@ class Recovery(unittest.TestCase):
         # originals have stopped and both spares are still enabled.
         for fault, stopped in (("none", "sw"), ("route", ""), ("timeout", ""),
                                ("stuck", ""), ("denied", ""), ("bypass", ""),
-                               ("late", ""), ("no_second", "s"), ("drift", "s"), ("clear", "")):
+                               ("late", ""), ("no_second", "s"), ("drift", "s"), ("clear", ""),
+                               ("reject", "s"), ("stale", "s")):
             with self.subTest(fault=fault), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp) / "session"
                 lab = Lab("staged" if fault == "clear" else "immediate", False)
@@ -105,6 +108,28 @@ class Recovery(unittest.TestCase):
                 retired = []
                 probes = []
                 rio_low = set()
+
+                if fault in ("reject", "stale"):
+                    # The route is still usable just after overlap-w, but
+                    # the final lookup rejects traffic via the same MP10.
+                    selected = lab.gateway
+                    mac = MacHost("en7", {k: f"fe80::{i}" for i, k in enumerate("swmp", 1)})
+                    lookups = []
+
+                    def gateway(target):
+                        if probes != ["s", "w"]:
+                            return selected(target)
+                        self.assertEqual(target, "fd22::1")
+                        if lookups and fault == "stale":
+                            lab.t += 60
+                        flags = "UP,GATEWAY,REJECT" if lookups and fault == "reject" else "UP,GATEWAY"
+                        lookups.append(flags)
+                        route = ("destination: fd22::\nmask: ffff:ffff:ffff:ffff::\n"
+                                 f"gateway: fe80::3%en7\ninterface: en7\nflags: <{flags}>\n")
+                        with patch("handoff_trial.subprocess.check_output", return_value=route):
+                            return mac.gateway(target)
+
+                    lab.gateway = gateway
 
                 @contextmanager
                 def ping(target, count, size, path):
@@ -171,8 +196,11 @@ class Recovery(unittest.TestCase):
                            "timeout": "steering timeout", "stuck": "spare still selected",
                            "denied": "unexpected restored transit", "bypass": "spare still forwarding",
                            "late": "late overlap reply", "no_second": "missing or extra restored replies",
-                           "drift": "unstable restored route", "clear": "uncleared preference"}
+                           "drift": "unstable restored route", "clear": "uncleared preference",
+                           "reject": "missing or unusable peer route", "stale": "stale overlap probes"}
                 self.assertIn(reasons[fault], str(error.exception))
+                if fault == "reject":
+                    self.assertEqual(lookups, ["UP,GATEWAY", "UP,GATEWAY,REJECT"])
                 if fault == "clear":
                     self.assertEqual(probes, [])
 

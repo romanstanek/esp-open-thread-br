@@ -905,6 +905,20 @@ a prompt, preserve OT's final `Done` and raise on transport errors.
 Capture board replies privately. Twelve console reads and the host
 route lookup must fit the staged decision window. A late decision aborts.
 
+Before steering or stopping the departing gateway, the collector checks
+all eight initial poll slots and a fresh survivor status. It rejects
+counter resets, implausible growth and new denials. Both the initial
+and staged decisions match the running ping stream to the large probes
+using the same source, peer and five-second timing checks as replay.
+The first restored wired source remains mandatory across all four
+passes of `run_all`.
+
+Each Mac lookup must return the peer's /64 or its exact cached host
+route, with `UP` and `GATEWAY`, a known link-local hop scoped to the
+configured Ethernet interface and no `REJECT` or `BLACKHOLE`. A default
+route via the expected router is insufficient. A cached host entry
+alone cannot prove the prefix route still exists.
+
 The collector expects MP10 on automatic OMR, P4 on the shared custom
 low-preference /64 and each spare on either setting. It programs the
 shared /64 on each idle spare before arming routing and reads it back
@@ -927,7 +941,11 @@ Before each spare stops, the collector sends three full-size probes
 to the other S3 board. Each reply must arrive in under one second.
 The returning pair must account for all three requests and replies
 with no new denials, no spare counter movement and a stable host
-gateway. The private files `overlap-s.large` and `overlap-s.json`
+gateway. The collector allows less than six seconds from launching
+the overlap probes through the final route lookup. This budgets three
+one-second slots and three seconds for the decision. A late check leaves
+the spare active. Verify console timing on the bench before depending
+on automated retirement. The private files `overlap-s.large` and `overlap-s.json`
 record the probe and counter window before retiring S3. The `overlap-w`
 files serve the same purpose for Waveshare. Inspect partial captures
 on failure. The runner attempts to clear temporary preferences even
@@ -1185,7 +1203,10 @@ stream cannot fill a gap at launch. Conflicting lifetimes at the same
 timestamp invalidate the record. The reader requires
 direct ICMPv6 advertisements to all nodes with hop limit 255 and valid
 checksums. A later positive advertisement of this prefix invalidates the
-trial. If also supplying `--withdraw-ns`, use the synchronized start of
+trial. A more-specific route covering the peer (/65 through /128) must
+expire or be withdrawn by the /64 withdrawal. A later positive lifetime
+for such a route also invalidates the trial. This check covers only the
+departing router's advertisements observed on the tap. If also supplying `--withdraw-ns`, use the synchronized start of
 the stop command, strictly before the zero RIO. Omit the marker if the
 two clocks cannot be aligned.
 

@@ -6,7 +6,7 @@ deadline checks. Poll counters cannot identify an individual echo packet.
 import re
 
 from echo_endpoints import require_routed_pair
-from handoff_preflight import _DAY, _IP, _REPLY, _TIMEOUT, _ip
+from handoff_preflight import _DAY, _IP, _REPLY, _TIMEOUT, _ip, check_start
 
 BOARDS = ("s", "w", "m", "p")
 SECOND = 1_000_000
@@ -17,8 +17,8 @@ def require(ok, reason):
         raise ValueError(reason)
 
 
-def _polls(polls, survivor):
-    require(survivor in BOARDS and isinstance(polls, list) and len(polls) == 22, "invalid survivor poll series")
+def _polls(polls, survivor, *, initial=False):
+    require(survivor in BOARDS and isinstance(polls, list) and len(polls) == (8 if initial else 22), "invalid survivor poll series")
     switched = False
     for i, row in enumerate(polls):
         require(isinstance(row, tuple) and len(row) == 5, "invalid poll")
@@ -43,15 +43,16 @@ def _polls(polls, survivor):
             require(requests == old[2]+1 and replies == old[3]+1, "missing paired survivor traffic")
 
 
-def _echo(text, target, limit):
+def _echo(text, target, limit, preflight):
     require(isinstance(target, str) and isinstance(text, str) and text.endswith("\n"), "incomplete ping stream")
     lines = text.splitlines()
     header = re.fullmatch(r"PING6\(56=40\+8\+8 bytes\) " + _IP + " --> " + _IP, lines[0])
     peer = _ip(target)
     require(header and _ip(header[2]) == peer, "wrong echo target or size")
-    require_routed_pair(_ip(header[1]), peer)
+    host = _ip(header[1])
+    require_routed_pair(host, peer)
     sends, rtts, timeouts = {}, {}, {}
-    previous = None
+    previous = first_event = first_reply = None
     for line in lines[1:]:
         reply = _REPLY.fullmatch(line)
         event = reply or _TIMEOUT.fullmatch(line)
@@ -62,6 +63,8 @@ def _echo(text, target, limit):
             gap = (stamp - previous) % _DAY
             require(0 < gap < limit*SECOND, "invalid ping chronology")
             stamp = previous + gap
+        if first_event is None:
+            first_event = stamp
         previous = stamp
         seq = int(event[7] if reply else event[5])
         require(seq < limit and seq not in sends, "unexpected or duplicate echo")
@@ -71,6 +74,8 @@ def _echo(text, target, limit):
             continue
         require(reply[5] == "16" and _ip(reply[6]) == peer and 1 <= int(reply[8]) <= 255,
                 "unexpected reply source, size or hop limit")
+        if first_reply is None:
+            first_reply = stamp
         rtts[seq] = round(float(reply[9])*1000)
         sends[seq] = stamp - rtts[seq]
         if seq in timeouts:
@@ -84,17 +89,27 @@ def _echo(text, target, limit):
     require(all(sends[0] + (i+1)*SECOND - SECOND//2 <= stamp for i, stamp in timeouts.items()),
             "early timeout")
     require(previous - sends[0] < limit*SECOND, "ping stream past event deadline")
+    if preflight is not None:
+        earliest = min([sends[0]] + [stamp - SECOND for stamp in timeouts.values()])
+        check_start(preflight, (host, peer), first_event, first_reply, earliest)
     return rtts
 
 
-def initial_guard(replies, target):
+def initial_guard(replies, target, *, preflight=None):
     """The eighth-second probe can already be present but cannot fill an earlier gap."""
-    rtts = _echo(replies, target, 9)
+    rtts = _echo(replies, target, 9, preflight)
     require(sum(i in rtts for i in range(8)) >= 7, "too few initial replies")
 
 
-def guard(polls, replies, target, survivor):
+def initial_polls(polls, departing, survivor, live):
+    _polls(polls, survivor, initial=True)
+    require(polls[0][1] == departing and live[2] == polls[-1][4], "initial gateway or denial count changed")
+    require(all(old <= new <= base + 9 for old, new, base in zip(polls[-1][2:4], live[:2], polls[0][2:4])),
+            "survivor reset or excess traffic before first event")
+
+
+def guard(polls, replies, target, survivor, *, preflight=None):
     """Raise ValueError if either independent pre-withdrawal check fails."""
     _polls(polls, survivor)
-    rtts = _echo(replies, target, 25)
+    rtts = _echo(replies, target, 25, preflight)
     require(all(rtts.get(i, SECOND) < SECOND for i in range(18, 22)), "missing or late guard reply")

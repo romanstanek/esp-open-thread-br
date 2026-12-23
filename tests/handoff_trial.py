@@ -44,10 +44,18 @@ class Lab:
         if self.start is None:
             return
         i = round(self.t - self.start)
+        if self.fault == "early_reset" and i == 5:
+            self.fleet.counts[self.b] = (1, 1, 0)
+        if self.fault == "early_reset" and i == 6:
+            self.fleet.counts[self.b] = (0, 0, 0)
+        if self.fault == "early_late" and i == 4:
+            self.t += 1.1
         if i >= 10:
             self.selected = self.b
             n = i - 10
             self.fleet.counts[self.b] = (n, n, 0)
+        if self.fault == "staged_source" and i == 20:
+            self.data = self.data.replace("fd11::1", "fd11::9")
         self.path.write_text("\n".join(self.data.splitlines()[:1+i]) + "\n")
 
     def exchange(self, k, command):
@@ -143,10 +151,19 @@ class Lab:
                 times[2] = None
         if size == 8 and self.fault == "loss":
             times[19] = None
-        text = capture(size, self.t, times).replace("fd02::2", target).replace("fd01::1", "fd11::1")
+        start = self.t
+        if size == 8 and self.fault == "stale_large":
+            start += 6
+        if size == 8 and self.fault == "overlap_large":
+            start -= 1
+        text = capture(size, start, times).replace("fd02::2", target).replace("fd01::1", "fd11::1")
         if self.fault == "off_link" and path.name == "session-mp.large":
             text = text.replace("fd11::1", "fd13::1")
+        if self.fault == "pass_source":
+            text = text.replace("fd11::1", "fd11::9")
         if self.fault == "new_source" and path.name == "restored.large":
+            text = text.replace("fd11::1", "fd11::9")
+        if size == 8 and self.fault == "small_source":
             text = text.replace("fd11::1", "fd11::9")
         if size == 8:
             self.a, self.b, c = next(self.edges)
@@ -178,6 +195,8 @@ def all_passes(root, *, builds=None, fault=None):
         if len(reservations) == 2:
             if fault == "busy":
                 return False
+            if fault == "pass_source":
+                lab.fault = fault
             if fault == "identity":
                 lab.fleet.roles.update(s="router", w="leader")
         return True
@@ -206,7 +225,7 @@ class Collector(unittest.TestCase):
             root = Path(tmp)
             all_passes(root)
             self.assertEqual((root / "campaign/matrix.json").stat().st_mode & 0o077, 0)
-        for fault in ("busy", "identity"):
+        for fault in ("busy", "identity", "pass_source"):
             with tempfile.TemporaryDirectory() as tmp, self.subTest(fault=fault):
                 with self.assertRaises(ValueError):
                     all_passes(Path(tmp), fault=fault)
@@ -255,8 +274,18 @@ class Collector(unittest.TestCase):
         self.assertEqual(self.lab.departures, [])
         self.assertEqual(self.lab.fleet.enabled, set("mp"))
 
+    def test_stale_initial_evidence_never_changes_the_pair(self):
+        for mode in MODES:
+            for fault in ("small_source", "stale_large", "overlap_large", "early_reset", "early_late"):
+                with self.subTest(mode=mode, fault=fault):
+                    with self.assertRaises(ValueError):
+                        self.collect(mode=mode, fault=fault)
+                    self.assertEqual(self.lab.departures, [])
+                    self.assertFalse(any(cmd.endswith("prf low") for _, cmd in self.lab.commands))
+                    self.assertEqual(self.lab.fleet.enabled, set("mp"))
+
     def test_abort_before_withdrawal(self):
-        for fault in ("loss", "slow", "dead", "console", "denial"):
+        for fault in ("loss", "slow", "dead", "console", "denial", "staged_source"):
             with self.subTest(fault=fault):
                 with self.assertRaises((ValueError, TimeoutError)):
                     self.collect(fault=fault)

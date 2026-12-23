@@ -185,6 +185,22 @@ class Handoff(unittest.TestCase):
             for private in (*MACS, str(HOST), str(PEER), "fe80::", str(path)):
                 self.assertNotIn(private, good.stdout + good.stderr + bad.stdout + bad.stderr)
 
+    def test_more_specific_route_after_withdrawal(self):
+        def replay(prefix, lifetime=1800):
+            rows = timeline()
+            rows["late"] = BASE + 4100 * MS, ra_frame(src="fe80::b", src_mac=B,
+                options=[rio_option(prefix, lifetime, length=3)])
+            return self.withdrawal(rows, 2010)
+
+        for bits in (64, 65, 80, 127, 128):
+            prefix = IPv6Network((PEER, bits), strict=False)
+            with self.subTest(bits=bits), self.assertRaises(ValueError):
+                replay(prefix)
+            # A neighboring prefix differs only in the last significant bit.
+            other = IPv6Network((int(prefix.network_address) ^ (1 << (128 - bits)), bits))
+            self.assertTrue(replay(other)["sustained"])
+            self.assertTrue(replay(prefix, 0)["sustained"])
+
     def test_departing_route_must_be_live_at_launch(self):
         router = IPv6Address("fe80::b")
         prefix = IPv6Network((PEER, 64), strict=False)

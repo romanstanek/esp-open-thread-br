@@ -118,12 +118,17 @@ def endpoints(text: str) -> tuple[IPv6Address, IPv6Address]:
     return scan(text, 1232, preflight=True).pair
 
 
+def check_start(full, pair, first_event, first_reply, earliest):
+    """Apply the same endpoint and timing checks before a live cut and in replay."""
+    gap = (first_event - full.stamps_us[-1]) % _DAY
+    _require(full.pair == pair and gap > 0 and gap + first_reply - first_event <= 5_000_000)
+    _require(gap + earliest - first_event > 0)
+
+
 def verify(large: str, ping: str) -> dict:
     """Return the three large replies' RTT range and count at or above 1 s."""
     full = scan(large, 1232, preflight=True)
     small = scan(ping, 8)
-    gap = (small.stamps_us[0] - full.stamps_us[-1]) % _DAY
-    _require(full.pair == small.pair and gap > 0 and gap + small.first_reply_us - small.stamps_us[0] <= 5_000_000)
-    _require(gap + small.earliest_us - small.stamps_us[0] > 0)
+    check_start(full, small.pair, small.stamps_us[0], small.first_reply_us, small.earliest_us)
     times = full.rtts_ms.values()
     return dict(min_ms=min(times), max_ms=max(times), late_1hz=sum(ms >= 1000 for ms in times))

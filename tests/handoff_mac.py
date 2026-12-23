@@ -12,7 +12,10 @@ from handoff_trial import MacHost
 
 HOPS = {label: f"fe80::{i}" for i, label in enumerate("swmp", 1)}
 TARGET = "fd02::2"
-ROUTE = "    gateway: FE80:0::3%en10\n  interface: en10\n"
+HOP = "    gateway: FE80:0::3%en10\n  interface: en10\n"
+MASK = "       mask: ffff:ffff:ffff:ffff::\n"
+ROUTE = "destination: fd02::\n" + MASK + HOP + "      flags: <UP,GATEWAY,DONE>\n"
+CACHED = "destination: FD02:0::2\n" + HOP + "      flags: <UP,GATEWAY,HOST,DONE,WASCLONED,IFSCOPE>\n"
 
 
 class Host(unittest.TestCase):
@@ -42,8 +45,18 @@ class Host(unittest.TestCase):
     def test_route(self):
         self.route.return_value = ROUTE
         self.assertEqual(self.host.gateway(TARGET), "m")
-        self.route.assert_called_once_with(["route", "-n", "get", "-inet6", TARGET], text=True, timeout=2)
-        for raw in ("", ROUTE.replace("%en10", ""), ROUTE.replace("%en10", "%en1"),
+        self.route.assert_called_once_with(["route", "-n", "get", "-inet6", TARGET],
+                                           text=True, timeout=2, stderr=subprocess.PIPE)
+        self.route.return_value = CACHED.replace("::3%", "::4%")
+        self.assertEqual(self.host.gateway(TARGET), "p")
+        for raw in ("", HOP, ROUTE.replace("%en10", ""), ROUTE.replace("%en10", "%en1"),
+                    ROUTE.replace("en10", "en1"), ROUTE.replace("fd02::", "default"),
+                    ROUTE.replace("fd02::", "fd03::"), ROUTE.replace(MASK, ""),
+                    ROUTE.replace(MASK, "mask: ffff:ffff:ffff::\n"), ROUTE + MASK,
+                    CACHED.replace("::2", "::1"), CACHED + MASK,
+                    ROUTE.replace("UP,", ""), ROUTE.replace("GATEWAY,", ""),
+                    ROUTE.replace("DONE", "REJECT"), CACHED.replace("DONE", "BLACKHOLE"),
+                    ROUTE + "flags: <UP,GATEWAY>\n", CACHED + "destination: fd02::2\n",
                     ROUTE.replace("interface: en10", "interface: en1"), ROUTE.replace("::3", "::5"),
                     ROUTE + "gateway: fe80::2%en10\n", ROUTE + "gateway: fe80::2\n",
                     ROUTE + "interface: en10\n"):

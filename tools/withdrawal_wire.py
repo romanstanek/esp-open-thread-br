@@ -6,7 +6,7 @@ address. Do not include a later restart in this capture. This establishes
 wire timing only, not host receipt or route removal. Validate the echo
 stream separately with handoff_wire on the same capture.
 """
-from ipaddress import IPv6Address
+from ipaddress import IPv6Address, IPv6Network
 import struct
 
 from echo_endpoints import require_routed_pair
@@ -23,13 +23,14 @@ def require(condition):
         raise ValueError("invalid or inconsistent gateway withdrawal evidence")
 
 
-def _lifetime(ip, mac, prefix):
+def _lifetimes(ip, mac, peer):
     size = int.from_bytes(ip[4:6], "big")
     ra = ip[40:]
     require(ip[7] == 255 and size == len(ra) and size >= 16 and size % 8 == 0 and ra[1] == 0)
     pseudo = ip[8:40] + struct.pack("!II", size, 58)
     require(sum(word for word, in struct.iter_unpack("!H", pseudo + ra)) % 65535 == 0)
     match = None
+    longer = {}
     positive = False
     saw_mac = False
     pos = 16
@@ -47,12 +48,16 @@ def _lifetime(ip, mac, prefix):
             require(units <= 3 and bits <= (units - 1) * 64 and flags & 0x18 != 0x10)
             positive |= lifetime > 0
             # RFC 4191 permits a 24-byte /64 RIO with unused trailing bits.
-            if bits == 64 and option[8:16] == prefix:
+            if bits == 64 and option[8:16] == peer.packed[:8]:
                 require(match is None)
                 match = lifetime
+            elif bits > 64 and peer in IPv6Network((option[8:24], bits), strict=False):
+                # At most one prefix of each length can cover this peer.
+                require(bits not in longer)
+                longer[bits] = lifetime
     # Match the firmware's invalidating_ra rule for ALL RIOs in this RA.
     require(match != 0 or not positive)
-    return match
+    return match, longer
 
 
 def withdrawal_ns(stream, host, peer, macs, link_local, *, first_request_ns=None):
@@ -70,6 +75,7 @@ def withdrawal_ns(stream, host, peer, macs, link_local, *, first_request_ns=None
     require(isinstance(link_local, IPv6Address) and link_local.scope_id is None and
             link_local.packed[:8] == IPv6Address("fe80::").packed[:8] and any(link_local.packed[8:]))
     live_at_start = False
+    specific = {}
     vlan = last = expiry = withdrawal = None
     for stamp, frame in _frames(stream):
         tags = ipv6_vlan(frame)
@@ -103,7 +109,12 @@ def withdrawal_ns(stream, host, peer, macs, link_local, *, first_request_ns=None
         require(dst == ALL_NODES and frame[:6] == ALL_NODES_MAC)
         require(vlan is None or tags == vlan)
         vlan = tags
-        lifetime = _lifetime(ip, old, peer.packed[:8])
+        lifetime, longer = _lifetimes(ip, old, peer)
+        for bits, seconds in longer.items():
+            require(not seconds or withdrawal is None)
+            deadline = stamp + seconds * 1_000_000_000
+            require(bits not in specific or specific[bits][0] != stamp or specific[bits][1] == deadline)
+            specific[bits] = stamp, deadline
         if lifetime is None:
             continue
         if lifetime:
@@ -118,6 +129,9 @@ def withdrawal_ns(stream, host, peer, macs, link_local, *, first_request_ns=None
                 live_at_start = first_request_ns < expiry
         elif withdrawal is None:
             require(last is not None and last < stamp < expiry)
+            # Withdrawing the /64 does not remove a previously observed
+            # more-specific route. Include zeros from this very RA.
+            require(all(deadline <= stamp for _, deadline in specific.values()))
             withdrawal = stamp
     require(withdrawal is not None)
     if first_request_ns is not None:
