@@ -88,7 +88,11 @@ def timeline(lines, mode, *, progress=False, mesh_losses=None):
     return start, end, samples, rounds
 
 
-def board_trace(lines, board, samples, *, clocks_out=None):
+RIO_FIELDS = ("positive", "zero", "rejected", "failed")
+RIO_STATUS = re.compile(r"RA rio64_positive=([0-9]+) rio64_zero=([0-9]+) rejected=([0-9]+) failed=([0-9]+)")
+
+
+def board_trace(lines, board, samples, *, clocks_out=None, rio_out=None):
     """Each health sample must have matching status polls on both sides."""
     gateway = board in GATEWAYS
     blocks = []
@@ -99,6 +103,10 @@ def board_trace(lines, board, samples, *, clocks_out=None):
             continue
         if not blocks:
             continue
+        if line.startswith("RA rio64"):
+            match = RIO_STATUS.fullmatch(line.strip())
+            require(match and "rio" not in blocks[-1], "invalid or repeated RIO status")
+            blocks[-1]["rio"] = tuple(map(int, match.groups()))
         if line.startswith("thread_router"):
             require("node" not in blocks[-1], "duplicate router identity")
             blocks[-1]["node"] = router_identity(line.strip())
@@ -122,11 +130,18 @@ def board_trace(lines, board, samples, *, clocks_out=None):
     counters = []
     identity = None
     expected = set(FIELDS) | {"host", "node"}
+    if "rio" in blocks[0]:
+        expected.add("rio")
     if not gateway:
         expected.remove("routes")
     for i, block in enumerate(blocks):
         require(set(block) == expected,
                 "missing or unexpected board status")
+        if "rio" in block:
+            require(max(block["rio"]) <= 0xffffffff, "out-of-range RIO counter")
+            if i:
+                require(all(a <= b for a, b in zip(blocks[i-1]["rio"], block["rio"])),
+                        "RIO counter reset")
         enabled, *values = map(int, block["counts"])
         require(max(values) <= 0xffffffff, "out-of-range forwarding counter")
         require(enabled == int(gateway) and block["failures"] == ("0",), "unexpected routing state")
@@ -147,6 +162,11 @@ def board_trace(lines, board, samples, *, clocks_out=None):
         clocks_out[board] = dict(uptime_span_s=clocks[-1] - clocks[0],
                                  uptime_minus_utc_s=round(offsets[-1], 6),
                                  min_offset_s=round(min(offsets), 6), max_offset_s=round(max(offsets), 6))
+    if rio_out is not None:
+        # Unlike echo traffic, a periodic RA can occur within a health poll.
+        # Include both sides of each poll, including the final one.
+        rio_out[board] = None if "rio" not in expected else dict(zip(
+            RIO_FIELDS, (b - a for a, b in zip(blocks[0]["rio"], blocks[-1]["rio"]))))
     return identity, counters
 
 
@@ -202,10 +222,10 @@ def report(directory, root, mode, *, progress=False, btmf=False, boundary=None, 
     mac, radio, ip, echo = {}, {}, {}, {}
     health = fleet(logs, root, minimum, interval + 30, mac_intervals=mac,
                    rcp_intervals=radio, ip_intervals=ip, echo_intervals=echo, btmf=btmf)
-    traces, clocks = {}, {}
+    traces, clocks, rio = {}, {}, {}
     for board, path in logs.items():
         with path.open() as stream:
-            traces[board] = board_trace(stream, board, samples, clocks_out=clocks)
+            traces[board] = board_trace(stream, board, samples, clocks_out=clocks, rio_out=rio)
         clocks[board]["span_margin_s"] = clocks[board]["uptime_span_s"] - span
         (_, (role,), _, _), _ = traces[board]
         require(health["boards"][board]["roles"] == {role: len(samples)},
@@ -241,6 +261,7 @@ def report(directory, root, mode, *, progress=False, btmf=False, boundary=None, 
     return dict(mode=mode, build_profile=health["build_profile"], start=start.isoformat(), end=end.isoformat(),
                 samples=len(samples), clocks=clocks, utc_span_margin_s=round(samples[-1] - samples[0] - span, 6),
                 forwarding=totals, observed_span_s=samples[-1] - samples[0], probes=probes,
+                rio64_delta=rio,
                 echo32_intervals_observed={board: sum(row is not None for row in rows)
                                            for board, rows in echo.items()},
                 mac_intervals_observed={board: sum(row is not None for row in rows)

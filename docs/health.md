@@ -190,6 +190,28 @@ block prints `mac_counters=unavailable`.
   `mac_fcs` count duplicates and frame check failures visible to the host.
   A radio can discard corrupt frames before the host sees them.
 
+### Local route advertisements
+
+In automatic mode, `lab status` reports multicast Router Advertisements
+to all nodes carrying a /64 Route Information Option (RIO). The
+`rio64_positive` and `rio64_zero` counters advance on successful local
+lwIP output, once per advertisement per lifetime class. A single
+renumbering packet can increment both. These cover all advertised /64s,
+including old prefixes, and do not identify the current OMR.
+`rejected` counts packets refused before dispatch due to stale state,
+allocation or enqueue failure. `failed` counts queued packets that later
+failed the link or session check or local output. Each failure counts
+once even for mixed lifetimes.
+
+`soak_report.py` reports `rio64_delta` between the first and last status
+polls, including any advertisements during the health queries. A null
+value means no counters were recorded for that board. A partial series
+or a counter decrease invalidates the comparison. An increase in zero
+lifetimes warrants checking the packet capture for the affected prefix.
+Local output cannot prove reception. Compare the
+[sampled host table](../FAILOVER-PLAN.md) with the capture before
+attributing a gateway change to withdrawal or expiry.
+
 ### Local mesh echo observations
 
 `echo32_req` and `echo32_reply` count unicast ICMPv6 echo requests and

@@ -106,6 +106,20 @@ for i, board in enumerate(("s3", "waveshare", "mp10", "p4"), 1):
         if old in text:
             reject(board_trace, text.replace(old, new, 1).splitlines(), board, samples)
 assert forwarding(traces, 30)["p4"] == dict(requests=8, replies=0, denied=0)
+rio = {}
+board_trace(text.splitlines(), "p4", samples, rio_out=rio)
+assert rio == {"p4": None}
+def ra(n):
+    return f"RA rio64_positive={n} rio64_zero=1 rejected={n//3} failed={n//4}\n"
+
+
+observed = "".join(status("p4", 4, n) + ra(2*n) + f"health uptime_s={t+100}\n" +
+                   status("p4", 4, n) + ra(2*n+1) for n, t in enumerate(samples))
+board_trace(observed.splitlines(), "p4", samples, rio_out=rio)
+assert rio["p4"] == dict(positive=5, zero=0, rejected=1, failed=1)
+for replacement in ("", ra(3)*2, ra(1), ra(2**32), ra(3).replace("failed=0", "failed=?")):
+    reject(board_trace, observed.replace(ra(3), replacement).splitlines(), "p4", samples)
+print("PASS  local RIO observations span both sides of each poll, legacy coverage unknown")
 reject(forwarding, dict(traces, s3=traces["waveshare"]), 30)
 reject(forwarding, traces, 300)
 for key in range(3):
