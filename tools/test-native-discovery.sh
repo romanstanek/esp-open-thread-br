@@ -17,6 +17,8 @@ grep -Fx 'PASS  native mDNS with the routing manager running' "$build/wire.log"
 python3 tests/native_mdns.py "$build/wire.log"
 "$build/openbr-native-mdns" --follow >"$build/follow.log"
 python3 tests/native_mdns.py --follow "$build/follow.log"
+"$build/openbr-native-mdns" --follow-pending >"$build/follow-pending.log"
+python3 tests/native_mdns.py --follow-pending "$build/follow-pending.log"
 marker='PASS  native Thread browse resolves Ethernet rename, withdrawal, silent expiry and restart'
 "$build/openbr-native-reverse" >"$build/reverse.log"
 grep -Fx "$marker" "$build/reverse.log"

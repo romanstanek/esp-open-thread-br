@@ -185,15 +185,54 @@ static void RunTrial(Srp::Client &client, Srp::Client::Service &service)
     VerifyOrQuit(!stats.tx_dropped && !stats.rx_dropped && !stats.open_failed);
 }
 
-static void RunFollow(Srp::Client &client, Srp::Client::Service &service)
+// Advance the pinned test clock one tasklet batch at a time. AdvanceTime()
+// drains every posted batch, including the one committing the SRP update.
+static void PendingUpdate(Srp::Client &client, Srp::Client::Service &service)
+{
+    static const uint8_t value = '2';
+    static const otDnsTxtEntry txt = {"v", &value, 1};
+    stage = "update";
+    SuccessOrQuit(client.ClearService(service)); // local only, no deregistration
+    service.mPort = 888;
+    service.mTxtEntries = &txt;
+    service.mNumTxtEntries = 1;
+    auto &proxy = sInstance->Get<Srp::AdvertisingProxy>();
+    auto before = proxy.GetCounters();
+    SuccessOrQuit(client.AddService(service));
+    unsigned start = sNow;
+    for (unsigned i = 0; i < 1000 && proxy.GetCounters().mAdvTotal == before.mAdvTotal; ++i) {
+        if (sRadioTxOngoing) {
+            sRadioTxOngoing = false;
+            otPlatRadioTxStarted(sInstance, &sRadioTxFrame);
+            otPlatRadioTxDone(sInstance, &sRadioTxFrame, nullptr, OT_ERROR_NONE);
+        }
+        if (otTaskletsArePending(sInstance)) {
+            otTaskletsProcess(sInstance);
+        } else {
+            VerifyOrQuit(sAlarmOn && sAlarmTime - start <= 15000);
+            sNow = sAlarmTime;
+            otPlatAlarmMilliFired(sInstance);
+        }
+    }
+    VerifyOrQuit(service.GetState() == Srp::Client::kAdding &&
+                 proxy.GetCounters().mAdvTotal == before.mAdvTotal + 1 &&
+                 proxy.GetCounters().mAdvSuccessful == before.mAdvSuccessful);
+}
+
+static void RunFollow(Srp::Client &client, Srp::Client::Service &service, bool pending)
 {
     // The worker tests supply real route observations. Here the transition
     // is injected; the server, client, advertising proxy and timer are real.
     lab_follow follow{};
     lab_follow_arm(&follow, 1, kLan, 1);
-    client.DisableAutoStartMode();
-    client.Stop();
-    client.ClearHostAndServices(); // no deregistration or automatic replay
+    auto &proxy = sInstance->Get<Srp::AdvertisingProxy>();
+    auto before = proxy.GetCounters();
+    if (pending) PendingUpdate(client, service);
+    else {
+        client.DisableAutoStartMode();
+        client.Stop();
+        client.ClearHostAndServices(); // no deregistration or automatic replay
+    }
     auto *host = otSrpServerGetNextHost(sInstance, nullptr);
     VerifyOrQuit(host && !otSrpServerHostIsDeleted(host));
     auto *entry = otSrpServerHostGetNextService(host, nullptr);
@@ -203,6 +242,7 @@ static void RunFollow(Srp::Client &client, Srp::Client::Service &service)
                  lab_srp_owned(sInstance) && lab_srp_mdns_active(sInstance), false) == LAB_FOLLOW_WITHDRAW);
     stage = "empty";
     lab_srp_stop(sInstance);
+    if (pending) VerifyOrQuit(proxy.GetCounters().mAdvRejected == before.mAdvRejected + 1);
     VerifyOrQuit(!listening && !sInstance->Get<Srp::AdvertisingProxy>().IsRunning());
     VerifyOrQuit(otSrpServerGetState(sInstance) == OT_SRP_SERVER_STATE_DISABLED &&
                  !otSrpServerGetNextHost(sInstance, nullptr));
@@ -214,6 +254,43 @@ static void RunFollow(Srp::Client &client, Srp::Client::Service &service)
                      (elapsed < 3000 ? LAB_FOLLOW_WAIT : LAB_FOLLOW_RESTART));
     }
     VerifyOrQuit(lab_srp_start(sInstance));
+    if (pending) {
+        VerifyOrQuit(lab_srp_mdns_start(sInstance) && listening);
+        lab_srp_mdns_addresses(sInstance, kLan, &local, 1);
+        Browse();
+        Poll(100);
+        VerifyOrQuit(!otSrpServerGetNextHost(sInstance, nullptr));
+        stage = "retry";
+        Poll(30000);
+        VerifyOrQuit(client.IsRunning() && client.GetServices().GetHead() == &service &&
+                     service.GetState() == Srp::Client::kRegistered &&
+                     proxy.GetCounters().mAdvTotal == before.mAdvTotal + 2 &&
+                     proxy.GetCounters().mAdvSuccessful == before.mAdvSuccessful + 1);
+        host = otSrpServerGetNextHost(sInstance, nullptr);
+        VerifyOrQuit(host && !otSrpServerHostIsDeleted(host) && !otSrpServerGetNextHost(sInstance, host) &&
+                     !strcmp(otSrpServerHostGetFullName(host), "awesomehost.default.service.arpa."));
+        entry = otSrpServerHostGetNextService(host, nullptr);
+        VerifyOrQuit(entry && !otSrpServerServiceIsDeleted(entry) && !otSrpServerHostGetNextService(host, entry) &&
+                     otSrpServerServiceMatchesInstanceName(entry, "office._demo._udp.default.service.arpa.") &&
+                     otSrpServerServiceGetPort(entry) == 888);
+        uint16_t length;
+        const uint8_t *txt = otSrpServerServiceGetTxtData(entry, &length);
+        VerifyOrQuit(txt && length == 4 && !memcmp(txt, "\003v=2", 4));
+        stage = "rebrowse";
+        Browse();
+        Poll(2000);
+        stage = "cleanup";
+        SuccessOrQuit(client.RemoveHostAndServices(true));
+        Poll(15000);
+        VerifyOrQuit(!otSrpServerGetNextHost(sInstance, nullptr));
+        auto stats = lab_srp_mdns_stats();
+        VerifyOrQuit(stats.rx == stats.tx_multicast + 3 && !stats.tx_unicast &&
+                     !stats.tx_dropped && !stats.rx_dropped && !stats.open_failed);
+        lab_srp_stop(sInstance);
+        VerifyOrQuit(lab_srp_idle(sInstance) && lab_srp_mdns_idle(sInstance));
+        puts("PENDING interrupted=1 rejected=1 retried=1");
+        return;
+    }
     Start();
     VerifyOrQuit(otSrpServerGetState(sInstance) == OT_SRP_SERVER_STATE_RUNNING);
     Browse();
@@ -248,7 +325,8 @@ static void RunFollow(Srp::Client &client, Srp::Client::Service &service)
 int main(int argc, char **argv)
 {
     trial = argc == 2 && !strcmp(argv[1], "--trial");
-    bool follow = argc == 2 && !strcmp(argv[1], "--follow");
+    bool pending = argc == 2 && !strcmp(argv[1], "--follow-pending");
+    bool follow = pending || (argc == 2 && !strcmp(argv[1], "--follow"));
     VerifyOrQuit(argc == 1 || trial || follow);
     static const lab_mdns_backend backend = {Open, Close, Send};
     InitTest();
@@ -314,9 +392,10 @@ int main(int argc, char **argv)
     Browse();
     Poll(1000);
     if (follow) {
-        RunFollow(client, service);
+        RunFollow(client, service, pending);
         FinalizeTest();
-        puts("PASS  native SRP follow clears live registrations and accepts a fresh service");
+        puts(pending ? "PASS  native SRP pending update retries after discovery restart" :
+                       "PASS  native SRP follow clears live registrations and accepts a fresh service");
         return 0;
     }
 

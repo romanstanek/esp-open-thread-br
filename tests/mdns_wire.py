@@ -7,6 +7,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from mdns_wire import AAAA, PTR, SRV, TXT, name, records
+from native_mdns import verify
 
 
 def header(answers=1, *, flags=0x8400, questions=0, authority=0, additional=0):
@@ -51,6 +52,49 @@ class WireTests(unittest.TestCase):
         self.assertEqual(list(records(header(flags=0) + answer)), [])
         packet = header(0, authority=1, additional=2) + answer + rr(b"\0", TXT, b"\0", cls=3) + answer
         self.assertEqual(list(records(packet)), [((), TXT, 0, (b"",))])
+
+    def test_pending_retry_records(self):
+        service = b"\x05_demo\x04_udp\x05local\0"
+        office = b"\x06office" + service
+        host = b"\x0bawesomehost\x05local\0"
+        address = IPv6Address("fd00::42").packed
+        original = b"\x07ABCD=a0\x06Z0=123\x03D=\0"
+
+        def srv(port, target=host):
+            return struct.pack("!HHH", 2, 1, port) + target
+
+        def message(stage, packet):
+            return f"WIRE {stage} {packet.hex()}"
+
+        def response(stage, port, txt):
+            return message(stage, header(additional=3) + rr(service, PTR, office) +
+                           rr(office, SRV, srv(port)) + rr(office, TXT, txt) + rr(host, AAAA, address))
+
+        lines = ["OMR " + address.hex(), response("replay", 777, original), response("browse", 777, original),
+                 message("empty", header(0, flags=0)), response("retry", 888, b"\x03v=2"),
+                 response("rebrowse", 888, b"\x03v=2"), message("cleanup", header() + rr(service, PTR, office, ttl=0)),
+                 "PENDING interrupted=1 rejected=1 retried=1",
+                 "PASS  native SRP pending update retries after discovery restart"]
+        verify(lines, pending=True)
+        verify(lines[:3] + lines[4:], pending=True)  # Silent empty browse.
+        for index in (4, 5, 6, 7, 8):
+            with self.subTest(missing=index), self.assertRaises(ValueError):
+                verify(lines[:index] + lines[index + 1:], pending=True)
+        with self.assertRaisesRegex(ValueError, "visible before retry"):
+            verify(lines[:3] + [response("empty", 777, original)] + lines[4:], pending=True)
+        for stage, kind, stale in (("retry", SRV, srv(777)), ("retry", SRV, srv(888, b"\x03bad\x05local\0")),
+                                   ("rebrowse", TXT, original), ("retry", TXT, b"\x03v=2\x03v=1"),
+                                   ("browse", TXT, original + b"\x07ABCD=a1")):
+            index = next(i for i, line in enumerate(lines) if line.startswith(f"WIRE {stage} ")) + 1
+            for ttl in (0, 90):
+                with self.subTest(stage=stage, kind=kind, ttl=ttl):
+                    extra = message(stage, header(0, additional=1) + rr(office, kind, stale, ttl=ttl))
+                    trial = lines[:index] + [extra] + lines[index:]
+                    if ttl:
+                        with self.assertRaisesRegex(ValueError, "conflicting live"):
+                            verify(trial, pending=True)
+                    else:
+                        verify(trial, pending=True)
 
     def test_reject_malformed(self):
         answer = rr(b"\0", TXT, b"\0")

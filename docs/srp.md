@@ -1309,6 +1309,16 @@ goodbyes for the old name and expired replacement. Retained KEY and
 NSEC records may outlive a removed service. The harness continues
 routing through mDNS shutdown and restart, then browses after expiry.
 
+The `--follow-pending` scenario interrupts an update after the native
+advertising proxy receives it, while the server still lists port 777.
+It injects the follow policy transition with the original client left
+in auto-start mode. The proxy must reject the pending update and accept
+one retry. A new browse must return the same host and instance with port
+888 and TXT `v=2`. A conflicting live SRV or TXT record fails the check
+even if the expected record is present too. This exercises restart
+timing in simulation. The Ethernet and Thread prefixes do not actually
+change in this scenario.
+
 The [reverse test](../tests/native_reverse.cpp) runs a DNS client and
 discovery proxy in one process and a native mDNS printer publisher in
 another. They exchange mDNS datagrams over a local socket. A Thread
