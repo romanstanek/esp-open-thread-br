@@ -1,0 +1,138 @@
+"""Offline rotation schedule, runner transcript and timing checks."""
+from itertools import permutations
+import json
+from pathlib import Path
+import runpy
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+from handoff_rotation import MODES, review, schedule
+
+capture = runpy.run_path(str(Path(__file__).with_name("handoff_preflight.py")))["capture"]
+
+
+class Rotation(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.stem = self.root / "session"
+        self.summary = self.root / "runner.txt"
+        self.addresses = {c: f"fd02::{i}" for i, c in enumerate("swmp", 2)}
+        self.mapping = self.root / "peer.json"
+        self.mapping.write_text(json.dumps(self.addresses))
+
+    def build(self, mode="staged", alternate=False, *, slow=False):
+        summary = []
+        for index, (a, b, peer) in enumerate(schedule(alternate)):
+            log = self.root / f"session-{a}{b}.log"
+            polls = []
+            for i in range(MODES[mode]):
+                if i == 8:
+                    event = "steer" if mode == "staged" else "withdraw"
+                    polls.append(f"8.1 {event} {a}")
+                if i == 22 and mode == "staged":
+                    polls.append(f"22.1 withdraw {a}")
+                n = max(i - 10, 0)
+                polls.append(f"{i}.2 {a if i < 10 else b} {n} {n} 0")
+            log.write_text("\n".join(polls))
+            start = 43195 + 60 * index  # include crossing midnight
+            delays = [40] * MODES[mode]
+            if slow:
+                delays[18] = 1000
+            for suffix, size, offset, times in ((".large", 1232, 0, [420]*3), (".ping", 8, 3, delays)):
+                text = capture(size, start + offset, times).replace("fd02::2", self.addresses[peer])
+                log.with_suffix(suffix).write_text(text)
+            summary += [f"{a}->{b} peer {peer} arming", f"{a}{b} final {b} {[text.splitlines()[-2]]!r}"]
+        summary += [repr([(board, "router", board in "mp") for board in "swmp"]), "restored True"]
+        self.summary.write_text("\n".join(summary))
+
+    def test_schedule(self):
+        self.assertCountEqual(schedule(False) + schedule(True), permutations("swmp", 3))
+        for alt in (False, True):
+            edges = schedule(alt)
+            self.assertEqual([a for a, _, _ in edges], [b for _, b, _ in edges[-1:] + edges[:-1]])
+
+    def test_modes_and_labels(self):
+        for mode, length in MODES.items():
+            self.build(mode)
+            result = review(self.summary, self.stem, mode)
+            self.assertEqual(result["totals"]["received"], 12 * length)
+            self.assertEqual(result["peer_evidence"], "runner_labels")
+            self.assertEqual(result["by_peer"]["p"]["trials"], 0)
+            self.assertEqual(len(result["survivor_windows"]), 12)
+            self.assertNotIn("fd02", json.dumps(result))
+            self.build(mode, True)
+            with self.assertRaises(ValueError):
+                review(self.summary, self.stem, mode, alternate=True)
+            result = review(self.summary, self.stem, mode, alternate=True, peer_map=self.mapping)
+            self.assertEqual(result["by_peer"]["p"]["trials"], 6)
+            self.assertEqual(result["peer_evidence"], "mapped")
+
+    def test_bad_transcript_or_schedule(self):
+        self.build()
+        log = self.root / "session-mp.log"
+        for file, old, new in (
+            (self.summary, "restored True", "restored False"),
+            (self.summary, "m->p peer s", "m->p peer w"),
+            (self.summary, "mp final p", "mp final m"),
+            (self.summary, "36 packets received", "35 packets received"),
+            (self.summary, "'p', 'router', True", "'p', 'router', False"),
+            (log, "8.1 steer", "7.9 steer"),
+            (log, "21.2 p 11 11", "21.2 p 11 10"),
+            (log, "35.2 p", "42.2 p"),
+            (log, "35.2 p 25 25 0", "35.2 p 25 25 1"),
+        ):
+            with self.subTest(old=old):
+                original = file.read_text()
+                self.assertIn(old, original)
+                file.write_text(original.replace(old, new, 1))
+                with self.assertRaises(ValueError):
+                    review(self.summary, self.stem, "staged")
+                file.write_text(original)
+        self.build(slow=True)
+        with self.assertRaisesRegex(ValueError, "guard"):
+            review(self.summary, self.stem, "staged")
+
+    def test_guard_freshness_and_leaders(self):
+        self.build()
+        original = self.summary.read_text()
+        self.summary.write_text(original.replace("router", "leader"))
+        with self.assertRaisesRegex(ValueError, "restoration"):
+            review(self.summary, self.stem, "staged")
+        self.summary.write_text(original)
+        log = self.root / "session-mp.log"
+        content = log.read_text()
+        log.write_text(content.replace("21.2 p", "20.9 p"))
+        with self.assertRaisesRegex(ValueError, "schedule"):
+            review(self.summary, self.stem, "staged")
+        log.write_text(content)
+        ping = log.with_suffix(".ping")
+        delays = [40] * 36
+        delays[21] = 900
+        text = capture(8, 43198, delays)
+        from datetime import datetime, timedelta
+        for i in range(21, 36):
+            arrival = datetime(2026, 1, 1, 12) + timedelta(seconds=43198 + i, milliseconds=delays[i])
+            shifted = arrival + timedelta(milliseconds=400)
+            text = text.replace(f"{arrival:%H:%M:%S.%f}", f"{shifted:%H:%M:%S.%f}")
+        ping.write_text(text)
+        with self.assertRaisesRegex(ValueError, "too late"):
+            review(self.summary, self.stem, "staged")
+
+    def test_swapped_capture_order(self):
+        self.build()
+        # Both directions used the same peer, so addresses alone do not catch this.
+        for ext in ("large", "ping"):
+            a, b = [self.root / f"session-{pair}.{ext}" for pair in ("pw", "mw")]
+            left, right = a.read_bytes(), b.read_bytes()
+            a.write_bytes(right)
+            b.write_bytes(left)
+        with self.assertRaisesRegex(ValueError, "capture order"):
+            review(self.summary, self.stem, "staged")
+
+
+if __name__ == "__main__":
+    unittest.main()
