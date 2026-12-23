@@ -23,43 +23,74 @@ export async function advertise(fabric, network, cfg, { localOnly = false } = {}
     const helper = fileURLToPath(new URL("./matter-publisher", import.meta.url));
     const child = spawn(helper, localOnly ? ["--local-only"] : ["--interface", cfg.interface],
         { cwd: fileURLToPath(new URL(".", import.meta.url)), env: {}, stdio: ["pipe", "pipe", "ignore"] });
-    let failed = false, closing = false;
-    const closed = new Promise(resolve => {
-        child.once("close", code => {
-            if (!closing || code !== 0) failed = true;
-            resolve();
-        });
+    return supervise(child, network, line);
+}
+
+// The helper must stay healthy from registration through the last CASE close.
+// Keep observing after READY, including when the SDK swallows a failed send.
+export async function supervise(child, network, line) {
+    let failed = false, closing = false, registered = false, detach;
+    const ready = Promise.withResolvers();
+    const closed = Promise.withResolvers();
+    const fail = () => {
+        if (failed) return;
+        failed = true;
+        ready.resolve();
+        if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+    };
+    const healthy = () => check(registered && !failed && network.listening &&
+        child.exitCode === null && child.signalCode === null && !child.stdout.readableEnded);
+    child.on("error", fail);
+    child.stdin.on("error", fail);
+    child.stdout.on("error", fail);
+    child.once("exit", code => { if (!closing || code !== 0) fail(); });
+    child.once("close", code => {
+        if (!closing || code !== 0) fail();
+        closed.resolve();
     });
-    let timer;
+    child.stdout.once("end", () => { if (!closing) fail(); });
+    let output = "";
+    child.stdout.on("data", chunk => {
+        output += chunk.toString();
+        if (!"READY\n".startsWith(output)) fail();
+        else if (output === "READY\n") {
+            registered = true;
+            ready.resolve();
+        }
+    });
+    const timer = setTimeout(fail, 15000);
     try {
-        await new Promise((resolve, reject) => {
-            const fail = () => { failed = true; reject(new Error("Operational registration unavailable")); };
-            timer = setTimeout(fail, 15000);
-            child.once("error", fail);
-            child.stdin.once("error", fail);
-            child.stdout.once("error", fail);
-            child.once("exit", () => { if (!closing) fail(); });
-            let output = "";
-            child.stdout.on("data", chunk => {
-                output += chunk.toString();
-                if (!"READY\n".startsWith(output)) fail();
-                else if (output === "READY\n") resolve();
-            });
-            child.stdin.write(line);
-        });
+        detach = network.observePublication({ check: healthy, fail });
+        child.stdin.write(line);
+        await ready.promise;
+        healthy();
     } catch (error) {
-        child.kill();
-        await closed;
+        fail();
+        await closed.promise;
         throw error;
     } finally {
         clearTimeout(timer);
     }
-    return async () => {
-        closing = true;
-        child.stdin.end();
-        const timeout = setTimeout(() => child.kill(), 3000);
-        await closed;
-        clearTimeout(timeout);
-        check(!failed);
-    };
+    let stopped;
+    async function stop() {
+        const timeout = setTimeout(fail, 3000);
+        try {
+            if (!failed) {
+                healthy();
+                closing = true;
+                child.stdin.end();
+            }
+            await closed.promise;
+            check(!failed);
+        } catch (error) {
+            fail();
+            await closed.promise;
+            throw error;
+        } finally {
+            clearTimeout(timeout);
+            // Keep a failed publication fenced until the node shuts down.
+            if (!failed) detach();
+        }
+    }
+    return () => stopped ??= stop();
 }

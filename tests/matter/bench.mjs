@@ -79,6 +79,13 @@ export class BenchNetwork extends Network {
     #attempted = false;
     #sent = 0;
     #bound = new Set();
+    #publication;
+    observePublication(observer) {
+        requireState(this.listening && !this.#publication);
+        this.#publication = observer;
+        return () => { this.#publication = undefined; };
+    }
+    checkPublication() { this.#publication?.check(); }
     get listening() { return this.#bound.size > 0; }
     constructor(base, config, role, trace) {
         super();
@@ -108,7 +115,9 @@ export class BenchNetwork extends Network {
     async getIpMac(name) {
         if (name !== this.config.interface) return;
         const info = await this.base.getIpMac(name);
-        if (info) return { mac: info.mac, ipV4: [], ipV6: [this.config.controller] };
+        if (info?.ipV6?.some(ip => isIPv6(ip) && !ip.includes("%") &&
+            normalized(ip) === normalized(this.config.controller)))
+            return { mac: info.mac, ipV4: [], ipV6: [this.config.controller] };
     }
     async createUdpSocket(opts) {
         const { controller, port } = this.config;
@@ -131,7 +140,7 @@ export class BenchNetwork extends Network {
             port: socket.port, maxPayloadSize: socket.maxPayloadSize,
             supports: socket.supports.bind(socket),
             async close() {
-                network.#bound.delete(socket);
+                if (network.#bound.delete(socket) && !network.listening) network.#publication?.fail();
                 await socket.close();
             },
             addMembership() {}, dropMembership() {},
@@ -141,6 +150,7 @@ export class BenchNetwork extends Network {
                 listener(iface, ip, service, data);
             }),
             async send(ip, service, data) {
+                network.checkPublication();
                 if (!allowed(ip, service)) {
                     requireState(network.#group && !network.#attempted && service === 5540 &&
                         typeof ip === "string" && isIPv6(ip) && !ip.includes("%") &&
@@ -300,7 +310,10 @@ async function connect(node, config, role, action, passcode, { fabric }) {
     // without queuing delayed actuation or shortening the watch window.
     const recovery = action === "status" && restored && fabric.icd.wakefulnessFor(nodeId)?.requiresAwait;
     const polls = recovery ? 1500 : 300;
-    for (let i = 0; i < polls && !await peer.act(a => a.network.subscriptionActive); i++) await sleep(100);
+    for (let i = 0; i < polls && !await peer.act(a => a.network.subscriptionActive); i++) {
+        node.env.get(Network).checkPublication?.();
+        await sleep(100);
+    }
     requireState(await peer.act(a => a.network.subscriptionActive));
     await requireLitRegistration(peer, fabric, restored);
     requirePeerBinding(node, peer, config, role, fabric);
@@ -392,10 +405,12 @@ export async function operate(node, config, role, action, passcode, identity, tr
             requireState(Number.isSafeInteger(started_ms) && started_ms > 0 && elapsed > 0 && elapsed < 180000 &&
                 Math.abs(elapsed - (performance.now() - setupStart)) <= 100);
             const evidence = { transport, role, states, fabric, port, binding, started_ms, ready_ms: clock.ready_ms };
+            node.env.get(Network).checkPublication?.();
             console.log(JSON.stringify({ ...evidence, waitingForChange: true }));
             const changed = () => states.every(state => state.changed_ms !== undefined);
             while (!changed()) {
                 await sleep(100);
+                node.env.get(Network).checkPublication?.();
                 requireState(clock.stamp() !== null && states.every(state => !state.interruptions));
             }
             for (const { peer } of sessions) requireState(await peer.act(a => a.network.subscriptionActive));
@@ -486,6 +501,7 @@ export async function operateGroup(node, config, action, identity, transport, ne
             const response = await InvokeResult.responseOfSingleCommand(remote.interaction.invoke(Invoke({ commands: [command] })));
             requireState(response === undefined && performance.now() <= deadline);
             while (members.some(m => !m.changes.length)) {
+                network.checkPublication();
                 requireState(performance.now() < deadline && members.every(m => !m.interrupted));
                 await sleep(100);
             }
