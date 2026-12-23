@@ -30,7 +30,8 @@ const groupRenumber = process.argv[2] === "--group-renumber";
 const groups = groupRenumber || groupTransit || process.argv[2] === "--groups";
 const commands = process.argv[2] === "--commands";
 const litRenumber = process.argv[2] === "--lit-renumber";
-const renumber = litRenumber || process.argv[2] === "--renumber";
+const renumberTransit = process.argv[2] === "--renumber-transit";
+const renumber = litRenumber || renumberTransit || process.argv[2] === "--renumber";
 const watchdog = setTimeout(() => process.exit(2), lostClose ? 210000 : commands || groups || renumber ? 120000 : 60000);
 const litTransit = process.argv[2] === "--lit-transit";
 const expiry = process.argv[2] === "--lit-expiry";
@@ -41,7 +42,8 @@ const lit = litRenumber || lostClose || litTransit || expiry || cold || process.
 const nested = !lit && !commands;
 const cfg = { interface: "fake0", controller: "fd5a:33b4:1701:1::2", port: 5550,
     always_on: { address: "fd5a:33b4:1701:2::3", endpoint: nested ? 2 : 1 }, sleepy: { address: "fd5a:33b4:1701:2::4", endpoint: 1 } };
-const transit = expiry ? (await import("./bench-handoff.mjs")).litExpiry(cfg)
+const transit = renumberTransit ? (await import("./bench-handoff.mjs")).renumberTransit(cfg)
+    : expiry ? (await import("./bench-handoff.mjs")).litExpiry(cfg)
     : (litTransit || resolveProxy || process.argv[2] === "--transit") ? (await import("./bench-handoff.mjs")).handoff() : undefined;
 const sim = new NetworkSimulator();
 const env = Environment.default;
@@ -85,9 +87,11 @@ sim.router.add(packet => {
         if (missedClose && packet.sourceAddress === cfg.sleepy.address) offlineReports++;
         return;
     }
-    observe(packet);
+    // Measure renumbered transit on the controller side of the simulated gateways.
+    if (!renumberTransit) observe(packet);
     const receiver = child;
     if (transit) transit.route(packet, false, shouldDrop, result => {
+        if (renumberTransit) observe(result);
         if (receiver.connected) receiver.send(result);
     });
     else if (!shouldDrop(packet)) receiver.send(packet);
@@ -518,6 +522,7 @@ async function renumberPeers() {
     assert.equal(requests.size, 0);
     assert.deepEqual(saved(), original);
     assert.deepEqual(JSON.parse(readFileSync(network, "utf8")), cfg);
+    if (renumberTransit) await transit.renumber(next);
     movePeers(next);
     binding = "6c6fe50acc5b9e88930a964e6cf80e7a6778e61f87c7fe5f1dbace425a86cae4";
     await exchange("both", "renumber");
@@ -531,6 +536,7 @@ async function renumberPeers() {
     }
     for (const role of roles) await exchange(role, "status");
     const later = await captureCommands(["on", "off"]);
+    if (renumberTransit) await transit.check();
     execFileSync("python3", [fileURLToPath(new URL("../tests/bench_renumber.py", import.meta.url))], {
         input: JSON.stringify([initial, later]), stdio: ["pipe", "inherit", "inherit"],
     });
