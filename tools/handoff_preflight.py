@@ -29,7 +29,9 @@ def _ip(value):
         address = IPv6Address(value)
     except ValueError:
         raise ValueError("invalid handoff address") from None
-    _require(not (address.is_unspecified or address.is_multicast or address.is_loopback or address.ipv4_mapped))
+    # Match the Ethernet replay's ULA/global unicast and non-anycast checks.
+    data = address.packed
+    _require(any(data[8:]) and (data[0] & 0xfe == 0xfc or data[0] & 0xe0 == 0x20))
     return address
 
 
@@ -54,7 +56,7 @@ def scan(text, size, *, preflight=False):
     footer = re.fullmatch("--- " + _IP + " ping6 statistics ---", lines[-3])
     _require(header and footer)
     host, peer = map(_ip, header.groups())
-    _require(host != peer and _ip(footer[1]) == peer)
+    _require(host.packed[:8] != peer.packed[:8] and _ip(footer[1]) == peer)
     summary = re.fullmatch(r"([0-9]{1,5}) packets? transmitted, ([0-9]{1,5}) packets? received, "
                            r"([0-9]{1,3}\.[0-9])% packet loss", lines[-2])
     stats = re.fullmatch("round-trip min/avg/max/std-dev = " + "/".join([_RTT] * 4) + " ms", lines[-1])

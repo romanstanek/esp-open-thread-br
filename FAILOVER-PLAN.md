@@ -681,6 +681,9 @@ same time and numeric output options for the smaller probes. Run
 `python3 tools/handoff_matrix.py --preflight private/trials/*.log`.
 Each preflight must return three distinct replies. Both logs must
 agree on their IPv6 endpoints, reply sizes and summary statistics.
+The wired host and Thread peer must use distinct /64 prefixes, each
+with a nonzero interface identifier and a ULA or global unicast address.
+A same-subnet exchange cannot demonstrate forwarding between links.
 The first small reply must arrive within five seconds of the last
 large reply. The checker subtracts each RTT from its arrival time to
 detect overlapping sends. A timeout without a reply supplies only an

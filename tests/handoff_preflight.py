@@ -40,6 +40,21 @@ class Preflight(unittest.TestCase):
         result = verify(LARGE, PING)
         self.assertEqual((result["min_ms"], result["max_ms"], result["late_1hz"]), (400, 500, 0))
 
+    def test_routed_endpoints(self):
+        def trial(host, peer):
+            # Keep both logs internally consistent, including all replies.
+            return verify(*(text.replace(HOST, host).replace(PEER, peer) for text in (LARGE, PING)))
+
+        for host, peer in (("2001:db8:1:1::1", "2001:db8:1:2::2"), ("2001:db8::1", PEER),
+                           (HOST, "fc02::2")):
+            with self.subTest(host=host, peer=peer):
+                self.assertEqual(trial(host, peer)["max_ms"], 500)
+        for host, peer in ((HOST, "fd01::2"), ("fe80::1", PEER), (HOST, "fe80::2"),
+                           ("fd01::", PEER), (HOST, "fd02::"), (HOST, "ff02::1"),
+                           ("::ffff:c000:201", PEER)):
+            with self.subTest(host=host, peer=peer), self.assertRaises(ValueError):
+                trial(host, peer)
+
     def test_one_second_boundary(self):
         result = verify(capture(1232, 0, [999, 1000, 1001]), capture(8, 4, SMALL))
         self.assertEqual(result["late_1hz"], 2)
