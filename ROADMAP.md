@@ -814,6 +814,10 @@ The [direct Matter controller](docs/matter-controller.md) passed an
 isolated two-light replay on December 22. Each operation ran in a fresh
 process. Pairing, independent commands, a state change while the controller
 was offline and an unsolicited update used the same disk-backed fabric.
+During a simultaneous subscription check the harness dropped the first
+datagram from each light after the local changes were initiated. Both
+lights retried identical payloads and both state changes arrived without
+an SDK subscription interruption.
 The tests rejected duplicate pairing, changed bindings and a missing or
 mismatched fabric. Both virtual lights were awake. A separate UDP6
 loopback check verified the selected source port. Physical commissioning,

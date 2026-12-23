@@ -28,8 +28,16 @@ const env = Environment.default;
 const devices = {};
 writeFileSync(join(dir, "network.json"), JSON.stringify(cfg));
 let child;
+const drops = new Map();
 sim.router.add(packet => {
-    if (packet.destAddress === cfg.controller && child?.connected) child.send(packet);
+    if (packet.destAddress !== cfg.controller || !child?.connected) return;
+    const entry = drops.get(packet.sourceAddress);
+    if (entry && !entry.lost) {
+        entry.lost = Buffer.from(packet.payload);
+        return;
+    }
+    if (entry?.lost.equals(packet.payload)) entry.retried = true;
+    child.send(packet);
 });
 
 async function command(role, action, expectFailure = false, pin) {
@@ -39,7 +47,8 @@ async function command(role, action, expectFailure = false, pin) {
     child.on("message", packet => {
         assert.equal(packet.sourceAddress, cfg.controller);
         assert.equal(packet.sourcePort, cfg.port);
-        assert.equal(packet.destAddress, cfg[role].address);
+        const roles = role === "both" ? Object.keys(devices) : [role];
+        assert.ok(roles.some(key => cfg[key].address === packet.destAddress));
         assert.equal(packet.destPort, 5540);
         assert.ok(packet.payload.byteLength <= 1232);
         sim.router(packet);
@@ -51,7 +60,10 @@ async function command(role, action, expectFailure = false, pin) {
         const event = JSON.parse(line);
         if (event.waitingForChange) {
             assert.equal(action, "watch");
-            void [...devices[role].parts][0].set({ onOff: { onOff: false } });
+            for (const { role: key, before } of event.states) {
+                if (role === "both") drops.set(cfg[key].address, {});
+                void [...devices[key].parts][0].set({ onOff: { onOff: !before } });
+            }
         } else output.push(event);
     });
     const input = action === "pair" ? String(pin ?? devices[role].state.commissioning.passcode) : "";
@@ -92,17 +104,27 @@ try {
         identity ??= result.fabric;
         assert.equal(result.fabric, identity);
         assert.ok(result.subscribed && devices[role].lifecycle.isCommissioned);
-        assert.equal(result.on, action === "on" || action === "status");
-        if (action === "watch" || action === "off") assert.equal(result.before, true);
+        const state = action === "watch" ? result.states[0] : result;
+        assert.equal(state.on, action === "on" || action === "status");
+        if (action === "watch" || action === "off") assert.equal(state.before, true);
         if (action === "on" && role === "always_on") assert.equal(result.before, false);
         if (action === "pair" && role === "always_on") {
             await command("sleepy", "on", true);
         }
-        assert.equal([...devices[role].parts][0].state.onOff.onOff, result.on);
+        assert.equal([...devices[role].parts][0].state.onOff.onOff, state.on);
         if (action === "pair") await command(role, action, true);
         if (action === "status") await [...devices.sleepy.parts][0].set({ onOff: { onOff: false } });
         console.log("PASS", role, action);
     }
+    await command("both", "on", true);
+    const joint = await command("both", "watch");
+    assert.equal(joint.fabric, identity);
+    assert.deepEqual(joint.states, Object.keys(devices).map(role =>
+        ({ role, before: false, interruptions: 0, on: true })));
+    assert.equal(drops.size, 2);
+    for (const entry of drops.values()) assert.ok(entry.retried);
+    drops.clear();
+    console.log("PASS simultaneous subscriptions, two local changes and two identical datagram retries");
     const networkFile = join(dir, "network.json");
     writeFileSync(networkFile, JSON.stringify({ ...cfg, port: 5551 }));
     await command("always_on", "on", true);

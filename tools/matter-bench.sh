@@ -19,7 +19,7 @@ case "${1-}" in
         node bench-test.mjs
         touch .ready
         ;;
-    always_on|sleepy)
+    always_on|sleepy|both)
         [[ $# == 2 && -f build-matter-bench/.ready ]] || exit 2
         for path in tests/matter/{package.json,package-lock.json,bench*.mjs}; do
             cmp "$path" "build-matter-bench/${path##*/}" >/dev/null || {
@@ -30,7 +30,7 @@ case "${1-}" in
         exec node build-matter-bench/bench-cli.mjs private/matter-controller "$@"
         ;;
     *)
-        echo 'Usage: tools/matter-bench.sh prepare | {always_on|sleepy} {pair|status|on|off|watch}' >&2
+        echo 'Usage: tools/matter-bench.sh prepare | {always_on|sleepy} {pair|status|on|off|watch} | both watch' >&2
         exit 2
         ;;
 esac

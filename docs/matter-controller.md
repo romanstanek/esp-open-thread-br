@@ -83,12 +83,20 @@ tools/matter-bench.sh sleepy on
 tools/matter-bench.sh sleepy watch
 ```
 
+For a short handoff, start `tools/matter-bench.sh both watch`. This
+read-only action opens both subscriptions on one socket. Wait for
+`waitingForChange`, perform the planned handoff, then switch both lights
+locally within the same 90-second window. Both must end in the opposite
+state. The check fails if the SDK signals an inactive subscription
+during observation. Loss of a packet alone may not cause this event.
+Use separate captures to verify the timing and path. A longer outage
+can exceed the watch window and needs a separate recovery trial.
+
 After the authorized path change and again after recovery, repeat the
 status, control and watch steps without pairing. Confirm the same fabric
 prefix, independently verify the path with
 [Ethernet captures](application.md#automatic-matter-pair) and compare
-the times with grant counters. Each operation opens a new subscription.
-Test continuous subscriptions across the handoff separately. A reported
+the times with grant counters. Each invocation starts fresh subscriptions. A reported
 value alone cannot establish physical actuation or the device's sleep
 behavior. A timeout or error can occur after pairing or actuation.
 Inspect both devices and the saved state before taking further action.

@@ -18,7 +18,8 @@ export class BenchNetwork extends Network {
         super();
         this.base = base;
         this.config = config;
-        this.target = normalized(config[role].address);
+        const roles = role === "both" ? Object.keys(ids) : [role];
+        this.targets = new Set(roles.map(key => normalized(config[key].address)));
     }
     async getNetInterfaces() {
         return (await this.base.getNetInterfaces()).filter(i => i.name === this.config.interface);
@@ -39,7 +40,7 @@ export class BenchNetwork extends Network {
             (!opts.netInterface || opts.netInterface === this.config.interface));
         const socket = await this.base.createUdpSocket({ ...opts, reuseAddress: false });
         const allowed = (ip, service) => service === 5540 && !ip.includes("%") &&
-            this.target === normalized(ip);
+            this.targets.has(normalized(ip));
         return {
             port: socket.port, maxPayloadSize: socket.maxPayloadSize,
             supports: socket.supports.bind(socket), close: socket.close.bind(socket),
@@ -88,7 +89,7 @@ export async function loadFabric(node, initialize) {
     return { fabric, fingerprint };
 }
 
-export async function operate(node, config, role, action, passcode, { fabric, fingerprint }) {
+async function connect(node, config, role, action, passcode, { fabric }) {
     requireState(Object.hasOwn(ids, role) && ["pair", "status", "on", "off", "watch"].includes(action));
     const nodeId = ids[role];
     const address = { type: "udp", ip: config[role].address, port: 5540 };
@@ -120,20 +121,49 @@ export async function operate(node, config, role, action, passcode, { fabric, fi
     requireState(await peer.act(a => a.network.subscriptionActive));
     const light = [...peer.parts].find(part => part.number === config[role].endpoint);
     requireState(typeof light?.state.onOff?.onOff === "boolean");
+    return { peer, light };
+}
+
+export async function operate(node, config, role, action, passcode, identity) {
+    const fabric = identity.fingerprint.slice(0, 16);
+    if (action === "watch") {
+        const roles = role === "both" ? Object.keys(ids) : [role];
+        const sessions = [];
+        for (const key of roles) sessions.push(await connect(node, config, key, action, passcode, identity));
+        const observers = [];
+        try {
+            const states = sessions.map(({ peer, light }, i) => {
+                const state = { role: roles[i], before: light.state.onOff.onOff, interruptions: 0 };
+                const status = peer.events.network.subscriptionStatusChanged;
+                const observe = active => { if (!active) state.interruptions++; };
+                status.on(observe);
+                observers.push(() => status.off(observe));
+                return state;
+            });
+            for (const { peer } of sessions) requireState(await peer.act(a => a.network.subscriptionActive));
+            console.log(JSON.stringify({ role, waitingForChange: true, states }));
+            const started = performance.now();
+            const changed = () => sessions.every(({ light }, i) => light.state.onOff.onOff === !states[i].before);
+            while (!changed() && performance.now() - started < 90000) await sleep(100);
+            requireState(changed());
+            for (const { peer } of sessions) requireState(await peer.act(a => a.network.subscriptionActive));
+            for (const [i, state] of states.entries()) {
+                state.on = sessions[i].light.state.onOff.onOff;
+                requireState(state.on === !state.before && state.interruptions === 0);
+            }
+            return { role, action, subscribed: true, states, fabric };
+        } finally {
+            for (const stop of observers) stop();
+        }
+    }
+    const { peer, light } = await connect(node, config, role, action, passcode, identity);
     const before = light.state.onOff.onOff;
     if (action === "on" || action === "off") {
         await light.act(a => action === "on" ? a.onOff.on() : a.onOff.off());
         for (let i = 0; i < 300 && light.state.onOff.onOff !== (action === "on"); i++) await sleep(100);
         requireState(light.state.onOff.onOff === (action === "on"));
     }
-    if (action === "watch") {
-        // Wait for an independently triggered change without a command or read.
-        console.log(JSON.stringify({ role, waitingForChange: true, before }));
-        for (let i = 0; i < 900 && light.state.onOff.onOff === before; i++) await sleep(100);
-        requireState(light.state.onOff.onOff === !before);
-    }
     requireState(await peer.act(a => a.network.subscriptionActive));
     return { role, action, subscribed: true,
-        before, on: light.state.onOff.onOff,
-        fabric: fingerprint.slice(0, 16) };
+        before, on: light.state.onOff.onOff, fabric };
 }

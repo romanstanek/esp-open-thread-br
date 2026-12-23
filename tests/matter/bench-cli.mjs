@@ -37,7 +37,8 @@ function checkWiredRoute(cfg, role) {
 
 export async function main(interfacesOf = networkInterfaces, createNetwork) {
     const [directory, role, action] = process.argv.slice(2);
-    check(process.argv.length === 5 && ["always_on", "sleepy"].includes(role) &&
+    check(process.argv.length === 5 &&
+        (["always_on", "sleepy"].includes(role) || (role === "both" && action === "watch")) &&
         ["pair", "status", "on", "off", "watch"].includes(action));
     stage = "private workspace validation";
     const dir = resolve(directory);
@@ -51,7 +52,9 @@ export async function main(interfacesOf = networkInterfaces, createNetwork) {
         addresses.some(a => a.family === "IPv6" && !a.internal && !a.address.includes("%") &&
             new URL("http://[" + a.address + "]/").hostname === host));
     check(interfaces.length === 1 && interfaces[0][0] === cfg.interface);
-    if (!createNetwork) checkWiredRoute(cfg, role);
+    if (!createNetwork) {
+        for (const key of role === "both" ? ["always_on", "sleepy"] : [role]) checkWiredRoute(cfg, key);
+    }
     stage = "saved endpoint validation";
     const binding = JSON.stringify([cfg.controller, cfg.interface, cfg.port,
         ...["always_on", "sleepy"].flatMap(key => [cfg[key].address, cfg[key].endpoint])]);
