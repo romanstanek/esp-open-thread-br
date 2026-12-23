@@ -53,6 +53,7 @@ python3 tools/election-delta.py build-host/transit.log | tee build-host/election
 grep -Fq 'balanced with enqueued +' build-host/election.log
 python3 tests/watch_failover.py
 python3 tests/handoff.py
+python3 tests/peer_retries.py
 python3 tests/election_delta.py
 python3 tests/route_expiry.py
 python3 tests/route_expiry_packets.py

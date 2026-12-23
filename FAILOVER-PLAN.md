@@ -301,6 +301,49 @@ alongside the peer's router table. For planned shutdown, record when the
 peer stops using the departing route relative to when forwarding stops.
 A request to update Network Data alone does not confirm convergence.
 
+### Test planned maintenance separately from sudden loss
+
+Immediate power loss after requesting withdrawal still lost four replies
+in Nexus. Lowering the departing router's external route preference to low
+and waiting for the peer to select the medium route preserved both routes.
+One probe before shutdown and five after succeeded. Peer confirmation
+took 2 simulated milliseconds in this topology. Do not use this as a
+delay on hardware.
+
+There is a second failure mode. If the replacement fails while the
+original router advertises low preference, the peer still selects the
+failed medium route after four unacknowledged sends. The fifth reply
+also fails without another direct retry expiry. Restoring equal preference
+on the remaining router recovered the simulated path. Keep automatic
+demotion out of the default firmware. Test recovery when the leader
+disappears before designing any timed rollback. Keep `lab stop` immediate.
+
+For a controlled bench trial, record both routers' short addresses,
+partition, baseline preferences and boot settings. Start from known
+automatic settings. Use `ot br routeprf low` on the departing router
+while it can still forward. Observe the peer's `ot netdata show` until
+the same two locators advertise low and medium for `fc00::/7`. This
+only demonstrates Network Data propagation. Test Ethernet steering
+separately with `ot br rioprf low`. Require the new host gateway,
+continuous end-to-end replies and paired survivor request and reply
+increments before proceeding. On timeout, role change or lost traffic,
+abort the shutdown and restore the original preferences. Use
+`ot br routeprf clear` and `ot br rioprf clear` only for settings known
+to have been automatic. Verify recovery independently.
+
+### Replay peer retry evidence
+
+Run `python3 tools/peer_retries.py private/trial.log` with sibling
+`trial.peer` and `trial.ping` files. Use the survivor format below and
+a macOS PING6 header. Timestamp each peer `ot counters mac` command
+on the same clock within 10 ms after sampling the survivor. Preserve
+the CLI echo, counter lines, Done and asynchronous MeshForwarder messages.
+Use one probe per poll through the outage and first reply. The tool
+checks packet length, reverse IPv6 endpoints, a consistent failed short
+destination, direct retry deltas and a quiet baseline. It reports neither
+IPv6 endpoint. Compare the next hop with the pre-fault locator records.
+The tool does not determine who owned an address or prove sequence identity.
+
 ### Separate gateway selection from survivor traffic
 
 Run `python3 tools/handoff.py private/reset-s.log private/reset-w.log`
@@ -479,6 +522,11 @@ as either UART board. It checks the fourteen log hashes against the
 trusted report, each local sdkconfig against its recorded hash, and the
 captured ELF digest, target and UART wiring against that board's build.
 The S3 boards share UART settings, so the ELF identity matters.
+Current router and leader status includes `thread_router rloc16=HHHH partition=N`
+from the same locked snapshot as the role. Preflight rejects different
+partitions, duplicate or invalid router locators and mixed legacy/current
+records. If both records lack the line, JSON reports
+`router_identity_checked=false`. Keep the raw locator mapping private.
 A channel mismatch, two leaders, a missing radio version or an ambiguous
 capture stops the check. The JSON includes a hash of the reported radio
 version. Retain the actual version in the private capture.
@@ -488,3 +536,35 @@ mode separately. A matching channel cannot establish a shared partition,
 common dataset or reachability. Check those before the fault and retain
 independent probes. The tool reads local files only and cannot establish
 capture freshness or radio responsiveness.
+
+## Unattended development queue
+
+Work on `failover/return-path-recovery`. Keep simulation, retained bench
+evidence and live tests distinct. For each item record the observed route,
+role, lost replies and retry deltas. Add a negative control and keep
+passing assertions for the existing cases.
+
+1. Characterize rollback with the replacement also acting as leader.
+   Verify the role at power-off. Compare local restoration, peer Network
+   Data and first reply through election. Bound simulated time and
+   distinguish no route from a stale preference.
+2. Vary relative topology and traffic. Include a peer with an intermediate
+   next hop, different probe rates and an idle period before resumption.
+   Record destination border router separately from the actual MAC hop.
+3. Exercise delayed or missing Network Data updates and failures before
+   demotion has propagated. Check that a maintenance timeout cannot
+   authorize shutdown on stale evidence or leave a persistent preference.
+4. Prototype a host-only maintenance decision test using peer route
+   observations, host gateway, survivor counters and independent replies.
+   Reject wrong partitions, changed locators, repeated samples and
+   election during the proof window. Never invoke a device command.
+5. Compare against immediate stop and the unmodified equal-preference
+   policy. Document safe and unsafe cases before proposing any firmware
+   behavior change. Reserve bench evaluation for a supervised session.
+
+Run `tools/test-return-path.sh` for Nexus changes, the corresponding
+Python tests for replay changes, then `tools/test.sh` before checkpointing.
+Use the pinned SDK bundle with `tools/lab-env.sh`. Keep private traces
+and generated outputs out of commits. The current S3 image contains
+the new identity line. A fresh qualification of the final candidate is
+needed before paired hardware preflight.

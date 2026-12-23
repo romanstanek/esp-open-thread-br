@@ -89,6 +89,20 @@ with tempfile.TemporaryDirectory() as tmp:
     for extra in (good, "Next boot setting updated. Current routing unchanged.", "time host=PRIVATE"):
         wave.write_text(good + extra)
         rejected()
+    assert result["router_identity_checked"] is False
+    info = "thread_router rloc16=0400 partition=123456789"
+    captures["s3"].write_text(leader.replace("Next boot:", info + "\nNext boot:"))
+    other = info.replace("0400", "0800")
+    wave.write_text(good.replace("Next boot:", other + "\nNext boot:"))
+    checked = pair.check(root, "factory", captures, root)
+    assert checked["router_identity_checked"] is True
+    assert "123456789" not in json.dumps(checked)
+    for bad in ("", info, other + "\n" + other, other + "0", other.replace("0800", "0801"),
+                other.replace("0800", "fc00"), other.replace("123456789", "4294967296"),
+                "noise " + other, other.replace("partition=", "partition=0")):
+        wave.write_text(good.replace("Next boot:", bad + "\nNext boot:"))
+        rejected()
+    captures["s3"].write_text(leader)
     wave.write_text(good)
     report["checkout"]["dirty"] = True
     path.write_text(json.dumps(report))

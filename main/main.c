@@ -269,6 +269,10 @@ static int lab_command(int argc, char **argv)
         otInstance *ot = esp_openthread_get_instance();
         otDeviceRole role = otThreadGetDeviceRole(ot);
         unsigned channel = otLinkGetChannel(ot);
+        // Bind the short address to this role and partition before a fault.
+        // A rejoining router may be assigned a different RLOC16.
+        unsigned rloc = otThreadGetRloc16(ot);
+        unsigned partition = otThreadGetPartitionId(ot);
         const char *version = otPlatRadioGetVersionString(ot);
         char radio[128];
         snprintf(radio, sizeof(radio), "%s", version ? version : "unknown");
@@ -289,6 +293,8 @@ static int lab_command(int argc, char **argv)
                CONFIG_IDF_TARGET, CONFIG_LAB_RCP_UART, CONFIG_LAB_RCP_RX,
                CONFIG_LAB_RCP_TX, CONFIG_LAB_RCP_BAUD, otThreadDeviceRoleToString(role), channel, radio);
 #endif
+        if (role == OT_DEVICE_ROLE_ROUTER || role == OT_DEVICE_ROLE_LEADER)
+            printf("thread_router rloc16=%04x partition=%u\n", rloc, partition);
     } else if (argc != 2 || strcmp(argv[1], "stats") != 0) {
         puts("Usage: lab publish | reverse on/off | reverse HOST PEER | service udp|tcp PORT/off | auto | stop | stats | status | health | boot" SRP_HELP OTA_HELP USB_HELP ". Reboot to switch modes.");
         return 1;

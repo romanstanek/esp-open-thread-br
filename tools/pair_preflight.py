@@ -46,6 +46,7 @@ def configuration(board, profile, row, root):
 
 def capture(path, flags, elf):
     # Only accept one pre-fault snapshot. A boot preference is not the current mode.
+    identity = None
     stage = 0
     for line in path.read_text().splitlines():
         line = line.strip()
@@ -64,6 +65,15 @@ def capture(path, flags, elf):
                     len(radio.encode()) >= 127):
                 raise ValueError("missing or possibly truncated radio version")
             stage = 2
+        elif "thread_router" in line:
+            match = re.fullmatch(r"thread_router rloc16=([0-9a-f]{4}) partition=(0|[1-9][0-9]{0,9})", line)
+            if stage != 2 or identity is not None or not match:
+                raise ValueError("ambiguous Thread router identity")
+            rloc, partition = int(match[1], 16), int(match[2])
+            # Router IDs 0..62 have no child bits. ID 63 is reserved.
+            if rloc & 0x3ff or rloc >= 0xfc00 or partition > 0xffffffff:
+                raise ValueError("invalid Thread router identity")
+            identity = (rloc, partition)
         elif "Next boot:" in line:
             if stage != 2:
                 raise ValueError("unexpected boot record")
@@ -77,7 +87,7 @@ def capture(path, flags, elf):
             raise ValueError("boot preference changed or unreadable")
     if stage != 3:
         raise ValueError("need one lab status followed by lab boot")
-    return dict(role=role, channel=channel, next_boot=boot, app_elf_sha256=elf,
+    return dict(identity=identity, role=role, channel=channel, next_boot=boot, app_elf_sha256=elf,
                 radio_version_sha256=hashlib.sha256(radio.encode()).hexdigest())
 
 
@@ -104,7 +114,15 @@ def check(directory, profile, captures, root=ROOT):
     a, b = routers.values()
     if a["channel"] != b["channel"] or a["role"] == b["role"] == "leader":
         raise ValueError("inconsistent pre-fault channel or two leaders")
-    return dict(commit=checkout["commit"], profile=profile, routers=routers)
+    # Keep actual addresses in the private inputs. Accept legacy pairs only
+    # when both predate the status line, and make the missing check explicit.
+    left, right = a.pop("identity"), b.pop("identity")
+    if (left is None) != (right is None):
+        raise ValueError("only one Thread router identity")
+    if left is not None and (left[0] == right[0] or left[1] != right[1]):
+        raise ValueError("duplicate router locator or different Thread partitions")
+    return dict(commit=checkout["commit"], profile=profile, routers=routers,
+                router_identity_checked=left is not None)
 
 
 if __name__ == "__main__":

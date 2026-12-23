@@ -9,6 +9,17 @@
 namespace ot {
 namespace Nexus {
 
+static void PublishRoute(Node &node, int8_t preference)
+{
+    NetworkData::ExternalRouteConfig route;
+    route.Clear();
+    SuccessOrQuit(route.GetPrefix().FromString("fc00::/7"));
+    route.mStable = true;
+    route.mPreference = preference;
+    SuccessOrQuit(node.Get<NetworkData::Local>().AddHasRoutePrefix(route));
+    node.Get<NetworkData::Notifier>().HandleServerDataUpdated();
+}
+
 static void Publish(Node &node)
 {
     NetworkData::OnMeshPrefixConfig mesh;
@@ -18,13 +29,7 @@ static void Publish(Node &node)
     mesh.mPreference = NetworkData::kRoutePreferenceLow;
     SuccessOrQuit(node.Get<NetworkData::Local>().AddOnMeshPrefix(mesh));
 
-    NetworkData::ExternalRouteConfig route;
-    route.Clear();
-    SuccessOrQuit(route.GetPrefix().FromString("fc00::/7"));
-    route.mStable = true;
-    route.mPreference = NetworkData::kRoutePreferenceMedium;
-    SuccessOrQuit(node.Get<NetworkData::Local>().AddHasRoutePrefix(route));
-    node.Get<NetworkData::Notifier>().HandleServerDataUpdated();
+    PublishRoute(node, NetworkData::kRoutePreferenceMedium);
 }
 
 static void Address(Node &node, const char *text, Ip6::Address &address)
@@ -44,7 +49,27 @@ static void Reply(void *context, otMessage *, const otMessageInfo *, const otIcm
         *static_cast<uint16_t *>(context) = icmp.GetId();
 }
 
-enum class Loss { Alternate, Preferred, WithdrawFirst };
+enum class Loss { Alternate, Preferred, WithdrawImmediate, WithdrawConfirmed, Demote, LoseReplacement };
+
+// Route selection can change after MAC failures while both routes are still
+// published. Check the peer's own Network Data to distinguish that case.
+enum class Route { Absent, Low, Medium };
+static Route PeerRoute(Node &node, uint16_t rloc, const Ip6::Prefix &prefix)
+{
+    NetworkData::Iterator it = NetworkData::kIteratorInit;
+    NetworkData::ExternalRouteConfig route;
+    while (node.Get<NetworkData::Leader>().GetNext(it, rloc, route) == kErrorNone)
+    {
+        if (route.GetPrefix() == prefix)
+        {
+            if (route.mPreference == NetworkData::kRoutePreferenceLow)
+                return Route::Low;
+            VerifyOrQuit(route.mPreference == NetworkData::kRoutePreferenceMedium);
+            return Route::Medium;
+        }
+    }
+    return Route::Absent;
+}
 
 static void Run(Loss loss, uint32_t interval)
 {
@@ -74,7 +99,8 @@ static void Run(Loss loss, uint32_t interval)
     uint16_t old = next();
     VerifyOrQuit(old == a.Get<Mle::Mle>().GetRloc16() || old == b.Get<Mle::Mle>().GetRloc16());
     bool preferA = old == a.Get<Mle::Mle>().GetRloc16();
-    bool loseA = loss == Loss::Alternate ? !preferA : preferA;
+    bool loseReplacement = loss == Loss::LoseReplacement;
+    bool loseA = (loss == Loss::Alternate || loseReplacement) ? !preferA : preferA;
     Node &lost = loseA ? a : b;
     Node &live = loseA ? b : a;
     uint16_t survivor = live.Get<Mle::Mle>().GetRloc16();
@@ -84,41 +110,102 @@ static void Run(Loss loss, uint32_t interval)
     uint16_t reply = 0;
     Ip6::Icmp::Handler handler(Reply, &reply);
     SuccessOrQuit(live.Get<Ip6::Icmp>().RegisterHandler(handler));
-    if (loss == Loss::WithdrawFirst)
+    Ip6::Prefix prefix;
+    SuccessOrQuit(prefix.FromString("fc00::/7"));
+    auto route = [&](uint16_t rloc) { return PeerRoute(peer, rloc, prefix); };
+    auto expiries = [&]() { return otLinkGetCounters(&peer.GetInstance())->mTxDirectMaxRetryExpiry; };
+    VerifyOrQuit(route(a.Get<Mle::Mle>().GetRloc16()) == Route::Medium);
+    VerifyOrQuit(route(b.Get<Mle::Mle>().GetRloc16()) == Route::Medium);
+    uint16_t failed = lost.Get<Mle::Mle>().GetRloc16();
+    uint16_t target = loseReplacement ? failed : survivor;
+    uint32_t elapsed = 0;
+    const char *action = "none";
+    if (loss == Loss::Demote || loseReplacement)
     {
-        Ip6::Prefix prefix;
-        SuccessOrQuit(prefix.FromString("fc00::/7"));
+        action = loseReplacement ? "lose-replacement" : "demote";
+        PublishRoute(loseReplacement ? live : lost, NetworkData::kRoutePreferenceLow);
+    }
+    else if (loss == Loss::WithdrawImmediate || loss == Loss::WithdrawConfirmed)
+    {
+        action = loss == Loss::WithdrawConfirmed ? "withdraw-confirmed" : "withdraw-immediate";
         SuccessOrQuit(lost.Get<NetworkData::Local>().RemoveHasRoutePrefix(prefix));
         lost.Get<NetworkData::Notifier>().HandleServerDataUpdated();
-        for (unsigned i = 0; i < 100 && next() != survivor; ++i)
-            sim.AdvanceTime(100);
-        VerifyOrQuit(next() == survivor);
     }
-    printf("lost=%04x survivor=%04x interval_ms=%u withdraw=%d\n",
-           lost.Get<Mle::Mle>().GetRloc16(), survivor, interval, loss == Loss::WithdrawFirst);
+    VerifyOrQuit(route(old) == Route::Medium && next() == old);
+    if (loss == Loss::WithdrawConfirmed || loss == Loss::Demote || loseReplacement)
+    {
+        Route expected = loss == Loss::WithdrawConfirmed ? Route::Absent : Route::Low;
+        // Sample in simulated milliseconds. The timeout bounds the test,
+        // not the time a deployed router should wait before shutdown.
+        while (elapsed < 10000 && (route(old) != expected || next() != target))
+        {
+            sim.AdvanceTime(1);
+            ++elapsed;
+        }
+        VerifyOrQuit(route(old) == expected && next() == target);
+        VerifyOrQuit(route(target) == Route::Medium);
+    }
+    if (loss == Loss::Demote)
+    {
+        uint32_t previous = expiries();
+        live.SendEchoRequest(dst, 100, 0, 64, &src);
+        sim.AdvanceTime(interval);
+        VerifyOrQuit(reply == 100 && expiries() == previous && next() == survivor);
+        VerifyOrQuit(route(old) == Route::Low && route(survivor) == Route::Medium);
+        printf("pre_shutdown_reply=%u old_pref=low survivor_pref=medium\n", reply);
+    }
+    printf("lost=%04x survivor=%04x interval_ms=%u action=%s convergence_wait_ms=%u\n",
+           lost.Get<Mle::Mle>().GetRloc16(), survivor, interval, action, elapsed);
     lost.SetPowered(false);
-    auto expiries = [&]() { return otLinkGetCounters(&peer.GetInstance())->mTxDirectMaxRetryExpiry; };
     for (uint16_t i = 1; i <= 5; ++i)
     {
         uint16_t before = next();
         uint32_t previous = expiries();
         live.SendEchoRequest(dst, i, 0, 64, &src);
         sim.AdvanceTime(interval);
-        auto *neighbor = peer.Get<NeighborTable>().FindNeighbor(old);
+        auto *neighbor = peer.Get<NeighborTable>().FindNeighbor(failed);
         printf("probe=%u route=%04x after=%04x failures=%d reply=%u\n", i, before, next(),
                neighbor ? neighbor->GetLinkFailures() : -1, reply);
-        bool missed = loss == Loss::Preferred && i <= 4;
-        VerifyOrQuit(expiries() - previous == (missed ? 1u : 0u));
-        if (missed)
+        bool failedTx = (loss == Loss::Preferred || loss == Loss::WithdrawImmediate || loseReplacement) && i <= 4;
+        VerifyOrQuit(expiries() - previous == (failedTx ? 1u : 0u));
+        if (loseReplacement)
+        {
+            // A stale medium route still wins against a live low route after
+            // the link fails. Probe five is lost without a new MAC expiry.
+            VerifyOrQuit(route(failed) == Route::Medium && route(survivor) == Route::Low);
+            VerifyOrQuit(before == failed && next() == failed && reply == 0);
+            VerifyOrQuit(neighbor && neighbor->GetLinkFailures() == (i < 4 ? i : 4));
+        }
+        else if (failedTx)
         {
             VerifyOrQuit(before == old && reply == 0);
+            VerifyOrQuit(route(old) == Route::Medium);
             VerifyOrQuit(neighbor && neighbor->GetLinkFailures() == i);
             VerifyOrQuit(next() == (i < 4 ? old : survivor));
         }
         else
         {
             VerifyOrQuit(before == survivor && next() == survivor && reply == i);
+            if (loss == Loss::Demote)
+                VerifyOrQuit(route(old) == Route::Low && route(survivor) == Route::Medium);
         }
+    }
+    if (loseReplacement)
+    {
+        PublishRoute(live, NetworkData::kRoutePreferenceMedium);
+        elapsed = 0;
+        while (elapsed < 10000 && route(survivor) != Route::Medium)
+        {
+            sim.AdvanceTime(1);
+            ++elapsed;
+        }
+        VerifyOrQuit(route(survivor) == Route::Medium && route(failed) == Route::Medium);
+        VerifyOrQuit(next() == survivor);
+        uint32_t previous = expiries();
+        live.SendEchoRequest(dst, 6, 0, 64, &src);
+        sim.AdvanceTime(interval);
+        VerifyOrQuit(reply == 6 && next() == survivor && expiries() == previous);
+        printf("restore_wait_ms=%u restored_reply=%u\n", elapsed, reply);
     }
     SuccessOrQuit(live.Get<Ip6::Icmp>().UnregisterHandler(handler));
 }
@@ -129,9 +216,15 @@ int main()
 {
     using namespace ot::Nexus;
     Run(Loss::Alternate, 1000);
-    Run(Loss::WithdrawFirst, 1000);
+    Run(Loss::WithdrawImmediate, 1000);
+    Run(Loss::WithdrawConfirmed, 1000);
+    Run(Loss::Demote, 1000);
+    Run(Loss::LoseReplacement, 1000);
     Run(Loss::Preferred, 1000);
     Run(Loss::Preferred, 250);
+    printf("PASS  failed replacement blocks low route past four failures until equal preference is restored\n");
+    printf("PASS  low preference keeps both routes and delivers replies before and after shutdown\n");
+    printf("PASS  immediate power loss after withdrawal still costs four replies, peer-confirmed withdrawal loses none\n");
     printf("PASS  peer changes return route after four failures at 1 Hz and 4 Hz, alternate loss and confirmed withdrawal are uninterrupted\n");
     return 0;
 }
