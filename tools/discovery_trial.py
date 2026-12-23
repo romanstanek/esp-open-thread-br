@@ -60,6 +60,7 @@ def verify_leases(lines, times, goodbye, *, withdrawals=None, first_positive=Non
     rename, clear, control = times[4:7]
     first = deadline = previous = last_live = deleted = remaining = None
     renewals = late = after_clear = 0
+    counted = False
     # Samples are command completion times with up to one second of
     # serial latency. Allow another 250 ms for clock skew and rounding.
     tolerance = 1250 * 10**6
@@ -96,17 +97,17 @@ def verify_leases(lines, times, goodbye, *, withdrawals=None, first_positive=Non
                     "renewal inconsistent with a new 180-second grant")
             renewals += 1
             late += int(stamp > clear)
-            # ClearHostAndServices cancels retries and drops the client state.
-            # Allow one outstanding update. A sample completed after clear
-            # may instead describe a pre-clear grant, so use the inferred
-            # grant time with the same observation uncertainty as above.
-            if expiry - 180 * SECOND > clear + tolerance:
-                after_clear += 1
-                require(after_clear == 1, "repeated grants after clear")
+            counted = False
             earliest = deadline = expiry
         else:
             earliest, deadline = min(earliest, expiry), max(deadline, expiry)
             require(deadline - earliest <= tolerance, "inconsistent lease countdown")
+        # Allow one outstanding update after clear. Later observations of
+        # the same grant can tighten its lower bound past the clear marker.
+        if not counted and deadline - 180 * SECOND > clear + tolerance:
+            after_clear += 1
+            counted = True
+            require(after_clear == 1, "repeated grants after clear")
         last_live, remaining = stamp, duration
     require(deleted is not None, "missing server deletion")
     require(renewals > late and first < clear - tolerance, "missing renewal through original expiry")

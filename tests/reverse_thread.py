@@ -10,9 +10,9 @@ import unittest
 
 TOOLS = Path(__file__).resolve().parents[1] / "tools"
 sys.path.insert(0, str(TOOLS))
-from reverse_thread import verify, verify_update
+from reverse_thread import verify, verify_lifecycle, verify_update
 from mdns_wire import AAAA, PTR, SRV, TXT
-from test_mdns_pcap import SRC, GROUP, frame, header, record
+from test_mdns_pcap import ARP, SRC, GROUP, frame, header, record
 
 TOKEN = "09ab12ef"
 SERVER = IPv6Address("fd00:1::2")
@@ -51,8 +51,8 @@ INSTANCE = b"\x0ddesk-" + TOKEN.encode() + LOCAL
 TARGET = b"\x0cobr-" + TOKEN.encode() + b"\x05local\0"
 
 
-def rr(kind, value, ttl=120, flush=True):
-    name = {PTR: LOCAL, SRV: INSTANCE, AAAA: TARGET, TXT: INSTANCE}[kind]
+def rr(kind, value, ttl=120, flush=True, *, instance=INSTANCE):
+    name = {PTR: LOCAL, SRV: instance, AAAA: TARGET, TXT: instance}[kind]
     cls = 0x8001 if flush and kind != PTR else 1
     return name + pack("!HHIH", kind, cls, ttl, len(value)) + value
 
@@ -125,6 +125,118 @@ class UpdateWire(unittest.TestCase):
                 self.assertEqual(proc.returncode, status, proc.stderr)
                 for marker in ("private-marker", "Traceback", TOKEN, str(SRC), str(PUBLISHER)):
                     self.assertNotIn(marker.lower(), (proc.stdout + proc.stderr).lower())
+
+
+PROXY = IPv6Address("fe80::456")
+LAMP_NAME = b"\x0dlamp-" + TOKEN.encode() + LOCAL
+LAMP_VALUES = {PTR: LAMP_NAME, SRV: pack("!3H", 0, 0, 12346) + TARGET,
+               TXT: b"\x03v=2", AAAA: PUBLISHER.packed}
+LAMP_RRS = tuple(rr(k, v, instance=LAMP_NAME) for k, v in LAMP_VALUES.items())
+DESK_BYE = tuple(rr(k, v, 0) for k, v in ((PTR, INSTANCE), (SRV, VALUES[SRV]), (TXT, b"\x03v=3")))
+LAMP_BYE = tuple(rr(k, v, 0, instance=LAMP_NAME) for k, v in LAMP_VALUES.items())
+MARKERS = {name: sec * SECOND for name, sec in
+           zip("desk update updated rename lamp remove empty done".split(), (2, 4, 6, 8, 130, 138, 246, 253))}
+
+
+def question(sec=247, *, src=PROXY, name=LOCAL, kind=PTR, shared_mac=False, known=b"", cls=1):
+    dns = pack("!6H", 0, 0, 1, bool(known), 0, 0) + name + pack("!HH", kind, cls) + known
+    data = frame(dns, src)
+    if not shared_mac:
+        data = data[:6] + bytes.fromhex("020000000002") + data[12:]
+    return record(data, sec=sec)
+
+
+def lifecycle(**changes):
+    # Refresh lamp while it is still live, then browse after all desk
+    # records have expired. The last lamp refresh expires at second 245.
+    parts = dict(start=START, change=packet(5 * SECOND, CHANGE), rename=packet(9 * SECOND, *DESK_BYE),
+                 lamp=packet(10 * SECOND, *LAMP_RRS), refresh=packet(125 * SECOND, *LAMP_RRS),
+                 remove=packet(139 * SECOND, *LAMP_BYE), probe=question(), end=record(ARP, sec=254))
+    parts.update(changes)
+    return b"".join(parts.values())
+
+
+class LifecycleWire(unittest.TestCase):
+    def test_lifecycle_cli(self):
+        from runpy import run_path
+        row = run_path(str(Path(__file__).with_name("reverse_proxy.py")))["row"]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            cap, marks, status, transcript = (root / p for p in ("lan", "markers", "status", "thread"))
+            cap.write_bytes(lifecycle())
+            marks.write_text("".join(f"{k} {v}\n" for k, v in MARKERS.items()))
+            transcript.write_text(UPDATE_RUN)
+            command = [sys.executable, TOOLS / "reverse_thread.py", "--update", "--lifecycle",
+                       cap, str(SRC), str(PROXY), marks, status, transcript, TOKEN, str(SERVER), str(PUBLISHER)]
+            for socket in (1, 0):
+                status.write_text(row(MARKERS["empty"] - SECOND) +
+                                  row(MARKERS["done"] + SECOND, tx=12, socket=socket))
+                result = subprocess.run(command, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0 if socket else 2, result.stderr)
+                self.assertEqual("post-TTL proxy query" in result.stdout, bool(socket))
+
+    def check(self, data, markers=MARKERS):
+        verify_lifecycle(BytesIO(data), SRC, PROXY, TOKEN, PUBLISHER, markers)
+
+    def test_full_replay(self):
+        self.check(lifecycle())
+        self.check(lifecycle(), dict(MARKERS, empty=245 * SECOND + 1))
+        self.check(lifecycle(probe=question(cls=0x8001)))
+
+    def test_no_same_instant_repair_of_expired_desk(self):
+        start = header(nano=True) + packet(SECOND, rr(PTR, INSTANCE, 4), *INITIAL[1:])
+        self.check(lifecycle(start=start, change=packet(5 * SECOND - 1, INITIAL[0]) + packet(5 * SECOND, CHANGE)))
+        for change in (packet(5 * SECOND, INITIAL[0], CHANGE),
+                       packet(5 * SECOND, INITIAL[0]) + packet(5 * SECOND, CHANGE)):
+            with self.assertRaises(ValueError):
+                self.check(lifecycle(start=start, change=change))
+
+    def test_each_goodbye_required(self):
+        for phase, sec, records in (("rename", 9, DESK_BYE), ("remove", 139, LAMP_BYE)):
+            for index in range(len(records)):
+                partial = records[:index] + records[index+1:]
+                with self.subTest(phase=phase, index=index), self.assertRaises(ValueError):
+                    self.check(lifecycle(**{phase: packet(sec * SECOND, *partial)}))
+            with self.subTest(phase=phase), self.assertRaises(ValueError):
+                self.check(lifecycle(**{phase: packet(sec * SECOND, *records, dst=PROXY)}))
+
+    def test_markers_bound_publications_and_expiry(self):
+        for key, sec in (("desk", 1), ("update", 5), ("updated", 5), ("rename", 9),
+                         ("lamp", 9), ("lamp", 124), ("remove", 139), ("empty", 245), ("done", 247)):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                self.check(lifecycle(), {**MARKERS, key: sec * SECOND})
+        for markers in ({k: v for k, v in MARKERS.items() if k != "updated"},
+                        dict(MARKERS, updated=MARKERS["update"]), dict(MARKERS, remove=127 * SECOND)):
+            with self.subTest(markers=markers), self.assertRaises(ValueError):
+                self.check(lifecycle(), markers)
+
+    def test_conflict_or_stale_records(self):
+        for label, change in {
+            "expired lamp at browse": dict(refresh=b""),
+            "missing update": dict(change=b""),
+            "stale desk": dict(refresh=packet(125 * SECOND, *LAMP_RRS, *INITIAL)),
+            "wrong lamp port": dict(lamp=packet(10 * SECOND, *LAMP_RRS,
+                                                rr(SRV, VALUES[SRV], instance=LAMP_NAME))),
+            "competing source": dict(refresh=packet(125 * SECOND, *LAMP_RRS, src=IPv6Address("fe80::789"))),
+            "long TTL before refresh": dict(lamp=packet(10 * SECOND, *LAMP_RRS[:3],
+                                                       rr(AAAA, PUBLISHER.packed, 300))),
+            "positive after removal": dict(end=packet(254 * SECOND, *LAMP_RRS)),
+        }.items():
+            with self.subTest(label=label), self.assertRaises(ValueError):
+                self.check(lifecycle(**change))
+
+    def test_empty_answer_needs_a_live_proxy(self):
+        for label, probe in {
+            "silent": b"", "too early": question(245), "too late": question(254),
+            "other browser": question(src=IPv6Address("fe80::789")),
+            "cached answer": question(known=LAMP_RRS[0]),
+            "shared MAC": question(shared_mac=True), "different type": question(kind=SRV),
+            "different name": question(name=b"\x05_demo\x04_udp\x05local\0"),
+        }.items():
+            with self.subTest(label=label), self.assertRaises(ValueError):
+                self.check(lifecycle(probe=probe))
+        with self.assertRaises(ValueError):
+            self.check(lifecycle(end=b""))
 
 
 class ReverseThread(unittest.TestCase):

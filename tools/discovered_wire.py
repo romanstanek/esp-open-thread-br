@@ -85,6 +85,7 @@ def verify(stream, log, source, instance, hostname, txt):
 
     stream.seek(0)
     expires = {}
+    last_record = {}
     checked = 0
     for stamp, src, dst, packet in packets(stream):
         while checked < len(requests) and requests[checked] < stamp:
@@ -99,6 +100,10 @@ def verify(stream, log, source, instance, hostname, txt):
             require(checked == len(requests) or requests[checked] != stamp,
                     "discovery record tied with request")
             require(src == router and value == wanted[key])
+            previous = last_record.get(key)
+            require(not previous or previous[0] != stamp or previous[1] == ttl,
+                    "conflicting lifetimes at the same timestamp")
+            last_record[key] = stamp, ttl
             expires[key] = stamp + ttl * 10**9
     for stamp in requests[checked:]:
         require(all(expires.get(key, 0) > stamp for key in wanted))

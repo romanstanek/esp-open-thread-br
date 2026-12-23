@@ -108,6 +108,28 @@ class Trial(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "repeated grants"):
             replay([10, 100, 190, 280, 370, 460])
 
+    def test_later_sample_disambiguates_first_post_clear_grant(self):
+        times = [s * trial.SECOND for s in (1, 2, 3, 4, 10, 205, 710, 720)]
+
+        def replay(delay_ms):
+            samples = []
+            for stamp in range(11, 477, 10):
+                grant_ms = max(g for g in (10000, 100000, 206200, 296200) if g <= stamp * 1000)
+                remaining = grant_ms + 180000 - stamp * 1000
+                completed = stamp * trial.SECOND + (delay_ms * 10**6 if stamp == 221 else 0)
+                samples.append(f"{completed} {remaining}")
+            expiry = 476200 * 10**6
+            samples.append(f"{expiry} deleted")
+            return trial.verify_leases(samples, times, expiry)
+
+        # The first observed grant projects to clear + 1.2 s, inside
+        # the 1.25 s allowance. A later reply for the very same grant
+        # projects to +1.4 s. Even after subtracting all uncertainty,
+        # both this grant and the one at 296.2 s occurred after clear.
+        self.assertEqual(replay(0)["renewals_observed_after_clear"], 2)
+        with self.assertRaisesRegex(ValueError, "repeated grants"):
+            replay(200)
+
     def test_two_addresses_one_mac(self):
         with self.assertRaisesRegex(ValueError, "shared Ethernet source"):
             self.check(lambda raw, t, src: raw.__setitem__(11, 1))

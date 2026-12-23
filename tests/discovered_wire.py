@@ -71,6 +71,17 @@ class Discovered(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.check(*prefix, REQUEST, REPLY)
 
+    def test_tied_lifetimes(self):
+        self.assertEqual(self.check(PUB, PUB, REQUEST, REPLY), 1)
+        for index in range(4):
+            for ttl in (0, 1):
+                changed = publication(ROUTER, (index,), ttl=ttl)
+                for pair in ((changed, PUB), (PUB, changed)):
+                    with self.assertRaisesRegex(ValueError, "conflicting lifetimes"):
+                        self.check(*pair, REQUEST, REPLY)
+        self.assertEqual(self.check(publication(ROUTER, second=99, ttl=0),
+                                    PUB, REQUEST, REPLY), 1)
+
     def test_tied_goodbye(self):
         goodbye = publication(ROUTER, (2,), second=101, ttl=0)
         for pair in ((goodbye, REQUEST), (REQUEST, goodbye)):

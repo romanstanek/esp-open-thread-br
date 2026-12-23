@@ -11,6 +11,8 @@ TXT from v=1 to v=3, before the rename to lamp (v=2).
 With --update-wire PCAP SOURCE, also check a receiver-side Ethernet
 capture of the desk phase ending before rename. SOURCE is the publisher's
 unscoped link-local IPv6 address.
+With --lifecycle PCAP SOURCE PROXY MARKERS STATUS and --update, correlate
+the full capture with timed actions and two proxy socket observations.
 The final named response must contain no instances and end in Done.
 Proxy shutdown can also complete a pending browse with an empty response.
 Verify continuous proxy operation and LAN withdrawal separately.
@@ -140,6 +142,92 @@ def verify_update(stream, source, token, ipv6):
     require(updated is not None, "missing TXT replacement")
 
 
+PHASES = ("desk", "update", "updated", "rename", "lamp", "remove", "empty", "done")
+
+
+def verify_lifecycle(stream, source, proxy, token, ipv6, markers):
+    """Match a seven-command trial to a continuous, isolated Ethernet capture."""
+    source, proxy = IPv6Address(source), IPv6Address(proxy)
+    require(source != proxy and all(ip.is_link_local and not ip.scope_id for ip in (source, proxy)),
+            "invalid publisher or proxy")
+    require(re.fullmatch("[0-9a-f]{8}", token), "invalid trial token")
+    require(set(markers) == set(PHASES), "missing trial markers")
+    times = [markers[p] for p in PHASES]
+    require(all(type(t) is int and t > 0 for t in times) and times == sorted(set(times)),
+            "invalid trial times")
+    desk, update, updated, rename, lamp, remove, empty, done = times
+    require(check_link(stream, (source, proxy)) >= done, "capture ends before final browse")
+    service = (b"_obrbench", b"_udp", b"local")
+    old, new = ((label + token.encode(), *service) for label in (b"desk-", b"lamp-"))
+    host = (b"obr-" + token.encode(), b"local")
+    expected = {(old, SRV): (12345, host), (new, SRV): (12346, host),
+                (new, TXT): (b"v=2",), (host, AAAA): address(ipv6)}
+    live, withdrawn, last = {}, set(), {}
+    latest = desk_expiry = 0
+    changed = queried = False
+    checks = deque([(desk, old), (update, old), (updated, old), (rename, old),
+                    (lamp, new), (remove, new)])
+    question = b"\x09_obrbench\x04_udp\x05local\0\0\x0c"
+
+    def active(instance, stamp):
+        return (all(live.get((instance, kind), 0) > stamp for kind in (PTR, SRV, TXT))
+                and live.get((host, AAAA), 0) > stamp)
+
+    for now, src, dst, payload in packets(stream):
+        while checks and checks[0][0] <= now:
+            stamp, instance = checks.popleft()
+            require(active(instance, stamp), "missing live registration at marker")
+        # A refresh at expiry cannot hide a gap in the live desk update.
+        if desk < now < rename:
+            require(active(old, now), "registration expired during desk phase")
+        if empty < now < done and src == proxy and dst == GROUP:
+            # Isolated fresh browse, one PTR question without known answers.
+            if (payload[:12] == bytes.fromhex("000000000001000000000000")
+                    and payload[12:-2].lower() == question and payload[-2:] in (b"\0\1", b"\x80\1")):
+                queried = True
+        for owner, kind, ttl, value, flush in records(payload, with_flush=True):
+            if owner == service and kind == PTR:
+                require(value in (old, new), "unexpected instance")
+                instance = value
+            elif (owner, kind) in expected or (owner, kind) == (old, TXT):
+                instance = owner
+            else:
+                continue
+            require(src == source and now not in times, "conflicting source or ambiguous timing")
+            key = instance, kind
+            require(last.get(key, (None,))[0] != now or last[key] == (now, ttl, value),
+                    "ambiguous record change")
+            last[key] = now, ttl, value
+            if key == (old, TXT):
+                if not changed and value == (b"v=3",):
+                    require(update < now < updated and ttl and flush and dst == GROUP and active(old, now),
+                            "invalid live TXT replacement")
+                    changed = True
+                require(value == ((b"v=3",) if changed else (b"v=1",)), "stale desk TXT")
+            elif kind != PTR:
+                require(value == expected[key], "unexpected service data")
+            if instance == new:
+                require(now > rename, "premature lamp registration")
+            stop = rename if instance == old else remove
+            if not ttl:
+                require(now > stop and dst == GROUP, "unexpected withdrawal")
+                if instance == old:
+                    require(now < lamp or key in withdrawn, "late desk withdrawal")
+                require(now < empty or key in withdrawn, "late lamp withdrawal")
+                withdrawn.add(key)
+                continue
+            require(now < stop, "stale publication")
+            expiry = now + ttl * SECOND
+            latest = max(latest, expiry)
+            if instance == old:
+                desk_expiry = max(desk_expiry, expiry)
+            if dst == GROUP:
+                live[key] = expiry
+    require(not checks and changed and queried, "missing update or fresh proxy browse")
+    require(len(withdrawn) == 7, "missing service or host goodbye")
+    require(lamp > desk_expiry and empty > latest, "browse before natural expiry")
+
+
 class PrivateParser(argparse.ArgumentParser):
     def error(self, message):
         self.exit(2, "Invalid trial arguments. See --help.\n")
@@ -149,15 +237,18 @@ def main():
     parser = PrivateParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter,
                            allow_abbrev=False)
     parser.add_argument("--update", action="store_true", help="require the intermediate desk TXT update")
-    parser.add_argument("--update-wire", nargs=2, metavar=("PCAP", "SOURCE"),
-                        help="also verify the desk advertisement and update with --update")
+    wire = parser.add_mutually_exclusive_group()
+    wire.add_argument("--update-wire", nargs=2, metavar=("PCAP", "SOURCE"),
+                      help="also verify the desk advertisement and update with --update")
+    wire.add_argument("--lifecycle", nargs=5, metavar=("PCAP", "SOURCE", "PROXY", "MARKERS", "STATUS"),
+                      help="verify update, rename, removal and proxy browse with --update")
     parser.add_argument("transcript", type=Path)
     parser.add_argument("token")
     parser.add_argument("server")
     parser.add_argument("ipv6")
     args = parser.parse_args()
-    if args.update_wire and not args.update:
-        parser.error("--update-wire requires --update")
+    if (args.update_wire or args.lifecycle) and not args.update:
+        parser.error("wire checks require --update")
     try:
         results = verify(args.transcript.read_text(encoding="utf-8"), args.token, args.server, args.ipv6,
                          update=args.update)
@@ -165,10 +256,24 @@ def main():
             path, source = args.update_wire
             with Path(path).open("rb") as stream:
                 verify_update(stream, source, args.token, args.ipv6)
+        if args.lifecycle:
+            from reverse_proxy import verify_proxy
+            path, source, proxy, marks, status = args.lifecycle
+            markers = {}
+            for line in Path(marks).read_text(encoding="ascii").splitlines():
+                phase, stamp = line.split()
+                require(phase not in markers and stamp.isdecimal(), "invalid trial marker")
+                markers[phase] = int(stamp)
+            with Path(path).open("rb") as stream:
+                verify_lifecycle(stream, source, proxy, args.token, args.ipv6, markers)
+            with Path(status).open(encoding="ascii") as lines:
+                verify_proxy(lines, markers["empty"], markers["done"])
     except (ValueError, OSError):
         parser.exit(2, "Invalid trial inputs or incomplete DNS evidence.\n")
     if args.update_wire:
         print("PASS  multicast desk TXT replacement with live PTR, SRV and AAAA")
+    if args.lifecycle:
+        print("PASS  LAN update, rename, withdrawals and post-TTL proxy query with socket checks")
     for index, values in enumerate(results, 1):
         print(f"Resolution {index} TTLs SRV={values['srv']} TXT={values['txt']} AAAA={values['aaaa']}")
     count = "three" if args.update else "two"

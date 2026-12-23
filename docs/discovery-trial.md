@@ -562,3 +562,49 @@ disabled-proxy control and check for absence of LAN queries. To measure
 silent expiry, isolate the publisher's link without sending a goodbye
 and wait through the last observed TTL before repeating the browse.
 Keep those controls separate from the explicit removal transcript.
+
+### Full reverse discovery replay
+
+For the seven-command trial, use one continuous Ethernet capture through
+the final response and include a later frame to establish coverage. Keep
+the publisher and proxy on distinct interfaces with stable link-local
+addresses and MACs. Record events on the capture clock in UTC nanoseconds
+as one `name timestamp` pair per line. Avoid ties at capture precision.
+
+| Marker | When to record |
+| --- | --- |
+| `desk` | Immediately before the first Thread browse |
+| `update` | Before sending the publisher update |
+| `updated` | Before browsing the changed desk service |
+| `rename` | Before sending the rename |
+| `lamp` | Before browsing lamp, after all observed desk service TTLs expire |
+| `remove` | Before removing lamp |
+| `empty` | Before the final browse, after every observed TTL expires |
+| `done` | On receiving the final Done |
+
+Finish each resolution before the next publisher action. Confirm fresh
+multicast records on the LAN before each positive browse. Long PTR TTLs
+may outlast the SRV, TXT and AAAA records. Refresh the active service
+with an independent LAN browse as needed. Save the desk PTR, SRV and
+TXT goodbyes and all four lamp and host goodbyes. Keep the capture
+isolated so the proxy issues a single-question PTR query without known
+answers during the final browse.
+
+Run `lab srp status` on the proxy immediately before and after that
+browse, within ten seconds of each boundary. Save just the two raw
+`mdns_lwip` lines, each prefixed with its UTC nanosecond timestamp and
+one space. Use the proxy's Ethernet link-local address for `PROXY_LL`.
+
+```sh
+python3 tools/reverse_thread.py --update --lifecycle private/full.pcap \
+  "$MAC_LL" "$PROXY_LL" private/markers.txt private/socket.txt \
+  private/reverse.txt "$TOKEN" "$SERVER" "$LAN_IP"
+```
+
+Replay requires an active socket at both observations, increasing TX
+and unchanged open, failure, drop, stale and stop counts. The capture
+must show the proxy's question between `empty` and `done`. Review the
+original timed transcripts and boot history separately. Counter samples
+cannot exclude a reboot that reproduces the same values or establish
+that a particular Thread request caused the LAN query. This procedure
+has been tested with synthetic evidence only.

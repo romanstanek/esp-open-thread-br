@@ -881,6 +881,13 @@ cover link-local replacement during socket setup and missed conflict
 probes. The physical endurance run still uses `5c76c9d`. The new builds
 have no physical discovery result yet.
 
+The [full reverse discovery replay](docs/discovery-trial.md#full-reverse-discovery-replay)
+now checks the LAN update, rename, goodbyes and post-expiry proxy query
+alongside the Thread transcript and two socket observations. Synthetic
+trials rejected a missing withdrawal, stale desk records, a second
+publisher, refresh at expiry and a closed proxy. A physical replay and
+the separate disabled-proxy and silent-expiry controls remain open.
+
 **Pass when** a LAN client can browse and resolve a Thread service, a Thread
 client can find a LAN service, and renames, lease expiry and reconnection
 remove stale records without duplicating advertisements.

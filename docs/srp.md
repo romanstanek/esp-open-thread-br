@@ -1581,6 +1581,8 @@ The verifier requires matching, unexpired multicast records before each
 request, then an exact request and reply in order on the same tuple.
 It rejects duplicates, mismatched payloads and relevant announcements
 or goodbyes tied with a request at the tap's timestamp resolution.
+If the same record has conflicting lifetimes at a single timestamp,
+replay rejects both packet orders. Identical repeats are allowed.
 Replay alone cannot prove browser receipt, peer identity, gateway choice,
 uninterrupted delivery or autonomous recovery. Review the browser and
 peer transcripts, router counters and continuous capture separately.
