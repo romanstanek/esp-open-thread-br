@@ -86,6 +86,11 @@ static void discovered_init(const uint8_t *host, const uint8_t *peer, uint32_t n
     discovered_arm(now);
 }
 
+static void discovered_routes(const uint8_t *link, const uint8_t *omr)
+{
+    lab_auto_routes(lab_generation(), link, omr);
+}
+
 static int discovered_forward(bool from_lan, const uint8_t *packet, uint16_t length, uint32_t now, uint8_t *out)
 {
     assert(now >= clock_ms);
@@ -113,4 +118,5 @@ __attribute__((visibility("default"))) const DiscoveredApi DISCOVERED_API = {
     .stop = discovered_stop,
     .drop_control = lab_drop_control,
     .forward = discovered_forward,
+    .routes = discovered_routes,
 };

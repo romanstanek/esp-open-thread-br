@@ -18,9 +18,14 @@ def run(build, mode, radio):
         command.append("--" + mode)
     healthy = mode in ("healthy", "five-live", "stagger-live")
     keys = "new_rio old_rio_low old_rio_zero new_slaac old_slaac_low old_slaac_gone".split()
-    if mode in ("cable", "cable-high"):
+    if mode.startswith("cable"):
         markers = ["PASS  cable"]
         keys = "takeover deprecated preferred restored returned expired zero".split()
+        if mode.endswith("-wired"):
+            keys += ["winner_on_b", "reply_at"]
+            markers.append("PASS  wired cable reclaim rejects the in-flight reply from NEW"
+                           if mode == "cable-high-wired" else
+                           "PASS  wired cable automatic return delivers the in-flight reply from NEW")
     elif mode == "one-way":
         markers = ["PASS  live publisher survives 25 seconds of one-way radio loss"]
         keys = ["leader_zero", "survivor_zero"]
@@ -45,7 +50,7 @@ def run(build, mode, radio):
         if result.returncode or any(lines.count(marker) != 1 for marker in markers):
             raise SystemExit(f"Nexus {label} failed for seed {seed}, see {log}")
         for line in lines:
-            if line.startswith(("renumber ms ", "cable ms ", "power-cut ms ", "detection ms ",
+            if line.startswith(("renumber ms ", "cable ms ", "crossing ms ", "power-cut ms ", "detection ms ",
                                 "quality ms ", "retry counts ", "one-way quality ")):
                 for item in line.split()[2:]:
                     key, value = item.split("=")
@@ -75,7 +80,7 @@ if __name__ == "__main__":
     # Every simulator runs in its own process, with independent logs and clocks.
     with ThreadPoolExecutor(max_workers=4) as pool:
         for radio in ([True] if sys.argv[2:] else [False, True]):
-            cases = modes + (["one-way", "cable", "cable-high"] if radio else [])
+            cases = modes + (["one-way", "cable", "cable-high", "cable-wired", "cable-high-wired"] if radio else [])
             runs = {mode: pool.submit(run, build, mode, radio) for mode in cases}
             results = {mode: job.result() for mode, job in runs.items()}
             for mode in ("five", "stagger"):

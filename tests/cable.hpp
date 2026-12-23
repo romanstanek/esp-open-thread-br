@@ -1,12 +1,136 @@
 #pragma once
 #include <openthread/platform/infra_if.h>
 
-// Only A and B use Ethernet. During the cut B's advertisements remain
-// observable on the wire but must not be delivered to the disconnected A.
+#include "discovered_api.h"
+
+// A LAN-only node generates and validates real ICMP datagrams. The chosen
+// Ethernet next hop is a test input. Sample actual manager prefixes without
+// pretending to run the board worker, address DAD or host route selection.
+struct CableEcho {
+    struct Path {
+        CableEcho &trial;
+        Node &router;
+        const DiscoveredApi &api;
+        Ip6::Prefix link{}, omr{};
+        bool installed = false;
+
+        bool Matches() const
+        {
+            VerifyOrQuit(installed && trial.host.MatchesPrefix(link));
+            return trial.dst.MatchesPrefix(omr);
+        }
+
+        void Sync(bool up)
+        {
+            otRoutePreference preference;
+            auto *ot = &router.GetInstance();
+            installed = up && otBorderRoutingGetFavoredOnLinkPrefix(ot, &link) == OT_ERROR_NONE &&
+                        otBorderRoutingGetFavoredOmrPrefix(ot, &omr, &preference) == OT_ERROR_NONE &&
+                        link.mLength == 64 && omr.mLength == 64;
+            if (installed) api.routes(link.mPrefix.mFields.m8, omr.mPrefix.mFields.m8);
+            else api.routes(nullptr, nullptr);
+        }
+    };
+    Node *lan;
+    Path a, b;
+    Path *via = nullptr, *returned = nullptr;
+    Ip6::Address host, dst;
+    unsigned id = 0, sent = 0, replyAt = 0, received = 0;
+    bool attempted = false, accepted = false, emitted = false;
+
+    CableEcho(Node *client, Node &first, Node &second) :
+        lan(client), a{*this, first, discovered_a}, b{*this, second, discovered_b} {}
+
+    static unsigned Now() { return Core::Get().GetNow().GetValue(); }
+
+    void Start(const Ip6::Address &peer)
+    {
+        Ip6::Prefix link;
+        SuccessOrQuit(otBorderRoutingGetFavoredOnLinkPrefix(&b.router.GetInstance(), &link));
+        const auto *source = lan->mInfraIf.FindAddress(link);
+        VerifyOrQuit(source);
+        host = *source;
+        lan->mInfraIf.SetEchoReplyHandler([](void *ctx, const Ip6::Address &src, uint16_t ident, uint16_t seq) {
+            auto &t = *static_cast<CableEcho *>(ctx);
+            VerifyOrQuit(t.emitted && !t.received && t.dst == src && ident == t.id && !seq);
+            t.received = Now();
+        }, this);
+        for (auto *path : {&a, &b}) {
+            path->api.init(host.mFields.m8, peer.mFields.m8, Now());
+            path->api.off();
+            path->Sync(true);
+            otIp6SetReceiveCallback(&path->router.GetInstance(), Reply, path);
+        }
+    }
+
+    void Send(Path &path, const Ip6::Address &target)
+    {
+        VerifyOrQuit(!via && lan->mInfraIf.HasAddress(host));
+        via = &path;
+        dst = target;
+        received = replyAt = 0;
+        returned = nullptr;
+        attempted = accepted = emitted = false;
+        sent = Now();
+        lan->mInfraIf.SendEchoRequest(host, dst, ++id, 8, 64);
+    }
+
+    void Ingress(const std::vector<uint8_t> &bytes)
+    {
+        const auto *in = bytes.data();
+        VerifyOrQuit(via && !attempted && bytes.size() == 56 && in[6] == 58 && in[7] == 64 &&
+                     in[40] == 128 && !memcmp(in + 8, &host, 16) && !memcmp(in + 24, &dst, 16));
+        attempted = true;
+        uint8_t out[1280];
+        accepted = via->api.forward(true, in, bytes.size(), Now(), out) == 56;
+        VerifyOrQuit(accepted == via->Matches());
+        if (!accepted) return;
+        auto *ot = &via->router.GetInstance();
+        auto *message = otIp6NewMessage(ot, nullptr);
+        VerifyOrQuit(message);
+        otMessageSetOrigin(message, OT_MESSAGE_ORIGIN_HOST_UNTRUSTED);
+        otMessageSetLoopbackToHostAllowed(message, false);
+        SuccessOrQuit(otMessageAppend(message, out, 56));
+        SuccessOrQuit(otIp6Send(ot, message));
+    }
+
+    static void Reply(otMessage *message, void *ctx)
+    {
+        auto &path = *static_cast<Path *>(ctx);
+        auto &t = path.trial;
+        uint8_t in[56], out[1280];
+        if (otMessageGetLength(message) == sizeof(in) && otMessageRead(message, 0, in, sizeof(in)) == sizeof(in) &&
+            in[6] == 58 && in[40] == 129 && !memcmp(in + 24, &t.host, 16)) {
+            VerifyOrQuit(t.via && t.accepted && !t.returned && !memcmp(in + 8, &t.dst, 16) &&
+                         in[44] == 0 && in[45] == t.id && !in[46] && !in[47] &&
+                         otMessageGetOrigin(message) == OT_MESSAGE_ORIGIN_THREAD_NETIF);
+            t.returned = &path;
+            t.replyAt = Now();
+            t.emitted = path.api.forward(false, in, sizeof(in), Now(), out) == sizeof(in);
+            VerifyOrQuit(t.emitted == path.Matches());
+            if (t.emitted) SuccessOrQuit(path.router.mInfraIf.SendRawIp6(out, sizeof(in)));
+        }
+        otMessageFree(message);
+    }
+
+    void Check(Path *expectedReturn, bool deniedReply = false)
+    {
+        printf("wired id=%u via=%c attempted=%d accepted=%d return=%c emitted=%d delay=%u\n", id,
+               via == &a ? 'A' : 'B', attempted, accepted, returned == &a ? 'A' : returned ? 'B' : '-',
+               emitted, received ? received - sent : 0);
+        VerifyOrQuit(attempted && accepted == (expectedReturn != nullptr) && returned == expectedReturn);
+        VerifyOrQuit(emitted == (accepted && !deniedReply) && !!received == emitted);
+        via = nullptr;
+    }
+};
+
+// During the cut B's advertisements remain observable on the wire but
+// must not be delivered to the disconnected A.
 struct CableTrace {
     uint32_t a, b;
     unsigned start;
     bool custom;
+    CableEcho &echo;
     bool down = true;
     unsigned blocked = 0, takeover = 0, low = 0, zero = 0, returned = 0;
     unsigned reverse = 0, resumed = 0;
@@ -15,6 +139,16 @@ struct CableTrace {
 static void CablePacket(const InfraIfPacketInfo &info, std::vector<uint8_t> &bytes, PacketAction &action, void *context)
 {
     auto &t = *static_cast<CableTrace *>(context);
+    if (t.echo.lan && info.mSrcNodeId == t.echo.lan->GetId() && bytes.size() == 56 &&
+        bytes[6] == 58 && bytes[40] == 128) {
+        // Nexus would fan a Thread destination out to every interface.
+        // Give one copy to the selected lwIP input only.
+        action.mDrop = true;
+        VerifyOrQuit(!t.down || t.echo.via != &t.echo.a);
+        t.echo.Ingress(bytes);
+        return;
+    }
+    if (!t.start) return;
     const bool owner = info.mSrcNodeId == t.a;
     if (t.down && (owner || info.mDstNodeId == t.a || info.mDstNodeId == kBroadcastNodeId))
         action.mDrop = true;
@@ -73,13 +207,26 @@ static void CablePacket(const InfraIfPacketInfo &info, std::vector<uint8_t> &byt
     }
 }
 
-static void Cable(Core &sim, Node &leader, Node &a, Node &b, Node &child, Probes &probes, bool custom)
+static void Cable(Core &sim, Node &leader, Node &a, Node &b, Node &child, Probes &probes, bool custom, Node *lan)
 {
     const auto aid = otThreadGetRloc16(&a.GetInstance()), bid = otThreadGetRloc16(&b.GetInstance());
-    CableTrace trace{a.GetId(), b.GetId(), sim.GetNow().GetValue(), custom};
+    CableEcho echo(lan, a, b);
+    if (lan) echo.Start(probes.oldAddr);
+    CableTrace trace{a.GetId(), b.GetId(), sim.GetNow().GetValue(), custom, echo};
     sim.SetInfraIfImpairmentHook(CablePacket, &trace);
+    if (lan) {
+        trace.start = 0;
+        trace.down = false;
+        echo.Send(echo.a, probes.oldAddr);
+        sim.AdvanceTime(8000);
+        echo.Check(&echo.a);
+        trace.start = sim.GetNow().GetValue();
+        trace.down = true;
+        echo.a.Sync(false);
+    }
     SuccessOrQuit(otPlatInfraIfStateChanged(&a.GetInstance(), 1, false));
     unsigned oldLow = 0, newLive = 0, expired = 0, reverse = 0, restored = 0;
+    unsigned winnerOnB = 0;
     for (unsigned elapsed = 100; elapsed <= 450000; elapsed += 100) {
         sim.AdvanceTime(100);
         VerifyOrQuit(a.IsPowered() && a.Get<Mle::Mle>().IsRouter() && otThreadGetRloc16(&a.GetInstance()) == aid);
@@ -114,6 +261,41 @@ static void Cable(Core &sim, Node &leader, Node &a, Node &b, Node &child, Probes
             VerifyOrQuit((reclaim ? old : fresh) == Preferred);
             VerifyOrQuit((reclaim ? fresh : old) == (expired ? Absent : Deprecated));
         }
+        if (lan && elapsed % 500 == 0) {
+            echo.a.Sync(!trace.down);
+            echo.b.Sync(true);
+            if (elapsed >= 60000 && !winnerOnB && echo.b.installed && echo.b.omr == winner)
+                winnerOnB = elapsed;
+            const auto &current = custom ? probes.oldAddr : probes.newAddr;
+            const auto &loser = custom ? probes.newAddr : probes.oldAddr;
+            if (elapsed == 32000) echo.Send(echo.b, probes.newAddr);
+            if (elapsed == 39000) echo.Check(&echo.b);
+            if (elapsed == 45000) echo.Send(echo.b, probes.oldAddr);
+            if (elapsed == 52000) echo.Check(nullptr);
+            if (elapsed == 68000) {
+                // NEW was favored on B when it accepted this request.
+                // A high-preference reclaim can invalidate it before the
+                // sleepy peer's reply reaches that same router.
+                echo.Check(&echo.b, custom);
+                VerifyOrQuit(winnerOnB && winnerOnB <= echo.replyAt - trace.start &&
+                             echo.b.omr == winner && !trace.returned);
+                printf("crossing ms winner_on_b=%u reply_at=%u\n", winnerOnB, echo.replyAt - trace.start);
+            }
+            if (elapsed == 71000) {
+                VerifyOrQuit(trace.returned && restored);
+                echo.Send(echo.a, current);
+            }
+            if (elapsed == 79000) echo.Check(&echo.b);
+            if (elapsed == 81000) echo.Send(echo.b, current);
+            if (elapsed == 89000) echo.Check(&echo.b);
+            if (elapsed == 91000) echo.Send(echo.a, loser);
+            if (elapsed == 99000) echo.Check(nullptr);
+            if (elapsed == 425000) {
+                VerifyOrQuit(expired && trace.zero);
+                echo.Send(echo.a, probes.newAddr); // addresses swapped at 400 s for custom
+            }
+            if (elapsed == 435000) echo.Check(&echo.b);
+        }
         if (elapsed == 30000) {
             VerifyOrQuit(old == Deprecated && Address(child, replacement, &probes.newAddr) == Preferred);
             VerifyOrQuit(Favored(b, replacement));
@@ -126,6 +308,7 @@ static void Cable(Core &sim, Node &leader, Node &a, Node &b, Node &child, Probes
             VerifyOrQuit(Published(a, replacement, bid) && !Published(a, original, aid));
             trace.down = false;
             SuccessOrQuit(otPlatInfraIfStateChanged(&a.GetInstance(), 1, true));
+            if (lan) echo.Send(echo.b, probes.newAddr);
         } else if (elapsed == 400000) {
             VerifyOrQuit(expired && Favored(a, winner) && Favored(b, winner));
             if (custom) std::swap(probes.oldAddr, probes.newAddr);
@@ -143,5 +326,12 @@ static void Cable(Core &sim, Node &leader, Node &a, Node &b, Node &child, Probes
     sim.SetInfraIfImpairmentHook(nullptr);
     printf("cable ms takeover=%u deprecated=%u preferred=%u restored=%u returned=%u expired=%u zero=%u\n",
            trace.takeover, oldLow, newLive, restored, trace.returned, expired, trace.zero);
+    if (lan) {
+        VerifyOrQuit(echo.id == 8 && !echo.via);
+        for (Node *node : {&a, &b}) otIp6SetReceiveCallback(&node->GetInstance(), nullptr, nullptr);
+        lan->mInfraIf.SetEchoReplyHandler(nullptr, nullptr);
+        puts(custom ? "PASS  wired cable reclaim rejects the in-flight reply from NEW" :
+                      "PASS  wired cable automatic return delivers the in-flight reply from NEW");
+    }
     printf("PASS  cable\n");
 }

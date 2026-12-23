@@ -151,8 +151,9 @@ int main(int argc, char **argv)
     bool radioOnly = argc >= 2 && !strcmp(argv[1], "--radio-only");
     if (radioOnly) { --argc; ++argv; }
     auto mode = [&](const char *name) { return argc == 2 && !strcmp(argv[1], name); };
-    const bool custom = mode("--cable-high");
-    const bool cable = custom || mode("--cable");
+    const bool wired = mode("--cable-wired") || mode("--cable-high-wired");
+    const bool custom = mode("--cable-high") || mode("--cable-high-wired");
+    const bool cable = wired || custom || mode("--cable");
     VerifyOrQuit(!cable || radioOnly);
     const bool asymmetric = mode("--one-way");
     const bool stagger = mode("--stagger") || mode("--stagger-live");
@@ -165,9 +166,11 @@ int main(int argc, char **argv)
     VerifyOrQuit((argc == 1 || cut || healthy || cable) && (!asymmetric || radioOnly));
     Core sim;
     Node &leader = sim.CreateNode(), &a = sim.CreateNode(), &b = sim.CreateNode(), &child = sim.CreateNode();
+    Node *lan = wired ? &sim.CreateNode() : nullptr;
     sim.AdvanceTime(0);
 #if OPENTHREAD_CONFIG_RADIO_LINK_TREL_ENABLE
     if (radioOnly) {
+        if (lan) otTrelSetEnabled(&lan->GetInstance(), false);
         for (Node *node : {&leader, &a, &b, &child}) otTrelSetEnabled(&node->GetInstance(), false);
     }
 #else
@@ -256,7 +259,7 @@ int main(int argc, char **argv)
     if (!probing) SuccessOrQuit(leader.Get<Ip6::Icmp>().RegisterHandler(handler));
 
     if (cable) {
-        Cable(sim, leader, a, b, child, probes, custom);
+        Cable(sim, leader, a, b, child, probes, custom, lan);
         SuccessOrQuit(leader.Get<Ip6::Icmp>().UnregisterHandler(handler));
         return 0;
     }
