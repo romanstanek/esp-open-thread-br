@@ -118,6 +118,15 @@ class UsbTrial(unittest.TestCase):
         with self.assertRaises(ValueError):
             verify(self.root, FLAGS, ELF)
 
+    def test_probe_traffic(self):
+        for key in ("ip_tx_ok", "ip_rx_ok", "mac_tx", "mac_rx"):
+            for value in (12, 13):
+                self.reject(("after",), f"{key}=14", f"{key}={value}")
+        fixture(self.root)
+        traffic = verify(self.root, FLAGS, ELF)["probe_traffic"]
+        self.assertEqual(traffic["ip"]["ip_rx_ok"], 2)
+        self.assertEqual(traffic["mac"]["mac_tx"], 2)
+
     def test_recovery_backoff(self):
         # The same six-second interval accommodates a first-try reopen,
         # but cannot fit the five scheduled sleeps (1 + 2 + 4 + 8 + 12).

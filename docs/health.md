@@ -328,6 +328,16 @@ handoff separately.
    the precise first usable route or prove that no console commands
    were omitted. Review the continuous records as well.
 
+Cold start, UART restart and USB reconnect reports include
+`probe_traffic` for the interval from ready to after. Two forwarded echo
+pairs require at least two Thread IPv6 sends and two successful receives.
+A missing link-layer acknowledgement can mark a delivered transmission
+as failed, so inspect both send totals. When MAC counters are recorded
+the checker also requires at least two frames in each direction and
+consistent acknowledgement counts. Legacy logs without MAC counters
+report `mac: null`. These totals include background traffic and cannot
+identify the two packets on their own.
+
 For a clean cold start, the two post-boot P4 samples must show zero USB
 events. When Spinel counters are present they must also stay zero after
 boot. Keep the same counter format throughout a trial. Legacy captures

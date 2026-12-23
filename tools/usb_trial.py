@@ -52,7 +52,7 @@ def verify(directory, flags, elf, *, idle=False):
     # measured echoes must fall within a stable post-recovery interval.
     require(before[2]["t"] < ready[2]["t"], "expected increasing uptime")
     require(all(ready[2]["counters"][k] >= v for k, v in before[2]["counters"].items()), "counter decreased")
-    check_probe_health(ready[2], after[2])
+    traffic = check_probe_health(ready[2], after[2])
     for left, right in zip(samples, samples[1:]):
         require(all(right[2]["mac"][k] >= v for k, v in left[2]["mac"].items()), "MAC counter decreased")
         require(all(a <= b for a, b in zip(left[5], right[5])), "forwarding counters decreased")
@@ -69,7 +69,7 @@ def verify(directory, flags, elf, *, idle=False):
         require(delta["idle_attempts"] == 1 and before[5] == ready[5], "expected idle recovery")
     require(tuple(b-a for a, b in zip(ready[5], after[5])) == (2, 2, 0), "expected two forwarded pairs")
     timeout, rtts = check_wired(directory / "wired.txt", 1232, ready[4], ready[2], after[2])
-    return dict(board="p4", radio_deltas=delta, idle_required=idle,
+    return dict(board="p4", probe_traffic=traffic, radio_deltas=delta, idle_required=idle,
                 observation_window_s=window,
                 wired_rtt_ms=rtts, interim_timeout=timeout)
 

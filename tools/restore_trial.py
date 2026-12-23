@@ -11,7 +11,7 @@ import json
 from pathlib import Path
 import re
 
-from endurance import snapshots
+from endurance import ip_delta, mac_delta, snapshots
 from fleet_endurance import PROFILES, build_directory
 from pair_preflight import capture
 from soak_probes import check_stamp, elapsed_ms, wired_pair
@@ -28,8 +28,14 @@ def require(condition, reason):
 
 
 def check_commands(lines):
-    require(not any(re.search(r"\blab\s+(?:auto|stop|publish|reverse|service|boot\s+(?:save|off))\b", line)
-                    for line in lines), "unexpected routing or profile command")
+    # Read-only status polls are allowed. An explicit intervention can
+    # restore a route or re-arm a service before the next snapshot.
+    change = re.compile(
+        r"\blab\s+(?:auto|stop|publish|reverse|service|boot\s+(?:save|off)|"
+        r"(?:btmf|mld|srp)\s+(?:on|off)|srp\s+mdns\s+(?:on|off|require)|group\s+(?!status\b)\S+)"
+        r"\b|(?:^|open-br>\s*)ot\s+(?:thread\s+(?:start|stop)|ifconfig\s+(?:up|down)|"
+        r"reset|factoryreset|state\s+\w+|dataset\s+(?:set|commit|init|clear))\b")
+    require(not any(change.search(line.strip()) for line in lines), "unexpected recovery intervention")
 
 
 def snapshot(path, board, flags, elf, *, live_usb=False, post_boot=False):
@@ -137,6 +143,17 @@ def check_probe_health(ready, after):
     require(all(right[key] == left[key] for key in
                 ("mle_part_chg", "mle_detached", "mle_child", "mle_router", "mle_leader")),
             "Thread role or partition changed during probes")
+    # Two forwarded echoes require two completed IPv6 sends (an ACK may
+    # be lost) and two received datagrams on this sole Thread gateway.
+    gap = after["t"] - ready["t"]
+    ip = ip_delta(ready, after, gap)
+    require(ip and ip["ip_tx_ok"] + ip["ip_tx_err"] >= 2 and ip["ip_rx_ok"] >= 2,
+            "insufficient Thread IP traffic for two echoes")
+    mac = mac_delta(ready, after, gap)
+    if "mac" in ready or "mac" in after:
+        require(mac and mac["mac_tx"] >= 2 and mac["mac_rx"] >= 2,
+                "inconsistent MAC traffic for two echoes")
+    return dict(ip=ip, mac=mac)
 
 
 def check_wired(path, size, routes, ready, after):
@@ -167,7 +184,7 @@ def verify(directory, board, flags, elf, *, uart_restart=False):
     reset = "sw" if uart_restart else "poweron"
     require(ready[1]["reset"] == after[1]["reset"] == reset and
             ready[1]["t"] < after[1]["t"] < before[1]["t"], "unexpected reset reason or uptime")
-    check_probe_health(ready[1], after[1])
+    traffic = check_probe_health(ready[1], after[1])
     # The old boot may have had faults. On the new boot even identical
     # nonzero samples indicate a problem before the first ready snapshot.
     samples = (before[1], ready[1], after[1])
@@ -183,15 +200,12 @@ def verify(directory, board, flags, elf, *, uart_restart=False):
         require(not any(sample.get("rcp", {}).values()), "post-boot Spinel fault or recovery")
         require(not any(sample.get("usb", ())), "post-boot USB fault or recovery")
     require(len({"mac" in sample for sample in samples}) == 1, "mixed MAC counter formats")
-    if "mac" in ready[1]:
-        require(ready[1]["mac"] is not None and after[1]["mac"] is not None and
-                all(after[1]["mac"][key] >= value for key, value in ready[1]["mac"].items()),
-                "missing or decreasing MAC counters during probes")
     require(before[4] == ready[4] == after[4], "routes changed across boot")
     require(tuple(b - a for a, b in zip(ready[5], after[5])) == (2, 2, 0), "expected two forwarded echo pairs")
     timeout, rtts = check_wired(directory / "wired.txt", 8, ready[4], ready[1], after[1])
     start, end, roles, links, role_retries, link_retries = ready[3]
-    return dict(board=board, reset=reset, uart_delay_us=delay, worker_started_ms=start, armed_ms=end, worker_elapsed_ms=end-start,
+    return dict(board=board, probe_traffic=traffic, reset=reset, uart_delay_us=delay,
+                worker_started_ms=start, armed_ms=end, worker_elapsed_ms=end-start,
                 rcp_samples=rcp_samples, rcp_coverage_complete=rcp_samples == 3,
                 role_waits=roles, link_waits=links, role_retries=role_retries, link_retries=link_retries,
                 observed_ready_uptime_s=ready[1]["t"], wired_rtt_ms=rtts, interim_timeout=timeout)

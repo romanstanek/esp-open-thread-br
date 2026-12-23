@@ -19,6 +19,7 @@ USB = ("usb ready=1 fault=0 halted=0 disconnects=0 errors=0 overflows=0 "
 PING = wired(0, "fd22::ab", 8)
 MAC = (" mac_tx=10 mac_rx=8 mac_ack_req=6 mac_acked=5 mac_direct_exp=0 mac_indirect_exp=0"
        " mac_cca=0 mac_abort=0 mac_busy=0 mac_dup=0 mac_fcs=0")
+AFTER_MAC = MAC.replace("mac_tx=10", "mac_tx=12").replace("mac_rx=8", "mac_rx=10")
 SPINEL = " rcp_timeout=0 rcp_reset=0 rcp_restore=0 spinel_parse=0"
 UART_FAULT = "UART RCP reset failed. Forwarding disabled. Waiting 30 seconds.\n"
 INCOMPATIBLE = "UART RCP incompatible. Forwarding disabled. Waiting 30 seconds.\r\n"
@@ -59,7 +60,9 @@ lab enabled=1 requests={count} replies={count} denied=0
 """
         if board == "p4":
             status += USB
-        health = record(board, uptime // 60, 60).replace(" sample_s=", counters + " sample_s=")
+        ip_count = 3 if phase == "after" else uptime // 60
+        metrics = counters.replace(MAC, AFTER_MAC) if phase == "after" else counters
+        health = record(board, ip_count, uptime // ip_count).replace(" sample_s=", metrics + " sample_s=")
         (directory / f"{phase}.log").write_text(status + health)
     (directory / "wired.txt").write_text(PING)
     return flags
@@ -193,7 +196,7 @@ class RestoreTrial(unittest.TestCase):
         for block in (MAC.replace("mac_tx=10", "mac_tx=9"), " mac_counters=unavailable"):
             flags = fixture(self.root, "mp10", counters=MAC + SPINEL)
             path = self.root / "after.log"
-            path.write_text(path.read_text().replace(MAC, block))
+            path.write_text(path.read_text().replace(AFTER_MAC, block))
             with self.subTest(block=block), self.assertRaises(ValueError):
                 verify(self.root, "mp10", flags, ELF)
 
@@ -222,7 +225,7 @@ class RestoreTrial(unittest.TestCase):
                 verify(self.root, "s3", flags, ELF)
         self.reject("after.log", "role_retries=1", "role_retries=2")
         self.reject("before.log", record("s3", 15, 60), record("s3", 1, 60))
-        self.reject("after.log", record("s3", 2, 60), record("s3", 1, 60))
+        self.reject("after.log", record("s3", 3, 40), record("s3", 3, 20))
 
     def test_identity_and_health(self):
         for phase in ("before", "ready", "after"):
@@ -231,13 +234,31 @@ class RestoreTrial(unittest.TestCase):
         self.reject("ready.log", "rx=18 tx=17", "rx=17 tx=18", "mp10")
         self.reject("after.log", "partition=12", "partition=13")
         self.reject("after.log", "sample_s=120", "sample_s=60")
-        self.reject("after.log", "ip_tx_ok=2", "ip_tx_ok=0")
+        self.reject("after.log", "ip_tx_ok=3", "ip_tx_ok=0")
         self.reject("ready.log", "infra=900", "infra=inactive")
         self.reject("ready.log", "Route update failures=0\nlab enabled=1 requests=4 replies=4 denied=0",
                     "lab enabled=1 requests=4 replies=4 denied=0\nRoute update failures=0")
         self.reject("after.log", "reset=poweron reset_code=1", "reset=task_wdt reset_code=6")
         for old, new in ((USB, ""), ("ready=1", "ready=0"), ("fault=0", "fault=1"), ("halted=0", "halted=1")):
             self.reject("ready.log", old, new, "p4")
+
+    def test_probe_traffic(self):
+        for key in ("ip_tx_ok", "ip_rx_ok"):
+            for value in (1, 2):
+                self.reject("after.log", f"{key}=3", f"{key}={value}")
+        for uart in (False, True):
+            flags = self.uart_fixture() if uart else fixture(self.root, "s3", counters=MAC)
+            path = self.root / "after.log"
+            text = path.read_text()
+            for old, new in (("mac_tx=12", "mac_tx=11"), ("mac_rx=10", "mac_rx=9"),
+                             ("mac_acked=5", "mac_acked=6")):
+                path.write_text(text.replace(old, new))
+                with self.subTest(uart=uart, key=old), self.assertRaises(ValueError):
+                    verify(self.root, "s3", flags, ELF, uart_restart=uart)
+            path.write_text(text.replace("ip_tx_ok=3 ip_tx_err=0", "ip_tx_ok=2 ip_tx_err=1"))
+            evidence = verify(self.root, "s3", flags, ELF, uart_restart=uart)["probe_traffic"]
+            self.assertEqual(evidence["ip"]["ip_tx_err"], 1)
+            self.assertEqual(evidence["mac"]["mac_rx"], 2)
 
     def test_worker_delay_lower_bounds(self):
         # Four backoffs at 100 Hz allow four partial ticks. Link timeouts
@@ -322,8 +343,16 @@ class RestoreTrial(unittest.TestCase):
 
     def test_permission_and_forwarding(self):
         for command in ("auto", "stop", "publish", "boot save", "boot off", "  stop", "boot\toff",
-                        "reverse on", "service udp 5540"):
+                        "reverse on", "service udp 5540", "srp on", "srp mdns require",
+                        "mld off", "btmf on", "group standby ff35::1 5540 fd11::1"):
             self.reject("ready.log", BOOT, f"open-br> lab {command}\n{BOOT}")
+        for command in ("ot thread start", "ot dataset commit active", "ot state router",
+                        "open-br> ot ifconfig up", "open-br> ot reset"):
+            self.reject("ready.log", BOOT, f"{command}\n{BOOT}")
+        flags = fixture(self.root, "s3")
+        path = self.root / "ready.log"
+        path.write_text(path.read_text() + "open-br> ot state\nopen-br> lab group status\n")
+        verify(self.root, "s3", flags, ELF)
         self.reject("before.log", BOOT, "Next boot: idle")
         self.reject("after.log", "RIO=med", "RIO=low")
         for old, new in (("enabled=1", "enabled=0"), ("thread=fd22", "thread=fd33"),
