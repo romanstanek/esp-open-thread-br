@@ -2,6 +2,7 @@
 from io import BytesIO
 from ipaddress import IPv6Address
 from pathlib import Path
+from struct import pack
 import sys
 import unittest
 from unittest.mock import patch
@@ -10,7 +11,7 @@ import socket
 from test_mdns_pcap import frame, header, record
 from discovery_trial import GROUP, PHASES, SECOND, QUERY, browse, markers, verify
 from mdns_pcap import packets
-from mdns_wire import KEY, records
+from mdns_wire import AAAA, KEY, TXT, records
 
 ROUTER = IPv6Address("fe80::1")
 BROWSER = IPv6Address("fe80::2")
@@ -149,6 +150,36 @@ class Trial(unittest.TestCase):
                     src, dst, data) for t, src, dst, data in frames]
         with self.assertRaisesRegex(ValueError, "post-TTL"):
             verify(sorted(changed), times, ROUTER, BROWSER, peer)
+
+    def test_earlier_records_can_outlive_studio(self):
+        bench = b"\x05bench\x05_demo\x04_udp\x05local\0"
+        host = b"\x08lab-node\x05local\0"
+        for phase, owner, kind, value in (("on", bench, TXT, b"\x03v=1"),
+                                          ("update", bench, TXT, b"\x03v=2"),
+                                          ("remove", host, AAAA, peer.packed)):
+            # This unsolicited refresh remains cacheable through the final
+            # quiet probe even if the observer sees a subsequent goodbye.
+            response = (pack("!6H", 0, 0x8400, 0, 1, 0, 0) + owner
+                        + pack("!HHIH", kind, 0x8001, 3600, len(value)) + value)
+            extra = (times[PHASES.index(phase)] + SECOND, ROUTER, GROUP, response)
+            with self.subTest(phase=phase), self.assertRaisesRegex(ValueError, "post-TTL"):
+                verify(packets(BytesIO(capture(sorted(frames + [extra])))), times, ROUTER, BROWSER, peer)
+
+    def test_update_response_tied_with_query(self):
+        start, end = times[2:4]
+        query = next(t for t, src, _, data in frames if start <= t < end and src == BROWSER and data == QUERY)
+        changed = [(query if src == ROUTER and query < t < end else t, src, dst, data)
+                   for t, src, dst, data in frames]
+        with self.assertRaisesRegex(ValueError, "update: incomplete"):
+            verify(changed, times, ROUTER, BROWSER, peer)
+
+    def test_quiet_probe_tied_with_goodbye(self):
+        start, end = times[5:7]
+        query = next(t for t, src, _, data in frames if start <= t < end and src == BROWSER and data == QUERY)
+        changed = [(query if src == ROUTER and start <= t < query else t, src, dst, data)
+                   for t, src, dst, data in frames]
+        with self.assertRaisesRegex(ValueError, "post-TTL"):
+            verify(changed, times, ROUTER, BROWSER, peer)
 
 
 if __name__ == "__main__":

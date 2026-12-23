@@ -79,7 +79,8 @@ def verify(frames, times, router, browser, address, *, native_startup=False):
         if src == browser and dst == GROUP and payload.lower() == QUERY:
             if phase == "off" and stamp + 10 * SECOND <= times[1]:
                 probes[phase] = stamp
-            if phase == "clear" and phase in goodbyes and stamp > expires and stamp + 2 * SECOND <= times[6]:
+            if (phase == "clear" and phase in goodbyes and stamp > max(expires, goodbyes[phase])
+                    and stamp + 2 * SECOND <= times[6]):
                 probes[phase] = stamp
             if phase in LIVE:
                 if phase == "on" and first_browse is None:
@@ -101,19 +102,21 @@ def verify(frames, times, router, browser, address, *, native_startup=False):
                 elif phase in LIVE and key in wanted and value == wanted[key]:
                     raise ValueError(f"{phase}: unexpected withdrawal")
                 continue
-            # The original host may stay registered between service names.
+            # A cache may miss any replacement or goodbye. Include both
+            # bench versions and host refreshes between service names, but
+            # exclude the separate control registration after the quiet test.
+            if version != 4:
+                expires = max(expires, stamp + ttl * SECOND)
             if phase == "remove" and key == (HOST, AAAA) and value == address:
                 continue
             require(key in wanted and value == wanted[key], f"{phase}: stale or unexpected record")
             if phase in WITHDRAW:
                 require(phase == "clear" and phase not in goodbyes, f"{phase}: service still advertised")
-            if version == 3:
-                expires = max(expires, stamp + ttl * SECOND)
             if native_startup and phase == "on" and first_browse is None and advertised is None:
                 startup_until[kind] = stamp + ttl * SECOND
                 if len(startup_until) == len(wanted) and min(startup_until.values()) > stamp:
                     advertised = stamp
-            if phase in LIVE and phase in probes and stamp - probes[phase] <= 2 * SECOND:
+            if phase in LIVE and phase in probes and 0 < stamp - probes[phase] <= 2 * SECOND:
                 answers[phase].append((probes[phase], stamp, kind, ttl))
     require("off" in probes, "missing ten-second disabled browse window")
     require(set(goodbyes) == set(WITHDRAW), "missing PTR goodbye")
