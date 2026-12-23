@@ -33,6 +33,14 @@ if (pending && pending->phase == SplitLookup::kWaiting) {
         info.ReadFrom(aQuery);
         RemoveQueryAndPrepareResponse(aQuery, info, response);
         slot.query = nullptr;
+        // A partial operational Matter answer lets the client carry the
+        // old SRV into a separate AAAA lookup even if the service moves.
+        // Complete cache hits already returned above. Require a fresh
+        // lookup for this service instead of handing out a partial tuple.
+        if (info.mQuestions.IsFor(kRrTypeSrv) && !response.IsEmpty() &&
+            response.QueryNameIsForDomain("_matter._tcp.default.service.arpa.")) {
+            aResponseCode = Header::kResponseServerFailure;
+        }
     } while (false);
 }
 for (auto &slot : collectors) {

@@ -202,6 +202,16 @@ static void UpdatePendingTxt(const char *address, const NativeBrowseResult (&pen
     }
 }
 
+static void ReadServiceInfo(const otDnsServiceResponse *answer, NativeBrowseResult &r)
+{
+    auto &info = r.info;
+    info.mHostNameBuffer = r.host;
+    info.mHostNameBufferSize = sizeof(r.host);
+    info.mTxtData = r.txt;
+    info.mTxtDataSize = sizeof(r.txt);
+    r.error = otDnsServiceResponseGetServiceInfo(answer, &info);
+}
+
 static void PendingBrowse(Pending action, const char *address)
 {
     // Let PTR, SRV and TXT arrive without AAAA. The proxy has already
@@ -255,6 +265,33 @@ static void PendingBrowse(Pending action, const char *address)
     if (action == Pending::Update) Browse("office", "desk", 9631, address, "id=3");
     else if (action == Pending::TxtOnly) Browse("office", "desk", 631, address, "id=4");
     else if (action != Pending::Unchanged) Browse();
+    else {
+        // Direct printer resolution must still return metadata without
+        // an address. Only operational Matter lookups require a retry.
+        NativeBrowseResult direct{};
+        if (!publisher) {
+            auto callback = [](otError error, const otDnsServiceResponse *answer, void *ctx) {
+                auto &r = *static_cast<NativeBrowseResult *>(ctx);
+                SuccessOrQuit(error);
+                ++r.callbacks;
+                char name[128];
+                SuccessOrQuit(otDnsServiceResponseGetServiceName(answer, r.label, sizeof(r.label), name, sizeof(name)));
+                VerifyOrQuit(StringMatch(name, kPrinterService));
+                ReadServiceInfo(answer, r);
+            };
+            otDnsQueryConfig config{};
+            config.mServiceMode = OT_DNS_SERVICE_MODE_SRV_TXT;
+            config.mResponseTimeout = 15000;
+            config.mMaxTxAttempts = 1;
+            SuccessOrQuit(otDnsClientResolveService(sInstance, "office", kPrinterService, callback, &direct, &config));
+        }
+        Tick(8000);
+        if (!publisher) {
+            CheckPartial(direct);
+            VerifyOrQuit(!strcmp(direct.host, "desk.default.service.arpa.") &&
+                         direct.info.mTxtDataSize == 5 && !memcmp(direct.txt, "\004id=1", 5));
+        }
+    }
     isolated = false;
     if (publisher && action != Pending::Goodbye) Withdraw();
     Tick(5000);
@@ -263,6 +300,7 @@ static void PendingBrowse(Pending action, const char *address)
 static constexpr char kMatter[] = "_matter._tcp.default.service.arpa.";
 static constexpr char kNode[] = "0123456789ABCDEF-0000000000000001";
 
+template <bool stockFollowup = false>
 static void ResolveMatter(NativeBrowseResult &result, otDnsServiceMode mode = OT_DNS_SERVICE_MODE_SRV_TXT)
 {
     auto callback = [](otError error, const otDnsServiceResponse *answer, void *ctx) {
@@ -272,13 +310,14 @@ static void ResolveMatter(NativeBrowseResult &result, otDnsServiceMode mode = OT
         if (error != kErrorNone) return;
         char service[128];
         SuccessOrQuit(otDnsServiceResponseGetServiceName(answer, r.label, sizeof(r.label), service, sizeof(service)));
-        VerifyOrQuit(StringMatch(r.label, kNode) && StringMatch(service, kMatter));
-        auto &info = r.info;
-        info.mHostNameBuffer = r.host;
-        info.mHostNameBufferSize = sizeof(r.host);
-        info.mTxtData = r.txt;
-        info.mTxtDataSize = sizeof(r.txt);
-        r.error = otDnsServiceResponseGetServiceInfo(answer, &info);
+        // The pinned client exposes the follow-up AAAA question as
+        // the response name after a separate host lookup.
+        if (stockFollowup) {
+            VerifyOrQuit(StringMatch(r.label, "desk") && StringMatch(service, "default.service.arpa."));
+        } else {
+            VerifyOrQuit(StringMatch(r.label, kNode) && StringMatch(service, kMatter));
+        }
+        ReadServiceInfo(answer, r);
     };
     otDnsQueryConfig config{};
     config.mResponseTimeout = 15000;
@@ -417,6 +456,83 @@ static void PendingMatter(bool goodbye, const char *address)
     Tick(5000);
 }
 
+static void Retarget(unsigned delay, const char *first, const char *second, otDnsServiceMode mode)
+{
+    if (!publisher) lab_srp_mdns_stop(sInstance);
+    else Publish(kNode, "desk", 5540, nullptr, "T=1", kTtl, "_matter._tcp");
+    Tick(10000);
+    NativeBrowseResult pending{}, fresh{};
+    if (publisher) CheckPublished();
+    else {
+        Start();
+#ifdef OPENBR_SPLIT
+        ResolveMatter(pending, mode);
+#else
+        if (delay > 6000) ResolveMatter<true>(pending, mode);
+        else ResolveMatter(pending, mode);
+#endif
+    }
+    Tick(delay);
+    otMdnsHost oldHost{};
+    otIp6Address oldAddr{};
+    if (!publisher) {
+        auto *q = otDnssdGetNextQuery(sInstance, nullptr);
+        char name[OT_DNS_MAX_NAME_SIZE]{};
+        if (delay < 6000 || mode == OT_DNS_SERVICE_MODE_SRV_TXT_OPTIMIZE) {
+            VerifyOrQuit(q && !pending.callbacks &&
+                         otDnssdGetQueryTypeAndName(q, &name) == OT_DNSSD_QUERY_TYPE_RESOLVE);
+        } else {
+#ifdef OPENBR_SPLIT
+            VerifyOrQuit(!q && pending.callbacks == 1 && pending.error == kErrorFailed);
+#else
+            VerifyOrQuit(q && !pending.callbacks &&
+                         otDnssdGetQueryTypeAndName(q, &name) == OT_DNSSD_QUERY_TYPE_RESOLVE_HOST &&
+                         StringMatch(name, "desk.default.service.arpa."));
+#endif
+        }
+    } else {
+        // Change SRV target only, never withdraw or rename the service.
+        printer.serviceReady = false;
+        printer.hostId += 2;
+        printer.service.mHostName = "bench";
+        printer.host.mHostName = "bench";
+        printer.host.mAddressesLength = 1;
+        SuccessOrQuit(otIp6AddressFromString(second, &printer.address));
+        SuccessOrQuit(otMdnsRegisterHost(sInstance, &printer.host, printer.hostId, PrinterRegistered));
+        SuccessOrQuit(otMdnsRegisterService(sInstance, &printer.service, printer.hostId + 1, PrinterRegistered));
+    }
+    Tick(1800);
+    if (!publisher) ResolveMatter(fresh);
+    // The SRV-only case needs time for a fresh TXT query. In the
+    // early case release desk before the original six-second timeout.
+    Tick(delay < 6000 ? 300 : 2000);
+    if (!publisher) CheckBrowse(kNode, "bench", 5540, second, "T=1", 10, fresh);
+    if (publisher) {
+        CheckPublished();
+        oldHost.mHostName = "desk";
+        oldHost.mAddresses = &oldAddr;
+        oldHost.mAddressesLength = 1;
+        oldHost.mTtl = kTtl;
+        SuccessOrQuit(otIp6AddressFromString(first, &oldAddr));
+        SuccessOrQuit(otMdnsRegisterHost(sInstance, &oldHost, 6000, nullptr));
+    }
+    Tick(9000);
+    if (!publisher) {
+#ifdef OPENBR_SPLIT
+        if (delay < 6000 || mode == OT_DNS_SERVICE_MODE_SRV_TXT_OPTIMIZE)
+            CheckBrowse(kNode, "bench", 5540, second, "T=1", 10, pending);
+        else VerifyOrQuit(pending.callbacks == 1 && pending.error == kErrorFailed && !pending.info.mPort);
+#else
+        CheckMatter(pending, first, 5540, mode == OT_DNS_SERVICE_MODE_SRV);
+#endif
+        VerifyOrQuit(!otDnssdGetNextQuery(sInstance, nullptr));
+    } else {
+        SuccessOrQuit(otMdnsUnregisterHost(sInstance, &oldHost));
+        Withdraw();
+    }
+    Tick(5000);
+}
+
 int main(void)
 {
     int ends[2];
@@ -509,6 +625,12 @@ int main(void)
     PendingMatter(false, second);
     PendingMatter(true, second);
     BenchController(first);
+    Retarget(1500, first, second, OT_DNS_SERVICE_MODE_SRV_TXT);
+    Retarget(6500, first, second, OT_DNS_SERVICE_MODE_SRV_TXT);
+    Retarget(6500, first, second, OT_DNS_SERVICE_MODE_SRV);
+#ifdef OPENBR_SPLIT
+    Retarget(6500, first, second, OT_DNS_SERVICE_MODE_SRV_TXT_OPTIMIZE);
+#endif
     lab_mdns_stats stats = lab_srp_mdns_stats();
     VerifyOrQuit(!stats.tx_dropped && !stats.rx_dropped && !stats.open_failed);
     lab_srp_stop(sInstance);
@@ -519,10 +641,12 @@ int main(void)
     VerifyOrQuit(waitpid(child, &status, 0) == child && WIFEXITED(status) && !WEXITSTATUS(status));
     puts("PASS  cold direct controller lookup verifies port 5550, empty TXT, fabric subtype and withdrawal");
 #ifdef OPENBR_SPLIT
+    puts("PASS  moved Matter service resolved before deadline and partial SRV and SRV/TXT required fresh lookups");
     puts("PASS  four pending browses returned updated TXT at unchanged port 631 after delayed AAAA");
     puts("PASS  pending LAN browse rechecks updates, goodbye, expiry and shutdown");
     puts("PASS  cold direct Matter resolution rechecks updates and withdrawal before returning an address");
 #else
+    puts("PASS  stock Matter lookups returned the old host after the service moved");
     puts("PASS  four stock pending browses returned stale TXT at unchanged port 631 after delayed AAAA");
     puts("PASS  stock pending LAN browse reproduces mixed and withdrawn answers");
     puts("PASS  stock cold direct Matter resolution reproduces mixed and withdrawn answers");

@@ -709,6 +709,14 @@ The default, Thread-only SRP and OTA builds keep the original responder.
   A fifth pending lookup gets server failure. The recheck adds no second
   wait. Changes that never reached the cache remain invisible, and separate
   DNS transactions do not share a snapshot.
+- For direct LAN lookups of operational Matter services (`_matter._tcp`),
+  the adapted responder returns server failure if the final cache check
+  still has a partial SRV answer. Otherwise a client can retain an old
+  target and complete a separate AAAA query after the service moves.
+  Retry the service lookup. An unchanged host that is slow to supply
+  its address also incurs this retry. Empty misses, PTR browses and
+  ordinary services such as `_printer._tcp` retain their prior behavior.
+  This rule applies to the LAN discovery proxy, not local SRP answers.
 - Subtype browses, browse types of 48 bytes or longer after removing the
   domain, TXT-only queries and custom query handlers keep the pinned behavior.
   A second remote name arriving after the collection window can still
@@ -716,6 +724,20 @@ The default, Thread-only SRP and OTA builds keep the original responder.
   this bounded sample.
 
 ### Reproduce the comparison
+
+The [native simulation](../tests/native_reverse.cpp) in
+`tools/test-native-discovery.sh` uses two OpenThread instances connected
+by an in-memory link. Four outstanding browses see a TXT change at
+unchanged port 631 before the publisher supplies AAAA. The stock
+responder returns the old TXT and the adapted responder returns the new
+one. A separate test moves an operational Matter instance from `desk`
+to `bench`, then supplies the old address after a fresh lookup has already
+resolved `bench`. With a move at 1.5 seconds the adapted responder
+returns `bench`. At 6.5 seconds explicit SRV and SRV/TXT clients see
+server failure on the original request. The pinned client's optimized
+mode retries and resolves `bench`. The test keeps TXT constant during
+the move. It does not establish consistency across independent TXT and
+SRV requests or exercise a physical Matter device.
 
 Run `tools/test-return-path.sh` with the pinned SDK. The
 [split registration scenario](../tests/srp_split.cpp) runs the stock
