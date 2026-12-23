@@ -180,6 +180,7 @@ def single_observation():
             good = second == header + direct
             assert tool["main"]() == (0 if good else 2)
             observed = [json.loads(row) for row in data.getvalue().splitlines()]
+            assert all(row["interface_index"] == 4 for row in observed)
             assert [row["sample"] for row in observed] == ([0, 1] if good else [0])
             assert [row["gateways"] for row in observed] == ([[a], []] if good else [[a]])
 
@@ -226,7 +227,7 @@ def paired_observation():
         for data, network, hops in [(first.getvalue(), str(prefix), [[a], []]),
                                     (output.read_text(), other, [[], [b]])]:
             assert [json.loads(line) for line in data.splitlines()] == [
-                dict(sample=i, at=100+i, interface="en0", prefix=network, gateways=active)
+                dict(sample=i, at=100+i, interface="en0", interface_index=4, prefix=network, gateways=active)
                 for i, active in enumerate(hops)]
 
 
@@ -257,6 +258,14 @@ def paired_replay():
                     assert not out.getvalue()
                 return out.getvalue()
 
+        left = [dict(row, interface_index=4) for row in old]
+        right = [dict(row, interface_index=4) for row in new]
+        check(left, right, 0)
+        check(left, new)
+        check(left, [dict(row, interface_index=5) for row in right])
+        check(left, [new[0], *right[1:]])
+        for invalid in (4.0, 0, True, 5):
+            check([*left[:-1], dict(left[-1], interface_index=invalid)], right)
         result = check(old, new, 0)
         assert "OLD last present 102, first absent 103" in result
         assert "NEW last absent 100, first present 101" in result

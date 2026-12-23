@@ -1,12 +1,14 @@
 """Synthetic Darwin routing socket messages. No sockets or external commands."""
 from ipaddress import IPv6Address, IPv6Network
+import json
 from pathlib import Path
 from struct import pack
 import sys
 import unittest
+from unittest.mock import mock_open, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-from route_events import decode, summarize
+from route_events import decode, observe, summarize
 
 PREFIX = IPv6Network("fd22:3:4:5::/64")
 PEER = "fd22:3:4:5::8"
@@ -100,6 +102,40 @@ class RouteEvents(unittest.TestCase):
             with self.subTest(length=len(broken)), self.assertRaises(ValueError):
                 decode(broken, PREFIX, INDEX)
 
+    def test_replaced_interface_before_open(self):
+        sample = dict(prefix=str(PREFIX), interface="en0", interface_index=INDEX)
+        with patch("route_events.sys.platform", "darwin"), \
+                patch.object(Path, "open", mock_open(read_data=json.dumps(sample))), \
+                patch("route_events.socket.if_nametoindex", return_value=INDEX + 1), \
+                patch("route_events.socket.socket") as socket:
+            with self.assertRaises(ValueError):
+                observe(Path("table"), Path("events"), 1)
+            socket.assert_not_called()
+
+    def test_interface_index_and_tied_snapshot(self):
+        samples = [dict(at=t, prefix=str(PREFIX), interface="en0", interface_index=INDEX,
+                        gateways=[GATEWAY]) for t in (100, 101, 102)]
+        events = [
+            dict(kind="start", prefix=str(PREFIX), interface="en0", index=INDEX, seq=0, at=100, elapsed=0),
+            dict(decode(message(), PREFIX, INDEX), seq=1, at=101, elapsed=1),
+            dict(kind="end", seq=2, at=102, elapsed=2)]
+        report = summarize(events, samples)
+        self.assertIs(report["interface_index_verified"], True)
+        self.assertEqual(report["gets_matching_both_samples"], 1)
+        with self.assertRaises(ValueError):
+            summarize([dict(events[0], index=INDEX + 1), *events[1:]], samples)
+        for index in (INDEX + 1, float(INDEX), None):
+            with self.subTest(index=index), self.assertRaises(ValueError):
+                summarize(events, [samples[0], dict(samples[1], interface_index=index), samples[2]])
+        legacy = dict(samples[1])
+        del legacy["interface_index"]
+        with self.assertRaises(ValueError):
+            summarize(events, [samples[0], legacy, samples[2]])
+        samples[1]["gateways"] = []
+        report = summarize(events, samples)
+        self.assertEqual(report["gets_matching_both_samples"], 0)
+        self.assertEqual(report["gets_not_matching_both_samples"], 1)
+
     def test_change_between_samples_and_failed_lookup(self):
         samples = [dict(at=t, prefix=str(PREFIX), interface="en0", gateways=[GATEWAY])
                    for t in range(100, 114)]
@@ -115,6 +151,7 @@ class RouteEvents(unittest.TestCase):
             event.update(seq=i, at=101 + elapsed, elapsed=elapsed)
         at = "1970-01-01T00:01:45.300000+00:00"
         report = summarize(events, samples, at)
+        self.assertIs(report["interface_index_verified"], False)
         self.assertTrue(report["ended"])
         self.assertEqual(report["gets_matching_both_samples"], 1)
         self.assertEqual(report["gets_not_matching_both_samples"], 1)

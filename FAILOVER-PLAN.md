@@ -211,12 +211,20 @@ python3 tools/route-expiry.py continuity private/routes.jsonl --events private/e
 python3 tools/route-expiry.py failure private/routes.jsonl "$RUN" --events private/events.jsonl
 ```
 
-Use the last command only after a failed lookup. It reports messages
+New snapshots include the Darwin interface index. Both observers must
+agree on that index throughout. Earlier tables remain diagnostic with
+`interface_index_verified=false`. An interface name alone cannot rule
+out a replacement interface.
+
+Use the last command only after a failed lookup. A two-second timeout
+must fit after the current health sample or the previous peer's last
+reply. The command reports messages
 received within two seconds either side of detection. For host and
 lookup messages, `same_destination` compares the destination to the
 failed peer's earlier probes. A /64 reply cannot identify a particular
 peer. Gateway numbers share the table's labels. A successful GET with
 the expected scope, flags and gateway in both surrounding samples
+and any sample tied with the event
 counts toward `gets_matching_both_samples`. GET reports a lookup,
 not a route change. Inspect the error number before interpreting
 add, delete or change messages.

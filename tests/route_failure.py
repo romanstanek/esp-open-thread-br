@@ -59,6 +59,13 @@ with tempfile.TemporaryDirectory() as temp:
     run(dict(lookup, code=1), expected="command_failed")
     timeout = event(35, index=1, peer="w", timeout=True)
     run(timeout, partial, expected="timeout")
+    # The last S3 reply must leave two seconds for the Waveshare timeout.
+    run(timeout, prior + wired(33, "fd22::2", 8))
+    # S3 is first, so its timeout must fit after the health sample at :31.
+    run(event(32, index=1, peer="s", timeout=True),
+        table=[dict(row, at=row["at"] - 3) for row in rows])
+    run(event(33, index=1, peer="s", timeout=True),
+        table=[dict(row, at=row["at"] - 2) for row in rows], expected="timeout")
     kernel = [dict(kind="start", prefix="fd22::/64", interface="en0", index=7),
               dict(kind="get", target="host", destination="fd22::2", error=0, flags=7,
                    gateway="fe80::2", interface_match=True),

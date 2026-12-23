@@ -111,7 +111,7 @@ def observe(args, outputs):
             raise ValueError("route interface index changed during sampling")
         link = current
         rows = [dict(sample=index, at=at, prefix=str(prefix), interface=args.interface,
-                     gateways=gateways(result.stdout, args.interface, prefix))
+                     interface_index=current, gateways=gateways(result.stdout, args.interface, prefix))
                 for prefix, _ in outputs]
         for row, (_, stream) in zip(rows, outputs):
             print(json.dumps(row), file=stream, flush=True)
@@ -224,6 +224,12 @@ def validate_samples(samples, *, require_index=False):
     prefix = omr(first["prefix"])
     # Historical single-prefix captures had timestamps only. A dropped
     # indexed row can hide a stale gateway even inside the 3 s gap limit.
+    # Older files identify only the interface name. Never mix formats.
+    if any("interface_index" in row for row in samples):
+        link = first.get("interface_index")
+        if any(type(row.get("interface_index")) is not int or
+               not 0 < row["interface_index"] == link for row in samples):
+            raise ValueError("missing or inconsistent route interface index")
     indexed = require_index or any("sample" in row for row in samples)
     for i, row in enumerate(samples):
         if indexed and (type(row.get("sample")) is not int or row["sample"] != i):
@@ -286,7 +292,8 @@ def paired_bounds(old, new):
     """Return indices of the first OLD absence and first NEW presence."""
     if validate_samples(old, require_index=True) == validate_samples(new, require_index=True):
         raise ValueError("expected two distinct /64s")
-    if len(old) != len(new) or old[0]["interface"] != new[0]["interface"]:
+    if (len(old) != len(new) or old[0]["interface"] != new[0]["interface"] or
+            old[0].get("interface_index") != new[0].get("interface_index")):
         raise ValueError("unmatched route timelines")
     lost = gained = None
     for i, (left, right) in enumerate(zip(old, new)):

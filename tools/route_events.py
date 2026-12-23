@@ -76,6 +76,14 @@ def decode(packet, prefix, index):
                 interface_match=match, error=error, flags=flags)
 
 
+def check_index(sample, index):
+    # Legacy tables name the interface but lack its Darwin index.
+    if "interface_index" not in sample:
+        return False
+    require(type(sample["interface_index"]) is int and sample["interface_index"] == index)
+    return True
+
+
 def observe(table, path, seconds):
     require(sys.platform == "darwin" and 0 < seconds <= 8 * 86400)
     with table.open() as source:
@@ -84,6 +92,7 @@ def observe(table, path, seconds):
     require(prefix.prefixlen == 64 and prefix.network_address.packed[0] == 0xfd)
     name = first["interface"]
     index = socket.if_nametoindex(name)
+    check_index(first, index)
     with socket.socket(socket.AF_ROUTE, socket.SOCK_RAW, socket.AF_INET6) as sock, \
             open(path, "x", opener=lambda p, f: os.open(p, f, 0o600)) as out:
         started = time.monotonic()
@@ -130,7 +139,9 @@ def summarize(rows, samples, at=None, peer=None):
             and type(first["index"]) is int and first["index"] > 0)
     times = [r["at"] for r in samples]
     labels = {}
+    verified = "interface_index" in samples[0]
     for sample in samples:
+        require(check_index(sample, first["index"]) == verified)
         for hop in sample["gateways"]:
             if hop != "on-link":
                 labels.setdefault(hop, len(labels) + 1)
@@ -179,8 +190,9 @@ def summarize(rows, samples, at=None, peer=None):
         if not bracketed:
             unbracketed += 1
         elif kind == "get" and not error and target in ("prefix", "host"):
+            # A tied snapshot can contradict both strict time bounds.
             if (hop and row["interface_match"] and flags & 3 == 3 and not flags & 0x1008
-                    and all(hop in samples[j]["gateways"] for j in (left, right))):
+                    and all(hop in samples[j]["gateways"] for j in range(left, right + 1))):
                 matched += 1
             else:
                 unmatched += 1
@@ -191,7 +203,7 @@ def summarize(rows, samples, at=None, peer=None):
                 near[-1]["same_destination"] = dest == peer
     require(first["at"] < times[-1] and last["at"] > times[0])
     result = dict(diagnostic_only=True, ended=last["kind"] == "end", span_s=round(last["elapsed"], 3),
-                  counts=dict(counts), unbracketed=unbracketed,
+                  counts=dict(counts), unbracketed=unbracketed, interface_index_verified=verified,
                   gets_matching_both_samples=matched, gets_not_matching_both_samples=unmatched)
     if stamp is not None:
         require(first["at"] < stamp - 2 and last["at"] > stamp + 2)

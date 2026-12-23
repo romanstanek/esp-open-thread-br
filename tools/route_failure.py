@@ -47,6 +47,11 @@ def failure(directory, prefix, interface):
             earliest = start + timedelta(seconds=i * 30 if i % per_sample else samples[i // per_sample])
             for key, size in zip("sw", (8, 1232) if i % 2 else (1232, 8)):
                 if i == index and key == row["peer"]:
+                    # Detection follows the collector's two-second lookup
+                    # timeout. The lookup starts after any earlier wired pair.
+                    if outcome == "timeout":
+                        require(stamp - earliest >= timedelta(seconds=2),
+                                "insufficient time for lookup timeout")
                     break
                 source, target, _, _, earliest = wired_pair(
                     stream, size, seen, completed, earliest, nan_events=[], index=i)
