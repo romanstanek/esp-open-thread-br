@@ -8,7 +8,7 @@ mkdir -p build-host
 flags=(-std=gnu11 -DLAB_BBR=1 -DLAB_MLD=1 -DLAB_BTMF=1 -DLWIP_ETHERNET=1
        -I tests/lwip -I main -I "$IDF_PATH/components/openthread/openthread/include"
        -I "$lwip/src/include" -I "$lwip/contrib/ports/unix/port/include")
-sources=(tests/matter_group.c main/{forward,policy,group,listeners,listener_snapshot,listener_exchange,thread_listeners,mld}.c)
+sources=(tests/matter_group.c main/{forward,nd,policy,group,listeners,listener_snapshot,listener_exchange,thread_listeners,mld}.c)
 cc "${flags[@]}" -Wall -Wextra -Werror -fsyntax-only "${sources[@]}"
 cc "${flags[@]}" "${sources[@]}" "$lwip/src/netif/ethernet.c" \
     "$core"/{init,def,ip,inet_chksum,mem,memp,netif,pbuf,stats,udp}.c \

@@ -9,7 +9,7 @@ flags=(-std=gnu11 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-om
        -I tests/lwip -I main -I "$IDF_PATH/components/openthread/openthread/include"
        -I "$lwip/src/include" -I "$lwip/contrib/ports/unix/port/include")
 objects=()
-for src in main/{forward,policy,group,listeners,listener_snapshot,listener_exchange,thread_listeners,mld}.c tests/group.c; do
+for src in main/{forward,nd,policy,group,listeners,listener_snapshot,listener_exchange,thread_listeners,mld}.c tests/group.c; do
     obj="build-host/group-${src//\//-}.o"
     cc "${flags[@]}" -Wall -Wextra -Werror -c "$src" -o "$obj"
     objects+=("$obj")

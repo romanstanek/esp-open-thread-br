@@ -4,7 +4,7 @@ function(openbr_group_lan)
     set(lwip "$ENV{IDF_PATH}/components/lwip/lwip")
     set(core "${lwip}/src/core")
     add_library(group_lan OBJECT "${tests}/group.c" "${lwip}/src/netif/ethernet.c" "${core}/ipv6/ethip6.c")
-    foreach(src btmf bbr_observer forward group group_tx listener_exchange listener_snapshot listeners mld policy thread_listeners)
+    foreach(src btmf bbr_observer forward nd group group_tx listener_exchange listener_snapshot listeners mld policy thread_listeners)
         target_sources(group_lan PRIVATE "${tests}/../main/${src}.c")
     endforeach()
     target_include_directories(group_lan PRIVATE "${tests}/lwip" "${tests}/mdns_lwip" "${tests}/../main"
