@@ -139,6 +139,52 @@ assert replay([(1, packet(a, 2))], lambda i: [a, b] if i < 12 else [])[0] == 1
 print("PASS  continuous expiry evidence, causal handoffs and stale precedence")
 
 
+def indexed_replay():
+    records = [(1, packet(a, 1)), (6, packet(a, 6))]
+    rows = [dict(sample=i, at=i, prefix=str(prefix), interface="en0", gateways=[a] if i < 12 else [])
+            for i in range(17)]
+    with contextlib.redirect_stdout(io.StringIO()):
+        assert tool["report"](rows, capture(records), 2) == 1
+        assert tool["report"](rows, capture(normal), 2) == 0
+        # Removing only sample 5 would conceal the sole stale observation
+        # before a refresh. Its neighbours still meet the 3 s timing rule.
+        for broken in (rows[:5] + rows[6:], rows[1:], [dict(rows[0], sample=False), *rows[1:]],
+                       [dict(rows[0], sample=0.0), *rows[1:]], [dict(rows[0], sample=1), *rows[1:]],
+                       [{k: v for k, v in rows[0].items() if k != "sample"}, *rows[1:]]):
+            try:
+                tool["report"](broken, capture(records), 2)
+            except ValueError as exc:
+                assert "route sample" in str(exc)
+            else:
+                raise AssertionError("accepted incomplete indexed observations")
+
+
+def single_observation():
+    argv = ["route-expiry.py", "observe", str(prefix), "--interface", "en0", "--seconds", "1"]
+    header = "\n".join(table.splitlines()[:2]) + "\n"
+    direct = table.splitlines()[-1] + "\n"
+    for second in (header, header + direct.replace("en0", "en1"), header + direct.replace("link#4", "link#8"),
+                   header + direct.replace("UCI", "CI"), header + direct.replace("UCI", "UG"),
+                   header + direct.replace("%en0", "%en1"), header + direct.replace("link#4", "link#0"),
+                   header + direct + direct.replace("link#4", "link#5"), header + direct):
+        with patch("sys.argv", argv), patch("subprocess.run") as run, \
+                patch("time.monotonic", side_effect=[0, 0, 1]), patch("time.sleep"), \
+                patch("time.time", side_effect=[100, 101]), contextlib.redirect_stdout(io.StringIO()) as data, \
+                contextlib.redirect_stderr(io.StringIO()):
+            from subprocess import CompletedProcess
+            run.side_effect = [CompletedProcess([], 0, snapshot) for snapshot in (table, second)]
+            good = second == header + direct
+            assert tool["main"]() == (0 if good else 2)
+            observed = [json.loads(row) for row in data.getvalue().splitlines()]
+            assert [row["sample"] for row in observed] == ([0, 1] if good else [0])
+            assert [row["gateways"] for row in observed] == ([[a], []] if good else [[a]])
+
+
+indexed_replay()
+single_observation()
+print("PASS  indexed expiry rejects missing stale rows and requires a stable host interface route")
+
+
 def paired_observation():
     other = "fd42::/64"
     with tempfile.TemporaryDirectory() as directory:
@@ -191,6 +237,9 @@ def paired_replay():
 
     old = timeline(str(prefix), [1, 1, 1, 0])
     new = timeline("fd42::/64", [0, 1, 1, 1])
+    with contextlib.redirect_stdout(io.StringIO()) as out:
+        assert tool["paired_bounds"](old, new) == (3, 1)
+        assert not out.getvalue()
     with tempfile.TemporaryDirectory() as directory:
         paths = [Path(directory) / name for name in ("old.jsonl", "new.jsonl")]
 

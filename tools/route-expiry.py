@@ -25,17 +25,52 @@ def omr(text):
     return prefix
 
 
-def gateways(table, interface, prefix):
-    """Only explicit routes to this /64 count. A default can mask expiry."""
+def route_rows(table):
     rows = (line.split() for line in table.splitlines() if line.strip())
     if not any(fields == ["Internet6:"] for fields in rows):
         raise ValueError("missing IPv6 route table")
     if next(rows, [])[:4] != ["Destination", "Gateway", "Flags", "Netif"]:
         raise ValueError("unrecognized netstat output")
-    hops = set()
     for fields in rows:
         if len(fields) == 1 and fields[0].endswith(":"):
             break
+        yield fields
+
+
+def observed_link(table, interface):
+    """Require a stable direct link-local route even after the OMR disappears.
+
+    A missing interface or header-only table is not evidence of expiry.
+    This checks table continuity, not physical carrier.
+    """
+    links = set()
+    for fields in route_rows(table):
+        if len(fields) < 4 or fields[3] != interface or "/" not in fields[0]:
+            continue
+        destination, length = fields[0].rsplit("/", 1)
+        address, scoped, zone = destination.partition("%")
+        if not Address(address).is_link_local or not 10 <= int(length) < 128:
+            continue
+        flags = fields[2]
+        if "U" not in flags or any(flag in flags for flag in "GRBH"):
+            continue
+        if scoped and zone != interface:
+            raise ValueError("link-local route scope does not match interface")
+        if fields[1].startswith("link#"):
+            Network((address, int(length)))  # Reject host bits in a direct network route.
+            index = fields[1][5:]
+            if not index.isdecimal() or int(index) <= 0:
+                raise ValueError("invalid link-local interface index")
+            links.add(int(index))
+    if len(links) != 1:
+        raise ValueError("missing or ambiguous direct link-local interface route")
+    return links.pop()
+
+
+def gateways(table, interface, prefix):
+    """Only explicit routes to this /64 count. A default can mask expiry."""
+    hops = set()
+    for fields in route_rows(table):
         if "/" not in fields[0]:
             continue
         destination, length = fields[0].rsplit("/", 1)
@@ -64,17 +99,20 @@ def gateways(table, interface, prefix):
 def observe(args, outputs):
     end = time.monotonic() + args.seconds
     index = 0
+    link = None
     while True:
         result = subprocess.run(["netstat", "-rn", "-f", "inet6"], text=True,
                                 capture_output=True, check=True, timeout=3)
         at = time.time()
         # Parse the whole snapshot before writing either timeline.
-        rows = [dict(at=at, prefix=str(prefix), interface=args.interface,
+        current = observed_link(result.stdout, args.interface)
+        if link is not None and link != current:
+            raise ValueError("route interface index changed during sampling")
+        link = current
+        rows = [dict(sample=index, at=at, prefix=str(prefix), interface=args.interface,
                      gateways=gateways(result.stdout, args.interface, prefix))
                 for prefix, _ in outputs]
         for row, (_, stream) in zip(rows, outputs):
-            if len(outputs) == 2:
-                row["sample"] = index
             print(json.dumps(row), file=stream, flush=True)
         index += 1
         if time.monotonic() >= end:
@@ -150,14 +188,19 @@ def routes(frame, prefix):
     yield from matches
 
 
-def validate_samples(samples):
+def validate_samples(samples, *, require_index=False):
     if len(samples) < 2:
         raise ValueError("need at least two route samples")
     first = samples[0]
     if not isinstance(first["interface"], str) or not first["interface"].strip():
         raise ValueError("missing route interface")
     prefix = omr(first["prefix"])
+    # Historical single-prefix captures had timestamps only. A dropped
+    # indexed row can hide a stale gateway even inside the 3 s gap limit.
+    indexed = require_index or any("sample" in row for row in samples)
     for i, row in enumerate(samples):
+        if indexed and (type(row.get("sample")) is not int or row["sample"] != i):
+            raise ValueError("missing or out-of-order route sample")
         if (type(row["at"]) not in (int, float) or not math.isfinite(row["at"])
                 or not isinstance(row["gateways"], list)
                 or any(not isinstance(h, str) for h in row["gateways"])
@@ -170,16 +213,14 @@ def validate_samples(samples):
     return prefix
 
 
-def paired(old, new):
-    """Bracket one sampled route change without inferring RIO expiry or reachability."""
-    if validate_samples(old) == validate_samples(new):
+def paired_bounds(old, new):
+    """Return indices of the first OLD absence and first NEW presence."""
+    if validate_samples(old, require_index=True) == validate_samples(new, require_index=True):
         raise ValueError("expected two distinct /64s")
     if len(old) != len(new) or old[0]["interface"] != new[0]["interface"]:
         raise ValueError("unmatched route timelines")
     lost = gained = None
     for i, (left, right) in enumerate(zip(old, new)):
-        if any(type(row.get("sample")) is not int or row["sample"] != i for row in (left, right)):
-            raise ValueError("missing or out-of-order paired sample")
         if left["at"] != right["at"]:
             raise ValueError("unmatched route timestamps")
         for hop in left["gateways"] + right["gateways"]:
@@ -197,6 +238,12 @@ def paired(old, new):
             raise ValueError("interrupted route transition")
     if lost is None or gained is None:
         raise ValueError("need a NEW-only final sample")
+    return lost, gained
+
+
+def paired(old, new):
+    """Bracket one sampled route change without inferring RIO expiry or reachability."""
+    lost, gained = paired_bounds(old, new)
     print("Sampled route presence only (Unix seconds)")
     print(f"OLD last present {old[lost-1]['at']}, first absent {old[lost]['at']}")
     print(f"NEW last absent {new[gained-1]['at']}, first present {new[gained]['at']}")
