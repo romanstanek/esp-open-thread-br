@@ -10,11 +10,12 @@
 #include "usb_recovery.h"
 
 static bool busy, locked, disconnect_on_lock;
-static unsigned lost;
+static unsigned lost, lock_attempts;
 static void infra_disconnect(void) { lost++; }
 static bool esp_openthread_lock_acquire(unsigned timeout)
 {
     assert(!timeout && !locked);
+    lock_attempts++;
     if (busy) return false;
     if (disconnect_on_lock) disconnect();
     locked = true;
@@ -50,6 +51,66 @@ static bool trial_usb_restart_allowed(void) { return validated; }
 #endif
 #include "usb_watch.h"
 
+static void initial_watch(bool fatal)
+{
+    assert(usb_rcp_start() == ESP_OK);
+#ifdef LAB_OTA
+    validated = !fatal;
+#endif
+    // Exercise one real open timeout, then advance past twice the grace period.
+    failures = 1;
+    assert(connect_once() == ESP_ERR_TIMEOUT);
+    lab_usb_supervisor_step(LAB_USB_WAIT_CDC);
+    clock_us = 1800000000;
+    lab_usb_supervisor_step(LAB_USB_WAIT_CDC);
+    assert(!restarts && !s_stats.restart_due_uptime_ms && !driver_open);
+    if (!fatal) {
+        // A disconnect while setting up CDC is retryable, even with fault set.
+        inject_on_setup = BEFORE_READY;
+        assert(connect_once() == ESP_FAIL && usb_rcp_get_link_state().fault);
+        lab_usb_supervisor_step(LAB_USB_WAIT_CDC);
+        assert(!s_stats.restart_due_uptime_ms && !s_stats.halted);
+        assert(connect_once() == ESP_OK);
+        clock_us = 1900000000;
+        lab_usb_supervisor_step(LAB_USB_WAIT_OT);
+        assert(s_stats.restart_due_uptime_ms == 2800000 && !restarts && !lock_attempts);
+        lab_usb_supervisor_step(LAB_USB_RUNNING);
+        assert(!s_stats.restart_due_uptime_ms && !restarts);
+        return;
+    }
+
+    // A dead USB host parks both its event task and the waiting boot owner.
+    host_error = ESP_FAIL;
+    if (!setjmp(parked)) {
+        usb_events(NULL);
+        assert(false);
+    }
+    if (!setjmp(parked)) {
+        usb_rcp_wait_ready();
+        assert(false);
+    }
+    assert(s_stats.halted && !driver_open && !restarts);
+#ifdef LAB_OTA
+    lab_usb_supervisor_step(LAB_USB_WAIT_CDC);
+    clock_us += 1000000000;
+    lab_usb_supervisor_step(LAB_USB_WAIT_CDC);
+    assert(!s_stats.restart_due_uptime_ms && !restarts);
+    validated = true;
+#endif
+    clock_us = 3000000000LL;
+    lab_usb_supervisor_step(LAB_USB_WAIT_CDC);
+    assert(s_stats.restart_due_uptime_ms == 3900000 && !restarts);
+    clock_us = 3899999000LL;
+    lab_usb_supervisor_step(LAB_USB_WAIT_CDC);
+    assert(!restarts);
+    clock_us = 3900000000LL;
+    if (!setjmp(rebooted)) {
+        lab_usb_supervisor_step(LAB_USB_WAIT_CDC);
+        assert(false);
+    }
+    assert(restarts == 1 && !probes && !lock_attempts);
+}
+
 static void gated_watch(void)
 {
     assert(usb_rcp_start() == ESP_OK && usb_rcp_wait_ready() == ESP_OK);
@@ -57,18 +118,18 @@ static void gated_watch(void)
     clock_us = 1800000000;
 #ifdef LAB_OTA
     // Pending metadata must not start the USB timer, even when CDC is lost.
-    lab_usb_supervisor_step(true);
-    lab_usb_supervisor_step(false);
+    lab_usb_supervisor_step(LAB_USB_RUNNING);
+    lab_usb_supervisor_step(LAB_USB_WAIT_OT);
     clock_us += 1000000000;
-    lab_usb_supervisor_step(true);
+    lab_usb_supervisor_step(LAB_USB_RUNNING);
     assert(!s_stats.restart_due_uptime_ms && !restarts);
     assert(lab_usb_trial_ready());
     validated = true;
 #endif
-    lab_usb_supervisor_step(true);
+    lab_usb_supervisor_step(LAB_USB_RUNNING);
     assert(!restarts && s_stats.restart_due_uptime_ms == (uint64_t)clock_us / 1000 + 900000);
     busy = false;
-    lab_usb_supervisor_step(true);
+    lab_usb_supervisor_step(LAB_USB_RUNNING);
     assert(!s_stats.restart_due_uptime_ms && !restarts);
     disconnect();
     lab_usb_owner(&instance);
@@ -79,13 +140,13 @@ static void gated_watch(void)
     assert(!lab_usb_trial_ready()); // Successful reopening cannot hide interruption.
 #endif
     disconnect();
-    lab_usb_supervisor_step(true);
+    lab_usb_supervisor_step(LAB_USB_RUNNING);
     clock_us += 899999000;
-    lab_usb_supervisor_step(true);
+    lab_usb_supervisor_step(LAB_USB_RUNNING);
     assert(!restarts);
     clock_us += 1000;
     if (!setjmp(rebooted)) {
-        lab_usb_supervisor_step(true);
+        lab_usb_supervisor_step(LAB_USB_RUNNING);
         assert(false);
     }
     assert(restarts == 1);
@@ -225,7 +286,9 @@ static void watchdog(const char *scenario)
 int main(int argc, char **argv)
 {
     if (argc == 2) {
-        if (!strcmp(argv[1], "gate")) gated_watch();
+        if (!strcmp(argv[1], "delayed") || !strcmp(argv[1], "halted"))
+            initial_watch(!strcmp(argv[1], "halted"));
+        else if (!strcmp(argv[1], "gate")) gated_watch();
         else if (!strcmp(argv[1], "radio")) radio_fault();
         else if (!strcmp(argv[1], "silent") || !strcmp(argv[1], "query") || !strcmp(argv[1], "unplug"))
             radio_negative(argv[1]);

@@ -93,12 +93,21 @@ static usb_rcp_health_t lab_usb_health(bool started)
     return available ? USB_RCP_HEALTHY : USB_RCP_UNHEALTHY;
 }
 
-static inline void lab_usb_supervisor_step(bool started)
+enum lab_usb_stage { LAB_USB_WAIT_CDC, LAB_USB_WAIT_OT, LAB_USB_RUNNING };
+
+static inline void lab_usb_supervisor_step(enum lab_usb_stage stage)
 {
 #ifdef LAB_OTA
     if (!trial_usb_restart_allowed()) return;
 #endif
-    usb_rcp_health_t health = lab_usb_health(started);
+    if (stage == LAB_USB_WAIT_CDC) {
+        // Ordinary open retries may wait indefinitely for the first dongle.
+        // A halted USB host or parked setup owner can no longer retry.
+        usb_rcp_stats_t stats;
+        usb_rcp_get_stats(&stats);
+        if (!stats.halted) return;
+    }
+    usb_rcp_health_t health = lab_usb_health(stage == LAB_USB_RUNNING);
     // The transport otherwise counts an initial unknown sample from boot.
     // A long wait for CDC or OTA validation must not consume this grace.
     static bool sampled;

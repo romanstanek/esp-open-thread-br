@@ -70,7 +70,7 @@
 #include "usb_recovery.h"
 #include "usb_watch.h"
 
-static atomic_bool usb_ot_started;
+static _Atomic(enum lab_usb_stage) usb_stage = LAB_USB_WAIT_CDC;
 
 static void usb_update(esp_openthread_mainloop_context_t *loop)
 {
@@ -92,7 +92,7 @@ static void usb_watch(void *arg)
 {
     (void)arg;
     for (;;) {
-        lab_usb_supervisor_step(atomic_load(&usb_ot_started));
+        lab_usb_supervisor_step(atomic_load(&usb_stage));
         vTaskDelay(pdMS_TO_TICKS(1000));
     }
 }
@@ -497,10 +497,13 @@ void app_main(void)
     };
 #if CONFIG_OPENTHREAD_RADIO_SPINEL_CUSTOM
     ESP_ERROR_CHECK(usb_rcp_start());
-    ESP_ERROR_CHECK(usb_rcp_wait_ready());
 #ifdef LAB_USB_RECOVERY
     ESP_ERROR_CHECK(xTaskCreate(usb_watch, "usb_watch", 4096, NULL, 3, NULL) == pdPASS
                         ? ESP_OK : ESP_ERR_NO_MEM);
+#endif
+    ESP_ERROR_CHECK(usb_rcp_wait_ready());
+#ifdef LAB_USB_RECOVERY
+    atomic_store(&usb_stage, LAB_USB_WAIT_OT);
     esp_openthread_register_rcp_failure_handler(lab_usb_on_failure);
     esp_openthread_set_coprocessor_reset_failure_callback(lab_usb_reset_failed);
 #endif
@@ -521,7 +524,7 @@ void app_main(void)
     ESP_ERROR_CHECK(instance ? ESP_OK : ESP_ERR_INVALID_STATE);
 #ifdef LAB_USB_RECOVERY
     ESP_ERROR_CHECK(esp_openthread_platform_workflow_register(usb_update, usb_process, "openbr_usb"));
-    atomic_store(&usb_ot_started, true);
+    atomic_store(&usb_stage, LAB_USB_RUNNING);
 #endif
     otError err = otSetStateChangedCallback(instance, infra_thread_changed, instance);
     esp_openthread_lock_release();
