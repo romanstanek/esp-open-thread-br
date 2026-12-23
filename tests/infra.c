@@ -46,6 +46,7 @@ static bool delay_auto_dad, auto_tentative;
 static enum { ROUTER_OK, ROUTER_LOOKUP_FAILED, ROUTER_UNLINKED, ROUTER_NO_INBOUND, ROUTER_NO_OUTBOUND } router_status;
 static bool alternate_router;
 static bool foreign, fail_enable, fail_state, fail_callback, fail_inspect, fail_address;
+static bool disconnect_during_up;
 static bool fail_register, fail_manual_add, disconnect_on_read;
 static unsigned manual_adds, manual_removes;
 static bool assigned, cancel_during_add, duplicate_gateway, replace_after_duplicate;
@@ -405,6 +406,10 @@ otError otPlatInfraIfStateChanged(otInstance *ot, uint32_t idx, bool up)
     assert(locked);
     if (!up && fail_down) return OT_ERROR_FAILED;
     if (up && fail_state) return OT_ERROR_FAILED;
+    if (up && disconnect_during_up) {
+        disconnect_during_up = false;
+        infra_disconnect(); // Ethernet task does not need the OT lock
+    }
 #ifdef LAB_SRP_MDNS
     if (discovery_index) {
         assert(idx == discovery_index && idx == manager_index);
@@ -1739,6 +1744,58 @@ static void dataset_tx_tests(void)
     puts("PASS  dataset A-B-A fences queued and late advertisements but preserves final withdrawals");
 }
 
+static void session_race_tests(void)
+{
+    otInstance *ot = esp_openthread_get_instance();
+    otIp6Address dest = {.mFields.m8 = {0xff, 2, [15] = 1}};
+    uint8_t ra[32] = {134, [16] = 24, 2, 64, [23] = 60};
+    memcpy(ra + 24, thread_prefix, 8);
+    start_for_stop();
+    emit_ra = true;
+    unsigned epoch = lab_link_epoch(), outputs = atomic_load(&sent);
+    for (unsigned i = 0; i < 2; ++i) {
+        unsigned session = lab_generation();
+        if (!i) {
+            id++;
+            infra_thread_changed(OT_CHANGED_THREAD_PARTITION_ID, ot);
+        } else {
+            role = OT_DEVICE_ROLE_DETACHED;
+            infra_thread_changed(OT_CHANGED_THREAD_ROLE, ot);
+            role = OT_DEVICE_ROLE_ROUTER;
+            infra_thread_changed(OT_CHANGED_THREAD_ROLE, ot);
+        }
+        // Already enabled again, but the manager still sees the last snapshot.
+        assert(current.up && enabled && armed && session != lab_generation() && !lab_auto_ready());
+        assert(otPlatInfraIfSendIcmp6Nd(ot, index_lan, &dest, ra, sizeof(ra)) == OT_ERROR_FAILED);
+        step(now + 1);
+        assert(!current.up && state == OT_BORDER_ROUTING_STATE_DISABLED);
+        outputs++;
+        assert(atomic_load(&sent) == outputs); // synchronous withdrawal
+        step(now + 2999);
+        assert(!current.up && !lab_auto_ready());
+        step(now + 1);
+        assert(current.up && lab_auto_ready() && lab_link_epoch() == epoch);
+        assert(otPlatInfraIfSendIcmp6Nd(ot, index_lan, &dest, ra, sizeof(ra)) == OT_ERROR_NONE);
+        outputs++;
+        assert(atomic_load(&sent) == outputs);
+    }
+
+    unsigned inbound = atomic_load(&received);
+    receive(NULL);
+    disconnect_during_up = true;
+    step(now + 1);
+    assert(!disconnect_during_up && lab_link_epoch() != epoch && !lab_auto_ready());
+    assert(atomic_load(&received) == inbound);
+    step(now + 1);
+    assert(!current.up && !atomic_load(&link_lost));
+    receive(NULL);
+    step(now + 1);
+    assert(current.up && lab_auto_ready() && atomic_load(&received) == inbound + 1);
+    stop_result(RA_SENT, true);
+    emit_ra = false;
+    puts("PASS  stale manager sends wait for requalification and disconnect fences mid-callback RX");
+}
+
 static esp_err_t default_error, lab_error, erase_error;
 esp_err_t nvs_flash_init(void) { return default_error; }
 esp_err_t nvs_flash_init_partition(const char *name)
@@ -1917,6 +1974,7 @@ int main(void)
     recovery_cycles();
     withdrawal_tests();
     dataset_tx_tests();
+    session_race_tests();
     assert(linklocal_warnings == 8);
     puts("PASS infrastructure and storage");
 }

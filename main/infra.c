@@ -134,7 +134,7 @@ static bool link_local_ready(bool active, bool carrier)
 }
 
 struct snapshot {
-    unsigned link_epoch;
+    unsigned link_epoch, session;
     bool up;
     unsigned count;
     otIp6Address addr[LWIP_IPV6_NUM_ADDRESSES];
@@ -181,7 +181,8 @@ otError otPlatInfraIfSendIcmp6Nd(otInstance *ot, uint32_t index, const otIp6Addr
     // The old manager can keep running until the worker sees a disconnect
     // or dataset cancellation. Allow its own synchronous stop withdrawal.
     unsigned session = lab_generation();
-    if (!current.up || current.link_epoch != lab_link_epoch() || (!stopping_manager && !lab_enabled())) {
+    if (!current.up || current.link_epoch != lab_link_epoch() ||
+        (!stopping_manager && (current.session != session || !lab_enabled()))) {
         atomic_fetch_add(&dropped, 1);
         return OT_ERROR_FAILED;
     }
@@ -213,8 +214,8 @@ otError otPlatInfraIfSendIcmp6Nd(otInstance *ot, uint32_t index, const otIp6Addr
 
 static void receive(struct pbuf *p)
 {
-    if (!atomic_load(&configured) || !lab_enabled()) return;
     unsigned session = lab_generation();
+    if (!atomic_load(&configured) || !lab_enabled()) return;
     struct pending_nd item = {session, nd_receive(lan, p)};
     if (item.msg && xQueueSend(rx, &item, 0) != pdTRUE) {
         atomic_fetch_add(&dropped, 1);
@@ -927,7 +928,7 @@ static void worker_step(struct pending_nd item, unsigned *poll_ms)
     }
     struct nd_message *msg = item.msg;
     struct routes routes = { .session = lab_generation() };
-    struct snapshot next = { .link_epoch = lab_link_epoch() };
+    struct snapshot next = { .link_epoch = lab_link_epoch(), .session = routes.session };
     bool inspected = tcpip_callback_wait(inspect, &next) == ERR_OK;
     esp_openthread_lock_acquire(portMAX_DELAY);
     otInstance *ot = esp_openthread_get_instance();
@@ -982,7 +983,10 @@ static void worker_step(struct pending_nd item, unsigned *poll_ms)
             next.up = false;
             current = (struct snapshot){0};
         }
-        if (next.up && msg && item.session == routes.session) {
+        // A disconnect can invalidate both cached sessions while OpenThread
+        // handles the state notification, even with the OT lock held.
+        if (next.up && msg && item.session == routes.session &&
+            next.link_epoch == lab_link_epoch() && item.session == lab_generation()) {
             otIp6Address src;
             memcpy(&src, msg->address.addr, 16);
             otPlatInfraIfRecvIcmp6Nd(ot, index_lan, &src, msg->data, msg->length);
