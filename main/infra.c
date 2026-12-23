@@ -1,4 +1,5 @@
 #include "infra.h"
+#include "election_neighbor.h"
 #ifdef LAB_BTMF
 #include "btmf.h"
 #include "group_tx.h"
@@ -334,38 +335,13 @@ static bool eligible(otInstance *ot)
 static bool armed;
 static struct lab_partition partition;
 
-// A retained child is not evidence that the router table has recovered.
-// Child IDs occupy the low ten RLOC16 bits. Bound the wait for networks
-// whose only remaining peers are children.
 static uint32_t retained_children[32];
 
 static bool neighbor_ready(otInstance *ot, bool snapshot, int64_t now)
 {
-    otNeighborInfoIterator it = OT_NEIGHBOR_INFO_ITERATOR_INIT;
-    otNeighborInfo info;
-    if (snapshot) memset(retained_children, 0, sizeof(retained_children));
-    while (otThreadGetNextNeighborInfo(ot, &it, &info) == OT_ERROR_NONE) {
-        if (!info.mIsChild) {
-            // OpenThread can retain a router and reset its age after repeated
-            // missing ACKs. OpenThread prices the link using the lower
-            // of its two qualities. Zero in either direction is unusable.
-            otRouterInfo router;
-            if (!snapshot && otThreadGetRouterInfo(ot, info.mRloc16, &router) == OT_ERROR_NONE &&
-                router.mLinkEstablished && router.mLinkQualityIn && router.mLinkQualityOut) return true;
-            continue;
-        }
-        unsigned child = info.mRloc16 & 0x3ff;
-        uint32_t bit = UINT32_C(1) << (child % 32);
-        if (snapshot) {
-            retained_children[child / 32] |= bit;
-        } else if (!partition.election_until_ms ||
-                   !(retained_children[child / 32] & bit) ||
-                   now >= partition.election_until_ms - LAB_ELECTION_MS + 1500) {
-            return true;
-        }
-    }
-    return false;
+    return lab_neighbor_ready(ot, snapshot, now, retained_children, &partition);
 }
+
 static otExtendedPanId bound;
 // Never log the active dataset. OpenThread also signals a dataset change
 // when restoring unchanged settings during leader election.
@@ -781,27 +757,11 @@ void infra_thread_changed(otChangedFlags flags, void *context)
 
 // Called under the OT lock. Restart before the resolver discards the
 // queued packets. A second attempt covers a child still attaching.
-extern void lab_restart_queries(otInstance *instance);
-
 static void retry_after_election(otInstance *ot, const otIp6Prefix *omr)
 {
-    int64_t now = esp_timer_get_time() / 1000;
-    if (!lab_retry_due(&partition, now) || otThreadGetDeviceRole(ot) != OT_DEVICE_ROLE_LEADER ||
-        partition.election_until_ms || !neighbor_ready(ot, false, now)) return;
-    otCacheEntryIterator it = {0};
-    otCacheEntryInfo entry;
-    unsigned count = 0;
-    otError err;
-    while ((err = otThreadGetNextCacheEntry(ot, &entry, &it)) == OT_ERROR_NONE) {
-        enum query_action action = lab_election_query(&entry, omr->mPrefix.mFields.m8);
-        if (action == QUERY_BLOCK) return;
-        if (action == QUERY_RESTART) count++;
-    }
-    if (err == OT_ERROR_NOT_FOUND && count) {
-        lab_retried(&partition, now);
-        lab_restart_queries(ot);
+    unsigned count = lab_retry_queries(ot, omr, esp_timer_get_time() / 1000, retained_children, &partition);
+    if (count)
         printf("Election: restarted %u OMR queries (attempt %u)\n", count, partition.restarts);
-    }
 }
 
 #ifdef LAB_SRP_MDNS
