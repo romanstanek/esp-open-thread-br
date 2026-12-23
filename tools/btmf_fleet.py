@@ -69,7 +69,7 @@ def verify_fleet(root, status_dir=None):
         if expected:
             raise ValueError(f"{board}: incomplete Backbone TMF configuration")
         status = None if status_dir is None else status_dir / f"{board}.log"
-        digest = verify(build, status)
+        digest = verify(build, status, fleet_root=root)
         if digest in identities.values():
             raise ValueError(f"{board}: duplicate ELF identity")
         identities[board] = digest

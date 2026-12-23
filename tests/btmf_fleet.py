@@ -115,7 +115,8 @@ class Fleet(unittest.TestCase):
         by_path = {build: board for board, build in self.builds.items()}
         seen = []
 
-        def artifact(build, status_log):
+        def artifact(build, status_log, *, fleet_root):
+            self.assertEqual(fleet_root, self.root)
             board = by_path[build]
             seen.append(board)
             self.assertEqual(status_log, None if status_dir is None else status_dir / f"{board}.log")

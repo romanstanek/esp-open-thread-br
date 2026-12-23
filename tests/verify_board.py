@@ -667,6 +667,35 @@ class VerifyBoardTests(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 check(valid)
 
+    def test_retained_btmf_sources(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            build = root / "build-btmf-mp10"
+            build.mkdir()
+            generated = build / "btmf_udp6.cpp"
+            generated.touch()
+            transport = root / "main/btmf.c"
+            transport.parent.mkdir()
+            original = ROOT / "main/btmf.c"
+
+            def check(path, fleet=root):
+                rows = [{"file": str(item)} for item in (generated, path)]
+                verify_mod.verify_btmf(build, json.dumps(rows), set(BTMF), "ON", "ON", fleet_root=fleet)
+
+            transport.write_bytes(original.read_bytes())
+            check(transport)
+            with self.assertRaises(SystemExit):
+                check(original)
+            with self.assertRaises(SystemExit):
+                check(original, ROOT)
+            transport.write_bytes(b"changed")
+            with self.assertRaises(SystemExit):
+                check(transport)
+            transport.unlink()
+            transport.symlink_to(original)
+            with self.assertRaises(SystemExit):
+                check(transport)
+
     def test_p4_btmf_sources(self):
         with tempfile.TemporaryDirectory() as tmp:
             build = Path(tmp).resolve() / "build-p4-btmf"

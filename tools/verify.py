@@ -270,7 +270,7 @@ def verify_usb_recovery(cache, names):
     print("PASS  Experimental P4 USB recovery hook linked" + (" with OTA rollback" if combined == "ON" else ""))
 
 
-def verify_btmf(build, database, names, mode, bbr, *, p4=False):
+def verify_btmf(build, database, names, mode, bbr, *, p4=False, fleet_root=None):
     if mode not in ("ON", "OFF"):
         raise SystemExit("Invalid LAB_BTMF setting")
     forwarding = {"lab_group_control", "group_forward", "lab_group_enqueue", "lab_group_drain",
@@ -298,6 +298,14 @@ def verify_btmf(build, database, names, mode, bbr, *, p4=False):
                 staged.read_bytes() != source.read_bytes()):
             raise SystemExit("Missing or stale P4 Backbone TMF transport source")
         source = staged
+    elif fleet_root is not None:
+        # Retained UART builds name the owning checkout's implementation.
+        # Only accept an exact copy beside this fleet's build directories.
+        retained = fleet_root.resolve() / "main" / "btmf.c"
+        if (build.resolve().parent != fleet_root.resolve() or retained.resolve() != retained or
+                not retained.is_file() or retained.read_bytes() != source.read_bytes()):
+            raise SystemExit("Missing or stale fleet Backbone TMF transport source")
+        source = retained
     expected = {build.resolve() / "btmf_udp6.cpp", source}
     filenames = {"btmf_udp6.cpp", "btmf.c", "udp6.cpp", "esp_openthread_udp.c"}
     sources = list(compilation_sources(database, filenames))
@@ -308,7 +316,7 @@ def verify_btmf(build, database, names, mode, bbr, *, p4=False):
     print("PASS  Isolated Backbone TMF transport linked")
 
 
-def verify(build, status_log=None):
+def verify(build, status_log=None, *, fleet_root=None):
     cache = dict(re.findall(r"^(\w+):\w+=(.*)$", (build / "CMakeCache.txt").read_text(), re.M))
     board = cache.get("LAB_BOARD")
     if not re.fullmatch(r"[a-z0-9_-]+", board or ""):
@@ -434,7 +442,7 @@ def verify(build, status_log=None):
         print("PASS  BBR listener observation and TCP/IP snapshot handoff linked")
     elif monitor.intersection(names):
         raise SystemExit("Unexpected BBR observation in non-BBR image")
-    verify_btmf(build, commands, names, cache.get("LAB_BTMF", "OFF").upper(), bbr, p4=p4)
+    verify_btmf(build, commands, names, cache.get("LAB_BTMF", "OFF").upper(), bbr, p4=p4, fleet_root=fleet_root)
     if mdns_mode == "ON":
         if not srp or not proxy or not binding <= names:
             raise SystemExit(f"Expected SRP advertising proxy and native mDNS, missing {sorted(binding - names)}")
