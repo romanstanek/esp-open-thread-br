@@ -1,0 +1,233 @@
+// Isolate host gateway choice from Thread return routing. The host's
+// selected MAC is an input here, not an implementation of macOS routing.
+#include <openthread/border_routing.h>
+#include <openthread/platform/infra_if.h>
+#include "platform/nexus_core.hpp"
+#include "platform/nexus_node.hpp"
+#include "discovered_api.h"
+
+using namespace ot;
+using namespace ot::Nexus;
+
+static unsigned Now() { return Core::Get().GetNow().GetValue(); }
+
+struct Trial
+{
+    Node &old, &live, &peer;
+    Ip6::Address host, dst;
+    Ip6::Prefix omr;
+    unsigned stopped = 0, withdrawal = 0, seq = 0, lowRio = 0;
+    bool reached = false, delivered = false;
+    uint16_t selected = 0xffff, returned = 0xffff;
+
+    Trial(Node &a, Node &b, Node &p) : old(a), live(b), peer(p) {}
+
+    uint16_t Hop() const
+    {
+        uint16_t hop;
+        SuccessOrQuit(peer.Get<NetworkData::Leader>().RouteLookup(dst, host, hop));
+        return hop;
+    }
+
+    static void Observe(const InfraIfPacketInfo &info, std::vector<uint8_t> &bytes, PacketAction &, void *ctx)
+    {
+        auto &t = *static_cast<Trial *>(ctx);
+        if (info.mSrcNodeId != t.old.GetId() || bytes.size() < 56 || bytes[6] != 58 ||
+            bytes[40] != Ip6::Icmp6Header::kTypeRouterAdvert) return;
+        Ip6::Nd::Icmp6Packet packet;
+        packet.Init(bytes.data() + 40, bytes.size() - 40);
+        Ip6::Nd::RouterAdvert::RxMessage ra(packet);
+        VerifyOrQuit(ra.IsValid());
+        for (const auto &option : ra)
+        {
+            if (option.GetType() != Ip6::Nd::Option::kTypeRouteInfo) continue;
+            const auto &rio = static_cast<const Ip6::Nd::RouteInfoOption &>(option);
+            VerifyOrQuit(rio.IsValid());
+            Ip6::Prefix prefix;
+            rio.GetPrefix(prefix);
+            if (prefix != t.omr) continue;
+            if (!t.stopped)
+            {
+                if (rio.GetPreference() == NetworkData::kRoutePreferenceLow && rio.GetRouteLifetime())
+                    t.lowRio = Now();
+                continue;
+            }
+            VerifyOrQuit(!rio.GetRouteLifetime());
+            t.withdrawal = Now();
+        }
+    }
+
+    static void Request(void *ctx, otMessage *, const otMessageInfo *info, const otIcmp6Header *header)
+    {
+        auto &t = *static_cast<Trial *>(ctx);
+        const auto &icmp = *AsCoreTypePtr(header);
+        if (icmp.GetType() != Ip6::Icmp6Header::kTypeEchoRequest) return;
+        VerifyOrQuit(!t.reached && icmp.GetId() == 123 && icmp.GetSequence() == t.seq &&
+                     otIp6IsAddressEqual(&info->mPeerAddr, &t.host) && otIp6IsAddressEqual(&info->mSockAddr, &t.dst));
+        t.reached = true;
+        t.selected = t.Hop();
+    }
+
+    struct Path { Trial &trial; Node &node; const DiscoveredApi &api; };
+
+    static void Reply(otMessage *message, void *ctx)
+    {
+        auto &path = *static_cast<Path *>(ctx);
+        auto &t = path.trial;
+        uint8_t in[56], out[1280];
+        if (otMessageGetLength(message) == sizeof(in) && otMessageRead(message, 0, in, sizeof(in)) == sizeof(in) &&
+            in[6] == 58 && in[40] == 129)
+        {
+            VerifyOrQuit(t.reached && t.returned == 0xffff && otMessageGetOrigin(message) == OT_MESSAGE_ORIGIN_THREAD_NETIF &&
+                         !memcmp(in + 8, &t.dst, 16) && !memcmp(in + 24, &t.host, 16) &&
+                         in[44] == 0 && in[45] == 123 && in[46] == 0 && in[47] == t.seq);
+            for (unsigned i = 48; i < sizeof(in); ++i) VerifyOrQuit(in[i] == t.seq);
+            t.returned = otThreadGetRloc16(&path.node.GetInstance());
+            t.delivered = path.api.forward(false, in, sizeof(in), Now(), out) == sizeof(in);
+        }
+        otMessageFree(message);
+    }
+
+    bool Send(Path &path)
+    {
+        reached = delivered = false;
+        returned = selected = 0xffff;
+        uint8_t packet[56] = {0x60, 0, 0, 0, 0, 16, 58, 64}, out[1280];
+        memcpy(packet + 8, &host, 16);
+        memcpy(packet + 24, &dst, 16);
+        packet[40] = 128;
+        packet[45] = 123;
+        packet[47] = seq;
+        memset(packet + 48, seq, 8);
+        unsigned sum = 16 + 58;
+        for (unsigned i = 8; i < sizeof(packet); i += 2) sum += packet[i] * 256 + packet[i+1];
+        uint16_t checksum = 65535 - sum % 65535;
+        packet[42] = checksum >> 8;
+        packet[43] = checksum;
+        if (!path.api.forward(true, packet, sizeof(packet), Now(), out)) return false;
+        auto *ot = &path.node.GetInstance();
+        otMessage *message = otIp6NewMessage(ot, nullptr);
+        VerifyOrQuit(message);
+        otMessageSetOrigin(message, OT_MESSAGE_ORIGIN_HOST_UNTRUSTED);
+        otMessageSetLoopbackToHostAllowed(message, false);
+        SuccessOrQuit(otMessageAppend(message, out, sizeof(packet)));
+        SuccessOrQuit(otIp6Send(ot, message));
+        return true;
+    }
+};
+
+int main(int argc, char **argv)
+{
+    VerifyOrQuit(argc == 2 && !OPENTHREAD_CONFIG_RADIO_LINK_TREL_ENABLE);
+    bool late = !strcmp(argv[1], "ingress");
+    bool staged = !strcmp(argv[1], "staged");
+    bool settled = !strcmp(argv[1], "settled");
+    VerifyOrQuit(late || staged || settled || !strcmp(argv[1], "return"));
+    Core sim;
+    Node &b = sim.CreateNode(), &a = sim.CreateNode(), &peer = sim.CreateNode(), &lan = sim.CreateNode();
+    sim.AdvanceTime(0);
+    b.Form();
+    sim.AdvanceTime(13000);
+    a.Join(b);
+    peer.Join(b);
+    sim.AdvanceTime(200000);
+    auto *old = &a.GetInstance(), *live = &b.GetInstance();
+    VerifyOrQuit(a.Get<Mle::Mle>().IsRouter() && peer.Get<Mle::Mle>().IsRouter());
+    Trial t(a, b, peer);
+    sim.SetInfraIfImpairmentHook(Trial::Observe, &t);
+    // Keep OMR renumbering out of this path-selection experiment.
+    SuccessOrQuit(t.omr.FromString("fd11:1234::/64"));
+    for (auto *ot : {old, live})
+    {
+        SuccessOrQuit(otBorderRoutingInit(ot, 1, true));
+        SuccessOrQuit(otBorderRoutingSetOmrConfig(ot, OT_BORDER_ROUTING_OMR_CONFIG_CUSTOM, &t.omr, OT_ROUTE_PREFERENCE_LOW));
+        SuccessOrQuit(otBorderRoutingSetEnabled(ot, true));
+        sim.AdvanceTime(60000);
+    }
+    Ip6::Prefix link;
+    SuccessOrQuit(otBorderRoutingGetFavoredOnLinkPrefix(live, &link));
+    auto *host = lan.mInfraIf.FindAddress(link);
+    VerifyOrQuit(host);
+    t.host = *host;
+    unsigned count = 0;
+    for (auto *ip = otIp6GetUnicastAddresses(&peer.GetInstance()); ip; ip = ip->mNext)
+    {
+        if (!AsCoreType(&ip->mAddress).MatchesPrefix(t.omr)) continue;
+        VerifyOrQuit(ip->mAddressOrigin == OT_ADDRESS_ORIGIN_SLAAC && ip->mPreferred && ip->mValid);
+        t.dst = AsCoreType(&ip->mAddress);
+        ++count;
+    }
+    const uint16_t prior = otThreadGetRloc16(old), next = otThreadGetRloc16(live);
+    VerifyOrQuit(count == 1 && t.Hop() == prior);
+    Trial::Path departing{t, a, discovered_a}, survivor{t, b, discovered_b};
+    for (auto *path : {&departing, &survivor})
+    {
+        path->api.init(t.host.mFields.m8, t.dst.mFields.m8, Now());
+        path->api.off();
+        otIp6SetReceiveCallback(&path->node.GetInstance(), Trial::Reply, path);
+    }
+    Ip6::Icmp::Handler handler(Trial::Request, &t);
+    SuccessOrQuit(peer.Get<Ip6::Icmp>().RegisterHandler(handler));
+    unsigned replies = 0;
+    const char *outcome = nullptr;
+    const unsigned start = Now();
+    for (t.seq = 0; t.seq < 24; ++t.seq)
+    {
+        if (staged && t.seq == 1)
+        {
+            t.lowRio = 0;
+            otBorderRoutingSetRoutePreference(old, OT_ROUTE_PREFERENCE_LOW);
+            otBorderRoutingSetRouteInfoOptionPreference(old, OT_ROUTE_PREFERENCE_LOW);
+        }
+        if (t.seq == 9)
+        {
+            // Match infra_stop's ordering while leaving both Thread radios up.
+            // No pause between disabling the policy and withdrawing the route.
+            VerifyOrQuit(t.Hop() == (staged ? next : prior));
+            t.stopped = Now();
+            departing.api.stop();
+            SuccessOrQuit(otBorderRoutingSetEnabled(old, false));
+            SuccessOrQuit(otPlatInfraIfStateChanged(old, 1, false));
+            if (settled) sim.AdvanceTime(100);
+        }
+        VerifyOrQuit(Now() == start + 1000 * t.seq);
+        bool viaOld = t.seq < (staged ? 6u : late ? 10u : 9u);
+        if (staged && t.seq == 6) VerifyOrQuit(t.lowRio && t.Hop() == next);
+        bool forwarded = t.Send(viaOld ? departing : survivor);
+        sim.AdvanceTime(settled && t.seq == 8 ? 900 : 1000);
+        printf("seq=%u ingress=%s accepted=%d peer=%d selected=%04x return=%04x delivered=%d\n",
+               t.seq, viaOld ? "old" : "new", forwarded, t.reached, t.selected, t.returned, t.delivered);
+        VerifyOrQuit(forwarded == !(late && t.seq == 9) && t.reached == forwarded);
+        VerifyOrQuit(t.delivered == (t.returned == next || (t.returned == prior && !t.stopped)));
+        replies += t.delivered;
+        if (t.seq == 9)
+        {
+            VerifyOrQuit(t.withdrawal && t.Hop() == next);
+            if (late)
+            {
+                VerifyOrQuit(t.returned == 0xffff && !t.delivered);
+                outcome = "stale-ingress";
+            }
+            else
+            {
+                VerifyOrQuit(t.returned == prior || t.returned == next);
+                VerifyOrQuit(t.selected == next || t.selected == prior);
+                if (staged || settled || t.selected == next)
+                    VerifyOrQuit(t.delivered && t.selected == next);
+                outcome = !t.delivered ? "stale-return" : t.selected == prior ? "old-lookup" : "new-lookup";
+            }
+        }
+        else
+        {
+            VerifyOrQuit(t.delivered);
+            if (!staged || !t.seq || t.seq >= 6)
+            {
+                const uint16_t expected = viaOld ? prior : next;
+                VerifyOrQuit(t.selected == expected && t.returned == expected);
+            }
+        }
+    }
+    VerifyOrQuit(a.Get<Mle::Mle>().IsRouter() && b.Get<Mle::Mle>().IsLeader() && peer.Get<Mle::Mle>().IsRouter());
+    printf("PASS  stop mode=%s seq9=%s delivered=%u/24 rio_ms=%u\n",
+           argv[1], outcome, replies, t.withdrawal - t.stopped);
+}

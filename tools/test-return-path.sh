@@ -21,6 +21,11 @@ cmake --build "$build" --target openbr-return-path openbr-renumber openbr-mlr op
 "$build/openbr-return-path" > "$build/return.log"
 grep '^PASS  ' "$build/return.log"
 
+if [[ $radio == ON ]]; then
+    cmake --build "$build" --target openbr-stop-path
+    python3 tests/stop_path.py "$build"
+fi
+
 python3 tests/renumber.py "$build" "$@"
 
 # Separate processes reset all firmware singletons and the simulated clock.
