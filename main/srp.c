@@ -68,6 +68,41 @@ static bool reconcile(otInstance *ot)
     return owner != NULL;
 }
 
+#ifdef LAB_SRP_INTERPOSE
+// GNU ld redirects public C API calls from the CLI and other components.
+// Our own writes bypass the wrappers. Internal C++ changes still need the
+// state, mode and port checks above. All callers hold the OpenThread lock.
+void __real_otSrpServerSetEnabled(otInstance *, bool);
+void __real_otSrpServerSetAutoEnableMode(otInstance *, bool);
+#define set_enabled __real_otSrpServerSetEnabled
+
+static void external_control(otInstance *ot, bool takeover)
+{
+    if (!ot || owner != ot) return;
+    // A repeated manual enable and an already-off auto mode are no-ops.
+    // Check before the write, while a previous disable is still visible.
+    if (!takeover && reconcile(ot)) return;
+#ifdef LAB_SRP_MDNS
+    lab_srp_mdns_stop(ot);
+#endif
+    release_owner();
+}
+
+void __wrap_otSrpServerSetEnabled(otInstance *ot, bool enabled)
+{
+    external_control(ot, !enabled);
+    __real_otSrpServerSetEnabled(ot, enabled);
+}
+
+void __wrap_otSrpServerSetAutoEnableMode(otInstance *ot, bool enabled)
+{
+    external_control(ot, enabled);
+    __real_otSrpServerSetAutoEnableMode(ot, enabled);
+}
+#else
+#define set_enabled otSrpServerSetEnabled
+#endif
+
 bool lab_srp_owned(otInstance *ot) { return ot && reconcile(ot); }
 
 bool lab_srp_idle(otInstance *ot)
@@ -91,7 +126,7 @@ bool lab_srp_start(otInstance *ot)
         printf("srp refused: already %s and not owned by lab\n", state_name(s));
         return false;
     }
-    otSrpServerSetEnabled(ot, true);
+    set_enabled(ot, true);
     owner = ot;
     return reconcile(ot);
 }
@@ -103,7 +138,7 @@ void lab_srp_stop(otInstance *ot)
     lab_srp_mdns_stop(ot); // Ethernet announcements never outlive the lab server
 #endif
     if (!reconcile(ot)) return;
-    otSrpServerSetEnabled(ot, false);
+    set_enabled(ot, false);
     release_owner();
 }
 

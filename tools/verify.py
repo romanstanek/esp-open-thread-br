@@ -347,7 +347,7 @@ def verify_btmf(build, database, names, mode, bbr, *, p4=False, fleet_root=None)
     print("PASS  Isolated Backbone TMF transport linked")
 
 
-def verify(build, status_log=None, *, fleet_root=None, require_follow=False):
+def verify(build, status_log=None, *, fleet_root=None, require_follow=False, require_srp_interpose=False):
     cache = dict(re.findall(r"^(\w+):\w+=(.*)$", (build / "CMakeCache.txt").read_text(), re.M))
     board = cache.get("LAB_BOARD")
     if not re.fullmatch(r"[a-z0-9_-]+", board or ""):
@@ -502,6 +502,15 @@ def verify(build, status_log=None, *, fleet_root=None, require_follow=False):
         raise SystemExit("Unexpected SRP server in standard build")
     fast_nud = cache.get("LAB_FAST_NUD", "OFF")
     elf_digest = verify_app_image(build, flags, fast_nud)
+    if require_srp_interpose:
+        # The linker resolves __real_ calls to the plain public API names.
+        # Require global code definitions, not data or local lookalikes.
+        setters = {"otSrpServerSetEnabled", "otSrpServerSetAutoEnableMode"}
+        required = setters | {"__wrap_" + name for name in setters}
+        functions = set(re.findall(r"(?m)^[0-9a-fA-F]+[ \t]+T[ \t]+(\w+)$", nm))
+        if not srp or not required <= functions:
+            raise SystemExit(f"Expected SRP interposition, missing {sorted(required - functions)}")
+        print("PASS  SRP enable and auto-enable wrappers and public APIs linked")
     if require_follow:
         # Older retained mDNS builds remain usable for the explicit-start
         # controls. A follow trial needs the added CLI and socket safeguards.
@@ -645,8 +654,11 @@ if __name__ == "__main__":
     parser.add_argument("--status-log", type=Path, help="check saved raw lab status output offline")
     parser.add_argument("--require-follow", action="store_true",
                         help="require the opt-in SRP and mDNS recovery command and socket checks")
+    parser.add_argument("--require-srp-interpose", action="store_true",
+                        help="require both SRP control wrappers and their public OpenThread API functions")
     args = parser.parse_args()
     try:
-        verify(args.build, args.status_log, require_follow=args.require_follow)
+        verify(args.build, args.status_log, require_follow=args.require_follow,
+               require_srp_interpose=args.require_srp_interpose)
     except (OSError, subprocess.CalledProcessError, ValueError, KeyError) as error:
         parser.error(str(error))

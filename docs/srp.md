@@ -323,13 +323,44 @@ Use only one controller. The upstream `ot srp server` CLI is available
 in this experimental image and can change the server independently.
 Direct CLI commands can bypass the lab leader and publication checks.
 The lab refuses an already enabled external server or automatic control.
-It remembers the first nonzero port it observes while the server runs.
-A Network Data pause can temporarily report port zero without changing
-ownership. A different running port revokes ownership, so cleanup leaves
-the replacement server running and stops the lab publisher. OpenThread
-can also change ports after a bind failure. Check for an existing server
-before retrying. A restart before the first port observation or one that
-reuses the same port can still go undetected.
+In the SRP profiles, the firmware linker redirects public calls to
+`otSrpServerSetEnabled` and `otSrpServerSetAutoEnableMode` through
+`main/srp.c`. The upstream CLI uses these APIs. An external disable
+or switch to automatic control immediately closes the lab mDNS session
+and releases ownership under the OpenThread lock. Turning automatic
+control back off does not reclaim the server. Repeating a manual enable
+on an owned server or keeping automatic control off preserves ownership.
+Lab start and stop call the original functions directly.
+
+Check a candidate with `python3 tools/verify.py BUILD --require-srp-interpose`.
+Older builds without both wrappers can miss a disable and re-enable between
+polls, especially before the first port observation or when the same port
+comes back. The pinned unicast server cycles through 20 ports. While
+waiting for Network Data publication it reports zero, even after selecting
+the next port.
+
+Internal C++ transitions can bypass the public setters. The lab still
+checks server state, management mode and the first observed running port.
+A Network Data pause can report port zero without changing ownership.
+A different running port revokes ownership. An internal socket bind retry
+can also select a new port, so check for an existing server before retrying.
+An internal restart that evades every observation and returns to the same
+mode and port cannot be distinguished by polling alone.
+
+Run `tools/test-native-discovery.sh` in the pinned SDK environment to
+exercise the ownership transitions against native OpenThread. On macOS,
+the harness calls the wrappers explicitly. The Ethernet boundary is in
+memory. A comparison using the pre-change `main/srp.c` from `09a14bb`
+and direct public API calls reproduced all three unintended shutdowns.
+In each case the old lab stop disabled the externally controlled server.
+
+| Control sequence between worker polls | New behavior after lab stop |
+| --- | --- |
+| Disable and re-enable once, stop before publication | Replacement reaches running state |
+| Disable and re-enable 20 times, allow publication | Replacement stays running on the original port |
+| Enable automatic control and turn it off again | Server remains enabled outside lab control |
+| Unpublish and republish Network Data without changing control | Lab retains ownership and stops its own server |
+
 The lab start request is never saved. OpenThread can save the selected
 SRP port in its settings after the first successful registration.
 Use `lab health` to track heap headroom. Deleted registrations can

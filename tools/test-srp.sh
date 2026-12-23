@@ -6,13 +6,20 @@ ot="${IDF_PATH:?Source ESP-IDF first}/components/openthread/openthread"
 build=${LAB_SRP_BUILD:-build-ot-srp}
 mkdir -p "$build"
 # Lab mDNS socket binding and SRP adapter against fake OpenThread layers.
-cc -std=gnu11 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer \
-    -Wall -Wextra -Werror -Wno-unused-parameter -I "$ot/include" -I main \
-    -DLAB_SRP=1 -DLAB_SRP_MDNS=1 -DOPENTHREAD_CONFIG_SRP_SERVER_ENABLE=1 -DOPENTHREAD_CONFIG_DNSSD_SERVER_ENABLE=1 \
-    -DOPENTHREAD_CONFIG_BORDER_ROUTING_ENABLE=1 -DOPENTHREAD_CONFIG_MULTICAST_DNS_ENABLE=1 \
-    -DOPENTHREAD_CONFIG_MULTICAST_DNS_PUBLIC_API_ENABLE=1 -DOPENTHREAD_CONFIG_MULTICAST_DNS_AUTO_ENABLE_ON_INFRA_IF=0 \
-    main/srp.c main/srp_mdns.c tests/srp.c tests/srp_mdns.c -o "$build/test-srp-mdns"
-"$build/test-srp-mdns" > "$build/srp-mdns.log"
+test_binding() {
+    local name=$1
+    shift
+    cc -std=gnu11 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer \
+        -Wall -Wextra -Werror -Wno-unused-parameter -I "$ot/include" -I main "$@" \
+        -DLAB_SRP=1 -DLAB_SRP_MDNS=1 -DOPENTHREAD_CONFIG_SRP_SERVER_ENABLE=1 -DOPENTHREAD_CONFIG_DNSSD_SERVER_ENABLE=1 \
+        -DOPENTHREAD_CONFIG_BORDER_ROUTING_ENABLE=1 -DOPENTHREAD_CONFIG_MULTICAST_DNS_ENABLE=1 \
+        -DOPENTHREAD_CONFIG_MULTICAST_DNS_PUBLIC_API_ENABLE=1 -DOPENTHREAD_CONFIG_MULTICAST_DNS_AUTO_ENABLE_ON_INFRA_IF=0 \
+        main/srp.c main/srp_mdns.c tests/srp.c tests/srp_mdns.c -o "$build/test-$name"
+    "$build/test-$name" > "$build/$name.log"
+}
+test_binding srp-mdns
+test_binding srp-interpose -DLAB_SRP_INTERPOSE=1
+grep -Fx 'PASS  External SRP takeover closes lab mDNS and preserves the replacement server' "$build/srp-interpose.log"
 grep -Fxq 'mdns enabled=1 owned=1 bound=1 listening=1 tx_multicast=1 tx_unicast=1 tx_dropped=11 rx=2 rx_dropped=13 open_failed=5' "$build/srp-mdns.log"
 grep -Fxq 'mdns enabled=0 owned=0 bound=0 listening=0 tx_multicast=1 tx_unicast=1 tx_dropped=11 rx=2 rx_dropped=14 open_failed=6' "$build/srp-mdns.log"
 grep -Fxq 'PASS  Lab mDNS socket binding stays closed until bound and started' "$build/srp-mdns.log"

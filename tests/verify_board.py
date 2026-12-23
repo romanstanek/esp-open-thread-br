@@ -837,6 +837,39 @@ class VerifyBoardTests(unittest.TestCase):
                 path.unlink()
                 path.write_bytes(header.read_bytes())
 
+    def test_require_srp_interpose(self):
+        legacy = ("lab_srp_start", "lab_srp_stop", "lab_srp_status", "infra_srp_on",
+                  "otSrpServerIsAutoEnableMode", "otSrpServerGetNextHost", "otDnssdGetCounters",
+                  "otSrpServerSetEnabled")
+        additions = ("otSrpServerSetAutoEnableMode", "__wrap_otSrpServerSetEnabled",
+                     "__wrap_otSrpServerSetAutoEnableMode")
+        flags = {"LAB_SRP": "ON"}
+        with tempfile.TemporaryDirectory() as tmp:
+            build, _ = self.build_fixture(tmp, cache_overrides=flags, extra_symbols=legacy)
+            self.assertIn("Thread-local SRP server linked", self._run(build))
+            with contextlib.redirect_stdout(io.StringIO()), self.assertRaisesRegex(SystemExit, "Expected SRP interposition"):
+                verify_mod.verify(build, require_srp_interpose=True)
+        for board in ("s3", "waveshare", "mp10"):
+            with self.subTest(board=board), tempfile.TemporaryDirectory() as tmp:
+                build, _ = self.build_fixture(tmp, board=board, cache_overrides=flags,
+                                              extra_symbols=legacy + additions)
+                args = [sys.executable, str(ROOT / "tools/verify.py"), str(build), "--require-srp-interpose"]
+                proc = subprocess.run(args, capture_output=True, text=True)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertIn("SRP enable and auto-enable wrappers and public APIs linked", proc.stdout)
+        with tempfile.TemporaryDirectory() as tmp:
+            build, _ = self.build_fixture(tmp, cache_overrides=flags, extra_symbols=legacy + additions)
+            elf = build / "open_br_ping.elf"
+            original = elf.read_text()
+            for symbol in (legacy[-1], *additions):
+                for replacement in ("T " + symbol + "_other", "t " + symbol, "D " + symbol):
+                    with self.subTest(replacement=replacement):
+                        modified = original.replace(" T " + symbol + "\n", " " + replacement + "\n").encode()
+                        elf.write_bytes(modified)
+                        (build / "open_br_ping.bin").write_bytes(make_app_image(modified))
+                        with contextlib.redirect_stdout(io.StringIO()), self.assertRaisesRegex(SystemExit, symbol):
+                            verify_mod.verify(build, require_srp_interpose=True)
+
     def test_srp_opt_in(self):
         symbols = ("lab_srp_start", "lab_srp_stop", "lab_srp_status", "infra_srp_on",
                    "otSrpServerSetEnabled", "otSrpServerIsAutoEnableMode", "otSrpServerGetNextHost", "otDnssdGetCounters")

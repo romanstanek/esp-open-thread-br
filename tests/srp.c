@@ -29,10 +29,18 @@ void test_srp_set_state(otSrpServerState s) { state = s; }
 void test_srp_set_port(uint16_t value) { port = value; }
 otSrpServerState otSrpServerGetState(otInstance *ot) { return state; }
 bool otSrpServerIsAutoEnableMode(otInstance *ot) { return automatic; }
+#ifdef LAB_SRP_INTERPOSE
+// Host linkers need not support GNU --wrap. Export the real entry points
+// directly and let the tests invoke the firmware wrappers as the CLI would.
+void __real_otSrpServerSetAutoEnableMode(otInstance *ot, bool enable) { automatic = enable; }
+void __real_otSrpServerSetEnabled(otInstance *ot, bool enable)
+#else
 void otSrpServerSetEnabled(otInstance *ot, bool enable)
+#endif
 {
     assert(!automatic);
     writes++;
+    if (enable && state != OT_SRP_SERVER_STATE_DISABLED) return;
     state = enable ? OT_SRP_SERVER_STATE_STOPPED : OT_SRP_SERVER_STATE_DISABLED;
 }
 uint16_t otSrpServerGetPort(otInstance *ot)

@@ -3,6 +3,7 @@
 #include "test_srp_server.cpp"
 #undef main
 #include <openthread/border_routing.h>
+#include <openthread/netdata_publisher.h>
 #include <openthread/platform/infra_if.h>
 extern "C" {
 #include "discovery_follow.h"
@@ -401,6 +402,69 @@ static void RunFollow(Srp::Client &client, Srp::Client::Service &service, bool p
     VerifyOrQuit(lab_srp_idle(sInstance) && lab_srp_mdns_idle(sInstance));
 }
 
+#ifdef LAB_SRP_INTERPOSE
+// Darwin lacks GNU ld --wrap. Call the firmware wrappers as the OT CLI
+// would, then let their real entry points reach the unmodified SDK.
+extern "C" {
+void __wrap_otSrpServerSetEnabled(otInstance *, bool);
+void __wrap_otSrpServerSetAutoEnableMode(otInstance *, bool);
+void __real_otSrpServerSetEnabled(otInstance *ot, bool enable) { otSrpServerSetEnabled(ot, enable); }
+void __real_otSrpServerSetAutoEnableMode(otInstance *ot, bool enable) { otSrpServerSetAutoEnableMode(ot, enable); }
+}
+
+static void CheckOwnership(const char *mode)
+{
+    const uint16_t port = otSrpServerGetPort(sInstance);
+    VerifyOrQuit(port && lab_srp_owned(sInstance));
+    __wrap_otSrpServerSetEnabled(sInstance, true);
+    __wrap_otSrpServerSetAutoEnableMode(sInstance, false);
+    VerifyOrQuit(listening && lab_srp_owned(sInstance) && otSrpServerGetPort(sInstance) == port);
+
+    if (!strcmp(mode, "pause")) {
+        // Losing a Network Data slot stops the socket without a new enable.
+        otNetDataUnpublishDnsSrpService(sInstance);
+        VerifyOrQuit(otSrpServerGetState(sInstance) == OT_SRP_SERVER_STATE_STOPPED &&
+                     !otSrpServerGetPort(sInstance) && lab_srp_owned(sInstance));
+        otNetDataPublishDnsSrpServiceUnicastMeshLocalEid(sInstance, port, 0);
+        Poll(10000);
+        VerifyOrQuit(otSrpServerGetPort(sInstance) == port && lab_srp_owned(sInstance) && listening);
+        lab_srp_stop(sInstance);
+        VerifyOrQuit(lab_srp_idle(sInstance) && lab_srp_mdns_idle(sInstance));
+        return;
+    }
+    if (!strcmp(mode, "auto")) {
+        // After initial routing policy evaluation, this takes control without
+        // changing the listening port. Neither write is seen by a worker.
+        __wrap_otSrpServerSetAutoEnableMode(sInstance, true);
+        VerifyOrQuit(otSrpServerIsAutoEnableMode(sInstance));
+        __wrap_otSrpServerSetAutoEnableMode(sInstance, false);
+        VerifyOrQuit(!otSrpServerIsAutoEnableMode(sInstance) && otSrpServerGetPort(sInstance) == port);
+    } else {
+        const bool early = !strcmp(mode, "early");
+        VerifyOrQuit(early || !strcmp(mode, "wrap"));
+        // The pinned unicast range has 20 ports. Do not sample ownership
+        // between writes, even while the replacement reports a zero port.
+        for (unsigned i = 0; i < (early ? 1u : 20u); i++) {
+            __wrap_otSrpServerSetEnabled(sInstance, false);
+            __wrap_otSrpServerSetEnabled(sInstance, true);
+        }
+        VerifyOrQuit(otSrpServerGetState(sInstance) == OT_SRP_SERVER_STATE_STOPPED && !otSrpServerGetPort(sInstance));
+        if (!early) {
+            Poll(10000);
+            VerifyOrQuit(otSrpServerGetPort(sInstance) == port);
+        }
+    }
+    VerifyOrQuit(!listening && lab_srp_mdns_idle(sInstance));
+    lab_srp_stop(sInstance);
+    VerifyOrQuit(!lab_srp_owned(sInstance) && otSrpServerGetState(sInstance) != OT_SRP_SERVER_STATE_DISABLED);
+    Poll(10000);
+    VerifyOrQuit(otSrpServerGetState(sInstance) == OT_SRP_SERVER_STATE_RUNNING &&
+                 (otSrpServerGetPort(sInstance) == port) == (strcmp(mode, "early") != 0));
+    __wrap_otSrpServerSetEnabled(sInstance, false);
+    VerifyOrQuit(lab_srp_idle(sInstance));
+}
+#endif
+
 int main(int argc, char **argv)
 {
     trial = argc == 2 && !strcmp(argv[1], "--trial");
@@ -409,7 +473,12 @@ int main(int argc, char **argv)
     bool pending = renumber || (argc == 2 && !strcmp(argv[1], "--follow-pending"));
     bool follow = pending || (argc == 2 && !strcmp(argv[1], "--follow"));
     bool missedProbe = argc == 2 && !strcmp(argv[1], "--missed-probe");
+#ifdef LAB_SRP_INTERPOSE
+    VerifyOrQuit(argc == 2 && !strncmp(argv[1], "--", 2));
+    acceptNd = true;
+#else
     VerifyOrQuit(argc == 1 || trial || follow || missedProbe);
+#endif
     static const lab_mdns_backend backend = {Open, Close, Send, nullptr};
     InitTest();
 #if OPENTHREAD_CONFIG_BORDER_AGENT_ENABLE
@@ -421,6 +490,15 @@ int main(int argc, char **argv)
     VerifyOrQuit(lab_srp_start(sInstance));
     Poll(10000);
     VerifyOrQuit(otSrpServerGetState(sInstance) == OT_SRP_SERVER_STATE_RUNNING);
+#ifdef LAB_SRP_INTERPOSE
+    stage = "ownership";
+    VerifyOrQuit(lab_srp_mdns_bind(&backend, kLan));
+    Start();
+    CheckOwnership(argv[1] + 2);
+    FinalizeTest();
+    printf("PASS  native SRP ownership %s\n", argv[1] + 2);
+    return 0;
+#endif
     auto &client = sInstance->Get<Srp::Client>();
     client.SetLeaseInterval(180);
     client.EnableAutoStartMode(nullptr, nullptr);

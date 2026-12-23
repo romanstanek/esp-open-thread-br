@@ -138,6 +138,70 @@ static void rx(uint32_t ifindex, const uint8_t src[16], uint16_t port, size_t le
     lab_srp_mdns_rx(ot, ifindex, src, port, false, payload, len);
 }
 
+#ifdef LAB_SRP_INTERPOSE
+void __wrap_otSrpServerSetEnabled(otInstance *, bool);
+void __wrap_otSrpServerSetAutoEnableMode(otInstance *, bool);
+
+static void test_external_srp_control(void)
+{
+    enum { RESTART, DISABLED, TAKEOVER };
+    unsigned expected_closes = closes;
+    test_srp_set_state(OT_SRP_SERVER_STATE_DISABLED);
+    test_srp_set_port(53536);
+    assert(lab_srp_start(ot) && lab_srp_mdns_start(ot));
+    // Before publication there is no port to compare. No poll may
+    // intervene between the external disable and the replacement enable.
+    assert(!otSrpServerGetPort(ot));
+    __wrap_otSrpServerSetEnabled(ot, false);
+    expected_closes++;
+    assert(!enabled && closes == expected_closes && otSrpServerGetState(ot) == OT_SRP_SERVER_STATE_DISABLED);
+    __wrap_otSrpServerSetEnabled(ot, true);
+    assert(!lab_srp_owned(ot) && !lab_srp_mdns_start(ot));
+    lab_srp_stop(ot);
+    assert(otSrpServerGetState(ot) == OT_SRP_SERVER_STATE_STOPPED);
+
+    for (unsigned scenario = RESTART; scenario <= TAKEOVER; scenario++) {
+        __wrap_otSrpServerSetEnabled(ot, false);
+        assert(lab_srp_start(ot) && lab_srp_mdns_start(ot));
+        test_srp_set_state(OT_SRP_SERVER_STATE_RUNNING);
+        assert(lab_srp_owned(ot) && otSrpServerGetPort(ot) == 53536);
+        if (scenario == RESTART) {
+            // The replacement eventually selects the same port.
+            __wrap_otSrpServerSetEnabled(ot, false);
+            __wrap_otSrpServerSetEnabled(ot, true);
+        } else if (scenario == DISABLED) {
+            // Another path disabled the server before the external enable.
+            test_srp_set_state(OT_SRP_SERVER_STATE_DISABLED);
+            __wrap_otSrpServerSetEnabled(ot, true);
+        } else {
+            // The automatic controller can take over and relinquish
+            // management without any observed server state transition.
+            __wrap_otSrpServerSetAutoEnableMode(ot, true);
+            assert(otSrpServerIsAutoEnableMode(ot));
+            __wrap_otSrpServerSetAutoEnableMode(ot, false);
+            assert(!otSrpServerIsAutoEnableMode(ot));
+        }
+        test_srp_set_state(OT_SRP_SERVER_STATE_RUNNING);
+        expected_closes++;
+        assert(!enabled && closes == expected_closes && !lab_srp_owned(ot));
+        assert(!lab_srp_start(ot) && !lab_srp_mdns_start(ot));
+        lab_srp_stop(ot);
+        assert(otSrpServerGetState(ot) == OT_SRP_SERVER_STATE_RUNNING);
+    }
+
+    __wrap_otSrpServerSetEnabled(ot, false);
+    assert(lab_srp_start(ot) && lab_srp_mdns_start(ot));
+    test_srp_set_state(OT_SRP_SERVER_STATE_RUNNING);
+    __wrap_otSrpServerSetEnabled(ot, true);
+    __wrap_otSrpServerSetAutoEnableMode(ot, false);
+    assert(otSrpServerGetState(ot) == OT_SRP_SERVER_STATE_RUNNING);
+    assert(lab_srp_owned(ot) && lab_srp_mdns_active(ot) && closes == expected_closes);
+    lab_srp_stop(ot);
+    assert(lab_srp_idle(ot) && lab_srp_mdns_idle(ot) && !enabled && closes == expected_closes + 1);
+    puts("PASS  External SRP takeover closes lab mDNS and preserves the replacement server");
+}
+#endif
+
 int main(void)
 {
     static const uint8_t peer[16] = {0xfe, 0x80, [15] = 7}, global[16] = {0x20, 0x01, 0x0d, 0xb8, [15] = 7};
@@ -473,6 +537,9 @@ int main(void)
     lab_srp_stop(ot);
     assert(otSrpServerGetState(ot) == OT_SRP_SERVER_STATE_RUNNING);
     assert(!enabled && !live);
+#ifdef LAB_SRP_INTERPOSE
+    test_external_srp_control();
+#endif
     puts("PASS  Lab mDNS socket binding stays closed until bound and started");
     return 0;
 }

@@ -26,7 +26,10 @@ endif()
 
 if(LAB_SRP)
     target_sources(${COMPONENT_LIB} PRIVATE "srp.c")
-    target_compile_definitions(${COMPONENT_LIB} PRIVATE LAB_SRP=1)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE LAB_SRP=1 LAB_SRP_INTERPOSE=1)
+    # Catch upstream CLI control changes even between two lab worker polls.
+    target_link_options(${COMPONENT_LIB} INTERFACE
+        "-Wl,--wrap=otSrpServerSetEnabled" "-Wl,--wrap=otSrpServerSetAutoEnableMode")
 endif()
 
 if(LAB_SRP_MDNS)

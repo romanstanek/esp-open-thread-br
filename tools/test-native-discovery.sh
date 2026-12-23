@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 ot="${IDF_PATH:?Source ESP-IDF first}/components/openthread/openthread"
-build="build-ot-native-mdns"
+build="${LAB_NATIVE_MDNS_BUILD:-build-ot-native-mdns}"
 flags="-DOPENTHREAD_CONFIG_MULTICAST_DNS_PUBLIC_API_ENABLE=1 -DOPENTHREAD_CONFIG_MULTICAST_DNS_AUTO_ENABLE_ON_INFRA_IF=0"
 cmake -S "$ot" -B "$build" -G Ninja -DOT_PLATFORM=simulation \
     -DCMAKE_PROJECT_openthread_INCLUDE="$PWD/tests/native_mdns.cmake" \
@@ -11,7 +11,11 @@ cmake -S "$ot" -B "$build" -G Ninja -DOT_PLATFORM=simulation \
     -DOT_SERVICE=ON -DOT_SRP_SERVER=ON -DOT_SRP_CLIENT=ON -DOT_ECDSA=ON -DOT_SRP_ADV_PROXY=ON \
     -DOT_DNS_CLIENT=ON -DOT_DNSSD_SERVER=ON -DOT_DNSSD_DISCOVERY_PROXY=ON \
     -DOT_MDNS=ON -DOT_PLATFORM_DNSSD=OFF -DCMAKE_C_FLAGS="$flags" -DCMAKE_CXX_FLAGS="$flags"
-cmake --build "$build" --target openbr-native-mdns openbr-native-reverse openbr-native-reverse-split
+cmake --build "$build" --target openbr-native-mdns openbr-native-ownership openbr-native-reverse openbr-native-reverse-split
+for mode in early wrap pause auto; do
+    "$build/openbr-native-ownership" "--$mode" >"$build/ownership-$mode.log"
+    grep -Fx "PASS  native SRP ownership $mode" "$build/ownership-$mode.log"
+done
 "$build/openbr-native-mdns" >"$build/wire.log"
 grep -Fx 'PASS  native mDNS with the routing manager running' "$build/wire.log"
 python3 tests/native_mdns.py "$build/wire.log"
