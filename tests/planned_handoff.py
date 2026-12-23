@@ -29,6 +29,33 @@ assert result["survivor_total"] == dict(requests=3, replies=5, denied=0)
 assert result["survivor_to_last_prewithdraw_poll"] == dict(requests=2, replies=4, denied=0)
 assert result["sent"] == result["received"] == 6 and result["max_reply_gap_s"] == 1
 assert result["last_old_poll_s"] == 1.2 and result["first_new_poll_s"] == 2.2
+assert result["counter_timing"] == dict(
+    baseline_s=0.2, before_marker=dict(requests=0, replies=0, denied=0),
+    order="reply_first", request_poll_s=3.2, request_previous_poll_s=2.2,
+    reply_poll_s=1.2, reply_previous_poll_s=0.2, request_minus_gateway_s=1,
+    request_minus_reply_s=2, request_minus_reply_min_s=1, request_minus_reply_max_s=3,
+    replies_before_request=2, requests_before_reply=0)
+early = STAGED.replace("1 steer m", "0.8 m 8 10 1\n1 steer m").replace("1.2 m 8 10 1\n", "")
+timing = analyze(early.splitlines(), ping())["counter_timing"]
+assert timing["before_marker"] == dict(requests=0, replies=1, denied=0)
+assert timing["baseline_s"] == 0.8 and timing["replies_before_request"] == 1
+assert timing["reply_poll_s"] == 2.2 and timing["reply_previous_poll_s"] == 0.8
+reversed_log = IMMEDIATE.replace("8 10", "9 9").replace("8 11", "9 9")
+timing = analyze(reversed_log.splitlines(), ping())["counter_timing"]
+assert timing["order"] == "request_first" and timing["requests_before_reply"] == 1
+assert timing["request_minus_gateway_s"] == -1 and timing["replies_before_request"] == 0
+assert timing["request_minus_reply_s"] == -2 and timing["request_minus_reply_min_s"] == -3
+assert timing["request_minus_reply_max_s"] == -1
+same = IMMEDIATE.replace("1.2 m 8 10", "1.51 m 9 10").replace("8 11", "9 11")
+timing = analyze(same.splitlines(), ping())["counter_timing"]
+assert timing["order"] == "same_poll" and timing["request_minus_reply_s"] == 0
+assert timing["request_minus_reply_min_s"] == -1.31 and timing["request_minus_reply_max_s"] == 1.31
+assert timing["requests_before_reply"] == timing["replies_before_request"] == 0
+missing = IMMEDIATE.replace("9 12", "8 12").replace("10 13", "8 13").replace("11 14", "8 14")
+timing = analyze(missing.splitlines(), ping())["counter_timing"]
+assert timing["order"] == "incomplete" and timing["request_poll_s"] is None and timing["reply_poll_s"] == 1.2
+assert timing["request_minus_reply_s"] is timing["request_minus_gateway_s"] is None
+assert timing["requests_before_reply"] is timing["replies_before_request"] is None
 assert analyze(STRADDLE.splitlines(), ping())["gateway_vs_withdrawal"] == "straddles"
 result = analyze(IMMEDIATE.splitlines(), ping((1,)))
 assert result["steer_s"] is None and result["gateway_vs_withdrawal"] == "after"

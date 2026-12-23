@@ -58,6 +58,21 @@ with tempfile.TemporaryDirectory() as tmp:
     classified = matrix([delayed])
     assert classified["staged"]["totals"]["gateway_vs_withdrawal"]["after"] == 1
     assert classified["immediate"]["totals"]["trials"] == 0
+    assert classified["immediate"]["totals"]["counter_timing"]["request_minus_reply_s"] is None
+    assert repeated["counter_timing"]["order"]["same_poll"] == 2
+    assert repeated["counter_timing"]["request_minus_reply_bounds_s"] == [-1, 1]
+    for name, replacement in (("early", "0 1"), ("late", "1 0"), ("none", "0 0")):
+        path = capture(root, name, "s", "w")
+        text = path.read_text().replace("1.1 s 0 0", "1.1 s " + replacement)
+        if name == "none":
+            text = text.replace("1 1 0", "1 0 0").replace("2 2 0", "2 0 0").replace("3 3 0", "3 0 0")
+        path.write_text(text)
+    mixed = matrix([slow, *(root / (name + ".log") for name in ("early", "late", "none"))])
+    summary = mixed["staged"]["totals"]["counter_timing"]
+    assert summary["order"] == dict(reply_first=1, request_first=1, same_poll=1, incomplete=1)
+    assert summary["request_minus_reply_s"] == [-1, 1] and summary["request_minus_reply_bounds_s"] == [-2, 2]
+    assert summary["request_minus_gateway_s"] == [-1, 0]
+    assert summary["requests_before_reply"] == summary["replies_before_request"] == {"0": 2, "1": 1}
     reject(immediate, immediate)
     reject(immediate.with_suffix(".ping"))
     alias = root / "alias.log"

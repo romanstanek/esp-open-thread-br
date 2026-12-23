@@ -5,8 +5,13 @@ classifies a staged attempt even if steering was late. Lossless means
 every probe returned. Timely also requires every RTT below 1000 ms at
 1 Hz. Missing directions have no observations in that mode. These are
 historical observations only and cannot authorize a shutdown.
+
+Counter ranges and one-way count histograms use trials with both increments.
+Positive request_minus_reply_s means replies advanced first. The bounds
+span all adjacent-poll estimates and do not account for console latency.
 """
 import argparse
+from collections import Counter
 from itertools import permutations
 import json
 from pathlib import Path
@@ -18,6 +23,28 @@ from planned_handoff import analyze
 DIRECTIONS = tuple(f"{a}->{b}" for a, b in permutations("swmp", 2))
 
 
+def counter_summary(trials):
+    timings = [t["counter_timing"] for t in trials]
+    complete = [t for t in timings if t["order"] != "incomplete"]
+
+    def span(low, high):
+        if complete:
+            return [min(t[low] for t in complete), max(t[high] for t in complete)]
+        return None
+
+    def histogram(key):
+        return dict(Counter(str(t[key]) for t in complete))
+
+    return dict(order={order: sum(t["order"] == order for t in timings)
+                       for order in ("reply_first", "request_first", "same_poll", "incomplete")},
+                pre_event_activity=sum(any(t["before_marker"].values()) for t in timings),
+                request_minus_reply_s=span("request_minus_reply_s", "request_minus_reply_s"),
+                request_minus_reply_bounds_s=span("request_minus_reply_min_s", "request_minus_reply_max_s"),
+                request_minus_gateway_s=span("request_minus_gateway_s", "request_minus_gateway_s"),
+                requests_before_reply=histogram("requests_before_reply"),
+                replies_before_request=histogram("replies_before_request"))
+
+
 def totals(trials):
     lost = sum(t["sent"] - t["received"] for t in trials)
     lossless = [t for t in trials if t["received"] == t["sent"]]
@@ -26,6 +53,7 @@ def totals(trials):
                 trials_with_loss=len(trials) - len(lossless),
                 sent=sum(t["sent"] for t in trials), received=sum(t["received"] for t in trials),
                 lost=lost, late_1hz=sum(t["late_1hz"] for t in trials),
+                counter_timing=counter_summary(trials),
                 gateway_vs_withdrawal={phase: sum(t["gateway_vs_withdrawal"] == phase for t in trials)
                                        for phase in ("before", "after", "straddles")},
                 max_reply_gap_s=max((t["max_reply_gap_s"] for t in trials

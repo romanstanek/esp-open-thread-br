@@ -211,8 +211,12 @@ Keep the Ethernet link and its favored on-link /64 fixed. Remove only the
 favored Thread /64 and verify that transit stops while the Ethernet address
 remains preferred. Restore the Thread /64 and verify forwarding without
 new Ethernet DAD. Repeat with Ethernet disconnected and require fresh DAD.
-The lwIP test exercises the address slot and policy separately. To measure
-actual timing on a board, capture neighbor solicitations and advertisements.
+The worker regression drops the address withdrawal callback during a
+brief disconnect. The next successful apply checks the link generation,
+releases the owned address and waits for fresh DAD even on the same
+prefix. The lwIP test checks the tentative state and preserves a slot
+reassigned to another address. For board timing, capture neighbor
+solicitations and advertisements.
 
 ### Distinguish loss of power from a reboot
 
@@ -605,6 +609,15 @@ paired trial logs and sibling ping files. The report counts repeated
 trials, lists unobserved directions and separates late replies from loss.
 Check each survivor's counters with `tools/planned_handoff.py` since
 a host gateway change alone does not establish a working return path.
+
+Use `counter_timing` to compare the first increases after steering or
+immediate withdrawal. A positive `request_minus_reply_s` means the
+survivor first counted replies. Inspect `before_marker` for unrelated
+traffic and check the intervals around each first increase. A same-poll
+result leaves the packet order unknown. The bounds treat poll completion
+as the sample time. They do not include serial query latency or identify
+individual packets. Keep the paired-delta guard even after both counters
+have increased once.
 
 ## Automatic routing during simulated leader loss
 

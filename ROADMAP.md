@@ -151,6 +151,17 @@ The steering and immediate trials differed in duration. Each direction
 has only one observation per method in this rotation. Neither method
 cut power, removed Ethernet or forced a Thread election.
 
+Replaying the 24 physical logs showed the survivor counting replies
+first in all twelve staged trials. By poll completion the first request
+increase followed the first reply increase by 2.828–3.908 seconds.
+Seven survivors counted two replies and five counted three before
+the first request increase. The adjacent-poll bounds across trials
+span 1.829–4.183 seconds, excluding console latency. In all twelve
+immediate controls the first increases shared a poll, so their order
+is unknown. No survivor counter advanced between the initial poll and
+the last pre-event poll. These observations support checking both
+directions before shutdown. They do not match requests to replies.
+
 After restoration, the four hosts retained their dataset, distinct
 locators and one partition. MP10 and P4 published medium preferences
 and five more full-size probes returned. Three health samples on each

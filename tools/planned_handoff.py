@@ -4,6 +4,13 @@ Expect one survivor poll per probe: "seconds gateway requests replies denied".
 Events use "seconds steer departing" (optional) then "seconds withdraw departing".
 Poll times mark completion, not packet timestamps. The two files cannot establish
 probe-to-poll identity, peer route choice, or permission to shut down a router.
+
+counter_timing uses the last poll before steer (immediate: withdrawal) as
+baseline. The first interval straddles the marker. A positive request_minus_reply_s
+means replies advanced first. Bounds use adjacent poll completions as sample
+times, so they exclude console latency uncertainty. Only count one-way growth
+through the poll before the opposite counter advances. Missing observations
+leave the separation and one-way counts unknown.
 """
 import argparse
 from decimal import Decimal
@@ -20,6 +27,30 @@ EVENT = re.compile(TIME + r" (steer|withdraw) ([swpm])")
 
 def deltas(first, last):
     return {name: b - a for name, a, b in zip(("requests", "replies", "denied"), first[2:], last[2:])}
+
+
+def counter_timing(polls, start, switch):
+    base = polls[start - 1]
+    result = dict(baseline_s=float(base[0]), before_marker=deltas(polls[0], base),
+                  order="incomplete", request_minus_reply_s=None,
+                  request_minus_reply_min_s=None, request_minus_reply_max_s=None,
+                  requests_before_reply=None, replies_before_request=None)
+    indices = []
+    for column, name in ((2, "request"), (3, "reply")):
+        index = next((i for i in range(start, len(polls)) if polls[i][column] > base[column]), None)
+        indices.append(index)
+        result[name + "_poll_s"] = None if index is None else float(polls[index][0])
+        result[name + "_previous_poll_s"] = None if index is None else float(polls[index-1][0])
+    req, rep = indices
+    result["request_minus_gateway_s"] = None if req is None else float(polls[req][0] - polls[switch][0])
+    if req is not None and rep is not None:
+        result.update(order="same_poll" if req == rep else "request_first" if req < rep else "reply_first",
+                      request_minus_reply_s=float(polls[req][0] - polls[rep][0]),
+                      request_minus_reply_min_s=float(polls[req-1][0] - polls[rep][0]),
+                      request_minus_reply_max_s=float(polls[req][0] - polls[rep-1][0]),
+                      requests_before_reply=polls[rep-1][2] - base[2],
+                      replies_before_request=polls[req-1][3] - base[3])
+    return result
 
 
 def analyze(lines, ping):
@@ -81,6 +112,7 @@ def analyze(lines, ping):
                 steer_s=float(events["steer"][0]) if "steer" in events else None,
                 withdraw_s=float(withdraw), gateway_vs_withdrawal=phase,
                 last_old_poll_s=float(polls[switch-1][0]), first_new_poll_s=float(polls[switch][0]),
+                counter_timing=counter_timing(polls, events.get("steer", events["withdraw"])[1], switch),
                 survivor_total=deltas(polls[0], polls[-1]),
                 survivor_to_last_prewithdraw_poll=deltas(polls[0], polls[cut-1]),
                 prewithdraw_paired_tail=paired, sent=count, received=len(received),
