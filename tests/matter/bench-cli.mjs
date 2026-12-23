@@ -1,6 +1,6 @@
 // One explicit action per process. Never log SDK exceptions or pairing material.
 import { config } from "@matter/nodejs/config";
-import { execFileSync } from "node:child_process";
+import { checkEthernet } from "./bench-ethernet.mjs";
 import { readdirSync, existsSync, lstatSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { networkInterfaces } from "node:os";
 import { join, resolve } from "node:path";
@@ -28,13 +28,6 @@ function privateStore(path) {
     }
 }
 
-function checkWiredRoute(cfg, role) {
-    const ip = cfg[role].address;
-    const route = execFileSync("/sbin/route", ["-n", "get", "-inet6", ip],
-        { encoding: "utf8", timeout: 3000, stdio: ["ignore", "pipe", "pipe"] });
-    check(/^\s*interface:\s+(\S+)\s*$/m.exec(route)?.[1] === cfg.interface);
-}
-
 export async function main(interfacesOf = networkInterfaces, createNetwork, onLocalPublication) {
     const [directory, role, action] = process.argv.slice(2);
     const group = ["enroll-group", "group-on", "group-off"].includes(action);
@@ -53,9 +46,8 @@ export async function main(interfacesOf = networkInterfaces, createNetwork, onLo
         addresses.some(a => a.family === "IPv6" && !a.internal && !a.address.includes("%") &&
             new URL("http://[" + a.address + "]/").hostname === host));
     check(interfaces.length === 1 && interfaces[0][0] === cfg.interface);
-    if (!createNetwork) {
-        for (const key of role === "both" ? ["always_on", "sleepy"] : [role]) checkWiredRoute(cfg, key);
-    }
+    const checkPath = () => checkEthernet(cfg, role, interfaces[0][1]);
+    if (!createNetwork) checkPath();
     stage = "saved endpoint validation";
     const binding = JSON.stringify([cfg.controller, cfg.interface, cfg.port,
         ...["always_on", "sleepy"].flatMap(key => [cfg[key].address, cfg[key].endpoint])]);
@@ -140,6 +132,10 @@ export async function main(interfacesOf = networkInterfaces, createNetwork, onLo
     } finally {
         await node?.close();
         await env.runtime.close();
+    }
+    if (!createNetwork) {
+        stage = "final controller interface validation";
+        checkPath();
     }
     if (enrolling) writeFileSync("group-ready.json", JSON.stringify({ binding, fingerprint: saved.fingerprint,
         address: result.group }), { flag: "wx" });

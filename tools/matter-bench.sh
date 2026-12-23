@@ -15,7 +15,7 @@ case "${1-}" in
         cp tests/matter/{package.json,package-lock.json,bench*.mjs,nexus.mjs} build-matter-bench/
         cd build-matter-bench
         npm ci --ignore-scripts --no-fund --no-audit --prefer-offline
-        node --test bench-publisher-lifecycle.test.mjs bench-config.test.mjs bench-network.test.mjs bench-groups.test.mjs
+        node --test bench-ethernet.test.mjs bench-publisher-lifecycle.test.mjs bench-config.test.mjs bench-network.test.mjs bench-groups.test.mjs
         node bench-test.mjs
         node bench-test.mjs --lit
         node bench-test.mjs --lit-cold
@@ -86,12 +86,10 @@ case "${1-}" in
             node build-matter-bench/bench-test.mjs --lost-close
             exec node build-matter-bench/bench-test.mjs --recover-close
         fi
-        if [[ $# == 3 && $3 == --advertise && $2 != pair ]]; then
-            [[ $(uname -s) == Darwin ]] || exit 2
-            cc -std=c11 -Wall -Wextra -Werror tools/matter_publisher.c -framework SystemConfiguration \
-                -framework CoreFoundation -o build-matter-bench/matter-publisher
-        elif [[ $# != 2 ]]; then exit 2
-        fi
+        [[ $# == 2 || ( $# == 3 && $3 == --advertise && $2 != pair ) ]] || exit 2
+        [[ $(uname -s) == Darwin ]] || exit 2
+        cc -std=c11 -Wall -Wextra -Werror tools/matter_publisher.c -framework SystemConfiguration \
+            -framework CoreFoundation -o build-matter-bench/matter-publisher </dev/null
         exec node build-matter-bench/bench-cli.mjs private/matter-controller "$@"
         ;;
     *)

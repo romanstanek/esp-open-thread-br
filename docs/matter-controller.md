@@ -40,9 +40,15 @@ mkdir -m 700 -p private/matter-controller
 Create `private/matter-controller/network.json` with mode 0600. Substitute
 actual values for every example below. The controller must own the wired
 ULA on exactly one interface. Use two distinct addresses on the same
-Thread /64 and a separate wired /64. The interface must match the Mac's
-route to the chosen peer. Confirm the physical path independently with
-a tap. A route lookup at startup cannot detect a subsequent route change.
+Thread /64 and a separate wired /64.
+
+Before every physical action, including pairing, the Mac checks the
+interface type, carrier, MAC, address ownership and route to each
+selected peer. It repeats these checks before reporting success. The
+checks do not advertise a service. They cannot detect a temporary path
+change between observations. Confirm the physical path independently
+with a tap. If a final check fails, inspect the device and fabric before
+retrying because the action may already have taken effect.
 
 ```json
 {
@@ -180,8 +186,8 @@ private. The publisher requires a running controller socket, rejects
 automatic renaming and checks wired address ownership throughout.
 The controller blocks new sends until registration is ready and after
 it observes publisher or socket loss. A failed withdrawal also fails the
-operation. The flag is unavailable for
-pairing. It does not enable peer scanning or change stored credentials.
+operation. The flag is unavailable for pairing. It does not enable
+peer scanning or change stored credentials.
 A publisher error can follow an already executed command. Check device
 state before deciding whether to retry.
 
@@ -193,6 +199,45 @@ Check-In separately and verify that the service expires or is withdrawn
 after shutdown. A device may retain a cached address, skip discovery or
 miss the brief advertisement. A successful local registration alone
 does not prove that the light rediscovered the controller.
+
+### Confirm the controller from a separate Thread client
+
+Obtain the expected operational instance from the test fabric or a
+private, independent wired observation. Verify the wired MAC, bound
+port and ULA on the controller, and get the router mesh-local EID
+from `ot ipaddr mleid`. Save those values before checking the client
+response. For example, `private/controller-expected.json` might contain
+
+```json
+{
+  "instance": "0123456789ABCDEF-0000000000000001",
+  "server": "fd33::1",
+  "mac": "02:11:22:33:44:5a",
+  "ipv6": "fd11::2",
+  "port": 5550
+}
+```
+
+While the controller advertises, substitute the exact instance and EID
+in this command on the independent Thread client.
+
+```text
+ot dns servicehost INSTANCE _matter._tcp.default.service.arpa. SERVER 53
+```
+
+Keep just the echoed command and its full response through `Done` in
+`private/controller-dns.txt`. Remove prompts. Use mode 0600 for both files.
+
+```sh
+python3 tools/matter_dns.py private/controller-dns.txt private/controller-expected.json
+```
+
+Repeat for the survivor and restored gateway with separate expected
+files and transcripts. The check covers the explicit DNS server,
+instance, MAC-derived host, address, port and positive record lifetimes.
+An empty CLI TXT list cannot prove the wire encoding. Correlate with
+the independent tap and check the device itself for a fresh lookup.
+An answer to the observer cannot establish what the light queried.
 
 ## Two-light group control
 
