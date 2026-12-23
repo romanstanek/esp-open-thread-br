@@ -1,5 +1,6 @@
 // Exercise the pinned routing managers and sleepy SLAAC client on an
 // independent partition leader. No synthetic Network Data or RAs.
+#include <cstdlib>
 #include <openthread/border_routing.h>
 #include <openthread/netdata.h>
 #include <openthread/trel.h>
@@ -150,8 +151,18 @@ int main(int argc, char **argv)
 {
     bool radioOnly = argc >= 2 && !strcmp(argv[1], "--radio-only");
     if (radioOnly) { --argc; ++argv; }
+    bool sweep = argc == 4 && !strcmp(argv[2], "--offset-ms");
+    int offsetMs = 0;
+    if (sweep) {
+        char *end = nullptr;
+        long value = std::strtol(argv[3], &end, 10);
+        VerifyOrQuit(end != argv[3] && !*end && value >= -5000 && value <= 2000 && value % 100 == 0);
+        offsetMs = static_cast<int>(value);
+        argc -= 2;
+    }
     auto mode = [&](const char *name) { return argc == 2 && !strcmp(argv[1], name); };
     const bool wired = mode("--cable-wired") || mode("--cable-high-wired");
+    VerifyOrQuit(!sweep || wired);
     const bool custom = mode("--cable-high") || mode("--cable-high-wired");
     const bool cable = wired || custom || mode("--cable");
     VerifyOrQuit(!cable || radioOnly);
@@ -259,7 +270,7 @@ int main(int argc, char **argv)
     if (!probing) SuccessOrQuit(leader.Get<Ip6::Icmp>().RegisterHandler(handler));
 
     if (cable) {
-        Cable(sim, leader, a, b, child, probes, custom, lan);
+        Cable(sim, leader, a, b, child, probes, custom, lan, offsetMs);
         SuccessOrQuit(leader.Get<Ip6::Icmp>().UnregisterHandler(handler));
         return 0;
     }

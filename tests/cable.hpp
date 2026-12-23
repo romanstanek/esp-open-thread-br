@@ -207,7 +207,8 @@ static void CablePacket(const InfraIfPacketInfo &info, std::vector<uint8_t> &byt
     }
 }
 
-static void Cable(Core &sim, Node &leader, Node &a, Node &b, Node &child, Probes &probes, bool custom, Node *lan)
+static void Cable(Core &sim, Node &leader, Node &a, Node &b, Node &child,
+                  Probes &probes, bool custom, Node *lan, int offsetMs)
 {
     const auto aid = otThreadGetRloc16(&a.GetInstance()), bid = otThreadGetRloc16(&b.GetInstance());
     CableEcho echo(lan, a, b);
@@ -227,6 +228,7 @@ static void Cable(Core &sim, Node &leader, Node &a, Node &b, Node &child, Probes
     SuccessOrQuit(otPlatInfraIfStateChanged(&a.GetInstance(), 1, false));
     unsigned oldLow = 0, newLive = 0, expired = 0, reverse = 0, restored = 0;
     unsigned winnerOnB = 0;
+    const unsigned probeAt = 60000 + offsetMs;
     for (unsigned elapsed = 100; elapsed <= 450000; elapsed += 100) {
         sim.AdvanceTime(100);
         VerifyOrQuit(a.IsPowered() && a.Get<Mle::Mle>().IsRouter() && otThreadGetRloc16(&a.GetInstance()) == aid);
@@ -273,13 +275,18 @@ static void Cable(Core &sim, Node &leader, Node &a, Node &b, Node &child, Probes
             if (elapsed == 45000) echo.Send(echo.b, probes.oldAddr);
             if (elapsed == 52000) echo.Check(nullptr);
             if (elapsed == 68000) {
-                // NEW was favored on B when it accepted this request.
-                // A high-preference reclaim can invalidate it before the
-                // sleepy peer's reply reaches that same router.
-                echo.Check(&echo.b, custom);
-                VerifyOrQuit(winnerOnB && winnerOnB <= echo.replyAt - trace.start &&
-                             echo.b.omr == winner && !trace.returned);
-                printf("crossing ms winner_on_b=%u reply_at=%u\n", winnerOnB, echo.replyAt - trace.start);
+                // At a poll boundary, advance the clock (including pending
+                // replies), refresh routes, then submit any new LAN request.
+                VerifyOrQuit(winnerOnB && echo.b.omr == winner && !trace.returned);
+                unsigned reply = echo.returned ? echo.replyAt - trace.start : 0;
+                VerifyOrQuit(echo.sent - trace.start == probeAt);
+                bool stale = custom && probeAt >= winnerOnB;
+                bool crossed = custom && reply > winnerOnB;
+                echo.Check(stale ? nullptr : &echo.b, crossed);
+                if (!offsetMs) VerifyOrQuit(!stale && crossed == custom);
+                printf("crossing ms winner_on_b=%u reply_at=%u\n", winnerOnB, reply);
+                printf("offset_ms=%d outcome=%s\n", offsetMs,
+                       stale ? "ingress-drop" : crossed ? "reply-drop" : "delivered");
             }
             if (elapsed == 71000) {
                 VerifyOrQuit(trace.returned && restored);
@@ -308,13 +315,16 @@ static void Cable(Core &sim, Node &leader, Node &a, Node &b, Node &child, Probes
             VerifyOrQuit(Published(a, replacement, bid) && !Published(a, original, aid));
             trace.down = false;
             SuccessOrQuit(otPlatInfraIfStateChanged(&a.GetInstance(), 1, true));
-            if (lan) echo.Send(echo.b, probes.newAddr);
         } else if (elapsed == 400000) {
             VerifyOrQuit(expired && Favored(a, winner) && Favored(b, winner));
             if (custom) std::swap(probes.oldAddr, probes.newAddr);
             probes.Send(leader, 3);
         } else if (elapsed == 410000) {
             probes.Send(leader, 4);
+        }
+        if (lan && elapsed == probeAt) {
+            VerifyOrQuit(fresh == Preferred && next == probes.newAddr);
+            echo.Send(echo.b, probes.newAddr);
         }
     }
     VerifyOrQuit(trace.blocked && trace.takeover && trace.takeover < 30000 && trace.low && trace.low < 30000);
@@ -330,8 +340,9 @@ static void Cable(Core &sim, Node &leader, Node &a, Node &b, Node &child, Probes
         VerifyOrQuit(echo.id == 8 && !echo.via);
         for (Node *node : {&a, &b}) otIp6SetReceiveCallback(&node->GetInstance(), nullptr, nullptr);
         lan->mInfraIf.SetEchoReplyHandler(nullptr, nullptr);
-        puts(custom ? "PASS  wired cable reclaim rejects the in-flight reply from NEW" :
-                      "PASS  wired cable automatic return delivers the in-flight reply from NEW");
+        if (offsetMs) puts("PASS  wired cable offset");
+        else puts(custom ? "PASS  wired cable reclaim rejects the in-flight reply from NEW" :
+                           "PASS  wired cable automatic return delivers the in-flight reply from NEW");
     }
     printf("PASS  cable\n");
 }
