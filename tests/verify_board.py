@@ -364,9 +364,11 @@ class VerifyBoardTests(unittest.TestCase):
 
     def test_p4_usb_recovery_isolated(self):
         hook = {"lab_usb_on_failure", "lab_usb_reset_failed", "usb_watch", "lab_usb_available",
+                "lab_usb_incompatible", "lab_usb_receive",
                 "usb_update", "usb_process", "lab_usb_tx", "lab_usb_rx", "lab_usb_notice_begin", "lab_usb_notice_seen",
                 "otPlatRadioGetTransmitPower", "esp_openthread_platform_workflow_register",
                 "usb_rcp_supervise", "usb_rcp_recover", "esp_openthread_register_rcp_failure_handler",
+                "esp_openthread_set_compatibility_error_callback",
                 "esp_openthread_set_coprocessor_reset_failure_callback"}
         enabled = {"LAB_BOARD": "p4", "LAB_USB_RECOVERY": "ON"}
         verify_mod.verify_usb_recovery({"LAB_BOARD": "p4"}, set())
