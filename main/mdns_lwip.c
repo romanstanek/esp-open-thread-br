@@ -34,6 +34,7 @@ enum {
     RING = 16,          // events waiting for the poll; power of two
     TX_PENDING = 8,     // pending callbacks and unresolved destinations combined
     RESOLVE_MS = 2000,
+    OPEN_TIMEOUT_MS = 3000,
     INSPECT_TICKS = 10, // address refresh, in polls
     HOP_LIMIT = 255,    // required on TX and RX under the opt-in lab profile
 };
@@ -78,6 +79,7 @@ static unsigned inspect_ticks;
 // next poll reconciles.
 static _Atomic(struct netif *) want_lan;
 static atomic_uint want_index, want_epoch, want_discovery;
+static atomic_uint want_started;
 static atomic_uint want;    // requested session, 0 = closed
 static atomic_uint applied; // last session the TCP/IP thread processed
 static atomic_uint failed;  // session whose socket failed to open or lost its link
@@ -370,6 +372,12 @@ static bool setup(void)
     return true;
 }
 
+static bool open_expired(void)
+{
+    uint32_t started = atomic_load(&want_started);
+    return (uint32_t)(sys_now() - started) >= OPEN_TIMEOUT_MS;
+}
+
 static void reconcile(void *arg)
 {
     (void)arg;
@@ -378,12 +386,19 @@ static void reconcile(void *arg)
     if (session != pcb_session) {
         teardown();
         if (session) {
-            if (setup()) {
-                atomic_fetch_add(&n_opened, 1);
-            } else {
+            // The worker can be waiting on this same thread. Reject a
+            // delayed callback even if the worker hasn't polled yet.
+            if (open_expired() || session != atomic_load(&want)) {
+                atomic_store(&failed, session);
+            } else if (!setup()) {
                 teardown();
                 atomic_store(&failed, session);
                 atomic_fetch_add(&n_open_failed, 1);
+            } else if (open_expired() || session != atomic_load(&want)) {
+                teardown();
+                atomic_store(&failed, session);
+            } else {
+                atomic_fetch_add(&n_opened, 1);
             }
         }
         pcb_session = session;
@@ -491,6 +506,7 @@ static bool backend_open(uint32_t ifindex)
     atomic_store(&want_index, bound_index);
     atomic_store(&want_epoch, open_epoch);
     atomic_store(&want_discovery, open_discovery);
+    atomic_store(&want_started, sys_now());
     atomic_store(&want, open_session);
     // The socket is created on the TCP/IP thread. A failure there is
     // reported through `failed` and stops mDNS from the next poll.
@@ -510,7 +526,10 @@ static void backend_close(void)
 
 static bool session_current(void)
 {
-    return open_session && epochs_current(open_epoch, open_discovery) && atomic_load(&failed) != open_session;
+    // Sample time first so a timely completion racing this poll is visible.
+    return open_session && epochs_current(open_epoch, open_discovery) &&
+           (!open_expired() || atomic_load(&applied) == open_session) &&
+           atomic_load(&failed) != open_session;
 }
 
 static bool backend_send(const uint8_t dst[16], uint16_t port, uint32_t ifindex, const uint8_t *data, uint16_t len)

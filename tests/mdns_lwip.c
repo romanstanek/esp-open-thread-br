@@ -138,6 +138,7 @@ static const uint8_t group[16] = {0xff, 0x02, [15] = 0xfb};
 static const uint8_t all_nodes[16] = {0xff, 0x02, [15] = 1};
 
 static unsigned udp_out;
+static bool delay_join;
 static struct netif *out_netif;
 static uint8_t out_hop, out_src[16], out_dst[16], out_first, out_last;
 static uint16_t out_sport, out_dport, out_len;
@@ -145,6 +146,12 @@ static err_t capture(struct netif *n, struct pbuf *p, const ip6_addr_t *dst)
 {
     uint8_t b[1500];
     assert(p->tot_len <= sizeof(b) && pbuf_copy_partial(p, b, p->tot_len, 0) == p->tot_len);
+    if (delay_join && n == &lan && !memcmp(b + 24, group, 16)) {
+        // The MLD report is sent from inside setup after the UDP bind.
+        assert(b[6] != 17 && udp_pcbs && udp_pcbs->local_port == LAB_MDNS_PORT);
+        delay_join = false;
+        clock_ms++;
+    }
     if (b[6] != 17) return ERR_OK; // MLD reports and other ICMPv6
     udp_out++;
     out_netif = n;
@@ -593,6 +600,90 @@ static void test_failures(void)
     assert(lab_mdns_lwip_stats().stops == before.stops);
     lab_mdns_lwip_status();
     puts("PASS  lwIP mDNS backend survives a full TCP/IP mailbox and failed opens");
+}
+
+static void test_open_deadline(void)
+{
+    // The first request starts the clock, even when no callback fits.
+    // A repeated "on" just before expiry must not buy another interval.
+    struct lab_mdns_lwip_stats before = lab_mdns_lwip_stats();
+    clock_ms = UINT32_MAX - 1500;
+    mailbox_full = true;
+    assert(lab_srp_mdns_start(ot));
+    for (int i = 0; i < 29; ++i) {
+        clock_ms += 100;
+        lab_mdns_lwip_poll(ot);
+    }
+    clock_ms += 99;
+    assert(lab_srp_mdns_start(ot));
+    lab_mdns_lwip_poll(ot);
+    assert(enabled && !mailbox_count && !socket_open() && !member());
+    assert(lab_mdns_lwip_stats().stops == before.stops);
+    clock_ms++;
+    lab_mdns_lwip_poll(ot);
+    assert(!enabled && lab_srp_mdns_idle(ot) && lab_mdns_lwip_stats().stops == before.stops + 1);
+    settle();
+    mailbox_full = false;
+    settle();
+    assert(!socket_open() && !member() && !mailbox_count);
+    assert(lab_mdns_lwip_stats().opened == before.opened && lab_mdns_lwip_stats().open_failed == before.open_failed);
+    assert(lab_mdns_lwip_stats().stops == before.stops + 1);
+
+    // The mailbox recovers at 2999 ms across wrap. The first OT poll
+    // after setup may run later than the deadline for opening the socket.
+    before = lab_mdns_lwip_stats();
+    clock_ms = UINT32_MAX - 500;
+    mailbox_full = true;
+    assert(lab_srp_mdns_start(ot));
+    clock_ms += 2999;
+    mailbox_full = false;
+    lab_mdns_lwip_poll(ot);
+    run_tcpip();
+    assert(socket_open() && member() && lab_mdns_lwip_stats().opened == before.opened + 1);
+    clock_ms += 100;
+    settle();
+    assert(enabled && lab_srp_mdns_active(ot) && lab_mdns_lwip_stats().stops == before.stops);
+    lab_srp_mdns_stop(ot);
+    settle();
+    assert(!socket_open() && !member());
+
+    // A queued reconcile can run before OT notices the deadline. It
+    // must not open a socket or transmit a waiting publication.
+    before = lab_mdns_lwip_stats();
+    unsigned sent = udp_out;
+    assert(lab_srp_mdns_start(ot) && mailbox_count == 1);
+    otPlatMdnsSendMulticast(ot, dns(100), idx());
+    assert(mailbox_count == 2);
+    clock_ms += 3000;
+    run_tcpip();
+    assert(enabled && !socket_open() && !member() && udp_out == sent);
+    assert(lab_mdns_lwip_stats().opened == before.opened && lab_mdns_lwip_stats().stops == before.stops);
+    lab_mdns_lwip_poll(ot);
+    assert(!enabled && lab_mdns_lwip_stats().stops == before.stops + 1);
+    // Explicit restart before the deferred close runs gets a fresh deadline.
+    assert(lab_srp_mdns_start(ot));
+    clock_ms += 2999;
+    settle();
+    assert(enabled && socket_open() && member() && udp_out == sent);
+    assert(lab_mdns_lwip_stats().opened == before.opened + 1 && lab_mdns_lwip_stats().stops == before.stops + 1);
+    assert(lab_mdns_lwip_stats().open_failed == before.open_failed);
+    lab_srp_mdns_stop(ot);
+    settle();
+    assert(!enabled && !socket_open() && !member() && !live);
+    // Reconcile starts within budget, but joining the group crosses
+    // the deadline. Neither the PCB nor its MLD membership may survive.
+    before = lab_mdns_lwip_stats();
+    assert(lab_srp_mdns_start(ot));
+    clock_ms += 2999;
+    delay_join = true;
+    run_tcpip();
+    assert(!delay_join && enabled && !socket_open() && !member());
+    assert(lab_mdns_lwip_stats().opened == before.opened && lab_mdns_lwip_stats().stops == before.stops);
+    lab_mdns_lwip_poll(ot);
+    assert(!enabled && lab_mdns_lwip_stats().stops == before.stops + 1);
+    settle();
+    assert(!socket_open() && !member() && lab_mdns_lwip_stats().open_failed == before.open_failed);
+    puts("PASS  lwIP mDNS bounds async socket open across clock wrap and rejects late callbacks");
 }
 
 static void test_discovery_loss(void)
@@ -1348,6 +1439,7 @@ int main(void)
     test_traffic();
     test_loss();
     test_failures();
+    test_open_deadline();
     test_discovery_loss();
     test_delayed_loopback();
     test_follow_health();

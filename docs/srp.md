@@ -370,6 +370,15 @@ profile compiles it.
 - The open also fails when the netif is down, has no link, has no valid
   link-local address, changed its index, or the link epoch moved since the
   request.
+- Socket setup must finish within three seconds of the initial request.
+  Repeating the start command leaves that deadline in place. The TCP/IP
+  callback rejects late requests and closes sockets that finish setup at
+  or after the deadline. A socket opened in time survives a delayed poll.
+  If the mailbox stays full, the worker stops mDNS on its next poll after
+  expiry. A blocked worker can delay cleanup. This increments `stops`,
+  while `open_failed` counts actual setup errors. Automatic `require`
+  and `follow` modes also withdraw lab-owned SRP. Optional SRP can stay
+  active. Restart discovery explicitly after the queue recovers.
 - `lab_mdns_lwip_poll(ot)` runs every 100 ms under the OT lock. It hands
   received datagrams and the address list to the binding, retries socket
   work that did not fit the TCP/IP mailbox and stops lab mDNS when

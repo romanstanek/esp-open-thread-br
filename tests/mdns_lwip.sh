@@ -27,6 +27,7 @@ grep -Fxq 'PASS  lwIP mDNS accepts only hop limit 255 for unicast and multicast'
 grep -Fxq 'PASS  lwIP mDNS backend sends hop limit 255 and hears its own multicast' "$build/mdns-lwip.log"
 grep -Fxq 'PASS  lwIP mDNS backend refuses stale frames and stops on link or SRP loss' "$build/mdns-lwip.log"
 grep -Fxq 'PASS  lwIP mDNS backend survives a full TCP/IP mailbox and failed opens' "$build/mdns-lwip.log"
+grep -Fxq 'PASS  lwIP mDNS bounds async socket open across clock wrap and rejects late callbacks' "$build/mdns-lwip.log"
 grep -Fxq 'PASS  lwIP mDNS stops on silent link and address loss' "$build/mdns-lwip.log"
 grep -Fxq 'PASS  lwIP mDNS stops on lost MLD membership and preserves a replacement join' "$build/mdns-lwip.log"
 grep -Fxq 'PASS  lwIP mDNS ignores a removed interface and a replacement at its old index' "$build/mdns-lwip.log"

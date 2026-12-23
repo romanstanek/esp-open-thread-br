@@ -1162,6 +1162,53 @@ static void auto_discovery_tests(otInstance *instance)
     assert(!mdns_active && lab_route(thread_prefix) == THREAD);
     puts("PASS  automatic discovery shares the running manager and stops on socket, route or index loss");
 }
+
+static void delayed_socket_failure_tests(otInstance *ot)
+{
+    extern void test_srp_set_state(otSrpServerState);
+    unsigned before = downs, generation = lab_generation();
+    for (int mode = 0; mode < 3; ++mode) {
+        bool required = mode != 0, following = mode == 2;
+        int64_t at = 3010 + mode * 300;
+        assert(lab_srp_idle(ot) && lab_auto_ready());
+        esp_openthread_lock_acquire(portMAX_DELAY);
+        assert(infra_srp_on(ot));
+        test_srp_set_state(OT_SRP_SERVER_STATE_RUNNING);
+        assert(following ? infra_mdns_follow(ot) : infra_mdns_on(ot, required));
+        esp_openthread_lock_release();
+        assert(step(at) == 100 && mdns_active && lab_srp_owned(ot));
+        assert(infra_mdns_required(ot) == required && (follow.state == FOLLOW_ACTIVE) == following);
+
+        // Setup was accepted. Only the next backend poll reports the
+        // forced stop. Neither the prefix nor the Ethernet link changed.
+        fail_socket = true;
+        step(at + 100);
+        fail_socket = false;
+        assert(!mdns_active && !mdns_required && follow.state == FOLLOW_OFF);
+        assert(otSrpServerGetState(ot) == (required ? OT_SRP_SERVER_STATE_DISABLED : OT_SRP_SERVER_STATE_RUNNING));
+        assert(lab_srp_owned(ot) == !required);
+        step(at + 200);
+        assert(!mdns_active && lab_srp_owned(ot) == !required);
+        assert(lab_generation() == generation && downs == before && lab_route(thread_prefix) == THREAD);
+
+        // A required publisher cannot simply resume on a server it no
+        // longer owns. A fresh SRP start must not inherit its old mode.
+        if (required) {
+            assert(lab_srp_idle(ot) && !start_discovery(ot));
+            test_srp_set_state(OT_SRP_SERVER_STATE_RUNNING);
+            assert(!infra_srp_on(ot) && !lab_srp_owned(ot));
+            assert(otSrpServerGetState(ot) == OT_SRP_SERVER_STATE_RUNNING);
+            test_srp_set_state(OT_SRP_SERVER_STATE_DISABLED);
+            assert(infra_srp_on(ot) && !mdns_active && !infra_mdns_required(ot));
+        }
+        assert(start_discovery(ot) && mdns_active && !infra_mdns_required(ot));
+        esp_openthread_lock_acquire(portMAX_DELAY);
+        lab_srp_stop(ot);
+        esp_openthread_lock_release();
+        assert(!mdns_active && lab_srp_idle(ot));
+    }
+    puts("PASS  delayed mDNS stop withdraws required and follow servers only, without inheriting ownership");
+}
 #endif
 
 #ifdef LAB_BTMF
@@ -1360,6 +1407,7 @@ static void auto_tests(void)
     assert(weight == 66);
 #ifdef LAB_SRP_MDNS
     auto_discovery_tests(instance);
+    delayed_socket_failure_tests(instance);
     follow_tests(instance);
 #endif
 #ifdef LAB_BTMF
