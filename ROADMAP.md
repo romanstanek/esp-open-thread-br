@@ -692,7 +692,15 @@ second, including a final echo that produced no timeout notice.
 Each affected five-minute interval had 40 requests on P4 and 40 replies
 on MP10. The later mesh probes in those rounds took 33–46 ms. The logs
 show no routing change and do not locate the delay. This partial report
-cannot qualify the full run.
+cannot qualify the full run. The installed images predate the new
+[MAC diagnostics](docs/health.md), so these intervals lack MAC evidence.
+
+Separately, replaying the original physical reset captures with
+`tools/peer_retries.py --require-mac` passed in both directions between
+Waveshare S3 and MP10. Each window had six ACK requests, two ACKs,
+four direct retry expiries and four matching ICMPv6 `NoAck` events.
+The host retry count stayed flat in both trials. These observations
+cover the reset trials only.
 
 The [opt-in OTA trial](docs/ota-rollback.md) now checks local startup
 before confirmation. Pending images with a fallback must also

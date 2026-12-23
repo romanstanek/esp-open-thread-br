@@ -19,7 +19,7 @@ heap_internal free=184320 min_free=162400 largest=131072 alloc=98304 free_blocks
 stack_min_bytes caller=console_repl:1944 ot_main=4816 infra=2480 tcpip=1620 sys_evt=1412 w5500_tsk=1180 esp_timer=2704
 ot_buffers total=65 free=60 used=5 max_used=19 ip6_mb=1/2 6lo_tx_mb=2/3 6lo_rx_mb=0/0 mpl_mb=1/1 mle_mb=0/0 coap_mb=1/1 coap_sec_mb=0/0 app_coap_mb=0/0
 ot_children role=leader active=2 restoring=1 total=3 max=10 free=7 sleepy=2 queued_msgs=5
-ot_counters ip_tx_ok=120 ip_tx_err=2 ip_rx_ok=118 ip_rx_err=1 mle_attach=3 mle_part_chg=2 mle_parent_chg=1 mle_detached=1 mle_child=0 mle_router=1 mle_leader=2 sample_s=3661
+ot_counters ip_tx_ok=120 ip_tx_err=2 ip_rx_ok=118 ip_rx_err=1 mle_attach=3 mle_part_chg=2 mle_parent_chg=1 mle_detached=1 mle_child=0 mle_router=1 mle_leader=2 mac_tx=220 mac_rx=210 mac_ack_req=180 mac_acked=170 mac_direct_exp=1 mac_indirect_exp=2 mac_cca=3 mac_abort=4 mac_busy=5 mac_dup=6 mac_fcs=7 sample_s=3661
 ```
 
 If OpenThread cannot be sampled (for example, the OT task is wedged during an
@@ -174,6 +174,22 @@ Sampled via `otThreadGetIp6Counters()` and `otThreadGetMleCounters()`.
   Steady growth during quiet periods indicates RF instability, RCP resets, or
   partition flapping.
 
+The host copies MAC counters with `otLinkGetCounters()` under the same
+OpenThread lock. This adds no radio transactions. A missing counter
+block prints `mac_counters=unavailable`.
+
+- `mac_tx` and `mac_rx` count transmitted and received frames. Subtract
+  the change in `mac_acked` from the change in `mac_ack_req` to see how
+  many requested acknowledgments were missing. Busy channels and aborted
+  transmissions can contribute to this difference.
+- `mac_direct_exp` and `mac_indirect_exp` count exhausted retry budgets.
+  Radios can retry internally without incrementing the host's retry
+  counter, so the snapshot omits that counter.
+- `mac_cca`, `mac_abort` and `mac_busy` track channel assessment failures,
+  aborts and busy channels. These categories can overlap. `mac_dup` and
+  `mac_fcs` count duplicates and frame check failures visible to the host.
+  A radio can discard corrupt frames before the host sees them.
+
 ## Suggested Endurance Sampling Cadence
 
 - Poll `lab health` (alongside `lab stats` / `lab status`) every **5–15 minutes**
@@ -279,6 +295,10 @@ end-to-end probes to measure delivery.
   affected delta `null`. This avoids guessing whether a counter reset or
   wrapped. A one-sample segment has no deltas. OT lock timeouts still
   contribute heap and stack observations.
+- `mac_delta` covers a whole boot segment only when every interval is
+  usable. Missing readings, a counter decrease, inconsistent ACK deltas,
+  invalid timing or a single sample give `null`. Older logs without MAC
+  fields remain readable. Keep one output format per board log.
 
 A clean summary cannot establish end-to-end delivery or physical endurance.
 Correlate the capture with independent probes and the fault schedule.
@@ -393,6 +413,9 @@ and does not impose a one-second delivery deadline.
 RTT order, with earlier rounds first for ties. Each entry contains the
 other reply's RTT, the pair's timeout flag, both later mesh RTTs and
 the gateway counter deltas between the enclosing health samples.
+Each entry also includes `interval_mac` for all four boards. A missing
+interval is `null`. The report counts usable intervals per board under
+`mac_intervals_observed`. These diagnostics do not affect acceptance.
 Round and sample indices start at zero. The mesh commands run after
 both wired pairs. The counters cover the full interval and cannot
 attribute an individual delay to a gateway or a radio.

@@ -20,7 +20,7 @@ SPAN = 48 * 3600
 GAP = 900
 
 
-def fleet(logs, root, min_span=SPAN, max_gap=GAP, require_ip_progress=True):
+def fleet(logs, root, min_span=SPAN, max_gap=GAP, require_ip_progress=True, *, mac_intervals=None):
     if set(logs) != set(PROFILES) or min_span <= 0 or max_gap <= 0:
         raise ValueError("require all four boards and positive span and gap")
     captures, digests, reports = set(), set(), {}
@@ -40,11 +40,14 @@ def fleet(logs, root, min_span=SPAN, max_gap=GAP, require_ip_progress=True):
             if digest in digests:
                 raise ValueError("reused firmware identity")
             digests.add(digest)
+            intervals = [] if mac_intervals is not None else None
             with log.open(encoding="utf-8", errors="replace") as lines:
                 report = endurance.summarize(lines, min_span, max_gap, expected_elf=digest,
-                                             require_ip_progress=require_ip_progress)
+                                             require_ip_progress=require_ip_progress, mac_intervals=intervals)
             if report["task_profile"] != profile or not report["sample_uptime_checked"]:
                 raise ValueError("wrong board task profile or missing sample uptime")
+            if mac_intervals is not None:
+                mac_intervals[board] = intervals
             reports[board] = report
         except OSError as error:
             raise ValueError(f"{board}: cannot read capture or ELF") from error

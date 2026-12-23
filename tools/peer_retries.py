@@ -25,7 +25,7 @@ FAILURE = re.compile(
 
 
 def observations(lines):
-    """Yield timestamp, direct expiry count and intervening output since previous poll."""
+    """Yield timestamp, MAC counters and intervening output since previous poll."""
     stamp = counter = None
     tail = []
     for line in lines:
@@ -40,7 +40,7 @@ def observations(lines):
             if line == "Done":
                 if "TxDirectMaxRetryExpiry" not in counter:
                     raise ValueError("missing direct retry expiry counter")
-                yield stamp, counter["TxDirectMaxRetryExpiry"], "\n".join(tail)
+                yield stamp, counter, "\n".join(tail)
                 counter, tail = None, []
             else:
                 field = re.fullmatch(r"(\w+): ([0-9]{1,10})", line)
@@ -51,7 +51,27 @@ def observations(lines):
             tail.append(line)
 
 
-def correlate(log, peer, ping):
+# Radios handle retries internally. TxRetry can stay zero even on NoAck.
+TX_FIELDS = ("TxTotal", "TxAckRequested", "TxAcked", "TxErrBusyChannel",
+             "TxErrAbort", "TxIndirectMaxRetryExpiry", "TxErrCca")
+
+
+def check_mac(previous, current, missed):
+    if any(key not in current for key in TX_FIELDS):
+        raise ValueError("incomplete MAC evidence")
+    if not current["TxAcked"] <= current["TxAckRequested"] <= current["TxTotal"]:
+        raise ValueError("inconsistent MAC totals")
+    if previous is None:
+        return 0, 0
+    tx, requests, acked, busy, abort, indirect, cca = (current[k] - previous[k] for k in TX_FIELDS)
+    if not 0 <= acked <= requests <= tx or any((busy, abort, indirect, cca)):
+        raise ValueError("mixed transmit failures or discontinuous MAC counters")
+    if requests - acked != int(missed) or (not missed and not acked):
+        raise ValueError("ACK results disagree with NoAck window")
+    return requests, acked
+
+
+def correlate(log, peer, ping, *, require_mac=False):
     metrics = handoff.analyze(log)
     count = metrics["requests_before_reply_sample"]
     if not count or metrics["denied"]:
@@ -71,20 +91,25 @@ def correlate(log, peer, ping):
     polls = observations(peer)
     baseline = int(rows[0][5])
     hop = previous = None
+    requests = acked = 0
     for i, row in enumerate(window):
         when = Decimal(row[1])
         if int(row[5]) != baseline + i:
             raise ValueError("need one new request per poll")
-        for stamp, expiry, tail in polls:
+        for stamp, current, tail in polls:
             if i or stamp >= when:
                 break
         else:
             raise ValueError("incomplete peer trace")
         if not 0 <= stamp - when <= SKEW:
             raise ValueError("unpaired peer and survivor polls")
+        missed = 0 < i <= count
+        if require_mac:
+            req, ack = check_mac(previous, current, missed)
+            requests += req
+            acked += ack
         if i:
-            missed = i <= count
-            if expiry - previous != int(missed):
+            if current["TxDirectMaxRetryExpiry"] - previous["TxDirectMaxRetryExpiry"] != int(missed):
                 raise ValueError("retry delta disagrees with request window")
             if missed:
                 event = FAILURE.fullmatch(tail)
@@ -95,18 +120,24 @@ def correlate(log, peer, ping):
                 hop = event[2].lower()
             elif tail:
                 raise ValueError("unexpected peer output at first reply")
-        previous = expiry
-    return dict(direction=metrics["direction"], requests_before_reply_sample=count,
-                direct_retry_expiries=count, matching_icmp6_noacks=count, next_hop=hop)
+        previous = current
+    result = dict(direction=metrics["direction"], requests_before_reply_sample=count,
+                  direct_retry_expiries=count, matching_icmp6_noacks=count, next_hop=hop)
+    if require_mac:
+        result.update(ack_requested=requests, acked=acked, ack_gap=requests - acked)
+    return result
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--require-mac", action="store_true",
+                        help="require one unacknowledged frame per miss and no mixed transmit errors")
     parser.add_argument("logs", nargs="+", type=Path)
-    for i, path in enumerate(parser.parse_args().logs, 1):
+    args = parser.parse_args()
+    for i, path in enumerate(args.logs, 1):
         try:
             with path.with_suffix(".peer").open() as peer, path.with_suffix(".ping").open() as ping:
-                result = correlate(path.read_text().splitlines(), peer, ping.readline())
+                result = correlate(path.read_text().splitlines(), peer, ping.readline(), require_mac=args.require_mac)
         except (ValueError, OSError) as error:
             parser.error(f"trial {i}: {error}")
         print(f"trial={i}", *(f"{key}={value}" for key, value in result.items()))

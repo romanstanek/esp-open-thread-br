@@ -62,6 +62,18 @@ struct lab_health_ot {
     uint16_t mle_child;
     uint16_t mle_router;
     uint16_t mle_leader;
+    bool mac_counters_valid;
+    uint32_t mac_tx;
+    uint32_t mac_rx;
+    uint32_t mac_ack_req;
+    uint32_t mac_acked;
+    uint32_t mac_direct_exp;
+    uint32_t mac_indirect_exp;
+    uint32_t mac_cca;
+    uint32_t mac_abort;
+    uint32_t mac_busy;
+    uint32_t mac_dup;
+    uint32_t mac_fcs;
 };
 
 struct lab_health_snapshot {

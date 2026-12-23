@@ -159,7 +159,8 @@ def report(directory, root, mode, *, progress=False):
         start, end, samples, rounds = timeline(stream, mode, progress=progress)
     logs = {board: directory / (board + ".log") for board in PROFILES}
     minimum = max(1, int(samples[-1] - samples[0]) - 10) if progress else span
-    health = fleet(logs, root, minimum, interval + 30)
+    mac = {}
+    health = fleet(logs, root, minimum, interval + 30, mac_intervals=mac)
     traces = {}
     for board, path in logs.items():
         with path.open() as stream:
@@ -178,6 +179,7 @@ def report(directory, root, mode, *, progress=False):
     for event in probes["slowest_wired_at_least_1s"]:
         i = event["round"] // per_sample
         event["sample_bounds"] = [i, i + 1]
+        event["interval_mac"] = {board: mac[board][i] for board in PROFILES}
         event["interval_forwarding"] = {}
         for board in GATEWAYS:
             before, after = traces[board][1][i:i+2]
@@ -185,6 +187,8 @@ def report(directory, root, mode, *, progress=False):
                                                         replies=after[1] - before[1])
     return dict(mode=mode, start=start.isoformat(), end=end.isoformat(), samples=len(samples),
                 forwarding=totals, observed_span_s=samples[-1] - samples[0], probes=probes,
+                mac_intervals_observed={board: sum(row is not None for row in rows)
+                                        for board, rows in mac.items()},
                 diagnostic_only=progress or health["diagnostic_only"],
                 health_issues=health["boards_with_issues"], passed=not progress and health["health_checks_passed"])
 

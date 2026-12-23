@@ -14,6 +14,7 @@
 #include "freertos/task.h"
 #include "lwip/opt.h"
 #include "openthread/instance.h"
+#include "openthread/link.h"
 #include "openthread/message.h"
 #include "openthread/thread.h"
 #include "openthread/thread_ftd.h"
@@ -194,6 +195,23 @@ static bool collect_ot(struct lab_health_ot *out)
     bool mle_valid = mle_ptr != NULL;
     if (mle_valid) mle = *mle_ptr;
 
+    // mTxRetry is unreliable when the radio handles retransmissions.
+    const otMacCounters *mac = otLinkGetCounters(ot);
+    out->mac_counters_valid = mac != NULL;
+    if (mac) {
+        out->mac_tx = mac->mTxTotal;
+        out->mac_rx = mac->mRxTotal;
+        out->mac_ack_req = mac->mTxAckRequested;
+        out->mac_acked = mac->mTxAcked;
+        out->mac_direct_exp = mac->mTxDirectMaxRetryExpiry;
+        out->mac_indirect_exp = mac->mTxIndirectMaxRetryExpiry;
+        out->mac_cca = mac->mTxErrCca;
+        out->mac_abort = mac->mTxErrAbort;
+        out->mac_busy = mac->mTxErrBusyChannel;
+        out->mac_dup = mac->mRxDuplicated;
+        out->mac_fcs = mac->mRxErrFcs;
+    }
+
     esp_openthread_lock_release();
 
     const char *role_str = otThreadDeviceRoleToString(role);
@@ -363,6 +381,16 @@ void lab_health_print(const struct lab_health_snapshot *snap)
                (unsigned)snap->ot.mle_leader);
     } else {
         printf(" mle_counters=unavailable");
+    }
+    if (snap->ot.mac_counters_valid) {
+        printf(" mac_tx=%" PRIu32 " mac_rx=%" PRIu32 " mac_ack_req=%" PRIu32 " mac_acked=%" PRIu32
+               " mac_direct_exp=%" PRIu32 " mac_indirect_exp=%" PRIu32 " mac_cca=%" PRIu32
+               " mac_abort=%" PRIu32 " mac_busy=%" PRIu32 " mac_dup=%" PRIu32 " mac_fcs=%" PRIu32,
+               snap->ot.mac_tx, snap->ot.mac_rx, snap->ot.mac_ack_req, snap->ot.mac_acked,
+               snap->ot.mac_direct_exp, snap->ot.mac_indirect_exp, snap->ot.mac_cca,
+               snap->ot.mac_abort, snap->ot.mac_busy, snap->ot.mac_dup, snap->ot.mac_fcs);
+    } else {
+        printf(" mac_counters=unavailable");
     }
     printf(" sample_s=%" PRIu64 "\n", snap->uptime_s);
 }

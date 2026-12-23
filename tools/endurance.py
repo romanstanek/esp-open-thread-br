@@ -16,6 +16,8 @@ TASKS = {
 QUEUES = "ip6_mb 6lo_tx_mb 6lo_rx_mb mpl_mb mle_mb coap_mb coap_sec_mb app_coap_mb".split()
 IP = "ip_tx_ok ip_tx_err ip_rx_ok ip_rx_err".split()
 MLE = "mle_attach mle_part_chg mle_parent_chg mle_detached mle_child mle_router mle_leader".split()
+MAC = ("mac_tx mac_rx mac_ack_req mac_acked mac_direct_exp mac_indirect_exp mac_cca "
+       "mac_abort mac_busy mac_dup mac_fcs").split()
 RESETS = ("unknown poweron ext sw panic int_wdt task_wdt wdt deepsleep brownout sdio usb jtag "
           "efuse pwr_glitch cpu_lockup").split()
 SECTIONS = ("health", "heap_internal", "stack_min_bytes", "ot_buffers", "ot_children", "ot_counters")
@@ -93,7 +95,10 @@ def decode(parts):
             values = fields(tokens[:len(keys)], keys)
             sample["counters"].update({k: number(v, bits) for k, v in values.items()})
             tokens = tokens[len(keys):]
-    require(not tokens)
+    if tokens == ["mac_counters=unavailable"]:
+        sample["mac"] = None
+    elif tokens:
+        sample["mac"] = {k: number(v) for k, v in fields(tokens, MAC).items()}
     return dict(sample, role=role, free=free, used=used, queues=queues, max_used=maximum, total=total,
                 queued=c["queued_msgs"], children=c["total"])
 
@@ -102,6 +107,7 @@ def snapshots(lines, expected_elf=None):
     bracket_open = False
     parts = []
     digest = None
+    mac_format = None
     for line_no, line in enumerate(lines, 1):
         # A prefixed snapshot cannot be safely ignored among raw samples.
         if any(marker in line and not line.lstrip().startswith(marker)
@@ -134,6 +140,11 @@ def snapshots(lines, expected_elf=None):
                 sample = decode(parts)
             except ValueError:
                 raise ValueError(f"invalid snapshot ending at line {line_no}") from None
+            if "unavailable" not in sample:
+                has_mac = "mac" in sample
+                if mac_format is not None and mac_format != has_mac:
+                    raise ValueError(f"mixed MAC counter formats at line {line_no}")
+                mac_format = has_mac
             yield sample
             parts = []
     if parts:
@@ -142,8 +153,19 @@ def snapshots(lines, expected_elf=None):
         raise ValueError("missing build identity after last sample")
 
 
+def mac_delta(previous, current, max_gap):
+    """Return diagnostic host MAC changes only across one intact interval."""
+    if (previous.get("mac") is None or current.get("mac") is None or
+            previous["code"] != current["code"] or not 0 < current["t"] - previous["t"] <= max_gap):
+        return None
+    changes = {key: current["mac"][key] - previous["mac"][key] for key in MAC}
+    if min(changes.values()) < 0 or not changes["mac_acked"] <= changes["mac_ack_req"] <= changes["mac_tx"]:
+        return None
+    return changes
+
+
 def summarize(lines, min_span, max_gap, max_heap_drop=None, expected_elf=None, require_ip_progress=False,
-              max_largest_drop=None):
+              max_largest_drop=None, *, mac_intervals=None):
     active_intervals = 0
     issues, roles, inactive = Counter(), Counter(), Counter()
     minima, peaks, queue_peaks, boots = {}, {}, {}, []
@@ -167,6 +189,10 @@ def summarize(lines, min_span, max_gap, max_heap_drop=None, expected_elf=None, r
         count += 1
         heap = s["heap"]
         gap = 0
+        if previous is not None:
+            changes = mac_delta(previous, s, max_gap)
+            if mac_intervals is not None:
+                mac_intervals.append(changes)
         if not previous or s["t"] < previous["t"] or s["code"] != previous["code"]:
             if previous:
                 flag("boot_discontinuity")
@@ -177,13 +203,18 @@ def summarize(lines, min_span, max_gap, max_heap_drop=None, expected_elf=None, r
                         sampled_s=0, gap_s=0, complete_ot_s=0,
                         worst_free_drop=0, worst_largest_drop=0,
                         worst_free_drop_sample=None, worst_largest_drop_sample=None,
-                        counter_delta={k: 0 for k in IP + MLE})
+                        counter_delta={k: 0 for k in IP + MLE}, mac_delta=None)
             last_max_used = None
             last_stack = {}
             boots.append(boot)
             run_start = s["t"]
             previous = None
         else:
+            # A missing MAC interval invalidates only this diagnostic total.
+            if boot["samples"] == 1 or changes is None:
+                boot["mac_delta"] = changes
+            elif boot["mac_delta"] is not None:
+                boot["mac_delta"] = {k: boot["mac_delta"][k] + changes[k] for k in MAC}
             gap = s["t"] - previous["t"]
             largest_gap = max(largest_gap, gap)
             if not gap:

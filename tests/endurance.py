@@ -46,6 +46,25 @@ assert clean["samples"] == 3 and clean["longest_run_s"] == 1200
 assert clean["segments"][0]["counter_delta"]["ip_tx_ok"] == 20
 assert clean["minima"]["stack_tcpip"] == 1620 and clean["roles"] == {"leader": 3}
 assert clean["task_profile"] == "w5500"
+mac = clean["segments"][0]["mac_delta"]
+assert mac == dict(mac_tx=40, mac_rx=36, mac_ack_req=32, mac_acked=30, mac_direct_exp=0,
+                   mac_indirect_exp=0, mac_cca=0, mac_abort=0, mac_busy=0, mac_dup=0, mac_fcs=0)
+mac_pattern = r" mac_tx=.*?(?= sample_s=)"
+legacy_mac = re.sub(mac_pattern, "", raw)
+assert scan(legacy_mac)["segments"][0]["mac_delta"] is None
+assert scan(first + last)["segments"][0]["mac_delta"] is None
+for change in (re.sub(mac_pattern, " mac_counters=unavailable", middle),
+               middle.replace("mac_tx=240", "mac_tx=12"),
+               middle.replace("mac_tx=240", "mac_tx=235"),
+               middle.replace("mac_acked=185", "mac_acked=187")):
+    partial = scan(first + change + last)
+    assert not partial["issues"] and partial["segments"][0]["mac_delta"] is None
+    assert partial["segments"][0]["complete_ot_s"] == 1200
+for malformed in ("", " mac_counters=unknown", " mac_tx=1", " mac_tx=1 mac_tx=1"):
+    cli(re.sub(mac_pattern, malformed, raw, count=1), 2)
+for token in ("mac_tx=-1", "mac_tx=4294967296", "mac_rx=220", "mac_tx=220 mac_busy=0"):
+    cli(raw.replace("mac_tx=220", token, 1), 2)
+print("PASS  MAC deltas preserve legacy logs and distinguish unavailable intervals from zero")
 mp10 = raw.replace("w5500_tsk", "ch390_tsk")
 assert cli(mp10, 0, "--min-span-s", "1200")["task_profile"] == "ch390"
 cli(raw + mp10, 2)
@@ -126,7 +145,7 @@ for reason in ("lock_timeout", "no_instance"):
     assert report["minima"]["stack_tcpip"] == 511
     assert all(v is None for v in report["segments"][0]["counter_delta"].values())
 unknown = middle.replace("total=65 free=60 used=5", "total=unknown free=unknown used=unknown")
-unknown = re.sub(r"ot_counters .*", "ot_counters ip_counters=unavailable mle_counters=unavailable sample_s=4200", unknown)
+unknown = re.sub(r"ot_counters .*", "ot_counters ip_counters=unavailable mle_counters=unavailable mac_counters=unavailable sample_s=4200", unknown)
 assert scan(first + unknown + last)["issues"] == {"unknown_buffers": 1, "missing_counters": 1}
 pressure = last.replace("largest=131072", "largest=16383").replace("free=184320", "free=180000")
 pressure = pressure.replace("free=60 used=5 max_used=19", "free=0 used=65 max_used=65")
@@ -208,7 +227,7 @@ for capture in (peak + stamp(5400), peak + first, peak + middle):
 seg = scan(first + last + stamp(5400))["segments"][0]
 assert seg["gap_s"] == 1200 and seg["sampled_s"] == seg["complete_ot_s"] == 600
 assert seg["span_s"] == seg["gap_s"] + seg["sampled_s"]
-for skipped in (unknown, unavailable, re.sub(r"mle_attach=.*", "mle_counters=unavailable sample_s=4200", middle)):
+for skipped in (unknown, unavailable, re.sub(r"mle_attach=.*", "mle_counters=unavailable mac_counters=unavailable sample_s=4200", middle)):
     seg = scan(first + skipped + last + stamp(5400))["segments"][0]
     assert seg["sampled_s"] == 1800 and seg["complete_ot_s"] == 600
 raised = first.replace("max_used=19", "max_used=25")

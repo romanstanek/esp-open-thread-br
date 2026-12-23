@@ -113,6 +113,14 @@ def exercise_capture(root, mode):
             for n in range(span // interval + 1):
                 bracket = status(board, i, n * 10).replace("0" * 64, digest)
                 health = record(board, n, 300)
+                if mode == "endurance" and board in ("mp10", "s3"):
+                    # One lost MP10 read makes both surrounding deltas unknown.
+                    block = (f"mac_tx={n*60} mac_rx={n*70} mac_ack_req={n*51} mac_acked={n*49} "
+                             f"mac_direct_exp={n*2} mac_indirect_exp=0 mac_cca=0 mac_abort=0 "
+                             f"mac_busy=0 mac_dup={n} mac_fcs=0")
+                    if board == "mp10" and n == 100:
+                        block = "mac_counters=unavailable"
+                    health = health.replace(" sample_s=", f" {block} sample_s=")
                 if board == "waveshare":
                     health = health.replace("role=router", "role=leader")
                 log.write(bracket + health + bracket)
@@ -147,9 +155,14 @@ def exercise_capture(root, mode):
         assert [e["round"] for e in probes["slowest_wired_at_least_1s"]] == list(range(0, 10000, 1000))
         event = probes["slowest_wired_at_least_1s"][1]
         assert event["sample_bounds"] == [100, 101]
+        assert result["mac_intervals_observed"] == dict(s3=2016, waveshare=0, mp10=2014, p4=0)
+        assert event["interval_mac"]["s3"]["mac_direct_exp"] == 2
+        assert all(event["interval_mac"][k] is None for k in ("mp10", "p4", "waveshare"))
+        assert probes["slowest_wired_at_least_1s"][2]["interval_mac"]["mp10"]["mac_dup"] == 1
         assert event["interval_forwarding"] == {"mp10": dict(requests=0, replies=40),
                                                 "p4": dict(requests=40, replies=0)}
         return
+    assert not any(result["mac_intervals_observed"].values())
     assert probes["wired_at_least_1s"] == 0
     assert probes["slowest_wired_at_least_1s"] == []
     # These replies fit the 30 s window but the first predates the health sample.

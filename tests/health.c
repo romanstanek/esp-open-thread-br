@@ -16,6 +16,7 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "openthread/link.h"
 #include "openthread/message.h"
 #include "openthread/thread.h"
 #include "openthread/thread_ftd.h"
@@ -75,6 +76,10 @@ static struct {
     otIpCounters ip_counters;
     bool mle_counters_null;
     otMleCounters mle_counters;
+    bool mac_counters_null;
+    otMacCounters mac_counters;
+    unsigned mac_reads;
+    bool clear_mac_on_unlock;
 } m;
 
 static int fake_ot_instance;
@@ -143,6 +148,13 @@ static void reset_mocks(void)
         .mAttachAttempts = 3,
         .mPartitionIdChanges = 2,
         .mParentChanges = 1,
+    };
+    m.mac_counters = (otMacCounters){
+        .mTxTotal = 220, .mRxTotal = 210,
+        .mTxAckRequested = 180, .mTxAcked = 170,
+        .mTxDirectMaxRetryExpiry = 1, .mTxIndirectMaxRetryExpiry = 2,
+        .mTxErrCca = 3, .mTxErrAbort = 4, .mTxErrBusyChannel = 5,
+        .mRxDuplicated = 6, .mRxErrFcs = 7,
     };
 }
 
@@ -222,6 +234,7 @@ void esp_openthread_lock_release(void)
 {
     assert(m.ot_locked);
     m.ot_locked = false;
+    if (m.clear_mac_on_unlock) m.mac_counters = (otMacCounters){0};
     m.ot_lock_releases++;
 }
 
@@ -294,6 +307,15 @@ const otMleCounters *otThreadGetMleCounters(otInstance *ot)
     assert(ot == (otInstance *)&fake_ot_instance);
     m.ot_api_calls++;
     return m.mle_counters_null ? NULL : &m.mle_counters;
+}
+
+const otMacCounters *otLinkGetCounters(otInstance *ot)
+{
+    assert(m.ot_locked);
+    assert(ot == (otInstance *)&fake_ot_instance);
+    m.ot_api_calls++;
+    m.mac_reads++;
+    return m.mac_counters_null ? NULL : &m.mac_counters;
 }
 
 static int capture_lab_health(char *buf, size_t buf_size)
@@ -451,12 +473,47 @@ static void test_nominal_and_non_secret_output(void)
     assert(strstr(out, TEST_STACK_LINE) != NULL);
     assert(strstr(out, "ot_buffers total=65 free=60 used=5 max_used=19 ip6_mb=1/2 6lo_tx_mb=2/3 6lo_rx_mb=0/0 mpl_mb=1/1 mle_mb=0/0 coap_mb=1/1 coap_sec_mb=0/0 app_coap_mb=0/0\n") != NULL);
     assert(strstr(out, "ot_children role=leader active=2 restoring=1 total=3 max=10 free=7 sleepy=2 queued_msgs=5\n") != NULL);
-    assert(strstr(out, "ot_counters ip_tx_ok=120 ip_tx_err=2 ip_rx_ok=118 ip_rx_err=1 mle_attach=3 mle_part_chg=2 mle_parent_chg=1 mle_detached=1 mle_child=0 mle_router=1 mle_leader=2 sample_s=3661\n") != NULL);
+    assert(strstr(out, "ot_counters ip_tx_ok=120 ip_tx_err=2 ip_rx_ok=118 ip_rx_err=1"
+                       " mle_attach=3 mle_part_chg=2 mle_parent_chg=1 mle_detached=1 mle_child=0 mle_router=1 mle_leader=2"
+                       " mac_tx=220 mac_rx=210 mac_ack_req=180 mac_acked=170 mac_direct_exp=1 mac_indirect_exp=2"
+                       " mac_cca=3 mac_abort=4 mac_busy=5 mac_dup=6 mac_fcs=7 sample_s=3661\n") != NULL);
 
     // Ensure no child addresses or RLOCs leak into diagnostics.
     assert(strstr(out, "deadbeef") == NULL);
     assert(strstr(out, "cafebabe") == NULL);
     assert(strstr(out, "4321") == NULL);
+}
+
+static void test_mac_snapshot(void)
+{
+    reset_mocks();
+    // A pointer retained past unlock would now yield all zeroes.
+    m.clear_mac_on_unlock = true;
+    struct lab_health_snapshot snap;
+    assert(lab_health_collect(&snap));
+    assert(!m.ot_locked && m.mac_reads == 1 && m.mac_counters.mTxTotal == 0);
+    assert(snap.ot.mac_counters_valid && snap.ot.mac_tx == 220 && snap.ot.mac_rx == 210);
+    assert(snap.ot.mac_ack_req == 180 && snap.ot.mac_acked == 170);
+    assert(snap.ot.mac_direct_exp == 1 && snap.ot.mac_indirect_exp == 2);
+    assert(snap.ot.mac_cca == 3 && snap.ot.mac_abort == 4 && snap.ot.mac_busy == 5);
+    assert(snap.ot.mac_dup == 6 && snap.ot.mac_fcs == 7);
+
+    // Losing MAC counters alone must not discard IP or MLE counters.
+    m.mac_counters_null = true;
+    assert(lab_health_collect(&snap));
+    assert(!snap.ot.mac_counters_valid && snap.ot.ip_counters_valid && snap.ot.mle_counters_valid);
+    char out[4096];
+    assert(capture_lab_health(out, sizeof(out)) == 0);
+    assert(strstr(out, " mle_leader=2 mac_counters=unavailable sample_s=3661\n") != NULL);
+    assert(strstr(out, " mac_tx=") == NULL);
+
+    reset_mocks();
+    memset(&m.mac_counters, 0xff, sizeof(m.mac_counters));
+    assert(capture_lab_health(out, sizeof(out)) == 0);
+    assert(strstr(out, " mle_leader=2 mac_tx=4294967295 mac_rx=4294967295 mac_ack_req=4294967295"
+                       " mac_acked=4294967295 mac_direct_exp=4294967295 mac_indirect_exp=4294967295"
+                       " mac_cca=4294967295 mac_abort=4294967295 mac_busy=4294967295"
+                       " mac_dup=4294967295 mac_fcs=4294967295 sample_s=3661\n") != NULL);
 }
 
 static void test_task_edge_cases(void)
@@ -594,12 +651,13 @@ static void test_buffer_and_child_boundaries(void)
     m.children[1].mRxOnWhenIdle = false;
     m.ip_counters_null = true;
     m.mle_counters_null = true;
+    m.mac_counters_null = true;
 
     assert(capture_lab_health(out, sizeof(out)) == 0);
     assert_key_value_grammar(out);
     assert(strstr(out, "ot_buffers total=unknown free=unknown used=unknown max_used=42") != NULL);
     assert(strstr(out, "ot_children role=leader active=2 restoring=0 total=2 max=2 free=0 sleepy=1 queued_msgs=0\n") != NULL);
-    assert(strstr(out, "ot_counters ip_counters=unavailable mle_counters=unavailable sample_s=3661\n") != NULL);
+    assert(strstr(out, "ot_counters ip_counters=unavailable mle_counters=unavailable mac_counters=unavailable sample_s=3661\n") != NULL);
 
     // Defensive clamp if free > total (no unsigned underflow).
     reset_mocks();
@@ -621,6 +679,10 @@ static int emit_soak_fixture(void)
         if (i > 0) {
             m.ip_counters.mTxSuccess += 10u;
             m.ip_counters.mRxSuccess += 10u;
+            m.mac_counters.mTxTotal += 20u;
+            m.mac_counters.mRxTotal += 18u;
+            m.mac_counters.mTxAckRequested += 16u;
+            m.mac_counters.mTxAcked += 15u;
         }
         if (lab_health() != 0) return 1;
     }
@@ -640,6 +702,7 @@ int main(int argc, char **argv)
     test_reset_reasons();
     test_uptime_formatting();
     test_nominal_and_non_secret_output();
+    test_mac_snapshot();
     test_task_edge_cases();
     test_board_watchlist();
     test_ot_unavailable_paths();

@@ -344,6 +344,13 @@ destination, direct retry deltas and a quiet baseline. It reports neither
 IPv6 endpoint. Compare the next hop with the pre-fault locator records.
 The tool does not determine who owned an address or prove sequence identity.
 
+For a quiet direct link, add `--require-mac` to check the full peer MAC
+capture. Each missed probe must coincide with one missing acknowledgment.
+The first reply interval must contain an acknowledged frame and no new
+ACK gap. The check rejects concurrent aborts, busy channels, CCA errors
+or indirect retry expiries. Other successful traffic can share the window.
+The counters alone cannot identify the failed frame.
+
 ### Separate gateway selection from survivor traffic
 
 Run `python3 tools/handoff.py private/reset-s.log private/reset-w.log`

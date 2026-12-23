@@ -59,3 +59,29 @@ for change in (
         continue
     raise AssertionError("accepted ambiguous trace")
 print("PASS  paired peer retry deltas and ICMP6 NoAck next hops match reverse ping endpoints")
+
+
+def detailed(t, expiry, tx, ack):
+    counters = (f"TxTotal: {tx+4}\nTxAckRequested: {tx}\nTxAcked: {ack}\nTxRetry: 0\n"
+                "TxErrBusyChannel: 0\nTxErrAbort: 0\nTxIndirectMaxRetryExpiry: 0\nTxErrCca: 0\n")
+    return poll(t, expiry).replace("Done", counters + "Done")
+
+
+baseline = detailed(3, 6, 10, 10)
+first = detailed(4, 7, 11, 10)
+last = detailed(6, 8, 14, 12)
+trace = baseline + FAILURE + first + FAILURE + detailed(5, 8, 13, 11) + last
+verified = correlate(LOG.splitlines(), trace.splitlines(), PING, require_mac=True)
+assert verified == dict(check(), ack_requested=4, acked=2, ack_gap=2)
+for bad in [PEER, trace.replace(first, detailed(4, 7, 11, 11)),
+            trace.replace(last, detailed(6, 8, 13, 11)),
+            trace.replace("TxTotal: 14", "TxTotal: 7"),
+            trace.replace("TxAckRequested: 11", "TxAckRequested: 8"),
+            *(trace.replace(last, last.replace(k + ": 0", k + ": 1"))
+              for k in ("TxErrCca", "TxErrBusyChannel", "TxErrAbort", "TxIndirectMaxRetryExpiry"))]:
+    try:
+        correlate(LOG.splitlines(), bad.splitlines(), PING, require_mac=True)
+    except ValueError:
+        continue
+    raise AssertionError("accepted inconsistent MAC evidence")
+print("PASS  ACK gaps corroborate direct NoAck events even when offloaded TxRetry stays zero")
