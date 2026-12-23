@@ -21,6 +21,9 @@ static int worker_puts(const char *line)
 #include <openthread/srp_server.h>
 #endif
 
+// Exercise locked worker transitions directly without restarting Ethernet.
+static otError infra_publish(otInstance *ot) { return publish_manual(ot, NULL); }
+
 bool fail_task_create;
 static struct netif net;
 static uint32_t manager_index;
@@ -621,6 +624,34 @@ static void missed_ethernet_up(bool automatic, int64_t ms)
     }
 }
 
+static unsigned manual_starts, manual_stops;
+static bool change_on_start, fail_manual_start;
+
+static void manual_start_tests(void)
+{
+    atomic_int mode = IDLE;
+    restore_bind(&net, &net);
+    role = OT_DEVICE_ROLE_ROUTER;
+    assert(start_manual_routing(&mode) == OT_ERROR_INVALID_STATE && mode == IDLE);
+    role = OT_DEVICE_ROLE_LEADER;
+    fail_lock_in = 1;
+    assert(start_manual_routing(&mode) == OT_ERROR_FAILED && mode == IDLE && !manual_starts);
+    fail_manual_start = true;
+    assert(start_manual_routing(&mode) == OT_ERROR_FAILED && mode == IDLE);
+    fail_manual_start = false;
+    fail_lock_in = 2;
+    assert(start_manual_routing(&mode) == OT_ERROR_FAILED && mode == IDLE);
+    lose_instance_in = 2;
+    assert(start_manual_routing(&mode) == OT_ERROR_INVALID_STATE && mode == IDLE);
+    change_on_start = true;
+    assert(start_manual_routing(&mode) == OT_ERROR_INVALID_STATE && mode == IDLE);
+    change_on_start = false;
+    dataset.mTlvs[0]--;
+    assert(!started && !locked && manual_starts == 4 && manual_stops == 4);
+    assert(!enabled && !mesh_added && !route_added && !registrations && !rx);
+    puts("PASS  manual driver, lock, instance and identity failures before publication leave no routes");
+}
+
 static void manual_tests(void)
 {
 #ifdef LAB_SRP
@@ -631,6 +662,7 @@ static void manual_tests(void)
 #endif
     assert(!infra_reverse_on(NULL));
     infra_disconnect(); // no worker or queue yet
+    manual_start_tests();
     fail_queue_create = true;
     assert(infra_publish(NULL) == OT_ERROR_NO_BUFS && !rx && !enabled);
     fail_queue_create = false;
@@ -638,7 +670,21 @@ static void manual_tests(void)
     assert(infra_publish(NULL) == OT_ERROR_NO_BUFS && rx && !enabled);
     fail_task_create = false;
     assert(!mesh_added && !route_added && !registrations);
-    assert(infra_publish(NULL) == OT_ERROR_NONE);
+    atomic_int mode = IDLE;
+    fail_register = true;
+    assert(start_manual_routing(&mode) == OT_ERROR_FAILED && mode == IDLE);
+    assert(!started && !enabled && !mesh_added && !route_added && withdrawal_pending);
+    assert(manual_starts == 5 && manual_stops == 5);
+    fail_register = false;
+    infra_thread_changed(OT_CHANGED_THREAD_ROLE, NULL);
+    assert(!withdrawal_pending && registrations == 3);
+    registrations = 0;
+    assert(start_manual_routing(&mode) == OT_ERROR_NONE && mode == MANUAL);
+    fail_lock_in = 1;
+    assert(start_manual_routing(&mode) == OT_ERROR_FAILED && mode == MANUAL);
+    assert(start_manual_routing(&mode) == OT_ERROR_NONE && mode == MANUAL);
+    assert(started && manual_starts == 6 && manual_stops == 5);
+    puts("PASS  manual register failure rolls back and retries withdrawal, repeat publish keeps driver");
     infra_thread_changed(OT_CHANGED_ACTIVE_DATASET, NULL);
     assert(enabled && mesh_added && route_added && registrations == 1);
     assert(!infra_reverse_on(NULL));
@@ -1340,13 +1386,25 @@ otError boot_apply(otInstance *ot)
 
 int esp_eth_start(esp_eth_handle_t handle)
 {
-    assert(handle == &net && !locked && restore_state == STARTING);
+    assert(handle == &net && !locked);
+    if (restore_state != STARTING) {
+        assert(!enabled && !mesh_added && !route_added);
+        manual_starts++;
+        if (change_on_start) dataset.mTlvs[0]++;
+        return fail_manual_start ? ESP_FAIL : ESP_OK;
+    }
     driver_starts++;
     role = OT_DEVICE_ROLE_CHILD;
     return ESP_OK;
 }
 
-int esp_eth_stop(esp_eth_handle_t handle) { assert(false); return -1; }
+int esp_eth_stop(esp_eth_handle_t handle)
+{
+    assert(!locked && handle == &net && restore_state == IDLE);
+    manual_stops++;
+    restore_driver_stopped(handle);
+    return ESP_OK;
+}
 bool esp_netif_is_netif_up(esp_netif_t *n) { assert(n == &net); return true; }
 
 void vTaskDelay(unsigned ticks)
@@ -2969,6 +3027,7 @@ int main(void)
     assert(net.ip6_addr_state[0] == IP6_ADDR_TENTATIVE);
     net.ip6_addr_state[0] = IP6_ADDR_PREFERRED;
     manual_tests();
+    started = false; // automatic tests model a separate boot
     auto_tests();
     router_link_tests();
     missed_thread_tests();

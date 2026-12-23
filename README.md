@@ -1169,7 +1169,10 @@ An explicit `lab auto` from idle makes one attempt. If it starts Ethernet
 but activation fails, including a six-second link timeout, it waits for
 the driver to stop before returning to idle. A failed stop requires a
 reboot. Retrying `lab auto` in automatic mode preserves the existing
-driver. Manual `lab publish` can still wait for a late cable.
+driver. On first `lab publish`, the router checks the leader and dataset
+before starting Ethernet and again before advertising Thread routes.
+A driver startup failure leaves those routes unpublished. A running
+driver can still wait for a late cable.
 
 `lab status` reports the [boot worker's recorded outcome](docs/health.md#automatic-startup-after-a-reset).
 It stays separate from the current routing state and the profile

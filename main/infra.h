@@ -20,7 +20,8 @@ bool infra_srp_on(otInstance *ot); // caller holds the OpenThread lock
 bool infra_service_on(otInstance *ot, uint8_t proto, uint16_t port); // caller holds the OpenThread lock
 bool infra_service_reports_on(otInstance *ot); // caller holds the OpenThread lock
 bool infra_reverse_on(otInstance *ot); // caller holds the OpenThread lock
-otError infra_publish(otInstance *ot); // caller holds the OpenThread lock
+// A non-null callback starts the driver on first publication, outside the OT lock.
+otError infra_start_manual(bool (*start_driver)(void));
 void infra_disconnect(void);
 void infra_thread_changed(otChangedFlags flags, void *context);
 

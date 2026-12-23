@@ -863,16 +863,23 @@ bool infra_reverse_on(otInstance *ot)
     return lab_reverse_enabled();
 }
 
-// Called with the OpenThread lock held, like infra_thread_changed.
-otError infra_publish(otInstance *ot)
+static bool manual_candidate(otInstance *ot, otOperationalDatasetTlvs *dataset)
+{
+    // Automatic policy and its worker remain configured after lab stop.
+    // Only reboot can restore the manual forwarding path.
+    return !infra_configured() && !armed && lab_role_allowed(otThreadGetDeviceRole(ot), false) &&
+           !strcmp(otThreadGetNetworkName(ot), LAB_NAME) &&
+           otDatasetGetActiveTlvs(ot, dataset) == OT_ERROR_NONE && dataset->mLength &&
+           dataset->mLength <= sizeof(dataset->mTlvs);
+}
+
+// Caller holds the OpenThread lock.
+static otError publish_manual(otInstance *ot, const otOperationalDatasetTlvs *expected)
 {
     bool existing = atomic_load(&published);
     otOperationalDatasetTlvs dataset;
-    // Automatic policy and its worker remain configured after lab stop.
-    // Only reboot can restore the manual forwarding path.
-    if (infra_configured() || armed || !lab_role_allowed(otThreadGetDeviceRole(ot), false) ||
-        strcmp(otThreadGetNetworkName(ot), LAB_NAME) != 0 ||
-        otDatasetGetActiveTlvs(ot, &dataset) != OT_ERROR_NONE || !dataset.mLength ||
+    if (!manual_candidate(ot, &dataset) ||
+        (expected && !lab_same_dataset(expected, &dataset)) ||
         (existing && !lab_same_dataset(&active, &dataset))) {
         if (existing) withdraw_manual(ot, true);
         return OT_ERROR_INVALID_STATE;
@@ -906,6 +913,26 @@ otError infra_publish(otInstance *ot)
         withdraw_manual(ot, added_route);
     }
     return result;
+}
+
+otError infra_start_manual(bool (*start_driver)(void))
+{
+    if (!esp_openthread_lock_acquire(pdMS_TO_TICKS(2000))) return OT_ERROR_FAILED;
+    otInstance *ot = esp_openthread_get_instance();
+    otOperationalDatasetTlvs expected;
+    if (start_driver) {
+        // Do not advertise even briefly on a failed driver start. Recheck
+        // the original Thread identity after the potentially blocking call.
+        bool eligible = ot && manual_candidate(ot, &expected);
+        esp_openthread_lock_release();
+        if (!eligible) return OT_ERROR_INVALID_STATE;
+        if (!start_driver()) return OT_ERROR_FAILED;
+        if (!esp_openthread_lock_acquire(pdMS_TO_TICKS(2000))) return OT_ERROR_FAILED;
+        if (esp_openthread_get_instance() != ot) ot = NULL;
+    }
+    otError err = ot ? publish_manual(ot, start_driver ? &expected : NULL) : OT_ERROR_INVALID_STATE;
+    esp_openthread_lock_release();
+    return err;
 }
 
 void infra_thread_changed(otChangedFlags flags, void *context)

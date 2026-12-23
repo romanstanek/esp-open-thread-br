@@ -55,6 +55,11 @@ static otError role_lost(bool *wait_for_role)
     if (cancel_on_drop) assert(cancel_restore(&state) && state == CANCEL_PENDING);
     return OT_ERROR_INVALID_STATE;
 }
+otError infra_start_manual(bool (*start)(void))
+{
+    assert(!locked && state == (start ? APPLYING : MANUAL));
+    return !start || start() ? OT_ERROR_NONE : OT_ERROR_FAILED;
+}
 otError infra_start_with(bool (*start)(void), otError (*restore)(otInstance *), bool *wait_for_role)
 {
     if (!restore) {
@@ -392,13 +397,15 @@ static void test_console_auto(void)
     no_buffers = 0;
 
     // A separate manual publication intentionally waits for a late cable.
-    state = MANUAL;
+    state = IDLE;
     active = started = carrier = false;
     polls = 0;
-    assert(!start_ethernet() && polls == 60 && active && started);
+    assert(start_manual_routing(&state) == OT_ERROR_NONE && state == MANUAL);
+    assert(polls == 60 && active && started);
     assert(start_auto_routing(&state) == OT_ERROR_INVALID_STATE && state == MANUAL && active);
     carrier = true;
-    assert(start_ethernet() && starts == before + 4 && stops == stopped + 2);
+    assert(start_manual_routing(&state) == OT_ERROR_NONE && state == MANUAL);
+    assert(starts == before + 4 && stops == stopped + 2);
 
     // A partial driver start gets one cleanup, no boot retries. Missing
     // STOP on a later attempt blocks another start even after a late event.
@@ -418,7 +425,21 @@ static void test_console_auto(void)
     assert(starts == before + 6 && stops == stopped + 4 && !delays);
     assert(history.finished_ms == finished && restore_phase == RESTORE_UNARMED);
     no_buffers = stop_after = 0;
-    stop_failed = false; // next case is a fresh boot
+    stop_failed = false;
+    state = IDLE;
+    fail_start = ESP_FAIL;
+    stop_after = 2;
+    stop_waits = 0;
+    assert(start_manual_routing(&state) == OT_ERROR_FAILED && state == IDLE);
+    assert(!active && !started && !glue_pending && stop_waits == 2);
+    fail_stop = true;
+    assert(start_manual_routing(&state) == OT_ERROR_FAILED && state == STOP_FAILED);
+    assert(start_manual_routing(&state) == OT_ERROR_INVALID_STATE && state == STOP_FAILED);
+    assert(starts == before + 8 && stops == stopped + 6 && !delays);
+    fail_start = ESP_OK;
+    stop_after = 0;
+    fail_stop = active = stop_failed = false; // next case is a fresh boot
+    puts("PASS  manual publish distinguishes late cable, failed driver and unconfirmed stop");
     puts("PASS  failed console auto start releases idle Ethernet without disturbing manual or automatic routing");
 }
 

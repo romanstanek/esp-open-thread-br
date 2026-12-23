@@ -434,17 +434,12 @@ static int lab_command(int argc, char **argv)
     } else if (argc == 2 && strcmp(argv[1], "stop") == 0 && mode == AUTO) {
         stop_ok = infra_stop();
     } else if (argc == 2 && strcmp(argv[1], "publish") == 0 && mode != AUTO) {
-        if (!esp_openthread_lock_acquire(pdMS_TO_TICKS(2000))) return 1;
-        otError result = infra_publish(esp_openthread_get_instance());
-        esp_openthread_lock_release();
+        otError result = start_manual_routing(&mode);
         if (result != OT_ERROR_NONE) {
-            printf("Publish failed (%s). Use an isolated " LAB_NAME " leader.\n",
+            printf("Publish failed (%s). Check Ethernet and isolated " LAB_NAME " leader.\n",
                    otThreadErrorToString(result));
             return 1;
         }
-        mode = MANUAL;
-        // Manual publication can also be used before the cable is plugged in.
-        if (!start_ethernet()) puts("Waiting for Ethernet. Retry lab publish if needed.");
     } else if (argc == 2 && strcmp(argv[1], "status") == 0) {
         restore_status();
         if (!esp_openthread_lock_acquire(pdMS_TO_TICKS(2000))) return 1;

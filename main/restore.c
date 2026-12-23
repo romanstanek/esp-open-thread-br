@@ -100,7 +100,7 @@ static bool wait_for_link(atomic_int *mode)
     return (!mode || atomic_load(mode) == STARTING) && esp_netif_is_netif_up(ethernet);
 }
 
-bool start_ethernet(void)
+static bool start_ethernet(void)
 {
     return ensure_driver() == DRIVER_READY && wait_for_link(NULL);
 }
@@ -110,6 +110,26 @@ static void abandon_start(atomic_int *mode)
 {
     atomic_store(mode, STOPPING);
     atomic_store(mode, stop_driver() ? IDLE : STOP_FAILED);
+}
+
+static bool start_manual_driver(void)
+{
+    return ensure_driver() == DRIVER_READY;
+}
+
+otError start_manual_routing(atomic_int *mode)
+{
+    int expected = IDLE;
+    bool fresh = atomic_compare_exchange_strong(mode, &expected, APPLYING);
+    if (!fresh && expected != MANUAL) return OT_ERROR_INVALID_STATE;
+    otError err = infra_start_manual(fresh ? start_manual_driver : NULL);
+    if (err != OT_ERROR_NONE) {
+        if (fresh) abandon_start(mode);
+        return err;
+    }
+    atomic_store(mode, MANUAL);
+    if (!wait_for_link(NULL)) puts("Waiting for Ethernet. Retry lab publish if needed.");
+    return OT_ERROR_NONE;
 }
 
 otError start_auto_routing(atomic_int *mode)
