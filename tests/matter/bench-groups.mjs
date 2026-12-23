@@ -38,18 +38,21 @@ export async function groupAddress(node, fabric) {
     return address;
 }
 
-async function inspect({ peer, light }, fabric, expectedEpoch) {
+async function inspect({ peer, light }, fabric, expectedEpoch, expectedAcl) {
     check(peer.peerAddress.fabricIndex === fabric.fabricIndex && peer.endpoints.for(light.number) === light);
     const { groupKeyManagement, accessControl, operationalCredentials } = peer.behaviors.supported;
     const { groups } = light.behaviors.supported;
     check(groupKeyManagement && accessControl && operationalCredentials && groups &&
         typeof light.state.onOff?.onOff === "boolean");
-    const { currentFabricIndex: index } = await peer.getStateOf(operationalCredentials, ["currentFabricIndex"]);
+    // Matter.js otherwise injects cached data versions into client reads.
+    const fresh = { fabricFilter: true, includeKnownVersions: true };
+    const readIndex = async () => (await peer.getStateOf(operationalCredentials, ["currentFabricIndex"], fresh)).currentFabricIndex;
+    const index = await readIndex();
     check(Number.isInteger(index) && index >= 1 && index <= 254);
     const keys = fn => peer.act(a => fn(a.get(groupKeyManagement)));
     const endpoint = fn => light.act(a => fn(a.get(groups)));
-    const readMap = () => peer.getStateOf(groupKeyManagement, ["groupKeyMap", "groupTable"], { fabricFilter: true });
-    const readAcl = async () => (await peer.getStateOf(accessControl, ["acl"], { fabricFilter: true })).acl;
+    const readMap = () => peer.getStateOf(groupKeyManagement, ["groupKeyMap", "groupTable"], fresh);
+    const readAcl = async () => (await peer.getStateOf(accessControl, ["acl"], fresh)).acl;
     const grant = { privilege: 3, authMode: 3, subjects: [BigInt(groupId)], fabricIndex: index,
         targets: [{ cluster: OnOff.Cluster.id, endpoint: light.number, deviceType: null }] };
 
@@ -69,33 +72,49 @@ async function inspect({ peer, light }, fabric, expectedEpoch) {
             entry.endpoints.length === 1 && entry.endpoints[0] === light.number);
     }
 
-    const current = await readMap();
-    const { groupKeySetIds } = await keys(k => k.keySetReadAllIndices());
+    async function checkEmptyMap() {
+        const { groupKeyMap, groupTable } = await readMap();
+        check(!groupKeyMap.length && !groupTable.length);
+    }
+
+    async function checkKeys(installed) {
+        const { groupKeySetIds: ids } = await keys(k => k.keySetReadAllIndices());
+        check(ids.includes(0) && (installed ? ids.length === 2 && ids.includes(groupKeySetId) : ids.length === 1));
+    }
+
     const acl = await readAcl();
     check(acl.length && acl.every(e => e.fabricIndex === index));
     if (expectedEpoch !== undefined) {
-        checkMembership(current);
-        check(groupKeySetIds.length === 2 && groupKeySetIds.includes(0) && groupKeySetIds.includes(groupKeySetId));
+        checkMembership(await readMap());
+        await checkKeys(true);
         check(isDeepEqual(acl.filter(e => e.authMode === 3), [grant]));
+        if (expectedAcl) check(isDeepEqual(acl, expectedAcl));
         await checkEpoch(expectedEpoch);
         return;
     }
-    check(!current.groupKeyMap.length && !current.groupTable.length);
-    check(groupKeySetIds.length === 1 && groupKeySetIds[0] === 0);
     check(acl.every(e => e.authMode !== 3));
+    await checkEmptyMap();
+    await checkKeys(false);
 
+    // These reads can detect drift, but writes are not conditional. This
+    // test needs exclusive access to the fabric throughout enrollment.
     return async groupKeySet => {
+        check(await readIndex() === index && isDeepEqual(acl, await readAcl()));
+        await checkEmptyMap();
+        await checkKeys(false);
         await keys(k => k.keySetWrite({ groupKeySet }));
         await checkEpoch(groupKeySet.epochStartTime0);
+        await checkKeys(true);
+        await checkEmptyMap();
         await peer.setStateOf(groupKeyManagement, { groupKeyMap: [mapping(index)] });
         const result = await endpoint(g => g.addGroup({ groupId, groupName: "bench" }));
         check(result.status === 0 && result.groupId === groupId);
         checkMembership(await readMap());
-        // Preserve all existing entries of this fabric and refuse concurrent changes.
         check(isDeepEqual(acl, await readAcl()));
         const updated = [...acl, grant];
         await peer.setStateOf(accessControl, { acl: updated });
         check(isDeepEqual(await readAcl(), updated));
+        return updated;
     };
 }
 
@@ -128,6 +147,11 @@ export async function enrollGroup(node, fabric, members) {
         groupKeySets: [{ ...groupKeySet, fabricIndex }], groupKeyMap: [mapping(fabricIndex)],
     });
     const address = await groupAddress(node, fabric);
-    for (const install of installers) await install(groupKeySet);
+    const expected = [];
+    for (const install of installers) expected.push(await install(groupKeySet));
+    // While the second device was being configured, the first may have
+    // lost its membership or ACL. Verify both before issuing a receipt.
+    for (const [i, member] of members.entries())
+        await inspect(member, fabric, groupKeySet.epochStartTime0, expected[i]);
     return address;
 }

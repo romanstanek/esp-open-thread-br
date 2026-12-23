@@ -76,11 +76,13 @@ def _mac(value):
     return data
 
 
-def verify(stream, controller, always_on, sleepy, *, require_return=False, macs=None, expect_path=None, observe=None):
+def verify(stream, controller, always_on, sleepy, *, require_return=False, macs=None, expect_path=None,
+           observe=None, observe_frame=None):
     """Return anonymous counts for three IPv6Address inputs, or raise ValueError.
 
     An optional observer receives each validated datagram in capture order.
-    Discard its observations if any later check fails.
+    A frame observer can also correlate multicast with unicast in capture
+    order, including timestamp ties. Discard observations on any failure.
     """
     for addr in (controller, always_on, sleepy):
         data = addr.packed
@@ -108,6 +110,8 @@ def verify(stream, controller, always_on, sleepy, *, require_return=False, macs=
     port = None
     for stamp, frame in _frames(stream):
         observed = _udp(frame, controller.packed, peers)
+        if observe_frame is not None:
+            observe_frame(stamp, frame, observed)
         if observed is None:
             continue
         peer, direction, client, data = observed

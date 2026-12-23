@@ -50,6 +50,26 @@ export function commandTrace(config, role) {
     };
 }
 
+export function groupTrace(config) {
+    const started_ms = Date.now();
+    const peers = Object.keys(ids).map(role => ({
+        role, address: normalized(config[role].address), inbound: datagrams(), outbound: datagrams(),
+    }));
+    function direction(key) {
+        return { add(data, ip) { peers.find(p => p.address === normalized(ip))[key].add(data); } };
+    }
+    let group_sha256;
+    return {
+        inbound: direction("inbound"), outbound: direction("outbound"),
+        group(data) { group_sha256 = createHash("sha256").update(data).digest("hex"); },
+        finish() {
+            requireState(group_sha256);
+            return { started_ms, completed_ms: Date.now(), port: config.port, group_sha256,
+                unicast: peers.map(p => ({ role: p.role, inbound: p.inbound.finish(), outbound: p.outbound.finish() })) };
+        },
+    };
+}
+
 // The SDK initializes mDNS even with scans disabled. Terminate that transport
 // locally. The bound socket permits peer unicast and, only after an
 // explicit grant, a single datagram to the fabric-derived group.
@@ -110,7 +130,7 @@ export class BenchNetwork extends Network {
             addMembership() {}, dropMembership() {},
             onData: listener => socket.onData((iface, ip, service, data) => {
                 if (!allowed(ip, service)) return;
-                trace?.inbound.add(data);
+                trace?.inbound.add(data, ip);
                 listener(iface, ip, service, data);
             }),
             async send(ip, service, data) {
@@ -120,11 +140,12 @@ export class BenchNetwork extends Network {
                         normalized(ip).slice(1, -1) === network.#group);
                     // Consume before yielding, including a send with uncertain outcome.
                     network.#attempted = true;
+                    trace?.group(data);
                     await socket.send(network.#group, service, data);
                     network.#sent++;
                     return;
                 }
-                trace?.outbound.add(data);
+                trace?.outbound.add(data, ip);
                 await socket.send(ip, service, data);
             },
         };
@@ -390,7 +411,7 @@ export async function operateGroup(node, config, action, identity, transport, ne
     const { fabric } = identity;
     const members = [], observers = [];
     const enrolling = action === "enroll-group", target = action === "group-on";
-    let group, sent = false;
+    let group, deadline;
     if (!enrolling) {
         group = await groupAddress(node, fabric);
         requireState(group === expectedAddress);
@@ -405,7 +426,9 @@ export async function operateGroup(node, config, action, identity, transport, ne
             const status = peer.events.network.subscriptionStatusChanged;
             const change = light.events.onOff.onOff$Changed;
             const monitor = active => { if (!active) member.interrupted = true; };
-            const record = value => member.changes.push({ sent, value, time: Date.now() });
+            const record = value => member.changes.push({
+                afterSend: network.groupSent === 1 && performance.now() <= deadline, value, time: Date.now(),
+            });
             status.on(monitor);
             change.on(record);
             observers.push(() => { status.off(monitor); change.off(record); });
@@ -432,10 +455,9 @@ export async function operateGroup(node, config, action, identity, transport, ne
             await checkMembers();
             requireState(members.every(m => !m.changes.length && m.light.state.onOff.onOff === m.before));
             invoked_ms = Date.now();
-            sent = true;
+            deadline = performance.now() + 30000;
             const response = await InvokeResult.responseOfSingleCommand(remote.interaction.invoke(Invoke({ commands: [command] })));
-            requireState(response === undefined);
-            const deadline = performance.now() + 30000;
+            requireState(response === undefined && performance.now() <= deadline);
             while (members.some(m => !m.changes.length)) {
                 requireState(performance.now() < deadline && members.every(m => !m.interrupted));
                 await sleep(100);
@@ -446,7 +468,7 @@ export async function operateGroup(node, config, action, identity, transport, ne
         const states = members.map(({ role, light, before, changes }) => {
             const on = light.state.onOff.onOff;
             requireState(enrolling ? !changes.length && before === on :
-                changes.length === 1 && changes[0].sent && changes[0].value === target && on === target);
+                changes.length === 1 && changes[0].afterSend && changes[0].value === target && on === target);
             return { role, before, on };
         });
         return { transport, role: "both", action, group, states, subscribed: true,

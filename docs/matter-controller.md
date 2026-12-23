@@ -162,7 +162,9 @@ Enrollment checks both peers for existing group records on this fabric
 before installing a fresh key set with ID 1, mapping group 0x1234 and
 adding the configured endpoint on each light. It preserves the existing
 access list and adds group Operate permission only for that endpoint's
-OnOff cluster. It checks the resulting records. The SDK stores controller
+OnOff cluster. The controller requests fresh records before writing,
+checks for intervening changes and reads back both peers at the end.
+These writes are unconditional. Keep exclusive access through shutdown. The SDK stores controller
 keys in the private workspace. The `group-started.json` marker prevents a
 second enrollment attempt. A successful shutdown also produces
 `group-ready.json`. If enrollment fails, inspect both devices and the
@@ -190,19 +192,69 @@ and checks that both subscriptions are still active. A timeout can
 follow successful actuation. Check both lights before deciding how to
 restore their states.
 
-Compare the output times, ordered as always-on then sleepy, with the
-independent capture. Verify one delivery per member, no change on a
-nonmember and no link-local multicast forwarding. Repeat after gateway
-replacement and explicit regrant on the same fabric. Restore the
-initial states and revoke temporary grants on both gateways. The
-controller does not remove membership or erase the saved fabric.
+Save each successful command's JSON privately. For each invocation,
+use one complete classic Ethernet pcap on the controller link, with
+the tap clock synchronized to the controller to millisecond precision.
+Include setup and shutdown. Use an isolated capture with no other Matter
+traffic from the controller. Run the following once for each capture.
 
-`prepare` exercises these operations on virtual lights. In `transit`
-the encrypted command also traverses the host-built lwIP forwarding
-code with a simulated listener. The disabled grant and immediate
-duplicate must both drop. The harness hands off at the Thread queue.
-It cannot demonstrate physical listener registration, radio delivery,
-sleep behavior or an actual change of primary.
+```sh
+python3 tools/matter_group_wire.py CAPTURE HOST ALWAYS_ON SLEEPY \
+    --macs HOST_MAC A_MAC B_MAC --command RESULT_JSON
+```
+
+The verifier matches one encrypted UDP payload on the expected group,
+VLAN, source port and hop limit. It checks the pinned SDK's public
+header flags, the sequence of unicast payloads in each direction for
+each light and an inbound datagram after multicast by the time each
+subscription changes. The controller requires each change after the
+socket send completes and within 30 seconds of invocation. The output
+lists gateway counts for unicast and elapsed milliseconds in always-on,
+sleepy order. An encrypted inbound packet could be an acknowledgment.
+The capture alone cannot identify a report or prove actuation.
+
+To compare On before removal of A with Off after B has taken over
+and the grants have been renewed, keep the same MAC labels throughout.
+
+```sh
+python3 tools/matter_group_wire.py ON_PCAP HOST ALWAYS_ON SLEEPY \
+    --macs HOST_MAC A_MAC B_MAC --command ON_JSON \
+    --after OFF_PCAP OFF_JSON --survivor b
+```
+
+Use `--survivor a` for the reverse trial. The windows must be ordered
+and disjoint. Opposite commands must use distinct payloads on the same
+fabric, group, binding, port and VLAN stack. The departed gateway must
+have carried some unicast traffic before removal. The survivor must
+carry all unicast traffic for both lights in both directions afterward.
+Ethernet multicast has no destination gateway MAC. Use independent
+primary status and forwarding counters to identify the forwarding router.
+
+Check the Thread capture and both devices independently. Verify one
+delivery per member, no change on a nonmember and no link-local multicast
+forwarding. Repeat after gateway replacement and explicit regrant on
+the same fabric. Restore the initial states and revoke temporary grants
+on both gateways. The controller does not remove membership or erase
+the saved fabric.
+
+### Replay with virtual lights
+
+`prepare` matches IPC traffic against synthetic Ethernet captures and
+tests damaged and incomplete evidence. In `transit` the encrypted
+command also traverses host-built lwIP with a simulated listener.
+The disabled grant and immediate duplicate must both drop.
+
+With ESP-IDF active, run `tools/test-return-path.sh` both with and
+without `--radio-only` to prepare both Nexus builds. After `prepare`,
+run `tools/matter-bench.sh group-nexus`. The simulator injects the
+accepted On payload before primary loss and Off after takeover. It
+requires both UDP receipts and a new sleepy-child poll. Separate
+synthetic probes cover awake-only, primary loss and sleepy-only
+delivery. Nexus rebuilds the UDP packets with its own hop limit.
+Only the encrypted command bytes cross both harnesses. Subscription
+reports stay on IPC. The harness holds Off until takeover, so this
+trial cannot measure real outage latency or prove delivery during an
+outage. Physical listener registration and radio delivery remain open.
 
 ## Match commands to the wired path
 

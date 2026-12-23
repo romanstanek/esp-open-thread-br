@@ -53,17 +53,19 @@ await main(() => ({ fake0: [{ family: "IPv6", address: "fd5a:33b4:1701:1::2" }] 
     }
     const sim = new NetworkSimulator();
     const net = new MockNetwork(sim, "00:11:22:33:44:01", [cfg.controller]);
-    if (expiry) {
+    const groupCommand = ["group-on", "group-off"].includes(process.argv[4]);
+    if (expiry || groupCommand) {
         const create = net.createUdpSocket.bind(net);
         net.createUdpSocket = async options => {
             const socket = await create(options);
-            order.observe(socket);
+            if (expiry) order.observe(socket);
             if (socket.port === cfg.port) {
                 const onData = socket.onData.bind(socket);
                 socket.onData = listener => {
                     const subscription = onData(listener);
                     listening = true;
-                    ready();
+                    if (groupCommand) process.send("group-listening");
+                    else ready();
                     return subscription;
                 };
             }

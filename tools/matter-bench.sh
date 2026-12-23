@@ -12,27 +12,52 @@ case "${1-}" in
         [[ $# == 1 ]] || exit 2
         mkdir -p build-matter-bench
         rm -f build-matter-bench/.ready
-        cp tests/matter/{package.json,package-lock.json,bench*.mjs} build-matter-bench/
+        cp tests/matter/{package.json,package-lock.json,bench*.mjs,nexus.mjs} build-matter-bench/
         cd build-matter-bench
         npm ci --ignore-scripts --no-fund --no-audit --prefer-offline
-        node --test bench-config.test.mjs bench-network.test.mjs
+        node --test bench-config.test.mjs bench-network.test.mjs bench-groups.test.mjs
         node bench-test.mjs
         node bench-test.mjs --lit
         node bench-test.mjs --commands
         node bench-test.mjs --groups
         touch .ready
         ;;
-    transit|lost-close|always_on|sleepy|both)
+    group-nexus|transit|lost-close|always_on|sleepy|both)
         [[ -f build-matter-bench/.ready ]] || {
             echo 'Run tools/matter-bench.sh prepare first.' >&2
             exit 2
         }
-        for path in tests/matter/{package.json,package-lock.json,bench*.mjs}; do
+        for path in tests/matter/{package.json,package-lock.json,bench*.mjs,nexus.mjs}; do
             cmp "$path" "build-matter-bench/${path##*/}" >/dev/null || {
                 echo 'Controller changed. Run tools/matter-bench.sh prepare first.' >&2
                 exit 2
             }
         done
+        if [[ $1 == group-nexus ]]; then
+            [[ $# == 1 ]] || exit 2
+            bash tests/matter_group.sh
+            for build in build-ot-radio build-ot-return; do
+                cmake --build "$build" --target openbr-mlr
+                radio=OFF
+                config="$IDF_PATH/components/openthread/openthread/tests/nexus/openthread-core-nexus-config.h"
+                if [[ $build == build-ot-radio ]]; then
+                    radio=ON
+                    config="$PWD/$build/nexus-radio.h"
+                fi
+                cache="$build/CMakeCache.txt"
+                if ! grep -Eq "^OPENBR_RADIO_ONLY:[^=]+=$radio$" "$cache" ||
+                   ! grep -Fxq "OT_PROJECT_CONFIG:STRING=$config" "$cache"; then
+                    echo "Unexpected Nexus settings for $build. Reconfigure with tools/test-return-path.sh." >&2
+                    exit 2
+                fi
+                for seed in 1 3 56; do
+                    echo "Testing group control with $build seed $seed"
+                    OT_NEXUS_SEED="$seed" OPENBR_MLR="$PWD/$build/openbr-mlr" \
+                        node build-matter-bench/bench-test.mjs --group-nexus
+                done
+            done
+            exit 0
+        fi
         if [[ $1 == transit ]]; then
             [[ $# == 1 ]] || exit 2
             bash tests/matter_transit.sh
@@ -51,7 +76,7 @@ case "${1-}" in
         exec node build-matter-bench/bench-cli.mjs private/matter-controller "$@"
         ;;
     *)
-        echo 'Usage: tools/matter-bench.sh prepare | transit | lost-close | {always_on|sleepy} {pair|status|on|off|watch} | both {watch|enroll-group|group-on|group-off}' >&2
+        echo 'Usage: tools/matter-bench.sh prepare | group-nexus | transit | lost-close | {always_on|sleepy} {pair|status|on|off|watch} | both {watch|enroll-group|group-on|group-off}' >&2
         exit 2
         ;;
 esac

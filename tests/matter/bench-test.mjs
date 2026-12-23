@@ -24,7 +24,8 @@ Logger.level = LogLevel.ERROR;
 
 const immediate = process.argv[2] === "--recover-close";
 const lostClose = immediate || process.argv[2] === "--lost-close";
-const groupTransit = process.argv[2] === "--group-transit";
+const groupNexus = process.argv[2] === "--group-nexus";
+const groupTransit = groupNexus || process.argv[2] === "--group-transit";
 const groups = groupTransit || process.argv[2] === "--groups";
 const commands = process.argv[2] === "--commands";
 const watchdog = setTimeout(() => process.exit(2), lostClose ? 210000 : commands || groups ? 120000 : 60000);
@@ -41,10 +42,10 @@ const env = Environment.default;
 const devices = {}, lights = {};
 writeFileSync(join(dir, "network.json"), JSON.stringify(cfg));
 let child;
-let groupAddress, groupFrames = 0;
+let groupAddress, groupRadio, groupFrames = 0, waitingForSocket = false;
 const events = [];
 function observe(packet) {
-    if (commands) events.push([Date.now(), packet.sourceAddress, packet.sourcePort, packet.destAddress,
+    if (commands || groups) events.push([Date.now(), packet.sourceAddress, packet.sourcePort, packet.destAddress,
         packet.destPort, Buffer.from(packet.payload).toString("hex")]);
 }
 const drops = new Map();
@@ -60,6 +61,9 @@ function shouldDrop(packet) {
 }
 sim.router.add(packet => {
     if (packet.destAddress !== cfg.controller) return;
+    // A new IPC process can exist before it binds UDP. The simulator must
+    // drop retries from earlier sessions during that gap, just as UDP does.
+    if (waitingForSocket) return;
     if (!child?.connected) {
         if (missedClose && packet.sourceAddress === cfg.sleepy.address) offlineReports++;
         return;
@@ -78,10 +82,17 @@ async function command(role, action, expectFailure = false, pin) {
     if (lose) args.push("--lose-close");
     else if (expiry && action === "on") args.push("--lit-expiry");
     else if (lit && role !== "always_on" && action !== "pair") args.push("--check-in");
+    waitingForSocket = groups && ["group-on", "group-off"].includes(action);
     child = fork(new URL("./bench-ipc.mjs", import.meta.url), args,
         { silent: true, serialization: "advanced" });
     const done = once(child, "close");
+    let delivery, deliveryError;
     child.on("message", packet => {
+        if (packet === "group-listening") {
+            assert.ok(waitingForSocket);
+            waitingForSocket = false;
+            return;
+        }
         if (expiry && typeof packet === "string") return transit.signal(packet);
         observe(packet);
         assert.equal(packet.sourceAddress, cfg.controller);
@@ -106,8 +117,25 @@ async function command(role, action, expectFailure = false, pin) {
                 const lines = execFileSync(fileURLToPath(new URL("../build-host/matter-group", import.meta.url)),
                     [groupAddress, "--hops-8"], { encoding: "utf8", timeout: 5000,
                         input: "OFF\n0 " + frame + "\nON\n3000 " + frame + "\n3001 " + frame + "\n" });
-                assert.equal(lines, "OFF\nDROP\nON\nPASS " + frame + "\nDROP\n");
+                assert.ok(lines === "OFF\nDROP\nON\nPASS " + frame + "\nDROP\n", "unexpected lwIP group result");
                 packet.payload = Uint8Array.from(Buffer.from(lines.split("\n")[3].split(" ")[5], "hex"));
+            }
+            if (groupNexus) {
+                // Only steps 1 and 3 carry Matter commands. Nexus checks the
+                // two independent UDP receipts and a new sleepy-child poll.
+                assert.deepEqual(roles, ["always_on", "sleepy"]);
+                assert.notEqual(members[0], members[1]);
+                delivery = groupRadio.transmit(3, Buffer.from(packet.payload).toString("hex")).then(receipts => {
+                    assert.ok(members.every(net => net.shouldReceive(groupAddress)));
+                    for (const [i, net] of members.entries()) {
+                        const payload = Uint8Array.from(Buffer.from(receipts[i], "hex"));
+                        net.router({ ...packet, payload });
+                    }
+                }).catch(error => {
+                    deliveryError = error;
+                    child.kill();
+                });
+                return;
             }
             for (const net of members) net.router(packet);
             return;
@@ -139,6 +167,8 @@ async function command(role, action, expectFailure = false, pin) {
     const input = action === "pair" ? String(pin ?? devices[role].state.commissioning.passcode) : "";
     child.stdin.end(input);
     const [exit] = await done;
+    await delivery;
+    if (deliveryError) throw deliveryError;
     if (input) assert.ok(!errors.includes(input) && !JSON.stringify(output).includes(input));
     if (expectFailure) {
         assert.equal(exit, 1);
@@ -284,6 +314,7 @@ async function litRestart(dev) {
 }
 
 async function groupRestart() {
+    const evidence = [];
     const roles = Object.keys(devices);
     let fabric;
     for (const role of roles) {
@@ -317,7 +348,18 @@ async function groupRestart() {
         groupFrames = 0;
         for (const values of changes) values.length = 0;
         for (const role of roles) assert.equal(lights[role].state.onOff.onOff, before);
+        events.length = 0;
         const result = await command("both", action);
+        if (action !== "enroll-group") {
+            const fixture = name => fileURLToPath(new URL("../tests/" + name, import.meta.url));
+            const verified = execFileSync("python3", [fixture("bench_group_wire.py")],
+                { input: JSON.stringify({ row: result, events }), encoding: "utf8" });
+            evidence.push({ row: result, result: JSON.parse(verified) });
+            if (action === "group-off") {
+                execFileSync("python3", [fixture("bench_group_pair.py")],
+                    { input: JSON.stringify(evidence), stdio: ["pipe", "inherit", "inherit"] });
+            }
+        }
         assert.equal(result.role, "both");
         assert.equal(result.action, action);
         assert.equal(result.fabric, fabric);
@@ -347,6 +389,21 @@ async function groupRestart() {
             await refuse("group-on");
             writeFileSync(path, JSON.stringify(receipt));
         } else await refuse(action); // Already at target, no second multicast.
+        if (groupNexus) {
+            // Independent synthetic UDP controls for the fixed five-step
+            // simulator. These bytes never enter either Matter device.
+            if (action === "enroll-group") {
+                const { nexus } = await import("./nexus.mjs");
+                groupRadio = await nexus(groupAddress);
+                await groupRadio.transmit(1, Buffer.from("awake-only").toString("hex"));
+            } else if (action === "group-on") {
+                await groupRadio.transmit(0, Buffer.from("primary-lost").toString("hex"));
+            } else {
+                await groupRadio.transmit(2, Buffer.from("sleepy-only").toString("hex"));
+                await groupRadio.close();
+                groupRadio = undefined;
+            }
+        }
     }
     // Remove the remote membership locally, leaving the controller receipt
     // and the other endpoint intact. A stale receipt cannot authorize a send.
@@ -363,6 +420,7 @@ async function groupRestart() {
     console.log("PASS fresh-process group enrollment, duplicate rejection and multicast On/Off on both lights");
     console.log("PASS missing or changed receipt, already-at-target and removed member blocked before multicast");
     if (groupTransit) console.log("PASS encrypted group commands through lwIP, disabled grant and duplicate rejected");
+    if (groupNexus) console.log("PASS both Nexus peers received encrypted On before primary loss and Off after takeover");
 }
 
 async function run() {
@@ -495,6 +553,7 @@ try {
     await run();
 } finally {
     if (child?.connected) child.kill();
+    if (groupRadio) await groupRadio.close().catch(() => {}); // Preserve the initiating failure.
     for (const dev of Object.values(devices)) await dev.close();
     await env.runtime.close();
     await transit?.close();

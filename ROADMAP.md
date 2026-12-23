@@ -908,6 +908,29 @@ checks. These tests used no physical group transmissions. Real
 enrollment, listener registration, delivery to a sleepy child and
 nonmember isolation still need independent bench evidence.
 
+The [wired group checker](docs/matter-controller.md#two-light-group-control)
+matched both encrypted commands and their unicast exchanges against
+synthetic Ethernet captures. It rejected missing or altered packets,
+extra multicast, a mismatched VLAN and traffic on a removed gateway.
+Synthetic path assignments exercised both possible survivors. Fresh
+reads before writes and final verification of both devices detected
+changes to membership, key metadata and permissions during enrollment.
+The device writes still require an exclusive test fabric.
+
+The direct controller also passed Nexus seeds 1, 3 and 56 with TREL
+disabled and enabled. Both simulated listeners received the encrypted
+On payload before loss and Off after takeover. Each delivery to the
+sleepy peer required a new poll. Simulated takeover took 186.5–296.5 s.
+The harness held Off until takeover and rebuilt UDP around the accepted
+lwIP payload. The subscription reports used IPC. This tests payload
+delivery after recovery and cannot establish a physical interruption
+time or delivery of commands issued during the outage.
+
+Separately, 100 synthetic multicast trials per configuration passed.
+One radio-only trial required a new grant at takeover. Another 63
+radio-only trials and 62 TREL-enabled trials needed a new grant after
+the original router reattached. These used fixed test bytes.
+
 In a separate virtual long-idle trial, shutting down the controller
 initially left a subscription on the light. It suppressed Check-In on
 the next wake. The controller now waits for registration, requests
