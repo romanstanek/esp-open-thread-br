@@ -88,11 +88,17 @@ static err_t capture(struct netif *n, struct pbuf *p, const ip6_addr_t *dst)
     return ERR_OK;
 }
 
-static bool member(void)
+static ip6_addr_t backbone_group(void)
 {
     ip6_addr_t g = {0};
     memcpy(g.addr, group.mFields.m8, 16);
     ip6_addr_assign_zone(&g, IP6_MULTICAST, &lan);
+    return g;
+}
+
+static bool member(void)
+{
+    ip6_addr_t g = backbone_group();
     return mld6_lookfor_group(&lan, &g) != NULL;
 }
 
@@ -143,6 +149,30 @@ static void check_rx(const uint8_t *dest)
     assert(!memcmp(received.mPeerAddr.mFields.m8, peer, 16));
     assert(!memcmp(received.mSockAddr.mFields.m8, dest, 16));
     drain();
+}
+
+static void test_membership_loss(void)
+{
+    ip6_addr_t g = backbone_group();
+    const unsigned sent = tx, delivered = rx;
+    for (unsigned transmit = 0; transmit < 2; ++transmit) {
+        start();
+        inject(local, 1); // queued while the membership is still valid
+        if (transmit) assert(send_group() == OT_ERROR_NONE);
+        assert(mld6_leavegroup_netif(&lan, &g) == ERR_OK && !member());
+        if (transmit) drain();
+        else inject(local, 1); // unicast still reaches the bound PCB
+        assert(!lab_btmf_standby());
+
+        // A different user joins before the OT worker schedules cleanup.
+        assert(mld6_joingroup_netif(&lan, &g) == ERR_OK);
+        lab_btmf_poll(ot, true);
+        drain();
+        assert(member() && tx == sent && rx == delivered);
+        assert(mld6_leavegroup_netif(&lan, &g) == ERR_OK);
+        closed();
+    }
+    puts("PASS  Backbone TMF preserves a replacement MLD join after observed membership loss");
 }
 
 int main(void)
@@ -366,6 +396,7 @@ int main(void)
     drain();
     closed();
     puts("PASS  Backbone TMF closes on silent carrier loss and retries blocked cleanup");
+    test_membership_loss();
 
     // Renumbering does not necessarily change the link, generation, or
     // Thread mesh-local prefix. Check both sides of asynchronous preflight.

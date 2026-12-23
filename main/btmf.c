@@ -127,9 +127,9 @@ static bool registered(void)
            netif_get_index(binding.lan) == binding.index;
 }
 
-static bool ready(void)
+static bool link_ready(void)
 {
-    return registered() && netif_is_up(binding.lan) && netif_is_link_up(binding.lan) &&
+    return netif_is_up(binding.lan) && netif_is_link_up(binding.lan) &&
            ip6_addr_ispreferred(netif_ip6_addr_state(binding.lan, 0)) &&
            ip6_addr_islinklocal(netif_ip6_addr(binding.lan, 0));
 }
@@ -137,9 +137,13 @@ static bool ready(void)
 static bool usable(unsigned session)
 {
     if (!current(session) || active != session || !pcb) return false;
-    if (ready() && ip6_addr_cmp_zoneless(&local, netif_ip6_addr(binding.lan, 0)) &&
-        pcb->netif_idx == binding.index && pcb->local_port == PORT && joined &&
-        mld6_lookfor_group(binding.lan, &group)) return true;
+    // RX or TX can observe loss before cleanup runs. A later join on the
+    // same interface belongs to another user and must survive cleanup.
+    if (joined && registered()) {
+        if (!mld6_lookfor_group(binding.lan, &group)) joined = false;
+        if (joined && link_ready() && ip6_addr_cmp_zoneless(&local, netif_ip6_addr(binding.lan, 0)) &&
+            pcb->netif_idx == binding.index && pcb->local_port == PORT) return true;
+    }
     atomic_store(&failed, session);
     return false;
 }
@@ -196,7 +200,7 @@ static void reconcile(void *ctx)
     unsigned session = atomic_load(&wanted);
     if (active && !usable(active)) cleanup();
     if (!active && current(session)) {
-        if (!ready()) goto fail;
+        if (!registered() || !link_ready()) goto fail;
         local = *netif_ip6_addr(binding.lan, 0);
         memset(&group, 0, sizeof(group));
         memcpy(group.addr, binding.group, 16);
