@@ -77,6 +77,9 @@ def verify_status(path, flags, digest):
     with path.open(errors="replace") as log:
         for number, line in enumerate(log, 1):
             line = line.strip()
+            for marker in ("app_elf_sha256=", "host="):
+                if marker in line and (not line.startswith(marker) or line.count(marker) != 1):
+                    raise SystemExit(f"Ambiguous status record at line {number}")
             if line.startswith("app_elf_sha256="):
                 if pending or line != f"app_elf_sha256={digest}":
                     raise SystemExit(f"Unexpected or unpaired ELF digest at status line {number}")
@@ -418,6 +421,7 @@ def verify(build, status_log=None):
     for path in files:
         data = (build / path).read_bytes()
         print(hashlib.sha256(data).hexdigest(), len(data), path)
+    return elf_digest
 
 
 def verify_settings(layout, flags, boot, names):

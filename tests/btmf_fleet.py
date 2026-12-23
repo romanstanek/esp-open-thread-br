@@ -1,0 +1,130 @@
+"""Offline checks for the four distinct Backbone TMF build profiles."""
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+import btmf_fleet
+
+
+BUILDS = {"s3": "build-btmf-s3", "waveshare": "build-btmf-waveshare",
+          "mp10": "build-btmf-mp10", "p4": "build-p4-btmf"}
+FLAGS = """LAB_BBR:BOOL=ON
+LAB_BOARD:STRING={board}
+LAB_BTMF:BOOL=ON
+LAB_FAST_NUD:BOOL=OFF
+LAB_OTA:BOOL=OFF
+LAB_SRP:BOOL=ON
+LAB_SRP_MDNS:BOOL=ON
+LAB_USB_RECOVERY:BOOL=OFF
+"""
+
+
+class Fleet(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.builds = {board: self.root / name for board, name in BUILDS.items()}
+        self.digests = {board: f"{i:064x}" for i, board in enumerate(BUILDS, 1)}
+        for board, build in self.builds.items():
+            build.mkdir()
+            self.cache(board, FLAGS.format(board=board))
+
+    def cache(self, board, flags):
+        (self.builds[board] / "CMakeCache.txt").write_text(
+            "// Profile settings\nCMAKE_BUILD_TYPE:STRING=Release\n" + flags, encoding="ascii")
+
+    def verify(self, status_dir=None):
+        by_path = {build: board for board, build in self.builds.items()}
+        seen = []
+
+        def artifact(build, status_log):
+            board = by_path[build]
+            seen.append(board)
+            self.assertEqual(status_log, None if status_dir is None else status_dir / f"{board}.log")
+            return self.digests[board]
+
+        with patch.object(btmf_fleet, "verify", side_effect=artifact):
+            result = (btmf_fleet.verify_fleet(self.root) if status_dir is None
+                      else btmf_fleet.verify_fleet(self.root, status_dir))
+        self.assertCountEqual(seen, BUILDS.keys())
+        return result
+
+    def test_each_artifact_once_with_matching_optional_log(self):
+        self.assertEqual(self.verify(), self.digests)
+        logs = self.root / "status"
+        logs.mkdir()
+        for board in BUILDS:
+            (logs / f"{board}.log").touch()
+        self.assertEqual(self.verify(logs), self.digests)
+
+    def test_each_setting_is_required_unique_and_correct(self):
+        for board in BUILDS:
+            original = FLAGS.format(board=board)
+            for line in original.splitlines(keepends=True):
+                key, value = line.strip().split("=")
+                wrong = {"ON": "OFF", "OFF": "ON"}.get(value, "waveshare" if board == "s3" else "s3")
+                for mutation, replacement in (("missing", ""), ("duplicate", line * 2),
+                                              ("mismatch", f"{key}={wrong}\n")):
+                    with self.subTest(board=board, key=key, mutation=mutation):
+                        self.cache(board, original.replace(line, replacement))
+                        with self.assertRaises(ValueError):
+                            self.verify()
+            self.cache(board, original)
+
+    def test_attachment(self):
+        for i, (board, build) in enumerate(self.builds.items(), 1):
+            if board == "p4":
+                host = "esp32p4 usb_cdc=303a:831a baud=460800"
+                options = dict(IDF_TARGET='"esp32p4"', P4_ZBT2_USB_VID="0x303a",
+                               P4_ZBT2_USB_PID="0x831a", P4_ZBT2_BAUDRATE=460800)
+            else:
+                rx, tx = (18, 17) if board == "mp10" else (17, 18)
+                host = f"esp32s3 uart=1 rx={rx} tx={tx} baud=460800"
+                options = dict(IDF_TARGET='"esp32s3"', LAB_RCP_UART=1, LAB_RCP_RX=rx,
+                               LAB_RCP_TX=tx, LAB_RCP_BAUD=460800)
+            (build / "config").mkdir()
+            (build / "config/sdkconfig.h").write_text("".join(
+                f"#define CONFIG_{k} {v}\n" for k, v in options.items()))
+            role = "leader" if i == 1 else "router"
+            data = (f"app_elf_sha256={self.digests[board]}\nhost={host} role={role} channel=20 rcp=test\n"
+                    f"thread_router rloc16={i*1024:04x} partition=12\nNext boot: idle\n")
+            if board == "p4":
+                data += ("usb ready=1 fault=0 halted=0 disconnects=0 errors=0 overflows=0 "
+                         "tx_failures=0 attempts=0 reopens=0 restore_requests=0\n")
+            (self.root / f"{board}.log").write_text(data)
+
+        def check():
+            btmf_fleet.check_attachment(self.root, self.root, self.digests)
+
+        check()
+        for board, old, new in [
+                ("s3", "role=leader", "role=router"), ("mp10", "rx=18 tx=17", "rx=17 tx=18"),
+                ("mp10", "channel=20", "channel=21"), ("waveshare", "partition=12", "partition=13"),
+                ("p4", "1000 partition", "0400 partition"), ("p4", "role=router", "role=leader"),
+                ("p4", "rcp=test", "rcp=unknown"), ("p4", "role=router", "role=child"),
+                ("p4", "ready=1", "ready=0"), ("p4", "fault=0", "fault=1"),
+                ("p4", "halted=0", "halted=1"), ("p4", "usb ready", "missing")]:
+            path = self.root / f"{board}.log"
+            original = path.read_text()
+            path.write_text(original.replace(old, new))
+            with self.subTest(board=board, field=old), self.assertRaises(ValueError):
+                check()
+            path.write_text(original)
+
+    def test_unexpected_experiment(self):
+        self.cache("mp10", FLAGS.format(board="mp10") + "LAB_EXTRA:BOOL=ON\n")
+        with self.assertRaises(ValueError):
+            self.verify()
+
+    def test_duplicate_elf_across_boards(self):
+        self.digests["p4"] = self.digests["s3"]
+        with self.assertRaises(ValueError):
+            self.verify()
+
+
+if __name__ == "__main__":
+    unittest.main()

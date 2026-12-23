@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 import re
 
-from verify import parse_uart_status
+from verify import parse_uart_status, parse_usb_status
 from qualify import BOARDS, PROFILES, ROOT, check_build_log, command_logs, sha256_hex
 
 MISSING_RADIO = {"unknown", "none", "n/a", "n.a.", "na", "null", "nil",
@@ -57,7 +57,8 @@ def capture(path, flags, elf):
         elif "host=" in line:
             if stage != 1:
                 raise ValueError("unexpected host record")
-            role, channel, radio = parse_uart_status(line, flags)
+            parse = parse_usb_status if flags["IDF_TARGET"] == '"esp32p4"' else parse_uart_status
+            role, channel, radio = parse(line, flags)
             if (role not in ("router", "leader") or not 11 <= channel <= 26 or
                     not line.partition(" rcp=")[0].endswith(f" channel={channel}")):
                 raise ValueError("expected attached router or leader on a Thread channel")

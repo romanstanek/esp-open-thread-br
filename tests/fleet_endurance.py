@@ -39,8 +39,26 @@ with tempfile.TemporaryDirectory() as tmp:
         logs[board].write_text(identity + "PRIVATE\n" + "".join(record(board, i) for i in range(193)) + identity)
 
     result = run(0)
+    assert result["build_profile"] == "baseline"
     assert not result["diagnostic_only"] and not result["boards_with_issues"]
     assert all(row["bidirectional_intervals"] == 192 for row in result["boards"].values())
+    run(2, "--btmf")  # Missing BTMF artifacts cannot fall back to baseline.
+    baseline = {board: path.read_text() for board, path in logs.items()}
+    for board, path in logs.items():
+        folder = "build-p4-btmf" if board == "p4" else "build-btmf-" + board
+        elf = root / folder / "open_br_ping.elf"
+        elf.parent.mkdir()
+        elf.write_bytes(("btmf-" + board).encode())
+        old = hashlib.sha256(elfs[board].read_bytes()).hexdigest()
+        new = hashlib.sha256(elf.read_bytes()).hexdigest()
+        path.write_text(baseline[board].replace(old, new))
+    run(2)
+    assert run(0, "--btmf")["build_profile"] == "btmf"
+    run(2, "--bt")
+    logs["p4"].write_text(baseline["p4"])
+    run(2, "--btmf")  # Mixed profiles.
+    for board, path in logs.items():
+        path.write_text(baseline[board])
     assert run(1, "--min-span-s", "604800")["boards_with_issues"] == list(TASKS)
     for flags in (("--min-span-s", "10"), ("--max-gap-s", "901"), ("--allow-idle",)):
         assert run(1, *flags)["diagnostic_only"]

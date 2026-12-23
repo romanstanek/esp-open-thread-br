@@ -280,6 +280,9 @@ class VerifyBoardTests(unittest.TestCase):
             self.assertIn("2 lab status record(s)", result.stdout)
             self.assertNotIn("private", result.stdout + result.stderr)
             for extra in [identity, host, identity + host.replace("17", "10"),
+                          "open-br> " + identity + "open-br> " + host,
+                          identity + host.strip() + " " + host,
+                          identity + host.strip() + " " + identity,
                           identity + host.replace("esp32s3", "esp32c3"),
                           identity.replace(digest, "0" * 64) + host]:
                 log.write_text(identity + host + extra)
@@ -371,6 +374,7 @@ class VerifyBoardTests(unittest.TestCase):
             self.assertEqual(verify_mod.verify_status(log, flags, digest), 1)
             for old, new in [(digest, "c" * 64), ("esp32p4", "esp32s3"), ("303a", "303b"),
                              ("831a", "831b"), ("460800", "115200"),
+                             ("lab radio", "lab radio host=other"),
                              ("usb_cdc=303a:831a", "uart=1 rx=17 tx=18")]:
                 log.write_text(record.replace(old, new))
                 with self.assertRaises(SystemExit):

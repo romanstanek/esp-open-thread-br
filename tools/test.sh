@@ -88,6 +88,7 @@ python3 tests/expiry_replay.py
 python3 tests/ota_layout.py
 python3 tests/ota_preflight.py build-host/test-trial
 python3 tests/verify_board.py
+python3 tests/btmf_fleet.py
 python3 tests/mp10_adapter.py
 python3 tests/pair_preflight.py
 python3 tests/p4_transport.py

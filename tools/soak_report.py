@@ -153,14 +153,14 @@ def forwarding(traces, interval):
             for board, rows in changes.items()}
 
 
-def report(directory, root, mode, *, progress=False):
+def report(directory, root, mode, *, progress=False, btmf=False):
     span, interval = MODES[mode]
     with (directory / "timeline.jsonl").open() as stream:
         start, end, samples, rounds = timeline(stream, mode, progress=progress)
     logs = {board: directory / (board + ".log") for board in PROFILES}
     minimum = max(1, int(samples[-1] - samples[0]) - 10) if progress else span
     mac = {}
-    health = fleet(logs, root, minimum, interval + 30, mac_intervals=mac)
+    health = fleet(logs, root, minimum, interval + 30, mac_intervals=mac, btmf=btmf)
     traces = {}
     for board, path in logs.items():
         with path.open() as stream:
@@ -185,7 +185,8 @@ def report(directory, root, mode, *, progress=False):
             before, after = traces[board][1][i:i+2]
             event["interval_forwarding"][board] = dict(requests=after[0] - before[0],
                                                         replies=after[1] - before[1])
-    return dict(mode=mode, start=start.isoformat(), end=end.isoformat(), samples=len(samples),
+    return dict(mode=mode, build_profile=health["build_profile"], start=start.isoformat(), end=end.isoformat(),
+                samples=len(samples),
                 forwarding=totals, observed_span_s=samples[-1] - samples[0], probes=probes,
                 mac_intervals_observed={board: sum(row is not None for row in rows)
                                         for board, rows in mac.items()},
@@ -194,15 +195,16 @@ def report(directory, root, mode, *, progress=False):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("mode", choices=MODES)
     parser.add_argument("directory", type=Path)
     parser.add_argument("--build-root", type=Path, default=Path(__file__).resolve().parents[1])
+    parser.add_argument("--btmf", action="store_true", help="use the isolated BTMF firmware ELFs for all boards")
     parser.add_argument("--progress", action="store_true",
                         help="diagnostic only, through the most recent completed health sample")
     args = parser.parse_args()
     try:
-        result = report(args.directory, args.build_root, args.mode, progress=args.progress)
+        result = report(args.directory, args.build_root, args.mode, progress=args.progress, btmf=args.btmf)
     except OSError:
         parser.error("unreadable run evidence")
     except (UnicodeError, OverflowError):

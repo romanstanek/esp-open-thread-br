@@ -750,6 +750,12 @@ deployment.
 
 ## 6. Expand hardware coverage
 
+The [Backbone TMF preflight](README.md#four-board-backbone-tmf-preflight)
+passed offline for all four host builds on December 22. The S3, Waveshare
+S3 and MP10 used 52% of the factory application slot and P4 used 61%.
+The attachment check used synthetic status records with the four real
+ELF hashes. These images have not been installed on the endurance bench.
+
 The [qualification runner](tools/qualify.py) records SDK revisions and
 hashes for factory, dual-slot, SRP and mDNS images. The profile field
 distinguishes the three builds that share a factory layout. Recheck the

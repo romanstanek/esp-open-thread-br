@@ -325,6 +325,13 @@ directories. Use `--build-root` to select an archived directory tree.
 Record a common start and end time outside these logs. Board uptimes
 alone cannot prove the four recording periods overlap.
 
+For isolated Backbone TMF captures add `--btmf` to either
+`fleet_endurance.py` or `soak_report.py`. This selects `build-btmf-s3`,
+`build-btmf-waveshare`, `build-btmf-mp10` and `build-p4-btmf` together.
+The report records `build_profile` as `baseline` or `btmf`. Verify the
+[builds and attachment](../README.md#four-board-backbone-tmf-preflight)
+separately. Profile selection changes only the trusted ELF paths.
+
 After warmup, sample every five minutes. Keep both IP directions active
 on **each** device, including any standby router. Retain time-stamped
 end-to-end probe results separately. For a 30-second sampling allowance

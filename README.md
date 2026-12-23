@@ -901,6 +901,24 @@ Thread. A secondary can take over with a [five-minute standby reservation](docs/
 for its next promotion. Without one, issue a fresh grant. Leave both features
 off during baseline unicast failover and endurance measurements.
 
+### Four-board Backbone TMF preflight
+
+Build each UART profile with `tools/build.sh --btmf BOARD` for `s3`,
+`waveshare` and `mp10`, then run `tools/build-p4-usb.sh --btmf`. In the
+same SDK shell, run `python3 tools/btmf_fleet.py`. This checks the exact
+board and feature switches, runs artifact verification and requires
+four distinct ELF identities. It does not flash or contact a device.
+
+Once the candidates are installed and attached, save one raw
+`lab status` followed by `lab boot` from each board in a short, stable
+window. Include one `lab usb` on P4. Save these privately as `s3.log`,
+`waveshare.log`, `mp10.log` and `p4.log`. Run
+`python3 tools/btmf_fleet.py --status-dir private/btmf-preflight`.
+This isolated four-router test expects one leader, four distinct router
+locators on one channel and partition, matching transports and a ready
+P4 USB link. A capture cannot establish simultaneity, Backbone Router
+ownership or multicast delivery. Test those separately.
+
 ## Optional dual-slot build
 
 Run `tools/build.sh --ota s3` to build and verify two application slots

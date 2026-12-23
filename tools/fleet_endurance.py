@@ -20,13 +20,20 @@ SPAN = 48 * 3600
 GAP = 900
 
 
-def fleet(logs, root, min_span=SPAN, max_gap=GAP, require_ip_progress=True, *, mac_intervals=None):
+def build_directory(board, btmf=False):
+    if board not in PROFILES:
+        raise ValueError("unknown board")
+    if board == "p4":
+        return "build-p4-btmf" if btmf else "build-p4-router"
+    return ("build-btmf-" if btmf else "build-") + board
+
+
+def fleet(logs, root, min_span=SPAN, max_gap=GAP, require_ip_progress=True, *, mac_intervals=None, btmf=False):
     if set(logs) != set(PROFILES) or min_span <= 0 or max_gap <= 0:
         raise ValueError("require all four boards and positive span and gap")
     captures, digests, reports = set(), set(), {}
     for board, profile in PROFILES.items():
-        build = "build-p4-router" if board == "p4" else "build-" + board
-        elf = root / build / "open_br_ping.elf"
+        elf = root / build_directory(board, btmf) / "open_br_ping.elf"
         log = logs[board]
         try:
             if not log.is_file() or not elf.is_file() or not elf.stat().st_size:
@@ -55,22 +62,24 @@ def fleet(logs, root, min_span=SPAN, max_gap=GAP, require_ip_progress=True, *, m
             raise ValueError(f"{board}: {error}") from error
     diagnostic = min_span < SPAN or max_gap > GAP or not require_ip_progress
     failed = [board for board, report in reports.items() if report["issues"]]
-    return dict(health_checks_passed=not diagnostic and not failed, diagnostic_only=diagnostic,
+    return dict(build_profile="btmf" if btmf else "baseline",
+                health_checks_passed=not diagnostic and not failed, diagnostic_only=diagnostic,
                 boards_with_issues=failed, boards=reports)
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     for board in PROFILES:
         parser.add_argument("--" + board, required=True, type=Path, metavar="LOG")
     parser.add_argument("--build-root", type=Path, default=Path(__file__).resolve().parents[1])
+    parser.add_argument("--btmf", action="store_true", help="use the isolated BTMF firmware ELFs for all boards")
     parser.add_argument("--min-span-s", type=int, default=SPAN)
     parser.add_argument("--max-gap-s", type=int, default=GAP)
     parser.add_argument("--allow-idle", action="store_true", help="diagnostic only, relax IP progress")
     args = parser.parse_args()
     try:
         result = fleet({b: getattr(args, b) for b in PROFILES}, args.build_root,
-                       args.min_span_s, args.max_gap_s, not args.allow_idle)
+                       args.min_span_s, args.max_gap_s, not args.allow_idle, btmf=args.btmf)
     except ValueError as error:
         parser.error(str(error))
     print(json.dumps(result, sort_keys=True, indent=2))

@@ -3,6 +3,7 @@ from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 
@@ -101,11 +102,15 @@ print("PASS  mixed-traffic UTC windows, status brackets and split gateway counte
 # case slow the second reply of the first pair every thousand rounds.
 def exercise_capture(root, mode):
     span, interval = MODES[mode]
+    btmf = mode == "endurance"
     rounds = span // 30
     lines = list(events(mode))
     (root / "timeline.jsonl").write_text("\n".join(lines) + "\n")
     for i, board in enumerate(TASKS, 1):
-        build = root / ("build-p4-router" if board == "p4" else "build-" + board)
+        if btmf:
+            build = root / ("build-p4-btmf" if board == "p4" else "build-btmf-" + board)
+        else:
+            build = root / ("build-p4-router" if board == "p4" else "build-" + board)
         build.mkdir()
         (build / "open_br_ping.elf").write_bytes(board.encode())
         digest = hashlib.sha256(board.encode()).hexdigest()
@@ -143,7 +148,16 @@ def exercise_capture(root, mode):
                     text = text.replace(f"12:00:0{seq}.000000", stamp.strftime("%H:%M:%S.%f"))
                 lan.write(text)
                 radio.write(mesh(f"fd33::{j+1}", n))
-    result = report(root, root, mode)
+    if btmf:
+        reject(report, root, root, mode)
+        tool = Path(__file__).resolve().parents[1] / "tools/soak_report.py"
+        output = subprocess.check_output([sys.executable, str(tool), mode, str(root),
+                                          "--build-root", str(root), "--btmf"], text=True)
+        result = json.loads(output)
+        assert result["build_profile"] == "btmf"
+    else:
+        result = report(root, root, mode)
+        assert result["build_profile"] == "baseline"
     probes = result["probes"]
     assert result["passed"] and probes["wired_replies"] == 4 * rounds
     assert result["forwarding"]["mp10"]["replies"] == 4 * rounds
