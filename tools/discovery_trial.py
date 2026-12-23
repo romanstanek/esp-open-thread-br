@@ -55,7 +55,7 @@ def expected(version, address):
             (instance, TXT): (f"v={version}".encode(),), (host, AAAA): address}
 
 
-def verify_leases(lines, times, goodbye, *, withdrawals=None):
+def verify_leases(lines, times, goodbye, *, withdrawals=None, first_positive=None):
     """Correlate sampled service expiry with each record's first observed goodbye."""
     rename, clear, control = times[4:7]
     first = deadline = previous = last_live = deleted = remaining = None
@@ -85,6 +85,10 @@ def verify_leases(lines, times, goodbye, *, withdrawals=None):
         if first is None:
             require(stamp < clear, "missing original lease")
             require(expiry >= rename + 180 * SECOND - tolerance, "lease predates rename")
+            if first_positive is not None:
+                require(stamp <= first_positive + 12 * SECOND and
+                        expiry - 180 * SECOND <= first_positive + tolerance,
+                        "missing original studio grant")
             first = earliest = deadline = expiry
         elif expiry > deadline + tolerance:
             require(stamp <= deadline + tolerance, "renewal after observed expiry")
@@ -134,7 +138,7 @@ def verify(frames, times, router, browser, address, *, native_startup=False, lea
     # Only the native runner marks the actual start call and guarantees a
     # query-free interval. Physical captures may begin browsing immediately.
     startup_until = {}
-    advertised = first_browse = None
+    advertised = first_browse = first_positive = None
     # Track the last possible natural expiry even if a cache missed a goodbye.
     expires = 0
     for stamp, src, dst, payload in frames:
@@ -181,8 +185,11 @@ def verify(frames, times, router, browser, address, *, native_startup=False, lea
             if phase == "remove" and key == (HOST, AAAA) and value == address:
                 continue
             require(key in wanted and value == wanted[key], f"{phase}: stale or unexpected record")
+            if phase == "rename" and owner != HOST and first_positive is None:
+                first_positive = stamp
             if phase in WITHDRAW:
-                require(phase == "clear" and phase not in goodbyes, f"{phase}: service still advertised")
+                require(phase == "clear" and phase not in goodbyes and kind not in withdrawals,
+                        f"{phase}: service still advertised")
             if native_startup and phase == "on" and first_browse is None and advertised is None:
                 startup_until[kind] = stamp + ttl * SECOND
                 if len(startup_until) == len(wanted) and min(startup_until.values()) > stamp:
@@ -214,7 +221,8 @@ def verify(frames, times, router, browser, address, *, native_startup=False, lea
               "first_goodbye_ms": {p: (t - times[PHASES.index(p)]) / 10**6 for p, t in goodbyes.items()},
               "post_ttl_browse_ms": (probes["clear"] - expires) / 10**6}
     if leases is not None:
-        report["studio"] = verify_leases(leases, times, goodbyes["clear"], withdrawals=withdrawals)
+        report["studio"] = verify_leases(leases, times, goodbyes["clear"], withdrawals=withdrawals,
+                                         first_positive=first_positive)
         require(probes["clear"] > max(withdrawals.values()), "quiet probe before complete studio withdrawal")
         report["scope"] = "Ethernet mDNS records and sampled studio server lease"
     if native_startup:
@@ -272,7 +280,9 @@ def main():
     check = commands.add_parser("check")
     check.add_argument("timeline", type=Path)
     check.add_argument("capture", type=Path)
-    check.add_argument("--leases", type=Path, help="studio server sample times (ns) and remaining ms or deleted")
+    evidence = check.add_mutually_exclusive_group()
+    evidence.add_argument("--studio-log", type=Path, help="timed raw server service exchanges")
+    evidence.add_argument("--leases", type=Path, help="studio server sample times (ns) and remaining ms or deleted")
     for field in ("router", "browser", "peer"):
         check.add_argument(field, type=IPv6Address)
     args = parser.parse_args()
@@ -289,8 +299,16 @@ def main():
             return
         with args.timeline.open(encoding="ascii") as stream, args.capture.open("rb") as capture:
             leases = args.leases.read_text(encoding="ascii").splitlines() if args.leases else None
-            print(json.dumps(verify_capture(capture, markers(stream), args.router, args.browser,
-                                            args.peer, leases=leases), indent=2))
+            times = markers(stream)
+            require(len(times) == len(PHASES), "missing trial markers")
+            if args.studio_log:
+                from studio_samples import replay
+                with args.studio_log.open() as raw:
+                    leases = replay(raw, args.peer, times)
+            report = verify_capture(capture, times, args.router, args.browser, args.peer, leases=leases)
+            if args.studio_log:
+                report["studio"]["verified_server_exchanges"] = len(leases)
+            print(json.dumps(report, indent=2))
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
 

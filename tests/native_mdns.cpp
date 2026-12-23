@@ -93,7 +93,7 @@ static void Mark(const char *action)
     printf("MARK %u %s\n", unsigned(otPlatAlarmMilliGetNow()), action);
 }
 
-static void Register(Srp::Client &client, Srp::Client::Service &service, unsigned version)
+static void Register(Srp::Client &client, Srp::Client::Service &service, unsigned version, unsigned settleMs = 15000)
 {
     static const uint8_t versions[] = {'1', '2', '3', '4'};
     static otDnsTxtEntry txt;
@@ -105,7 +105,7 @@ static void Register(Srp::Client &client, Srp::Client::Service &service, unsigne
     service.mTxtEntries = &txt;
     service.mNumTxtEntries = 1;
     SuccessOrQuit(client.AddService(service));
-    Poll(15000);
+    Poll(settleMs);
     VerifyOrQuit(service.GetState() == Srp::Client::kRegistered);
 }
 
@@ -169,7 +169,9 @@ static void RunTrial(Srp::Client &client, Srp::Client::Service &service)
     Poll(15000);
     VerifyOrQuit(service.GetState() == Srp::Client::kRemoved);
     Mark("rename");
-    Register(client, service, 3);
+    Register(client, service, 3, 5000);
+    SampleStudioLease();
+    Poll(10000);
     SampleStudioLease();
     Browse();
     for (unsigned i = 0; i < 19; i++) {

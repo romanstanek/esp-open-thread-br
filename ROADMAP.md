@@ -2623,6 +2623,23 @@ and no missing or ambiguous entries in 3,466 samples over 3,551
 seconds. Its shorter observation window excludes the beginning of
 the run. This checkpoint leaves endurance and recovery open.
 
+### Timed service expiry on December 23
+
+The [server sampler](docs/discovery-trial.md#record-the-server-replies-during-renewal)
+replayed synthetic console replies and Ethernet frames through two
+renewals and deletion. It rejected a reset of the retained key deadline.
+The separate pinned OpenThread simulation sampled the first lease five
+seconds after the rename marker, observed two renewals and bracketed
+deletion within one second. The first PTR goodbye coincided with the
+estimated expiry on the simulation clock. Replay rejected a missing
+initial observation and an address advertised again after its goodbye.
+A physical registration, update and silent expiry remain open.
+
+At 200 minutes the separate four-board endurance run returned all
+1,600 wired and 800 mesh probes with no health flags. MP10 handled all
+observed transit. The route observer saw one gateway across 11,696
+samples. This interval contained no observed takeover.
+
 ### Split discovery rehearsal on December 23
 
 The [five-phase driver](docs/srp.md#run-all-five-phases-from-the-console-owner)

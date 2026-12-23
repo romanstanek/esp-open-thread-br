@@ -303,11 +303,55 @@ in a probe window. Inspect the trace and corresponding client observations
 before attributing a response to a particular query. Missing evidence,
 unexpected addresses, stale data and conflicting publishers fail the check.
 
+### Record the server replies during renewal
+
+On the isolated bench, start this read-only sampler in the existing
+leader console owner as soon as `studio` registers. Keep the independent
+browser, Ethernet capture and peer controller running concurrently.
+The sampler only sends `ot srp server service`. The peer controller
+still marks and performs the silent clear after the second positive
+browse. Preserve the peer log to distinguish a local clear from explicit
+deregistration. Schedule the clear just before a server sample.
+
+With `tools` on the Python module path, pass the leader owner's bounded
+`exchange(command)` callback. Return the complete echo-free response
+through `Done`, preserving the four spaces of indentation. Use the
+actual peer OMR address and a new private path for each attempt.
+
+```python
+from ipaddress import IPv6Address
+from studio_samples import collect
+
+collect("private/studio.jsonl", IPv6Address(peer_omr), exchange)
+```
+
+The sampler creates a mode 0600 file and records wall and monotonic
+times around each query. It samples every nine seconds, then every
+second within twelve seconds of expiry. It stops on explicit deletion
+or fails after 900 seconds by default. Bound the callback itself to
+under one second. Partial files are retained. Keep the console and
+tap clocks synchronized and avoid other users of the leader console.
+
+After the remaining phases and cleanup, run the combined replay.
+
+```sh
+python3 tools/discovery_trial.py check private/trial.times private/trial.pcap \
+  "$ROUTER" "$BROWSER" "$PEER" --studio-log private/studio.jsonl
+```
+
+This profile expects a single peer address, 180/900-second grants,
+an optional retired `bench` and no other services. Replay checks the
+original service identity, address, TXT and matching service and key
+ages. A natural deletion must preserve the projected key deadline
+within 1.25 seconds. A missing service or lost console connection
+cannot establish deletion. The reported `verified_server_exchanges`
+counts successful raw reply checks.
+
 ### Correlate withdrawal with server expiry
 
 An immediate deregistration can produce the same Ethernet goodbye as
-silent expiry. For the expiry trial add `--leases private/studio.times`
-to the check command. Keep the full leader transcript and extract one
+silent expiry. For a manually extracted transcript use `--leases private/studio.times`
+in place of `--studio-log`. Keep the full leader transcript and extract one
 line per completed `ot srp server service` query. Match the exact name
 `studio._demo._udp.default.service.arpa.` through the final `Done`.
 For live samples verify `lab-node.default.service.arpa.`, port 12347
@@ -320,6 +364,10 @@ milliseconds (for example, convert `153.119` to `153119`) or the word
 `deleted` when the server retains the deleted entry. Never substitute
 a timeout, missing entry or remaining key lease.
 
+The first sample must complete within twelve seconds of the first
+positive studio service record and describe a grant already in effect
+then, allowing 1.25 seconds of uncertainty. A positive record after
+its own goodbye fails even when the PTR goodbye comes later.
 Start as soon as the replacement registers. Sample every ten seconds
 through renewal, immediately after clear and every second near expiry
 until deletion. Keep each command under one second. The checker allows

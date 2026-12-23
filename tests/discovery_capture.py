@@ -65,6 +65,24 @@ class Trial(unittest.TestCase):
         self.assertEqual(studio["deletion_bracket_ms"], 1000)
         print("Native simulated studio lease", studio)
 
+    def test_original_grant(self):
+        # Start at the first renewal, retaining another renewal and all goodbyes.
+        index = next(i for i in range(1, len(leases)) if int(leases[i].split()[1]) >
+                     int(leases[i - 1].split()[1]))
+        for missing in (leases[1:], leases[index:]):
+            with self.assertRaisesRegex(ValueError, "missing original studio grant"):
+                verify(frames, times, ROUTER, BROWSER, peer, leases=missing)
+
+    def test_renewed_address_after_split_goodbye(self):
+        goodbye = next(t for t, src, _, packet in frames if times[5] <= t < times[6] and src == ROUTER
+                       and any(k == PTR and not ttl for _, k, ttl, _ in records(packet)))
+        bye = dict(studio_goodbyes(peer))[AAAA]
+        live = bye.replace(pack("!HHI", AAAA, 0x8001, 0), pack("!HHI", AAAA, 0x8001, 3))
+        changed = sorted(frames + [(goodbye - 200000000, ROUTER, GROUP, bye),
+                                   (goodbye - 100000000, ROUTER, GROUP, live)])
+        with self.assertRaisesRegex(ValueError, "still advertised"):
+            verify(changed, times, ROUTER, BROWSER, peer, leases=leases)
+
     def test_early_goodbye(self):
         # A deregistration immediately after clear can otherwise look like expiry.
         with self.assertRaisesRegex(ValueError, "goodbye outside"):
