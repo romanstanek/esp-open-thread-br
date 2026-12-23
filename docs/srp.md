@@ -48,6 +48,13 @@ logged 1,157 ms of jitter from a remaining 1,215 ms window. Registration
 started at 22 s, so the scheduled transmission fell 157 ms after the
 23 s key-count check. Both are simulated timings. Older traces without
 the draw remain inconclusive.
+On December 22 the full host suite recorded another
+`TestSrpAdvProxyPendingNameConflicts` failure at the advertisement
+count assertion on line 2989 of the pinned unit test. The client drew
+1,140 ms from a 10–1,418 ms interval at 22 s. Its scheduled send at
+23.140 s was 140 ms beyond the 23 s check. The trace ended before a
+registration was observed. This establishes a timing conflict in the
+simulation and supplies no physical discovery result.
 The SDK sources, assertions and simulated waits are unchanged.
 
 ## Build and test locally

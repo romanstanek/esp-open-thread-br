@@ -490,6 +490,17 @@ MPL tunnel for 64 and 1280 byte inner packets. The updated S3,
 Waveshare S3, C3 and MP10 images passed artifact checks, using 52%,
 52%, 57% and 52% of their respective slots. No board was flashed.
 
+A [multi-node Nexus test](docs/multicast.md#peer-registration-and-handoff-in-nexus)
+exercised peer registration, renewal, deferred expiry and delivery to
+an always-on router and a sleepy child. All 100 regression seeds and
+100 additional seeds (101–200) passed. After
+explicit role withdrawal, proxy registration was observed on the
+alternate within 1.1–6.0 simulated seconds. Registration and a Backbone
+MLR notification on return took 1.0–5.1 seconds. These are simulated
+control-plane measurements. The experiment used one firmware adapter,
+one Nexus alternate and explicit re-arming. The child reassembled a
+1,280-byte IPv6 packet. Physical failover and Matter tests remain open.
+
 Next validate the physical Backbone TMF UDP binding, primary election, real MLR
 registration, MLD report visibility and task timing on an isolated
 bench. Test actual forwarding on both links before enabling Matter
@@ -542,9 +553,9 @@ echo replies over Thread. All four showed bidirectional IP progress
 in both intervals. The [workload replay](docs/health.md#mixed-traffic-replay)
 checks the timeline, raw echoes and counters alongside health. A
 synthetic 48-hour fixture exercises the combined report. The physical
-48-hour run started at 17:19 PST on December 22. The first 20 minutes
-returned 160 wired echoes (80 each with 8 and 1232 bytes) and 80 mesh
-echoes. All 160 wired requests traversed P4 and all 160 replies
+48-hour run started at 17:19 PST on December 22. The first 35 minutes
+returned 280 wired echoes (140 each with 8 and 1232 bytes) and 140 mesh
+echoes. All 280 wired requests traversed P4 and all 280 replies
 traversed MP10. No new denials or health issues
 appeared. This partial interval report cannot qualify the full run.
 

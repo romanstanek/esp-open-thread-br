@@ -1,0 +1,309 @@
+// Independent simulated nodes. Only the leader runs the firmware's
+// Ethernet worker. Peers register through the public Thread APIs.
+#include <openthread/backbone_router_ftd.h>
+#include <openthread/udp.h>
+#include "platform/nexus_core.hpp"
+#include "platform/nexus_node.hpp"
+
+using namespace ot;
+using namespace ot::Nexus;
+extern "C" {
+void mlr_set_owner(otInstance *instance);
+void mlr_start(otInstance *instance);
+void mlr_step(otInstance *instance, uint32_t elapsed);
+bool mlr_ready(void);
+void mlr_arm(void);
+void mlr_withdraw(otInstance *);
+void mlr_restart(otInstance *);
+bool mlr_active(void);
+void mlr_inject(otInstance *, unsigned id);
+void mlr_maximum(otInstance *, unsigned id);
+unsigned mlr_reports(void);
+void mlr_wired(bool join);
+unsigned mlr_frames(void);
+void mlr_input(const uint8_t *data);
+}
+
+static Ip6::Address group, host;
+struct Receiver {
+    otUdpSocket socket{};
+    unsigned received = 0;
+    unsigned id = 0;
+    unsigned hops = 1;
+    unsigned length = 8;
+};
+
+static void Receive(void *context, otMessage *message, const otMessageInfo *info)
+{
+    Receiver &receiver = *static_cast<Receiver *>(context);
+    uint8_t bytes[1232];
+    uint16_t offset = otMessageGetOffset(message);
+    VerifyOrQuit(otMessageGetLength(message) == offset + receiver.length);
+    VerifyOrQuit(otMessageRead(message, offset, bytes, receiver.length) == receiver.length);
+    VerifyOrQuit(otIp6IsAddressEqual(&info->mPeerAddr, &host) && info->mPeerPort == 49153);
+    VerifyOrQuit(otIp6IsAddressEqual(&info->mSockAddr, &group) && info->mSockPort == 5540);
+    VerifyOrQuit(info->mHopLimit == 64 - receiver.hops && !info->mIsHostInterface);
+    if (receiver.length == 8) {
+        for (unsigned i = 0; i < 7; i++) VerifyOrQuit(!bytes[i]);
+        VerifyOrQuit(bytes[7] == receiver.id);
+    } else {
+        for (unsigned i = 0; i < receiver.length; i++)
+            VerifyOrQuit(bytes[i] == static_cast<uint8_t>(48 + i + receiver.id));
+    }
+    receiver.received++;
+}
+
+static void Listen(Node &node, Receiver &receiver)
+{
+    otSockAddr address{};
+    address.mPort = 5540;
+    SuccessOrQuit(otUdpOpen(&node.GetInstance(), &receiver.socket, Receive, &receiver));
+    SuccessOrQuit(otUdpBind(&node.GetInstance(), &receiver.socket, &address, OT_NETIF_THREAD_INTERNAL));
+}
+
+static unsigned Remaining(otInstance *instance)
+{
+    otBackboneRouterMulticastListenerIterator it = OT_BACKBONE_ROUTER_MULTICAST_LISTENER_ITERATOR_INIT;
+    otBackboneRouterMulticastListenerInfo entry;
+    while (otBackboneRouterMulticastListenerGetNext(instance, &it, &entry) == OT_ERROR_NONE)
+        if (otIp6IsAddressEqual(&entry.mAddress, &group)) return entry.mTimeout;
+    return 0;
+}
+
+static uint8_t incoming[56];
+static unsigned arrivals;
+
+static void FromThread(otMessage *message, void *)
+{
+    uint8_t bytes[sizeof(incoming)];
+    if (otMessageGetLength(message) == sizeof(bytes) &&
+        otMessageRead(message, 0, bytes, sizeof(bytes)) == sizeof(bytes) &&
+        !memcmp(bytes + 24, group.mFields.m8, 16) && bytes[6] == 17 &&
+        bytes[40] == 0x15 && bytes[41] == 0xa4) {
+        VerifyOrQuit(otMessageGetOrigin(message) == OT_MESSAGE_ORIGIN_THREAD_NETIF);
+        VerifyOrQuit(bytes[7] == 32 && bytes[42] == 0x15 && bytes[43] == 0xa4);
+        memcpy(incoming, bytes, sizeof(bytes));
+        arrivals++;
+    }
+    otMessageFree(message);
+}
+
+int main()
+{
+    Core sim;
+    Node &br = sim.CreateNode();
+    Node &peer = sim.CreateNode();
+    Node &sleepy = sim.CreateNode();
+    sim.AdvanceTime(0);
+    AllowLinkBetween(br, peer);
+    AllowLinkBetween(peer, sleepy);
+    br.Form();
+    sim.AdvanceTime(15000);
+    VerifyOrQuit(br.Get<Mle::Mle>().IsLeader());
+    auto *instance = &br.GetInstance();
+    mlr_set_owner(instance);
+    mlr_start(instance);
+    auto advance = [&](unsigned ms) {
+        for (unsigned i = 0; i < ms; i += 100) {
+            sim.AdvanceTime(100);
+            mlr_step(instance, 100);
+        }
+    };
+    advance(10000);
+    VerifyOrQuit(otBackboneRouterGetState(instance) == OT_BACKBONE_ROUTER_STATE_PRIMARY);
+    auto &local = br.Get<BackboneRouter::Local>();
+    BackboneRouter::Config config;
+    local.GetConfig(config);
+    config.mMlrTimeout = 300;
+    SuccessOrQuit(local.SetConfig(config));
+    SuccessOrQuit(local.AddService(BackboneRouter::Local::kForceRegistration));
+    auto attach = [&](Node &node) {
+        node.Join(br, Node::kAsFtd);
+        // A REED may still be a child at 120 s. Require actual router
+        // promotion within Nexus's 200 s formation window.
+        unsigned elapsed = 0;
+        while (elapsed < 200000 && !node.Get<Mle::Mle>().IsRouter()) {
+            advance(1000);
+            elapsed += 1000;
+        }
+        VerifyOrQuit(node.Get<Mle::Mle>().IsRouter());
+        printf("router promoted by %u ms\n", elapsed);
+        advance(10000);
+    };
+    attach(peer);
+    VerifyOrQuit(peer.Get<BackboneRouter::Leader>().GetConfig().GetMlrTimeout() == 300);
+    sleepy.Join(peer, Node::kAsSed);
+    SuccessOrQuit(sleepy.Get<DataPollSender>().SetExternalPollPeriod(5000));
+    advance(20000);
+    VerifyOrQuit(sleepy.Get<Mle::Mle>().IsChild() && !otThreadGetLinkMode(&sleepy.GetInstance()).mRxOnWhenIdle);
+
+    Receiver routerRx, sleepyRx;
+    Listen(peer, routerRx);
+    Listen(sleepy, sleepyRx);
+    SuccessOrQuit(group.FromString("ff35:40:fd01::1234"));
+    SuccessOrQuit(host.FromString("fd5a:33b4:1701:1::2"));
+    mlr_arm();
+    VerifyOrQuit(!mlr_ready() && !Remaining(instance));
+    SuccessOrQuit(otIp6SubscribeMulticastAddress(&peer.GetInstance(), &group));
+    advance(10000);
+    VerifyOrQuit(mlr_ready() && mlr_reports() && Remaining(instance));
+    routerRx.id = 1;
+    mlr_inject(instance, 1);
+    advance(10000);
+    VerifyOrQuit(routerRx.received == 1 && sleepyRx.received == 0);
+    puts("PASS  peer MLR grants UDP delivery through MPL to the subscribed router");
+
+    // Feed only genuine OT receive callbacks to the lwIP hook. Nexus
+    // otherwise forwards to its own simulated infrastructure interface.
+    otIp6SetReceiveCallback(instance, FromThread, nullptr);
+    otIp6SetReceiveFilterEnabled(instance, true);
+    otNetifAddress source{};
+    SuccessOrQuit(otIp6AddressFromString("fd5a:33b4:1701:2::3", &source.mAddress));
+    source.mPrefixLength = 64;
+    source.mPreferred = source.mValid = true;
+    SuccessOrQuit(otIp6AddUnicastAddress(&peer.GetInstance(), &source));
+    auto reverse = [&](uint8_t id, unsigned frames) {
+        unsigned before = arrivals;
+        uint8_t data[8] = {0, 0, 0, 0, 0, 0, 0, id};
+        otMessageInfo info{};
+        info.mPeerAddr = group;
+        info.mPeerPort = 5540;
+        info.mSockAddr = source.mAddress;
+        info.mHopLimit = 32;
+        auto *msg = otUdpNewMessage(&peer.GetInstance(), nullptr);
+        VerifyOrQuit(msg);
+        SuccessOrQuit(otMessageAppend(msg, data, sizeof(data)));
+        SuccessOrQuit(otUdpSend(&peer.GetInstance(), &routerRx.socket, msg, &info));
+        advance(3000);
+        VerifyOrQuit(arrivals == before + 1);
+        VerifyOrQuit(!memcmp(incoming + 8, source.mAddress.mFields.m8, 16));
+        VerifyOrQuit(!memcmp(incoming + 48, data, sizeof(data)));
+        mlr_input(incoming);
+        VerifyOrQuit(mlr_frames() == frames);
+    };
+    reverse(11, 0);
+    mlr_wired(true);
+    reverse(12, 1);
+    mlr_wired(false);
+    reverse(13, 1);
+    puts("PASS  Thread UDP decapsulates and crosses Ethernet only between MLD report and Done");
+
+    unsigned previous = Remaining(instance);
+    unsigned reports = mlr_reports();
+    bool renewed = false;
+    for (unsigned i = 0; i < 301; i++) {
+        advance(1000);
+        unsigned left = Remaining(instance);
+        VerifyOrQuit(left && mlr_ready());
+        if (left > previous) renewed = true;
+        previous = left;
+    }
+    VerifyOrQuit(renewed && mlr_reports() > reports);
+    SuccessOrQuit(otIp6UnsubscribeMulticastAddress(&peer.GetInstance(), &group));
+    advance(2000);
+    unsigned left = Remaining(instance);
+    VerifyOrQuit(left > 2 && mlr_ready());
+    advance((left - 2) * 1000);
+    VerifyOrQuit(Remaining(instance) && mlr_ready());
+    advance(5000);
+    VerifyOrQuit(!Remaining(instance) && !mlr_ready());
+    mlr_inject(instance, 2);
+    advance(5000);
+    VerifyOrQuit(routerRx.received == 1 && !sleepyRx.received);
+    puts("PASS  MLR renewal crosses the original lease and unsubscribe expires the wired join");
+
+    SuccessOrQuit(otIp6SubscribeMulticastAddress(&sleepy.GetInstance(), &group));
+    advance(30000);
+    VerifyOrQuit(peer.Get<ChildTable>().HasSleepyChildWithAddress(group));
+    VerifyOrQuit(mlr_ready() && Remaining(instance));
+    unsigned polls = sleepy.Get<Mac::Mac>().GetCounters().mTxDataPoll;
+    // The intermediate parent forwards the decapsulated inner packet
+    // indirectly to its child. That consumes one additional hop.
+    sleepyRx.hops = 2;
+    sleepyRx.id = 3;
+    mlr_inject(instance, 3);
+    advance(20000);
+    VerifyOrQuit(sleepy.Get<Mac::Mac>().GetCounters().mTxDataPoll > polls);
+    VerifyOrQuit(routerRx.received == 1 && sleepyRx.received == 1);
+    puts("PASS  sleepy child receives one UDP group packet through its proxy router");
+    sleepyRx.length = 1232;
+    sleepyRx.id = 4;
+    mlr_maximum(instance, 4);
+    advance(30000);
+    VerifyOrQuit(routerRx.received == 1 && sleepyRx.received == 2);
+    puts("PASS  1280-byte IPv6 multicast reassembled at a sleepy peer through its parent");
+
+    reports = mlr_reports();
+    mlr_withdraw(instance);
+    advance(30000);
+    VerifyOrQuit(!mlr_active() && !mlr_ready() && !Remaining(instance));
+    VerifyOrQuit(!peer.Get<BackboneRouter::Leader>().HasPrimary());
+    mlr_restart(instance);
+    advance(30000);
+    VerifyOrQuit(otBackboneRouterGetState(instance) == OT_BACKBONE_ROUTER_STATE_PRIMARY);
+    VerifyOrQuit(mlr_reports() > reports && Remaining(instance));
+    VerifyOrQuit(!mlr_active() && !mlr_ready());
+    mlr_inject(instance, 6);
+    advance(10000);
+    VerifyOrQuit(sleepyRx.received == 2);
+    mlr_arm();
+    VerifyOrQuit(mlr_ready());
+    sleepyRx.length = 8;
+    sleepyRx.id = 7;
+    mlr_inject(instance, 7);
+    advance(20000);
+    VerifyOrQuit(sleepyRx.received == 3 && routerRx.received == 1);
+    puts("PASS  proxy registration recovers after primary withdrawal and traffic waits for explicit re-arm");
+    Node &alternate = sim.CreateNode();
+    Node &wired = sim.CreateNode();
+    sim.AdvanceTime(0);
+    wired.mInfraIf.AddAddress(host);
+    AllowLinkBetween(br, alternate);
+    AllowLinkBetween(peer, alternate);
+    attach(alternate);
+    alternate.Get<BorderRouter::InfraIf>().Init(1, true);
+    auto &backup = alternate.Get<BackboneRouter::Local>();
+    backup.SetRegistrationJitter(1);
+    backup.SetEnabled(true);
+    advance(10000);
+    VerifyOrQuit(local.IsPrimary() && !backup.IsPrimary() && !Remaining(&alternate.GetInstance()));
+    mlr_withdraw(instance);
+    unsigned handoff = 0;
+    while (handoff < 30000 && !Remaining(&alternate.GetInstance())) {
+        advance(100);
+        handoff += 100;
+    }
+    VerifyOrQuit(backup.IsPrimary() && Remaining(&alternate.GetInstance()));
+    printf("alternate registration observed by %u ms\n", handoff);
+    sleepyRx.id = 9;
+    Message *message = wired.Get<Ip6::Ip6>().NewMessage();
+    VerifyOrQuit(message);
+    uint8_t data[8] = {0, 0, 0, 0, 0, 0, 0, 9};
+    SuccessOrQuit(message->AppendBytes(data, sizeof(data)));
+    wired.mInfraIf.SendUdp(host, group, 49153, 5540, *message);
+    advance(20000);
+    VerifyOrQuit(sleepyRx.received == 4 && routerRx.received == 1);
+    VerifyOrQuit(!mlr_active() && !mlr_ready() && !Remaining(instance));
+    mlr_restart(instance);
+    advance(10000);
+    VerifyOrQuit(backup.IsPrimary() && !local.IsPrimary() && !mlr_active());
+    reports = mlr_reports();
+    backup.SetEnabled(false);
+    unsigned failback = 0;
+    while (failback < 30000 && (!Remaining(instance) || mlr_reports() == reports)) {
+        advance(100);
+        failback += 100;
+    }
+    printf("original registration observed by %u ms\n", failback);
+    advance(2000);
+    VerifyOrQuit(local.IsPrimary() && !backup.IsPrimary() && mlr_reports() > reports);
+    VerifyOrQuit(Remaining(instance) && !mlr_active());
+    mlr_arm();
+    sleepyRx.id = 8;
+    mlr_inject(instance, 8);
+    advance(20000);
+    VerifyOrQuit(sleepyRx.received == 5 && routerRx.received == 1);
+    puts("PASS  sleepy proxy registers with alternate primary and returns after failback");
+    SuccessOrQuit(otUdpClose(&peer.GetInstance(), &routerRx.socket));
+    SuccessOrQuit(otUdpClose(&sleepy.GetInstance(), &sleepyRx.socket));
+}

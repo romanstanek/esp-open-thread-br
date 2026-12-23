@@ -16,6 +16,9 @@
 static struct netif lan, mesh;
 static uint32_t now = 500;
 static unsigned wired;
+#ifdef GROUP_NEXUS
+static unsigned notifications;
+#endif
 #ifndef GROUP_STACK
 static unsigned primary = 1, seq, queued;
 #endif
@@ -43,6 +46,25 @@ static err_t output(struct netif *net, struct pbuf *p)
 {
     if (pbuf_get_at(p, 20) != 17) return ERR_OK;
     assert(net == &lan);
+#ifdef GROUP_NEXUS
+    if (pbuf_get_at(p, 56) == (61631 >> 8) && pbuf_get_at(p, 57) == (61631 & 255)) {
+        // Ethernet + IPv6 + UDP + CoAP header and variable token.
+        uint8_t bytes[128];
+        assert(p->tot_len <= sizeof(bytes) && p->tot_len >= 66);
+        assert(pbuf_copy_partial(p, bytes, p->tot_len, 0) == p->tot_len);
+        assert(bytes[21] == 1 && bytes[38] == 0xff && bytes[39] == 0x32);
+        assert((bytes[62] & 0xf0) == 0x50 && bytes[63] == 2);
+        unsigned offset = 66 + (bytes[62] & 15);
+        const uint8_t path[] = {0xb1, 'b', 3, 'b', 'm', 'r', 0xff, 14, 16};
+        const uint8_t timeout[] = {11, 4, 0, 0, 1, 44};
+        assert(p->tot_len == offset + sizeof(path) + 16 + sizeof(timeout));
+        assert(!memcmp(bytes + offset, path, sizeof(path)));
+        assert(!memcmp(bytes + offset + sizeof(path), group, 16));
+        assert(!memcmp(bytes + p->tot_len - sizeof(timeout), timeout, sizeof(timeout)));
+        notifications++;
+        return ERR_OK;
+    }
+#endif
     uint8_t bytes[14 + sizeof(expected)];
     assert(p->tot_len == sizeof(bytes) && pbuf_copy_partial(p, bytes, sizeof(bytes), 0) == sizeof(bytes));
     assert(!memcmp(bytes, "\x33\x33\x00\x00\x12\x34", 6));
@@ -211,6 +233,95 @@ int main(void)
 #include <openthread/tasklet.h>
 #include <openthread/thread.h>
 
+#ifdef GROUP_NEXUS
+static struct { tcpip_callback_fn fn; void *arg; } jobs[12];
+static unsigned count;
+err_t tcpip_try_callback(tcpip_callback_fn fn, void *arg)
+{
+    assert(count < 12);
+    jobs[count].fn = fn;
+    jobs[count++].arg = arg;
+    return ERR_OK;
+}
+static void pump(void)
+{
+    for (unsigned i = 0; i < count; i++) jobs[i].fn(jobs[i].arg);
+    count = 0;
+}
+
+void mlr_start(otInstance *instance)
+{
+    initialize();
+    assert(lab_btmf_start(instance, &lan));
+    pump();
+}
+
+void mlr_step(otInstance *instance, uint32_t elapsed)
+{
+    static struct bbr_producer producer;
+    now += elapsed;
+    pump();
+    lab_btmf_poll(instance, true);
+    lab_group_drain(instance, now);
+    pump();
+    if (now % 1000 == 0) {
+        uint8_t frame[LISTENER_SNAPSHOT_MAX_LEN];
+        size_t len;
+        assert(bbr_capture(&producer, instance, true, otBackboneRouterGetState(instance),
+                           now, frame, sizeof(frame), &len) == LISTENER_SNAPSHOT_OK);
+        assert(lab_mld_post(lab_mld_session(), frame, len));
+        lab_mld_service(NULL);
+    }
+}
+void mlr_wired(bool join) { report(join ? 131 : 132, 2); }
+unsigned mlr_frames(void) { return wired; }
+void mlr_input(const uint8_t *bytes)
+{
+    struct pbuf *p = pbuf_alloc(PBUF_LINK, sizeof(expected), PBUF_RAM);
+    memcpy(expected, bytes, sizeof(expected));
+    expected[7]--;
+    assert(p && pbuf_take(p, bytes, sizeof(expected)) == ERR_OK);
+    assert(ip6_input(p, &mesh) == ERR_OK);
+}
+void mlr_withdraw(otInstance *instance)
+{
+    inject(&lan, 5, 64, 5540, false, false);
+    unsigned dropped = lab_group_dropped();
+    lab_btmf_stop(instance);
+    lab_group_drain(instance, now);
+    assert(lab_group_dropped() == dropped + 1);
+    pump();
+    assert(!command(GROUP_STATUS, 0).active);
+}
+void mlr_restart(otInstance *instance)
+{
+    assert(lab_btmf_start(instance, &lan));
+    pump();
+}
+bool mlr_active(void) { return command(GROUP_STATUS, 0).active; }
+void mlr_arm(void) { assert(command(GROUP_ON, 5540).active); }
+bool mlr_ready(void) { return command(GROUP_STATUS, 0).joined; }
+unsigned mlr_reports(void) { return notifications; }
+void mlr_maximum(otInstance *instance, unsigned id)
+{
+    uint8_t b[1280] = {0x60, [4] = 4, 216, 17, 64, [40] = 0xc0, 1, 0x15, 0xa4, 4, 216};
+    memcpy(b + 8, ethernet_host, 16);
+    memcpy(b + 24, group, 16);
+    for (unsigned i = 48; i < sizeof(b); i++) b[i] = (uint8_t)(i + id);
+    uint16_t sum = mcast_ipv6_checksum(b + 8, b + 24, 17, b + 40, sizeof(b) - 40);
+    b[46] = sum >> 8;
+    b[47] = sum;
+    struct pbuf *p = pbuf_alloc(PBUF_LINK, sizeof(b), PBUF_RAM);
+    assert(p && pbuf_take(p, b, sizeof(b)) == ERR_OK);
+    assert(ip6_input(p, &lan) == ERR_OK);
+    lab_group_drain(instance, now);
+}
+void mlr_inject(otInstance *instance, unsigned id)
+{
+    inject(&lan, id, 64, 5540, false, false);
+    lab_group_drain(instance, now);
+}
+#else
 static tcpip_callback_fn pending;
 err_t tcpip_try_callback(tcpip_callback_fn fn, void *arg)
 {
@@ -265,4 +376,5 @@ void group_cycle(otInstance *instance, void (*add)(const uint8_t *), void (*insp
     pump(instance);
     assert(!command(GROUP_STATUS, 0).joined);
 }
+#endif
 #endif

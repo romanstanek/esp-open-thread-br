@@ -340,8 +340,49 @@ snapshot, lwIP input hook, queue and OpenThread MPL output. It checks a
 separate synthetic Thread ingress against the Ethernet frame and drops
 queued traffic on shutdown. `bash tools/test-mpl.sh` checks that a
 1,280-byte packet reaches the pre-radio queue in a 1,328-byte tunnel.
-Real MLR exchanges, radio fragmentation and reassembly, decapsulation
-and receiver delivery remain unverified.
+
+## Peer registration and handoff in Nexus
+
+Run `tools/test-return-path.sh` with the pinned SDK. Its second executable
+runs [the multicast scenario](../tests/mlr.cpp) in a separate process
+for each `OT_NEXUS_SEED` from 1 through 100. The build binds the simulated
+leader's backbone socket to the firmware adapter. The alternate uses
+Nexus's own infrastructure stack. No physical ports or radios are used.
+The first router is the only parent available to the sleepy child.
+
+1. The router subscribes through `otIp6SubscribeMulticastAddress`.
+   OpenThread registers the group with the primary. The test checks
+   the outbound Backbone MLR CoAP path, group and 300-second timeout
+   on the simulated Ethernet interface. A datagram from the wired side
+   reaches the router's UDP socket exactly once, with hop limit 63.
+2. For the other direction the test binds a peer address from the
+   manual OMR prefix. It hands the leader's decapsulated receive callback
+   to lwIP. Of three distinct UDP datagrams sent before a wired MLDv1
+   report, during membership and after Done, only the middle one produces
+   an Ethernet frame. The frame preserves the payload and costs one hop.
+3. The lease renews before its original expiry and a second notification
+   is observed. Ordinary unsubscribe leaves the registration in place
+   until timeout. After expiry the primary drops its Ethernet membership.
+4. The child subscribes via its parent and polls every five seconds.
+   The parent proxies registration and forwards the inner datagram
+   indirectly, consuming one more hop. The child's UDP callback checks
+   hop limit 62, exact payloads of 8 and 1,232 bytes and delivery counts.
+5. Withdrawing the role drops a queued packet and clears the grant.
+   The test first restores the same primary, then adds another router,
+   withdraws the original again and waits for the proxy to register
+   with the alternate. A simulated wired host sends through the alternate.
+   The original returns as secondary. After the alternate withdraws,
+   the original regains primary state and the proxy registers again.
+   The test explicitly re-arms the firmware grant before verifying delivery.
+
+Read `build-ot-return/seed-runs/<seed>.log` for each run. Registration
+times are sampled every 100 ms of simulated time from role withdrawal.
+The return measurement also waits for the firmware's BMLR notification.
+These timings exclude manual re-arming and the next child poll. They
+cannot establish an uninterrupted service interval. The simulated peers
+use UDP port 5540 without Matter commissioning or application traffic.
+Physical MLR, reassembly, multicast filtering and receiver delivery
+remain bench checks.
 
 ## Passive Ethernet observation
 
