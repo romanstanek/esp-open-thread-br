@@ -28,14 +28,15 @@ const groupNexus = process.argv[2] === "--group-nexus";
 const groupTransit = groupNexus || process.argv[2] === "--group-transit";
 const groups = groupTransit || process.argv[2] === "--groups";
 const commands = process.argv[2] === "--commands";
-const renumber = process.argv[2] === "--renumber";
+const litRenumber = process.argv[2] === "--lit-renumber";
+const renumber = litRenumber || process.argv[2] === "--renumber";
 const watchdog = setTimeout(() => process.exit(2), lostClose ? 210000 : commands || groups || renumber ? 120000 : 60000);
 const litTransit = process.argv[2] === "--lit-transit";
 const expiry = process.argv[2] === "--lit-expiry";
 const resolveProxy = process.argv[2] === "--lit-proxy";
 const resolveLocal = resolveProxy || process.argv[2] === "--lit-resolve";
 const cold = resolveLocal || process.argv[2] === "--lit-cold";
-const lit = lostClose || litTransit || expiry || cold || process.argv[2] === "--lit";
+const lit = litRenumber || lostClose || litTransit || expiry || cold || process.argv[2] === "--lit";
 const nested = !lit && !commands;
 const cfg = { interface: "fake0", controller: "fd5a:33b4:1701:1::2", port: 5550,
     always_on: { address: "fd5a:33b4:1701:2::3", endpoint: nested ? 2 : 1 }, sleepy: { address: "fd5a:33b4:1701:2::4", endpoint: 1 } };
@@ -364,6 +365,32 @@ async function litRestart(dev) {
         assert.equal(result.fabric, first.fabric);
         return result;
     }
+    if (litRenumber) {
+        const other = await command("always_on", "pair");
+        assert.equal(other.fabric, first.fabric);
+        const [{ checkInNodeId, fabricIndex }] = icd().registeredClients;
+        movePeers(nextNetwork());
+        requests.clear();
+        replies.clear();
+        // Both this process and the next require an SDK-accepted Check-In.
+        // wakeFor also verifies the device discarded each subscription.
+        const result = await wakeFor("both", "renumber");
+        assert.ok(result.subscribed && result.action === "renumber" && result.role === "both");
+        const expected = new Set([cfg.always_on.address, cfg.sleepy.address]);
+        assert.deepEqual(requests, expected);
+        assert.deepEqual(replies, expected);
+        assert.deepEqual(JSON.parse(readFileSync(join(dir, "network.json"), "utf8")), cfg);
+        assert.ok(!lights.sleepy.state.onOff.onOff && !lights.always_on.state.onOff.onOff);
+        requests.clear();
+        const transition = await wakeFor("sleepy", "on");
+        assert.deepEqual(requests, new Set([cfg.sleepy.address]));
+        assert.equal(transition.binding, result.binding);
+        assert.ok(transition.transitioned && transition.on && lights.sleepy.state.onOff.onOff);
+        assert.equal(icd().registeredClients[0].checkInNodeId, checkInNodeId);
+        assert.equal(icd().registeredClients[0].fabricIndex, fabricIndex);
+        console.log("PASS registered LIT Check-In after renumber and fresh-process control on the same fabric");
+        return;
+    }
     if (transit) {
         const other = await command("always_on", "pair");
         assert.equal(other.fabric, first.fabric);
@@ -417,6 +444,24 @@ async function litRestart(dev) {
 
 // Move the existing server sockets and retain the controller's disk store.
 // Each command starts a new controller, including the post-move reads.
+function nextNetwork() {
+    const next = structuredClone(cfg);
+    next.always_on.address = "fd5a:33b4:1701:3::3";
+    next.sleepy.address = "fd5a:33b4:1701:3::4";
+    return next;
+}
+
+function movePeers(next) {
+    writeFileSync(join(dir, "network-next.json"), JSON.stringify(next));
+    for (const role of Object.keys(devices)) {
+        const net = devices[role].env.get(Network);
+        net.deleteAddr(cfg[role].address);
+        net.addAddr(next[role].address);
+        assert.ok(!net.shouldReceive(cfg[role].address) && net.shouldReceive(next[role].address));
+    }
+    Object.assign(cfg, next);
+}
+
 async function renumberPeers() {
     const roles = Object.keys(devices);
     const network = join(dir, "network.json");
@@ -449,9 +494,7 @@ async function renumberPeers() {
     }
     for (const action of ["pair", "on"]) for (const role of roles) await exchange(role, action);
     const original = saved();
-    const next = structuredClone(cfg);
-    next.always_on.address = "fd5a:33b4:1701:3::3";
-    next.sleepy.address = "fd5a:33b4:1701:3::4";
+    const next = nextNetwork();
     // A file edit alone must fail before sending to either address.
     writeFileSync(network, JSON.stringify(next));
     requests.clear();
@@ -465,14 +508,7 @@ async function renumberPeers() {
     assert.equal(requests.size, 0);
     assert.deepEqual(saved(), original);
     assert.deepEqual(JSON.parse(readFileSync(network, "utf8")), cfg);
-    writeFileSync(nextFile, JSON.stringify(next));
-    for (const role of roles) {
-        const net = devices[role].env.get(Network);
-        net.deleteAddr(cfg[role].address);
-        net.addAddr(next[role].address);
-        assert.ok(!net.shouldReceive(cfg[role].address) && net.shouldReceive(next[role].address));
-    }
-    Object.assign(cfg, next);
+    movePeers(next);
     binding = "6c6fe50acc5b9e88930a964e6cf80e7a6778e61f87c7fe5f1dbace425a86cae4";
     await exchange("both", "renumber");
     assert.deepEqual(JSON.parse(readFileSync(network, "utf8")), cfg);
