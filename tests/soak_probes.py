@@ -15,14 +15,14 @@ W = (wired(0, "fd22::1", 1232) + wired(2, "fd22::2", 8)
 M = mesh("fd33::1", 65535) + mesh("fd33::2", 8) + mesh("fd33::1", 0) + mesh("fd33::2", 9)
 
 
-def reject(w=W, m=M, rounds=2, times=None, prefix_only=False):
+def reject(w=W, m=M, rounds=2, times=None, prefix_only=False, mesh_losses=None):
     if w is None:
         (root / "wired.txt").unlink()
     else:
         (root / "wired.txt").write_text(w)
     (root / "mesh.txt").write_text(m)
     try:
-        verify_probes(root, rounds, round_times=times, prefix_only=prefix_only)
+        verify_probes(root, rounds, round_times=times, prefix_only=prefix_only, mesh_losses=mesh_losses)
     except ValueError as error:
         assert not any(token in str(error) for token in ("PRIVATE", "fd11", "fd22", "fd33", str(root)))
         return
@@ -96,6 +96,56 @@ with tempfile.TemporaryDirectory() as tmp:
         reject(m=M.replace(fast, slow), times=valid)
     (root / "mesh.txt").write_text(M)
     print("PASS  round completion allows both sequential mesh echoes after the last wired reply")
+    def lost(peer):
+        return (f"ot ping {peer} 32 1 1 64 1\n"
+                "1 packets transmitted, 0 packets received. Packet loss = 100.0%.\nDone\nopen-br> ")
+
+    m, p = "fd33::1", "fd33::2"
+    missing = M.replace(mesh(m, 0), lost(m))
+    reject(m=missing)
+    reject(mesh_losses={1: {"m"}})
+    for bad in ([], {True: {"m"}}, {-1: {"p"}}, {2: {"m"}}, {1: "m"}, {1: set()},
+                {1: {"x"}}, {0: {"m"}}, {1: {"p"}}, {1: {"m", "p"}}):
+        reject(m=missing, mesh_losses=bad)
+    for bad in (missing[:-1], missing.replace("100.0%", "100%"), missing.replace("100.0%.", "100.0%"),
+                missing.replace("0 packets received", "1 packets received"), missing.replace("Done", "Error"),
+                missing.replace(lost(m), lost("fd33::3")), missing.replace(lost(m), lost(m)[:-1]),
+                missing.replace("100.0%.", "100.0%.\nDone"), missing.replace(lost(m), lost(m) * 2)):
+        reject(m=bad, mesh_losses={1: {"m"}})
+    # Consecutive losses consume sequence numbers through wrap. Both
+    # streams retain independent sequence checks on the next success.
+    four = W + W.replace("12:00:", "12:01:")
+    events = {1: {"m", "p"}, 2: {"m"}}
+    gaps = (mesh(m, 65535) + mesh(p, 8) + lost(m) + lost(p)
+            + lost(m) + mesh(p, 10) + mesh(m, 2) + mesh(p, 11))
+    for bad in (gaps.replace("seq=2 ", "seq=1 "), gaps.replace("seq=2 ", "seq=3 "),
+                gaps.replace("seq=10 ", "seq=9 "), gaps.replace("seq=11 ", "seq=12 ")):
+        reject(w=four, m=bad, rounds=4, mesh_losses=events)
+    (root / "wired.txt").write_text(four)
+    (root / "mesh.txt").write_text(gaps)
+    bounds = {}
+    stats = verify_probes(root, 4, mesh_losses=events, latency=True, boundary=bounds)
+    assert stats["mesh_replies"] == 5 and stats["wired_replies"] == 16
+    assert stats["mesh_losses"] == [dict(round=1, direction="m"), dict(round=1, direction="p"),
+                                    dict(round=2, direction="m")]
+    assert stats["latency"]["mp10_to_p4"]["count"] == 2
+    assert stats["latency"]["p4_to_mp10"]["count"] == 3
+    assert bounds["first_seq"] == (65535, 8) and bounds["last_seq"] == (2, 11)
+    # Both timeouts must fit, even when neither direction has any RTT.
+    neither = (lost(m) + lost(p)) * 2
+    events = {0: {"m", "p"}, 1: {"m", "p"}}
+    ends = [t + timedelta(milliseconds=995) for t in valid]
+    reject(m=neither, times=[ends[0], ends[1] - timedelta(microseconds=1)], mesh_losses=events)
+    stats = verify_probes(root, 2, round_times=ends, mesh_losses=events, latency=True, boundary=bounds)
+    assert stats["mesh_replies"] == 0 and len(stats["mesh_losses"]) == 4
+    assert all(key.startswith("wired_") for key in stats["latency"])
+    assert bounds["first_seq"] == bounds["last_seq"] == (None, None)
+    edges = lost(m) + mesh(p, 8) + mesh(m, 0) + lost(p)
+    (root / "mesh.txt").write_text(edges)
+    verify_probes(root, 2, mesh_losses={0: {"m"}, 1: {"p"}}, boundary=bounds)
+    assert bounds["first_seq"] == (None, 8) and bounds["last_seq"] == (0, None)
+    (root / "mesh.txt").write_text(M)
+    print("PASS  explicit diagnostic mesh losses require exact timeouts and preserve sequence continuity")
     notice = "12:00:01.005000 Request timeout for seq 0\n"
     late = "12:00:01.024000 1240 bytes from fd22::1, icmp_seq=0 hlim=254 time=1024.000 ms\n"
     second = "12:00:01.037000 1240 bytes from fd22::1, icmp_seq=1 hlim=254 time=32.000 ms\n"
@@ -115,6 +165,11 @@ with tempfile.TemporaryDirectory() as tmp:
     assert stats["slowest_wired_at_least_1s"] == [
         dict(round=0, peer="s3", payload=1232, seq=0, rtt_ms=1064.0, pair_timeout_notice=True,
              other_seq_ms=32.0, mp10_to_p4_ms=32, p4_to_mp10_ms=32)]
+    (root / "mesh.txt").write_text(edges)
+    stats = verify_probes(root, 2, latency=True, mesh_losses={0: {"m"}, 1: {"p"}})
+    event, = stats["slowest_wired_at_least_1s"]
+    assert "mp10_to_p4_ms" not in event and event["p4_to_mp10_ms"] == 32
+    (root / "mesh.txt").write_text(M)
     # A delayed final echo need not have an interim ping6 timeout line.
     delayed = W.replace("12:00:01.000000", "12:00:01.970000", 1).replace(
         "time=32.000 ms", "time=1000.000 ms", 1).replace(

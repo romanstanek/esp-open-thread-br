@@ -133,14 +133,22 @@ def wired_pair(stream, size, seen, completed, earliest, *, nan_events=None, inde
     return source, target, timeout is not None, (replies[0], replies[1]), arrivals[-1]
 
 
-def mesh_echo(stream, previous):
+def mesh_echo(stream, previous, *, lost=False):
     (target,) = read(stream, rf"ot ping {IP} 32 1 1 64 1")
+    target = IPv6Address(target)
+    expected = None if previous is None else (previous + 1) % 65536
+    if lost:
+        # A transmitted echo consumes a sequence even without a reply.
+        # Until the first observed reply there is no sequence anchor.
+        read(stream, r"1 packets transmitted, 0 packets received\. Packet loss = 100\.0%\.")
+        read(stream, "Done")
+        require(stream.read(9) == "open-br> ")
+        return target, expected, None
     sender, seq, hlim, ms = read(stream, rf"40 bytes from {IP}: icmp_seq=([0-9]{{1,5}}) "
                                           r"hlim=([0-9]{1,3}) time=([0-9]{1,5})ms")
-    target = IPv6Address(target)
     require(IPv6Address(sender) == target and 1 <= int(hlim) <= 255)
     seq = int(seq)
-    require(seq <= 65535 and (previous is None or seq == (previous + 1) % 65536))
+    require(seq <= 65535 and (expected is None or seq == expected))
     read(stream, r"1 packets transmitted, 1 packets received\. Packet loss = 0\.0%\. "
                  rf"Round-trip min/avg/max = {ms}/{ms}\.000/{ms} ms\.")
     read(stream, "Done")
@@ -159,7 +167,7 @@ def latency_summary(values):
 
 
 def verify_probes(directory: Path, rounds: int, *, round_times=None, prefix_only=False, routes=None,
-                  round_starts=None, latency=False, boundary=None):
+                  round_starts=None, latency=False, boundary=None, mesh_losses=None):
     """Check complete captures, or an explicitly diagnostic prefix of a live run.
 
     Optional round_times are aware UTC completion datetimes for the requested
@@ -168,11 +176,19 @@ def verify_probes(directory: Path, rounds: int, *, round_times=None, prefix_only
     enabled, stream names assume the documented fixed collector order.
     The optional boundary mapping is private comparison state. Never include
     it in reports because it holds the ordered IPv6 addresses.
+    Diagnostic only: mesh_losses maps zero-based rounds to the exact set of
+    failed directions ("m" from MP10, "p" from P4). A loss requires a complete
+    CLI timeout record. Unobserved boundary sequences are returned as None.
     """
     if type(prefix_only) is not bool:
         raise ValueError("invalid prefix flag")
     if type(rounds) is not int or rounds <= 0:
         raise ValueError("expected a positive number of probe rounds")
+    if mesh_losses is None:
+        mesh_losses = {}
+    require(isinstance(mesh_losses, dict) and all(
+        type(i) is int and 0 <= i < rounds and isinstance(keys, set) and keys and keys <= {"m", "p"}
+        for i, keys in mesh_losses.items()))
     if round_times is not None:
         if (not isinstance(round_times, (list, tuple)) or len(round_times) != rounds
                 or any(not isinstance(t, datetime) or t.utcoffset() != timedelta(0) for t in round_times)
@@ -190,6 +206,7 @@ def verify_probes(directory: Path, rounds: int, *, round_times=None, prefix_only
     seen = set()
     timeouts = 0
     nan_events = []
+    losses = []
     try:
         if routes is not None:
             lan, omr = map(IPv6Network, routes)
@@ -208,25 +225,35 @@ def verify_probes(directory: Path, rounds: int, *, round_times=None, prefix_only
                 other, b, second, wave, final_reply = wired_pair(
                     wired, sizes[1], seen, completed, last if completed else None, nan_events=nan_events, index=index)
                 timeouts += first + second
-                c, previous[0], mp = mesh_echo(mesh, previous[0])
-                d, previous[1], p4 = mesh_echo(mesh, previous[1])
+                lost = mesh_losses.get(index, ())
+                c, previous[0], mp = mesh_echo(mesh, previous[0], lost="m" in lost)
+                d, previous[1], p4 = mesh_echo(mesh, previous[1], lost="p" in lost)
+                last_seq = tuple(previous[i] if ms is not None else None for i, ms in enumerate((mp, p4)))
                 if index == 0:
-                    first_seq = tuple(previous)
+                    first_seq = last_seq
                 if completed is not None:
                     # Both mesh commands run sequentially after the last wired
-                    # reply. Allow 5 ms of timestamp skew across the round.
-                    require(completed - final_reply >= timedelta(milliseconds=mp + p4 - 5))
+                    # reply. The final CLI argument sets a 1 s timeout.
+                    duration = sum(1000 if ms is None else ms for ms in (mp, p4))
+                    require(completed - final_reply >= timedelta(milliseconds=duration - 5))
+                for direction, key, ms in (("m", "mp10_to_p4", mp), ("p", "p4_to_mp10", p4)):
+                    if ms is None:
+                        losses.append(dict(round=index, direction=direction))
+                    elif latency:
+                        timings[key].append(ms)
                 if latency:
-                    timings["mp10_to_p4"].append(mp)
-                    timings["p4_to_mp10"].append(p4)
                     for peer, size, pair, notice in zip(("s3", "waveshare"), sizes,
                                                          (s3, wave), (first, second)):
                         timings[f"wired_{peer}_{size}"].extend(pair)
                         for seq, ms in enumerate(pair):
                             if ms >= 1000:
-                                slow.append(dict(round=index, peer=peer, payload=size, seq=seq, rtt_ms=ms,
-                                                 pair_timeout_notice=notice, other_seq_ms=pair[1-seq],
-                                                 mp10_to_p4_ms=mp, p4_to_mp10_ms=p4))
+                                event = dict(round=index, peer=peer, payload=size, seq=seq, rtt_ms=ms,
+                                             pair_timeout_notice=notice, other_seq_ms=pair[1-seq])
+                                if mp is not None:
+                                    event["mp10_to_p4_ms"] = mp
+                                if p4 is not None:
+                                    event["p4_to_mp10_ms"] = p4
+                                slow.append(event)
                 current = (host, a, b, c, d)
                 require(host == other and len(set(current)) == 5 and all(ip in ULA for ip in current))
                 require(int(a) >> 64 == int(b) >> 64 and int(c) >> 64 == int(d) >> 64)
@@ -238,9 +265,11 @@ def verify_probes(directory: Path, rounds: int, *, round_times=None, prefix_only
                 require(not wired.read(1) and not mesh.read(1))
     except (OSError, ValueError, OverflowError, ZoneInfoNotFoundError):
         raise ValueError("missing, incomplete or inconsistent soak probe evidence") from None
-    result = dict(rounds=rounds, wired_replies=4 * rounds, mesh_replies=2 * rounds,
+    result = dict(rounds=rounds, wired_replies=4 * rounds, mesh_replies=2 * rounds - len(losses),
                   wired_8_replies=2 * rounds, wired_1232_replies=2 * rounds,
                   wired_interim_timeouts=timeouts)
+    if losses:
+        result["mesh_losses"] = losses
     if nan_events:
         result["wired_equal_rtt_nan_stddev"] = nan_events
     if latency:
@@ -248,7 +277,7 @@ def verify_probes(directory: Path, rounds: int, *, round_times=None, prefix_only
         result["wired_at_least_1s"] = len(slow)
         result["slowest_wired_at_least_1s"] = sorted(slow, key=lambda event: -event["rtt_ms"])[:10]
     if boundary is not None:
-        boundary.update(endpoints=endpoints, first_seq=first_seq, last_seq=tuple(previous))
+        boundary.update(endpoints=endpoints, first_seq=first_seq, last_seq=last_seq)
     return result
 
 
