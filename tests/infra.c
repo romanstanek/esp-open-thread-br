@@ -1694,6 +1694,51 @@ static void withdrawal_tests(void)
     puts("PASS  explicit stop distinguishes RA enqueue, local output, stale completion and cleanup failure");
 }
 
+static void dataset_tx_tests(void)
+{
+    otInstance *ot = esp_openthread_get_instance();
+    otIp6Address dest = {.mFields.m8 = {0xff, 2, [15] = 1}};
+    uint8_t ra[32] = {134, [16] = 24, 2, 64, [23] = 60};
+    memcpy(ra + 24, thread_prefix, 8);
+    start_for_stop();
+    unsigned epoch = lab_link_epoch(), session = lab_generation(), outputs = atomic_load(&sent);
+    defer_transmit = true;
+    assert(otPlatInfraIfSendIcmp6Nd(ot, index_lan, &dest, ra, sizeof(ra)) == OT_ERROR_NONE);
+    infra_thread_changed(OT_CHANGED_ACTIVE_DATASET, ot);
+    assert(armed && enabled && lab_generation() == session);
+    transmit(delayed_tx);
+    delayed_tx = NULL;
+    assert(atomic_load(&sent) == outputs + 1);
+
+    assert(otPlatInfraIfSendIcmp6Nd(ot, index_lan, &dest, ra, sizeof(ra)) == OT_ERROR_NONE);
+    defer_transmit = false;
+    dataset.mTlvs[0]++;
+    infra_thread_changed(OT_CHANGED_ACTIVE_DATASET, ot);
+    dataset.mTlvs[0]--;
+    infra_thread_changed(OT_CHANGED_ACTIVE_DATASET, ot);
+    assert(!armed && !enabled && !lab_auto_ready() && lab_route(thread_prefix) == OTHER);
+    assert(current.up && lab_link_epoch() == epoch && lab_generation() != session);
+    unsigned drops = atomic_load(&dropped);
+    transmit(delayed_tx);
+    delayed_tx = NULL;
+    assert(atomic_load(&sent) == outputs + 1 && atomic_load(&dropped) == drops + 1);
+    assert(otPlatInfraIfSendIcmp6Nd(ot, index_lan, &dest, ra, sizeof(ra)) == OT_ERROR_FAILED);
+
+    // The manager's own final withdrawal during worker teardown must still
+    // pass even though the original dataset session is already disarmed.
+    emit_ra = true;
+    step(now + 1);
+    assert(!armed && !enabled && !current.up && state == OT_BORDER_ROUTING_STATE_DISABLED);
+    assert(atomic_load(&sent) == outputs + 2 && lab_link_epoch() == epoch);
+    start_for_stop();
+    assert(otPlatInfraIfSendIcmp6Nd(ot, index_lan, &dest, ra, sizeof(ra)) == OT_ERROR_NONE);
+    assert(atomic_load(&sent) == outputs + 3);
+    stop_result(RA_SENT, true);
+    assert(atomic_load(&sent) == outputs + 4 && lab_link_epoch() == epoch);
+    emit_ra = false;
+    puts("PASS  dataset A-B-A fences queued and late advertisements but preserves final withdrawals");
+}
+
 static esp_err_t default_error, lab_error, erase_error;
 esp_err_t nvs_flash_init(void) { return default_error; }
 esp_err_t nvs_flash_init_partition(const char *name)
@@ -1871,6 +1916,7 @@ int main(void)
     router_link_tests();
     recovery_cycles();
     withdrawal_tests();
+    dataset_tx_tests();
     assert(linklocal_warnings == 8);
     puts("PASS infrastructure and storage");
 }

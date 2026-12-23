@@ -140,6 +140,7 @@ struct snapshot {
     otIp6Address addr[LWIP_IPV6_NUM_ADDRESSES];
 };
 static struct snapshot current; // protected by the OpenThread lock
+static bool stopping_manager; // under the same lock, only during synchronous teardown
 static struct nd_address onlink = { .owned = -1 };
 
 bool otPlatInfraIfHasAddress(otInstance *ot, uint32_t index, const otIp6Address *address)
@@ -155,8 +156,8 @@ static void transmit(void *arg)
 {
     struct nd_message *msg = arg;
     unsigned token = msg->withdrawal;
-    bool ok = (!token || token == atomic_load(&withdrawal_ra)) &&
-              msg->generation == lab_link_epoch() && nd_send(lan, msg) == ERR_OK;
+    bool ok = (token ? token == atomic_load(&withdrawal_ra) : msg->session == lab_generation()) &&
+              msg->link_epoch == lab_link_epoch() && nd_send(lan, msg) == ERR_OK;
     if (ok) atomic_fetch_add(&sent, 1);
     else atomic_fetch_add(&dropped, 1);
     if ((token & RA_MASK) == RA_QUEUED) {
@@ -177,9 +178,10 @@ otError otPlatInfraIfSendIcmp6Nd(otInstance *ot, uint32_t index, const otIp6Addr
         token = (atomic_load(&withdrawal_ra) & ~RA_MASK) | RA_QUEUED;
         atomic_store(&withdrawal_ra, (token & ~RA_MASK) | RA_ENQUEUE_FAILED);
     }
-    // The manager may still be running on its old snapshot between a
-    // disconnect and the worker reporting that edge to OpenThread.
-    if (!current.up || current.link_epoch != lab_link_epoch()) {
+    // The old manager can keep running until the worker sees a disconnect
+    // or dataset cancellation. Allow its own synchronous stop withdrawal.
+    unsigned session = lab_generation();
+    if (!current.up || current.link_epoch != lab_link_epoch() || (!stopping_manager && !lab_enabled())) {
         atomic_fetch_add(&dropped, 1);
         return OT_ERROR_FAILED;
     }
@@ -188,7 +190,8 @@ otError otPlatInfraIfSendIcmp6Nd(otInstance *ot, uint32_t index, const otIp6Addr
         atomic_fetch_add(&dropped, 1);
         return OT_ERROR_NO_BUFS;
     }
-    msg->generation = current.link_epoch;
+    msg->link_epoch = current.link_epoch;
+    msg->session = session;
     msg->withdrawal = token;
     // Still dispatch an unmatched final RA, but fence it across rearm.
     // RA_MISSING carries the attempt number without certifying output.
@@ -354,6 +357,7 @@ static bool stop_manager(otInstance *ot)
     lab_srp_stop(ot);
 #endif
     if (otBorderRoutingGetState(ot) != OT_BORDER_ROUTING_STATE_UNINITIALIZED) {
+        stopping_manager = true;
         if (otBorderRoutingSetEnabled(ot, false) != OT_ERROR_NONE) {
             ok = false;
             puts("Failed to disable the routing manager");
@@ -363,6 +367,7 @@ static bool stop_manager(otInstance *ot)
             atomic_store(&link_lost, true);
             puts("Failed to report Ethernet down");
         }
+        stopping_manager = false;
     }
     current = (struct snapshot){0};
     return ok;
