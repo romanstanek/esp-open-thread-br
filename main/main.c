@@ -63,11 +63,14 @@
 #if CONFIG_OPENTHREAD_RADIO_SPINEL_UART
 #include "driver/usb_serial_jtag.h"
 #include "esp_openthread_spinel.h"
+#include "esp_random.h"
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "freertos/task.h"
 #include "lib/platform/exit_code.h"
 #include "uart_fault.h"
+
+static uint64_t uart_boot_id;
 #endif
 
 #if CONFIG_OPENTHREAD_RADIO_SPINEL_CUSTOM
@@ -477,6 +480,9 @@ static int lab_command(int argc, char **argv)
 #endif
         if (role == OT_DEVICE_ROLE_ROUTER || role == OT_DEVICE_ROLE_LEADER)
             printf("thread_router rloc16=%04x partition=%u\n", rloc, partition);
+#if CONFIG_OPENTHREAD_RADIO_SPINEL_UART
+        printf("uart_boot_id=%016" PRIx64 "\n", uart_boot_id);
+#endif
     } else if (argc != 2 || strcmp(argv[1], "stats") != 0) {
         puts("Usage: lab publish | reverse on/off | reverse HOST PEER | service udp|tcp PORT/reports/off | service matter HOST CLIENT_PORT PEER [SECOND] | trace HOST PEER | trace end | droptrace HOST PEER | droptrace end | auto | stop | stats | status | health | boot" SRP_HELP BTMF_HELP OTA_HELP USB_HELP ". Reboot to switch modes.");
         return 1;
@@ -575,6 +581,8 @@ void app_main(void)
 #endif
 #endif
 #if CONFIG_OPENTHREAD_RADIO_SPINEL_UART
+    // Correlate status polls across an RCP reset without writing flash.
+    esp_fill_random(&uart_boot_id, sizeof(uart_boot_id));
     otExitSetHandler(lab_uart_startup_exit, NULL);
     esp_openthread_set_compatibility_error_callback(lab_uart_incompatible);
     esp_openthread_set_coprocessor_reset_failure_callback(lab_uart_reset_failed);
