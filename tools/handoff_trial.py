@@ -293,3 +293,47 @@ def run(directory, mode, *, alternate, exchange, preflight, host, clock=time, bu
             print([(k, s.role, s.enabled) for k, s in restored.items()], file=f)
             print("restored", not pending, file=f)
     return review(summary, root / "session", mode, alternate=alternate, peer_map=mapping)
+
+
+def run_all(directory, *, exchange, preflight, host, clock=time, builds=ROOT, btmf=False):
+    """Keep one exclusive bench reservation across the four planned passes.
+
+    Each pass restores the initial pair and checks the firmware before the
+    next pass can start. The aggregate describes coverage, including losses.
+    """
+    from handoff_matrix import matrix
+
+    root = Path(directory)
+    root.mkdir(mode=0o700)
+    initial = None
+    paths = []
+    mapping = None
+
+    def check_session():
+        nonlocal initial
+        if preflight() is not True:
+            return False
+        now = snapshot(exchange)
+        if initial is None:
+            initial = now
+        check_pair(exchange, "m", "p", initial)
+        return True
+
+    for mode in MODES:
+        for alternate in (False, True):
+            session = root / (mode + ("-alternate" if alternate else "-first"))
+            run(session, mode, alternate=alternate, exchange=exchange, preflight=check_session,
+                host=host, clock=clock, builds=builds, btmf=btmf)
+            peer_map = session / "peers.json"
+            mapping = mapping or peer_map
+            require(json.loads(mapping.read_text()) == json.loads(peer_map.read_text()),
+                    "echo peer changed between passes")
+            paths.extend(session / f"session-{a}{b}.log" for a, b, _ in schedule(alternate))
+            report = matrix(paths, preflight=True, peer_map=mapping)
+            if alternate:
+                coverage = report[mode]["peer_coverage"]
+                require(not coverage["missing"] and len(coverage["observed"]) == 24,
+                        "missing handoff and peer combination")
+    with private(root / "matrix.json") as out:
+        json.dump(report, out, sort_keys=True, indent=2)
+    return report

@@ -8,7 +8,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from handoff_peers import BOARDS, digest
-from handoff_trial import run
+from handoff_trial import run, run_all
 from handoff_rotation import MODES, schedule
 
 capture = runpy.run_path(str(Path(__file__).with_name("handoff_preflight.py")))["capture"]
@@ -128,7 +128,55 @@ class Lab:
             self.start = None
 
 
+def all_passes(root, *, builds=None, fault=None):
+    lab = Lab("immediate", False)
+    lab.edges = iter(edge for mode in MODES for alt in (False, True) for edge in schedule(alt))
+    if builds is None:
+        build_root = lab.builds(root)
+    else:
+        from btmf_fleet import verify_fleet
+        build_root = builds
+        elfs = verify_fleet(build_root)
+        lab.elfs = {k: elfs[name] for k, name in BOARDS.items()}
+
+    reservations = []
+
+    def preflight():
+        reservations.append(len(lab.departures))
+        if len(reservations) == 2:
+            if fault == "busy":
+                return False
+            if fault == "identity":
+                lab.fleet.roles.update(s="router", w="leader")
+        return True
+
+    try:
+        report = run_all(root / "campaign", exchange=lab.exchange, preflight=preflight,
+                         host=lab, clock=lab, builds=build_root, btmf=builds is not None)
+    finally:
+        assert lab.fleet.enabled == set("mp") and lab.custom == {"p"}
+        if fault:
+            assert len(lab.departures) == 12
+    assert reservations == [0, 12, 24, 36]
+    assert len(lab.departures) == 48
+    for mode, count in MODES.items():
+        assert report[mode]["totals"]["received"] == 24 * count
+        assert all(row["received"] == 6 * count for row in report[mode]["peer_coverage"]["by_peer"].values())
+    return report
+
+
 class Collector(unittest.TestCase):
+    def test_four_passes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            all_passes(root)
+            self.assertEqual((root / "campaign/matrix.json").stat().st_mode & 0o077, 0)
+        for fault in ("busy", "identity"):
+            with tempfile.TemporaryDirectory() as tmp, self.subTest(fault=fault):
+                with self.assertRaises(ValueError):
+                    all_passes(Path(tmp), fault=fault)
+                self.assertFalse((Path(tmp) / "campaign/matrix.json").exists())
+
     def collect(self, mode="staged", alternate=True, fault=None):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -193,4 +241,9 @@ class Collector(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    unittest.main()
+    if len(sys.argv) == 3 and sys.argv[1] == "--fleet":
+        with tempfile.TemporaryDirectory() as tmp:
+            all_passes(Path(tmp), builds=Path(sys.argv[2]).resolve())
+        print("PASS  retained BTMF fleet with 48 simulated handoffs and four verified restorations")
+    else:
+        unittest.main()

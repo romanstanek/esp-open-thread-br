@@ -816,6 +816,20 @@ report = run(new_private_directory, "staged", alternate=True,
              host=MacHost(interface, next_hops))
 ```
 
+For an uninterrupted sequence of all 48 trials, call
+`handoff_trial.run_all` with the same arguments except `mode` and
+`alternate`. Keep the reservation throughout. The driver runs the two
+immediate passes and then the two staged passes. It repeats owner
+preflight and checks all four identities before each pass. Each uses
+its own directory, restores the initial pair and retains its individual
+capture files. A failure stops the sequence. On completion,
+`matrix.json` summarizes both modes, including any late or missing
+replies. Coverage of all combinations alone does not imply lossless
+failover. For offline rehearsal use
+`python3 tests/handoff_trial.py --fleet "$BUILD_ROOT"` with the four
+Backbone TMF build directories. The test generates the console, clock,
+route and ping observations locally.
+
 Supply the four unscoped link-local gateway addresses in `next_hops`
 keyed by `s`, `w`, `m`, `p`. The owner must hold all four consoles and
 verify board identities against the installed builds, the shared active
