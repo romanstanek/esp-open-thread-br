@@ -1615,6 +1615,40 @@ condition explicitly and still requires both replies. Replay found
 three interim wired timeouts, eight wired replies of at least one second
 and no health flags. This is an interim result only.
 
+### Physical soak loss and diagnostic replay
+
+At 01:30 PST on December 23 the MP10 CLI reported one echo sent to P4
+and zero received in round 981. The opposite direction and both wired
+pairs succeeded. Samples 98–99 bracketed the event. P4 counted 40 wired
+requests and MP10 counted 40 wired replies in that interval. Neither
+gateway recorded a denial. The installed images lack the MAC and radio
+counter detail needed to locate this timeout.
+
+Through sample 100 (8 h 20 min), 4,000 of 4,000 wired and 1,999 of 2,000
+mesh probes returned with no fleet health flags. **This attempt failed
+the zero-loss requirement.** Preserve the failed run. Only the standalone
+[diagnostic replay](docs/health.md#mixed-traffic-replay) accepts matching
+CLI and timeline timeout records for analysis. A fresh 48-hour run must
+pass before the seven-day stage.
+
+### Simulated drops and recovery checks
+
+The [departing gateway trace](FAILOVER-PLAN.md#trace-replies-rejected-on-the-departing-gateway)
+in `8e758bd` identified sequence 9 on all 83 return losses across 3,300
+full-size timing trials. In 40 cases the request entered the departing
+gateway and in 43 it entered the survivor. The other 3,217 masks were
+empty, including all 1,100 staged trials. The simulated lwIP observation
+differed from the Nexus rejection time by less than 1 ms in every loss.
+This cannot explain a gateway-to-gateway timeout during steady operation.
+
+Clean OTA builds passed for P4 standard and USB recovery at `e591593`
+and for MP10 at `0f8a5ca` with the UART compatibility callback.
+They predate the new drop trace. Simulated USB startup disconnects now
+park the owner during a property write or read. A silent response with
+CDC still open can still trigger the SDK fatal timeout. Incompatible
+UART radio and missing-reset records are distinguished before accepting
+recovery evidence. Physical fault injection and rollback remain open.
+
 ## Evidence for every milestone
 
 - Run [host tests](tools/test.sh) and [firmware verification](tools/verify.py)

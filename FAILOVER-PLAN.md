@@ -742,6 +742,33 @@ host log contains only time of day. Without this log, a missing reply
 means only that the tap did not see it. A request to the survivor without
 a reply still needs Thread evidence to locate the failure.
 
+### Trace replies rejected on the departing gateway
+
+After preflight, while automatic forwarding is ready, run
+`lab droptrace HOST PEER` on the departing router. Use the wired source
+and the Thread echo target. Isolate one 8 or 1,232-byte ping stream
+with sequences 0–63. Check for `drop_trace=armed`, perform exactly
+one `lab stop` during the stream, and wait through the last reply
+window. Run `lab droptrace end` before rearming routing, including on
+a failed trial. Retain both output lines privately, without prompts or
+command echoes, and pass the file to `handoff_wire.py --drop-trace`
+alongside `--withdraw-router` and the normal tap arguments.
+
+Bit i of `rejected` records a matching, checksum-valid Thread echo
+reply observed at the disabled forwarding check. The trace learns the
+identifier from the first rejected reply so the request may have used
+either ingress. The reader requires each marked request on the tap,
+no corresponding reply and, if supplied, local output acceptance in
+the independent peer trace. A repeated sequence, inconsistent stream
+or extra disable invalidates the trace. An empty mask identifies no
+stream and cannot exclude loss elsewhere.
+
+`first_seq` names the first matching rejection, which may be out of
+order. `first_us` measures from the local stop timestamp just before
+disabling forwarding. Do not align it directly with the Ethernet clock.
+The simulated lwIP clock advances in milliseconds. Nexus independently
+measures the same interval in microseconds.
+
 ### Correlate the independent Thread peer
 
 After the large preflight and before the first measured probe, run
@@ -896,7 +923,8 @@ reply 80–5,080 µs after stopping. Results at the other offsets were clean.
 The tap report groups requests sent before withdrawal with no observed
 reply under `withdrawal_ra.unanswered_before` by ingress. A reply
 observed after withdrawal on either gateway excludes the request.
-Only the simulation can trace these rejections inside the gateway.
+The [gateway trace](#trace-replies-rejected-on-the-departing-gateway)
+can test that explanation independently on a future physical run.
 
 Run `python3 tests/stop_wire.py build-ot-radio` after the radio-only
 build. The test wraps the simulated IPv6 packets in synthetic Ethernet
