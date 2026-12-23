@@ -170,7 +170,9 @@ void lab_auto_routes(unsigned epoch, const uint8_t *lan, const uint8_t *mesh)
     if (epoch != lab_generation()) return;
     installed_generation = epoch;
     have_routes = lan && mesh && memcmp(lan, mesh, 8) != 0;
-    if (!have_routes || memcmp(lan64, lan, 8) || memcmp(mesh64, mesh, 8)) {
+    // Reinstalling cached prefixes starts a new authorization interval.
+    // Reject requests queued while routes were withdrawn or invalidated.
+    if (!have_routes || !lab_auto_ready() || memcmp(lan64, lan, 8) || memcmp(mesh64, mesh, 8)) {
         atomic_store(&routes_session, 0);
         atomic_fetch_add(&discovery_epoch, 1);
         lab_reverse_off();

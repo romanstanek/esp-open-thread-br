@@ -308,9 +308,9 @@ static int lab_command(int argc, char **argv)
         return 1;
     }
     if (argc == 4 && !strcmp(argv[1], "reverse") && mode == AUTO) {
-        struct lab_pair pair = { .session = lab_generation() };
+        struct lab_pair pair = { .session = lab_generation(), .discovery = lab_discovery_epoch() };
         lab_reverse_off();
-        if (inet_pton(AF_INET6, argv[2], pair.host) != 1 ||
+        if (!lab_auto_ready() || inet_pton(AF_INET6, argv[2], pair.host) != 1 ||
             inet_pton(AF_INET6, argv[3], pair.peer) != 1 ||
             tcpip_callback_wait(lab_pair_control, &pair) != ERR_OK || !pair.accepted) {
             puts("Use lab reverse HOST PEER with ready automatic routes and non-router IPv6 addresses.");
@@ -336,7 +336,8 @@ static int lab_command(int argc, char **argv)
             struct lab_matter pin = { .session = lab_generation(), .discovery = lab_discovery_epoch(),
                                       .dual = argc == 7 };
             lab_service_off();
-            if ((argc != 6 && !pin.dual) || !(pin.client_port = service_port(argv[4])) ||
+            if (!lab_auto_ready() || (argc != 6 && !pin.dual) ||
+                !(pin.client_port = service_port(argv[4])) ||
                 inet_pton(AF_INET6, argv[3], pin.host) != 1 ||
                 inet_pton(AF_INET6, argv[5], pin.peer) != 1 ||
                 (pin.dual && inet_pton(AF_INET6, argv[6], pin.second) != 1) ||

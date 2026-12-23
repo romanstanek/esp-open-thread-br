@@ -484,7 +484,8 @@ void lab_pair_control(void *arg)
 {
     struct lab_pair *pair = arg;
     lab_reverse_off();
-    pair->accepted = lab_enabled() && ready(lan) && ready(mesh) &&
+    pair->accepted = pair->discovery == lab_discovery_epoch() &&
+                     lab_enabled() && ready(lan) && ready(mesh) &&
                      !local_destination(lan, pair->host) && !local_destination(mesh, pair->peer) &&
                      lab_pair_arm(pair->session, pair->host, pair->peer);
 }

@@ -4,7 +4,7 @@
 #include <stdint.h>
 struct lab_pair {
     uint8_t host[16], peer[16];
-    unsigned session;
+    unsigned session, discovery;
     bool accepted;
 };
 void lab_pair_control(void *arg);

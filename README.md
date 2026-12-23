@@ -1191,7 +1191,10 @@ under the current Ethernet /64 and the peer's address under the OMR /64.
 The automatic grant admits reverse echo for that exact pair. It does
 not correlate identifiers or sequence numbers. The manual shortcut
 `lab reverse on` cannot enable it. Reissue the grant after a route
-withdrawal, prefix change, session invalidation or reboot. In a two-router
+withdrawal, prefix change, session invalidation or reboot. The candidate
+rejects reverse echo and automatic Matter requests queued before or during
+a withdrawal even if the same prefixes return before lwIP processes them.
+An uninterrupted refresh of the same routes preserves the grant. In a two-router
 test each router needs its own grant. With both gateways active the two directions can use
 different routers. A test that steers both directions through one
 router can restrict the grant to that selected router.

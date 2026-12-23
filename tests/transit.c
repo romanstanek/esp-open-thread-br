@@ -706,7 +706,7 @@ static void test_auto_matter(const ip6_addr_t *host, const ip6_addr_t *peer)
     // Restoring the original prefixes cannot resurrect a revoked grant.
     ip6_addr_t replacement;
     assert(ip6addr_aton("fd42:23::cafe", &replacement));
-    for (unsigned i = 0; i < 4; i++) {
+    for (unsigned i = 0; i < 5; i++) {
         lab_matter_control(&pin);
         assert(pin.accepted);
         inject_service(&ot, SERVICE_UDP, 5540, 49152, 64, &eth);
@@ -715,18 +715,28 @@ static void test_auto_matter(const ip6_addr_t *host, const ip6_addr_t *peer)
         case 1: lab_auto_routes(pin.session, NULL, NULL); break;
         case 2: lab_auto_routes(pin.session, (const uint8_t *)replacement.addr, pin.peer); break;
         case 3: lab_auto_routes(pin.session, pin.host, (const uint8_t *)replacement.addr); break;
+        case 4:
+            lab_auto_routes(pin.session, NULL, NULL);
+            assert(!lab_auto_ready());
+            pin.discovery = lab_discovery_epoch(); // request issued during withdrawal
+            break;
         }
         lab_auto_routes(pin.session, pin.host, pin.peer);
         if (i != 0) {
-            // A grant dispatched before the route change must also stay revoked.
-            assert(pin.session == lab_generation() && pin.discovery != lab_discovery_epoch());
+            // Neither a pre-change request nor one issued while down may arm on return.
+            assert(pin.session == lab_generation() && lab_auto_ready());
             lab_matter_control(&pin);
-            assert(!pin.accepted);
+            assert(!pin.accepted && pin.discovery != lab_discovery_epoch());
             pin.discovery = lab_discovery_epoch();
         }
         inject_service(&ot, SERVICE_UDP, 5540, 49152, 64, NULL);
         inject_service(&eth, SERVICE_UDP, 49152, 5540, 64, NULL);
     }
+    lab_matter_control(&pin);
+    assert(pin.accepted);
+    inject_service(&ot, SERVICE_UDP, 5540, 49152, 64, &eth);
+    lab_service_off();
+    puts("PASS  Matter rejects a request queued during withdrawal and accepts a fresh request");
     eth.output_ip6 = capture;
     ot.output_ip6 = capture;
     puts("PASS  automatic Matter permits one checksummed UDP pair until expiry, revocation or route change");
@@ -1671,7 +1681,7 @@ int main(void)
     test_mtu();
     test_auto_matter(&host_addr, &peer_addr);
     lab_stats(); // baseline for the offline election counter parser
-    struct lab_pair pair = { .session = lab_generation() };
+    struct lab_pair pair = { .session = lab_generation(), .discovery = lab_discovery_epoch() };
     memcpy(pair.host, host_addr.addr, 16);
     memcpy(pair.peer, peer_addr.addr, 16);
     inject_echo(&ot, 64, NULL, 128);
@@ -1697,11 +1707,37 @@ int main(void)
     netif_ip6_addr_set_state(&ot, 1, IP6_ADDR_INVALID);
     lab_pair_control(&pair);
     assert(pair.accepted);
-    lab_auto_routes(pair.session, NULL, NULL);
     lab_auto_routes(pair.session, pair.host, pair.peer);
-    assert(!lab_pair_enabled());
+    assert(pair.discovery == lab_discovery_epoch() && lab_pair_enabled());
     lab_pair_control(&pair);
     assert(pair.accepted);
+    ip6_addr_t replacement;
+    assert(ip6addr_aton("fd42:23::cafe", &replacement));
+    for (unsigned i = 0; i < 4; i++) {
+        // Delay the callback across a withdrawal or a temporary change of either /64.
+        switch (i) {
+        case 0: lab_auto_routes(pair.session, NULL, NULL); break;
+        case 1: lab_auto_routes(pair.session, (const uint8_t *)replacement.addr, pair.peer); break;
+        case 2: lab_auto_routes(pair.session, pair.host, (const uint8_t *)replacement.addr); break;
+        case 3:
+            lab_auto_routes(pair.session, NULL, NULL);
+            assert(!lab_auto_ready());
+            pair.discovery = lab_discovery_epoch(); // request issued during withdrawal
+            break;
+        }
+        lab_auto_routes(pair.session, pair.host, pair.peer);
+        assert(pair.session == lab_generation() && lab_auto_ready());
+        assert(!lab_pair_enabled());
+        lab_pair_control(&pair);
+        assert(!pair.accepted && !lab_pair_enabled() && pair.discovery != lab_discovery_epoch());
+        inject_echo(&ot, 64, NULL, 128);
+        inject_echo(&eth, 64, NULL, 129);
+        pair.discovery = lab_discovery_epoch();
+        lab_pair_control(&pair);
+        assert(pair.accepted && lab_pair_enabled());
+        round_trip(true);
+    }
+    puts("PASS  queued reverse echo grant survives unchanged routes only");
     pair.host[0] ^= 1;
     lab_pair_control(&pair);
     assert(!pair.accepted && !lab_pair_enabled());
@@ -1710,6 +1746,7 @@ int main(void)
     test_promotion_fifo();
     unsigned stale = lab_generation();
     pair.session = stale;
+    pair.discovery = lab_discovery_epoch();
     lab_pair_control(&pair);
     assert(pair.accepted);
     netif_set_link_down(&eth);
@@ -1725,13 +1762,12 @@ int main(void)
     inject(&ot, 64, NULL);
     lab_auto_routes(lab_generation(), (const uint8_t *)host_addr.addr, (const uint8_t *)peer_addr.addr);
     round_trip(false);
-    ip6_addr_t replacement;
+    pair.discovery = lab_discovery_epoch();
     lab_pair_control(&pair);
     assert(!pair.accepted); // grant from the old generation
     pair.session = lab_generation();
     lab_pair_control(&pair);
     assert(pair.accepted);
-    assert(ip6addr_aton("fd42:23::cafe", &replacement));
     lab_auto_routes(lab_generation(), (const uint8_t *)host_addr.addr, (const uint8_t *)replacement.addr);
     assert(!lab_pair_enabled());
     lab_auto_routes(stale, (const uint8_t *)host_addr.addr, (const uint8_t *)peer_addr.addr);
