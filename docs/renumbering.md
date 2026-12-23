@@ -295,3 +295,34 @@ currently preferred peer address. A different working gateway is acceptable.
 Do not force failback, save a boot profile, erase NVS or replace a dataset
 to make the trial pass. If restoration fails, retain logs and flag the bench
 for recovery before the next trial. Publish only redacted timings and counts.
+
+## Simulated cable return during renumbering
+
+Run `tools/test-return-path.sh --radio-only` with the pinned SDK. The
+[cable cases](../tests/cable.hpp) run 100 seeds each in Nexus with TREL
+disabled. A and B retain their Thread router locators and radio links.
+A loses only its infrastructure interface. The packet hook drops its
+attempted final withdrawal and isolates it from B's advertisements.
+Before reconnecting A at 60 seconds, check that A sees B as the sole
+publisher of NEW and that OLD is absent from A's Thread Network Data.
+
+| Event after cable loss, simulated seconds | Automatic | A high, B low |
+| --- | ---: | ---: |
+| B first advertises NEW with a full lifetime | 2.039–7.197 | 2.005–3.771 |
+| Sleepy child prefers NEW | 1.300–7.100 | 1.200–2.000 |
+| Both managers and the child agree after return | 60.100 | 61.400–62.100 |
+| A advertises the winning prefix again | 69.020–69.996 | 69.023–69.987 |
+| B first advertises zero lifetime for the losing prefix | 302.039–307.197 | 360.097–361.470 |
+| Child loses the deprecated address | 301.200–302.000 | 361.400–362.100 |
+
+Automatic A adopted NEW in every run. With explicitly higher preference,
+A reclaimed OLD and B began deprecating NEW. The five-minute countdown
+therefore started at different times. Periodic advertisements decreased
+the remaining lifetime. Rounding and the minimum interval between
+advertisements can shift the first observed zero relative to the deadline.
+
+The leader received replies from both addresses during overlap and only
+the winning address after expiry. Address samples are 100 ms apart.
+These are Thread-side probes. A retained route via the disconnected
+router can still disrupt a wired host. The Mac capture, actual Ethernet
+recovery, firmware worker timing and physical peer trial remain necessary.

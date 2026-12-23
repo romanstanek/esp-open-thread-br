@@ -144,11 +144,16 @@ static void Reply(void *context, otMessage *, const otMessageInfo *info, const o
     p.delay[p.id] = Core::Get().GetNow().GetValue() - p.sent;
 }
 
+#include "cable.hpp"
+
 int main(int argc, char **argv)
 {
     bool radioOnly = argc >= 2 && !strcmp(argv[1], "--radio-only");
     if (radioOnly) { --argc; ++argv; }
     auto mode = [&](const char *name) { return argc == 2 && !strcmp(argv[1], name); };
+    const bool custom = mode("--cable-high");
+    const bool cable = custom || mode("--cable");
+    VerifyOrQuit(!cable || radioOnly);
     const bool asymmetric = mode("--one-way");
     const bool stagger = mode("--stagger") || mode("--stagger-live");
     const bool five = asymmetric || stagger || mode("--five") || mode("--five-live");
@@ -157,7 +162,7 @@ int main(int argc, char **argv)
     const bool fromB = five || healthy || mode("--both") || mode("--survivor");
     const bool probing = fromLeader || fromB;
     const bool cut = !healthy && (probing || mode("--power-cut"));
-    VerifyOrQuit((argc == 1 || cut || healthy) && (!asymmetric || radioOnly));
+    VerifyOrQuit((argc == 1 || cut || healthy || cable) && (!asymmetric || radioOnly));
     Core sim;
     Node &leader = sim.CreateNode(), &a = sim.CreateNode(), &b = sim.CreateNode(), &child = sim.CreateNode();
     sim.AdvanceTime(0);
@@ -191,10 +196,19 @@ int main(int argc, char **argv)
     const auto aRloc = otThreadGetRloc16(&a.GetInstance());
     const auto bRloc = otThreadGetRloc16(&b.GetInstance());
     sim.SetInfraIfImpairmentHook(Observe, &trace);
-    Start(a, original, OT_ROUTE_PREFERENCE_HIGH);
+    if (cable && !custom) {
+        SuccessOrQuit(otBorderRoutingInit(&a.GetInstance(), 1, true));
+        SuccessOrQuit(otBorderRoutingGetOmrPrefix(&a.GetInstance(), &original));
+        SuccessOrQuit(otBorderRoutingSetEnabled(&a.GetInstance(), true));
+    } else Start(a, original, OT_ROUTE_PREFERENCE_HIGH);
     sim.AdvanceTime(60000);
     VerifyOrQuit(trace.initialA && Address(child, original) == Preferred);
-    Start(b, replacement, OT_ROUTE_PREFERENCE_LOW);
+    if (cable && !custom) {
+        SuccessOrQuit(otBorderRoutingInit(&b.GetInstance(), 1, true));
+        SuccessOrQuit(otBorderRoutingGetOmrPrefix(&b.GetInstance(), &replacement));
+        VerifyOrQuit(original != replacement);
+        SuccessOrQuit(otBorderRoutingSetEnabled(&b.GetInstance(), true));
+    } else Start(b, replacement, OT_ROUTE_PREFERENCE_LOW);
     sim.AdvanceTime(30000);
 
     // Match the proposed CLI trial. The senders need no indication of the fault.
@@ -240,6 +254,12 @@ int main(int argc, char **argv)
     VerifyOrQuit(Address(child, original, &probes.oldAddr) == Preferred && Address(child, replacement) == Absent);
     Ip6::Icmp::Handler handler(Reply, &probes);
     if (!probing) SuccessOrQuit(leader.Get<Ip6::Icmp>().RegisterHandler(handler));
+
+    if (cable) {
+        Cable(sim, leader, a, b, child, probes, custom);
+        SuccessOrQuit(leader.Get<Ip6::Icmp>().UnregisterHandler(handler));
+        return 0;
+    }
 
     // In the silent case A cannot send its final RA or remove Network Data.
     otRouterInfo info{};

@@ -1,4 +1,4 @@
-"""Compare connected withdrawal, silent OMR loss and bounded neighbor probes in Nexus."""
+"""Compare connected withdrawal, cable loss, silent OMR loss and neighbor probes in Nexus."""
 from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
@@ -18,7 +18,10 @@ def run(build, mode, radio):
         command.append("--" + mode)
     healthy = mode in ("healthy", "five-live", "stagger-live")
     keys = "new_rio old_rio_low old_rio_zero new_slaac old_slaac_low old_slaac_gone".split()
-    if mode == "one-way":
+    if mode in ("cable", "cable-high"):
+        markers = ["PASS  cable"]
+        keys = "takeover deprecated preferred restored returned expired zero".split()
+    elif mode == "one-way":
         markers = ["PASS  live publisher survives 25 seconds of one-way radio loss"]
         keys = ["leader_zero", "survivor_zero"]
     elif healthy:
@@ -42,7 +45,8 @@ def run(build, mode, radio):
         if result.returncode or any(lines.count(marker) != 1 for marker in markers):
             raise SystemExit(f"Nexus {label} failed for seed {seed}, see {log}")
         for line in lines:
-            if line.startswith(("renumber ms ", "power-cut ms ", "detection ms ", "quality ms ", "retry counts ", "one-way quality ")):
+            if line.startswith(("renumber ms ", "cable ms ", "power-cut ms ", "detection ms ",
+                                "quality ms ", "retry counts ", "one-way quality ")):
                 for item in line.split()[2:]:
                     key, value = item.split("=")
                     results[key].append(int(value))
@@ -71,7 +75,7 @@ if __name__ == "__main__":
     # Every simulator runs in its own process, with independent logs and clocks.
     with ThreadPoolExecutor(max_workers=4) as pool:
         for radio in ([True] if sys.argv[2:] else [False, True]):
-            cases = modes + (["one-way"] if radio else [])
+            cases = modes + (["one-way", "cable", "cable-high"] if radio else [])
             runs = {mode: pool.submit(run, build, mode, radio) for mode in cases}
             results = {mode: job.result() for mode, job in runs.items()}
             for mode in ("five", "stagger"):

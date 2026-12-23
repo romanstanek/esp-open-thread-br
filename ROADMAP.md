@@ -335,6 +335,13 @@ withdrawal with the W5500 filter change. The Mac retained its route during
 the short outage. Host simulations cover carrier loss observed before the
 Ethernet event, rejected interface-down notifications and stale queued
 ND traffic after carrier returns. Repeat those cases on hardware.
+The [link-local setup retry](README.md#ethernet-link-local-recovery)
+passed host tests for missed Ethernet callbacks and duplicate addresses.
+In [200 simulated cable outages](docs/renumbering.md#simulated-cable-return-during-renumbering)
+the returning router kept the survivor's automatic prefix in all 100
+automatic trials. A configured higher preference reclaimed the original
+prefix in all 100 controls. Wired reachability during return remains open.
+
 The [route expiry procedure](FAILOVER-PLAN.md#measure-route-expiry)
 now pairs Ethernet advertisements with host route samples. Offline fixtures
 cover refreshes, withdrawals, handoffs, stale routes and missing evidence.
