@@ -182,6 +182,37 @@ class UsbTrial(unittest.TestCase):
         for old, new in (("requests=13", "requests=12"), ("replies=13", "replies=14"), ("denied=0", "denied=1")):
             self.reject(("after",), old, new)
 
+    def test_probe_role_continuity(self):
+        for idle in (False, True):
+            for key in ("mle_part_chg", "mle_detached", "mle_child", "mle_router", "mle_leader"):
+                old = int(key == "mle_router")
+                self.reject(("after",), f"{key}={old}", f"{key}={old+1}", idle=idle)
+            # During the fault the router may detach and rejoin. A later
+            # attach attempt alone does not establish another role change.
+            fixture(self.root, idle=idle)
+            for phase in ("ready", "after"):
+                path = self.root / f"{phase}.log"
+                text = path.read_text().replace("mle_detached=0", "mle_detached=1").replace(
+                    "mle_router=1", "mle_router=2")
+                if phase == "after":
+                    text = text.replace("mle_attach=1", "mle_attach=2")
+                path.write_text(text)
+            verify(self.root, FLAGS, ELF, idle=idle)
+
+    def test_probe_timing(self):
+        for idle in (False, True):
+            fixture(self.root, idle=idle)
+            path = self.root / "after.log"
+            path.write_text(path.read_text().replace("uptime_s=180 uptime=0d00h03m00s",
+                                                     "uptime_s=121 uptime=0d00h02m01s")
+                            .replace("sample_s=180", "sample_s=121"))
+            ping = self.root / "wired.txt"
+            ping.write_text(PING.replace("12:00:00.", "23:59:59.").replace("12:00:01.", "00:00:00."))
+            verify(self.root, FLAGS, ELF, idle=idle)
+            ping.write_text(PING.replace("12:00:01.", "12:00:10."))
+            with self.assertRaises(ValueError):
+                verify(self.root, FLAGS, ELF, idle=idle)
+
     def test_wired(self):
         fixture(self.root)
         for bad in ("", PING * 2, PING.replace("seq=1", "seq=0"), wired(0, "fd22::ab", 8),

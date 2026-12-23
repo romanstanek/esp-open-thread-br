@@ -6,8 +6,7 @@ from pathlib import Path
 import re
 
 from endurance import number
-from restore_trial import require, snapshot
-from soak_probes import wired_pair
+from restore_trial import check_probe_health, check_wired, require, snapshot
 from verify import read_flags
 
 
@@ -49,10 +48,13 @@ def verify(directory, flags, elf, *, idle=False):
     samples = [sample(directory / (name + ".log"), flags, elf) for name in ("before", "ready", "after")]
     before, ready, after = samples
     require(before[0] == ready[0] == after[0] and ready[1] == after[1], "boot or routing context changed")
+    # A detach and rejoin during recovery is allowed, but the two
+    # measured echoes must fall within a stable post-recovery interval.
+    require(before[2]["t"] < ready[2]["t"], "expected increasing uptime")
+    require(all(ready[2]["counters"][k] >= v for k, v in before[2]["counters"].items()), "counter decreased")
+    check_probe_health(ready[2], after[2])
     for left, right in zip(samples, samples[1:]):
-        require(left[2]["t"] < right[2]["t"], "expected increasing uptime")
-        for group in ("mac", "counters"):
-            require(all(right[2][group][k] >= v for k, v in left[2][group].items()), "counter decreased")
+        require(all(right[2]["mac"][k] >= v for k, v in left[2]["mac"].items()), "MAC counter decreased")
         require(all(a <= b for a, b in zip(left[5], right[5])), "forwarding counters decreased")
     delta = {k: v - before[3][k] for k, v in ready[3].items()}
     require(ready[3] == after[3] and min(delta.values()) >= 0, "unstable radio counters")
@@ -66,10 +68,7 @@ def verify(directory, flags, elf, *, idle=False):
     if idle:
         require(delta["idle_attempts"] == 1 and before[5] == ready[5], "expected idle recovery")
     require(tuple(b-a for a, b in zip(ready[5], after[5])) == (2, 2, 0), "expected two forwarded pairs")
-    with (directory / "wired.txt").open() as stream:
-        source, target, timeout, rtts, _ = wired_pair(stream, 1232, set(), None, None)
-        require(not stream.read(1), "extra wired evidence")
-    require(source in ready[4][0] and target in ready[4][1], "echo endpoints outside installed routes")
+    timeout, rtts = check_wired(directory / "wired.txt", 1232, ready[4], ready[2], after[2])
     return dict(board="p4", radio_deltas=delta, idle_required=idle,
                 observation_window_s=window,
                 wired_rtt_ms=rtts, interim_timeout=timeout)
