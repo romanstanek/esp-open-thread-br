@@ -339,6 +339,61 @@ abort the shutdown and restore the original preferences. Use
 `ot br routeprf clear` and `ot br rioprf clear` only for settings known
 to have been automatic. Verify recovery independently.
 
+### Replay a cancelled demotion
+
+Run `python3 tools/maintenance.py --cancelled TRIAL.json` against a
+saved, isolated trial. The checker only reads evidence. Keep the
+departing gateway online. The replay covers the case where the peer
+missed the demotion and both directions later selected the survivor
+at equal preference. Other recovery paths need separate evidence.
+
+Use the ordinary maintenance fields from `python3 tools/maintenance.py
+--help` and the [synthetic example](tests/maintenance.py) in
+`cancellation()`. All times are integer milliseconds on one monotonic
+clock. Add these two top-level fields.
+
+- `automatic` must be `{"routeprf":true,"rioprf":true}`. Confirm the
+  original settings independently. A medium readback alone cannot
+  distinguish automatic preference from an explicit medium override.
+- `commands` lists four completed commands on the departing board in
+  strict time order. Each record has the form
+  `{"board":"s3","command":"ot br routeprf low","start_ms":200,"done_ms":250,"result":"Done"}`.
+  Record one `low` each for `routeprf` and `rioprf` after preflight and
+  before `deadline_ms`. Record one `clear` each only after the timeout
+  sample finishes. Either order within each pair is valid.
+
+Add `peer_ms` and `gateway_ms` for the fresh peer lookup and wired
+gateway observation in each sample. Both must precede or equal that
+sample's completion time `at_ms`. Record the departing board's effective
+`rioprf` and a `views` object keyed by both board names and `peer`.
+Each view is `[Data Version, departing route preference]` from
+`ot leaderdata` and the departing locator's `fc00::/7` entry in
+`ot netdata show`. Use the full Data Version, an 8-bit number. Each
+update must advance by 1–127 modulo 256. All samples require stable
+roles, locators and partition, no elections, denials or retry expiries,
+and exactly two medium routes in the peer's view.
+
+1. At preflight require agreement on medium preferences, one common
+   version and both peer and host selecting the departing gateway.
+2. Observe the peer and host at or after the deadline. Both routers
+   must see the same newer version with the departing route low and
+   its RIO low. The peer still has the original version and choice.
+   The wired host may already have switched.
+3. After both clears complete, sample both paths again. Require medium
+   preferences and a new common version. Require the host and peer to
+   select the survivor. Keep survivor request and reply counts unchanged
+   through this observation.
+4. Close at least two successive intervals with independent, matched
+   echo probes. Each must add exactly one survivor request and reply.
+   Repeat both lookups after each reply and require stable selection
+   and version.
+
+The result reports when the timeout was observed, when both clears
+completed and when restored routing was sampled. It cannot establish
+continuous service between observations or authenticate the log.
+Start a new preflight for any later attempt. A cancellation replay
+never authorizes shutdown.
+
 ### Replay peer retry evidence
 
 Run `python3 tools/peer_retries.py private/trial.log` with sibling
@@ -833,9 +888,10 @@ passing assertions for the existing cases.
    preference and retaining both gateways delivers 12/12 with zero
    expiries. The first reply arrives at the original gateway and the
    rest arrive at the alternate. The simulation uses a shared echo
-   destination and does not execute the firmware stop sequence. Test
-   that a real maintenance timeout cancels withdrawal, clears both
-   overrides and requires fresh peer evidence before another attempt.
+   destination and does not execute the firmware stop sequence. The
+   [offline cancellation replay](#replay-a-cancelled-demotion) checks
+   ordered clears and fresh forwarding evidence for all 12 directed
+   pairs with synthetic inputs. Physical cancellation remains open.
 4. The offline `python3 tools/maintenance.py TRIAL.json` checker now
    tests steering evidence for all twelve directed pairs across S3,
    Waveshare, MP10 and P4. See `--help` and `tests/maintenance.py` for
