@@ -162,9 +162,9 @@ void lab_btmf_poll(otInstance *ot, bool ready)
     btmf_closing = false;
     if (!ready) lab_btmf_stop(ot);
 }
-void lab_group_drain(otInstance *ot, uint64_t ms)
+void lab_group_drain(otInstance *ot)
 {
-    assert(locked && ot == (otInstance *)&net && ms == (uint64_t)now);
+    assert(locked && ot == (otInstance *)&net);
     assert(btmf_polls == group_drains + 1);
     group_drains++;
 }

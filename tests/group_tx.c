@@ -11,7 +11,7 @@
 static unsigned token = 1;
 static uint64_t clock_ms = 1000;
 static bool advance_on_append;
-uint64_t lab_group_now(void) { return clock_ms; }
+static bool enqueue_on_clock;
 static otDeviceRole role = OT_DEVICE_ROLE_ROUTER;
 static otBackboneRouterState bbr = OT_BACKBONE_ROUTER_STATE_PRIMARY;
 static bool stalled, enabled = true, member = true, expired, fail_alloc, fail_append, fail_send, revoke, inject;
@@ -25,6 +25,17 @@ static otInstance *const ot = (otInstance *)&instance;
 static otMessage *const message = (otMessage *)&storage;
 static bool allocated, untrusted, no_loop;
 static unsigned attempts, releases, oracle, expected_len = 48;
+
+uint64_t lab_group_now(void)
+{
+    uint64_t sample = clock_ms;
+    if (enqueue_on_clock) {
+        enqueue_on_clock = false;
+        clock_ms++;
+        assert(lab_group_enqueue(token, packet, 48, clock_ms));
+    }
+    return sample;
+}
 
 unsigned lab_btmf_standby(void) { return 3; }
 unsigned lab_group_token(void) { return token; }
@@ -101,7 +112,7 @@ static void deny(otInstance *p, uint64_t now)
     unsigned dropped = lab_group_dropped(), sent = lab_group_sent();
     assert(lab_group_enqueue(token, packet, 48, 1000));
     clock_ms = now;
-    lab_group_drain(p, now);
+    lab_group_drain(p);
     assert(!allocated && lab_group_dropped() == dropped + 1 && lab_group_sent() == sent);
 }
 
@@ -147,7 +158,7 @@ int main(void)
     fail_alloc = true; deny(ot, 1000); fail_alloc = false;
     assert(lab_group_enqueue(token, packet, 48, 1000));
     token++;
-    lab_group_drain(ot, 1000);
+    lab_group_drain(ot);
     assert(!attempts && !releases && lab_group_dropped() == 20);
     fail_append = true; deny(ot, 1000); fail_append = false;
     revoke = true; deny(ot, 1000); revoke = false;
@@ -162,22 +173,22 @@ int main(void)
     assert(!lab_group_enqueue(token, packet, 48, 1000));
     oracle = 1;
     clock_ms = 1500;
-    lab_group_drain(ot, 1500);
+    lab_group_drain(ot);
     assert(oracle == 5 && lab_group_sent() == 4 && lab_group_dropped() == 24);
     oracle = 0;
     clock_ms = 1000;
     role = OT_DEVICE_ROLE_LEADER;
     inject = true;
     assert(lab_group_enqueue(token, packet, 48, 1000));
-    lab_group_drain(ot, 1000);
+    lab_group_drain(ot);
     assert(lab_group_sent() == 5);
-    lab_group_drain(ot, 1000);
+    lab_group_drain(ot);
     assert(lab_group_sent() == 6);
     expected_len = sizeof(packet);
     packet[4] = packet[44] = 4;
     packet[5] = packet[45] = 216;
     assert(lab_group_enqueue(token, packet, sizeof(packet), 1000));
-    lab_group_drain(ot, 1000);
+    lab_group_drain(ot);
     assert(lab_group_sent() == 7 && lab_group_dropped() == 24 && !allocated);
     packet[4] = packet[44] = 0;
     packet[5] = packet[45] = 8;
@@ -190,11 +201,24 @@ int main(void)
     assert(lab_group_enqueue(token, packet, 48, 1000));
     advance_on_append = true;
     clock_ms = 1499;
-    lab_group_drain(ot, clock_ms);
+    lab_group_drain(ot);
     advance_on_append = false;
     assert(clock_ms == 1501 && attempts == tries + 1 && releases == freed + 2 && !allocated);
     assert(lab_group_sent() == sent + 1 && lab_group_dropped() == dropped + 1);
     puts("PASS  Thread group handoff accepts age 500 ms and frees a packet reaching 501 ms during append");
+
+    // Simulate a producer publishing just after the drain clock sample.
+    // The second packet must wait for the next batch.
+    sent = lab_group_sent();
+    dropped = lab_group_dropped();
+    clock_ms = 2000;
+    assert(lab_group_enqueue(token, packet, 48, clock_ms));
+    enqueue_on_clock = true;
+    lab_group_drain(ot);
+    assert(!enqueue_on_clock && clock_ms == 2001 && lab_group_sent() == sent + 1);
+    lab_group_drain(ot);
+    assert(lab_group_sent() == sent + 2 && lab_group_dropped() == dropped);
+    puts("PASS  Thread group drain snapshots its batch before sampling the clock");
 
     stalled = true;
     deny(ot, 1000);

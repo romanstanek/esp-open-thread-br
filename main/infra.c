@@ -1112,7 +1112,7 @@ static void poll_auto_discovery(otInstance *ot, unsigned *poll_ms, const struct 
     if (listening && *poll_ms > 100) *poll_ms = 100;
 #ifdef LAB_BTMF
     lab_btmf_poll(ot, lab_btmf_busy() && discovery_path_ready(ot, btmf_epoch));
-    lab_group_drain(ot, esp_timer_get_time() / 1000);
+    lab_group_drain(ot);
     if (lab_btmf_busy() && *poll_ms > 100) *poll_ms = 100;
 #endif
 }
@@ -1179,7 +1179,7 @@ static void manual_step(unsigned *poll_ms)
 #ifdef LAB_BTMF
     // Share the locked identity check, but catch a concurrent link edge.
     lab_btmf_poll(instance, ready && sampled == lab_generation());
-    lab_group_drain(instance, esp_timer_get_time() / 1000);
+    lab_group_drain(instance);
 #endif
     lab_mdns_lwip_poll(instance);
     if (discovery_index && !lab_srp_mdns_active(instance)) infra_mdns_off(instance);

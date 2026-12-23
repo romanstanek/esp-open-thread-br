@@ -481,7 +481,7 @@ void mlr_step(otInstance *instance, uint32_t elapsed)
     now += elapsed;
     pump();
     lab_btmf_poll(instance, true);
-    lab_group_drain(instance, now);
+    lab_group_drain(instance);
     pump();
     if (now % 1000 == 0) {
         uint8_t frame[LISTENER_SNAPSHOT_MAX_LEN];
@@ -507,7 +507,7 @@ void mlr_withdraw(otInstance *instance)
     inject(&lan, 5, 64, 5540, false, false);
     unsigned dropped = lab_group_dropped();
     lab_btmf_stop(instance);
-    lab_group_drain(instance, now);
+    lab_group_drain(instance);
     assert(lab_group_dropped() == dropped + 1);
     pump();
     assert(!command(GROUP_STATUS, 0).active);
@@ -548,7 +548,7 @@ void mlr_standby(otInstance *instance, const uint8_t host[16])
     assert(request.pending && !request.active && !request.joined && !lab_group_token());
     unsigned sent = lab_group_sent();
     inject_from(&lan, 98, 64, 5540, false, host);
-    lab_group_drain(instance, now);
+    lab_group_drain(instance);
     assert(lab_group_sent() == sent);
 }
 
@@ -602,7 +602,7 @@ void mlr_trial(otInstance *instance, const uint8_t host[16], unsigned i)
     struct pbuf *p = pbuf_alloc(PBUF_RAW, sizeof(b), PBUF_RAM);
     assert(p && pbuf_take(p, b, sizeof(b)) == ERR_OK);
     assert(ip6_input(p, &lan) == ERR_OK);
-    lab_group_drain(instance, now);
+    lab_group_drain(instance);
     struct lab_group_request after = command(GROUP_STATUS, 0);
     unsigned allowed = 1 + (i == 5);
     assert(after.active && after.joined && after.queued == initial.queued + allowed &&
@@ -625,7 +625,7 @@ void mlr_auto_send(otInstance *instance, const uint8_t host[16], unsigned id, bo
         lab_auto_routes(lab_generation(), host, thread_prefix);
         assert(!lab_group_token() && !lab_btmf_primary());
     }
-    lab_group_drain(instance, now);
+    lab_group_drain(instance);
     assert(lab_group_dropped() == drops + renumber && lab_group_sent() == sent + !renumber);
 }
 
@@ -670,7 +670,7 @@ void mlr_regrant_queued(otInstance *instance, const uint8_t host[16], unsigned f
     inject_from(&lan, fresh_id, 64, 5540, false, host);
     struct lab_group_request queued = command(GROUP_STATUS, 0);
     assert(queued.queued == before.queued + 2 && queued.sent == before.sent && queued.dropped == drops);
-    lab_group_drain(instance, now);
+    lab_group_drain(instance);
     assert(lab_group_dropped() == drops + 1 && lab_group_sent() == before.sent + 1);
 }
 
@@ -694,7 +694,7 @@ void mlr_matter_send(otInstance *instance, const uint8_t host[16], const uint8_t
         struct pbuf *p = pbuf_alloc(PBUF_LINK, len + 48, PBUF_RAM);
         assert(p && pbuf_take(p, b, len + 48) == ERR_OK);
         assert(ip6_input(p, &lan) == ERR_OK);
-        lab_group_drain(instance, now);
+        lab_group_drain(instance);
         struct lab_group_request after = command(GROUP_STATUS, 0);
         assert(after.sent == before.sent + allowed && after.queued == before.queued + allowed);
         assert(after.errors == before.errors && after.dropped == before.dropped);
@@ -718,12 +718,12 @@ void mlr_maximum(otInstance *instance, unsigned id)
     struct pbuf *p = pbuf_alloc(PBUF_LINK, sizeof(b), PBUF_RAM);
     assert(p && pbuf_take(p, b, sizeof(b)) == ERR_OK);
     assert(ip6_input(p, &lan) == ERR_OK);
-    lab_group_drain(instance, now);
+    lab_group_drain(instance);
 }
 void mlr_inject(otInstance *instance, unsigned id)
 {
     inject(&lan, id, 64, 5540, false, false);
-    lab_group_drain(instance, now);
+    lab_group_drain(instance);
 }
 #else
 static tcpip_callback_fn pending;
@@ -767,7 +767,7 @@ void group_cycle(otInstance *instance, void (*add)(const uint8_t *), void (*insp
     assert(lab_mld_post(lab_mld_session(), frame, len));
     assert(command(GROUP_ON, 5540).joined);
     inject(&lan, 1, 64, 5540, false, false);
-    lab_group_drain(instance, now);
+    lab_group_drain(instance);
     assert(lab_group_sent() == 1 && !lab_group_dropped());
     inspect(expected);
     report(131, 2);
@@ -775,7 +775,7 @@ void group_cycle(otInstance *instance, void (*add)(const uint8_t *), void (*insp
     assert(wired == 1);
     inject(&lan, 3, 64, 5540, false, false);
     lab_btmf_stop(instance);
-    lab_group_drain(instance, now);
+    lab_group_drain(instance);
     assert(lab_group_sent() == 1 && lab_group_dropped() == 1);
     pump(instance);
     assert(!command(GROUP_STATUS, 0).joined);

@@ -105,11 +105,15 @@ static bool transmit(otInstance *ot, const struct datagram *d, uint64_t now_ms)
     return otIp6Send(ot, msg) == OT_ERROR_NONE;
 }
 
-void lab_group_drain(otInstance *ot, uint64_t now_ms)
+void lab_group_drain(otInstance *ot)
 {
     unsigned read = atomic_load_explicit(&tail, memory_order_relaxed);
     // Snapshot the producer once to bound the work under the OT lock.
     unsigned end = atomic_load_explicit(&head, memory_order_acquire);
+    if (read == end) return;
+    // Sampling before head could include a concurrent enqueue timestamped
+    // one tick later, making a fresh packet appear to come from the future.
+    uint64_t now_ms = lab_group_now();
     while (read != end) {
         bool ok = transmit(ot, &queue[read % DEPTH], now_ms);
         atomic_fetch_add(ok ? &sent : &dropped, 1);
