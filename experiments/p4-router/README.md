@@ -20,6 +20,15 @@ run `tools/build-p4-usb.sh --mdns`. It uses `build-p4-mdns-project` and
 Both use the same factory partition layout and USB transport lock.
 The mDNS profile has passed build and link checks only.
 
+For the isolated [Backbone TMF experiment](../../docs/multicast.md#isolated-backbone-tmf-transport),
+run `tools/build-p4-usb.sh --btmf`. This stages the same pinned UDP
+adapter rules as the UART builds in `build-p4-btmf-project` and places
+the factory image in `build-p4-btmf`. The verifier checks that the
+staged Ethernet adapter matches the repository source. The profile
+includes discovery and listener tracking. Starting the Backbone Router
+role and forwarding one multicast group require separate explicit
+commands. USB operation under multicast load still needs bench testing.
+
 For an offline recheck of an existing installation, run
 `python3 tools/p4_transport.py build-p4-router-project/managed_components/esp_thread_usb_rcp`
 from the repository root with the pinned environment active. This verifies

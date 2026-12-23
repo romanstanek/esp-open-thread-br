@@ -195,7 +195,7 @@ def verify_uart_adapter(build, database, board):
         raise SystemExit("Expected stock UART Spinel adapter exactly once")
 
 
-def verify_btmf(build, database, names, mode, bbr):
+def verify_btmf(build, database, names, mode, bbr, *, p4=False):
     if mode not in ("ON", "OFF"):
         raise SystemExit("Invalid LAB_BTMF setting")
     forwarding = {"lab_group_control", "group_forward", "lab_group_enqueue", "lab_group_drain",
@@ -213,7 +213,16 @@ def verify_btmf(build, database, names, mode, bbr):
         raise SystemExit(f"Missing Backbone TMF transport symbols: {sorted(missing)}")
 
     # boards/btmf.cmake must replace both stock implementations exactly once.
-    expected = {build.resolve() / "btmf_udp6.cpp", Path(__file__).resolve().parents[1] / "main" / "btmf.c"}
+    source = Path(__file__).resolve().parents[1] / "main" / "btmf.c"
+    if p4:
+        # The USB project has its own component manifest and staged main sources.
+        project = build.resolve().with_name(build.name + "-project")
+        staged = project / "main" / "btmf.c"
+        if (staged.resolve() != staged or not staged.is_file() or
+                staged.read_bytes() != source.read_bytes()):
+            raise SystemExit("Missing or stale P4 Backbone TMF transport source")
+        source = staged
+    expected = {build.resolve() / "btmf_udp6.cpp", source}
     filenames = {"btmf_udp6.cpp", "btmf.c", "udp6.cpp", "esp_openthread_udp.c"}
     sources = list(compilation_sources(database, filenames))
     if (len(sources) != len(expected) or any(source.is_symlink() for source in sources) or
@@ -343,7 +352,7 @@ def verify(build, status_log=None):
         print("PASS  BBR listener observation and TCP/IP snapshot handoff linked")
     elif monitor.intersection(names):
         raise SystemExit("Unexpected BBR observation in non-BBR image")
-    verify_btmf(build, commands, names, cache.get("LAB_BTMF", "OFF").upper(), bbr)
+    verify_btmf(build, commands, names, cache.get("LAB_BTMF", "OFF").upper(), bbr, p4=p4)
     if mdns_mode == "ON":
         if not srp or not proxy or not binding <= names:
             raise SystemExit(f"Expected SRP advertising proxy and native mDNS, missing {sorted(binding - names)}")

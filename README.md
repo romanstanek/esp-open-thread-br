@@ -886,7 +886,8 @@ passive observation on both links. Check `lab mld status` and use
 `lab mld off` to clear the monitor. These commands do not activate
 the Backbone Router role or forward multicast packets.
 
-For an attended, isolated lab, `tools/build.sh --btmf s3` adds an
+For an attended, isolated lab, `tools/build.sh --btmf s3` and
+`tools/build-p4-usb.sh --btmf` add an
 [Ethernet Backbone TMF transport](docs/multicast.md#isolated-backbone-tmf-transport).
 The separate `lab btmf on` command can advertise a Backbone Router
 service. A second [single-group grant](docs/multicast.md#single-group-forwarding-on-the-isolated-bench)

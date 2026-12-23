@@ -530,6 +530,36 @@ class VerifyBoardTests(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 check(valid)
 
+    def test_p4_btmf_sources(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            build = Path(tmp).resolve() / "build-p4-btmf"
+            build.mkdir()
+            dispatch = build / "btmf_udp6.cpp"
+            dispatch.touch()
+            source = ROOT / "main/btmf.c"
+            staged = build.with_name("build-p4-btmf-project") / "main/btmf.c"
+            staged.parent.mkdir(parents=True)
+
+            def check(path, p4=True):
+                rows = [{"file": str(item)} for item in (dispatch, path)]
+                verify_mod.verify_btmf(build, json.dumps(rows), set(BTMF), "ON", "ON", p4=p4)
+
+            with self.assertRaises(SystemExit):
+                check(staged)
+            staged.write_bytes(source.read_bytes())
+            check(staged)
+            with self.assertRaises(SystemExit):
+                check(source)
+            with self.assertRaises(SystemExit):
+                check(staged, p4=False)
+            staged.write_bytes(b"changed")
+            with self.assertRaises(SystemExit):
+                check(staged)
+            staged.unlink()
+            staged.symlink_to(source)
+            with self.assertRaises(SystemExit):
+                check(staged)
+
     def test_srp_opt_in(self):
         symbols = ("lab_srp_start", "lab_srp_stop", "lab_srp_status", "infra_srp_on",
                    "otSrpServerSetEnabled", "otSrpServerIsAutoEnableMode", "otSrpServerGetNextHost", "otDnssdGetCounters")

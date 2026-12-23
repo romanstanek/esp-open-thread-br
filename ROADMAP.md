@@ -557,6 +557,12 @@ Separate lwIP tests rejected an unlisted third device and blocked both
 peers at 300 seconds. Both virtual lights were always awake. Physical
 commissioning, sleepy operation and group control remain open.
 
+The [P4 USB Backbone TMF profile](experiments/p4-router/README.md)
+built and passed artifact checks on December 22. The factory image
+uses 1,297,200 bytes (61% of the 2 MiB slot). The S3, Waveshare S3
+and MP10 Backbone TMF builds also passed verification with the dual
+Matter grant. These four images have not been flashed.
+
 Next validate the physical Backbone TMF UDP binding, primary election, real MLR
 registration, MLD report visibility and task timing on an isolated
 bench. Test actual forwarding on both links before enabling Matter

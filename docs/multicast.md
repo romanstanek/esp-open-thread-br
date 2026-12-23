@@ -241,8 +241,10 @@ failure, expiry, stop and restart. Physical task timing remains open.
 
 ## Isolated Backbone TMF transport
 
-Use `tools/build.sh --btmf s3` (or `waveshare`, `c3`, `mp10`) for a
-separate factory image. It includes the passive monitor. The build checks
+Use `tools/build.sh --btmf s3` (or `waveshare`, `c3`, `mp10`) for UART
+Spinel or `tools/build-p4-usb.sh --btmf` for the pre-v3 USB P4 with
+IP101 Ethernet. Each separate factory image includes the passive
+monitor. The build checks
 the pinned OpenThread UDP source digest, then generates a local copy that
 dispatches only backbone sockets to [the Ethernet adapter](../main/btmf.c).
 It leaves the SDK tree intact. The default, automatic and passive profiles
