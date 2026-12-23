@@ -128,3 +128,6 @@ bash tests/mdns_lwip.sh
 bash tests/eth_membership.sh
 bash tests/btmf.sh
 bash tools/test-btmf-dispatch.sh
+bash tests/group.sh
+bash tests/group_tx.sh
+bash tools/test-mpl.sh

@@ -4,6 +4,7 @@
 
 enum link { OTHER, ETHERNET, THREAD };
 extern const uint8_t ethernet_router[16];
+extern const uint8_t ethernet_host[16];
 extern const uint8_t thread_prefix[8];
 
 // Volatile opt-in for the fixed manual lab only.

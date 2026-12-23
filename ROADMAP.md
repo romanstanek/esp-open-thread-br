@@ -17,7 +17,7 @@ and [test procedure](README.md#automatic-route-test).
 | 1. Ethernet-to-Thread ping | Passed on S3/H2 | A separate Thread peer replies through the router |
 | 2. Automatic IPv6 routing | Lab echo transit and physical handoffs demonstrated. Expiry replayed offline. Repeat failover and renumbering on candidate hardware | A wired host reaches a peer without a static route |
 | 3. Service discovery | Opt-in SRP and Ethernet mDNS built for three boards, proxies simulated | Services appear, update and expire on both networks |
-| 4. Multicast and Matter | Experimental Thread and Ethernet listener observation linked. Bidirectional forwarding simulated. Physical forwarding and Matter open | A controller commissions and controls real Thread devices |
+| 4. Multicast and Matter | Single-group UDP forwarding linked. Host tests reached Ethernet frames and the MPL queue. Physical forwarding and Matter open | A controller commissions and controls real Thread devices |
 | 5. Recovery and endurance | Startup, NVS recovery, OTA trial decisions and soak analysis host-tested | The same devices recover after faults and pass a sustained test |
 | 6. Hardware portability | S3, Waveshare, P4 and MP10 flashed and boot-verified. C3 build verified. Candidate recovery trials remain open | Each new hardware combination repeats the acceptance tests |
 
@@ -479,6 +479,16 @@ images passed artifact checks for S3, Waveshare S3, C3 and MP10.
 They occupied 51%, 51%, 56% and 52% of the 2 MiB application slot,
 respectively. P4 remains on its separate USB profile. No experimental
 image was flashed during the soak.
+
+The [single-group forwarding experiment](docs/multicast.md#single-group-forwarding-on-the-isolated-bench)
+adds one manual UDP grant to that image. Ten consecutive host runs
+brought a simulated OpenThread leader to primary state, inserted a
+listener in its table, forwarded a split packet into the MPL queue,
+checked Ethernet output for synthetic Thread input and discarded a
+queued datagram after shutdown. A separate test verified the 48-byte
+MPL tunnel for 64 and 1280 byte inner packets. The updated S3,
+Waveshare S3, C3 and MP10 images passed artifact checks, using 52%,
+52%, 57% and 52% of their respective slots. No board was flashed.
 
 Next validate the physical Backbone TMF UDP binding, primary election, real MLR
 registration, MLD report visibility and task timing on an isolated

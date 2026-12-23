@@ -5,7 +5,7 @@
 // Two isolated /64s. The Ethernet test computer is always ::2.
 #define LAB_PREFIX 0xfd, 0x5a, 0x33, 0xb4, 0x17, 0x01, 0
 const uint8_t ethernet_router[16] = { LAB_PREFIX, 1, [15] = 1 };
-static const uint8_t ethernet_host[16] = { LAB_PREFIX, 1, [15] = 2 };
+const uint8_t ethernet_host[16] = { LAB_PREFIX, 1, [15] = 2 };
 const uint8_t thread_prefix[8] = { LAB_PREFIX, 2 };
 
 static atomic_int automatic;

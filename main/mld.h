@@ -52,6 +52,7 @@ struct mld_config {
     uint16_t max_records_per_packet;  // 1..MLD_MAX_RECORDS_PER_PACKET
     bool require_router_alert;        // require Hop-by-Hop Router Alert option (0x0000)
     bool verify_checksum;             // verify RFC 8200 ICMPv6 pseudo-header checksum
+    bool strict_asm;                   // only unrestricted reports, clear on leave or source filtering
     bool passive;                     // aggregate by group, retain until expiry (no query sender)
     bool track_per_host;              // derive per-host listener_id from link-local IPv6 source
     bool allow_unspecified_report_src; // RFC 3590: allow :: on MLDv1/v2 Reports (never Done/Query)

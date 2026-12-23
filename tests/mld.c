@@ -1043,8 +1043,35 @@ static void test_shared_listener_lifecycle(void)
     puts("PASS  passive MLD and Thread listener events share a group with independent lifetimes");
 }
 
+static void test_strict_reports(void)
+{
+    struct mld_snooper mld;
+    struct mcast_tracker tracker;
+    struct mld_config cfg = mld_config_default();
+    cfg.passive = cfg.strict_asm = true;
+    assert(mld_init(&mld, &cfg) == MLD_OK);
+    assert(mcast_tracker_init(&tracker, NULL) == MCAST_OK);
+    uint8_t pkt[128], group[16];
+    const char *sources[] = {"fd55::1"};
+    struct mldv2_rec_spec rec = {.group = "ff35:40:fd12:3456:789a::1", .sources = sources};
+    parse_ip6(group, rec.group);
+    for (unsigned type = 1; type <= 6; type++) {
+        for (unsigned count = 0; count <= 1; count++) {
+            assert(mcast_join(&tracker, MCAST_LINK_ETHERNET, group, 0, 60000, 0) == MCAST_OK);
+            rec.type = type;
+            rec.num_sources = count;
+            size_t len = build_mldv2_report(pkt, sizeof(pkt), "fe80::1", &rec, 1);
+            assert(mld_process_packet(&mld, &tracker, MCAST_LINK_ETHERNET, pkt, len, 0, NULL) == MLD_OK);
+            assert(mcast_has_listener(&tracker, MCAST_LINK_ETHERNET, group, 0) ==
+                   (!count && (type == 2 || type == 4)));
+        }
+    }
+    puts("PASS  strict multicast grants require unrestricted MLDv2 reports");
+}
+
 int main(void)
 {
+    test_strict_reports();
     test_shared_listener_lifecycle();
     test_passive_groups();
     test_init_fail_closed_and_default_disabled();

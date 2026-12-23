@@ -883,7 +883,9 @@ the Backbone Router role or forward multicast packets.
 For an attended, isolated lab, `tools/build.sh --btmf s3` adds an
 [Ethernet Backbone TMF transport](docs/multicast.md#isolated-backbone-tmf-transport).
 The separate `lab btmf on` command can advertise a Backbone Router
-service. Leave it off during failover and endurance measurements.
+service. A second [single-group grant](docs/multicast.md#single-group-forwarding-on-the-isolated-bench)
+allows UDP forwarding for one group and port while this router is primary.
+Leave both off during failover and endurance measurements.
 
 ## Optional dual-slot build
 

@@ -277,7 +277,7 @@ link-local destination. `tx` counts lwIP send successes, `rx` counts
 deliveries to the OpenThread callback and `drops` counts discarded
 datagrams. These cumulative counters cannot establish wire delivery or
 CoAP processing. The pinned Backbone TMF resource handler has no inbound
-BMLR case. This experiment does not forward application multicast.
+BMLR case. Application forwarding requires a separate group grant.
 
 Loss of the manual session, prefix, link epoch or local membership cancels
 the request. An outstanding TCP/IP check or missing subscription times
@@ -287,7 +287,7 @@ real lwIP with simulated role callbacks. `tests/eth_membership.sh` shows
 that lwIP membership can survive a rejected Ethernet filter update.
 Physical multicast reception needs independent verification.
 
-Run `bash tools/test-btmf-dispatch.sh` for two more checks. The first
+Run `bash tools/test-btmf-dispatch.sh` for the integrated checks. The first
 records upstream socket operations and checks that ordinary Thread UDP
 sockets stay internal. It also reproduces successful agent startup after
 a rejected join. The second links the real OpenThread notifier, CoAP,
@@ -297,6 +297,51 @@ to `b/bmr` without registration TLVs and injects a separate inbound POST.
 The test checks packet headers, callback delivery and cleanup across
 restart and link epoch change. It does not run a primary election or a
 listener registration exchange.
+
+## Single-group forwarding on the isolated bench
+
+The `--btmf` image starts with forwarding disabled. After the procedure
+above reaches primary state and `thread_mlr live=1`, use an isolated
+test group, for example `lab group ff35:40:fd12:3456:789a:bcde::1234 5540`.
+This grants one validated prefix-based site-local group and UDP destination
+port. The lab accepts no mDNS or Backbone TMF ports in either direction.
+The command does not pair devices, create a Matter fabric or register
+any Thread listeners. Only use a group and port under test.
+
+- For Ethernet to Thread, register that group on a Thread peer. Check
+  `lab group status` for `active=1 joined=1`. The primary joins on Ethernet
+  while a Thread listener exists. Send from the manual wired host
+  `fd5a:33b4:1701:1::2`. The four-entry queue copies validated datagrams.
+  The worker rechecks the grant, actual role and current listener table
+  under the OpenThread lock before `otIp6Send`. It drops queued packets
+  older than 500 ms. OpenThread adds the MPL tunnel.
+- For Thread to Ethernet, join on a wired peer **after** granting access.
+  Verify a fresh MLD report reaches the router. This profile accepts
+  MLDv1 reports and unrestricted MLDv2 EXCLUDE reports. A Done, leave or
+  source filter clears the aggregate for that group. A fresh report is
+  required even if another wired host remains subscribed. Use an external
+  querier for long tests. Send from a peer on `fd5a:33b4:1701:2::/64`.
+  The TCP/IP task emits the authorized copy directly on Ethernet.
+- Capture both endpoints. Compare UDP payloads and verify one inner hop
+  decrement, duplicate suppression, and no egress after listener expiry.
+  Repeat with hop limit one, another port, an unregistered group and
+  link-local multicast. Verify the original local traffic still works.
+  Check `queued` against `sent` and `dropped` on the Thread path and
+  `ethernet` on the wired path. These are cumulative local counters.
+  Queue submission failures can count in both `errors` and `dropped`.
+- Run `lab group off` before stopping the role and monitor. An observed
+  primary loss, stale snapshot, monitor restart or manual withdrawal
+  cancels the grant. Re-arm explicitly after recovery.
+
+The host test in `tests/group_stack.cpp` runs the real OpenThread leader
+and primary state machines with simulated radio buffers. It inserts one
+listener directly into the upstream table, then exercises the firmware
+snapshot, lwIP input hook, queue and OpenThread MPL output. It checks a
+separate synthetic Thread ingress against the Ethernet frame and drops
+queued traffic on shutdown. `bash tools/test-mpl.sh` checks that a
+1,280-byte packet reaches the pre-radio queue in a 1,328-byte tunnel.
+Real MLR exchanges, radio fragmentation and reassembly, decapsulation
+and receiver delivery remain unverified.
 
 ## Passive Ethernet observation
 
@@ -513,10 +558,9 @@ RFC 4291, RFC 3306, RFC 3956, and Thread border-router scope boundaries:
 
 ## Limitations and remaining M4 integration
 
-- **Passive observation only**. The hook does not transmit MLD
-  Group-Specific Queries, decrement Hop Limit,
-  transmit forwarded frames or update Ethernet
-  multicast MAC filters (W5500 multicast filter / promiscuous multicast).
+- **Profile isolation**. The passive images never forward multicast.
+  The isolated `--btmf` image limits forwarding to one explicit grant.
+  No profile sends MLD Group-Specific Queries.
 - **No internal locking**: callers must serialize access to both `struct
   mcast_tracker` and `struct mld_snooper` (for example, owning both on the lwIP
   TCP/IP thread and never taking the OpenThread lock from packet hooks).

@@ -1,6 +1,7 @@
 #include "infra.h"
 #ifdef LAB_BTMF
 #include "btmf.h"
+#include "group_tx.h"
 #endif
 #ifdef LAB_SRP_MDNS
 #include "mdns_lwip.h"
@@ -573,6 +574,11 @@ otError infra_publish(otInstance *ot)
 void infra_thread_changed(otChangedFlags flags, void *context)
 {
     otInstance *ot = context;
+#ifdef LAB_BTMF
+    if (flags & (OT_CHANGED_THREAD_BACKBONE_ROUTER_STATE | OT_CHANGED_THREAD_PARTITION_ID |
+                 OT_CHANGED_THREAD_ROLE | OT_CHANGED_ACTIVE_DATASET))
+        lab_btmf_revoke();
+#endif
     if (withdrawal_pending && attached(ot) && otBorderRouterRegister(ot) == OT_ERROR_NONE) {
         withdrawal_pending = false;
         puts("Thread reattached. Requested Network Data update for manual withdrawal.");
@@ -697,6 +703,7 @@ static void worker_step(struct pending_nd item, unsigned *poll_ms)
             infra_mdns_off(instance);
 #ifdef LAB_BTMF
         lab_btmf_poll(instance, manual_ready(instance, lab_generation()));
+        lab_group_drain(instance, esp_timer_get_time() / 1000);
 #endif
         lab_mdns_lwip_poll(instance);
         if (discovery_index && !lab_srp_mdns_active(instance)) infra_mdns_off(instance);

@@ -22,7 +22,7 @@ void lab_stats(void);
 struct lab_mld_snapshot {
     enum { LAB_MLD_STATUS, LAB_MLD_START, LAB_MLD_STOP } action;
     bool active;
-    bool querier;
+    bool querier, forwarding;
     unsigned listeners, packets, joins, leaves, full, queries, rejected;
 #ifdef LAB_BBR
     bool thread_live;

@@ -26,6 +26,23 @@ static struct {
 } binding;
 static atomic_uint wanted, prepared, failed, receiving;
 static atomic_bool pending;
+static atomic_uint primary;
+
+unsigned lab_btmf_primary(void)
+{
+    unsigned epoch = atomic_load(&primary);
+    unsigned session = atomic_load(&receiving);
+    return (epoch & 1) && session && session == atomic_load(&wanted) &&
+           session == atomic_load(&prepared) && session != atomic_load(&failed) &&
+           epoch == atomic_load(&primary) ? epoch : 0;
+}
+
+// Called under the OT lock. A fast role loss and return must still revoke
+// every earlier packet and grant before the TCP/IP worker runs again.
+void lab_btmf_revoke(void)
+{
+    if (atomic_load(&primary) & 1) atomic_fetch_add(&primary, 1);
+}
 static atomic_uint drops, received, transmitted, queued;
 
 // OT lock only.
@@ -232,6 +249,7 @@ otError otPlatUdpLeaveMulticastGroup(otUdpSocket *s, otNetifIdentifier id, const
     if (!s || s != owner || !subscribed || id != OT_NETIF_BACKBONE || !addr ||
         memcmp(addr->mFields.m8, binding.group, 16)) return OT_ERROR_INVALID_ARGS;
     subscribed = false;
+    lab_btmf_revoke();
     atomic_store(&receiving, 0);
     atomic_store(&failed, serial);
     return OT_ERROR_NONE;
@@ -240,6 +258,7 @@ otError otPlatUdpLeaveMulticastGroup(otUdpSocket *s, otNetifIdentifier id, const
 otError otPlatUdpClose(otUdpSocket *s)
 {
     if (!s || owner != s) return OT_ERROR_INVALID_STATE;
+    lab_btmf_revoke();
     atomic_store(&receiving, 0);
     atomic_store(&failed, serial);
     bound = subscribed = false;
@@ -328,6 +347,7 @@ bool lab_btmf_start(otInstance *ot, struct netif *lan)
 void lab_btmf_stop(otInstance *ot)
 {
     atomic_store(&wanted, 0);
+    lab_btmf_revoke();
     atomic_store(&receiving, 0);
     if (owned && ot) {
         owned = false;
@@ -375,6 +395,12 @@ void lab_btmf_poll(otInstance *ot, bool ready_for_bbr)
     if (!schedule()) {
         lab_btmf_stop(ot);
         return;
+    }
+    if (subscribed && valid(owner) &&
+        otBackboneRouterGetState(ot) == OT_BACKBONE_ROUTER_STATE_PRIMARY) {
+        if (!(atomic_load(&primary) & 1)) atomic_fetch_add(&primary, 1);
+    } else {
+        lab_btmf_revoke();
     }
     drain(ot);
 }

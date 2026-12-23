@@ -205,7 +205,7 @@ bool listener_snapshot_is_live(const struct listener_snapshot_rx *rx);
 struct listener_snapshot_stats listener_snapshot_get_stats(const struct listener_snapshot_rx *rx);
 const char *listener_snapshot_status_str(enum listener_snapshot_status status);
 
-// Host experiment only. Prepare a writable IPv6 datagram for the opposite
+// Prepare a writable IPv6 datagram for the opposite
 // link. Require a fresh primary BBR view in both directions, including when
 // the Ethernet listener survives a demotion. On success strip padding from
 // *len and decrement Hop Limit once. Denials leave the datagram untouched.

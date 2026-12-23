@@ -10,8 +10,9 @@ cmake -S "$ot" -B "$build" -G Ninja -DOT_PLATFORM=simulation \
     -DCMAKE_CXX_FLAGS=-DOPENTHREAD_CONFIG_PLATFORM_UDP_ENABLE=1 \
     -DOT_BORDER_ROUTER=ON -DOT_BACKBONE_ROUTER=ON -DOT_BACKBONE_ROUTER_MULTICAST_ROUTING=ON \
     -DOT_MLR=ON -DOT_SERVICE=ON -DOT_COMPILE_WARNING_AS_ERROR=OFF
-cmake --build "$build" --target openbr-btmf-dispatch openbr-btmf-stack
+cmake --build "$build" --target openbr-btmf-dispatch openbr-btmf-stack openbr-group-stack
 "$build/openbr-btmf-dispatch" | tee "$build/dispatch.log"
 grep -Fxq 'PASS  Backbone TMF uses platform UDP while ordinary sockets stay internal' "$build/dispatch.log"
 "$build/openbr-btmf-stack" | tee "$build/stack.log"
 grep -Fxq 'btmf requested=1 prepared=1 owned=1 subscribed=1 tx=2 rx=2 drops=0' "$build/stack.log"
+"$build/openbr-group-stack"

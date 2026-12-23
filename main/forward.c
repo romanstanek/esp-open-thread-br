@@ -1,5 +1,9 @@
 #include "forward.h"
 #include "policy.h"
+#ifdef LAB_BTMF
+#include "group.h"
+#include "btmf.h"
+#endif
 
 #include <stdatomic.h>
 #include <stdio.h>
@@ -205,6 +209,9 @@ void lab_enable(void)
 void lab_disable(void)
 {
     atomic_store(&enabled, false);
+#ifdef LAB_BTMF
+    lab_group_revoke();
+#endif
 #ifdef LAB_MLD
     atomic_fetch_add(&disable_epoch, 1);
 #endif
@@ -286,6 +293,15 @@ unsigned lab_mld_session(void)
 bool lab_mld_post(unsigned session, const uint8_t *frame, size_t len)
 {
     if (!session || session != lab_mld_session()) return false;
+#ifdef LAB_BTMF
+    // A later primary frame can supersede an unconsumed loss marker.
+    if (lab_btmf_primary() &&
+        (!frame || len < LISTENER_SNAPSHOT_HEADER_LEN || frame[5] != LISTENER_SNAPSHOT_FLAG_AUTHORITATIVE)) {
+        unsigned next = session + 2;
+        if (!atomic_compare_exchange_strong(&monitor, &session, next)) return false;
+        session = next;
+    }
+#endif
     if (listener_exchange_post(&exchange, frame, len, session)) return true;
     // Even a lost demotion must invalidate the previous table. A new
     // capture can recover, but the old queued frame no longer qualifies.
@@ -298,6 +314,9 @@ static void observation_stop(void)
 {
 #ifdef LAB_BBR
     if (observing) atomic_fetch_add(&monitor, 1);
+#endif
+#ifdef LAB_BTMF
+    group_close(&listeners, lan);
 #endif
     observing = false;
     memset(&listeners, 0, sizeof(listeners));
@@ -314,11 +333,28 @@ static bool observation_active(void)
 }
 
 #ifdef LAB_BBR
+#ifdef LAB_BTMF
+static unsigned observed_primary;
+static struct group_context group_context(void)
+{
+    return (struct group_context){lan, mesh, &listeners, &receiver, observed_primary,
+                                  receiver_session, observation_session, observe_time()};
+}
+#endif
+
 void lab_mld_service(void *arg)
 {
     (void)arg;
     static uint8_t frame[LISTENER_SNAPSHOT_MAX_LEN];
     if (!observation_active()) return;
+#ifdef LAB_BTMF
+    unsigned primary = lab_btmf_primary();
+    if (observed_primary != primary) {
+        observed_primary = primary;
+        atomic_fetch_add(&monitor, 2); // require a capture from this primary epoch
+        group_close(&listeners, lan);
+    }
+#endif
     unsigned tag = 0;
     size_t len = listener_exchange_take(&exchange, frame, sizeof(frame), &tag);
     uint64_t now = observe_time();
@@ -328,6 +364,20 @@ void lab_mld_service(void *arg)
         receiver_session = session;
     }
     listener_snapshot_service(&receiver, &listeners, frame, tag == session ? len : 0, now, NULL);
+#ifdef LAB_BTMF
+    struct group_context c = group_context();
+    group_sync(&c, NULL);
+#endif
+}
+#endif
+
+#ifdef LAB_BTMF
+void lab_group_control(void *arg)
+{
+    lab_mld_service(NULL);
+    struct group_context c = group_context();
+    if (!observation_active()) c.primary = 0;
+    group_sync(&c, arg);
 }
 #endif
 
@@ -339,6 +389,9 @@ void lab_mld_control(void *arg)
     } else if (s->action == LAB_MLD_START && !observation_active()) {
         struct mld_config cfg = mld_config_default();
         cfg.passive = true;
+#ifdef LAB_BTMF
+        cfg.strict_asm = true;
+#endif
         rejected = 0;
         observation_epoch = atomic_load(&disable_epoch);
         observation_session = lab_generation();
@@ -356,6 +409,9 @@ void lab_mld_control(void *arg)
 #endif
     *s = (struct lab_mld_snapshot){.active = observation_active()};
     if (!s->active) return;
+#ifdef LAB_BTMF
+    s->forwarding = lab_group_token() != 0;
+#endif
     uint64_t now = observe_time();
     mcast_prune(&listeners, now);
     s->listeners = mcast_active_count(&listeners, MCAST_LINK_ETHERNET, now);
@@ -379,6 +435,12 @@ void lab_mld_control(void *arg)
 static void observe_report(struct pbuf *p)
 {
     static uint8_t packet[MLD_MAX_PACKET_LEN];
+#ifdef LAB_BTMF
+    // A looped-back local join cannot grant reverse forwarding.
+    uint8_t src[16];
+    if (pbuf_copy_partial(p, src, sizeof(src), 8) != sizeof(src) ||
+        !memcmp(src, netif_ip6_addr(lan, 0)->addr, 16)) return;
+#endif
     if (!observation_active()) return;
     if (p->tot_len > sizeof(packet) || pbuf_copy_partial(p, packet, p->tot_len, 0) != p->tot_len ||
         mld_process_packet(&snooper, &listeners, MCAST_LINK_ETHERNET, packet, p->tot_len,
@@ -450,6 +512,13 @@ int lwip_hook_ip6_input(struct pbuf *p, struct netif *in)
 #ifdef LAB_MLD
         if (in == lan && header[24] == 0xff && header[6] == 0 && header[7] == 1)
             observe_report(p);
+#ifdef LAB_BTMF
+        if (header[24] == 0xff && header[25] == 0x35 && header[6] == SERVICE_UDP && lab_group_token()) {
+            lab_mld_service(NULL);
+            struct group_context c = group_context();
+            group_forward(&c, in, p);
+        }
+#endif
 #endif
         if (in == lan && receive_nd && header[6] == 58 && header[7] == 255)
             receive_nd(p);

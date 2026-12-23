@@ -228,6 +228,22 @@ int main(void)
     puts("PASS  Backbone TMF fails closed on MLD exhaustion, absent subscription and prefix change");
 
     start();
+    assert(!lab_btmf_primary());
+    state = OT_BACKBONE_ROUTER_STATE_PRIMARY;
+    lab_btmf_poll(ot, true);
+    drain();
+    unsigned first = lab_btmf_primary();
+    assert(first);
+    lab_btmf_revoke();
+    assert(!lab_btmf_primary());
+    lab_btmf_poll(ot, true);
+    drain();
+    assert(lab_btmf_primary() && lab_btmf_primary() != first);
+    state = OT_BACKBONE_ROUTER_STATE_SECONDARY;
+    lab_btmf_poll(ot, true);
+    drain();
+    assert(!lab_btmf_primary());
+    puts("PASS  primary epochs change across a same-poll revocation and demotion");
     check_rx(group.mFields.m8);
     check_rx(local);
     inject(group.mFields.m8, 2);

@@ -1,0 +1,268 @@
+// Real IP ingress and Ethernet egress. Stub the OT primary and TX queue.
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+#include "group.h"
+#include "group_tx.h"
+#include "forward.h"
+#include "policy.h"
+#include "mld.h"
+#include "lwip/ethip6.h"
+#include "lwip/init.h"
+#include "lwip/ip6.h"
+#include "lwip/mld6.h"
+#include "lwip_default_hooks.h"
+
+static struct netif lan, mesh;
+static uint32_t now = 500;
+static unsigned wired;
+#ifndef GROUP_STACK
+static unsigned primary = 1, seq, queued;
+#endif
+static uint8_t expected[56];
+static const uint8_t group[16] = {0xff, 0x35, 0, 64, 0xfd, 1, [14] = 0x12, 0x34};
+
+u32_t sys_now(void) { return now; }
+unsigned lwip_port_rand(void) { return 42; }
+#ifndef GROUP_STACK
+unsigned lab_btmf_primary(void) { return primary; }
+unsigned lab_group_sent(void) { return 0; }
+unsigned lab_group_dropped(void) { return 0; }
+
+bool lab_group_enqueue(unsigned token, const uint8_t *bytes, size_t len, uint64_t time)
+{
+    assert(token && token == lab_group_token() && time == now);
+    assert(len == sizeof(expected) && !memcmp(bytes, expected, len));
+    queued++;
+    return true;
+}
+
+#endif
+
+static err_t output(struct netif *net, struct pbuf *p)
+{
+    if (pbuf_get_at(p, 20) != 17) return ERR_OK;
+    assert(net == &lan);
+    uint8_t bytes[14 + sizeof(expected)];
+    assert(p->tot_len == sizeof(bytes) && pbuf_copy_partial(p, bytes, sizeof(bytes), 0) == sizeof(bytes));
+    assert(!memcmp(bytes, "\x33\x33\x00\x00\x12\x34", 6));
+    assert(bytes[12] == 0x86 && bytes[13] == 0xdd);
+    assert(!memcmp(bytes + 14, expected, sizeof(expected)));
+    wired++;
+    return ERR_OK;
+}
+
+static err_t setup(struct netif *n)
+{
+    n->name[0] = 'e';
+    n->name[1] = 'n';
+    n->hwaddr_len = 6;
+    n->mtu = 1280;
+    n->output_ip6 = ethip6_output;
+    n->linkoutput = output;
+    n->flags |= NETIF_FLAG_MLD6;
+    return ERR_OK;
+}
+
+#ifndef GROUP_STACK
+static void view(bool live, bool member)
+{
+    struct thread_listeners_entry entry = {.ttl_ms = 30000};
+    memcpy(entry.group, group, 16);
+    uint8_t frame[LISTENER_SNAPSHOT_MAX_LEN];
+    size_t len;
+    assert(listener_snapshot_encode(frame, sizeof(frame), ++seq, now,
+                                    live ? LISTENER_SNAPSHOT_FLAG_AUTHORITATIVE : 0,
+                                    &entry, member, &len) == LISTENER_SNAPSHOT_OK);
+    assert(lab_mld_post(lab_mld_session(), frame, len));
+}
+
+#endif
+
+static struct lab_group_request command(int action, unsigned port)
+{
+    struct lab_group_request s = {.action = action, .port = port};
+    memcpy(s.address, group, 16);
+    lab_group_control(&s);
+    return s;
+}
+
+static void report(unsigned type, unsigned src)
+{
+    uint8_t b[72] = {0x60, [5] = 32, [7] = 1, [8] = 0xfe, 0x80, [23] = src,
+                     [40] = 58, 0, 5, 2, 0, 0, 1, 0, type};
+    memcpy(b + 56, group, 16);
+    if (type == 131) memcpy(b + 24, group, 16);
+    else b[24] = 0xff, b[25] = b[39] = 2;
+    uint16_t sum = mld_icmpv6_checksum(b + 8, b + 24, b + 48, 24);
+    b[50] = sum >> 8;
+    b[51] = sum;
+    struct pbuf *p = pbuf_alloc(PBUF_RAW, sizeof(b), PBUF_RAM);
+    assert(p && pbuf_take(p, b, sizeof(b)) == ERR_OK);
+    assert(ip6_input(p, &lan) == ERR_OK);
+}
+
+static void inject(struct netif *in, unsigned id, unsigned hop, unsigned port, bool bad, bool spoof)
+{
+    uint8_t b[56] = {0x60, [5] = 16, 17, hop, [40] = 0xc0, 1, port >> 8, port & 255,
+                     [45] = 16, [55] = id};
+    if ((in == &lan) != spoof) memcpy(b + 8, ethernet_host, 16);
+    else {
+        memcpy(b + 8, thread_prefix, 8);
+        b[23] = 3;
+    }
+    memcpy(b + 24, group, 16);
+    uint16_t sum = mcast_ipv6_checksum(b + 8, b + 24, 17, b + 40, 16);
+    b[46] = sum >> 8;
+    b[47] = sum ^ bad;
+    memcpy(expected, b, sizeof(b));
+    expected[7]--;
+    struct pbuf *p = pbuf_alloc(PBUF_RAW, 43, PBUF_RAM);
+    struct pbuf *tail = pbuf_alloc(PBUF_RAW, 13, PBUF_RAM);
+    assert(p && tail);
+    pbuf_cat(p, tail);
+    assert(pbuf_take(p, b, sizeof(b)) == ERR_OK);
+#ifdef GROUP_STACK
+    assert(ip6_input(p, in) == ERR_OK);
+#else
+    assert(!lwip_hook_ip6_input(p, in));
+    uint8_t retained[56];
+    assert(pbuf_copy_partial(p, retained, 56, 0) == 56 && !memcmp(b, retained, 56));
+    assert(pbuf_free(p) == 2);
+#endif
+}
+
+static void initialize(void)
+{
+    lwip_init();
+    for (unsigned i = 0; i < 2; i++) {
+        struct netif *n = i ? &mesh : &lan;
+        assert(netif_add_noaddr(n, NULL, setup, ip6_input) == n);
+        ip6_addr_t ll;
+        assert(ip6addr_aton(i ? "fe80::b" : "fe80::a", &ll));
+        ip6_addr_assign_zone(&ll, IP6_UNICAST, n);
+        netif_ip6_addr_set(n, 0, &ll);
+        netif_ip6_addr_set_state(n, 0, IP6_ADDR_PREFERRED);
+        netif_set_up(n);
+        netif_set_link_up(n);
+    }
+    lab_bind(&lan, &mesh);
+    lab_enable();
+    struct lab_mld_snapshot m = {.action = LAB_MLD_START};
+    lab_mld_control(&m);
+}
+
+#ifndef GROUP_STACK
+int main(void)
+{
+    initialize();
+    assert(!command(GROUP_ON, 5540).active);
+    view(true, true);
+    assert(!command(GROUP_ON, 5353).active);
+    assert(!command(GROUP_ON, 61631).active);
+    report(131, 2);
+    assert(command(GROUP_ON, 5540).joined);
+    inject(&lan, 1, 64, 5540, false, false);
+    inject(&lan, 1, 62, 5540, false, false);
+    inject(&mesh, 2, 64, 5540, false, false);
+    report(131, 10);
+    inject(&mesh, 3, 64, 5540, false, false);
+    assert(queued == 1 && !wired);
+    report(131, 2);
+    inject(&mesh, 4, 2, 5540, false, false);
+    assert(wired == 1);
+    puts("PASS  scoped UDP preserves ingress and reaches the Thread queue and Ethernet MAC with one hop removed");
+
+    inject(&mesh, 5, 1, 5540, false, false);
+    inject(&mesh, 6, 2, 5540, false, true);
+    inject(&lan, 7, 3, 5540, true, false);
+    inject(&lan, 8, 3, 5540, false, true);
+    inject(&lan, 9, 3, 5541, false, false);
+    report(132, 2);
+    inject(&mesh, 10, 2, 5540, false, false);
+    view(true, false);
+    inject(&lan, 11, 2, 5540, false, false);
+    assert(!command(GROUP_STATUS, 0).joined && queued == 1 && wired == 1);
+    puts("PASS  leaves, missing listeners, duplicates, spoofed sources, port, checksum and hop checks");
+
+    view(false, false);
+    view(true, true);
+    assert(!command(GROUP_STATUS, 0).active);
+    assert(command(GROUP_ON, 5540).joined);
+    unsigned old = lab_group_token();
+    primary += 2;
+    assert(!lab_group_token() && !command(GROUP_ON, 5540).active);
+    view(true, true);
+    assert(command(GROUP_ON, 5540).joined && lab_group_token() != old);
+    now += LISTENER_SNAPSHOT_DEFAULT_MAX_AGE_MS + 1;
+    inject(&lan, 12, 2, 5540, false, false);
+    assert(!command(GROUP_STATUS, 0).active && queued == 1);
+    view(true, true);
+    assert(command(GROUP_ON, 5540).joined);
+    lab_link_down();
+    assert(!lab_group_token() && !command(GROUP_STATUS, 0).joined);
+    puts("PASS  group grant revoked on superseded loss marker, primary change, silence and link loss");
+}
+
+#else
+#include "lwip/tcpip.h"
+#include "btmf.h"
+#include "bbr_observer.h"
+#include <openthread/tasklet.h>
+#include <openthread/thread.h>
+
+static tcpip_callback_fn pending;
+err_t tcpip_try_callback(tcpip_callback_fn fn, void *arg)
+{
+    assert(!pending && !arg);
+    pending = fn;
+    return ERR_OK;
+}
+static void pump(otInstance *instance)
+{
+    for (unsigned i = 0; i < 100 && otTaskletsArePending(instance); i++)
+        otTaskletsProcess(instance);
+    assert(!otTaskletsArePending(instance));
+    if (pending) {
+        tcpip_callback_fn job = pending;
+        pending = NULL;
+        job(NULL);
+    }
+}
+
+void group_cycle(otInstance *instance, void (*add)(const uint8_t *), void (*inspect)(const uint8_t *))
+{
+    initialize();
+    assert(otThreadGetDeviceRole(instance) == OT_DEVICE_ROLE_LEADER);
+    assert(lab_btmf_start(instance, &lan));
+    pump(instance);
+    lab_btmf_poll(instance, true);
+    pump(instance);
+    assert(otBackboneRouterGetState(instance) == OT_BACKBONE_ROUTER_STATE_PRIMARY);
+    lab_btmf_poll(instance, true);
+    pump(instance);
+    assert(lab_btmf_primary());
+    lab_mld_service(NULL);
+    add(group);
+    struct bbr_producer producer = {0};
+    uint8_t frame[LISTENER_SNAPSHOT_MAX_LEN];
+    size_t len;
+    assert(bbr_capture(&producer, instance, true, otBackboneRouterGetState(instance),
+                       now, frame, sizeof(frame), &len) == LISTENER_SNAPSHOT_OK);
+    assert(lab_mld_post(lab_mld_session(), frame, len));
+    assert(command(GROUP_ON, 5540).joined);
+    inject(&lan, 1, 64, 5540, false, false);
+    lab_group_drain(instance, now);
+    assert(lab_group_sent() == 1 && !lab_group_dropped());
+    inspect(expected);
+    report(131, 2);
+    inject(&mesh, 2, 2, 5540, false, false);
+    assert(wired == 1);
+    inject(&lan, 3, 64, 5540, false, false);
+    lab_btmf_stop(instance);
+    lab_group_drain(instance, now);
+    assert(lab_group_sent() == 1 && lab_group_dropped() == 1);
+    pump(instance);
+    assert(!command(GROUP_STATUS, 0).joined);
+}
+#endif

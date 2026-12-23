@@ -87,7 +87,9 @@ def make_app_image(elf_bytes, *, chip=9, flash="8MB", magic=0xe9, hash_appended=
     return body + hashlib.sha256(body).digest()
 
 
-BTMF = ("lab_btmf_start", "lab_btmf_stop", "lab_btmf_status", "lab_btmf_poll",
+BTMF = ("lab_group_control", "group_forward", "lab_group_enqueue", "lab_group_drain",
+        "lab_group_token", "lab_btmf_primary", "listener_snapshot_prepare", "mcast_decide",
+        "lab_btmf_start", "lab_btmf_stop", "lab_btmf_status", "lab_btmf_poll",
         "otPlatUdpSocket", "otPlatUdpClose", "otPlatUdpBind", "otPlatUdpBindToNetif", "otPlatUdpSend",
         "otPlatUdpJoinMulticastGroup", "otPlatUdpLeaveMulticastGroup")
 

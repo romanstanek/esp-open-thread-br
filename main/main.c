@@ -50,7 +50,8 @@
 
 #ifdef LAB_BTMF
 #include "btmf.h"
-#define BTMF_HELP " | btmf on/off/status"
+#include "group.h"
+#define BTMF_HELP " | btmf on/off/status | group ADDRESS PORT/off/status"
 #else
 #define BTMF_HELP ""
 #endif
@@ -128,6 +129,25 @@ static int lab_command(int argc, char **argv)
 #ifdef LAB_SRP
 #ifdef LAB_SRP_MDNS
 #ifdef LAB_BTMF
+    if ((argc == 3 || argc == 4) && !strcmp(argv[1], "group")) {
+        struct lab_group_request request = {0};
+        if (argc == 4) {
+            char *end;
+            unsigned long port = strtoul(argv[3], &end, 10);
+            otIp6Address address;
+            if (mode != MANUAL || argv[3][0] < '1' || argv[3][0] > '9' || *end || port > 65535 ||
+                otIp6AddressFromString(argv[2], &address) != OT_ERROR_NONE) return 1;
+            request.action = GROUP_ON;
+            request.port = (uint16_t)port;
+            memcpy(request.address, address.mFields.m8, 16);
+        } else if (!strcmp(argv[2], "off")) request.action = GROUP_OFF;
+        else if (strcmp(argv[2], "status")) return 1;
+        if (tcpip_callback_wait(lab_group_control, &request) != ERR_OK) return 1;
+        printf("group active=%d joined=%d port=%u queued=%u sent=%u dropped=%u ethernet=%u errors=%u rejected=%u\n",
+               request.active, request.joined, request.port, request.queued, request.sent,
+               request.dropped, request.ethernet, request.errors, request.rejected);
+        return argc == 4 && !request.active;
+    }
     if (argc == 3 && !strcmp(argv[1], "btmf")) {
         if (!esp_openthread_lock_acquire(pdMS_TO_TICKS(2000))) return 1;
         otInstance *ot = esp_openthread_get_instance();
@@ -147,9 +167,9 @@ static int lab_command(int argc, char **argv)
         else if (!strcmp(argv[2], "off")) s.action = LAB_MLD_STOP;
         else if (strcmp(argv[2], "status")) return 1;
         if (tcpip_callback_wait(lab_mld_control, &s) != ERR_OK) return 1;
-        printf("mld observing=%d forwarding=0 listeners=%u packets=%u joins=%u leaves=%u full=%u "
+        printf("mld observing=%d forwarding=%d listeners=%u packets=%u joins=%u leaves=%u full=%u "
                "querier=%d queries=%u rejected=%u\n",
-               s.active, s.listeners, s.packets, s.joins, s.leaves, s.full,
+               s.active, s.forwarding, s.listeners, s.packets, s.joins, s.leaves, s.full,
                s.querier, s.queries, s.rejected);
 #ifdef LAB_BBR
         printf("thread_mlr live=%d groups=%u applied=%u role_lost=%u aged_out=%u incomplete=%u\n",

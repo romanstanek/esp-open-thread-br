@@ -198,13 +198,15 @@ def verify_uart_adapter(build, database, board):
 def verify_btmf(build, database, names, mode, bbr):
     if mode not in ("ON", "OFF"):
         raise SystemExit("Invalid LAB_BTMF setting")
+    forwarding = {"lab_group_control", "group_forward", "lab_group_enqueue", "lab_group_drain",
+                  "lab_group_token", "lab_btmf_primary", "listener_snapshot_prepare", "mcast_decide"}
     if mode == "OFF":
-        if any(name.startswith(("lab_btmf_", "otPlatUdp")) for name in names):
+        if forwarding.intersection(names) or any(name.startswith(("lab_btmf_", "otPlatUdp")) for name in names):
             raise SystemExit("Unexpected Backbone TMF transport in non-BTMF image")
         return
     if bbr != "ON":
         raise SystemExit("LAB_BTMF requires LAB_BBR")
-    required = {"lab_btmf_start", "lab_btmf_stop", "lab_btmf_status", "lab_btmf_poll",
+    required = forwarding | {"lab_btmf_start", "lab_btmf_stop", "lab_btmf_status", "lab_btmf_poll",
                 "otPlatUdpSocket", "otPlatUdpClose", "otPlatUdpBind", "otPlatUdpBindToNetif",
                 "otPlatUdpSend", "otPlatUdpJoinMulticastGroup", "otPlatUdpLeaveMulticastGroup"}
     if missing := required - names:
@@ -336,7 +338,7 @@ def verify(build, status_log=None):
     if bbr == "ON":
         if mdns_mode != "ON" or not monitor <= names:
             raise SystemExit(f"Expected BBR observation with mDNS, missing {sorted(monitor - names)}")
-        if "listener_snapshot_prepare" in names:
+        if cache.get("LAB_BTMF", "OFF").upper() == "OFF" and "listener_snapshot_prepare" in names:
             raise SystemExit("Unexpected multicast packet preparation in passive BBR image")
         print("PASS  BBR listener observation and TCP/IP snapshot handoff linked")
     elif monitor.intersection(names):

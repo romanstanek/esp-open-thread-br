@@ -159,6 +159,11 @@ enum mld_status mld_init(struct mld_snooper *mld, const struct mld_config *cfg)
         return MLD_ERR_INVALID_ARG;
     }
 
+    if (c.strict_asm) {
+        c.track_per_host = false;
+        c.leave_grace_ms = 0;
+        c.allow_unspecified_report_src = false;
+    }
     if (c.passive) c.track_per_host = false;
     mld->cfg = c;
     mld->initialized = true;
@@ -285,7 +290,7 @@ static void apply_v2_leave(struct mld_snooper *mld, struct mcast_tracker *tracke
     mld->stats.leaves_seen++;
     // An unspecified source cannot identify which anonymous subscriber left.
     // Passive observation cannot send queries to confirm the last departure.
-    if (src_unspec || mld->cfg.passive) {
+    if (!mld->cfg.strict_asm && (src_unspec || mld->cfg.passive)) {
         res->groups_ignored++;
         mld->stats.records_ignored++;
         return;
@@ -326,7 +331,7 @@ static void apply_v1_done(struct mld_snooper *mld, struct mcast_tracker *tracker
     }
 
     mld->stats.leaves_seen++;
-    if (mld->cfg.passive) {
+    if (mld->cfg.passive && !mld->cfg.strict_asm) {
         res->groups_ignored++;
         mld->stats.records_ignored++;
         return;
@@ -546,7 +551,13 @@ enum mld_status mld_process_packet(struct mld_snooper *mld, struct mcast_tracker
             uint16_t nsrc = read_be16(icmp + pos + 2u);
             const uint8_t *group = icmp + pos + 4u;
 
-            switch (rec_type) {
+            // An aggregate listener cannot express source filters. An
+            // explicit forwarding grant therefore requires unrestricted
+            // EXCLUDE mode and invalidates the group on all other records.
+            if (mld->cfg.strict_asm && (nsrc || (rec_type != MLD_REC_IS_EXCLUDE &&
+                                                  rec_type != MLD_REC_TO_EXCLUDE))) {
+                apply_v2_leave(mld, tracker, group, listener_id, src_unspec, now_ms, &res);
+            } else switch (rec_type) {
             case MLD_REC_IS_EXCLUDE:
             case MLD_REC_TO_EXCLUDE:
                 apply_join(mld, tracker, group, listener_id, now_ms, &res);
