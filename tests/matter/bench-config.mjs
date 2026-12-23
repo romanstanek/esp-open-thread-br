@@ -1,0 +1,56 @@
+// Offline validation only. Keep credentials outside the network configuration.
+import { isIPv6 } from "node:net";
+
+function requireValid(condition) {
+    if (!condition) throw new Error("Invalid Matter bench configuration");
+}
+
+const fields = ["interface", "controller", "port", "always_on", "sleepy"];
+const peerFields = ["address", "endpoint"];
+
+function shape(value, keys) {
+    requireValid(value !== null && typeof value === "object" && !Array.isArray(value) &&
+        Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key)));
+}
+
+function addressKey(address) {
+    requireValid(typeof address === "string" && !address.includes("%") && isIPv6(address));
+    // URL normalizes dotted tails and hex casing without resolving the host.
+    const normalized = new URL(`http://[${address}]/`).hostname.slice(1, -1);
+    const [head, tail = ""] = normalized.split("::");
+    const words = part => part ? part.split(":").map(word => word.padStart(4, "0")).join("") : "";
+    const right = words(tail);
+    const key = words(head).padEnd(32 - right.length, "0") + right;
+    // Match the forwarding policy's exclusion of subnet-router anycast.
+    requireValid(key.startsWith("fd") && key.slice(16) !== "0000000000000000");
+    return key;
+}
+
+export function parseConfig(text) {
+    requireValid(typeof text === "string");
+    let config;
+    try {
+        config = JSON.parse(text);
+    } catch {
+        // JSON.parse may include the offending input in the exception.
+        requireValid(false);
+    }
+    shape(config, fields);
+    for (const peer of [config.always_on, config.sleepy]) {
+        shape(peer, peerFields);
+        requireValid(Number.isInteger(peer.endpoint) && peer.endpoint >= 1 && peer.endpoint <= 65534);
+    }
+    // JSON.parse retains only the last duplicate. Count object separators in
+    // the original valid JSON, skipping strings (including escaped quotes).
+    const separators = text.replace(/"(?:[^"\\]|\\.)*"/g, "").match(/:/g);
+    requireValid(separators?.length === fields.length + 2 * peerFields.length);
+    requireValid(typeof config.interface === "string" && /^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$/.test(config.interface));
+    requireValid(Number.isInteger(config.port) && config.port >= 1024 && config.port <= 65535 &&
+        config.port !== 5353 && config.port !== 5540);
+    const controller = addressKey(config.controller);
+    const awake = addressKey(config.always_on.address);
+    const sleepy = addressKey(config.sleepy.address);
+    requireValid(awake !== sleepy && awake.slice(0, 16) === sleepy.slice(0, 16) &&
+        controller.slice(0, 16) !== awake.slice(0, 16));
+    return config;
+}

@@ -1,0 +1,115 @@
+// Run alongside bench.mjs in build-matter. No platform network or storage.
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { config } from "@matter/nodejs/config";
+
+Object.assign(config, {
+    installNetwork: false, initializeStorage: false, loadConfigFile: false,
+    loadProcessArgv: false, loadProcessEnv: false, trapUnhandledErrors: false,
+});
+const { BenchNetwork } = await import("./bench.mjs");
+
+const cfg = {
+    interface: "fake0", controller: "fd11::2", port: 5550,
+    always_on: { address: "fd22::3", endpoint: 1 },
+    sleepy: { address: "fd22::4", endpoint: 1 },
+};
+const bind = { type: "udp6", listeningPort: cfg.port, listeningAddress: cfg.controller };
+const payload = Uint8Array.of(0, 127, 255);
+
+function fixture(role) {
+    const opened = [], sent = [], lookups = [];
+    const socket = {
+        port: cfg.port, maxPayloadSize: 1232,
+        supports() { return true; },
+        async send(...args) { sent.push(args); },
+        onData(listener) {
+            this.listener = listener;
+            return { close: async () => { this.listener = undefined; } };
+        },
+        async close() { this.closed = true; },
+    };
+    const base = {
+        async getNetInterfaces() { return [{ name: "other0" }, { name: cfg.interface }]; },
+        async getIpMac(name) {
+            lookups.push(name);
+            return { mac: "02:00:00:00:00:01", ipV4: ["192.0.2.1"], ipV6: ["fe80::1", cfg.controller] };
+        },
+        async createUdpSocket(options) {
+            opened.push(options);
+            return socket;
+        },
+    };
+    return { network: new BenchNetwork(base, cfg, role), opened, sent, socket, lookups };
+}
+
+test("exposes only the chosen interface and controller address", async () => {
+    const { network, lookups } = fixture("always_on");
+    assert.deepEqual(await network.getNetInterfaces(), [{ name: cfg.interface }]);
+    assert.equal(await network.getIpMac("other0"), undefined);
+    assert.deepEqual(await network.getIpMac(cfg.interface),
+        { mac: "02:00:00:00:00:01", ipV4: [], ipV6: [cfg.controller] });
+    assert.deepEqual(lookups, [cfg.interface]);
+});
+
+test("mDNS and ephemeral discovery sockets never reach the base transport", async () => {
+    const { network, opened, sent, socket } = fixture("sleepy");
+    for (const [type, group] of [["udp6", "ff02::fb"], ["udp4", "224.0.0.251"]]) {
+        for (const listeningPort of [5353, 0, undefined]) {
+            const local = await network.createUdpSocket({ type, listeningPort });
+            const sub = local.onData(() => assert.fail("unexpected discovery packet"));
+            assert.equal(local.supports(group), false);
+            local.addMembership(group);
+            await local.send(group, 5353, payload);
+            await local.send(cfg.sleepy.address, 5540, payload);
+            local.dropMembership(group);
+            await sub.close();
+            await local.close();
+        }
+    }
+    assert.deepEqual(opened, []);
+    assert.deepEqual(sent, []);
+    assert.equal(socket.listener, undefined);
+});
+
+test("rejects other binds before creating a socket and disables reuse", async () => {
+    const { network, opened } = fixture("always_on");
+    for (const change of [{ netInterface: "other0" }, { type: "udp4" }, { listeningPort: 5540 }, { listeningPort: cfg.port + 1 },
+                          { listeningAddress: "::" }, { listeningAddress: undefined }, { listeningAddress: "fd11::3" }]) {
+        await assert.rejects(network.createUdpSocket({ ...bind, ...change }));
+    }
+    assert.deepEqual(opened, []);
+    const socket = await network.createUdpSocket({ ...bind, reuseAddress: true });
+    assert.deepEqual(opened, [{ ...bind, reuseAddress: false }]);
+    await socket.close();
+});
+
+for (const [role, other] of [["always_on", "sleepy"], ["sleepy", "always_on"]]) {
+    test(role + " permits only its own unscoped peer on UDP 5540 in both directions", async () => {
+        const { network, opened, sent, socket } = fixture(role);
+        const active = await network.createUdpSocket(bind);
+        const received = [];
+        const sub = active.onData((...args) => received.push(args));
+        const peer = cfg[role].address;
+        const expanded = "FD22:0000:0000:0000:0000:0000:0000:000" + peer.at(-1);
+        for (const [ip, port] of [[cfg[other].address, 5540], [cfg.controller, 5540], ["fd22::5", 5540],
+                                  [peer + "%fake0", 5540], ["ff02::fb", 5353], ["ff35::1", 5540],
+                                  [peer, 5353], [peer, 5541], [peer, "5540"]]) {
+            await assert.rejects(active.send(ip, port, payload));
+            socket.listener(cfg.interface, ip, port, payload);
+        }
+        assert.deepEqual(sent, []);
+        assert.deepEqual(received, []);
+        for (const ip of [peer, expanded]) {
+            await active.send(ip, 5540, payload);
+            socket.listener(cfg.interface, ip, 5540, payload);
+        }
+        assert.deepEqual(sent, [peer, expanded].map(ip => [ip, 5540, payload]));
+        assert.deepEqual(received, [peer, expanded].map(ip => [cfg.interface, ip, 5540, payload]));
+        assert.equal(opened.length, 1);
+        await sub.close();
+        assert.equal(socket.listener, undefined);
+        await active.close();
+        assert.equal(socket.closed, true);
+    });
+}

@@ -118,6 +118,9 @@ sleepy devices or group commands.
 
 ## Automatic Matter pair
 
+The [direct controller trial](matter-controller.md) uses these grants
+for on-network commissioning, OnOff commands and subscription checks.
+
 Use only on an isolated lab network. In automatic mode, a command and its
 reply can take different routers. After `lab auto` has installed distinct
 Ethernet and Thread routes, run this on **each participating router**.

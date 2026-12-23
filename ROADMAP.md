@@ -810,6 +810,15 @@ uses 1,302,784 bytes (62% of the 2 MiB slot). The S3, Waveshare S3
 and MP10 Backbone TMF builds also passed verification with the dual
 Matter grant. These four images have not been flashed.
 
+The [direct Matter controller](docs/matter-controller.md) passed an
+isolated two-light replay on December 22. Each operation ran in a fresh
+process. Pairing, independent commands, a state change while the controller
+was offline and an unsolicited update used the same disk-backed fabric.
+The tests rejected duplicate pairing, changed bindings and a missing or
+mismatched fabric. Both virtual lights were awake. A separate UDP6
+loopback check verified the selected source port. Physical commissioning,
+discovery and sleepy-device control remain open.
+
 Next validate the physical Backbone TMF UDP binding, primary election, real MLR
 registration, MLD report visibility and task timing on an isolated
 bench. Test actual forwarding on both links before enabling Matter
