@@ -620,7 +620,12 @@ delivered all election probes in six reset trials. The slowest election
 reply took 1.818 s. Investigate a later isolated loss, reduce this delay,
 use the [handoff replay](FAILOVER-PLAN.md#separate-gateway-selection-from-survivor-traffic)
 to isolate the initial 21–29 missed probes, and repeat
-both physical power tests. Test splits where both partitions have
+both physical power tests. The [power-cut replay](FAILOVER-PLAN.md#replay-a-selected-leader-power-cut-through-election)
+tracks repeated gateway changes through promotion. In a synthetic
+233-probe full-size trial, 10 initial misses and 16 later misses produced
+a maximum reply gap of 17 seconds. The original physical trials lack
+the independent tap evidence needed to assign these paths per probe.
+Test splits where both partitions have
 neighbors and independent automatic prefixes over
 the full deprecation period.
 A host retaining an old Ethernet source address can still lose reachability.

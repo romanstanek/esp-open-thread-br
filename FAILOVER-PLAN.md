@@ -644,6 +644,65 @@ IP receive and transmit counters, and wired capture timestamps. Record
 the peer's route to the Ethernet prefix. Keep the gateway change and the
 later leader election separate when comparing changes.
 
+### Replay a selected leader power cut through election
+
+Repeat [both physical directions](README.md#physical-leader-power-loss-with-the-guards)
+with the same shared OMR and a separate Thread echo peer. A is the
+selected leader at the start. B is the surviving router. Map each MAC
+and verify both roles and the peer's address before capture. Use the
+power checks above to exclude USB back-power. Keep a synchronized tap
+on the host's wired segment after checksum offload. Save full classic
+Ethernet pcap without FCS, including both routers' advertisements.
+Keep the two payload sizes in separate runs.
+
+Start the tap first. Record the host stream with
+`tools/watch-failover.py --capture` as above. Collect at least 30 seconds
+of successful probes via A before cutting power to A and its radio.
+Keep the Ethernet link to the Mac up. Record the physical power edge
+on the tap clock. Bracket B's promotion from the start of its last
+confirmed router poll to the end of its first confirmed leader poll.
+Include clock uncertainty in those bounds. Continue for at least a
+minute of successful replies after election and recovery, then finish
+capture before restoring A. Check tap drops, console identity, partition
+and the actual power state separately. An ambiguous power edge or a
+capture gap makes attribution inconclusive.
+
+Use Unix nanoseconds for all markers. Supply the numeric host and
+peer addresses, host log time zone and actual ping count.
+
+```bash
+python3 tools/power_cut.py "$RUN/tap.pcap" "$HOST_IP" "$PEER" \
+  --macs "$HOST_MAC" "$A_MAC" "$B_MAC" --count "$COUNT" --size "$SIZE" \
+  --cut-ns "$CUT_NS" --promotion-start-ns "$LAST_ROUTER_START_NS" \
+  --promotion-end-ns "$FIRST_LEADER_END_NS" --ping "$RUN/ping.log" \
+  --zone "$ZONE" --require-windows > "$RUN/power-cut.json"
+```
+
+The replay requires contiguous 1 Hz requests starting at sequence zero.
+It rejects a captured withdrawal for the peer's /64 or a more specific
+route from A, any frame sourced by A at or after the cut, and a reply
+to a request addressed to A after the cut. Pre-cut requests can return
+through B. Late returns do not count as first recovery. With
+`--require-windows`, host and tap must agree and the successful baseline
+and final post-promotion send spans must reach 30 and 60 seconds.
+Omitting the flag permits short diagnostics with six initial and six
+final successful probes. Exit zero means the replay is consistent.
+Inspect the losses even when replay succeeds.
+
+- `path_changes` shows each change in wired request destination, including
+  any return to A. `old` means A and `new` means B. The promotion bracket
+  includes both endpoints. Requests inside it have uncertain ordering
+  relative to the role change.
+- `post_cut_loss_runs` counts consecutive missing replies by request
+  destination. A missing reply via B does not identify where it was lost.
+  `by_send_phase` separates the three intervals by request time.
+- `first_b_after_cut_ns` uses the earliest receipt for a post-cut B request.
+  `first_six_start` and `sustained_start` are sequence numbers for the
+  first six successes and final uninterrupted success run.
+  `sustained_after_cut_ns` uses the reply to that final run's first request.
+  Reordered replies can arrive earlier. `max_reply_gap_ns` measures the
+  largest arrival gap starting with the last reply before power loss.
+
 ### Interpret the election counters
 
 The surviving router logs `election_event at_ms=3070 event=promotion` when

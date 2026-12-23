@@ -60,6 +60,26 @@ def _lifetimes(ip, mac, peer):
     return match, longer
 
 
+def direct_ra(ip):
+    """Skip other traffic but reject fragments and extension-wrapped RAs."""
+    require(len(ip) >= 40 and ip[0] >> 4 == 6)
+    protocol, offset = ip[6], 40
+    while protocol in (0, 43, 60, 51):
+        require(offset + 2 <= len(ip))
+        following, length = ip[offset:offset+2]
+        offset += (length + 2) * 4 if protocol == 51 else (length + 1) * 8
+        require(offset <= len(ip))
+        protocol = following
+    require(protocol != 44)
+    if protocol != 58:
+        return False
+    require(offset < len(ip))
+    if ip[offset] != 134:
+        return False
+    require(offset == 40)
+    return True
+
+
 def withdrawal_ns(stream, host, peer, macs, link_local, *, first_request_ns=None):
     """Return the first matching withdrawal time in Unix nanoseconds.
 
@@ -90,22 +110,9 @@ def withdrawal_ns(stream, host, peer, macs, link_local, *, first_request_ns=None
             continue
         if frame[6:12] != old and src != link_local.packed:
             continue
-        # Allow unrelated traffic such as MLD, but never silently skip an
-        # extension-wrapped RA from the departing gateway.
-        protocol, offset = ip[6], 40
-        while protocol in (0, 43, 60, 51):
-            require(offset + 2 <= len(ip))
-            following, length = ip[offset:offset+2]
-            offset += (length + 2) * 4 if protocol == 51 else (length + 1) * 8
-            require(offset <= len(ip))
-            protocol = following
-        require(protocol != 44)
-        if protocol != 58:
+        if not direct_ra(ip):
             continue
-        require(offset < len(ip))
-        if ip[offset] != 134:
-            continue
-        require(offset == 40 and src == link_local.packed and frame[6:12] == old)
+        require(src == link_local.packed and frame[6:12] == old)
         require(dst == ALL_NODES and frame[:6] == ALL_NODES_MAC)
         require(vlan is None or tags == vlan)
         vlan = tags
