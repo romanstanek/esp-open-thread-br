@@ -3,11 +3,12 @@
 
 python3 tools/matter_handoff.py CAPTURE CONTROLLER ALWAYS_ON SLEEPY
     --macs CONTROLLER_MAC A_MAC B_MAC --cut-ns CUT --restore-ns RESTORE
-    [--require-retries] [--watch-log WATCH_LOG]
+    [--path-mode split|symmetric] [--require-retries] [--watch-log WATCH_LOG]
 
 Use a continuous, full classic Ethernet pcap after checksum offload. Supply
 independently verified MACs in colon notation and event times in Unix
-nanoseconds on the tap clock. All outbound traffic must use A. Inbound
+nanoseconds on the tap clock. In split mode all outbound traffic uses A.
+In symmetric mode outbound traffic follows the same path as inbound. Inbound
 traffic must use B before the cut, A until restoration and B afterwards.
 Matching packets tied with an event are ambiguous and rejected.
 
@@ -24,7 +25,7 @@ same clock as the tap. The CLI requires transport=node-udp6 on both records.
 This excludes the IPC harness but cannot authenticate the devices or tap.
 Both records must include matching started_ms and
 ready_ms less than 180 seconds apart. For each peer require encrypted unicast
-outbound A then inbound B strictly between those milliseconds and again after
+outbound then inbound strictly between those milliseconds and again after
 restoration. Neither direction of the restored exchange can rely solely on
 copies of earlier UDP payloads for that peer and direction. Require encrypted
 outbound traffic during the outage. A survivor inbound must match a setup
@@ -118,7 +119,7 @@ def _watch(records, endpoints, cut_ns, restore_ns):
 
 
 def verify(stream, controller, always_on, sleepy, macs, cut_ns, restore_ns, *, require_retries=False,
-           watch_log=None, expected_transport="node-udp6"):
+           watch_log=None, expected_transport="node-udp6", path_mode="split"):
     """Check a single capture and return counts and relative timing without addresses."""
     if type(cut_ns) is not int or type(restore_ns) is not int or not 0 < cut_ns < restore_ns:
         raise ValueError("expected increasing cut and restoration timestamps")
@@ -127,6 +128,8 @@ def verify(stream, controller, always_on, sleepy, macs, cut_ns, restore_ns, *, r
     if not all(isinstance(ip, IPv6Address) for ip in (controller, always_on, sleepy)):
         raise ValueError("expected IPv6 endpoints")
 
+    if path_mode not in ("split", "symmetric"):
+        raise ValueError("unknown handoff path mode")
     counts = {phase: {peer: dict(inbound=0, outbound=0) for peer in PEERS} for phase in PHASES}
     first, last = {}, {}
     records = _records(watch_log, expected_transport) if watch_log is not None else None
@@ -144,11 +147,9 @@ def verify(stream, controller, always_on, sleepy, macs, cut_ns, restore_ns, *, r
             raise ValueError("ambiguous handoff timestamp or empty UDP payload")
         phase = "before" if stamp < cut_ns else "survivor" if stamp < restore_ns else "restored"
         counts[phase][peer][direction] += 1
-        if direction == "outbound":
-            if gateway != "a":
-                raise ValueError("unexpected outbound gateway")
-        elif gateway != ("a" if phase == "survivor" else "b"):
-            raise ValueError("unexpected inbound gateway")
+        use_a = phase == "survivor" or (direction == "outbound" and path_mode == "split")
+        if gateway != ("a" if use_a else "b"):
+            raise ValueError(f"unexpected {direction} gateway")
         if direction == "inbound":
             first.setdefault((phase, peer), stamp)
             last[phase, peer] = stamp
@@ -223,7 +224,7 @@ def verify(stream, controller, always_on, sleepy, macs, cut_ns, restore_ns, *, r
                                              ("restore", restore_ns, "survivor", "restored")):
         delays[event] = {peer: first[current, peer] - stamp for peer in PEERS}
         gaps[event] = {peer: first[current, peer] - last[previous, peer] for peer in PEERS}
-    result = dict(controller_port=summary["controller_port"], peer_port=summary["peer_port"],
+    result = dict(path_mode=path_mode, controller_port=summary["controller_port"], peer_port=summary["peer_port"],
                   phases=counts, retries=retries, first_inbound_ns=delays, inbound_gap_ns=gaps)
     if records:
         require(summary["controller_port"] == records[0]["port"] and
@@ -241,6 +242,7 @@ def main():
     parser.add_argument("--macs", nargs=3, required=True, metavar=("CONTROLLER_MAC", "A_MAC", "B_MAC"))
     parser.add_argument("--cut-ns", type=int, required=True)
     parser.add_argument("--restore-ns", type=int, required=True)
+    parser.add_argument("--path-mode", choices=("split", "symmetric"), default="split")
     parser.add_argument("--require-retries", action="store_true")
     parser.add_argument("--watch-log")
     args = vars(parser.parse_args())

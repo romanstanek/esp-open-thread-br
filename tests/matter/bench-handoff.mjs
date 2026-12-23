@@ -44,7 +44,7 @@ function checkInPaths(events, config) {
     assert.equal(seen.size, 3, "Missing distinct LIT Check-In before, during or after handoff");
 }
 
-export function handoff() {
+export function handoff({ symmetric = false } = {}) {
     const binary = fileURLToPath(new URL("../build-host/matter-transit", import.meta.url));
     const a = bridge(binary), b = bridge(binary);
     const epochMs = Date.now();
@@ -108,7 +108,7 @@ export function handoff() {
         },
         route(packet, outbound, shouldDrop, deliver) {
             enqueue(async () => {
-                const router = outbound || survivor ? a : b;
+                const router = survivor || (outbound && !symmetric) ? a : b;
                 if (coldConfig && survivor && !outbound && !lost.size) {
                     // Check the very same Check-In on the disconnected path
                     // and again after link-up before renewing its grant.
@@ -168,7 +168,7 @@ export function handoff() {
                 assert.ok(ns < (state.changed_ms - epochMs) * 1e6);
             }
             const script = fileURLToPath(new URL("../tests/bench_capture.py", import.meta.url));
-            const replay = spawnSync("python3", [script], { input: JSON.stringify({ epochMs, events, watch }), encoding: "utf8" });
+            const replay = spawnSync("python3", [script], { input: JSON.stringify({ epochMs, events, watch, pathMode: symmetric ? "symmetric" : "split" }), encoding: "utf8" });
             if (replay.status !== 0) throw new Error("Synthetic handoff capture failed verification");
             console.log(replay.stdout.trim());
         },

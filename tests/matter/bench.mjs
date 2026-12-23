@@ -71,6 +71,34 @@ export function groupTrace(config) {
     };
 }
 
+// In the pinned SDK FabricIcd.processCheckIn returns true even for a
+// recognized replay. Only a fresh accepted message calls noteCheckIn on
+// the registered peer's wakefulness. Observe just that restored instance.
+export function checkInWitness() {
+    let accepted, early = false, sent = false;
+    return {
+        observe(fabric) {
+            const wake = fabric.icd.wakefulnessFor(ids.sleepy);
+            requireState(wake?.requiresAwait && typeof wake.noteCheckIn === "function");
+            const original = wake.noteCheckIn;
+            wake.noteCheckIn = function (...args) {
+                accepted ??= Date.now();
+                return original.apply(this, args);
+            };
+            return () => { wake.noteCheckIn = original; };
+        },
+        beforeSend() {
+            if (accepted === undefined) early = true;
+            requireState(!early);
+            sent = true;
+        },
+        finish() {
+            requireState(!early && sent && accepted !== undefined);
+            return { check_in_accepted_ms: accepted, check_in_before_send: true };
+        },
+    };
+}
+
 // The SDK initializes mDNS even with scans disabled. Terminate that transport
 // locally. The bound socket permits peer unicast and, only after an
 // explicit grant, a single datagram to the fabric-derived group.
@@ -88,9 +116,10 @@ export class BenchNetwork extends Network {
     }
     checkPublication() { this.#publication?.check(); }
     get listening() { return this.#bound.size > 0; }
-    constructor(base, config, role, trace) {
+    constructor(base, config, role, trace, witness) {
         super();
         this.trace = trace;
+        this.witness = witness;
         this.base = base;
         this.config = config;
         this.#both = role === "both";
@@ -151,6 +180,7 @@ export class BenchNetwork extends Network {
                 listener(iface, ip, service, data);
             }),
             async send(ip, service, data) {
+                network.witness?.beforeSend();
                 network.checkPublication();
                 if (!allowed(ip, service)) {
                     requireState(network.#group && !network.#attempted && service === 5540 &&
@@ -409,7 +439,7 @@ function observeSession(node, peer, interrupted, observers) {
     return check;
 }
 
-export async function operate(node, config, role, action, passcode, identity, transport) {
+export async function operate(node, config, role, action, passcode, identity, transport, onWatchReady) {
     requireState(transport === "ipc" || transport === "node-udp6");
     const fabric = identity.fingerprint.slice(0, 16);
     if (action === "watch") {
@@ -454,6 +484,7 @@ export async function operate(node, config, role, action, passcode, identity, tr
                 Math.abs(elapsed - (performance.now() - setupStart)) <= 100);
             const evidence = { transport, role, states, fabric, port, binding, started_ms, ready_ms: clock.ready_ms };
             node.env.get(Network).checkPublication?.();
+            onWatchReady?.();
             console.log(JSON.stringify({ ...evidence, waitingForChange: true }));
             const changed = () => states.every(state => state.changed_ms !== undefined);
             while (!changed()) {

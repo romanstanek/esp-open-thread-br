@@ -8,7 +8,7 @@ Object.assign(config, {
     installNetwork: false, initializeStorage: false, loadConfigFile: false,
     loadProcessArgv: false, loadProcessEnv: false, trapUnhandledErrors: false,
 });
-const { BenchNetwork, closeLitSessions, operate, requireLitRegistration, watchClock } = await import("./bench.mjs");
+const { BenchNetwork, checkInWitness, closeLitSessions, operate, requireLitRegistration, watchClock } = await import("./bench.mjs");
 const { IcdManagement } = await import("@matter/main/clusters/icd-management");
 
 test("a swallowed early send fails the missed-wake trial even after a successful retry", async () => {
@@ -158,7 +158,7 @@ test("restore checks the individual peer before startup and after subscription",
     assert.equal((await run("always_on", "status")).on, false);
 });
 
-function fixture(role) {
+function fixture(role, witness) {
     const opened = [], sent = [], lookups = [];
     const socket = {
         port: cfg.port, maxPayloadSize: 1232,
@@ -181,8 +181,50 @@ function fixture(role) {
             return socket;
         },
     };
-    return { network: new BenchNetwork(base, cfg, role), opened, sent, socket, lookups };
+    return { network: new BenchNetwork(base, cfg, role, undefined, witness), opened, sent, socket, lookups };
 }
+
+test("strict sleepy status waits for SDK acceptance and retains an early-send failure", async () => {
+    for (const early of [false, true]) {
+        const witness = checkInWitness();
+        const { network, sent, socket } = fixture("sleepy", witness);
+        const active = await network.createUdpSocket(bind);
+        const send = () => active.send(cfg.sleepy.address, 5540, payload);
+        const wake = {
+            requiresAwait: true,
+            noteCheckIn(ms) { this.threshold = ms; },
+        };
+        const original = wake.noteCheckIn;
+        const restore = witness.observe({ icd: { wakefulnessFor(id) {
+            assert.equal(id, 12n);
+            return wake;
+        } } });
+        active.onData(() => {});
+        socket.listener(cfg.interface, cfg.sleepy.address, 5540, payload);
+        assert.throws(() => witness.finish()); // Receipt alone is insufficient.
+        if (early) await assert.rejects(send());
+        const start = Date.now();
+        wake.noteCheckIn(1200);
+        assert.equal(wake.threshold, 1200);
+        assert.throws(() => witness.finish()); // Still no outbound exchange.
+        if (early) {
+            await assert.rejects(send());
+            assert.throws(() => witness.finish());
+            assert.equal(sent.length, 0);
+        } else {
+            await send();
+            assert.equal(sent.length, 1);
+            const result = witness.finish();
+            assert.equal(result.check_in_before_send, true);
+            assert.ok(start <= result.check_in_accepted_ms && result.check_in_accepted_ms <= Date.now());
+        }
+        restore();
+        assert.equal(wake.noteCheckIn, original);
+        await active.close();
+    }
+    for (const wake of [undefined, { requiresAwait: false, noteCheckIn() {} }, { requiresAwait: true }])
+        assert.throws(() => checkInWitness().observe({ icd: { wakefulnessFor: () => wake } }));
+});
 
 test("exposes only the chosen interface and controller address", async () => {
     const { network, lookups } = fixture("always_on");

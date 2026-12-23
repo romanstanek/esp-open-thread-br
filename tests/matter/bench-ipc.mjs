@@ -16,6 +16,8 @@ if (requireCheckIn) {
     if (loseClose) assert.deepEqual(process.argv.slice(3), ["sleepy", "status", "--lose-close"]);
     if (guardedWake) assert.deepEqual(process.argv.slice(3, 5), ["sleepy", restoredWake ? "off" : "on"]);
     process.argv.pop(); // The production CLI accepts no fault flags.
+    if (!loseClose && process.argv[3] === "sleepy" && process.argv[4] === "status")
+        process.argv.push("--require-check-in");
 }
 const publication = Promise.withResolvers();
 const publish = resolveLocal || restoredWake;

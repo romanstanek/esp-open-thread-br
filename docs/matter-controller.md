@@ -138,11 +138,34 @@ retain the 30-second polling window. A long wait for a read does not
 queue a delayed switch command. These limits do not guarantee that the
 device will wake or abandon its old subscription in time.
 
+To check that a fresh Check-In preceded recovery, use a **previously
+registered LIT peer**. Start a new process after the previous session
+closes and save the status result separately from the command trial.
+
+```sh
+tools/matter-bench.sh sleepy status --require-check-in
+```
+
+Add `--advertise` if the device must rediscover the controller.
+The `--require-check-in` option observes the pinned SDK's acceptance callback on the restored
+sleepy peer and refuses Matter sends until it fires. A received packet
+or recognized duplicate is insufficient. A premature send attempt
+invalidates the check even if the SDK retries. A successful result
+includes `check_in_before_send: true` and `check_in_accepted_ms` in
+Unix milliseconds. The latter measures SDK acceptance on the controller.
+It does not time the radio wake. Keep the independent device observation
+and tap capture. This check does not apply to ordinary sleepy children
+without LIT registration.
+
 For each role, establish the initial state and command a transition.
 Observe the intended physical light and confirm that the other stays
 unchanged. Repeat in the opposite direction. For `watch`, wait for
 `waitingForChange`, then switch that light locally after one minute.
-The controller waits up to 90 seconds for the changed value.
+The controller waits up to 90 seconds for the changed value. The
+process watchdog allows 180 seconds for setup. At readiness it starts
+a new 120-second timer covering observation and up to 30 extra seconds
+for cleanup. A slow setup can consume much of the five-minute gateway
+grant. Check its remaining lifetime before triggering a fault.
 
 ```sh
 tools/matter-bench.sh always_on status
@@ -560,7 +583,13 @@ the LIT light off through A. After restoration another switches it on,
 and a separate command switches the always-on light off. The simulator
 drives idle and wake transitions with the network still available.
 
-The third run (`--lit-expiry`) tests one missed wake. A fresh controller
+The `--lit-symmetric-transit` case also moves controller requests.
+Both directions use B before the cut, A while B is down and B again
+after restoration. Both virtual lights must switch off on A and on
+again on B using the same fabric. This run checks both lost reports,
+the three distinct Check-Ins and the selected gateway for each packet.
+
+The `--lit-expiry` case tests one missed wake. A fresh controller
 on the retained fabric requests On after its first process paired the
 light and closed the subscription. The simulator waits for the new UDP
 listener and restored Check-In registration before triggering a wake.
@@ -612,8 +641,15 @@ On a physical bench, use the [tap setup](application.md#automatic-matter-pair)
 and record one unbroken Ethernet pcap. Identify the actual wired MACs
 and record the cut and return times independently in Unix nanoseconds
 on the capture clock. Keep these inputs private. For this particular
-test A must carry all requests. B must carry replies before the cut
-and after restoration, with A carrying replies during the outage.
+test B is the interrupted router and A is the survivor. B must carry
+replies before the cut and after restoration, with A carrying replies
+during the outage. In the default `split` mode A carries all requests.
+For a trial where both directions move together, append
+`--path-mode symmetric` to the replay command. This requires every
+request to move from B to A and back with the replies. Choose the
+expected mode independently and record it with the physical topology.
+The report includes `path_mode`. Mixed intervals and a host staying on
+A after B returns do not establish the specified return to B.
 Exercise both peers in both directions in every phase. Keep the capture
 running through restoration and repeat status checks then. An `on` or
 `off` result with `transitioned: false` confirms only an already matching
@@ -648,7 +684,7 @@ for a physical trial. The checker matches the ordered peer and controller
 addresses and controller port to the log. Both records must agree on
 fabric, starting states and the setup interval. Between `started_ms`
 and `ready_ms`, each peer needs encrypted unicast traffic outbound
-through A then inbound through B. Packets in either boundary millisecond
+through the selected initial gateway then inbound through B. Packets in either boundary millisecond
 cannot establish ordering. After the cut and before its first observed
 state change, each peer needs encrypted inbound traffic through A with
 an inbound session ID seen in that setup exchange. Each peer also

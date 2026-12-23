@@ -80,8 +80,15 @@ def retry_timeline():
     return rows
 
 
-def check(rows, *, watch=None, strict=False, cut=CUT, restore=RESTORE, macs=MACS, second=SECOND):
-    return verify(BytesIO(pcap(rows)), HOST, FIRST, second, macs, cut, restore, require_retries=strict, watch_log=watch)
+def symmetric_timeline():
+    return [(stamp, B + data[6:] if data[:6] == A and not CUT < stamp < RESTORE else data)
+            for stamp, data in retry_timeline()]
+
+
+def check(rows, *, watch=None, strict=False, cut=CUT, restore=RESTORE, macs=MACS, second=SECOND,
+          path_mode="split"):
+    return verify(BytesIO(pcap(rows)), HOST, FIRST, second, macs, cut, restore, require_retries=strict, watch_log=watch,
+                  path_mode=path_mode)
 
 
 class MatterHandoff(unittest.TestCase):
@@ -99,6 +106,26 @@ class MatterHandoff(unittest.TestCase):
             "cut": dict(always_on=3*S, sleepy=4*S), "restore": dict(always_on=5*S, sleepy=7*S)})
         self.assertEqual(result["inbound_gap_ns"], {
             "cut": dict(always_on=10*S, sleepy=10*S), "restore": dict(always_on=32*S, sleepy=33*S)})
+
+    def test_symmetric_handoff(self):
+        rows = symmetric_timeline()
+        options = dict(watch=serialize(*observations()), strict=True, path_mode="symmetric")
+        result = check(rows, **options)
+        self.assertEqual(result["path_mode"], "symmetric")
+        self.assertEqual(result["retries"], dict(always_on=1, sleepy=1))
+        with self.assertRaises(ValueError):
+            check(rows)
+        with self.assertRaises(ValueError):
+            check(retry_timeline(), **options)
+        with self.assertRaises(ValueError):
+            check(rows, path_mode="guess")
+        for i, (stamp, data) in enumerate(rows):
+            pos = 6 if data[:6] == LOCAL else 0
+            wrong = A if data[pos:pos+6] == B else B
+            changed = rows.copy()
+            changed[i] = (stamp, data[:pos] + wrong + data[pos+6:])
+            with self.subTest(index=i), self.assertRaises(ValueError):
+                check(changed, **options)
 
     def test_each_direction_and_peer_required_in_each_phase(self):
         rows = timeline()
@@ -393,7 +420,12 @@ class MatterHandoff(unittest.TestCase):
             watch.write_text(serialize(*observations()))
             ipc = Path(tmp) / "simulated.jsonl"
             ipc.write_text(watch.read_text().replace("node-udp6", "ipc"))
-            for args, passed in ((cmd, True), (cmd + ["--watch-log", str(watch)], True),
+            symmetric = Path(tmp) / "symmetric.pcap"
+            symmetric.write_bytes(pcap(symmetric_timeline()))
+            alternate = cmd[:2] + [str(symmetric)] + cmd[3:]
+            for args, passed in ((alternate, False),
+                                 (alternate + ["--path-mode", "symmetric", "--watch-log", str(watch)], True),
+                                 (cmd + ["--path-mode", "symmetric"], False), (cmd, True), (cmd + ["--watch-log", str(watch)], True),
                                  (cmd + ["--watch-log", str(ipc)], False),
                                  (cmd + ["--watch-log", str(ipc), "--expected-transport", "ipc"], False),
                                  (cmd + ["--watch-log", str(partial)], False), (cmd + ["--require-retries"], True),

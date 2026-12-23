@@ -33,7 +33,8 @@ const litRenumber = process.argv[2] === "--lit-renumber";
 const renumberTransit = process.argv[2] === "--renumber-transit";
 const renumber = litRenumber || renumberTransit || process.argv[2] === "--renumber";
 const watchdog = setTimeout(() => process.exit(2), lostClose ? 210000 : commands || groups || renumber ? 120000 : 60000);
-const litTransit = process.argv[2] === "--lit-transit";
+const symmetric = process.argv[2] === "--lit-symmetric-transit";
+const litTransit = symmetric || process.argv[2] === "--lit-transit";
 const expiry = process.argv[2] === "--lit-expiry";
 const resolveProxy = process.argv[2] === "--lit-proxy";
 const resolveLocal = resolveProxy || process.argv[2] === "--lit-resolve";
@@ -44,7 +45,7 @@ const cfg = { interface: "fake0", controller: "fd5a:33b4:1701:1::2", port: 5550,
     always_on: { address: "fd5a:33b4:1701:2::3", endpoint: nested ? 2 : 1 }, sleepy: { address: "fd5a:33b4:1701:2::4", endpoint: 1 } };
 const transit = renumberTransit ? (await import("./bench-handoff.mjs")).renumberTransit(cfg)
     : expiry ? (await import("./bench-handoff.mjs")).litExpiry(cfg)
-    : (litTransit || resolveProxy || process.argv[2] === "--transit") ? (await import("./bench-handoff.mjs")).handoff() : undefined;
+    : (litTransit || resolveProxy || process.argv[2] === "--transit") ? (await import("./bench-handoff.mjs")).handoff({ symmetric }) : undefined;
 const sim = new NetworkSimulator();
 const env = Environment.default;
 const devices = {}, lights = {};
@@ -407,13 +408,20 @@ async function litRestart(dev) {
         const survivor = await wakeFor("sleepy", "off");
         assert.ok(survivor.transitioned && !survivor.on);
         assert.equal(lights.sleepy.state.onOff.onOff, false);
+        if (symmetric) {
+            const awakeOff = await command("always_on", "off");
+            assert.ok(awakeOff.transitioned && !awakeOff.on && awakeOff.fabric === first.fabric);
+            assert.ok(!lights.always_on.state.onOff.onOff);
+        }
         await transit.restore();
         const restored = await wakeFor("sleepy", "on");
         assert.ok(restored.transitioned && restored.on);
-        const awake = await command("always_on", "off");
-        assert.ok(awake.transitioned && !awake.on && awake.fabric === first.fabric);
+        const awake = await command("always_on", symmetric ? "on" : "off");
+        assert.ok(awake.transitioned && awake.on === symmetric && awake.fabric === first.fabric);
+        assert.equal(restored.fabric, first.fabric);
+        assert.equal(survivor.fabric, first.fabric);
         assert.equal(lights.sleepy.state.onOff.onOff, true);
-        assert.equal(lights.always_on.state.onOff.onOff, false);
+        assert.equal(lights.always_on.state.onOff.onOff, symmetric);
         await transit.check(watch, cfg, { requireCheckIn: true });
         console.log("PASS LIT Check-In and control on survivor and restored paths");
         return;
@@ -421,6 +429,10 @@ async function litRestart(dev) {
     for (const action of ["status", "on", "off"]) {
         const fault = lostClose && action === "status";
         const result = await wakeFor("sleepy", action, fault);
+        if (!fault && action === "status") {
+            assert.equal(result.check_in_before_send, true);
+            assert.ok(result.started_ms <= result.check_in_accepted_ms && result.check_in_accepted_ms <= result.completed_ms);
+        }
         if (fault) {
             assert.equal(missedClose, 1);
             assert.equal(activeCount(), 1);

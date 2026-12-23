@@ -15,7 +15,7 @@ case "${1-}" in
         cp tests/matter/{package.json,package-lock.json,bench*.mjs,nexus.mjs} build-matter-bench/
         cd build-matter-bench
         npm ci --ignore-scripts --no-fund --no-audit --prefer-offline
-        node --test bench-ethernet.test.mjs bench-publisher-lifecycle.test.mjs bench-config.test.mjs bench-store.test.mjs bench-renumber.test.mjs bench-network.test.mjs bench-groups.test.mjs
+        node --test bench-deadline.test.mjs bench-ethernet.test.mjs bench-publisher-lifecycle.test.mjs bench-config.test.mjs bench-store.test.mjs bench-renumber.test.mjs bench-network.test.mjs bench-groups.test.mjs
         node bench-test.mjs
         node bench-test.mjs --lit
         node bench-test.mjs --lit-cold
@@ -77,6 +77,7 @@ case "${1-}" in
             node build-matter-bench/bench-test.mjs --transit
             node build-matter-bench/bench-test.mjs --renumber-transit
             node build-matter-bench/bench-test.mjs --lit-transit
+            node build-matter-bench/bench-test.mjs --lit-symmetric-transit
             node build-matter-bench/bench-test.mjs --lit-expiry
             if [[ $(uname -s) == Darwin ]]; then
                 bash tools/build-matter-lookup.sh
@@ -90,14 +91,21 @@ case "${1-}" in
             node build-matter-bench/bench-test.mjs --lost-close
             exec node build-matter-bench/bench-test.mjs --recover-close
         fi
-        [[ $# == 2 || ( $# == 3 && $3 == --advertise && $2 != pair ) ]] || exit 2
+        if [[ $1 == sleepy && ${2-} == status ]]; then
+            case "${*:3}" in
+                ""|--advertise|--require-check-in|"--advertise --require-check-in"|"--require-check-in --advertise") ;;
+                *) exit 2 ;;
+            esac
+        else
+            [[ $# == 2 || ( $# == 3 && $3 == --advertise && $2 != pair ) ]] || exit 2
+        fi
         [[ $(uname -s) == Darwin ]] || exit 2
         cc -std=c11 -Wall -Wextra -Werror tools/matter_publisher.c -framework SystemConfiguration \
             -framework CoreFoundation -o build-matter-bench/matter-publisher </dev/null
         exec node build-matter-bench/bench-cli.mjs private/matter-controller "$@"
         ;;
     *)
-        echo 'Usage: tools/matter-bench.sh prepare | group-nexus | transit | lost-close | {always_on|sleepy} {pair|status|on|off|watch} | both {watch|renumber|enroll-group|group-on|group-off} [--advertise]' >&2
+        echo 'Usage: tools/matter-bench.sh prepare | group-nexus | transit | lost-close | {always_on|sleepy} {pair|status|on|off|watch} | sleepy status --require-check-in [--advertise] | both {watch|renumber|enroll-group|group-on|group-off} [--advertise]' >&2
         exit 2
         ;;
 esac

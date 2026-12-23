@@ -1,5 +1,6 @@
 // One explicit action per process. Never log SDK exceptions or pairing material.
 import { config } from "@matter/nodejs/config";
+import { processDeadline } from "./bench-deadline.mjs";
 import { checkEthernet } from "./bench-ethernet.mjs";
 import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { networkInterfaces } from "node:os";
@@ -19,12 +20,17 @@ function fail() {
 process.on("uncaughtException", fail);
 process.on("unhandledRejection", fail);
 
-export async function main(interfacesOf = networkInterfaces, createNetwork, onLocalPublication) {
+export async function main(interfacesOf = networkInterfaces, createNetwork, onLocalPublication, onWatchReady) {
     const [directory, role, action] = process.argv.slice(2);
     const moving = action === "renumber";
     const group = ["enroll-group", "group-on", "group-off"].includes(action);
-    const publish = !createNetwork && process.argv.length === 6 && process.argv[5] === "--advertise";
-    check((process.argv.length === 5 || (publish && action !== "pair")) && (role === "both" ? moving || group || action === "watch" :
+    const flags = process.argv.slice(5);
+    const publish = flags.includes("--advertise");
+    const requireCheckIn = flags.includes("--require-check-in");
+    check(flags.length === Number(publish) + Number(requireCheckIn));
+    if (publish) check(!createNetwork && action !== "pair");
+    if (requireCheckIn) check(role === "sleepy" && action === "status");
+    check((role === "both" ? moving || group || action === "watch" :
         ["always_on", "sleepy"].includes(role) && ["pair", "status", "on", "off", "watch"].includes(action)));
     stage = "private workspace validation";
     const dir = resolve(directory);
@@ -81,7 +87,7 @@ export async function main(interfacesOf = networkInterfaces, createNetwork, onLo
     }
     const { Network } = await import("@matter/general");
     const { NodeJsNetwork } = await import("@matter/nodejs");
-    const { BenchNetwork, commandTrace, groupTrace, openController, loadFabric, operate, operateGroup, renumber, closeLitSessions } = await import("./bench.mjs");
+    const { BenchNetwork, checkInWitness, commandTrace, groupTrace, openController, loadFabric, operate, operateGroup, renumber, closeLitSessions } = await import("./bench.mjs");
     const env = Environment.default;
     env.vars.set("storage.lock", true);
     // Derive provenance from the selected adapter, never from trial input.
@@ -89,9 +95,10 @@ export async function main(interfacesOf = networkInterfaces, createNetwork, onLo
     const trace = moving || action === "watch" || enrolling ? undefined : group ? groupTrace(cfg) : commandTrace(cfg, role);
     const Adapter = group && !enrolling && !createNetwork ?
         (await import("./bench-wired.mjs")).GroupNetwork : NodeJsNetwork;
-    const network = new BenchNetwork(createNetwork ? await createNetwork(cfg) : new Adapter(), cfg, role, trace);
+    const witness = requireCheckIn ? checkInWitness() : undefined;
+    const network = new BenchNetwork(createNetwork ? await createNetwork(cfg) : new Adapter(), cfg, role, trace, witness);
     env.set(Network, network);
-    let node, result;
+    let node, result, stopWitness;
     try {
         node = await openController(env, cfg);
         stage = "saved endpoint validation";
@@ -99,6 +106,7 @@ export async function main(interfacesOf = networkInterfaces, createNetwork, onLo
         if (bound) check(identity.fingerprint === saved.fingerprint);
         else writeFileSync("binding.json", JSON.stringify({ binding, fingerprint: identity.fingerprint }),
             { flag: "wx" });
+        stopWitness = witness?.observe(identity.fabric);
         let withdraw;
         if (publish || (createNetwork && onLocalPublication)) {
             stage = "operational registration";
@@ -113,7 +121,7 @@ export async function main(interfacesOf = networkInterfaces, createNetwork, onLo
                 // Remote enrollment spans multiple writes. Never repeat a partial attempt automatically.
                 if (enrolling) writeFileSync("group-started.json", JSON.stringify(saved), { flag: "wx" });
                 result = await operateGroup(node, cfg, action, identity, transport, network, receipt?.address);
-            } else result = await operate(node, cfg, role, action, passcode, identity, transport);
+            } else result = await operate(node, cfg, role, action, passcode, identity, transport, onWatchReady);
         } finally {
             try {
                 await closeLitSessions(node, identity, role);
@@ -127,6 +135,7 @@ export async function main(interfacesOf = networkInterfaces, createNetwork, onLo
         }
         stage = "storage shutdown";
     } finally {
+        stopWitness?.();
         await node?.close();
         await env.runtime.close();
     }
@@ -143,10 +152,11 @@ export async function main(interfacesOf = networkInterfaces, createNetwork, onLo
         candidate.promote();
     }
     if (trace) Object.assign(result, trace.finish());
+    if (witness) Object.assign(result, witness.finish());
     console.log(JSON.stringify(result));
 }
 if (import.meta.main) {
-    const deadline = setTimeout(fail, 180000);
-    await main().catch(fail);
-    clearTimeout(deadline);
+    const deadline = processDeadline(fail);
+    await main(networkInterfaces, undefined, undefined, deadline.ready).catch(fail);
+    deadline.close();
 }
