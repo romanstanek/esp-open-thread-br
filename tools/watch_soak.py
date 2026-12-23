@@ -10,7 +10,7 @@ import os
 from pathlib import Path
 import time
 
-from soak_report import MODES, diagnostic, report, transition
+from soak_report import MODES, diagnostic, report, transition, unique_fields
 
 
 def save(directory, name, result):
@@ -26,23 +26,30 @@ def wait_for(directory, deadline, *, first_interval=False):
     # Scan each complete timeline line once. Markers only trigger replay.
     path = directory / "timeline.jsonl"
     offset = 0
+    identity = None
     while True:
         if path.exists():
-            current = path.stat()
-            if current.st_size < offset:
-                raise ValueError("collector timeline truncated")
             with path.open("rb") as stream:
+                current = os.fstat(stream.fileno())
+                key = current.st_dev, current.st_ino
+                if identity is not None and key != identity:
+                    raise ValueError("collector timeline replaced")
+                identity = key
+                if current.st_size < offset:
+                    raise ValueError("collector timeline truncated")
                 stream.seek(offset)
                 for line in stream:
                     if not line.endswith(b"\n"):
                         break
                     offset += len(line)
-                    event = json.loads(line)
+                    event = json.loads(line, object_pairs_hook=unique_fields)
+                    if not isinstance(event, dict):
+                        raise ValueError("invalid timeline event")
                     if event.get("completed") is True or (first_interval and event.get("sample") == 1):
                         stamp = datetime.fromisoformat(str(event.get("utc")).replace("Z", "+00:00"))
                         if stamp.tzinfo is None or stamp.timestamp() > deadline:
                             raise ValueError("late or undated collector event")
-                        return
+                        return stamp
             if time.time() - current.st_mtime > 330:
                 raise ValueError("collector timeline stopped advancing")
         if time.time() > deadline:
@@ -50,28 +57,88 @@ def wait_for(directory, deadline, *, first_interval=False):
         time.sleep(30)
 
 
-def observe(soak, followup, directory, root, *, btmf=False):
-    for capture in (soak, followup):
+def wait_for_retry(prior, soak, directory, root, *, btmf=False):
+    """Observe a single mesh timeout, then a separate collector's fresh soak.
+
+    Never turn diagnostic replay of the failed run into a qualifying stage.
+    """
+    def snapshot():
+        result = diagnostic(prior, lambda: report(prior, root, "soak", progress=True,
+                                                  diagnose_loss=True, btmf=btmf))
+        losses = result["probes"].get("mesh_losses", [])
+        if (result["health_issues"] or len(losses) != 1 or result["passed"]
+                or not result["diagnostic_only"]):
+            raise ValueError("expected one isolated mesh loss in failed soak")
+        return result, (losses[0]["round"], losses[0]["direction"])
+
+    initial, loss = snapshot()
+    save(directory, "prior-checkpoint", initial)
+    start = datetime.fromisoformat(initial["start"])
+    span, interval = MODES["soak"]
+    end = wait_for(prior, start.timestamp() + span + 330)
+    final, confirmed = snapshot()
+    # Diagnostic replay ends at the last sample. Check the actual collector
+    # footer separately, including its anomaly count and position.
+    with (prior / "timeline.jsonl").open() as stream:
+        lines = stream.readlines()
+    footer = json.loads(lines[-1], object_pairs_hook=unique_fields) if lines else None
+    if (confirmed != loss or initial["start"] != final["start"]
+            or final["samples"] != span // interval + 1 or final["observed_span_s"] < span
+            or any(clock["uptime_span_s"] < span for clock in final["clocks"].values())
+            or len(lines) != 3 + span // interval + span // 30
+            or not isinstance(footer, dict) or set(footer) != {"utc", "completed", "probe_anomalies"}
+            or footer["completed"] is not True or type(footer["probe_anomalies"]) is not int
+            or footer["probe_anomalies"] != 1 or not isinstance(footer["utc"], str)
+            or datetime.fromisoformat(footer["utc"].replace("Z", "+00:00")) != end
+            or end <= datetime.fromisoformat(final["end"])):
+        raise ValueError("inconsistent failed soak completion")
+    save(directory, "prior-failed", final)
+    # Allow the retry collector five minutes to start, one interval to
+    # collect the first ten rounds and thirty seconds to close the sample.
+    wait_for(soak, end.timestamp() + 300 + interval + 30, first_interval=True)
+    return end
+
+
+def observe(soak, followup, directory, root, *, btmf=False, after_loss=None):
+    captures = (soak, followup) if after_loss is None else (after_loss, soak, followup)
+    if len({path.resolve() for path in captures}) != len(captures):
+        raise ValueError("provide distinct capture directories")
+    for capture in captures:
         if directory.resolve().is_relative_to(capture.resolve()):
             raise ValueError("keep observer output outside the capture directories")
     directory.mkdir(mode=0o700)
+    if after_loss is not None:
+        end = wait_for_retry(after_loss, soak, directory, root, btmf=btmf)
     # Check the existing stream immediately, without consuming its writer lock.
     snapshot = diagnostic(soak, lambda: report(soak, root, "soak", progress=True, btmf=btmf))
     if snapshot["health_issues"]:
         raise ValueError("current soak has health issues")
+    if after_loss is not None:
+        delay = (datetime.fromisoformat(snapshot["start"]) - end).total_seconds()
+        if not 0 <= delay < 300:
+            raise ValueError("retry overlaps prior run or started too late")
     save(directory, "checkpoint", snapshot)
     start = datetime.fromisoformat(snapshot["start"]).timestamp()
     soak_end = start + MODES["soak"][0]
     wait_for(soak, soak_end + 330)
+    # Stop here on a failed retry, even if no follow-up ever starts.
+    qualified = report(soak, root, "soak", btmf=btmf)
+    if not qualified["passed"] or qualified["diagnostic_only"] or qualified["start"] != snapshot["start"]:
+        raise ValueError("completed soak did not qualify or changed identity")
+    save(directory, "soak", qualified)
     # Allow for the handoff and one full five-minute sample interval.
     wait_for(followup, soak_end + 990, first_interval=True)
     handoff = diagnostic(followup, lambda: transition(soak, followup, root, btmf=btmf, progress=True))
+    if handoff["soak"] != qualified:
+        raise ValueError("soak evidence changed at handoff")
     save(directory, "handoff", handoff)
     next_start = datetime.fromisoformat(handoff["endurance"]["start"]).timestamp()
     wait_for(followup, next_start + MODES["endurance"][0] + 330)
     final = transition(soak, followup, root, btmf=btmf)
     if not final["passed"] or final["diagnostic_only"]:
         raise ValueError("paired replay did not qualify")
+    if final["soak"] != qualified or final["endurance"]["start"] != handoff["endurance"]["start"]:
+        raise ValueError("paired evidence changed after handoff")
     save(directory, "final", final)
 
 
@@ -82,9 +149,11 @@ if __name__ == "__main__":
     parser.add_argument("output", type=Path)
     parser.add_argument("--build-root", type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument("--btmf", action="store_true")
+    parser.add_argument("--after-loss", type=Path, metavar="PRIOR_SOAK",
+                        help="first observe a separate 48-hour attempt with one confirmed mesh timeout")
     args = parser.parse_args()
     os.umask(0o077)
     try:
-        observe(args.soak, args.followup, args.output, args.build_root, btmf=args.btmf)
+        observe(args.soak, args.followup, args.output, args.build_root, btmf=args.btmf, after_loss=args.after_loss)
     except (OSError, ValueError, OverflowError) as error:
         parser.exit(2, f"Observer stopped: {error}\n")

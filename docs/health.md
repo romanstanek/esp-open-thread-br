@@ -558,6 +558,18 @@ still missing on that board. `utc_span_margin_s` is the equivalent for the
 host timeline. Allow a few extra seconds within the final 30-second
 sample window and verify that all five clocks reach the target duration.
 
+To inspect schedule margin without qualifying the run, use
+`python3 tools/soak_clocks.py private/soak soak --final-delay 3`.
+The last argument models the extra seconds before the final poll.
+The report separates ordinary sample intervals from the delayed final
+one. Whole-second quantization and variable console latency can both
+produce a one-second step. Avoid projecting an oscillator rate from
+a single step. For future collectors, completing the last sample at
+least ten seconds later within its slot than the first sample completed
+in its own slot covers the full permitted ten-second negative offset.
+Completion must still occur before the 30-second slot closes. Verify
+the actual UTC and board spans after collection.
+
 The progress option reviews only closed health intervals. Wait until
 two samples have completed. If a read overlaps serial writes, use
 `--wait-sample` with `--progress`. After a validation error it waits
@@ -584,6 +596,11 @@ first health samples may be at most 330 seconds apart. Each board's
 uptime delta must match that interval within ten seconds. Topology
 and forwarding counts must hold steady across the idle interval.
 Combined health replay checks reset history, counters and watermarks.
+Steady fleet replay rejects increases in `mle_part_chg`, `mle_detached`,
+`mle_child`, `mle_router` and `mle_leader` within or between stages.
+This catches a temporary departure and return to the same visible
+topology. An attach attempt or MAC retry alone is diagnostic. Standalone
+recovery analysis permits expected changes during deliberate faults.
 The controller address and all four probe destinations must match in
 collector order across both stages. The report omits these addresses.
 `mesh_sequences_continuous` indicates whether both 16-bit mesh echo
@@ -607,14 +624,32 @@ python3 tools/watch_soak.py private/soak private/endurance private/paired-report
 
 Use a new report directory outside both capture directories. The observer
 does not start either collector or contact the boards. It writes the
-initial `checkpoint.json`, then diagnostic `handoff.json`, then
-`final.json` only after both full runs pass together. It stops on invalid
+initial `checkpoint.json`, the independently qualified `soak.json`,
+then diagnostic `handoff.json`. It writes `final.json` only after both
+full runs pass together. It checks the completed soak again at the
+handoff and at final replay. It stops on invalid
 evidence, a stalled timeline or a missed deadline. Deadlines use the event
 time so a later poll can still recognize an on-time marker. If replay
 encounters a partial board write, the observer retries once after 31 seconds
 only if another sample has closed. The observer cannot
 interrupt the collectors. Keep the original logs for manual replay if
 the observer exits during a write or the host restarts.
+
+If one isolated mesh timeout has already invalidated the active soak
+and a separate collector will retry it, monitor that retry independently.
+
+```sh
+python3 tools/watch_soak.py private/retry private/week private/retry-reports --after-loss private/prior
+```
+
+Start after a sample closes around the timeout. The observer records
+`prior-checkpoint.json` and waits for the original completion marker.
+It requires one matching timeout in the same direction and round, no
+health issues, full UTC and board spans and a single anomaly in the
+footer. It keeps this result diagnostic in `prior-failed.json`.
+The new soak must start within five minutes of that marker in its own
+directory. Only the new pair can produce a qualifying result. The
+observer never launches a retry or changes the running workload.
 
 The checker compares Mac reply times in America/Los_Angeles with UTC
 round completion, checks both payload streams and matches the wired

@@ -157,7 +157,7 @@ def exercise_completed_loss(root):
 
 # Exercise both full durations across local midnights. In the seven-day
 # case slow the second reply of the first pair every thousand rounds.
-def exercise_capture(root, mode, *, paired=False):
+def exercise_capture(root, mode, *, paired=False, offset=0):
     span, interval = MODES[mode]
     btmf = mode == "endurance" and not paired
     prior = MODES["soak"][0] // interval if paired and mode == "endurance" else 0
@@ -165,7 +165,7 @@ def exercise_capture(root, mode, *, paired=False):
     # Independent mesh senders. One wraps exactly between the two runs.
     starts = (65536 - MODES["soak"][0] // 30, 123) if paired else (0, 0)
     prior_rounds = prior * interval // 30
-    lines = list(events(mode, (prior + 1) * interval if prior else 0))
+    lines = list(events(mode, (prior + 1) * interval if prior else offset))
     (root / "timeline.jsonl").write_text("\n".join(lines) + "\n")
     for i, board in enumerate(TASKS, 1):
         if btmf:
@@ -271,7 +271,6 @@ def exercise_capture(root, mode, *, paired=False):
         radio.write("unexpected extra traffic")
     reject(report, root, root, "soak")
     mesh_path.write_text(original)
-    exercise_completed_loss(root)
 
 
 for mode in ("soak", "endurance"):
@@ -374,6 +373,22 @@ with tempfile.TemporaryDirectory() as tmp:
             assert timing["uptime_span_s"] == MODES[stage][0] and timing["span_margin_s"] == 0
             assert timing["uptime_minus_utc_s"] == timing["min_offset_s"] == -3
             assert timing["max_offset_s"] == 0
+    # Run the real file observer against all three complete synthetic
+    # captures. Only the fresh 48-hour + seven-day pair may qualify.
+    failed = Path(tmp) / "failed"
+    failed.mkdir()
+    exercise_capture(failed, "soak", paired=True, offset=-172860)
+    exercise_completed_loss(failed)
+    output_dir = Path(tmp) / "observer"
+    observer = tool.with_name("watch_soak.py")
+    subprocess.run([sys.executable, str(observer), str(soak), str(follow), str(output_dir),
+                    "--after-loss", str(failed), "--build-root", str(soak)], check=True, timeout=120)
+    for name in ("prior-checkpoint", "prior-failed", "checkpoint", "handoff"):
+        state = json.loads((output_dir / (name + ".json")).read_text())
+        assert state["diagnostic_only"] and not state["passed"]
+    assert json.loads((output_dir / "soak.json").read_text()) == result["soak"]
+    assert json.loads((output_dir / "final.json").read_text()) == result
+    print("PASS  observer isolated the failed run and verified the full fresh soak and week")
     exercise_mesh_loss(Path(tmp) / "loss", follow)
     # A completed soak and only the first closed five-minute follow-up
     # interval can diagnose the boundary. Never report a seven-day pass.

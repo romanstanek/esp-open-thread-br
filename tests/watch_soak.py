@@ -43,20 +43,111 @@ class Observer(unittest.TestCase):
             else:
                 self.fail("missed an event")
         snapshot = dict(start=self.start, health_issues=[], passed=False)
-        interim = dict(passed=False, diagnostic_only=True, endurance=dict(start=self.start))
-        complete = dict(passed=True, diagnostic_only=False)
+        qualified = dict(start=self.start, passed=True, diagnostic_only=False)
+        interim = dict(passed=False, diagnostic_only=True, soak=qualified, endurance=dict(start=self.start))
+        complete = dict(passed=True, diagnostic_only=False, soak=qualified, endurance=dict(start=self.start))
         with patch.object(monitor.time, "sleep", side_effect=advance), \
-             patch.object(monitor, "report", return_value=snapshot), \
+             patch.object(monitor, "report", side_effect=[snapshot, qualified]), \
              patch.object(monitor, "transition", side_effect=[interim, complete]) as check:
             monitor.observe(self.one, self.two, self.out, self.home, btmf=True)
         self.assertEqual(check.call_count, 2)
         self.assertTrue(check.call_args_list[0].kwargs["progress"])
         self.assertFalse(check.call_args_list[1].kwargs.get("progress", False))
         self.assertTrue(all(c.kwargs["btmf"] for c in check.call_args_list))
-        for name, expected in (("checkpoint", snapshot), ("handoff", interim), ("final", complete)):
+        for name, expected in (("checkpoint", snapshot), ("soak", qualified), ("handoff", interim), ("final", complete)):
             self.assertEqual(json.loads((self.out / (name + ".json")).read_text()), expected)
         with self.assertRaises(FileExistsError):
             monitor.observe(self.one, self.two, self.out, self.home)
+
+    def failed_run(self):
+        span, interval = monitor.MODES["soak"]
+        self.prior = self.home / "failed"
+        self.prior.mkdir()
+        self.footer = self.prior / "timeline.jsonl"
+        self.footer.write_text('{}\n' * (2 + span // interval + span // 30)
+                               + '{"utc":"2099-01-03T00:00:08Z","completed":true,"probe_anomalies":1}\n')
+        self.first.write_text('{"utc":"2099-01-03T00:05:16Z","sample":1}\n')
+        return dict(start=self.start, end="2099-01-03T00:00:07+00:00", samples=577,
+                    passed=False, diagnostic_only=True, health_issues=[], observed_span_s=span+3,
+                    clocks={"p4": dict(uptime_span_s=span+1)},
+                    probes=dict(mesh_losses=[dict(round=981, direction="m")]))
+
+    def test_retry_observer(self):
+        prior = self.failed_run()
+        self.out.mkdir()
+        with patch.object(monitor, "report", return_value=prior) as read:
+            end = monitor.wait_for_retry(self.prior, self.one, self.out, self.home, btmf=True)
+        self.assertEqual(end.isoformat(), "2099-01-03T00:00:08+00:00")
+        self.assertEqual(read.call_count, 2)
+        for call in read.call_args_list:
+            self.assertEqual(call.args, (self.prior, self.home, "soak"))
+            self.assertEqual(call.kwargs, dict(progress=True, diagnose_loss=True, btmf=True))
+        for name in ("prior-checkpoint.json", "prior-failed.json"):
+            self.assertEqual(json.loads((self.out / name).read_text()), prior)
+        self.assertFalse((self.out / "final.json").exists())
+
+    def test_reject_changed_history(self):
+        prior = self.failed_run()
+        for i, change in enumerate((
+                dict(probes={}), dict(probes=dict(mesh_losses=[dict(round=982, direction="m")])),
+                dict(probes=dict(mesh_losses=prior["probes"]["mesh_losses"] * 2)),
+                dict(start="2099-01-01T00:00:01+00:00"), dict(samples=576),
+                dict(clocks={"p4": dict(uptime_span_s=172799)}), dict(health_issues=["s3"]),
+                dict(observed_span_s=172799), dict(passed=True), dict(diagnostic_only=False))):
+            directory = self.home / str(i)
+            with patch.object(monitor, "report", side_effect=[prior, dict(prior, **change)]), \
+                 self.assertRaises(ValueError):
+                monitor.observe(self.one, self.two, directory, self.home, after_loss=self.prior)
+            self.assertFalse((directory / "prior-failed.json").exists())
+        original = self.footer.read_text()
+        for i, bad in enumerate((original.replace('":1}', '":true}'), original + '{}\n',
+                                 original.replace('":1}', '":0}'), original[3:])):
+            self.footer.write_text(bad)
+            with patch.object(monitor, "report", return_value=prior), self.assertRaises(ValueError):
+                monitor.observe(self.one, self.two, self.home / f"footer{i}", self.home, after_loss=self.prior)
+
+    def test_retry_window_and_independent_gate(self):
+        prior = self.failed_run()
+        with self.first.open("a") as stream:
+            stream.write('{"utc":"2099-01-05T00:00:17Z","completed":true}\n')
+        for i, stamp in enumerate(("00:00:07", "00:05:08", "00:00:09")):
+            retry = dict(start=f"2099-01-03T{stamp}+00:00", health_issues=[])
+            directory = self.home / str(i)
+            with patch.object(monitor, "report", side_effect=[prior, prior, retry,
+                              dict(passed=False, diagnostic_only=False)]), \
+                 patch.object(monitor, "transition") as pair, self.assertRaises(ValueError):
+                monitor.observe(self.one, self.two, directory, self.home, after_loss=self.prior)
+            pair.assert_not_called()
+            self.assertEqual((directory / "checkpoint.json").exists(), i == 2)
+            self.assertFalse((directory / "soak.json").exists())
+        with self.assertRaises(ValueError):
+            monitor.observe(self.one, self.two, self.out, self.home, after_loss=self.one)
+
+    def test_timeline_replaced_between_reads(self):
+        self.first.write_text('{"sample":0}\n')
+        def replace(_):
+            alternate = self.home / "alternate"
+            alternate.write_text('{"sample":0}\n{"utc":"2099-01-03T00:00:03Z","completed":true}\n')
+            alternate.replace(self.first)
+        with patch.object(monitor.time, "sleep", side_effect=replace), self.assertRaisesRegex(ValueError, "replaced"):
+            monitor.wait_for(self.one, time.time() + 30)
+
+    def test_paired_identity(self):
+        self.first.write_text('{"utc":"2099-01-03T00:00:03Z","completed":true}\n')
+        self.two.mkdir()
+        self.second.write_text('{"utc":"2099-01-03T00:05:09Z","sample":1}\n'
+                               '{"utc":"2099-01-08T00:00:03Z","completed":true}\n')
+        snapshot = dict(start=self.start, health_issues=[])
+        qualified = dict(start=self.start, passed=True, diagnostic_only=False)
+        early = dict(soak=qualified, endurance=dict(start=self.start))
+        final = dict(early, passed=True, diagnostic_only=False)
+        for i, stages in enumerate(([dict(early, soak={})], [early, dict(final, soak={})],
+                                    [early, dict(final, endurance=dict(start="changed"))])):
+            out = self.home / str(i)
+            with patch.object(monitor, "report", side_effect=[snapshot, qualified]), \
+                 patch.object(monitor, "transition", side_effect=stages), self.assertRaisesRegex(ValueError, "changed"):
+                monitor.observe(self.one, self.two, out, self.home)
+            self.assertFalse((out / "final.json").exists())
 
     def test_deadline(self):
         self.first.write_text('{"utc":"2026-01-01T00:00:00Z","completed":true}\n')
@@ -103,7 +194,8 @@ class Observer(unittest.TestCase):
         self.first.write_text('{"utc":"2099-01-03T00:00:03Z","completed":true}\n')
         self.two.mkdir()
         self.second.write_text('{"utc":"2099-01-03T00:05:09Z","sample":1}\n')
-        with patch.object(monitor.time, "sleep"), patch.object(monitor, "report", return_value=dict(start=self.start, health_issues=[])), \
+        with patch.object(monitor.time, "sleep"), patch.object(monitor, "report", side_effect=[dict(start=self.start, health_issues=[]),
+                dict(start=self.start, passed=True, diagnostic_only=False)]), \
              patch.object(monitor, "transition", side_effect=ValueError("gap")), self.assertRaises(ValueError):
             monitor.observe(self.one, self.two, self.out, self.home)
         self.assertFalse((self.out / "handoff.json").exists())
