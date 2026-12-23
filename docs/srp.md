@@ -706,8 +706,8 @@ health check or automatic synchronization of server databases occurs.
 ### Nexus measurements
 
 Run `tools/test-return-path.sh` in the pinned SDK shell. It builds
-`openbr-srp-handoff` and runs seeds 1–100 in each of four independent
-scenarios. Logs are under `build-ot-return/srp-{withdraw,power-cut,mdns-only,warm}`.
+`openbr-srp-handoff` and runs seeds 1–100 in each of five independent
+scenarios. Logs are under `build-ot-return/srp-{withdraw,power-cut,mdns-only,warm,wired}`.
 The client is the stable Thread leader. Two routers advertise distinct
 unicast server addresses. A fourth simulated node uses native mDNS
 on the shared infrastructure. The first three scenarios use one explicitly
@@ -787,6 +787,85 @@ before the fault and after the update. It does not establish uninterrupted
 application access or Ethernet-to-Thread forwarding. This scenario uses
 different routing and registration settings from the cold test, so timing
 differences cannot be attributed to caching alone.
+
+### Ethernet UDP after discovery
+
+The `wired` scenario uses the same shared OMR and continuous observer.
+It keeps UDP port 5540 and changes TXT from `v=1` to `v=2`. The simulator
+waits for the new version and successful registration before sending
+through the surviving router. The simulated LAN client uses its
+advertisement-derived address and port 49153. The Thread publisher
+echoes a distinct byte on its internal Thread socket.
+
+Nexus fans a Thread-bound packet out to multiple simulated interfaces.
+The [packet adapter](../tests/discovered_path.hpp) consumes these copies
+and selects one entry router explicitly. The [lwIP adapter](../tests/discovered_transit.c)
+runs the production forwarding and policy code for requests and replies.
+Only packets emitted on the opposite interface proceed. The return router
+is determined by OpenThread. One shared policy instance models identical
+grants on both gateways. This does not exercise independent firmware state,
+host route selection, Ethernet drivers or the Matter protocol.
+
+Across seeds 1–100 in each build, the initial reply used the other
+router 49 times with TREL and 51 times without. Following power loss,
+all 200 trials delivered the next request and reply through the survivor.
+The radio-only build observed the updated record at 135.7–167.9 seconds
+(median 141.2). The test rejects a request on port 12345, checks that
+the original grant expires at 300 seconds even after the SRP update,
+and checks revocation and fresh grants. The probes sample specific
+points and do not establish continuous delivery.
+
+### Physical discovery and UDP evidence
+
+Use an isolated bench outside endurance testing with a dedicated Thread
+test peer. Keep other UDP 5540 traffic off this network. Use the existing
+[two-server discovery procedure](#service-discovery-across-a-router-outage)
+with a `_demo._udp` service on port 5540. Use a dedicated listener on
+the peer and no active Matter device on this socket. In its console
+substitute the preferred published OMR address for PEER.
+
+```text
+ot udp open
+ot udp bind PEER 5540
+```
+
+For each stable phase take a new full Ethernet pcap on an independent
+tap, with checksums intact, no drops and no truncation. Start before
+fresh multicast announcements or queries. Save all files privately.
+Require PTR, SRV, TXT and AAAA from the expected link-local router
+address. Check the advertised endpoint and the peer's address before
+using it. Choose a stable wired HOST on the installed LAN prefix. On
+both routers install the [temporary grant](application.md#automatic-matter-pair)
+with `lab service matter HOST 49153 PEER`. Check the remaining time
+and counters separately. Use a fresh file per phase.
+
+```bash
+python3 tools/discovered_udp.py en0 "$HOST" 49153 "$PEER" private/before.jsonl --count 2 --timeout 30
+```
+
+Watch the private log from a second terminal. Only after matching the
+peer's actual receipt to the logged nonce, issue the recorded `ot udp send`
+command on that peer. Preserve the independent console transcript.
+Each request keeps its entire observation window open for duplicates.
+Operator delay is included. Stop the phase capture after the client
+finishes. Use the actual router address, instance label, host label
+without `.local`, and single TXT string.
+
+```bash
+python3 tools/discovered_wire.py private/before.pcap private/before.jsonl "$ROUTER" bench lab-node v=1
+```
+
+Repeat after handoff with fresh files, the replacement publisher's
+link-local source and `v=2`. Record any grant expiry and re-arm separately.
+The verifier requires matching, unexpired multicast records before each
+request, then an exact request and reply in order on the same tuple.
+It rejects duplicate traffic and mismatched payloads. Keep the continuous
+fault capture separately to measure interruption. The two stable captures
+cannot establish the outage duration, distinguish manual intervention
+or authenticate an endpoint. Close the test socket with `ot udp close`,
+remove the service and issue `lab service off` on each test router.
+These tools have been exercised with synthetic captures and mocked
+sockets only.
 
 ## Native mDNS simulation
 

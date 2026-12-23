@@ -55,7 +55,7 @@ def _udp(frame, controller, peers):
     padded = udp + (b"\0" if size % 2 else b"")
     if not checksum or sum(word for word, in struct.iter_unpack("!H", pseudo + padded)) % 65535:
         raise ValueError("invalid UDP checksum")
-    return peer, direction, client
+    return peer, direction, client, udp[8:]
 
 
 def verify(stream, controller, always_on, sleepy, *, require_return=False):
@@ -75,7 +75,7 @@ def verify(stream, controller, always_on, sleepy, *, require_return=False):
         observed = _udp(frame, controller.packed, peers)
         if observed is None:
             continue
-        peer, direction, client = observed
+        peer, direction, client, _ = observed
         if port is not None and client != port:
             raise ValueError("controller UDP port changed")
         port = client

@@ -537,7 +537,18 @@ A [continuously observing browser](docs/srp.md#continuous-observation-through-po
 retained a complete record set in every 100 ms sample across 200 simulated
 power cuts. With TREL disabled it learned the changed UDP port and TXT
 135.0–165.3 seconds after power loss. The surviving router delivered UDP
-to the updated Thread endpoint. Repeat from a wired host.
+to the updated Thread endpoint.
+
+In a separate [simulated LAN test](docs/srp.md#ethernet-udp-after-discovery),
+200 trials delivered UDP requests and replies before and after discovery
+failover through the production lwIP forwarding code. The first return
+path differed from the request path in 100 trials. The harness selected
+the ingress router and shared one grant across both paths. It verified
+port restrictions, expiry and revocation. Use the
+[physical procedure](docs/srp.md#physical-discovery-and-udp-evidence)
+to confirm independent grants, host route choice and actual peer receipts.
+UDP echo on port 5540 does not demonstrate Matter commissioning.
+
 Stopping mDNS alone left the client registered on the original
 server throughout a 30-second LAN outage. Automatic mode now offers
 `lab srp mdns require` to withdraw local SRP on a detected socket failure.
@@ -833,7 +844,7 @@ checks the timeline, raw echoes and counters alongside health. Synthetic
 fixtures cover both the 48-hour and seven-day durations.
 
 The physical 48-hour run started at 17:19 PST on December 22. Across
-the first 180 minutes all 1,440 wired and 720 mesh probes returned. P4
+the first 190 minutes all 1,520 wired and 760 mesh probes returned. P4
 counted all wired requests and MP10 counted all wired replies. No
 new denials or health issues appeared. Seven wired replies took at least
 a second. Five were final echoes without a timeout notice.
@@ -851,7 +862,7 @@ a second. Five were final echoes without a timeout notice.
 Each affected five-minute interval had 40 requests on P4 and 40 replies
 on MP10. The later mesh probes in those rounds took 33–46 ms. Separately,
 one P4-to-MP10 mesh probe took 1,010 ms in round 338. The 99th percentile
-in that direction was 45 ms across 360 rounds. The logs
+in that direction was 45 ms across 380 rounds. The logs
 show no routing change and do not locate the delay. This partial report
 cannot qualify the full run. The installed images predate the new
 [MAC diagnostics](docs/health.md), so these intervals lack MAC evidence.
