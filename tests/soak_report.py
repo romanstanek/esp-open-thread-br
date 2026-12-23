@@ -11,6 +11,7 @@ from soak_fixtures import TASKS, mesh, record, wired
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from soak_probes import verify_probes
+from endurance import ip_delta
 from soak_report import (MODES, board_trace, check_handoff, forwarding, mesh_sequences_continuous,
                          report, timeline, transition)
 
@@ -238,6 +239,14 @@ def probe_boundary(root, seq, *, host="fd11::1", peers=("fd22::1", "fd22::2"), t
     return edge
 
 
+a = dict(t=10, code=1, counters=dict(ip_tx_ok=30, ip_rx_ok=32, ip_tx_err=2, ip_rx_err=1))
+b = dict(t=310, code=1, counters=dict(ip_tx_ok=33, ip_rx_ok=36, ip_tx_err=2, ip_rx_err=2))
+assert ip_delta(a, b, 300) == dict(ip_tx_ok=3, ip_rx_ok=4, ip_tx_err=0, ip_rx_err=1)
+for bad in (dict(b, t=311), dict(b, t=10), dict(b, code=2), dict(b, counters={}),
+            dict(b, counters=dict(b["counters"], ip_tx_err=1))):
+    assert ip_delta(a, bad, 300) is None
+
+
 def exercise_mesh_loss(root, follow):
     # Two closed intervals, with losses immediately on either side of a poll.
     root.mkdir()
@@ -280,6 +289,9 @@ def exercise_mesh_loss(root, follow):
     assert [(e["round"], e["direction"], e["sample_bounds"]) for e in probes["mesh_losses"]] == [
         (9, "m", [0, 1]), (10, "p", [1, 2])]
     for event in probes["mesh_losses"]:
+        assert event["other_direction_ms"] == 32
+        assert event["interval_ip"] == {
+            board: dict(ip_tx_ok=1, ip_rx_ok=1, ip_tx_err=0, ip_rx_err=0) for board in TASKS}
         assert event["interval_forwarding"] == {"mp10": dict(requests=0, replies=40),
                                                 "p4": dict(requests=40, replies=0)}
     # The remaining second fits two fast successes, but not a 1 s timeout

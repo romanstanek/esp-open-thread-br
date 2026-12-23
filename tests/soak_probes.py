@@ -126,8 +126,10 @@ with tempfile.TemporaryDirectory() as tmp:
     bounds = {}
     stats = verify_probes(root, 4, mesh_losses=events, latency=True, boundary=bounds)
     assert stats["mesh_replies"] == 5 and stats["wired_replies"] == 16
-    assert stats["mesh_losses"] == [dict(round=1, direction="m"), dict(round=1, direction="p"),
-                                    dict(round=2, direction="m")]
+    assert [(e["round"], e["direction"], e["other_direction_ms"]) for e in stats["mesh_losses"]] == [
+        (1, "m", None), (1, "p", None), (2, "m", 32)]
+    assert not stats["slowest_mesh_at_least_1s"] and not stats["mesh_at_least_1s"]
+    assert all("rtt_ms" not in e for e in stats["mesh_losses"])
     assert stats["latency"]["mp10_to_p4"]["count"] == 2
     assert stats["latency"]["p4_to_mp10"]["count"] == 3
     assert bounds["first_seq"] == (65535, 8) and bounds["last_seq"] == (2, 11)
@@ -169,6 +171,15 @@ with tempfile.TemporaryDirectory() as tmp:
     stats = verify_probes(root, 2, latency=True, mesh_losses={0: {"m"}, 1: {"p"}})
     event, = stats["slowest_wired_at_least_1s"]
     assert "mp10_to_p4_ms" not in event and event["p4_to_mp10_ms"] == 32
+    (root / "mesh.txt").write_text(M)
+    late_mesh = mesh(p, 8).replace("32ms", "1010ms").replace("32/32.000/32", "1010/1010.000/1010")
+    (root / "mesh.txt").write_text(M.replace(mesh(p, 8), late_mesh))
+    (root / "wired.txt").write_text(W)
+    stats = verify_probes(root, 2, latency=True)
+    assert stats["mesh_at_least_1s"] == 1 and stats["mesh_replies"] == 4
+    assert stats["slowest_mesh_at_least_1s"] == [dict(round=0, direction="p", rtt_ms=1010,
+        other_direction_ms=32, s3_payload=1232, waveshare_payload=8,
+        s3_rtts_ms=[30, 32], waveshare_rtts_ms=[30, 32])]
     (root / "mesh.txt").write_text(M)
     # A delayed final echo need not have an interim ping6 timeout line.
     delayed = W.replace("12:00:01.000000", "12:00:01.970000", 1).replace(

@@ -200,7 +200,7 @@ def verify_probes(directory: Path, rounds: int, *, round_times=None, prefix_only
                 all(isinstance(t, datetime) and t.utcoffset() == timedelta(0) and t <= end
                     for t, end in zip(round_starts, round_times)))
     timings = defaultdict(list)
-    slow = []
+    slow, slow_mesh = [], []
     previous = [None, None]
     endpoints = None
     seen = set()
@@ -241,6 +241,13 @@ def verify_probes(directory: Path, rounds: int, *, round_times=None, prefix_only
                         losses.append(dict(round=index, direction=direction))
                     elif latency:
                         timings[key].append(ms)
+                    if latency and (ms is None or ms >= 1000):
+                        event = losses[-1] if ms is None else dict(round=index, direction=direction, rtt_ms=ms)
+                        event.update(other_direction_ms=p4 if direction == "m" else mp,
+                                     s3_payload=sizes[0], s3_rtts_ms=list(s3),
+                                     waveshare_payload=sizes[1], waveshare_rtts_ms=list(wave))
+                        if ms is not None:
+                            slow_mesh.append(event)
                 if latency:
                     for peer, size, pair, notice in zip(("s3", "waveshare"), sizes,
                                                          (s3, wave), (first, second)):
@@ -274,6 +281,8 @@ def verify_probes(directory: Path, rounds: int, *, round_times=None, prefix_only
         result["wired_equal_rtt_nan_stddev"] = nan_events
     if latency:
         result["latency"] = {key: latency_summary(values) for key, values in sorted(timings.items())}
+        result["mesh_at_least_1s"] = len(slow_mesh)
+        result["slowest_mesh_at_least_1s"] = sorted(slow_mesh, key=lambda event: -event["rtt_ms"])[:10]
         result["wired_at_least_1s"] = len(slow)
         result["slowest_wired_at_least_1s"] = sorted(slow, key=lambda event: -event["rtt_ms"])[:10]
     if boundary is not None:

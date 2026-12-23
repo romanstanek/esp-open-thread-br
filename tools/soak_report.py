@@ -185,8 +185,9 @@ def report(directory, root, mode, *, progress=False, btmf=False, boundary=None, 
         start, end, samples, rounds = timeline(stream, mode, progress=progress, mesh_losses=losses)
     logs = {board: directory / (board + ".log") for board in PROFILES}
     minimum = max(1, int(samples[-1] - samples[0]) - 10) if progress else span
-    mac, radio = {}, {}
-    health = fleet(logs, root, minimum, interval + 30, mac_intervals=mac, rcp_intervals=radio, btmf=btmf)
+    mac, radio, ip = {}, {}, {}
+    health = fleet(logs, root, minimum, interval + 30, mac_intervals=mac,
+                   rcp_intervals=radio, ip_intervals=ip, btmf=btmf)
     traces, clocks = {}, {}
     for board, path in logs.items():
         with path.open() as stream:
@@ -204,9 +205,11 @@ def report(directory, root, mode, *, progress=False, btmf=False, boundary=None, 
                            routes=traces["mp10"][0][2], round_starts=starts, latency=True,
                            boundary=boundary, mesh_losses=losses)
     # Poll deltas describe the whole interval, never a single packet path.
-    for event in probes["slowest_wired_at_least_1s"] + probes.get("mesh_losses", []):
+    for event in chain(probes["slowest_wired_at_least_1s"], probes["slowest_mesh_at_least_1s"],
+                       probes.get("mesh_losses", [])):
         i = event["round"] // per_sample
         event["sample_bounds"] = [i, i + 1]
+        event["interval_ip"] = {board: ip[board][i] for board in PROFILES}
         event["interval_mac"] = {board: mac[board][i] for board in PROFILES}
         event["interval_rcp"] = {board: radio[board][i] for board in PROFILES}
         event["interval_forwarding"] = {}

@@ -233,8 +233,13 @@ A radio that completes the initial handshake but fails RadioSpinel's
 compatibility check triggers the same delay and OTA restart rules. Its
 warning starts with `UART RCP incompatible`. The restore checker rejects
 this warning in missing-radio trials, even alongside a reset failure.
-A protocol version mismatch earlier in SpinelDriver can still exit
-before the compatibility handler runs.
+Before the SDK launches OpenThread, the UART build also registers an
+exit handler. A protocol version mismatch early in SpinelDriver uses
+the same incompatibility diagnostic. Generic OpenThread startup failures,
+including silent property reads, print `UART OpenThread startup failed`
+and use the same restart rules. This cannot identify a particular
+property or establish that a radio was absent. Successful initialization
+clears the handler under the OT lock. Other exit codes remain unchanged.
 
 For an isolated trial retain the console through the outage. Compare
 the boot digest, dataset and boot policy, then verify the partition,
@@ -641,7 +646,12 @@ and does not impose a one-second delivery deadline.
 RTT order, with earlier rounds first for ties. Each entry contains the
 other reply's RTT, the pair's timeout flag, both later mesh RTTs and
 the gateway counter deltas between the enclosing health samples.
-Each entry also includes `interval_mac` for all four boards. A missing
+The corresponding `slowest_mesh_at_least_1s` entries and diagnostic
+`mesh_losses` include both preceding wired pairs and the opposite
+direction's RTT if available. A timeout has no RTT. Each event includes
+`interval_ip`, `interval_mac` and `interval_rcp` for all four boards.
+IP deltas require every IP counter at both samples, continuous uptime,
+an unchanged reset code and no decreasing counter. A missing
 interval is `null`. The report counts usable intervals per board under
 `mac_intervals_observed`. These diagnostics do not affect acceptance.
 Round and sample indices start at zero. The mesh commands run after

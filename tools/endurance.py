@@ -164,6 +164,16 @@ def snapshots(lines, expected_elf=None):
         raise ValueError("missing build identity after last sample")
 
 
+def ip_delta(previous, current, max_gap):
+    """Never infer zero errors from a gap, reset or incomplete counter row."""
+    if previous["code"] != current["code"] or not 0 < current["t"] - previous["t"] <= max_gap:
+        return None
+    a, b = previous["counters"], current["counters"]
+    if any(k not in a or k not in b or a[k] > b[k] for k in IP):
+        return None
+    return {k: b[k] - a[k] for k in IP}
+
+
 def mac_delta(previous, current, max_gap):
     """Return diagnostic host MAC changes only across one intact interval."""
     if (previous.get("mac") is None or current.get("mac") is None or
@@ -176,7 +186,7 @@ def mac_delta(previous, current, max_gap):
 
 
 def summarize(lines, min_span, max_gap, max_heap_drop=None, expected_elf=None, require_ip_progress=False,
-              max_largest_drop=None, *, mac_intervals=None, rcp_intervals=None):
+              max_largest_drop=None, *, mac_intervals=None, rcp_intervals=None, ip_intervals=None):
     active_intervals = 0
     rcp_samples = rcp_observed = 0
     issues, roles, inactive = Counter(), Counter(), Counter()
@@ -202,6 +212,8 @@ def summarize(lines, min_span, max_gap, max_heap_drop=None, expected_elf=None, r
         heap = s["heap"]
         gap = 0
         if previous is not None:
+            if ip_intervals is not None:
+                ip_intervals.append(ip_delta(previous, s, max_gap))
             changes = mac_delta(previous, s, max_gap)
             if mac_intervals is not None:
                 mac_intervals.append(changes)
