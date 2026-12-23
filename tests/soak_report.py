@@ -249,6 +249,41 @@ with tempfile.TemporaryDirectory() as tmp:
     result = json.loads(output)
     assert result["passed"] and result["unobserved_gap_s"] == 297
     assert result["mesh_sequences_continuous"] is True
+    assert not result["diagnostic_only"]
+    for stage in ("soak", "endurance"):
+        assert result[stage]["utc_span_margin_s"] == 3
+        for timing in result[stage]["clocks"].values():
+            assert timing["uptime_span_s"] == MODES[stage][0] and timing["span_margin_s"] == 0
+            assert timing["uptime_minus_utc_s"] == timing["min_offset_s"] == -3
+            assert timing["max_offset_s"] == 0
+    # A completed soak and only the first closed five-minute follow-up
+    # interval can diagnose the boundary. Never report a seven-day pass.
+    partial = Path(tmp) / "partial"
+    partial.mkdir()
+    for name in ("wired.txt", "mesh.txt"):
+        (partial / name).write_bytes((follow / name).read_bytes())
+    lines = (follow / "timeline.jsonl").read_text().splitlines(keepends=True)
+    (partial / "timeline.jsonl").write_text("".join(lines[:13]))
+    for board in TASKS:
+        name = board + ".log"
+        blocks = (follow / name).read_text().split("app_elf_sha256=", 5)
+        (partial / name).write_text("app_elf_sha256=".join(blocks[:5]))
+    cmd = [sys.executable, str(tool), "soak", str(soak), "--build-root", str(soak),
+           "--followed-by", str(partial)]
+    early = subprocess.run(cmd + ["--progress"], capture_output=True, text=True)
+    assert early.returncode == 1, early.stderr
+    progress = json.loads(early.stdout)
+    assert progress["diagnostic_only"] and not progress["passed"] and progress["soak"]["passed"]
+    assert progress["unobserved_gap_s"] == 297 and progress["mesh_sequences_continuous"]
+    assert progress["endurance"]["samples"] == 2 and not progress["endurance"]["passed"]
+    assert progress["endurance"]["clocks"]["p4"]["span_margin_s"] == 300 - MODES["endurance"][0]
+    reject(transition, soak, partial, soak)
+    for board in TASKS:
+        changed = partial / (board + ".log")
+        changed.write_text(changed.read_text().replace("partition=123", "partition=456"))
+    bad = subprocess.run(cmd + ["--progress"], capture_output=True, text=True)
+    assert bad.returncode == 2 and not bad.stdout and "changed between runs" in bad.stderr
+    print("PASS  early handoff diagnostics cannot qualify a partial follow-up")
     assert not any(value in output for value in ("fd11", "fd22", "fd33", "first_seq", "last_seq", "endpoints"))
     # Each stage has a constant reading, with one recovery only in the gap.
     for directory, restores in ((soak, 0), (follow, 1)):

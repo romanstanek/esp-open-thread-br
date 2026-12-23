@@ -519,8 +519,17 @@ End with `completed` true and a `probe_anomalies` count. The synthetic
 python3 tools/soak_report.py soak private/soak --progress
 python3 tools/soak_report.py soak private/soak
 python3 tools/soak_report.py endurance private/endurance
+python3 tools/soak_report.py soak private/soak --followed-by private/endurance --progress
 python3 tools/soak_report.py soak private/soak --followed-by private/endurance
 ```
+
+The `clocks` section reports whole-second uptime spans per board and
+the minimum, maximum and last differences between elapsed uptime and
+elapsed UTC. Uptime is rounded down at each sample. These offsets include
+serial polling jitter. A negative `span_margin_s` indicates the duration
+still missing on that board. `utc_span_margin_s` is the equivalent for the
+host timeline. Allow a few extra seconds within the final 30-second
+sample window and verify that all five clocks reach the target duration.
 
 The progress option reviews only closed health intervals. Wait until
 two samples have completed. Reading during a serial write may require
@@ -545,6 +554,26 @@ warrants investigation. Other OpenThread echo requests can advance the
 same counter between runs, so this flag alone does not determine a pass.
 The output reports `unobserved_gap_s` separately. No traffic coverage
 is inferred during that gap.
+
+With both `--followed-by` and `--progress`, the soak must already have
+passed. Only the seven-day segment may be in progress. The checker
+evaluates the same boundary conditions after the first two follow-up
+samples. It always returns diagnostic status, even if given two full runs.
+
+For a running soak with at least two complete samples, an independent
+file observer can check both the first handoff interval and final result.
+
+```sh
+python3 tools/watch_soak.py private/soak private/endurance private/paired-reports
+```
+
+Use a new report directory outside both capture directories. The observer
+does not start either collector or contact the boards. It writes the
+initial `checkpoint.json`, then diagnostic `handoff.json`, then
+`final.json` only after both full runs pass together. It stops on invalid
+evidence, a stalled timeline or a missed deadline. The observer cannot
+interrupt the collectors. Keep the original logs for manual replay if
+the observer exits during a write or the host restarts.
 
 The checker compares Mac reply times in America/Los_Angeles with UTC
 round completion, checks both payload streams and matches the wired

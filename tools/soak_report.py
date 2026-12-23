@@ -81,7 +81,7 @@ def timeline(lines, mode, *, progress=False):
     return start, end, samples, rounds
 
 
-def board_trace(lines, board, samples):
+def board_trace(lines, board, samples, *, clocks_out=None):
     """Each health sample must have matching status polls on both sides."""
     gateway = board in GATEWAYS
     blocks = []
@@ -134,9 +134,12 @@ def board_trace(lines, board, samples):
                 require(all(a <= b for a, b in zip(counters[-1], values)), "counter reset")
                 require(gateway or values == counters[-1], "unexpected peer forwarding")
             counters.append(values)
-    for t, elapsed in zip(clocks, samples):
-        require(abs((t - clocks[0]) - (elapsed - samples[0])) <= 10,
-                "board clock disagrees with sample timeline")
+    offsets = [(t - clocks[0]) - (elapsed - samples[0]) for t, elapsed in zip(clocks, samples)]
+    require(max(map(abs, offsets)) <= 10, f"{board}: board clock disagrees with sample timeline")
+    if clocks_out is not None:
+        clocks_out[board] = dict(uptime_span_s=clocks[-1] - clocks[0],
+                                 uptime_minus_utc_s=round(offsets[-1], 6),
+                                 min_offset_s=round(min(offsets), 6), max_offset_s=round(max(offsets), 6))
     return identity, counters
 
 
@@ -175,10 +178,11 @@ def report(directory, root, mode, *, progress=False, btmf=False, boundary=None):
     minimum = max(1, int(samples[-1] - samples[0]) - 10) if progress else span
     mac, radio = {}, {}
     health = fleet(logs, root, minimum, interval + 30, mac_intervals=mac, rcp_intervals=radio, btmf=btmf)
-    traces = {}
+    traces, clocks = {}, {}
     for board, path in logs.items():
         with path.open() as stream:
-            traces[board] = board_trace(stream, board, samples)
+            traces[board] = board_trace(stream, board, samples, clocks_out=clocks)
+        clocks[board]["span_margin_s"] = clocks[board]["uptime_span_s"] - span
         (_, (role,), _, _), _ = traces[board]
         require(health["boards"][board]["roles"] == {role: len(samples)},
                 "health roles disagree with status polls")
@@ -207,7 +211,7 @@ def report(directory, root, mode, *, progress=False, btmf=False, boundary=None):
                         last=start + timedelta(seconds=samples[-1]),
                         boards=health["boards"], traces=traces)
     return dict(mode=mode, build_profile=health["build_profile"], start=start.isoformat(), end=end.isoformat(),
-                samples=len(samples),
+                samples=len(samples), clocks=clocks, utc_span_margin_s=round(samples[-1] - samples[0] - span, 6),
                 forwarding=totals, observed_span_s=samples[-1] - samples[0], probes=probes,
                 mac_intervals_observed={board: sum(row is not None for row in rows)
                                         for board, rows in mac.items()},
@@ -219,11 +223,11 @@ def report(directory, root, mode, *, progress=False, btmf=False, boundary=None):
                 health_issues=health["boards_with_issues"], passed=not progress and health["health_checks_passed"])
 
 
-def transition(soak, followup, root, *, btmf=False):
+def transition(soak, followup, root, *, btmf=False, progress=False):
     before, after = {}, {}
     first = report(soak, root, "soak", btmf=btmf, boundary=before)
-    second = report(followup, root, "endurance", btmf=btmf, boundary=after)
-    gap = check_handoff(first, second, before, after)
+    second = report(followup, root, "endurance", btmf=btmf, boundary=after, progress=progress)
+    gap = check_handoff(first, second, before, after, progress=progress)
     for board in PROFILES:
         # Reuse reset, watermark and counter checks across the boundary.
         # The idle gap itself has no scheduled traffic.
@@ -231,7 +235,7 @@ def transition(soak, followup, root, *, btmf=False):
             combined = endurance.summarize(chain(left, right), 1, MODES["soak"][1] + 30,
                                            expected_elf=before["boards"][board]["expected_elf"])
         require(not combined["issues"], f"{board}: discontinuous health at handoff")
-    return dict(passed=True, build_profile=first["build_profile"], unobserved_gap_s=gap,
+    return dict(passed=not progress, diagnostic_only=progress, build_profile=first["build_profile"], unobserved_gap_s=gap,
                 mesh_sequences_continuous=mesh_sequences_continuous(before, after),
                 soak=first, endurance=second)
 
@@ -242,8 +246,13 @@ def mesh_sequences_continuous(before, after):
     return tuple((seq + 1) % 65536 for seq in before["last_seq"]) == after["first_seq"]
 
 
-def check_handoff(first, second, before, after):
-    require(first["passed"] and second["passed"], "both completed runs must qualify")
+def check_handoff(first, second, before, after, *, progress=False):
+    require(first["passed"], "completed soak must qualify")
+    if progress:
+        require(second["diagnostic_only"] and not second["health_issues"],
+                "follow-up diagnostics require clean health")
+    else:
+        require(second["passed"], "completed endurance run must qualify")
     require(datetime.fromisoformat(first["end"]) <= datetime.fromisoformat(second["start"]),
             "overlapping runs")
     gap = (after["first"] - before["last"]).total_seconds()
@@ -270,13 +279,14 @@ def main():
     parser.add_argument("--progress", action="store_true",
                         help="diagnostic only, through the most recent completed health sample")
     parser.add_argument("--followed-by", type=Path, metavar="ENDURANCE_DIR",
-                        help="check a completed soak and subsequent seven-day run together")
+                        help="check a completed soak and subsequent endurance run together. --progress applies to endurance only")
     args = parser.parse_args()
-    if args.followed_by and (args.mode != "soak" or args.progress):
+    if args.followed_by and args.mode != "soak":
         parser.error("--followed-by requires a completed soak")
     try:
         if args.followed_by:
-            result = transition(args.directory, args.followed_by, args.build_root, btmf=args.btmf)
+            result = transition(args.directory, args.followed_by, args.build_root, btmf=args.btmf,
+                                progress=args.progress)
         else:
             result = report(args.directory, args.build_root, args.mode, progress=args.progress, btmf=args.btmf)
     except OSError:
