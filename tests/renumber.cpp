@@ -161,9 +161,13 @@ int main(int argc, char **argv)
     Core sim;
     Node &leader = sim.CreateNode(), &a = sim.CreateNode(), &b = sim.CreateNode(), &child = sim.CreateNode();
     sim.AdvanceTime(0);
+#if OPENTHREAD_CONFIG_RADIO_LINK_TREL_ENABLE
     if (radioOnly) {
         for (Node *node : {&leader, &a, &b, &child}) otTrelSetEnabled(&node->GetInstance(), false);
     }
+#else
+    VerifyOrQuit(radioOnly);
+#endif
     AllowLinkBetween(leader, a);
     AllowLinkBetween(leader, b);
     AllowLinkBetween(a, b);
@@ -243,8 +247,10 @@ int main(int argc, char **argv)
     VerifyOrQuit(info.mLinkEstablished && info.mLinkQualityOut);
     SuccessOrQuit(otThreadGetRouterInfo(&b.GetInstance(), aRloc, &info));
     VerifyOrQuit(info.mLinkEstablished && info.mLinkQualityOut);
+#if OPENTHREAD_CONFIG_RADIO_LINK_TREL_ENABLE
     VerifyOrQuit(otTrelIsEnabled(&a.GetInstance()) == !radioOnly &&
                  otTrelIsEnabled(&b.GetInstance()) == !radioOnly);
+#endif
     unsigned lost = 0, released = 0, unpublished = 0;
     auto retries = [](Node &n) { return otLinkGetCounters(&n.GetInstance())->mTxDirectMaxRetryExpiry; };
     unsigned beforeLeft = retries(leader), beforeRight = retries(b);

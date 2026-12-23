@@ -63,12 +63,14 @@ def run(build, mode, radio):
 
 
 if __name__ == "__main__":
+    if len(sys.argv) < 2 or sys.argv[2:] not in ([], ["--radio-only"]):
+        raise SystemExit("Usage: renumber.py BUILD [--radio-only]")
     build = Path(sys.argv[1]).resolve()
     modes = ["renumber", "healthy", "five-live", "stagger-live", "power-cut",
              "leader", "survivor", "both", "five", "stagger"]
     # Every simulator runs in its own process, with independent logs and clocks.
     with ThreadPoolExecutor(max_workers=4) as pool:
-        for radio in (False, True):
+        for radio in ([True] if sys.argv[2:] else [False, True]):
             cases = modes + (["one-way"] if radio else [])
             runs = {mode: pool.submit(run, build, mode, radio) for mode in cases}
             results = {mode: job.result() for mode, job in runs.items()}

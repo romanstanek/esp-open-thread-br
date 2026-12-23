@@ -670,6 +670,12 @@ must receive the new payload once and the unsubscribed parent never.
 `python3 tests/mlr_recovery.py build-ot-return 200` runs seven scenarios
 per seed after the Nexus build. The normal return-path suite runs 100
 seeds. Each process writes `build-ot-return/<scenario>/<seed>.log`.
+The [radio-only build](srp.md#radio-only-discovery) repeats all seven
+scenarios under `build-ot-radio`. Across 100 seeds the standby delivered
+without rearming in 60 passive trials, 72 leader-only trials, all 100
+both-sender trials, all 100 periodic-30 trials and 23 periodic-90 trials.
+The remaining trials required a fresh direct grant. The two live controls
+retained the original primary throughout.
 
 | Scenario | Thread traffic sent to the original primary's RLOC |
 | --- | --- |

@@ -3,15 +3,25 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 ot="${IDF_PATH:?Source ESP-IDF first}/components/openthread/openthread"
 build=build-ot-return
+config="$ot/tests/nexus/openthread-core-nexus-config.h"
+radio=OFF
+if [[ $# == 1 && $1 == --radio-only ]]; then
+    build=build-ot-radio
+    config="$PWD/$build/nexus-radio.h"
+    radio=ON
+elif [[ $# != 0 ]]; then
+    echo "Usage: tools/test-return-path.sh [--radio-only]" >&2
+    exit 2
+fi
 cmake -S "$ot" -B "$build" -G Ninja -DOT_PLATFORM=nexus -DOT_THREAD_VERSION=1.4 \
     -DOT_APP_CLI=OFF -DOT_APP_NCP=OFF -DOT_APP_RCP=OFF -DOT_NEXUS_BUILD_TESTS=OFF \
-    -DOT_PROJECT_CONFIG="$ot/tests/nexus/openthread-core-nexus-config.h" \
+    -DOPENBR_RADIO_ONLY="$radio" -DOT_PROJECT_CONFIG="$config" \
     -DCMAKE_PROJECT_openthread_INCLUDE="$PWD/tests/return_path.cmake" -DOT_COMPILE_WARNING_AS_ERROR=OFF
 cmake --build "$build" --target openbr-return-path openbr-renumber openbr-mlr openbr-srp-handoff openbr-srp-stock openbr-srp-split
 "$build/openbr-return-path" > "$build/return.log"
 grep '^PASS  ' "$build/return.log"
 
-python3 tests/renumber.py "$build"
+python3 tests/renumber.py "$build" "$@"
 
 # Separate processes reset all firmware singletons and the simulated clock.
 mkdir -p "$build/seed-runs"
