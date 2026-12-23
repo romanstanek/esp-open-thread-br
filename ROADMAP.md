@@ -1441,12 +1441,35 @@ With a second USB disconnect during restoration the unguarded driver
 exited. The guarded transport handed the fault to its supervisor and
 retained hardware fallback for a failed software reset.
 
+All four clean Backbone TMF factory builds at `40ff6a9` passed the
+retained artifact and log checks. Both the original replay and the
+one at `cb5085c` passed with synthetic registration, 48 DNS queries
+and two simulated LAN captures.
+
+| Factory profile | ELF SHA-256 prefix | Application bytes |
+| --- | --- | ---: |
+| S3 | `c1ad48f0653f5d2e` | 1,107,200 |
+| Waveshare S3 | `cd97f06a9561c503` | 1,107,216 |
+| MP10 | `667f513a2a27d212` | 1,112,624 |
+| P4 | `bb783bc58b1a09ce` | 1,304,432 |
+
 At `3185c3c`, 30 host trial scenarios and 240 simulated boot selections
 passed. The SDK alone accepted an unconfirmed alternate. In 36 cases
 with an injected NEW or pending alternate, the application left both
 metadata sectors unchanged on failure and requested no reset. The timer
 callback still relies on the fallback verified at startup. The OTA build
 check also rejects direct console logging from the SDK rollback object.
+
+The clean OTA builds from `3185c3c` matched the bootloader and
+partition table in both retained baselines for each profile. Synthetic
+running-slot records selected the inactive slot in all 12 confirmed
+cases and failed preflight in all 12 pending cases. No device was flashed.
+
+| OTA profile | ELF SHA-256 prefix | Application bytes |
+| --- | --- | ---: |
+| MP10 | `45e2da5d0ead4a98` | 996,992 |
+| P4 | `dab5cfec644ce64e` | 1,165,360 |
+| P4 with USB recovery | `6acc16e0f95701fb` | 1,168,528 |
 
 The offline Matter.js test passed six initial operations and four
 follow-up operations. Eleven additional negative cases covered missing,
@@ -1456,8 +1479,8 @@ cannot establish an authenticated command or a physical state change.
 At `1d9fb66` the stricter routed endpoint checks accepted the original
 24 four-board handoff captures. The staged trials returned 432/432
 probes and the immediate trials returned 281/288. The same check
-accepted the installed fleet's first 7 hours 25 minutes of soak data,
-with 3,560 wired and 1,780 mesh replies and no health flags. These
+accepted the installed fleet's first 7 hours 30 minutes of soak data,
+with 3,600 wired and 1,800 mesh replies and no health flags. These
 captures predate the recovery changes. Physical trials on the new
 firmware, discovery across links, real Matter devices and completion
 of both endurance periods remain open.
