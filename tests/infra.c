@@ -212,6 +212,8 @@ static err_t tcpip_callback_wait(void (*fn)(void *), void *arg)
 bool lab_enabled(void) { return enabled; }
 void lab_enable(void) { enabled = true; }
 void lab_disable(void) { enabled = false; }
+static unsigned intentional_stops;
+void lab_stop_forwarding(void) { intentional_stops++; lab_disable(); }
 void lab_hold_transit(void) { token++; }
 unsigned lab_hold_token(void) { return token; }
 void lab_finish_hold(unsigned t, bool deliver)
@@ -1568,7 +1570,9 @@ static void start_for_stop(void)
 
 static void stop_result(unsigned ra, bool cleaned)
 {
+    unsigned before = intentional_stops;
     bool success = infra_stop();
+    assert(intentional_stops == before + 1);
     assert(!locked && !armed && !enabled && !queued_tx && !lab_auto_ready());
     assert(lab_route(thread_prefix) == OTHER);
     assert(success == (cleaned && ra == RA_SENT));

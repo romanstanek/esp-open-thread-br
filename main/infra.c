@@ -1179,7 +1179,7 @@ bool infra_stop(void)
     armed = false;
     memset(&active, 0, sizeof(active));
     partition = (struct lab_partition){0};
-    lab_disable();
+    lab_stop_forwarding();
     lab_invalidate();
     otInstance *ot = esp_openthread_get_instance();
     withdrawing.active = ot && otBorderRoutingGetState(ot) == OT_BORDER_ROUTING_STATE_RUNNING;
