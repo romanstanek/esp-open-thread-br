@@ -108,8 +108,12 @@ def withdrawal_ns(stream, host, peer, macs, link_local, *, first_request_ns=None
             continue
         if lifetime:
             require(withdrawal is None)
+            # Tied refreshes cannot establish which lifetime superseded
+            # the other. Identical repeated observations are harmless.
+            deadline = stamp + lifetime * 1_000_000_000
+            require(last != stamp or expiry == deadline)
             last = stamp
-            expiry = stamp + lifetime * 1_000_000_000
+            expiry = deadline
             if first_request_ns is not None and stamp < first_request_ns:
                 live_at_start = first_request_ns < expiry
         elif withdrawal is None:

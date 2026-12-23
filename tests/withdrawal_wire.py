@@ -41,6 +41,12 @@ class Withdrawal(unittest.TestCase):
                                     (5*S-1, zero), (6*S, zero), endian=">"), 5*S-1)
         self.assertEqual(verify((S, ra(0xffffffff)), (S+1, ra())), S+1)
 
+    def test_tied_refresh_lifetimes(self):
+        for a, b in ((1, 1800), (1800, 1)):
+            with self.subTest(first=a), self.assertRaises(ValueError):
+                verify((S, ra(a)), (S, ra(b)), (2*S, ra(1800)), (3*S, ra()))
+        self.assertEqual(verify((S, ra(1800)), (S, ra(1800)), (3*S, ra())), 3*S)
+
     def test_chronology(self):
         live, zero = ra(1), ra()
         for rows in ((), ((S, live),), ((S, zero),), ((S, live), (S, zero)),

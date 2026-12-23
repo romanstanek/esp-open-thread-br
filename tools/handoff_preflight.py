@@ -40,6 +40,7 @@ class EchoLog:
     sent: int
     rtts_ms: dict[int, float]
     sends_us: dict[int, int]
+    timeouts_us: dict[int, int]
     stamps_us: list[int]
     first_reply_us: int
     earliest_us: int
@@ -109,7 +110,7 @@ def scan(text, size, *, preflight=False):
     ordered = [sends[i] for i in sorted(sends)]
     _require(all(a < b for a, b in zip(ordered, ordered[1:])))
     earliest = min([ordered[0]] + [stamp - 1_000_000 for stamp in timeouts.values()])
-    return EchoLog((host, peer), sent, replies, sends, stamps, first_reply, earliest)
+    return EchoLog((host, peer), sent, replies, sends, timeouts, stamps, first_reply, earliest)
 
 
 def endpoints(text: str) -> tuple[IPv6Address, IPv6Address]:

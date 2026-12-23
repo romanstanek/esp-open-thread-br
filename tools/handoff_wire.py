@@ -12,6 +12,10 @@ no reply anywhere on this tap, excluding replies that crossed the event.
 Missing means unobserved in this capture. No result certifies delivery to the
 application, the cause of loss, or that it is safe to turn off a router.
 
+With --ping, check interim notices against observed requests on the
+same timeline as the replies. A missing echo has no measured RTT, so
+only check whether a notice impossibly precedes its request.
+
 Use --diagnose-gaps --ping LOG only to investigate missing interior
 requests. The host and tap must agree on all replies. A sequence absent
 from both may reflect host-side loss or tap drops. Its path and timing
@@ -115,18 +119,33 @@ def compare_host(log, host, peer, sent, replies, size, zone):
         raise ValueError("host and tap endpoints, counts or missing sequences disagree")
     # Require synchronized clocks. ping6's --apple-time lacks a date.
     timezone = ZoneInfo(zone)
+    arrival_limit, rtt_limit = 100_000, 20_000
+
+    def local_us(stamp):
+        local = datetime.fromtimestamp(stamp // 1_000_000_000, timezone)
+        seconds = ((local.toordinal() * 24 + local.hour) * 60 + local.minute) * 60 + local.second
+        return seconds * 1_000_000 + stamp % 1_000_000_000 // 1000
+
+    # Pick the nearest date just once, using the first common reply. The
+    # host parser already unwraps subsequent midnight crossings.
+    day = 86_400_000_000
+    first = next(iter(replies.values()))[0]
+    origin = (local_us(first) - trial.first_reply_us + day // 2) // day * day
     errors = []
     for seq, (arrival, _) in replies.items():
-        local = datetime.fromtimestamp(arrival // 1_000_000_000, timezone)
-        tap_us = ((local.hour * 60 + local.minute) * 60 + local.second) * 1_000_000 + arrival % 1_000_000_000 // 1000
         host_us = trial.sends_us[seq] + round(trial.rtts_ms[seq] * 1000)
-        day = 86_400_000_000
-        offset = (host_us - tap_us + day // 2) % day - day // 2
+        offset = origin + host_us - local_us(arrival)
         rtt_diff = round(trial.rtts_ms[seq] * 1000) - (arrival - sent[seq][0]) // 1000
         errors.append((abs(offset), abs(rtt_diff)))
     arrival_error, rtt_error = map(max, zip(*errors))
-    if arrival_error > 100_000 or rtt_error > 20_000:
+    if arrival_error > arrival_limit or rtt_error > rtt_limit:
         raise ValueError("host and tap timings disagree")
+    for seq, notice in trial.timeouts_us.items():
+        # Bound send-clock uncertainty by the sum of the arrival and
+        # RTT tolerances. Never interpolate an unobserved request.
+        request = sent[seq][0]
+        if request is not None and origin + notice + arrival_limit + rtt_limit < local_us(request):
+            raise ValueError("host timeout precedes tap request")
     return dict(max_arrival_difference_us=arrival_error, max_rtt_difference_us=rtt_error)
 
 

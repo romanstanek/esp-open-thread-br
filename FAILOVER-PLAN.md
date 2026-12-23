@@ -811,7 +811,9 @@ coexist with that result. Exit zero means the capture could be analyzed.
 With `--ping`, the numeric macOS `--apple-time` log must have at least
 one reply and agree on endpoints, probe count and every missing sequence.
 The comparison allows up to 100 ms difference in each arrival time and
-20 ms in each RTT. These are replay tolerances, not service objectives.
+20 ms in each RTT. The same clock alignment applies across midnight.
+An interim timeout more than 120 ms before its observed request fails
+replay. A request missing from the tap has no measured send time.
 The host time zone defaults to UTC. Verify dates separately because the
 host log contains only time of day. Without this log, a missing reply
 means only that the tap did not see it. A request to the survivor without
@@ -913,6 +915,10 @@ before rearming the departing router. Add the following option to the
 Use the unscoped Ethernet link-local address from the departing gateway.
 The reader checks the earlier positive and first zero lifetime for the
 same prefix, gateway MAC, link-local address and VLAN stack. It requires
+the last positive advertisement strictly before request zero to have
+a lifetime extending past that request. A refresh during the probe
+stream cannot fill a gap at launch. Conflicting lifetimes at the same
+timestamp invalidate the record. The reader requires
 direct ICMPv6 advertisements to all nodes with hop limit 255 and valid
 checksums. A later positive advertisement of this prefix invalidates the
 trial. If also supplying `--withdraw-ns`, use the synchronized start of

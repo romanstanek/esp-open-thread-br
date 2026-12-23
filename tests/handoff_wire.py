@@ -1,4 +1,5 @@
 """Synthetic Ethernet evidence for a scheduled ICMPv6 gateway handoff."""
+from datetime import datetime, timezone
 from io import BytesIO
 from ipaddress import IPv6Address, IPv6Network
 from route_expiry_packets import ra_frame, rio_option
@@ -357,6 +358,42 @@ class Handoff(unittest.TestCase):
             else:
                 with self.subTest(offset=offset), self.assertRaises(ValueError):
                     diagnose(rows, range(1, 7))
+
+    def test_host_timeout_order(self):
+        def compare(base, notice_us, *, gap=False):
+            rows = timeline()
+            if gap:
+                del rows[4, 0]
+            rows = {key: (stamp - BASE + base, data) for key, (stamp, data) in rows.items()}
+            log = capture(8, base // S % 86400 - 43200, [25, None, 25, 25, None, 25, 25, 25])
+            lines = log.replace("fd01::1", str(HOST)).replace("fd02::2", str(PEER)).splitlines()
+            stamp = datetime.fromtimestamp((base + notice_us * 1000) / S, timezone.utc)
+            # Insert this notice before the next recorded reply.
+            index = 2 if notice_us < 2_000_000 else 4
+            lines.insert(index, f"{stamp:%H:%M:%S.%f} Request timeout for seq 4")
+            return analyze(BytesIO(pcap(rows)), HOST, PEER, MACS, 8, 8,
+                           ping="\n".join(lines) + "\n", diagnose_gaps=gap)
+
+        for base in (BASE, (BASE // S // 86400 * 86400 - 4) * S):
+            # Normal macOS interim notice near the next send. Test the
+            # clock tolerance separately, including across local midnight.
+            self.assertTrue(compare(base, 5_000_000)["sustained"])
+            self.assertTrue(compare(base, 3_880_000)["sustained"])
+            for early in (525_000, 3_879_999):
+                with self.assertRaisesRegex(ValueError, "timeout precedes"):
+                    compare(base, early)
+            self.assertEqual(compare(base, 5_000_000, gap=True)["unobserved_requests"], [4])
+
+    def test_host_timeout_then_reordered_reply(self):
+        rows = timeline("BBBAAAAA", "BBBAAAAA")
+        rows[0, 1] = BASE + 1500 * MS, rows[0, 1][1]
+        log = capture(8, BASE // S % 86400 - 43200, [1500] + [25] * 7)
+        lines = log.replace("fd01::1", str(HOST)).replace("fd02::2", str(PEER)).splitlines()
+        stamp = datetime.fromtimestamp(BASE // S + 1, timezone.utc)
+        lines[1:3] = [f"{stamp:%H:%M:%S.%f} Request timeout for seq 0", lines[2], lines[1]]
+        result = analyze(BytesIO(pcap(rows)), HOST, PEER, MACS, 8, 8, ping="\n".join(lines) + "\n")
+        self.assertEqual(result["replies"], 8)
+        self.assertEqual(result["probes"][0]["rtt_ns"], 1500 * MS)
 
     def test_host_comparison(self):
         for size in (8, 1232):
