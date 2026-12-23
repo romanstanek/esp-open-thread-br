@@ -3106,6 +3106,32 @@ passed offline replay of 48 handoffs, four restorations, 24 guarded cuts,
 24 leader cuts with return and 48 DNS queries. The candidate has no
 physical installation, discovery or commissioning results.
 
+### Overlapping Matter lookups on December 23
+
+Changing both the target and TXT exposed a remaining problem in
+`b9561e6`. After a combined query failed, the pinned client could receive
+old TXT before its separate SRV lookup returned the new host. In
+`506158e` the [native comparison](docs/srp.md#reproduce-the-comparison)
+passed 100 consecutive runs with the adapted responder. A simulated UDP
+observer confirmed the order of the retry and absence of an early TXT
+response. The fix covers overlapping SRV-first queries from one socket.
+Reordered packets and independent requests still need separate evaluation.
+
+The clean host and four-board build report has SHA-256
+`528d190961888b4b87ea143310f0f7fa8f0fd1be19d9aeb936014d38f702826b`.
+
+| Board | Application bytes | ELF SHA-256 |
+| --- | ---: | --- |
+| s3 | 1,118,432 | `a601c3413f3c52d50fb2cbb38b0e5efd8c7f12113423d712a2ad9ec34c3a6a5e` |
+| waveshare | 1,118,448 | `668df022ce318c9e04517a6d85d9501658913014a84137e987513cb956a9465b` |
+| mp10 | 1,123,792 | `85d0aeb181e3b0734c86b714cbe3f0e1dbac6cb957c9958062f3f80cb2b0715c` |
+| p4 | 1,317,216 | `11dd82684c959669ece6cc21d0df0e042aecc558499aa002fa112f91aac6f9d8` |
+
+After compiler cleanup the retained builds passed 48 simulated handoffs,
+four restorations, 24 guarded cuts, 24 leader cuts with return and 48
+synthetic DNS queries. The physical fleet continued running `5c76c9d`.
+None of these new images has been tested on hardware.
+
 ## Evidence for every milestone
 
 - Run [host tests](tools/test.sh) and [firmware verification](tools/verify.py)
