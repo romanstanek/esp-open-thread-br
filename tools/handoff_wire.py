@@ -22,6 +22,12 @@ Use --peer-trace FILE for a single matching "peer_trace=end ..." line
 from the independent Thread peer (1–64 probes). Its identifier and payload
 length alone cannot prove trial identity. Keep the trace window isolated.
 Local output acceptance does not establish radio transmission or delivery.
+
+Use --drop-trace FILE with --withdraw-router for the departing gateway's
+two-line armed/end record of disabled reply drops (at most 64 probes).
+Requests can enter either gateway. first_us is a gateway-local delay.
+No alignment to tap timestamps is inferred. An empty mask does not
+identify a stream.
 """
 from collections import Counter
 from datetime import datetime
@@ -70,6 +76,36 @@ def compare_peer(text, identifier, size, probes):
         elif probe["reply"] is None:
             missing[stage].append(seq)
     return dict(missing_by_stage=missing, ambiguous_requests=ambiguous)
+
+
+def compare_drops(text, identifier, size, probes):
+    if len(probes) > 64 or not isinstance(text, str):
+        raise ValueError("expected a drop trace for at most 64 probes")
+    match = re.fullmatch(
+        r"drop_trace=armed\r?\ndrop_trace=end id=(0|[1-9][0-9]{0,4}) payload=(0|8|1232) "
+        r"rejected=([0-9a-f]{16}) first_seq=(0|[1-9][0-9]?) first_us=(0|[1-9][0-9]{0,9}) "
+        r"conflict=0\r?\n", text)
+    if not match:
+        raise ValueError("invalid or repeated drop trace")
+    ident, payload, mask, first, micros = match.groups()
+    rejected = int(mask, 16)
+    first, micros = int(first), int(micros)
+    if not rejected:
+        if any((int(ident), int(payload), first, micros)):
+            raise ValueError("unexpected identity or timing for an empty drop trace")
+    elif ((int(ident), int(payload)) != (identifier, size) or rejected >> len(probes)
+          or not rejected & (1 << first) or micros >= 2**32):
+        raise ValueError("inconsistent drop identity, mask or timing")
+    # Replies may arrive out of sequence. The first local rejection need
+    # only be a member of the mask. Do not compare device and tap clocks.
+    sequences = []
+    for probe in probes:
+        if rejected & (1 << probe["seq"]):
+            if (probe["request"] is None or probe["reply"] is not None or
+                    ("peer_stage" in probe and probe["peer_stage"] != "output_accepted_locally")):
+                raise ValueError("drop trace contradicts tap or peer evidence")
+            sequences.append(probe["seq"])
+    return dict(rejected=sequences, first_seq=first, first_us=micros)
 
 
 def compare_host(log, host, peer, sent, replies, size, zone):
@@ -122,13 +158,15 @@ def compare_withdrawal(ra, marker, sent, replies):
 
 
 def analyze(stream, host, peer, macs, count, size, *, withdraw_ns=None, ping=None, zone="UTC",
-            diagnose_gaps=False, peer_trace=None, withdraw_router=None):
+            diagnose_gaps=False, peer_trace=None, withdraw_router=None, drop_trace=None):
     if type(count) is not int or not 1 <= count <= 65536 or type(size) is not int or size not in (8, 1232):
         raise ValueError("invalid probe specification")
     if withdraw_ns is not None and (type(withdraw_ns) is not int or withdraw_ns <= 0):
         raise ValueError("invalid withdrawal time")
     if type(diagnose_gaps) is not bool or (diagnose_gaps and ping is None):
         raise ValueError("gap diagnostics require a host log")
+    if drop_trace is not None and withdraw_router is None:
+        raise ValueError("drop evidence requires an observed withdrawal advertisement")
     if withdraw_router is not None:
         start = stream.tell()
         ra = withdrawal_ns(stream, host, peer, macs, withdraw_router)
@@ -192,6 +230,8 @@ def analyze(stream, host, peer, macs, count, size, *, withdraw_ns=None, ping=Non
         result["withdrawal_ra"] = compare_withdrawal(ra, withdraw_ns, sent, replies)
     if peer_trace is not None:
         result["peer_trace"] = compare_peer(peer_trace, identifier, size, probes)
+    if drop_trace is not None:
+        result["drop_trace"] = compare_drops(drop_trace, identifier, size, probes)
     return result
 
 
@@ -208,6 +248,7 @@ def main():
                         help="match positive then zero RIO from the old gateway in this tap")
     parser.add_argument("--ping", help="optional numeric ping6 --apple-time host log")
     parser.add_argument("--peer-trace", help="single peer_trace=end line from the independent Thread peer")
+    parser.add_argument("--drop-trace", help="departing gateway armed/end reply drop log (requires --withdraw-router)")
     parser.add_argument("--diagnose-gaps", action="store_true",
                         help="report unobserved interior requests without inferring their gateway (requires --ping)")
     parser.add_argument("--zone", default="UTC", help="host log time zone (default UTC)")
@@ -216,9 +257,10 @@ def main():
         if args["ping"] is not None:
             with open(args["ping"]) as log:
                 args["ping"] = log.read()
-        if args["peer_trace"] is not None:
-            with open(args["peer_trace"], encoding="ascii", newline="") as trace:
-                args["peer_trace"] = trace.read()
+        for name in ("peer_trace", "drop_trace"):
+            if args[name] is not None:
+                with open(args[name], encoding="ascii", newline="") as trace:
+                    args[name] = trace.read()
         with open(args.pop("capture"), "rb") as stream:
             result = analyze(stream, **args)
     except (OSError, ValueError, ZoneInfoNotFoundError):

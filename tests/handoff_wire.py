@@ -41,6 +41,11 @@ def trace(rx, ok, err=0, *, size=8, ident=fixture["IDENT"]):
             f"err={err:016x} conflict=0\n")
 
 
+def drops(mask, first=0, micros=0, *, size=8, ident=fixture["IDENT"]):
+    return (f"drop_trace=armed\ndrop_trace=end id={ident} payload={size} rejected={mask:016x} "
+            f"first_seq={first} first_us={micros} conflict=0\n")
+
+
 class Handoff(unittest.TestCase):
     def withdrawal(self, rows, zero_ms, **kwargs):
         router = IPv6Address("fe80::b")
@@ -48,8 +53,80 @@ class Handoff(unittest.TestCase):
         for lifetime, stamp in ((1800, BASE - S), (0, BASE + zero_ms * MS)):
             rows["ra", lifetime] = stamp, ra_frame(src=str(router), src_mac=B,
                                                    options=[rio_option(prefix, lifetime)])
-        return analyze(BytesIO(pcap(rows)), HOST, PEER, MACS, 8, kwargs.pop("size", 8),
+        return analyze(BytesIO(pcap(rows)), HOST, PEER, MACS, kwargs.pop("count", 8), kwargs.pop("size", 8),
                        withdraw_router=router, **kwargs)
+
+    def test_disabled_reply_drops(self):
+        for size in (8, 1232):
+            # Both ingresses, either side of the RIO. The peer accepted
+            # both outputs and the gateway observed sequence 4 first.
+            text = drops(0x12, 4, 1040, size=size)
+            for line in (text, text.replace("\n", "\r\n")):
+                report = self.withdrawal(timeline(size=size), 2010, size=size, drop_trace=line,
+                                         peer_trace=trace(0xff, 0xff, size=size))
+                self.assertEqual(report["drop_trace"], dict(rejected=[1, 4], first_seq=4, first_us=1040))
+                self.assertEqual(report["peer_trace"]["missing_by_stage"]["output_accepted_locally"], [1, 4])
+                self.assertNotIn(str(fixture["IDENT"]), json.dumps(report))
+        empty = drops(0, size=0, ident=0)
+        report = self.withdrawal(timeline(), 2010, drop_trace=empty)
+        self.assertEqual(report["drop_trace"], dict(rejected=[], first_seq=0, first_us=0))
+        self.assertEqual(self.withdrawal(timeline(), 2010, drop_trace=drops(2, 1))["drop_trace"]["first_us"], 0)
+
+    def test_invalid_drop_traces(self):
+        valid = drops(2, 1, 1040)
+        empty = drops(0, size=0, ident=0)
+        for bad in ("", valid + valid, valid + "\n", valid.rstrip(), valid.split("\n", 1)[1],
+                    "Error\n" + valid, valid.replace("armed", "error"), valid.replace("conflict=0", "conflict=1"),
+                    valid.replace("id=", "id=0"), valid.replace("rejected=0", "rejected="),
+                    valid.replace("rejected=0", "rejected=00"), valid.replace("first_us=1040", "first_us=-1"),
+                    drops(2, 1, 2**32), drops(2, 1, size=1232), drops(2, 1, ident=123),
+                    drops(2, 0), drops(2, 64), drops(0x102, 1), drops(1), drops(4, 2), drops(8, 3),
+                    empty.replace("id=0", "id=1"), empty.replace("payload=0", "payload=8"),
+                    empty.replace("first_seq=0", "first_seq=1"), empty.replace("first_us=0", "first_us=1")):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                self.withdrawal(timeline(), 2010, drop_trace=bad)
+        for peer in (trace(0xfd, 0xfd), trace(0xff, 0xfd), trace(0xff, 0xfd, 2)):
+            with self.subTest(peer=peer), self.assertRaises(ValueError):
+                self.withdrawal(timeline(), 2010, drop_trace=valid, peer_trace=peer)
+        with self.assertRaises(ValueError):
+            analyze(BytesIO(pcap(timeline())), HOST, PEER, MACS, 8, 8, withdraw_ns=BASE + 2010 * MS, drop_trace=valid)
+        rows = timeline()
+        del rows[1, 0]
+        log = capture(8, BASE // S % 86400 - 43200, [25, None, 25, 25, None, 25, 25, 25])
+        log = log.replace("fd01::1", str(HOST)).replace("fd02::2", str(PEER))
+        with self.assertRaises(ValueError):
+            self.withdrawal(rows, 2010, diagnose_gaps=True, ping=log, drop_trace=valid)
+
+    def test_drop_mask_boundary(self):
+        rows = timeline("B" * 32 + "A" * 32, "B" * 32 + "A" * 30 + "--")
+        text = drops(3 << 62, 63, 2**32 - 1)
+        report = self.withdrawal(rows, 2010, count=64, drop_trace=text)
+        self.assertEqual(report["drop_trace"]["rejected"], [62, 63])
+        with self.assertRaises(ValueError):
+            self.withdrawal(rows, 2010, count=64, drop_trace=text.replace("rejected=c", "rejected=C"))
+        rows = timeline("B" * 32 + "A" * 33, "B" * 32 + "A" * 30 + "---")
+        with self.assertRaises(ValueError):
+            self.withdrawal(rows, 2010, count=65, drop_trace=text)
+
+    def test_drop_cli(self):
+        rows = timeline()
+        text = drops(2, 1, 1040)
+        expected = self.withdrawal(rows, 2010, drop_trace=text)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "tap.pcap"
+            path.write_bytes(pcap(rows))
+            log = Path(tmp) / "drop.txt"
+            cmd = [sys.executable, str(fixture["TOOLS"] / "handoff_wire.py"), str(path),
+                   str(HOST), str(PEER), "--macs", *MACS, "--count", "8", "--withdraw-router",
+                   "fe80::b", "--drop-trace", str(log)]
+            log.write_text(text)
+            good = subprocess.run(cmd, text=True, capture_output=True, check=True)
+            self.assertEqual(json.loads(good.stdout), expected)
+            log.write_text(text + "PRIVATE")
+            bad = subprocess.run(cmd, text=True, capture_output=True)
+            self.assertEqual(bad.returncode, 2)
+            for private in (*MACS, str(HOST), str(PEER), "fe80::", str(tmp), "PRIVATE", str(fixture["IDENT"])):
+                self.assertNotIn(private, good.stdout + good.stderr + bad.stdout + bad.stderr)
 
     def test_command_then_rio_then_switch(self):
         for size in (8, 1232):
