@@ -18,6 +18,8 @@ struct Trial
     Ip6::Address host, dst;
     Ip6::Prefix omr;
     unsigned stopped = 0, withdrawal = 0, seq = 0, lowRio = 0;
+    uint16_t bytes = 56;
+    unsigned sentAt = 0, peerAt = 0, replyAt = 0;
     bool reached = false, delivered = false;
     uint16_t selected = 0xffff, returned = 0xffff;
 
@@ -66,6 +68,7 @@ struct Trial
         VerifyOrQuit(!t.reached && icmp.GetId() == 123 && icmp.GetSequence() == t.seq &&
                      otIp6IsAddressEqual(&info->mPeerAddr, &t.host) && otIp6IsAddressEqual(&info->mSockAddr, &t.dst));
         t.reached = true;
+        t.peerAt = Now();
         t.selected = t.Hop();
     }
 
@@ -75,43 +78,50 @@ struct Trial
     {
         auto &path = *static_cast<Path *>(ctx);
         auto &t = path.trial;
-        uint8_t in[56], out[1280];
-        if (otMessageGetLength(message) == sizeof(in) && otMessageRead(message, 0, in, sizeof(in)) == sizeof(in) &&
+        uint8_t in[1280], out[1280];
+        if (otMessageGetLength(message) == t.bytes && otMessageRead(message, 0, in, t.bytes) == t.bytes &&
             in[6] == 58 && in[40] == 129)
         {
             VerifyOrQuit(t.reached && t.returned == 0xffff && otMessageGetOrigin(message) == OT_MESSAGE_ORIGIN_THREAD_NETIF &&
                          !memcmp(in + 8, &t.dst, 16) && !memcmp(in + 24, &t.host, 16) &&
                          in[44] == 0 && in[45] == 123 && in[46] == 0 && in[47] == t.seq);
-            for (unsigned i = 48; i < sizeof(in); ++i) VerifyOrQuit(in[i] == t.seq);
+            for (unsigned i = 48; i < t.bytes; ++i) VerifyOrQuit(in[i] == t.Payload(i));
+            t.replyAt = Now();
             t.returned = otThreadGetRloc16(&path.node.GetInstance());
-            t.delivered = path.api.forward(false, in, sizeof(in), Now(), out) == sizeof(in);
+            t.delivered = path.api.forward(false, in, t.bytes, Now(), out) == t.bytes;
         }
         otMessageFree(message);
     }
+
+    // Keep the original short probes unchanged. Vary long probes across fragments.
+    uint8_t Payload(unsigned offset) const { return static_cast<uint8_t>(seq + (bytes == 56 ? 0 : offset)); }
 
     bool Send(Path &path)
     {
         reached = delivered = false;
         returned = selected = 0xffff;
-        uint8_t packet[56] = {0x60, 0, 0, 0, 0, 16, 58, 64}, out[1280];
+        sentAt = Now();
+        uint8_t packet[1280] = {0x60, 0, 0, 0, 0, 0, 58, 64}, out[1280];
+        packet[4] = (bytes - 40) >> 8;
+        packet[5] = static_cast<uint8_t>(bytes - 40);
         memcpy(packet + 8, &host, 16);
         memcpy(packet + 24, &dst, 16);
         packet[40] = 128;
         packet[45] = 123;
         packet[47] = seq;
-        memset(packet + 48, seq, 8);
-        unsigned sum = 16 + 58;
-        for (unsigned i = 8; i < sizeof(packet); i += 2) sum += packet[i] * 256 + packet[i+1];
+        for (unsigned i = 48; i < bytes; ++i) packet[i] = Payload(i);
+        unsigned sum = bytes - 40 + 58;
+        for (unsigned i = 8; i < bytes; i += 2) sum += packet[i] * 256 + packet[i+1];
         uint16_t checksum = 65535 - sum % 65535;
         packet[42] = checksum >> 8;
         packet[43] = checksum;
-        if (!path.api.forward(true, packet, sizeof(packet), Now(), out)) return false;
+        if (!path.api.forward(true, packet, bytes, Now(), out)) return false;
         auto *ot = &path.node.GetInstance();
         otMessage *message = otIp6NewMessage(ot, nullptr);
         VerifyOrQuit(message);
         otMessageSetOrigin(message, OT_MESSAGE_ORIGIN_HOST_UNTRUSTED);
         otMessageSetLoopbackToHostAllowed(message, false);
-        SuccessOrQuit(otMessageAppend(message, out, sizeof(packet)));
+        SuccessOrQuit(otMessageAppend(message, out, bytes));
         SuccessOrQuit(otIp6Send(ot, message));
         return true;
     }
@@ -119,11 +129,16 @@ struct Trial
 
 int main(int argc, char **argv)
 {
+    bool mtu = argc >= 3 && !strcmp(argv[argc - 1], "--mtu");
+    if (mtu) --argc;
+    bool inFlight = argc == 3 && !strcmp(argv[2], "--in-flight");
+    if (inFlight) --argc;
     VerifyOrQuit((argc == 2 || argc == 3) && !OPENTHREAD_CONFIG_RADIO_LINK_TREL_ENABLE);
     bool late = !strcmp(argv[1], "ingress");
     bool staged = !strcmp(argv[1], "staged");
     bool settled = !strcmp(argv[1], "settled");
     VerifyOrQuit(late || staged || settled || !strcmp(argv[1], "return"));
+    VerifyOrQuit(!inFlight || (mtu && !late && !settled));
     unsigned lead = settled ? 100 : 0;
     if (argc == 3)
     {
@@ -143,6 +158,7 @@ int main(int argc, char **argv)
     auto *old = &a.GetInstance(), *live = &b.GetInstance();
     VerifyOrQuit(a.Get<Mle::Mle>().IsRouter() && peer.Get<Mle::Mle>().IsRouter());
     Trial t(a, b, peer);
+    if (mtu) t.bytes = 1280;
     sim.SetInfraIfImpairmentHook(Trial::Observe, &t);
     // Keep OMR renumbering out of this path-selection experiment.
     SuccessOrQuit(t.omr.FromString("fd11:1234::/64"));
@@ -177,6 +193,15 @@ int main(int argc, char **argv)
     }
     Ip6::Icmp::Handler handler(Trial::Request, &t);
     SuccessOrQuit(peer.Get<Ip6::Icmp>().RegisterHandler(handler));
+    auto stop = [&]() {
+        // Match infra_stop's ordering while leaving both Thread radios up.
+        // No pause between disabling the policy and withdrawing the route.
+        VerifyOrQuit(t.Hop() == (staged ? next : prior));
+        t.stopped = Now();
+        departing.api.stop();
+        SuccessOrQuit(otBorderRoutingSetEnabled(old, false));
+        SuccessOrQuit(otPlatInfraIfStateChanged(old, 1, false));
+    };
     unsigned replies = 0;
     const char *outcome = nullptr;
     const unsigned start = Now();
@@ -188,22 +213,24 @@ int main(int argc, char **argv)
             otBorderRoutingSetRoutePreference(old, OT_ROUTE_PREFERENCE_LOW);
             otBorderRoutingSetRouteInfoOptionPreference(old, OT_ROUTE_PREFERENCE_LOW);
         }
-        if (t.seq == 9)
+        if (t.seq == 9 && !inFlight)
         {
-            // Match infra_stop's ordering while leaving both Thread radios up.
-            // No pause between disabling the policy and withdrawing the route.
-            VerifyOrQuit(t.Hop() == (staged ? next : prior));
-            t.stopped = Now();
-            departing.api.stop();
-            SuccessOrQuit(otBorderRoutingSetEnabled(old, false));
-            SuccessOrQuit(otPlatInfraIfStateChanged(old, 1, false));
+            stop();
             if (lead) sim.AdvanceTime(lead);
         }
         VerifyOrQuit(Now() == start + 1000 * t.seq);
         bool viaOld = t.seq < (staged ? 6u : late ? 10u : 9u);
         if (staged && t.seq == 6) VerifyOrQuit(t.lowRio && t.Hop() == next);
         bool forwarded = t.Send(viaOld ? departing : survivor);
-        sim.AdvanceTime(t.seq == 8 ? 1000 - lead : 1000);
+        if (t.seq == 9 && inFlight)
+        {
+            // Trigger the same stop after request reassembly but before
+            // the echo reply reaches either gateway. No radio faults.
+            while (!t.reached && Now() - t.sentAt < 100) sim.AdvanceTime(1);
+            VerifyOrQuit(t.reached && t.returned == 0xffff);
+            stop();
+        }
+        sim.AdvanceTime((t.seq == 8 ? 1000 - lead : 1000) - (Now() - t.sentAt));
         printf("seq=%u ingress=%s accepted=%d peer=%d selected=%04x return=%04x delivered=%d\n",
                t.seq, viaOld ? "old" : "new", forwarded, t.reached, t.selected, t.returned, t.delivered);
         VerifyOrQuit(forwarded == !(late && t.seq == 9) && t.reached == forwarded);
@@ -220,6 +247,7 @@ int main(int argc, char **argv)
             else
             {
                 VerifyOrQuit(t.returned == prior || t.returned == next);
+                printf("probe9 bytes=%u peer_ms=%u return_ms=%u\n", t.bytes, t.peerAt - t.sentAt, t.replyAt - t.peerAt);
                 VerifyOrQuit(t.selected == next || t.selected == prior);
                 if (staged || settled || t.selected == next)
                     VerifyOrQuit(t.delivered && t.selected == next);
