@@ -70,20 +70,25 @@ static bool stop_driver(void)
 
 // An idle reboot must not answer neighbor probes for a cached next hop.
 // Only the console or a verified opt-in boot profile starts Ethernet.
-static bool ensure_driver(void)
+enum driver_result { DRIVER_READY, DRIVER_RETRY, DRIVER_FAILED };
+static enum driver_result ensure_driver(void)
 {
-    if (stop_failed) return false;
+    if (stop_failed) return DRIVER_FAILED;
     if (!started) {
         // IDF enters START before PHY negotiation, event posting and timer
         // setup. An error in any of those steps still needs a stop.
         started = true;
-        if (esp_eth_start(driver) != ESP_OK) {
+        int err = esp_eth_start(driver);
+        if (err != ESP_OK) {
             puts("Ethernet driver failed to start.");
-            stop_driver();
-            return false;
+            // PHY I/O and event posting can fail transiently. Never retry
+            // invalid state/configuration or an unconfirmed teardown.
+            if (stop_driver() && (err == ESP_FAIL || err == ESP_ERR_TIMEOUT || err == ESP_ERR_NO_MEM))
+                return DRIVER_RETRY;
+            return DRIVER_FAILED;
         }
     }
-    return true;
+    return DRIVER_READY;
 }
 
 static bool wait_for_link(atomic_int *mode)
@@ -97,7 +102,7 @@ static bool wait_for_link(atomic_int *mode)
 
 bool start_ethernet(void)
 {
-    return ensure_driver() && wait_for_link(NULL);
+    return ensure_driver() == DRIVER_READY && wait_for_link(NULL);
 }
 
 // Keep the console out of driver operations through the entire cleanup.
@@ -145,6 +150,7 @@ void restore_routing(void *arg)
     atomic_store(&restore_phase, RESTORE_PENDING);
     history.started_ms = esp_timer_get_time() / 1000;
     bool applied = false;
+    unsigned retries_left = 2;
     for (;;) {
         if (atomic_load(mode) != WAITING) break;
         if (!esp_openthread_lock_acquire(portMAX_DELAY)) {
@@ -164,7 +170,16 @@ void restore_routing(void *arg)
         }
         if (lab_role_allowed(role, true)) {
             if (!atomic_compare_exchange_strong(mode, &expected, STARTING)) break;
-            if (!ensure_driver()) {
+            enum driver_result result = ensure_driver();
+            if (result != DRIVER_READY) {
+                expected = STARTING;
+                if (result == DRIVER_RETRY && retries_left &&
+                    atomic_compare_exchange_strong(mode, &expected, WAITING)) {
+                    retries_left--;
+                    puts("Boot restore will recheck Thread and retry Ethernet in one second.");
+                    vTaskDelay(pdMS_TO_TICKS(1000));
+                    continue;
+                }
                 abandon_restore(mode);
                 break;
             }

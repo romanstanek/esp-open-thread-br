@@ -1,9 +1,12 @@
 // Drive the real startup task without an RTOS, radio or Ethernet driver.
 #include <assert.h>
+#define ESP_ERR_INVALID_STATE 0x103
 #include "../main/restore.c"
 
 static atomic_int state;
-static bool locked, carrier, active, fail_start, fail_stop, fail_apply, matching;
+static bool locked, carrier, active, fail_stop, fail_apply, matching;
+static int fail_start;
+static bool cancel_at_cleanup, recover_on_delay, demote_on_delay;
 static bool cancel_at_unlock, cancel_at_delay, change_dataset;
 static bool cancel_at_start, cancel_before_apply, lose_link, cancel_at_poll, skip_restore;
 static bool fail_after_link, reconnect_after_timeout;
@@ -83,7 +86,7 @@ int esp_eth_start(esp_eth_handle_t handle)
         assert(cancel_restore(&state) && state == CANCEL_PENDING);
         assert(cancel_restore(&state) && active);
     }
-    return fail_start ? -1 : ESP_OK;
+    return fail_start;
 }
 int esp_eth_stop(esp_eth_handle_t handle)
 {
@@ -91,7 +94,7 @@ int esp_eth_stop(esp_eth_handle_t handle)
     if (fail_start) {
         // The driver can fail after partial startup and unwind in ensure_driver.
         assert(state == STARTING);
-        if (!stop_after) assert(cancel_restore(&state) && state == CANCEL_PENDING);
+        if (cancel_at_cleanup) assert(cancel_restore(&state) && state == CANCEL_PENDING);
     } else {
         assert(state == STOPPING && !cancel_restore(&state));
     }
@@ -135,6 +138,11 @@ void vTaskDelay(unsigned ticks)
     lose_link = false;
     if (cancel_at_delay) assert(cancel_restore(&state));
     else if (change_dataset) matching = false;
+    else if (recover_on_delay && fail_start) {
+        assert(!active && !started && !glue_pending);
+        fail_start = ESP_OK;
+        if (demote_on_delay) role = OT_DEVICE_ROLE_CHILD;
+    }
     else if (role == OT_DEVICE_ROLE_CHILD) role = OT_DEVICE_ROLE_ROUTER;
     else if (role == OT_DEVICE_ROLE_DETACHED) role = OT_DEVICE_ROLE_CHILD;
     else carrier = true;
@@ -154,6 +162,51 @@ static void run(enum mode expected)
     assert(history.started_ms == 234 && history.finished_ms == 234 + delays * 1000 + polls * 100 + stop_waits * 10);
 }
 
+static void test_driver_retries(void)
+{
+    int before = starts, stopped = stops;
+    unsigned applied = applies;
+    carrier = true;
+    fail_start = ESP_ERR_TIMEOUT;
+    stop_after = 3;
+    recover_on_delay = demote_on_delay = true;
+    run(AUTO);
+    assert(active && starts == before + 2 && stops == stopped + 1 && stop_waits == 3);
+    assert(delays == 2 && history.role_waits == 1 && applies == applied + 1);
+    started = active = recover_on_delay = demote_on_delay = false;
+    stop_after = 0;
+
+    fail_start = ESP_FAIL;
+    run(IDLE);
+    assert(delays == 2 && starts == before + 5 && stops == stopped + 4 && !active);
+    fail_start = ESP_ERR_NO_MEM;
+    cancel_at_delay = true;
+    run(IDLE);
+    assert(delays == 1 && starts == before + 6 && stops == stopped + 5 && !active);
+    cancel_at_delay = false;
+    change_dataset = true;
+    run(IDLE);
+    assert(delays == 1 && starts == before + 7 && stops == stopped + 6 && !active);
+    change_dataset = false;
+    matching = true;
+    fail_start = ESP_ERR_INVALID_STATE;
+    run(IDLE);
+    assert(!delays && starts == before + 8 && stops == stopped + 7 && !active);
+    assert(applies == applied + 1);
+    fail_start = ESP_ERR_TIMEOUT;
+    stop_after = 201;
+    run(STOP_FAILED);
+    assert(!delays && stop_waits == 200 && glue_pending && !start_ethernet());
+    assert(starts == before + 9 && stops == stopped + 8);
+    glue_pending = false;
+    restore_driver_stopped(driver);
+    assert(!start_ethernet());
+    stop_after = 0;
+    stop_failed = false; // next case is a fresh boot
+    fail_start = ESP_OK;
+    puts("PASS  Ethernet startup retries require clean stop, matching profile and eligible role");
+}
+
 static void test_delayed_stop(void)
 {
     int before = starts, stopped = stops;
@@ -163,11 +216,11 @@ static void test_delayed_stop(void)
     run(IDLE);
     assert(!glue_pending && stop_waits == stop_after && !started);
     cancel_before_apply = false;
-    fail_start = true;
+    fail_start = ESP_ERR_INVALID_STATE;
     stop_after = 200; // final permitted callback during partial-start cleanup
     run(IDLE);
     assert(!glue_pending && stop_waits == stop_after && !started);
-    fail_start = false;
+    fail_start = ESP_OK;
     puts("PASS  restore waits for the matching Ethernet stop event before releasing the driver");
 
     // Neither the preceding stop nor the wrong driver's callback during
@@ -260,10 +313,12 @@ int main(void)
     assert(starts == 2 && stops == 2 && !attempts);
     change_dataset = false;
     matching = true;
-    fail_start = true;
+    fail_start = ESP_FAIL;
+    cancel_at_cleanup = true;
     run(IDLE);
     assert(!delays && starts == 3 && stops == 3 && !active);
-    fail_start = false;
+    fail_start = ESP_OK;
+    cancel_at_cleanup = false;
     fail_apply = true;
     role = OT_DEVICE_ROLE_CHILD;
     run(IDLE);
@@ -322,9 +377,11 @@ int main(void)
     assert(!active && delays == 1 && starts == 14 && stops == 12 && applies == 3);
     puts("PASS  restore handles missing Thread and lock failure before and after driver start");
     test_role_churn();
+    test_driver_retries();
     test_delayed_stop();
     int before = starts, stopped = stops;
-    fail_stop = fail_start = true;
+    fail_stop = true;
+    fail_start = ESP_FAIL;
     run(STOP_FAILED);
     assert(starts == before + 1 && stops == stopped + 1 && !start_ethernet());
     puts("PASS  restore ownership, cancellation, delayed link, partial start and failed cleanup");

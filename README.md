@@ -1065,9 +1065,15 @@ activation and the six-second link wait expires, the worker retries
 after one second and rechecks the dataset and Thread role. It also
 waits if Thread has become detached or a child by either role check
 during activation. It keeps the existing Ethernet driver and requires
-a router or leader role again before applying the profile. Disabling
-Thread, changing the dataset, a stale local prefix or a separate startup
-error ends the attempt. A driver stop failure requires a reboot.
+a router or leader role again before applying the profile.
+
+During boot only, a failed Ethernet start with `ESP_FAIL`,
+`ESP_ERR_TIMEOUT` or `ESP_ERR_NO_MEM` allows two retries. Each needs
+a confirmed driver stop, a one-second delay and a fresh dataset and
+role check. Cancellation during cleanup or the delay stops the retry.
+Manual startup still makes a single attempt. Disabling Thread, changing
+the dataset, a stale local prefix or a permanent startup error ends
+the attempt. A driver stop failure requires a reboot.
 
 `lab status` reports the [boot worker's recorded outcome](docs/health.md#automatic-startup-after-a-reset).
 It stays separate from the current routing state and the profile
