@@ -803,6 +803,42 @@ for each pass. Select the peer explicitly in the runner. A runner
 that always selects the first eligible board cannot run the alternate
 pass. Keep the same preflight and withdrawal guards in both passes.
 
+The exclusive console owner can run one pass with
+[`handoff_trial.py`](tools/handoff_trial.py). It has no serial port defaults.
+Import it with `tools` on the Python path. Never start a rotation during
+an endurance run or while another process owns a console.
+
+```python
+from handoff_trial import MacHost, run
+
+report = run(new_private_directory, "staged", alternate=True,
+             exchange=exchange, preflight=verify_lab,
+             host=MacHost(interface, next_hops))
+```
+
+Supply the four unscoped link-local gateway addresses in `next_hops`
+keyed by `s`, `w`, `m`, `p`. The owner must hold all four consoles and
+verify board identities against the installed builds, the shared active
+dataset and automatic route and RIO preferences before `verify_lab()`
+returns `True`. Keep that lock through recovery. The bounded
+`exchange(label, command)` must return complete echo-free text without
+a prompt, preserve OT's final `Done` and raise on transport errors.
+Capture board replies privately. Twelve console reads and the host
+route lookup must fit the staged decision window. A late decision aborts.
+
+The collector expects MP10 on automatic OMR, P4 on the shared custom
+low-preference /64 and each spare on either setting. It records local
+withdrawal receipts in `withdrawals.txt`, rechecks the initial pair and
+OMR policies, and requires three fresh full-size replies in
+`restored.large`. A failed return leaves any needed spare forwarding.
+A missing preference-clear acknowledgement prevents a successful
+restoration marker. Inspect partial sessions before retrying with a
+fresh directory. Keep `peers.json` private and compare it with the
+independent build-bound peer snapshots. Replay `runner.txt` with the
+`session` stem. Synthetic tests cover all 48 trials across the four
+passes, plus interrupted withdrawal and failed recovery. Physical
+qualification of this collector is still pending.
+
 Record the runner output in order. For each trial save one line such
 as `m->p peer s arming` followed by the outcome in this format.
 

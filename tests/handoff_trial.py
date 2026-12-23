@@ -1,0 +1,155 @@
+"""Exercise the collector and independent offline replay without a network."""
+from contextlib import contextmanager
+from pathlib import Path
+import runpy
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+from handoff_trial import run
+from handoff_rotation import MODES, schedule
+
+capture = runpy.run_path(str(Path(__file__).with_name("handoff_preflight.py")))["capture"]
+Fleet = runpy.run_path(str(Path(__file__).with_name("handoff_topology.py")))["Fleet"]
+
+
+class Lab:
+    def __init__(self, mode, alternate, fault=None):
+        self.fleet = Fleet()
+        self.mode = mode
+        self.edges = iter(schedule(alternate))
+        self.t = 0
+        self.start = None
+        self.selected = "p"
+        self.fault = fault
+        self.commands = []
+        self.custom = {"p"}
+        self.departures = []
+
+    def monotonic(self):
+        return self.t
+
+    def sleep(self, seconds):
+        self.t += seconds
+        if self.start is None:
+            return
+        i = round(self.t - self.start)
+        if i >= 10:
+            self.selected = self.b
+            n = i - 10
+            self.fleet.counts[self.b] = (n, n, 0)
+        self.path.write_text("\n".join(self.data.splitlines()[:1+i]) + "\n")
+
+    def exchange(self, k, command):
+        self.commands.append((k, command))
+        if self.start is not None and command == "lab status":
+            self.t += .015625
+        if command == "ot br omrconfig":
+            return ("custom (fd22::/64, prf:low)" if k in self.custom else "auto") + "\nDone"
+        if command == "ot br omrconfig auto":
+            self.custom.remove(k)
+        elif command.startswith("ot br omrconfig custom "):
+            self.custom.add(k)
+        elif command == "lab stop":
+            if self.start is not None:
+                self.departures.append(k)
+            self.fleet.enabled.remove(k)
+            if self.fault == "withdrawal":
+                return "withdrawal_ra=output_failed cleanup=failed"
+            return "withdrawal_ra=sent cleanup=ok"
+        elif command == "lab auto":
+            self.fleet.enabled.add(k)
+        elif command == "ot br routeprf low":
+            self.fleet.low.add(k)
+        elif command == "ot br routeprf clear":
+            self.fleet.low.discard(k)
+        elif command == "ot br rioprf high":
+            self.selected = k
+        elif command == "ot br rioprf low":
+            if self.fault == "console":
+                raise TimeoutError()
+        elif command == "ot br rioprf clear":
+            pass
+        else:
+            if self.fault == "slow" and self.start is not None and 22 <= self.t - self.start < 23:
+                self.t += 3
+            if self.fault == "denial" and self.start is not None and self.t - self.start >= 22:
+                self.fleet.counts[self.b] = (12, 12, 1)
+            return self.fleet.exchange(k, command)
+        return "Done"
+
+    def gateway(self, target):
+        if self.selected not in self.fleet.enabled and self.start is None:
+            self.selected = "m"
+        return self.selected
+
+    def poll(self):
+        return 1 if self.fault == "dead" and self.t - self.start >= 22 else None
+
+    @contextmanager
+    def ping(self, target, count, size, path):
+        times = [40] * count
+        if size == 8 and self.fault == "loss":
+            times[19] = None
+        text = capture(size, self.t, times).replace("fd02::2", target)
+        if size == 8:
+            self.a, self.b, c = next(self.edges)
+            self.fleet.counts[self.b] = (0, 0, 0)
+            self.start, self.data, self.path = self.t, text, path
+        try:
+            yield self
+            path.write_text(text)
+            self.t += 3
+        finally:
+            self.start = None
+
+
+class Collector(unittest.TestCase):
+    def collect(self, mode="staged", alternate=True, fault=None):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name) / "session"
+        self.lab = Lab(mode, alternate, fault)
+        return run(self.root, mode, alternate=alternate, exchange=self.lab.exchange,
+                   host=self.lab, clock=self.lab, preflight=lambda: fault != "unsafe")
+
+    def test_full_rotation(self):
+        for mode, count in MODES.items():
+            for alt in (True, False):
+                with self.subTest(mode=mode, alternate=alt):
+                    result = self.collect(mode, alt)
+                    self.assertEqual(result["totals"]["received"], 12 * count)
+                    self.assertEqual(self.lab.departures, [a for a, b, c in schedule(alt)])
+                    self.assertEqual(self.lab.fleet.enabled, set("mp"))
+                    self.assertFalse(self.lab.fleet.low)
+                    self.assertEqual(self.lab.custom, {"p"})
+                    self.assertEqual((self.root / "peers.json").stat().st_mode & 0o077, 0)
+                    self.assertTrue((self.root / "restored.large").exists())
+
+    def test_abort_before_withdrawal(self):
+        for fault in ("loss", "slow", "dead", "console", "denial"):
+            with self.subTest(fault=fault):
+                with self.assertRaises((ValueError, TimeoutError)):
+                    self.collect(fault=fault)
+                self.assertEqual(self.lab.departures, [])
+                self.assertFalse(self.lab.fleet.low)
+                self.assertEqual(self.lab.fleet.enabled, set("mp"))
+                for key in ("routeprf", "rioprf"):
+                    self.assertIn(("m", f"ot br {key} clear"), self.lab.commands)
+
+    def test_failed_local_cleanup(self):
+        with self.assertRaisesRegex(ValueError, "incomplete local withdrawal"):
+            self.collect(fault="withdrawal")
+        self.assertEqual(self.lab.departures, ["m"])
+        self.assertEqual(self.lab.fleet.enabled, set("mp"))
+        self.assertIn("output_failed", (self.root / "withdrawals.txt").read_text())
+
+    def test_owner_preflight(self):
+        with self.assertRaises(ValueError):
+            self.collect(fault="unsafe")
+        self.assertEqual(self.lab.commands, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

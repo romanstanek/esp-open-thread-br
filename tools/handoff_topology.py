@@ -1,0 +1,160 @@
+"""Read-only topology checks for an isolated four-board handoff.
+
+exchange(label, command) returns a complete reply without echo or prompt.
+Keep OT's final Done. Preserve transcripts separately for build verification.
+"""
+from dataclasses import dataclass
+from ipaddress import IPv6Address, IPv6Network
+import re
+
+from handoff_peers import BOARDS, ROW
+from pair_preflight import MISSING_RADIO, router_identity
+
+
+def require(ok):
+    if not ok:
+        raise ValueError("inconsistent handoff topology")
+
+
+@dataclass(frozen=True)
+class Status:
+    role: str
+    enabled: bool
+    partition: int
+    locator: int
+    channel: int
+    elf: str
+    host: str
+    radio: str
+    routes: tuple
+    counters: tuple
+
+    @property
+    def ready(self):
+        return self.enabled and bool(self.routes)
+
+    @property
+    def requests(self):
+        return self.counters[0]
+
+    @property
+    def replies(self):
+        return self.counters[1]
+
+    @property
+    def denied(self):
+        return self.counters[2]
+
+
+@dataclass(frozen=True)
+class Board(Status):
+    address: str
+    mesh: bytes
+
+    @property
+    def identity(self):
+        return (self.role, self.partition, self.locator, self.channel, self.elf,
+                self.host, self.radio, self.address, self.mesh)
+
+
+def parse_status(text):
+    require(isinstance(text, str))
+    lines = [line.strip() for line in text.splitlines()]
+
+    def field(prefix, pattern, optional=False):
+        rows = [line for line in lines if line.startswith(prefix)]
+        if optional and not rows:
+            return None
+        require(len(rows) == 1)
+        match = re.fullmatch(pattern, rows[0])
+        require(match)
+        return match.groups()
+
+    elf, = field("app_elf_sha256=", r"app_elf_sha256=([0-9a-f]{64})")
+    host, role, channel, radio = field("host=", r"(host=.+) role=(leader|router) channel=([0-9]+) rcp=(.+)")
+    require(11 <= int(channel) <= 26 and radio.isprintable() and radio.lower() not in MISSING_RADIO
+            and len(radio.encode()) < 127)
+    locator, partition = router_identity(field("thread_router", r"(thread_router .+)")[0])
+    enabled, *counts = field("lab enabled=", r"lab enabled=([01]) requests=(\d+) replies=(\d+) denied=(\d+)")
+    counters = tuple(map(int, counts))
+    require(max(counters) <= 0xffffffff)
+    ready = field("routes ready", r"routes ready ethernet=(\S+) thread=(\S+)", True)
+    failures = field("Route update failures", r"Route update failures=(0)", True)
+    routes = ()
+    if ready:
+        require(enabled == "1" and failures and not any(line.startswith("automatic routes inactive") for line in lines))
+        routes = tuple(map(IPv6Network, ready))
+        require(routes[0] != routes[1] and all(net.prefixlen == 64 and "%" not in str(net)
+                and net.subnet_of(IPv6Network("fc00::/7")) for net in routes))
+    return Status(role, enabled == "1", partition, locator, int(channel), elf, host, radio, routes, counters)
+
+
+def ot(exchange, label, command):
+    text = exchange(label, command)
+    require(isinstance(text, str))
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    require(lines and lines[-1] == "Done" and lines.count("Done") == 1
+            and not any(line.startswith("Error") for line in lines))
+    return lines[:-1]
+
+
+def addresses(rows, network, locator):
+    seen, hosts, mesh = set(), [], []
+    for line in rows:
+        match = ROW.fullmatch(line)
+        require(match and int(match[3]) <= 128)
+        address = IPv6Address(match[1])
+        require(address not in seen and not address.is_multicast and not address.is_unspecified)
+        seen.add(address)
+        if address in network:
+            require(match.groups()[1:] == ("slaac", "64", "1", "1") and any(address.packed[8:]))
+            hosts.append(str(address))
+        if (match[2] == "thread" and match[3] == "64" and match[5] == "1"
+                and address.packed[0] == 0xfd and address.packed[8:14] == b"\0\0\0\xff\xfe\0"):
+            short = int.from_bytes(address.packed[14:], "big")
+            if short < 0xfc00 and not short & 0x3ff:
+                require(short == locator)
+                mesh.append(address.packed[:8])
+    require(len(hosts) == len(mesh) == 1)
+    return hosts[0], mesh[0]
+
+
+def snapshot(exchange):
+    states = {key: parse_status(exchange(key, "lab status")) for key in BOARDS}
+    networks = {s.routes for s in states.values() if s.ready}
+    require(len(networks) == 1 and all(s.enabled == s.ready for s in states.values()))
+    network = next(iter(networks))[1]
+    result = {}
+    for key, status in states.items():
+        wiring = {"p": "esp32p4 usb_cdc=303a:831a", "m": "esp32s3 uart=1 rx=18 tx=17"}.get(
+            key, "esp32s3 uart=1 rx=17 tx=18")
+        require(status.host == f"host={wiring} baud=460800")
+        address, mesh = addresses(ot(exchange, key, "ot ipaddr -v"), network, status.locator)
+        result[key] = Board(**vars(status), address=address, mesh=mesh)
+    boards = result.values()
+    require(len({(s.channel, s.partition, s.mesh) for s in boards}) == 1
+            and sum(s.role == "leader" for s in boards) <= 1
+            and len({s.elf for s in boards}) == len({s.locator for s in boards})
+            == len({s.address for s in boards}) == 4)
+    return result
+
+
+def check_pair(exchange, a, b, baseline, steered=False):
+    require(a in BOARDS and b in BOARDS and a != b and set(baseline) == set(BOARDS))
+    current = snapshot(exchange)
+    require({k for k, s in current.items() if s.enabled} == {a, b})
+    require({s.routes for s in baseline.values() if s.ready} == {current[a].routes})
+    expected = {current[a].locator: "low" if steered else "med", current[b].locator: "med"}
+    for key, state in current.items():
+        require(state.identity == baseline[key].identity)
+        rows = ot(exchange, key, "ot netdata show")
+        require(rows.count("Routes:") == rows.count("Services:") == 1)
+        routes = rows[rows.index("Routes:")+1:rows.index("Services:")]
+        require(len(routes) == 2)
+        observed = {}
+        for line in routes:
+            match = re.fullmatch(r"fc00::/7 sa? (low|med) ([0-9a-f]{4})", line)
+            require(match)
+            observed[int(match[2], 16)] = match[1]
+        require(observed == expected)
+    return current

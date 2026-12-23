@@ -110,6 +110,11 @@ python3 tests/handoff_preflight.py
 python3 tests/handoff_matrix.py
 python3 tests/handoff_peers.py
 python3 tests/handoff_rotation.py
+python3 tests/handoff_guard.py
+python3 tests/handoff_topology.py
+python3 tests/handoff_mac.py
+python3 tests/handoff_trial.py
+python3 tests/handoff_recovery.py
 python3 tests/election_delta.py
 python3 tests/route_expiry.py
 python3 tests/route_failure.py

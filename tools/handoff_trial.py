@@ -1,0 +1,249 @@
+"""Four-board handoff collector. Only the exclusive console owner may call run()."""
+from contextlib import ExitStack, contextmanager
+from ipaddress import IPv6Address, IPv6Network
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import time
+
+from handoff_guard import guard, initial_guard
+from handoff_preflight import scan, verify
+from handoff_rotation import MODES, check_timing, require, review, schedule
+from handoff_topology import check_pair, parse_status, snapshot
+from planned_handoff import analyze
+
+
+def private(path):
+    return open(path, "x", opener=lambda p, flags: os.open(p, flags, 0o600))
+
+
+class MacHost:
+    def __init__(self, interface, hops):
+        require(re.fullmatch(r"en[0-9]+", interface) and set(hops) == set("swmp"), "invalid host config")
+        self.interface = interface
+        self.labels = {IPv6Address(ip): k for k, ip in hops.items()}
+        require(len(self.labels) == 4 and all(ip.is_link_local and not ip.scope_id for ip in self.labels),
+                "expected four distinct unscoped link-local next hops")
+
+    def gateway(self, target):
+        raw = subprocess.check_output(["route", "-n", "get", "-inet6", target], text=True, timeout=2)
+        fields = re.findall(r"^\s*gateway:\s*([a-fA-F0-9:]+)%([a-z0-9]+)\s*$", raw, re.M)
+        require(len(re.findall(r"^\s*gateway:", raw, re.M)) == len(fields) == 1 and fields[0][1] == self.interface and
+                re.findall(r"^\s*interface:\s*(\S+)\s*$", raw, re.M) == [self.interface],
+                "unexpected gateway scope")
+        label = self.labels.get(IPv6Address(fields[0][0]))
+        require(label, "unrecognized gateway")
+        return label
+
+    @contextmanager
+    def ping(self, target, count, size, path):
+        args = ["ping6", "--apple-time", "-n", "-B", self.interface, "-s", str(size), "-c", str(count), target]
+        with private(path) as output, subprocess.Popen(args, stdout=output, stderr=subprocess.STDOUT) as proc:
+            try:
+                yield proc
+                require(proc.wait(timeout=18) == 0, "ping failed")
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+
+
+def run(directory, mode, *, alternate, exchange, preflight, host, clock=time):
+    """Require an exclusive owner, verified dataset, automatic preferences and known OMR policy.
+
+    exchange(label, command) returns bounded, echo-free replies or raises.
+    preflight() returns True only after checking these prerequisites on all four boards.
+    """
+    require(mode in MODES and type(alternate) is bool, "invalid rotation")
+    root = Path(directory)
+    root.mkdir(mode=0o700)
+    require(preflight() is True, "owner preflight failed")
+    baseline = snapshot(exchange)
+    check_pair(exchange, "m", "p", baseline)
+    peers = {k: v.address for k, v in baseline.items()}
+    prefix = IPv6Network(peers["m"] + "/64", strict=False)
+    mapping = root / "peers.json"
+    with private(mapping) as f:
+        json.dump(peers, f)
+
+    def status(k):
+        s = parse_status(exchange(k, "lab status"))
+        old = baseline[k]
+        require((s.role, s.partition, s.locator, s.channel, s.elf, s.host, s.radio) == old.identity[:7],
+                "router identity changed")
+        return s
+
+    def ready(k):
+        s = status(k)
+        require(s.ready and s.routes == baseline["m"].routes, "gateway unavailable")
+        return s
+
+    def ot(k, command):
+        require(exchange(k, "ot br " + command).strip() == "Done", "preference command failed")
+
+    def omr(k):
+        answer = exchange(k, "ot br omrconfig").strip().splitlines()
+        require(len(answer) == 2 and answer[1] == "Done", "missing OMR policy")
+        if answer[0] == "auto":
+            return "auto"
+        match = re.fullmatch(r"custom \(([^,]+), prf:low\)", answer[0])
+        require(match and IPv6Network(match[1]) == prefix, "unsupported OMR policy")
+        return "custom"
+
+    policies = {k: omr(k) for k in peers}
+    require(policies["m"] == "auto" and policies["p"] == "custom", "unexpected primary OMR policy")
+    modified = set()
+    pending = set()
+
+    def clear(k, key):
+        ot(k, key + " clear")
+        pending.remove((k, key))
+
+    def override(cleanup, k, key):
+        pending.add((k, key))
+        cleanup.callback(clear, k, key)
+
+    def stop(k):
+        result = exchange(k, "lab stop")
+        rows = [line.strip() for line in result.splitlines() if line.strip().startswith("withdrawal_ra=")]
+        print(k, rows, file=receipts, flush=True)
+        require(rows == ["withdrawal_ra=sent cleanup=ok"] and "Withdrawal incomplete" not in result,
+                "incomplete local withdrawal")
+
+    def enable(k):
+        if not status(k).enabled:
+            exchange(k, "lab auto")
+            if k != "m" and omr(k) == "auto":
+                if policies[k] == "auto":
+                    modified.add(k)
+                ot(k, f"omrconfig custom {prefix} low")
+        for _ in range(42):
+            if status(k).routes == baseline["m"].routes:
+                return
+            clock.sleep(.7)
+        raise ValueError("gateway startup timed out")
+
+    def restore_policy(k):
+        # A failed return can leave a spare carrying the only working route.
+        if not status(k).enabled:
+            ot(k, "omrconfig auto")
+
+    def pair(a, b):
+        with ExitStack() as actions:
+            # Attempt both restorations even if one console fails.
+            for k in (b, a):
+                actions.callback(enable, k)
+        for k in "swmp":
+            if k not in (a, b) and status(k).enabled:
+                ready(a)
+                ready(b)
+                stop(k)
+                require(not status(k).enabled, "unexpected active gateway")
+        # Allow Thread Network Data to converge before the next train.
+        for _ in range(10):
+            try:
+                return check_pair(exchange, a, b, baseline)
+            except ValueError:
+                clock.sleep(1)
+        return check_pair(exchange, a, b, baseline)
+
+    def large(target, path):
+        with host.ping(target, 3, 1232, path):
+            pass
+        data = path.read_text()
+        require(scan(data, 1232, preflight=True).pair[1] == IPv6Address(target), "wrong preflight peer")
+        return data
+
+    def trial(a, b, c, cleanup):
+        target = pair(a, b)[c].address
+        stem = root / f"session-{a}{b}"
+        path = stem.with_suffix(".ping")
+        log = stem.with_suffix(".log")
+        high = host.gateway(target) != a
+        if high:
+            override(cleanup, a, "rioprf")
+            ot(a, "rioprf high")
+            for _ in range(22):
+                if host.gateway(target) == a:
+                    break
+                clock.sleep(1)
+        require(host.gateway(target) == a, "initial route unavailable")
+        full = large(target, stem.with_suffix(".large"))
+        require(host.gateway(target) == a, "route changed during preflight")
+        staged = mode == "staged"
+        polls = []
+        with private(log) as out:
+            start = clock.monotonic()
+
+            def elapsed():
+                return clock.monotonic() - start
+
+            def record(*fields):
+                stamp = elapsed()
+                print(f"{stamp:.6f}", *fields, file=out, flush=True)
+                return stamp
+
+            with host.ping(target, MODES[mode], 8, path) as proc:
+                for i in range(MODES[mode]):
+                    clock.sleep(max(0, i - elapsed()))
+                    if i == 8:
+                        live = ready(b)
+                        require(all(row[1] == a and row[4] == live.denied for row in polls),
+                                "initial gateway or denial count changed")
+                        initial_guard(path.read_text(), target)
+                        require(host.gateway(target) == a and proc.poll() is None, "missing initial traffic")
+                        require(8 <= elapsed() < 9, "missed first event")
+                        if staged:
+                            if not high:
+                                override(cleanup, a, "rioprf")
+                            override(cleanup, a, "routeprf")
+                            record("steer", a)
+                            ot(a, "routeprf low")
+                            ot(a, "rioprf low")
+                        else:
+                            record("withdraw", a)
+                            stop(a)
+                    if staged and i == 22:
+                        current = check_pair(exchange, a, b, baseline, steered=True)
+                        x, y, z = current[b].counters
+                        require(x >= polls[-1][2] and y >= polls[-1][3] and z == polls[-1][4],
+                                "survivor reset or denial during guard")
+                        guard(polls, path.read_text(), target, b)
+                        require(host.gateway(target) == b and proc.poll() is None and 22 <= elapsed() < 25,
+                                "unsafe staged withdrawal")
+                        record("withdraw", a)
+                        stop(a)
+                    gateway = host.gateway(target)
+                    counts = ready(b).counters
+                    stamp = record(gateway, *counts)
+                    polls.append((stamp, gateway, *counts))
+        require(not status(a).enabled and host.gateway(target) == b, "withdrawal failed")
+        small = path.read_text()
+        verify(full, small)
+        lines = log.read_text().splitlines()
+        check_timing(lines, analyze(lines, small), scan(small, 8), mode)
+        return small.splitlines()[-2]
+
+    summary = root / "runner.txt"
+    with private(summary) as f, private(root / "withdrawals.txt") as receipts:
+        try:
+            for a, b, c in schedule(alternate):
+                print(f"{a}->{b} peer {c} arming", file=f, flush=True)
+                with ExitStack() as cleanup:
+                    result = trial(a, b, c, cleanup)
+                print(f"{a}{b} final {b} {[result]!r}", file=f, flush=True)
+        finally:
+            with ExitStack() as recovery:
+                for k in sorted(modified):
+                    recovery.callback(restore_policy, k)
+                pair("m", "p")
+            restored = check_pair(exchange, "m", "p", baseline)
+            require(all(omr(k) == policy for k, policy in policies.items()), "OMR policy changed")
+            target = restored["s"].address
+            require(host.gateway(target) in ("m", "p"), "restored gateway missing")
+            large(target, root / "restored.large")
+            require(host.gateway(target) in ("m", "p"), "restored gateway changed")
+            print([(k, s.role, s.enabled) for k, s in restored.items()], file=f)
+            print("restored", not pending, file=f)
+    return review(summary, root / "session", mode, alternate=alternate, peer_map=mapping)
