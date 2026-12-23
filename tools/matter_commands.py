@@ -4,7 +4,7 @@
 python3 tools/matter_commands.py CAPTURE CONTROLLER ALWAYS_ON SLEEPY
     --macs CONTROLLER_MAC A_MAC B_MAC --expect-path a b --commands LOG
     [--retained-from PAIRED_LOG [--paired-capture PCAP --paired-path a b]]
-    [--paired-peers OLD_ALWAYS_ON OLD_SLEEPY]
+    [--paired-peers OLD_ALWAYS_ON OLD_SLEEPY] [--grants WINDOW [WINDOW ...]]
 
 Save one JSON result per command in capture order. Both lights start off.
 Each executes pair, on and off, with no overlapping command windows. Use
@@ -147,7 +147,7 @@ def _commands(text, endpoints, transport, prior=None):
 
 
 def verify(stream, controller, always_on, sleepy, macs, expect_path, records, *, expected_transport="node-udp6",
-           retained_from=None, paired_capture=None, paired_path=None, paired_peers=None):
+           retained_from=None, paired_capture=None, paired_path=None, paired_peers=None, grants=None):
     """Correlate the controller results and every matching datagram without disclosing identifiers."""
     endpoints = (controller, always_on, sleepy)
     require(all(isinstance(ip, IPv6Address) and ip.packed[0] == 0xfd for ip in endpoints))
@@ -172,6 +172,12 @@ def verify(stream, controller, always_on, sleepy, macs, expect_path, records, *,
     summary, vlan = _match(stream, endpoints, macs, expect_path, rows, seen, excluded=paired_peers or ())
     if paired_capture is not None and vlan != paired_vlan:
         raise ValueError("VLAN changed between commissioning and retained controls")
+    if grants is not None:
+        from matter_grants import review
+        try:
+            summary["grant_windows"] = review(grants, endpoints, rows, expect_path)
+        except (ValueError, RecursionError):
+            raise ValueError("inconsistent gateway grant evidence") from None
     if paired_peers is not None:
         summary["thread_prefix_changed"] = True
     return dict(transport=expected_transport, retained_control=prior is not None,
@@ -258,6 +264,7 @@ def main():
     parser.add_argument("--macs", nargs=3, required=True, metavar=("CONTROLLER_MAC", "A_MAC", "B_MAC"))
     parser.add_argument("--expect-path", nargs=2, choices=("a", "b"), required=True, metavar=("OUTBOUND", "INBOUND"))
     parser.add_argument("--commands", required=True, metavar="LOG")
+    parser.add_argument("--grants", nargs="+", metavar="WINDOW", help="ordered gateway logs for current capture")
     parser.add_argument("--retained-from", metavar="PAIRED_LOG", help="earlier six-command pairing JSONL")
     parser.add_argument("--paired-capture", metavar="PCAP", help="earlier commissioning and control tap")
     parser.add_argument("--paired-path", nargs=2, choices=("a", "b"), metavar=("OUTBOUND", "INBOUND"))

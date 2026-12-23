@@ -659,6 +659,68 @@ Keep the logs private. The CLI requires `node-udp6`. Packet matching
 correlates observations but cannot authenticate a log, establish the
 device's Thread role or prove physical actuation.
 
+### Record both gateway grants during commissioning
+
+For an isolated two-gateway run, use this optional console-owner helper
+in place of manually issuing `lab service matter`. Only use it with
+exclusive control of both consoles and both service policies. Establish
+which console maps to MAC A and MAC B independently. Verify the firmware
+and gateway identities before and after. Both automatic routers must
+have ready routes with standard ND timing, reverse echo off and no active
+service grant. Leave endurance testing undisturbed.
+
+Add `tools` to the console owner's Python module path. Bind
+`exchange(label, command)` to the existing serial sessions using labels
+`a` and `b`. Return complete echo-free outputs without prompts and bound
+each exchange to two seconds. The ownership callback must check that
+the console owner still holds both reservations. Supply the controller
+and peer addresses as in the current network configuration.
+
+```python
+from ipaddress import IPv6Address
+from matter_grants import window
+
+endpoints = tuple(map(IPv6Address, (controller, awake, sleepy)))
+with window("private/grants-01.jsonl", endpoints, port, exchange,
+            exclusive=holds_both_reservations):
+    run_planned_controller_commands()
+```
+
+The body runs only after both gateways acknowledge the exact two-peer
+command and report a fresh five-minute grant. Keep the controller and
+tap on the same clock as the console owner. Complete each controller
+command inside one window, leaving time for the closing stats reads.
+Split a long trial across fresh windows between commands. Keep one
+continuous capture and one controller log. There is no automatic grant
+renewal or command retry. The owner attempts `lab service off` and
+checks both live fields for every attempted installation while ownership
+holds, including after a timeout. If cleanup fails, check the actual
+service state on both routers. Retain incomplete evidence privately.
+The files contain addresses and are created exclusively with mode 0600.
+
+Append the window paths in chronological order to the command for the
+current capture. For example, for two windows during pairing and control:
+
+```sh
+python3 tools/matter_commands.py private/initial.pcap "$CONTROLLER" "$AWAKE" "$SLEEPY" \
+  --macs "$HOST_MAC" "$A_MAC" "$B_MAC" --expect-path a b --commands private/initial.jsonl \
+  --grants private/grants-01.jsonl private/grants-02.jsonl
+```
+
+Replay requires the same prefixes and counter continuity across windows.
+It checks both routers' independent remaining times against the grant
+command intervals with 250 ms tolerance, and rejects clock steps larger
+than that between wall and monotonic observations. Each command must
+fit between the opening and closing reads. Each gateway's service
+request and reply increments must match its tap counts, including retries
+and unused directions. Service errors or unreachable increments invalidate
+this clean run. Firmware counts admission before output. Independent
+controller and device evidence is still needed to show delivery. Console
+observations alone cannot prove uninterrupted access between reads.
+For retained controls, `--grants` covers the current four commands only.
+Check the original six separately with their own logs. Use the existing
+single-capture handoff procedure during active gateway loss.
+
 ### Replay controls after a Thread prefix change
 
 Keep the original six-command log and capture. Record the preferred

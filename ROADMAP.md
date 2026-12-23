@@ -2473,6 +2473,19 @@ rejected an exact copy of the lost payload as retry evidence. The new
 refused a missing membership in virtual trials. A physical timeout
 alone leaves the outcome unknown.
 
+### Two-gateway Matter grant verification
+
+The [grant replay](docs/matter-controller.md#record-both-gateway-grants-during-commissioning)
+matched six virtual commissioning and control operations and four
+retained controls against synthetic Ethernet captures. The original
+Matter.js IPC payloads passed through separate host instances of the
+firmware forwarding hook and pinned lwIP for requests and replies.
+Both sets of service counters matched the corresponding traffic.
+The bridge used synthetic route status, console timing and policy
+clocks. Separate fixtures covered explicit rearming between commands,
+a timed-out installation and failed cleanup. Real light commissioning,
+radio roles, physical actuation and wired packet evidence remain open.
+
 ### Four-board Ethernet replay
 
 The [synchronized replay](FAILOVER-PLAN.md#replay-synchronized-captures-for-all-48-handoffs)

@@ -3,10 +3,14 @@ from io import BytesIO
 from ipaddress import IPv6Address
 from hashlib import sha256
 import json
+import os
 import sys
+import tempfile
+from pathlib import Path
 
 from test_mdns_pcap import frame, header, record
 from matter_commands import verify
+from grant_fixture import Gateways, through_lwip
 
 
 host, always, sleepy = map(IPv6Address, ("fd5a:33b4:1701:1::2", "fd5a:33b4:1701:2::3", "fd5a:33b4:1701:2::4"))
@@ -248,3 +252,16 @@ for outbound in (True, False):
 print("PASS  explicit prefix change requires both captures and preserves role, identity and replay checks")
 print("PASS  paired capture rejects recycled exchanges with different direction digests")
 print("PASS  IPC commissioning and retained controls match synthetic Ethernet paths")
+
+# Run the same IPC payloads through synthetic grant windows on split paths.
+with tempfile.TemporaryDirectory() as directory:
+    lab = Gateways((host, always, sleepy), rows[0]["port"])
+    for commands, events, earlier in ((rows, initial, None), (controls, later, log(rows))):
+        path = Path(directory) / f"grant-{len(commands)}"
+        lab.run(path, commands)
+        if binary := os.environ.get("OPENBR_GRANT_BRIDGE"):
+            through_lwip(binary, path, events, host, rows[0]["port"])
+        evidence = replay(commands, events=events, retained=earlier, grants=[path])
+        assert evidence["grant_windows"][0]["commands"] == len(commands)
+print("PASS  six IPC commissioning/control and four retained commands with simulated dual grants",
+      "and firmware admission counters" if binary else "")

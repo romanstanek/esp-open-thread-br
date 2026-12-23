@@ -156,6 +156,16 @@ int main(int argc, char **argv)
             int c;
             do c = getchar(); while (c != EOF && c != '\n');
             puts("DROP");
+        } else if (dual && !strcmp(line, "OFF\n")) {
+            lab_service_off();
+            puts("OFF");
+        } else if (dual && !strncmp(line, "STATS ", 6)) {
+            unsigned now;
+            line[strcspn(line, "\n")] = 0;
+            if (!number(line + 6, UINT32_MAX, &now) || now < clock_ms) return 2;
+            clock_ms = now;
+            lab_stats();
+            puts("END");
         } else if (dual && !strcmp(line, "DOWN\n")) {
             if (!netif_is_link_up(&eth)) return 2;
             netif_set_link_down(&eth);

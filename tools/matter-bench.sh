@@ -91,6 +91,7 @@ case "${1-}" in
             [[ $# == 1 ]] || exit 2
             bash tests/matter_transit.sh
             bash tests/matter_group.sh
+            OPENBR_GRANT_BRIDGE="$PWD/build-host/matter-transit" node build-matter-bench/bench-test.mjs --commands
             node build-matter-bench/bench-test.mjs --group-transit
             node build-matter-bench/bench-test.mjs --group-switch-transit
             node build-matter-bench/bench-test.mjs --transit

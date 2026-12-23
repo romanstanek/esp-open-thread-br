@@ -58,6 +58,8 @@ python3 tests/soak_report.py
 python3 tests/soak_paths.py
 python3 tests/watch_soak.py
 python3 tests/matter_ports.py
+python3 tests/matter_stats.py
+python3 tests/matter_grants.py
 python3 tests/matter_group_return.py
 python3 tests/matter_handoff.py
 bash tests/matter_transit.sh
