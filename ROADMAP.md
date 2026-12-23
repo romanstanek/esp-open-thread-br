@@ -553,6 +553,15 @@ Automatic group forwarding is currently Ethernet to Thread only.
 The S3, Waveshare S3, MP10 and P4 USB candidates passed build and
 artifact checks with this mode. The four live soak images are unchanged.
 
+After recovery, the [six-packet trial](docs/multicast.md#six-packet-receiver-trial)
+passed Nexus seeds 1–200. The simulated primary sent two UDP packets
+and rejected three same-group controls. A link-local packet bypassed
+the forwarding hook. The always-on parent and sleepy child each
+received both permitted payloads once, with hop limits 7 and 6
+respectively. The unsubscribed former primary received none. Offline
+tests used synthetic Ethernet captures and receiver logs. Physical
+delivery, link-local isolation and Matter control still need verification.
+
 A subsequent [one-shot standby trial](docs/multicast.md#one-shot-standby)
 reserved one wired sender on the secondary before the alternate withdrew.
 All 200 Nexus seeds passed without another grant command at takeover.

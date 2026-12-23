@@ -396,6 +396,96 @@ temporary unicast election hold. Returning to readiness never creates
 a new grant. Separate host tests exercise the routing worker with fake
 socket callbacks and the real lwIP adapter with a simulated scheduler.
 
+### Six-packet receiver trial
+
+Use a dedicated lab with automatic routing and one primary. Perform
+this check before a fault and again after the replacement has joined
+Ethernet. Use a fresh private directory for each trial. Keep the
+endurance bench undisturbed. This test needs three Thread receivers in
+addition to the routers, two assigned wired ULAs on one interface and
+an independent Ethernet capture point.
+
+1. Bind three dedicated OpenThread CLI receivers with `udp open` and
+   `udp bind ff35:40:fd12:3456:789a:bcde::1234 49170`. Subscribe an
+   always-on receiver and a sleepy child with
+   `ipmaddr add ff35:40:fd12:3456:789a:bcde::1234`. Leave the third
+   always-on receiver unsubscribed. Use an attached sleepy child in
+   mode `-` with a five-second poll period. Verify its parent lists the
+   group for that child with `childip`. Check the primary listener
+   table with `ot bbr mgmt mlr listener`. The group needs a positive
+   lifetime. An aggregate registration cannot identify both subscribers.
+2. On the primary, use
+   `lab group ff35:40:fd12:3456:789a:bcde::1234 49170 fd31:42::20`
+   for a direct grant. For a standby trial reserve those same parameters
+   on the secondary before withdrawal and skip the direct grant after
+   promotion. Wait for an active join. Save two snapshots in
+   `router.log`, one immediately before and one after the trial. Each
+   snapshot must include the commands and results in this order.
+   Keep other traffic to this group quiet.
+
+   ```text
+   lab btmf status
+   ot bbr state
+   ot bbr mgmt mlr listener
+   lab group status
+   ```
+3. Record unprefixed CLI logs as `awake.log`, `sleepy.log` and
+   `control.log`. Include command echoes and each `Done`. Use the
+   following order on all three receivers, adding `ot ` on ESP consoles.
+   Pause after the first `extaddr` until all six packets have been sent
+   and at least four more child polls have elapsed. Keep recording
+   continuously through the pause.
+
+   ```text
+   state
+   mode
+   ipmaddr
+   netstat
+   counters mac
+   extaddr
+   extaddr
+   state
+   mode
+   ipmaddr
+   netstat
+   counters mac
+   ```
+
+4. Capture full Ethernet frames on an independent tap as classic
+   `wired.pcap` with no FCS. Avoid sender-side checksum offload artifacts.
+   During the pause, run the sender once from the wired host. Substitute
+   the assigned addresses, interface and test group consistently.
+
+   ```sh
+   python3 tools/group_trial.py send private/group-before --interface en7 \
+     --host fd31:42::20 --other fd31:42::21 --group ff35:40:fd12:3456:789a:bcde::1234
+   ```
+
+   The sender creates `trial.json` exclusively, binds both sources on
+   UDP 49172 and sends six numbered messages two seconds apart. It
+   makes no interface changes. Keep the manifest and captures private.
+   After closing the capture and logs run
+   `python3 tools/group_trial.py check private/group-before`.
+
+| Sequence | Difference from permitted packet | Expected router outcome |
+| --- | --- | --- |
+| 0 | Selected sender, destination port 49170, hop limit 8 | Sent |
+| 1 | Other source | Rejected |
+| 2 | Destination port 49171 | Rejected |
+| 3 | Hop limit 1 | Rejected |
+| 4 | Link-local transient group with same low 32 bits | Bypasses forwarding hook |
+| 5 | New payload from selected sender | Sent |
+
+The replay requires all six on the wire, two queued and sent, three
+rejected and no other counter changes. It checks group-specific socket
+bindings, receiver identities, attachment, membership, sleepy poll
+progress and exact payloads. Both subscribers must receive sequences
+0 and 5 exactly once. The control must see neither. The CLI omits
+destination and hop limit. Validate the inner hop decrement and
+link-local isolation separately on a Thread capture. Brackets cannot
+detect every console outage or establish election time. These are
+plain UDP probes and do not establish Matter control.
+
 ### One-shot standby
 
 On a subscribed **secondary** with automatic routes and observation
@@ -481,6 +571,13 @@ The first router is the only parent available to the sleepy child.
    receives a fresh command after restarting the adapter, registering
    again and explicitly granting access. Nexus injects these prefixes
    directly into policy. It does not run the firmware routing worker.
+8. After recovery, both the parent and sleepy child subscribe. The
+   former primary binds an identical socket and remains unsubscribed.
+   The [six-packet trial](#six-packet-receiver-trial) runs through the
+   actual lwIP hook with a fixed test identifier and simulated Ethernet
+   input. UDP callbacks check the group, sender, ports and payloads.
+   The parent receives with hop limit 7, the child with 6. The test
+   watches for duplicates for another 20 simulated seconds.
 
 Read `build-ot-return/seed-runs/<seed>.log` for each run. Registration
 times are sampled every 100 ms of simulated time from role withdrawal.
@@ -489,7 +586,7 @@ The standby timestamps measure the Ethernet join and sleepy child's
 first UDP delivery separately from the alternate's withdrawal. The test
 sends the authorized datagram when it observes the join. These timings
 cannot establish an uninterrupted service interval. The simulated peers
-use UDP port 5540 without Matter commissioning or application traffic.
+use UDP ports 5540 and 49170 without Matter commissioning or application traffic.
 Physical MLR, reassembly, multicast filtering and receiver delivery
 remain bench checks.
 

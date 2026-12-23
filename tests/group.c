@@ -343,6 +343,10 @@ static void automatic_groups(void)
     inject_from(&lan, 20, 64, 5540, false, host);
     inject_from(&lan, 21, 64, 5540, false, other);
     inject_from(&lan, 22, 64, 5541, false, host);
+    inject_from(&lan, 27, 1, 5540, false, host);
+    struct lab_group_request trial = command(GROUP_STATUS, 0);
+    assert(trial.queued == s.queued + 1 && trial.rejected == s.rejected + 3);
+    assert(trial.errors == s.errors && trial.ethernet == s.ethernet);
     report(131, 2);
     inject(&mesh, 23, 64, 5540, false, false);
     assert(queued == before + 1 && wired == frames);
@@ -554,6 +558,42 @@ void mlr_auto_arm(const uint8_t host[16])
 {
     assert(!command(GROUP_ON, 5540).active);
     assert(auto_grant(host).joined);
+}
+
+// Feed the same six cases as tools/group_trial.py into the actual lwIP hook.
+void mlr_trial(otInstance *instance, const uint8_t host[16], unsigned i)
+{
+    static struct lab_group_request initial;
+    if (i == 0) {
+        initial = (struct lab_group_request){.action = GROUP_ON, .automatic = true, .port = 49170};
+        memcpy(initial.address, group, 16);
+        memcpy(initial.host, host, 16);
+        lab_group_control(&initial);
+        assert(initial.active && initial.joined);
+    }
+    uint8_t b[71] = {0x60, [5] = 31, 17, i == 3 ? 1 : 8,
+                     [40] = 0xc0, 20, 0xc0, i == 2 ? 19 : 18, [45] = 31};
+    memcpy(b + 8, host, 16);
+    if (i == 1) b[23] ^= 1;
+    memcpy(b + 24, group, 16);
+    if (i == 4) {
+        b[25] = 0x12;
+        memset(b + 26, 0, 10);
+    }
+    memcpy(b + 48, "OBR1-1234567890abcdef-0", 23);
+    b[70] += i;
+    uint16_t sum = mcast_ipv6_checksum(b + 8, b + 24, 17, b + 40, 31);
+    b[46] = sum >> 8;
+    b[47] = sum;
+    struct pbuf *p = pbuf_alloc(PBUF_RAW, sizeof(b), PBUF_RAM);
+    assert(p && pbuf_take(p, b, sizeof(b)) == ERR_OK);
+    assert(ip6_input(p, &lan) == ERR_OK);
+    lab_group_drain(instance, now);
+    struct lab_group_request after = command(GROUP_STATUS, 0);
+    unsigned allowed = 1 + (i == 5);
+    assert(after.active && after.joined && after.queued == initial.queued + allowed &&
+           after.sent == initial.sent + allowed && after.rejected == initial.rejected + (i < 3 ? i : 3) &&
+           after.dropped == initial.dropped && after.ethernet == initial.ethernet && after.errors == initial.errors);
 }
 
 void mlr_auto_send(otInstance *instance, const uint8_t host[16], unsigned id, bool renumber)

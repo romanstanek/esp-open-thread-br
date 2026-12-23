@@ -22,6 +22,7 @@ unsigned mlr_queue_before_deadline(const uint8_t host[16]);
 bool mlr_expired(unsigned drops);
 void mlr_standby(otInstance *, const uint8_t host[16]);
 void lab_btmf_role_changed(otInstance *);
+void mlr_trial(otInstance *, const uint8_t host[16], unsigned id);
 void mlr_auto_send(otInstance *, const uint8_t host[16], unsigned id, bool renumber);
 bool mlr_active(void);
 void mlr_inject(otInstance *, unsigned id);
@@ -48,6 +49,15 @@ static void Receive(void *context, otMessage *message, const otMessageInfo *info
     uint16_t offset = otMessageGetOffset(message);
     VerifyOrQuit(otMessageGetLength(message) == offset + receiver.length);
     VerifyOrQuit(otMessageRead(message, offset, bytes, receiver.length) == receiver.length);
+    if (receiver.length == 23) {
+        VerifyOrQuit(otIp6IsAddressEqual(&info->mPeerAddr, &host) && info->mPeerPort == 49172);
+        VerifyOrQuit(otIp6IsAddressEqual(&info->mSockAddr, &group) && info->mSockPort == 49170);
+        VerifyOrQuit(info->mHopLimit == 8 - receiver.hops && !info->mIsHostInterface);
+        VerifyOrQuit(!memcmp(bytes, "OBR1-1234567890abcdef-", 22));
+        VerifyOrQuit(bytes[22] == (receiver.received == 0 ? '0' : '5'));
+        receiver.received++;
+        return;
+    }
     VerifyOrQuit(otIp6IsAddressEqual(&info->mPeerAddr, &host) && info->mPeerPort == 49153);
     VerifyOrQuit(otIp6IsAddressEqual(&info->mSockAddr, &group) && info->mSockPort == 5540);
     VerifyOrQuit(info->mHopLimit == 64 - receiver.hops && !info->mIsHostInterface);
@@ -395,4 +405,32 @@ int main(int argc, char **argv)
     puts("PASS  automatic group drops queued traffic on OMR replacement and recovers after fresh registration");
     SuccessOrQuit(otUdpClose(&peer.GetInstance(), &routerRx.socket));
     SuccessOrQuit(otUdpClose(&sleepy.GetInstance(), &sleepyRx.socket));
+    // Repeat the physical trial pattern after the OMR recovery. Join the
+    // parent as well as its sleepy child. Keep the former primary unjoined.
+    SuccessOrQuit(otIp6SubscribeMulticastAddress(&peer.GetInstance(), &group));
+    advance(10000);
+    Receiver control;
+    for (auto pair : {std::make_pair(&peer, &routerRx), std::make_pair(&sleepy, &sleepyRx),
+                      std::make_pair(&alternate, &control)}) {
+        otSockAddr addr{};
+        addr.mAddress = group;
+        addr.mPort = 49170;
+        auto *ot = &pair.first->GetInstance();
+        pair.second->length = 23;
+        pair.second->received = 0;
+        SuccessOrQuit(otUdpOpen(ot, &pair.second->socket, Receive, pair.second));
+        SuccessOrQuit(otUdpBind(ot, &pair.second->socket, &addr, OT_NETIF_THREAD_INTERNAL));
+    }
+    polls = sleepy.Get<Mac::Mac>().GetCounters().mTxDataPoll;
+    for (unsigned i = 0; i < 6; ++i) {
+        mlr_trial(instance, host.mFields.m8, i);
+        advance(2000);
+    }
+    advance(20000);
+    VerifyOrQuit(sleepy.Get<Mac::Mac>().GetCounters().mTxDataPoll > polls);
+    VerifyOrQuit(routerRx.received == 2 && sleepyRx.received == 2 && !control.received);
+    SuccessOrQuit(otUdpClose(&alternate.GetInstance(), &control.socket));
+    SuccessOrQuit(otUdpClose(&peer.GetInstance(), &routerRx.socket));
+    SuccessOrQuit(otUdpClose(&sleepy.GetInstance(), &sleepyRx.socket));
+    puts("PASS  six wired probes reach awake and sleepy subscribers twice each and skip the control");
 }

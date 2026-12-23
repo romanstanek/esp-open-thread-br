@@ -55,6 +55,14 @@ count assertion on line 2989 of the pinned unit test. The client drew
 23.140 s was 140 ms beyond the 23 s check. The trace ended before a
 registration was observed. This establishes a timing conflict in the
 simulation and supplies no physical discovery result.
+
+Two full-suite runs during multicast qualification on December 22
+reproduced the timing conflict. At 22 s the pending-name test drew
+1,162 ms from a 10–1,417 ms window. The delayed-callback test drew
+1,395 ms from a 10–1,470 ms window on the second run. Both scheduled
+sends fell after the 23 s checks. The standalone SRP suite subsequently
+passed with the original assertions. That run used fresh random draws
+and cannot establish eventual success for the two interrupted cases.
 A December 22 Matter regression run also reached the `DelayedCallback`
 key-count assertion with a logged 1,203 ms draw against the 1,000 ms wait.
 The trace contains no first key registration. The 203 ms overrun is the

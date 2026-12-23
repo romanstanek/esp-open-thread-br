@@ -152,6 +152,9 @@ bash tests/mdns_lwip.sh
 bash tests/eth_membership.sh
 bash tests/btmf.sh
 bash tools/test-btmf-dispatch.sh
+python3 tests/group_wire.py
+python3 tests/group_receipts.py
+python3 tests/group_trial.py
 bash tests/group.sh
 bash tests/group_tx.sh
 bash tools/test-mpl.sh
