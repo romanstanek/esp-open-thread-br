@@ -142,15 +142,16 @@ with tempfile.TemporaryDirectory() as tmp:
         cache = build / "CMakeCache.txt"
         cache.write_text("\n".join(lines))
         qualify.check_profile(build, "c3", profile)
-        cache.write_text("\n".join(lines + ["LAB_FAST_NUD:BOOL=ON"]))
-        try:
+        for option in ("LAB_FAST_NUD", "LAB_BBR"):
+            cache.write_text("\n".join(lines + [f"{option}:BOOL=ON"]))
+            try:
+                qualify.check_profile(build, "c3", profile)
+            except SystemExit as error:
+                assert option in str(error)
+            else:
+                raise AssertionError("experimental build accepted")
+            cache.write_text("\n".join(lines + [f"{option}:BOOL=OFF"]))
             qualify.check_profile(build, "c3", profile)
-        except SystemExit as error:
-            assert "LAB_FAST_NUD" in str(error)
-        else:
-            raise AssertionError("experimental build accepted")
-        cache.write_text("\n".join(lines + ["LAB_FAST_NUD:BOOL=OFF"]))
-        qualify.check_profile(build, "c3", profile)
         for board, variant in (("s3", profile), ("c3", "srp" if profile == "mdns" else "mdns"),
                                ("c3", profile)):
             if (board, variant) == ("c3", profile):

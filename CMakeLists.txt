@@ -11,6 +11,10 @@ option(LAB_FAST_NUD "Advertise 5 s neighbor reachability on an isolated LAN" OFF
 option(LAB_OTA "Dual OTA partition layout with app rollback" OFF)
 option(LAB_SRP "Thread-local SRP server experiment" OFF)
 option(LAB_SRP_MDNS "Experimental IPv6 Ethernet mDNS for manual SRP" OFF)
+option(LAB_BBR "Experimental Thread listener observation alongside Ethernet MLD" OFF)
+if(LAB_BBR AND NOT LAB_SRP_MDNS)
+    message(FATAL_ERROR "LAB_BBR requires LAB_SRP_MDNS")
+endif()
 if(LAB_SRP_MDNS AND NOT LAB_SRP)
     message(FATAL_ERROR "LAB_SRP_MDNS requires LAB_SRP")
 endif()
@@ -87,4 +91,8 @@ if(LAB_SRP_MDNS)
         OPENTHREAD_CONFIG_MULTICAST_DNS_AUTO_ENABLE_ON_INFRA_IF=0
         OPENTHREAD_CONFIG_DNSSD_DISCOVERY_PROXY_ENABLE=1
         OPENTHREAD_CONFIG_SRP_SERVER_ADVERTISING_PROXY_ENABLE=1)
+endif()
+
+if(LAB_BBR)
+    target_compile_definitions(${ot_lib} PUBLIC OPENTHREAD_CONFIG_BACKBONE_ROUTER_ENABLE=1)
 endif()

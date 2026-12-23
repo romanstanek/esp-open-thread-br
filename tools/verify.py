@@ -298,6 +298,20 @@ def verify(build, status_log=None):
     binding = {"otPlatMdnsSendMulticast", "otPlatMdnsSendUnicast", "otPlatMdnsSetListeningEnabled",
                "lab_srp_mdns_stop", "lab_srp_mdns_status", "lab_mdns_lwip_poll", "lab_mdns_lwip_bind",
                "infra_mdns_on", "infra_mdns_off", "lab_srp_mdns_active", "lab_mld_control", "mld_process_packet"}
+    bbr = cache.get("LAB_BBR", "OFF").upper()
+    monitor = {"lab_mld_session", "lab_mld_post", "lab_mld_service", "bbr_capture",
+               "listener_exchange_post", "listener_exchange_take", "listener_snapshot_service",
+               "otBackboneRouterMulticastListenerGetNext", "otBackboneRouterGetState"}
+    if bbr not in ("ON", "OFF"):
+        raise SystemExit("Invalid LAB_BBR setting")
+    if bbr == "ON":
+        if mdns_mode != "ON" or not monitor <= names:
+            raise SystemExit(f"Expected BBR observation with mDNS, missing {sorted(monitor - names)}")
+        if "listener_snapshot_prepare" in names:
+            raise SystemExit("Unexpected multicast packet preparation in passive BBR image")
+        print("PASS  BBR listener observation and TCP/IP snapshot handoff linked")
+    elif monitor.intersection(names):
+        raise SystemExit("Unexpected BBR observation in non-BBR image")
     if mdns_mode == "ON":
         if not srp or not proxy or not binding <= names:
             raise SystemExit(f"Expected SRP advertising proxy and native mDNS, missing {sorted(binding - names)}")

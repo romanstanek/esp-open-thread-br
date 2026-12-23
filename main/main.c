@@ -131,6 +131,10 @@ static int lab_command(int argc, char **argv)
                "querier=%d queries=%u rejected=%u\n",
                s.active, s.listeners, s.packets, s.joins, s.leaves, s.full,
                s.querier, s.queries, s.rejected);
+#ifdef LAB_BBR
+        printf("thread_mlr live=%d groups=%u applied=%u role_lost=%u aged_out=%u incomplete=%u\n",
+               s.thread_live, s.thread_groups, s.applied, s.role_lost, s.aged_out, s.incomplete);
+#endif
         return start && !s.active;
     }
     if (argc == 4 && !strcmp(argv[1], "srp") && !strcmp(argv[2], "mdns")) {

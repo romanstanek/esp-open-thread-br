@@ -110,8 +110,8 @@ def check_profile(build, board, profile):
     cache = {}
     for line in (build / "CMakeCache.txt").read_text().splitlines():
         key, _, value = line.partition("=")
-        if key.partition(":")[0] == "LAB_FAST_NUD" and value != "OFF":
-            raise SystemExit(f"Experimental LAB_FAST_NUD setting for {board}/{profile}")
+        if key.partition(":")[0] in ("LAB_FAST_NUD", "LAB_BBR") and value != "OFF":
+            raise SystemExit(f"Experimental {key} setting for {board}/{profile}")
         if key in expected:
             cache[key] = value
     if cache != expected:

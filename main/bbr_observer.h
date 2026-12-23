@@ -20,7 +20,7 @@ bool bbr_observer_poll(struct bbr_observer *o, otInstance *instance, struct mcas
                        otBackboneRouterState role, uint64_t now_ms);
 void bbr_observer_stop(struct bbr_observer *o, uint64_t now_ms);
 
-// Independent host producer. Zero-initialize once and retain across role changes.
+// Independent snapshot producer. Zero-initialize once and retain across role changes.
 // Capture under the OpenThread lock. OK means send the frame, including markers.
 // The caller supplies attachment and role from the same sampling instant.
 struct bbr_producer {

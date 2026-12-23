@@ -513,6 +513,20 @@ class VerifyBoardTests(unittest.TestCase):
                          drop_flags=("LWIP_NETIF_LOOPBACK",))
         self.assertIn("Native mDNS", self.assert_pass(cache_overrides=mdns, extra_symbols=bound,
                                                      flag_overrides={"LWIP_NETIF_LOOPBACK": "1"}))
+        monitor = ("lab_mld_session", "lab_mld_post", "lab_mld_service", "bbr_capture",
+                   "listener_exchange_post", "listener_exchange_take", "listener_snapshot_service",
+                   "otBackboneRouterMulticastListenerGetNext", "otBackboneRouterGetState")
+        bbr = dict(mdns, LAB_BBR="ON")
+        self.assertIn("BBR listener observation", self.assert_pass(
+            cache_overrides=bbr, extra_symbols=bound + monitor, flag_overrides={"LWIP_NETIF_LOOPBACK": "1"}))
+        self.assert_fail("Invalid LAB_BBR", cache_overrides={"LAB_BBR": "maybe"})
+        self.assert_fail("Unexpected BBR", cache_overrides=mdns, extra_symbols=bound + monitor)
+        self.assert_fail("Expected BBR", cache_overrides={"LAB_BBR": "ON"}, extra_symbols=monitor)
+        self.assert_fail("Unexpected multicast packet", cache_overrides=bbr,
+                         extra_symbols=bound + monitor + ("listener_snapshot_prepare",))
+        for missing in monitor:
+            self.assert_fail("Expected BBR", cache_overrides=bbr,
+                             extra_symbols=bound + tuple(x for x in monitor if x != missing))
         self.assert_fail("Invalid LAB_SRP_MDNS", cache_overrides={"LAB_SRP_MDNS": "maybe"})
         self.assert_fail("Expected SRP advertising proxy", cache_overrides=mdns, extra_symbols=bound[:-1])
         self.assert_fail("Expected SRP advertising proxy", cache_overrides=mdns, extra_symbols=symbols)

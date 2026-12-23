@@ -5,9 +5,9 @@
 
 #include "thread_listeners.h"
 
-// Offline, serialized handoff of the Thread multicast listener table toward
-// the tracker owned by the Ethernet side (Milestone 4). Not wired into
-// firmware. Pure C with no platform, lwIP, OpenThread, heap, lock, or
+// Serialized handoff of the Thread multicast listener table toward
+// the tracker owned by the Ethernet side (Milestone 4). Used in the BBR
+// experiment. Pure C with no platform, lwIP, OpenThread, heap, lock, or
 // wall-clock dependencies.
 //
 // The producer (the context holding the OpenThread lock) encodes a complete

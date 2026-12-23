@@ -1169,6 +1169,56 @@ static void test_promotion_fifo(void)
 #ifdef LAB_MLD
 #include "mld.h"
 
+#ifdef LAB_BBR
+#include "listener_snapshot.h"
+
+static void post_view(unsigned session, uint64_t seq, bool primary)
+{
+    uint8_t frame[LISTENER_SNAPSHOT_MAX_LEN];
+    struct thread_listeners_entry entry = {.group = {0xff, 5, [15] = 0x88}, .ttl_ms = 30000};
+    size_t len;
+    assert(listener_snapshot_encode(frame, sizeof(frame), seq, clock_ms,
+                                    primary ? LISTENER_SNAPSHOT_FLAG_AUTHORITATIVE : 0,
+                                    &entry, primary ? 1 : 0, &len) == LISTENER_SNAPSHOT_OK);
+    assert(lab_mld_post(session, frame, len));
+}
+
+static void test_thread_view(struct lab_mld_snapshot *s)
+{
+    unsigned first = lab_mld_session();
+    assert(first && !s->thread_live);
+    post_view(first, 1, true);
+    lab_mld_service(NULL);
+    lab_mld_control(s);
+    assert(s->thread_live && s->thread_groups == 1 && s->listeners == 1 && s->applied == 1);
+    post_view(first, 2, true);
+    post_view(first, 3, false);
+    lab_mld_control(s);
+    assert(!s->thread_live && !s->thread_groups && s->listeners == 1 && s->role_lost == 1);
+    post_view(first, 4, true);
+    lab_mld_control(s);
+    clock_ms += LISTENER_SNAPSHOT_DEFAULT_MAX_AGE_MS;
+    lab_mld_control(s);
+    assert(s->thread_live && s->thread_groups == 1);
+    clock_ms++;
+    lab_mld_control(s);
+    assert(!s->thread_live && s->aged_out == 1 && s->listeners == 1);
+
+    // A rejected update must fence both the previous table and a pending one.
+    post_view(first, 5, true);
+    lab_mld_control(s);
+    post_view(first, 6, true);
+    assert(!lab_mld_post(first, NULL, 0));
+    lab_mld_control(s);
+    assert(!s->thread_live && !s->thread_groups && s->listeners == 1);
+    assert(lab_mld_session() && first != lab_mld_session());
+    post_view(lab_mld_session(), 7, true);
+    lab_mld_control(s);
+    assert(s->thread_live && s->thread_groups == 1 && !sent);
+    puts("PASS  TCP/IP listener view handles superseded snapshots, role loss, silence and failed delivery");
+}
+#endif
+
 static void test_mld_ingress(void)
 {
     // MLDv1 site-local report with Router Alert split over two pbufs.
@@ -1200,6 +1250,9 @@ static void test_mld_ingress(void)
     s.action = LAB_MLD_START;
     lab_mld_control(&s);
     assert(s.active && s.listeners == 1 && !s.querier && !s.queries);
+#ifdef LAB_BBR
+    test_thread_view(&s);
+#endif
     pbuf_put_at(p, 50, report[50] ^ 1);
     assert(!lwip_hook_ip6_input(p, &eth));
     assert(pbuf_take(p, report, sizeof(report)) == ERR_OK);
@@ -1246,11 +1299,22 @@ static void test_mld_ingress(void)
     s.action = LAB_MLD_START;
     lab_mld_control(&s);
     assert(s.active && !s.rejected);
+#ifdef LAB_BBR
+    unsigned old = lab_mld_session();
+    post_view(old, 8, true);
+#endif
     s.action = LAB_MLD_STOP;
     lab_mld_control(&s);
     assert(!s.active);
     s.action = LAB_MLD_START;
     lab_mld_control(&s);
+#ifdef LAB_BBR
+    assert(lab_mld_session() != old && !s.thread_live && !s.thread_groups);
+    assert(!lab_mld_post(old, NULL, 0));
+    post_view(lab_mld_session(), 9, true);
+    lab_mld_control(&s);
+    assert(s.thread_live && s.thread_groups == 1);
+#endif
     assert(!lwip_hook_ip6_input(p, &eth));
     lab_link_down();
     lab_mld_control(&s);

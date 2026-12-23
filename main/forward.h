@@ -1,5 +1,6 @@
 #pragma once
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 struct lab_pair {
     uint8_t host[16], peer[16];
@@ -23,8 +24,18 @@ struct lab_mld_snapshot {
     bool active;
     bool querier;
     unsigned listeners, packets, joins, leaves, full, queries, rejected;
+#ifdef LAB_BBR
+    bool thread_live;
+    unsigned thread_groups, applied, role_lost, aged_out, incomplete;
+#endif
 };
 void lab_mld_control(void *arg);
+#ifdef LAB_BBR
+// The infra task samples this token before acquiring the OpenThread lock.
+unsigned lab_mld_session(void);
+bool lab_mld_post(unsigned session, const uint8_t *frame, size_t len);
+void lab_mld_service(void *arg); // TCP/IP task only
+#endif
 #endif
 
 // Per-counter snapshots. Reinjection still goes through normal IP checks.

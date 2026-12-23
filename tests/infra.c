@@ -69,6 +69,10 @@ void lab_mdns_lwip_poll(otInstance *ot)
     mdns_polls++;
 }
 #endif
+#ifdef LAB_BBR
+static bool defer_observation;
+static unsigned wakeups;
+#endif
 static unsigned fail_lock_in;
 bool esp_openthread_lock_acquire(unsigned timeout)
 {
@@ -81,6 +85,12 @@ static err_t tcpip_callback_wait(void (*fn)(void *), void *arg)
 {
     assert(!locked);
     if (fail_callback || (fail_inspect && fn == inspect) || (fail_apply && fn == apply)) return ERR_MEM;
+#ifdef LAB_BBR
+    if (fn == consume_observation) {
+        wakeups++;
+        if (defer_observation) return ERR_OK;
+    }
+#endif
     if (defer_transmit && fn == transmit) {
         assert(!delayed_tx);
         delayed_tx = arg;
@@ -974,8 +984,93 @@ static void storage_tests(void)
     default_error = ESP_OK;
 }
 
+#ifdef LAB_BBR
+static unsigned session, captures, services, reads;
+static uint8_t last_flags;
+static otBackboneRouterState bbr_role;
+
+otBackboneRouterState otBackboneRouterGetState(otInstance *ot)
+{
+    assert(ot && locked);
+    return bbr_role;
+}
+
+void otBackboneRouterSetMulticastListenerCallback(otInstance *ot,
+    otBackboneRouterMulticastListenerCallback cb, void *context)
+{
+    assert(false); // The worker must not take ownership of the listener callback.
+}
+
+otError otBackboneRouterMulticastListenerGetNext(otInstance *ot,
+    otBackboneRouterMulticastListenerIterator *it, otBackboneRouterMulticastListenerInfo *info)
+{
+    assert(locked && ot && bbr_role == OT_BACKBONE_ROUTER_STATE_PRIMARY);
+    reads++;
+    return OT_ERROR_NOT_FOUND;
+}
+
+unsigned lab_mld_session(void) { return session; }
+bool lab_mld_post(unsigned tag, const uint8_t *frame, size_t len)
+{
+    assert(!locked && tag == session && len == listener_snapshot_size(0));
+    captures++;
+    last_flags = frame[5];
+    return true;
+}
+void lab_mld_service(void *arg)
+{
+    assert(!locked);
+    services++;
+}
+
+static void test_bbr_worker(void)
+{
+    observe_thread();
+    assert(!captures && !services && !wakeups);
+    bbr_role = OT_BACKBONE_ROUTER_STATE_PRIMARY;
+    session = 1;
+    defer_observation = true;
+    observe_thread();
+    assert(captures == 1 && reads == 1 && wakeups == 1 && !services);
+    assert(last_flags == LISTENER_SNAPSHOT_FLAG_AUTHORITATIVE);
+    now += 999;
+    observe_thread();
+    assert(captures == 1);
+    now++;
+    bbr_role = OT_BACKBONE_ROUTER_STATE_SECONDARY;
+    observe_thread();
+    assert(captures == 2 && !last_flags && reads == 1 && wakeups == 1);
+    defer_observation = false;
+    consume_observation(NULL);
+    assert(services == 1 && !atomic_load(&observation_queued));
+
+    now += 1000;
+    fail_lock_in = 1;
+    observe_thread();
+    assert(captures == 2 && services == 2 && !locked);
+    session = 3; // Fresh observation bypasses the previous poll deadline.
+    fail_callback = true;
+    bbr_role = OT_BACKBONE_ROUTER_STATE_PRIMARY;
+    role = OT_DEVICE_ROLE_DETACHED;
+    observe_thread();
+    assert(captures == 3 && !last_flags && services == 2 && !atomic_load(&observation_queued));
+    fail_callback = false;
+    now += 1000;
+    role = OT_DEVICE_ROLE_LEADER;
+    observe_thread();
+    assert(captures == 4 && last_flags == LISTENER_SNAPSHOT_FLAG_AUTHORITATIVE);
+    assert(services == 3 && reads == 2 && !locked);
+    session = 0;
+    now = 0;
+    puts("PASS  BBR worker releases OT lock, coalesces wakeups and polls after lock or queue failure");
+}
+#endif
+
 int main(void)
 {
+#ifdef LAB_BBR
+    test_bbr_worker();
+#endif
     storage_tests();
     const char *failed;
     default_error = ESP_ERR_NVS_NO_FREE_PAGES;

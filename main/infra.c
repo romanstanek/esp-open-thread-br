@@ -782,6 +782,48 @@ static void worker_step(struct pending_nd item, unsigned *poll_ms)
     }
 }
 
+#ifdef LAB_BBR
+#include "bbr_observer.h"
+
+static atomic_bool observation_queued;
+
+static void consume_observation(void *arg)
+{
+    lab_mld_service(arg);
+    atomic_store(&observation_queued, false);
+}
+
+// Worker only. Never hold the OT lock while posting to lwIP. Do not
+// enable or change the Backbone Router role as a side effect of polling.
+static void observe_thread(void)
+{
+    static struct bbr_producer producer;
+    static uint8_t frame[LISTENER_SNAPSHOT_MAX_LEN];
+    static uint64_t next_ms;
+    static unsigned previous;
+    unsigned session = lab_mld_session();
+    if (!session) return;
+    uint64_t now = esp_timer_get_time() / 1000;
+    if (session == previous && now < next_ms) return;
+    previous = session;
+    next_ms = now + 1000;
+    size_t len = 0;
+    if (esp_openthread_lock_acquire(0)) {
+        otInstance *ot = esp_openthread_get_instance();
+        bool up = ot && attached(ot);
+        otBackboneRouterState role = up ? otBackboneRouterGetState(ot) : OT_BACKBONE_ROUTER_STATE_DISABLED;
+        bbr_capture(&producer, ot, up, role, esp_timer_get_time() / 1000, frame, sizeof(frame), &len);
+        esp_openthread_lock_release();
+        lab_mld_post(session, frame, len);
+    }
+    // A busy OT task still needs a receiver age check. A busy TCP/IP
+    // task needs at most one wakeup for the latest complete table.
+    if (!atomic_exchange(&observation_queued, true) &&
+        tcpip_try_callback(consume_observation, NULL) != ERR_OK)
+        atomic_store(&observation_queued, false);
+}
+#endif
+
 static void worker(void *arg)
 {
     unsigned poll_ms = 500;
@@ -789,6 +831,9 @@ static void worker(void *arg)
         struct pending_nd item = {0};
         xQueueReceive(rx, &item, pdMS_TO_TICKS(poll_ms));
         worker_step(item, &poll_ms);
+#ifdef LAB_BBR
+        observe_thread();
+#endif
     }
 }
 

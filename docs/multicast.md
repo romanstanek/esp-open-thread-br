@@ -28,15 +28,15 @@ Reinitialize the adapter when replacing or resetting its tracker.
 The combined host test joins one group through an Ethernet MLDv2 report and
 a simulated Thread event. It checks both egress decisions, role loss and
 independent expiry. There is no live Backbone Router callback or packet
-transmission in this test. The firmware monitor still observes Ethernet only.
+transmission in this test. The separate BBR image observes both links.
 
 ## OpenThread Backbone Router integration on the host
 
 Run `bash tools/test-bbr.sh` after loading the pinned SDK environment.
 The test builds the upstream multicast listener table and the
 [observer](../main/bbr_observer.c) in `build-ot-bbr`. Set `LAB_BBR_BUILD`
-to select another directory. Only this simulation enables the Backbone
-Router (BBR) multicast options. It uses OpenThread's actual table,
+to select another directory. The Backbone Router (BBR) simulation
+uses OpenThread's actual table,
 callback and public iterator with a simulated clock and injected BBR roles.
 It does not register devices over the radio or elect a Primary BBR.
 
@@ -75,7 +75,7 @@ Thread listener table from the OpenThread side to the context that owns
 the tracker. The BBR host simulation calls `bbr_capture()` on the real
 OpenThread table and delivers the bytes to the receiver with simulated
 delay. It checks that a renewal after capture only affects a later frame.
-No firmware target compiles this path yet.
+The experimental BBR image uses the same encoder and receiver.
 
 The same simulation delivers a checksummed Ethernet MLDv2 report and
 a serialized primary BBR snapshot to one tracker. Only the test explicitly
@@ -186,10 +186,62 @@ the tracker. Out-of-scope groups are ignored as in the adapter. The
 consumer checksums each frame in full and keeps a 2,560-byte decode
 buffer in its own state.
 
+## Passive Thread observation
+
+The separate `tools/build.sh --bbr s3` profile adds upstream BBR support
+and the Thread listener producer to the mDNS image. Substitute `waveshare`
+or `c3` for the corresponding W5500 build, or `mp10` for CH390.
+This profile is excluded from
+the ordinary qualification matrix. The ESP-IDF vendor BR option stays off.
+
+On an isolated bench with routing active, start with `lab mld on`.
+The usual Ethernet counters are followed by a `thread_mlr` line.
+Check with `lab mld status`. Stop both observations with `lab mld off`.
+
+- `live=1` means the monitor accepted a fresh primary table, including
+  an empty one. `groups` counts unexpired in-scope Thread groups.
+- `applied` counts accepted tables. `role_lost` counts inactive
+  snapshots, including each poll while the local BBR is disabled.
+  It does not count state transitions.
+- `aged_out` counts expired views after producer silence. `incomplete`
+  counts overflow markers and tables too large for the tracker.
+
+The monitor never enables a BBR, owns no OpenThread listener callback
+and sends no multicast traffic. The upstream CLI in this image can
+change BBR state independently. Enabling that role advertises services
+and requires a working Backbone TMF transport. The pinned non-vendor
+build leaves `OPENTHREAD_CONFIG_PLATFORM_UDP_ENABLE` off. In that
+configuration the upstream UDP multicast join returns
+`kErrorNotImplemented`. The SDK contains a source UDP adapter.
+Before enabling it, verify network interface binding, task ownership,
+multicast join completion and cleanup on link loss. The adapter queues
+a join on the TCP/IP worker, so a successful return alone cannot prove
+membership. Expect an inactive table without a primary role. Do not infer physical
+MLR operation, forwarding or Matter support from the console counters.
+
+The infrastructure worker attempts a capture no more than once per
+second per session. It samples attachment, role and the table under the
+OpenThread lock. It releases that lock before posting a copy. A single
+pending TCP/IP callback suffices for any number of replacement frames.
+The [exchange](../main/listener_exchange.c) uses an atomic flag with
+one attempt and no spinning. Each owner keeps its frame in static
+storage. The TCP/IP task alone updates the shared tracker. A busy OT
+lock skips capture while still requesting a freshness check. A failed
+post invalidates the observation token so the next consumer pass drops
+the prior Thread view. A failed callback enqueue retries on the next
+poll. Status reads also service pending frames and expiry.
+
+Turning observation off and back on changes the token even in the same
+millisecond. Queued updates from the old session cannot populate the
+new tracker. Losing primary status clears Thread memberships while
+keeping Ethernet observations. Routing invalidation clears both.
+The [pthread test](../tests/listener_exchange.c) exercises concurrent
+handoff. The worker and lwIP tests exercise delayed callbacks, lock
+failure, expiry, stop and restart. Physical task timing remains open.
+
 ## Passive Ethernet observation
 
-Only the experimental `--mdns` profile on each board includes this
-monitor. On an isolated lab link with routing active, use `lab mld on`,
+The experimental `--mdns` and `--bbr` profiles include this monitor. On an isolated lab link with routing active, use `lab mld on`,
 then `lab mld status` to inspect aggregate membership, report, join,
 leave and capacity counters. Use `lab mld off` to erase the observations.
 Disabling routing or changing the routing generation invalidates the
@@ -410,9 +462,7 @@ RFC 4291, RFC 3306, RFC 3956, and Thread border-router scope boundaries:
   mcast_tracker` and `struct mld_snooper` (for example, owning both on the lwIP
   TCP/IP thread and never taking the OpenThread lock from packet hooks).
 - **Remaining protocol pieces**: MLD querier transmission (when no external
-  querier is present or `result.query_needed` is set), Thread Backbone Router
-  Multicast Listener Registration (MLR) callbacks in firmware with a
-  transport for the snapshot handoff, and MPL
+  querier is present or `result.query_needed` is set), Backbone Router platform UDP support and MPL
   encapsulation/decapsulation remain to be integrated.
 - **Small fixed tables**: linear scans over up to 32 listeners and 32 dedup
   entries are intentional for deterministic embedded memory usage; larger

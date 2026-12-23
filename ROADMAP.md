@@ -17,7 +17,7 @@ and [test procedure](README.md#automatic-route-test).
 | 1. Ethernet-to-Thread ping | Passed on S3/H2 | A separate Thread peer replies through the router |
 | 2. Automatic IPv6 routing | Lab echo transit and physical handoffs demonstrated. Expiry replayed offline. Repeat failover and renumbering on candidate hardware | A wired host reaches a peer without a static route |
 | 3. Service discovery | Opt-in SRP and Ethernet mDNS built for three boards, proxies simulated | Services appear, update and expire on both networks |
-| 4. Multicast and Matter | Passive Ethernet MLD monitor built for three boards. Bidirectional forwarding simulated. Physical forwarding and Matter open | A controller commissions and controls real Thread devices |
+| 4. Multicast and Matter | Experimental Thread and Ethernet listener observation linked. Bidirectional forwarding simulated. Physical forwarding and Matter open | A controller commissions and controls real Thread devices |
 | 5. Recovery and endurance | Startup, NVS recovery, OTA trial decisions and soak analysis host-tested | The same devices recover after faults and pass a sustained test |
 | 6. Hardware portability | S3, Waveshare, P4 and MP10 flashed and boot-verified. C3 build verified. Candidate recovery trials remain open | Each new hardware combination repeats the acceptance tests |
 
@@ -441,19 +441,35 @@ MLDv2 reports with simulated Thread listener events in one tracker.
 A separate [BBR host simulation](docs/multicast.md#openthread-backbone-router-integration-on-the-host)
 connects the pinned OpenThread listener table to the tracker. It checks
 silent renewals, expiry, scope filtering and recovery after capacity or
-role loss. A [host-only snapshot test](docs/multicast.md#offline-snapshot-handoff-toward-the-ethernet-tracker)
+role loss. A [snapshot simulation](docs/multicast.md#offline-snapshot-handoff-toward-the-ethernet-tracker)
 checks serialized handoff, transit delay, replay and loss of updates.
 The December 22 host simulation delivers OpenThread snapshots through
 the single-slot mailbox to the same tracker that consumes Ethernet MLDv2
 reports. It verifies demotion overtaking a queued table, replay rejection,
 renewal during transit, independent lease expiry and recovery after
 capacity loss. Scoped UDP decisions in both directions reject stale,
-duplicate and link-local traffic. The host mutex runs on a deterministic
-schedule. Test concurrent delivery and the platform lock on the TCP/IP
-worker before attempting live multicast traffic.
-Connecting the producer and consumer in firmware and verifying hardware
-report visibility remain open. Test actual
-forwarding on both links before enabling Matter group traffic.
+duplicate and link-local traffic.
+
+The [passive BBR profile](docs/multicast.md#passive-thread-observation)
+connects the upstream listener iterator to the Ethernet tracker in
+firmware. The S3, Waveshare S3 and C3 images passed artifact checks.
+Across those builds the linked `.dram0.bss` section grew by 14,864
+bytes relative to the retained mDNS images. Check actual heap and
+stack headroom on hardware before enabling other services.
+The separate CH390 MP10 image also passed verification. P4 remains
+on its own USB factory profile. No observer image was flashed during
+the four-board endurance run.
+
+A concurrent test posted 8,192 frames under ThreadSanitizer. It
+checked every delivered frame and session tag and accounted for
+superseded frames. Host tests covered
+callback backlog, OT lock contention, a rejected post with an older
+table pending, role loss, silent expiry and same-tick monitor restart.
+The image leaves the BBR role disabled and forwards no multicast.
+Next validate the Backbone TMF UDP binding, primary election, real MLR
+registration, MLD report visibility and task timing on an isolated
+bench. Test actual forwarding on both links before enabling Matter
+group traffic.
 Exercise commissioning, discovery, commands and subscriptions with a real
 Matter controller, one always-on Thread device and one sleepy device.
 

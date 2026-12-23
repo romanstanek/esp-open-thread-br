@@ -866,6 +866,15 @@ to OpenThread. This leaves the routing manager disabled. Follow the
 [isolated discovery procedure](ROADMAP.md#3-make-services-discoverable)
 to test each direction. Physical discovery remains unverified.
 
+## Optional Thread listener observation
+
+Build with `tools/build.sh --bbr s3` for the separate factory-layout
+[Backbone Router observation experiment](docs/multicast.md#passive-thread-observation).
+It includes the mDNS profile. With routing active, `lab mld on` starts
+passive observation on both links. Check `lab mld status` and use
+`lab mld off` to clear the monitor. These commands do not activate
+the Backbone Router role or forward multicast packets.
+
 ## Optional dual-slot build
 
 Run `tools/build.sh --ota s3` to build and verify two application slots

@@ -269,24 +269,73 @@ static uint64_t observe_time(void)
 #endif
 }
 
+#ifdef LAB_BBR
+#include "listener_exchange.h"
+
+static struct listener_exchange exchange = LISTENER_EXCHANGE_INIT;
+static struct listener_snapshot_rx receiver;
+static atomic_uint monitor; // odd while enabled, changes on every stop and restart
+static unsigned receiver_session;
+
+unsigned lab_mld_session(void)
+{
+    unsigned session = atomic_load(&monitor);
+    return (session & 1) ? session : 0;
+}
+
+bool lab_mld_post(unsigned session, const uint8_t *frame, size_t len)
+{
+    if (!session || session != lab_mld_session()) return false;
+    if (listener_exchange_post(&exchange, frame, len, session)) return true;
+    // Even a lost demotion must invalidate the previous table. A new
+    // capture can recover, but the old queued frame no longer qualifies.
+    atomic_compare_exchange_strong(&monitor, &session, session + 2);
+    return false;
+}
+#endif
+
+static void observation_stop(void)
+{
+#ifdef LAB_BBR
+    if (observing) atomic_fetch_add(&monitor, 1);
+#endif
+    observing = false;
+    memset(&listeners, 0, sizeof(listeners));
+    memset(&snooper, 0, sizeof(snooper));
+}
+
 static bool observation_active(void)
 {
     if (observing && (!lab_enabled() || !ready(lan) || observation_session != lab_generation() ||
                       observation_epoch != atomic_load(&disable_epoch))) {
-        observing = false;
-        memset(&listeners, 0, sizeof(listeners));
-        memset(&snooper, 0, sizeof(snooper));
+        observation_stop();
     }
     return observing;
 }
+
+#ifdef LAB_BBR
+void lab_mld_service(void *arg)
+{
+    (void)arg;
+    static uint8_t frame[LISTENER_SNAPSHOT_MAX_LEN];
+    if (!observation_active()) return;
+    unsigned tag = 0;
+    size_t len = listener_exchange_take(&exchange, frame, sizeof(frame), &tag);
+    uint64_t now = observe_time();
+    unsigned session = lab_mld_session();
+    if (session != receiver_session) {
+        listener_snapshot_stop(&receiver, &listeners, now);
+        receiver_session = session;
+    }
+    listener_snapshot_service(&receiver, &listeners, frame, tag == session ? len : 0, now, NULL);
+}
+#endif
 
 void lab_mld_control(void *arg)
 {
     struct lab_mld_snapshot *s = arg;
     if (s->action == LAB_MLD_STOP) {
-        observing = false;
-        memset(&listeners, 0, sizeof(listeners));
-        memset(&snooper, 0, sizeof(snooper));
+        observation_stop();
     } else if (s->action == LAB_MLD_START && !observation_active()) {
         struct mld_config cfg = mld_config_default();
         cfg.passive = true;
@@ -295,12 +344,29 @@ void lab_mld_control(void *arg)
         observation_session = lab_generation();
         observing = lab_enabled() && ready(lan) &&
                     mcast_tracker_init(&listeners, NULL) == MCAST_OK && mld_init(&snooper, &cfg) == MLD_OK;
+#ifdef LAB_BBR
+        if (observing) {
+            listener_snapshot_rx_init(&receiver, NULL);
+            receiver_session = atomic_fetch_add(&monitor, 1) + 1;
+        }
+#endif
     }
+#ifdef LAB_BBR
+    lab_mld_service(NULL);
+#endif
     *s = (struct lab_mld_snapshot){.active = observation_active()};
     if (!s->active) return;
     uint64_t now = observe_time();
     mcast_prune(&listeners, now);
     s->listeners = mcast_active_count(&listeners, MCAST_LINK_ETHERNET, now);
+#ifdef LAB_BBR
+    s->thread_live = listener_snapshot_is_live(&receiver);
+    s->thread_groups = mcast_active_count(&listeners, MCAST_LINK_THREAD, now);
+    s->applied = receiver.stats.applied;
+    s->role_lost = receiver.stats.role_lost;
+    s->aged_out = receiver.stats.aged_out;
+    s->incomplete = receiver.stats.overflow + receiver.stats.tracker_full;
+#endif
     s->packets = snooper.stats.packets_accepted;
     s->joins = snooper.stats.joins_applied;
     s->leaves = snooper.stats.leaves_seen;

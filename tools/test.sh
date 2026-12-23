@@ -15,6 +15,9 @@ build-host/test-thread-listeners
 cc -std=gnu11 "${sanitize[@]}" -Wall -Wextra -Werror -I main tests/listener_snapshot.c main/listener_snapshot.c \
     main/thread_listeners.c main/listeners.c -o build-host/test-listener-snapshot
 build-host/test-listener-snapshot
+cc -std=c11 -pthread "${sanitize[@]}" -Wall -Wextra -Werror -I main tests/listener_exchange.c \
+    main/listener_exchange.c main/listener_snapshot.c main/thread_listeners.c main/listeners.c -o build-host/test-listener-exchange
+build-host/test-listener-exchange
 cc -std=gnu11 "${sanitize[@]}" -Wall -Wextra -Werror -I main tests/mld.c main/mld.c main/thread_listeners.c main/listeners.c -o build-host/test-mld
 build-host/test-mld
 for test in boot restore; do
@@ -36,13 +39,21 @@ lwip="$IDF_PATH/components/lwip/lwip"
 core="$lwip/src/core"
 includes=(-I tests/lwip -I main -I "$lwip/src/include" -I "$lwip/contrib/ports/unix/port/include")
 cc -std=gnu11 -Wall -Wextra -Werror "${includes[@]}" -fsyntax-only main/forward.c
-for fast_nud in 0 1; do
-    suffix=""
-    if [[ $fast_nud == 1 ]]; then suffix="-fast-nud"; fi
-    for src in main/listeners.c main/mld.c main/forward.c main/nd.c main/policy.c tests/transit.c; do
-        cc -std=gnu11 -DLAB_MLD=1 -DLAB_FAST_NUD="$fast_nud" -Wall -Wextra -Werror "${includes[@]}" -c "$src" -o "build-host/${src##*/}.o"
+for suffix in "" -fast-nud -bbr; do
+    flags=(-DLAB_MLD=1)
+    sources=(main/listeners.c main/mld.c main/forward.c main/nd.c main/policy.c tests/transit.c)
+    if [[ $suffix == -fast-nud ]]; then flags+=(-DLAB_FAST_NUD=1); else flags+=(-DLAB_FAST_NUD=0); fi
+    if [[ $suffix == -bbr ]]; then
+        flags+=(-DLAB_BBR=1)
+        sources+=(main/listener_snapshot.c main/listener_exchange.c main/thread_listeners.c)
+    fi
+    objects=()
+    for src in "${sources[@]}"; do
+        obj="build-host/${src##*/}.o"
+        cc -std=gnu11 "${flags[@]}" -Wall -Wextra -Werror "${includes[@]}" -c "$src" -o "$obj"
+        objects+=("$obj")
     done
-    cc -std=gnu11 "${includes[@]}" build-host/{listeners,mld,forward,nd,policy,transit}.c.o "$lwip/src/netif/ethernet.c" \
+    cc -std=gnu11 "${includes[@]}" "${objects[@]}" "$lwip/src/netif/ethernet.c" \
         "$core"/{init,def,ip,inet_chksum,mem,memp,netif,pbuf,stats,udp}.c \
         "$core"/ipv6/{ip6,ip6_addr,nd6,icmp6,mld6}.c -o build-host/transit
     build-host/transit | tee "build-host/transit$suffix.log"
@@ -102,6 +113,11 @@ cc -std=gnu11 "${sanitize[@]}" -Wall -Wextra -Werror -Wno-unused-parameter -I te
 build-host/test-mdns-worker > build-host/mdns-worker.log
 grep -F 'PASS  mDNS worker' build-host/mdns-worker.log
 grep -F 'PASS  manual discovery binds the live interface' build-host/mdns-worker.log
+cc -std=gnu11 "${sanitize[@]}" -Wall -Wextra -Werror -Wno-unused-parameter -I tests/platform -I "$ot/include" \
+    -DLAB_MLD=1 -DLAB_BBR=1 "${includes[@]}" main/policy.c main/storage.c tests/infra.c \
+    main/bbr_observer.c main/listener_snapshot.c main/thread_listeners.c main/listeners.c -o build-host/test-bbr-worker
+build-host/test-bbr-worker > build-host/bbr-worker.log
+grep -F 'PASS  BBR worker' build-host/bbr-worker.log
 tools/test-routing.sh
 tools/test-return-path.sh
 python3 tests/srp_trace.py
