@@ -57,22 +57,26 @@ def check_p4_stage(root, profile="btmf"):
             raise ValueError(f"stale P4 input {name}")
 
 
+def check_btmf_profile(build, board):
+    # Require the exact experiment on every host before running the full
+    # verifier, which also accepts passive BBR and baseline builds.
+    expected = {"LAB_BOARD:STRING": board}
+    for name in ("SRP", "SRP_MDNS", "BBR", "BTMF", "FAST_NUD", "OTA", "OTA_RECOVERY", "USB_RECOVERY"):
+        expected[f"LAB_{name}:BOOL"] = "ON" if name in ("SRP", "SRP_MDNS", "BBR", "BTMF") else "OFF"
+    for line in (build / "CMakeCache.txt").read_text().splitlines():
+        if line.startswith("LAB_"):
+            key, _, value = line.partition("=")
+            if expected.pop(key, None) != value:
+                raise ValueError(f"{board}: unexpected or repeated build option {key}")
+    if expected:
+        raise ValueError(f"{board}: incomplete Backbone TMF configuration")
+
+
 def verify_fleet(root, status_dir=None):
     identities = {}
     for board in PROFILES:
         build = root / build_directory(board, btmf=True)
-        # Require the exact experiment on every host before running the full
-        # verifier, which also accepts passive BBR and baseline builds.
-        expected = {"LAB_BOARD:STRING": board}
-        for name in ("SRP", "SRP_MDNS", "BBR", "BTMF", "FAST_NUD", "OTA", "OTA_RECOVERY", "USB_RECOVERY"):
-            expected[f"LAB_{name}:BOOL"] = "ON" if name in ("SRP", "SRP_MDNS", "BBR", "BTMF") else "OFF"
-        for line in (build / "CMakeCache.txt").read_text().splitlines():
-            if line.startswith("LAB_"):
-                key, _, value = line.partition("=")
-                if expected.pop(key, None) != value:
-                    raise ValueError(f"{board}: unexpected or repeated build option {key}")
-        if expected:
-            raise ValueError(f"{board}: incomplete Backbone TMF configuration")
+        check_btmf_profile(build, board)
         status = None if status_dir is None else status_dir / f"{board}.log"
         digest = verify(build, status, fleet_root=root)
         if digest in identities.values():

@@ -1,0 +1,206 @@
+"""Exercise offline app-slot comparison using synthetic factory readbacks."""
+from hashlib import sha256
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+import factory_transition as transition
+from ota_layout import LAYOUTS, MB, LayoutError, build as layout
+from qualify_targets import image
+from qualify_fleet import INPUTS
+
+
+def boot(stamp=0, version=1):
+    data = bytearray(128)
+    data[0], data[23], data[28], data[32] = 0xe9, 1, 80, 0x50
+    data[36], data[72], data[-1] = version, stamp, version ^ stamp
+    return data + sha256(data).digest()
+
+
+class Transition(unittest.TestCase):
+    def test_boot_difference(self):
+        self.assertEqual(transition.boot_difference(boot(), boot()), "identical")
+        self.assertEqual(transition.boot_difference(boot(), boot(1)), "timestamp_and_trailer_only")
+        self.assertEqual(transition.boot_difference(boot(), boot(1, 2)), "other_changes")
+        with self.assertRaisesRegex(ValueError, "digest"):
+            transition.boot_difference(boot(), boot()[:-1] + b"x")
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.evidence = self.root / "installation"
+        self.evidence.mkdir()
+        self.board = "mp10"
+        self.build = self.root / "build-mp10"
+        self.build.mkdir()
+        self.app = image(self.board)
+        self.table = layout(LAYOUTS["factory"])
+        (self.build / "open_br_ping.elf").write_bytes(self.board.encode())
+        (self.build / "config").mkdir()
+        (self.build / "config/sdkconfig.h").write_text(
+            '#define CONFIG_IDF_TARGET "esp32s3"\n#define CONFIG_LAB_RCP_UART 1\n'
+            '#define CONFIG_LAB_RCP_RX 2\n#define CONFIG_LAB_RCP_TX 3\n#define CONFIG_LAB_RCP_BAUD 460800\n')
+        (self.build / "CMakeCache.txt").write_text(
+            "LAB_BOARD:STRING=mp10\nLAB_OTA:BOOL=OFF\nLAB_SRP:BOOL=OFF\nLAB_SRP_MDNS:BOOL=OFF\n")
+        identity = "app_elf_sha256=" + sha256(self.board.encode()).hexdigest()
+        self.status = identity + "\nhost=esp32s3 uart=1 rx=2 tx=3 baud=460800 role=router channel=20 rcp=test\n"
+        log = ["board=mp10 " + identity]
+        for name, data in zip(transition.FLASH, (b"boot", self.table, self.app)):
+            path = self.build / name
+            path.parent.mkdir(exist_ok=True)
+            path.write_bytes(data)
+            log.append(f"{sha256(data).hexdigest()} {len(data)} {name}")
+        (self.evidence / "mp10.candidate").write_text("\n".join(log))
+        (self.evidence / "mp10.status").write_text(self.status)
+        for ext in ("pt", "freshpt"):
+            (self.evidence / ("mp10." + ext)).write_bytes(self.table)
+
+    def installed(self):
+        return transition.installed(self.root, self.evidence, self.board)
+
+    def slot(self, data):
+        (self.evidence / "mp10.before.bin").write_bytes(data)
+        (self.evidence / "mp10.before.sha256").write_text(sha256(data).hexdigest())
+        return transition.check_slot(self.evidence, self.board, self.app)
+
+    def test_readback(self):
+        self.assertEqual(self.installed()[0], self.app)
+        self.assertTrue(self.slot(self.app.ljust(2 * MB, b"x")))
+        self.assertFalse(self.slot(image("waveshare").ljust(2 * MB, b"x")))
+        with self.assertRaisesRegex(ValueError, "incomplete"):
+            self.slot(self.app)
+        self.assertTrue(self.slot(self.app.ljust(2 * MB, b"x")))
+        (self.evidence / "mp10.before.sha256").write_text("0" * 64)
+        with self.assertRaisesRegex(ValueError, "corrupt"):
+            transition.check_slot(self.evidence, self.board, self.app)
+
+    def test_board_binding(self):
+        status = self.evidence / "mp10.status"
+        for bad in (self.status * 2, self.status.replace("rx=2", "rx=4"), self.status.replace("sha256=", "sha256=0")):
+            status.write_text(bad)
+            with self.assertRaises((SystemExit, ValueError)):
+                self.installed()
+        status.write_text(self.status)
+        (self.build / "open_br_ping.bin").write_bytes(image("waveshare"))
+        with self.assertRaisesRegex(SystemExit, "ELF"):
+            self.installed()
+
+    def test_tables(self):
+        (self.evidence / "mp10.freshpt").write_bytes(layout(LAYOUTS["ota"]))
+        with self.assertRaisesRegex(ValueError, "readback"):
+            self.installed()
+        (self.build / transition.FLASH[1]).write_bytes(layout(LAYOUTS["ota"]))
+        with self.assertRaises(LayoutError):
+            self.installed()
+
+    def test_stale_or_linked_inputs(self):
+        log = self.evidence / "mp10.candidate"
+        log.write_text(log.read_text() + "\n" + log.read_text().splitlines()[-1])
+        with self.assertRaisesRegex(ValueError, "artifacts changed"):
+            self.installed()
+        log.unlink()
+        log.symlink_to(self.evidence / "mp10.status")
+        with self.assertRaisesRegex(ValueError, "linked"):
+            self.installed()
+
+    def test_four_board_comparison(self):
+        candidate = self.root / "candidate"
+        logs = candidate / "build-fleet-qualification"
+        logs.mkdir(parents=True)
+        readback = self.root / "readback"
+        readback.mkdir()
+        report = dict(scope=transition.SCOPE, checkout=dict(commit="c"*40, dirty=False), builds=[])
+        for name in transition.LOGS:
+            (logs / (name + ".log")).write_text(name)
+        for board in transition.PROFILES:
+            lock = candidate / {"mp10": "dependencies.mp10.lock", "p4": "experiments/p4-router/dependencies.esp32p4.lock"
+                                }.get(board, "dependencies.lock")
+            lock.parent.mkdir(parents=True, exist_ok=True)
+            lock.write_bytes(b"lock")
+            for new in (False, True):
+                base = candidate if new else self.root
+                build = base / transition.build_directory(board, btmf=new)
+                build.mkdir(exist_ok=True)
+                for key in INPUTS:
+                    path = build / key
+                    path.parent.mkdir(exist_ok=True)
+                    path.write_text("fixture")
+                project = candidate / "build-p4-btmf-project" if board == "p4" else candidate
+                (build / "project_description.json").write_text(json.dumps(dict(
+                    project_path=str(project), build_dir=str(build), config_file=str(build / "sdkconfig"),
+                    idf_path=str(self.root))))
+                cache = f"LAB_BOARD:STRING={board}\n"
+                for flag in ("SRP", "SRP_MDNS", "BBR", "BTMF", "FAST_NUD", "OTA", "OTA_RECOVERY", "USB_RECOVERY"):
+                    enabled = new and flag in ("SRP", "SRP_MDNS", "BBR", "BTMF")
+                    cache += f"LAB_{flag}:BOOL={'ON' if enabled else 'OFF'}\n"
+                (build / "CMakeCache.txt").write_text(cache)
+                elf = f"{board}-{new}".encode()
+                (build / "open_br_ping.elf").write_bytes(elf)
+                body = bytearray(image(board, flash=0x3f if board == "s3" else (0x40 if board == "p4" else 0x4f))[:-32])
+                body[176:208] = sha256(elf).digest()
+                app = bytes(body) + sha256(body).digest()
+                identity = "app_elf_sha256=" + sha256(elf).hexdigest()
+                log = [f"board={board} {identity}"]
+                for name, data in zip(transition.FLASH, (boot(int(new)), self.table, app)):
+                    path = build / name
+                    path.parent.mkdir(exist_ok=True)
+                    path.write_bytes(data)
+                    log.append(f"{sha256(data).hexdigest()} {len(data)} {name}")
+                if new:
+                    (logs / f"btmf-{board}.log").write_text("\n".join(log))
+                    report["builds"].append(transition.record(candidate, logs, self.root, board))
+                    continue
+                if board == "p4":
+                    flags = dict(IDF_TARGET='"esp32p4"', P4_ZBT2_USB_VID=1, P4_ZBT2_USB_PID=2, P4_ZBT2_BAUDRATE=460800)
+                    link = "esp32p4 usb_cdc=0001:0002 baud=460800"
+                else:
+                    flags = dict(IDF_TARGET='"esp32s3"', LAB_RCP_UART=1, LAB_RCP_RX=2, LAB_RCP_TX=3, LAB_RCP_BAUD=460800)
+                    link = "esp32s3 uart=1 rx=2 tx=3 baud=460800"
+                (build / "config/sdkconfig.h").write_text("".join(f"#define CONFIG_{k} {v}\n" for k,v in flags.items()))
+                (self.evidence / (board + ".candidate")).write_text("\n".join(log))
+                (self.evidence / (board + ".freshpt")).write_bytes(self.table)
+                for folder in (self.evidence, readback):
+                    (folder / (board + ".pt")).write_bytes(self.table)
+                    (folder / (board + ".status")).write_text(identity + f"\nhost={link} role=router channel=20 rcp=test\n")
+                    data = (app if folder == readback else b"prior").ljust(2 * MB, b"x")
+                    (folder / (board + ".before.bin")).write_bytes(data)
+                    (folder / (board + ".before.sha256")).write_text(sha256(data).hexdigest())
+        report["logs"] = {p.name: transition.digest(p) for p in logs.glob("*.log")}
+        (logs / "report.json").write_text(json.dumps(report))
+
+        def compare(directory=None):
+            with patch.object(transition, "git", side_effect=["c"*40, ""]), patch.object(transition, "check_p4_stage"):
+                return transition.compare(self.root, candidate, self.evidence, directory)["boards"]
+
+        self.assertTrue(all(not r["readback_checked"] for r in compare().values()))
+        rows = compare(readback)
+        self.assertEqual(set(rows), set(transition.PROFILES))
+        self.assertTrue(all(r["readback_checked"] and not r["historical_slot_matches_installed"] for r in rows.values()))
+        with self.assertRaisesRegex(ValueError, "reused"):
+            compare(self.evidence)
+        for suffix in (".before.bin", ".before.sha256"):
+            (readback / ("waveshare" + suffix)).write_bytes((readback / ("mp10" + suffix)).read_bytes())
+        with self.assertRaisesRegex(ValueError, "not the installed"):
+            compare(readback)
+        path = candidate / "build-btmf-mp10/CMakeCache.txt"
+        path.write_text(path.read_text().replace("mp10", "waveshare"))
+        with self.assertRaisesRegex(ValueError, "unexpected"):
+            compare()
+
+    def test_report_source(self):
+        directory = self.root / "build-fleet-qualification"
+        directory.mkdir()
+        report = dict(scope=transition.SCOPE, checkout=dict(commit="a"*40, dirty=False))
+        (directory / "report.json").write_text(json.dumps(report))
+        for answers in (["b"*40], ["a"*40, " M main/main.c"]):
+            with patch.object(transition, "git", side_effect=answers), self.assertRaisesRegex(ValueError, "checkout"):
+                transition.compare(self.root, self.root, self.evidence)
+
+
+if __name__ == "__main__":
+    unittest.main()

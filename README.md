@@ -1036,6 +1036,45 @@ radio answered during its capture. The logs cannot establish
 simultaneity, continuing radio health, Backbone Router ownership or
 [multicast delivery](docs/multicast.md#six-packet-receiver-trial).
 
+### Compare factory applications before a fleet change
+
+Leave the active endurance run undisturbed. Keep both checkouts, the
+installation records and any readbacks in their original locations.
+After `qualify_fleet.py --check` succeeds in the candidate checkout,
+return to the checkout holding the four original baseline builds.
+Run this offline comparison with the candidate directory as the first
+argument and the installation records as the second.
+
+```bash
+python3 tools/factory_transition.py "$CANDIDATE" private/four-flash
+```
+
+For each of `s3`, `waveshare`, `mp10` and `p4`, the installation directory
+must contain seven files named with that board stem. Use `.candidate`
+for the original verifier output, `.status` for one post-installation
+status capture, and `.pt` and `.freshpt` for the two 3,072-byte partition
+table reads at 0x8000. The earlier 2 MiB factory slot at 0x20000 goes
+in `.before.bin` with its bare SHA-256 hex digest in `.before.sha256`.
+An intact backup can predate the installed application. The field
+`historical_slot_matches_installed` distinguishes those cases.
+The `generated_bootloader` field compares the two build artifacts.
+`timestamp_and_trailer_only` confines differences to the build time,
+checksum and digest fields. Review `other_changes` separately. Neither
+comparison identifies the bootloader actually on a board.
+
+When the boards are available for maintenance, collect independent
+`.status`, `.pt`, `.before.bin` and `.before.sha256` files for each
+board in a new private directory. Verify the readbacks against the
+devices. Add `--readback-dir "$CURRENT"` to require a complete copy of
+the installed application at the start of each full slot. The checker
+allows a longer previous image to have left bytes after the current
+image. A missing or mismatched readback fails this check.
+
+This comparison reads local files only. It cannot establish when a
+file was captured, confirm the connected USB device, verify the
+bootloader on flash or establish that an image will boot. It supplies
+no flash commands and does not qualify a partition layout change.
+
 ## Optional dual-slot build
 
 Run `tools/build.sh --ota s3` to build and verify two application slots
