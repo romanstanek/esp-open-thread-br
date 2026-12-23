@@ -1,6 +1,7 @@
 """Exercise directed pair coverage and evidence reuse with synthetic trials."""
 from itertools import permutations
 import os
+import runpy
 from pathlib import Path
 import sys
 import tempfile
@@ -25,9 +26,9 @@ def capture(root, name, a, b, *, immediate=False, loss=False, late=False):
     return log
 
 
-def reject(*paths):
+def reject(*paths, preflight=False):
     try:
-        matrix(paths)
+        matrix(paths, preflight=preflight)
     except ValueError:
         return
     raise AssertionError("invalid or reused evidence accepted")
@@ -52,6 +53,8 @@ with tempfile.TemporaryDirectory() as tmp:
     assert control["totals"]["lost"] == control["totals"]["trials_with_loss"] == 1
     assert control["totals"]["received"] == 4 and control["totals"]["max_reply_gap_s"] == 2
     assert control["totals"]["gateway_vs_withdrawal"]["after"] == 1
+    assert control["totals"]["loss_by_first_new_poll"] == {
+        "2": dict(trials=1, trials_with_loss=1, missing_sequences={"2": 1})}
     assert len(matrix([immediate])["staged"]["missing"]) == 12
     delayed = capture(root, "delayed", "m", "p", immediate=True)
     delayed.write_text(delayed.read_text().replace("1 withdraw m", "0.5 steer m\n1 withdraw m"))
@@ -87,4 +90,29 @@ with tempfile.TemporaryDirectory() as tmp:
     reject(immediate, alias)
     alias.write_text("malformed")
     reject(alias)
+
+    probes = runpy.run_path(str(Path(__file__).with_name("handoff_preflight.py")))["capture"]
+
+    def trial(name, a, b, start, peer):
+        log = capture(root, name, a, b)
+        for suffix, size, offset, rtts in ((".large", 1232, 0, [410, 420, 430]),
+                                           (".ping", 8, 3, [40] * 5)):
+            log.with_suffix(suffix).write_text(probes(size, start + offset, rtts).replace("fd02::2", peer))
+        return log
+
+    reject(immediate, preflight=True)
+    first = trial("first", "s", "w", 0, "fd02::3")
+    opposite = trial("opposite", "w", "s", 30, "fd02::3")
+    third = trial("third", "m", "p", 60, "fd02::4")
+    paired = matrix([first, opposite, third], preflight=True)
+    assert paired["staged"]["totals"]["preflight_1232"] == dict(
+        replies=9, min_ms=410, max_ms=430, late_1hz=0)
+    assert paired["immediate"]["totals"]["preflight_1232"]["min_ms"] is None
+    assert paired["staged"]["pairs"]["w->s"]["preflight_1232"]["replies"] == 3
+    reject(first, trial("copy", "s", "w", 0, "fd02::3"), preflight=True)
+    reject(first, trial("changed", "w", "s", 90, "fd02::5"), preflight=True)
+    reject(first, trial("shared", "p", "m", 120, "fd02::3"), preflight=True)
+    third.with_suffix(".large").unlink()
+    os.link(first.with_suffix(".large"), third.with_suffix(".large"))
+    reject(first, third, preflight=True)
 print("PASS  separate staged and immediate handoff coverage, repeated trials and duplicate evidence")

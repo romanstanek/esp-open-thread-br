@@ -111,6 +111,7 @@ def analyze(lines, ping):
     return dict(direction=f"{polls[0][1]}->{polls[-1][1]}",
                 steer_s=float(events["steer"][0]) if "steer" in events else None,
                 withdraw_s=float(withdraw), gateway_vs_withdrawal=phase,
+                first_new_poll_index=switch,
                 last_old_poll_s=float(polls[switch-1][0]), first_new_poll_s=float(polls[switch][0]),
                 counter_timing=counter_timing(polls, events.get("steer", events["withdraw"])[1], switch),
                 survivor_total=deltas(polls[0], polls[-1]),

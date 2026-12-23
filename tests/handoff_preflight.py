@@ -1,0 +1,104 @@
+"""Synthetic macOS ping6 captures for the large-payload handoff preflight."""
+from datetime import datetime, timedelta
+from pathlib import Path
+from statistics import mean, pstdev
+import sys
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+from handoff_preflight import verify
+
+HOST, PEER = "fd01::1", "fd02::2"
+
+
+def capture(size, start, delays):
+    """Each reply timestamp includes the RTT of its one-second probe."""
+    received = [ms for ms in delays if ms is not None]
+    lines = [f"PING6({48+size}=40+8+{size} bytes) {HOST} --> {PEER}"]
+    for seq, ms in enumerate(delays):
+        if ms is None:
+            continue
+        stamp = datetime(2026, 1, 1, 12) + timedelta(seconds=start + seq, milliseconds=ms)
+        lines.append(f"{stamp:%H:%M:%S.%f} {size+8} bytes from {PEER}, "
+                     f"icmp_seq={seq} hlim=254 time={ms:.3f} ms")
+    sent, got = len(delays), len(received)
+    lines += ["", f"--- {PEER} ping6 statistics ---",
+              f"{sent} packets transmitted, {got} packets received, {100*(sent-got)/sent:.1f}% packet loss",
+              f"round-trip min/avg/max/std-dev = {min(received):.3f}/{mean(received):.3f}/"
+              f"{max(received):.3f}/{pstdev(received):.3f} ms"]
+    return "\n".join(lines) + "\n"
+
+
+LARGE = capture(1232, 0, [400, 450, 500])
+# The subsequent small trial may lose packets even when the preflight passed.
+SMALL = [40] * 12 + [None] + [40] * 11
+PING = capture(8, 3, SMALL)
+
+
+class Preflight(unittest.TestCase):
+    def test_large_before_lossy_trial(self):
+        result = verify(LARGE, PING)
+        self.assertEqual((result["min_ms"], result["max_ms"], result["late_1hz"]), (400, 500, 0))
+
+    def test_one_second_boundary(self):
+        result = verify(capture(1232, 0, [999, 1000, 1001]), capture(8, 4, SMALL))
+        self.assertEqual(result["late_1hz"], 2)
+
+    def test_midnight_and_handoff_gap(self):
+        self.assertEqual(verify(capture(1232, 43197, [400, 450, 500]),
+                                capture(8, 43200, SMALL))["max_ms"], 500)
+        # Last large reply at 12:00:02.500000, first small at 12:00:07.500000.
+        verify(LARGE, capture(8, 7, [500] + SMALL[1:]))
+        for start, first in ((7, 500.001), (2, 500)):
+            with self.subTest(start=start), self.assertRaises(ValueError):
+                verify(LARGE, capture(8, start, [first] + SMALL[1:]))
+
+    def test_reordered_replies(self):
+        lines = capture(1232, 0, [1500, 400, 500]).splitlines(keepends=True)
+        lines[1], lines[2] = lines[2], lines[1]
+        lines.insert(1, "12:00:01.000000 Request timeout for seq 0\n")
+        self.assertEqual(verify("".join(lines), PING)["late_1hz"], 1)
+
+    def test_overlap_before_last_large_reply(self):
+        # A late first small reply can hide a send during the preflight.
+        with self.assertRaises(ValueError):
+            verify(LARGE, capture(8, 2, [600] + SMALL[1:]))
+        # Sequence zero arrived first but was sent after sequence one.
+        with self.assertRaises(ValueError):
+            verify(LARGE, PING
+                   .replace("icmp_seq=0 ", "icmp_seq=99 ", 1)
+                   .replace("icmp_seq=1 ", "icmp_seq=0 ", 1)
+                   .replace("icmp_seq=99 ", "icmp_seq=1 ", 1))
+
+    def test_large_integrity(self):
+        lines = LARGE.splitlines(keepends=True)
+        for damaged in (
+            "", LARGE + LARGE, "".join(lines[1:]), "".join(lines[:-1]),
+            LARGE + lines[-1], LARGE.replace(lines[2], ""), LARGE.replace(lines[2], lines[2]*2),
+            capture(1232, 0, [400, None, 500]), capture(1232, 0, [400, 450, 500, 550]),
+            capture(8, 0, [400, 450, 500]), LARGE.replace("1240 bytes", "16 bytes", 1),
+            LARGE.replace("icmp_seq=2", "icmp_seq=1"), LARGE.replace("icmp_seq=2", "icmp_seq=3"),
+            LARGE.replace("3 packets received", "2 packets received"),
+            LARGE.replace("0.0% packet loss", "4.2% packet loss"),
+            LARGE.replace("hlim=254", "hlim=0", 1), LARGE.replace("hlim=254", "hlim=256", 1),
+            LARGE.replace("time=450.000", "time=nan"),
+            LARGE.replace("12:00:01.450000", "12:00:00.399999"),
+            LARGE.replace("12:00:00.400000 ", ""), LARGE.replace("400.000/450.000", "410.000/450.000"),
+            LARGE.replace("/450.000/", "/455.000/"), LARGE.replace("/40.825 ms", "/50.825 ms"),
+            LARGE.replace(f"from {PEER}", "from fd02::3", 1),
+            LARGE.replace(f"--- {PEER}", "--- fd02::3"),
+        ):
+            with self.subTest(damaged=damaged), self.assertRaises(ValueError):
+                verify(damaged, PING)
+
+    def test_trial_binding(self):
+        for wrong in ("", PING.replace(HOST, "fd01::3"), PING.replace(PEER, "fd02::3"),
+                      PING.replace(f"--- {PEER}", "--- fd02::3"),
+                      PING.replace(f"from {PEER}", "from fd02::3", 1), PING.replace("16 bytes", "1240 bytes", 1),
+                      capture(1232, 3, SMALL), capture(8, 2, SMALL), capture(8, -30, SMALL)):
+            with self.subTest(wrong=wrong), self.assertRaises(ValueError):
+                verify(LARGE, wrong)
+
+
+if __name__ == "__main__":
+    unittest.main()

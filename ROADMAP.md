@@ -151,6 +151,23 @@ The steering and immediate trials differed in duration. Each direction
 has only one observation per method in this rotation. Neither method
 cut power, removed Ethernet or forced a Thread election.
 
+Replaying the two rotations with `handoff_matrix.py --preflight`
+matched all 24 full-size captures to the subsequent small probes.
+The 36 immediate preflight replies took 422.366–578.033 ms and
+the 36 staged preflight replies took 423.024–512.492 ms. As a
+negative control, all 552 incorrect file pairings failed, including
+200 with matching endpoints. The peer selection rule used S3 in 12
+trials, Waveshare in eight and MP10 in four. P4 participated as a
+gateway but never as the independent echo peer in these rotations.
+
+In the seven immediate trials where poll 10 first showed the survivor,
+sequence 9 was the only missing reply each time. The three trials
+switching by poll 8 and two by poll 9 lost none. Both indices start
+at zero. The next wired capture should retain packet timestamps and
+Ethernet destinations around the withdrawal to distinguish a stale
+host gateway from a return-path failure. Poll order alone cannot
+distinguish those causes.
+
 Replaying the 24 physical logs showed the survivor counting replies
 first in all twelve staged trials. By poll completion the first request
 increase followed the first reply increase by 2.828–3.908 seconds.

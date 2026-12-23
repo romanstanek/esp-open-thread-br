@@ -670,6 +670,29 @@ trials, lists unobserved directions and separates late replies from loss.
 Check each survivor's counters with `tools/planned_handoff.py` since
 a host gateway change alone does not establish a working return path.
 
+For a rotation with stable addresses, save the three full-size
+`ping6 --apple-time -n` probes in a sibling `.large` file. Use the
+same time and numeric output options for the smaller probes. Run
+`python3 tools/handoff_matrix.py --preflight private/trials/*.log`.
+Each preflight must return three distinct replies. Both logs must
+agree on their IPv6 endpoints, reply sizes and summary statistics.
+The first small reply must arrive within five seconds of the last
+large reply. The checker subtracts each RTT from its arrival time to
+detect overlapping sends. A timeout without a reply supplies only an
+upper bound on the send time. These time-of-day logs allow midnight
+rollover and cannot establish the date.
+
+This mode expects one wired source and one distinct, stable address
+per independent peer selected by the rotation rule. Keep separate
+sessions apart, especially after renumbering. Verify address ownership
+from the original board logs. Check `missing` in each mode for omitted
+directions. The report summarizes the supplied evidence even if some
+trials are missing or lost packets. The `preflight_1232` figures
+describe traffic before withdrawal. The `loss_by_first_new_poll`
+table groups smaller probes by the zero-based index of the first poll
+showing the survivor, excluding event markers. Its sequence numbers
+are also zero-based. Neither index gives a packet's gateway.
+
 Use `counter_timing` to compare the first increases after steering or
 immediate withdrawal. A positive `request_minus_reply_s` means the
 survivor first counted replies. Inspect `before_marker` for unrelated
