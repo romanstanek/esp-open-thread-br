@@ -29,7 +29,7 @@ enum probe_mode { LIVE, BUSY_LOCK, NO_INSTANCE, NO_REPLY, EXPIRE_IN_GET, LATE_LO
 static enum probe_mode probe;
 #if CONFIG_OPENTHREAD_RADIO_SPINEL_CUSTOM
 static usb_rcp_link_state_t link_state = {.ready = true};
-static bool unplug_in_get;
+static bool unplug_in_get, unplug_at_stop, unplug_at_slot_read;
 usb_rcp_link_state_t usb_rcp_get_link_state(void) { return link_state; }
 #endif
 #ifdef LAB_USB_RECOVERY
@@ -97,6 +97,9 @@ esp_err_t esp_ota_get_state_partition(const esp_partition_t *part, esp_ota_img_s
     assert(!flash_stalled);
     state_reads++;
     assert(part != NULL && part == running_part);
+#if CONFIG_OPENTHREAD_RADIO_SPINEL_CUSTOM
+    if (unplug_at_slot_read && atomic_load(&state) == PENDING) link_state.fault = true;
+#endif
 #ifdef LAB_USB_RECOVERY
     if (fail_second_read && state_reads == 2) return ESP_FAIL;
 #endif
@@ -183,6 +186,9 @@ esp_err_t esp_timer_start_once_at(esp_timer_handle_t t, uint64_t alarm_us)
 esp_err_t esp_timer_stop(esp_timer_handle_t t)
 {
     stops++;
+#if CONFIG_OPENTHREAD_RADIO_SPINEL_CUSTOM
+    if (unplug_at_stop) link_state.fault = true;
+#endif
 #ifdef LAB_USB_RECOVERY
     if (quarantine_at_stop) quarantine = true;
 #endif
@@ -285,7 +291,8 @@ static void sub_usb_fault(void)
     trial_begin();
     trial_checkpoint(true);
     assert(!locked && !confirms && !clock_task.active && atomic_load(&state) == FAILED);
-    assert(queries == (int)unplug_in_get);
+    assert(queries == (int)(unplug_in_get || unplug_at_stop || (available && unplug_at_slot_read)));
+    if (unplug_at_stop || unplug_at_slot_read) assert(link_state.fault && stops == (int)available);
     assert(locks == (int)available && rejects == (int)available && restarts == (int)available);
 #ifdef LAB_USB_RECOVERY
     assert(!trial_usb_restart_allowed());
@@ -306,6 +313,15 @@ static void usb_faults(void)
     unplug_in_get = true;
     run_subboot(sub_usb_fault);
     unplug_in_get = false;
+    unplug_at_stop = true;
+    run_subboot(sub_usb_fault);
+    unplug_at_stop = false;
+    unplug_at_slot_read = true;
+    run_subboot(sub_usb_fault);
+    available = false; // No timer or live GET, but the final slot read can still race CDC.
+    run_subboot(sub_usb_fault);
+    available = true;
+    unplug_at_slot_read = false;
 }
 #endif
 

@@ -253,10 +253,8 @@ void trial_finish(bool healthy)
         }
         return;
     }
-#ifdef LAB_USB_RECOVERY
-    // A disconnect or a full reopen can race the slot read or timer stop.
+    // CDC can disconnect during the slot read or timer stop even without recovery.
     if (healthy && !transport_ready()) healthy = false;
-#endif
     if (healthy) {
         if (!matched) {
             atomic_store(&state, FAILED);
