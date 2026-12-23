@@ -142,7 +142,7 @@ def snapshot(exchange):
     return result
 
 
-def check_pair(exchange, a, b, baseline, steered=False, *, overlap=False):
+def check_pair(exchange, a, b, baseline, steered=False, *, overlap=False, demoted=None):
     require(a in BOARDS and b in BOARDS and a != b and set(baseline) == set(BOARDS))
     current = snapshot(exchange)
     active = {k for k, s in current.items() if s.enabled}
@@ -150,6 +150,9 @@ def check_pair(exchange, a, b, baseline, steered=False, *, overlap=False):
     allowed = {current[k].locator for k in active}
     require({s.routes for s in baseline.values() if s.ready} == {current[a].routes})
     expected = {current[a].locator: "low" if steered else "med", current[b].locator: "med"}
+    if demoted is not None:
+        require(overlap and not steered and set(demoted) == active - {a, b})
+        expected.update({current[k].locator: "low" for k in demoted})
     for key, state in current.items():
         require(state.identity == baseline[key].identity)
         rows = ot(exchange, key, "ot netdata show")

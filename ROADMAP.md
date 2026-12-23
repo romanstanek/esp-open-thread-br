@@ -201,6 +201,16 @@ wrong gateway, counter discontinuities and new denials. The
 [restoration procedure](FAILOVER-PLAN.md) still needs an isolated
 physical run and packet captures.
 
+Emergency recovery now tests the returning pair before retiring each
+spare. In an interrupted Waveshare-to-S3 rotation, the simulated
+collector restored MP10 and P4 and observed six full-size replies
+across two separate checks. With a missing second return path or
+gateway change it left Waveshare active. An inconsistent route view,
+failed steering, stuck host route, denial, spare transit, late reply
+or unresolved preference left both spares active. These are injected
+host scenarios. Repeat the interruption on hardware and confirm the
+paths independently before crediting recovery.
+
 For a historical cross-check, the initial traffic guard accepted all
 24 retained ping streams truncated at eight seconds from the first
 inferred send. The staged guard accepted the first 22 polls and ping

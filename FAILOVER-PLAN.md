@@ -845,13 +845,31 @@ low-preference /64 and each spare on either setting. It programs the
 shared /64 on each idle spare before arming routing and reads it back
 again after startup. Each of the four Network Data views must show
 both gateways advertising that /64 with low preference and the
-expected external routes. During recovery a spare stays up until the
-returning pair publishes both routes. The runner records local
+expected external routes. The runner records local
 withdrawal receipts in `withdrawals.txt`, rechecks the initial pair and
 OMR policies, and requires three fresh 1,280-byte replies from S3 in
 `restored.large` and three from Waveshare in `restored-w.large`. Use
 one wired source on the installed Ethernet /64 throughout the pass.
 A failed return leaves any needed spare forwarding.
+A recovery that finds active spares first verifies MP10 and P4
+publication. The collector temporarily lowers both the Thread route
+and Ethernet RIO preferences of every active spare. All four Network
+Data views must show the returning pair at medium preference and the
+spares at low preference. This matters when both spares are active
+because a target can prefer its own external route.
+
+Before each spare stops, the collector sends three full-size probes
+to the other S3 board. Each reply must arrive in under one second.
+The returning pair must account for all three requests and replies
+with no new denials, no spare counter movement and a stable host
+gateway. The private files `overlap-s.large` and `overlap-s.json`
+record the probe and counter window before retiring S3. The `overlap-w`
+files serve the same purpose for Waveshare. Inspect partial captures
+on failure. The runner attempts to clear temporary preferences even
+on failure and retries a failed clear once. An unresolved override
+prevents another recovery withdrawal. A successful recovery after an
+interrupted trial still leaves the pass incomplete.
+
 A missing preference-clear acknowledgement prevents a successful
 restoration marker. Inspect partial sessions before retrying with a
 fresh directory. The runner checks the installed ELF digests against

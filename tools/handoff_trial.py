@@ -120,7 +120,14 @@ def run(directory, mode, *, alternate, exchange, preflight, host, clock=time, bu
     pending = set()
 
     def clear(k, key):
-        ot(k, key + " clear")
+        try:
+            ot(k, key + " clear")
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            # Clearing our own override is idempotent. Retry only the
+            # cleanup, and still abort the pass on a lost acknowledgement.
+            ot(k, key + " clear")
+            pending.remove((k, key))
+            raise
         pending.remove((k, key))
 
     def override(cleanup, k, key):
@@ -164,29 +171,35 @@ def run(directory, mode, *, alternate, exchange, preflight, host, clock=time, bu
         if not status(k).enabled:
             ot(k, "omrconfig auto")
 
-    def converged(a, b, *, overlap=False):
+    def converged(a, b, *, overlap=False, demoted=None):
         # Allow Thread Network Data to converge before the next train.
         for _ in range(10):
             try:
-                return check_pair(exchange, a, b, baseline, overlap=overlap)
+                return check_pair(exchange, a, b, baseline, overlap=overlap, demoted=demoted)
             except ValueError:
                 clock.sleep(1)
-        return check_pair(exchange, a, b, baseline, overlap=overlap)
+        return check_pair(exchange, a, b, baseline, overlap=overlap, demoted=demoted)
 
-    def pair(a, b):
+    def pair(a, b, *, recovering=False):
         with ExitStack() as actions:
             # Attempt both restorations even if one console fails.
             for k in (b, a):
                 actions.callback(enable, k)
-        for k in "swmp":
-            if k not in (a, b) and status(k).enabled:
-                # Both returning gateways must publish the common OMR
-                # and external route before removing the spare.
-                converged(a, b, overlap=True)
-                ready(a)
-                ready(b)
-                stop(k)
-                require(not status(k).enabled, "unexpected active gateway")
+        extras = [k for k in "swmp" if k not in (a, b) and status(k).enabled]
+        if extras:
+            # A normal rotation has only one survivor until the next
+            # partner is armed. Unexpected extras require recovery.
+            require(recovering and (a, b) == ("m", "p"), "unexpected active gateway")
+            require(not pending, "uncleared preference during overlap")
+            converged(a, b, overlap=True)
+            with ExitStack() as cleanup:
+                for k in extras:
+                    for key in ("routeprf", "rioprf"):
+                        override(cleanup, k, key)
+                        ot(k, key + " low")
+                while extras:
+                    retire_spare(extras)
+                    extras.pop(0)
         return converged(a, b)
 
     source = None
@@ -202,6 +215,41 @@ def run(directory, mode, *, alternate, exchange, preflight, host, clock=time, bu
         require(wired in baseline["m"].routes[0] and source in (None, wired), "unexpected wired source")
         source = wired
         return data, stream
+
+    def retire_spare(extras):
+        # Even an enabled target may prefer its own external route.
+        # Require every spare to advertise low preference and account
+        # for both directions on the returning pair before each stop.
+        spare = extras[0]
+        peer = "w" if spare == "s" else "s"
+        target = peers[peer]
+        converged("m", "p", overlap=True, demoted=extras)
+        for _ in range(22):
+            if host.gateway(target) in ("m", "p"):
+                break
+            clock.sleep(1)
+        before = check_pair(exchange, "m", "p", baseline, overlap=True, demoted=extras)
+        gateway = host.gateway(target)
+        require(gateway in ("m", "p"), "spare still selected")
+        _, stream = large(target, root / f"overlap-{spare}.large")
+        after = check_pair(exchange, "m", "p", baseline, overlap=True, demoted=extras)
+
+        def counters(states, labels):
+            return [list(states[k].counters) for k in labels]
+
+        row = [peer, str(baseline["m"].routes[0]), gateway, counters(before, "mp"),
+               host.gateway(target), counters(after, "mp")]
+        idle = [counters(states, extras) for states in (before, after)]
+        with private(root / f"overlap-{spare}.json") as record:
+            json.dump(dict(probe=row, spares=extras, counters=idle), record)
+        restored_probe(row, peer, stream, source, IPv6Address(target))
+        require(idle[0] == idle[1], "spare still forwarding")
+        require(max(stream.rtts_ms.values()) < 1000, "late overlap reply")
+        for board in ["m", "p", *extras]:
+            require(ready(board).counters == after[board].counters, "traffic changed before spare withdrawal")
+        require(host.gateway(target) == gateway, "route changed before spare withdrawal")
+        stop(spare)
+        require(not status(spare).enabled, "unexpected active gateway")
 
     def trial(a, b, c, cleanup):
         target = pair(a, b)[c].address
@@ -285,7 +333,7 @@ def run(directory, mode, *, alternate, exchange, preflight, host, clock=time, bu
             with ExitStack() as recovery:
                 for k in sorted(modified):
                     recovery.callback(restore_policy, k)
-                pair("m", "p")
+                pair("m", "p", recovering=True)
             restored = check_pair(exchange, "m", "p", baseline)
             require(all(omr(k) == policy for k, policy in policies.items()), "OMR policy changed")
 

@@ -1,4 +1,5 @@
 """Simulated failures after a board has already accepted withdrawal."""
+from contextlib import contextmanager
 from pathlib import Path
 import runpy
 import tempfile
@@ -49,8 +50,15 @@ class Recovery(unittest.TestCase):
         self.assertEqual(lab.departures, [a for a, _, _ in edges])
         self.assertTrue(all(survivors))
         self.assertFalse(lab.fleet.low)
-        if mode == "staged":
-            self.assertCountEqual(clears, [(edges[-1][0], f"ot br {key} clear") for key in ("routeprf", "rioprf")])
+        expected = [edges[-1][0]] if mode == "staged" else []
+        if edge == 7 and not (fail_return or missing_prefix):
+            expected.append("s")
+            self.assertTrue((root / "overlap-s.large").exists())
+            self.assertTrue((root / "overlap-s.json").exists())
+        for board in expected:
+            for key in ("routeprf", "rioprf"):
+                cmd = f"ot br {key} clear"
+                self.assertEqual(clears.count((board, cmd)), 2 if cmd in lost_clears else 1)
         transcript = (root / "runner.txt").read_text()
         self.assertEqual(transcript.count(" final "), edge - 1)
         if fail_return or missing_prefix:
@@ -82,6 +90,91 @@ class Recovery(unittest.TestCase):
         for lost in ((route,), (rio,), (route, rio)):
             with self.subTest(lost=lost):
                 self.collect("staged", 1, lost_clears=lost)
+
+    def test_both_spares_active(self):
+        # Abort before withdrawing W in the W -> S trial. Both
+        # originals have stopped and both spares are still enabled.
+        for fault, stopped in (("none", "sw"), ("route", ""), ("timeout", ""),
+                               ("stuck", ""), ("denied", ""), ("bypass", ""),
+                               ("late", ""), ("no_second", "s"), ("drift", "s"), ("clear", "")):
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp) / "session"
+                lab = Lab("staged" if fault == "clear" else "immediate", False)
+                original = lab.ping
+                recovery = False
+                retired = []
+                probes = []
+                rio_low = set()
+
+                @contextmanager
+                def ping(target, count, size, path):
+                    nonlocal recovery
+                    if path.name == "session-ws.ping" and fault != "clear":
+                        self.assertEqual(lab.fleet.enabled, set("sw"))
+                        recovery = True
+                        raise TimeoutError("interrupted trial")
+                    with original(target, count, size, path) as proc:
+                        yield proc
+                    if path.match("overlap-*.large"):
+                        self.assertTrue(set("mp") <= lab.fleet.enabled)
+                        self.assertEqual(lab.fleet.low & lab.fleet.enabled, lab.fleet.enabled - set("mp"))
+                        probes.append(path.stem[-1])
+                        x, y, z = lab.fleet.counts["m"]
+                        if fault == "denied":
+                            lab.fleet.counts["m"] = x, y, z + 1
+                        if fault == "bypass":
+                            lab.fleet.counts["w"] = (1, 1, 0)
+                        if fault == "late":
+                            text = fixture["capture"](size, lab.t - 3, [40, 40, 1000])
+                            path.write_text(text.replace("fd02::2", target).replace("fd01::1", "fd11::1"))
+                        if len(probes) == 2:
+                            if fault == "no_second":
+                                lab.fleet.counts["m"] = x, y - 3, z
+                            if fault == "drift":
+                                lab.selected = "p"
+
+                def exchange(board, cmd):
+                    nonlocal recovery
+                    if fault == "clear" and cmd == "ot br rioprf low" and board == "w":
+                        recovery = True
+                        raise TimeoutError("steering interrupted")
+                    if recovery and fault == "clear" and cmd == "ot br rioprf clear":
+                        raise TimeoutError("preference unresolved")
+                    reply = lab.exchange(board, cmd)
+                    if recovery:
+                        if cmd == "lab stop":
+                            retired.append(board)
+                            self.assertEqual(probes, retired)
+                        if cmd == "ot br rioprf low":
+                            rio_low.add(board)
+                            if fault == "timeout":
+                                raise TimeoutError("steering timeout")
+                            if fault == "stuck":
+                                lab.selected = "w"
+                        if cmd == "ot br rioprf clear":
+                            rio_low.discard(board)
+                        if fault == "route" and cmd == "ot netdata show" and board == "p":
+                            return reply.replace("sa low 0400", "sa med 0400")
+                    return reply
+
+                lab.ping = ping
+                with self.assertRaises((ValueError, TimeoutError)) as error:
+                    run(root, lab.mode, alternate=False, exchange=exchange, host=lab, clock=lab,
+                        builds=lab.builds(root.parent), preflight=lambda: True)
+                self.assertEqual(retired, list(stopped))
+                self.assertEqual(lab.fleet.enabled, set("swmp") - set(stopped))
+                self.assertEqual(lab.custom, set("swp") - set(stopped))
+                self.assertFalse(lab.fleet.low)
+                self.assertFalse(rio_low)
+                self.assertEqual("restored True" in (root / "runner.txt").read_text(), fault == "none")
+                reasons = {"none": "interrupted trial", "route": "inconsistent handoff topology",
+                           "timeout": "steering timeout", "stuck": "spare still selected",
+                           "denied": "unexpected restored transit", "bypass": "spare still forwarding",
+                           "late": "late overlap reply", "no_second": "missing or extra restored replies",
+                           "drift": "unstable restored route", "clear": "uncleared preference"}
+                self.assertIn(reasons[fault], str(error.exception))
+                if fault == "clear":
+                    self.assertEqual(probes, [])
 
 
 if __name__ == "__main__":

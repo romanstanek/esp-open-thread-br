@@ -88,7 +88,9 @@ class Lab:
         elif command == "ot br rioprf high":
             self.selected = k
         elif command == "ot br rioprf low":
-            if self.fault == "console":
+            if self.start is None:
+                self.selected = "m"
+            elif self.fault == "console":
                 raise TimeoutError()
         elif command == "ot br rioprf clear":
             pass
@@ -114,6 +116,11 @@ class Lab:
     @contextmanager
     def ping(self, target, count, size, path):
         times = [40] * count
+        if path.match("overlap-*.large"):
+            assert (count, size) == (3, 1232)
+            gateway = self.gateway(target)
+            req, rep, deny = self.fleet.counts[gateway]
+            self.fleet.counts[gateway] = (req + 3, rep + 3, deny)
         if path.name in ("restored.large", "restored-w.large"):
             second = path.name == "restored-w.large"
             assert (target, count, size) == ("fd22::2" if second else "fd22::1", 3, 1232)
