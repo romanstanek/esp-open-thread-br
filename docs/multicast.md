@@ -500,8 +500,10 @@ an independent Ethernet capture point.
 | 4 | Link-local transient group with same low 32 bits | Bypasses forwarding hook |
 | 5 | New payload from selected sender | Sent |
 
-The replay requires all six on the wire, two queued and sent, three
-rejected and no other counter changes. It checks group-specific socket
+The replay requires all six on the same VLAN stack from one Ethernet
+sender, two queued and sent, three rejected and no other group counter
+changes. Backbone TMF traffic can advance during the trial, but a new
+drop or counter decrease invalidates it. It checks group-specific socket
 bindings, receiver identities, attachment, membership, sleepy poll
 progress and exact payloads. Both subscribers must receive sequences
 0 and 5 exactly once. The control must see neither. The CLI omits

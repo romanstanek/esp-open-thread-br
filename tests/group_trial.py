@@ -67,6 +67,13 @@ class Trial(unittest.TestCase):
             self.assertEqual(json.loads(out.call_args.args[0])["sleepy"], 2)
 
     def test_mutations(self):
+        for field in ("tx=1", "rx=0", "drops=1", "tx=4294967296"):
+            name = field.split("=")[0]
+            old = {"tx": "tx=2", "rx": "rx=3", "drops": "drops=0"}[name]
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                trial.check_router((router(0) + router(1).replace(old, field)).splitlines(), PACKETS[0][1])
+        trial.check_router((router(0) + router(1).replace("tx=2 rx=3", "tx=3 rx=4")).splitlines(),
+                           PACKETS[0][1])
         for board, old, new in (
                 ("router", "Primary", "Secondary"), ("router", "owned=1", "owned=0"),
                 ("router", GROUP+" 123", GROUP+" 0"), ("router", GROUP, "ff35:40:fd01::5"),

@@ -59,6 +59,7 @@ def check_router(lines, group):
                r"queued=([0-9]{1,10}) sent=([0-9]{1,10}) dropped=([0-9]{1,10}) "
                r"ethernet=([0-9]{1,10}) errors=([0-9]{1,10}) rejected=([0-9]{1,10}) pending=0")
     rows = []
+    transport = []
     # Keep the listener evidence adjacent to each group snapshot. The
     # router counters alone carry neither the group address nor the role.
     records = iter(line.strip() for line in lines if line.strip() not in ("", "open-br>"))
@@ -69,7 +70,11 @@ def check_router(lines, group):
 
     for _ in range(2):
         expect(r"(?:open-br> )?lab btmf status")
-        expect(r"btmf requested=1 prepared=1 owned=1 subscribed=1 tx=[0-9]+ rx=[0-9]+ drops=[0-9]+")
+        counters = re.fullmatch(r"btmf requested=1 prepared=1 owned=1 subscribed=1 "
+                                r"tx=([0-9]{1,10}) rx=([0-9]{1,10}) drops=([0-9]{1,10})", next(records, ""))
+        if not counters or any(int(n) > 0xffffffff for n in counters.groups()):
+            raise ValueError("invalid Backbone TMF status")
+        transport.append(tuple(map(int, counters.groups())))
         expect(r"(?:open-br> )?ot bbr state")
         expect("Primary")
         expect("Done")
@@ -93,6 +98,8 @@ def check_router(lines, group):
         if not match or any(int(n) > 0xffffffff for n in match.groups()):
             raise ValueError("invalid or inactive router grant")
         rows.append(tuple(map(int, match.groups())))
+    if any(a > b for a, b in zip(*transport)) or transport[0][2] != transport[1][2]:
+        raise ValueError("Backbone TMF counter reset or new drop")
     if next(records, None) is not None or tuple(b - a for a, b in zip(*rows)) != (2, 2, 0, 0, 0, 3):
         raise ValueError("expected two forwarded packets and three same-group rejections")
 

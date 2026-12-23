@@ -7,18 +7,14 @@ Capture on the receiving side so UDP checksums are present.
 from ipaddress import IPv6Address
 import struct
 
-from mdns_pcap import _frames
+from mdns_pcap import _frames, ipv6_vlan
 
 
 _MARKER = b"OBR1-"
 
 
-def _datagram(frame):
-    offset = 14
-    while frame[offset - 2:offset] in (b"\x81\x00", b"\x88\xa8"):
-        offset += 4
-        if offset > 22 or offset > len(frame):
-            raise ValueError("invalid trial VLAN header")
+def _datagram(frame, tags):
+    offset = 14 + 4 * len(tags)
     ip = frame[offset:]
     if frame[offset - 2:offset] != b"\x86\xdd" or len(ip) < 48 or ip[0] >> 4 != 6:
         raise ValueError("expected trial IPv6 frame")
@@ -43,10 +39,18 @@ def verify_wire(stream, expected):
     """Match (src, dst, sport, dport, hops, payload) in order and return the count."""
     count = 0
     seen = set()
+    sender = None
     for _, frame in _frames(stream):
         if _MARKER not in frame:
             continue
-        item = _datagram(frame)
+        tags = ipv6_vlan(frame)
+        if tags is None or not any(frame[6:12]) or frame[6] & 1:
+            raise ValueError("invalid trial sender or frame type")
+        current = frame[6:12], tags
+        if sender is not None and sender != current:
+            raise ValueError("trial sender or VLAN changed")
+        sender = current
+        item = _datagram(frame, tags)
         if count >= len(expected) or item != expected[count] or item in seen:
             raise ValueError("unexpected trial frame")
         seen.add(item)

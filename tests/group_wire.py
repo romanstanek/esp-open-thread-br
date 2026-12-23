@@ -31,8 +31,20 @@ class GroupWire(unittest.TestCase):
     def test_ordered_with_background(self):
         self.assertEqual(verify_wire(capture(ARP, frame()), []), 0)
         for tags in ((), (0x8100,), (0x88a8, 0x8100)):
-            stream = capture(ARP, packet(tags=tags), frame(), packet(SECOND), ARP)
+            stream = capture(ARP, packet(tags=tags), frame(), packet(SECOND, tags=tags), ARP)
             self.assertEqual(verify_wire(stream, [FIRST, SECOND]), 2)
+
+    def test_one_sender_and_vlan(self):
+        a, b = packet(), packet(SECOND)
+        tagged = packet(SECOND, tags=(0x8100,))
+        for mac in (bytes(6), bytes.fromhex("020000000002"), bytes.fromhex("333300000001")):
+            with self.assertRaises(ValueError):
+                verify_wire(capture(a, b[:6] + mac + b[12:]), [FIRST, SECOND])
+        with self.assertRaises(ValueError):
+            verify_wire(capture(a, tagged), [FIRST, SECOND])
+        with self.assertRaises(ValueError):
+            verify_wire(capture(packet(tags=(0x8100,)), tagged[:14] + b"\x00\x2b" + tagged[16:]),
+                        [FIRST, SECOND])
 
     def test_exact_sequence(self):
         a, b = packet(), packet(SECOND)
