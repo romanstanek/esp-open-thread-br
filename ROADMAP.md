@@ -2976,6 +2976,32 @@ the profile and partition checks. Bootloader differences were confined to
 timestamps and trailers. These checks used local artifacts. Fresh full-slot
 readbacks of the running `5c76c9d` boards remain outstanding.
 
+### Physical resource use with two gateway paths
+
+The first 55 health samples of each December 22 and 23 run on `5c76c9d`
+span 16,200 seconds on each board. The December 22 run sent 2,160 wired
+requests through P4 and returned 2,160 replies through MP10. On December
+23 MP10 handled both directions. The wired host received 2,160 replies
+and the mesh received 1,080 in the second window. Neither window captured
+the change of gateway.
+
+Each pair below gives December 22 followed by December 23. Heap changes
+are final minus initial bytes. The three minima are across the 55 samples.
+
+| Board | Free heap change (B) | Minimum free heap (B) | Minimum console stack headroom (B) | Minimum free Thread buffers |
+| --- | ---: | ---: | ---: | ---: |
+| S3 | +72 / +52 | 286028 / 285952 | 1232 / 1232 | 65 / 65 |
+| Waveshare | +124 / 0 | 285972 / 286056 | 1232 / 1232 | 56 / 55 |
+| MP10 | −164 / −192 | 285804 / 285828 | 1232 / 1232 | 64 / 65 |
+| P4 | −136 / −44 | 452072 / 452044 | 1792 / 1792 | 65 / 65 |
+
+The largest free block ended at its starting size in every comparison.
+All 432 board intervals showed bidirectional IP progress with no increase
+in IP error counts. The installed firmware provided no MAC or Spinel
+interval counts. These measurements cannot rule out radio retries or
+predict console headroom with the candidate's additional diagnostics.
+Neither partial window meets the endurance duration.
+
 ## Evidence for every milestone
 
 - Run [host tests](tools/test.sh) and [firmware verification](tools/verify.py)
