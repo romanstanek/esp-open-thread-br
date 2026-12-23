@@ -3002,6 +3002,32 @@ interval counts. These measurements cannot rule out radio retries or
 predict console headroom with the candidate's additional diagnostics.
 Neither partial window meets the endurance duration.
 
+### Clean four-board candidate on December 23
+
+The clean Backbone TMF build at `ac35a67` passed host testing, the four
+board builds, qualification replay and the mDNS interposition and follow
+checks. The local qualification report has SHA-256
+`bdbda980a8e166bf33e1a33c64447282c72e4f7042a0ef0ab29be2d7ce0d0775`. The full host suite
+also passed at `cf4dc79` with stricter evidence checks and unchanged
+firmware sources.
+
+| Board | Application bytes | ELF SHA-256 |
+| --- | ---: | --- |
+| s3 | 1,117,264 | `6e84b162631900ee47cb9af3c17be0c038b4a4da0a357732af7d0c05c175a4b9` |
+| waveshare | 1,117,280 | `275d256cd58b86f33daa2a1578fdb5d9269be19e8d10baffb4e3479728b65081` |
+| mp10 | 1,122,560 | `2d0242e798e66e9193273ca9a5da27f1715fb88b5f187f0bfb8a21edd3c4b6e1` |
+| p4 | 1,315,824 | `3f3ca24c5402177abf5b87990b45acec7e5e7d0496b02f3c688e491de04fd57b` |
+
+The four saved installation records matched the board profiles and
+partition layouts. Generated bootloader differences were confined to
+timestamps and trailers. All historical backups predate the installed
+applications. Fresh full-slot backups are still needed before replacement.
+
+Offline replay used these four images with synthetic consoles and traffic.
+It passed 48 handoffs and four restorations, 24 guarded power cuts, 24
+leader cuts with automatic return, and 48 DNS queries across two observers.
+No board was flashed or powered off during qualification.
+
 ## Evidence for every milestone
 
 - Run [host tests](tools/test.sh) and [firmware verification](tools/verify.py)
