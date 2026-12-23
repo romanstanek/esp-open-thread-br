@@ -148,13 +148,15 @@ def latency_summary(values):
 
 
 def verify_probes(directory: Path, rounds: int, *, round_times=None, prefix_only=False, routes=None,
-                  round_starts=None, latency=False):
+                  round_starts=None, latency=False, boundary=None):
     """Check complete captures, or an explicitly diagnostic prefix of a live run.
 
     Optional round_times are aware UTC completion datetimes for the requested
     rounds. Optional round_starts are the earliest allowed UTC timestamps.
     Callers using prefix_only must label the result diagnostic. With latency
     enabled, stream names assume the documented fixed collector order.
+    The optional boundary mapping is private comparison state. Never include
+    it in reports because it holds the ordered IPv6 addresses.
     """
     if type(prefix_only) is not bool:
         raise ValueError("invalid prefix flag")
@@ -195,6 +197,8 @@ def verify_probes(directory: Path, rounds: int, *, round_times=None, prefix_only
                 timeouts += first + second
                 c, previous[0], mp = mesh_echo(mesh, previous[0])
                 d, previous[1], p4 = mesh_echo(mesh, previous[1])
+                if index == 0:
+                    first_seq = tuple(previous)
                 if completed is not None:
                     # Both mesh commands run sequentially after the last wired
                     # reply. Allow 5 ms of timestamp skew across the round.
@@ -228,6 +232,8 @@ def verify_probes(directory: Path, rounds: int, *, round_times=None, prefix_only
         result["latency"] = {key: latency_summary(values) for key, values in sorted(timings.items())}
         result["wired_at_least_1s"] = len(slow)
         result["slowest_wired_at_least_1s"] = sorted(slow, key=lambda event: -event["rtt_ms"])[:10]
+    if boundary is not None:
+        boundary.update(endpoints=endpoints, first_seq=first_seq, last_seq=tuple(previous))
     return result
 
 

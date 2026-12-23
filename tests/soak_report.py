@@ -10,7 +10,9 @@ import tempfile
 from soak_fixtures import TASKS, mesh, record, wired
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-from soak_report import MODES, board_trace, check_handoff, forwarding, report, timeline, transition
+from soak_probes import verify_probes
+from soak_report import (MODES, board_trace, check_handoff, forwarding, mesh_sequences_continuous,
+                         report, timeline, transition)
 
 
 def reject(fn, *args):
@@ -105,6 +107,9 @@ def exercise_capture(root, mode, *, paired=False):
     btmf = mode == "endurance" and not paired
     prior = MODES["soak"][0] // interval if paired and mode == "endurance" else 0
     rounds = span // 30
+    # Independent mesh senders. One wraps exactly between the two runs.
+    starts = (65536 - MODES["soak"][0] // 30, 123) if paired else (0, 0)
+    prior_rounds = prior * interval // 30
     lines = list(events(mode, (prior + 1) * interval if prior else 0))
     (root / "timeline.jsonl").write_text("\n".join(lines) + "\n")
     for i, board in enumerate(TASKS, 1):
@@ -148,7 +153,7 @@ def exercise_capture(root, mode, *, paired=False):
                         stamp += timedelta(milliseconds=970)
                     text = text.replace(f"12:00:0{seq}.000000", stamp.strftime("%H:%M:%S.%f"))
                 lan.write(text)
-                radio.write(mesh(f"fd33::{j+1}", n))
+                radio.write(mesh(f"fd33::{j+1}", (starts[j] + prior_rounds + n) % 65536))
     if paired:
         return
     if btmf:
@@ -200,18 +205,37 @@ for mode in ("soak", "endurance"):
         exercise_capture(Path(tmp), mode)
     print(f"PASS  full synthetic {mode} replay checks health, timing, traffic and latency")
 
+
+def probe_boundary(root, seq, *, host="fd11::1", peers=("fd22::1", "fd22::2"), targets=("fd33::1", "fd33::2")):
+    # Each variant passes as a standalone round. Only the ordered comparison
+    # at the handoff can detect swapping or replacing one of these endpoints.
+    lan = wired(0, peers[0], 1232) + wired(2, peers[1], 8)
+    (root / "wired.txt").write_text(lan.replace("fd11::1", host))
+    (root / "mesh.txt").write_text(mesh(targets[0], seq[0]) + mesh(targets[1], seq[1]))
+    edge = {}
+    verify_probes(root, 1, routes=("fd11::/64", "fd22::/64"), boundary=edge)
+    return edge
+
+
 with tempfile.TemporaryDirectory() as tmp:
     soak, follow = Path(tmp) / "first", Path(tmp) / "next"
     for directory, mode in ((soak, "soak"), (follow, "endurance")):
         directory.mkdir()
         exercise_capture(directory, mode, paired=True)
-    result = transition(soak, follow, soak)
+    tool = Path(__file__).resolve().parents[1] / "tools/soak_report.py"
+    output = subprocess.check_output([sys.executable, str(tool), "soak", str(soak),
+                                      "--build-root", str(soak), "--followed-by", str(follow)], text=True)
+    result = json.loads(output)
     assert result["passed"] and result["unobserved_gap_s"] == 297
+    assert result["mesh_sequences_continuous"] is True
+    assert not any(value in output for value in ("fd11", "fd22", "fd33", "first_seq", "last_seq", "endpoints"))
     # Exercise the boundary independently of the expensive packet replays.
     first, second = result["soak"], result["endurance"]
     end = datetime.fromisoformat(first["end"])
     before = dict(last=end - timedelta(seconds=1))
     after = dict(first=end + timedelta(seconds=296))
+    before.update(probe_boundary(Path(tmp), (65535, 41)))
+    after.update(probe_boundary(Path(tmp), (0, 42)))
     for invalid in (dict(second, passed=False), dict(second, start=before["last"].isoformat())):
         reject(check_handoff, first, invalid, before, after)
     reject(check_handoff, first, second, before, dict(after, first=end + timedelta(seconds=330)))
@@ -220,6 +244,16 @@ with tempfile.TemporaryDirectory() as tmp:
         edge["boards"] = {board: dict(expected_elf="a" * 64, segments=[dict(start_s=start, sampled_s=sampled)])
                           for board in TASKS}
     assert check_handoff(first, second, before, after) == 297
+    assert mesh_sequences_continuous(before, after)
+    for change in (dict(host="fd11::2"), dict(peers=("fd22::2", "fd22::1")),
+                   dict(peers=("fd22::1", "fd22::3")), dict(targets=("fd33::2", "fd33::1")),
+                   dict(targets=("fd33::3", "fd33::2"))):
+        changed = dict(after, **probe_boundary(Path(tmp), (0, 42), **change))
+        reject(check_handoff, first, second, before, changed)
+    for seq in ((1, 42), (0, 43), (0, 0), (65535, 41), (42, 0)):
+        changed = dict(after, **probe_boundary(Path(tmp), seq))
+        assert not mesh_sequences_continuous(before, changed)
+        assert check_handoff(first, second, before, changed) == 297
     after["boards"]["s3"]["expected_elf"] = "b" * 64
     reject(check_handoff, first, second, before, after)
     after["boards"]["s3"]["expected_elf"] = "a" * 64
@@ -235,4 +269,4 @@ with tempfile.TemporaryDirectory() as tmp:
         assert "topology or forwarding changed" in str(exc), exc
     else:
         raise AssertionError("changed partition accepted between runs")
-    print("PASS  full paired replay checks the gap and rejects a partition change between stages")
+    print("PASS  paired replay checks the gap, ordered endpoints, mesh sequence continuity and partition")

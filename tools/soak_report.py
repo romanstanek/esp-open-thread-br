@@ -176,7 +176,8 @@ def report(directory, root, mode, *, progress=False, btmf=False, boundary=None):
               for i in range(len(rounds))]
     totals = forwarding(traces, interval)
     probes = verify_probes(directory, len(rounds), round_times=rounds, prefix_only=progress,
-                           routes=traces["mp10"][0][2], round_starts=starts, latency=True)
+                           routes=traces["mp10"][0][2], round_starts=starts, latency=True,
+                           boundary=boundary)
     # Poll deltas describe the whole interval, never a single packet path.
     for event in probes["slowest_wired_at_least_1s"]:
         i = event["round"] // per_sample
@@ -214,7 +215,14 @@ def transition(soak, followup, root, *, btmf=False):
                                            expected_elf=before["boards"][board]["expected_elf"])
         require(not combined["issues"], f"{board}: discontinuous health at handoff")
     return dict(passed=True, build_profile=first["build_profile"], unobserved_gap_s=gap,
+                mesh_sequences_continuous=mesh_sequences_continuous(before, after),
                 soak=first, endurance=second)
+
+
+def mesh_sequences_continuous(before, after):
+    # OT shares its 16-bit sequence counter with other echo requests.
+    # A jump in the unobserved interval is diagnostic only.
+    return tuple((seq + 1) % 65536 for seq in before["last_seq"]) == after["first_seq"]
 
 
 def check_handoff(first, second, before, after):
@@ -223,6 +231,7 @@ def check_handoff(first, second, before, after):
             "overlapping runs")
     gap = (after["first"] - before["last"]).total_seconds()
     require(0 < gap <= MODES["soak"][1] + 30, "handoff exceeded sampling window")
+    require(before["endpoints"] == after["endpoints"], "probe endpoints changed between runs")
     for board in PROFILES:
         old, new = (stage["traces"][board] for stage in (before, after))
         require(old[0] == new[0] and old[1][-1] == new[1][0],

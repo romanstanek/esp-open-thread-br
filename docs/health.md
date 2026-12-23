@@ -462,6 +462,12 @@ first health samples may be at most 330 seconds apart. Each board's
 uptime delta must match that interval within ten seconds. Topology
 and forwarding counts must hold steady across the idle interval.
 Combined health replay checks reset history, counters and watermarks.
+The controller address and all four probe destinations must match in
+collector order across both stages. The report omits these addresses.
+`mesh_sequences_continuous` indicates whether both 16-bit mesh echo
+sequences continued across the handoff, including wraparound. A gap
+warrants investigation. Other OpenThread echo requests can advance the
+same counter between runs, so this flag alone does not determine a pass.
 The output reports `unobserved_gap_s` separately. No traffic coverage
 is inferred during that gap.
 
