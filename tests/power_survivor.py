@@ -52,18 +52,21 @@ class Console:
             return self.lab.health(k).replace("mle_part_chg=0", f"mle_part_chg={int(promoted)}").replace(
                 "mle_leader=0", f"mle_leader={int(promoted)}")
         assert command == "lab status"
-        n = min(233, max(0, self.t // S))
-        req = min(118, max(0, n-39)) + max(0, n-169)
-        rep = min(31, n) + min(115, max(0, n-41)) + max(0, n-172)
+        n = max(0, self.t // S + 1)
+        req = Survivor.requests[:n].count("B")
+        rep = Survivor.replies[:n].count("B")
         self.lab.fleet.counts[k] = req, rep, 0
         text = self.lab.fleet.exchange(k, command)
         text = text.replace("fd11::", "fd02:1234::").replace("fd22::", "fd01:abcd::")
         text = text.replace(str("swmp".index(k)+1)*64, self.lab.elfs[k])
         if promoted:
             text = text.replace("partition=17", "partition=0")
-        return text + (f"election promotions={int(promoted)} enqueued={int(promoted)} "
-                       f"reinjected={int(promoted)} expired=0 cancelled=0 full=0 no_memory=0 "
-                       f"max_wait_ms={100 if promoted else 0}\n")
+        # Request 158 reaches B during its hold and is reinjected 100 ms
+        # later, without a reply. The first leader poll precedes that send.
+        held = int(self.t >= 158*S + 100*MS)
+        return text + (f"election promotions={int(promoted)} enqueued={held} "
+                       f"reinjected={held} expired=0 cancelled=0 full=0 no_memory=0 "
+                       f"max_wait_ms={100 * held}\n")
 
 
 class Survivor(unittest.TestCase):
@@ -78,7 +81,7 @@ class Survivor(unittest.TestCase):
 
         self.change = next(i for i, line in enumerate(self.lines) if i and "role=leader" in line)
     cut = BASE + 30500 * MS
-    requests = "A"*39 + "B"*118 + "A"*12 + "B"*64
+    requests = "A"*39 + "B"*118 + "AB" + "A"*11 + "B"*63
     replies = "B"*31 + "-"*10 + "B"*115 + "-"*16 + "B"*61
 
     def tap(self, size):
@@ -124,6 +127,28 @@ class Survivor(unittest.TestCase):
             lines = self.lines.copy()
             lines[index] = lines[index].replace("promotions=" + old, "promotions=" + new)
             self.check(lines)
+
+    def test_queue_activity_requires_live_hold(self):
+        for field, replacement in (("enqueued=1 reinjected=1", "enqueued=2 reinjected=2"),
+                                   ("full=0", "full=1"), ("no_memory=0", "no_memory=1")):
+            lines = [line.replace(field, replacement) if "enqueued=1" in line else line for line in self.lines]
+            self.check(lines)  # Internally consistent, but only one B request by this poll.
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "queue attempts"):
+                verify(BytesIO(self.tap(8)), HOST, PEER, MACS, 233, 8, self.cut,
+                       ping=ping(8, [None if r == "-" else 25 for r in self.replies]),
+                       boards=BOARDS, routers=ROUTERS, polls=lines, build_root=self.root)
+        lines = self.lines.copy()
+        for i in range(4, self.change + 1):
+            lines[i] = lines[i].replace("enqueued=0 reinjected=0", "enqueued=1 reinjected=1")
+        with self.assertRaisesRegex(ValueError, "before promotion"):
+            self.check(lines)
+        for age in (2999, 3000):
+            lines = [line.replace("max_wait_ms=100", f"max_wait_ms={age}") for line in self.lines]
+            if age == 2999:
+                self.check(lines)
+            else:
+                with self.assertRaisesRegex(ValueError, "queue residence"):
+                    self.check(lines)
 
     def test_clock_and_window(self):
         rows = list(map(json.loads, self.lines))

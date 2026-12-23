@@ -45,7 +45,7 @@ def verify(stream, host, peer, macs, count, size, cut_ns, promotion_start_ns=Non
         if (not boards or not routers or promotion_start_ns is not None or promotion_end_ns is not None):
             raise ValueError("poll replay requires both boards and routers instead of manual markers")
         root = build_root or Path(__file__).resolve().parents[1]
-        promotion_start_ns, promotion_end_ns, opened, closed, survivor = review(
+        promotion_start_ns, promotion_end_ns, opened, closed, survivor, deadlines = review(
             polls, boards, root, btmf, host, peer, cut_ns)
         require_windows = True
     elif boards or build_root or btmf:
@@ -132,6 +132,11 @@ def verify(stream, host, peer, macs, count, size, cut_ns, promotion_start_ns=Non
     if polls is not None:
         if not opened < origin or receipts[-1] >= closed:
             raise ValueError("survivor health does not bracket tap")
+        from bisect import bisect_right
+        possible = sorted(origin + p["sent_ns"] for p in probes if p["request"] == "new"
+                          and origin + p["sent_ns"] >= promotion_start_ns)
+        if any(bisect_right(possible, deadline) < attempted for deadline, attempted in deadlines):
+            raise ValueError("election queue attempts exceed observed survivor requests by poll time")
         # A gateway counts admissions before output. Requests without
         # replies can have been lost on either side of the forwarding hook.
         forwarded = survivor["forwarding"]

@@ -114,6 +114,13 @@ def review(lines, boards, builds, btmf, host, peer, cut):
         if polls:
             ELECTION["compare"](counters[-1], snapshot)
             require(all(a <= b for a, b in zip(states[-1].counters, state.counters)), "forwarding counter reset")
+            # The TCP/IP task can enqueue only after lab_hold_transit()
+            # increments the token. lab_stats samples that token last.
+            if snapshot["promotions"] == counters[0]["promotions"]:
+                require(snapshot == counters[0], "queue activity before promotion")
+        # main/forward.c reinjects only at age < HOLD_MS. Unlike queue
+        # balance, this lifetime maximum is valid even during a drain.
+        require(snapshot["max_wait_ms"] < 3000, "impossible election queue residence")
         polls.append(row)
         counters.append(snapshot)
         states.append(state)
@@ -144,4 +151,13 @@ def review(lines, boards, builds, btmf, host, peer, cut):
                zip(("requests", "replies", "denied"), initial.counters, states[-1].counters)}
     summary = dict(polls=len(polls), forwarding=transit, election=delta["deltas"], refused=delta["refused"],
                    health=health(rows[2], rows[-2], boards[1], initial.elf))
-    return start, end, rows[2]["end"][0] + CLOCK_ERROR, rows[-2]["start"][0] - CLOCK_ERROR, summary
+    # A hold attempt (including a refusal) needs a distinct request at B
+    # by the poll that reports it. Keep absolute bounds out of the report.
+    deadlines = []
+    attempted = 0
+    for row, snapshot in zip(polls, counters):
+        total = sum(snapshot[k] - counters[0][k] for k in ("enqueued", "full", "no_memory"))
+        if total > attempted:
+            deadlines.append((row["end"][0] + CLOCK_ERROR, total))
+            attempted = total
+    return start, end, rows[2]["end"][0] + CLOCK_ERROR, rows[-2]["start"][0] - CLOCK_ERROR, summary, deadlines

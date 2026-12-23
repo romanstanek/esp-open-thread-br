@@ -1,11 +1,28 @@
 """Check the advertised OMR routes on the same tap as a power-cut echo trial."""
-from ipaddress import IPv6Address
+from ipaddress import IPv6Address, IPv6Network
 
 from echo_endpoints import require_routed_pair
 from leader_wire import decode_echo
 from matter_ports import _mac
 from mdns_pcap import _frames, ipv6_vlan
 from withdrawal_wire import ALL_NODES, ALL_NODES_MAC, _lifetimes, direct_ra
+
+
+def _check_on_link(ip, peer):
+    # _lifetimes has already validated the RA and every option boundary.
+    # A Prefix Information Option with L=1 can make the host resolve the
+    # peer directly, bypassing both gateways even without a competing RIO.
+    pos = 56
+    while pos < len(ip):
+        kind, units = ip[pos:pos+2]
+        if kind == 3:
+            bits, flags = ip[pos+2:pos+4]
+            if units != 4 or bits > 128:
+                raise ValueError("malformed prefix information option")
+            valid = int.from_bytes(ip[pos+4:pos+8], "big")
+            if flags & 0x80 and valid and peer in IPv6Network((ip[pos+16:pos+32], bits), strict=False):
+                raise ValueError("peer advertised on-link")
+        pos += units * 8
 
 
 def _coverage(events, first, cut, end):
@@ -74,6 +91,7 @@ def verify_routes(stream, host, peer, macs, routers, cut_ns):
             if (mac in identities or src in identities.values()) and identities.get(mac) != src:
                 raise ValueError("conflicting gateway identity")
             lifetime, longer = _lifetimes(ip, mac, peer)
+            _check_on_link(ip, peer)
             if longer:
                 raise ValueError("more-specific route covers the peer")
             if lifetime is None:

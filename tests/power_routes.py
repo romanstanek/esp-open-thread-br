@@ -5,7 +5,7 @@ from pathlib import Path
 from runpy import run_path
 import unittest
 
-from route_expiry_packets import ra_frame, rio_option, sllao_option
+from route_expiry_packets import pio_option, ra_frame, rio_option, sllao_option
 
 fixture = run_path(str(Path(__file__).with_name("power_cut.py")))
 HOST, PEER, A, B, MACS, BASE, S, MS, CUT, trial, pcap = (
@@ -36,6 +36,22 @@ def check(rows, *, macs=MACS, routers=(RA, RB), cut=CUT):
 
 
 class PowerRoutes(unittest.TestCase):
+    def test_peer_must_not_be_on_link(self):
+        other = bytes.fromhex("0200000000cc")
+        rows = capture()
+        for bits in (64, 128):
+            prefix = IPv6Network((PEER, bits), strict=False)
+            rows["direct"] = CUT - MS, advertisement(other, source="fe80::c", options=[pio_option(prefix)])
+            with self.subTest(bits=bits), self.assertRaisesRegex(ValueError, "on-link"):
+                check(rows)
+        rows["direct"] = CUT - MS, advertisement(B, options=[rio_option(OMR, 1800), pio_option(OMR)])
+        with self.assertRaisesRegex(ValueError, "on-link"):
+            check(rows)
+        wired = IPv6Network((HOST, 64), strict=False)
+        for option in (pio_option(wired), pio_option(OMR, flags=0x40), pio_option(OMR, 0, 0)):
+            rows["direct"] = CUT - MS, advertisement(B, options=[option])
+            check(rows)
+
     def test_independent_route_lifetimes(self):
         for size in (8, 1232):
             rows = capture(size)

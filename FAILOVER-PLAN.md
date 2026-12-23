@@ -748,7 +748,8 @@ builds. The `--routers` option can also accompany manual markers.
 It checks the observed /64 lifetimes through the power cut and the
 survivor's coverage through the final echo reply. A refresh cannot
 repair a gap. Conflicting MACs, VLANs, a third advertiser for the /64,
-a more specific route to the peer or an observed withdrawal invalidate
+a more specific route to the peer, an unexpired on-link prefix
+advertised for the peer or an observed withdrawal invalidate
 this strict trial. Advertisements alone cannot establish Mac route use.
 
 With `--polls`, omit both manual promotion times. The replay requires
@@ -764,8 +765,13 @@ or inter-poll gap over three seconds. Verify synchronization separately.
 
 The survivor must record one hold promotion and drain its queue by the
 last poll. The role snapshot precedes the counter read, so the promotion
-increment may already appear in the last router reply. Compare admission
-deltas to tap counts with no unrelated echo traffic. A request can drop
+increment may already appear in the last router reply. Queue counters
+must stay unchanged before that increment. Each enqueue or refusal
+needs a distinct request sent to B between the padded election start
+and the padded end of the poll reporting it. This check assumes no
+unrelated echo traffic or old Ethernet backlog at promotion. It bounds
+possible queue activity without identifying individual buffered probes.
+Lifetime maximum reinjection waits must stay below 3,000 ms. A request can drop
 before admission and an admitted packet can fail to reach the wire.
 Review refusals, drops, IP errors and recovery time separately. A
 successful replay can include packet loss.
