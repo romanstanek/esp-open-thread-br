@@ -1217,22 +1217,27 @@ static void worker_step(struct pending_nd item, unsigned *poll_ms)
     } else if (routes.session == lab_generation()) {
         apply_state = APPLY_OK;
     }
-    if (esp_openthread_lock_acquire(portMAX_DELAY)) {
-        if (ot && ot == esp_openthread_get_instance()) {
-            // A dataset replacement can race apply while the OT lock is free.
-            if (binding_lost(ot)) *poll_ms = 0;
-            bool installed_here = router && armed && lab_enabled() && routes.session == lab_generation() &&
-                lab_auto_ready() && !atomic_load(&link_lost) && next.link_epoch == lab_link_epoch() &&
-                partition.stable && partition.id == otThreadGetPartitionId(ot) &&
-                otThreadGetDeviceRole(ot) == OT_DEVICE_ROLE_ROUTER &&
-                otBorderRoutingGetState(ot) == OT_BORDER_ROUTING_STATE_RUNNING;
-            qualify_gateway(ot, installed_here);
+    acquired = esp_openthread_lock_acquire(portMAX_DELAY);
+    if (!acquired || ot != esp_openthread_get_instance()) {
+        // lwIP may have published this sample. Fence it without touching
+        // a stale OT instance. The next locked pass must qualify anew.
+        lab_invalidate_if_current(routes.session);
+        missed_thread_sample = true;
+        atomic_fetch_add(&apply_failures, 1);
+    } else {
+        // A dataset replacement can race apply while the OT lock is free.
+        if (binding_lost(ot)) *poll_ms = 0;
+        bool installed_here = router && armed && lab_enabled() && routes.session == lab_generation() &&
+            lab_auto_ready() && !atomic_load(&link_lost) && next.link_epoch == lab_link_epoch() &&
+            partition.stable && partition.id == otThreadGetPartitionId(ot) &&
+            otThreadGetDeviceRole(ot) == OT_DEVICE_ROLE_ROUTER &&
+            otBorderRoutingGetState(ot) == OT_BORDER_ROUTING_STATE_RUNNING;
+        qualify_gateway(ot, installed_here);
 #ifdef LAB_SRP_MDNS
-            poll_auto_discovery(ot, poll_ms, &routes);
+        poll_auto_discovery(ot, poll_ms, &routes);
 #endif
-        }
-        esp_openthread_lock_release();
     }
+    if (acquired) esp_openthread_lock_release();
     if (ended) {
         printf("election_event at_ms=%lld event=%s\n", (long long)now_ms,
                ready ? "neighbor_seen" : "grace_ended");

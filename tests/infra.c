@@ -1400,13 +1400,8 @@ static void auto_tests(void)
 #endif
 #endif
     fail_address = false;
-    // A successful lwIP install alone cannot authorize an election upgrade.
-    fail_lock_in = 2;
-    step(3000);
-    assert(!fail_lock_in && lab_auto_ready() && !partition.qualified_router && weight == 65);
-    lose_instance_in = 2;
-    step(3000);
-    assert(!lose_instance_in && lab_auto_ready() && !partition.qualified_router && weight == 65);
+    // First-install lock and instance failures have their own recovery
+    // timeline in missed_post_apply_tests().
     assert(step(3000) == 500);
     assert(lab_route(thread_prefix) == THREAD && partition.qualified_router);
     assert(weight == 66);
@@ -1888,6 +1883,51 @@ static void missed_thread_tests(void)
     }
     infra_stop();
     puts("PASS  automatic worker fences stale routes and requalifies after missing lock or instance");
+}
+
+static void missed_post_apply_tests(void)
+{
+    role = OT_DEVICE_ROLE_ROUTER;
+    neighbor = true;
+    for (unsigned refresh = 0; refresh < 2; ++refresh) {
+        for (unsigned missing = 0; missing < 2; ++missing) {
+            assert(infra_start(start) == OT_ERROR_NONE);
+            step(now + 1);
+            step(now + 2999);
+            assert(!lab_auto_ready() && !partition.qualified_router && weight == 65);
+            if (refresh) {
+                step(now + 1);
+                assert(lab_auto_ready() && partition.qualified_router && weight == 66);
+                check_refresh = true;
+            }
+            // The first lock and lwIP apply succeed. The worker then loses
+            // either the second lock or the corresponding OT instance.
+            unsigned session = lab_generation(), epoch = lab_link_epoch();
+            unsigned failures = atomic_load(&apply_failures);
+            if (missing) lose_instance_in = 2;
+            else fail_lock_in = 2;
+            assert(step(now + 1) <= 500);
+            assert(!fail_lock_in && !lose_instance_in && !check_refresh);
+            assert(atomic_load(&apply_failures) == failures + 1);
+            assert(installed.valid && armed && enabled && state == OT_BORDER_ROUTING_STATE_RUNNING);
+            assert(session != lab_generation() && epoch == lab_link_epoch());
+            assert(!lab_auto_ready() && lab_route(thread_prefix) == OTHER);
+            if (!refresh) assert(!partition.qualified_router && weight == 65);
+
+            // The next locked sample must retire the old manager and
+            // qualify for a full three seconds, even on a healthy link.
+            step(now + 1);
+            assert(!installed.valid && state == OT_BORDER_ROUTING_STATE_DISABLED);
+            assert(!partition.qualified_router && weight == 65 && !lab_auto_ready());
+            step(now + 2999);
+            assert(!partition.stable && !lab_auto_ready() && lab_route(thread_prefix) == OTHER);
+            step(now + 1);
+            assert(weight == 66 && partition.qualified_router && lab_auto_ready());
+            assert(lab_route(thread_prefix) == THREAD && epoch == lab_link_epoch());
+            infra_stop();
+        }
+    }
+    puts("PASS  missing post-apply lock or instance fences first installation and refresh until requalified");
 }
 
 static void missed_link_and_thread_tests(void)
@@ -2648,6 +2688,7 @@ int main(void)
     withdrawal_tests();
     dataset_tx_tests();
     silent_identity_tests();
+    missed_post_apply_tests();
     session_race_tests();
     neighbor_withdrawal_test();
     partition_weight_test();
