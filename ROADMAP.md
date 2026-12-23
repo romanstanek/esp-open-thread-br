@@ -1429,6 +1429,39 @@ The [progress checker](docs/health.md) now supports `--wait-sample` to
 repeat validation once after a new complete sample. Final acceptance
 still requires all records from both completed runs.
 
+## Recovery and evidence checks on December 23
+
+The host run covering the changes through `40ff6a9` passed. The
+boot worker can retry a transient Ethernet start twice after confirmed
+teardown and fresh Thread checks. A gateway earns the higher election
+weight only after installing usable routes. Host tests injected failed
+address validation, startup cancellation and unsuccessful teardown.
+The P4 replay used a simulated CDC device and the pinned Spinel driver.
+With a second USB disconnect during restoration the unguarded driver
+exited. The guarded transport handed the fault to its supervisor and
+retained hardware fallback for a failed software reset.
+
+At `3185c3c`, 30 host trial scenarios and 240 simulated boot selections
+passed. The SDK alone accepted an unconfirmed alternate. In 36 cases
+with an injected NEW or pending alternate, the application left both
+metadata sectors unchanged on failure and requested no reset. The timer
+callback still relies on the fallback verified at startup. The OTA build
+check also rejects direct console logging from the SDK rollback object.
+
+The offline Matter.js test passed six initial operations and four
+follow-up operations. Eleven additional negative cases covered missing,
+short or misordered encrypted traffic. Public packet headers alone
+cannot establish an authenticated command or a physical state change.
+
+At `1d9fb66` the stricter routed endpoint checks accepted the original
+24 four-board handoff captures. The staged trials returned 432/432
+probes and the immediate trials returned 281/288. The same check
+accepted the installed fleet's first 7 hours 25 minutes of soak data,
+with 3,560 wired and 1,780 mesh replies and no health flags. These
+captures predate the recovery changes. Physical trials on the new
+firmware, discovery across links, real Matter devices and completion
+of both endurance periods remain open.
+
 ## Evidence for every milestone
 
 - Run [host tests](tools/test.sh) and [firmware verification](tools/verify.py)
