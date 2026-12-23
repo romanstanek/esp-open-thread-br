@@ -85,6 +85,9 @@ static atomic_uint want;    // requested session, 0 = closed
 static atomic_uint applied; // last session the TCP/IP thread processed
 static atomic_uint failed;  // session whose socket failed to open or lost its link
 static atomic_bool sync_pending, inspect_pending;
+// A running callback clears sync_pending so another can queue behind it.
+// Count both until the TCP/IP thread has published the final socket state.
+static atomic_uint sync_outstanding;
 static atomic_uint tx_pending;
 static atomic_bool waiting, retry_pending;
 static struct tx *deferred[TX_PENDING]; // TCP/IP thread only
@@ -417,6 +420,7 @@ static void reconcile(void *arg)
         pcb_session = session;
     }
     atomic_store(&applied, session);
+    atomic_fetch_sub(&sync_outstanding, 1);
 }
 
 static void transmit(void *arg)
@@ -491,7 +495,11 @@ static void inspect(void *arg)
 static void request_sync(void)
 {
     if (atomic_exchange(&sync_pending, true)) return;
-    if (tcpip_try_callback(reconcile, NULL) != ERR_OK) atomic_store(&sync_pending, false); // poll retries
+    atomic_fetch_add(&sync_outstanding, 1);
+    if (tcpip_try_callback(reconcile, NULL) != ERR_OK) {
+        atomic_fetch_sub(&sync_outstanding, 1);
+        atomic_store(&sync_pending, false); // poll retries
+    }
 }
 
 static bool request_inspect(void)
@@ -663,14 +671,22 @@ struct lab_mdns_lwip_stats lab_mdns_lwip_stats(void)
     };
 }
 
+bool lab_mdns_lwip_released(void)
+{
+    // Only the OT lock holder can post new work. Check outstanding work
+    // first: applied can still be zero inside the first bind or MLD join.
+    return !open_session && !atomic_load(&want) && !atomic_load(&sync_outstanding) && !atomic_load(&applied);
+}
+
 void lab_mdns_lwip_status(void)
 {
+    bool released = lab_mdns_lwip_released();
+    unsigned session = atomic_load(&applied);
+    bool ready = session && session == atomic_load(&want) && session != atomic_load(&failed);
     struct lab_mdns_lwip_stats s = lab_mdns_lwip_stats();
     printf("mdns_lwip bound=%d open=%d socket=%d opened=%u open_failed=%u tx=%u tx_dropped=%u rx=%u "
-           "rx_dropped=%u stale=%u stops=%u\n",
-           bound_lan != NULL, open_session != 0,
-           atomic_load(&applied) && atomic_load(&applied) == atomic_load(&want) &&
-               atomic_load(&failed) != atomic_load(&applied),
+           "rx_dropped=%u stale=%u stops=%u released=%d\n",
+           bound_lan != NULL, open_session != 0, ready,
            (unsigned)s.opened, (unsigned)s.open_failed, (unsigned)s.tx, (unsigned)s.tx_dropped,
-           (unsigned)s.rx, (unsigned)s.rx_dropped, (unsigned)s.stale, (unsigned)s.stops);
+           (unsigned)s.rx, (unsigned)s.rx_dropped, (unsigned)s.stale, (unsigned)s.stops, released);
 }

@@ -30,12 +30,13 @@ def fixture(enabled=False):
             if command == "lab srp status":
                 value += """dnssd_success=0 dnssd_srp=0 dnssd_name_error=0 dnssd_failure=0
 mdns enabled=0 owned=0 bound=0 listening=0 tx_multicast=0 tx_unicast=0 tx_dropped=0 rx=0 rx_dropped=0 open_failed=0
-mdns_lwip bound=0 open=0 socket=0 opened=0 open_failed=0 tx=0 tx_dropped=0 rx=0 rx_dropped=0 stale=0 stops=0
+mdns_lwip bound=0 open=0 socket=0 opened=0 open_failed=0 tx=0 tx_dropped=0 rx=0 rx_dropped=0 stale=0 stops=0 released=1
 mdns_required=0
 """
                 if enabled:
                     value = value.replace("enabled=0 owned=0 bound=0 listening=0", "enabled=1 owned=1 bound=1 listening=1")
                     value = value.replace("bound=0 open=0 socket=0 opened=0", "bound=1 open=1 socket=1 opened=2")
+                    value = value.replace("released=1", "released=0")
             replies[board, command] = value
     return replies, adds
 

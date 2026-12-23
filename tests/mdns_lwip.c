@@ -138,7 +138,7 @@ static const uint8_t group[16] = {0xff, 0x02, [15] = 0xfb};
 static const uint8_t all_nodes[16] = {0xff, 0x02, [15] = 1};
 
 static unsigned udp_out;
-static bool delay_join, replace_ll_on_join, fail_udp;
+static bool delay_join, replace_ll_on_join, close_on_join, fail_udp;
 static const uint8_t replacement_ll[16] = {0xfe, 0x80, [15] = 0x42};
 static void set_address(struct netif *n, int slot, const uint8_t a[16], u8_t state);
 static struct netif *out_netif;
@@ -158,6 +158,17 @@ static err_t capture(struct netif *n, struct pbuf *p, const ip6_addr_t *dst)
         assert(b[6] != 17 && udp_pcbs && udp_pcbs->local_port == LAB_MDNS_PORT);
         replace_ll_on_join = false;
         set_address(&lan, 0, replacement_ll, IP6_ADDR_PREFERRED);
+    }
+    if (close_on_join && n == &lan && !memcmp(b + 24, group, 16)) {
+        // Simulate a concurrent OT stop after bind, before setup has
+        // published a socket. The mailbox cannot accept a close callback.
+        close_on_join = false;
+        assert(b[6] != 17 && !mailbox_full);
+        mailbox_full = true;
+        lab_srp_mdns_stop(ot);
+        mailbox_full = false;
+        assert(!enabled && udp_pcbs && udp_pcbs->local_port == LAB_MDNS_PORT);
+        assert(!lab_mdns_lwip_released());
     }
     if (b[6] != 17) return ERR_OK; // MLD reports and other ICMPv6
     if (fail_udp) {
@@ -575,6 +586,7 @@ static void test_failures(void)
     assert(lab_srp_mdns_start(ot));
     settle();
     assert(!enabled && udp_pcbs == squatter && !squatter->next && !member());
+    assert(lab_mdns_lwip_released()); // Only this backend's ownership is reported.
     udp_remove(squatter);
     assert(lab_mdns_lwip_bind(NULL, 0) && lab_mdns_lwip_bind(&lan, idx() + 1u));
     assert(otMdnsSetEnabled(ot, true, idx() + 1u) == OT_ERROR_FAILED); // not a lab start
@@ -591,6 +603,7 @@ static void test_failures(void)
     otPlatMdnsSendMulticast(ot, dns(100), idx());
     lab_mdns_lwip_poll(ot);
     assert(!mailbox_count && !socket_open() && enabled);
+    assert(!lab_mdns_lwip_released());
     mailbox_full = false;
     lab_mdns_lwip_poll(ot);
     assert(mailbox_count == 1);
@@ -603,14 +616,42 @@ static void test_failures(void)
     mailbox_full = true;
     lab_srp_mdns_stop(ot);
     assert(!enabled && socket_open());
+    assert(!lab_mdns_lwip_released());
+    lab_mdns_lwip_status();
     inject(&lan, peer, group, LAB_MDNS_PORT, LAB_MDNS_PORT, 100);
     assert(lab_mdns_lwip_stats().rx_dropped == before.rx_dropped + 1);
     mailbox_full = false;
+    lab_mdns_lwip_poll(ot);
+    assert(mailbox_count && !lab_mdns_lwip_released());
     settle();
     assert(!socket_open() && !member() && !mailbox_count && !live);
+    assert(lab_mdns_lwip_released());
     assert(lab_mdns_lwip_stats().stops == before.stops);
     lab_mdns_lwip_status();
     puts("PASS  lwIP mDNS backend survives a full TCP/IP mailbox and failed opens");
+}
+
+static void test_socket_release(void)
+{
+    // Stop before the queued open has even run. Its callback must finish
+    // before the backend can attest that no socket work remains.
+    assert(lab_srp_mdns_start(ot) && mailbox_count == 1 && !socket_open());
+    lab_srp_mdns_stop(ot);
+    assert(!enabled && !socket_open() && !lab_mdns_lwip_released());
+    settle();
+    assert(!socket_open() && !member() && lab_mdns_lwip_released());
+
+    close_on_join = true;
+    start();
+    assert(!close_on_join && !enabled && !socket_open() && !member());
+    settle();
+    assert(!mailbox_count && lab_mdns_lwip_released());
+    // An independent bind confirms actual release after the aborted setup.
+    struct udp_pcb *other_owner = udp_new_ip_type(IPADDR_TYPE_V6);
+    assert(other_owner && udp_bind(other_owner, IP6_ADDR_ANY, LAB_MDNS_PORT) == ERR_OK);
+    assert(lab_mdns_lwip_released());
+    udp_remove(other_owner);
+    puts("PASS  lwIP mDNS confirms backend port release after queued and interrupted socket work");
 }
 
 static void test_open_deadline(void)
@@ -1551,6 +1592,7 @@ int main(void)
     test_traffic();
     test_loss();
     test_failures();
+    test_socket_release();
     test_open_deadline();
     test_missed_probe();
     test_discovery_loss();

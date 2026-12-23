@@ -34,7 +34,7 @@ def polls():
         text = f"""srp state={state} owned={on} port={port} mode=unicast hosts={live} services={live}
 dnssd_success=3 dnssd_srp=2 dnssd_name_error=0 dnssd_failure=0
 mdns enabled={on} owned={on} bound=1 listening={on} tx_multicast={tx} tx_unicast=0 tx_dropped=0 rx=2 rx_dropped=0 open_failed=0
-mdns_lwip bound=1 open={on} socket={socket} opened={opened} open_failed=0 tx={tx} tx_dropped=0 rx=2 rx_dropped=0 stale=0 stops=0
+mdns_lwip bound=1 open={on} socket={socket} opened={opened} open_failed=0 tx={tx} tx_dropped=0 rx=2 rx_dropped=0 stale=0 stops=0 released={pending}
 mdns_required={on}
 mdns_follow=1 pending={pending}"""
         rows.append([start, start + 90 * MS, NEW[0], "02:00:00:00:00:02", "lab srp status", text])
@@ -117,6 +117,24 @@ class Follow(unittest.TestCase):
                 row[1] += shift
             with self.assertRaises(ValueError):
                 replay(rows, publication(NEW, second=116 if step > 500 else 114))
+
+    def test_completed_release_before_rearm(self):
+        # The socket can be fenced before the TCP/IP thread removes the PCB.
+        rows = polls()
+        for i in range(4, 9):
+            rows[i][-1] = rows[i][-1].replace("released=1", "released=0")
+        replay(rows)  # Only the last pending sample confirms release.
+        rows[9][-1] = rows[9][-1].replace("released=1", "released=0")
+        with self.assertRaisesRegex(ValueError, "missing completed socket release"):
+            replay(rows)
+        for i, change in ((4, ""), (4, " released=2"), (6, " released=0"),
+                          (0, " released=1"), (10, " released=1"), (14, " released=1")):
+            rows = polls()
+            old = " released=" + str(int(4 <= i < 10))
+            self.assertIn(old, rows[i][-1])
+            rows[i][-1] = rows[i][-1].replace(old, change)
+            with self.subTest(i=i, change=change), self.assertRaises(ValueError):
+                replay(rows)
 
     def test_socket_setup_deadline(self):
         # Repeat the first post-rearm status. Only the time between

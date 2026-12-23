@@ -98,7 +98,12 @@ static bool request_discovery(otInstance *ot, bool required)
 }
 static bool start_discovery(otInstance *ot) { return request_discovery(ot, false); }
 static unsigned mdns_polls;
-static bool refuse_bind;
+static bool refuse_bind, close_pending;
+bool lab_mdns_lwip_released(void)
+{
+    assert(locked);
+    return !mdns_active && !close_pending;
+}
 bool lab_mdns_lwip_can_follow(struct netif *lan)
 {
     assert(!locked && lan == &net);
@@ -990,7 +995,9 @@ static void begin_follow(otInstance *ot, int64_t at)
 static void follow_tests(otInstance *ot)
 {
     begin_follow(ot, 4000);
+    close_pending = true;
     for (int t = 4500; t < 7000; t += 500) step(t);
+    close_pending = false;
     step(6999);
     assert(!mdns_active && !lab_srp_owned(ot));
     step(7000);
@@ -1126,6 +1133,17 @@ static void follow_tests(otInstance *ot)
     step(47100);
     assert(follow.state == FOLLOW_OFF && !lab_srp_owned(ot) && !mdns_active && lab_auto_ready());
     puts("PASS  pending discovery rejects a stale prefix sample and last-neighbor loss during restart");
+    // A late release cannot revive a consumed follow request.
+    begin_follow(ot, 48000);
+    close_pending = true;
+    for (int t = 48500; t <= 51000; t += 500) step(t);
+    assert(follow.state == FOLLOW_OFF && !mdns_active && !lab_srp_owned(ot));
+    close_pending = false;
+    step(51500);
+    assert(!mdns_active && !lab_srp_owned(ot));
+    replace_omr = false;
+    step(52000);
+    puts("PASS  automatic discovery requires socket release before rearm");
     puts("PASS  explicit discovery follow waits for stable OMR and cancels on loss or supersession");
 }
 

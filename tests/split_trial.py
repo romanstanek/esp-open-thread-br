@@ -55,7 +55,7 @@ class Console:
             return f"""srp state=running owned=1 port={53531+i} mode=unicast hosts={live} services={live}
 dnssd_success={self.ok[i]} dnssd_srp={self.local[i]} dnssd_name_error=0 dnssd_failure=0
 mdns enabled={on} owned={on} bound={bound} listening={on} tx_multicast=0 tx_unicast=0 tx_dropped=0 rx=0 rx_dropped=0 open_failed=0
-mdns_lwip bound={bound} open={on} socket={on} opened={opened} open_failed=0 tx=0 tx_dropped=0 rx=0 rx_dropped=0 stale=0 stops=0
+mdns_lwip bound={bound} open={on} socket={on} opened={opened} open_failed=0 tx=0 tx_dropped=0 rx=0 rx_dropped=0 stale=0 stops=0 released={1-on}
 mdns_required=0"""
         if command == "ot ipaddr -v":
             return f"{pub.PEERS[trial.OBSERVERS.index(board)]} origin:slaac plen:64 preferred:1 valid:1\nDone"
@@ -118,12 +118,23 @@ class Replay(unittest.TestCase):
         with self.assertRaises(FileExistsError):
             trial.collect(self.root, "local", pub.SERVERS, pub.PEERS, self.root, self.fail)
 
+    def test_disabled_requires_release_evidence(self):
+        path = self.root / "disabled.jsonl"
+        original = path.read_text()
+        self.assertIn(" released=1", original)
+        for replacement in ("", " released=0", " released=2"):
+            with self.subTest(replacement=replacement):
+                path.write_text(original.replace(" released=1", replacement, 1))
+                with self.assertRaises(ValueError):
+                    self.verify()
+
     def test_counter_and_identity_failures(self):
         path = self.root / "both.jsonl"
         original = path.read_text()
         rows = [json.loads(line) for line in original.splitlines()]
         for index, old, new in ((0, "fd00::1", "fd00::2"), (2, "fd10::1", "fd10::2"),
                                 (4, "port=53531", "port=53532"), (4, "socket=1", "socket=0"),
+                                (4, "released=0", "released=1"),
                                 (5, "services=1", "services=0"), (7, "success=13", "success=12"),
                                 (7, "dnssd_srp=8", "dnssd_srp=7"), (8, "success=15", "success=16"),
                                 (8, "failure=0", "failure=1"), (6, "lamp", "desk")):

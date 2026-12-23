@@ -73,7 +73,7 @@ prefix on the peer (`ot ipaddr -v`). Wait for Ethernet duplicate address
 detection. Before enablement expect `state=disabled owned=0`. Afterward
 poll until the DNS/SRP entry appears and the server reports
 `state=running owned=1`, a nonzero port, zero hosts and services, and
-`mdns_lwip` with `socket=0`. Record the leader's mesh-local EID as
+`mdns_lwip` with `open=0 socket=0` and `released=1`. Record the leader's mesh-local EID as
 `<leader>`. Only read the upstream server settings. Use the lab commands
 for control.
 
@@ -215,8 +215,8 @@ clears those entries, so it cannot demonstrate natural key expiry.
   `ot srp client stop`. Disabling autostart alone leaves a running client
   active. Restore both saved lease intervals. On the leader run
   `lab srp mdns off`, then poll `lab srp status` for `open=0 socket=0`.
-  The socket flag tracks the current request. Allow the worker to finish
-  closing the old socket. Run `lab srp off` and check
+  Wait for `released=1` on that same status line. The socket flag can
+  clear before the worker finishes closing the old socket. Run `lab srp off` and check
   `state=disabled owned=0`. Verify the DNS/SRP entry disappears
   from Network Data. The DNS responder follows the Thread interface.
 - Restore the original client autostart setting. Stop the Mac tools with

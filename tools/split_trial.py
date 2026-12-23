@@ -54,11 +54,13 @@ def status(reply, port, enabled, live):
     counters = values(rows[1], "dnssd_success dnssd_srp dnssd_name_error dnssd_failure")
     mdns = values(rows[2].removeprefix("mdns "), "enabled owned bound listening tx_multicast "
                   "tx_unicast tx_dropped rx rx_dropped open_failed")
-    backend = values(rows[3].removeprefix("mdns_lwip "), "bound open socket opened open_failed "
-                     "tx tx_dropped rx rx_dropped stale stops")
+    *backend, released = values(rows[3].removeprefix("mdns_lwip "), "bound open socket opened open_failed "
+                                "tx tx_dropped rx rx_dropped stale stops released")
     require(rows[2].startswith("mdns ") and rows[3].startswith("mdns_lwip "))
     require(mdns[:4] == (enabled, enabled, backend[0], enabled))
-    require(backend[0] in (0, 1) and (not enabled or backend[0]) and backend[1:3] == (enabled, enabled))
+    require(backend[0] in (0, 1) and (not enabled or backend[0]) and backend[1:3] == [enabled, enabled])
+    # A close request clears socket before the TCP/IP thread releases the PCB.
+    require(released == int(not enabled), "unexpected mDNS socket release state")
     require(not enabled or backend[3] > 0, "missing socket open")
     return Snapshot(counters, backend[3], (mdns[-1], backend[4]), backend[-1])
 

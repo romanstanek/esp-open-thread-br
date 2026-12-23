@@ -39,11 +39,14 @@ def status(text):
     dns = numbers(rows[1], "dnssd_success dnssd_srp dnssd_name_error dnssd_failure")
     require(rows[2].startswith("mdns ") and rows[3].startswith("mdns_lwip "), "missing mDNS rows")
     mdns = numbers(rows[2][5:], "enabled owned bound listening tx_multicast tx_unicast tx_dropped rx rx_dropped open_failed")
-    lwip = numbers(rows[3][10:], "bound open socket opened open_failed tx tx_dropped rx rx_dropped stale stops")
+    backend = numbers(rows[3][10:], "bound open socket opened open_failed tx tx_dropped rx rx_dropped stale "
+                      "stops released")
+    lwip, released = backend[:-1], backend[-1]
     required, = numbers(rows[4], "mdns_required")
     follow, pending = numbers(rows[5], "mdns_follow pending")
     require(follow == 1 and pending in (0, 1), "expected armed follow")
     active = 1 - pending
+    require(released <= pending, "unexpected socket release")
     require(int(owned) == required == active and (state == "disabled") == bool(pending)
             and mdns[:4] == (active, active, 1, active) and lwip[:2] == (1, active)
             and lwip[2] <= active, "unexpected ownership or socket")
@@ -51,7 +54,7 @@ def status(text):
     require((53535 <= port <= 53554 if state == "running" else port == 0)
             and hosts == services and (not port or active) and (port or hosts == "0"),
             "inconsistent server or registration")
-    return dict(pending=pending, port=port, live=int(hosts), socket=lwip[2], opened=lwip[3],
+    return dict(pending=pending, released=released, port=port, live=int(hosts), socket=lwip[2], opened=lwip[3],
                 counters=dns + mdns[4:] + lwip[3:], faults=(mdns[-1], lwip[4], lwip[-1]),
                 tx=(mdns[4], lwip[5]))
 
@@ -98,6 +101,7 @@ def verify(stream, lines, fault_ns, old_router, new_router, instance, host, txt,
         opened = current["opened"] - initial["opened"]
         if current["pending"]:
             require(previous and not restarted and not opened and end > fault_ns, "unexpected pending interval")
+            require(previous["released"] <= current["released"], "socket release reversed while pending")
             if not pending:
                 last_armed = previous
             pending.append(current)
@@ -105,6 +109,7 @@ def verify(stream, lines, fault_ns, old_router, new_router, instance, host, txt,
             require(not opened and current["socket"] and current["port"] == initial["port"]
                     and current["port"] and not current["live"], "expected empty armed survivor")
         else:
+            require(pending[-1]["released"], "missing completed socket release before rearm")
             # mDNS may be opening while the SRP server is still stopped.
             # SelectPort increments once per fresh enable, wrapping at 53554.
             expected = 53535 if initial["port"] == 53554 else initial["port"] + 1

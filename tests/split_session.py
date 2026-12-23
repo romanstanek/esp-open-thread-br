@@ -16,6 +16,7 @@ class Session(unittest.TestCase):
         self.active = set()
         self.opened = {"mp10": 2, "p4": 7}
         self.pending = set()
+        self.closing = set()
         self.commands = []
         self.sleeps = 0
         self.success = 4
@@ -37,17 +38,21 @@ class Session(unittest.TestCase):
             else:
                 self.active.discard(board)
                 self.pending.discard(board)
+                self.closing.add(board)
             if self.fault == (board, command):
                 raise TimeoutError()
         on = int(board in self.active)
         socket = int(on and board not in self.pending)
+        released = int(not on and board not in self.closing)
         if command == "lab srp status" and self.fault != "stuck":
             self.pending.discard(board)
+        if command == "lab srp status" and self.fault != (board, "release"):
+            self.closing.discard(board)
         live = self.live[board]
         text = f"""srp state=running owned=1 port={PORTS[board]} mode=unicast hosts={live} services={live}
 dnssd_success={self.success} dnssd_srp=2 dnssd_name_error=0 dnssd_failure=0
 mdns enabled={on} owned={on} bound=1 listening={on} tx_multicast=0 tx_unicast=0 tx_dropped=0 rx=0 rx_dropped=0 open_failed=0
-mdns_lwip bound=1 open={on} socket={socket} opened={self.opened[board]} open_failed=0 tx=0 tx_dropped=0 rx=0 rx_dropped=0 stale=0 stops=0
+mdns_lwip bound=1 open={on} socket={socket} opened={self.opened[board]} open_failed=0 tx=0 tx_dropped=0 rx=0 rx_dropped=0 stale=0 stops=0 released={released}
 mdns_required=0"""
         if command != "lab srp status":
             return "\n".join(text.splitlines()[2:])
@@ -64,12 +69,21 @@ mdns_required=0"""
                 self.assertEqual(self.active, set(PORTS) if state else set())
             self.live["p4"] = 0
         self.assertEqual(self.opened, {"mp10": 4, "p4": 9})
-        self.assertEqual(self.sleeps, 4)
+        self.assertEqual(self.sleeps, 8)  # Two boards, each opening and closing twice.
         self.assertFalse(self.active)
         for board in PORTS:
             self.assertEqual([cmd for k, cmd in self.commands if k == board], [ON, OFF, ON, OFF])
         with self.assertRaises(ValueError):
             enable(True)
+
+    def test_cleanup_waits_for_release_on_both_boards(self):
+        self.fault = ("p4", "release")
+        with self.assertRaisesRegex(ValueError, "release state"), self.session() as enable:
+            enable(True)
+            self.live["p4"] = 0
+        self.assertCountEqual([k for k, cmd in self.commands if cmd == OFF], PORTS)
+        self.assertEqual(self.closing, {"p4"})
+        self.assertEqual(self.sleeps, 23)  # Two opens, one release, 20 stalled retries.
 
     def test_preexisting_ownership_or_wrong_registration(self):
         for board in PORTS:

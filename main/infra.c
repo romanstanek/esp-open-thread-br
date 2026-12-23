@@ -1036,7 +1036,10 @@ static void poll_follow(otInstance *ot, const struct routes *r)
         mdns_required = false;
         return;
     }
-    if (action != LAB_FOLLOW_RESTART) return;
+    // The OT binding can be idle while lwIP still owns the old port.
+    // Allow asynchronous teardown during qualification, but consume the
+    // one-shot grant if teardown has not completed by the restart attempt.
+    if (action != LAB_FOLLOW_RESTART || !lab_mdns_lwip_released()) return;
     if (infra_srp_on(ot) && !infra_mdns_follow(ot)) lab_srp_stop(ot);
 }
 

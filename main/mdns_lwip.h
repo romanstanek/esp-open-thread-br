@@ -45,5 +45,8 @@ void lab_mdns_lwip_poll(otInstance *ot);
 
 // Any thread.
 struct lab_mdns_lwip_stats lab_mdns_lwip_stats(void);
+// Under the OT lock. True only when this backend has no socket or
+// unfinished setup/teardown. Other users of the port are independent.
+bool lab_mdns_lwip_released(void);
 // Read-only one-line summary under the OT lock. Prints no names or addresses.
 void lab_mdns_lwip_status(void);

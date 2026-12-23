@@ -73,7 +73,16 @@ python3 tools/follow_trial.py "$RUN/transition.pcap" "$RUN/survivor.jsonl" \
 A successful replay requires an initially empty armed server, one
 observed pending interval with both services off, one fresh socket open
 and a final single host and service. The backend remains bound while
-closed. The new SRP server may briefly be `stopped` with port zero while
+closed. Keep the trailing `released` field after `stops` in every
+`mdns_lwip` row. A pending poll can show `open=0 socket=0` while the
+TCP/IP thread is still closing the old socket. At least one pending poll
+must confirm `released=1` before rearm. It must stay set through the last
+pending poll. If teardown is still incomplete when the worker attempts
+the restart, it cancels follow and leaves SRP and mDNS off. A later
+release cannot revive the request. Armed and rearmed samples require `released=0`, including
+while opening. Earlier logs without this field cannot establish release.
+
+The new SRP server may briefly be `stopped` with port zero while
 waiting for Network Data. The pinned unicast server advances its port
 once on enable, wrapping from 53554 to 53535. The socket can open
 asynchronously. Reject a run if a poll still shows `socket=0` and

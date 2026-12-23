@@ -372,6 +372,13 @@ profile compiles it.
   request. After joining the multicast group and draining loopback,
   setup rechecks membership, both epochs, the registered interface and
   the original slot-zero link-local address before accepting input.
+- In `mdns_lwip` status, `bound` identifies the selected interface and
+  `open` identifies an active request. A stop clears `socket` immediately,
+  even if the TCP/IP mailbox cannot accept the close callback. Wait for
+  `released=1` to confirm this backend has no outstanding socket setup or
+  teardown and has relinquished UDP 5353. Another owner can still hold the
+  port. Split and follow trial replays require the new field. Earlier
+  transcripts cannot establish release.
 - Socket setup must finish within three seconds of the initial request.
   Repeating the start command leaves that deadline in place. The TCP/IP
   callback rejects late requests and closes sockets that finish setup at
@@ -764,7 +771,8 @@ servicehost query for each server's expected singleton. The local control
 expects `desk` on MP10 and `lamp` on P4, the withdrawal control expects
 `desk` on both. Neither snapshot measures the time to expiry.
 
-Run `lab srp mdns off` on both servers, wait for `open=0 socket=0`,
+Run `lab srp mdns off` on both servers, wait for `open=0 socket=0`
+and `released=1`,
 then repeat the local-only check with both registrations intact. Restore
 mDNS on both and repeat the two-name check. Start a new continuous
 Ethernet capture before removal. Capture a fresh complete set of records
