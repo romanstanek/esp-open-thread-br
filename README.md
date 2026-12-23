@@ -892,7 +892,10 @@ For an attended, isolated lab, `tools/build.sh --btmf s3` and
 The separate `lab btmf on` command can advertise a Backbone Router
 service. A second [single-group grant](docs/multicast.md#single-group-forwarding-on-the-isolated-bench)
 allows UDP forwarding for one group and port while this router is primary.
-Leave both off during failover and endurance measurements.
+With [automatic routing](docs/multicast.md#multicast-with-automatic-routing),
+`lab group ADDRESS PORT HOST` selects one wired sender for delivery to
+Thread. A primary change requires a fresh grant. Leave both features
+off during baseline unicast failover and endurance measurements.
 
 ## Optional dual-slot build
 

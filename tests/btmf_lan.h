@@ -21,7 +21,7 @@ static struct netif lan;
 static const uint8_t local[16] = {0xfe, 0x80, [15] = 1};
 static const uint8_t peer[16] = {0xfe, 0x80, [15] = 2};
 static const uint8_t body[] = {0x50, 2, 0xaa, 0xbb, 0xb1, 'b', 3, 'b', 'm', 'r'};
-static unsigned generation = 9, epoch = 11;
+static unsigned generation = 9, epoch = 11, discovery = 13;
 static bool enabled = true;
 static struct { tcpip_callback_fn fn; void *ctx; } jobs[32];
 static unsigned queued;
@@ -46,6 +46,7 @@ u32_t lwip_port_rand(void) { return 4; }
 bool lab_enabled(void) { return enabled; }
 unsigned lab_generation(void) { return generation; }
 unsigned lab_link_epoch(void) { return epoch; }
+unsigned lab_discovery_epoch(void) { return discovery; }
 static err_t capture(struct netif *, struct pbuf *, const ip6_addr_t *);
 
 static err_t setup(struct netif *n)

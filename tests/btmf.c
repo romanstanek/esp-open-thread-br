@@ -109,6 +109,7 @@ static otError send_group(void)
 static void start(void)
 {
     assert(lab_btmf_start(ot, &lan));
+    assert(lab_btmf_busy());
     assert(!lab_btmf_start(ot, &lan));
     assert(queued && !member() && state == OT_BACKBONE_ROUTER_STATE_DISABLED);
     drain();
@@ -121,6 +122,7 @@ static void start(void)
 static void closed(void)
 {
     assert(!queued && !live && !member() && state == OT_BACKBONE_ROUTER_STATE_DISABLED);
+    assert(!lab_btmf_busy() && !lab_btmf_primary());
     struct udp_pcb *probe = udp_new_ip_type(IPADDR_TYPE_V6);
     assert(probe && udp_bind(probe, IP6_ADDR_ANY, PORT) == ERR_OK);
     udp_remove(probe);
@@ -293,7 +295,7 @@ int main(void)
     start();
     full = true;
     lab_btmf_stop(ot);
-    assert(member() && state == OT_BACKBONE_ROUTER_STATE_DISABLED);
+    assert(lab_btmf_busy() && member() && state == OT_BACKBONE_ROUTER_STATE_DISABLED);
     inject(local, 1);
     full = false;
     lab_btmf_poll(ot, true);
@@ -305,7 +307,57 @@ int main(void)
     lab_btmf_poll(ot, false);
     drain();
     closed();
-    netif_remove(&lan);
     puts("PASS  Backbone TMF closes on silent carrier loss and retries blocked cleanup");
+
+    // Renumbering does not necessarily change the link, generation, or
+    // Thread mesh-local prefix. Check both sides of asynchronous preflight.
+    assert(lab_btmf_start(ot, &lan));
+    discovery++;
+    drain();
+    assert(!member());
+    lab_btmf_poll(ot, true);
+    closed();
+    assert(lab_btmf_start(ot, &lan));
+    drain();
+    assert(member());
+    discovery++;
+    lab_btmf_poll(ot, true);
+    assert(lab_btmf_busy() && state == OT_BACKBONE_ROUTER_STATE_DISABLED);
+    drain();
+    closed();
+
+    start();
+    state = OT_BACKBONE_ROUTER_STATE_PRIMARY;
+    lab_btmf_poll(ot, true);
+    drain();
+    unsigned token = lab_btmf_primary();
+    assert(token);
+    inject(local, 1);
+    assert(send_group() == OT_ERROR_NONE);
+    discovery += 2; // prefix changed and returned before either worker ran
+    assert(!lab_btmf_primary());
+    assert(send_group() != OT_ERROR_NONE && !live);
+    inject(local, 1);
+    drain();
+    assert(tx == 5);
+    lab_btmf_poll(ot, true);
+    assert(lab_btmf_busy() && !lab_btmf_primary() && rx == 6);
+    drain();
+    closed();
+
+    start();
+    state = OT_BACKBONE_ROUTER_STATE_PRIMARY;
+    lab_btmf_poll(ot, true);
+    drain();
+    assert(lab_btmf_primary() && lab_btmf_primary() != token);
+    assert(send_group() == OT_ERROR_NONE);
+    drain();
+    check_rx(local);
+    assert(tx == 6 && rx == 7);
+    lab_btmf_stop(ot);
+    drain();
+    closed();
+    netif_remove(&lan);
+    puts("PASS  Backbone TMF fences preflight, primary and queued traffic across same-link renumbering");
     return 0;
 }

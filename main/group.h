@@ -4,9 +4,9 @@ struct netif;
 struct pbuf;
 struct lab_group_request {
     enum { GROUP_STATUS, GROUP_ON, GROUP_OFF } action;
-    uint8_t address[16];
+    uint8_t address[16], host[16];
     uint16_t port;
-    bool active, joined;
+    bool automatic, active, joined;
     unsigned queued, sent, dropped, ethernet, errors, rejected;
 };
 void lab_group_control(void *arg);

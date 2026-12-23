@@ -40,6 +40,8 @@ enum link matter_route(enum link ingress, const uint8_t header[48], size_t total
 
 // Once, while forwarding and the automatic worker are both disabled.
 void lab_begin_auto(void);
+int lab_automatic(void);
+int lab_unicast_endpoint(const uint8_t addr[16]);
 // Queued withdrawals survive role changes, never Ethernet disconnects.
 unsigned lab_link_epoch(void);
 // Unlike the link epoch, also fence discovery on route or identity changes.

@@ -16,7 +16,8 @@ mkdir -p "$build/seed-runs"
 for seed in {1..100}; do
     log="$build/seed-runs/$seed.log"
     if ! OT_NEXUS_SEED="$seed" "$build/openbr-mlr" >"$log" 2>&1 ||
-       ! grep -Fxq 'PASS  sleepy proxy registers with alternate primary and returns after failback' "$log"; then
+       ! grep -Fxq 'PASS  sleepy proxy registers with alternate primary and returns after failback' "$log" ||
+       ! grep -Fxq 'PASS  automatic group drops queued traffic on OMR replacement and recovers after fresh registration' "$log"; then
         echo "Nexus MLR failure with OT_NEXUS_SEED=$seed" >&2
         cat "$log" >&2
         exit 1

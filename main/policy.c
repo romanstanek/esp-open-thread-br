@@ -149,6 +149,8 @@ void lab_link_down(void)
     lab_invalidate();
 }
 
+int lab_automatic(void) { return atomic_load(&automatic); }
+
 void lab_begin_auto(void)
 {
     lab_reverse_off();
@@ -253,7 +255,7 @@ int lab_matter_enabled(uint64_t now)
     return tag && tag == lab_generation() + 1 && now < atomic_load(&matter_deadline);
 }
 
-static int unicast_endpoint(const uint8_t addr[16])
+int lab_unicast_endpoint(const uint8_t addr[16])
 {
     // Unique-local or global unicast, excluding subnet-router anycast.
     return ((addr[0] & 0xfe) == 0xfc || (addr[0] & 0xe0) == 0x20) &&
@@ -267,9 +269,9 @@ int lab_matter_arm_peers(unsigned session, const uint8_t host[16], uint16_t clie
     unsigned epoch = lab_service_epoch();
     if (!automatic || !host || !peer || !client_port || session != lab_generation() ||
         now > UINT64_MAX - 300000 ||
-        !unicast_endpoint(host) || !unicast_endpoint(peer) ||
+        !lab_unicast_endpoint(host) || !lab_unicast_endpoint(peer) ||
         lab_route(host) != ETHERNET || lab_route(peer) != THREAD) return 0;
-    if (second && (!memcmp(peer, second, 16) || !unicast_endpoint(second) ||
+    if (second && (!memcmp(peer, second, 16) || !lab_unicast_endpoint(second) ||
                    lab_route(second) != THREAD)) return 0;
     memcpy(matter_host, host, 16);
     memcpy(matter_peers[0], peer, 16);

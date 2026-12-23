@@ -526,6 +526,17 @@ control-plane measurements. The experiment used one firmware adapter,
 one Nexus alternate and explicit re-arming. The child reassembled a
 1,280-byte IPv6 packet. Physical failover and Matter tests remain open.
 
+All 200 seeds also passed the [automatic multicast extension](docs/multicast.md#multicast-with-automatic-routing).
+After the original router returned, an explicit grant for one wired
+source delivered a command to the sleepy child. Replacing the OMR and
+restoring it before the queue drained cancelled the next command. A
+fresh registration and grant allowed delivery again. Nexus directly
+installed the simulated prefixes. Separate worker tests covered route
+qualification, OMR withdrawal, partition promotion and restart rules.
+Automatic group forwarding is currently Ethernet to Thread only.
+The S3, Waveshare S3, MP10 and P4 USB candidates passed build and
+artifact checks with this mode. The four live soak images are unchanged.
+
 On 22 December the [host Matter test](docs/application.md#delayed-matter-reports)
 commissioned a virtual light through lwIP. The ordinary service filter
 dropped a report after 60 seconds of simulated inactivity. The opt-in

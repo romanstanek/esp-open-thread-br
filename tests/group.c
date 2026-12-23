@@ -124,15 +124,12 @@ static void report(unsigned type, unsigned src)
     assert(ip6_input(p, &lan) == ERR_OK);
 }
 
-static void inject(struct netif *in, unsigned id, unsigned hop, unsigned port, bool bad, bool spoof)
+static void inject_from(struct netif *in, unsigned id, unsigned hop, unsigned port, bool bad,
+                        const uint8_t source[16])
 {
     uint8_t b[56] = {0x60, [5] = 16, 17, hop, [40] = 0xc0, 1, port >> 8, port & 255,
                      [45] = 16, [55] = id};
-    if ((in == &lan) != spoof) memcpy(b + 8, ethernet_host, 16);
-    else {
-        memcpy(b + 8, thread_prefix, 8);
-        b[23] = 3;
-    }
+    memcpy(b + 8, source, 16);
     memcpy(b + 24, group, 16);
     uint16_t sum = mcast_ipv6_checksum(b + 8, b + 24, 17, b + 40, 16);
     b[46] = sum >> 8;
@@ -152,6 +149,13 @@ static void inject(struct netif *in, unsigned id, unsigned hop, unsigned port, b
     assert(pbuf_copy_partial(p, retained, 56, 0) == 56 && !memcmp(b, retained, 56));
     assert(pbuf_free(p) == 2);
 #endif
+}
+
+static void inject(struct netif *in, unsigned id, unsigned hop, unsigned port, bool bad, bool spoof)
+{
+    uint8_t peer[16] = {[15] = 3};
+    memcpy(peer, thread_prefix, 8);
+    inject_from(in, id, hop, port, bad, (in == &lan) != spoof ? ethernet_host : peer);
 }
 
 static void initialize(void)
@@ -174,12 +178,92 @@ static void initialize(void)
     lab_mld_control(&m);
 }
 
+#if !defined(GROUP_STACK) || defined(GROUP_NEXUS)
+static struct lab_group_request auto_grant(const uint8_t host[16])
+{
+    struct lab_group_request s = {.action = GROUP_ON, .port = 5540, .automatic = true};
+    memcpy(s.address, group, 16);
+    memcpy(s.host, host, 16);
+    lab_group_control(&s);
+    return s;
+}
+
+#endif
+
 #ifndef GROUP_STACK
+static void automatic_groups(void)
+{
+    const uint8_t host[16] = {0xfd, 0x21, [15] = 42};
+    const uint8_t other[16] = {0xfd, 0x21, [15] = 43};
+    const uint8_t global[16] = {0x20, 1, 0x0d, 0xb8, [15] = 42};
+    const uint8_t anycast[16] = {0xfd, 0x21};
+    const uint8_t linklocal[16] = {0xfe, 0x80, [15] = 42};
+    unsigned session = lab_generation(), before = queued, frames = wired;
+    lab_disable();
+    lab_begin_auto();
+    lab_enable();
+    struct lab_mld_snapshot m = {.action = LAB_MLD_START};
+    lab_mld_control(&m);
+    assert(m.active);
+    view(true, true);
+    assert(!auto_grant(host).active && !command(GROUP_ON, 5540).active);
+    lab_auto_routes(session, linklocal, thread_prefix);
+    assert(!auto_grant(linklocal).active);
+    lab_auto_routes(session, host, thread_prefix);
+    assert(!command(GROUP_ON, 5540).active);
+    assert(!auto_grant(anycast).active && !auto_grant(ethernet_host).active);
+    ip6_addr_t own = {0};
+    memcpy(own.addr, host, 16);
+    netif_ip6_addr_set(&lan, 1, &own);
+    netif_ip6_addr_set_state(&lan, 1, IP6_ADDR_PREFERRED);
+    assert(!auto_grant(host).active);
+    netif_ip6_addr_set_state(&lan, 1, IP6_ADDR_INVALID);
+
+    struct lab_group_request s = auto_grant(host);
+    assert(s.active && s.joined && s.automatic && !memcmp(s.host, host, 16));
+    unsigned token = lab_group_token();
+    assert(token);
+    lab_auto_routes(session, host, thread_prefix);
+    assert(lab_group_token() == token);
+    inject_from(&lan, 20, 64, 5540, false, host);
+    inject_from(&lan, 21, 64, 5540, false, other);
+    inject_from(&lan, 22, 64, 5541, false, host);
+    report(131, 2);
+    inject(&mesh, 23, 64, 5540, false, false);
+    assert(queued == before + 1 && wired == frames);
+    view(true, false);
+    inject_from(&lan, 24, 64, 5540, false, host);
+    assert(queued == before + 1 && !command(GROUP_STATUS, 0).joined);
+    view(true, true);
+    assert(command(GROUP_STATUS, 0).joined);
+    netif_ip6_addr_set_state(&lan, 1, IP6_ADDR_PREFERRED);
+    inject_from(&lan, 26, 64, 5540, false, host);
+    assert(queued == before + 1 && !lab_group_token());
+    netif_ip6_addr_set_state(&lan, 1, IP6_ADDR_INVALID);
+    assert(auto_grant(host).joined);
+
+    lab_auto_routes(session, global, thread_prefix);
+    lab_auto_routes(session, host, thread_prefix);
+    assert(!lab_group_token() && !command(GROUP_STATUS, 0).active);
+    lab_auto_routes(session, global, thread_prefix);
+    assert(auto_grant(global).joined);
+    inject_from(&lan, 25, 64, 5540, false, global);
+    assert(queued == before + 2);
+    lab_auto_routes(session, NULL, NULL);
+    assert(!lab_group_token() && !command(GROUP_STATUS, 0).joined);
+    lab_auto_routes(session, global, thread_prefix);
+    assert(!lab_group_token() && auto_grant(global).joined);
+    primary += 2;
+    assert(!lab_group_token() && !command(GROUP_STATUS, 0).active);
+    puts("PASS  automatic multicast pins one wired source, requires MLR and fences route or primary changes");
+}
+
 int main(void)
 {
     initialize();
     assert(!command(GROUP_ON, 5540).active);
     view(true, true);
+    assert(!auto_grant(ethernet_host).active);
     assert(!command(GROUP_ON, 5353).active);
     assert(!command(GROUP_ON, 61631).active);
     report(131, 2);
@@ -224,6 +308,7 @@ int main(void)
     lab_link_down();
     assert(!lab_group_token() && !command(GROUP_STATUS, 0).joined);
     puts("PASS  group grant revoked on superseded loss marker, primary change, silence and link loss");
+    automatic_groups();
 }
 
 #else
@@ -293,6 +378,45 @@ void mlr_withdraw(otInstance *instance)
     pump();
     assert(!command(GROUP_STATUS, 0).active);
 }
+// Install simulated automatic prefixes only while the firmware adapter
+// is stopped. The independent routing-worker tests cover qualification.
+void mlr_auto_start(const uint8_t host[16])
+{
+    assert(!lab_btmf_busy());
+    lab_disable();
+    lab_begin_auto();
+    lab_auto_routes(lab_generation(), host, thread_prefix);
+    lab_enable();
+    struct lab_mld_snapshot m = {.action = LAB_MLD_START};
+    lab_mld_control(&m);
+    assert(m.active && lab_auto_ready());
+}
+
+void mlr_auto_arm(const uint8_t host[16])
+{
+    assert(!command(GROUP_ON, 5540).active);
+    assert(auto_grant(host).joined);
+}
+
+void mlr_auto_send(otInstance *instance, const uint8_t host[16], unsigned id, bool renumber)
+{
+    unsigned drops = lab_group_dropped();
+    unsigned sent = lab_group_sent();
+    uint8_t other[16];
+    memcpy(other, host, 16);
+    other[15] ^= 1;
+    inject_from(&lan, 99, 64, 5540, false, other);
+    inject_from(&lan, id, 64, 5540, false, host);
+    if (renumber) {
+        const uint8_t replacement[8] = {0xfd, 0x77};
+        lab_auto_routes(lab_generation(), host, replacement);
+        lab_auto_routes(lab_generation(), host, thread_prefix);
+        assert(!lab_group_token() && !lab_btmf_primary());
+    }
+    lab_group_drain(instance, now);
+    assert(lab_group_dropped() == drops + renumber && lab_group_sent() == sent + !renumber);
+}
+
 void mlr_restart(otInstance *instance)
 {
     assert(lab_btmf_start(instance, &lan));

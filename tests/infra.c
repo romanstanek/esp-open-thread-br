@@ -69,6 +69,47 @@ void lab_mdns_lwip_poll(otInstance *ot)
     mdns_polls++;
 }
 #endif
+#ifdef LAB_BTMF
+// The real BTMF socket has separate packet tests. Here only the worker
+// knows when the routes change. A close takes one extra poll to complete.
+static bool btmf_active, btmf_closing, invalidate_on_btmf_start;
+static unsigned btmf_starts, btmf_polls, group_drains;
+bool lab_btmf_busy(void) { return btmf_active || btmf_closing; }
+bool lab_btmf_start(otInstance *ot, struct netif *n)
+{
+    assert(locked && ot == (otInstance *)&net && n == &net);
+    if (lab_btmf_busy()) return false;
+    btmf_starts++;
+    if (invalidate_on_btmf_start) lab_invalidate_if_current(lab_generation());
+    return btmf_active = true;
+}
+void lab_btmf_revoke(void) {} // Revoking a primary token alone does not close the socket.
+void lab_btmf_stop(otInstance *ot)
+{
+    if (btmf_active) btmf_closing = true;
+    btmf_active = false;
+}
+void lab_btmf_poll(otInstance *ot, bool ready)
+{
+    assert(locked && ot == (otInstance *)&net);
+    btmf_polls++;
+    btmf_closing = false;
+    if (!ready) lab_btmf_stop(ot);
+}
+void lab_group_drain(otInstance *ot, uint64_t ms)
+{
+    assert(locked && ot == (otInstance *)&net && ms == (uint64_t)now);
+    assert(btmf_polls == group_drains + 1);
+    group_drains++;
+}
+static bool start_btmf(otInstance *ot)
+{
+    assert(esp_openthread_lock_acquire(portMAX_DELAY));
+    bool ok = infra_btmf_on(ot);
+    esp_openthread_lock_release();
+    return ok;
+}
+#endif
 #ifdef LAB_BBR
 static bool defer_observation;
 static unsigned wakeups;
@@ -493,10 +534,25 @@ static void manual_tests(void)
 #ifdef LAB_SRP_MDNS
     assert(!start_discovery(instance));
     assert(infra_publish(instance) == OT_ERROR_NONE);
+#ifdef LAB_BTMF
+    assert(!start_btmf(instance)); // no Ethernet address yet
+    step(3600);
+    assert(!lab_srp_owned(instance) && start_btmf(instance));
+    unsigned drains = group_drains;
+    assert(step(3700) <= 100 && btmf_active && group_drains == drains + 1);
+    fail_manual_add = true;
+    step(3800);
+    assert(!btmf_active && !start_btmf(instance));
+    fail_manual_add = false;
+#endif
     assert(!start_discovery(instance)); // SRP is opt-in
     assert(infra_srp_on(instance) && !start_discovery(instance)); // gateway pending
     unsigned polls = mdns_polls;
     assert(step(4000) == 100 && mdns_polls == polls + 1);
+#ifdef LAB_BTMF
+    assert(!lab_btmf_busy() && btmf_starts == 1);
+    puts("PASS  manual BTMF requires a ready gateway and does not restart on address recovery");
+#endif
     fail_init = true;
     assert(!start_discovery(instance) && !mdns_active && !discovery_index);
     fail_init = false;
@@ -608,6 +664,44 @@ static void auto_discovery_tests(otInstance *instance)
 }
 #endif
 
+#ifdef LAB_BTMF
+static void auto_btmf_tests(otInstance *instance)
+{
+    assert(!lab_srp_owned(instance) && !mdns_active && lab_auto_ready());
+    assert(start_btmf(instance));
+    unsigned starts = btmf_starts, drains = group_drains;
+    assert(step(3009) <= 100 && btmf_active && group_drains == drains + 1);
+    assert(!lab_srp_owned(instance) && !mdns_active);
+
+    // A live OMR replacement keeps the manager, generation and link intact.
+    unsigned epoch = lab_discovery_epoch(), generation = lab_generation(), link = lab_link_epoch();
+    replace_omr = true;
+    assert(step(3009) <= 100 && !btmf_active && btmf_closing);
+    assert(lab_discovery_epoch() != epoch && generation == lab_generation() && link == lab_link_epoch());
+    assert(lab_auto_ready() && state == OT_BORDER_ROUTING_STATE_RUNNING);
+    replace_omr = false;
+    step(3009);
+    assert(!lab_btmf_busy() && btmf_starts == starts && lab_auto_ready());
+
+    assert(start_btmf(instance));
+    no_omr = true;
+    step(3009);
+    assert(!btmf_active && !lab_auto_ready() && !start_btmf(instance));
+    no_omr = false;
+    step(3009);
+    assert(!lab_btmf_busy() && btmf_starts == starts + 1 && lab_auto_ready());
+
+    // Invalidate after the initial readiness check but before start returns.
+    invalidate_on_btmf_start = true;
+    assert(!start_btmf(instance) && !btmf_active && btmf_closing);
+    invalidate_on_btmf_start = false;
+    step(3009);
+    assert(!lab_btmf_busy() && btmf_starts == starts + 2 && lab_auto_ready());
+    assert(group_drains == btmf_polls);
+    puts("PASS  automatic BTMF polls without SRP and closes on OMR replacement or withdrawal");
+}
+#endif
+
 static void auto_tests(void)
 {
     role = OT_DEVICE_ROLE_ROUTER;
@@ -636,6 +730,9 @@ static void auto_tests(void)
 #ifdef LAB_SRP_MDNS
     otInstance *instance = esp_openthread_get_instance();
     assert(!infra_srp_on(instance) && !start_discovery(instance));
+#ifdef LAB_BTMF
+    assert(!start_btmf(instance)); // partition still qualifying
+#endif
 #endif
     assert(weight == 65);
     assert(state == OT_BORDER_ROUTING_STATE_DISABLED);
@@ -654,6 +751,9 @@ static void auto_tests(void)
 #ifdef LAB_SRP_MDNS
     assert(state == OT_BORDER_ROUTING_STATE_RUNNING);
     assert(!infra_srp_on(instance) && !start_discovery(instance));
+#ifdef LAB_BTMF
+    assert(!start_btmf(instance)); // running manager alone is insufficient
+#endif
 #endif
     fail_address = false;
     assert(step(3000) == 500);
@@ -669,6 +769,9 @@ static void auto_tests(void)
     assert(weight == 66);
 #ifdef LAB_SRP_MDNS
     auto_discovery_tests(instance);
+#endif
+#ifdef LAB_BTMF
+    auto_btmf_tests(instance);
 #endif
     // A lost withdrawal must close the old forwarding policy immediately.
     unsigned old_session = lab_generation();
@@ -727,6 +830,10 @@ static void auto_tests(void)
     item = (struct pending_nd){lab_generation(), calloc(1, sizeof(struct nd_message))};
     worker_step(item, &poll);
     assert(atomic_load(&received) == 1);
+#ifdef LAB_BTMF
+    assert(start_btmf(instance));
+    unsigned starts_before_election = btmf_starts;
+#endif
     role = OT_DEVICE_ROLE_LEADER;
     id++;
     child = true;
@@ -737,6 +844,9 @@ static void auto_tests(void)
     assert(neighbor_ready(NULL, false, 4570));
     assert(step(3100) == 100);
     assert(!retries && token != handled && partition.election_until_ms);
+#ifdef LAB_BTMF
+    assert(!btmf_active && !start_btmf(instance));
+#endif
     no_omr = true;
     step(3150);
     assert(lab_route(thread_prefix) == OTHER && token != handled);
@@ -750,6 +860,10 @@ static void auto_tests(void)
     assert(token == handled && delivered == 1 && retries == 0);
     foreign = false;
     assert(step(3300) == 500);
+#ifdef LAB_BTMF
+    assert(!lab_btmf_busy() && btmf_starts == starts_before_election);
+    puts("PASS  BTMF remains off after partition promotion and route recovery");
+#endif
     step(4049);
     assert(retries == 1);
     assert(step(4050) == 500);

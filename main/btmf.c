@@ -20,7 +20,10 @@ enum { PORT = 61631, MAX_DATA = 1232, DEPTH = 4, START_POLLS = 50 };
 
 // Immutable from posting setup through completion of teardown.
 static struct {
-    unsigned generation, epoch, index;
+    // A primary-token reader can span teardown and the next start, even
+    // after the TCP/IP worker has finished with the rest of this binding.
+    atomic_uint generation, epoch, discovery;
+    unsigned index;
     struct netif *lan;
     uint8_t group[16];
 } binding;
@@ -28,12 +31,19 @@ static atomic_uint wanted, prepared, failed, receiving;
 static atomic_bool pending;
 static atomic_uint primary;
 
+static bool current(unsigned session)
+{
+    return session && session == atomic_load(&wanted) && session != atomic_load(&failed) &&
+           lab_enabled() && atomic_load(&binding.generation) == lab_generation() &&
+           atomic_load(&binding.epoch) == lab_link_epoch() &&
+           atomic_load(&binding.discovery) == lab_discovery_epoch();
+}
+
 unsigned lab_btmf_primary(void)
 {
     unsigned epoch = atomic_load(&primary);
     unsigned session = atomic_load(&receiving);
-    return (epoch & 1) && session && session == atomic_load(&wanted) &&
-           session == atomic_load(&prepared) && session != atomic_load(&failed) &&
+    return (epoch & 1) && current(session) && session == atomic_load(&prepared) &&
            epoch == atomic_load(&primary) ? epoch : 0;
 }
 
@@ -68,10 +78,10 @@ struct datagram {
 static struct datagram *ring[DEPTH];
 static atomic_uint head, tail;
 
-static bool current(unsigned session)
+bool lab_btmf_busy(void)
 {
-    return session && session == atomic_load(&wanted) && session != atomic_load(&failed) &&
-           lab_enabled() && binding.generation == lab_generation() && binding.epoch == lab_link_epoch();
+    return owned || owner || atomic_load(&wanted) || atomic_load(&pending) ||
+           atomic_load(&prepared) || atomic_load(&queued) || atomic_load(&head) != atomic_load(&tail);
 }
 
 static bool registered(void)
@@ -322,6 +332,9 @@ static bool attached(otInstance *ot)
 
 bool lab_btmf_start(otInstance *ot, struct netif *lan)
 {
+    unsigned discovery = lab_discovery_epoch();
+    unsigned generation = lab_generation();
+    unsigned epoch = lab_link_epoch();
     if (!ot || !lan || !lab_enabled() || !attached(ot) || owner || owned ||
         atomic_load(&wanted) || atomic_load(&pending) || atomic_load(&prepared) ||
         otBackboneRouterGetState(ot) != OT_BACKBONE_ROUTER_STATE_DISABLED) return false;
@@ -329,8 +342,9 @@ bool lab_btmf_start(otInstance *ot, struct netif *lan)
     if (!prefix) return false;
     binding.lan = lan;
     binding.index = netif_get_index(lan);
-    binding.generation = lab_generation();
-    binding.epoch = lab_link_epoch();
+    atomic_store(&binding.generation, generation);
+    atomic_store(&binding.epoch, epoch);
+    atomic_store(&binding.discovery, discovery);
     binding.group[0] = 0xff;
     binding.group[1] = 0x32;
     binding.group[3] = 64;
@@ -339,7 +353,7 @@ bool lab_btmf_start(otInstance *ot, struct netif *lan)
     if (!++serial) ++serial;
     waits = stalled = 0;
     atomic_store(&wanted, serial);
-    if (schedule()) return true;
+    if (current(serial) && schedule()) return true;
     atomic_store(&wanted, 0);
     return false;
 }

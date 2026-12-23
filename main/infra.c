@@ -242,6 +242,9 @@ static void prefer_gateway(otInstance *ot, bool qualified)
 static void stop_manager(otInstance *ot)
 {
     prefer_gateway(ot, false);
+#ifdef LAB_BTMF
+    lab_btmf_stop(ot);
+#endif
 #ifdef LAB_SRP_MDNS
     lab_srp_stop(ot);
 #endif
@@ -488,9 +491,21 @@ static bool manual_ready(otInstance *ot, unsigned session)
 }
 
 #ifdef LAB_BTMF
+// The backbone socket and SRP server can be started independently.
+static unsigned btmf_epoch; // OT lock
+
 bool infra_btmf_on(otInstance *ot)
 {
-    return manual_ready(ot, lab_generation()) && lab_btmf_start(ot, lan);
+    if (!infra_configured())
+        return manual_ready(ot, lab_generation()) && lab_btmf_start(ot, lan);
+    unsigned epoch = lab_discovery_epoch();
+    if (!auto_discovery_ready(ot, epoch) || !lab_btmf_start(ot, lan)) return false;
+    if (!auto_discovery_ready(ot, epoch)) {
+        lab_btmf_stop(ot);
+        return false;
+    }
+    btmf_epoch = epoch;
+    return true;
 }
 #endif
 
@@ -642,6 +657,11 @@ void infra_thread_changed(otChangedFlags flags, void *context)
     otDeviceRole role = otThreadGetDeviceRole(ot);
     enum lab_action action = lab_transition(flags, role, armed);
     if (armed && (flags & OT_CHANGED_THREAD_PARTITION_ID)) {
+#ifdef LAB_BTMF
+        // A promotion can retain the installed routes during election.
+        // Do not carry a backbone service across the partition boundary.
+        lab_btmf_stop(ot);
+#endif
 #ifdef LAB_SRP_MDNS
         lab_srp_stop(ot);
 #endif
@@ -688,6 +708,9 @@ void infra_thread_changed(otChangedFlags flags, void *context)
     case LAB_PAUSE:
         break;
     }
+#ifdef LAB_BTMF
+    lab_btmf_stop(ot);
+#endif
 #ifdef LAB_SRP_MDNS
     lab_srp_stop(ot);
 #endif
@@ -729,7 +752,12 @@ static void poll_auto_discovery(otInstance *ot, unsigned *poll_ms)
 {
     if (lab_srp_owned(ot) && !auto_discovery_ready(ot, srp_epoch)) lab_srp_stop(ot);
     lab_mdns_lwip_poll(ot);
-    if (lab_srp_mdns_active(ot)) *poll_ms = 100;
+    if (lab_srp_mdns_active(ot) && *poll_ms > 100) *poll_ms = 100;
+#ifdef LAB_BTMF
+    lab_btmf_poll(ot, lab_btmf_busy() && auto_discovery_ready(ot, btmf_epoch));
+    lab_group_drain(ot, esp_timer_get_time() / 1000);
+    if (lab_btmf_busy() && *poll_ms > 100) *poll_ms = 100;
+#endif
 }
 #endif
 

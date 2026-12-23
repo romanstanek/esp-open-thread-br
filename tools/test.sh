@@ -122,6 +122,16 @@ cc -std=gnu11 "${sanitize[@]}" -Wall -Wextra -Werror -Wno-unused-parameter -I te
     main/bbr_observer.c main/listener_snapshot.c main/thread_listeners.c main/listeners.c -o build-host/test-bbr-worker
 build-host/test-bbr-worker > build-host/bbr-worker.log
 grep -F 'PASS  BBR worker' build-host/bbr-worker.log
+cc -std=gnu11 "${sanitize[@]}" -Wall -Wextra -Werror -Wno-unused-parameter -I tests/platform -I "$ot/include" \
+    -DLAB_SRP=1 -DLAB_SRP_MDNS=1 -DOPENTHREAD_CONFIG_DNSSD_SERVER_ENABLE=1 \
+    -DOPENTHREAD_CONFIG_SRP_SERVER_ENABLE=1 -DOPENTHREAD_CONFIG_BORDER_ROUTING_ENABLE=1 \
+    -DLAB_MLD=1 -DLAB_BBR=1 -DLAB_BTMF=1 "${includes[@]}" \
+    main/policy.c main/storage.c main/srp.c tests/srp.c tests/infra.c \
+    main/bbr_observer.c main/listener_snapshot.c main/thread_listeners.c main/listeners.c -o build-host/test-btmf-worker
+build-host/test-btmf-worker > build-host/btmf-worker.log
+grep -F 'PASS  manual BTMF' build-host/btmf-worker.log
+grep -F 'PASS  automatic BTMF' build-host/btmf-worker.log
+grep -F 'PASS  BTMF remains off' build-host/btmf-worker.log
 tools/test-routing.sh
 tools/test-return-path.sh
 python3 tests/srp_trace.py

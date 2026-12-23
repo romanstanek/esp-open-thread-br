@@ -247,8 +247,8 @@ IP101 Ethernet. Each separate factory image includes the passive
 monitor. The build checks
 the pinned OpenThread UDP source digest, then generates a local copy that
 dispatches only backbone sockets to [the Ethernet adapter](../main/btmf.c).
-It leaves the SDK tree intact. The default, automatic and passive profiles
-do not enable this experiment.
+It leaves the SDK tree intact. Only the `--btmf` build includes this
+transport. Both manual and automatic routing require explicit activation.
 
 Use an isolated Ethernet segment and test dataset with no other active
 Backbone Router. Enabling this role changes Thread network data. Do not
@@ -281,8 +281,10 @@ datagrams. These cumulative counters cannot establish wire delivery or
 CoAP processing. The pinned Backbone TMF resource handler has no inbound
 BMLR case. Application forwarding requires a separate group grant.
 
-Loss of the manual session, prefix, link epoch or local membership cancels
-the request. An outstanding TCP/IP check or missing subscription times
+Loss of the routing session, mesh-local prefix, link epoch or local
+membership cancels the request. In automatic mode, a change to the
+installed Ethernet or OMR prefix also cancels it, even if the previous
+prefix returns before the next poll. An outstanding TCP/IP check or missing subscription times
 out after 50 worker polls. This bound depends on the worker running.
 Cleanup retries after queue pressure. Host tests in `tests/btmf.sh` exercise
 real lwIP with simulated role callbacks. `tests/eth_membership.sh` shows
@@ -343,6 +345,56 @@ separate synthetic Thread ingress against the Ethernet frame and drops
 queued traffic on shutdown. `bash tools/test-mpl.sh` checks that a
 1,280-byte packet reaches the pre-radio queue in a 1,328-byte tunnel.
 
+## Multicast with automatic routing
+
+Use the isolated Backbone TMF profile above. For a handoff trial, keep
+only the two test routers on the backbone and use a dedicated dataset.
+Do not change the running four-board endurance workload. On each test
+router run `lab auto` and wait for a stable partition, a neighbor and
+`routes ready`. Confirm both use the same Ethernet and OMR prefixes.
+The automatic routing manager remains enabled throughout this trial.
+SRP and mDNS are independent and can remain off.
+
+Start observation with `lab mld on`, then run `lab btmf on`. Check the
+four socket flags above. Confirm one primary with `ot bbr state` and
+wait for `thread_mlr live=1` on that router. Have an always-on peer
+and a sleepy child register a test group. On the primary only, run the
+following commands, substituting the actual group, UDP destination port
+and controller address for the examples.
+
+```text
+lab group ff35:40:fd12:3456:789a:bcde::1234 5540 fd31:42::20
+lab group status
+```
+
+The last argument selects one non-router, global or unique-local
+unicast address on the installed Ethernet /64. Automatic grants allow
+Ethernet-to-Thread group traffic only. Source matching cannot authenticate
+a sender. No reverse multicast permission follows from an Ethernet
+listener report. Unicast Matter traffic requires its [own grant](application.md#automatic-matter-pair).
+
+1. Require `active=1 joined=1` and matching peer registration. Check
+   one delivery per subscriber and none on an unsubscribed control.
+   Repeat from a different wired source, on another port and with a
+   link-local group. Verify none of these controls cross the router.
+2. Run `lab btmf off` on the primary. Record the last delivery, new
+   primary election, listener registration and first delivery on the
+   replacement separately. The replacement must have no active grant
+   until the operator issues the group command there. Record that delay
+   separately from election time. Repeat with reversed roles.
+3. Change the advertised OMR on the isolated bench. Confirm the old
+   grant and socket close, including when the original prefix returns.
+   Wait for route readiness, explicitly restart the role and recheck
+   listener registration before granting again. Finish with
+   `lab group off`, `lab btmf off` and `lab mld off` on both routers.
+
+The worker checks routing readiness before and after socket setup and
+polls at most 100 ms apart while the transport is busy, subject to task
+scheduling. A partition change stops the service even during the
+temporary unicast election hold. Returning to readiness never creates
+a new grant. Separate host tests exercise the routing worker with fake
+socket callbacks and the real lwIP adapter with a simulated scheduler.
+
 ## Peer registration and handoff in Nexus
 
 Run `tools/test-return-path.sh` with the pinned SDK. Its second executable
@@ -373,9 +425,16 @@ The first router is the only parent available to the sleepy child.
    The test first restores the same primary, then adds another router,
    withdraws the original again and waits for the proxy to register
    with the alternate. A simulated wired host sends through the alternate.
-   The original returns as secondary. After the alternate withdraws,
-   the original regains primary state and the proxy registers again.
-   The test explicitly re-arms the firmware grant before verifying delivery.
+   With the original adapter stopped, the test installs synthetic
+   automatic prefixes and changes the wired sender. The original returns
+   as secondary. After the alternate withdraws, the original regains
+   primary state and the proxy registers again. Only the selected sender
+   reaches the sleepy child after explicit re-arming.
+6. The test queues another command, replaces the OMR and restores it
+   before draining the queue. The old command is dropped. The child
+   receives a fresh command after restarting the adapter, registering
+   again and explicitly granting access. Nexus injects these prefixes
+   directly into policy. It does not run the firmware routing worker.
 
 Read `build-ot-return/seed-runs/<seed>.log` for each run. Registration
 times are sampled every 100 ms of simulated time from role withdrawal.
