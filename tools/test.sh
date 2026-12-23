@@ -164,6 +164,8 @@ election_event at_ms=24001 event=promotion
 election_event at_ms=24001 event=neighbor_seen
 election_event at_ms=34003 event=promotion
 election_event at_ms=34005 event=neighbor_seen
+election_event at_ms=100000 event=promotion
+election_event at_ms=104100 event=neighbor_seen
 EVENTS
 )
 # One warning per outage, even if the worker polls repeatedly.

@@ -983,6 +983,8 @@ For an established router promoted directly to leader, verify that:
   queries only after a neighbor returns. Allow at most two attempts,
   spaced by at least 750 ms. Verify the entire pending set belongs to
   the current OMR. Preserve cached and snooped mappings.
+  Return a neighbor 4.1 seconds after promotion and verify the worker
+  wakes for the second attempt before the five-second deadline.
 - Check that at most four Ethernet echo requests wait for a neighbor.
   Confirm that the next packet is dropped when full. Changed forwarding
   sessions, loss of eligibility and expiry must discard queued traffic.

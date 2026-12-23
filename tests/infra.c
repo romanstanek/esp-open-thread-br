@@ -30,6 +30,7 @@ static uint32_t manager_index;
 static bool locked, enabled, neighbor, mesh_added, route_added, fail_route, stale;
 static unsigned token, handled, delivered, retries, registrations, downs;
 static int64_t now;
+static unsigned apply_delay_ms;
 static uint32_t id = 1;
 static otDeviceRole role = OT_DEVICE_ROLE_LEADER;
 static otOperationalDatasetTlvs dataset = {.mLength = 1, .mTlvs = {1}};
@@ -230,6 +231,10 @@ static err_t tcpip_callback_wait(void (*fn)(void *), void *arg)
         assert(infra_publish(NULL) == OT_ERROR_NONE);
     }
     if (invalidate_on_apply && fn == apply) lab_invalidate();
+    if (fn == apply) {
+        now += apply_delay_ms;
+        apply_delay_ms = 0;
+    }
     fn(arg);
     if (fn == apply && after_apply != IDENTITY_OK) {
         inject_identity_fault(after_apply);
@@ -1649,9 +1654,15 @@ static void auto_tests(void)
     assert(!lab_btmf_busy() && btmf_starts == starts_before_election);
     puts("PASS  BTMF remains off after partition promotion and route recovery");
 #endif
-    step(4049);
+    // An early wake followed by a slow apply crosses the retry time.
+    // Resample once, then back off if a foreign query blocks the batch.
+    apply_delay_ms = 2;
+    assert(step(4049) == 0 && now == 4051);
     assert(retries == 1);
-    assert(step(4050) == 500);
+    foreign = true;
+    assert(step(now) == 100 && retries == 1);
+    foreign = false;
+    assert(step(now + 100) == 500);
     step(5000);
     assert(retries == 2);
     unsigned before = downs;
@@ -2215,6 +2226,38 @@ static void election_dad_tests(void)
     infra_stop();
     puts("PASS  election hold survives tentative Ethernet renumbering and ends on duplicate");
     puts("PASS  election DAD releases only before the original deadline");
+}
+
+static void late_neighbor_retry_test(void)
+{
+    role = OT_DEVICE_ROLE_ROUTER;
+    neighbor = true;
+    assert(infra_start(start) == OT_ERROR_NONE);
+    step(97000);
+    step(100000);
+    assert(partition.qualified_router && !rx->count);
+    unsigned before = retries;
+    role = OT_DEVICE_ROLE_LEADER;
+    neighbor = false;
+    id++;
+    infra_thread_changed(OT_CHANGED_THREAD_ROLE | OT_CHANGED_THREAD_PARTITION_ID, NULL);
+    assert(partition.retry_until_ms == 105000);
+    for (int64_t t = 100000; t < 104100; t += 100) assert(step(t) == 100);
+    assert(retries == before && token != handled);
+    neighbor = true;
+    unsigned wait = step(104100);
+    assert(retries == before + 1 && wait == 500 && token == handled);
+    // No queued input to wake the worker. Account for the time spent
+    // applying routes before waiting for the second attempt.
+    apply_delay_ms = 40;
+    wait = step(now + wait);
+    assert(retries == before + 1 && wait == 210);
+    assert(step(now + wait) == 500 && now == 104850 && retries == before + 2);
+    assert(partition.retry_until_ms == 105000 && lab_auto_ready());
+    step(105000);
+    assert(retries == before + 2);
+    infra_stop();
+    puts("PASS  late neighbor recovery fits both OMR retries inside the original election window");
 }
 
 // Advance the worker's deterministic clock over seven days, straddling
@@ -3032,6 +3075,7 @@ int main(void)
     router_link_tests();
     missed_thread_tests();
     election_dad_tests();
+    late_neighbor_retry_test();
     missed_link_and_thread_tests();
     recovery_cycles();
     withdrawal_tests();

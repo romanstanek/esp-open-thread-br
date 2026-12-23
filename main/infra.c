@@ -1335,6 +1335,15 @@ static void worker_step(struct pending_nd item, unsigned *poll_ms)
 #ifdef LAB_SRP_MDNS
         poll_auto_discovery(ot, poll_ms, &routes);
 #endif
+        // Two idle polls can overshoot the 750 ms retry spacing and
+        // miss a late neighbor's last opportunity before the deadline.
+        // If apply crossed the due time, resample immediately. A retry
+        // already due at the start of this pass keeps its normal backoff.
+        if (partition.restarts == 1 && now_ms < partition.next_query_ms &&
+            partition.next_query_ms < partition.retry_until_ms) {
+            int64_t remaining = partition.next_query_ms - esp_timer_get_time() / 1000;
+            if (remaining < *poll_ms) *poll_ms = remaining > 0 ? (unsigned)remaining : 0;
+        }
     }
     if (acquired) esp_openthread_lock_release();
     if (ended) {
