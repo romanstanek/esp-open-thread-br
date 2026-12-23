@@ -28,6 +28,24 @@ accepting a new up snapshot. The host test delays an advertisement,
 queues four inbound ND messages and restores carrier while the down
 notification is failing. No old message may cross the outage. It also
 repeats the failure with an explicit disconnect and no queued traffic.
+
+A frame can already be waiting in the lwIP mailbox when the Ethernet
+event advances the routing generation. Tagging it only when it reaches
+the ND input hook can give it the replacement generation. The hook now
+requires carrier, an administratively up interface, successful inspection
+of the current link epoch and no pending down notification. A failed
+inspection cannot reopen input. After the down transition and inspection,
+fresh advertisements can arrive before the worker has learned a route.
+
+The worker also compares the original unicast destination with its new
+address snapshot before handing a queued message to OpenThread. Tests
+replace the address, invalidate it or return it to tentative state without
+changing the link or routing session. Each case suppresses delivery.
+A valid local destination still works, and an all-nodes advertisement
+survives address replacement. These are simulated queue and link events.
+A physical trial needs an independent Ethernet capture to establish when
+each frame arrived relative to loss of carrier.
+
 The offline tests also hide the disconnect event and fail an inspection.
 Automatic routing discards advertisements queued before the failed check.
 Manual routing revokes reverse and service permissions on a failed check

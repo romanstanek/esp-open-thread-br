@@ -2627,6 +2627,34 @@ four restorations, 24 guarded cuts, 24 paired cuts and returns and
 separate `5c76c9d` run had 2,040 wired and 1,020 mesh replies with no
 loss or health flags. MP10 handled all observed wired transit.
 
+### Neighbor discovery across brief outages on December 23
+
+Host tests reproduced three failures before `d2d275e`. Delayed Ethernet
+input could enter the new session before inspection after a disconnect.
+A queued unicast ND message could reach OpenThread after its destination
+had been replaced. A Backbone TMF message could reach UDP after the link
+or discovery epoch changed during copying. The [worker checks](FAILOVER-PLAN.md#1-close-forwarding-on-every-reported-ethernet-disconnect)
+passed five sanitizer profiles after the fixes. The pinned lwIP
+[Backbone TMF tests](docs/multicast.md#isolated-backbone-tmf-transport)
+confirmed cancellation, packet release and successful transmission
+after reopening.
+
+| Incremental Backbone TMF build | Application bytes | ELF SHA-256 |
+| --- | ---: | --- |
+| s3 | 1,117,264 | `0416fb1f03a696e1e1584bdc26c4efe6261c6bd40435813bbba52ef6bc5d208d` |
+| waveshare | 1,117,280 | `fde498d3c07843acc28ebe6b16ec6e766535f3958891bba524913b5322584842` |
+| mp10 | 1,122,560 | `de3e591eae4b6ca22390a399e5d7f0ab948fd0dce1ffc12354544e8fc6a74c54` |
+| p4 | 1,315,760 | `8b05227251c282c98de078a464babe97453f2103aacf1da83304fa4a4206cfab` |
+| c3 | 1,221,088 | `820b827d48672ed6dac0bb592a797ee7c458eb41a8a85edb14fd6b3d41bf2771` |
+
+All five images passed discovery recovery and interposition verification.
+The four bench identities passed offline replay with 48 simulated handoffs,
+four restorations, 24 guarded cuts, 24 paired cuts and returns and 48
+discovery queries. C3 had build checks only. The physical `5c76c9d` soak
+remained uninterrupted at 4 h 20 min with 2,080 wired and 1,040 mesh
+replies, no losses and no health flags. MP10 carried both wired directions.
+Timing on the new firmware still needs a physical trial.
+
 ### Correlating recovery evidence on December 23
 
 The [Matter controller replay](docs/matter-controller.md#record-both-gateway-grants-during-commissioning)

@@ -310,7 +310,15 @@ membership cancels the request. In automatic mode, a change to the
 installed Ethernet or OMR prefix also cancels it, even if the previous
 prefix returns before the next poll. An outstanding TCP/IP check or missing subscription times
 out after 50 worker polls. This bound depends on the worker running.
-Cleanup retries after queue pressure. Host tests in `tests/btmf.sh` exercise
+Cleanup retries after queue pressure. The adapter checks the interface,
+membership, session and subscription again after copying the payload,
+immediately before calling lwIP UDP. In the host test, advancing either
+the link epoch or discovery epoch inside the copy suppressed the send
+and released the packet buffer. A control copy and a fresh send after
+reopening both reached the simulated output. The check cannot recall
+a packet already handed to UDP.
+
+Host tests in `tests/btmf.sh` exercise
 real lwIP with simulated role callbacks. `tests/eth_membership.sh` shows
 that lwIP membership can survive a rejected Ethernet filter update.
 Physical multicast reception needs independent verification.
