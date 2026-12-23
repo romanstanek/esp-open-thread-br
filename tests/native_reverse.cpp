@@ -146,13 +146,60 @@ static void Browse(const char *instance = nullptr, const char *host = nullptr, u
     if (!publisher) CheckBrowse(instance, host, port, address, txt, kTtl);
 }
 
-enum class Pending { Update, Goodbye, Stop, Expire, Unchanged };
+enum class Pending { Update, TxtOnly, Goodbye, Stop, Expire, Unchanged };
 
 static void CheckPartial(const NativeBrowseResult &result)
 {
     VerifyOrQuit(result.callbacks == 1 && result.error == kErrorNone &&
                  !strcmp(result.label, "office") && result.info.mPort == 631 &&
                  result.info.mTtl && !result.info.mHostAddressTtl);
+}
+
+static void UpdatePendingTxt(const char *address, const NativeBrowseResult (&pending)[4])
+{
+    // Subscribe after the browse has cached the initial TXT. Deliver
+    // only a TXT replacement while all four requests wait for AAAA.
+    static unsigned version;
+    version = 0;
+    otMdnsTxtResolver resolver{};
+    if (publisher) Publish("office", "desk", 631, nullptr, "id=4", kTtl);
+    else {
+        resolver.mServiceInstance = "office";
+        resolver.mServiceType = "_printer._tcp";
+        resolver.mInfraIfIndex = kLan;
+        resolver.mCallback = [](otInstance *ot, const otMdnsTxtResult *result) {
+            VerifyOrQuit(ot == sInstance && result->mInfraIfIndex == kLan && result->mTtl);
+            VerifyOrQuit(!strcmp(result->mServiceInstance, "office") &&
+                         !strcmp(result->mServiceType, "_printer._tcp"));
+            VerifyOrQuit(result->mTxtDataLength == 5 && !memcmp(result->mTxtData, "\004id=", 4));
+            unsigned next = result->mTxtData[4] - '0';
+            VerifyOrQuit((!version && next == 1) || (version == 1 && next == 4));
+            version = next;
+        };
+        SuccessOrQuit(otMdnsStartTxtResolver(sInstance, &resolver));
+        VerifyOrQuit(version == 1);
+    }
+    // The two stacks run in different processes. Let the router signal
+    // the first tick with the new value before the publisher adds AAAA.
+    bool observed = false;
+    for (unsigned tick = 0; tick < 10 && !observed; ++tick) {
+        Tick(100);
+        if (!publisher) {
+            VerifyOrQuit(otDnssdGetNextQuery(sInstance, nullptr));
+            for (const auto &result : pending) VerifyOrQuit(!result.callbacks);
+            observed = version == 4;
+        }
+        Transfer(&observed, sizeof(observed), !publisher);
+    }
+    VerifyOrQuit(observed);
+    if (!publisher) {
+        SuccessOrQuit(otMdnsStopTxtResolver(sInstance, &resolver));
+    } else {
+        CheckPublished();
+        SuccessOrQuit(otIp6AddressFromString(address, &printer.address));
+        printer.host.mAddressesLength = 1;
+        SuccessOrQuit(otMdnsRegisterHost(sInstance, &printer.host, printer.hostId, PrinterRegistered));
+    }
 }
 
 static void PendingBrowse(Pending action, const char *address)
@@ -176,7 +223,9 @@ static void PendingBrowse(Pending action, const char *address)
         VerifyOrQuit(receivedAnswers > before && otDnssdGetNextQuery(sInstance, nullptr));
         for (auto &result : pending) VerifyOrQuit(!result.callbacks);
     }
-    if (action == Pending::Update) {
+    if (action == Pending::TxtOnly) {
+        UpdatePendingTxt(address, pending);
+    } else if (action == Pending::Update) {
         if (publisher) Publish("office", "desk", 9631, address, "id=3", kTtl);
     } else if (action == Pending::Goodbye) {
         if (publisher) Withdraw();
@@ -191,17 +240,20 @@ static void PendingBrowse(Pending action, const char *address)
         for (const auto &result : pending) {
 #ifdef OPENBR_SPLIT
             if (action == Pending::Update) CheckBrowse("office", "desk", 9631, address, "id=3", 10, result);
+            else if (action == Pending::TxtOnly) CheckBrowse("office", "desk", 631, address, "id=4", 10, result);
             else if (action == Pending::Unchanged) CheckPartial(result);
             else CheckBrowse(nullptr, nullptr, 0, nullptr, nullptr, 0, result);
 #else
             // Stock combines old SRV and TXT with the new address, or
             // returns withdrawn records on cancellation or timeout.
-            if (action == Pending::Update) CheckBrowse("office", "desk", 631, address, "id=1", 10, result);
+            if (action == Pending::Update || action == Pending::TxtOnly)
+                CheckBrowse("office", "desk", 631, address, "id=1", 10, result);
             else CheckPartial(result);
 #endif
         }
     }
     if (action == Pending::Update) Browse("office", "desk", 9631, address, "id=3");
+    else if (action == Pending::TxtOnly) Browse("office", "desk", 631, address, "id=4");
     else if (action != Pending::Unchanged) Browse();
     isolated = false;
     if (publisher && action != Pending::Goodbye) Withdraw();
@@ -451,7 +503,8 @@ int main(void)
     if (publisher) Withdraw();
     Tick(5000);
     Browse();
-    for (Pending action : {Pending::Update, Pending::Unchanged, Pending::Goodbye, Pending::Expire, Pending::Stop})
+    for (Pending action : {Pending::Update, Pending::TxtOnly, Pending::Unchanged,
+                           Pending::Goodbye, Pending::Expire, Pending::Stop})
         PendingBrowse(action, second);
     PendingMatter(false, second);
     PendingMatter(true, second);
@@ -466,9 +519,11 @@ int main(void)
     VerifyOrQuit(waitpid(child, &status, 0) == child && WIFEXITED(status) && !WEXITSTATUS(status));
     puts("PASS  cold direct controller lookup verifies port 5550, empty TXT, fabric subtype and withdrawal");
 #ifdef OPENBR_SPLIT
+    puts("PASS  four pending browses returned updated TXT at unchanged port 631 after delayed AAAA");
     puts("PASS  pending LAN browse rechecks updates, goodbye, expiry and shutdown");
     puts("PASS  cold direct Matter resolution rechecks updates and withdrawal before returning an address");
 #else
+    puts("PASS  four stock pending browses returned stale TXT at unchanged port 631 after delayed AAAA");
     puts("PASS  stock pending LAN browse reproduces mixed and withdrawn answers");
     puts("PASS  stock cold direct Matter resolution reproduces mixed and withdrawn answers");
 #endif

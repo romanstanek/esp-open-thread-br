@@ -30,10 +30,12 @@ python3 tests/native_mdns.py --follow-renumber "$build/follow-renumber.log"
 marker='PASS  native Thread browse resolves Ethernet rename, withdrawal, silent expiry and restart'
 "$build/openbr-native-reverse" >"$build/reverse.log"
 grep -Fx "$marker" "$build/reverse.log"
+grep -Fx 'PASS  four stock pending browses returned stale TXT at unchanged port 631 after delayed AAAA' "$build/reverse.log"
 grep -Fx 'PASS  stock pending LAN browse reproduces mixed and withdrawn answers' "$build/reverse.log"
 grep -Fx 'PASS  stock cold direct Matter resolution reproduces mixed and withdrawn answers' "$build/reverse.log"
 "$build/openbr-native-reverse-split" >"$build/reverse-split.log"
 grep -Fxq "$marker" "$build/reverse-split.log"
+grep -Fx 'PASS  four pending browses returned updated TXT at unchanged port 631 after delayed AAAA' "$build/reverse-split.log"
 grep -Fx 'PASS  pending LAN browse rechecks updates, goodbye, expiry and shutdown' "$build/reverse-split.log"
 grep -Fx 'PASS  cold direct Matter resolution rechecks updates and withdrawal before returning an address' "$build/reverse-split.log"
 controller='PASS  cold direct controller lookup verifies port 5550, empty TXT, fabric subtype and withdrawal'
