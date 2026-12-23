@@ -3228,6 +3228,36 @@ and successful preflight. It preserves the original samples and requires
 a new smoke test and full 48-hour pass before the week. All acceptance
 thresholds remain unchanged.
 
+### Subtype discovery and four-board builds on December 23
+
+Before `31fc881`, Nexus seed 1 reproduced a shared subtype browse
+returning only desk through the first server despite both desk and lamp
+appearing on Ethernet. With the change, both servers returned both
+members and the desk-only subtype returned just desk. The stock and
+adapted responders each passed their respective expectations for seeds
+1–100 in both Nexus configurations. The native client also resolved a
+matching Matter fabric subtype, rejected a different fabric and lost the
+instance after withdrawal. These were discovery simulations.
+
+Clean qualification of `31fc881` passed the host suite and all four
+Backbone TMF builds. The report SHA-256 was
+`6cd3be07fe22cb25750445796d8d288da57a98518622e0af3270e232ad02947e`.
+The retained artifacts passed verification after removal of 8,658
+intermediates (4,428.2 MiB).
+
+| Board | Application bytes | ELF SHA-256 |
+| --- | ---: | --- |
+| S3 | 1,118,816 | `a8b1ba3db1f034c54a98222b348b97a41738226136889c9197a68b52d36489ca` |
+| Waveshare | 1,118,832 | `2b9369840f5276d996584dc81f01a1b11a398a409ec5147b7a0548b6cf19750d` |
+| MP10 | 1,124,144 | `bf20caaa09102383be46be8df7ebdaa1262be3faf1fe92c0a9ad98fa9104fc39` |
+| P4 | 1,317,568 | `cca28f034e07de37f0ca125b8fa84783fdb5b14a1e055d0f84eba191acac7772` |
+
+Offline replay against these builds passed 48 simulated handoffs, four
+restorations, 48 power-loss scenarios and the standard split discovery
+campaign. The [subtype capture procedure](docs/srp.md#separate-subtype-trial-on-hardware)
+has synthetic fixtures only. The physical fleet continued the `5c76c9d`
+endurance run throughout qualification.
+
 ## Evidence for every milestone
 
 - Run [host tests](tools/test.sh) and [firmware verification](tools/verify.py)
