@@ -484,9 +484,17 @@ static void set_published(bool value)
     xQueueSendToFront(rx, &wake, 0); // a full queue already wakes the worker
 }
 
+struct manual_sample {
+    unsigned session;
+    bool duplicate;
+};
+
 static void sync_manual(void *arg)
 {
-    unsigned session = lab_generation();
+    struct manual_sample *sample = arg;
+    // A replacement may have completed while this callback was queued.
+    // Associate a consumed duplicate with the publication actually seen.
+    unsigned session = sample->session = lab_generation();
     ip6_addr_t address = {0};
     memcpy(address.addr, ethernet_router, 16);
     // Consume the edge only on lwIP so a failed callback cannot lose it.
@@ -509,7 +517,7 @@ static void sync_manual(void *arg)
         // A static duplicate never expires in lwIP. Release our slot so
         // the next explicit publish can start a fresh address check.
         nd_static_address(lan, &manual, NULL);
-        *(bool *)arg = true;
+        sample->duplicate = true;
         warned = false;
         return;
     }
@@ -939,6 +947,73 @@ static void poll_auto_discovery(otInstance *ot, unsigned *poll_ms, const struct 
 }
 #endif
 
+static void manual_step(unsigned *poll_ms)
+{
+    // Reconcile the latest intent on lwIP, including after link recovery
+    // or a failed callback. No queued operation carries a stale address.
+    unsigned session = lab_generation();
+    // A duplicate check consumes the lwIP address. Keep the result
+    // until we can withdraw under the OT lock, but never apply it to
+    // another publication or a replacement link.
+    static bool deferred_duplicate;
+    static unsigned duplicate_session;
+    struct manual_sample sample = { session, deferred_duplicate && duplicate_session == session };
+    deferred_duplicate = false;
+    err_t result = sample.duplicate ? ERR_OK : tcpip_callback_wait(sync_manual, &sample);
+    session = sample.session;
+    bool duplicate = sample.duplicate;
+#ifndef LAB_SRP_MDNS
+    if (result == ERR_OK && !duplicate) return;
+#else
+    *poll_ms = 100;
+    static bool missed_discovery;
+#endif
+    bool acquired = esp_openthread_lock_acquire(portMAX_DELAY);
+    otInstance *instance = acquired ? esp_openthread_get_instance() : NULL;
+    if (!instance) {
+        if (atomic_load(&published) && lab_invalidate_if_current(session)) {
+            atomic_fetch_add(&apply_failures, 1);
+            if (duplicate) {
+                deferred_duplicate = true;
+                duplicate_session = session + 1;
+            }
+            if (result != ERR_OK) atomic_store(&manual_link_lost, true);
+        }
+#ifdef LAB_SRP_MDNS
+        missed_discovery = true;
+#endif
+        if (acquired) esp_openthread_lock_release();
+        return;
+    }
+    if (atomic_load(&published) && session == lab_generation()) {
+        if (result != ERR_OK) {
+            // A missed sample can hide a bounce. Recheck the address
+            // on lwIP before accepting any new grants.
+            if (!atomic_exchange(&manual_link_lost, true)) lab_link_down();
+            atomic_store(&manual_ready_session, 0);
+        } else if (duplicate) {
+            withdraw_manual(instance, true);
+            puts("Duplicate Ethernet gateway fd5a:33b4:1701:1::1. Manual routing cancelled. "
+                 "Resolve the address conflict and run lab publish again.");
+        }
+    }
+#ifdef LAB_SRP_MDNS
+    // Ethernet discovery requires the manual gateway to remain ready.
+    // Thread-local SRP can continue while Ethernet is unavailable.
+    if (missed_discovery || !manual_ready(instance, lab_generation()) ||
+        (discovery_index && (!lan || discovery_index != netif_get_index(lan))))
+        infra_mdns_off(instance);
+#ifdef LAB_BTMF
+    lab_btmf_poll(instance, !missed_discovery && manual_ready(instance, lab_generation()));
+    lab_group_drain(instance, esp_timer_get_time() / 1000);
+#endif
+    lab_mdns_lwip_poll(instance);
+    if (discovery_index && !lab_srp_mdns_active(instance)) infra_mdns_off(instance);
+    missed_discovery = false;
+#endif
+    esp_openthread_lock_release();
+}
+
 static void worker_step(struct pending_nd item, unsigned *poll_ms)
 {
     // Worker-owned. Allow one retry before withdrawing advertisements.
@@ -947,45 +1022,7 @@ static void worker_step(struct pending_nd item, unsigned *poll_ms)
     static unsigned apply_state;
     static bool missed_thread_sample;
     if (!atomic_load(&configured)) {
-        // Reconcile the latest intent on lwIP, including after link recovery
-        // or a failed callback. No queued operation carries a stale address.
-        unsigned session = lab_generation();
-        bool duplicate = false;
-        err_t result = tcpip_callback_wait(sync_manual, &duplicate);
-        if (result != ERR_OK || duplicate) {
-            // A cancellation and new publish may have raced the lwIP callback.
-            esp_openthread_lock_acquire(portMAX_DELAY);
-            if (atomic_load(&published) && session == lab_generation()) {
-                if (result != ERR_OK) {
-                    // A missed sample can hide a bounce. Recheck the address
-                    // on lwIP before accepting any new grants.
-                    if (!atomic_exchange(&manual_link_lost, true)) lab_link_down();
-                    atomic_store(&manual_ready_session, 0);
-                } else {
-                    withdraw_manual(esp_openthread_get_instance(), true);
-                    puts("Duplicate Ethernet gateway fd5a:33b4:1701:1::1. Manual routing cancelled. "
-                         "Resolve the address conflict and run lab publish again.");
-                }
-            }
-            esp_openthread_lock_release();
-        }
-#ifdef LAB_SRP_MDNS
-        *poll_ms = 100;
-        esp_openthread_lock_acquire(portMAX_DELAY);
-        otInstance *instance = esp_openthread_get_instance();
-        // Ethernet discovery requires the manual gateway to remain ready.
-        // Thread-local SRP can continue while Ethernet is unavailable.
-        if (!manual_ready(instance, lab_generation()) ||
-            (discovery_index && (!lan || discovery_index != netif_get_index(lan))))
-            infra_mdns_off(instance);
-#ifdef LAB_BTMF
-        lab_btmf_poll(instance, manual_ready(instance, lab_generation()));
-        lab_group_drain(instance, esp_timer_get_time() / 1000);
-#endif
-        lab_mdns_lwip_poll(instance);
-        if (discovery_index && !lab_srp_mdns_active(instance)) infra_mdns_off(instance);
-        esp_openthread_lock_release();
-#endif
+        manual_step(poll_ms);
         free(item.msg);
         return;
     }

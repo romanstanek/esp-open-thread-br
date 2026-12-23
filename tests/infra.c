@@ -49,7 +49,7 @@ static bool foreign, fail_enable, fail_state, fail_callback, fail_inspect, fail_
 static bool disconnect_during_up;
 static bool fail_register, fail_manual_add, disconnect_on_read;
 static unsigned manual_adds, manual_removes;
-static bool assigned, cancel_during_add, duplicate_gateway, replace_after_duplicate;
+static bool assigned, cancel_during_add, duplicate_gateway, replace_before_duplicate, replace_after_duplicate;
 static unsigned linklocal_attempts;
 
 void netif_create_ip6_linklocal_address(struct netif *n, u8_t from_mac_48bit)
@@ -203,6 +203,10 @@ static err_t tcpip_callback_wait(void (*fn)(void *), void *arg)
         assert(partition.qualified_router && lab_auto_ready());
         check_refresh = false;
     }
+    if (fn == sync_manual && replace_before_duplicate) {
+        infra_thread_changed(OT_CHANGED_THREAD_NETWORK_NAME, NULL);
+        assert(infra_publish(NULL) == OT_ERROR_NONE);
+    }
     if (invalidate_on_apply && fn == apply) lab_invalidate();
     fn(arg);
 #ifdef LAB_SRP_MDNS
@@ -216,7 +220,7 @@ static err_t tcpip_callback_wait(void (*fn)(void *), void *arg)
         role = OT_DEVICE_ROLE_DETACHED;
     }
     if (fn == sync_manual && replace_after_duplicate) {
-        assert(*(bool *)arg);
+        assert(((struct manual_sample *)arg)->duplicate);
         infra_thread_changed(OT_CHANGED_THREAD_NETWORK_NAME, NULL);
         assert(infra_publish(NULL) == OT_ERROR_NONE);
     }
@@ -773,6 +777,56 @@ static void manual_tests(void)
     step(3500);
     assert(!enabled && !assigned && !mesh_added && !route_added);
     puts("PASS  repeated publish, duplicate cancellation, recovery and stale DAD result");
+    for (int i = 0; i < 2; i++) {
+        assert(infra_publish(NULL) == OT_ERROR_NONE);
+        step(3501);
+        unsigned failures = atomic_load(&apply_failures);
+        assert(infra_reverse_on(NULL) && infra_service_on(NULL, SERVICE_UDP, 5683));
+        duplicate_gateway = true;
+        if (i) lose_instance_in = 1;
+        else fail_lock_in = 1;
+        step(3502);
+        duplicate_gateway = false;
+        assert(!locked && !fail_lock_in && !lose_instance_in);
+        assert(enabled && !assigned && !lab_reverse_enabled() && !lab_service_enabled(NULL, NULL));
+        fail_lock_in = 1;
+        step(3503);
+        assert(!fail_lock_in && enabled && !assigned && !infra_reverse_on(NULL));
+        assert(atomic_load(&apply_failures) == failures + 2);
+        step(3504);
+        assert(!enabled && !assigned && !mesh_added && !route_added);
+        step(3505);
+    }
+    // If a role change cancels the old publication while access is
+    // unavailable, do not apply the pending result to its replacement.
+    assert(infra_publish(NULL) == OT_ERROR_NONE);
+    duplicate_gateway = true;
+    fail_lock_in = 1;
+    step(3506);
+    duplicate_gateway = false;
+    assert(enabled && !assigned);
+    infra_thread_changed(OT_CHANGED_THREAD_NETWORK_NAME, NULL);
+    assert(!enabled && infra_publish(NULL) == OT_ERROR_NONE);
+    step(3507);
+    assert(enabled && assigned && infra_reverse_on(NULL));
+    fail_callback = true;
+    fail_lock_in = 1;
+    step(3508);
+    assert(!lab_reverse_enabled() && !infra_reverse_on(NULL) && manual_link_lost);
+    fail_callback = false;
+    step(3509);
+    assert(!manual_link_lost && assigned && !lab_reverse_enabled());
+    infra_thread_changed(OT_CHANGED_THREAD_NETWORK_NAME, NULL);
+    step(3510);
+    assert(!enabled && !assigned);
+    // A replacement before the callback owns the duplicate it reports.
+    assert(infra_publish(NULL) == OT_ERROR_NONE);
+    duplicate_gateway = replace_before_duplicate = true;
+    step(3511);
+    duplicate_gateway = replace_before_duplicate = false;
+    assert(!enabled && !assigned && !mesh_added && !route_added);
+    step(3512);
+    puts("PASS  manual worker survives missing lock or instance during duplicate cancellation");
 #ifdef LAB_SRP_MDNS
     assert(!start_discovery(instance));
     assert(infra_publish(instance) == OT_ERROR_NONE);
@@ -819,6 +873,18 @@ static void manual_tests(void)
     assert(!mdns_active && !discovery_up && lab_srp_owned(instance));
     assert(start_discovery(instance) && discovery_up);
     puts("PASS  manual discovery binds the live interface without enabling automatic routing");
+    assert(infra_reverse_on(instance) && infra_service_on(instance, SERVICE_UDP, 5683));
+    polls = mdns_polls;
+    fail_lock_in = 1;
+    step(4030);
+    assert(!fail_lock_in && mdns_polls == polls && !lab_reverse_enabled() && !lab_service_enabled(NULL, NULL));
+    lose_instance_in = 1;
+    step(4040);
+    assert(!lose_instance_in && mdns_polls == polls && !infra_reverse_on(instance));
+    step(4050);
+    assert(!mdns_active && !discovery_up && lab_srp_owned(instance));
+    assert(start_discovery(instance) && discovery_up);
+    puts("PASS  manual worker retires missed discovery on the next valid sample");
     assert(infra_reverse_on(instance) && infra_service_on(instance, SERVICE_UDP, 5683));
     fail_manual_add = true;
     step(4100);
@@ -1147,6 +1213,7 @@ void vTaskDelete(TaskHandle_t task) { assert(!task && !locked); task_exits++; }
 
 static void auto_tests(void)
 {
+    unsigned baseline_failures = atomic_load(&apply_failures);
     role = OT_DEVICE_ROLE_ROUTER;
     assert(infra_start(change_identity) == OT_ERROR_INVALID_STATE);
     stale = true;
@@ -1277,7 +1344,7 @@ static void auto_tests(void)
     assert(lab_route(thread_prefix) == OTHER);
     fail_callback = false;
     step(3040);
-    assert(atomic_load(&apply_failures) == 2);
+    assert(atomic_load(&apply_failures) == baseline_failures + 2);
     assert(lab_route(thread_prefix) == THREAD);
 #ifdef LAB_SRP_MDNS
     assert(infra_srp_on(instance) && start_discovery(instance) && mdns_active);

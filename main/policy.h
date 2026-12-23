@@ -55,8 +55,8 @@ int lab_auto_ready(void);
 void lab_link_down(void);
 unsigned lab_generation(void);
 unsigned lab_invalidate(void);
-// A failed worker callback must not invalidate a newer routing session.
-void lab_invalidate_if_current(unsigned session);
+// Return 1 only if the worker invalidated this session, never a newer one.
+int lab_invalidate_if_current(unsigned session);
 // Called only on the lwIP thread. NULL withdraws both automatic routes.
 void lab_auto_routes(unsigned epoch, const uint8_t *lan, const uint8_t *mesh);
 // TCP/IP thread only. Changes when either installed /64 is replaced.
