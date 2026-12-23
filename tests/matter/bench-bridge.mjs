@@ -79,6 +79,9 @@ export function bridge(binary) {
         async grant(ms) {
             await exchange(ms, "GRANT " + ms, "GRANTED");
         },
+        async renumber() {
+            await exchange(clock, "RENUMBER", "RENUMBER");
+        },
         async down() {
             await exchange(clock, "DOWN", "DOWN");
         },

@@ -179,6 +179,75 @@ export function handoff() {
     };
 }
 
+// Keep the survivor's link up throughout the OMR change. Use traffic
+// from both live peers as probes, never delivering replayed copies.
+export function renumberTransit(config) {
+    const binary = fileURLToPath(new URL("../build-host/matter-transit", import.meta.url));
+    const a = bridge(binary), b = bridge(binary);
+    const start = performance.now();
+    const ms = () => Math.floor(performance.now() - start);
+    const roles = ["always_on", "sleepy"];
+    const samples = new Map(), passed = new Set();
+    let current = structuredClone(config), moved = false, pending = Promise.resolve();
+
+    return {
+        route(packet, outbound, shouldDrop, deliver) {
+            pending = pending.then(async () => {
+                const address = outbound ? packet.destAddress : packet.sourceAddress;
+                const role = roles.find(key => current[key].address === address);
+                assert.ok(role && (outbound ? packet.sourceAddress : packet.destAddress) === current.controller);
+                const router = outbound && !moved ? a : b;
+                const result = await router.forward(packet, ms());
+                const key = role + (outbound ? "-out" : "-in");
+                if (moved) passed.add(key);
+                else samples.set(key, { role, outbound, packet: structuredClone(result) });
+                assert.ok(!shouldDrop?.(result));
+                deliver(result);
+            });
+            pending.catch(() => {
+                console.error("Firmware renumber transit failed");
+                process.exit(1);
+            });
+        },
+        async renumber(next) {
+            pending = pending.then(async () => {
+                assert.ok(!moved && samples.size === 4 && current.controller === next.controller &&
+                    current.port === next.port && roles.every(role => current[role].address !== next[role].address));
+                await a.down();
+                const probes = [];
+                for (const { role, outbound, packet } of samples.values()) {
+                    await a.forward(packet, ms(), false);
+                    await b.forward(packet, ms()); // old permission was live immediately before the swap
+                    const field = outbound ? "destAddress" : "sourceAddress";
+                    probes.push({ old: packet, fresh: { ...packet, [field]: next[role].address } });
+                }
+                await b.renumber();
+                for (const { old, fresh } of probes) {
+                    await b.forward(old, ms(), false);
+                    await b.forward(fresh, ms(), false);
+                }
+                await b.grant(ms());
+                for (const { old, fresh } of probes) {
+                    await b.forward(old, ms(), false);
+                    await b.forward(fresh, ms());
+                }
+                current = structuredClone(next);
+                moved = true;
+            });
+            await pending;
+        },
+        async check() {
+            await pending;
+            assert.ok(moved && samples.size === 4 && passed.size === 4);
+            console.log("PASS split A/B to survivor B/B, old and ungranted new Matter paths rejected");
+        },
+        async close() {
+            try { await pending; }
+            finally { await Promise.all([a.close(), b.close()]); }
+        },
+    };
+}
+
 // Only firmware time advances to the five-minute boundary. Matter.js and
 // the simulated light keep their normal timers throughout this short trial.
 export function litExpiry(config) {
