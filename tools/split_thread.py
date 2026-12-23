@@ -28,11 +28,17 @@ def verify(text, servers, peers, phase="both"):
     owners = dict(zip(PUBLISHERS, servers))
     expected = {
         "both": (set(PUBLISHERS), set(PUBLISHERS)),
+        "subtypes": (set(PUBLISHERS), set(PUBLISHERS)),
         "local": ({"desk"}, {"lamp"}),
         "withdrawn": ({"desk"}, {"desk"}),
     }[phase]
-    names = dict(zip(servers, expected))
-    pending = {(server, label) for server in servers for label in (None, *names[server])}
+    names = {(server, SERVICE): labels for server, labels in zip(servers, expected)}
+    if phase == "subtypes":
+        for server in servers:
+            names[server, "_both._sub." + SERVICE] = set(PUBLISHERS)
+            names[server, "_desk._sub." + SERVICE] = {"desk"}
+    pending = {(server, service, None) for server, service in names}
+    pending.update((server, SERVICE, label) for server in servers for label in names[server, SERVICE])
     lines = deque(line.strip() for line in text.splitlines() if line.strip())
 
     def take():
@@ -64,15 +70,16 @@ def verify(text, servers, peers, phase="both"):
         command = take()
         words = command.split()
         require(words[:2] == ["ot", "dns"] and len(words) in (6, 7)
-                and words[-3] == SERVICE and words[-1] == "53", "unexpected DNS command")
+                and words[-1] == "53", "unexpected DNS command")
+        service = words[-3]
         server = address(words[-2])
         label = words[3] if len(words) == 7 else None
-        require(words[2] == ("servicehost" if label else "browse") and (server, label) in pending,
+        require(words[2] == ("servicehost" if label else "browse") and (server, service, label) in pending,
                 "duplicate or unexpected query")
-        pending.remove((server, label))
+        pending.remove((server, service, label))
         if label is None:
-            expect("DNS browse response for " + SERVICE)
-            wanted = names[server]
+            expect("DNS browse response for " + service)
+            wanted = names[server, service]
             require({take() for _ in wanted} == wanted, "wrong browse result")
             if len(wanted) == 1:
                 sole = next(iter(wanted))
@@ -91,7 +98,7 @@ def verify(text, servers, peers, phase="both"):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("transcript", type=Path)
-    parser.add_argument("--phase", choices=("both", "local", "withdrawn"), default="both")
+    parser.add_argument("--phase", choices=("both", "local", "withdrawn", "subtypes"), default="both")
     parser.add_argument("servers", nargs=2, metavar="SERVER")
     parser.add_argument("peers", nargs=2, metavar="PUBLISHER")
     args = parser.parse_args()

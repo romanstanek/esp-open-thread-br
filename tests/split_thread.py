@@ -24,6 +24,28 @@ def transcript(server):
 
 
 class Transcript(unittest.TestCase):
+    def test_subtypes(self):
+        def browse(server, subtype, labels):
+            name = f"_{subtype}._sub._demo._udp.default.service.arpa."
+            return f"ot dns browse {name} {server} 53\nDNS browse response for {name}\n{labels}\nDone\n"
+
+        base = "".join(map(transcript, SERVERS))
+        shared = "".join(browse(s, "both", "desk\nlamp") for s in SERVERS)
+        details = transcript(SERVERS[0]).split("Done")[1].split("Port:")[1].strip()
+        local = browse(SERVERS[0], "desk", "desk\nPort:" + details)
+        remote = browse(SERVERS[1], "desk", "desk")
+        trial = shared + local + remote + base
+        self.assertEqual(len(verify(trial, SERVERS, PEERS, "subtypes")), 4)
+        for bad in (base, shared + local + base, trial + remote, trial.replace("desk\nlamp", "desk", 1),
+                    trial.replace("desk\nlamp", "lamp\nlamp", 1),
+                    trial.replace(remote, browse(SERVERS[1], "desk", "lamp")),
+                    trial.replace("servicehost desk _demo", "servicehost desk _both._sub._demo", 1),
+                    trial.replace("response for _both", "response for _desk", 1)):
+            with self.assertRaises(ValueError):
+                verify(bad, SERVERS, PEERS, "subtypes")
+        with self.assertRaises(ValueError):
+            verify(trial, SERVERS, PEERS)
+
     def test_control_phases(self):
         def singleton(server, label, details):
             browse, desk, lamp, _ = transcript(server).split("Done")

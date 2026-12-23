@@ -63,9 +63,10 @@ def check_restart(stream, browser, query, shared, expected, fields, restored):
     return 2 if restored else 0
 
 
-def verify(stream, service, routers, *, withdrawn=None, disabled=None, restored=None):
+def verify(stream, service, routers, *, withdrawn=None, disabled=None, restored=None, subtypes=False):
     """Check the two --router argument groups and return the publication count."""
-    return _verify(stream, service, routers, withdrawn=withdrawn, disabled=disabled, restored=restored)
+    return _verify(stream, service, routers, withdrawn=withdrawn, disabled=disabled, restored=restored,
+                   subtypes=subtypes)
 
 
 def withdrawal_deadline(stream, service, routers, browser):
@@ -78,7 +79,8 @@ def withdrawal_deadline(stream, service, routers, browser):
     return _verify(stream, service, routers, withdrawn=browser, scheduling=True)
 
 
-def _verify(stream, service, routers, *, withdrawn=None, disabled=None, restored=None, scheduling=False):
+def _verify(stream, service, routers, *, withdrawn=None, disabled=None, restored=None, scheduling=False,
+            subtypes=False):
     require(re.fullmatch(r"_[a-zA-Z0-9-]{1,15}\._(?:tcp|udp)", service), "invalid service type")
     shared = tuple(label(part) for part in service.split(".")) + (b"local",)
     expected = {}
@@ -110,6 +112,14 @@ def _verify(stream, service, routers, *, withdrawn=None, disabled=None, restored
                  b"".join(bytes([len(part)]) + part for part in shared) + b"\0\0\x0c\0\x01")
     check_link(stream, sources)
     fields = {(key, kind) for key, (_, wanted) in expected.items() for kind in wanted}
+    memberships = set()
+    if subtypes:
+        require(not controls and service == "_demo._udp", "use a separate stable subtype capture")
+        for instance, sub in ((b"desk", b"_both"), (b"lamp", b"_both"), (b"desk", b"_desk")):
+            name = (instance,) + shared
+            require(name in expected, "need desk and lamp")
+            memberships.add((name, (sub, b"_sub") + shared))
+        fields.update(memberships)
     if disabled is not None or restored is not None:
         return check_restart(stream, browser, query, shared, expected, fields, restored is not None)
     expires = {}
@@ -135,9 +145,13 @@ def _verify(stream, service, routers, *, withdrawn=None, disabled=None, restored
         both = expires.keys() == fields and min(expires.values()) > now
         for owner, kind, ttl, value in records(packet):
             if kind == PTR and owner != shared:
+                if subtypes and owner[1:] == (b"_sub",) + shared:
+                    require((value, owner) in memberships and src == expected[value][0] and ttl,
+                            "unexpected or withdrawn subtype membership")
+                    expires[value, owner] = now + ttl * SECOND
                 continue
             key = value if kind == PTR else owner
-            if withdrawn is not None and kind == PTR:
+            if (subtypes or withdrawn is not None) and kind == PTR:
                 require((key, PTR) in fields, "unexpected instance in isolated browse")
             if key not in expected:
                 continue
@@ -145,6 +159,8 @@ def _verify(stream, service, routers, *, withdrawn=None, disabled=None, restored
             if kind not in wanted:
                 continue
             require(src == router and value == wanted[kind], "conflicting LAN publication")
+            if subtypes:
+                require(ttl, "withdrawal during stable subtype capture")
             if dst != GROUP:
                 # A unicast answer can refresh a browser's cache but cannot
                 # prove the multicast browse worked or the service withdrew.
@@ -184,14 +200,17 @@ def main():
     parser.add_argument("capture", type=Path)
     parser.add_argument("service")
     parser.add_argument("--withdrawn", metavar="BROWSER", help="second router withdrawn, first still publishing")
+    parser.add_argument("--subtypes", action="store_true", help="also check _both and _desk subtype membership")
     parser.add_argument("--router", action="append", nargs=6, required=True,
                         metavar=("SRC", "INSTANCE", "HOST", "PORT", "TXT", "AAAA"))
     args = parser.parse_args()
     try:
         with args.capture.open("rb") as stream:
-            verify(stream, args.service, args.router, withdrawn=args.withdrawn)
+            verify(stream, args.service, args.router, withdrawn=args.withdrawn, subtypes=args.subtypes)
     except (OSError, ValueError):
         parser.error("check LAN capture and two router specifications")
+    if args.subtypes:
+        print("PASS  shared and desk-only subtype membership on Ethernet")
     print("PASS  withdrawal and fresh post-TTL LAN browse" if args.withdrawn else
           "PASS  two simultaneous LAN mDNS publications")
 

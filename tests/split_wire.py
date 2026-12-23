@@ -28,12 +28,13 @@ def label(text):
 
 
 def publication(router, indices=(0, 1, 2, 3), ttl=60, flags=0x8400, src=None, dst="ff02::fb", second=100,
-                ptr_host=False):
+                ptr_host=False, subtype=None):
     source, instance, host, port, txt, address = router
     service = b"\x05_DEMO\x04_udp\x05local\0"
     name = label(instance) + service
     target = label(host) + b"\x05local\0"
-    answers = [(service, PTR, target if ptr_host else name), (name, SRV, pack("!3H", 0, 0, int(port)) + target),
+    owner = label(subtype) + label("_sub") + service if subtype else service
+    answers = [(owner, PTR, target if ptr_host else name), (name, SRV, pack("!3H", 0, 0, int(port)) + target),
                (name, TXT, label(txt)), (target, AAAA, IPv6Address(address).packed)]
     dns = pack("!6H", 0, flags, 0, 1, 0, len(indices) - 1)
     for i in indices:
@@ -49,6 +50,25 @@ def capture(*items):
 
 
 class Split(unittest.TestCase):
+    def test_subtypes(self):
+        base = [publication(router) for router in ROUTERS]
+        shared = [publication(router, (0,), subtype="_both") for router in ROUTERS]
+        desk = publication(LEFT, (0,), subtype="_desk")
+        all_records = base + shared + [desk]
+        self.assertEqual(verify(capture(*all_records), TYPE, ROUTERS, subtypes=True), 2)
+        for i in range(len(all_records)):
+            with self.subTest(missing=i), self.assertRaises(ValueError):
+                verify(capture(*all_records[:i], *all_records[i+1:]), TYPE, ROUTERS, subtypes=True)
+        for invalid in (publication(RIGHT, (0,), subtype="_desk"),
+                        publication(LEFT, (0,), subtype="_both", src=RIGHT[0]),
+                        publication(LEFT, (0,), subtype="_desk", ttl=0),
+                        publication(LEFT, (0,), subtype="_both", ptr_host=True),
+                        publication(RIGHT, second=160)):
+            with self.assertRaises(ValueError):
+                verify(capture(*all_records, invalid), TYPE, ROUTERS, subtypes=True)
+        with self.assertRaises(ValueError):
+            verify(capture(*all_records), TYPE, ROUTERS, subtypes=True, withdrawn="fe80::3")
+
     def test_link(self):
         def tagged(router, vlan, mac):
             raw = bytearray(publication(router)[16:])

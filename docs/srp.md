@@ -772,6 +772,14 @@ An independent Thread leader browses via each server's mesh-local
 address on DNS port 53. A sixth node browses the simulated LAN.
 The result masks use bit 0 for `desk` and bit 1 for `lamp`.
 
+In the same simulation both registrations join subtype `_both` and
+only desk joins `_desk`. The stock responder sees only its own
+registration for the shared subtype. The merged responder returns
+both names through each server. The desk-only browse returns one name
+through either server. Concurrent mixed-case and base queries share
+the four slots, and disabling SRP during collection must clear the last
+local answer from both the base and subtype responses.
+
 That LAN node also publishes two instances of a separate `_wired._udp`
 service with no local SRP registration. In seeds 1–100 the stock
 responder returned only `lamp` (`wired-only mask=2`), while the adapted
@@ -780,6 +788,43 @@ individually. After withdrawing `lamp`, four concurrent browses each
 returned `desk` with its port, TXT and IPv6 address. After withdrawing
 `desk`, the empty browse was still pending at 5.9 seconds and complete
 by 6.2 seconds. These are simulated Ethernet and Thread observations.
+
+### Separate subtype trial on hardware
+
+Use a new run of the four-board procedure below with separate transcripts
+and captures. Change the service names only in the two service-add commands.
+Use the pinned CLI's comma-separated subtype syntax.
+
+```text
+ot srp client service add desk _demo._udp,_both,_desk 12345 0 0 03763d31
+ot srp client service add lamp _demo._udp,_both 12346 0 0 03763d32
+```
+
+Confirm the registered subtype lists on both publishers. With both
+proxies active, collect the usual six base queries plus these two
+browses for **each** server on each observer. Resolve the instances
+using the base service name. Capture the LAN advertisements from
+startup and retain both subtype PTR sets while the base records are live.
+
+```text
+ot dns browse _both._sub._demo._udp.default.service.arpa. <server-mleid> 53
+ot dns browse _desk._sub._demo._udp.default.service.arpa. <server-mleid> 53
+```
+
+```sh
+python3 tools/split_wire.py private/subtypes.pcap _demo._udp --subtypes \
+  --router "$MP10_LINK_LOCAL" desk left 12345 v=1 "$S3_OMR" \
+  --router "$P4_LINK_LOCAL" lamp right 12346 v=2 "$WAVESHARE_OMR"
+for observer in s3 waveshare; do
+  python3 tools/split_thread.py --phase subtypes "private/$observer-subtypes.txt" \
+    "$MP10_MLEID" "$P4_MLEID" "$S3_OMR" "$WAVESHARE_OMR" || break
+done
+```
+
+Keep these records separate from the standard registration replay,
+which expects the original service-add commands. Check the server
+identities, counters and cleanup independently. This tests discovery
+filtering only. Real Matter commissioning requires its own device run.
 
 ### Four-board split registration trial
 
