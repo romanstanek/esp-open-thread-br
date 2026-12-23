@@ -15,7 +15,7 @@ case "${1-}" in
         cp tests/matter/{package.json,package-lock.json,bench*.mjs,nexus.mjs} build-matter-bench/
         cd build-matter-bench
         npm ci --ignore-scripts --no-fund --no-audit --prefer-offline
-        node --test bench-ethernet.test.mjs bench-publisher-lifecycle.test.mjs bench-config.test.mjs bench-network.test.mjs bench-groups.test.mjs
+        node --test bench-ethernet.test.mjs bench-publisher-lifecycle.test.mjs bench-config.test.mjs bench-store.test.mjs bench-renumber.test.mjs bench-network.test.mjs bench-groups.test.mjs
         node bench-test.mjs
         node bench-test.mjs --lit
         node bench-test.mjs --lit-cold
@@ -27,6 +27,7 @@ case "${1-}" in
             node bench-test.mjs --lit-resolve
         fi
         node bench-test.mjs --commands
+        node bench-test.mjs --renumber
         node bench-test.mjs --groups
         touch .ready
         ;;
@@ -93,7 +94,7 @@ case "${1-}" in
         exec node build-matter-bench/bench-cli.mjs private/matter-controller "$@"
         ;;
     *)
-        echo 'Usage: tools/matter-bench.sh prepare | group-nexus | transit | lost-close | {always_on|sleepy} {pair|status|on|off|watch} | both {watch|enroll-group|group-on|group-off} [--advertise]' >&2
+        echo 'Usage: tools/matter-bench.sh prepare | group-nexus | transit | lost-close | {always_on|sleepy} {pair|status|on|off|watch} | both {watch|renumber|enroll-group|group-on|group-off} [--advertise]' >&2
         exit 2
         ;;
 esac

@@ -1,10 +1,11 @@
 // One explicit action per process. Never log SDK exceptions or pairing material.
 import { config } from "@matter/nodejs/config";
 import { checkEthernet } from "./bench-ethernet.mjs";
-import { readdirSync, existsSync, lstatSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { networkInterfaces } from "node:os";
-import { join, resolve } from "node:path";
-import { parseConfig } from "./bench-config.mjs";
+import { resolve } from "node:path";
+import { privateStore, bindingOf, lockWorkspace, stageRenumber } from "./bench-store.mjs";
+import { parseConfig, validateRenumber } from "./bench-config.mjs";
 
 process.umask(0o077);
 let stage = "arguments";
@@ -18,28 +19,22 @@ function fail() {
 process.on("uncaughtException", fail);
 process.on("unhandledRejection", fail);
 
-function privateStore(path) {
-    const stat = lstatSync(path);
-    check(stat.uid === process.getuid() && !(stat.mode & 0o077));
-    if (stat.isDirectory()) {
-        for (const name of readdirSync(path)) privateStore(join(path, name));
-    } else {
-        check(stat.isFile() && stat.nlink === 1);
-    }
-}
-
 export async function main(interfacesOf = networkInterfaces, createNetwork, onLocalPublication) {
     const [directory, role, action] = process.argv.slice(2);
+    const moving = action === "renumber";
     const group = ["enroll-group", "group-on", "group-off"].includes(action);
     const publish = !createNetwork && process.argv.length === 6 && process.argv[5] === "--advertise";
-    check((process.argv.length === 5 || (publish && action !== "pair")) && (role === "both" ? group || action === "watch" :
+    check((process.argv.length === 5 || (publish && action !== "pair")) && (role === "both" ? moving || group || action === "watch" :
         ["always_on", "sleepy"].includes(role) && ["pair", "status", "on", "off", "watch"].includes(action)));
     stage = "private workspace validation";
     const dir = resolve(directory);
+    const verifyLock = lockWorkspace(dir);
     privateStore(dir);
     process.chdir(realpathSync(dir));
     check(!existsSync("config.json"));
-    const cfg = parseConfig(readFileSync("network.json", "utf8"));
+    const previous = parseConfig(readFileSync("network.json", "utf8"));
+    const cfg = moving ? parseConfig(readFileSync("network-next.json", "utf8")) : previous;
+    if (moving) validateRenumber(previous, cfg);
     stage = "controller interface validation";
     const host = new URL("http://[" + cfg.controller + "]/").hostname;
     const interfaces = Object.entries(interfacesOf()).filter(([, addresses]) =>
@@ -49,8 +44,7 @@ export async function main(interfacesOf = networkInterfaces, createNetwork, onLo
     const checkPath = () => checkEthernet(cfg, role, interfaces[0][1]);
     if (!createNetwork) checkPath();
     stage = "saved endpoint validation";
-    const binding = JSON.stringify([cfg.controller, cfg.interface, cfg.port,
-        ...["always_on", "sleepy"].flatMap(key => [cfg[key].address, cfg[key].endpoint])]);
+    const binding = bindingOf(previous);
     const bound = existsSync("binding.json");
     const saved = bound ? JSON.parse(readFileSync("binding.json", "utf8")) : undefined;
     if (bound) check(saved.binding === binding && existsSync("openbr-controller"));
@@ -73,8 +67,10 @@ export async function main(interfacesOf = networkInterfaces, createNetwork, onLo
         passcode = Number(input);
         check(passcode > 0 && passcode <= 99999998);
     }
+    stage = "staging controller copy";
+    const candidate = moving ? stageRenumber(process.cwd(), previous, cfg, saved) : undefined;
     stage = "controller initialization";
-    Object.assign(config, { defaultStoragePath: process.cwd(), loadProcessArgv: false,
+    Object.assign(config, { defaultStoragePath: candidate?.path ?? process.cwd(), loadProcessArgv: false,
         loadProcessEnv: false, loadConfigFile: false, installNetwork: false, trapUnhandledErrors: false });
     const { Logger, Environment } = await import("@matter/main");
     Logger.logPayloads = false;
@@ -85,12 +81,12 @@ export async function main(interfacesOf = networkInterfaces, createNetwork, onLo
     }
     const { Network } = await import("@matter/general");
     const { NodeJsNetwork } = await import("@matter/nodejs");
-    const { BenchNetwork, commandTrace, groupTrace, openController, loadFabric, operate, operateGroup, closeLitSessions } = await import("./bench.mjs");
+    const { BenchNetwork, commandTrace, groupTrace, openController, loadFabric, operate, operateGroup, renumber, closeLitSessions } = await import("./bench.mjs");
     const env = Environment.default;
     env.vars.set("storage.lock", true);
     // Derive provenance from the selected adapter, never from trial input.
     const transport = createNetwork ? "ipc" : "node-udp6";
-    const trace = action === "watch" || enrolling ? undefined : group ? groupTrace(cfg) : commandTrace(cfg, role);
+    const trace = moving || action === "watch" || enrolling ? undefined : group ? groupTrace(cfg) : commandTrace(cfg, role);
     const Adapter = group && !enrolling && !createNetwork ?
         (await import("./bench-wired.mjs")).GroupNetwork : NodeJsNetwork;
     const network = new BenchNetwork(createNetwork ? await createNetwork(cfg) : new Adapter(), cfg, role, trace);
@@ -112,7 +108,8 @@ export async function main(interfacesOf = networkInterfaces, createNetwork, onLo
         stage = action;
         try {
             if (createNetwork && onLocalPublication) onLocalPublication();
-            if (group) {
+            if (moving) result = await renumber(node, previous, cfg, identity, transport);
+            else if (group) {
                 // Remote enrollment spans multiple writes. Never repeat a partial attempt automatically.
                 if (enrolling) writeFileSync("group-started.json", JSON.stringify(saved), { flag: "wx" });
                 result = await operateGroup(node, cfg, action, identity, transport, network, receipt?.address);
@@ -137,8 +134,14 @@ export async function main(interfacesOf = networkInterfaces, createNetwork, onLo
         stage = "final controller interface validation";
         checkPath();
     }
+    verifyLock();
     if (enrolling) writeFileSync("group-ready.json", JSON.stringify({ binding, fingerprint: saved.fingerprint,
         address: result.group }), { flag: "wx" });
+    if (candidate) {
+        stage = "promoting verified controller copy";
+        check(result?.subscribed === true && result.fabric === saved.fingerprint.slice(0, 16));
+        candidate.promote();
+    }
     if (trace) Object.assign(result, trace.finish());
     console.log(JSON.stringify(result));
 }

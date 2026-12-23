@@ -167,6 +167,56 @@ Restore the lights to their initial states. End with `lab service off`
 and check both live grant fields on each router. Retain the fabric for
 the planned recovery tests.
 
+## Move both commissioned lights to a new Thread prefix
+
+Use this procedure only on an isolated bench after the endurance run.
+Confirm each light's new address independently and check that both
+devices are still on the original fabric. The controller does no
+automatic address discovery. A change to just one peer or a move
+within the same /64 is outside this procedure.
+
+1. Close the controller and back up the entire private workspace.
+   Leave `network.json` unchanged. Create a private mode 0600 copy
+   named `network-next.json` alongside it and edit only the two peer
+   addresses. Use distinct addresses on one new /64. Keep the wired
+   controller address, interface, port, role assignments and endpoint
+   numbers unchanged.
+2. Check both Ethernet routes and explicitly grant both new addresses
+   on the routers under test. An SRP restart does not grant access.
+   Arrange for a registered long-idle light to wake and reach the
+   controller at its existing address. A surviving subscription may
+   delay Check-In beyond the three-minute command deadline.
+3. Outside the command captures, run the following checks. No setup
+   PIN is needed. Use the optional publication procedure below if a
+   light needs to resolve the controller.
+
+```sh
+tools/matter-bench.sh both renumber &&
+tools/matter-bench.sh always_on status &&
+tools/matter-bench.sh sleepy status
+```
+
+The runner verifies both stored peer records on a private copy, opens
+fresh CASE sessions to the new addresses and requires two live
+subscriptions. It sends no On/Off command during migration. Check for
+`subscribed: true` and the original fabric fingerprint prefix. After
+shutdown and route checks, the verified copy replaces the working
+store. The previous store and both configuration files remain in a
+private `.renumber-previous-*` archive. A complete pair of group receipts
+moves with the binding. Verify multicast delivery separately.
+
+Only one runner may use this workspace. An interruption can leave
+`.bench-running` or `.renumber-pending` behind. Stop if either remains
+after the process exits. Preserve the full directory for inspection.
+Promotion uses multiple renames, so the active files may be from
+different generations. A failed attempt can also advance a light's
+Check-In state. Never run the archive or candidate independently,
+clear the markers to force a retry, or restore an older controller
+alongside a live one.
+
+Finally, [capture the four retained controls](#replay-controls-after-a-thread-prefix-change)
+and observe both physical lights.
+
 ## Publish a controller for a cold Check-In
 
 The direct controller normally suppresses mDNS. A registered light
