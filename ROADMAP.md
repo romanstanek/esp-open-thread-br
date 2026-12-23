@@ -432,6 +432,14 @@ a stale unicast reply when a neighbor advertisement arrived after
 shutdown. The mDNS adapter now retains unresolved replies until it can
 recheck the session and route. Physical discovery remains open.
 
+The [Ethernet capture checker](docs/discovery-trial.md#check-the-ethernet-capture)
+replayed 20 native OpenThread trials in synthetic Ethernet frames.
+Each run exercised a same-name port and TXT update, explicit removal,
+rename, a second browse beyond the initial lease, silent expiry and
+a fresh control registration. Tests rejected stale records, incomplete
+phases, a second publisher and a premature post-expiry browse. No
+physical discovery traffic was captured during the endurance run.
+
 Follow the [physical discovery trial](docs/discovery-trial.md) for
 registration, advertisement and withdrawal on an isolated Ethernet link. For the reverse test, publish a uniquely named UDP service on the
 LAN with an IPv6 address reachable from Thread. Use a Thread client to

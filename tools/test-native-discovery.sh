@@ -17,3 +17,8 @@ grep -Fx 'PASS  native mDNS with the routing manager running' "$build/wire.log"
 python3 tests/native_mdns.py "$build/wire.log"
 "$build/openbr-native-reverse" >"$build/reverse.log"
 grep -Fx 'PASS  native Thread browse resolves Ethernet rename, withdrawal, silent expiry and restart' "$build/reverse.log"
+python3 tests/mdns_wire.py
+python3 tests/test_mdns_pcap.py
+"$build/openbr-native-mdns" --trial >"$build/trial.log"
+python3 tests/discovery_capture.py "$build/trial.log"
+echo "PASS  simulated SRP lifecycle replayed through synthetic Ethernet capture"

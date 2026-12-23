@@ -1,0 +1,170 @@
+#!/usr/bin/env python3
+"""Mark SRP trial phases, send an isolated browse, or check a saved capture offline."""
+import argparse
+from bisect import bisect_right
+from ipaddress import IPv6Address, IPv6Network
+import json
+from pathlib import Path
+import socket
+import time
+
+from mdns_wire import AAAA, PTR, SRV, TXT, records, require
+
+SECOND = 10**9
+GROUP = IPv6Address("ff02::fb")
+SERVICE = (b"_demo", b"_udp", b"local")
+QUERY = bytes.fromhex("000000000001000000000000") + b"\x05_demo\x04_udp\x05local\0\0\x0c\0\x01"
+PHASES = ("off", "on", "update", "remove", "rename", "clear", "control", "cleanup")
+LIVE = {"on": 1, "update": 2, "rename": 3, "control": 4}
+WITHDRAW = {"remove": 2, "clear": 3, "cleanup": 4}
+INSTANCES = (b"bench", b"bench", b"studio", b"control")
+HOST = (b"lab-node", b"local")
+CHECK = (b"lab-check", b"local")
+
+
+def browse(interface, source):
+    """Request a multicast reply with an empty known-answer section."""
+    require(source.is_link_local and not source.scope_id, "use the unscoped browser link-local address")
+    index = socket.if_nametoindex(interface)
+    with socket.socket(socket.AF_INET6, socket.SOCK_DGRAM) as sock:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        if hasattr(socket, "SO_REUSEPORT"):
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+        sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_MULTICAST_IF, index)
+        sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_MULTICAST_HOPS, 255)
+        sock.bind((str(source), 5353, 0, index))
+        require(sock.sendto(QUERY, (str(GROUP), 5353, 0, index)) == len(QUERY), "short browse send")
+
+
+def markers(lines):
+    times = []
+    for line in lines:
+        fields = line.split()
+        require(len(fields) == 2 and len(times) < len(PHASES) and
+                fields[0] == PHASES[len(times)] and fields[1].isdecimal(), "invalid trial marker")
+        stamp = int(fields[1])
+        require(stamp > (times[-1] if times else 0), "markers must advance")
+        times.append(stamp)
+    return times
+
+
+def expected(version, address):
+    instance = (INSTANCES[version - 1],) + SERVICE
+    host = CHECK if version == 4 else HOST
+    return {(SERVICE, PTR): instance, (instance, SRV): (12344 + version, host),
+            (instance, TXT): (f"v={version}".encode(),), (host, AAAA): address}
+
+
+def verify(frames, times, router, browser, address):
+    require(len(times) == len(PHASES), "missing trial markers")
+    require(router != browser and router.is_link_local and browser.is_link_local,
+            "need distinct link-local router and browser")
+    require(any(address in IPv6Network(net) for net in ("fc00::/7", "2000::/3")), "invalid peer address")
+    entries = {v: expected(v, address) for v in range(1, 5)}
+    watched = set().union(*entries.values())
+    goodbyes = {}
+    answers = {phase: [] for phase in LIVE}
+    probes = {}
+    # Track the last possible natural expiry even if a cache missed a goodbye.
+    expires = 0
+    for stamp, src, dst, payload in frames:
+        i = bisect_right(times, stamp) - 1
+        if i < 0:
+            continue
+        phase = PHASES[i]
+        if src == browser and dst == GROUP and payload.lower() == QUERY:
+            if phase == "off" and stamp + 10 * SECOND <= times[1]:
+                probes[phase] = stamp
+            if phase == "clear" and phase in goodbyes and stamp > expires and stamp + 2 * SECOND <= times[6]:
+                probes[phase] = stamp
+            if phase in LIVE:
+                probes[phase] = stamp
+            continue
+        for owner, kind, ttl, value in records(payload):
+            key = owner, kind
+            if key not in watched:
+                continue
+            require(src == router and dst == GROUP, f"{phase}: conflicting source or non-multicast reply")
+            version = LIVE.get(phase, WITHDRAW.get(phase))
+            require(version, "publication before mDNS startup")
+            wanted = entries[version]
+            if not ttl:
+                if phase in WITHDRAW and kind == PTR:
+                    require(value == wanted[key], f"{phase}: wrong goodbye")
+                    goodbyes.setdefault(phase, stamp)
+                elif phase in LIVE and key in wanted and value == wanted[key]:
+                    raise ValueError(f"{phase}: unexpected withdrawal")
+                continue
+            # The original host may stay registered between service names.
+            if phase == "remove" and key == (HOST, AAAA) and value == address:
+                continue
+            require(key in wanted and value == wanted[key], f"{phase}: stale or unexpected record")
+            if phase in WITHDRAW:
+                require(phase == "clear" and phase not in goodbyes, f"{phase}: service still advertised")
+            if version == 3:
+                expires = max(expires, stamp + ttl * SECOND)
+            if phase in LIVE and phase in probes and stamp - probes[phase] <= 2 * SECOND:
+                answers[phase].append((probes[phase], stamp, kind, ttl))
+    require("off" in probes, "missing ten-second disabled browse window")
+    require(set(goodbyes) == set(WITHDRAW), "missing PTR goodbye")
+    require("clear" in probes, "missing post-TTL browse and quiet interval")
+    results = {}
+    for phase, events in answers.items():
+        # Never combine unrelated queries or records with disjoint lifetimes.
+        complete = []
+        for query in sorted({event[0] for event in events}):
+            until = {}
+            for q, stamp, kind, ttl in events:
+                if q != query:
+                    continue
+                until[kind] = stamp + ttl * SECOND
+                if len(until) == 4 and min(until.values()) > stamp:
+                    complete.append((query, stamp))
+                    break
+        require(complete, f"{phase}: incomplete answer to fresh browse")
+        if phase == "rename":
+            require(complete[-1][0] - complete[0][1] >= 180 * SECOND,
+                    "need another complete browse after the initial lease")
+        results[phase] = {"complete_browses": len(complete),
+                          "first_response_ms": (complete[0][1] - complete[0][0]) / 10**6,
+                          "observed_ttls_s": sorted({event[3] for event in events})}
+    return {"scope": "Ethernet mDNS records only", "answers": results,
+            "first_goodbye_ms": {p: (t - times[PHASES.index(p)]) / 10**6 for p, t in goodbyes.items()},
+            "post_ttl_browse_ms": (probes["clear"] - expires) / 10**6}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="action", required=True)
+    mark = commands.add_parser("mark")
+    mark.add_argument("timeline", type=Path)
+    mark.add_argument("phase", choices=PHASES)
+    probe = commands.add_parser("browse", help="send one IPv6 mDNS query on an isolated lab interface")
+    probe.add_argument("interface")
+    probe.add_argument("browser", type=IPv6Address)
+    check = commands.add_parser("check")
+    check.add_argument("timeline", type=Path)
+    check.add_argument("capture", type=Path)
+    for field in ("router", "browser", "peer"):
+        check.add_argument(field, type=IPv6Address)
+    args = parser.parse_args()
+    try:
+        if args.action == "browse":
+            browse(args.interface, args.browser)
+            return
+        if args.action == "mark":
+            with args.timeline.open("a+", encoding="ascii") as stream:
+                stream.seek(0)
+                times = markers(stream)
+                require(len(times) < len(PHASES) and PHASES[len(times)] == args.phase, "out-of-order marker")
+                print(args.phase, time.time_ns(), file=stream)
+            return
+        from mdns_pcap import packets
+        with args.timeline.open(encoding="ascii") as stream, args.capture.open("rb") as capture:
+            print(json.dumps(verify(packets(capture), markers(stream), args.router, args.browser, args.peer), indent=2))
+    except (OSError, ValueError) as exc:
+        parser.error(str(exc))
+
+
+if __name__ == "__main__":
+    main()

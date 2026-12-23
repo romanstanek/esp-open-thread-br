@@ -3,8 +3,12 @@
 Use a spare border router, a separate Thread peer and a Mac on one
 isolated Ethernet link. This attended procedure tests Thread registration
 and LAN discovery. No application needs to listen on the advertised port.
-Keep UDP/TCP transit, reverse echo and automatic routing disabled. Leave
-any active failover bench or soak intact.
+Keep service forwarding and reverse echo disabled. This procedure uses
+manual routing. For an automatic router follow the [automatic setup and
+fault checks](srp.md#discovery-with-automatic-routing) instead of the
+manual publication and leadership requirements below. Use the SRP
+router's mesh-local EID for `<leader>` in either case. Leave any active
+failover bench or soak intact.
 
 ## Prepare the bench
 
@@ -23,11 +27,13 @@ test Ethernet discovery.
    Confirm `ot networkname` is OpenBR-Lab, `ot state` is leader on the
    border router, and `ot partitionid` matches the attached peer. Keep
    only one SRP server. Stop on any unexpected server, identity change,
-   loss of leadership, duplicate gateway address or failed command.
+   loss of leadership, duplicate gateway address or unexpected command
+   failure. A negative DNS answer is expected during withdrawal checks.
 2. On the peer, record `ot srp client state`, `ot srp client autostart`,
    `ot srp client host` and `ot srp client service` **before** enabling
-   the server. Use an idle client with no host or services. Record
-   `ot srp client leaseinterval` and `ot srp client keyleaseinterval`
+   the server. Require a stopped client (`state` prints `Disabled`),
+   `name:(null)` and an empty service list. Autostart has its own setting.
+   Record `ot srp client leaseinterval` and `ot srp client keyleaseinterval`
    so you can restore them. Never clear another registration.
 3. On the Mac confirm the isolated interface name and substitute it for
    `en0` below. Keep this browser open through the trial. Choose unused
@@ -57,6 +63,7 @@ lab srp status
 lab srp on
 lab srp status
 ot srp server lease
+ot srp server ttl
 ot netdata show
 ```
 
@@ -78,18 +85,29 @@ matches the status line before adding any records.
 ot srp client leaseinterval 180
 ot srp client keyleaseinterval 900
 ot srp client autostart enable
+ot srp client state
 ot srp client server
+```
+
+Wait for `Enabled` and the expected server address and port before
+registering the test host and service.
+
+```text
 ot srp client host name lab-node
 ot srp client host address auto
 ot srp client service add bench _demo._udp 12345 0 0 03763d31
 ot srp client service
 ```
 
-Wait for `Registered`. The TXT bytes encode the length 3 followed by
-`v=1`. Check `lab srp status` for one live host and one live service.
-Record `ot srp server service` on the leader, including granted lease,
-remaining lease, TTL and addresses. Query from the peer, replacing
-`<leader>` with the recorded IPv6 address. DNS uses port 53.
+Poll `ot srp client service` for `state:Registered`. The initial `Done`
+only acknowledges the local add. The CLI takes an already encoded TXT
+record, so keep the length byte `03` before the bytes for `v=1`.
+Check `lab srp status` for one live host and one live service.
+Record `ot srp server service` on the leader, including the granted
+`lease`, `key-lease`, `remaining lease`, TTL and addresses. Use the
+granted intervals for timing because the server applies its own limits.
+Query from the peer, replacing `<leader>` with the recorded IPv6 address.
+DNS uses port 53.
 
 ```text
 ot dns browse _demo._udp.default.service.arpa. <leader> 53
@@ -98,7 +116,8 @@ ot dns resolve lab-node.default.service.arpa. <leader> 53
 ```
 
 Require the expected instance, host, port, TXT and peer address. The
-server CLI prints the TXT value in hex (`v=31` for ASCII 1).
+server and DNS CLIs print the TXT value in hex (`[v=31]` for ASCII 1).
+The client service list shows state and port but omits TXT.
 Check for increases in `dnssd_srp` and `dnssd_success`. While these
 queries succeed, observe at least 10 seconds with no matching Ethernet
 announcement or browser addition. Treat silence alone as inconclusive
@@ -134,12 +153,14 @@ ot srp client service
 ```
 
 Wait for registration, repeat the Thread queries and restart the Mac
-lookup. Require one live instance with port 12346 and TXT `v=2`. Check
-that old values disappear after their observed cache lifetimes. Record
-any gap or duplicate. Then run `ot srp client service remove bench _demo._udp`
+lookup. Require one live instance with port 12346 and TXT `v=2`
+(`[v=32]` on Thread). Check that old values disappear after their
+observed cache lifetimes. Record any gap or duplicate.
+Then run `ot srp client service remove bench _demo._udp`
 and wait for the client list to empty and the leader's live service
-count to fall to zero. Require the old instance to disappear from both
-browses. Confirm the server remains running and the socket open.
+count to fall to zero. The Thread browse is a single query, so issue it
+again and check for no `bench` instance. Check the continuing Mac browse
+for removal. Confirm the server remains running and the socket open.
 
 ## Rename, renew and expire silently
 
@@ -150,11 +171,15 @@ ot srp client service add studio _demo._udp 12347 0 0 03763d33
 ot srp client service
 ```
 
-Repeat the positive checks using `studio`, port 12347 and TXT `v=3`.
+Repeat the positive checks using `studio`, port 12347 and TXT `v=3`
+(`[v=33]` on Thread).
 The original `bench` must stay absent. Sample `ot srp server service`
-periodically while the client runs. Observe the remaining lease rise
-on renewal and keep checking through the original expiry time. A
-registration that disappeared and returned fails the continuity check.
+every 10 seconds while the client runs. With a 180-second grant the
+pinned client schedules renewal at about 90 seconds from transmission.
+Use the first sample time plus its remaining lease as the original
+expiry. Observe the remaining lease rise on renewal and keep checking
+through that expiry time. A registration that disappears and returns
+fails the continuity check.
 
 For silent loss run `ot srp client host clear` on the peer. This clears
 the test host and services locally without deregistering them. Leave
@@ -174,17 +199,25 @@ Repeat the host name and address commands before adding the service
 because the silent clear erased both. Run `ot srp client host remove 1`
 while the client and server are still active. Confirm both live counts
 return to zero and the control instance disappears on both networks.
+This removes the control host's key lease only. Record any retained
+names for the earlier host with `ot srp server host` and
+`ot srp server service` before stopping the server. Server shutdown
+clears those entries, so it cannot demonstrate natural key expiry.
 
 ## Cleanup and evidence
 
 - If aborting with a registered test host, use
   `ot srp client host remove 1` while the server is reachable and wait
-  for removal. After a local clear, verify server expiry instead. Keep
+  for removal. After `host clear`, verify server expiry instead. A
+  `service clear` leaves the host available for explicit removal. Keep
   any outstanding lease or cleanup failure in the report.
 - On the idle test peer run `ot srp client autostart disable` and
-  `ot srp client stop`. Restore both saved lease intervals. On the
-  leader run `lab srp mdns off`, check `socket=0`, run `lab srp off`
-  and check `state=disabled owned=0`. Verify the DNS/SRP entry disappears
+  `ot srp client stop`. Disabling autostart alone leaves a running client
+  active. Restore both saved lease intervals. On the leader run
+  `lab srp mdns off`, then poll `lab srp status` for `open=0 socket=0`.
+  The socket flag tracks the current request. Allow the worker to finish
+  closing the old socket. Run `lab srp off` and check
+  `state=disabled owned=0`. Verify the DNS/SRP entry disappears
   from Network Data. The DNS responder follows the Thread interface.
 - Restore the original client autostart setting. Stop the Mac tools with
   Ctrl-C. Record final `lab health`, then restore the spare devices to
@@ -196,3 +229,70 @@ return to zero and the control instance disappears on both networks.
   This test covers publication from Thread to Ethernet. Reverse lookup,
   link-loss recovery, name conflicts and application traffic need separate
   tests.
+
+## Check the Ethernet capture
+
+The optional [capture checker](../tools/discovery_trial.py) uses the
+names above, an otherwise unused `_demo._udp` namespace and one stable
+on-mesh address for the peer. Use it on an isolated link when the
+granted service lease is 180 seconds. Keep the Thread CLI and browser
+observations above. The checker only evaluates Ethernet records. It
+cannot prove that the peer cleared its local state, a lease renewed,
+the browser updated its cache or all packets reached the capture host.
+
+Capture the whole trial in classic Ethernet pcap 2.4 format, with full
+frames, on a passive observer that sees both directions. Use the same
+host clock for the capture and the markers. Confirm zero capture drops.
+Sender-side checksum offload can produce an unusable local trace.
+The reader checks IPv6 UDP checksums, link-local sources, hop limit 255
+and both ports 5353. It rejects fragments, mDNS with IPv6 extension
+headers, pcapng and truncated frames. Keep all captures private.
+
+Use a fresh timeline file. On the observer, immediately before each
+action, run the following command with the phase from the table.
+
+```sh
+python3 tools/discovery_trial.py mark private/trial.times off
+```
+
+For each probe, run the following on a separate browser host, replacing
+the interface and unscoped link-local address. It sends one PTR query
+with no cached answers. Keep the browser and packet capture running.
+
+```sh
+python3 tools/discovery_trial.py browse en0 fe80::2
+```
+
+| Marker | Action | Probe timing |
+| --- | --- | --- |
+| `off` | Verify registration with Ethernet discovery disabled | Probe and wait at least 10 seconds before enabling |
+| `on` | Enable mDNS | Probe after the initial announcements |
+| `update` | Clear and re-add the same service with port 12346 | Probe after the new registration settles |
+| `remove` | Remove bench | Wait for the PTR goodbye and browser removal |
+| `rename` | Register studio | Probe after registration and again over 180 seconds after the first answer |
+| `clear` | Clear the client host locally | Wait for server expiry, goodbye and the last advertised TTL to elapse. Probe and wait at least two seconds |
+| `control` | Register the control below | Probe after registration settles |
+| `cleanup` | Remove the control host and key | Keep recording through the goodbye sequence |
+
+For the positive control after silent loss, use the same peer.
+
+```text
+ot srp client host name lab-check
+ot srp client host address auto
+ot srp client service add control _demo._udp 12348 0 0 03763d34
+```
+
+After cleanup, supply the router and browser link-local addresses and
+the peer's registered on-mesh address in that order.
+
+```sh
+python3 tools/discovery_trial.py check private/trial.times private/trial.pcap fe80::1 fe80::2 fd5a:33b4:1701:2::42
+```
+
+Each positive probe needs matching multicast PTR, SRV, TXT and AAAA
+records within two seconds of the same query, with overlapping lifetimes.
+The report gives the first complete result time, observed TTLs and first
+PTR goodbye delay from each marker. A coincident announcement can fall
+in a probe window. Inspect the trace and corresponding client observations
+before attributing a response to a particular query. Missing evidence,
+unexpected addresses, stale data and conflicting publishers fail the check.

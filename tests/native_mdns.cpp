@@ -12,7 +12,7 @@ extern "C" {
 using namespace ot;
 static constexpr uint32_t kLan = 7;
 static const char *stage;
-static bool listening;
+static bool listening, trial;
 static const uint8_t local[16] = {0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1};
 static uint8_t queued[32][LAB_MDNS_MAX_MESSAGE];
 static uint16_t sizes[32];
@@ -38,7 +38,8 @@ static bool Send(const uint8_t *dst, uint16_t port, uint32_t index, const uint8_
     VerifyOrQuit(count < 32 && length <= LAB_MDNS_MAX_MESSAGE);
     memcpy(queued[count], data, length);
     sizes[count++] = length;
-    printf("WIRE %s ", stage);
+    if (trial) printf("FRAME %u router ", unsigned(otPlatAlarmMilliGetNow()));
+    else printf("WIRE %s ", stage);
     for (uint16_t i = 0; i < length; i++) printf("%02x", data[i]);
     putchar('\n');
     return true;
@@ -65,8 +66,92 @@ static void Start(void)
     VerifyOrQuit(sInstance->Get<Srp::AdvertisingProxy>().IsRunning());
 }
 
-int main(void)
+static void Mark(const char *action)
 {
+    stage = action;
+    printf("MARK %u %s\n", unsigned(otPlatAlarmMilliGetNow()), action);
+}
+
+static void Register(Srp::Client &client, Srp::Client::Service &service, unsigned version)
+{
+    static const uint8_t versions[] = {'1', '2', '3', '4'};
+    static otDnsTxtEntry txt;
+    txt = {"v", versions + version - 1, 1};
+    memset(&service, 0, sizeof(service));
+    service.mInstanceName = version <= 2 ? "bench" : version == 3 ? "studio" : "control";
+    service.mName = "_demo._udp";
+    service.mPort = 12344 + version;
+    service.mTxtEntries = &txt;
+    service.mNumTxtEntries = 1;
+    SuccessOrQuit(client.AddService(service));
+    Poll(15000);
+    VerifyOrQuit(service.GetState() == Srp::Client::kRegistered);
+}
+
+static void Browse()
+{
+    const uint8_t query[] = {0,0,0,0,0,1,0,0,0,0,0,0,
+        5,'_','d','e','m','o',4,'_','u','d','p',5,'l','o','c','a','l',0,0,12,0,1};
+    uint8_t peer[16];
+    memcpy(peer, local, sizeof(peer));
+    peer[15] = 2;
+    if (trial) {
+        printf("FRAME %u browser ", unsigned(otPlatAlarmMilliGetNow()));
+        for (uint8_t byte : query) printf("%02x", byte);
+        putchar('\n');
+    }
+    if (listening) lab_srp_mdns_rx(sInstance, kLan, peer, LAB_MDNS_PORT, false, query, sizeof(query));
+}
+
+static void RunTrial(Srp::Client &client, Srp::Client::Service &service)
+{
+    Mark("off");
+    Browse();
+    Poll(11000);
+    Mark("on");
+    Start();
+    Browse();
+    Poll(3000);
+    Mark("update");
+    SuccessOrQuit(client.ClearService(service));
+    Register(client, service, 2);
+    Browse();
+    Poll(3000);
+    Mark("remove");
+    SuccessOrQuit(client.RemoveService(service));
+    Poll(15000);
+    VerifyOrQuit(service.GetState() == Srp::Client::kRemoved);
+    Mark("rename");
+    Register(client, service, 3);
+    Browse();
+    Poll(190000);
+    VerifyOrQuit(service.GetState() == Srp::Client::kRegistered);
+    Browse();
+    Poll(3000);
+    Mark("clear");
+    client.ClearHostAndServices();
+    Poll(200000);
+    const auto *host = otSrpServerGetNextHost(sInstance, nullptr);
+    VerifyOrQuit(host && otSrpServerHostIsDeleted(host));
+    Browse();
+    Poll(5000);
+    Mark("control");
+    SuccessOrQuit(client.SetHostName("lab-check"));
+    SuccessOrQuit(client.EnableAutoHostAddress());
+    Register(client, service, 4);
+    Browse();
+    Poll(3000);
+    Mark("cleanup");
+    SuccessOrQuit(client.RemoveHostAndServices(true));
+    Poll(15000);
+    auto stats = lab_srp_mdns_stats();
+    VerifyOrQuit(!stats.tx_dropped && !stats.rx_dropped && !stats.open_failed);
+}
+
+int main(int argc, char **argv)
+{
+    trial = argc == 2 && !strcmp(argv[1], "--trial");
+    VerifyOrQuit(argc == 1 || trial);
     static const lab_mdns_backend backend = {Open, Close, Send};
     InitTest();
 #if OPENTHREAD_CONFIG_BORDER_AGENT_ENABLE
@@ -83,14 +168,18 @@ int main(void)
     client.EnableAutoStartMode(nullptr, nullptr);
     Poll(5000);
     VerifyOrQuit(client.IsRunning());
-    SuccessOrQuit(client.SetHostName("awesomehost"));
+    SuccessOrQuit(client.SetHostName(trial ? "lab-node" : "awesomehost"));
     SuccessOrQuit(client.EnableAutoHostAddress());
     Srp::Client::Service service;
-    PrepareService1(service);
-    service.mInstanceName = "office";
-    service.mName = "_demo._udp";
-    SuccessOrQuit(client.AddService(service));
-    Poll(15000);
+    if (trial) {
+        Register(client, service, 1);
+    } else {
+        PrepareService1(service);
+        service.mInstanceName = "office";
+        service.mName = "_demo._udp";
+        SuccessOrQuit(client.AddService(service));
+        Poll(15000);
+    }
     VerifyOrQuit(service.GetState() == Srp::Client::kRegistered && !listening);
     VerifyOrQuit(!sInstance->Get<Srp::AdvertisingProxy>().IsRunning());
 
@@ -115,14 +204,16 @@ int main(void)
 
     stage = "replay";
     VerifyOrQuit(lab_srp_mdns_bind(&backend, kLan));
+    if (trial) {
+        RunTrial(client, service);
+        lab_srp_stop(sInstance);
+        FinalizeTest();
+        puts("PASS  native SRP trial");
+        return 0;
+    }
     Start();
     stage = "browse";
-    const uint8_t query[] = {0,0,0,0,0,1,0,0,0,0,0,0,
-        5,'_','d','e','m','o',4,'_','u','d','p',5,'l','o','c','a','l',0,0,12,0,1};
-    uint8_t peer[16];
-    memcpy(peer, local, sizeof(peer));
-    peer[15] = 2;
-    lab_srp_mdns_rx(sInstance, kLan, peer, LAB_MDNS_PORT, false, query, sizeof(query));
+    Browse();
     Poll(1000);
 
     stage = "renamed";
@@ -148,7 +239,7 @@ int main(void)
     VerifyOrQuit(host && otSrpServerHostIsDeleted(host));
     // An independent browse after the goodbye interval must find no service.
     stage = "expired";
-    lab_srp_mdns_rx(sInstance, kLan, peer, LAB_MDNS_PORT, false, query, sizeof(query));
+    Browse();
     Poll(2000);
     lab_mdns_stats stats = lab_srp_mdns_stats();
     VerifyOrQuit(stats.rx == stats.tx_multicast + 2 && stats.tx_multicast &&

@@ -2,8 +2,10 @@
 from ipaddress import IPv6Address, IPv6Network
 from pathlib import Path
 import re
-import struct
 import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+from mdns_wire import AAAA, KEY, NSEC, PTR, SRV, TXT, records, require
 
 
 SERVICE = (b"_demo", b"_udp", b"local")
@@ -11,89 +13,8 @@ HOST = (b"awesomehost", b"local")
 OFFICE = (b"office",) + SERVICE
 STUDIO = (b"studio",) + SERVICE
 STAGES = ("replay", "browse", "renamed", "restart", "expiry")
-PTR, TXT, KEY, AAAA, SRV, NSEC = 12, 16, 25, 28, 33, 47
 UNICAST = (IPv6Network("fc00::/7"), IPv6Network("2000::/3"))
 GOODBYE = {"renamed": OFFICE, "expiry": STUDIO}
-
-
-def require(ok, reason="invalid DNS message"):
-    if not ok:
-        raise ValueError(reason)
-
-
-def name(packet, pos):
-    """Return the case-insensitive label tuple and the end of its wire encoding."""
-    labels = []
-    end = None
-    limit = pos
-    length = 1
-    while True:
-        require(pos < len(packet))
-        size = packet[pos]
-        if size & 0xc0 == 0xc0:
-            require(pos + 2 <= len(packet))
-            target = (size & 0x3f) << 8 | packet[pos + 1]
-            # Each pointer must refer to a prior occurrence, never to itself.
-            require(12 <= target < limit)
-            if end is None:
-                end = pos + 2
-            limit = pos = target
-            continue
-        pos += 1
-        if not size:
-            return tuple(labels), end if end is not None else pos
-        length += size + 1
-        require(size <= 63 and length <= 255 and pos + size <= len(packet))
-        labels.append(packet[pos:pos + size].lower())
-        pos += size
-
-
-def decode(packet, kind, pos, end):
-    if kind in (PTR, SRV):
-        if kind == SRV:
-            require(pos + 6 < end)
-            port = struct.unpack_from("!H", packet, pos + 4)[0]
-            pos += 6
-        target, after = name(packet, pos)
-        require(after == end)
-        return target if kind == PTR else (port, target)
-    if kind == TXT:
-        strings = []
-        while pos < end:
-            size = packet[pos]
-            pos += 1
-            require(pos + size <= end)
-            strings.append(packet[pos:pos + size])
-            pos += size
-        return tuple(strings)
-    if kind == AAAA:
-        require(end - pos == 16)
-        return IPv6Address(packet[pos:end])
-
-
-def records(packet):
-    require(12 <= len(packet) <= 65535)
-    _, flags, questions, answers, authority, additional = struct.unpack_from("!6H", packet)
-    if not flags & 0x8000:
-        return  # Probes and known answers in queries cannot prove publication.
-    require(not flags & 0x780f)
-    pos = 12
-    for _ in range(questions):
-        _, pos = name(packet, pos)
-        pos += 4
-        require(pos <= len(packet))
-    for section, count in enumerate((answers, authority, additional)):
-        for _ in range(count):
-            owner, pos = name(packet, pos)
-            require(pos + 10 <= len(packet))
-            kind, cls, ttl, size = struct.unpack_from("!HHIH", packet, pos)
-            pos += 10
-            end = pos + size
-            require(end <= len(packet))
-            if section != 1 and cls & 0x7fff == 1:
-                yield owner, kind, ttl, decode(packet, kind, pos, end)
-            pos = end
-    require(pos == len(packet))
 
 
 def verify(lines):
