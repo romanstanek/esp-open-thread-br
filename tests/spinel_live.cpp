@@ -104,9 +104,10 @@ public:
             n = spinel_datatype_pack(value, size, SPINEL_DATATYPE_UINT64_S, uint64_t(1234));
             break;
         case SPINEL_PROP_PHY_TX_POWER:
-            assert(reopened && (disabled ? (!phy && !channel && !raw) : (phy && channel == 20 && raw)));
+            assert((reopened || interrupt) && (disabled ? (!phy && !channel && !raw) : (phy && channel == 20 && raw)));
             powerReads++;
-            n = spinel_datatype_pack(value, size, "c", -7);
+            // A lost reply must not become the result of the retry.
+            n = spinel_datatype_pack(value, size, "c", reopened ? -7 : -12);
             break;
         default: assert(false);
         }
@@ -118,6 +119,15 @@ public:
     otError WaitForFrame(uint64_t timeout) override
     {
         assert(timeout && pending);
+        if (interrupt && powerReads == 1 && !reopened) {
+            assert(raw && phy && channel == 20);
+            pending = 0;
+            reopened = true;
+            if (!reset_in_get) return OT_ERROR_RESPONSE_TIMEOUT;
+            // A power cycle can also replace the outstanding reply with
+            // an unsolicited reset notification on this same read.
+            reset(SPINEL_STATUS_RESET_POWER_ON);
+        }
         deliver();
         return OT_ERROR_NONE;
     }
@@ -137,6 +147,7 @@ public:
     uint32_t GetBusSpeed() const override { return 0; }
     const otRcpInterfaceMetrics *GetRcpInterfaceMetrics() const override { return nullptr; }
 
+    bool interrupt = false, reset_in_get = false;
     bool disabled = false, reopened = false, phy = false, raw = false;
     unsigned resets = 0, channel = 0, powerReads = 0;
 
@@ -166,9 +177,14 @@ private:
 
 int main(int argc, char **argv)
 {
-    assert(argc == 1 || (argc == 2 && !strcmp(argv[1], "--disabled")));
     LiveRcp rcp;
-    rcp.disabled = argc == 2;
+    assert(argc == 1 || argc == 2);
+    if (argc == 2) {
+        rcp.disabled = !strcmp(argv[1], "--disabled");
+        rcp.reset_in_get = !strcmp(argv[1], "--reset-in-get");
+        rcp.interrupt = rcp.reset_in_get || !strcmp(argv[1], "--timeout-in-get");
+        assert(rcp.disabled || rcp.interrupt);
+    }
     SpinelDriver driver;
     static RadioSpinel radio;
     const spinel_iid_t iid = 0;
@@ -194,6 +210,22 @@ int main(int argc, char **argv)
     assert(radio.GetState() == OT_RADIO_STATE_RECEIVE && rcp.phy && rcp.channel == 20 && rcp.raw);
     const auto &metrics = radio.GetRadioSpinelMetrics();
     assert(rcp.resets == 1 && !metrics.mRcpUnexpectedResetCount && !metrics.mRcpRestorationCount);
+
+    if (rcp.interrupt) {
+        int8_t power = 0;
+        assert(radio.GetTransmitPower(power) == OT_ERROR_NONE && power == -7);
+        assert(rcp.powerReads == 2 && rcp.resets == 2 && metrics.mRcpRestorationCount == 1);
+        assert(metrics.mRcpTimeoutCount == !rcp.reset_in_get);
+        assert(metrics.mRcpUnexpectedResetCount == rcp.reset_in_get);
+        assert(!metrics.mSpinelParseErrorCount && radio.GetState() == OT_RADIO_STATE_RECEIVE);
+        assert(rcp.phy && rcp.channel == 20 && rcp.raw);
+        power = 0;
+        assert(radio.GetTransmitPower(power) == OT_ERROR_NONE && power == -7);
+        assert(rcp.powerReads == 3 && rcp.resets == 2 && metrics.mRcpRestorationCount == 1);
+        printf("PASS  in-flight %s restores receive and retries the power GET before returning success\n",
+               rcp.reset_in_get ? "reset" : "timeout");
+        return 0;
+    }
 
     // Same sequencing as ESP-IDF's esp_openthread_radio_process().
     driver.Process(nullptr);

@@ -16,3 +16,5 @@ c++ -std=c++17 -UNDEBUG "${flags[@]}" tests/spinel_live.cpp \
     "$build/spinel.o" "$build/exit_code.o" -o "$build/test"
 "$build/test"
 "$build/test" --disabled
+"$build/test" --timeout-in-get
+"$build/test" --reset-in-get
