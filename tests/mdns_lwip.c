@@ -1174,6 +1174,47 @@ static void test_membership_loss(void)
     puts("PASS  lwIP mDNS stops on lost MLD membership and preserves a replacement join");
 }
 
+static void test_fenced_membership(void)
+{
+    ip6_addr_t g = mdns_group();
+    unsigned got = received, sent = udp_out;
+    for (unsigned failure = 0; failure < 2; ++failure) {
+        for (unsigned tx = 0; tx < 2; ++tx) {
+            start();
+            settle();
+            assert(enabled && socket_open() && member());
+            if (tx) otPlatMdnsSendMulticast(ot, dns(100), idx());
+            if (failure) {
+                // Latch failure while the original membership still exists.
+                set_address(&lan, 0, replacement_ll, IP6_ADDR_PREFERRED);
+                inject(&lan, peer, group, LAB_MDNS_PORT, LAB_MDNS_PORT, 100);
+                set_address(&lan, 0, lan_ll, IP6_ADDR_PREFERRED);
+                assert(!lab_mdns_lwip_can_follow(&lan));
+            } else {
+                mailbox_full = true;
+                lab_srp_mdns_stop(ot);
+                mailbox_full = false;
+            }
+            assert(socket_open() && member());
+            assert(mld6_leavegroup_netif(&lan, &g) == ERR_OK && !member());
+            struct lab_mdns_lwip_stats before = lab_mdns_lwip_stats();
+            if (tx) {
+                run_tcpip();
+                assert(lab_mdns_lwip_stats().tx_dropped == before.tx_dropped + 1);
+            } else {
+                inject(&lan, peer, lan_ll, 4000, LAB_MDNS_PORT, 100);
+                assert(lab_mdns_lwip_stats().rx_dropped == before.rx_dropped + 1);
+            }
+            assert(mld6_joingroup_netif(&lan, &g) == ERR_OK);
+            settle();
+            assert(!enabled && !socket_open() && received == got && udp_out == sent);
+            assert(member());
+            assert(mld6_leavegroup_netif(&lan, &g) == ERR_OK && !member());
+        }
+    }
+    puts("PASS  Fenced RX and TX preserve replacement mDNS memberships");
+}
+
 static void test_removed_interface(void)
 {
     struct netif *old = calloc(1, sizeof(*old));
@@ -1779,6 +1820,7 @@ int main(void)
     test_delayed_loopback();
     test_follow_health();
     test_membership_loss();
+    test_fenced_membership();
     test_removed_interface();
     test_silent_loss();
     test_link_local_replacement();

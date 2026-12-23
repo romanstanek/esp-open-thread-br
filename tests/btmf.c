@@ -209,11 +209,17 @@ static void test_membership_loss(void)
 {
     ip6_addr_t g = backbone_group();
     const unsigned sent = tx, delivered = rx;
-    for (unsigned transmit = 0; transmit < 2; ++transmit) {
+    unsigned control = 0;
+    unsigned *changes[] = {&control, &epoch, &discovery};
+    for (unsigned i = 0; i < 2 * sizeof(changes) / sizeof(changes[0]); ++i) {
+        bool transmit = i & 1;
         start();
         inject(local, 1); // queued while the membership is still valid
         if (transmit) assert(send_group() == OT_ERROR_NONE);
         assert(mld6_leavegroup_netif(&lan, &g) == ERR_OK && !member());
+        // A cable edge or route change can invalidate the binding before
+        // the first RX or TX callback observes the missing membership.
+        ++*changes[i / 2];
         if (transmit) drain();
         else inject(local, 1); // unicast still reaches the bound PCB
         assert(!lab_btmf_standby());
@@ -226,7 +232,7 @@ static void test_membership_loss(void)
         assert(mld6_leavegroup_netif(&lan, &g) == ERR_OK);
         closed();
     }
-    puts("PASS  Backbone TMF preserves a replacement MLD join after observed membership loss");
+    puts("PASS  Backbone TMF preserves replacement MLD joins across link and discovery changes");
 }
 
 int main(void)

@@ -281,8 +281,12 @@ static bool interface_current(void)
 // A missing driver event must not allow queued packets across a reconnect.
 static bool socket_usable(void)
 {
-    if (!pcb || pcb_session != atomic_load(&want) || pcb_session == atomic_load(&failed)) return false;
-    if (interface_current()) return true;
+    if (!pcb) return false;
+    // Even a fenced PCB can observe membership loss before teardown.
+    // Forget our join so a later user's reference survives cleanup.
+    bool current = interface_current();
+    if (pcb_session != atomic_load(&want) || pcb_session == atomic_load(&failed)) return false;
+    if (current) return true;
     atomic_store(&failed, pcb_session);
     return false;
 }

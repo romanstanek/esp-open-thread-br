@@ -1087,6 +1087,10 @@ inspection and during traffic. The sanitized host test removes that
 membership with carrier and routing unchanged. The adapter stops on
 idle inspection, rejects queued traffic and preserves another user's
 join made after detecting the loss. Explicit restart restores reception.
+During a delayed close, rejected packets can still reveal that the
+original membership disappeared. Both the mDNS and Backbone TMF sockets
+record that loss before checking whether traffic is still allowed. This
+keeps cleanup from leaving a replacement group joined by another user.
 Loss and rejoin between inspections may go unseen.
 
 The option applies to that server session only. `lab srp mdns on` returns

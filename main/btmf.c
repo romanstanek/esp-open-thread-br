@@ -136,14 +136,13 @@ static bool link_ready(void)
 
 static bool usable(unsigned session)
 {
-    if (!current(session) || active != session || !pcb) return false;
-    // RX or TX can observe loss before cleanup runs. A later join on the
-    // same interface belongs to another user and must survive cleanup.
-    if (joined && registered()) {
-        if (!mld6_lookfor_group(binding.lan, &group)) joined = false;
-        if (joined && link_ready() && ip6_addr_cmp_zoneless(&local, netif_ip6_addr(binding.lan, 0)) &&
-            pcb->netif_idx == binding.index && pcb->local_port == PORT) return true;
-    }
+    if (!session || active != session || !pcb) return false;
+    // Even a revoked session may observe the membership disappear before
+    // cleanup. Never leave another user's later join on that interface.
+    if (joined && (!registered() || !mld6_lookfor_group(binding.lan, &group))) joined = false;
+    if (!current(session)) return false;
+    if (joined && link_ready() && ip6_addr_cmp_zoneless(&local, netif_ip6_addr(binding.lan, 0)) &&
+        pcb->netif_idx == binding.index && pcb->local_port == PORT) return true;
     atomic_store(&failed, session);
     return false;
 }
