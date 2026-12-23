@@ -9,13 +9,13 @@ from pathlib import Path
 import secrets
 from select import select
 import struct
-from subprocess import PIPE, Popen
+from subprocess import PIPE, Popen, run
 import sys
 from time import monotonic
 
 LOCAL_ONLY = 0xffffffff
 ADD = 0x2
-PTR, AAAA, SRV = 12, 28, 33
+PTR, TXT, AAAA, SRV = 12, 16, 28, 33
 Ref = c.c_void_p
 QueryReply = c.CFUNCTYPE(None, Ref, c.c_uint32, c.c_uint32, c.c_int32, c.c_char_p,
                          c.c_uint16, c.c_uint16, c.c_uint16, c.c_void_p, c.c_uint32, c.c_void_p)
@@ -32,6 +32,12 @@ def wire(name):
     return b"".join(bytes([len(label)]) + label for label in name.split(b"."))
 
 
+def refused(binary, line, code):
+    result = run([binary, "--local-only"], input=line.encode(), capture_output=True, timeout=6)
+    if result.returncode != code or result.stdout or result.stderr:
+        raise RuntimeError("expected silent publisher rejection")
+
+
 def check(binary, shutdown):
     fabric = secrets.token_hex(8).upper()
     instance = fabric + "-" + secrets.token_hex(8).upper()
@@ -46,7 +52,16 @@ def check(binary, shutdown):
         "subtype": (b"_I" + fabric.encode() + b"._sub." + service, PTR, wire(full)),
         "endpoint": (full, SRV, struct.pack("!HHH", 0, 0, port) + wire(target)),
         "address": (target, AAAA, address.packed),
+        "text": (full, TXT, b"\0"),
     }
+    if shutdown == "quit":
+        line = f"{instance} {host} {address} {port}\n"
+        for invalid in ("1023", "5353", "5540", "65536", "05550", "5550 extra"):
+            refused(binary, line.replace(f" {port}\n", f" {invalid}\n"), 2)
+        for invalid in ("fd11::", "fe80::1", "fd11::42%en0", "::1"):
+            refused(binary, line.replace(str(address), invalid), 2)
+        for invalid in (line[1:], line[:-1], line.replace(host, "abc"), line.replace("-", ".")):
+            refused(binary, invalid, 2)
     active = set()
     readers = {}
     events = []
@@ -80,7 +95,7 @@ def check(binary, shutdown):
                         raise RuntimeError("unexpected DNS-SD answer for " + label)
                     if kind == PTR and data.lower() != expected.lower():
                         continue  # Another local controller may share the service type.
-                    offset = {PTR: 0, SRV: 6, AAAA: 16}[kind]
+                    offset = {PTR: 0, SRV: 6, AAAA: 16, TXT: 1}[kind]
                     if data[:offset] != expected[:offset] or data[offset:].lower() != expected[offset:].lower():
                         raise RuntimeError("incorrect DNS-SD data for " + label)
                     if flags & ADD:
@@ -108,6 +123,8 @@ def check(binary, shutdown):
                     raise RuntimeError("missing publisher readiness")
                 wait(True)
                 if shutdown == "quit":
+                    # A conflicting AAAA must fail before another service appears.
+                    refused(binary, f"{instance} {host} fd11::3 {port}\n", 1)
                     publisher.stdin.write(b"quit\n")
                     publisher.stdin.flush()
                 else:
@@ -163,4 +180,4 @@ if __name__ == "__main__":
         sys.exit(0)
     for mode in ("quit", "EOF"):
         check(Path(sys.argv[1]).resolve(), mode)
-    print("PASS  Matter LocalOnly PTR, fabric subtype, SRV, AAAA and withdrawal on quit and EOF")
+    print("PASS  Matter LocalOnly PTR, fabric subtype, SRV, TXT, AAAA and withdrawal on quit and EOF")
