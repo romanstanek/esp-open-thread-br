@@ -8,6 +8,11 @@ if (auto *slot = SplitFind(*mMessage)) {
         info.mQuestions = mQuestions;
         info.mMessageInfo = aMessageInfo;
         info.mExpireTime = TimerMilli::GetNow();
+        for (auto &txt : txtLookups) {
+            if (&txt != slot || !txt.srv) continue;
+            txt.held = true;
+            info.mExpireTime = txt.deadline;
+        }
         info.mOffsets = mOffsets;
         info.mAction = kNoAction;
         if (mMessage->Append(info) == kErrorNone) {
@@ -20,4 +25,16 @@ if (auto *slot = SplitFind(*mMessage)) {
         SetResponseCode(rcode);
     }
     slot->query = nullptr;
+}
+// Wake the TXT cache walk only on the final SRV send. Never send a
+// second response recursively from a native resolver callback.
+for (auto &txt : txtLookups) {
+    if (!txt.query || txt.srv != mMessage.Get()) continue;
+    txt.srv = nullptr;
+    if (!txt.held) continue;
+    ProxyQueryInfo info;
+    info.ReadFrom(*txt.query);
+    info.mExpireTime = TimerMilli::GetNow();
+    info.UpdateIn(*txt.query);
+    Get<Server>().mTimer.FireAtIfEarlier(info.mExpireTime);
 }

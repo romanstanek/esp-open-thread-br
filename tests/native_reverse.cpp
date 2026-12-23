@@ -300,6 +300,10 @@ static void PendingBrowse(Pending action, const char *address)
 static constexpr char kMatter[] = "_matter._tcp.default.service.arpa.";
 static constexpr char kNode[] = "0123456789ABCDEF-0000000000000001";
 
+#ifdef OPENBR_SPLIT
+#include "native_fallback.hpp"
+#endif
+
 template <bool stockFollowup = false>
 static void ResolveMatter(NativeBrowseResult &result, otDnsServiceMode mode = OT_DNS_SERVICE_MODE_SRV_TXT)
 {
@@ -324,7 +328,10 @@ static void ResolveMatter(NativeBrowseResult &result, otDnsServiceMode mode = OT
     config.mMaxTxAttempts = 1;
     config.mNat64Mode = OT_DNS_NAT64_DISALLOW;
     config.mServiceMode = mode;
-    SuccessOrQuit(otDnsClientResolveServiceAndHostAddress(sInstance, kNode, kMatter, callback, &result, &config));
+    if (mode == OT_DNS_SERVICE_MODE_TXT)
+        SuccessOrQuit(otDnsClientResolveService(sInstance, kNode, kMatter, callback, &result, &config));
+    else
+        SuccessOrQuit(otDnsClientResolveServiceAndHostAddress(sInstance, kNode, kMatter, callback, &result, &config));
 }
 
 static void CheckMatter(const NativeBrowseResult &result, const char *address, uint16_t port, bool srvOnly = false)
@@ -456,8 +463,10 @@ static void PendingMatter(bool goodbye, const char *address)
     Tick(5000);
 }
 
-static void Retarget(unsigned delay, const char *first, const char *second, otDnsServiceMode mode)
+static void Retarget(unsigned delay, const char *first, const char *second, otDnsServiceMode mode,
+                     bool changed = false)
 {
+    const char *expected = changed ? "T=2" : "T=1";
     if (!publisher) lab_srp_mdns_stop(sInstance);
     else Publish(kNode, "desk", 5540, nullptr, "T=1", kTtl, "_matter._tcp");
     Tick(10000);
@@ -466,6 +475,7 @@ static void Retarget(unsigned delay, const char *first, const char *second, otDn
     else {
         Start();
 #ifdef OPENBR_SPLIT
+        if (mode == OT_DNS_SERVICE_MODE_SRV_TXT_OPTIMIZE) StartFallback();
         ResolveMatter(pending, mode);
 #else
         if (delay > 6000) ResolveMatter<true>(pending, mode);
@@ -476,6 +486,9 @@ static void Retarget(unsigned delay, const char *first, const char *second, otDn
     otMdnsHost oldHost{};
     otIp6Address oldAddr{};
     if (!publisher) {
+#ifdef OPENBR_SPLIT
+        if (mode == OT_DNS_SERVICE_MODE_SRV_TXT_OPTIMIZE) CheckFallback();
+#endif
         auto *q = otDnssdGetNextQuery(sInstance, nullptr);
         char name[OT_DNS_MAX_NAME_SIZE]{};
         if (delay < 6000 || mode == OT_DNS_SERVICE_MODE_SRV_TXT_OPTIMIZE) {
@@ -491,9 +504,10 @@ static void Retarget(unsigned delay, const char *first, const char *second, otDn
 #endif
         }
     } else {
-        // Change SRV target only, never withdraw or rename the service.
+        // Move the target in place, optionally changing TXT in the same update.
         printer.serviceReady = false;
         printer.hostId += 2;
+        if (changed) printer.txt[3] = '2';
         printer.service.mHostName = "bench";
         printer.host.mHostName = "bench";
         printer.host.mAddressesLength = 1;
@@ -502,11 +516,12 @@ static void Retarget(unsigned delay, const char *first, const char *second, otDn
         SuccessOrQuit(otMdnsRegisterService(sInstance, &printer.service, printer.hostId + 1, PrinterRegistered));
     }
     Tick(1800);
-    if (!publisher) ResolveMatter(fresh);
+    // In the paired cases leave the cache untouched by any other query.
+    if (!publisher && !changed) ResolveMatter(fresh);
     // The SRV-only case needs time for a fresh TXT query. In the
     // early case release desk before the original six-second timeout.
     Tick(delay < 6000 ? 300 : 2000);
-    if (!publisher) CheckBrowse(kNode, "bench", 5540, second, "T=1", 10, fresh);
+    if (!publisher && !changed) CheckBrowse(kNode, "bench", 5540, second, expected, 10, fresh);
     if (publisher) {
         CheckPublished();
         oldHost.mHostName = "desk";
@@ -520,7 +535,7 @@ static void Retarget(unsigned delay, const char *first, const char *second, otDn
     if (!publisher) {
 #ifdef OPENBR_SPLIT
         if (delay < 6000 || mode == OT_DNS_SERVICE_MODE_SRV_TXT_OPTIMIZE)
-            CheckBrowse(kNode, "bench", 5540, second, "T=1", 10, pending);
+            CheckBrowse(kNode, "bench", 5540, second, expected, 10, pending);
         else VerifyOrQuit(pending.callbacks == 1 && pending.error == kErrorFailed && !pending.info.mPort);
 #else
         CheckMatter(pending, first, 5540, mode == OT_DNS_SERVICE_MODE_SRV);
@@ -532,6 +547,10 @@ static void Retarget(unsigned delay, const char *first, const char *second, otDn
     }
     Tick(5000);
 }
+
+#ifdef OPENBR_SPLIT
+#include "native_paired.hpp"
+#endif
 
 int main(void)
 {
@@ -629,7 +648,10 @@ int main(void)
     Retarget(6500, first, second, OT_DNS_SERVICE_MODE_SRV_TXT);
     Retarget(6500, first, second, OT_DNS_SERVICE_MODE_SRV);
 #ifdef OPENBR_SPLIT
-    Retarget(6500, first, second, OT_DNS_SERVICE_MODE_SRV_TXT_OPTIMIZE);
+    Retarget(6500, first, second, OT_DNS_SERVICE_MODE_SRV_TXT_OPTIMIZE, true);
+    Retarget(1500, first, second, OT_DNS_SERVICE_MODE_SRV_TXT_SEPARATE, true);
+    PairedShutdown(second);
+    UnpairedMatter();
 #endif
     lab_mdns_stats stats = lab_srp_mdns_stats();
     VerifyOrQuit(!stats.tx_dropped && !stats.rx_dropped && !stats.open_failed);
@@ -641,6 +663,7 @@ int main(void)
     VerifyOrQuit(waitpid(child, &status, 0) == child && WIFEXITED(status) && !WEXITSTATUS(status));
     puts("PASS  cold direct controller lookup verifies port 5550, empty TXT, fabric subtype and withdrawal");
 #ifdef OPENBR_SPLIT
+    puts("PASS  paired Matter fallback rechecked changed TXT and target, shutdown and ambiguous lookups");
     puts("PASS  moved Matter service resolved before deadline and partial SRV and SRV/TXT required fresh lookups");
     puts("PASS  four pending browses returned updated TXT at unchanged port 631 after delayed AAAA");
     puts("PASS  pending LAN browse rechecks updates, goodbye, expiry and shutdown");

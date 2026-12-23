@@ -717,8 +717,19 @@ The default, Thread-only SRP and OTA builds keep the original responder.
   its address also incurs this retry. Empty misses, PTR browses and
   ordinary services such as `_printer._tcp` retain their prior behavior.
   This rule applies to the LAN discovery proxy, not local SRP answers.
+- The pinned client's optimized fallback sends separate SRV and TXT
+  questions in that order. If an operational Matter TXT query arrives
+  while a single unpaired SRV-only lookup for that instance from the
+  same IPv6 address and port is pending, the proxy rechecks the TXT
+  cache after the SRV lookup finishes. Up to four TXT replies can wait
+  within their original deadlines. Multiple possible matches, duplicate
+  requests for an already paired lookup or exhausted slots return server
+  failure. DNS has no shared transaction ID for this pair. An unrelated
+  TXT question from the same socket for the same instance can also wait.
+  TXT arriving first, queries from different sockets and nonoverlapping
+  lookups have no such coordination.
 - Subtype browses, browse types of 48 bytes or longer after removing the
-  domain, TXT-only queries and custom query handlers keep the pinned behavior.
+  domain, unmatched TXT queries and custom query handlers keep the pinned behavior.
   A second remote name arriving after the collection window can still
   be missed. Packet loss and still-valid cache entries can also affect
   this bounded sample.
@@ -735,9 +746,14 @@ to `bench`, then supplies the old address after a fresh lookup has already
 resolved `bench`. With a move at 1.5 seconds the adapted responder
 returns `bench`. At 6.5 seconds explicit SRV and SRV/TXT clients see
 server failure on the original request. The pinned client's optimized
-mode retries and resolves `bench`. The test keeps TXT constant during
-the move. It does not establish consistency across independent TXT and
-SRV requests or exercise a physical Matter device.
+mode retries and resolves `bench`. In that trial the publisher changes
+TXT from `T=1` to `T=2` at the same time as the target. A passive
+UDP observer sees the combined question, server failure, then separate
+SRV and TXT questions with no early answer. The client must get the
+new TXT and address without a second client warming the cache. The
+simulation also checks explicit separate queries, standalone TXT,
+ambiguous requests and shutdown with both questions pending. These
+tests do not exercise a physical Matter device.
 
 Run `tools/test-return-path.sh` with the pinned SDK. The
 [split registration scenario](../tests/srp_split.cpp) runs the stock

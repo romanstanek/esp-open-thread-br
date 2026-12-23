@@ -91,11 +91,21 @@ struct SplitBrowse : SplitLookup {
 SplitBrowse collectors[4];
 // A slow address lookup must not consume any of the browser slots.
 SplitLookup directLookups[4];
+// The optimized Thread client retries a combined lookup as SRV then
+// TXT. Keep its concurrent TXT answer until SRV finishes waiting for AAAA.
+struct SplitTxt : SplitLookup {
+    Message *srv;
+    TimeMilli deadline;
+    bool held;
+};
+SplitTxt txtLookups[4];
 SplitLookup *SplitFind(const Message &query)
 {
     for (auto &slot : collectors)
         if (slot.query == &query) return &slot;
     for (auto &slot : directLookups)
+        if (slot.query == &query) return &slot;
+    for (auto &slot : txtLookups)
         if (slot.query == &query) return &slot;
     return nullptr;
 }

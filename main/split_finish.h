@@ -6,6 +6,11 @@ if (pending && pending->phase == SplitLookup::kWaiting) {
         // Either the native query timed out/stopped or split_send.h
         // scheduled a cache walk after an asynchronous completion.
         slot.query = nullptr;
+        // If the TXT timer fires before its SRV has completed, never
+        // let the saved TXT escape independently at the deadline.
+        for (auto &txt : txtLookups) {
+            if (&slot == &txt && txt.srv && txt.held) aResponseCode = Header::kResponseServerFailure;
+        }
         if (aResponseCode != Header::kResponseSuccess || response.IsEmpty()) break;
         response.mHeader.SetAnswerCount(0);
         response.mHeader.SetAdditionalRecordCount(0);

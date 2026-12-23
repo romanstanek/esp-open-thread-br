@@ -35,6 +35,7 @@ grep -Fx 'PASS  stock pending LAN browse reproduces mixed and withdrawn answers'
 grep -Fx 'PASS  stock cold direct Matter resolution reproduces mixed and withdrawn answers' "$build/reverse.log"
 "$build/openbr-native-reverse-split" >"$build/reverse-split.log"
 grep -Fxq "$marker" "$build/reverse-split.log"
+grep -Fx 'PASS  paired Matter fallback rechecked changed TXT and target, shutdown and ambiguous lookups' "$build/reverse-split.log"
 grep -Fx 'PASS  four pending browses returned updated TXT at unchanged port 631 after delayed AAAA' "$build/reverse-split.log"
 grep -Fx 'PASS  pending LAN browse rechecks updates, goodbye, expiry and shutdown' "$build/reverse-split.log"
 grep -Fx 'PASS  cold direct Matter resolution rechecks updates and withdrawal before returning an address' "$build/reverse-split.log"
