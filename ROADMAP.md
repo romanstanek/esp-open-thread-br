@@ -1485,6 +1485,30 @@ captures predate the recovery changes. Physical trials on the new
 firmware, discovery across links, real Matter devices and completion
 of both endurance periods remain open.
 
+## Locating handoff loss on December 23
+
+In the original immediate rotation the seven trials with a missing
+reply each recorded 13 additional requests and 13 additional replies
+on the survivor. The other five recorded 14 of each. No trial added a
+denial there. These are poll-window totals. They cannot identify the
+path taken by the lost probe. The [radio-only sweep](FAILOVER-PLAN.md#reproduce-loss-on-either-leg-in-nexus)
+reproduced both a request dropped before peer receipt and a reply sent
+through the disabled gateway. Staged demotion delivered all 2,400
+simulated echoes.
+
+The [peer trace and withdrawal checks](FAILOVER-PLAN.md#correlate-the-independent-thread-peer)
+are available for the next rotation. Four lwIP host profiles distinguished
+input, checksum failure, output success and output failure. Five host
+worker profiles exercised withdrawal handling, including queue failure
+and stale callbacks. Incremental Backbone TMF builds with firmware from
+`0f1c4fe` passed verification. ELF SHA-256 prefixes are
+`283db2b9acc9a352` (S3), `a5ea39c7a80ad9de` (Waveshare),
+`fa26e3c8a0413f97` (MP10) and `45c318923642490c` (P4).
+
+The installed images stayed unchanged. Through 7 hours 40 minutes the
+ongoing physical soak recorded 3,680 wired and 1,840 mesh replies with
+no health flags. The new trace has no physical capture yet.
+
 ## Evidence for every milestone
 
 - Run [host tests](tools/test.sh) and [firmware verification](tools/verify.py)

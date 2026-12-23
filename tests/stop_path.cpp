@@ -1,5 +1,6 @@
 // Isolate host gateway choice from Thread return routing. The host's
 // selected MAC is an input here, not an implementation of macOS routing.
+#include <cstdlib>
 #include <openthread/border_routing.h>
 #include <openthread/platform/infra_if.h>
 #include "platform/nexus_core.hpp"
@@ -118,11 +119,19 @@ struct Trial
 
 int main(int argc, char **argv)
 {
-    VerifyOrQuit(argc == 2 && !OPENTHREAD_CONFIG_RADIO_LINK_TREL_ENABLE);
+    VerifyOrQuit((argc == 2 || argc == 3) && !OPENTHREAD_CONFIG_RADIO_LINK_TREL_ENABLE);
     bool late = !strcmp(argv[1], "ingress");
     bool staged = !strcmp(argv[1], "staged");
     bool settled = !strcmp(argv[1], "settled");
     VerifyOrQuit(late || staged || settled || !strcmp(argv[1], "return"));
+    unsigned lead = settled ? 100 : 0;
+    if (argc == 3)
+    {
+        char *end = nullptr;
+        long ms = std::strtol(argv[2], &end, 10);
+        VerifyOrQuit(!strcmp(argv[1], "return") && *end == 0 && ms > 0 && ms < 100);
+        lead = static_cast<unsigned>(ms);
+    }
     Core sim;
     Node &b = sim.CreateNode(), &a = sim.CreateNode(), &peer = sim.CreateNode(), &lan = sim.CreateNode();
     sim.AdvanceTime(0);
@@ -188,13 +197,13 @@ int main(int argc, char **argv)
             departing.api.stop();
             SuccessOrQuit(otBorderRoutingSetEnabled(old, false));
             SuccessOrQuit(otPlatInfraIfStateChanged(old, 1, false));
-            if (settled) sim.AdvanceTime(100);
+            if (lead) sim.AdvanceTime(lead);
         }
         VerifyOrQuit(Now() == start + 1000 * t.seq);
         bool viaOld = t.seq < (staged ? 6u : late ? 10u : 9u);
         if (staged && t.seq == 6) VerifyOrQuit(t.lowRio && t.Hop() == next);
         bool forwarded = t.Send(viaOld ? departing : survivor);
-        sim.AdvanceTime(settled && t.seq == 8 ? 900 : 1000);
+        sim.AdvanceTime(t.seq == 8 ? 1000 - lead : 1000);
         printf("seq=%u ingress=%s accepted=%d peer=%d selected=%04x return=%04x delivered=%d\n",
                t.seq, viaOld ? "old" : "new", forwarded, t.reached, t.selected, t.returned, t.delivered);
         VerifyOrQuit(forwarded == !(late && t.seq == 9) && t.reached == forwarded);
@@ -228,6 +237,6 @@ int main(int argc, char **argv)
         }
     }
     VerifyOrQuit(a.Get<Mle::Mle>().IsRouter() && b.Get<Mle::Mle>().IsLeader() && peer.Get<Mle::Mle>().IsRouter());
-    printf("PASS  stop mode=%s seq9=%s delivered=%u/24 rio_ms=%u\n",
-           argv[1], outcome, replies, t.withdrawal - t.stopped);
+    printf("PASS  stop mode=%s seq9=%s delivered=%u/24 rio_ms=%u lead_ms=%u\n",
+           argv[1], outcome, replies, t.withdrawal - t.stopped, lead);
 }

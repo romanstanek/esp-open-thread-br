@@ -791,6 +791,37 @@ Check the actual OMR prefix and lifetime in the Ethernet capture and
 verify both host and peer routes. The local result cannot establish
 reception or convergence. Save it before rearming automatic routing.
 
+### Reproduce loss on either leg in Nexus
+
+Run `tools/test-return-path.sh --radio-only` with the pinned SDK, then
+`python3 tests/stop_path.py build-ot-radio --sweep --timing`. The short
+run includes seed 4, which loses sequence 9 on either leg depending on
+the simulated host choice. The sweep uses seeds 1 through 100 for each
+condition and preserves per-probe observations in the build directory.
+
+Two border routing managers share a fixed custom OMR. A third Thread
+router answers 24 echoes at 1 Hz. Separate lwIP instances model gateway
+forwarding. The test disables the departing gateway's forwarding policy
+and manager while leaving both radios attached. It checks the actual
+return gateway as well as the peer's route lookup. The two can differ.
+Host gateway selection is a test input. Host route caching, the RTOS
+and real radio queues are outside the experiment.
+
+| Gateway selected for sequence 9 | Time from stop to request | Missing replies out of 100 |
+| --- | ---: | ---: |
+| Departing | 0 ms | 100 before peer receipt |
+| Survivor | 0 ms | 8 after peer receipt |
+| Survivor | 1 ms | 2 after peer receipt |
+| Survivor | 2 ms | 1 after peer receipt |
+| Survivor | 5, 10, 20, 50 or 100 ms | 0 at each offset |
+| Survivor after staged demotion | 0 ms | 0 |
+
+The staged control lowered both preferences at sequence 1, required a
+low-preference RIO and a changed peer lookup before using the survivor
+at sequence 6, then stopped the old gateway at sequence 9. Every other
+probe returned in all 1,000 runs. The observed offsets do not establish
+a safe delay on hardware. Use the physical checks above.
+
 ### Compare counter timing
 
 Use `counter_timing` to compare the first increases after steering or

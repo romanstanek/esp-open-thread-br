@@ -840,8 +840,17 @@ automatic routing. Reboot to change modes after a successful start.
 6. Reconnect to the same port. Without restarting the manager or peer, wait
    for `routes ready`, recheck the gateway and repeat the probes and counter
    checks. A different gateway indicates a separate path.
-7. Use `lab stop` with Ethernet connected to request withdrawal. Verify
-   that the host loses the Thread route. Run `lab auto` again and repeat.
+7. Use `lab stop` with Ethernet connected to request withdrawal. Capture
+   `withdrawal_ra` and `cleanup` before rearming. For a running automatic
+   manager, expect `withdrawal_ra=sent cleanup=ok`. This only confirms
+   local output and cleanup. Verify that the host loses the Thread route.
+   Run `lab auto` again and repeat.
+
+For a two-gateway handoff, use the [peer trace](FAILOVER-PLAN.md#correlate-the-independent-thread-peer)
+on a third board with forwarding off. The commands `lab trace HOST PEER`
+and `lab trace end` bracket one ping stream and report which sequences
+arrived and which replies the local Thread interface accepted. Keep the
+trace and matching tap capture private.
 
 Automatic forwarding accepts leaders and routers. A child or detached
 node pauses forwarding until it returns to an eligible role. Stopping
