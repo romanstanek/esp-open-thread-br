@@ -737,6 +737,33 @@ in its own slot covers the full permitted ten-second negative offset.
 Completion must still occur before the 30-second slot closes. Verify
 the actual UTC and board spans after collection.
 
+For a timing sensitivity check, estimate how much the time between the
+device read and host completion stamp could vary between polls. Try
+several bounds, for example 250 and 500 ms.
+
+```sh
+python3 tools/soak_clocks.py private/current soak --final-delay 3 \
+    --poll-skew-ms 250 --prior private/earlier
+```
+
+`--prior` is optional. Use it only for an earlier capture of the same
+mode, same boots and polling order, with no host clock adjustment.
+Check boot continuity independently for older images without boot IDs.
+Even an interrupted run can supply complete timing observations. Its
+traffic, sample count and duration never count toward the current run.
+
+For every pair of ordinary polls, the model allows one second on either
+side of the uptime difference for truncation, and the specified skew on
+either side of the UTC difference. It intersects the resulting rate
+ranges. `compatible=false` means no single constant rate fits those
+assumptions. The rate is relative to the host clock. The range for
+`modeled_margin_s` assumes the same rate over the planned duration
+plus the final delay, equal first and last poll latency and no rounding
+of the projected duration. A negative value warns of a possible short
+run. The actual final whole-second readings decide the outcome.
+Changing the final delay cannot correct an excessive difference
+between host and board clocks during the run.
+
 The progress option reviews only closed health intervals. Wait until
 two samples have completed. If a read overlaps serial writes, use
 `--wait-sample` with `--progress`. After a validation error it waits
