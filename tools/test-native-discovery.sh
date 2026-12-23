@@ -19,9 +19,11 @@ marker='PASS  native Thread browse resolves Ethernet rename, withdrawal, silent 
 "$build/openbr-native-reverse" >"$build/reverse.log"
 grep -Fx "$marker" "$build/reverse.log"
 grep -Fx 'PASS  stock pending LAN browse reproduces mixed and withdrawn answers' "$build/reverse.log"
+grep -Fx 'PASS  stock cold direct Matter resolution reproduces mixed and withdrawn answers' "$build/reverse.log"
 "$build/openbr-native-reverse-split" >"$build/reverse-split.log"
 grep -Fxq "$marker" "$build/reverse-split.log"
 grep -Fx 'PASS  pending LAN browse rechecks updates, goodbye, expiry and shutdown' "$build/reverse-split.log"
+grep -Fx 'PASS  cold direct Matter resolution rechecks updates and withdrawal before returning an address' "$build/reverse-split.log"
 echo "$marker (split responder)"
 python3 tests/mdns_wire.py
 python3 tests/test_mdns_pcap.py

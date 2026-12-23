@@ -2,9 +2,8 @@
 // incrementally. An asynchronous last record can arrive after an update
 // or goodbye invalidated an earlier one. Recheck outside the native mDNS
 // callback so all records in this datagram have been processed.
-for (auto &slot : collectors) {
-    if (slot.query != mMessage.Get()) continue;
-    if (slot.phase == SplitBrowse::kWaiting && rcode == Header::kResponseSuccess) {
+if (auto *slot = SplitFind(*mMessage)) {
+    if (slot->phase == SplitLookup::kWaiting && rcode == Header::kResponseSuccess) {
         ProxyQueryInfo info;
         info.mQuestions = mQuestions;
         info.mMessageInfo = aMessageInfo;
@@ -20,6 +19,5 @@ for (auto &slot : collectors) {
         rcode = Header::kResponseServerFailure;
         SetResponseCode(rcode);
     }
-    slot.query = nullptr;
-    break;
+    slot->query = nullptr;
 }

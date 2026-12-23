@@ -1,18 +1,20 @@
 // Included only inside the pinned DNS-SD server translation unit. Callbacks
 // run on the serialized OpenThread thread. No SRP record pointer is retained.
 namespace {
-struct SplitBrowse {
+struct SplitLookup {
+    Message *query;
+    enum Phase : uint8_t { kCollect, kCacheWalk, kWaiting } phase;
+    uint16_t questionBytes;
+    uint32_t ifIndex;
+};
+
+struct SplitBrowse : SplitLookup {
     static constexpr uint32_t kWindow = 500;
     struct Entry {
         char label[64];
         uint32_t ttl;
     };
 
-    Message *query;
-    // During the native continuation keep the same bounded slot but
-    // no browser. Only a synchronous cache walk sees one coherent set.
-    enum Phase { kCollect, kCacheWalk, kWaiting } phase;
-    uint16_t questionBytes;
     otInstance *owner;
     otMdnsBrowser browser;
     char type[48];
@@ -87,12 +89,18 @@ struct SplitBrowse {
 // Each query has a distinct callback, including concurrent requests for
 // the same type. Native mDNS replays existing cache entries at Start.
 SplitBrowse collectors[4];
-bool SplitOwns(const Message &query)
+// A slow address lookup must not consume any of the browser slots.
+SplitLookup directLookups[4];
+SplitLookup *SplitFind(const Message &query)
 {
-    for (const auto &slot : collectors)
-        if (slot.query == &query) return true;
-    return false;
+    for (auto &slot : collectors)
+        if (slot.query == &query) return &slot;
+    for (auto &slot : directLookups)
+        if (slot.query == &query) return &slot;
+    return nullptr;
 }
+
+bool SplitOwns(const Message &query) { return SplitFind(query) != nullptr; }
 
 template <unsigned I> void ReceivePtr(otInstance *instance, const otMdnsBrowseResult *result)
 {

@@ -45,7 +45,7 @@ static void Withdraw(void)
 }
 
 static void Publish(const char *instance, const char *host, uint16_t port, const char *address,
-                    const char *txt, unsigned ttl)
+                    const char *txt, unsigned ttl, const char *type = "_printer._tcp")
 {
     VerifyOrQuit(instance && *instance && host && *host && port && txt);
     const size_t length = strlen(txt);
@@ -73,7 +73,7 @@ static void Publish(const char *instance, const char *host, uint16_t port, const
     printer.host.mTtl = ttl;
     printer.service.mHostName = printer.hostName;
     printer.service.mServiceInstance = printer.instanceName;
-    printer.service.mServiceType = "_printer._tcp";
+    printer.service.mServiceType = type;
     printer.service.mPort = port;
     printer.service.mTxtData = printer.txt;
     printer.service.mTxtDataLength = static_cast<uint16_t>(length + 1);

@@ -536,8 +536,15 @@ The default, Thread-only SRP and OTA builds keep the original responder.
   eight distinct remote labels. A capacity failure returns DNS server
   failure. The client should retry later. A shutdown before the deadline
   discards pending LAN answers. A server shutdown can fail the query.
-- Subtypes, types of 48 bytes or longer after removing the domain,
-  direct resolution and custom query handlers keep the pinned behavior.
+- A direct LAN service lookup can also wait for an address after it has
+  received SRV and TXT. The adapted proxy rechecks these records in the
+  current native cache before returning an asynchronous answer. It uses
+  four separate slots for SRV-only and combined SRV/TXT queries together.
+  A fifth pending lookup gets server failure. The recheck adds no second
+  wait. Changes that never reached the cache remain invisible, and separate
+  DNS transactions do not share a snapshot.
+- Subtype browses, browse types of 48 bytes or longer after removing the
+  domain, TXT-only queries and custom query handlers keep the pinned behavior.
   A second remote name arriving after the collection window can still
   be missed. Packet loss and still-valid cache entries can also affect
   this bounded sample.
@@ -1176,6 +1183,15 @@ browse checks the instance, host, port, TXT bytes, IPv6 address and
 record lifetimes. The test withdraws the old name, publishes a new one,
 updates the same name in place and cuts communication for 125 simulated
 seconds. It checks expiry, rediscovery, proxy restart and final withdrawal.
+
+The same simulation issues four cold `_matter._tcp` service-and-host
+queries without browsing first. After 1.5 seconds the publisher changes
+the port and TXT while adding the first host address. In another run it
+withdraws the requested instance and publishes a different instance on
+the same host. Stock OpenThread returns the old port and TXT with the
+new address in both cases. The split responder returns the updated
+service in the first case and no service in the second. This exercises
+DNS-SD only. No Matter session is established.
 
 Both tests simulate the LAN and radio. The reverse test accepts outbound
 neighbor discovery without simulating competing routers. The lwIP socket

@@ -1,7 +1,8 @@
 // Server::Finalize, after detaching the pending message from its queue.
-for (auto &slot : collectors) {
-    if (slot.query != &aQuery) continue;
-    if (slot.phase == SplitBrowse::kWaiting) {
+auto *pending = SplitFind(aQuery);
+if (pending && pending->phase == SplitLookup::kWaiting) {
+    auto &slot = *pending;
+    do {
         // Either the native query timed out/stopped or split_send.h
         // scheduled a cache walk after an asynchronous completion.
         slot.query = nullptr;
@@ -14,7 +15,7 @@ for (auto &slot : collectors) {
         }
         const auto &infra = Get<BorderRouter::InfraIf>();
         if (!otMdnsIsEnabled(&GetInstance()) || !mDiscoveryProxy.IsRunning() ||
-            !infra.IsRunning() || infra.GetIfIndex() != slot.browser.mInfraIfIndex) break;
+            !infra.IsRunning() || infra.GetIfIndex() != slot.ifIndex) break;
         info.mOffsets = response.mOffsets;
         info.mAction = kNoAction;
         aQuery.Write(0, response.mHeader);
@@ -23,7 +24,7 @@ for (auto &slot : collectors) {
             break;
         }
         slot.query = &aQuery;
-        slot.phase = SplitBrowse::kCacheWalk;
+        slot.phase = SplitLookup::kCacheWalk;
         mProxyQueries.Enqueue(*response.mMessage.Release());
         mDiscoveryProxy.Resolve(aQuery, info);
         if (!slot.query) return; // Complete synchronous reply sent.
@@ -32,8 +33,10 @@ for (auto &slot : collectors) {
         info.ReadFrom(aQuery);
         RemoveQueryAndPrepareResponse(aQuery, info, response);
         slot.query = nullptr;
-        break;
-    }
+    } while (false);
+}
+for (auto &slot : collectors) {
+    if (slot.query != &aQuery) continue;
     slot.close();
     if (aResponseCode != Header::kResponseSuccess) break;
     response.mSection = kAnswerSection;
@@ -53,17 +56,18 @@ for (auto &slot : collectors) {
             static_assert(kQueryTimeout > SplitBrowse::kWindow, "Browse must leave time for resolution");
             info.mExpireTime += kQueryTimeout - SplitBrowse::kWindow;
             if (count <= 1 && TimerMilli::GetNow() < info.mExpireTime) {
+                slot.ifIndex = slot.browser.mInfraIfIndex;
                 slot.questionBytes = aQuery.GetLength();
                 if (aQuery.Append(info) != kErrorNone) {
                     aResponseCode = Header::kResponseServerFailure;
                     break;
                 }
                 slot.query = &aQuery;
-                slot.phase = SplitBrowse::kCacheWalk;
+                slot.phase = SplitLookup::kCacheWalk;
                 mProxyQueries.Enqueue(*response.mMessage.Release());
                 mTimer.FireAtIfEarlier(info.mExpireTime);
                 mDiscoveryProxy.Resolve(aQuery, info); // May respond synchronously.
-                if (slot.query) slot.phase = SplitBrowse::kWaiting;
+                if (slot.query) slot.phase = SplitLookup::kWaiting;
                 return;
             }
         }

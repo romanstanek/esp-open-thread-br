@@ -215,11 +215,12 @@ def verify_split_browse(build, database, *, p4=False):
              'RegisterLogModule("DnssdServer");\n#include "split_browse.h"',
              '#include "split_begin.h"\n    switch (response.ResolveBySrp())',
              'VerifyOrExit(!mMessage.IsNull());\n    #include "split_send.h"',
+             '#include "split_direct.h"\n        mDiscoveryProxy.Resolve(*query, info);',
              '#include "split_finish.h"\n    response.SetResponseCode(aResponseCode);',
              'const bool nativeAction = aInfo.mAction != kNoAction;\n    mDiscoveryProxy.CancelAction(aQuery, aInfo);',
              'if (canAnswer && info.mAction == kNoAction && !SplitOwns(query))',
              'if (mQueryUnsubscribe.IsSet() && !nativeAction && !SplitOwns(aQuery))')
-    headers = ["split_browse.h", "split_begin.h", "split_send.h", "split_finish.h"]
+    headers = ["split_browse.h", "split_begin.h", "split_send.h", "split_direct.h", "split_finish.h"]
     includes = re.findall(r'^[ \t]*#[ \t]*include[ \t]*[<"](split_\w+\.h)[>"]', code, re.M)
     if (includes != headers or
             any(len(re.findall(r"^[ \t]*" + re.escape(hook) + r"$", code, re.M)) != 1 for hook in hooks)):

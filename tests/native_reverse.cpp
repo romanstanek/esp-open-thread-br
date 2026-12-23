@@ -208,6 +208,112 @@ static void PendingBrowse(Pending action, const char *address)
     Tick(5000);
 }
 
+static constexpr char kMatter[] = "_matter._tcp.default.service.arpa.";
+static constexpr char kNode[] = "0123456789ABCDEF-0000000000000001";
+
+static void ResolveMatter(NativeBrowseResult &result, otDnsServiceMode mode = OT_DNS_SERVICE_MODE_SRV_TXT)
+{
+    auto callback = [](otError error, const otDnsServiceResponse *answer, void *ctx) {
+        auto &r = *static_cast<NativeBrowseResult *>(ctx);
+        VerifyOrQuit(++r.callbacks == 1);
+        r.error = error;
+        if (error != kErrorNone) return;
+        char service[128];
+        SuccessOrQuit(otDnsServiceResponseGetServiceName(answer, r.label, sizeof(r.label), service, sizeof(service)));
+        VerifyOrQuit(StringMatch(r.label, kNode) && StringMatch(service, kMatter));
+        auto &info = r.info;
+        info.mHostNameBuffer = r.host;
+        info.mHostNameBufferSize = sizeof(r.host);
+        info.mTxtData = r.txt;
+        info.mTxtDataSize = sizeof(r.txt);
+        r.error = otDnsServiceResponseGetServiceInfo(answer, &info);
+    };
+    otDnsQueryConfig config{};
+    config.mResponseTimeout = 15000;
+    config.mMaxTxAttempts = 1;
+    config.mNat64Mode = OT_DNS_NAT64_DISALLOW;
+    config.mServiceMode = mode;
+    SuccessOrQuit(otDnsClientResolveServiceAndHostAddress(sInstance, kNode, kMatter, callback, &result, &config));
+}
+
+static void CheckMatter(const NativeBrowseResult &result, const char *address, uint16_t port, bool srvOnly = false)
+{
+    VerifyOrQuit(result.callbacks == 1);
+    const auto &info = result.info;
+    if (!port) {
+        VerifyOrQuit(result.error == kErrorNotFound && !info.mPort && !info.mTtl && !info.mHostAddressTtl);
+        return;
+    }
+    SuccessOrQuit(result.error);
+    VerifyOrQuit(info.mPort == port && !strcmp(result.host, "desk.default.service.arpa."));
+    Ip6::Address expected;
+    SuccessOrQuit(expected.FromString(address));
+    VerifyOrQuit(AsCoreType(&info.mHostAddress) == expected);
+    VerifyOrQuit(info.mTtl && info.mTtl <= 10 && info.mHostAddressTtl && info.mHostAddressTtl <= 10);
+    if (srvOnly) {
+        VerifyOrQuit(!info.mTxtDataTtl && !info.mTxtDataSize);
+    } else {
+        VerifyOrQuit(info.mTxtDataTtl && info.mTxtDataTtl <= 10 && !info.mTxtDataTruncated &&
+                     info.mTxtDataSize == 4 && !memcmp(result.txt, port == 5540 ? "\003T=1" : "\003T=2", 4));
+    }
+}
+
+static void PendingMatter(bool goodbye, const char *address)
+{
+    // Start cold, without a PTR browse. The host's address is learned
+    // after the operational service has changed or been withdrawn.
+    if (!publisher) lab_srp_mdns_stop(sInstance);
+    if (publisher) Publish(kNode, "desk", 5540, nullptr, "T=1", kTtl, "_matter._tcp");
+    Tick(10000);
+    unsigned before = receivedAnswers;
+    NativeBrowseResult pending[4]{};
+    if (publisher) CheckPublished();
+    else {
+        Start();
+        for (auto &result : pending)
+            ResolveMatter(result, &result == &pending[3] ? OT_DNS_SERVICE_MODE_SRV : OT_DNS_SERVICE_MODE_SRV_TXT);
+    }
+    Tick(1000);
+#ifdef OPENBR_SPLIT
+    NativeBrowseResult busy{};
+    if (!publisher) ResolveMatter(busy);
+#endif
+    Tick(500);
+    if (!publisher) {
+#ifdef OPENBR_SPLIT
+        VerifyOrQuit(busy.callbacks == 1 && busy.error == kErrorFailed);
+#endif
+        VerifyOrQuit(receivedAnswers > before && otDnssdGetNextQuery(sInstance, nullptr));
+        for (auto &result : pending) VerifyOrQuit(!result.callbacks);
+    }
+    if (goodbye) {
+        if (publisher) Withdraw();
+        Tick(2000);
+    }
+    if (publisher) Publish(goodbye ? "0123456789ABCDEF-0000000000000002" : kNode,
+                           "desk", 5541, address, "T=2", kTtl, "_matter._tcp");
+    Tick(8000);
+    if (publisher) CheckPublished();
+    else {
+        VerifyOrQuit(!otDnssdGetNextQuery(sInstance, nullptr));
+        for (const auto &result : pending) {
+#ifdef OPENBR_SPLIT
+            CheckMatter(result, address, goodbye ? 0 : 5541, &result == &pending[3]);
+#else
+            CheckMatter(result, address, 5540, &result == &pending[3]);
+#endif
+        }
+    }
+    // Reuse the slots after completion. Even the original responder
+    // must see an updated tuple or an absent service on a fresh lookup.
+    NativeBrowseResult fresh{};
+    if (!publisher) ResolveMatter(fresh);
+    Tick(8000);
+    if (!publisher) CheckMatter(fresh, address, goodbye ? 0 : 5541);
+    if (publisher) Withdraw();
+    Tick(5000);
+}
+
 int main(void)
 {
     int ends[2];
@@ -296,6 +402,8 @@ int main(void)
     Browse();
     for (Pending action : {Pending::Update, Pending::Unchanged, Pending::Goodbye, Pending::Expire, Pending::Stop})
         PendingBrowse(action, second);
+    PendingMatter(false, second);
+    PendingMatter(true, second);
     lab_mdns_stats stats = lab_srp_mdns_stats();
     VerifyOrQuit(!stats.tx_dropped && !stats.rx_dropped && !stats.open_failed);
     lab_srp_stop(sInstance);
@@ -306,8 +414,10 @@ int main(void)
     VerifyOrQuit(waitpid(child, &status, 0) == child && WIFEXITED(status) && !WEXITSTATUS(status));
 #ifdef OPENBR_SPLIT
     puts("PASS  pending LAN browse rechecks updates, goodbye, expiry and shutdown");
+    puts("PASS  cold direct Matter resolution rechecks updates and withdrawal before returning an address");
 #else
     puts("PASS  stock pending LAN browse reproduces mixed and withdrawn answers");
+    puts("PASS  stock cold direct Matter resolution reproduces mixed and withdrawn answers");
 #endif
     puts("PASS  native Thread browse resolves Ethernet rename, withdrawal, silent expiry and restart");
     return 0;
