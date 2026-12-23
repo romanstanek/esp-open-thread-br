@@ -10,6 +10,7 @@ from mdns_wire import AAAA, KEY, NSEC, PTR, SRV, TXT, records, require
 
 SERVICE = (b"_demo", b"_udp", b"local")
 HOST = (b"awesomehost", b"local")
+REPLACEMENT = (b"replacement", b"local")
 OFFICE = (b"office",) + SERVICE
 STUDIO = (b"studio",) + SERVICE
 STAGES = ("replay", "browse", "renamed", "restart", "expiry")
@@ -17,12 +18,16 @@ UNICAST = (IPv6Network("fc00::/7"), IPv6Network("2000::/3"))
 GOODBYE = {"renamed": OFFICE, "expiry": STUDIO}
 
 
-def verify(lines):
-    evidence = {stage: set() for stage in STAGES}
+def verify(lines, follow=False):
+    stages = ("replay", "browse", "empty", "fresh", "rebrowse") if follow else STAGES
+    evidence = {stage: set() for stage in stages}
+    marker = ("PASS  native SRP follow clears live registrations and accepts a fresh service"
+              if follow else "PASS  native mDNS with the routing manager running")
+    observed = []
     registered = set()
     complete = False
     for number, line in enumerate(lines, 1):
-        if line.strip() == "PASS  native mDNS with the routing manager running":
+        if line.strip() == marker:
             complete = True
         if line.startswith("OMR "):
             require(re.fullmatch(r"OMR [0-9a-f]{32}", line.strip()), "invalid OMR address")
@@ -33,8 +38,13 @@ def verify(lines):
         if not line.startswith("WIRE "):
             continue
         match = re.fullmatch(r"WIRE (\w+) ((?:[0-9a-fA-F]{2})+)", line.rstrip("\r\n"))
-        require(match and match[1] in (*evidence, "expired"), f"invalid WIRE line {number}")
+        require(match and (match[1] in evidence or (not follow and match[1] == "expired")),
+                f"invalid WIRE line {number}")
         stage = match[1]
+        if not observed or observed[-1] != stage:
+            observed.append(stage)
+        restarted = follow and stage in ("empty", "fresh", "rebrowse")
+        target = REPLACEMENT if restarted else HOST
         instance, port = (OFFICE, 777) if stage in ("replay", "browse") else (STUDIO, 888)
         seen = evidence.get(stage, set())
         for owner, kind, ttl, value in records(bytes.fromhex(match[2])):
@@ -42,6 +52,12 @@ def verify(lines):
                 if owner == SERVICE and kind == PTR and value == GOODBYE.get(stage):
                     seen.add("goodbye")
                 continue
+            if restarted:
+                require(owner not in (OFFICE, HOST) and not (kind == PTR and value == OFFICE) and
+                        not (kind == SRV and value[1] == HOST), "restart replayed old registration")
+                if stage == "empty":
+                    require(owner not in (SERVICE, STUDIO, REPLACEMENT),
+                            "service visible before fresh registration")
             if stage == "expired":
                 require(not (owner == SERVICE and kind == PTR or
                              owner in (STUDIO, OFFICE) and kind in (TXT, SRV)),
@@ -52,16 +68,20 @@ def verify(lines):
                         "restart advertised stale office instance")
             if owner == SERVICE and kind == PTR and value == instance:
                 seen.add("PTR")
-            if owner == instance and kind == SRV and value == (port, HOST):
+            if owner == instance and kind == SRV and value == (port, target):
                 seen.add("SRV")
             if owner == instance and kind == TXT and b"ABCD=a0" in value:
                 seen.add("TXT")
-            if owner == HOST and kind == AAAA:
+            if owner == target and kind == AAAA:
                 require(value in registered, "AAAA does not match a registered OMR address")
                 seen.add("AAAA")
 
     require(complete, "incomplete native mDNS run")
+    if follow:
+        require(tuple(observed) == stages, "missing or reordered follow phases")
     for stage, seen in evidence.items():
+        if stage == "empty":
+            continue
         needed = {"PTR", "SRV", "TXT", "AAAA"}
         if stage == "renamed":
             needed.add("goodbye")
@@ -72,13 +92,15 @@ def verify(lines):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2:
-        sys.exit("usage: native_mdns.py LOG")
+    follow = len(sys.argv) == 3 and sys.argv[1] == "--follow"
+    if len(sys.argv) != 2 and not follow:
+        sys.exit("usage: native_mdns.py [--follow] LOG")
     try:
-        with Path(sys.argv[1]).open(encoding="ascii", errors="replace") as stream:
-            verify(stream)
+        with Path(sys.argv[-1]).open(encoding="ascii", errors="replace") as stream:
+            verify(stream, follow)
     except OSError:
         sys.exit("FAIL  could not read native mDNS log")
     except ValueError as error:
         sys.exit(f"FAIL  native mDNS: {error}")
-    print("PASS  native mDNS replay, browse, rename, restart and expiry")
+    print("PASS  native mDNS follow keeps the old registration absent after restart" if follow else
+          "PASS  native mDNS replay, browse, rename, restart and expiry")

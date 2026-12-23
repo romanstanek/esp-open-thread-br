@@ -5,6 +5,7 @@
 #include <openthread/border_routing.h>
 #include <openthread/platform/infra_if.h>
 extern "C" {
+#include "discovery_follow.h"
 #include "srp.h"
 #include "srp_mdns.h"
 }
@@ -184,10 +185,71 @@ static void RunTrial(Srp::Client &client, Srp::Client::Service &service)
     VerifyOrQuit(!stats.tx_dropped && !stats.rx_dropped && !stats.open_failed);
 }
 
+static void RunFollow(Srp::Client &client, Srp::Client::Service &service)
+{
+    // The worker tests supply real route observations. Here the transition
+    // is injected; the server, client, advertising proxy and timer are real.
+    lab_follow follow{};
+    lab_follow_arm(&follow, 1, kLan, 1);
+    client.DisableAutoStartMode();
+    client.Stop();
+    client.ClearHostAndServices(); // no deregistration or automatic replay
+    auto *host = otSrpServerGetNextHost(sInstance, nullptr);
+    VerifyOrQuit(host && !otSrpServerHostIsDeleted(host));
+    auto *entry = otSrpServerHostGetNextService(host, nullptr);
+    VerifyOrQuit(entry && !otSrpServerServiceIsDeleted(entry) && otSrpServerServiceGetPort(entry) == 777);
+    auto now = otPlatAlarmMilliGetNow();
+    VerifyOrQuit(lab_follow_step(&follow, now, 1, kLan, 2, true, true,
+                 lab_srp_owned(sInstance) && lab_srp_mdns_active(sInstance), false) == LAB_FOLLOW_WITHDRAW);
+    stage = "empty";
+    lab_srp_stop(sInstance);
+    VerifyOrQuit(!listening && !sInstance->Get<Srp::AdvertisingProxy>().IsRunning());
+    VerifyOrQuit(otSrpServerGetState(sInstance) == OT_SRP_SERVER_STATE_DISABLED &&
+                 !otSrpServerGetNextHost(sInstance, nullptr));
+    for (unsigned elapsed = 100; elapsed <= 3000; elapsed += 100) {
+        Poll(100);
+        VerifyOrQuit(!listening && !client.IsRunning() && !otSrpServerGetNextHost(sInstance, nullptr));
+        bool idle = lab_srp_idle(sInstance) && lab_srp_mdns_idle(sInstance);
+        VerifyOrQuit(lab_follow_step(&follow, otPlatAlarmMilliGetNow(), 1, kLan, 2, true, false, false, idle) ==
+                     (elapsed < 3000 ? LAB_FOLLOW_WAIT : LAB_FOLLOW_RESTART));
+    }
+    VerifyOrQuit(lab_srp_start(sInstance));
+    Start();
+    VerifyOrQuit(otSrpServerGetState(sInstance) == OT_SRP_SERVER_STATE_RUNNING);
+    Browse();
+    Poll(2000);
+    VerifyOrQuit(!client.IsRunning() && !otSrpServerGetNextHost(sInstance, nullptr));
+
+    stage = "fresh";
+    client.EnableAutoStartMode(nullptr, nullptr);
+    Poll(5000);
+    VerifyOrQuit(client.IsRunning());
+    SuccessOrQuit(client.SetHostName("replacement"));
+    SuccessOrQuit(client.EnableAutoHostAddress());
+    PrepareService1(service);
+    service.mInstanceName = "studio";
+    service.mName = "_demo._udp";
+    service.mPort = 888;
+    SuccessOrQuit(client.AddService(service));
+    Poll(15000);
+    VerifyOrQuit(service.GetState() == Srp::Client::kRegistered);
+    host = otSrpServerGetNextHost(sInstance, nullptr);
+    VerifyOrQuit(host && !otSrpServerHostIsDeleted(host) && !otSrpServerGetNextHost(sInstance, host));
+    stage = "rebrowse";
+    Browse();
+    Poll(2000);
+    auto stats = lab_srp_mdns_stats();
+    VerifyOrQuit(stats.rx == stats.tx_multicast + 3 && !stats.tx_unicast &&
+                 !stats.tx_dropped && !stats.rx_dropped && !stats.open_failed);
+    lab_srp_stop(sInstance);
+    VerifyOrQuit(lab_srp_idle(sInstance) && lab_srp_mdns_idle(sInstance));
+}
+
 int main(int argc, char **argv)
 {
     trial = argc == 2 && !strcmp(argv[1], "--trial");
-    VerifyOrQuit(argc == 1 || trial);
+    bool follow = argc == 2 && !strcmp(argv[1], "--follow");
+    VerifyOrQuit(argc == 1 || trial || follow);
     static const lab_mdns_backend backend = {Open, Close, Send};
     InitTest();
 #if OPENTHREAD_CONFIG_BORDER_AGENT_ENABLE
@@ -251,6 +313,12 @@ int main(int argc, char **argv)
     stage = "browse";
     Browse();
     Poll(1000);
+    if (follow) {
+        RunFollow(client, service);
+        FinalizeTest();
+        puts("PASS  native SRP follow clears live registrations and accepts a fresh service");
+        return 0;
+    }
 
     stage = "renamed";
     SuccessOrQuit(client.RemoveService(service));
