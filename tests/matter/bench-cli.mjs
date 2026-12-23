@@ -35,7 +35,7 @@ function checkWiredRoute(cfg, role) {
     check(/^\s*interface:\s+(\S+)\s*$/m.exec(route)?.[1] === cfg.interface);
 }
 
-export async function main(interfacesOf = networkInterfaces, createNetwork, localPublication = false) {
+export async function main(interfacesOf = networkInterfaces, createNetwork, onLocalPublication) {
     const [directory, role, action] = process.argv.slice(2);
     const group = ["enroll-group", "group-on", "group-off"].includes(action);
     const publish = !createNetwork && process.argv.length === 6 && process.argv[5] === "--advertise";
@@ -112,13 +112,14 @@ export async function main(interfacesOf = networkInterfaces, createNetwork, loca
         else writeFileSync("binding.json", JSON.stringify({ binding, fingerprint: identity.fingerprint }),
             { flag: "wx" });
         let withdraw;
-        if (publish || (createNetwork && localPublication)) {
+        if (publish || (createNetwork && onLocalPublication)) {
             stage = "operational registration";
             const { advertise } = await import("./bench-publisher.mjs");
             withdraw = await advertise(identity.fabric, network, cfg, { localOnly: !!createNetwork });
         }
         stage = action;
         try {
+            if (createNetwork && onLocalPublication) onLocalPublication();
             if (group) {
                 // Remote enrollment spans multiple writes. Never repeat a partial attempt automatically.
                 if (enrolling) writeFileSync("group-started.json", JSON.stringify(saved), { flag: "wx" });

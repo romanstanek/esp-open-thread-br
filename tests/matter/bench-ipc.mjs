@@ -6,23 +6,27 @@ import assert from "node:assert/strict";
 if (!process.send) throw new Error("Requires an isolated fixture");
 const loseClose = process.argv[5] === "--lose-close";
 const resolveLocal = process.argv[5] === "--lit-resolve";
-const guardedWake = resolveLocal || ["--lit-expiry", "--lit-cold"].includes(process.argv[5]);
+const restoredWake = process.argv[5] === "--lit-restored";
+const guardedWake = restoredWake || resolveLocal || ["--lit-expiry", "--lit-cold"].includes(process.argv[5]);
 const requireCheckIn = guardedWake || loseClose || process.argv[5] === "--check-in";
 const closing = new AsyncLocalStorage();
 let marked = 0, accepted = 0;
 const order = checkInGuard(() => accepted === 1);
 if (requireCheckIn) {
     if (loseClose) assert.deepEqual(process.argv.slice(3), ["sleepy", "status", "--lose-close"]);
-    if (guardedWake) assert.deepEqual(process.argv.slice(3, 5), ["sleepy", "on"]);
+    if (guardedWake) assert.deepEqual(process.argv.slice(3, 5), ["sleepy", restoredWake ? "off" : "on"]);
     process.argv.pop(); // The production CLI accepts no fault flags.
 }
+const publication = Promise.withResolvers();
+const publish = resolveLocal || restoredWake;
 await main(() => ({ fake0: [{ family: "IPv6", address: "fd5a:33b4:1701:1::2" }] }), async cfg => {
     const { MockNetwork, NetworkSimulator } = await import("@matter/general");
     let registered = false, listening = false, notified = false;
     function ready() {
         if (guardedWake && registered && listening && !notified) {
             notified = true;
-            process.send("listening");
+            if (publish) publication.promise.then(() => process.send("listening"));
+            else process.send("listening");
         }
     }
     if (requireCheckIn) {
@@ -83,7 +87,7 @@ await main(() => ({ fake0: [{ family: "IPv6", address: "fd5a:33b4:1701:1::2" }] 
     });
     process.on("message", packet => net.router(packet));
     return net;
-}, resolveLocal);
+}, publish ? publication.resolve : undefined);
 assert.equal(marked, loseClose ? 1 : 0);
 if (requireCheckIn) assert.ok(accepted > 0, "No accepted Check-In for the registered light");
 if (guardedWake) {

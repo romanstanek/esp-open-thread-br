@@ -178,7 +178,9 @@ the configured wired ULA. It exposes the compressed fabric ID, node ID,
 MAC-derived hostname and address on the selected link. Keep captures
 private. The publisher requires a running controller socket, rejects
 automatic renaming and checks wired address ownership throughout.
-It withdraws when the operation ends. The flag is unavailable for
+The controller blocks new sends until registration is ready and after
+it observes publisher or socket loss. A failed withdrawal also fails the
+operation. The flag is unavailable for
 pairing. It does not enable peer scanning or change stored credentials.
 A publisher error can follow an already executed command. Check device
 state before deciding whether to retry.
@@ -403,6 +405,25 @@ it before the controller sends anything. The light must switch on once
 and retain one registration and no subscription after shutdown.
 Only the firmware clocks advance to expiry. The test does not measure
 physical sleep, a five-minute wait or the timing of real wake intervals.
+
+On macOS, `transit` also runs `--lit-proxy`. After pairing, B goes
+offline. The test clears only the virtual light's cached controller
+address. A fresh controller publishes on LocalOnly. After its socket,
+registration and publisher are ready, the light wakes but cannot send
+a Check-In. A simulated OpenThread client then requests the controller
+instance from the light's fabric and registration. The DNS-SD proxy
+uses LocalOnly SRV, TXT and AAAA records. The harness checks the
+returned endpoint and supplies it to the light's cache. Only a new
+wake may enable On through A. B must drop a copy of this Check-In
+both while down and after link restoration before a new grant.
+
+With B restored and the grant renewed, another fresh controller and
+empty light address cache must repeat discovery and enable Off with
+a distinct Check-In through B. Both commands must retain the original
+fabric and one registration. The DNS simulator runs separately from
+the two forwarding processes. The test drives the cache update and
+route selection explicitly. Physical discovery, automatic recovery
+and radio wake timing still need independent measurements.
 
 ## Lost session close replay
 

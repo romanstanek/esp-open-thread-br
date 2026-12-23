@@ -360,8 +360,27 @@ the records once from the current cache, outside the receive callback.
 The original six-second deadline and four-slot limit remain. A service
 that is still current can return without AAAA. Recheck the address
 before connecting. An update missed by the router cannot be recovered
-from the cache. Direct resolution and subtype queries follow the
-upstream implementation and need separate checks.
+from the cache. Subtype queries still follow the upstream implementation.
+
+### Direct Matter resolution
+
+The same suite starts four simultaneous `_matter._tcp` lookups without
+browsing first. Three request SRV and TXT together and one requests
+SRV alone. The publisher changes port 5540 to 5541 and TXT from
+`T=1` to `T=2` as the address arrives. In a separate run it withdraws
+the named instance and publishes another on the same host. The stock
+responder returns port 5540 with the late address in both runs. The
+split responder returns the updated service in the first case and
+no service for the withdrawn instance in the second.
+
+These direct queries have four slots separate from the browse slots.
+A fifth concurrent request fails with a server error. A fresh lookup
+after completion must work again. Cache rechecking covers records in
+one response. Separate transactions can observe different versions.
+
+On macOS, [the Matter replay](matter-controller.md#firmware-handoff-replay)
+uses a simulated Thread client with the LocalOnly system resolver.
+This exercises a separate platform adapter from the native mDNS test.
 
 ### macOS local-only check
 

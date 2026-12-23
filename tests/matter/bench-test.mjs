@@ -31,14 +31,15 @@ const commands = process.argv[2] === "--commands";
 const watchdog = setTimeout(() => process.exit(2), lostClose ? 210000 : commands || groups ? 120000 : 60000);
 const litTransit = process.argv[2] === "--lit-transit";
 const expiry = process.argv[2] === "--lit-expiry";
-const resolveLocal = process.argv[2] === "--lit-resolve";
+const resolveProxy = process.argv[2] === "--lit-proxy";
+const resolveLocal = resolveProxy || process.argv[2] === "--lit-resolve";
 const cold = resolveLocal || process.argv[2] === "--lit-cold";
 const lit = lostClose || litTransit || expiry || cold || process.argv[2] === "--lit";
 const nested = !lit && !commands;
 const cfg = { interface: "fake0", controller: "fd5a:33b4:1701:1::2", port: 5550,
     always_on: { address: "fd5a:33b4:1701:2::3", endpoint: nested ? 2 : 1 }, sleepy: { address: "fd5a:33b4:1701:2::4", endpoint: 1 } };
 const transit = expiry ? (await import("./bench-handoff.mjs")).litExpiry(cfg)
-    : (litTransit || process.argv[2] === "--transit") ? (await import("./bench-handoff.mjs")).handoff() : undefined;
+    : (litTransit || resolveProxy || process.argv[2] === "--transit") ? (await import("./bench-handoff.mjs")).handoff() : undefined;
 const sim = new NetworkSimulator();
 const env = Environment.default;
 const devices = {}, lights = {};
@@ -52,7 +53,7 @@ function observe(packet) {
 }
 const drops = new Map();
 let watch, missedClose = 0, offlineReports = 0;
-const coldReady = Promise.withResolvers();
+let coldReady;
 let coldInbound = 0, coldAccepted = 0;
 function shouldDrop(packet) {
     const entry = drops.get(packet.sourceAddress);
@@ -86,6 +87,7 @@ async function command(role, action, expectFailure = false, pin) {
     const lose = lostClose && !missedClose && role === "sleepy" && action === "status";
     if (lose) args.push("--lose-close");
     else if (expiry && action === "on") args.push("--lit-expiry");
+    else if (resolveProxy && action === "off") args.push("--lit-restored");
     else if (cold && action === "on") args.push(resolveLocal ? "--lit-resolve" : "--lit-cold");
     else if (lit && role !== "always_on" && action !== "pair") args.push("--check-in");
     waitingForSocket = groups && ["group-on", "group-off"].includes(action);
@@ -215,6 +217,14 @@ async function command(role, action, expectFailure = false, pin) {
     }
     return output[0];
 }
+function resolveThroughProxy(instance) {
+    const output = execFileSync(process.env.OPENBR_LOOKUP, ["--matter-local", instance],
+        { encoding: "utf8", timeout: 10000 });
+    const match = /^RESOLVED ([0-9a-fA-F:]+) ([0-9]+)\n?$/.exec(output);
+    assert.ok(match, "Expected one simulated Thread DNS-SD result");
+    return { type: "udp", ip: new URL("http://[" + match[1] + "]/").hostname.slice(1, -1), port: Number(match[2]) };
+}
+
 // A LIT ICD with a server-side subscription suppresses Check-In messages.
 // Verify the previous controller actually closed it before each restart.
 // The virtual server stays reachable and its idle/wake transitions are driven
@@ -246,56 +256,77 @@ async function litRestart(dev) {
             await dev.act(a => a.icdManagement.enterIdleMode());
             await dev.act(a => a.icdManagement.triggerUserActiveMode());
         };
-        const unchanged = () => {
+        const unchanged = (restoring = false) => {
             assert.equal(activeCount(), 0);
-            assert.deepEqual(changes, []);
-            assert.equal(light.state.onOff.onOff, false);
+            assert.deepEqual(changes, restoring ? [true] : []);
+            assert.equal(light.state.onOff.onOff, restoring);
         };
         let result;
         if (cold) {
             // Only forget the address last learned from CASE. Keep the
             // registration, keys, fabric and remote endpoint unchanged.
             const { PeerSet } = await import("@matter/main/protocol");
-            const [{ fabricIndex, checkInNodeId: nodeId }] = icd().registeredClients;
-            const peer = dev.env.get(PeerSet).get({ fabricIndex, nodeId });
-            assert.ok(peer && !peer.sessions.size);
-            const { operationalAddress } = peer.descriptor;
-            assert.ok(operationalAddress?.type === "udp" && operationalAddress.ip === cfg.controller &&
-                operationalAddress.port === cfg.port);
-            peer.descriptor.operationalAddress = undefined;
-            const pending = command("sleepy", "on");
-            await Promise.race([coldReady.promise, pending.then(() => assert.fail("Control before wake"))]);
-            const received = coldInbound;
-            await wake();
-            await sleep(500);
-            // A real sender attempt advances the counter even when no
-            // address resolves. This rules out a skipped wake or backoff.
-            assert.notEqual(icd().icdCounter, before);
-            assert.equal(peer.descriptor.operationalAddress, undefined);
-            assert.equal(coldInbound, received);
-            assert.equal(coldAccepted, 0);
-            unchanged();
-            const missed = icd().icdCounter;
-            if (resolveLocal) {
-                // Use the light's registered client identity. Only the
-                // independent LocalOnly resolver supplies an address and port.
-                const { FabricManager, getOperationalDeviceQname } = await import("@matter/main/protocol");
-                const fabric = [...dev.env.get(FabricManager)].find(f => f.fabricIndex === fabricIndex);
-                const instance = getOperationalDeviceQname(fabric.globalId, nodeId).split(".")[0];
-                const resolved = JSON.parse(execFileSync("python3",
-                    [fileURLToPath(new URL("../tests/mac_matter_publisher.py", import.meta.url)), "--resolve"],
-                    { input: instance, encoding: "utf8", timeout: 8000 }));
-                assert.equal(resolved.ip, cfg.controller);
-                assert.equal(resolved.port, cfg.port);
-                peer.descriptor.operationalAddress = resolved;
-            } else peer.descriptor.operationalAddress = operationalAddress;
-            await sleep(100);
-            assert.equal(coldInbound, received);
-            unchanged();
-            await wake();
-            result = await pending;
-            assert.notEqual(icd().icdCounter, missed);
-            assert.equal(coldAccepted, 1);
+            async function coldCommand(restoring) {
+                const [{ fabricIndex, checkInNodeId: nodeId }] = icd().registeredClients;
+                const peer = dev.env.get(PeerSet).get({ fabricIndex, nodeId });
+                assert.ok(peer && !peer.sessions.size);
+                const { operationalAddress } = peer.descriptor;
+                assert.ok(operationalAddress?.type === "udp" && operationalAddress.ip === cfg.controller &&
+                    operationalAddress.port === cfg.port);
+                if (resolveProxy && !restoring) await transit.cutBeforeWake(cfg);
+                const prior = icd().icdCounter;
+                coldReady = Promise.withResolvers();
+                peer.descriptor.operationalAddress = undefined;
+                const pending = command("sleepy", restoring ? "off" : "on");
+                await Promise.race([coldReady.promise, pending.then(() => assert.fail("Control before wake"))]);
+                const received = coldInbound;
+                await wake();
+                await sleep(500);
+                // A real sender attempt advances the counter even when no
+                // address resolves. This rules out a skipped wake or backoff.
+                assert.notEqual(icd().icdCounter, prior);
+                assert.equal(peer.descriptor.operationalAddress, undefined);
+                assert.equal(coldInbound, received);
+                assert.equal(coldAccepted, restoring ? 1 : 0);
+                unchanged(restoring);
+                const missed = icd().icdCounter;
+                if (resolveLocal) {
+                    // Use the light's registered client identity. Only the
+                    // independent LocalOnly resolver supplies an address and port.
+                    const { FabricManager, getOperationalDeviceQname } = await import("@matter/main/protocol");
+                    const fabric = [...dev.env.get(FabricManager)].find(f => f.fabricIndex === fabricIndex);
+                    const instance = getOperationalDeviceQname(fabric.globalId, nodeId).split(".")[0];
+                    const resolved = resolveProxy ? resolveThroughProxy(instance) : JSON.parse(execFileSync("python3",
+                        [fileURLToPath(new URL("../tests/mac_matter_publisher.py", import.meta.url)), "--resolve"],
+                        { input: instance, encoding: "utf8", timeout: 8000 }));
+                    assert.equal(resolved.ip, cfg.controller);
+                    assert.equal(resolved.port, cfg.port);
+                    peer.descriptor.operationalAddress = resolved;
+                } else peer.descriptor.operationalAddress = operationalAddress;
+                await sleep(100);
+                assert.equal(coldInbound, received);
+                unchanged(restoring);
+                await wake();
+                const response = await pending;
+                assert.notEqual(icd().icdCounter, missed);
+                assert.equal(coldAccepted, restoring ? 2 : 1);
+                await checkClosed();
+                assert.equal(response.fabric, first.fabric);
+                assert.equal(icd().registeredClients.length, 1);
+                return response;
+            }
+            result = await coldCommand(false);
+            if (resolveProxy) {
+                assert.ok(result.subscribed && result.transitioned && !result.before && result.on);
+                assert.deepEqual(changes, [true]);
+                await transit.restore();
+                const restored = await coldCommand(true);
+                assert.ok(restored.subscribed && restored.transitioned && restored.before && !restored.on);
+                assert.deepEqual(changes, [true, false]);
+                await transit.checkCold();
+                console.log("PASS simulated Thread DNS-SD rediscovered the LocalOnly controller on survivor On and restored Off");
+                return;
+            }
         } else result = await transit.run(() => command("sleepy", "on"), wake, unchanged);
         await checkClosed();
         assert.notEqual(icd().icdCounter, before);

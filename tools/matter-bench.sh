@@ -15,7 +15,7 @@ case "${1-}" in
         cp tests/matter/{package.json,package-lock.json,bench*.mjs,nexus.mjs} build-matter-bench/
         cd build-matter-bench
         npm ci --ignore-scripts --no-fund --no-audit --prefer-offline
-        node --test bench-config.test.mjs bench-network.test.mjs bench-groups.test.mjs
+        node --test bench-publisher-lifecycle.test.mjs bench-config.test.mjs bench-network.test.mjs bench-groups.test.mjs
         node bench-test.mjs
         node bench-test.mjs --lit
         node bench-test.mjs --lit-cold
@@ -73,7 +73,13 @@ case "${1-}" in
             node build-matter-bench/bench-test.mjs --group-transit
             node build-matter-bench/bench-test.mjs --transit
             node build-matter-bench/bench-test.mjs --lit-transit
-            exec node build-matter-bench/bench-test.mjs --lit-expiry
+            node build-matter-bench/bench-test.mjs --lit-expiry
+            if [[ $(uname -s) == Darwin ]]; then
+                bash tools/build-matter-lookup.sh
+                OPENBR_LOOKUP="${LAB_SRP_BUILD:-build-ot-srp}/openbr-reverse-discovery" \
+                    node build-matter-bench/bench-test.mjs --lit-proxy
+            fi
+            exit 0
         fi
         if [[ $1 == lost-close ]]; then
             [[ $# == 1 ]] || exit 2

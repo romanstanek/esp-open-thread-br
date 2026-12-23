@@ -59,7 +59,7 @@ export function handoff() {
     const repeats = new Map();
     const events = [];
     const lost = new Map();
-    let survivor = false, restored = false;
+    let survivor = false, restored = false, coldConfig;
     let pending = Promise.resolve();
 
     // Serialize link transitions with packet processing in both directions.
@@ -72,9 +72,51 @@ export function handoff() {
     }
 
     return {
+        async cutBeforeWake(config) {
+            enqueue(async () => {
+                assert.ok(!survivor && !restored && !lost.size);
+                assert.ok(events.some(([, via, src]) => via === "b" && src === config.sleepy.address));
+                await b.down();
+                coldConfig = config;
+                survivor = true;
+                events.push([stamp(), "cut"]);
+            });
+            await pending;
+        },
+        async checkCold() {
+            await pending;
+            assert.ok(coldConfig && restored && lost.size === 1);
+            let phase = 0;
+            const wakes = new Set();
+            for (const [, via, src, sport, dst, dport, hex] of events) {
+                if (via === "cut" || via === "restore") {
+                    assert.equal(via, phase === 0 ? "cut" : "restore");
+                    assert.equal(wakes.size, phase);
+                    ++phase;
+                    continue;
+                }
+                if (!phase || src !== coldConfig.sleepy.address) continue;
+                assert.equal(via, phase === 1 ? "a" : "b");
+                const body = checkInBody(coldConfig, src, sport, dst, dport, Buffer.from(hex, "hex"));
+                if (body) {
+                    assert.ok(!wakes.has(body));
+                    wakes.add(body);
+                }
+            }
+            assert.equal(phase, 2);
+            assert.equal(wakes.size, 2);
+        },
         route(packet, outbound, shouldDrop, deliver) {
             enqueue(async () => {
                 const router = outbound || survivor ? a : b;
+                if (coldConfig && survivor && !outbound && !lost.size) {
+                    // Check the very same Check-In on the disconnected path
+                    // and again after link-up before renewing its grant.
+                    assert.ok(checkInBody(coldConfig, packet.sourceAddress, packet.sourcePort,
+                        packet.destAddress, packet.destPort, packet.payload));
+                    await b.forward(packet, ms(), false);
+                    lost.set(packet.sourceAddress, packet);
+                }
                 const result = await router.forward(packet, ms());
                 events.push([stamp(), router === a ? "a" : "b", result.sourceAddress, result.sourcePort,
                     result.destAddress, result.destPort, Buffer.from(result.payload).toString("hex")]);
@@ -95,7 +137,7 @@ export function handoff() {
                 // with the controller's millisecond timestamp resolution.
                 if (!outbound && survivor) {
                     const peer = result.sourceAddress;
-                    if (!repeats.has(peer) && lost.has(peer) &&
+                    if (!coldConfig && !repeats.has(peer) && lost.has(peer) &&
                         Buffer.from(result.payload).equals(Buffer.from(lost.get(peer).payload)))
                         repeats.set(peer, events.at(-1)[0]);
                     await delay(5);
@@ -104,15 +146,17 @@ export function handoff() {
             });
         },
         async restore() {
+            enqueue(async () => {
+                assert.ok(survivor && !restored);
+                await b.up();
+                // Reinstalling the routes cannot revive either old permission.
+                for (const probe of lost.values()) await b.forward(probe, ms(), false);
+                await b.grant(ms());
+                survivor = false;
+                restored = true;
+                events.push([stamp(), "restore"]);
+            });
             await pending;
-            assert.ok(survivor && !restored);
-            await b.up();
-            // Reinstalling the routes cannot revive either old permission.
-            for (const probe of lost.values()) await b.forward(probe, ms(), false);
-            await b.grant(ms());
-            survivor = false;
-            restored = true;
-            events.push([stamp(), "restore"]);
         },
         async check(watch, config, { requireCheckIn = false } = {}) {
             await pending;
