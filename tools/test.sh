@@ -169,6 +169,7 @@ python3 tests/srp_trace.py
 python3 tests/split_thread.py
 python3 tests/split_publishers.py
 python3 tests/reverse_thread.py
+python3 tests/matter_dns.py
 python3 tests/split_wire.py
 python3 tests/split_trial.py
 python3 tests/discovered_udp.py

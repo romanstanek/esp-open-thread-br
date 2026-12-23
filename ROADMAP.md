@@ -1544,6 +1544,39 @@ passed local verification. None is installed on the endurance fleet.
 | MP10 | `4503bb040d4bb5a3` | 1,115,328 |
 | P4 | `f1fcda6d74e5dc2d` | 1,307,456 |
 
+## Direct Matter discovery and recovery on December 23
+
+The [direct lookup test](docs/discovery-trial.md#direct-matter-resolution)
+reproduced stale answers without a preceding browse. Four concurrent
+lookups returned the old port with a late address after an update or
+withdrawal. The adapter at `579b058` rechecked the cache and returned
+the new service or no service respectively. Direct and browse requests
+each have four slots. Both stock and adapted proxies also resolved a
+cold operational service with the controller's empty TXT format and
+fabric subtype and detected its withdrawal in native simulation.
+
+The [combined replay](docs/matter-controller.md#firmware-handoff-replay)
+cleared the simulated light's controller address twice. On each path
+the first wake produced no Check-In. A simulated Thread query resolved
+the macOS LocalOnly advertisement and a new wake enabled On through
+the survivor, then Off through the restored router. The fixture supplied
+the DNS result to the light and selected the paths explicitly.
+No board or physical light took part in this replay.
+
+The following incremental Backbone TMF builds include the direct lookup
+fix and passed local verification. The endurance boards still run
+`5c76c9d`. Through sample 95 (7 h 55 min) the physical run recorded
+3,800 wired and 1,900 mesh replies, three interim wired timeouts, eight
+wired replies taking at least a second and no reported health issues.
+This is a progress sample. The endurance acceptance period remains open.
+
+| Board | ELF SHA-256 prefix | Application bytes |
+| --- | --- | ---: |
+| S3 | `41f6e39ed7aa2a26` | 1,110,016 |
+| Waveshare S3 | `727d6ec01b6495e1` | 1,110,048 |
+| MP10 | `6d70b6a203689029` | 1,115,424 |
+| P4 | `79a52d5ef5d4eaf9` | 1,307,664 |
+
 ## Evidence for every milestone
 
 - Run [host tests](tools/test.sh) and [firmware verification](tools/verify.py)
