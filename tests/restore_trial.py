@@ -74,6 +74,28 @@ class RestoreTrial(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
 
+    def test_uart_host_boot_change(self):
+        flags = fixture(self.root, "s3")
+        self.assertFalse(verify(self.root, "s3", flags, ELF)["uart_boot_id_checked"])
+        with self.assertRaises(ValueError):
+            verify(self.root, "s3", flags, ELF, require_uart_id=True)
+        for ids in (("a", "b", "b"), ("a", "a", "a"), ("a", "b", "c"),
+                    ("", "b", "b"), ("a", "", "b"), ("a", "b", "")):
+            fixture(self.root, "s3")
+            for phase, value in zip(("before", "ready", "after"), ids):
+                if value:
+                    path = self.root / (phase + ".log")
+                    path.write_text(path.read_text().replace("routes ready",
+                                    "uart_boot_id=" + value * 16 + "\nroutes ready"))
+            with self.subTest(ids=ids):
+                if ids == ("a", "b", "b"):
+                    report = verify(self.root, "s3", flags, ELF, require_uart_id=True)
+                    self.assertTrue(report["uart_boot_id_checked"])
+                    self.assertNotIn("b" * 16, str(report))
+                else:
+                    with self.assertRaises(ValueError):
+                        verify(self.root, "s3", flags, ELF)
+
     def test_usb_health_agrees_with_status(self):
         flags = fixture(self.root, "p4")
         for phase in ("before", "ready", "after"):

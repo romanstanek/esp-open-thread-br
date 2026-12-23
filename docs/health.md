@@ -332,6 +332,42 @@ activity. For physical recovery, preserve the transport trace and
 compare the counter deltas with both directions of traffic after the
 interruption. Never infer an uninterrupted exchange from GET success.
 
+### Responsive UART radio recovery on the same host boot
+
+Use an isolated sole gateway after the endurance campaign. Run separate
+trials on S3, Waveshare and MP10 with the matching verified Backbone TMF
+image. Keep the original dataset and automatic startup settings. Wait for
+`boot_restore=armed`, stable routes and an attached Thread peer. Disable
+all service and reverse grants before the trial. Retain the continuous
+console and independently timestamped fault and traffic observations
+privately.
+
+1. Save one unprefixed `lab status`, `lab boot`, `ot txpower` and
+   `lab health` sequence in `before.log`. Keep the `ot txpower` command
+   itself, its dBm result and `Done` directly between the boot setting
+   and health output. This read tests the radio before the counter poll.
+   The version string alone comes from a cache.
+2. Observe one unexpected RCP reset or one Spinel timeout followed by
+   restoration. Leave the host powered and the boot policy unchanged.
+   Capture the same sequence in `ready.log` once routing is usable again.
+   Keep earlier polls and the transport trace separately. A reset or
+   timeout during a power read can still return a successful value.
+3. Run `ping6 --apple-time -n -B "$INTERFACE" -c 2 -s 1232 "$THREAD_PEER"`
+   from the wired Mac and save the complete output as `wired.txt`. Save
+   the same console sequence again as `after.log`.
+4. Run `python3 tools/uart_trial.py s3 "$DIRECTORY" --fault reset`.
+   Substitute `waveshare` or `mp10` for the board and `timeout` for a
+   separate timeout trial.
+
+The three records must agree on the host boot ID, automatic startup
+record, firmware, radio version, transmit power, partition and routes.
+The checker allows a new router locator during recovery. It requires
+one matching fault and restoration attempt, no parse errors added,
+then two full-size echo pairs through that gateway without another
+radio fault. The observation window bounds the time between polls.
+Measure the actual outage separately. A host restart requires the
+separate procedure below.
+
 ### Silent UART radio
 
 If the pinned driver receives no reset notification after both waits,
@@ -443,7 +479,14 @@ handoff separately.
    the precise first usable route or prove that no console commands
    were omitted. Review the continuous records as well.
 
-Cold start, UART restart and USB reconnect reports include
+Current UART images print a random diagnostic `uart_boot_id` in
+`lab status`. The cold-start and silent-radio restart checks require
+it to change once before the ready snapshot and remain unchanged
+through the probes. Older images without the marker report
+`uart_boot_id_checked=false`. The ID is generated in RAM and is
+omitted from reports.
+
+Cold start, UART recovery, UART restart and USB reconnect reports include
 `probe_traffic` for the interval from ready to after. Two forwarded echo
 pairs require at least two Thread IPv6 sends and two successful receives.
 A missing link-layer acknowledgement can mark a delivered transmission
@@ -717,7 +760,9 @@ Use `--followed-by` to verify a handoff between completed runs.
 Both stages must pass against the same four ELFs. The seven-day run
 must start after or at completion of the 48-hour run. The last and
 first health samples may be at most 330 seconds apart. Each board's
-uptime delta must match that interval within ten seconds. Topology
+whole-second uptime must advance by 1–330 seconds and match that
+interval within ten seconds. A same-second poll fails even if the
+host clock advanced. Topology
 and forwarding counts must hold steady across the idle interval.
 Combined health replay checks reset history, counters and watermarks.
 Steady fleet replay rejects increases in `mle_part_chg`, `mle_detached`,

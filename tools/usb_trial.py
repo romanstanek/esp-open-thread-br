@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 
 from endurance import number
-from restore_trial import check_probe_health, check_wired, require, snapshot
+from restore_trial import check_continuity, check_wired, inactive_grants, require, snapshot
 from verify import read_flags
 
 
@@ -15,19 +15,6 @@ def sample(path, flags, elf):
     require(phase != "unarmed" and health["stack"].get("usb_watch") and
             health.get("rcp") and health.get("mac"), "missing recovery diagnostics")
     lines = [line.strip() for line in path.read_text().splitlines() if line.strip()]
-    # A grant can be opened, used and closed between polls. Keep the
-    # per-boot totals so a quiet trial can still follow earlier experiments.
-    other_traffic = []
-    for pattern in (r"manual_reverse_echo=0 reverse_requests=([0-9]+) reverse_replies=([0-9]+)",
-                    r"auto_reverse_echo=0",
-                    r"manual_service=off service_requests=([0-9]+) service_replies=([0-9]+) "
-                    r"service_errors=([0-9]+) service_unreachable=([0-9]+)",
-                    r"auto_matter=0", r"matter_grants=([0-9]+) matter_remaining_ms=0 matter_peers=0",
-                    r"manual_service_reports=0"):
-        rows = [line for line in lines if pattern.partition("=")[0] + "=" in line]
-        match = re.fullmatch(pattern, rows[0]) if len(rows) == 1 else None
-        require(match, "unexpected forwarding permissions")
-        other_traffic.extend(map(number, match.groups()))
     usb = [line for line in lines if line.startswith("usb")]
     require(len(usb) == 4 and usb[0].startswith("usb ready="), "expected one USB status")
     start = lines.index(usb[0])
@@ -46,7 +33,7 @@ def sample(path, flags, elf):
                      health["usb"][:-1]))
     radio.update(episodes=episodes, idle_attempts=idle, spinel_confirmations=confirmed, **health["rcp"])
     continuity = (boot_id, phase, timing, health["code"], info["channel"], info["identity"][1],
-                  info["radio_version_sha256"], info["next_boot"], routes, tuple(other_traffic))
+                  info["radio_version_sha256"], info["next_boot"], routes, inactive_grants(lines))
     return continuity, info, health, radio, routes, traffic
 
 
@@ -54,17 +41,7 @@ def verify(directory, flags, elf, *, idle=False):
     samples = [sample(directory / (name + ".log"), flags, elf) for name in ("before", "ready", "after")]
     before, ready, after = samples
     require(len({"usb_transport" in sample[2] for sample in samples}) == 1, "mixed USB transport coverage")
-    require(before[0] == ready[0] == after[0] and ready[1] == after[1], "boot, routing or permissions changed")
-    # A detach and rejoin during recovery is allowed, but the two
-    # measured echoes must fall within a stable post-recovery interval.
-    require(before[2]["t"] < ready[2]["t"], "expected increasing uptime")
-    require(all(ready[2]["counters"][k] >= v for k, v in before[2]["counters"].items()), "counter decreased")
-    traffic = check_probe_health(ready[2], after[2])
-    for left, right in zip(samples, samples[1:]):
-        require(all(right[2]["mac"][k] >= v for k, v in left[2]["mac"].items()), "MAC counter decreased")
-        require(all(a <= b for a, b in zip(left[5], right[5])), "forwarding counters decreased")
-    delta = {k: v - before[3][k] for k, v in ready[3].items()}
-    require(ready[3] == after[3] and min(delta.values()) >= 0, "unstable radio counters")
+    traffic, delta = check_continuity(samples)
     require(all(delta[k] == 1 for k in ("episodes", "disconnects", "reopens", "spinel_confirmations"))
             and 1 <= delta["attempts"] <= 5 and delta["idle_attempts"] <= 1, "expected one recovery")
     # Each delay may wake one tick early at 100 Hz. Both uptimes truncate to seconds.
@@ -74,7 +51,6 @@ def verify(directory, flags, elf, *, idle=False):
     require((window + 1) * 1000 > nominal - attempts * 10, "retry delays exceed capture interval")
     if idle:
         require(delta["idle_attempts"] == 1 and before[5] == ready[5], "expected idle recovery")
-    require(tuple(b-a for a, b in zip(ready[5], after[5])) == (2, 2, 0), "expected two forwarded pairs")
     timeout, rtts = check_wired(directory / "wired.txt", 1232, ready[4], ready[2], after[2])
     return dict(board="p4", probe_traffic=traffic, radio_deltas=delta, idle_required=idle,
                 observation_window_s=window,

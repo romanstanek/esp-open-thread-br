@@ -86,9 +86,13 @@ def verify_fleet(root, status_dir=None):
 
 
 def check_radio(board, path):
+    check_radio_lines(board, path.read_text().splitlines())
+
+
+def check_radio_lines(board, rows):
     # lab status reads a cached version. The no-argument txpower command
     # issues a fresh Spinel GET without changing the transmitter setting.
-    lines = [line.strip() for line in path.read_text().splitlines() if line.strip() not in ("", "open-br>")]
+    lines = [line.strip() for line in rows if line.strip() not in ("", "open-br>")]
     boot = [i for i, line in enumerate(lines) if line.startswith("Next boot:")]
     if len(boot) != 1 or any("txpower" in line or " dBm" in line or "usb ready=" in line
                              for line in lines[:boot[0]]):
@@ -106,6 +110,7 @@ def check_radio(board, path):
             raise ValueError("p4: expected clean USB status after ot txpower")
     elif len(tail) != 3:
         raise ValueError(f"{board}: unexpected records after ot txpower")
+    return int(tail[1].split()[0])
 
 
 def check_attachment(root, status_dir, identities):

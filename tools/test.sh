@@ -67,6 +67,7 @@ python3 tests/matter_prefix.py
 python3 tests/sleepy_child.py
 python3 tests/restore_trial.py
 python3 tests/usb_trial.py
+python3 tests/uart_trial.py
 
 lwip="$IDF_PATH/components/lwip/lwip"
 core="$lwip/src/core"

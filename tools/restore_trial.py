@@ -11,7 +11,7 @@ import json
 from pathlib import Path
 import re
 
-from endurance import USB_COUNTERS, USB_STATE, ip_delta, mac_delta, snapshots
+from endurance import USB_COUNTERS, USB_STATE, ip_delta, mac_delta, number, snapshots
 from fleet_endurance import PROFILES, build_directory
 from pair_preflight import capture
 from soak_probes import check_stamp, elapsed_ms, wired_pair
@@ -20,11 +20,21 @@ from verify import read_flags
 
 UART_MARKERS = ("UART RCP reset failed", "UART RCP incompatible", "UART OpenThread startup failed",
                 "uart_restart", "UART restart withheld")
+UART_BOOT_FORMAT = b"uart_boot_id=%016llx\n\x00"
 
 
 def require(condition, reason):
     if not condition:
         raise ValueError(reason)
+
+
+def uart_boot_id(lines):
+    ids = [i for i, line in enumerate(lines) if "uart_boot_id" in line]
+    if not ids:
+        return None
+    require(len(ids) == 1 and ids[0] > 0 and lines[ids[0]-1].startswith("thread_router ") and
+            re.fullmatch(r"uart_boot_id=[0-9a-f]{16}", lines[ids[0]]), "missing or ambiguous UART boot ID")
+    return lines[ids[0]].partition("=")[2]
 
 
 def check_commands(lines):
@@ -79,6 +89,10 @@ def snapshot(path, board, flags, elf, *, live_usb=False, post_boot=False):
     require(len(records) == 1 and records[0]["tagged"] and records[0]["task_profile"] == profile
             and records[0].get("role") == info["role"], "inconsistent health sample")
     health = records[0]
+    boot_id = uart_boot_id(lines)
+    if boot_id is not None:
+        require(board != "p4", "unexpected UART boot ID on USB host")
+        health["uart_boot_id"] = boot_id
     require(health["t"] <= (2**63 - 1) // 1_000_000, "invalid device uptime")
     require(health["stack"]["infra"] is not None and "ip_tx_ok" in health["counters"]
             and "mle_attach" in health["counters"], "missing routing task or Thread counters")
@@ -161,6 +175,40 @@ def check_probe_health(ready, after):
     return dict(ip=ip, mac=mac)
 
 
+def inactive_grants(lines):
+    # A grant can be opened, used and closed between polls. Keep the
+    # per-boot totals so a quiet trial can still follow earlier experiments.
+    other_traffic = []
+    for pattern in (r"manual_reverse_echo=0 reverse_requests=([0-9]+) reverse_replies=([0-9]+)",
+                    r"auto_reverse_echo=0",
+                    r"manual_service=off service_requests=([0-9]+) service_replies=([0-9]+) "
+                    r"service_errors=([0-9]+) service_unreachable=([0-9]+)",
+                    r"auto_matter=0", r"matter_grants=([0-9]+) matter_remaining_ms=0 matter_peers=0",
+                    r"manual_service_reports=0"):
+        rows = [line for line in lines if pattern.partition("=")[0] + "=" in line]
+        match = re.fullmatch(pattern, rows[0]) if len(rows) == 1 else None
+        require(match, "unexpected forwarding permissions")
+        other_traffic.extend(map(number, match.groups()))
+    return tuple(other_traffic)
+
+
+def check_continuity(samples):
+    before, ready, after = samples
+    require(before[0] == ready[0] == after[0] and ready[1] == after[1], "boot, routing or permissions changed")
+    # A detach and rejoin during recovery is allowed, but the two
+    # measured echoes must fall within a stable post-recovery interval.
+    require(before[2]["t"] < ready[2]["t"], "expected increasing uptime")
+    require(all(ready[2]["counters"][k] >= v for k, v in before[2]["counters"].items()), "counter decreased")
+    traffic = check_probe_health(ready[2], after[2])
+    for left, right in zip(samples, samples[1:]):
+        require(all(right[2]["mac"][k] >= v for k, v in left[2]["mac"].items()), "MAC counter decreased")
+        require(all(a <= b for a, b in zip(left[5], right[5])), "forwarding counters decreased")
+    delta = {k: v - before[3][k] for k, v in ready[3].items()}
+    require(ready[3] == after[3] and min(delta.values()) >= 0, "unstable radio counters")
+    require(tuple(b-a for a, b in zip(ready[5], after[5])) == (2, 2, 0), "expected two forwarded pairs")
+    return traffic, delta
+
+
 def check_wired(path, size, routes, ready, after):
     """Bound the ping interval by device uptime without assuming synchronized clocks."""
     with path.open() as stream:
@@ -179,7 +227,7 @@ def check_wired(path, size, routes, ready, after):
     return timeout, rtts
 
 
-def verify(directory, board, flags, elf, *, uart_restart=False):
+def verify(directory, board, flags, elf, *, uart_restart=False, require_uart_id=False):
     before, ready, after = [snapshot(directory / (name + ".log"), board, flags, elf, post_boot=name != "before")
                             for name in ("before", "ready", "after")]
     for field in ("next_boot", "channel", "radio_version_sha256"):
@@ -193,6 +241,9 @@ def verify(directory, board, flags, elf, *, uart_restart=False):
     # The old boot may have had faults. On the new boot even identical
     # nonzero samples indicate a problem before the first ready snapshot.
     samples = (before[1], ready[1], after[1])
+    ids = [sample.get("uart_boot_id") for sample in samples]
+    if require_uart_id or any(ids):
+        require(all(ids) and ids[0] != ids[1] == ids[2], "expected one UART host reboot")
     require(len({"usb_transport" in sample for sample in samples}) == 1, "mixed USB transport coverage")
     rcp_samples = sum("rcp" in sample for sample in samples)
     require(rcp_samples in (0, 3), "mixed Spinel counter coverage")
@@ -211,6 +262,7 @@ def verify(directory, board, flags, elf, *, uart_restart=False):
     timeout, rtts = check_wired(directory / "wired.txt", 8, ready[4], ready[1], after[1])
     start, end, roles, links, role_retries, link_retries = ready[3]
     return dict(board=board, probe_traffic=traffic, reset=reset, uart_delay_us=delay,
+                uart_boot_id_checked=all(ids),
                 worker_started_ms=start, armed_ms=end, worker_elapsed_ms=end-start,
                 rcp_samples=rcp_samples, rcp_coverage_complete=rcp_samples == 3,
                 role_waits=roles, link_waits=links, role_retries=role_retries, link_retries=link_retries,
@@ -228,7 +280,7 @@ if __name__ == "__main__":
         image = (build / "open_br_ping.elf").read_bytes()
         require(image, "empty ELF")
         report = verify(args.directory, args.board, read_flags(build), hashlib.sha256(image).hexdigest(),
-                        uart_restart=args.uart_restart)
+                        uart_restart=args.uart_restart, require_uart_id=UART_BOOT_FORMAT in image)
     except (OSError, ValueError, KeyError):
         parser.error("check private snapshots, matching Backbone TMF build and wired echo evidence")
     print(json.dumps(report, sort_keys=True))
