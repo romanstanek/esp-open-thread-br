@@ -235,6 +235,23 @@ routes and fresh traffic in each direction. An idle boot stays idle.
 The host simulation uses two 2-second waits and a virtual backoff clock.
 It cannot verify physical reset timing or reattachment.
 
+For a positive automatic recovery trial on a Backbone TMF UART build,
+follow the [cold-start procedure](#automatic-startup-after-a-reset)
+with a silent radio in place of the power cycle. Keep a separate router
+on the same partition and ensure only the tested host can forward to
+the wired client. Restore the UART connection during the 30-second
+wait. Save continuous console output between the before and ready
+snapshots as `fault.log`. Retain both the failure line and the final
+`uart_restart` line with the old boot's monotonic start and elapsed
+microseconds. Capture the new boot with software reset reason `sw`.
+
+Run `python3 tools/restore_trial.py s3 "$DIRECTORY" --uart-restart`
+or substitute `waveshare` or `mp10`. This requires one restart decision,
+at least 30 seconds of measured delay, unchanged partition and complete
+MAC and Spinel coverage. Review the continuous log for extra restarts
+or manual intervention. The reported wait ends at the restart decision.
+Measure total service interruption separately on the host clock.
+
 ## Automatic startup after a reset
 
 `lab status` starts with the boot worker's record. `boot_restore=not_started`

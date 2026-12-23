@@ -130,6 +130,7 @@ static void lab_link_down()
     assert(step == Disabled);
     step = Down;
 }
+static int64_t esp_timer_get_time() { return now; }
 static void vTaskDelay(uint32_t ticks)
 {
     if (ticks == portMAX_DELAY) {
@@ -142,8 +143,13 @@ static void vTaskDelay(uint32_t ticks)
         puts("PASS  silent UART parked");
         std::exit(0);
     }
-    assert(step == Down && ticks == pdMS_TO_TICKS(30000));
-    now += ticks * 10000ULL;
+    if (step == Down && now == 4000000) {
+        assert(ticks == pdMS_TO_TICKS(30000));
+        now += (ticks - 1) * 10000ULL; // First tick elapsed immediately.
+        return;
+    }
+    assert(step == Down && now == 33990000 && ticks == 1);
+    now += 10000;
     step = Delayed;
 }
 #ifdef LAB_OTA

@@ -20,6 +20,11 @@ PING = wired(0, "fd22::ab", 8)
 MAC = (" mac_tx=10 mac_rx=8 mac_ack_req=6 mac_acked=5 mac_direct_exp=0 mac_indirect_exp=0"
        " mac_cca=0 mac_abort=0 mac_busy=0 mac_dup=0 mac_fcs=0")
 SPINEL = " rcp_timeout=0 rcp_reset=0 rcp_restore=0 spinel_parse=0"
+UART_FAULT = "UART RCP reset failed. Forwarding disabled. Waiting 30 seconds.\n"
+UART_RESTART = "uart_restart start_us=905000000 elapsed_us=30000000\n"
+WITHHELD = "UART restart withheld. No confirmed running slot.\n"
+POWER_ON = "reset=poweron reset_code=1"
+SOFTWARE = "reset=sw reset_code=3"
 
 
 def fixture(directory, board, *, counters=""):
@@ -66,6 +71,68 @@ class RestoreTrial(unittest.TestCase):
                     result = verify(self.root, board, flags, ELF)
                     self.assertEqual(result["rcp_coverage_complete"], SPINEL in counters)
                     self.assertEqual(result["rcp_samples"], 3 if SPINEL in counters else 0)
+
+    def uart_fixture(self, board="s3", counters=MAC + SPINEL):
+        flags = fixture(self.root, board, counters=counters)
+        for name in ("ready.log", "after.log"):
+            path = self.root / name
+            path.write_text(path.read_text().replace(POWER_ON, SOFTWARE))
+        (self.root / "fault.log").write_text("radio timeout\n" + UART_FAULT + "link down\n" +
+                                             UART_RESTART + "booting\n")
+        return flags
+
+    def test_uart_restart(self):
+        for board in ("s3", "waveshare", "mp10"):
+            with self.subTest(board=board):
+                flags = self.uart_fixture(board)
+                result = verify(self.root, board, flags, ELF, uart_restart=True)
+                self.assertEqual((result["reset"], result["uart_delay_us"]), ("sw", 30000000))
+                with self.assertRaises(ValueError):
+                    verify(self.root, board, flags, ELF)
+        flags = self.uart_fixture("p4")
+        with self.assertRaises(ValueError):
+            verify(self.root, "p4", flags, ELF, uart_restart=True)
+
+    def test_uart_fault_evidence(self):
+        flags = self.uart_fixture()
+        path = self.root / "fault.log"
+        # Exact lower bound at the pre-fault uptime and a longer wait.
+        path.write_text(UART_FAULT + "uart_restart start_us=900000000 elapsed_us=31000000\n")
+        self.assertEqual(verify(self.root, "s3", flags, ELF, uart_restart=True)["uart_delay_us"], 31000000)
+        valid = UART_FAULT + UART_RESTART
+        for text in ("", UART_FAULT, UART_RESTART, UART_RESTART + UART_FAULT,
+                     UART_FAULT + valid, valid + UART_RESTART, valid + WITHHELD,
+                     UART_FAULT + WITHHELD + UART_RESTART,
+                     valid.replace("905000000", "899999999"), valid.replace("30000000", "29999999"),
+                     valid.replace("905000000", str(2**63 - 30000000)),
+                     valid.replace("905000000", "-1"), valid.replace("elapsed_us", "elapsed_ms")):
+            path.write_text(text)
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                verify(self.root, "s3", flags, ELF, uart_restart=True)
+        path.unlink()
+        with self.assertRaises((OSError, ValueError)):
+            verify(self.root, "s3", flags, ELF, uart_restart=True)
+
+    def test_uart_restart_context(self):
+        for counters in ("", MAC, " mac_counters=unavailable" + SPINEL):
+            flags = self.uart_fixture(counters=counters)
+            with self.subTest(counters=counters), self.assertRaises(ValueError):
+                verify(self.root, "s3", flags, ELF, uart_restart=True)
+        for file, old, new in (("before.log", "partition=12", "partition=13"),
+                               ("before.log", MAC, " mac_counters=unavailable"),
+                               ("before.log", SPINEL, ""),
+                               ("ready.log", SOFTWARE, POWER_ON),
+                               ("after.log", SOFTWARE, "reset=task_wdt reset_code=6"),
+                               ("ready.log", ARMED, "boot_restore=not_started"),
+                               ("after.log", "rcp_restore=0", "rcp_restore=1"),
+                               ("after.log", "replies=6", "replies=5"),
+                               ("wired.txt", PING, "")):
+            flags = self.uart_fixture()
+            path = self.root / file
+            self.assertIn(old, path.read_text())
+            path.write_text(path.read_text().replace(old, new))
+            with self.subTest(file=file, old=old), self.assertRaises(ValueError):
+                verify(self.root, "s3", flags, ELF, uart_restart=True)
 
     def test_radio_clean_since_power_on(self):
         for field in SPINEL.split():

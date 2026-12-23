@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check saved cold-start evidence for one isolated, sole Ethernet gateway.
+"""Check saved cold-start or UART restart evidence for one isolated, sole Ethernet gateway.
 
 Both post-boot observations must be clean since startup. Legacy captures
 without Spinel metrics report zero coverage and cannot establish RCP health.
@@ -79,15 +79,29 @@ def snapshot(path, board, flags, elf, *, live_usb=False):
     return info, health, phase, timing, routes, traffic
 
 
-def verify(directory, board, flags, elf):
+def uart_delay(path, uptime):
+    markers = ("UART RCP reset failed", "uart_restart", "UART restart withheld")
+    rows = [line.strip() for line in path.read_text().splitlines() if any(m in line for m in markers)]
+    require(len(rows) == 2 and rows[0] == "UART RCP reset failed. Forwarding disabled. Waiting 30 seconds.",
+            "expected a single UART reset failure")
+    match = re.fullmatch(r"uart_restart start_us=([0-9]{1,19}) elapsed_us=([0-9]{1,19})", rows[1])
+    require(match, "missing UART restart decision")
+    start, elapsed = map(int, match.groups())
+    require(start >= uptime * 1000000 and elapsed >= 30000000 and start + elapsed < 2**63,
+            "invalid UART restart timing")
+    return elapsed
+
+
+def verify(directory, board, flags, elf, *, uart_restart=False):
     before, ready, after = [snapshot(directory / (name + ".log"), board, flags, elf)
                             for name in ("before", "ready", "after")]
     for field in ("next_boot", "channel", "radio_version_sha256"):
         require(before[0][field] == ready[0][field] == after[0][field], "changed boot or radio settings")
     require(ready[0] == after[0], "Thread identity changed during probes")
     require(ready[2] == after[2] == "armed" and ready[3] == after[3], "no stable automatic activation")
-    require(ready[1]["reset"] == after[1]["reset"] == "poweron" and
-            ready[1]["t"] < after[1]["t"] < before[1]["t"], "expected a fresh power-on and increasing uptime")
+    reset = "sw" if uart_restart else "poweron"
+    require(ready[1]["reset"] == after[1]["reset"] == reset and
+            ready[1]["t"] < after[1]["t"] < before[1]["t"], "unexpected reset reason or uptime")
     require(all(after[1]["counters"][key] >= value for key, value in ready[1]["counters"].items()),
             "Thread counters went backwards during the probe interval")
     # The old boot may have had faults. On the new boot even identical
@@ -95,6 +109,12 @@ def verify(directory, board, flags, elf):
     samples = (before[1], ready[1], after[1])
     rcp_samples = sum("rcp" in sample for sample in samples)
     require(rcp_samples in (0, 3), "mixed Spinel counter coverage")
+    delay = None
+    if uart_restart:
+        require(board in ("s3", "waveshare", "mp10") and before[0]["identity"][1] == ready[0]["identity"][1],
+                "expected UART host on the original partition")
+        require(rcp_samples == 3 and all(sample.get("mac") for sample in samples), "missing radio counters")
+        delay = uart_delay(directory / "fault.log", before[1]["t"])
     for sample in samples[1:]:
         require(not any(sample.get("rcp", {}).values()), "post-boot Spinel fault or recovery")
         require(not any(sample.get("usb", ())), "post-boot USB fault or recovery")
@@ -110,7 +130,7 @@ def verify(directory, board, flags, elf):
         require(not stream.read(1), "extra wired evidence")
     require(source in ready[4][0] and target in ready[4][1], "echo endpoints outside installed routes")
     start, end, roles, links, role_retries, link_retries = ready[3]
-    return dict(board=board, worker_started_ms=start, armed_ms=end, worker_elapsed_ms=end-start,
+    return dict(board=board, reset=reset, uart_delay_us=delay, worker_started_ms=start, armed_ms=end, worker_elapsed_ms=end-start,
                 rcp_samples=rcp_samples, rcp_coverage_complete=rcp_samples == 3,
                 role_waits=roles, link_waits=links, role_retries=role_retries, link_retries=link_retries,
                 observed_ready_uptime_s=ready[1]["t"], wired_rtt_ms=rtts, interim_timeout=timeout)
@@ -120,12 +140,14 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("board", choices=PROFILES)
     parser.add_argument("directory", type=Path)
+    parser.add_argument("--uart-restart", action="store_true", help="check silent UART restart and fault.log")
     args = parser.parse_args()
     build = Path(__file__).resolve().parents[1] / build_directory(args.board, btmf=True)
     try:
         image = (build / "open_br_ping.elf").read_bytes()
         require(image, "empty ELF")
-        report = verify(args.directory, args.board, read_flags(build), hashlib.sha256(image).hexdigest())
+        report = verify(args.directory, args.board, read_flags(build), hashlib.sha256(image).hexdigest(),
+                        uart_restart=args.uart_restart)
     except (OSError, ValueError, KeyError):
         parser.error("check private snapshots, matching Backbone TMF build and wired echo evidence")
     print(json.dumps(report, sort_keys=True))

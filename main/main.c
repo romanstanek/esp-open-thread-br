@@ -62,6 +62,7 @@
 #if CONFIG_OPENTHREAD_RADIO_SPINEL_UART
 #include "esp_openthread_spinel.h"
 #include "esp_system.h"
+#include "esp_timer.h"
 #include "freertos/task.h"
 #include "uart_fault.h"
 #endif
