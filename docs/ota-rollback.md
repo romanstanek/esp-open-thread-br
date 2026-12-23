@@ -105,7 +105,10 @@ The verifier checks the existing lab watchdog settings in the generated
 headers. Both bootloader and application must agree on a 9-second boot
 watchdog with the normal SDK handoff. The application requires a
 300 ms interrupt watchdog, a 5-second task watchdog monitoring each
-active CPU's idle task and no extra panic reboot delay. These settings
+active CPU's idle task and no extra panic reboot delay. The verifier
+cross-checks the FreeRTOS core count against the unicore setting before
+requiring both CPU1 checks on dual-core builds. A missing count or
+contradictory settings fail verification. These settings
 are separate from the 120-second trial deadline. Header checks cannot
 demonstrate a physical watchdog reset or successful bootloader fallback.
 
@@ -170,7 +173,10 @@ the partition table and the app at `0x20000`. The OTA build must also write
 Factory and OTA builds passed local verification for the 8 MB S3,
 8 MB C3 and 16 MB Waveshare. The OTA procedure above uses the reference
 S3. No physical OTA migration or rollback is established by these builds.
-Use `python3 tools/qualify.py` to regenerate all six build records.
+Run `python3 tools/qualify.py` in the pinned SDK environment to regenerate
+the twelve W5500 build records. The matrix includes three factory and
+three OTA builds, plus SRP and mDNS variants for each board. Only the
+three OTA records describe dual-slot layouts.
 
 ## Bench acceptance still required
 

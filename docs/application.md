@@ -107,7 +107,9 @@ Each peer and client port pair retains the two most recent unanswered
 requests. Errors may arrive in either order. A third request replaces
 the oldest pending entry. Invalid errors consume no allowance. Ordinary UDP
 replies remain independent. Errors never create or refresh client entries,
-and unused allowances expire with the entry.
+and each unused allowance expires 30 seconds after its own request.
+A later datagram on the same client port can keep ordinary replies
+open without extending an earlier error allowance.
 
 ## Tests
 
@@ -122,6 +124,14 @@ quoted endpoints, then confirm that rejected requests leave no reply
 window. Split-buffer tests cover complete and truncated quotes, incorrect
 checksums, endpoint substitution, expiry and regrant. The suite also
 checks the election queue, link loss and `lab_disable()`.
+
+The host harness passes a forwarded request to a separate lwIP interface
+with no UDP listener. It feeds the resulting Port Unreachable back through
+the router twice and expects exactly one copy on Ethernet. A second test
+uses a Thread reply with hop limit one. Only an active client entry
+permits Time Exceeded back to the peer. The harness checks the ICMPv6
+checksum, quoted endpoints and ports, and confirms the error does not
+extend the client window. Both interfaces are simulated.
 
 ## Limitations
 

@@ -14,6 +14,33 @@ of the installed component against the lock. It checks the image, USB callbacks,
 partition layout and absence of the vendor border-router archive. It never
 flashes a device.
 
+For an offline recheck of an existing installation, run
+`python3 tools/p4_transport.py build-p4-router-project/managed_components/esp_thread_usb_rcp`
+from the repository root with the pinned environment active. This verifies
+the P4 target, manifest hash, direct dependency records, Ethernet version
+pins and USB transport contents. It rejects local overrides, symlinks and
+extra component files even in normally excluded directories. It does
+not inspect the connected radio or verify installed Ethernet driver files.
+
+### USB recovery diagnostics
+
+Once the console is running, use `lab usb` before and after a suspected
+disconnect. It reads the transport directly without acquiring the
+OpenThread lock. The first three fields describe the current link and
+halt state. The remaining counters accumulate since boot. A disconnect
+can race a snapshot, so repeat it if the state is changing. Compare
+`reopens` with `restore_requests`. Neither proves that Spinel recovered.
+Check the RCP version, Thread role, learned route and fresh peer replies
+separately. This command cannot diagnose a radio missing before the
+console starts.
+
+Run `bash tests/p4_recovery.sh` with the verified component cached in
+the P4 build project. This separate host fixture uses the pinned CDC
+callbacks with a fake host. It explicitly invokes recovery, checks that
+old bytes are discarded across a reopen, then simulates retry exhaustion.
+OpenBR does not automatically invoke these recovery hooks. The test
+does not exercise hardware, a live Spinel exchange or a Thread rejoin.
+
 **Experimental firmware.** The router image and standalone USB probe have
 different layouts. Neither should be written over an existing router
 without a separate attended backup and partition review. The host waits

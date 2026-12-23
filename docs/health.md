@@ -19,7 +19,7 @@ heap_internal free=184320 min_free=162400 largest=131072 alloc=98304 free_blocks
 stack_min_bytes caller=console_repl:1944 ot_main=4816 infra=2480 tcpip=1620 sys_evt=1412 w5500_tsk=1180 esp_timer=2704
 ot_buffers total=65 free=60 used=5 max_used=19 ip6_mb=1/2 6lo_tx_mb=2/3 6lo_rx_mb=0/0 mpl_mb=1/1 mle_mb=0/0 coap_mb=1/1 coap_sec_mb=0/0 app_coap_mb=0/0
 ot_children role=leader active=2 restoring=1 total=3 max=10 free=7 sleepy=2 queued_msgs=5
-ot_counters ip_tx_ok=120 ip_tx_err=2 ip_rx_ok=118 ip_rx_err=1 mle_attach=3 mle_part_chg=2 mle_parent_chg=1 mle_detached=1 mle_child=0 mle_router=1 mle_leader=2
+ot_counters ip_tx_ok=120 ip_tx_err=2 ip_rx_ok=118 ip_rx_err=1 mle_attach=3 mle_part_chg=2 mle_parent_chg=1 mle_detached=1 mle_child=0 mle_router=1 mle_leader=2 sample_s=3661
 ```
 
 If OpenThread cannot be sampled (for example, the OT task is wedged during an
@@ -27,10 +27,19 @@ RCP/UART fault test and the 500 ms OT lock acquisition times out), system lines
 (`health`, `heap_internal`, `stack_min_bytes`) are still emitted, followed by:
 
 ```text
-ot_status state=unavailable reason=lock_timeout
+ot_status state=unavailable reason=lock_timeout sample_s=3661
 ```
 
 and `lab_health()` returns `1` instead of `0`.
+
+The last line repeats the header uptime as `sample_s` from the same
+snapshot. The analyzer rejects mismatches, mixed legacy and marked
+snapshots, and firmware identity lines inside a snapshot. Matching
+markers catch a lost tail joined to another sample's head when their
+uptimes differ. They cannot detect equal-uptime splices or entire missing
+samples. Set `--max-gap-s` to the expected polling interval plus measured
+jitter. Use `--require-sample-uptime` for new runs. Unmarked legacy logs
+remain readable by default with `sample_uptime_checked=false`.
 
 ## Metrics and Endurance Guidance
 
@@ -76,6 +85,7 @@ Each entry is labeled by its exact FreeRTOS task name:
 - **`tcpip`**: lwIP TCP/IP thread (`TCPIP_THREAD_NAME`, `"tcpip"` in IDF 6.2,
   3072 B). Runs the forwarding hooks and ND address management.
 - **`sys_evt`**: Default ESP event loop (`2304 B`). Handles Ethernet up/down.
+- **`ch390_tsk`** is the MP10 Ethernet MAC receive task.
 - **`w5500_tsk`**: W5500 Ethernet MAC RX task. W5500 boards only.
 - **`emac_rx`**: Internal EMAC receive task (4096 B). P4 only.
 - **`usb_events`**: USB host library event task (4096 B). P4 only.
@@ -88,6 +98,7 @@ The watchlist is selected at compile time. Field order is fixed per profile:
 
 | Profile | Selected by | Board-specific entries |
 | --- | --- | --- |
+| MP10 | `CONFIG_ETHERNET_SPI_DEV0_CH390` | `ch390_tsk` |
 | C3, S3, Waveshare | `CONFIG_ETHERNET_SPI_DEV0_W5500` | `w5500_tsk` |
 | P4 with IP101 and USB Spinel | `CONFIG_ETHERNET_INTERNAL_SUPPORT`, `CONFIG_OPENTHREAD_RADIO_SPINEL_CUSTOM` | `emac_rx`, `usb_events`, `USB-CDC` |
 
@@ -178,7 +189,7 @@ Sampled via `otThreadGetIp6Counters()` and `otThreadGetMleCounters()`.
 Keep a separate private log for each router and build. Start after warmup
 and save complete, unprefixed `lab health` blocks in capture order. The
 analyzer accepts CRLF and unrelated console lines between records. It
-checks the W5500 and P4 USB profiles' field order, task list, counter widths
+checks the W5500, MP10 and P4 USB profiles' field order, task list, counter widths
 and uptime formatting. It rejects missing or duplicate sections, invalid
 fields and changes to a recorded `app_elf_sha256`. Save `lab status` before
 the first sample and after the last to check build identity. Two devices running the
@@ -226,17 +237,41 @@ end-to-end probes to measure delivery.
   interval still triggers an alert even if a later span meets the target.
   Equal timestamps trigger a duplicate warning. Reboots between polls
   that preserve the reset cause and increase uptime may go undetected.
+- Each segment splits its uptime span into `sampled_s` and `gap_s`. A
+  gap contributes its full duration to `gap_s`. Within `sampled_s`,
+  `complete_ot_s` counts intervals with known buffer use and complete IP
+  and MLE counters at both ends. A missing middle reading excludes both
+  adjacent intervals from this total. These durations describe sampling
+  coverage and cannot prove continuous traffic.
 - `issues` counts observations by reason and `first_issue_sample` gives
   one-based sample locations. Insufficient coverage is assessed at EOF.
   Review non-routing roles, unusual reset causes, missing OT samples,
   increasing IP errors, unavailable counters, buffer exhaustion and
-  missing stack readings. An initially inactive `infra` is allowed.
+  missing stack readings. Only the first sample of each boot segment
+  may show an inactive `infra` without a missing-stack alert.
 - `minima` reports internal heap and stack bytes and free buffers.
   Watchpoints are below 512 bytes of stack and below 16 KiB for the
   largest free block. `heap_free_change` and `largest_change` are signed
   end-minus-start bytes per segment. Optionally set `--max-heap-drop N`
   to flag any sample more than N bytes below its segment's initial free
   heap. Choose N from a measured workload. There is no default drop limit.
+- `worst_free_drop` and `worst_largest_drop` record the largest fall in
+  bytes from a previous sampled peak within a continuous run. The
+  corresponding `_sample` fields locate the first trough of that size
+  or are null if no fall occurred. A gap, repeated timestamp or reboot
+  starts a new peak measurement. A later recovery preserves the worst
+  observed fall. Use `--max-largest-drop N` to flag each sample more than
+  N bytes below the run's largest free block peak, even when total free
+  heap stays steady. This optional threshold measures loss of contiguous
+  space. It cannot distinguish a memory leak from a temporary allocation.
+- `buffer_limit_reached` flags a newly observed maximum equal to the
+  buffer capacity when free buffers remain at the poll. The event may
+  predate the capture. Zero free buffers at the poll trigger
+  `buffers_exhausted` instead. A maximum below current usage or above
+  known capacity invalidates the record.
+- `buffer_watermark_reset` flags a decrease in OpenThread's maximum used
+  buffer count within a boot segment, even across unavailable readings.
+  Check for a statistics reset or an unobserved restart.
 - `peaks` reports sampled buffer use, the firmware's lifetime high-water
   mark, child count and queued child messages. `queue_buffer_peaks`
   tracks the buffer component of each queue independently.
@@ -249,7 +284,12 @@ A clean summary cannot establish end-to-end delivery or physical endurance.
 Correlate the capture with independent probes and the fault schedule.
 The deterministic 48-hour and seven-day fixtures simulate timestamps only.
 
-The analyzer labels the observed task list as `w5500` or `p4-usb` in
+Within a boot, the analyzer flags `stack_watermark_reset` if a task's
+minimum remaining stack increases. A recreated task can cause this.
+Missing readings do not reset the baseline. Named callers are tracked
+separately and an unknown caller is excluded from this check.
+
+The analyzer labels the observed task list as `w5500`, `ch390` or `p4-usb` in
 `task_profile`. Missing fields or a change of profile within one file
 give exit 2, even across a reboot. An explicit `inactive` reading for an
 Ethernet or USB task counts as a missing stack reading. Task names alone

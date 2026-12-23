@@ -6,6 +6,11 @@ OpenThread, ESP-IDF and lwIP without Espressif's precompiled
 `libopenthread_br.a` library. The first bench setup pairs an ESP32-S3
 with a W5500 Ethernet controller and an ESP32-H2 running UART Spinel.
 
+The experimental [SONOFF Dongle-MP10 profile](boards/mp10.defaults) uses
+an ESP32-S3, CH390 Ethernet and a TI CC2674P10. It replaces the C6 on the
+current bench. [Build instructions and radio results](docs/mp10.md) cover
+the first host conversion and bidirectional Thread test.
+
 The separate [P4 and ZBT-2 experiment](experiments/p4-router/README.md)
 uses the [shared USB radio transport](https://github.com/romanstanek/esp-thread-usb-rcp)
 and IP101 Ethernet. A revision 1.0 host reached Thread leader and passed
@@ -725,18 +730,35 @@ without arguments for the reference S3. Recheck an existing build with
 For a full local preflight run `python3 tools/qualify.py` in the pinned
 ESP-IDF environment. It checks the SDK, runs host tests and builds the
 factory, OTA, Thread-local SRP and experimental Ethernet mDNS variants of all
-three boards. The runner checks each resolved board and profile against
-the requested build before recording it. Each run creates a new
+three W5500 boards (S3, C3 and Waveshare S3/H2). P4 and MP10 require
+separate checks. The runner checks each resolved board and profile against
+the requested build before recording it. Standard qualification excludes
+the [fast NUD experiment](docs/mp10.md#isolated-lan-experiment-for-silent-loss).
+It checks both the CMake setting and the status string in the flash image,
+including when rechecking older builds that predate the switch.
+Each run creates a new
 ignored `build-qualification-*` directory. Keep its logs private. A
 successful run writes `report.json` with SDK revisions, dependency
 versions, Ethernet component hashes from the lock file, image hashes,
 command log hashes and the checkout state. Each application must match
-the expected chip, flash size and ELF digest. The runner rechecks the logs
-before publishing. To check a retained directory against its trusted report,
+the expected chip, flash size and ELF digest. The runner reopens the
+twelve image sets, checks their distinct ELF identities against the build
+logs, then rechecks the checkout and all fourteen logs before saving the
+report. To check a retained directory against its trusted report,
 run `python3 tools/qualify.py --check-logs <directory>` without the SDK.
 This detects changed or missing logs but cannot authenticate a replaced
-report. Use a clean checkout for comparable candidates. No board connection
+report. Paired-router and OTA preflight require clean qualification reports. No board connection
 is needed.
+
+Before using retained images, activate the pinned SDK Python environment
+and run `python3 tools/qualify.py --check-artifacts <directory>`. Keep the
+original build directories and dependency locks in place. This offline
+check verifies all fourteen logs and reconstructs all twelve build records
+from the local ELF files, flash images, configurations and dependency
+locks. Each board/profile pair must occur once, with a distinct ELF digest
+matching its build log. A rebuild that replaced any recorded file may
+require a new qualification. This check neither rebuilds the current
+checkout nor identifies firmware installed on a device.
 
 Board profiles supply wiring and serial settings on top of the shared
 [sdkconfig defaults](sdkconfig.defaults). ESP-IDF retains the generated
@@ -747,7 +769,11 @@ To add another UART/W5500 board, copy a profile to `boards/<name>.defaults`,
 set its IDF target and wiring, install the matching toolchain and run
 `tools/build.sh <name>`. Use lowercase letters, digits, underscores or
 hyphens. Keep the generated dependency lock for each new target. Verify
-the chip supports the selected UART and USB Serial/JTAG. The compiler
+the chip supports the selected UART and USB Serial/JTAG. The verifier
+checks the port against the target's high-performance UART count and
+accepts baud rates from 9,600 through 5,000,000. Use plain decimal
+digits without leading zeros and match the radio's configured rate.
+The compiler
 checks input and output capability against the chip's GPIO masks, including
 the gap at GPIOs 22–25 on the S3. Check the actual module schematic for
 reserved flash, PSRAM and strapping pins before testing on hardware.

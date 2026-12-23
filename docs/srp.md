@@ -16,6 +16,7 @@ proxy or upstream resolver. Standard and OTA builds omit both servers.
 
 The host runner preserves a failing proxy log under
 `build-ot-srp/srp_adv_proxy.failed.*` and prints a timing summary.
+When `LAB_SRP_BUILD` is set, look in that directory instead.
 To compare one saved run with another, supply each log as a separate
 argument to `python3 tools/srp-trace.py --json`. Use `--openthread` with
 the source directory used for that simulation to read the client timers
@@ -29,11 +30,24 @@ Only a logged random delay counts as a jitter measurement. A requested
 maximum is a limit. The tool exits nonzero for failed or incomplete runs
 and requires all three monitored scenarios to finish for a pass.
 
+The analyzer reports `first_jitter_ms` only for a single in-range
+SRP client draw at registration time immediately before the matching
+`AdvanceTime` wait. For `PendingNameConflicts`, the wait itself marks
+registration. `first_jitter_margin_ms` subtracts the draw from the wait.
+A negative result produces `initial_jitter_exceeds_wait`. This compares
+a scheduled delay with a deadline. Only a logged key registration supplies
+the observed `first_margin_ms`. Missing or ambiguous draws leave the
+timer comparison unset. No timing finding changes the test exit status.
+
 The host simulation now enables INFO logging and line-buffers the
 upstream suites. A recorded `PendingNameConflicts` failure had 1,288 ms
 left in the server-start jitter window when registration began. The
 client selected 1,269 ms against the test's 1,000 ms wait. This explains
-that missed check. Older traces without the draw remain inconclusive.
+that missed check. A separate December 21 `DelayedCallback` failure
+logged 1,157 ms of jitter from a remaining 1,215 ms window. Registration
+started at 22 s, so the scheduled transmission fell 157 ms after the
+23 s key-count check. Both are simulated timings. Older traces without
+the draw remain inconclusive.
 The SDK sources, assertions and simulated waits are unchanged.
 
 ## Build and test locally
@@ -48,8 +62,9 @@ tools/build.sh --srp s3
 Use `c3` or `waveshare` for the other profiles. Output goes to
 `build-srp-<profile>` with the factory partition layout. The standard
 and OTA builds exclude the server. The verifier checks the application
-symbols, rejects the vendor BR archive and rejects the upstream SRP
-advertising proxy in firmware.
+symbols and rejects the vendor BR archive. The Thread-only `--srp`
+profile excludes the advertising proxy. The separate `--mdns` profile
+links it along with native mDNS and the DNS-SD discovery proxy.
 
 The pinned ESP port normally enables SRP server support inside its vendor
 BR configuration. The experiment instead defines
@@ -80,9 +95,12 @@ a separate executable without patching the SDK. Inspect
 
 1. Publish `office._srv1._udp` on port 777. Remove the instance and wait
    for its withdrawal before adding `studio._srv1._udp` on port 778.
-2. Stop and restart the DNS-SD platform. Expect one new registration of
-   `studio`. The old name's KEY lease survives removal, so the proxy can
-   register the `office` key again without publishing that service.
+2. Restart the DNS-SD platform twice with the service acknowledgments
+   delayed. Expect one new registration of `studio` per restart. Deliver
+   the first request's conflict after the second registration starts,
+   then acknowledge the current request. The old name's KEY lease
+   survives removal, so the proxy can register the `office` key again
+   without publishing that service.
 3. Advance past the requested 180-second lease with the client active.
    A successful renewal must produce no duplicate service registration.
 4. Clear the client without sending a delete. Read the server's remaining
@@ -90,7 +108,7 @@ a separate executable without patching the SDK. Inspect
    and withdrawn exactly once by 1 ms after expiry. Restart the platform
    again and verify neither instance returns.
 
-The expected totals are three service registrations and two withdrawals.
+The expected totals are four service registrations and two withdrawals.
 Platform shutdown discards its records directly. This exercise does not
 send Ethernet packets or measure browser cache expiry.
 
@@ -104,6 +122,23 @@ and checks key removal at shutdown.
 A simulated Thread client browses a fake LAN through the DNS-SD proxy.
 The test checks for no LAN requests before link activation and rejects
 withdrawn records, late replies and answers on an old interface index.
+After an interface change and a DNS-SD restart, the same instance name
+returns with a new host, port, TXT value and IPv6 address. While each
+resolver is active, the test injects an answer from the old interface.
+Only the replacement records reach the client, with independent SRV, TXT
+and AAAA lifetimes of 9, 7 and 5 seconds. A second outage interrupts
+an AAAA lookup. On the same interface, the old host's late answer
+cannot complete a query for the replacement host. The new answer has
+port 9631, address `fd00::3` and a four-second address TTL. This test
+distinguishes host names. The platform callback alone cannot distinguish
+two identical requests on the same interface. After the proxy TTL cap has
+elapsed, a fresh browse gets a goodbye and then silence. The active
+proxy returns a successful empty browse after six simulated seconds.
+A disabled proxy returns `NotFound` without starting a LAN browse.
+
+The fake platform supplies these callbacks directly. This checks how
+the proxy answers a new query. Native mDNS cache expiry and packet
+delivery across a real Ethernet reconnect still need a bench run.
 
 ## Bench procedure still to run
 
@@ -253,6 +288,12 @@ profile compiles it.
 - Every queued frame and address snapshot carries the socket session and
   link epoch. Frames and snapshots queued before a close or link loss
   are discarded on both sides instead of being sent or delivered.
+  Before requesting a replacement socket, the OpenThread consumer
+  drains up to 16 old receive events. This leaves room for a fresh
+  reply even when the previous queue was full. An old enqueue racing
+  with the drain still faces the session check at delivery. The host
+  test also queues publications on either side of the restart and
+  checks that only the new datagram leaves the simulated interface.
 - The address list selects up to 8 distinct valid reportable IPv6
   addresses from the netif. Link-local addresses come first. Within each
   scope, preferred addresses precede deprecated ones, with ties broken
@@ -288,7 +329,12 @@ hand-driven TCP/IP mailbox. It exercises multicast and unicast hop limit
 delivery, deferred session cleanup, preferred-over-deprecated IPv6
 renumbering at the eight-address cap, duplicate-refresh suppression across
 slot churn, full-ring and full-mailbox address refresh retry, stale
-snapshot discard across link recovery and netif index renumbering. Set
+snapshot discard across link recovery and netif index renumbering.
+Same-link restart tests run the OpenThread poll both before and after
+socket replacement. When old and new datagrams share the receive queue,
+only the new session's datagram reaches OpenThread. These checks rely on
+a session change or an observed link event. A brief outage that leaves
+both identifiers unchanged between checks can go undetected. Set
 `LAB_MDNS_LWIP_BUILD` to use a build directory other than `build-host`.
 `tools/test.sh` runs it.
 

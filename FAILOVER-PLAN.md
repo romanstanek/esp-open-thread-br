@@ -15,9 +15,42 @@ transitions. The 500 ms worker now receives a wakeup on disconnect.
 The host harness exercises a bounded queue, callback failures and
 disconnects between samples. It delays a send across a disconnect and
 requests a second send before the worker sees the change. Both must be
-rejected, even if carrier is back. The next fresh snapshot restores ND. Manual mode also records the edge and
-rechecks an owned gateway after reconnect. Real task scheduling and
+rejected, even if carrier is back. The next fresh snapshot restores ND.
+Manual mode also records the edge and rechecks an owned gateway after
+reconnect. Real task scheduling and
 Ethernet event ordering still require a physical trial.
+
+The automatic worker also watches carrier during lwIP inspection. When
+inspection sees an outage before the Ethernet event, it invalidates queued
+ND traffic on the TCP/IP thread and requests an immediate worker pass.
+If OpenThread rejects a down notification, the worker retries it before
+accepting a new up snapshot. The host test delays an advertisement,
+queues four inbound ND messages and restores carrier while the down
+notification is failing. No old message may cross the outage. It also
+repeats the failure with an explicit disconnect and no queued traffic.
+The offline tests also hide the disconnect event and fail an inspection.
+Automatic routing discards advertisements queued before the failed check.
+Manual routing revokes reverse and service permissions on a failed check
+or observed carrier loss. The host tests also keep carrier up while the
+gateway address becomes tentative or loses its slot. Both permissions
+must expire immediately on detection, and Ethernet discovery must stop
+while Thread-local SRP stays available. Restoring the address alone
+must not restore those permissions. After a missed callback, the worker removes and
+rechecks its owned address for duplicates. Permissions require a new
+explicit grant. A separate Thread detach test keeps rejecting the down
+notification through router qualification. The disabled manager must
+wait for acknowledgment before it can restart.
+
+Queue an advertisement before Thread detach, then simulate a carrier
+drop without an Ethernet event. Repeat after dataset cancellation while
+OpenThread rejects the down notification. Restore carrier before running
+the delayed send in both cases. The send count must stay unchanged.
+Thread shutdown alone leaves the Ethernet link available for withdrawals.
+A pending down notification does not establish that a physical disconnect
+has already invalidated queued traffic.
+
+A brief outage between successful polls with no driver event is invisible.
+These checks cannot remove a route already cached by the wired host.
 
 A failed lwIP route update closes forwarding for that session until a
 fresh update succeeds. The host test injects a lost withdrawal and a
@@ -242,13 +275,39 @@ intervening. If the route remains stuck, report how long it was observed
 and when any intervention occurred. Do not count assisted recovery as an
 unattended pass. For each run record which node actually becomes leader.
 
+### Reproduce lost replies on the Thread return path
+
+Run `tools/test-return-path.sh` with the pinned SDK. The Nexus simulation
+forms three routers. Two publish the same on-mesh prefix and equal-preference
+`fc00::/7` routes, as in the [MP10 trials](docs/mp10.md#silent-resets-with-experimental-mp10-firmware-december-22).
+The survivor sends echo requests using a stand-in address for the wired
+host. This isolates Thread routing from Ethernet gateway selection.
+
+When the peer's selected border router loses power, the first four echo
+replies fail. Each failure increments both the peer's direct retry expiry
+counter and the failed neighbor's link failure count. On the fourth
+failure the peer selects the survivor. Probe five succeeds at both 1 Hz
+and 4 Hz. See `kFailedRouterTransmissions` in the pinned OpenThread
+`src/core/thread/mesh_forwarder.hpp` and `UpdateNeighborLinkFailures`
+in `mesh_forwarder.cpp`. Losing the other router causes no missed replies.
+Withdrawing the selected external route and waiting until the peer selects
+the survivor before shutdown also avoids misses in this simulation.
+
+The [test](tests/return_path.cpp) records route choices and per-neighbor
+failures in `build-ot-return/return.log`. It does not exercise the firmware's
+stop sequence, Ethernet timers or the later leader election. On hardware,
+repeat at both rates and capture the destination of failed transmissions
+alongside the peer's router table. For planned shutdown, record when the
+peer stops using the departing route relative to when forwarding stops.
+A request to update Network Data alone does not confirm convergence.
+
 ### Separate gateway selection from survivor traffic
 
 Run `python3 tools/handoff.py private/reset-s.log private/reset-w.log`
 on the dual-router console monitor logs. This is a separate input from
 `watch-failover.py` captures. Each file must cover one reset and use the
 same monotonic clock for the reset marker and survivor status samples.
-Use `s` for Espressif S3, `w` for Waveshare S3 and `p` for P4. Use only
+Use `s` for Espressif S3, `w` for Waveshare S3, `p` for P4 and `m` for MP10. Use only
 two gateway labels per reset trial. Record elapsed seconds,
 the Mac's selected gateway, the survivor's role, a routes-ready bit and
 its cumulative echo counters. A short example follows.
@@ -264,6 +323,17 @@ reset 30.8
 The tool measures the first observed gateway change, request and reply
 counter increments, and the largest polling gap through that reply.
 Use a single probe stream. The counters can include unrelated traffic.
+Keep the default strict replay for an idle survivor. When the survivor
+already forwards replies for the outgoing gateway, run
+`python3 tools/handoff.py --asymmetric LOG` separately. The log must show
+reply-only growth before reset, then at least one unchanged counter poll
+after reset on the old gateway following the last such increment.
+The reported `pre_switch_return_replies` are excluded from recovery.
+A request or denial before the switch still invalidates the run.
+Use the Mac's ping log to establish delivery. These counters cannot
+identify which probe triggered a reply.
+The survivor must be a ready router or leader and keep its baseline role
+through the first reply. Analyze a simultaneous role change separately.
 Same-sample events have zero observed separation but may occur apart.
 The `*_min_s` and `*_max_s` fields bound each interval using adjacent
 polls, assuming events follow the reset marker and occur in order.
@@ -274,16 +344,21 @@ poll, so its delay from the change could be anywhere from 0 to 1 second.
 Route lookup and console reads are sequential. These estimates depend on
 poll timing. The reset marker precedes the USB reset command.
 Keep recording for at least one more poll if the gateway change and
-first reply appear together. An immediate return to the original gateway
-makes that single observation ambiguous. Once two polls have shown the
-new gateway, a later return is a separate event. A file ending at the
-first reply can establish timing but cannot show that the change held.
+first reply appear together. An immediate return to the original gateway,
+or an unready or ineligible survivor on that next poll, makes that single
+observation ambiguous. Once two polls have shown the new gateway on a
+ready router or leader, a later return or readiness loss is a separate
+event. A file ending at the first reply can establish timing but cannot
+show that the change held.
 
 The analyzer checks later samples for unknown or third gateways, counter
-resets, unmatched reply increments and non-increasing time. It rejects
-malformed sample records and additional reset markers. Election notes
-and ping summaries do not extend the measured intervals or polling gap.
-Later elections and probe loss require the separate ping analysis above.
+resets, unmatched reply increments, non-increasing time and ready routes
+reported while detached, disabled or a child. It rejects malformed,
+prefixed or control-corrupted sample records and additional reset markers.
+Use UTF-8 logs with LF or CRLF line endings. A bare carriage return is
+ambiguous and invalid. Election notes and ping summaries do not extend
+the measured intervals or polling gap. Later elections and probe loss require the separate ping
+analysis above.
 
 In ten saved S3 reset runs across firmware revisions the gateway change
 appeared 4.0–27.3 s after the marker. The first request increment preceded
