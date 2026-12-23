@@ -9,7 +9,13 @@ from fast_nud import check_fast_nud
 from qualify import BOARDS, check_application, sha256_hex
 
 
-def qualified(report, board):
+OTA_PROFILES = {board: ("ota",) for board in (*BOARDS, "mp10")}
+OTA_PROFILES["p4"] = ("ota", "ota-recovery")
+
+
+def qualified(report, board, profile="ota"):
+    if profile not in OTA_PROFILES.get(board, ()):
+        raise ValueError("unsupported board or OTA profile")
     sdk = report.get("sdk")
     if (not isinstance(sdk, dict) or set(sdk) != {"esp-idf", "openthread", "lwip"} or
             any(not isinstance(rev, str) or not re.fullmatch("[0-9a-f]{40}", rev) for rev in sdk.values()) or
@@ -19,7 +25,7 @@ def qualified(report, board):
     if checkout["dirty"] is not False or not re.fullmatch("[0-9a-f]{40}", checkout["commit"]):
         raise ValueError("clean qualification required")
     rows = [row for row in report["builds"] if row["board"] == board and row["layout"] == "ota"]
-    if len(rows) != 1 or rows[0].get("profile", "ota") != "ota":
+    if len(rows) != 1 or rows[0].get("profile", "ota" if board in BOARDS else None) != profile:
         raise ValueError("expected exactly one dual-slot build for the board")
     row = rows[0]
     for value in (row["app_elf_sha256"], row["flash_files"]["open_br_ping.bin"],
@@ -29,8 +35,8 @@ def qualified(report, board):
     return row
 
 
-def check(board, baseline, candidate, capture, image):
-    old, new = (qualified(report, board) for report in (baseline, candidate))
+def check(board, baseline, candidate, capture, image, profile="ota"):
+    old, new = (qualified(report, board, profile) for report in (baseline, candidate))
     for key in ("sdk", "idf_patch_sha256"):
         if baseline[key] != candidate[key]:
             raise ValueError("SDK or patch changed")
@@ -63,7 +69,8 @@ def check(board, baseline, candidate, capture, image):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("board", choices=BOARDS)
+    parser.add_argument("board", choices=tuple(OTA_PROFILES))
+    parser.add_argument("--profile", choices=("ota", "ota-recovery"), default="ota")
     for name in ("baseline", "candidate", "capture", "image"):
         parser.add_argument(name, type=Path)
     args = parser.parse_args()
@@ -71,7 +78,7 @@ if __name__ == "__main__":
         with args.image.open("rb") as stream:
             image = stream.read(2 * 1024 * 1024 + 1)
         slot = check(args.board, json.loads(args.baseline.read_text()), json.loads(args.candidate.read_text()),
-                     args.capture.read_text(errors="replace"), image)
+                     args.capture.read_text(errors="replace"), image, args.profile)
     except (OSError, KeyError, TypeError, ValueError, AttributeError, IndexError):
         parser.error("check trusted reports, board, confirmed slot capture and candidate image")
-    print(f"PASS  offline identity and layout checks for {args.board}, inactive slot {slot}")
+    print(f"PASS  offline identity and layout checks for {args.board}/{args.profile}, inactive slot {slot}")

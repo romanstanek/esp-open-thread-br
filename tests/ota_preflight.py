@@ -11,14 +11,20 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from ota_preflight import check
 
 
-def fixture(tag):
+def fixture(tag, board="s3", profile="ota"):
     body = bytearray(288)
     body[0], body[3], body[12], body[23] = 0xe9, 0x30, 9, 1  # S3, 8 MB, appended SHA
+    if board == "mp10":
+        body[3] = 0x40  # S3, 16 MB
+    elif board == "p4":
+        body[2:4] = bytes([2, 0x40])  # DIO, 16 MB
+        body[12] = 18
+        body[17:19] = (199).to_bytes(2, "little")  # P4 revision 0.00 to 1.99
     body[28:32] = (256).to_bytes(4, "little")
     body[32:36] = (0xabcd5432).to_bytes(4, "little")
     body[176:208] = bytes.fromhex(tag * 64)
     image = bytes(body) + hashlib.sha256(body).digest()
-    row = {"board": "s3", "layout": "ota", "app_elf_sha256": tag * 64,
+    row = {"board": board, "profile": profile, "layout": "ota", "app_elf_sha256": tag * 64,
            "flash_files": {"bootloader/bootloader.bin": "d" * 64,
                            "open_br_ping.bin": hashlib.sha256(image).hexdigest(),
                            "partition_table/partition-table.bin": "e" * 64}}
@@ -29,15 +35,15 @@ def fixture(tag):
 
 old, original = fixture("a")
 new, image = fixture("b")
-new["builds"][0]["profile"] = "ota"
+del old["builds"][0]["profile"]  # Older W5500 reports predate explicit profiles.
 log = "ota_slot=ota_0 version=v1 ota_state=valid trial=none fallback=0 deadline_s=-1 elf=" + "a" * 64 + "\n"
 assert check("s3", old, new, log, image) == "ota_1"
 assert check("s3", old, new, log.replace("ota_0", "ota_1").replace("none", "valid"), image) == "ota_0"
 
 
-def reject(candidate=new, capture=log, data=image, baseline=old):
+def reject(candidate=new, capture=log, data=image, baseline=old, *, board="s3", profile="ota"):
     try:
-        check("s3", baseline, candidate, capture, data)
+        check(board, baseline, candidate, capture, data, profile=profile)
     except ValueError:
         return
     raise AssertionError("accepted invalid update")
@@ -57,17 +63,23 @@ for fields in ({"sdk": True}, {"sdk": {"esp-idf": "a" * 40}},
                {"idf_patch_sha256": "junk"}):
     reject(baseline=dict(old, **fields), candidate=dict(new, **fields))
 
-# Keep the report hash consistent even for an invalid application.
-for offset, replacement in ((0, b"\x00"), (3, b"\x40"), (12, b"\x05"), (32, b"\x00"),
-                            (176, b"\x00"), (208, b"Experimental RA reachable_time_ms="), (None, None)):
+
+# Keep the report hash consistent and recalculate the appended hash after header edits.
+def altered(report, image, offset, replacement):
     body = bytearray(image[:-32])
     if offset is None:
         data = bytes(body) + bytes(32)  # Bad appended digest.
     else:
         body[offset:offset + len(replacement)] = replacement
         data = bytes(body) + hashlib.sha256(body).digest()
-    bad = copy.deepcopy(new)
+    bad = copy.deepcopy(report)
     bad["builds"][0]["flash_files"]["open_br_ping.bin"] = hashlib.sha256(data).hexdigest()
+    return bad, data
+
+
+for offset, replacement in ((0, b"\x00"), (3, b"\x40"), (12, b"\x05"), (32, b"\x00"),
+                            (176, b"\x00"), (208, b"Experimental RA reachable_time_ms="), (None, None)):
+    bad, data = altered(new, image, offset, replacement)
     reject(candidate=bad, data=data)
 changed = copy.deepcopy(new)
 changed["builds"][0]["flash_files"]["open_br_ping.bin"] = "1" * 64
@@ -87,6 +99,66 @@ bad["builds"][0]["flash_files"]["partition_table/partition-table.bin"] = "c" * 6
 reject(candidate=bad)
 reject(candidate=dict(new, builds=new["builds"] * 2))
 reject(candidate=dict(new, checkout=dict(new["checkout"], dirty=True)))
+
+
+def board_checks(board, profile):
+    baseline, _ = fixture("a", board, profile)
+    candidate, data = fixture("b", board, profile)
+    assert check(board, baseline, candidate, log, data, profile=profile) == "ota_1"
+    assert check(board, baseline, candidate, log.replace("ota_0", "ota_1"), data, profile=profile) == "ota_0"
+
+    def refused(old_report=baseline, new_report=candidate, app=data, selected=profile):
+        reject(candidate=new_report, data=app, baseline=old_report, board=board, profile=selected)
+
+    # MP10 and Waveshare have identical chip/flash headers. Require the board
+    # and profile in both trusted reports, even when image hashes still match.
+    other = "ota-recovery" if profile == "ota" else "ota"
+    refused(selected=other)
+    for source in (baseline, candidate):
+        for change in ("missing", "wrong", "ambiguous", "board"):
+            bad = copy.deepcopy(source)
+            row = bad["builds"][0]
+            if change == "missing":
+                del row["profile"]
+            elif change == "wrong":
+                row["profile"] = other
+            elif change == "ambiguous":
+                bad["builds"].append(dict(row, profile=other))
+            else:
+                row["board"] = "waveshare" if board == "mp10" else "mp10"
+            if source is baseline:
+                refused(old_report=bad)
+            else:
+                refused(new_report=bad)
+
+    if board == "mp10":
+        # Matching labels cannot grant the P4-only recovery profile.
+        unsupported_old, _ = fixture("a", board, "ota-recovery")
+        unsupported_new, _ = fixture("b", board, "ota-recovery")
+        refused(unsupported_old, unsupported_new, selected="ota-recovery")
+
+    edits = [(3, b"\x30"), (12, b"\x09" if board == "p4" else b"\x12"), (13, b"\x01")]
+    if board == "p4":
+        edits += [(2, b"\x00"), (15, b"\x01"), (17, b"\xc8")]
+    for offset, value in edits:
+        bad, app = altered(candidate, data, offset, value)
+        refused(new_report=bad, app=app)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / "old").write_text(json.dumps(baseline))
+        (root / "new").write_text(json.dumps(candidate))
+        (root / "app").write_bytes(data)
+        (root / "log").write_text(log)
+        cmd = [sys.executable, "-B", Path(sys.path[0]) / "ota_preflight.py", board, "old", "new", "log", "app"]
+        args = [] if profile == "ota" else ["--profile", profile]
+        assert "ota_1" in subprocess.check_output(cmd + args, cwd=root, text=True)
+        wrong = [] if profile == "ota-recovery" else ["--profile", "ota-recovery"]
+        assert subprocess.run(cmd + wrong, cwd=root, capture_output=True).returncode != 0
+
+
+for board, profile in (("mp10", "ota"), ("p4", "ota"), ("p4", "ota-recovery")):
+    board_checks(board, profile)
 
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)

@@ -103,6 +103,8 @@ python3 tests/mp10_adapter.py
 python3 tests/pair_preflight.py
 python3 tests/p4_transport.py
 python3 tests/qualify.py
+python3 tests/qualify_targets.py
+python3 tests/qualify_ota.py
 bash tests/lab-env.sh
 
 cc -std=gnu11 "${sanitize[@]}" -Wall -Wextra -Werror -Wno-unused-parameter -I tests/platform -I "$ot/include" \
