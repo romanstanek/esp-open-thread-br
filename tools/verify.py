@@ -215,8 +215,9 @@ def verify_split_browse(build, database, *, p4=False):
              'RegisterLogModule("DnssdServer");\n#include "split_browse.h"',
              '#include "split_begin.h"\n    switch (response.ResolveBySrp())',
              '#include "split_finish.h"\n    response.SetResponseCode(aResponseCode);',
-             'if (canAnswer && !SplitOwns(query))',
-             'if (mQueryUnsubscribe.IsSet() && !SplitOwns(aQuery))')
+             'const bool nativeAction = aInfo.mAction != kNoAction;\n    mDiscoveryProxy.CancelAction(aQuery, aInfo);',
+             'if (canAnswer && info.mAction == kNoAction && !SplitOwns(query))',
+             'if (mQueryUnsubscribe.IsSet() && !nativeAction && !SplitOwns(aQuery))')
     headers = ["split_browse.h", "split_begin.h", "split_finish.h"]
     includes = re.findall(r'^[ \t]*#[ \t]*include[ \t]*[<"](split_\w+\.h)[>"]', code, re.M)
     if (includes != headers or

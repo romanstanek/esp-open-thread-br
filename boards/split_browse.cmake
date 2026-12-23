@@ -14,10 +14,14 @@ function(openbr_split_browse source output)
         "    #include \"split_begin.h\"\n    switch (response.ResolveBySrp())" code "${code}")
     string(REPLACE "    response.SetResponseCode(aResponseCode);"
         "    #include \"split_finish.h\"\n    response.SetResponseCode(aResponseCode);" code "${code}")
-    # A custom application callback must not dequeue our native browse.
-    string(REPLACE "        if (canAnswer)" "        if (canAnswer && !SplitOwns(query))" code "${code}")
+    # A later application handler owns neither a collector nor a query
+    # handed back to the native proxy. CancelAction clears mAction.
+    string(REPLACE "    mDiscoveryProxy.CancelAction(aQuery, aInfo);"
+        "    const bool nativeAction = aInfo.mAction != kNoAction;\n    mDiscoveryProxy.CancelAction(aQuery, aInfo);" code "${code}")
+    string(REPLACE "        if (canAnswer)"
+        "        if (canAnswer && info.mAction == kNoAction && !SplitOwns(query))" code "${code}")
     string(REPLACE "if (mQueryUnsubscribe.IsSet())"
-        "if (mQueryUnsubscribe.IsSet() && !SplitOwns(aQuery))" code "${code}")
+        "if (mQueryUnsubscribe.IsSet() && !nativeAction && !SplitOwns(aQuery))" code "${code}")
     file(CONFIGURE OUTPUT "${output}" CONTENT "@code@" @ONLY)
 endfunction()
 

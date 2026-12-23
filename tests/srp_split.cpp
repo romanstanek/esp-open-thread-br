@@ -73,7 +73,7 @@ static void Results(otError error, const otDnsBrowseResponse *response, void *co
     b.done = true;
 }
 
-static void WiredOnly(Core &sim, otInstance *lan, otInstance *observer, otDnsQueryConfig config)
+static void WiredOnly(Core &sim, otInstance *lan, otInstance *observer, otInstance *server, otDnsQueryConfig config)
 {
     // No SRP registry has this type. Both names must be discovered over
     // Ethernet, including on the first browse with an empty proxy cache.
@@ -145,11 +145,52 @@ static void WiredOnly(Core &sim, otInstance *lan, otInstance *observer, otDnsQue
     sim.AdvanceTime(5000);
     Browse empty;
     SuccessOrQuit(otDnsClientBrowse(observer, service, Results, &empty, &config));
+    sim.AdvanceTime(700);
+    VerifyOrQuit(!empty.done && otDnssdGetNextQuery(server, nullptr));
+#ifndef STOCK_DNSSD
+    // The collector has returned this query to the native resolver. A
+    // later application handler never subscribed and must not get cleanup.
+    auto unexpected = [](void *, const char *) { VerifyOrQuit(false, "late application callback"); };
+    otDnssdQuerySetCallbacks(server, unexpected, unexpected, nullptr);
+#endif
     // The collection window comes out of the six-second proxy timeout.
-    sim.AdvanceTime(5900);
+    sim.AdvanceTime(5200);
     VerifyOrQuit(!empty.done);
     sim.AdvanceTime(300);
-    VerifyOrQuit(empty.done && !empty.mask);
+    VerifyOrQuit(empty.done && !empty.mask && !otDnssdGetNextQuery(server, nullptr));
+#ifndef STOCK_DNSSD
+    otDnssdQuerySetCallbacks(server, nullptr, nullptr, nullptr);
+    // A new subscription for the same type may be owned by the application.
+    // Its result must not complete the older native request or cancel it.
+    Browse native, application;
+    SuccessOrQuit(otDnsClientBrowse(observer, service, Results, &native, &config));
+    sim.AdvanceTime(700);
+    struct Counts { unsigned subscribed, unsubscribed; } counts{};
+    auto subscribe = [](void *ctx, const char *) { ++static_cast<Counts *>(ctx)->subscribed; };
+    auto unsubscribe = [](void *ctx, const char *) { ++static_cast<Counts *>(ctx)->unsubscribed; };
+    otDnssdQuerySetCallbacks(server, subscribe, unsubscribe, &counts);
+    SuccessOrQuit(otDnsClientBrowse(observer, service, Results, &application, &config));
+    sim.AdvanceTime(200);
+    VerifyOrQuit(counts.subscribed == 1 && !counts.unsubscribed && !native.done && !application.done);
+    otDnssdServiceInstanceInfo answer{};
+    answer.mFullName = "desk._wired._udp.default.service.arpa.";
+    answer.mHostName = "wired.default.service.arpa.";
+    answer.mAddresses = &wiredAddress;
+    answer.mAddressNum = 1;
+    answer.mPort = 4321;
+    answer.mTxtData = txt;
+    answer.mTxtLength = sizeof(txt);
+    answer.mTtl = 60;
+    application.checkAdditional = true;
+    otDnssdQueryHandleDiscoveredServiceInstance(server, service, &answer);
+    sim.AdvanceTime(5000);
+    VerifyOrQuit(application.done && application.mask == 1 && !native.done);
+    sim.AdvanceTime(300);
+    VerifyOrQuit(native.done && !native.mask && !otDnssdGetNextQuery(server, nullptr));
+    VerifyOrQuit(counts.subscribed == 1 && counts.unsubscribed == 1);
+    otDnssdQuerySetCallbacks(server, nullptr, nullptr, nullptr);
+    puts("PASS  late application handler owns only its new browse during native proxy timeout");
+#endif
     puts("PASS  LAN-only browse retains single-answer details and clears both withdrawals");
 }
 
@@ -241,7 +282,7 @@ int main()
     SuccessOrQuit(otMdnsStartBrowser(&lan.GetInstance(), &browser));
     sim.AdvanceTime(5000);
     VerifyOrQuit(lanMask == 3);
-    WiredOnly(sim, &lan.GetInstance(), observer, configs[0]);
+    WiredOnly(sim, &lan.GetInstance(), observer, &routers[0]->GetInstance(), configs[0]);
     for (unsigned i = 0; i < 2; ++i) {
         const auto &counters = *otDnssdGetCounters(&routers[i]->GetInstance());
         const auto &other = *otDnssdGetCounters(&routers[1-i]->GetInstance());

@@ -47,8 +47,10 @@ RegisterLogModule("DnssdServer");
 #include "split_browse.h"
     #include "split_begin.h"
     switch (response.ResolveBySrp())
-    if (mQueryUnsubscribe.IsSet() && !SplitOwns(aQuery))
-        if (canAnswer && !SplitOwns(query))
+    const bool nativeAction = aInfo.mAction != kNoAction;
+    mDiscoveryProxy.CancelAction(aQuery, aInfo);
+    if (mQueryUnsubscribe.IsSet() && !nativeAction && !SplitOwns(aQuery))
+        if (canAnswer && info.mAction == kNoAction && !SplitOwns(query))
     #include "split_finish.h"
     response.SetResponseCode(aResponseCode);
 """
