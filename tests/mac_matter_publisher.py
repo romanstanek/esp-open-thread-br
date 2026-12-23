@@ -11,6 +11,7 @@ from select import select
 import struct
 from subprocess import PIPE, Popen, run
 import sys
+from tempfile import TemporaryDirectory
 from time import monotonic
 
 LOCAL_ONLY = 0xffffffff
@@ -38,6 +39,51 @@ def refused(binary, line, code):
         raise RuntimeError("expected silent publisher rejection")
 
 
+def check_wired():
+    with TemporaryDirectory() as temp:
+        binary = Path(temp) / "scope"
+        run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", Path(__file__).with_name("mac_matter_scope.c"),
+             "-framework", "SystemConfiguration", "-framework", "CoreFoundation", "-o", binary], check=True)
+
+        def probe(line="02112233445A fd11::2\n", fault="", name="test0", code=2):
+            result = run([binary, "--check-wired", name], input=line.encode(), capture_output=True,
+                         env={"SCOPE_FAULT": fault}, timeout=5)
+            if result.returncode != code or result.stdout or result.stderr:
+                raise RuntimeError("unexpected wired preflight result")
+
+        probe(code=0)
+        probe(name="test1")
+        for line in ("02112233445B fd11::2", "02112233445A fd11::3", "02112233445A fd11::2%test0",
+                     "02112233445A fd11::2 5550", "02112233445A", "02:11:22:33:44:5A fd11::2"):
+            probe(line + "\n")
+        for fault in ("down", "shared", "changed", "unplug", "unknown", "media", "tentative", "duplicate", "flags"):
+            probe(fault=fault)
+
+
+def early_eof(binary, line):
+    # Close the writer before spawning so EOF cannot race registration.
+    reader, writer = os.pipe()
+    with os.fdopen(reader, "rb") as source:
+        with os.fdopen(writer, "wb") as sink:
+            sink.write(line.encode())
+        result = run([binary, "--local-only"], stdin=source, capture_output=True, timeout=3)
+        if result.returncode != 1 or result.stdout or result.stderr:
+            raise RuntimeError("abandoned publisher announced readiness")
+
+
+def conflict(binary, line):
+    with Popen([binary, "--local-only"], stdin=PIPE, stdout=PIPE, stderr=PIPE) as child:
+        try:
+            child.stdin.write(line.encode())
+            child.stdin.flush()
+            # EOF itself now cancels registration. Keep stdin open until exit.
+            if child.wait(timeout=6) != 1 or child.stdout.read() or child.stderr.read():
+                raise RuntimeError("expected silent address conflict")
+        finally:
+            if child.poll() is None:
+                child.kill()
+
+
 def check(binary, shutdown):
     fabric = secrets.token_hex(8).upper()
     instance = fabric + "-" + secrets.token_hex(8).upper()
@@ -56,6 +102,7 @@ def check(binary, shutdown):
     }
     if shutdown == "quit":
         line = f"{instance} {host} {address} {port}\n"
+        early_eof(binary, line)
         for invalid in ("1023", "5353", "5540", "65536", "05550", "5550 extra"):
             refused(binary, line.replace(f" {port}\n", f" {invalid}\n"), 2)
         for invalid in ("fd11::", "fe80::1", "fd11::42%en0", "::1"):
@@ -124,7 +171,7 @@ def check(binary, shutdown):
                 wait(True)
                 if shutdown == "quit":
                     # A conflicting AAAA must fail before another service appears.
-                    refused(binary, f"{instance} {host} fd11::3 {port}\n", 1)
+                    conflict(binary, f"{instance} {host} fd11::3 {port}\n")
                     publisher.stdin.write(b"quit\n")
                     publisher.stdin.flush()
                 else:
@@ -178,6 +225,7 @@ if __name__ == "__main__":
     if sys.argv[1:] == ["--resolve"]:
         print(json.dumps(resolve(sys.stdin.readline().strip())))
         sys.exit(0)
+    check_wired()
     for mode in ("quit", "EOF"):
         check(Path(sys.argv[1]).resolve(), mode)
-    print("PASS  Matter LocalOnly PTR, fabric subtype, SRV, TXT, AAAA and withdrawal on quit and EOF")
+    print("PASS  Synthetic wired preflight, startup EOF, Matter LocalOnly PTR, fabric subtype, SRV, TXT, AAAA and withdrawal on quit and EOF")

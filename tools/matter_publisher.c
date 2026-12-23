@@ -1,5 +1,6 @@
 // macOS operational discovery for one UDP-only controller. Read the private
-// INSTANCE HOSTLABEL ADDRESS PORT line from stdin. Never print identifiers.
+// INSTANCE HOSTLABEL ADDRESS PORT line from stdin. --check-wired takes
+// only HOSTLABEL ADDRESS and never registers. Never print identifiers.
 #include "publisher_scope.h"
 #include <dns_sd.h>
 #include <errno.h>
@@ -19,7 +20,7 @@ struct publisher {
     bool host_ready, service_ready;
 };
 
-static bool read_config(struct publisher *p)
+static bool read_config(struct publisher *p, bool check_only)
 {
     // No stdio read-ahead: the same descriptor is polled for quit and EOF.
     char line[128];
@@ -35,21 +36,24 @@ static bool read_config(struct publisher *p)
     }
     line[len] = 0;
     const char *hex = "0123456789ABCDEF";
-    if (len < 48 || strspn(line, hex) != 16 || line[16] != '-' ||
-        strspn(line + 17, hex) != 16 || line[33] != ' ' ||
-        strspn(line + 34, hex) != 12 || line[46] != ' ') return false;
-    memcpy(p->instance, line, 33);
-    p->instance[33] = 0;
-    snprintf(p->host, sizeof(p->host), "%.12s.local.", line + 34);
-
-    char *ip = line + 47;
+    char *label = line;
+    if (!check_only) {
+        if (len < 48 || strspn(line, hex) != 16 || line[16] != '-' ||
+            strspn(line + 17, hex) != 16 || line[33] != ' ') return false;
+        memcpy(p->instance, line, 33);
+        label += 34;
+    }
+    if (strspn(label, hex) != 12 || label[12] != ' ') return false;
+    snprintf(p->host, sizeof(p->host), "%.12s.local.", label);
+    char *ip = label + 13;
     char *digits = strchr(ip, ' ');
-    if (!digits) return false;
-    *digits++ = 0;
+    if (check_only ? digits != NULL : digits == NULL) return false;
+    if (digits) *digits++ = 0;
     // Darwin inet_pton accepts a zone suffix. Never accept a caller's scope.
     if (ip[strspn(ip, "0123456789abcdefABCDEF:.")] ||
         inet_pton(AF_INET6, ip, &p->address) != 1 || p->address.s6_addr[0] != 0xfd ||
         !memcmp(p->address.s6_addr + 8, (uint8_t[8]){0}, 8)) return false;
+    if (check_only) return true;
     unsigned port = 0;
     if (*digits == '0' || strlen(digits) > 5) return false;
     for (; *digits; ++digits) {
@@ -84,21 +88,25 @@ static void registered_service(DNSServiceRef ref, DNSServiceFlags flags, DNSServ
 static int run(struct publisher *p)
 {
     int fd = DNSServiceRefSockFD(p->connection);
-    if (fd < 0) return 1;
+    struct pollfd input = {STDIN_FILENO, POLLIN, 0};
+    if (fd < 0 || poll(&input, 1, 0) != 0) return 1;
     if (DNSServiceRegisterRecord(p->connection, &p->record, kDNSServiceFlagsUnique, p->scope,
                                  p->host, kDNSServiceType_AAAA, kDNSServiceClass_IN,
                                  sizeof(p->address), &p->address, 0, registered_host, p)) return 1;
     bool ready = false;
     size_t pos = 0;
     for (;;) {
-        struct pollfd fds[] = {{fd, POLLIN, 0}, {ready ? STDIN_FILENO : -1, POLLIN, 0}};
+        struct pollfd fds[] = {{fd, POLLIN, 0}, input};
         int n = poll(fds, 2, ready ? (p->interface ? 1000 : -1) : 10000);
         if (n < 0 && errno == EINTR) continue;
         if (n < 0 || (!ready && !n)) return 1;
-        if (p->interface && scope_for(p->interface, &p->address) != p->scope) return 1;
+        // Prevent an abandoned startup from advertising after the parent exits.
+        if (!ready && fds[1].revents) return 1;
         if (fds[0].revents & (POLLERR | POLLHUP | POLLNVAL)) return 1;
+        if (p->interface && controller_scope(p->interface, p->host, &p->address) != p->scope) return 1;
         if (fds[0].revents & POLLIN) {
             if (DNSServiceProcessResult(p->connection) || p->error) return 1;
+            if (!ready && poll(&input, 1, 0) != 0) return 1;
             if (p->host_ready && !p->service) {
                 char type[40];
                 snprintf(type, sizeof(type), "_matter._tcp,_I%.16s", p->instance);
@@ -128,12 +136,14 @@ static int run(struct publisher *p)
 int main(int argc, char **argv)
 {
     struct publisher p = {0};
+    bool check_only = argc == 3 && !strcmp(argv[1], "--check-wired");
     if (argc == 2 && !strcmp(argv[1], "--local-only")) p.scope = kDNSServiceInterfaceIndexLocalOnly;
-    else if (argc == 3 && !strcmp(argv[1], "--interface")) p.interface = argv[2];
+    else if (check_only || (argc == 3 && !strcmp(argv[1], "--interface"))) p.interface = argv[2];
     else return 2;
-    if (!read_config(&p)) return 2;
-    if (p.interface) p.scope = scope_for(p.interface, &p.address);
+    if (!read_config(&p, check_only)) return 2;
+    if (p.interface) p.scope = controller_scope(p.interface, p.host, &p.address);
     if (!p.scope) return 2;
+    if (check_only) return 0;
     if (DNSServiceCreateConnection(&p.connection)) return 1;
     int result = run(&p);
     // Closing the shared connection withdraws the service and unique AAAA.
