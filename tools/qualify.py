@@ -280,7 +280,7 @@ def qualify(idf, directory):
     pending.rename(directory / "report.json")
 
 
-if __name__ == "__main__":
+def main():
     if len(sys.argv) == 3 and sys.argv[1] in ("--check-logs", "--check-artifacts"):
         artifacts = sys.argv[1] == "--check-artifacts"
         directory = Path(sys.argv[2])
@@ -312,3 +312,7 @@ if __name__ == "__main__":
     except (OSError, subprocess.CalledProcessError, ValueError, KeyError) as error:
         raise SystemExit(f"Qualification failed. See {directory}: {error}") from error
     print(f"Build report saved to {directory / 'report.json'}")
+
+
+if __name__ == "__main__":
+    main()

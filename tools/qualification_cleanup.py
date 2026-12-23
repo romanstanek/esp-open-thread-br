@@ -1,4 +1,5 @@
 """Discard reproducible compiler outputs only after publishing a qualification report."""
+import filecmp
 import os
 from pathlib import Path
 import re
@@ -24,6 +25,15 @@ def targets(build):
         if re.match(r"(?:C|CXX|ASM)_COMPILER__", rule) and path.suffix in (".o", ".obj"):
             yield path
         elif re.match(r"(?:C|CXX|ASM)_STATIC_LIBRARY_LINKER__", rule) and path.suffix == ".a":
+            # ESP-IDF also copies this archive under two compatibility
+            # names in a post-build rule. Only prune byte-identical copies.
+            if path == Path("esp-idf/mbedtls/mbedtls/tf-psa-crypto/core/libtfpsacrypto.a"):
+                source = build / path
+                for name in ("libtfpsacrypto.a", "libmbedcrypto.a"):
+                    copy = build / path.parents[2] / "library" / name
+                    if (source.is_file() and source.resolve() == source and
+                            copy.is_file() and copy.resolve() == copy and filecmp.cmp(source, copy, shallow=False)):
+                        yield copy.relative_to(build)
             yield path
 
 
@@ -36,6 +46,10 @@ def host_objects():
         yield Path("group-main-" + stem + ".c.o")
     yield Path("group-tests-group.c.o")
     yield Path("eth_membership.o")
+    for name in ("spinel.o", "exit_code.o"):
+        yield Path("spinel-live") / name
+        if not os.getenv("LAB_SPINEL_RESET_BUILD"):
+            yield Path("spinel-reset") / name
     if not os.getenv("LAB_BTMF_BUILD"):
         yield from map(Path, ("btmf.backend.o", "btmf.test.o"))
     if not os.getenv("LAB_MDNS_LWIP_BUILD"):

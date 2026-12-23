@@ -93,7 +93,7 @@ def qualify(idf, directory, board, profile):
     pending.rename(directory / "report.json")
 
 
-if __name__ == "__main__":
+def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("board", choices=("mp10", "p4"))
     parser.add_argument("--profile", choices=("ota", "ota-recovery"), default="ota")
@@ -112,3 +112,7 @@ if __name__ == "__main__":
     except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as exc:
         raise SystemExit(f"Qualification failed. See {directory}: {exc}") from exc
     print(f"Build report saved to {directory / 'report.json'}")
+
+
+if __name__ == "__main__":
+    main()

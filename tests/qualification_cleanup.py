@@ -1,4 +1,6 @@
 """Check qualification cleanup against temporary build trees and fake Ninja targets."""
+import contextlib
+import io
 import os
 from pathlib import Path
 import sys
@@ -8,9 +10,28 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import qualification_cleanup as cleanup
+import qualify
+import qualify_fleet
+import qualify_ota
 
 
 class NinjaGraph(unittest.TestCase):
+    def test_post_build_copies(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            base = root / "esp-idf/mbedtls/mbedtls"
+            lib = base / "tf-psa-crypto/core/libtfpsacrypto.a"
+            lib.parent.mkdir(parents=True)
+            lib.write_bytes(b"generated")
+            copies = base / "library"
+            copies.mkdir()
+            same = copies / "libmbedcrypto.a"
+            same.write_bytes(lib.read_bytes())
+            (copies / lib.name).write_bytes(b"unrelated")
+            graph = f"{lib.relative_to(root)}: CXX_STATIC_LIBRARY_LINKER__tfpsacrypto_"
+            with patch("subprocess.check_output", return_value=graph):
+                self.assertEqual(list(cleanup.targets(root)), [same.relative_to(root), lib.relative_to(root)])
+
     def test_only_compiler_and_static_library_rules(self):
         graph = """CMakeFiles/a.dir/test.c.obj: C_COMPILER__a_unscanned_
 src/libcore.a: CXX_STATIC_LIBRARY_LINKER__core_Debug
@@ -52,6 +73,52 @@ class QualificationCleanup(unittest.TestCase):
         if generated:
             self.targets[build].append(Path(name))
         return path
+
+    def test_cleanup_after_cli_success_only(self):
+        for runner, args, build, host in (
+            (qualify, [], "build-mdns-waveshare", True),
+            (qualify_fleet, [], "build-p4-btmf", True),
+            (qualify_ota, ["mp10"], "build-ota-mp10", False),
+            (qualify_ota, ["p4", "--profile", "ota-recovery"], "build-p4-ota-recovery", False),
+        ):
+            obj = self.file(self.ninja(self.root / build), "app.obj", generated=True)
+            direct = self.file(self.root, "build-host/transit.c.o")
+            with self.subTest(build=build), patch.object(runner, "ROOT", self.root), \
+                    patch.object(qualify_fleet, "EVIDENCE", self.root), patch.object(runner, "qualify") as run, \
+                    patch.dict(os.environ, IDF_PATH=str(self.root)), patch.object(sys, "argv", ["cli", *args]), \
+                    contextlib.redirect_stderr(io.StringIO()):
+                run.side_effect = ValueError("failed build")
+                with self.assertRaises(SystemExit):
+                    runner.main()
+                self.assertTrue(obj.exists() and direct.exists())
+                run.side_effect = None
+                with self.assertRaises(SystemExit):  # no published report
+                    runner.main()
+                self.assertTrue(obj.exists() and direct.exists())
+
+                def publish(idf, directory=self.root, *args):
+                    (directory / "report.json").write_text('{"builds": []}')
+
+                run.side_effect = publish
+                runner.main()
+                self.assertFalse(obj.exists())
+                self.assertEqual(direct.exists(), not host)
+
+    def test_rechecks_leave_intermediates_alone(self):
+        direct = self.file(self.root, "build-host/transit.c.o")
+        self.file(self.root, "report.json").write_text('{"logs": {}}')
+        with patch.dict(os.environ, IDF_PATH=str(self.root)), patch("subprocess.run"), \
+                patch.object(qualify_fleet, "ROOT", self.root), patch.object(qualify_fleet, "EVIDENCE", self.root), \
+                patch.object(qualify_fleet, "recheck"), patch.object(sys, "argv", ["cli", "--check"]):
+            qualify_fleet.main()
+            self.assertTrue(direct.exists())
+        for mode in ("--check-artifacts", "--check-logs"):
+            with patch.object(qualify, "ROOT", self.root), patch.object(qualify, "command_logs", return_value={}), \
+                    patch.object(qualify, "check_artifacts"), patch.object(sys, "argv", ["cli", mode, str(self.root)]):
+                with self.assertRaises(SystemExit) as done:
+                    qualify.main()
+                self.assertEqual(done.exception.code, 0)
+                self.assertTrue(direct.exists())
 
     def test_only_disposable_outputs(self):
         discard = [self.file(build, name, generated=True)
@@ -99,6 +166,14 @@ class QualificationCleanup(unittest.TestCase):
         self.assertTrue(link.is_symlink() and directory.is_symlink())
         for path in (outside, redirected, absolute, hard, original, link):
             self.assertEqual(path.read_bytes(), b"fixture", path)
+
+    def test_spinel_override(self):
+        reset = self.file(self.root, "build-host/spinel-reset/spinel.o")
+        live = self.file(self.root, "build-host/spinel-live/exit_code.o")
+        with patch.dict(os.environ, LAB_SPINEL_RESET_BUILD="elsewhere"):
+            cleanup.cleanup(self.root, [], host=True)
+        self.assertTrue(reset.exists())
+        self.assertFalse(live.exists())
 
     def test_host_opt_in(self):
         host = self.ninja(self.root / "build-ot-return")
