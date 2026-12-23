@@ -8,7 +8,7 @@ Object.assign(config, {
     installNetwork: false, initializeStorage: false, loadConfigFile: false,
     loadProcessArgv: false, loadProcessEnv: false, trapUnhandledErrors: false,
 });
-const { BenchNetwork, closeLitSessions, requireLitRegistration, watchClock } = await import("./bench.mjs");
+const { BenchNetwork, closeLitSessions, operate, requireLitRegistration, watchClock } = await import("./bench.mjs");
 const { IcdManagement } = await import("@matter/main/clusters/icd-management");
 
 test("a swallowed early send fails the missed-wake trial even after a successful retry", async () => {
@@ -125,6 +125,38 @@ const cfg = {
 };
 const bind = { type: "udp6", listeningPort: cfg.port, listeningAddress: cfg.controller };
 const payload = Uint8Array.of(0, 127, 255);
+
+test("restore checks the individual peer before startup and after subscription", async () => {
+    const identity = { fingerprint: "a".repeat(64), fabric: { fabricIndex: 1, icd: { wakefulnessFor() {} } } };
+    const expected = { type: "udp", ip: "FD22:0:0:0:0:0:0:3", port: 5540 };
+    let saved, active, starts = 0;
+    const peer = {
+        peerAddress: { nodeId: 11n, fabricIndex: 1 },
+        async start() { starts++; saved = active; },
+        async act(fn) { return fn({ network: { subscriptionActive: true } }); },
+        maybeFeaturesOf() {},
+        endpoints: { for: () => ({ state: { onOff: { onOff: false } } }) },
+    };
+    const peers = { get(address) {
+        assert.deepEqual(address, peer.peerAddress);
+        return saved;
+    } };
+    const node = { peers: { get: () => peer }, env: { get: () => peers } };
+    const run = (role, action) => operate(node, cfg, role, action, undefined, identity, "ipc");
+    const swapped = { ...expected, ip: cfg.sleepy.address };
+    for (saved of [undefined, {}, { descriptor: {} }, ...[swapped, { ...expected, type: "tcp" },
+        { ...expected, port: 5541 }, { ...expected, ip: "fd22::3%fake0" }]
+        .map(operationalAddress => ({ descriptor: { operationalAddress } }))]) {
+        await assert.rejects(run("both", "watch"), /Unexpected bench state/);
+        assert.equal(starts, 0);
+    }
+    saved = { descriptor: { operationalAddress: expected } };
+    active = { descriptor: { operationalAddress: swapped } };
+    await assert.rejects(run("always_on", "status"), /Unexpected bench state/);
+    assert.equal(starts, 1);
+    saved = active = { descriptor: { operationalAddress: expected } };
+    assert.equal((await run("always_on", "status")).on, false);
+});
 
 function fixture(role) {
     const opened = [], sent = [], lookups = [];

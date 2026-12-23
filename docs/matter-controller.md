@@ -57,7 +57,13 @@ Keep this directory dedicated to one trial. Its contents include fabric
 keys. Back up the complete directory privately while the controller is
 closed. The runner refuses links, shared files, changed bindings and a
 missing or changed saved fabric. Even changing the spelling of a bound
-address requires review. Never delete the store to retry a pairing.
+address requires review. Before starting a restored peer, the controller
+checks the SDK's stored operational address against that role's OMR
+address and UDP port 5540. It checks again after subscription and before
+reporting success, including for newly paired devices. This prevents
+swapped records from passing a joint watch even though its socket allows
+both addresses. If a peer renumbers, stop and verify its identity and
+stored address independently. Never delete the store to retry a pairing.
 Only use this tool with known test devices. It rejects hard attestation
 errors and permits SDK warnings, including unavailable offline trust
 data. It cannot establish production device trust.
@@ -82,7 +88,8 @@ tools/matter-bench.sh always_on pair < "$AWAKE_PIN_FILE"
 tools/matter-bench.sh sleepy pair < "$SLEEPY_PIN_FILE"
 ```
 
-A sleepy Thread child may operate without Matter LIT mode. For a peer
+Verify the [sleepy Thread child](sleepy-child.md) on its parent before and
+after the operation. A sleepy child may operate without Matter LIT mode. For a peer
 operating in LIT, pairing also waits up to 30 seconds after subscription
 for Check-In registration. Later operations require the registration to
 survive restart. Before shutdown the controller asks the peer to close

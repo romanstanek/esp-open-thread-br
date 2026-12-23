@@ -1,5 +1,6 @@
 // Direct-address controller. No BLE, Thread provisioning or DNS-SD traffic.
 import { createHash } from "node:crypto";
+import { isIPv6 } from "node:net";
 import { setTimeout as sleep } from "node:timers/promises";
 import { ServerNode, ControllerBehavior, IcdClient, NodeId, Seconds } from "@matter/main";
 import { IcdManagementClient } from "@matter/main/behaviors/icd-management";
@@ -193,6 +194,17 @@ export function onOffEndpoint(peer, number) {
     return light;
 }
 
+// A joint watch permits both IP addresses on one socket. Check the SDK's
+// individual peer binding too, using get() so a missing record stays missing.
+function requirePeerBinding(node, peer, config, role, fabric) {
+    const { nodeId, fabricIndex } = peer.peerAddress;
+    requireState(nodeId === ids[role] && fabricIndex === fabric.fabricIndex);
+    const address = node.env.get(PeerSet).get({ nodeId, fabricIndex })?.descriptor?.operationalAddress;
+    requireState(address?.type === "udp" && address.port === 5540 &&
+        typeof address.ip === "string" && isIPv6(address.ip) && !address.ip.includes("%") &&
+        normalized(address.ip) === normalized(config[role].address));
+}
+
 async function connect(node, config, role, action, passcode, { fabric }) {
     requireState(Object.hasOwn(ids, role) && ["pair", "status", "on", "off", "watch"].includes(action));
     const nodeId = ids[role];
@@ -219,11 +231,11 @@ async function connect(node, config, role, action, passcode, { fabric }) {
         }
     } else {
         requireState(peer && passcode === undefined);
+        requirePeerBinding(node, peer, config, role, fabric);
         // Snapshot before peer.start() can initiate a fresh registration.
         restored = fabric.icd.wakefulnessFor(nodeId) !== undefined;
         await peer.start();
     }
-    requireState(peer.peerAddress.nodeId === nodeId && peer.peerAddress.fabricIndex === fabricIndex);
     // A missed CloseSession can suppress Check-In until the light abandons
     // the prior subscription. Allow a longer, read-only recovery observation
     // without queuing delayed actuation or shortening the watch window.
@@ -232,6 +244,7 @@ async function connect(node, config, role, action, passcode, { fabric }) {
     for (let i = 0; i < polls && !await peer.act(a => a.network.subscriptionActive); i++) await sleep(100);
     requireState(await peer.act(a => a.network.subscriptionActive));
     await requireLitRegistration(peer, fabric, restored);
+    requirePeerBinding(node, peer, config, role, fabric);
     return { peer, light: onOffEndpoint(peer, config[role].endpoint) };
 }
 
@@ -311,6 +324,7 @@ export async function operate(node, config, role, action, passcode, identity, tr
             }
             for (const { peer } of sessions) requireState(await peer.act(a => a.network.subscriptionActive));
             for (const [i, state] of states.entries()) {
+                requirePeerBinding(node, sessions[i].peer, config, roles[i], identity.fabric);
                 state.on = sessions[i].light.state.onOff.onOff;
                 requireState(state.on === !state.before && state.interruptions === 0);
             }
@@ -329,6 +343,7 @@ export async function operate(node, config, role, action, passcode, identity, tr
         requireState(light.state.onOff.onOff === (action === "on"));
     }
     requireState(await peer.act(a => a.network.subscriptionActive));
+    requirePeerBinding(node, peer, config, role, identity.fabric);
     const on = light.state.onOff.onOff;
     return { transport, role, action, subscribed: true, before, on, fabric,
         transitioned: action === "on" || action === "off" ? before !== on : undefined };
