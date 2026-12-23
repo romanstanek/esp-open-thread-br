@@ -13,6 +13,8 @@ static unsigned link_checks;
 static unsigned applies, acquisitions, fail_lock_at;
 static bool missing_instance;
 static int starts, stops, attempts, delays, polls, deleted;
+static int stop_after, stop_waits;
+static bool glue_pending;
 static otDeviceRole role;
 static int64_t elapsed_ms;
 int64_t esp_timer_get_time(void) { return elapsed_ms * 1000; }
@@ -74,7 +76,7 @@ otError infra_start_with(bool (*start)(void), otError (*restore)(otInstance *), 
 }
 int esp_eth_start(esp_eth_handle_t handle)
 {
-    assert(!locked && !active && handle == driver);
+    assert(!locked && !active && !glue_pending && handle == driver);
     active = true; // The pinned driver enters START before negotiation.
     starts++;
     if (cancel_at_start) {
@@ -88,13 +90,18 @@ int esp_eth_stop(esp_eth_handle_t handle)
     assert(!locked && active && handle == driver);
     if (fail_start) {
         // The driver can fail after partial startup and unwind in ensure_driver.
-        assert(state == STARTING && cancel_restore(&state) && state == CANCEL_PENDING);
+        assert(state == STARTING);
+        if (!stop_after) assert(cancel_restore(&state) && state == CANCEL_PENDING);
     } else {
         assert(state == STOPPING && !cancel_restore(&state));
     }
     stops++;
     if (fail_stop) return -1;
     active = false;
+    // The driver's STOP return only indicates that the event was posted.
+    // The event loop may also run before esp_eth_stop returns.
+    glue_pending = stop_after != 0;
+    if (!glue_pending) restore_driver_stopped(handle);
     return ESP_OK;
 }
 bool esp_netif_is_netif_up(esp_netif_t *netif)
@@ -106,6 +113,17 @@ void vTaskDelay(unsigned ticks)
 {
     assert(restore_phase == RESTORE_PENDING);
     elapsed_ms += ticks;
+    if (ticks == 10) {
+        assert(glue_pending && !active && !locked && !deleted);
+        assert(state == (fail_start ? STARTING : STOPPING));
+        assert(++stop_waits <= 200);
+        if (stop_waits == 1) restore_driver_stopped(&stops); // unrelated driver
+        if (stop_waits == stop_after) {
+            glue_pending = false;
+            restore_driver_stopped(driver);
+        }
+        return;
+    }
     if (ticks == 100) {
         assert(lose_link && !locked && !delays && state == STARTING);
         assert(++polls <= 60);
@@ -129,11 +147,43 @@ static void run(enum mode expected)
     memset(&history, 0, sizeof(history));
     elapsed_ms = 234;
     state = WAITING;
-    delays = polls = deleted = link_checks = 0;
+    delays = polls = deleted = link_checks = stop_waits = 0;
     restore_routing(&state);
     assert(deleted == 1 && state == (int)expected && !cancel_restore(&state));
     assert(restore_phase == (expected == AUTO ? RESTORE_ARMED : RESTORE_UNARMED));
-    assert(history.started_ms == 234 && history.finished_ms == 234 + delays * 1000 + polls * 100);
+    assert(history.started_ms == 234 && history.finished_ms == 234 + delays * 1000 + polls * 100 + stop_waits * 10);
+}
+
+static void test_delayed_stop(void)
+{
+    int before = starts, stopped = stops;
+    carrier = true;
+    cancel_before_apply = true;
+    stop_after = 4;
+    run(IDLE);
+    assert(!glue_pending && stop_waits == stop_after && !started);
+    cancel_before_apply = false;
+    fail_start = true;
+    stop_after = 200; // final permitted callback during partial-start cleanup
+    run(IDLE);
+    assert(!glue_pending && stop_waits == stop_after && !started);
+    fail_start = false;
+    puts("PASS  restore waits for the matching Ethernet stop event before releasing the driver");
+
+    // Neither the preceding stop nor the wrong driver's callback during
+    // this wait can complete cleanup. A late event cannot lift the fence.
+    cancel_before_apply = true;
+    stop_after = 201;
+    run(STOP_FAILED);
+    assert(glue_pending && stop_waits == 200 && !start_ethernet());
+    glue_pending = false;
+    restore_driver_stopped(driver);
+    assert(state == STOP_FAILED && !start_ethernet() && !cancel_restore(&state));
+    assert(starts == before + 3 && stops == stopped + 3);
+    puts("PASS  missing Ethernet stop event fences restart even after a late completion");
+    cancel_before_apply = false;
+    stop_after = 0;
+    stop_failed = false; // next case is a fresh boot
 }
 
 static void test_role_churn(void)
@@ -272,6 +322,7 @@ int main(void)
     assert(!active && delays == 1 && starts == 14 && stops == 12 && applies == 3);
     puts("PASS  restore handles missing Thread and lock failure before and after driver start");
     test_role_churn();
+    test_delayed_stop();
     int before = starts, stopped = stops;
     fail_stop = fail_start = true;
     run(STOP_FAILED);

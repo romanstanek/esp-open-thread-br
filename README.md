@@ -1053,7 +1053,11 @@ and arming the existing neighbor and partition guards. Use `lab status`
 and `lab stats` to check progress. Cancelling a pending restore or failing
 to apply the saved settings stops Ethernet if the restore started it.
 During Ethernet startup, `lab stop` requests cancellation. The worker
-finishes driver cleanup before accepting another routing command. Once
+waits for the matching Ethernet STOP event after the SDK interface
+handler runs. This prevents an immediate retry from using a stale
+interface index. If the driver fails to stop or the event is missing
+after 200 ten-millisecond waits, routing stays blocked until reboot.
+A late notification cannot clear that failure. Once
 the worker starts applying the saved profile, cancellation is too late.
 If the console reports a busy restore, retry `lab stop` after startup.
 A missing cable keeps the restore pending. If the link drops during

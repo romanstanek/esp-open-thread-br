@@ -137,6 +137,11 @@ _Static_assert(GPIO_IS_VALID_OUTPUT_GPIO(CONFIG_ETHERNET_SPI_PHY_RST0_GPIO), "In
 static esp_netif_t *ethernet;
 static atomic_int mode;
 
+static void ethernet_stopped(void *arg, esp_event_base_t base, int32_t event, void *data)
+{
+    if (data) restore_driver_stopped(*(esp_eth_handle_t *)data);
+}
+
 static void ethernet_down(void *arg, esp_event_base_t base, int32_t event, void *data)
 {
     infra_disconnect();
@@ -547,6 +552,9 @@ void app_main(void)
     esp_openthread_lock_release();
     ESP_ERROR_CHECK(err == OT_ERROR_NONE ? ESP_OK : ESP_FAIL);
     restore_bind(drivers[0], ethernet);
+    // Register after esp_eth_new_netif_glue so STOP has finished netif
+    // cleanup before a cancelled restore can expose IDLE to the console.
+    ESP_ERROR_CHECK(esp_event_handler_register(ETH_EVENT, ETHERNET_EVENT_STOP, ethernet_stopped, NULL));
 
     const esp_console_cmd_t cmd = { .command = "lab", .help = "publish | reverse on/off | reverse HOST PEER | service udp|tcp PORT/reports/off | service matter HOST CLIENT_PORT PEER [SECOND] | auto | stop | stats | status | health | boot" SRP_HELP BTMF_HELP OTA_HELP USB_HELP, .func = lab_command };
     ESP_ERROR_CHECK(esp_console_cmd_register(&cmd));

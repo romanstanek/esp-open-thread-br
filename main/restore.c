@@ -11,6 +11,7 @@
 static esp_netif_t *ethernet;
 static esp_eth_handle_t driver;
 static bool started, stop_failed;
+static atomic_bool stop_seen;
 
 // The one boot worker publishes an immutable record on exit. Later
 // manual starts and stops cannot create or replace this evidence.
@@ -41,10 +42,26 @@ void restore_bind(esp_eth_handle_t handle, esp_netif_t *netif)
     ethernet = netif;
 }
 
+void restore_driver_stopped(esp_eth_handle_t handle)
+{
+    if (handle == driver) atomic_store(&stop_seen, true);
+}
+
 static bool stop_driver(void)
 {
-    if (started && esp_eth_stop(driver) != ESP_OK) {
+    if (!started) return !stop_failed;
+    // esp_eth_stop only queues STOP. An immediate restart could still see
+    // the old up flag and bind OpenThread to the previous lwIP index.
+    // Only one stop can be outstanding. A timeout forbids further starts.
+    atomic_store(&stop_seen, false);
+    if (esp_eth_stop(driver) == ESP_OK) {
+        for (unsigned i = 0; i < 200 && !atomic_load(&stop_seen); i++)
+            vTaskDelay(pdMS_TO_TICKS(10));
+        stop_failed = !atomic_load(&stop_seen);
+    } else {
         stop_failed = true;
+    }
+    if (stop_failed) {
         puts("Ethernet stop failed. Reboot before retrying routing.");
     }
     started = false;
