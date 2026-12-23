@@ -638,6 +638,11 @@ Use this check for the fixed OpenBR-Lab bench on channel 20. It reads
 private files only. Keep the four health logs above, `timeline.jsonl`,
 `wired.txt` and `mesh.txt` in one directory per run. Every board sample
 must contain a complete `lab status`, `lab health`, `lab status` sequence.
+The opening status must include all recorded ND and RIO counters before
+the health header. Both status polls must match the handoff bench wiring
+at 460800 baud. The reference and Waveshare S3 use UART 1 with RX 17
+and TX 18, MP10 uses UART 1 with RX 18 and TX 17, and P4 uses USB CDC
+`303a:831a`.
 Keep the same partition, router locators, roles, host and radio versions
 and automatic route prefixes. Each locator must identify a router with
 no child bits set. Router ID 63 is reserved.

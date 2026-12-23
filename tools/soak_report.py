@@ -10,7 +10,7 @@ import time
 
 import endurance
 from endurance import BOOT_FAULT
-from fleet_endurance import PROFILES, fleet
+from fleet_endurance import HOST_LINKS, PROFILES, fleet
 from soak_probes import verify_probes
 from pair_preflight import MISSING_RADIO, router_identity
 
@@ -113,6 +113,9 @@ def board_trace(lines, board, samples, *, clocks_out=None, rio_out=None, nd_out=
     gateway = board in GATEWAYS
     blocks = []
     clocks = []
+    expected = set(FIELDS) | {"host", "node"}
+    if not gateway:
+        expected.remove("routes")
     for line in lines:
         if line.startswith("app_elf_sha256="):
             blocks.append({})
@@ -132,6 +135,7 @@ def board_trace(lines, board, samples, *, clocks_out=None, rio_out=None, nd_out=
             blocks[-1]["node"] = router_identity(line.strip())
         if line.startswith("host="):
             require("host" not in blocks[-1], "duplicate host status")
+            require(line.partition(" role=")[0] == HOST_LINKS[board], f"{board}: wrong host or radio transport")
             radio = line.strip().partition(" rcp=")[2]
             require(radio and radio.lower() not in MISSING_RADIO and radio.isprintable()
                     and len(radio.encode()) < 127, "invalid radio version")
@@ -142,6 +146,11 @@ def board_trace(lines, board, samples, *, clocks_out=None, rio_out=None, nd_out=
                 blocks[-1][key] = match.groups()
         if line.startswith("health uptime_s="):
             require(len(blocks) == 2 * len(clocks) + 1, "misplaced health record")
+            # Establish optional coverage at the first health header. The
+            # final block check also rejects fields appended after it.
+            if not clocks:
+                expected.update(CONTROL.keys() & blocks[-1].keys())
+            require(blocks[-1].keys() == expected, "incomplete opening status before health")
             uptime = re.match(r"health uptime_s=(\d{1,20})(?: |$)", line)
             require(uptime, "invalid health clock")
             clocks.append(int(uptime[1]))
@@ -149,10 +158,6 @@ def board_trace(lines, board, samples, *, clocks_out=None, rio_out=None, nd_out=
             "sample count disagrees with timeline")
     counters = []
     identity = None
-    expected = set(FIELDS) | {"host", "node"}
-    expected.update(CONTROL.keys() & blocks[0].keys())
-    if not gateway:
-        expected.remove("routes")
     for i, block in enumerate(blocks):
         require(set(block) == expected,
                 "missing or unexpected board status")

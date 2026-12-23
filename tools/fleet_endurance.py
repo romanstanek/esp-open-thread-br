@@ -19,6 +19,13 @@ import endurance
 
 
 PROFILES = {"s3": "w5500", "waveshare": "w5500", "mp10": "ch390", "p4": "p4-usb"}
+# Fixed lab status prefixes shared by handoff and endurance captures.
+HOST_LINKS = {
+    "s3": "host=esp32s3 uart=1 rx=17 tx=18 baud=460800",
+    "waveshare": "host=esp32s3 uart=1 rx=17 tx=18 baud=460800",
+    "mp10": "host=esp32s3 uart=1 rx=18 tx=17 baud=460800",
+    "p4": "host=esp32p4 usb_cdc=303a:831a baud=460800",
+}
 SPAN = 48 * 3600
 GAP = 900
 

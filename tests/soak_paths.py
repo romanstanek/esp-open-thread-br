@@ -12,7 +12,7 @@ from soak_fixtures import TASKS, mesh, record, wired
 
 TOOLS = Path(__file__).resolve().parents[1] / "tools"
 sys.path.insert(0, str(TOOLS))
-from fleet_endurance import build_directory
+from fleet_endurance import HOST_LINKS, build_directory
 from soak_paths import summarize
 
 
@@ -87,7 +87,7 @@ class Paths(unittest.TestCase):
                     for n in range(3):
                         requests = 4 if (board == "mp10" and n >= 1) or (board == "p4" and n == 2) else 0
                         replies = 4 * n if board == "mp10" else 0
-                        status = (f"app_elf_sha256={digest}\nhost=fixture role={role} channel=20 rcp=private-marker\n"
+                        status = (f"app_elf_sha256={digest}\n{HOST_LINKS[board]} role={role} channel=20 rcp=private-marker\n"
                                   f"thread_router rloc16={i << 10:04x} partition=17\n{routes}Route update failures=0\n"
                                   f"lab enabled={int(gateway)} requests={requests} replies={replies} denied=0\n")
                         health = record(board, n, 30).replace("role=router", "role=" + role)

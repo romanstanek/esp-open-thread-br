@@ -8,6 +8,7 @@ from ipaddress import IPv6Address, IPv6Network
 import re
 
 from endurance import BOOT_FAULT
+from fleet_endurance import HOST_LINKS
 from handoff_peers import BOARDS, ROW
 from pair_preflight import MISSING_RADIO, router_identity
 
@@ -131,9 +132,7 @@ def snapshot(exchange):
     network = next(iter(networks))[1]
     result = {}
     for key, status in states.items():
-        wiring = {"p": "esp32p4 usb_cdc=303a:831a", "m": "esp32s3 uart=1 rx=18 tx=17"}.get(
-            key, "esp32s3 uart=1 rx=17 tx=18")
-        require(status.host == f"host={wiring} baud=460800")
+        require(status.host == HOST_LINKS[BOARDS[key]])
         address, mesh = addresses(ot(exchange, key, "ot ipaddr -v"), network, status.locator)
         result[key] = Board(**vars(status), address=address, mesh=mesh)
     boards = result.values()

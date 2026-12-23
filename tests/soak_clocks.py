@@ -8,6 +8,7 @@ from tempfile import TemporaryDirectory
 from soak_fixtures import record
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+from fleet_endurance import HOST_LINKS
 from soak_clocks import cadence, inspect, MODES, PROFILES
 
 
@@ -55,7 +56,7 @@ with TemporaryDirectory() as temp:
     for i, board in enumerate(PROFILES, 1):
         gateway = board in ("mp10", "p4")
         routes = "routes ready ethernet=fd11::/64 thread=fd22::/64\n" if gateway else ""
-        status = (f"app_elf_sha256={'0'*64}\nhost=fixture role=router channel=20 rcp=fixture\n"
+        status = (f"app_elf_sha256={'0'*64}\n{HOST_LINKS[board]} role=router channel=20 rcp=fixture\n"
                   f"thread_router rloc16={i << 10:04x} partition=123\n{routes}Route update failures=0\n"
                   f"lab enabled={int(gateway)} requests=0 replies=0 denied=0\n")
         text = "".join(status + record(board, j, 30).replace("00m00s", f"00m{j*30:02}s") + status

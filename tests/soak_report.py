@@ -73,6 +73,13 @@ for i, key, value in [(0, "interval", 15), (0, "utc", "2026-12-22T23:59:45"),
 reject(timeline, [raw[0].replace("{", '{"span": 60,', 1)] + raw[1:], "smoke")
 
 
+def transport(board):
+    if board == "p4":
+        return "esp32p4 usb_cdc=303a:831a baud=460800"
+    pins = "rx=18 tx=17" if board == "mp10" else "rx=17 tx=18"
+    return f"esp32s3 uart=1 {pins} baud=460800"
+
+
 def status(board, i, n):
     gateway = board in ("mp10", "p4")
     role = "leader" if board == "waveshare" else "router"
@@ -80,7 +87,7 @@ def status(board, i, n):
     requests = n * 4 if board == "p4" else 0
     replies = n * 4 if board == "mp10" else 0
     return f"""app_elf_sha256={'0' * 64}
-host=esp32s3 role={role} channel=20 rcp=fixture
+host={transport(board)} role={role} channel=20 rcp=fixture
 thread_router rloc16={i << 10:04x} partition=123
 {routes}Route update failures=0
 lab enabled={int(gateway)} requests={requests} replies={replies} denied=0
@@ -93,6 +100,17 @@ for i, board in enumerate(("s3", "waveshare", "mp10", "p4"), 1):
     text = "".join(status(board, i, n) + f"health uptime_s={t+100}\n" + status(board, i, n)
                    for n, t in enumerate(samples))
     traces[board] = board_trace(text.splitlines(), board, samples)
+    for other in ("s3", "mp10", "p4"):
+        if transport(other) != transport(board):
+            reject(board_trace, text.replace(transport(board), transport(other)).splitlines(), board, samples)
+    reject(board_trace, text.replace("baud=460800", "baud=115200").splitlines(), board, samples)
+    # Keep both full status records and every value, but move the health
+    # header ahead of part or all of the first opening poll.
+    opening = status(board, i, 0).splitlines()
+    for position in (1, len(opening) - 1):
+        shifted = text.splitlines()
+        shifted.insert(position, shifted.pop(len(opening)))
+        reject(board_trace, shifted, board, samples)
     reject(board_trace, text.splitlines(), board, samples[:-1])
     for old, new in ((f"rloc16={i << 10:04x}", "rloc16=0401"),
                      (f"rloc16={i << 10:04x}", "rloc16=fc00"),
@@ -162,6 +180,14 @@ with_nd = observed
 for n in range(6):
     with_nd = with_nd.replace(ra(n), nd_line(n) + ra(n))
 board_trace(with_nd.splitlines(), "p4", samples, nd_out=nd, control_bounds=bounds)
+for n, t in enumerate(samples):
+    # A delayed optional counter cannot silently extend an opening poll,
+    # including the first sample that establishes which counters exist.
+    header = f"health uptime_s={t+100}\n"
+    for counter in (ra(2*n), nd_line(2*n)):
+        shifted = with_nd.replace(counter, "", 1).replace(header, header + counter, 1)
+        reject(board_trace, shifted.splitlines(), "p4", samples)
+print("PASS  opening status is complete before each health header, including optional counters")
 assert nd["p4"] == dict(sent=1, received=5, dropped=1, sent_quiet_intervals=1, received_quiet_intervals=0)
 assert bounds["p4"] == dict(nd=((0, 0, 0), (1, 5, 1)), rio=((0, 1, 0, 0), (5, 1, 1, 1)))
 for replacement in ("", nd_line(3)*2, nd_line(1), nd_line(2**32), nd_line(3).replace("received=3", "received=?")):
