@@ -674,18 +674,25 @@ four installed hosts. P4 counted all eight wired requests, MP10
 counted all eight replies, and the two gateways exchanged four more
 echo replies over Thread. All four showed bidirectional IP progress
 in both intervals. The [workload replay](docs/health.md#mixed-traffic-replay)
-checks the timeline, raw echoes and counters alongside health. A
-synthetic 48-hour fixture exercises the combined report. The physical
-48-hour run started at 17:19 PST on December 22. The first hour
-returned 480 wired echoes (240 each with 8 and 1232 bytes) and 240 mesh
-echoes. All 480 wired requests traversed P4 and all 480 replies
-traversed MP10. No new denials or health issues
-appeared. At 110 minutes the replay counted 880 wired and 440 mesh
-replies across 220 rounds. Two wired probes initially timed out and
-then replied after 1,024.124 ms (8-byte payload) and 1,092.228 ms
-(1,232-byte payload). Both pairs completed with zero loss. The cause
-of the delay remains unknown. This partial interval report cannot
-qualify the full run.
+checks the timeline, raw echoes and counters alongside health. Synthetic
+fixtures cover both the 48-hour and seven-day durations.
+
+The physical 48-hour run started at 17:19 PST on December 22. Across
+the first two hours all 960 wired and 480 mesh probes returned. P4
+counted all wired requests and MP10 counted all wired replies. No
+new denials or health issues appeared. Three replies took at least a
+second, including a final echo that produced no timeout notice.
+
+| Zero-based round | Wired peer | Payload bytes | Sequence | RTT (ms) | Timeout notice |
+| ---: | --- | ---: | ---: | ---: | --- |
+| 153 | Reference S3 | 8 | 0 | 1,024.124 | Yes |
+| 157 | Reference S3 | 8 | 1 | 1,034.992 | No |
+| 215 | Waveshare S3 | 1,232 | 0 | 1,092.228 | Yes |
+
+Each affected five-minute interval had 40 requests on P4 and 40 replies
+on MP10. The later mesh probes in those rounds took 33–46 ms. The logs
+show no routing change and do not locate the delay. This partial report
+cannot qualify the full run.
 
 The [opt-in OTA trial](docs/ota-rollback.md) now checks local startup
 before confirmation. Pending images with a fallback must also

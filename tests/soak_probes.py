@@ -7,7 +7,7 @@ import tempfile
 from soak_fixtures import mesh, wired
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-from soak_probes import verify_probes
+from soak_probes import latency_summary, verify_probes
 
 
 W = (wired(0, "fd22::1", 1232) + wired(2, "fd22::2", 8)
@@ -62,6 +62,26 @@ with tempfile.TemporaryDirectory() as tmp:
     reordered = reordered.replace("1024.000", "1064.000").replace("528.000", "548.000").replace("496.000", "516.000")
     (root / "wired.txt").write_text(reordered)
     assert verify_probes(root, 2, round_times=valid)["wired_interim_timeouts"] == 1
+    stats = verify_probes(root, 2, round_times=valid, latency=True)
+    assert stats["wired_at_least_1s"] == 1
+    assert stats["slowest_wired_at_least_1s"] == [
+        dict(round=0, peer="s3", payload=1232, seq=0, rtt_ms=1064.0, pair_timeout_notice=True,
+             other_seq_ms=32.0, mp10_to_p4_ms=32, p4_to_mp10_ms=32)]
+    # A delayed final echo need not have an interim ping6 timeout line.
+    delayed = W.replace("12:00:01.000000", "12:00:01.970000", 1).replace(
+        "time=32.000 ms", "time=1000.000 ms", 1).replace(
+        "30.000/31.000/32.000/1.000", "30.000/515.000/1000.000/485.000", 1)
+    (root / "wired.txt").write_text(delayed)
+    stats = verify_probes(root, 2, round_times=valid, latency=True)
+    assert stats["wired_interim_timeouts"] == 0 and stats["wired_at_least_1s"] == 1
+    slow, = stats["slowest_wired_at_least_1s"]
+    assert slow["seq"] == 1 and slow["other_seq_ms"] == 30 and not slow["pair_timeout_notice"]
+    assert stats["latency"]["wired_s3_1232"] == dict(
+        count=2, p50_ms=30, p95_ms=1000, p99_ms=1000, max_ms=1000, at_least_1s=1)
+    assert latency_summary(list(range(100, 0, -1))) == dict(
+        count=100, p50_ms=50, p95_ms=95, p99_ms=99, max_ms=100, at_least_1s=0)
+    assert not any(address in str(stats) for address in ("fd11", "fd22", "fd33"))
+    print("PASS  latency by peer and payload, reordered replies and delayed final echo")
     rollover = recovered.replace("12:00:01.005000", "23:59:59.995000")
     rollover = rollover.replace("12:00:01.024000", "00:00:00.014000").replace("12:00:01.037000", "00:00:00.027000")
     (root / "wired.txt").write_text(rollover.replace("12:00:", "00:00:"))
@@ -92,6 +112,24 @@ with tempfile.TemporaryDirectory() as tmp:
                   [start, valid[1]], [start + timedelta(seconds=31), valid[1]]):
         reject(times=times)
     reject(w=W.replace("12:00:03", "12:00:05"), times=valid)
+    # Both rounds fit their own 30-second windows, but the second capture
+    # predates the first. Preserve the expected size and endpoint order.
+    reversed_rounds = (wired(21, "fd22::1", 1232) + wired(23, "fd22::2", 8)
+                       + wired(10, "fd22::1", 8) + wired(12, "fd22::2", 1232))
+    reject(w=reversed_rounds, times=[start + timedelta(seconds=i) for i in (27, 37)])
+    reject(w=W.replace("12:00:00.000000", "12:00:01.333333"), times=valid)
+    # The S3 run must precede the Waveshare run even if each pair is ordered.
+    reversed_boards = (wired(2, "fd22::1", 1232) + wired(0, "fd22::2", 8)
+                       + wired(30, "fd22::1", 8) + wired(32, "fd22::2", 1232))
+    reject(w=reversed_boards, times=valid)
+    # Keep the printed summaries consistent with impossible individual RTTs.
+    slow_wired = W.replace("time=30.000 ms", "time=900000.000 ms").replace(
+        "time=32.000 ms", "time=900000.000 ms").replace(
+        "30.000/31.000/32.000/1.000", "900000.000/900000.000/900000.000/0.000")
+    reject(w=slow_wired, times=valid)
+    slow_mesh = M.replace("time=32ms", "time=99999ms").replace("32/32.000/32", "99999/99999.000/99999")
+    reject(m=slow_mesh, times=valid)
+    print("PASS  soak probe timing across rounds, boards and replies, and impossible RTT rejection")
     for rounds in (True, 0, -1, 1, 3):
         reject(rounds=rounds)
     for bad in (

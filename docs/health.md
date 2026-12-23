@@ -374,6 +374,28 @@ consistent send and receive timing, both sequence numbers, matching
 round-trip statistics and a final 2/2 summary. Such a pair counts toward
 delivery and still indicates a delay of at least one second. Missing
 replies or a loss summary invalidate the capture.
+
+The combined report also checks the order of the two wired commands
+and the earliest permissible reply time against the scheduled round,
+preceding completion and any health sample. It allows 5 ms of timestamp
+skew when estimating send times. It rejects wired RTTs outside the
+collector's 17-second process window and mesh RTTs over its 1.3-second
+CLI wait.
+
+Under `probes.latency`, each wired peer and payload size has its own
+count, nearest-rank p50, p95, p99 and maximum RTT in milliseconds.
+The two mesh directions are separate. Stream names depend on the fixed
+collector order above. The `wired_at_least_1s` count includes delayed
+second replies even when ping6 printed no notice. This is diagnostic
+and does not impose a one-second delivery deadline.
+
+`slowest_wired_at_least_1s` shows up to ten such replies in descending
+RTT order, with earlier rounds first for ties. Each entry contains the
+other reply's RTT, the pair's timeout flag, both later mesh RTTs and
+the gateway counter deltas between the enclosing health samples.
+Round and sample indices start at zero. The mesh commands run after
+both wired pairs. The counters cover the full interval and cannot
+attribute an individual delay to a gateway or a radio.
 Each five-minute interval must show 40 requests, 40 replies and no
 new denials. Extra traffic can invalidate this comparison. Console
 echoes lack independent wall timestamps. Their command order, sequence

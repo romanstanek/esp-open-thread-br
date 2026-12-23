@@ -167,10 +167,24 @@ def report(directory, root, mode, *, progress=False):
         (_, (role,), _), _ = traces[board]
         require(health["boards"][board]["roles"] == {role: len(samples)},
                 "health roles disagree with status polls")
+    # Probes follow the scheduled round boundary and any health sample.
+    per_sample = interval // 30
+    starts = [start + timedelta(seconds=i * 30 if i % per_sample else samples[i // per_sample])
+              for i in range(len(rounds))]
+    totals = forwarding(traces, interval)
+    probes = verify_probes(directory, len(rounds), round_times=rounds, prefix_only=progress,
+                           routes=traces["mp10"][0][2], round_starts=starts, latency=True)
+    # Poll deltas describe the whole interval, never a single packet path.
+    for event in probes["slowest_wired_at_least_1s"]:
+        i = event["round"] // per_sample
+        event["sample_bounds"] = [i, i + 1]
+        event["interval_forwarding"] = {}
+        for board in GATEWAYS:
+            before, after = traces[board][1][i:i+2]
+            event["interval_forwarding"][board] = dict(requests=after[0] - before[0],
+                                                        replies=after[1] - before[1])
     return dict(mode=mode, start=start.isoformat(), end=end.isoformat(), samples=len(samples),
-                forwarding=forwarding(traces, interval), observed_span_s=samples[-1] - samples[0],
-                probes=verify_probes(directory, len(rounds), round_times=rounds, prefix_only=progress,
-                                     routes=traces["mp10"][0][2]),
+                forwarding=totals, observed_span_s=samples[-1] - samples[0], probes=probes,
                 diagnostic_only=progress or health["diagnostic_only"],
                 health_issues=health["boards_with_issues"], passed=not progress and health["health_checks_passed"])
 

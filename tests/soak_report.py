@@ -97,11 +97,12 @@ for key in range(3):
 print("PASS  mixed-traffic UTC windows, status brackets and split gateway counter reconciliation")
 
 
-# Exercise the combined positive path across two local midnights, including
-# the hashes, sample tags, independent raw responses and forwarding deltas.
-with tempfile.TemporaryDirectory() as tmp:
-    root = Path(tmp)
-    lines = list(events("soak"))
+# Exercise both full durations across local midnights. In the seven-day
+# case slow the second reply of the first pair every thousand rounds.
+def exercise_capture(root, mode):
+    span, interval = MODES[mode]
+    rounds = span // 30
+    lines = list(events(mode))
     (root / "timeline.jsonl").write_text("\n".join(lines) + "\n")
     for i, board in enumerate(TASKS, 1):
         build = root / ("build-p4-router" if board == "p4" else "build-" + board)
@@ -109,7 +110,7 @@ with tempfile.TemporaryDirectory() as tmp:
         (build / "open_br_ping.elf").write_bytes(board.encode())
         digest = hashlib.sha256(board.encode()).hexdigest()
         with (root / (board + ".log")).open("w") as log:
-            for n in range(577):
+            for n in range(span // interval + 1):
                 bracket = status(board, i, n * 10).replace("0" * 64, digest)
                 health = record(board, n, 300)
                 if board == "waveshare":
@@ -123,17 +124,48 @@ with tempfile.TemporaryDirectory() as tmp:
             when = datetime.fromisoformat(row["utc"]) - timedelta(hours=8, seconds=5)
             for j, size in enumerate((8, 1232) if n % 2 else (1232, 8)):
                 text = wired(0, f"fd22::{j+1}", size)
+                delayed = mode == "endurance" and j == 0 and n % 1000 == 0
+                if delayed:
+                    text = text.replace("time=32.000 ms", "time=1000.000 ms").replace(
+                        "30.000/31.000/32.000/1.000", "30.000/515.000/1000.000/485.000")
                 for seq in range(2):
                     stamp = when + timedelta(seconds=j*2 + seq, microseconds=n)
+                    if delayed and seq == 1:
+                        stamp += timedelta(milliseconds=970)
                     text = text.replace(f"12:00:0{seq}.000000", stamp.strftime("%H:%M:%S.%f"))
                 lan.write(text)
                 radio.write(mesh(f"fd33::{j+1}", n))
-    result = report(root, root, "soak")
-    assert result["passed"] and result["probes"]["wired_replies"] == 23040
-    assert result["forwarding"]["mp10"]["replies"] == 23040
+    result = report(root, root, mode)
+    probes = result["probes"]
+    assert result["passed"] and probes["wired_replies"] == 4 * rounds
+    assert result["forwarding"]["mp10"]["replies"] == 4 * rounds
+    latency = probes["latency"]
+    assert len(latency) == 6 and all(stream["count"] == rounds for stream in latency.values())
+    assert probes["wired_interim_timeouts"] == 0
+    if mode == "endurance":
+        assert probes["wired_at_least_1s"] == latency["wired_s3_1232"]["at_least_1s"] == 21
+        assert [e["round"] for e in probes["slowest_wired_at_least_1s"]] == list(range(0, 10000, 1000))
+        event = probes["slowest_wired_at_least_1s"][1]
+        assert event["sample_bounds"] == [100, 101]
+        assert event["interval_forwarding"] == {"mp10": dict(requests=0, replies=40),
+                                                "p4": dict(requests=40, replies=0)}
+        return
+    assert probes["wired_at_least_1s"] == 0
+    assert probes["slowest_wired_at_least_1s"] == []
+    # These replies fit the 30 s window but the first predates the health sample.
+    path = root / "wired.txt"
+    raw = path.read_text()
+    path.write_text(raw.replace("15:59:50.000000", "15:59:48.000000", 1))
+    reject(report, root, root, "soak")
+    path.write_text(raw)
     assert not report(root, root, "soak", progress=True)["passed"]
     reject(report, root, root, "endurance")
     with (root / "mesh.txt").open("a") as radio:
         radio.write("unexpected extra traffic")
     reject(report, root, root, "soak")
-print("PASS  full synthetic 48-hour soak replay checks raw traffic and rejects extra records")
+
+
+for mode in ("soak", "endurance"):
+    with tempfile.TemporaryDirectory() as tmp:
+        exercise_capture(Path(tmp), mode)
+    print(f"PASS  full synthetic {mode} replay checks health, timing, traffic and latency")

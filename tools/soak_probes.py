@@ -7,6 +7,7 @@ An interim macOS timeout is counted only when both replies arrive and
 their timestamps, RTTs and final statistics corroborate recovery.
 """
 import argparse
+from collections import defaultdict
 from datetime import datetime, time, timedelta, timezone
 from ipaddress import IPv6Address, IPv6Network
 import json
@@ -49,19 +50,28 @@ def check_stamp(stamp, completed):
     raise ValueError("reply outside probe round")
 
 
-def wired_pair(stream, size, seen, completed):
+def elapsed_ms(start, end, completed):
+    delta = end - start
+    if completed is None:
+        delta %= timedelta(days=1)  # wall time only, including midnight
+    return delta.total_seconds() * 1000
+
+
+def wired_pair(stream, size, seen, completed, earliest):
     source, target = read(stream, rf"PING6\({size+48}=40\+8\+{size} bytes\) {IP} --> {IP}")
     target = IPv6Address(target)
     times, stamps = [], []
     timeout = None
     # With -c 2, macOS can print a timeout for seq 0 as it sends seq 1.
     # Both replies must still follow. Either may arrive first in this case.
-    replies = set()
+    replies = {}
+    arrivals = []
     elapsed = 0
     for i in range(2):
         stamp, line = read(stream, rf"{STAMP} (.+)")
         if not i and line == "Request timeout for seq 0":
             timeout = check_stamp(stamp, completed)
+            require(earliest is None or timeout >= earliest)
             stamp, line = read(stream, rf"{STAMP} (.+)")
         match = re.fullmatch(rf"{size+8} bytes from {IP}, icmp_seq=([01]) hlim=([0-9]{{1,3}}) time={MS} ms", line)
         require(match)
@@ -70,11 +80,14 @@ def wired_pair(stream, size, seen, completed):
         require(seq not in replies and (timeout is not None or seq == i))
         require(IPv6Address(sender) == target and 1 <= int(hlim) <= 255)
         received = check_stamp(stamp, completed)
+        require(earliest is None or received >= earliest)
+        require(float(ms) < 17000)
+        if earliest is not None:
+            # A late reply must not conceal a send in an earlier command.
+            require((received - earliest).total_seconds() * 1000 + 5 >= float(ms))
+        arrivals.append(received)
         if timeout is not None:
-            delay = received - timeout
-            if completed is None:
-                delay %= timedelta(days=1)  # time-of-day only, including midnight
-            delay_ms = delay.total_seconds() * 1000
+            delay_ms = elapsed_ms(timeout, received, completed)
             require(elapsed <= delay_ms < 17000)  # collector's ping6 process timeout
             elapsed = delay_ms
             # Seq 0 was sent one interval before the notice, seq 1 at
@@ -84,9 +97,16 @@ def wired_pair(stream, size, seen, completed):
                 require(1000 <= float(ms) < 17000 and 999 <= age <= 1100)
             else:
                 require(abs(age) <= 5)
-        replies.add(seq)
+        replies[seq] = float(ms)
         times.append(float(ms))
         stamps.append(stamp)
+    spacing = elapsed_ms(*arrivals, completed)
+    require(0 <= spacing < 17000)
+    if timeout is None:
+        # Infer send spacing from reply timestamps and RTTs. ping6 sends
+        # one second apart. Allow 5 ms output skew and scheduling delays.
+        require(995 <= spacing + replies[0] - replies[1])
+        require(spacing + replies[0] < 17000)
     # A time of day can recur on later days. Check both timestamps together.
     key = (target, *stamps, *times)
     require(key not in seen)
@@ -99,7 +119,7 @@ def wired_pair(stream, size, seen, completed):
     expected = (min(times), sum(times) / 2, max(times), abs(times[0] - times[1]) / 2)
     # Each printed RTT and its aggregate were independently rounded to 0.001 ms.
     require(all(abs(float(actual) - wanted) <= 0.00101 for actual, wanted in zip(stats, expected)))
-    return IPv6Address(source), target, int(timeout is not None)
+    return IPv6Address(source), target, timeout is not None, (replies[0], replies[1]), arrivals[-1]
 
 
 def mesh_echo(stream, previous):
@@ -114,14 +134,27 @@ def mesh_echo(stream, previous):
                  rf"Round-trip min/avg/max = {ms}/{ms}\.000/{ms} ms\.")
     read(stream, "Done")
     require(stream.read(9) == "open-br> ")
-    return target, seq
+    require(int(ms) <= 1300)  # collector waits 1.3 s for the CLI
+    return target, seq, int(ms)
 
 
-def verify_probes(directory: Path, rounds: int, *, round_times=None, prefix_only=False, routes=None):
+def latency_summary(values):
+    """Nearest-rank percentiles in milliseconds, without interpolated RTTs."""
+    ordered = sorted(values)
+    n = len(ordered)
+    return dict(count=n, p50_ms=ordered[(50*n-1)//100], p95_ms=ordered[(95*n-1)//100],
+                p99_ms=ordered[(99*n-1)//100], max_ms=ordered[-1],
+                at_least_1s=sum(t >= 1000 for t in ordered))
+
+
+def verify_probes(directory: Path, rounds: int, *, round_times=None, prefix_only=False, routes=None,
+                  round_starts=None, latency=False):
     """Check complete captures, or an explicitly diagnostic prefix of a live run.
 
     Optional round_times are aware UTC completion datetimes for the requested
-    rounds. Callers using prefix_only must label the result diagnostic.
+    rounds. Optional round_starts are the earliest allowed UTC timestamps.
+    Callers using prefix_only must label the result diagnostic. With latency
+    enabled, stream names assume the documented fixed collector order.
     """
     if type(prefix_only) is not bool:
         raise ValueError("invalid prefix flag")
@@ -132,6 +165,13 @@ def verify_probes(directory: Path, rounds: int, *, round_times=None, prefix_only
                 or any(not isinstance(t, datetime) or t.utcoffset() != timedelta(0) for t in round_times)
                 or any(a >= b for a, b in zip(round_times, round_times[1:]))):
             raise ValueError("expected increasing UTC round completion times")
+    if round_starts is not None:
+        require(round_times is not None and isinstance(round_starts, (list, tuple)) and
+                len(round_starts) == rounds and
+                all(isinstance(t, datetime) and t.utcoffset() == timedelta(0) and t <= end
+                    for t, end in zip(round_starts, round_times)))
+    timings = defaultdict(list)
+    slow = []
     previous = [None, None]
     endpoints = None
     seen = set()
@@ -146,10 +186,26 @@ def verify_probes(directory: Path, rounds: int, *, round_times=None, prefix_only
             for index in range(rounds):
                 sizes = (8, 1232) if index % 2 else (1232, 8)
                 completed = None if round_times is None else round_times[index]
-                (host, a, first), (other, b, second) = [wired_pair(wired, size, seen, completed) for size in sizes]
+                earliest = round_times[index - 1] if index and completed else None
+                if round_starts is not None:
+                    earliest = max(earliest or round_starts[index], round_starts[index])
+                host, a, first, s3, last = wired_pair(wired, sizes[0], seen, completed, earliest)
+                other, b, second, wave, _ = wired_pair(wired, sizes[1], seen, completed,
+                                                       last if completed else None)
                 timeouts += first + second
-                c, previous[0] = mesh_echo(mesh, previous[0])
-                d, previous[1] = mesh_echo(mesh, previous[1])
+                c, previous[0], mp = mesh_echo(mesh, previous[0])
+                d, previous[1], p4 = mesh_echo(mesh, previous[1])
+                if latency:
+                    timings["mp10_to_p4"].append(mp)
+                    timings["p4_to_mp10"].append(p4)
+                    for peer, size, pair, notice in zip(("s3", "waveshare"), sizes,
+                                                         (s3, wave), (first, second)):
+                        timings[f"wired_{peer}_{size}"].extend(pair)
+                        for seq, ms in enumerate(pair):
+                            if ms >= 1000:
+                                slow.append(dict(round=index, peer=peer, payload=size, seq=seq, rtt_ms=ms,
+                                                 pair_timeout_notice=notice, other_seq_ms=pair[1-seq],
+                                                 mp10_to_p4_ms=mp, p4_to_mp10_ms=p4))
                 current = (host, a, b, c, d)
                 require(host == other and len(set(current)) == 5 and all(ip in ULA for ip in current))
                 require(int(a) >> 64 == int(b) >> 64 and int(c) >> 64 == int(d) >> 64)
@@ -161,9 +217,14 @@ def verify_probes(directory: Path, rounds: int, *, round_times=None, prefix_only
                 require(not wired.read(1) and not mesh.read(1))
     except (OSError, ValueError, OverflowError, ZoneInfoNotFoundError):
         raise ValueError("missing, incomplete or inconsistent soak probe evidence") from None
-    return dict(rounds=rounds, wired_replies=4 * rounds, mesh_replies=2 * rounds,
-                wired_8_replies=2 * rounds, wired_1232_replies=2 * rounds,
-                wired_interim_timeouts=timeouts)
+    result = dict(rounds=rounds, wired_replies=4 * rounds, mesh_replies=2 * rounds,
+                  wired_8_replies=2 * rounds, wired_1232_replies=2 * rounds,
+                  wired_interim_timeouts=timeouts)
+    if latency:
+        result["latency"] = {key: latency_summary(values) for key, values in sorted(timings.items())}
+        result["wired_at_least_1s"] = len(slow)
+        result["slowest_wired_at_least_1s"] = sorted(slow, key=lambda event: -event["rtt_ms"])[:10]
+    return result
 
 
 def main():
