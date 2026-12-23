@@ -53,7 +53,8 @@ def check(build):
             raise RuntimeError("conflicting host registration did not fail closed")
         with Popen([build / "openbr-reverse-discovery", "--mac-local", token],
                    stdout=PIPE, text=True) as proxy:
-            for marker, command, ready in (("desk", "rename", "READY lamp"),
+            for marker, command, ready in (("desk", "update", "UPDATED desk"),
+                                           ("updated", "rename", "READY lamp"),
                                            ("lamp", "remove", "REMOVED"),
                                            ("removed", "quit", None)):
                 for line in proxy.stdout:
@@ -71,7 +72,7 @@ def check(build):
                 raise RuntimeError("proxy shutdown failed")
         if publisher.wait(timeout=5):
             raise RuntimeError("publisher shutdown failed")
-    print("PASS  macOS LocalOnly records crossed the simulated Thread proxy through rename and withdrawal")
+    print("PASS  macOS LocalOnly records crossed the simulated Thread proxy through TXT update, rename and withdrawal")
 
 
 if __name__ == "__main__":

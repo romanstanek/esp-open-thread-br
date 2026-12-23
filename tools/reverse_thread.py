@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Check saved Thread-side DNS-SD responses for an isolated Mac publisher.
 
-python3 tools/reverse_thread.py TRANSCRIPT TOKEN SERVER IPV6
+python3 tools/reverse_thread.py [--update] TRANSCRIPT TOKEN SERVER IPV6
 
 Use one unprefixed OpenBR CLI transcript. For _obrbench._udp.default.service.arpa.
 browse and resolve desk-TOKEN, then browse and resolve lamp-TOKEN, then
 browse once after removal. Use explicit SERVER and port 53 for each command.
+With --update, repeat the desk browse and resolution after changing just
+TXT from v=1 to v=3, before the rename to lamp (v=2).
 The final named response must contain no instances and end in Done.
 Proxy shutdown can also complete a pending browse with an empty response.
 Verify continuous proxy operation and LAN withdrawal separately.
@@ -33,8 +35,8 @@ def address(value):
     return ip
 
 
-def verify(text, token, server, ipv6):
-    """Return the two explicit resolution TTL sets in trial order."""
+def verify(text, token, server, ipv6, *, update=False):
+    """Return the explicit resolution TTL sets in trial order."""
     require(isinstance(token, str) and re.fullmatch("[0-9a-f]{8}", token), "invalid trial token")
     server, publisher = address(server), address(ipv6)
     require(server != publisher, "server and publisher must differ")
@@ -72,9 +74,11 @@ def verify(text, token, server, ipv6):
         return dict(srv=srv, txt=txt, aaaa=int(host[2]))
 
     results = []
-    for version, stem in enumerate(("desk", "lamp"), 1):
+    stages = [("desk", 12345, 1), ("lamp", 12346, 2)]
+    if update:
+        stages.insert(1, ("desk", 12345, 3))
+    for stem, port, version in stages:
         label = f"{stem}-{token}"
-        port = 12344 + version
         browse()
         expect(label)
         # Browse may include the complete service info as additional records.
@@ -99,19 +103,23 @@ class PrivateParser(argparse.ArgumentParser):
 
 
 def main():
-    parser = PrivateParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser = PrivateParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter,
+                           allow_abbrev=False)
+    parser.add_argument("--update", action="store_true", help="require the intermediate desk TXT update")
     parser.add_argument("transcript", type=Path)
     parser.add_argument("token")
     parser.add_argument("server")
     parser.add_argument("ipv6")
     args = parser.parse_args()
     try:
-        results = verify(args.transcript.read_text(encoding="utf-8"), args.token, args.server, args.ipv6)
+        results = verify(args.transcript.read_text(encoding="utf-8"), args.token, args.server, args.ipv6,
+                         update=args.update)
     except (ValueError, OSError):
         parser.exit(2, "Invalid trial inputs or incomplete Thread DNS evidence.\n")
     for index, values in enumerate(results, 1):
         print(f"Resolution {index} TTLs SRV={values['srv']} TXT={values['txt']} AAAA={values['aaaa']}")
-    print("PASS  two Thread resolutions and a successful empty final browse")
+    count = "three" if args.update else "two"
+    print(f"PASS  {count} Thread resolutions and a successful empty final browse")
 
 
 if __name__ == "__main__":

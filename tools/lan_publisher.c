@@ -52,7 +52,7 @@ static DNSServiceErrorType publish(struct publisher *p, const char *token)
     return err;
 }
 
-static int run(struct publisher *p, const char *token, const struct in6_addr *ip)
+static int run(struct publisher *p, const char *token, const struct in6_addr *ip, const char *iface)
 {
     snprintf(p->host, sizeof(p->host), "obr-%s.local.", token);
     DNSServiceErrorType err = DNSServiceRegisterRecord(p->connection, &p->record,
@@ -61,7 +61,7 @@ static int run(struct publisher *p, const char *token, const struct in6_addr *ip
     if (err) return err;
     int fd = DNSServiceRefSockFD(p->connection);
     if (fd < 0) return 1;
-    bool ready = false;
+    bool ready = false, updated = false;
     char command[16];
     size_t len = 0;
     for (;;) {
@@ -94,7 +94,14 @@ static int run(struct publisher *p, const char *token, const struct in6_addr *ip
         len = 0;
         if (!strcmp(command, "quit")) return 0;
         if (!p->service) return 1;
-        if (!strcmp(command, "rename") && !p->lamp) {
+        // Revalidate wired publication without blocking withdrawal after link loss.
+        if (iface && strcmp(command, "remove") && scope_for(iface, ip) != p->scope) return 1;
+        if (!strcmp(command, "update") && !p->lamp && !updated) {
+            // NULL selects the existing service's primary TXT record.
+            if ((err = DNSServiceUpdateRecord(p->service, NULL, 0, 4, "\003v=3", 0))) return err;
+            updated = true;
+            if (puts("UPDATED desk") < 0 || fflush(stdout)) return 1;
+        } else if (!strcmp(command, "rename") && !p->lamp) {
             p->lamp = true;
             ready = false;
             if ((err = publish(p, token))) return err;
@@ -124,7 +131,7 @@ int main(int argc, char **argv)
     if (!p.scope) return 2;
     int err = DNSServiceCreateConnection(&p.connection);
     if (!err) {
-        err = run(&p, token, &ip);
+        err = run(&p, token, &ip, local ? NULL : argv[2]);
         // Closing the shared connection also withdraws any remaining records on EOF.
         DNSServiceRefDeallocate(p.connection);
     }

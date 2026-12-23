@@ -448,7 +448,11 @@ The client observes the instance through DNSServiceBrowse, uses
 DNSServiceResolve for SRV and TXT and queries the host AAAA separately.
 The test passes these results to OpenThread's platform callbacks. The
 simulated DNS client browses and explicitly resolves the service and
-host at each name. During the rename the simulated infrastructure
+host at each name. Before the rename, the publisher replaces the existing
+desk TXT record. A separate TXT query must observe `v=3` while the browse
+and AAAA subscriptions stay active. Both fresh Thread queries must see
+the changed value at the original host and port.
+During the rename the simulated infrastructure
 interface goes down. The Mac must see the change while a Thread browse
 gets no records and starts no platform query. Recovery starts fresh
 Mac browse and AAAA requests and must resolve the replacement.
@@ -495,6 +499,14 @@ literal token and router mesh-local EID. Wait for each command to finish.
    ot dns servicehost desk-TOKEN _obrbench._udp.default.service.arpa. SERVER 53
    ```
 
+   To test a live update, type `update` once before renaming. The
+   `UPDATED desk` acknowledgment means the Mac accepted the change.
+   Confirm the new TXT value `v=3` independently on the LAN, then repeat
+   both desk queries above. Require the same name, host, AAAA and port
+   12345. OpenThread prints the ASCII digit 3 as `TXT:[v=33]`. Retain
+   both sets of answers in the transcript. Skip this step to replay the
+   original five-command procedure.
+
 2. Type `rename` in the publisher terminal. After `READY lamp`, verify
    withdrawal of the old instance and a single replacement at the same
    host, port 12346 and TXT `v=2`. Check the wire records and allow stale
@@ -518,11 +530,14 @@ literal token and router mesh-local EID. Wait for each command to finish.
    answer. Repeat with a fresh token as a positive control. Use `quit`
    to end each publisher process. EOF also closes the registration.
 
-Keep each five-command transcript separately, including commands and
+Keep each five- or seven-command transcript separately, including commands and
 complete answers through `Done` without prompts or unrelated log lines.
 Retain the originals for timing. Validate the transcript with
 
 ```sh
+# With the in-place update
+python3 tools/reverse_thread.py --update private/reverse.txt "$TOKEN" "$SERVER" "$LAN_IP"
+# Without the update
 python3 tools/reverse_thread.py private/reverse.txt "$TOKEN" "$SERVER" "$LAN_IP"
 ```
 

@@ -10,7 +10,7 @@ namespace {
 constexpr uint32_t kScope = kDNSServiceInterfaceIndexLocalOnly;
 struct MacRecords {
     char labels[2][32], host[32], fqdn[48], ip[INET6_ADDRSTRLEN];
-    bool present[2], hasAddress, resolved;
+    bool present[2], hasAddress, resolved, updating, updated;
     unsigned selected;
     uint16_t port;
     uint8_t txt[4];
@@ -24,7 +24,7 @@ void ObserveBrowse(DNSServiceRef, DNSServiceFlags flags, uint32_t index, DNSServ
     for (unsigned i = 0; i < 2; ++i) {
         if (strcmp(name, lan.labels[i])) continue;
         bool add = flags & kDNSServiceFlagsAdd;
-        VerifyOrQuit(lan.present[i] != add);
+        VerifyOrQuit(!lan.updating && lan.present[i] != add);
         lan.present[i] = add;
     }
 }
@@ -37,7 +37,7 @@ void ObserveAddress(DNSServiceRef, DNSServiceFlags flags, uint32_t index, DNSSer
     VerifyOrQuit(type == kDNSServiceType_AAAA && cls == kDNSServiceClass_IN && length == 16);
     VerifyOrQuit(inet_ntop(AF_INET6, data, lan.ip, sizeof(lan.ip)) && !strcmp(lan.ip, "fd11::42"));
     bool add = flags & kDNSServiceFlagsAdd;
-    VerifyOrQuit(lan.hasAddress != add);
+    VerifyOrQuit(!lan.updating && lan.hasAddress != add);
     lan.hasAddress = add;
     lan.ttl = ttl;
 }
@@ -50,7 +50,7 @@ void ObserveService(DNSServiceRef, DNSServiceFlags, uint32_t index, DNSServiceEr
     snprintf(expected, sizeof(expected), "%s._obrbench._udp.local.", lan.labels[lan.selected]);
     VerifyOrQuit(!error && index == kScope && !strcmp(name, expected) && !strcmp(host, lan.fqdn));
     VerifyOrQuit(ntohs(port) == 12345 + lan.selected && length == sizeof(lan.txt));
-    VerifyOrQuit(txt[0] == 3 && txt[1] == 'v' && txt[2] == '=' && txt[3] == '1' + lan.selected);
+    VerifyOrQuit(txt[0] == 3 && txt[1] == 'v' && txt[2] == '=' && txt[3] == (lan.selected ? '2' : lan.updated ? '3' : '1'));
     memcpy(lan.txt, txt, length);
     lan.port = ntohs(port);
     lan.resolved = true;
@@ -108,6 +108,19 @@ void StartMac(DNSServiceRef &browse, DNSServiceRef &address)
                                         kDNSServiceClass_IN, ObserveAddress, nullptr));
 }
 
+// A TXT-only update does not cause a PTR browse notification. Observe
+// the changed record before asking the proxy for another fresh answer.
+void ObserveUpdate(DNSServiceRef, DNSServiceFlags flags, uint32_t index, DNSServiceErrorType error,
+                   const char *name, uint16_t type, uint16_t cls, uint16_t length,
+                   const void *data, uint32_t ttl, void *expected)
+{
+    VerifyOrQuit(!error && index == kScope && !strcmp(name, static_cast<const char *>(expected)));
+    VerifyOrQuit(type == kDNSServiceType_TXT && cls == kDNSServiceClass_IN && length == 4);
+    if (!memcmp(data, "\003v=1", 4)) return;
+    VerifyOrQuit(!memcmp(data, "\003v=3", 4) && (flags & kDNSServiceFlagsAdd) && ttl);
+    lan.updated = true;
+}
+
 void MacReverse(Dns::Client &client, const char *token)
 {
     VerifyOrQuit(strlen(token) == 8 && strspn(token, "0123456789abcdef") == 8);
@@ -120,7 +133,17 @@ void MacReverse(Dns::Client &client, const char *token)
     snprintf(lan.fqdn, sizeof(lan.fqdn), "%s.local.", lan.host);
     DNSServiceRef browse, address;
     StartMac(browse, address);
-    for (unsigned i = 0; i < 2; ++i) {
+    for (unsigned phase = 0; phase < 3; ++phase) {
+        const unsigned i = phase == 2 ? 1 : 0;
+        if (phase == 1) {
+            DNSServiceRef txt;
+            char name[96];
+            snprintf(name, sizeof(name), "%s._obrbench._udp.local.", lan.labels[0]);
+            VerifyOrQuit(!DNSServiceQueryRecord(&txt, 0, kScope, name, kDNSServiceType_TXT,
+                                                kDNSServiceClass_IN, ObserveUpdate, name));
+            while (!lan.updated) Pump(browse, address, txt);
+            DNSServiceRefDeallocate(txt);
+        }
         if (i == 1) {
             // The Mac observes the rename while the simulated interface is down.
             while (lan.present[0] || !lan.present[1]) Pump(browse, address);
@@ -157,11 +180,12 @@ void MacReverse(Dns::Client &client, const char *token)
         VerifyOrQuit(sResolveServiceInfo.mCallbackCount == 1 && !sResolveServiceInfo.mError);
         VerifyOrQuit(sResolveServiceInfo.mNumHostAddresses == 1);
         CheckMacResult(sResolveServiceInfo.mInfo);
-        if (i == 0) {
+        lan.updating = phase == 0;
+        if (phase == 1) {
             SuccessOrQuit(otPlatInfraIfStateChanged(sInstance, kInfraIfIndex, false));
             AdvanceTime(10);
         }
-        puts(i ? "BENCH lamp" : "BENCH desk");
+        puts(phase == 0 ? "BENCH desk" : phase == 1 ? "BENCH updated" : "BENCH lamp");
         fflush(stdout);
     }
     Browse(client);

@@ -21,7 +21,8 @@ EMPTY = BROWSE + "Done\r\n"
 
 def positive(label, number, inline=False):
     instance = f"{label}-{TOKEN}"
-    records = [f"Port:{12344+number}, Priority:0, Weight:0, TTL:{10+number}",
+    port = 12345 if label == "desk" else 12346
+    records = [f"Port:{port}, Priority:0, Weight:0, TTL:{10+number}",
                f"Host:{HOST}", f"HostAddress:{PUBLISHER} TTL:{20+number}",
                f"TXT:[v=3{number}] TTL:{30+number}"]
     browse = [instance]
@@ -34,8 +35,10 @@ def positive(label, number, inline=False):
 
 
 DESK = positive("desk", 1)
+UPDATED = positive("desk", 3)
 LAMP = positive("lamp", 2)
 RUN = DESK + LAMP + EMPTY
+UPDATE_RUN = DESK + UPDATED + LAMP + EMPTY
 
 
 class ReverseThread(unittest.TestCase):
@@ -49,6 +52,30 @@ class ReverseThread(unittest.TestCase):
         self.assertEqual(self.check(inline), expected)
         self.assertEqual(verify(RUN.replace("\r\n", "\n"), TOKEN, str(SERVER), str(PUBLISHER)), expected)
         self.assertEqual(self.check(RUN.replace("TTL:11", "TTL:4294967295"))[0]["srv"], 4294967295)
+
+    def test_update_keeps_desk_identity(self):
+        def check(text):
+            return verify(text, TOKEN, SERVER, PUBLISHER, update=True)
+
+        expected = [dict(srv=11, aaaa=21, txt=31), dict(srv=13, aaaa=23, txt=33),
+                    dict(srv=12, aaaa=22, txt=32)]
+        inline = positive("desk", 3, True)
+        self.assertEqual(check(UPDATE_RUN), expected)
+        self.assertEqual(check(DESK + inline + LAMP + EMPTY), expected)
+        with self.assertRaises(ValueError):
+            self.check(UPDATE_RUN)
+        browse, resolution = UPDATED.split("ot dns servicehost")
+        for middle in ("", DESK, LAMP, UPDATED * 2, browse, "ot dns servicehost" + resolution,
+                       inline.replace("v=33", "v=31", 1), UPDATED.replace("v=33", "v=31"),
+                       UPDATED.replace("12345", "12346"), UPDATED.replace(HOST, "other." + HOST),
+                       UPDATED.replace(TOKEN, "01234567"), UPDATED.replace(str(PUBLISHER), "fd11::3"),
+                       UPDATED.replace(str(SERVER), "fd11::2"), UPDATED.replace("TTL:33", "TTL:0")):
+            with self.subTest(middle=middle), self.assertRaises(ValueError):
+                check(DESK + middle + LAMP + EMPTY)
+        for text in (UPDATED + DESK + LAMP + EMPTY, DESK + LAMP + UPDATED + EMPTY,
+                     DESK + UPDATED + LAMP, DESK + UPDATED + EMPTY):
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                check(text)
 
     def test_withdrawal_requires_empty_success(self):
         for final in ("", "Done\r\n", BROWSE, DESK, LAMP, EMPTY + EMPTY, EMPTY + "unexpected",
@@ -100,6 +127,9 @@ class ReverseThread(unittest.TestCase):
             cmd = [sys.executable, str(TOOLS / "reverse_thread.py"), str(path),
                    TOKEN, str(SERVER), str(PUBLISHER)]
             for data, args, passed in ((RUN, cmd, True), (DESK + LAMP, cmd, False),
+                                       (UPDATE_RUN, cmd + ["--update"], True),
+                                       (RUN, cmd + ["--update"], False),
+                                       (UPDATE_RUN, cmd, False),
                                        (RUN + "private-marker", cmd, False),
                                        (RUN.replace(HOST, "private-marker"), cmd, False),
                                        (RUN, cmd[:-1] + ["private-marker"], False),

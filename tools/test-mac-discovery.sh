@@ -12,5 +12,6 @@ cc -std=c11 -Wall -Wextra -Werror tools/matter_publisher.c -framework SystemConf
     -framework CoreFoundation -o "$build/matter-publisher"
 cc -std=c11 -Wall -Wextra -Werror tools/lan_publisher.c -framework SystemConfiguration \
     -framework CoreFoundation -o "$build/lan-publisher"
+python3 tests/mac_update.py "$build/lan-publisher"
 python3 tests/mac_reverse.py "$build"
 python3 tests/reverse_thread.py
