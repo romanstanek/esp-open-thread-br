@@ -34,6 +34,7 @@ enum {
     RING = 16,          // events waiting for the poll; power of two
     TX_PENDING = 8,     // pending callbacks and unresolved destinations combined
     RESOLVE_MS = 2000,
+    PROBE_INTERVAL_MS = 250, // OpenThread advances probing on this timer even if output stalls
     OPEN_TIMEOUT_MS = 3000,
     INSPECT_TICKS = 10, // address refresh, in polls
     HOP_LIMIT = 255,    // required on TX and RX under the opt-in lab profile
@@ -93,6 +94,7 @@ static unsigned deferred_count;
 static struct udp_pcb *pcb;
 static struct netif *pcb_lan;
 static unsigned pcb_index, pcb_session, pcb_epoch, pcb_discovery;
+static uint8_t pcb_link_local[16];
 static bool joined;
 static bool memo_valid;
 static uint16_t memo_count;
@@ -255,21 +257,28 @@ static bool interface_registered(void)
     return pcb_index && netif_get_by_index((u8_t)pcb_index) == pcb_lan;
 }
 
-// Fence an observed outage until the OT worker closes this session.
-// A missing driver event must not allow queued packets across a reconnect.
-static bool socket_usable(void)
+// A preferred address can replace another between polls without a link event.
+static bool interface_current(void)
 {
-    if (!pcb || pcb_session != atomic_load(&want) || pcb_session == atomic_load(&failed)) return false;
     if (interface_registered()) {
         ip6_addr_t g;
         group(&g, pcb_lan);
         // A bound PCB can outlive its MLD membership. Once that happens
         // teardown must not leave a later join made by another user.
         if (!mld6_lookfor_group(pcb_lan, &g)) joined = false;
-        if (joined && epochs_current(pcb_epoch, pcb_discovery) && usable(pcb_lan)) return true;
-    } else {
-        joined = false;
+        return joined && epochs_current(pcb_epoch, pcb_discovery) && usable(pcb_lan) &&
+               !memcmp(pcb_link_local, netif_ip6_addr(pcb_lan, 0)->addr, sizeof(pcb_link_local));
     }
+    joined = false;
+    return false;
+}
+
+// Fence an observed outage until the OT worker closes this session.
+// A missing driver event must not allow queued packets across a reconnect.
+static bool socket_usable(void)
+{
+    if (!pcb || pcb_session != atomic_load(&want) || pcb_session == atomic_load(&failed)) return false;
+    if (interface_current()) return true;
     atomic_store(&failed, pcb_session);
     return false;
 }
@@ -317,6 +326,8 @@ static void receive(void *arg, struct udp_pcb *from_pcb, struct pbuf *p, const i
 
 static void finish_tx(struct tx *m, bool ok)
 {
+    if (!ok && m->session == atomic_load(&want) && m->dst[0] == 0xff && lab_mdns_probe(m->data))
+        atomic_store(&failed, m->session);
     atomic_fetch_sub(&tx_pending, 1);
     atomic_fetch_add(ok ? &n_tx : &n_tx_dropped, 1);
     free(m);
@@ -351,6 +362,7 @@ static bool setup(void)
         return false;
     pcb_lan = lan;
     pcb_index = index;
+    memcpy(pcb_link_local, netif_ip6_addr(lan, 0)->addr, sizeof(pcb_link_local));
     pcb = udp_new_ip_type(IPADDR_TYPE_V6);
     // No SO_REUSEADDR: fail rather than share 5353 with another responder.
     if (!pcb || udp_bind(pcb, IP6_ADDR_ANY, LAB_MDNS_PORT) != ERR_OK) return false;
@@ -362,12 +374,13 @@ static bool setup(void)
     ip6_addr_t g;
     group(&g, lan);
     joined = mld6_joingroup_netif(lan, &g) == ERR_OK;
-    if (!joined) return false;
+    if (!joined || !interface_registered()) return false;
     // A full TCP/IP mailbox can defer lwIP's multicast loopback until a
     // later send, even across PCB replacement. Service the interface queue
     // here on the TCP/IP thread, while this PCB still has no RX callback.
     // Otherwise old announcements acquire the new session on delivery.
     netif_poll(lan);
+    if (!interface_current()) return false;
     udp_recv(pcb, receive, NULL);
     return true;
 }
@@ -410,6 +423,12 @@ static void transmit(void *arg)
 {
     struct tx *m = arg;
     if (m->session != pcb_session || m->epoch != pcb_epoch || !socket_usable()) {
+        finish_tx(m, false);
+        return;
+    }
+    // Never flush delayed probes and their announcements in a single burst.
+    if (m->dst[0] == 0xff && lab_mdns_probe(m->data) &&
+        (uint32_t)(sys_now() - m->created) >= PROBE_INTERVAL_MS) {
         finish_tx(m, false);
         return;
     }
@@ -535,7 +554,9 @@ static bool session_current(void)
 static bool backend_send(const uint8_t dst[16], uint16_t port, uint32_t ifindex, const uint8_t *data, uint16_t len)
 {
     struct tx *m = NULL;
-    if (session_current() && ifindex == bound_index && dst && data && port &&
+    bool probe = dst && dst[0] == 0xff && data && len >= LAB_MDNS_MIN_MESSAGE && lab_mdns_probe(data);
+    if ((!probe || atomic_load(&applied) == open_session) &&
+        session_current() && ifindex == bound_index && dst && data && port &&
         len >= LAB_MDNS_MIN_MESSAGE && len <= LAB_MDNS_MAX_MESSAGE &&
         atomic_load(&tx_pending) < TX_PENDING)
         m = malloc(sizeof(*m) + len);

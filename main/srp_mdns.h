@@ -23,6 +23,13 @@ enum {
     LAB_MDNS_MAX_ADDRESSES = 8,
 };
 
+// Native mDNS probes are queries with proposed records in the authority
+// section. Only call on multicast output with a complete DNS header.
+static inline bool lab_mdns_probe(const uint8_t *data)
+{
+    return !(data[2] & 0x80) && (data[8] || data[9]);
+}
+
 // Pure address filters shared by the TCP/IP and OpenThread threads.
 static inline bool lab_mdns_link_local(const uint8_t a[16]) { return a[0] == 0xfe && (a[1] & 0xc0) == 0x80; }
 

@@ -48,7 +48,7 @@ static void reset_session(void)
 // Never disable OpenThread mDNS re-entrantly from an OT TX callback or a
 // read-only status call. Close our socket immediately and fence the session
 // so a later SRP restart cannot silently resume stale advertisements.
-static void fence_srp_loss(void)
+static void fence_session(void)
 {
     close_socket();
     stop_pending = true;
@@ -169,7 +169,7 @@ void lab_srp_mdns_status(otInstance *ot)
     if (!ot) return;
     bool mine = !opening && reconcile(ot);
     if (mine && !lab_srp_owned(ot)) {
-        fence_srp_loss();
+        fence_session();
         mine = false;
     }
     printf("mdns enabled=%d owned=%d bound=%d listening=%d tx_multicast=%u tx_unicast=%u tx_dropped=%u "
@@ -197,7 +197,7 @@ otError otPlatMdnsSetListeningEnabled(otInstance *ot, bool enable, uint32_t ifin
             return ifindex == bound_ifindex ? OT_ERROR_NONE : OT_ERROR_FAILED;
         if (ot == owner_ot) {
             if (otMdnsGetAutoEnableMode(ot) || !owned) reset_session();
-            else fence_srp_loss();
+            else fence_session();
         }
         stats.open_failed++;
         return OT_ERROR_FAILED;
@@ -218,14 +218,22 @@ static bool transmit(otInstance *ot, otMessage *message, const uint8_t dst[16], 
     uint16_t len = otMessageGetLength(message);
     bool active = ot && reconcile(ot);
     if (active && !lab_srp_owned(ot)) {
-        fence_srp_loss();
+        fence_session();
         active = false;
     }
-    bool ok = active && ifindex == bound_ifindex && len >= LAB_MDNS_MIN_MESSAGE && len <= sizeof(buf) &&
-              otMessageRead(message, 0, buf, len) == len;
+    bool local = active && ifindex == bound_ifindex && len >= LAB_MDNS_MIN_MESSAGE;
+    bool copied = local && len <= sizeof(buf) && otMessageRead(message, 0, buf, len) == len;
+    // Even an oversized native probe advances OpenThread's conflict timer.
+    // Inspect its header before freeing it so a dropped probe stops publication.
+    bool probe = local && dst[0] == 0xff &&
+                 (copied || otMessageRead(message, 0, buf, LAB_MDNS_MIN_MESSAGE) == LAB_MDNS_MIN_MESSAGE) &&
+                 lab_mdns_probe(buf);
     otMessageFree(message);
-    ok = ok && backend->send(dst, port, ifindex, buf, len);
-    if (!ok) stats.tx_dropped++;
+    bool ok = copied && backend->send(dst, port, ifindex, buf, len);
+    if (!ok) {
+        stats.tx_dropped++;
+        if (probe) fence_session();
+    }
     return ok;
 }
 

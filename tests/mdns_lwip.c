@@ -138,7 +138,9 @@ static const uint8_t group[16] = {0xff, 0x02, [15] = 0xfb};
 static const uint8_t all_nodes[16] = {0xff, 0x02, [15] = 1};
 
 static unsigned udp_out;
-static bool delay_join;
+static bool delay_join, replace_ll_on_join;
+static const uint8_t replacement_ll[16] = {0xfe, 0x80, [15] = 0x42};
+static void set_address(struct netif *n, int slot, const uint8_t a[16], u8_t state);
 static struct netif *out_netif;
 static uint8_t out_hop, out_src[16], out_dst[16], out_first, out_last;
 static uint16_t out_sport, out_dport, out_len;
@@ -151,6 +153,11 @@ static err_t capture(struct netif *n, struct pbuf *p, const ip6_addr_t *dst)
         assert(b[6] != 17 && udp_pcbs && udp_pcbs->local_port == LAB_MDNS_PORT);
         delay_join = false;
         clock_ms++;
+    }
+    if (replace_ll_on_join && n == &lan && !memcmp(b + 24, group, 16)) {
+        assert(b[6] != 17 && udp_pcbs && udp_pcbs->local_port == LAB_MDNS_PORT);
+        replace_ll_on_join = false;
+        set_address(&lan, 0, replacement_ll, IP6_ADDR_PREFERRED);
     }
     if (b[6] != 17) return ERR_OK; // MLD reports and other ICMPv6
     udp_out++;
@@ -686,6 +693,56 @@ static void test_open_deadline(void)
     puts("PASS  lwIP mDNS bounds async socket open across clock wrap and rejects late callbacks");
 }
 
+static otMessage *probe(void)
+{
+    otMessage *m = dns(100);
+    m->data[5] = 1; // query with one question
+    m->data[9] = 1; // NSCOUNT: one proposed record
+    return m;
+}
+
+static void test_missed_probe(void)
+{
+    enum { OPENING, FULL, DELAYED, OVERSIZE };
+    for (int scenario = OPENING; scenario <= OVERSIZE; scenario++) {
+        unsigned sent = udp_out;
+        if (scenario != OPENING) {
+            start();
+            settle();
+            assert(enabled && socket_open() && member());
+            mailbox_full = scenario == FULL;
+        } else {
+            assert(lab_srp_mdns_start(ot) && mailbox_count == 1 && !socket_open());
+        }
+        otMessage *query = probe();
+        if (scenario == DELAYED) clock_ms = UINT32_MAX - 100;
+        if (scenario == OVERSIZE) query->len = LAB_MDNS_MAX_MESSAGE + 1;
+        otPlatMdnsSendMulticast(ot, query, idx());
+        mailbox_full = false;
+        // A delayed open can still meet the socket deadline but miss the
+        // probing interval. Do not let a later announcement escape first.
+        clock_ms += scenario == DELAYED ? 250 : 1500;
+        if (scenario != DELAYED) run_tcpip();
+        otMessage *announcement = dns(128);
+        announcement->data[2] = 0x84;
+        announcement->data[7] = 1;
+        otPlatMdnsSendMulticast(ot, announcement, idx());
+        run_tcpip();
+        assert(udp_out == sent);
+        settle();
+        assert(!enabled && !socket_open() && !member() && !live);
+        start();
+        settle();
+        otPlatMdnsSendMulticast(ot, probe(), idx());
+        settle();
+        assert(enabled && socket_open() && member() && udp_out == sent + 1);
+        lab_srp_mdns_stop(ot);
+        settle();
+        assert(!enabled && !socket_open() && !member() && !live);
+    }
+    puts("PASS  lwIP mDNS fences announcements after a missed probe and permits fresh probes after rearm");
+}
+
 static void test_discovery_loss(void)
 {
     const unsigned link = epoch, sent = udp_out, got = received;
@@ -947,6 +1004,50 @@ static void test_removed_interface(void)
     netif_remove(&replacement);
     assert(lab_mdns_lwip_bind(NULL, 0));
     puts("PASS  lwIP mDNS ignores a removed interface and a replacement at its old index");
+}
+
+static void test_link_local_replacement(void)
+{
+    unsigned link = epoch, routes = discovery, index = idx(), sent = udp_out, got = received;
+    // A preferred address can replace another between polls without a
+    // tentative sample. Either RX or TX observing it must retire the session.
+    for (int tx = 0; tx < 2; tx++) {
+        start();
+        settle();
+        assert(enabled && socket_open() && member());
+        struct lab_mdns_lwip_stats before = lab_mdns_lwip_stats();
+        inject(&lan, peer, group, LAB_MDNS_PORT, LAB_MDNS_PORT, 100);
+        assert(lab_mdns_lwip_stats().rx == before.rx + 1);
+        if (tx) otPlatMdnsSendMulticast(ot, dns(100), idx());
+        set_address(&lan, 0, replacement_ll, IP6_ADDR_PREFERRED);
+        if (tx) {
+            run_tcpip();
+            assert(udp_out == sent && lab_mdns_lwip_stats().tx_dropped == before.tx_dropped + 1);
+        } else {
+            inject(&lan, peer, group, LAB_MDNS_PORT, LAB_MDNS_PORT, 100);
+            assert(lab_mdns_lwip_stats().rx_dropped == before.rx_dropped + 1);
+        }
+        set_address(&lan, 0, lan_ll, IP6_ADDR_PREFERRED);
+        settle();
+        assert(!enabled && !socket_open() && !member() && !live);
+        assert(received == got && lab_mdns_lwip_stats().stops == before.stops + 1);
+    }
+
+    // The address switches inside the MLD join, before opening completes.
+    struct lab_mdns_lwip_stats before = lab_mdns_lwip_stats();
+    replace_ll_on_join = true;
+    start();
+    assert(!replace_ll_on_join && !socket_open() && !member());
+    assert(lab_mdns_lwip_stats().opened == before.opened);
+    settle();
+    assert(!enabled && !live && epoch == link && discovery == routes && idx() == index);
+    start();
+    settle();
+    assert(enabled && socket_open() && member() && has_added_addr(replacement_ll));
+    lab_srp_mdns_stop(ot);
+    settle();
+    set_address(&lan, 0, lan_ll, IP6_ADDR_PREFERRED);
+    puts("PASS  lwIP mDNS detects link-local replacement during RX, queued TX and multicast join");
 }
 
 static void test_silent_loss(void)
@@ -1440,12 +1541,14 @@ int main(void)
     test_loss();
     test_failures();
     test_open_deadline();
+    test_missed_probe();
     test_discovery_loss();
     test_delayed_loopback();
     test_follow_health();
     test_membership_loss();
     test_removed_interface();
     test_silent_loss();
+    test_link_local_replacement();
     test_address_changes();
     test_address_recovery();
     test_late_neighbor();

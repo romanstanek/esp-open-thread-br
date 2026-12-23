@@ -35,4 +35,6 @@ grep -Fxq 'PASS  lwIP mDNS isolates queued replies across same-link session repl
 grep -Fxq 'PASS  lwIP mDNS fences queued traffic on route changes with Ethernet still up' "$build/mdns-lwip.log"
 grep -Fxq 'PASS  lwIP mDNS suppresses stale unicast after late neighbor resolution' "$build/mdns-lwip.log"
 grep -Fxq 'PASS  lwIP mDNS bounds unresolved replies and expires them across clock wrap' "$build/mdns-lwip.log"
+grep -Fxq 'PASS  lwIP mDNS fences announcements after a missed probe and permits fresh probes after rearm' "$build/mdns-lwip.log"
+grep -Fxq 'PASS  lwIP mDNS detects link-local replacement during RX, queued TX and multicast join' "$build/mdns-lwip.log"
 echo "PASS  lwIP mDNS backend host checks"
