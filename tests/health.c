@@ -442,7 +442,7 @@ static void test_nominal_and_non_secret_output(void)
     assert(strstr(out, TEST_STACK_LINE) != NULL);
     assert(strstr(out, "ot_buffers total=65 free=60 used=5 max_used=19 ip6_mb=1/2 6lo_tx_mb=2/3 6lo_rx_mb=0/0 mpl_mb=1/1 mle_mb=0/0 coap_mb=1/1 coap_sec_mb=0/0 app_coap_mb=0/0\n") != NULL);
     assert(strstr(out, "ot_children role=leader active=2 restoring=1 total=3 max=10 free=7 sleepy=2 queued_msgs=5\n") != NULL);
-    assert(strstr(out, "ot_counters ip_tx_ok=120 ip_tx_err=2 ip_rx_ok=118 ip_rx_err=1 mle_attach=3 mle_part_chg=2 mle_parent_chg=1 mle_detached=1 mle_child=0 mle_router=1 mle_leader=2\n") != NULL);
+    assert(strstr(out, "ot_counters ip_tx_ok=120 ip_tx_err=2 ip_rx_ok=118 ip_rx_err=1 mle_attach=3 mle_part_chg=2 mle_parent_chg=1 mle_detached=1 mle_child=0 mle_router=1 mle_leader=2 sample_s=3661\n") != NULL);
 
     // Ensure no child addresses or RLOCs leak into diagnostics.
     assert(strstr(out, "deadbeef") == NULL);
@@ -521,7 +521,7 @@ static void test_board_watchlist(void)
     m.ot_lock_fail = true;
     assert(capture_lab_health(out, sizeof(out)) == 1);
     assert(strstr(out, TEST_STACK_LINE) != NULL);
-    assert(strstr(out, "ot_status state=unavailable reason=lock_timeout\n") != NULL);
+    assert(strstr(out, "ot_status state=unavailable reason=lock_timeout sample_s=3661\n") != NULL);
 #else
     assert(strstr(out, "emac_rx") == NULL);
     assert(strstr(out, "usb_events") == NULL);
@@ -546,7 +546,7 @@ static void test_ot_unavailable_paths(void)
     assert(strstr(out, "reset=task_wdt reset_code=6") != NULL);
     assert(strstr(out, "heap_internal free=184320") != NULL);
     assert(strstr(out, "stack_min_bytes caller=console_repl:1944") != NULL);
-    assert(strstr(out, "ot_status state=unavailable reason=lock_timeout\n") != NULL);
+    assert(strstr(out, "ot_status state=unavailable reason=lock_timeout sample_s=3661\n") != NULL);
 
     // NULL OT instance: lock acquired AND released, zero OT API calls, returns 1.
     reset_mocks();
@@ -557,7 +557,7 @@ static void test_ot_unavailable_paths(void)
     assert(m.ot_lock_releases == 1);
     assert(m.ot_api_calls == 0);
     assert_key_value_grammar(out);
-    assert(strstr(out, "ot_status state=unavailable reason=no_instance\n") != NULL);
+    assert(strstr(out, "ot_status state=unavailable reason=no_instance sample_s=3661\n") != NULL);
 }
 
 static void test_buffer_and_child_boundaries(void)
@@ -581,7 +581,7 @@ static void test_buffer_and_child_boundaries(void)
     assert_key_value_grammar(out);
     assert(strstr(out, "ot_buffers total=unknown free=unknown used=unknown max_used=42") != NULL);
     assert(strstr(out, "ot_children role=leader active=2 restoring=0 total=2 max=2 free=0 sleepy=1 queued_msgs=0\n") != NULL);
-    assert(strstr(out, "ot_counters ip_counters=unavailable mle_counters=unavailable\n") != NULL);
+    assert(strstr(out, "ot_counters ip_counters=unavailable mle_counters=unavailable sample_s=3661\n") != NULL);
 
     // Defensive clamp if free > total (no unsigned underflow).
     reset_mocks();

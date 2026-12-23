@@ -15,7 +15,7 @@ static const esp_app_desc_t desc = {.version = "fixture", .app_elf_sha256 = {[0 
 static const esp_app_desc_t *running_desc = &desc;
 static esp_ota_img_states_t image = ESP_OTA_IMG_PENDING_VERIFY;
 static bool available = true, unreadable, fail_create, null_create, fail_start, fail_confirm, lost;
-static bool jump_on_start;
+static bool jump_on_start, fire_on_stop;
 static jmp_buf reboot_env;
 static bool rollback_ok, lose_during_reject;
 static int confirms, rejects, restarts, creates, starts, stops, state_reads;
@@ -94,6 +94,12 @@ esp_err_t esp_timer_stop(esp_timer_handle_t t)
     stops++;
     assert(t == &clock_task);
     t->active = false;
+    if (fire_on_stop) {
+        now = start_us + 120000000;
+        t->fire(NULL); // Already dispatched when the stop request arrived.
+        assert(atomic_load(&state) == BUSY && !restarts);
+        return ESP_FAIL;
+    }
     return ESP_OK;
 }
 bool esp_timer_is_active(esp_timer_handle_t t) { return t->active; }
@@ -239,6 +245,18 @@ static void sub_alone_confirm_fail(void)
     trial_finish(true);
     trial_finish(false);
     assert(confirms == 1 && !rejects && !restarts);
+}
+
+static void sub_stop_crosses_deadline(void)
+{
+    trial_begin();
+    now = start_us + 119999999;
+    fire_on_stop = true;
+    trial_finish(true);
+    assert(atomic_load(&state) == EXPIRED);
+    clock_task.fire(NULL);
+    trial_finish(false);
+    assert(!confirms && !rejects && restarts == 1 && stops == 1 && !clock_task.active);
 }
 
 static void sub_late_exact_boundary(void)
@@ -411,6 +429,7 @@ int main(int argc, char **argv)
     if (CASE("ok")) run_subboot(sub_ok_near_int64_max);
     if (CASE("alone-ok")) run_subboot(sub_alone_confirm_fail);
     if (CASE("late")) {
+        run_subboot(sub_stop_crosses_deadline);
         run_subboot(sub_late_exact_boundary);
         run_subboot(sub_late_backward_clock);
         run_subboot(sub_late_lost_fallback);

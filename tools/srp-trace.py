@@ -298,6 +298,38 @@ def _first(test, predicate):
     return found[0] if found else None
 
 
+def initial_jitter(events, register, wait_ms):
+    """Only compare a single client draw immediately preceding the pinned wait."""
+    # PendingNameConflicts logs only the wait. In the other scenarios
+    # the explicit registration marker bounds the start of the search.
+    start = events.index(register)
+    if ADVANCE.match(register["text"]):
+        end = start
+        while start and events[start - 1]["time_ms"] == register["time_ms"]:
+            if ADVANCE.match(events[start - 1]["text"]):
+                break
+            start -= 1
+    else:
+        end = start + 1
+        while end < len(events) and not ADVANCE.match(events[end]["text"]):
+            if events[end]["time_ms"] != register["time_ms"]:
+                return None
+            end += 1
+    if end == len(events) or events[end]["time_ms"] != register["time_ms"]:
+        return None
+    wait = ADVANCE.match(events[end]["text"])
+    if int(wait[1]) * 1000 + int(wait[2]) != wait_ms:
+        return None
+    draws = [e["text"] for e in events[start:end] if "Use random tx jitter" in e["text"]]
+    if len(draws) != 1:
+        return None
+    match = re.fullmatch(r"\[I\] SrpClient-+: Use random tx jitter (\d+) from \[(\d+), (\d+)\]", draws[0])
+    if not match:
+        return None
+    delay, low, high = map(int, match.groups())
+    return delay if low <= delay <= high else None
+
+
 def analyze_test(test, waits, client, assertions=()):
     spec = waits.get(test["name"])
     if spec is None:
@@ -342,6 +374,10 @@ def analyze_test(test, waits, client, assertions=()):
     if register is not None:
         check_ms = register["time_ms"] + spec["first_wait_ms"]
         result["first_check_ms"] = check_ms
+        draw = initial_jitter(test["events"], register, spec["first_wait_ms"])
+        if draw is not None:
+            result["first_jitter_ms"] = draw
+            result["first_jitter_margin_ms"] = spec["first_wait_ms"] - draw
         if first_key is not None:
             delay = first_key["time_ms"] - register["time_ms"]
             result["first_delay_ms"] = delay
@@ -423,6 +459,13 @@ def analyze_trace(text, source=None):
                 "last_ms": scenario.get("last_ms"),
                 "check_ms": scenario.get("first_check_ms"),
             })
+        if scenario.get("first_jitter_margin_ms", 0) < 0:
+            findings.append({
+                "test": scenario["name"],
+                "kind": "initial_jitter_exceeds_wait",
+                "overrun_ms": -scenario["first_jitter_margin_ms"],
+                "check_ms": scenario["first_check_ms"],
+            })
         remaining = scenario.get("remaining_after_timeout_ms")
         if remaining is not None and remaining < source["client"]["max_tx_jitter_default_ms"]:
             findings.append({
@@ -494,6 +537,7 @@ def format_report(report, path=None):
         lines.append(scenario["name"])
         for key in (
             "register_ms", "first_wait_ms", "first_check_ms", "first_key_ms",
+            "first_jitter_ms", "first_jitter_margin_ms",
             "first_delay_ms", "first_delay_lower_bound_ms", "first_margin_ms",
             "first_within_wait", "timeouts_ms", "timeout_after_first_ms",
             "timeout_matches_min_retry", "retry_check_ms",

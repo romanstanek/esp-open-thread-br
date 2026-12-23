@@ -18,7 +18,7 @@ static size_t expire_thread(struct thread_listeners *a, struct mcast_tracker *tr
     uint32_t before = tracker->stats.thread_expiries;
     mcast_prune(tracker, now_ms);
     uint32_t after = tracker->stats.thread_expiries;
-    a->stats.expired += after - a->seen_thread_expiries;
+    if (a->active) a->stats.expired += after - a->seen_thread_expiries;
     a->seen_thread_expiries = after;
     return after - before;
 }
@@ -97,7 +97,8 @@ enum thread_listeners_status thread_listeners_init(struct thread_listeners *a,
 static size_t clear_thread(struct thread_listeners *a, struct mcast_tracker *tracker,
                            uint64_t now_ms)
 {
-    expire_thread(a, tracker, now_ms);
+    // Only charge expiries to the adapter that owned the old view.
+    if (a->active) expire_thread(a, tracker, now_ms);
     size_t cleared = mcast_clear_link(tracker, MCAST_LINK_THREAD, now_ms);
     a->stats.reset_cleared += (uint32_t)cleared;
     return cleared;
@@ -107,9 +108,10 @@ size_t thread_listeners_set_active(struct thread_listeners *a, struct mcast_trac
                                    bool active, uint64_t now_ms)
 {
     if (!usable(a, tracker) || a->active == active) return 0;
-    if (active) a->seen_thread_expiries = tracker->stats.thread_expiries;
+    size_t cleared = clear_thread(a, tracker, now_ms);
+    a->seen_thread_expiries = tracker->stats.thread_expiries;
     a->active = active;
-    return clear_thread(a, tracker, now_ms);
+    return cleared;
 }
 
 bool thread_listeners_is_active(const struct thread_listeners *a)

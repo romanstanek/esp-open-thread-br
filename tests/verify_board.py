@@ -20,7 +20,7 @@ BASE_REQUIRED_FLAGS = {
     "ESP_CONSOLE_USB_SERIAL_JTAG": "1", "OPENTHREAD_FTD": "1", "OPENTHREAD_PLATFORM_NETIF": "1",
     "OPENTHREAD_RADIO_SPINEL_UART": "1", "OPENTHREAD_CLI": "1", "LWIP_IPV6_NUM_ADDRESSES": "12",
     "LWIP_IPV6_FORWARD": "1", "LWIP_HOOK_IP6_ROUTE_CUSTOM": "1", "LWIP_HOOK_IP6_INPUT_CUSTOM": "1",
-    "ETHERNET_SPI_DEV0_W5500": "1", "LWIP_FORCE_ROUTER_FORWARDING": "1",
+    "LWIP_FORCE_ROUTER_FORWARDING": "1",
 }
 REQUIRED_FUNCS = (
     "lab_restart_queries", "otBorderRouterRemoveOnMeshPrefix", "otBorderRouterRemoveRoute",
@@ -40,6 +40,7 @@ CXX_SYMBOLS = (
     "ot::BorderRouter::RoutingManager::SendRouterAdvertisement(ot::BorderRouter::RoutingManager::RouterAdvTxMode)",
 )
 GPIO_COUNT = {'"esp32c3"': "22", '"esp32s3"': "49"}
+UART_HP_NUM = {'"esp32c3"': "2", '"esp32s3"': "3"}
 
 
 def parse_profile(text):
@@ -51,7 +52,8 @@ def parse_profile(text):
         if name in ("ESPTOOLPY_FLASHSIZE_8MB", "ESPTOOLPY_FLASHSIZE_16MB") and value == "y":
             flags["ESPTOOLPY_FLASHSIZE"] = '"' + name.split("_")[-1] + '"'
         else:
-            flags[name] = value
+            if value != "n":
+                flags[name] = "1" if value == "y" else value
     return flags
 
 
@@ -104,7 +106,7 @@ class VerifyBoardTests(unittest.TestCase):
     def build_fixture(
         self, tmp, *, board="s3", profile_text=None, ota=False, lab_ota=None,
         cache_overrides=None, drop_cache=(), flag_overrides=None, drop_flags=(),
-        boot_flag_overrides=None, map_text="", ninja_text="", compile_commands="[]",
+        boot_flag_overrides=None, map_text="", ninja_text="", compile_commands=None,
         drop_symbols=(), extra_symbols=(), ota_data=None, table_blob=None, app_bytes=None,
     ):
         base = Path(tmp).resolve()
@@ -134,14 +136,23 @@ class VerifyBoardTests(unittest.TestCase):
         chip = 5 if target == '"esp32c3"' else 9
         part.update(IDF_TARGET=target, IDF_FIRMWARE_CHIP_ID=hex(chip), ESPTOOLPY_FLASHSIZE=f'"{flash_size}"')
         flags = {**BASE_REQUIRED_FLAGS, "IDF_TARGET": target, **profile_flags,
-                 "SOC_GPIO_PIN_COUNT": GPIO_COUNT.get(target, "49"), **part}
+                 "SOC_GPIO_PIN_COUNT": GPIO_COUNT.get(target, "49"),
+                 "SOC_UART_HP_NUM": UART_HP_NUM.get(target, "3"), **part}
         if ota:
             flags.update(ESP_INT_WDT="1", ESP_INT_WDT_TIMEOUT_MS="300", ESP_TASK_WDT_TIMEOUT_S="5",
                          ESP_SYSTEM_PANIC_REBOOT_DELAY_SECONDS="0", ESP_TASK_WDT_EN="1", ESP_TASK_WDT_INIT="1", ESP_TASK_WDT_PANIC="1",
                          ESP_TASK_WDT_CHECK_IDLE_TASK_CPU0="1", ESP_SYSTEM_PANIC_PRINT_REBOOT="1")
             if target == '"esp32s3"':
+                flags["FREERTOS_NUMBER_OF_CORES"] = "2"
                 flags["ESP_INT_WDT_CHECK_CPU1"] = "1"
                 flags["ESP_TASK_WDT_CHECK_IDLE_TASK_CPU1"] = "1"
+            else:
+                flags.update(FREERTOS_NUMBER_OF_CORES="1", FREERTOS_UNICORE="1")
+        driver = "ch390" if board == "mp10" else "w5500"
+        flags["ETHERNET_SPI_USE_" + driver.upper()] = "1"
+        flags["ETHERNET_SPI_DEV1_NONE"] = "1"
+        if board != "mp10":
+            flags["OPENTHREAD_RX_ON_WHEN_IDLE"] = "1"
         if flag_overrides:
             flags.update(flag_overrides)
         for key in drop_flags:
@@ -167,9 +178,14 @@ class VerifyBoardTests(unittest.TestCase):
         (build / "bootloader/config/sdkconfig.h").write_text(format_header(boot_flags))
         (build / "open_br_ping.map").write_text(map_text)
         (build / "build.ninja").write_text(ninja_text)
+        adapter = build / ("mp10_radio_spinel.cpp" if board == "mp10" else "esp_openthread_radio_spinel.cpp")
+        adapter.touch()
+        if compile_commands is None:
+            compile_commands = json.dumps([{"file": str(adapter)}])
         (build / "compile_commands.json").write_text(compile_commands)
 
         symbols = [*REQUIRED_FUNCS, *CXX_SYMBOLS, *(OTA_HOOKS if ota else ())]
+        symbols.extend(["esp_eth_mac_new_" + driver, "esp_eth_phy_new_" + driver])
         symbols = [s for s in symbols if s not in set(drop_symbols)] + list(extra_symbols)
         elf_bytes = "".join(f"{0x42000000 + i * 4:08x} T {sym}\n" for i, sym in enumerate(symbols)).encode()
         (build / "open_br_ping.elf").write_bytes(elf_bytes)
@@ -214,14 +230,15 @@ class VerifyBoardTests(unittest.TestCase):
                 self._run(build, root)
 
     def test_real_board_profiles_pass_factory_and_ota(self):
-        for board, target in (("c3", '"esp32c3"'), ("s3", '"esp32s3"'), ("waveshare", '"esp32s3"')):
+        for board, target in (("c3", '"esp32c3"'), ("s3", '"esp32s3"'), ("waveshare", '"esp32s3"'), ("mp10", '"esp32s3"')):
             for ota in (False, True):
                 with self.subTest(board=board, ota=ota), tempfile.TemporaryDirectory() as tmp:
                     build, _ = self.build_fixture(tmp, board=board, ota=ota)
                     out = self._run(build)
                     elf_sha = hashlib.sha256((build / "open_br_ping.elf").read_bytes()).hexdigest()
                     self.assertIn(f"board={board} app_elf_sha256={elf_sha}", out)
-                    self.assertIn(f"PASS  {target} + UART Spinel + W5500", out)
+                    driver = "CH390" if board == "mp10" else "W5500"
+                    self.assertIn(f"PASS  {target} + UART Spinel + {driver}", out)
                     self.assertIn(f"PASS  {'ota' if ota else 'factory'} layout", out)
                     bins = ["bootloader/bootloader.bin", "partition_table/partition-table.bin", "open_br_ping.bin"]
                     if ota:
@@ -281,6 +298,26 @@ class VerifyBoardTests(unittest.TestCase):
                                  flag_overrides={"IDF_TARGET": '"esp32c3"', "SOC_GPIO_PIN_COUNT": "22"})
         self.assert_fail('Unexpected ESPTOOLPY_FLASHSIZE = "16MB"',
                          flag_overrides={"ESPTOOLPY_FLASHSIZE": '"16MB"'})
+
+    def test_uart_port_must_exist_on_target(self):
+        self.assert_pass(profile_text=replace_line(self.s3_profile, "LAB_RCP_UART", "CONFIG_LAB_RCP_UART=2"))
+        self.assert_pass(board="c3", profile_text=replace_line(self.c3_profile, "LAB_RCP_UART", "CONFIG_LAB_RCP_UART=0"))
+        for board, base, uart in (("s3", self.s3_profile, "3"), ("c3", self.c3_profile, "2"),
+                                  ("s3", self.s3_profile, "-1"), ("s3", self.s3_profile, "01"),
+                                  ("s3", self.s3_profile, "uart1")):
+            with self.subTest(board=board, uart=uart):
+                text = replace_line(base, "LAB_RCP_UART", f"CONFIG_LAB_RCP_UART={uart}")
+                self.assert_fail(f"Invalid UART {uart}", board=board, profile_text=text)
+        self.assert_fail("SOC_UART_HP_NUM", drop_flags=("SOC_UART_HP_NUM",))
+
+    def test_uart_rate_matches_kconfig_range(self):
+        for baud in ("9600", "5000000", "9599", "5000001", "0460800", "460.8k"):
+            with self.subTest(baud=baud):
+                text = replace_line(self.s3_profile, "LAB_RCP_BAUD", f"CONFIG_LAB_RCP_BAUD={baud}")
+                if baud in ("9600", "5000000"):
+                    self.assert_pass(profile_text=text)
+                else:
+                    self.assert_fail("Invalid RCP baud rate", profile_text=text)
 
     def test_usb_serial_jtag_pin_conflicts(self):
         for board, base, key, pin in (("c3", self.c3_profile, "ETHERNET_SPI_SCLK_GPIO", 18),
@@ -353,7 +390,67 @@ class VerifyBoardTests(unittest.TestCase):
             with self.subTest(case=label):
                 self.assert_fail(f"Unknown or repeated setting {setting}", profile_text=text)
 
+    def test_mp10_receive_guard_is_mandatory_and_unique(self):
+        profile = (ROOT / "boards/mp10.defaults").read_text()
+        line = "CONFIG_OPENTHREAD_RX_ON_WHEN_IDLE=n"
+        self.assert_fail("Missing settings", board="mp10", profile_text=profile.replace(line, ""))
+        self.assert_fail("Unknown or repeated", board="mp10", profile_text=profile + line + "\n")
+
+    def test_mp10_adapter_source_identity(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            build, _ = self.build_fixture(tmp, board="mp10")
+            adapter = {"directory": str(build), "file": "mp10_radio_spinel.cpp"}
+            def check(directory, database):
+                verify_mod.verify_uart_adapter(directory, database, "mp10")
+
+            check(build, json.dumps([adapter]))
+            alias = build.parent / "alias"
+            alias.symlink_to(build, target_is_directory=True)
+            check(alias, json.dumps([dict(adapter, directory=str(alias))]))
+            check(build, json.dumps([dict(adapter, file="config/../mp10_radio_spinel.cpp")]))
+            src = build / adapter["file"]
+            src.unlink()
+            with self.assertRaises(SystemExit):
+                check(build, json.dumps([adapter]))
+            src.symlink_to(build / "sdkconfig")
+            with self.assertRaises(SystemExit):
+                check(build, json.dumps([adapter]))
+            src.unlink()
+            src.touch()
+            for rows in ([], [adapter, adapter], [adapter, {"file": "esp_openthread_radio_spinel.cpp"}],
+                         [{"file": "other.cpp", "command": "cc -DNAME=mp10_radio_spinel.cpp"}],
+                         [dict(adapter, directory=str(build.parent))], [dict(adapter, directory=".")],
+                         [None], [{"file": 1}], {}):
+                with self.subTest(rows=rows), self.assertRaises(SystemExit):
+                    check(build, json.dumps(rows))
+            with self.assertRaises(SystemExit):
+                check(build, "mp10_radio_spinel.cpp")
+
+    def test_uart_board_isolation(self):
+        for board in ("mp10", "s3", "waveshare", "c3"):
+            own, other = ("ch390", "w5500") if board == "mp10" else ("w5500", "ch390")
+            with self.subTest(board=board):
+                for prefix in ("ETHERNET_SPI_DEV0_", "ETHERNET_SPI_DEV1_", "ETHERNET_SPI_USE_"):
+                    self.assert_fail("Conflicting Ethernet driver", board=board,
+                                     flag_overrides={prefix + other.upper(): "1"})
+                for prefix in ("esp_eth_mac_new_", "esp_eth_phy_new_"):
+                    self.assert_fail("Missing functions", board=board, drop_symbols=(prefix + own,))
+                    self.assert_fail("Conflicting Ethernet driver", board=board, extra_symbols=(prefix + other,))
+                self.assert_fail("Spinel adapter", board=board, compile_commands="[]")
+                wrong = "esp_openthread_radio_spinel.cpp" if board == "mp10" else "mp10_radio_spinel.cpp"
+                self.assert_fail("Spinel adapter", board=board, compile_commands=json.dumps([{"file": "/" + wrong}]))
+                for name in ("ETHERNET_SPI_DEV1_NONE", "ETHERNET_SPI_USE_" + own.upper(),
+                             "ETHERNET_SPI_DEV0_" + own.upper()):
+                    self.assert_fail("Unexpected " + name, board=board, drop_flags=(name,))
+                if board != "mp10":
+                    self.assert_fail("Unexpected OPENTHREAD_RX", board=board, drop_flags=("OPENTHREAD_RX_ON_WHEN_IDLE",))
+
     def test_required_and_forbidden_sdkconfig_flags(self):
+        self.assert_fail("Conflicting Ethernet driver", board="mp10", flag_overrides={"ETHERNET_SPI_DEV0_W5500": "1"})
+        self.assert_fail("Unexpected ETHERNET_SPI_DEV0_CH390", board="mp10", drop_flags=("ETHERNET_SPI_DEV0_CH390",))
+        self.assert_fail("Missing functions", board="mp10", drop_symbols=("esp_eth_mac_new_ch390",))
+        for name in ("OPENTHREAD_RX_ON_WHEN_IDLE", "OPENTHREAD_CSL_ENABLE"):
+            self.assert_fail("Unsupported MP10 receive", board="mp10", flag_overrides={name: "1"})
         for key in BASE_REQUIRED_FLAGS:
             with self.subTest(dropped=key):
                 self.assert_fail(f"Unexpected {key} = None", drop_flags=(key,))
@@ -422,9 +519,23 @@ class VerifyBoardTests(unittest.TestCase):
         self.assert_fail("Unexpected eFuse anti-rollback in bootloader",
                          boot_flag_overrides={"BOOTLOADER_APP_ANTI_ROLLBACK": "1"})
 
+    def test_uart_excludes_usb_transport(self):
+        for board in ("s3", "c3", "waveshare", "mp10"):
+            with self.subTest(board=board):
+                self.assert_fail("Unexpected USB RCP", board=board, extra_symbols=("usb_rcp_get_stats",))
+
     def test_ota_watchdog_regressions(self):
         self.assert_pass(board="c3", ota=True)
-        for key in ("ESP_INT_WDT", "ESP_INT_WDT_CHECK_CPU1", "ESP_TASK_WDT_TIMEOUT_S",
+        cpu1 = ("ESP_INT_WDT_CHECK_CPU1", "ESP_TASK_WDT_CHECK_IDLE_TASK_CPU1")
+        self.assert_pass(ota=True, flag_overrides={"FREERTOS_NUMBER_OF_CORES": "1", "FREERTOS_UNICORE": "1"},
+                         drop_flags=cpu1)
+        for overrides in ({"FREERTOS_UNICORE": "0"}, {"FREERTOS_UNICORE": "1"},
+                          {"FREERTOS_NUMBER_OF_CORES": "1"}, {"FREERTOS_NUMBER_OF_CORES": "3"}):
+            self.assert_fail("consistent FreeRTOS", ota=True, flag_overrides=overrides, drop_flags=cpu1)
+        self.assert_fail("consistent FreeRTOS", board="c3", ota=True, drop_flags=("FREERTOS_NUMBER_OF_CORES",))
+        self.assert_fail("consistent FreeRTOS", board="c3", ota=True, drop_flags=("FREERTOS_UNICORE",),
+                         flag_overrides={"FREERTOS_NUMBER_OF_CORES": "2"})
+        for key in ("ESP_INT_WDT", *cpu1, "ESP_TASK_WDT_TIMEOUT_S",
                     "ESP_INT_WDT_TIMEOUT_MS", "ESP_SYSTEM_PANIC_REBOOT_DELAY_SECONDS"):
             self.assert_fail(f"OTA recovery requires {key}", ota=True, drop_flags=(key,))
         for key, value in (("ESP_TASK_WDT_TIMEOUT_S", "120"), ("ESP_INT_WDT_TIMEOUT_MS", "0"),
@@ -434,6 +545,16 @@ class VerifyBoardTests(unittest.TestCase):
             for key, value in (("BOOTLOADER_WDT_TIME_MS", "0"), ("BOOTLOADER_WDT_ENABLE", "0"),
                                ("BOOTLOADER_WDT_DISABLE_IN_USER_CODE", "1")):
                 self.assert_fail(f"Unexpected {component} boot watchdog", ota=True, **{option: {key: value}})
+
+    def test_fast_nud_requires_matching_image(self):
+        self.assert_fail("Invalid LAB_FAST_NUD", cache_overrides={"LAB_FAST_NUD": "maybe"})
+        self.assert_fail("marker mismatch", cache_overrides={"LAB_FAST_NUD": "ON"})
+        with tempfile.TemporaryDirectory() as tmp:
+            build, root = self.build_fixture(tmp, cache_overrides={"LAB_FAST_NUD": "ON"})
+            app = build / "open_br_ping.bin"
+            body = app.read_bytes()[:-32] + b"Experimental RA reachable_time_ms=5000 when unspecified"
+            app.write_bytes(body + hashlib.sha256(body).digest())
+            self.assertIn("isolated LAN", self._run(build, root))
 
     def test_malformed_profiles_and_settings(self):
         self.assert_fail("Missing or unknown LAB_BOARD", cache_overrides={"LAB_BOARD": "ghost-board"})

@@ -51,8 +51,10 @@
 #define TAG "open_br"
 
 #if CONFIG_OPENTHREAD_RADIO_SPINEL_CUSTOM
-#include "usb_rcp_transport.h"
+#include "usb_status.h"
+#define USB_HELP " | usb"
 #else
+#define USB_HELP ""
 _Static_assert(CONFIG_ETHERNET_SPI_HOST >= 1 &&
                CONFIG_ETHERNET_SPI_HOST < CONFIG_SOC_SPI_PERIPH_NUM,
                "Select a general-purpose SPI host supported by this chip");
@@ -163,6 +165,12 @@ static int lab_command(int argc, char **argv)
         esp_openthread_lock_release();
         if (!ok) puts("Use lab srp on/off/status. Start requires an active manual publication and an available server.");
         return ok ? 0 : 1;
+    }
+#endif
+#if CONFIG_OPENTHREAD_RADIO_SPINEL_CUSTOM
+    if (argc == 2 && !strcmp(argv[1], "usb")) {
+        lab_usb_status();
+        return 0;
     }
 #endif
     if (argc == 2 && !strcmp(argv[1], "health")) return lab_health();
@@ -282,7 +290,7 @@ static int lab_command(int argc, char **argv)
                CONFIG_LAB_RCP_TX, CONFIG_LAB_RCP_BAUD, otThreadDeviceRoleToString(role), channel, radio);
 #endif
     } else if (argc != 2 || strcmp(argv[1], "stats") != 0) {
-        puts("Usage: lab publish | reverse on/off | reverse HOST PEER | service udp|tcp PORT/off | auto | stop | stats | status | health | boot" SRP_HELP OTA_HELP ". Reboot to switch modes.");
+        puts("Usage: lab publish | reverse on/off | reverse HOST PEER | service udp|tcp PORT/off | auto | stop | stats | status | health | boot" SRP_HELP OTA_HELP USB_HELP ". Reboot to switch modes.");
         return 1;
     }
     if (mode == AUTO) infra_status();
@@ -378,7 +386,7 @@ void app_main(void)
     ESP_ERROR_CHECK(err == OT_ERROR_NONE ? ESP_OK : ESP_FAIL);
     restore_bind(drivers[0], ethernet);
 
-    const esp_console_cmd_t cmd = { .command = "lab", .help = "publish | reverse on/off | reverse HOST PEER | service udp|tcp PORT/off | auto | stop | stats | status | health | boot" SRP_HELP OTA_HELP, .func = lab_command };
+    const esp_console_cmd_t cmd = { .command = "lab", .help = "publish | reverse on/off | reverse HOST PEER | service udp|tcp PORT/off | auto | stop | stats | status | health | boot" SRP_HELP OTA_HELP USB_HELP, .func = lab_command };
     ESP_ERROR_CHECK(esp_console_cmd_register(&cmd));
     enum boot_result boot = boot_join();
     bool restore_created = false;

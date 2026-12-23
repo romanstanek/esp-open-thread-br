@@ -24,7 +24,7 @@ static uint16_t expectedPort;
 static unsigned officeKeys, studioKeys, hostKeys;
 static unsigned officeKeyUnregs, studioKeyUnregs, hostKeyUnregs;
 static bool officeLive, studioLive;
-static bool expireKeys;
+static bool expireKeys, deferService;
 
 static bool IsHostName(const char *name)
 {
@@ -133,7 +133,10 @@ void otPlatDnssdRegisterService(otInstance *instance, const otPlatDnssdService *
         studioLive = true;
     }
     registrations++;
+    const auto saved = sDnssdCallbackError;
+    if (deferService) sDnssdCallbackError = kErrorPending;
     RecordRegistration(instance, service, id, callback);
+    sDnssdCallbackError = saved;
 }
 
 void otPlatDnssdUnregisterService(otInstance *instance, const otPlatDnssdService *service,
@@ -335,18 +338,35 @@ int main(int argc, char **argv)
     SetPlatform(OT_PLAT_DNSSD_STOPPED);
     Check(2, 1);
     CheckLive(false, false);
+    // Hold only the service acknowledgments across a second outage.
+    // A late conflict from the old request must not poison the new one.
+    deferService = true;
     SetPlatform(OT_PLAT_DNSSD_READY);
     Check(3, 1);
     CheckLive(false, true);
-    VerifyOrQuit(hostRegs == 2 && hostUnregs == 0);
-    CheckKeys(2, 2, 2, 0, 0, 0);
+    const auto old = sDnssdRegServiceRequests[2];
+    SetPlatform(OT_PLAT_DNSSD_STOPPED);
+    CheckLive(false, false);
+    SetPlatform(OT_PLAT_DNSSD_READY);
+    deferService = false;
+    Check(4, 1);
+    const auto fresh = sDnssdRegServiceRequests[3];
+    VerifyOrQuit(old.mCallback && fresh.mCallback && old.mId != fresh.mId);
+    old.mCallback(sInstance, old.mId, kErrorDuplicated);
+    AdvanceTime(5);
+    Check(4, 1);
+    CheckLive(false, true);
+    fresh.mCallback(sInstance, fresh.mId, kErrorNone);
+    AdvanceTime(5);
+    VerifyOrQuit(hostRegs == 3 && hostUnregs == 0);
+    CheckKeys(3, 3, 3, 0, 0, 0);
     sProcessedClientCallback = false;
     AdvanceTime(181000);
     VerifyOrQuit(sProcessedClientCallback && sLastClientCallbackError == kErrorNone);
     VerifyOrQuit(service.GetState() == Srp::Client::kRegistered);
-    Check(3, 1);
+    Check(4, 1);
     CheckLive(false, true);
-    CheckKeys(2, 2, 2, 0, 0, 0);
+    CheckKeys(3, 3, 3, 0, 0, 0);
     host = FindHost();
     studio = FindService(host, "studio");
     VerifyOrQuit(!otSrpServerHostIsDeleted(host));
@@ -363,19 +383,19 @@ int main(int argc, char **argv)
     CheckLeaseBounds(host, true);
     hostUnregsBeforeExpiry = hostUnregs;
     AdvanceTime(lease.mRemainingLease - 1);
-    Check(3, 1);
+    Check(4, 1);
     CheckLive(false, true);
     host = FindHost();
     studio = FindService(host, "studio");
     VerifyOrQuit(!otSrpServerHostIsDeleted(host));
     VerifyOrQuit(studio && !otSrpServerServiceIsDeleted(studio));
-    CheckKeys(2, 2, 2, 0, 0, 0);
+    CheckKeys(3, 3, 3, 0, 0, 0);
     AdvanceTime(2);
-    Check(3, 2);
+    Check(4, 2);
     CheckLive(false, false);
     VerifyOrQuit(hostUnregs == hostUnregsBeforeExpiry + 1);
     VerifyOrQuit(sDnssdUnregHostRequests.GetLength() == hostUnregs);
-    CheckKeys(2, 2, 2, 0, 0, 0);
+    CheckKeys(3, 3, 3, 0, 0, 0);
     host = FindHost();
     office = FindService(host, "office");
     studio = FindService(host, "studio");
@@ -386,14 +406,14 @@ int main(int argc, char **argv)
     // A second platform restart may restore retained keys, never expired services.
     SetPlatform(OT_PLAT_DNSSD_STOPPED);
     SetPlatform(OT_PLAT_DNSSD_READY);
-    Check(3, 2);
+    Check(4, 2);
     CheckLive(false, false);
-    VerifyOrQuit(hostRegs == 2);
-    CheckKeys(3, 3, 3, 0, 0, 0);
+    VerifyOrQuit(hostRegs == 3);
+    CheckKeys(4, 4, 4, 0, 0, 0);
     AdvanceTime(181000);
-    Check(3, 2);
+    Check(4, 2);
     CheckLive(false, false);
-    CheckKeys(3, 3, 3, 0, 0, 0);
+    CheckKeys(4, 4, 4, 0, 0, 0);
     host = FindHost();
     CheckLeaseBounds(host, false);
     if (expireKeys) {
@@ -404,28 +424,29 @@ int main(int argc, char **argv)
         otSrpServerServiceGetLeaseInfo(office, &lease);
         VerifyOrQuit(lease.mRemainingKeyLease > 1);
         AdvanceTime(lease.mRemainingKeyLease - 1);
-        CheckKeys(3, 3, 3, 0, 0, 0);
+        CheckKeys(4, 4, 4, 0, 0, 0);
         AdvanceTime(2);
-        CheckKeys(3, 3, 3, 1, 0, 0);
+        CheckKeys(4, 4, 4, 1, 0, 0);
         host = FindHost();
         VerifyOrQuit(!FindService(host, "office") && FindService(host, "studio"));
         otSrpServerHostGetLeaseInfo(host, &lease);
         VerifyOrQuit(lease.mRemainingKeyLease > 1);
         AdvanceTime(lease.mRemainingKeyLease - 1);
-        CheckKeys(3, 3, 3, 1, 0, 0);
+        CheckKeys(4, 4, 4, 1, 0, 0);
         AdvanceTime(2);
         VerifyOrQuit(!otSrpServerGetNextHost(sInstance, nullptr));
         VerifyOrQuit(proxy.IsRunning());
-        CheckKeys(3, 3, 3, 1, 1, 1);
+        CheckKeys(4, 4, 4, 1, 1, 1);
     }
     server.SetEnabled(false);
     AdvanceTime(100);
-    Check(3, 2);
+    Check(4, 2);
     CheckLive(false, false);
-    CheckKeys(3, 3, 3, 1, 1, 1);
+    CheckKeys(4, 4, 4, 1, 1, 1);
     VerifyOrQuit(!proxy.IsRunning());
     FinalizeTest();
     VerifyOrQuit(sHeapAllocatedPtrs.IsEmpty());
+    puts("PASS  late service conflict across two reconnects leaves the renewed registration intact");
     if (expireKeys)
         puts("PASS  simulated retained keys expire while the SRP server stays running");
     else

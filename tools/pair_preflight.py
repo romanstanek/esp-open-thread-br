@@ -7,7 +7,27 @@ from pathlib import Path
 import re
 
 from verify import parse_uart_status
-from qualify import BOARDS, PROFILES, ROOT, command_logs, sha256_hex
+from qualify import BOARDS, PROFILES, ROOT, check_build_log, command_logs, sha256_hex
+
+MISSING_RADIO = {"unknown", "none", "n/a", "n.a.", "na", "null", "nil",
+                 "unavailable", "-", "?", "??", "???"}
+UART_KEYS = ("IDF_TARGET", "LAB_RCP_UART", "LAB_RCP_RX", "LAB_RCP_TX", "LAB_RCP_BAUD")
+
+
+def sdkconfig_flags(data):
+    # Kconfig writes disabled booleans as comments. Missing settings are
+    # distinct from explicitly disabled settings in a board profile.
+    flags = {}
+    for line in data.decode().splitlines():
+        enabled = re.fullmatch(r"CONFIG_(\w+)=(.+)", line)
+        disabled = re.fullmatch(r"# CONFIG_(\w+) is not set", line)
+        if not (enabled or disabled):
+            continue
+        key, value = enabled.groups() if enabled else (disabled[1], "n")
+        if key in flags and flags[key] != value:
+            raise ValueError("conflicting sdkconfig settings")
+        flags[key] = value
+    return flags
 
 
 def configuration(board, profile, row, root):
@@ -15,7 +35,13 @@ def configuration(board, profile, row, root):
     data = (root / directory / "sdkconfig").read_bytes()
     if hashlib.sha256(data).hexdigest() != row["sdkconfig_sha256"]:
         raise ValueError("local sdkconfig differs from qualification")
-    return dict(re.findall(r"^CONFIG_(\w+)=(.+)$", data.decode(), re.M))
+    flags = sdkconfig_flags(data)
+    wanted = sdkconfig_flags((ROOT / "boards" / f"{board}.defaults").read_bytes())
+    if any(flags.get(key) != value for key, value in wanted.items()):
+        raise ValueError("sdkconfig does not match the board profile")
+    if any(key not in flags for key in UART_KEYS):
+        raise ValueError("sdkconfig missing UART settings")
+    return flags
 
 
 def capture(path, flags, elf):
@@ -31,9 +57,11 @@ def capture(path, flags, elf):
             if stage != 1:
                 raise ValueError("unexpected host record")
             role, channel, radio = parse_uart_status(line, flags)
-            if role not in ("router", "leader") or not 11 <= channel <= 26:
+            if (role not in ("router", "leader") or not 11 <= channel <= 26 or
+                    not line.partition(" rcp=")[0].endswith(f" channel={channel}")):
                 raise ValueError("expected attached router or leader on a Thread channel")
-            if not radio or radio.lower() in ("unknown", "none", "n/a") or not radio.isprintable() or len(radio.encode()) >= 127:
+            if (not radio or radio.lower() in MISSING_RADIO or not radio.isprintable() or
+                    len(radio.encode()) >= 127):
                 raise ValueError("missing or possibly truncated radio version")
             stage = 2
         elif "Next boot:" in line:
@@ -70,11 +98,7 @@ def check(directory, profile, captures, root=ROOT):
         elf = rows[0]["app_elf_sha256"]
         if not sha256_hex(elf) or sum(r["app_elf_sha256"] == elf for r in report["builds"]) != 1:
             raise ValueError("invalid or ambiguous firmware identity")
-        log = directory / f"{profile}-{board}.log"
-        with log.open(errors="replace") as lines:
-            identities = [line.strip() for line in lines if line.startswith("board=")]
-        if identities != [f"board={board} app_elf_sha256={elf}"]:
-            raise ValueError("build log and qualification identity disagree")
+        check_build_log(directory, board, profile, elf)
         flags = configuration(board, profile, rows[0], root)
         routers[board] = capture(path, flags, elf)
     a, b = routers.values()

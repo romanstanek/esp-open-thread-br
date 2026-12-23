@@ -20,16 +20,21 @@ static otDeviceRole role = OT_DEVICE_ROLE_LEADER;
 static otOperationalDatasetTlvs dataset = {.mLength = 1, .mTlvs = {1}};
 static otExtendedPanId xpan;
 static otBorderRoutingState state = OT_BORDER_ROUTING_STATE_UNINITIALIZED;
-static bool fail_apply, invalidate_on_apply, defer_transmit;
+static bool fail_down, fail_apply, invalidate_on_apply, defer_transmit;
 static struct nd_message *delayed_tx;
 static bool child, no_omr, auto_duplicate;
-static bool foreign, fail_enable, fail_state, fail_callback, fail_address;
+static bool foreign, fail_enable, fail_state, fail_callback, fail_inspect, fail_address;
 static bool fail_register, fail_manual_add, disconnect_on_read;
 static unsigned manual_adds, manual_removes;
 static bool assigned, cancel_during_add, duplicate_gateway, replace_after_duplicate;
 
 int64_t esp_timer_get_time(void) { return now * 1000; }
-otInstance *esp_openthread_get_instance(void) { return (otInstance *)&net; }
+static unsigned lose_instance_in;
+otInstance *esp_openthread_get_instance(void)
+{
+    if (lose_instance_in && !--lose_instance_in) return NULL;
+    return (otInstance *)&net;
+}
 #ifdef LAB_SRP_MDNS
 // Exercise the real worker and SRP adapter. The UDP backend and native
 // binding have their own packet tests in tests/mdns_lwip.c.
@@ -64,12 +69,18 @@ void lab_mdns_lwip_poll(otInstance *ot)
     mdns_polls++;
 }
 #endif
-bool esp_openthread_lock_acquire(unsigned timeout) { assert(!locked); return locked = true; }
+static unsigned fail_lock_in;
+bool esp_openthread_lock_acquire(unsigned timeout)
+{
+    assert(!locked);
+    if (fail_lock_in && !--fail_lock_in) return false;
+    return locked = true;
+}
 void esp_openthread_lock_release(void) { assert(locked); locked = false; }
 static err_t tcpip_callback_wait(void (*fn)(void *), void *arg)
 {
     assert(!locked);
-    if (fail_callback || (fail_apply && fn == apply)) return ERR_MEM;
+    if (fail_callback || (fail_inspect && fn == inspect) || (fail_apply && fn == apply)) return ERR_MEM;
     if (defer_transmit && fn == transmit) {
         assert(!delayed_tx);
         delayed_tx = arg;
@@ -115,7 +126,7 @@ bool nd_static_address(struct netif *n, struct nd_address *a, const ip6_addr_t *
     assigned = desired && !fail_manual_add;
     a->owned = assigned ? 1 : -1;
     a->duplicated = assigned && duplicate_gateway;
-    return assigned && !a->duplicated;
+    return assigned && !fail_address && !a->duplicated;
 }
 struct nd_message *nd_receive(struct netif *n, struct pbuf *p)
 {
@@ -126,6 +137,9 @@ struct mld_group *mld6_lookfor_group(struct netif *n, const ip6_addr_t *a) { ret
 err_t mld6_joingroup_netif(struct netif *n, const ip6_addr_t *a) { return ERR_OK; }
 err_t mld6_leavegroup_netif(struct netif *n, const ip6_addr_t *a) { return ERR_OK; }
 
+static uint8_t weight = 65;
+uint8_t otThreadGetLocalLeaderWeight(otInstance *ot) { return weight; }
+void otThreadSetLocalLeaderWeight(otInstance *ot, uint8_t value) { weight = value; }
 otDeviceRole otThreadGetDeviceRole(otInstance *ot) { return role; }
 const char *otThreadDeviceRoleToString(otDeviceRole r) { return "test"; }
 const char *otThreadGetNetworkName(otInstance *ot) { return LAB_NAME; }
@@ -211,6 +225,7 @@ otError otBorderRoutingSetEnabled(otInstance *ot, bool on)
 otError otPlatInfraIfStateChanged(otInstance *ot, uint32_t idx, bool up)
 {
     assert(locked);
+    if (!up && fail_down) return OT_ERROR_FAILED;
     if (up && fail_state) return OT_ERROR_FAILED;
 #ifdef LAB_SRP_MDNS
     if (discovery_index) {
@@ -332,6 +347,38 @@ static void manual_tests(void)
     fail_manual_add = false;
     step(60);
     assert(assigned && manual_adds == 3 && registrations == 1);
+    // No event. A failed inspection must revoke both permissions even
+    // when the carrier is back before the next successful callback.
+    assert(infra_reverse_on(NULL) && infra_service_on(NULL, SERVICE_UDP, 5683));
+    net.flags &= ~NETIF_FLAG_LINK_UP;
+    fail_callback = true;
+    step(61);
+    assert(!lab_reverse_enabled() && !lab_service_enabled(NULL, NULL));
+    assert(manual_link_lost && assigned && !infra_reverse_on(NULL));
+    net.flags |= NETIF_FLAG_LINK_UP;
+    step(62);
+    assert(!infra_service_on(NULL, SERVICE_TCP, 8080));
+    fail_callback = false;
+    step(63);
+    assert(!manual_link_lost && assigned && manual_adds == 4 && manual_removes == 3);
+    assert(infra_reverse_on(NULL));
+    net.flags &= ~NETIF_FLAG_LINK_UP;
+    step(64);
+    assert(!assigned && !lab_reverse_enabled());
+    net.flags |= NETIF_FLAG_LINK_UP;
+    step(65);
+    // An owned address can become tentative while carrier stays up.
+    assert(infra_reverse_on(NULL) && infra_service_on(NULL, SERVICE_UDP, 5683));
+    fail_address = true;
+    step(66);
+    assert(assigned && !lab_reverse_enabled() && !lab_service_enabled(NULL, NULL));
+    net.flags &= ~NETIF_FLAG_LINK_UP;
+    step(67);
+    net.flags |= NETIF_FLAG_LINK_UP;
+    fail_address = false;
+    step(68);
+    assert(!lab_service_enabled(NULL, NULL));
+    assert(assigned && !lab_reverse_enabled());
     assert(infra_reverse_on(NULL));
 #ifdef LAB_SRP
     assert(infra_srp_on(instance));
@@ -449,8 +496,10 @@ static void manual_tests(void)
     assert(!mdns_active && !discovery_up && lab_srp_owned(instance));
     assert(start_discovery(instance) && discovery_up);
     puts("PASS  manual discovery binds the live interface without enabling automatic routing");
+    assert(infra_reverse_on(instance) && infra_service_on(instance, SERVICE_UDP, 5683));
     fail_manual_add = true;
     step(4100);
+    assert(!lab_reverse_enabled() && !lab_service_enabled(NULL, NULL));
     assert(!mdns_active && !discovery_up && lab_srp_owned(instance));
     fail_manual_add = false;
     step(4200);
@@ -484,6 +533,15 @@ static void auto_tests(void)
     stale = false;
     assert(infra_start_with(start, reject_restore) == OT_ERROR_INVALID_STATE);
     assert(!armed && !enabled && !infra_configured());
+    for (unsigned stage = 1; stage <= 3; stage++) {
+        fail_lock_in = stage;
+        assert(infra_start(start) == OT_ERROR_FAILED);
+        assert(!fail_lock_in && !locked && !armed && !enabled && !infra_configured());
+        lose_instance_in = stage;
+        assert(infra_start(start) == OT_ERROR_INVALID_STATE);
+        assert(!lose_instance_in && !locked && !armed && !enabled && !infra_configured());
+    }
+    puts("PASS  automatic routing stays disabled at every startup lock failure");
     net.num++; // Ethernet stopped after failed restore, then restarted.
     assert(manager_index != netif_get_index(&net));
     assert(infra_start(start) == OT_ERROR_NONE);
@@ -491,6 +549,7 @@ static void auto_tests(void)
     neighbor = true;
     step(0);
     step(2999);
+    assert(weight == 65);
     assert(state == OT_BORDER_ROUTING_STATE_DISABLED);
     fail_enable = true;
     step(3000);
@@ -507,10 +566,20 @@ static void auto_tests(void)
     fail_address = false;
     assert(step(3000) == 500);
     assert(lab_route(thread_prefix) == THREAD && partition.qualified_router);
+    assert(weight == 66);
+    step(3001);
+    assert(weight == 66);
+    weight = 68; // operator override
+    step(3002);
+    assert(weight == 68);
+    weight = 65;
+    step(3003);
+    assert(weight == 66);
     // A lost withdrawal must close the old forwarding policy immediately.
     unsigned old_session = lab_generation();
     fail_apply = fail_state = true;
     step(3010);
+    assert(weight == 65);
     assert(!current.up && lab_route(thread_prefix) == OTHER);
     assert(lab_generation() != old_session);
     fail_apply = fail_state = false;
@@ -617,14 +686,86 @@ static void auto_tests(void)
     assert(otPlatInfraIfSendIcmp6Nd(NULL, index_lan, &dst, packet, 8) == OT_ERROR_NONE);
     assert(atomic_load(&sent) == 2);
     assert(lab_route(thread_prefix) == THREAD);
+    // Poll sees carrier loss before any Ethernet disconnect event. A queued
+    // advertisement and inbound ND must not survive a fast carrier return.
+    before = downs;
+    unsigned old_epoch = lab_link_epoch();
+    defer_transmit = true;
+    assert(otPlatInfraIfSendIcmp6Nd(NULL, index_lan, &dst, packet, 8) == OT_ERROR_NONE);
+    defer_transmit = false;
+    for (int i = 0; i < 4; i++) receive(NULL);
+    net.flags &= ~NETIF_FLAG_LINK_UP;
+    fail_down = true;
+    assert(step(6700) == 0); // immediately resample after polling invalidated the session
+    assert(lab_link_epoch() != old_epoch && lab_route(thread_prefix) == OTHER);
+    net.flags |= NETIF_FLAG_LINK_UP;
+    transmit(delayed_tx);
+    delayed_tx = NULL;
+    assert(atomic_load(&sent) == 2);
+    step(6800);
+    assert(!current.up && !partition.qualified_router && lab_route(thread_prefix) == OTHER);
+    assert(downs == before);
+    fail_down = false;
+    step(6900);
+    assert(downs == before + 1 && !current.up && lab_route(thread_prefix) == OTHER);
+    step(7000);
+    assert(!rx->count && atomic_load(&received) == 1);
+    assert(current.up && role == OT_DEVICE_ROLE_LEADER && lab_route(thread_prefix) == THREAD);
+    // Event first, with carrier already back and no queued traffic.
+    infra_disconnect();
+    fail_down = true;
+    step(7100);
+    assert(!current.up && atomic_load(&link_lost) && lab_route(thread_prefix) == OTHER);
+    fail_down = false;
+    step(7600);
+    assert(!current.up && !atomic_load(&link_lost) && lab_route(thread_prefix) == OTHER);
+    step(8100);
+    assert(current.up && lab_route(thread_prefix) == THREAD);
+    puts("PASS  polled carrier loss fences queued ND and retries a failed down edge");
+    old_epoch = lab_link_epoch();
+    defer_transmit = true;
+    assert(otPlatInfraIfSendIcmp6Nd(NULL, index_lan, &dst, packet, 8) == OT_ERROR_NONE);
+    defer_transmit = false;
+    net.flags &= ~NETIF_FLAG_LINK_UP;
+    fail_inspect = true;
+    step(8110);
+    assert(!current.up && lab_route(thread_prefix) == OTHER && lab_link_epoch() != old_epoch);
+    net.flags |= NETIF_FLAG_LINK_UP;
+    transmit(delayed_tx);
+    delayed_tx = NULL;
+    assert(atomic_load(&sent) == 2);
+    fail_inspect = false;
+    step(8120);
+    assert(current.up && lab_route(thread_prefix) == THREAD);
+    // Pause disables forwarding before the manager can report down.
+    // Carrier polling must still invalidate an already queued advertisement.
+    old_epoch = lab_link_epoch();
+    defer_transmit = true;
+    assert(otPlatInfraIfSendIcmp6Nd(NULL, index_lan, &dst, packet, 8) == OT_ERROR_NONE);
+    defer_transmit = false;
+    fail_down = true;
     role = OT_DEVICE_ROLE_DETACHED;
     infra_thread_changed(OT_CHANGED_THREAD_ROLE, NULL);
+    assert(!enabled && armed && weight == 65);
+    net.flags &= ~NETIF_FLAG_LINK_UP;
+    step(8190);
+    net.flags |= NETIF_FLAG_LINK_UP;
+    transmit(delayed_tx);
+    delayed_tx = NULL;
+    assert(atomic_load(&sent) == 2 && lab_link_epoch() != old_epoch);
     step(8200);
+    assert(atomic_load(&link_lost));
+    before = downs;
     assert(!enabled && armed && lab_route(thread_prefix) == OTHER);
     role = OT_DEVICE_ROLE_ROUTER;
     infra_thread_changed(OT_CHANGED_THREAD_ROLE, NULL);
     step(8300);
     step(11300);
+    assert(state == OT_BORDER_ROUTING_STATE_DISABLED && atomic_load(&link_lost));
+    fail_down = false;
+    step(11310);
+    assert(downs > before && !atomic_load(&link_lost) && !current.up);
+    step(11320);
     assert(enabled && lab_route(thread_prefix) == THREAD);
     assert(infra_matches_session(NULL, &dataset));
     xpan.m8[0]++;
@@ -632,17 +773,39 @@ static void auto_tests(void)
     xpan.m8[0]--;
     dataset.mTlvs[0]++;
     assert(!infra_matches_session(NULL, &dataset));
+    // A rejected manager shutdown is not proof that Ethernet went
+    // down. A later physical outage must invalidate queued traffic too.
+    old_epoch = lab_link_epoch();
+    defer_transmit = true;
+    assert(otPlatInfraIfSendIcmp6Nd(NULL, index_lan, &dst, packet, 8) == OT_ERROR_NONE);
+    defer_transmit = false;
     infra_thread_changed(OT_CHANGED_ACTIVE_DATASET, NULL);
+    assert(weight == 65);
+    fail_down = true;
     step(11400);
+    assert(atomic_load(&link_lost) && lab_link_epoch() == old_epoch);
+    net.flags &= ~NETIF_FLAG_LINK_UP;
+    step(11410);
+    net.flags |= NETIF_FLAG_LINK_UP;
+    transmit(delayed_tx);
+    delayed_tx = NULL;
+    assert(atomic_load(&sent) == 2 && lab_link_epoch() != old_epoch);
+    fail_down = false;
+    step(11420);
+    assert(!atomic_load(&link_lost));
     assert(!armed && !enabled && state == OT_BORDER_ROUTING_STATE_DISABLED);
     assert(infra_start(start) == OT_ERROR_NONE);
     step(12000);
     step(15000);
+    // OpenThread samples the local weight when it forms the partition,
+    // before our role notification and the next worker iteration.
+    assert(weight == 66);
     role = OT_DEVICE_ROLE_LEADER;
     neighbor = false;
     id++;
     infra_thread_changed(OT_CHANGED_THREAD_ROLE | OT_CHANGED_THREAD_PARTITION_ID, NULL);
     assert(step(19999) == 100 && token != handled);
+    assert(weight == 65);
     assert(step(20000) == 500 && token == handled && delivered == 1);
     assert(state == OT_BORDER_ROUTING_STATE_DISABLED && lab_route(thread_prefix) == OTHER);
     role = OT_DEVICE_ROLE_ROUTER;
@@ -705,6 +868,7 @@ static void auto_tests(void)
     step(34100);
     assert(!current.up && state == OT_BORDER_ROUTING_STATE_DISABLED);
     infra_stop();
+    assert(weight == 65);
     assert(!rx->count);
     assert(!enabled && !armed && !installed.valid && state == OT_BORDER_ROUTING_STATE_DISABLED);
     assert(infra_publish(NULL) == OT_ERROR_INVALID_STATE && !atomic_load(&published));

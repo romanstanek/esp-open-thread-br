@@ -886,6 +886,53 @@ static void test_address_recovery(void)
     assert(enabled && socket_open() && member());
     assert(removed_all == rem + 1 && added == 2 && has_added_addr(lan_ll) && has_added_addr(g1));
 
+    // External stop + restart on the same link epoch before the poll or the
+    // TCP/IP thread runs: a datagram queued by session N never reaches
+    // session N+1, and the old PCB refuses input while it awaits replacement.
+    before = lab_mdns_lwip_stats();
+    rx_before = received;
+    uint32_t binding_rx = lab_srp_mdns_stats().rx, binding_dropped = lab_srp_mdns_stats().rx_dropped;
+    unsigned same_epoch = epoch;
+    inject(&lan, peer, group, LAB_MDNS_PORT, LAB_MDNS_PORT, 64); // queued by session N
+    assert(lab_mdns_lwip_stats().rx == before.rx + 1);
+    lab_srp_mdns_stop(ot);
+    assert(lab_srp_mdns_start(ot) && enabled && socket_open()); // session N+1 requested, old PCB still bound
+    inject(&lan, peer, lan_ll, 4000, LAB_MDNS_PORT, 64);
+    assert(lab_mdns_lwip_stats().rx == before.rx + 1 &&
+           lab_mdns_lwip_stats().rx_dropped == before.rx_dropped + 1);
+    lab_mdns_lwip_poll(ot);
+    assert(enabled && received == rx_before && lab_mdns_lwip_stats().stale == before.stale + 1);
+    assert(lab_srp_mdns_stats().rx == binding_rx && lab_srp_mdns_stats().rx_dropped == binding_dropped);
+    run_tcpip(); // session N+1 socket replaces the old one
+    assert(socket_open() && member() && lab_mdns_lwip_stats().opened == before.opened + 1);
+    inject(&lan, peer, group, LAB_MDNS_PORT, LAB_MDNS_PORT, 64);
+    lab_mdns_lwip_poll(ot);
+    assert(received == rx_before + 1 && lab_mdns_lwip_stats().stale == before.stale + 1);
+    assert(enabled && epoch == same_epoch && lab_mdns_lwip_stats().stops == before.stops);
+
+    // A full old RX ring must not block the first reply after a rapid
+    // restart. Also queue a publication before close and one after it.
+    before = lab_mdns_lwip_stats();
+    rx_before = received;
+    unsigned sent_before = udp_out;
+    for (int i = 0; i < 16; ++i) inject(&lan, peer, group, LAB_MDNS_PORT, LAB_MDNS_PORT, 64);
+    assert(lab_mdns_lwip_stats().rx == before.rx + 16);
+    otPlatMdnsSendMulticast(ot, dns(80), idx());
+    lab_srp_mdns_stop(ot);
+    assert(lab_srp_mdns_start(ot));
+    otPlatMdnsSendMulticast(ot, dns(96), idx());
+    run_tcpip();
+    assert(udp_out == sent_before + 1 && out_len == 96);
+    assert(lab_mdns_lwip_stats().tx_dropped == before.tx_dropped + 1);
+    inject(&lan, peer, lan_ll, 4000, LAB_MDNS_PORT, 72);
+    assert(lab_mdns_lwip_stats().rx == before.rx + 17);
+    lab_mdns_lwip_poll(ot);
+    assert(received == rx_before + 1 && last_unicast && last_from.mPort == 4000 && last_len == 72);
+    assert(lab_mdns_lwip_stats().stale == before.stale + 16 && enabled && epoch == same_epoch);
+    netif_poll_all();
+    lab_mdns_lwip_poll(ot);
+    puts("PASS  lwIP mDNS isolates queued replies across same-link session replacement");
+
     lab_srp_mdns_stop(ot);
     settle();
     assert(!enabled && !socket_open() && !live);

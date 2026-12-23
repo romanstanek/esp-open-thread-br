@@ -103,9 +103,12 @@ void restore_routing(void *arg)
     atomic_int *mode = arg;
     for (;;) {
         if (atomic_load(mode) != WAITING) break;
-        esp_openthread_lock_acquire(portMAX_DELAY);
+        if (!esp_openthread_lock_acquire(portMAX_DELAY)) {
+            if (cancel_restore(mode)) puts("Boot restore cancelled. OpenThread lock unavailable.");
+            break;
+        }
         otInstance *ot = esp_openthread_get_instance();
-        otDeviceRole role = otThreadGetDeviceRole(ot);
+        otDeviceRole role = ot ? otThreadGetDeviceRole(ot) : OT_DEVICE_ROLE_DISABLED;
         bool valid = role != OT_DEVICE_ROLE_DISABLED && boot_matches(ot);
         esp_openthread_lock_release();
         int expected = WAITING;

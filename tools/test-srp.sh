@@ -49,6 +49,10 @@ if ! "$build/openbr-reverse-discovery" > "$build/reverse-discovery.log" 2>&1; th
     exit 1
 fi
 grep -Fx 'PASS  simulated reverse discovery drops stale results across removal and interface changes' "$build/reverse-discovery.log"
+for log in lifecycle key-expiry; do
+    grep -Fx 'PASS  late service conflict across two reconnects leaves the renewed registration intact' "$build/$log.log"
+done
+grep -Fx 'PASS  late AAAA after same-interface reconnect cannot answer for a replacement host' "$build/reverse-discovery.log"
 for suite in srp_server srp_adv_proxy dnssd_discovery_proxy mdns dns_client; do
     # Keep the failing trace across reruns, including assertions on stderr.
     # Compiled-out tests also return zero, so check the completion marker.

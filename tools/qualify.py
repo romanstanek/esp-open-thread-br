@@ -9,6 +9,8 @@ import subprocess
 import sys
 import tempfile
 
+from fast_nud import check_fast_nud
+
 ROOT = Path(__file__).resolve().parents[1]
 BOARDS = ("s3", "c3", "waveshare")
 PROFILES = ("factory", "ota", "srp", "mdns")
@@ -104,9 +106,12 @@ def check_profile(build, board, profile):
         "LAB_SRP:BOOL": "ON" if profile in ("srp", "mdns") else "OFF",
         "LAB_SRP_MDNS:BOOL": "ON" if profile == "mdns" else "OFF",
     }
+    # Caches predating the experiment have no switch. Check the image too.
     cache = {}
     for line in (build / "CMakeCache.txt").read_text().splitlines():
         key, _, value = line.partition("=")
+        if key.partition(":")[0] == "LAB_FAST_NUD" and value != "OFF":
+            raise SystemExit(f"Experimental LAB_FAST_NUD setting for {board}/{profile}")
         if key in expected:
             cache[key] = value
     if cache != expected:
@@ -119,6 +124,17 @@ def record(board, profile):
 
     build = ROOT / (("build-" if profile == "factory" else f"build-{profile}-") + board)
     check_profile(build, board, profile)
+    # A retained matrix is checked without rerunning the toolchain. Bind
+    # the W5500 driver evidence to the same bytes we hash below.
+    config = (build / "sdkconfig").read_bytes()
+    lines = set(config.decode().splitlines())
+    expected = {"CONFIG_ETHERNET_SPI_DEV0_W5500=y", "CONFIG_ETHERNET_SPI_DEV1_NONE=y",
+                "CONFIG_ETHERNET_SPI_USE_W5500=1", "CONFIG_OPENTHREAD_RX_ON_WHEN_IDLE=y"}
+    active = {line for line in lines if line.startswith(("CONFIG_ETHERNET_SPI_DEV0_",
+              "CONFIG_ETHERNET_SPI_DEV1_", "CONFIG_ETHERNET_SPI_USE_"))
+              and not line.startswith("CONFIG_ETHERNET_SPI_DEV0_ID=") and not line.endswith("=0")}
+    if not expected <= lines or active - expected:
+        raise ValueError(f"Expected W5500 configuration for {board}/{profile}")
     ota = profile == "ota"
     lock = ROOT / ("dependencies.esp32c3.lock" if board == "c3" else "dependencies.lock")
     loaded = yaml.safe_load(lock.read_text())
@@ -129,6 +145,7 @@ def record(board, profile):
     elf_sha256 = digest(build / "open_br_ping.elf")
     image = (build / "open_br_ping.bin").read_bytes()
     check_application(image, elf_sha256, board)
+    check_fast_nud(image)
     files = ["bootloader/bootloader.bin", "partition_table/partition-table.bin", "open_br_ping.bin"]
     if ota:
         files.append("ota_data_initial.bin")
@@ -139,11 +156,46 @@ def record(board, profile):
         "board": board, "profile": profile, "layout": "ota" if ota else "factory",
         "app_elf_sha256": elf_sha256,
         "flash_files": flash_files,
-        "sdkconfig_sha256": digest(build / "sdkconfig"),
+        "sdkconfig_sha256": hashlib.sha256(config).hexdigest(),
         "dependency_lock_sha256": digest(lock),
         "ethernet_drivers": drivers,
         "versions": {name: entry["version"] for name, entry in deps.items()},
     }
+
+
+def check_build_log(directory, board, profile, elf):
+    log = directory / f"{profile}-{board}.log"
+    expected = f"board={board} app_elf_sha256={elf}"
+    text = log.read_text(errors="replace")
+    identities = [line.strip() for line in text.splitlines()
+                  if line.strip().startswith("board=") or "app_elf_sha256=" in line]
+    if identities != [expected] or text.count(expected) != 1:
+        raise ValueError("build log and qualification identity disagree")
+
+
+def check_artifacts(directory, report):
+    # Never derive a path from a report label. Require the complete matrix,
+    # allowing reports to list its rows in any order.
+    expected = {(board, profile) for board in BOARDS for profile in PROFILES}
+    rows = report.get("builds")
+    if not isinstance(rows, list) or len(rows) != len(expected):
+        raise ValueError("Incomplete qualification matrix")
+    seen = set()
+    for row in rows:
+        if not isinstance(row, dict):
+            raise ValueError("Invalid build record")
+        board, profile = row.get("board"), row.get("profile")
+        if not isinstance(board, str) or not isinstance(profile, str) or (board, profile) not in expected:
+            raise ValueError("Unexpected or repeated board/profile")
+        expected.remove((board, profile))
+        actual = record(board, profile)
+        if row != actual:
+            raise ValueError(f"Local build differs from report for {board}/{profile}")
+        elf = actual["app_elf_sha256"]
+        if elf in seen:
+            raise ValueError(f"Repeated ELF identity for {board}/{profile}")
+        seen.add(elf)
+        check_build_log(directory, board, profile, elf)
 
 
 def command_logs(directory):
@@ -187,27 +239,37 @@ def qualify(idf, directory):
             name = f"{profile}-{board}"
             logs[name + ".log"] = run(directory, name, "tools/build.sh", *options, board)
             builds.append(record(board, profile))
+    report = {"scope": "host tests and builds only", "checkout": initial, "sdk": revisions,
+              "idf_patch_sha256": digest(ROOT / "tools/idf62-host.patch"),
+              "logs": logs, "builds": builds}
+    # A later build can overwrite an earlier image without changing the
+    # source checkout. Reopen all twelve sets before publishing evidence.
+    check_artifacts(directory, report)
+    # Include the final artifact scan in the checkout and log checks.
     if initial != checkout():
         raise SystemExit("Checkout changed during verification. Retained logs only.")
     if command_logs(directory) != logs:
         raise ValueError("Command logs changed during verification")
-    report = {"scope": "host tests and builds only", "checkout": initial, "sdk": revisions,
-              "idf_patch_sha256": digest(ROOT / "tools/idf62-host.patch"),
-              "logs": logs, "builds": builds}
     pending = directory / "report.tmp"
     pending.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
     pending.rename(directory / "report.json")
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 3 and sys.argv[1] == "--check-logs":
+    if len(sys.argv) == 3 and sys.argv[1] in ("--check-logs", "--check-artifacts"):
+        artifacts = sys.argv[1] == "--check-artifacts"
         directory = Path(sys.argv[2])
         try:
             report = json.loads((directory / "report.json").read_text())
             if not isinstance(report, dict) or report.get("logs") != command_logs(directory):
                 raise ValueError("Log hashes do not match report")
-        except (OSError, ValueError) as error:
-            raise SystemExit(f"Log check failed: {error}") from error
+            if artifacts:
+                check_artifacts(directory, report)
+        except (OSError, ValueError, ImportError, KeyError) as error:
+            kind = "Artifact" if artifacts else "Log"
+            raise SystemExit(f"{kind} check failed: {error}") from error
+        if artifacts:
+            print("PASS  All local board/profile artifacts match report.json")
         print("PASS  All qualification logs match report.json")
         sys.exit(0)
     if len(sys.argv) != 1 or not os.environ.get("IDF_PATH"):

@@ -176,3 +176,79 @@ with tempfile.TemporaryDirectory() as tmp, patch("subprocess.run", side_effect=A
         assert status == (0 if trial == clean else 1)
         assert ("Timely replies PASS" in out) == (trial == clean)
 print("PASS  optional timely replay rejects late, untimed, duplicate and incomplete evidence")
+
+# Gateway loss is expected. Consecutive misses are counted inside each
+# observed phase, so an election run cannot hide inside the handoff gap.
+election_loss = """reply icmp_seq=0 hlim=63 time=14.50 ms
+reply icmp_seq=1 hlim=63 time=12 ms
+reply icmp_seq=4 hlim=63 time=34 ms
+reply icmp_seq=8 hlim=63 time=22 ms
+reply icmp_seq=9 hlim=63 time=18 ms
+10 packets transmitted, 5 packets received
+"""
+with tempfile.TemporaryDirectory() as tmp, patch("subprocess.run", side_effect=AssertionError), \
+        patch("subprocess.Popen", side_effect=AssertionError):
+    path = Path(tmp)
+    (path / "trial.json").write_text('{"count":10}')
+    (path / "routes.log").write_text("2.01s route - timeout\n")
+    (path / "ping.log").write_text(phases)
+    windows = ("--replay", tmp, "--windows", "2", "4", "5", "8")
+    status, result = invoke(*windows)
+    assert status == 1
+    assert "consecutive_misses=" not in result
+    status, result = invoke(*windows, "--max-consecutive-misses", "0", "2", "0", "0", "1")
+    assert status == 0
+    assert "baseline consecutive_misses=0 limit=0 PASS" in result
+    assert "gateway consecutive_misses=2 limit=2 PASS" in result
+    assert "between consecutive_misses=0 limit=0 PASS" in result
+    assert "election consecutive_misses=0 limit=0 PASS" in result
+    assert "after consecutive_misses=1 limit=1 PASS" in result
+    status, result = invoke(*windows, "--max-consecutive-misses", "0", "1", "0", "0", "1")
+    assert status == 1 and "gateway consecutive_misses=2 limit=1 FAIL" in result
+    (path / "ping.log").write_text(election_loss)
+    # Sequences 5-7 are missing together. Isolated later loss is a separate run.
+    status, result = invoke(*windows, "--max-consecutive-misses", "0", "2", "0", "3", "0")
+    assert status == 0 and "election consecutive_misses=3 limit=3 PASS" in result
+    status, result = invoke(*windows, "--max-consecutive-misses", "0", "2", "0", "2", "0")
+    assert status == 1 and "election consecutive_misses=3 limit=2 FAIL" in result
+    # A miss that starts before election stays split at the explicit boundary.
+    split = election_loss.replace("reply icmp_seq=4 hlim=63 time=34 ms\n", "")
+    (path / "ping.log").write_text(split.replace("5 packets received", "4 packets received"))
+    status, result = invoke(*windows, "--max-consecutive-misses", "0", "2", "1", "3", "0")
+    assert status == 0
+    assert "between consecutive_misses=1 limit=1 PASS" in result
+    assert "election consecutive_misses=3 limit=3 PASS" in result
+    (path / "ping.log").write_text(phases)
+    try:
+        invoke("--replay", tmp, "--max-consecutive-misses", "0", "2", "0", "0", "1")
+    except SystemExit as error:
+        assert error.code == 2
+    else:
+        raise AssertionError("accepted consecutive miss limits without windows")
+    try:
+        invoke(*windows, "--max-consecutive-misses", "0", "2", "0", "0", "-1")
+    except SystemExit as error:
+        assert "non-negative" in str(error)
+    else:
+        raise AssertionError("accepted a negative consecutive miss limit")
+    try:
+        invoke("--replay", tmp, "--windows", "2", "2", "5", "5",
+               "--max-consecutive-misses", "0", "0", "0", "0", "0")
+    except SystemExit as error:
+        assert "Ambiguous phase" in str(error) and "no probes sent" in str(error)
+    else:
+        raise AssertionError("accepted an empty observed phase")
+    try:
+        invoke("fd00::1", "--max-consecutive-misses", "0", "0", "0", "0", "0")
+    except SystemExit as error:
+        assert error.code == 2
+    else:
+        raise AssertionError("accepted consecutive miss limits on a live trial")
+    (path / "ping.log").write_text(phases.replace("10 packets transmitted", "20 packets transmitted"))
+    try:
+        invoke(*windows, "--max-consecutive-misses", "0", "2", "0", "0", "1")
+    except SystemExit as error:
+        assert "Incomplete probe run" in str(error)
+    else:
+        raise AssertionError("enforced limits on an incomplete trial")
+print("PASS  optional per-phase consecutive miss limits, election runs and ambiguous inputs")

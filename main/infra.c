@@ -122,8 +122,18 @@ static void inspect(void *arg)
     ip6_addr_t routers;
     ip6_addr_set_allrouters_linklocal(&routers);
     ip6_addr_assign_zone(&routers, IP6_MULTICAST, lan);
-    if (!lab_enabled() || !netif_is_up(lan) || !netif_is_link_up(lan) ||
-        !ip6_addr_isvalid(netif_ip6_addr_state(lan, 0))) {
+    static bool had_carrier; // TCP/IP thread only, independent of MLD membership
+    bool carrier = netif_is_up(lan) && netif_is_link_up(lan);
+    // Polling can beat the Ethernet event task. Fence queued ND before
+    // the next transmit callback can run, even if joining MLD failed.
+    // Thread pause can leave a send queued. A pending down notification
+    // may only mean manager shutdown failed, so always fence a falling edge.
+    if (had_carrier && !carrier) {
+        lab_link_down();
+        atomic_store(&link_lost, true);
+    }
+    had_carrier = carrier;
+    if (!lab_enabled() || !carrier || !ip6_addr_isvalid(netif_ip6_addr_state(lan, 0))) {
         if (joined_routers) {
             mld6_leavegroup_netif(lan, &routers);
             joined_routers = false;
@@ -203,15 +213,38 @@ static void prepare(void *arg)
     lab_set_nd_receiver(receive);
 }
 
+// These FTD builds report weight 65 even when used solely as a Thread
+// endpoint. Prefer the partition formed by a qualified gateway over an
+// otherwise equal endpoint. This affects future elections only, never
+// forces a role change, and leaves non-default operator settings alone.
+// Called under the OpenThread lock.
+static void prefer_gateway(otInstance *ot, bool qualified)
+{
+    enum { DEFAULT_WEIGHT = 65, GATEWAY_WEIGHT = DEFAULT_WEIGHT + 1 };
+    static bool owned;
+    uint8_t weight = otThreadGetLocalLeaderWeight(ot);
+    if (owned && weight != GATEWAY_WEIGHT) owned = false;
+    if (qualified && weight == DEFAULT_WEIGHT) {
+        otThreadSetLocalLeaderWeight(ot, GATEWAY_WEIGHT);
+        owned = true;
+    } else if (!qualified && owned) {
+        otThreadSetLocalLeaderWeight(ot, DEFAULT_WEIGHT);
+        owned = false;
+    }
+}
+
 // Called under the OT lock. Let the manager send its withdrawal before
 // marking the interface down, even when Ethernet is still connected.
 static void stop_manager(otInstance *ot)
 {
+    prefer_gateway(ot, false);
     if (otBorderRoutingGetState(ot) != OT_BORDER_ROUTING_STATE_UNINITIALIZED) {
         if (otBorderRoutingSetEnabled(ot, false) != OT_ERROR_NONE)
             puts("Failed to disable the routing manager");
-        if (otPlatInfraIfStateChanged(ot, index_lan, false) != OT_ERROR_NONE)
+        if (otPlatInfraIfStateChanged(ot, index_lan, false) != OT_ERROR_NONE) {
+            atomic_store(&link_lost, true);
             puts("Failed to report Ethernet down");
+        }
     }
     current = (struct snapshot){0};
 }
@@ -327,7 +360,10 @@ static void sync_manual(void *arg)
     // Even a brief disconnect requires fresh DAD for an owned address.
     if (atomic_exchange(&manual_link_lost, false))
         nd_static_address(lan, &manual, NULL);
-    bool want = atomic_load(&published) && netif_is_up(lan) && netif_is_link_up(lan);
+    bool publishing = atomic_load(&published);
+    bool want = publishing && netif_is_up(lan) && netif_is_link_up(lan);
+    // Polling can observe a disconnect before the Ethernet event arrives.
+    if (publishing && !want && atomic_load(&manual_ready_session)) lab_link_down();
     static bool warned;
     bool ready = nd_static_address(lan, &manual, want ? &address : NULL);
     // Cancellation can race with address assignment. Never leave a late add.
@@ -335,7 +371,7 @@ static void sync_manual(void *arg)
         nd_static_address(lan, &manual, NULL);
         want = false;
     }
-    atomic_store(&manual_ready_session, want && ready ? session + 1 : 0);
+    unsigned previous = atomic_exchange(&manual_ready_session, want && ready ? session + 1 : 0);
     if (want && manual.duplicated) {
         // A static duplicate never expires in lwIP. Release our slot so
         // the next explicit publish can start a fresh address check.
@@ -344,6 +380,11 @@ static void sync_manual(void *arg)
         warned = false;
         return;
     }
+    // Carrier may stay up while the address becomes tentative or loses
+    // its slot. Fence in-flight grants too. A duplicate instead needs the
+    // original generation for the worker's publication cancellation.
+    if (want && !ready && previous && previous == session + 1)
+        lab_invalidate_if_current(session);
     bool unavailable = want && !ready && manual.owned < 0;
     if (unavailable && !warned) puts("Manual Ethernet address unavailable");
     warned = unavailable;
@@ -572,6 +613,7 @@ void infra_thread_changed(otChangedFlags flags, void *context)
     case LAB_PAUSE:
         break;
     }
+    prefer_gateway(ot, false);
     partition = (struct lab_partition){0};
     lab_disable();
     lab_invalidate();
@@ -613,13 +655,21 @@ static void worker_step(struct pending_nd item, unsigned *poll_ms)
         // or a failed callback. No queued operation carries a stale address.
         unsigned session = lab_generation();
         bool duplicate = false;
-        if (tcpip_callback_wait(sync_manual, &duplicate) == ERR_OK && duplicate) {
+        err_t result = tcpip_callback_wait(sync_manual, &duplicate);
+        if (result != ERR_OK || duplicate) {
             // A cancellation and new publish may have raced the lwIP callback.
             esp_openthread_lock_acquire(portMAX_DELAY);
             if (atomic_load(&published) && session == lab_generation()) {
-                withdraw_manual(esp_openthread_get_instance(), true);
-                puts("Duplicate Ethernet gateway fd5a:33b4:1701:1::1. Manual routing cancelled. "
-                     "Resolve the address conflict and run lab publish again.");
+                if (result != ERR_OK) {
+                    // A missed sample can hide a bounce. Recheck the address
+                    // on lwIP before accepting any new grants.
+                    if (!atomic_exchange(&manual_link_lost, true)) lab_link_down();
+                    atomic_store(&manual_ready_session, 0);
+                } else {
+                    withdraw_manual(esp_openthread_get_instance(), true);
+                    puts("Duplicate Ethernet gateway fd5a:33b4:1701:1::1. Manual routing cancelled. "
+                         "Resolve the address conflict and run lab publish again.");
+                }
             }
             esp_openthread_lock_release();
         }
@@ -642,19 +692,31 @@ static void worker_step(struct pending_nd item, unsigned *poll_ms)
     struct nd_message *msg = item.msg;
     struct routes routes = { .session = lab_generation() };
     struct snapshot next = { .link_epoch = lab_link_epoch() };
-    if (tcpip_callback_wait(inspect, &next) != ERR_OK) next.up = false;
+    bool inspected = tcpip_callback_wait(inspect, &next) == ERR_OK;
     esp_openthread_lock_acquire(portMAX_DELAY);
     otInstance *ot = esp_openthread_get_instance();
     if (routes.session != lab_generation()) {
+        // A down edge detected by inspect invalidated this very sample.
+        // Process it immediately even if no queue wakeup was posted.
+        if (atomic_load(&link_lost)) *poll_ms = 0;
         esp_openthread_lock_release();
         free(msg);
         return;
     }
-    if (atomic_exchange(&link_lost, false)) {
-        // Keep sampling Thread independently. Discard the LAN snapshot for fresh DAD.
+    // Route withdrawal alone does not invalidate a queued ND transmit.
+    if (!inspected) {
+        lab_link_down();
+        routes.session = lab_generation();
+    }
+    bool lost = atomic_exchange(&link_lost, false);
+    if (lost) {
+        // Never report up until OpenThread has acknowledged the previous
+        // outage. A failed notification must survive a fast carrier return.
         current = (struct snapshot){0};
-        if (otPlatInfraIfStateChanged(ot, index_lan, false) != OT_ERROR_NONE)
+        if (otPlatInfraIfStateChanged(ot, index_lan, false) != OT_ERROR_NONE) {
+            atomic_store(&link_lost, true);
             puts("Failed to report Ethernet down");
+        }
         next = (struct snapshot){0};
     }
     routes.hold_token = lab_hold_token();
@@ -673,10 +735,11 @@ static void worker_step(struct pending_nd item, unsigned *poll_ms)
             stop_manager(ot);
         }
     } else if (otBorderRoutingGetState(ot) != OT_BORDER_ROUTING_STATE_DISABLED ||
-               otBorderRoutingSetEnabled(ot, true) == OT_ERROR_NONE) {
+               (!atomic_load(&link_lost) && otBorderRoutingSetEnabled(ot, true) == OT_ERROR_NONE)) {
         routes.waiting = partition.election_until_ms != 0;
         current = next;
-        if (otPlatInfraIfStateChanged(ot, index_lan, next.up) != OT_ERROR_NONE) {
+        if (!lost && otPlatInfraIfStateChanged(ot, index_lan, next.up) != OT_ERROR_NONE) {
+            if (!next.up) atomic_store(&link_lost, true);
             next.up = false;
             current = (struct snapshot){0};
         } else {
@@ -700,6 +763,7 @@ static void worker_step(struct pending_nd item, unsigned *poll_ms)
         if (!routes.valid && now_ms < partition.retry_until_ms) routes.waiting = true;
         if (routes.valid && partition.retry_until_ms) retry_after_election(ot, &routes.omr);
     }
+    prefer_gateway(ot, partition.qualified_router && routes.valid && !atomic_load(&link_lost));
     *poll_ms = lab_retry_due(&partition, esp_timer_get_time() / 1000) ? 100 : 500;
     esp_openthread_lock_release();
     free(msg);
@@ -732,18 +796,22 @@ otError infra_start_with(bool (*start_ethernet)(void), otError (*restore)(otInst
 {
     if (lab_enabled()) return OT_ERROR_NONE;
 
-    esp_openthread_lock_acquire(portMAX_DELAY);
+    if (!esp_openthread_lock_acquire(portMAX_DELAY)) return OT_ERROR_FAILED;
     otInstance *ot = esp_openthread_get_instance();
     otError err = OT_ERROR_NONE;
     otOperationalDatasetTlvs dataset;
-    if (!eligible(ot) || otDatasetGetActiveTlvs(ot, &dataset) != OT_ERROR_NONE) {
+    if (!ot || !eligible(ot) || otDatasetGetActiveTlvs(ot, &dataset) != OT_ERROR_NONE) {
         esp_openthread_lock_release();
         return OT_ERROR_INVALID_STATE;
     }
     const otExtendedPanId identity = *otThreadGetExtendedPanId(ot);
     esp_openthread_lock_release();
     if (!start_ethernet()) return OT_ERROR_INVALID_STATE;
-    esp_openthread_lock_acquire(portMAX_DELAY);
+    if (!esp_openthread_lock_acquire(portMAX_DELAY)) return OT_ERROR_FAILED;
+    if (ot != esp_openthread_get_instance()) {
+        esp_openthread_lock_release();
+        return OT_ERROR_INVALID_STATE;
+    }
     armed = false;
     partition = (struct lab_partition){0};
     // A cancelled restore stops Ethernet. lwIP may assign another index
@@ -762,11 +830,11 @@ otError infra_start_with(bool (*start_ethernet)(void), otError (*restore)(otInst
     if (err != OT_ERROR_NONE) return err;
     drain();
     if (tcpip_callback_wait(prepare, NULL) != ERR_OK) return OT_ERROR_NO_BUFS;
-    esp_openthread_lock_acquire(portMAX_DELAY);
+    if (!esp_openthread_lock_acquire(portMAX_DELAY)) return OT_ERROR_FAILED;
     // The pinned manager caches the local prefix while disabled. Reusing
     // the same interface index does not force it to recompute that prefix.
     otIp6Prefix local;
-    if (!eligible(ot) || !same_active_dataset(ot, &dataset) ||
+    if (ot != esp_openthread_get_instance() || !eligible(ot) || !same_active_dataset(ot, &dataset) ||
         memcmp(&identity, otThreadGetExtendedPanId(ot), sizeof(identity)) ||
         (infra_configured() && memcmp(&bound, &identity, sizeof(identity))) ||
         otBorderRoutingGetOnLinkPrefix(ot, &local) != OT_ERROR_NONE || local.mLength != 64 ||
@@ -821,6 +889,9 @@ void infra_status(void)
             puts("automatic routes inactive");
     }
     printf("Route update failures=%u\n", atomic_load(&apply_failures));
+#if LAB_FAST_NUD
+    puts("Experimental RA reachable_time_ms=5000 when unspecified");
+#endif
     printf("ND sent=%u received=%u dropped=%u\n", atomic_load(&sent),
            atomic_load(&received), atomic_load(&dropped));
 }

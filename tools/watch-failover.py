@@ -63,13 +63,20 @@ def slow_replies(output, count):
     return {seq: ms for seq, ms in first_rtts(output, count).items() if ms is not None and ms >= 1000}
 
 
-def summarize_windows(output, count, boundaries):
+PHASES = ("baseline", "gateway", "between", "election", "after")
+
+
+def phase_cuts(count, boundaries):
     """Use observed send sequences, never estimate sequences from elapsed time."""
     fault, handoff, promotion, settled = boundaries
     if not 0 < fault <= handoff <= promotion <= settled < count:
         raise SystemExit("Expected 0 < fault <= handoff <= promotion <= settled < probe count")
+    return (0, *boundaries, count)
+
+
+def summarize_windows(output, count, boundaries):
     times = first_rtts(output, count)
-    cuts = (0, *boundaries, count)
+    cuts = phase_cuts(count, boundaries)
     for label, start, stop in zip(("baseline", "gateway", "between", "election", "after"), cuts, cuts[1:]):
         if start == stop:
             print(f"{label} no probes sent")
@@ -80,6 +87,34 @@ def summarize_windows(output, count, boundaries):
         print(f"{label} seq={start}..{stop-1} replies={len(values)}/{stop-start} "
               f"missing={stop-start-len(values)} late={sum(ms >= 1000 for ms in known)} "
               f"untimed={len(values)-len(known)} max_rtt_ms={peak}")
+
+
+def longest_consecutive_misses(received, start, stop):
+    longest = run = 0
+    for seq in range(start, stop):
+        if seq not in received:
+            run += 1
+            longest = max(longest, run)
+        else:
+            run = 0
+    return longest
+
+
+def enforce_phase_misses(output, count, boundaries, limits):
+    """Cap consecutive misses inside each observed phase. Empty phases are ambiguous."""
+    if len(limits) != len(PHASES) or any(type(limit) is not int or limit < 0 for limit in limits):
+        raise SystemExit("Expected five non-negative consecutive miss limits")
+    received = replies(output, count)
+    cuts = phase_cuts(count, boundaries)
+    ok = True
+    for label, start, stop, limit in zip(PHASES, cuts, cuts[1:], limits):
+        if start == stop:
+            raise SystemExit(f"Ambiguous phase {label}: no probes sent")
+        longest = longest_consecutive_misses(received, start, stop)
+        phase_ok = longest <= limit
+        ok = ok and phase_ok
+        print(f"{label} consecutive_misses={longest} limit={limit} {'PASS' if phase_ok else 'FAIL'}")
+    return ok
 
 
 def arrival_gaps(output, count):
@@ -152,7 +187,7 @@ def timely(output, count):
     return ok
 
 
-def replay(directory, windows=None, require_timely=False):
+def replay(directory, windows=None, require_timely=False, max_consecutive_misses=None):
     # Never use a saved address or interface to launch a new probe.
     try:
         metadata = json.loads((directory / "trial.json").read_text())
@@ -167,6 +202,13 @@ def replay(directory, windows=None, require_timely=False):
     status = report(output, count)
     if windows:
         summarize_windows(output, count, windows)
+    if max_consecutive_misses is not None:
+        if not windows:
+            raise SystemExit("Consecutive miss limits require explicit phase windows")
+        if not enforce_phase_misses(output, count, windows, max_consecutive_misses):
+            return 1
+        # Expected handoff loss can still satisfy the per-phase consecutive caps.
+        status = 0
     if require_timely and not timely(output, count):
         return 1
     return status
@@ -182,6 +224,10 @@ def main():
                         help="first probe sequence of each observed phase (replay only)")
     parser.add_argument("--require-timely", action="store_true",
                         help="require one reply below 1000 ms for every probe (replay only)")
+    parser.add_argument("--max-consecutive-misses", nargs=5, type=int,
+                        metavar=("BASELINE", "GATEWAY", "BETWEEN", "ELECTION", "AFTER"),
+                        help="maximum consecutive missed probes in each observed phase "
+                             "(replay with --windows only)")
     parser.add_argument("--interface", default="en0")
     parser.add_argument("--count", type=int, default=300)
     parser.add_argument("--payload", type=int, default=8)
@@ -189,9 +235,11 @@ def main():
     if args.replay:
         if args.peer:
             parser.error("Replay uses the saved trial only. Omit the peer.")
-        return replay(args.replay, args.windows, args.require_timely)
-    if args.windows or args.require_timely:
-        parser.error("--windows and --require-timely require --replay")
+        if args.max_consecutive_misses is not None and not args.windows:
+            parser.error("--max-consecutive-misses requires --windows")
+        return replay(args.replay, args.windows, args.require_timely, args.max_consecutive_misses)
+    if args.windows or args.require_timely or args.max_consecutive_misses is not None:
+        parser.error("--windows, --require-timely and --max-consecutive-misses require --replay")
     if not args.peer:
         parser.error("A live trial requires a peer")
     if not 1 <= args.count <= 65535 or not 8 <= args.payload <= 1232:

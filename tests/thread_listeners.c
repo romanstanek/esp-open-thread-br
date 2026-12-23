@@ -228,6 +228,10 @@ static void test_expiry_and_ttl(void)
     assert(thread_listeners_get_stats(&f.a).expired == baseline + 1);
     assert(thread_listeners_expire(&f.a, &f.t, 3601020) == 0);
     assert(thread_listeners_get_stats(&f.a).expired == baseline + 1);
+    struct thread_listeners replacement;
+    assert(thread_listeners_init(&replacement, NULL) == THREAD_LISTENERS_OK);
+    assert(thread_listeners_expire(&replacement, &f.t, 3601020) == 0);
+    assert(thread_listeners_get_stats(&replacement).expired == 0);
     puts("PASS  expiry, TTL defaults, clamping and clock regression");
 }
 

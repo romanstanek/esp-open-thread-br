@@ -12,6 +12,9 @@ cc -std=gnu11 "${sanitize[@]}" -Wall -Wextra -Werror -I main tests/listeners.c m
 build-host/test-listeners
 cc -std=gnu11 "${sanitize[@]}" -Wall -Wextra -Werror -I main tests/thread_listeners.c main/thread_listeners.c main/listeners.c -o build-host/test-thread-listeners
 build-host/test-thread-listeners
+cc -std=gnu11 "${sanitize[@]}" -Wall -Wextra -Werror -I main tests/listener_snapshot.c main/listener_snapshot.c \
+    main/thread_listeners.c main/listeners.c -o build-host/test-listener-snapshot
+build-host/test-listener-snapshot
 cc -std=gnu11 "${sanitize[@]}" -Wall -Wextra -Werror -I main tests/mld.c main/mld.c main/thread_listeners.c main/listeners.c -o build-host/test-mld
 build-host/test-mld
 for test in boot restore; do
@@ -30,17 +33,21 @@ lwip="$IDF_PATH/components/lwip/lwip"
 core="$lwip/src/core"
 includes=(-I tests/lwip -I main -I "$lwip/src/include" -I "$lwip/contrib/ports/unix/port/include")
 cc -std=gnu11 -Wall -Wextra -Werror "${includes[@]}" -fsyntax-only main/forward.c
-for src in main/listeners.c main/mld.c main/forward.c main/nd.c main/policy.c tests/transit.c; do
-    cc -std=gnu11 -DLAB_MLD=1 -Wall -Wextra -Werror "${includes[@]}" -c "$src" -o "build-host/${src##*/}.o"
+for fast_nud in 0 1; do
+    suffix=""
+    if [[ $fast_nud == 1 ]]; then suffix="-fast-nud"; fi
+    for src in main/listeners.c main/mld.c main/forward.c main/nd.c main/policy.c tests/transit.c; do
+        cc -std=gnu11 -DLAB_MLD=1 -DLAB_FAST_NUD="$fast_nud" -Wall -Wextra -Werror "${includes[@]}" -c "$src" -o "build-host/${src##*/}.o"
+    done
+    cc -std=gnu11 "${includes[@]}" build-host/{listeners,mld,forward,nd,policy,transit}.c.o "$lwip/src/netif/ethernet.c" \
+        "$core"/{init,def,ip,inet_chksum,mem,memp,netif,pbuf,stats,udp}.c \
+        "$core"/ipv6/{ip6,ip6_addr,nd6,icmp6,mld6}.c -o build-host/transit
+    build-host/transit | tee "build-host/transit$suffix.log"
 done
-cc -std=gnu11 "${includes[@]}" build-host/{listeners,mld,forward,nd,policy,transit}.c.o "$lwip/src/netif/ethernet.c" \
-    "$core"/{init,def,ip,inet_chksum,mem,memp,netif,pbuf,stats}.c \
-    "$core"/ipv6/{ip6,ip6_addr,nd6,icmp6,mld6}.c -o build-host/transit
-build-host/transit | tee build-host/transit.log
 grep -Fxq 'manual_reverse_echo=0 reverse_requests=1 reverse_replies=1' build-host/transit.log
-# lwIP also drops expired ICMP errors. Verify only the seven valid replies
+# lwIP also drops expired ICMP errors. Verify only the nine valid replies
 # passed the hook, even when a later drop would hide an incorrect admission.
-grep -Eq '^manual_service=.* service_unreachable=7$' build-host/transit.log
+grep -Eq '^manual_service=.* service_unreachable=9$' build-host/transit.log
 # Validate the parser against the actual firmware format and a drained FIFO.
 python3 tools/election-delta.py build-host/transit.log | tee build-host/election.log
 grep -Fq 'balanced with enqueued +' build-host/election.log
@@ -53,6 +60,7 @@ python3 tests/expiry_replay.py
 python3 tests/ota_layout.py
 python3 tests/ota_preflight.py build-host/test-trial
 python3 tests/verify_board.py
+python3 tests/mp10_adapter.py
 python3 tests/pair_preflight.py
 python3 tests/p4_transport.py
 python3 tests/qualify.py
@@ -88,6 +96,7 @@ build-host/test-mdns-worker > build-host/mdns-worker.log
 grep -F 'PASS  mDNS worker' build-host/mdns-worker.log
 grep -F 'PASS  manual discovery binds the live interface' build-host/mdns-worker.log
 tools/test-routing.sh
+tools/test-return-path.sh
 python3 tests/srp_trace.py
 tools/test-srp.sh
 bash tools/test-bbr.sh

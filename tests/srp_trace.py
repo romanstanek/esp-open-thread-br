@@ -218,3 +218,33 @@ for logs, expected in [(request, []), (request + draw, [111])]:
     assert scenario(report, "TestSrpAdvProxyReplacedEntries")["jitter_draws_ms"] == expected
     assert scenario(report, "TestSrpAdvProxyDelayedCallback")["jitter_draws_ms"] == []
 print("PASS  requested jitter limits are distinct from logged client delays")
+
+# DelayedCallback can fail in a shared assertion helper before a key is logged.
+# Keep the client's timer separate from observed DNS-SD registration times.
+delayed_trace = """\
+00:00:00.000 TestSrpAdvProxyDelayedCallback
+00:00:22.000 Register a service, invoke the registration callback after some delay
+00:00:22.000 [I] SrpClient-----: Use random tx jitter 1157 from [10, 1215]
+00:00:22.000 AdvanceTime for 1.000
+00:00:22.775 [C] BorderRouting-: Failed to send RS 1/3 - Failed
+FAILED VerifyDnnsdRequests:414 - VerifyOrQuit(sDnssdRegKeyRequests.GetLength() == aRequestCounts.mKeyReg)
+"""
+late = analyze_trace(delayed_trace)
+assert not late["passed"] and late["scenarios"][0]["first_key_ms"] is None
+assert late["scenarios"][0]["first_jitter_margin_ms"] == -157
+assert late["scenarios"][0]["first_delay_lower_bound_ms"] == 775
+assert any(f["kind"] == "initial_jitter_exceeds_wait" and f["overrun_ms"] == 157
+           for f in late["findings"])
+line = delayed_trace.splitlines(keepends=True)[2]
+for replacement in ("", line * 2, line.replace("1215", "1156"), line.replace("22.000", "21.999"),
+                    line.replace("SrpClient", "Other"), line.replace("1157", "1000")):
+    result = analyze_trace(delayed_trace.replace(line, replacement))
+    assert not any(f["kind"] == "initial_jitter_exceeds_wait" for f in result["findings"])
+    if "jitter 1000" in replacement:
+        assert result["scenarios"][0]["first_jitter_margin_ms"] == 0
+    else:
+        assert "first_jitter_margin_ms" not in result["scenarios"][0]
+pending_trace = FIRST_MISS.replace("00:00:22.000 AdvanceTime", line + "00:00:22.000 AdvanceTime")
+assert analyze_trace(pending_trace)["scenarios"][0]["first_jitter_margin_ms"] == -157
+assert "first_jitter_margin_ms" not in analyze_trace(delayed_trace.replace("1.000\n", "2.000\n"))["scenarios"][0]
+print("PASS  initial SRP jitter compared only with its matching simulated wait")

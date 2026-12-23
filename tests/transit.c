@@ -129,6 +129,20 @@ static void feed_capture(struct netif *in, struct netif *expected)
 
 // Temporarily present a separate peer endpoint to lwIP for local ICMP
 // processing. Never assign the target address to either router interface.
+static void add_peer(struct netif *peer, const ip6_addr_t *peer_ip)
+{
+    assert(netif_add_noaddr(peer, NULL, setup, ip6_input) == peer);
+    ip6_addr_t ll;
+    assert(ip6addr_aton("fe80::c", &ll));
+    ip6_addr_assign_zone(&ll, IP6_UNICAST, peer);
+    netif_ip6_addr_set(peer, 0, &ll);
+    netif_ip6_addr_set_state(peer, 0, IP6_ADDR_PREFERRED);
+    netif_ip6_addr_set(peer, 1, peer_ip);
+    netif_ip6_addr_set_state(peer, 1, IP6_ADDR_PREFERRED);
+    netif_set_link_up(peer);
+    netif_set_up(peer);
+}
+
 static void round_trip(bool reverse)
 {
     struct netif *from = reverse ? &ot : &eth;
@@ -138,16 +152,7 @@ static void round_trip(bool reverse)
     ip6_addr_t peer_ip, host_ip;
     assert(ip6addr_aton(reverse ? host_text : peer_text, &peer_ip));
     assert(ip6addr_aton(reverse ? peer_text : host_text, &host_ip));
-    assert(netif_add_noaddr(&peer, NULL, setup, ip6_input) == &peer);
-    ip6_addr_t ll;
-    assert(ip6addr_aton("fe80::c", &ll));
-    ip6_addr_assign_zone(&ll, IP6_UNICAST, &peer);
-    netif_ip6_addr_set(&peer, 0, &ll);
-    netif_ip6_addr_set_state(&peer, 0, IP6_ADDR_PREFERRED);
-    netif_ip6_addr_set(&peer, 1, &peer_ip);
-    netif_ip6_addr_set_state(&peer, 1, IP6_ADDR_PREFERRED);
-    netif_set_link_up(&peer);
-    netif_set_up(&peer);
+    add_peer(&peer, &peer_ip);
     feed_capture(&peer, &peer);
     netif_remove(&peer);
 
@@ -214,7 +219,7 @@ static void inject_service(struct netif *in, uint8_t proto, unsigned sport, unsi
     service_len = 0;
     assert(ip6_input(p, in) == ERR_OK);
     assert(sent == expected);
-    if (sent) {
+    if (sent && sent != in) {
         packet[7]--;
         assert(service_len == len && !memcmp(packet, service_wire, len));
     }
@@ -341,10 +346,80 @@ static void inject_unreachable(unsigned client, uint8_t code, enum flaw flaw, st
     }
 }
 
+// Run the forwarded datagram through a peer's real lwIP UDP demux with
+// no socket bound. Reinject its ICMPv6 response on the mesh interface.
+static void test_closed_udp_peer(void)
+{
+    struct netif peer = {0};
+    ip6_addr_t addr;
+    assert(ip6addr_aton(peer_text, &addr));
+    lab_service_arm(lab_generation(), SERVICE_UDP, 5683);
+    inject_service(&eth, SERVICE_UDP, 49152, 5683, 64, &ot);
+    uint8_t request[56];
+    assert(service_len == sizeof(request));
+    memcpy(request, service_wire, sizeof(request));
+    add_peer(&peer, &addr);
+    peer.output_ip6 = capture_service;
+    struct pbuf *p = pbuf_alloc(PBUF_LINK, sizeof(request), PBUF_RAM);
+    assert(p && pbuf_take(p, request, sizeof(request)) == ERR_OK);
+    sent = NULL;
+    assert(ip6_input(p, &peer) == ERR_OK && sent == &peer);
+    netif_remove(&peer);
+    assert(service_len >= 96 && service_len <= 104 && service_wire[6] == 58);
+    assert(service_wire[40] == 1 && service_wire[41] == 4);
+    assert(!memcmp(service_wire + 48, request, service_len - 48));
+    uint8_t error[104];
+    unsigned len = service_len;
+    memcpy(error, service_wire, len);
+    for (int attempt = 0; attempt < 2; attempt++) {
+        p = pbuf_alloc(PBUF_LINK, len, PBUF_RAM);
+        assert(p && pbuf_take(p, error, len) == ERR_OK);
+        sent = NULL;
+        assert(ip6_input(p, &ot) == ERR_OK);
+        assert(sent == (attempt ? NULL : &eth));
+        if (!attempt) {
+            assert(service_len == len && service_wire[7] == error[7] - 1);
+            service_wire[7]++;
+            assert(!memcmp(service_wire, error, len));
+        }
+    }
+    lab_service_off();
+    puts("PASS  closed UDP peer generates a real lwIP error forwarded exactly once");
+}
+
+static void test_expiring_udp_reply(void)
+{
+    ip6_addr_t router, peer, host;
+    assert(ip6addr_aton("fd5a:33b4:1701:2::1", &router));
+    assert(ip6addr_aton(peer_text, &peer) && ip6addr_aton(host_text, &host));
+    netif_ip6_addr_set(&ot, 1, &router);
+    netif_ip6_addr_set_state(&ot, 1, IP6_ADDR_PREFERRED);
+    lab_service_arm(lab_generation(), SERVICE_UDP, 5683);
+    inject_service(&ot, SERVICE_UDP, 5683, 49152, 1, NULL);
+    inject_service(&eth, SERVICE_UDP, 49152, 5683, 64, &ot);
+    clock_ms += 29999;
+    inject_service(&ot, SERVICE_UDP, 5683, 49152, 1, &ot);
+    assert(service_len >= 96 && service_wire[6] == 58);
+    assert(service_wire[40] == 3 && service_wire[41] == 0);
+    assert(!memcmp(service_wire + 8, router.addr, 16) && !memcmp(service_wire + 24, peer.addr, 16));
+    assert(!memcmp(service_wire + 56, peer.addr, 16) && !memcmp(service_wire + 72, host.addr, 16));
+    assert(service_wire[54] == SERVICE_UDP && !memcmp(service_wire + 88, "\x16\x33\xc0\x00", 4));
+    struct pbuf body = {.payload = service_wire + 40, .len = service_len - 40, .tot_len = service_len - 40};
+    assert(ip6_chksum_pseudo(&body, 58, body.len, &router, &peer) == 0);
+    clock_ms++;
+    inject_service(&ot, SERVICE_UDP, 5683, 49152, 1, NULL);
+    inject_service(&ot, SERVICE_UDP, 5683, 49152, 64, NULL);
+    lab_service_off();
+    netif_ip6_addr_set_state(&ot, 1, IP6_ADDR_INVALID);
+    puts("PASS  only a live UDP reply can trigger Time Exceeded back to the Thread peer");
+}
+
 static void test_unreachable(void)
 {
     eth.output_ip6 = capture_service;
     ot.output_ip6 = capture_service;
+    test_closed_udp_peer();
+    test_expiring_udp_reply();
     inject_unreachable(49152, 4, CLEAN, NULL); // no grant
     lab_service_arm(lab_generation(), SERVICE_UDP, 5683);
     inject_unreachable(49152, 4, CLEAN, NULL); // no wired request yet
@@ -397,6 +472,16 @@ static void test_unreachable(void)
     inject_unreachable(49152, 4, CLEAN, &eth);
     clock_ms++;
     inject_unreachable(49152, 4, CLEAN, NULL);
+    // A second request refreshes normal replies, not the older error.
+    inject_service(&eth, SERVICE_UDP, 49152, 5683, 64, &ot);
+    clock_ms += 29999;
+    udp_variant = 1;
+    inject_service(&eth, SERVICE_UDP, 49152, 5683, 64, &ot);
+    udp_variant = 0;
+    clock_ms++;
+    inject_unreachable(49152, 4, CLEAN, NULL);
+    inject_unreachable(49152, 4, VARIANT_ONE, &eth);
+    inject_service(&ot, SERVICE_UDP, 5683, 49152, 64, &eth);
     // A regrant or withdrawal forgets every flow.
     inject_service(&eth, SERVICE_UDP, 49152, 5683, 64, &ot);
     lab_service_arm(lab_generation(), SERVICE_UDP, 5683);
@@ -514,20 +599,40 @@ static void test_nd(void)
     assert(wire[7] == 255 && wire[6] == 58 && wire[40] == 134);
     assert(!memcmp(wire + 8, netif_ip6_addr(&eth, 0)->addr, 16));
 
+    assert(!memcmp(ra->data + 8, (uint8_t[4]){0}, 4));
+#if LAB_FAST_NUD
+    assert(!memcmp(wire + 48, (uint8_t[]){0, 0, 0x13, 0x88}, 4));
+#else
+    assert(!memcmp(wire + 48, (uint8_t[4]){0}, 4));
+#endif
+
     // Split inside the checksum field to exercise the real chained input path.
     struct pbuf *p = pbuf_alloc(PBUF_RAW, 43, PBUF_RAM);
     struct pbuf *tail = pbuf_alloc(PBUF_RAW, sizeof(wire) - 43, PBUF_RAM);
     assert(p && tail);
     pbuf_cat(p, tail);
     assert(pbuf_take(p, wire, sizeof(wire)) == ERR_OK);
-    struct nd_message *rx = nd_receive(&eth, p);
+#if LAB_FAST_NUD
+    assert(!nd_receive(&eth, p)); // reflected local advertisement
+#endif
+    struct nd_message *rx = nd_receive(&ot, p);
     assert(rx && rx->length == 16 && !memcmp(rx->data, wire + 40, 16));
     free(rx);
     pbuf_put_at(p, 7, 254);
-    assert(!nd_receive(&eth, p));
+    assert(!nd_receive(&ot, p));
     pbuf_put_at(p, 7, 255);
     pbuf_put_at(p, 55, 1);
-    assert(!nd_receive(&eth, p));
+    assert(!nd_receive(&ot, p));
+    // Leave explicit timers, solicitations and invalid codes untouched.
+    for (unsigned i = 0; i < 3; i++) {
+        ra->data[0] = i == 1 ? 133 : 134;
+        ra->data[1] = i == 2;
+        ra->data[11] = i == 0 ? 42 : 0;
+        sent = NULL;
+        assert(nd_send(&eth, ra) == ERR_OK);
+        assert(!memcmp(wire + 48, ra->data + 8, 4));
+    }
+    ra->data[1] = 0;
     // Generate valid checksums for each invalid destination and option.
     const struct {
         const char *dst;

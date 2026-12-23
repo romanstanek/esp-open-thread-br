@@ -9,6 +9,7 @@ import sys
 
 TASKS = {
     "w5500": "caller ot_main infra tcpip sys_evt w5500_tsk esp_timer".split(),
+    "ch390": "caller ot_main infra tcpip sys_evt ch390_tsk esp_timer".split(),
     "p4-usb": "caller ot_main infra tcpip sys_evt emac_rx usb_events USB-CDC esp_timer".split(),
 }
 QUEUES = "ip6_mb 6lo_tx_mb 6lo_rx_mb mpl_mb mle_mb coap_mb coap_sec_mb app_coap_mb".split()
@@ -43,6 +44,9 @@ def decode(parts):
     require(header["uptime"] == f"{t//86400}d{t//3600%24:02}h{t//60%60:02}m{t%60:02}s")
     code = number(header["reset_code"])
     require(header["reset"] == (RESETS[code] if code < len(RESETS) else "unknown"))
+    tagged = bool(parts[-1] and parts[-1][-1].startswith("sample_s="))
+    if tagged:
+        require(parts[-1].pop() == "sample_s=" + header["uptime_s"])
     heap = fields(parts[1], "free min_free largest alloc free_blocks alloc_blocks".split())
     heap = {k: number(v) for k, v in heap.items()}
     require(max(heap["min_free"], heap["largest"]) <= heap["free"])
@@ -55,8 +59,8 @@ def decode(parts):
     stack["caller"] = value
     stack = {k: None if v == ("unknown" if k == "caller" else "inactive") else number(v)
              for k, v in stack.items()}
-    sample = dict(t=t, reset=header["reset"], code=code, heap=heap, stack=stack, counters={},
-                  task_profile=profile)
+    sample = dict(t=t, reset=header["reset"], code=code, heap=heap, stack=stack, caller_task=caller,
+                  counters={}, task_profile=profile, tagged=tagged)
     if len(parts) == 4:
         status = fields(parts[3], ["state", "reason"])
         require(status["state"] == "unavailable" and status["reason"] in ("lock_timeout", "no_instance"))
@@ -71,6 +75,9 @@ def decode(parts):
     total, free, used = [None if buf[k] == "unknown" else number(buf[k], 16)
                          for k in ("total", "free", "used")]
     require(used == (None if None in (total, free) else total - free))
+    maximum = number(buf["max_used"], 16)
+    require(used is None or used <= maximum)
+    require(total is None or maximum <= total)
     children = fields(parts[4], "role active restoring total max free sleepy queued_msgs".split())
     role = children.pop("role")
     require(role in ("disabled", "detached", "child", "router", "leader", "unknown"))
@@ -86,7 +93,7 @@ def decode(parts):
             sample["counters"].update({k: number(v, bits) for k, v in values.items()})
             tokens = tokens[len(keys):]
     require(not tokens)
-    return dict(sample, role=role, free=free, used=used, queues=queues, max_used=number(buf["max_used"], 16),
+    return dict(sample, role=role, free=free, used=used, queues=queues, max_used=maximum, total=total,
                 queued=c["queued_msgs"], children=c["total"])
 
 
@@ -104,10 +111,10 @@ def snapshots(lines, expected_elf=None):
             continue
         section = tokens[0]
         if section.startswith("app_elf_sha256="):
-            if not re.fullmatch(r"app_elf_sha256=[0-9a-f]{64}", line.strip()) or digest not in (None, section):
+            if parts or not re.fullmatch(r"app_elf_sha256=[0-9a-f]{64}", line.strip()) or digest not in (None, section):
                 raise ValueError(f"inconsistent build identity at line {line_no}")
             if expected_elf is not None:
-                if parts or section != "app_elf_sha256=" + expected_elf:
+                if section != "app_elf_sha256=" + expected_elf:
                     raise ValueError(f"unexpected build identity at line {line_no}")
                 bracket_open = False
             digest = section
@@ -134,12 +141,13 @@ def snapshots(lines, expected_elf=None):
         raise ValueError("missing build identity after last sample")
 
 
-def summarize(lines, min_span, max_gap, max_heap_drop=None, expected_elf=None, require_ip_progress=False):
+def summarize(lines, min_span, max_gap, max_heap_drop=None, expected_elf=None, require_ip_progress=False,
+              max_largest_drop=None):
     active_intervals = 0
     issues, roles, inactive = Counter(), Counter(), Counter()
     minima, peaks, queue_peaks, boots = {}, {}, {}, []
     previous = None
-    profile = None
+    profile = tagged = None
     count = largest_gap = longest_run = 0
     run_start = 0
     first_issue = {}
@@ -151,9 +159,13 @@ def summarize(lines, min_span, max_gap, max_heap_drop=None, expected_elf=None, r
     for s in snapshots(lines, expected_elf):
         if profile is not None and profile != s["task_profile"]:
             raise ValueError("mixed health task profiles")
+        if tagged is not None and tagged != s["tagged"]:
+            raise ValueError("mixed health snapshot formats")
+        tagged = s["tagged"]
         profile = s["task_profile"]
         count += 1
         heap = s["heap"]
+        gap = 0
         if not previous or s["t"] < previous["t"] or s["code"] != previous["code"]:
             if previous:
                 flag("boot_discontinuity")
@@ -161,7 +173,12 @@ def summarize(lines, min_span, max_gap, max_heap_drop=None, expected_elf=None, r
                 flag("reset_needs_review")
             boot = dict(first_sample=count, reset=s["reset"], start_s=s["t"], samples=0,
                         heap_free_start=heap["free"], largest_start=heap["largest"],
+                        sampled_s=0, gap_s=0, complete_ot_s=0,
+                        worst_free_drop=0, worst_largest_drop=0,
+                        worst_free_drop_sample=None, worst_largest_drop_sample=None,
                         counter_delta={k: 0 for k in IP + MLE})
+            last_max_used = None
+            last_stack = {}
             boots.append(boot)
             run_start = s["t"]
             previous = None
@@ -173,7 +190,14 @@ def summarize(lines, min_span, max_gap, max_heap_drop=None, expected_elf=None, r
             if gap > max_gap:
                 flag("sampling_gap")
                 run_start = s["t"]
+                boot["gap_s"] += gap
             if 0 < gap <= max_gap:
+                boot["sampled_s"] += gap
+                # A missing middle observation invalidates both surrounding
+                # intervals. Never infer resource coverage across a gap.
+                if all(len(x["counters"]) == len(IP + MLE) and x["used"] is not None
+                       for x in (previous, s)):
+                    boot["complete_ot_s"] += gap
                 keys = ("ip_tx_ok", "ip_rx_ok")
                 if all(k in previous["counters"] and k in s["counters"] for k in keys):
                     stalled = [k for k in keys if s["counters"][k] <= previous["counters"][k]]
@@ -187,6 +211,19 @@ def summarize(lines, min_span, max_gap, max_heap_drop=None, expected_elf=None, r
             if heap["min_free"] > previous["heap"]["min_free"]:
                 flag("heap_watermark_reset")
 
+        # Track declines even when the segment ends back at its baseline.
+        # Do not connect peaks and troughs across a missing interval.
+        if not 0 < gap <= max_gap:
+            high = {k: heap[k] for k in ("free", "largest")}
+        for key in high:
+            high[key] = max(high[key], heap[key])
+            drop = high[key] - heap[key]
+            metric = "worst_" + key + "_drop"
+            if drop > boot[metric]:
+                boot[metric] = drop
+                boot[metric + "_sample"] = count
+            if key == "largest" and max_largest_drop is not None and drop > max_largest_drop:
+                flag("largest_drop_exceeded")
         longest_run = max(longest_run, s["t"] - run_start)
         boot["samples"] += 1
         boot["end_s"] = s["t"]
@@ -219,16 +256,27 @@ def summarize(lines, min_span, max_gap, max_heap_drop=None, expected_elf=None, r
         for task, value in s["stack"].items():
             if value is None:
                 inactive[task] += 1
-                if task != "infra" or (previous and previous["stack"][task] is not None):
+                if task != "infra" or boot["samples"] > 1:
                     flag("missing_stack")
             else:
                 key = "stack_" + task
                 minima[key] = min(minima.get(key, value), value)
                 if value < 512:
                     flag("low_stack")
+                stack_key = None if task == "caller" and s["caller_task"] == "unknown" else (
+                    ("caller", s["caller_task"]) if task == "caller" else task)
+                if stack_key is not None:
+                    if stack_key in last_stack and value > last_stack[stack_key]:
+                        flag("stack_watermark_reset")
+                    last_stack[stack_key] = value
         if "unavailable" in s:
             flag(s["unavailable"])
         else:
+            if last_max_used is not None and s["max_used"] < last_max_used:
+                flag("buffer_watermark_reset")
+            if s["free"] and s["max_used"] == s["total"] and last_max_used != s["max_used"]:
+                flag("buffer_limit_reached")
+            last_max_used = s["max_used"]
             roles[s["role"]] += 1
             if s["role"] not in ("router", "leader"):
                 flag("not_routing_role")
@@ -253,11 +301,11 @@ def summarize(lines, min_span, max_gap, max_heap_drop=None, expected_elf=None, r
             boot["counter_delta"] = None
     if count < 2 or longest_run < min_span:
         flag("insufficient_span")
-    return dict(expected_elf=expected_elf, require_ip_progress=require_ip_progress,
+    return dict(sample_uptime_checked=tagged, expected_elf=expected_elf, require_ip_progress=require_ip_progress,
                 bidirectional_intervals=active_intervals, samples=count, task_profile=profile,
                 required_span_s=min_span, allowed_gap_s=max_gap, largest_gap_s=largest_gap,
                 longest_run_s=longest_run, first_issue_sample=first_issue,
-                max_heap_drop=max_heap_drop, queue_buffer_peaks=queue_peaks,
+                max_heap_drop=max_heap_drop, max_largest_drop=max_largest_drop, queue_buffer_peaks=queue_peaks,
                 segments=boots, roles=roles, minima=minima, peaks=peaks, missing_stacks=inactive, issues=issues)
 
 
@@ -267,7 +315,11 @@ def main():
     parser.add_argument("--min-span-s", type=int, default=48 * 3600, help="required continuous seconds (default 172800)")
     parser.add_argument("--max-gap-s", type=int, default=900, help="largest permitted interval (default 900)")
     parser.add_argument("--max-heap-drop", type=int, help="allowed drop in free bytes from segment start")
+    parser.add_argument("--max-largest-drop", type=int,
+                        help="allowed decline in largest free block from the continuous run peak (bytes)")
     parser.add_argument("--expected-elf", help="require matching lab status ELF hashes before and after samples")
+    parser.add_argument("--require-sample-uptime", action="store_true",
+                        help="reject legacy captures without a matching final sample_s field")
     parser.add_argument("--require-ip-progress", action="store_true",
                         help="require increasing IP TX and RX successes in each sampled interval")
     args = parser.parse_args()
@@ -277,10 +329,14 @@ def main():
         parser.error("span must be nonnegative and gap must be positive")
     if args.max_heap_drop is not None and args.max_heap_drop < 0:
         parser.error("heap drop must be nonnegative")
+    if args.max_largest_drop is not None and args.max_largest_drop < 0:
+        parser.error("largest block drop must be nonnegative")
     try:
         with args.log.open(encoding="utf-8", errors="replace") as lines:
             report = summarize(lines, args.min_span_s, args.max_gap_s, args.max_heap_drop,
-                               args.expected_elf, args.require_ip_progress)
+                               args.expected_elf, args.require_ip_progress, args.max_largest_drop)
+        if args.require_sample_uptime and not report["sample_uptime_checked"]:
+            parser.error("missing sample uptime markers")
     except OSError:
         parser.error("cannot read health log")
     except ValueError as error:

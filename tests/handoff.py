@@ -14,8 +14,8 @@ OLD_FIELDS = ("direction", "reset_to_gateway_s", "gateway_to_request_s", "reques
               "reset_to_reply_s", "requests_before_reply_sample", "denied", "max_sample_gap_s")
 
 
-def sample(t, gateway, requests, replies, denied=3):
-    return f"{t} {gateway} router 1 requests={requests} replies={replies} denied={denied}"
+def sample(t, gateway, requests, replies, denied=3, role="router", ready=1):
+    return f"{t} {gateway} {role} {ready} requests={requests} replies={replies} denied={denied}"
 
 
 def dense(a, b, switch=24, reply=4, tail=()):
@@ -31,7 +31,36 @@ def dense(a, b, switch=24, reply=4, tail=()):
     return rows + list(tail)
 
 
-for a, b in permutations("swp", 2):
+# Request and return paths can differ before the reset. Require evidence
+# of prior return traffic and a quiescent old gateway before rebasing.
+asym = [sample(1, "w", 0, 50), sample(2, "w", 0, 51), "reset 3",
+        sample(4, "w", 0, 53), sample(5, "w", 0, 53),
+        sample(6, "m", 1, 53), sample(7, "m", 2, 54)]
+result = analyze(asym, asymmetric=True)
+assert result["pre_switch_return_replies"] == 3 and result["reset_to_reply_s"] == 4
+assert result["requests_before_reply_sample"] == 1
+for invalid in (asym[:1] + asym[2:], asym[:4] + asym[5:], asym[:-1],
+                asym[:4] + [sample(5, "w", 0, 54)] + asym[5:],
+                asym[:4] + [sample(5, "w", 1, 53)] + asym[5:],
+                asym[:4] + [sample(5, "w", 0, 53, 4)] + asym[5:],
+                asym[:5] + [sample(6, "m", 0, 54)],
+                asym + [sample(8, "m", 2, 56)]):
+    try:
+        analyze(invalid, asymmetric=True)
+    except ValueError:
+        continue
+    raise AssertionError(invalid)
+with tempfile.TemporaryDirectory() as tmp:
+    path = Path(tmp) / "asymmetric.log"
+    path.write_text("\n".join(asym))
+    for args, code in (([], 2), (["--asymmetric"], 0)):
+        run = subprocess.run([sys.executable, str(TOOL), *args, path], text=True, capture_output=True)
+        assert run.returncode == code
+        if not code:
+            assert "pre_switch_return_replies=3" in run.stdout
+
+
+for a, b in permutations("swpm", 2):
     baseline = [sample("29.0", a, 40, 30), "reset 30.8"]
     rows = [*baseline, sample(31, a, 40, 30), sample("53.5", b, 40, 30),
             sample("54.5", b, 41, 30), sample("57.6", b, 44, 30),
@@ -54,7 +83,7 @@ for a, b in permutations("swp", 2):
     assert together["gateway_to_request_max_s"] == together["request_to_reply_max_s"] == Decimal("1.2")
     # A simultaneous switch and reply needs confirmation if more polls
     # follow. A later return is fine once confirmed, but no third router is.
-    for tail in product("swp-x", repeat=3):
+    for tail in product("swpm-x", repeat=3):
         valid = tail[0] == b and set(tail) <= {a, b}
         polls = [sample(t, gw, 41, 31) for t, gw in enumerate(tail, 33)]
         try:
@@ -82,7 +111,7 @@ for a, b in permutations("swp", 2):
         assert tight[high] - tight[low] <= 2 * tight["max_sample_gap_s"]
     # A switch in the first sample after the marker is bounded by the marker, not the baseline.
     assert analyze(dense(a, b, switch=1))["reset_to_gateway_min_s"] == 0
-    third = ({"s", "w", "p"} - {a, b}).pop()
+    third = ({"s", "w", "p", "m"} - {a, b}).pop()
     for late in range(1, 4):
         mixed = dense(a, b)
         mixed[-late] = mixed[-late].replace(f" {b} ", f" {third} ")
@@ -93,7 +122,7 @@ for a, b in permutations("swp", 2):
         else:
             raise AssertionError(mixed)
 
-for bad in ([], rows[1:], rows[:-2], rows + ["reset 99"], rows[:1] + rows[2:],
+for bad in (rows + ["92.0 route en1 fe80::1"], rows + ["gateway: fe80::2"], [], rows[1:], rows[:-2], rows + ["reset 99"], rows[:1] + rows[2:],
             [*baseline, "reset 31"], [*baseline, "EVENT 31 takeover"],
             [*baseline, sample(31, "-", 40, 30)], [*baseline, sample(31, a, 41, 30)],
             [*baseline, sample(31, b, 40, 31)], [*baseline, sample(31, b, 39, 30)],
@@ -104,13 +133,48 @@ for bad in ([], rows[1:], rows[:-2], rows + ["reset 99"], rows[:1] + rows[2:],
             dense(a, b)[:-1], dense(a, b)[:31] + dense(a, b)[32:],
             [*baseline, sample(31, b, 41, 31) + " " * tool["MAX_LINE"]],
             [*baseline, sample(31, b, 41, 31).replace("router 1", "router 0")],
-            [*baseline, sample(31, b, 41, 31).replace("router", "leader")]):
+            [*baseline, sample(31, b, 41, 31).replace("router", "leader")],
+            [sample("29.0", a, 40, 30, role="leader"), "reset 30.8",
+             sample(32, b, 41, 31, role="router")],
+            [sample("29.0", a, 40, 30, role="leader"), "reset 30.8",
+             sample(31, a, 40, 30, role="leader"), sample(32, b, 41, 31, role="router")],
+            [sample("29.0", a, 40, 30), "reset 30.8",
+             sample(31, a, 40, 30, role="leader"), sample(32, b, 41, 31)],
+            [sample("29.0", a, 40, 30, role="leader"), "reset 30.8",
+             sample(32, b, 41, 31, role="leader", ready=0)]):
     try:
         analyze(bad)
     except ValueError:
         pass
     else:
         raise AssertionError(bad)
+
+# A survivor that is already a ready leader may stay leader through the first reply.
+leader_base = [sample("29.0", a, 40, 30, role="leader"), "reset 30.8"]
+leader_rows = [*leader_base, sample(31, a, 40, 30, role="leader"),
+               sample("53.5", b, 40, 30, role="leader"),
+               sample("54.5", b, 41, 30, role="leader"),
+               sample("57.6", b, 44, 30, role="leader"),
+               sample("58.6", b, 45, 31, 4, role="leader"), "EVENT 158.5 takeover"]
+assert analyze(leader_rows) == sparse
+assert analyze([*leader_base, sample(32, b, 41, 31, role="leader")]) == together
+assert analyze([*leader_base, sample(32, b, 41, 31, role="leader"),
+                sample(33, b, 42, 32, role="leader")])["direction"] == f"{a}->{b}"
+# After the first reply a later router sample is a separate phase.
+assert analyze([*leader_base, sample(31, a, 40, 30, role="leader"),
+                sample(32, b, 40, 30, role="leader"), sample(33, b, 41, 30, role="leader"),
+                sample(34, b, 42, 31, role="leader"),
+                sample(40, b, 43, 32)])["direction"] == f"{a}->{b}"
+for changed in (
+        [*leader_base, sample(31, a, 40, 30, role="router"), sample(32, b, 41, 31, role="leader")],
+        [sample("29.0", a, 40, 30), "reset 30.8", sample(31, a, 40, 30),
+         sample(32, b, 40, 30), sample(33, b, 41, 31, role="leader")]):
+    try:
+        analyze(changed)
+    except ValueError as error:
+        assert "role changed" in str(error), (changed, error)
+    else:
+        raise AssertionError(changed)
 
 # A trailer is not a second observation. One concluding sample may stand alone.
 alone = analyze([*baseline, sample(32, b, 41, 31), "EVENT 33 takeover"])
@@ -119,29 +183,69 @@ assert alone["direction"] == f"{a}->{b}" and alone["request_to_reply_s"] == 0
 confirmed = analyze([*baseline, sample(32, b, 41, 31), sample(33, b, 42, 32)])
 assert confirmed["request_to_reply_s"] == alone["request_to_reply_s"] == 0
 assert confirmed == alone
-# Confirmation on the first post-reply poll closes the ambiguity window.
+# Confirmation on the first post-reply poll closes the ambiguity window,
+# including when the survivor promotes to a ready leader.
 assert analyze([*baseline, sample(32, b, 41, 31), "EVENT 32.5 takeover",
                 sample(33, b, 42, 32), sample(90, a, 43, 33)]) == alone
+assert analyze([*baseline, sample(32, b, 41, 31),
+                sample(33, b, 42, 32, role="leader", ready=1),
+                sample(90, a, 43, 33)]) == alone
+# An unready or ineligible survivor on the confirming poll cannot confirm a
+# single-sample gateway change, even if a ready poll or return follows.
+for role, ready in product(("router", "leader", "child", "detached", "disabled"), (0, 1)):
+    expected_ok = role in ("router", "leader") and ready == 1
+    expected_err = ("ineligible survivor role" if ready == 1 and role not in ("router", "leader")
+                    else "single-sample")
+    for followup in ((), (sample(34, b, 42, 32),), (sample(34, a, 41, 31),)):
+        trial = [*baseline, sample(32, b, 41, 31),
+                 sample(33, b, 41, 31, role=role, ready=ready), *followup]
+        try:
+            result = analyze(trial)
+        except ValueError as error:
+            assert not expected_ok and expected_err in str(error), (role, ready, followup, error)
+        else:
+            assert expected_ok and result == alone, (role, ready, followup)
 # Once the new gateway was sampled before the reply, a later return is another phase.
 held = [sample("29.0", a, 40, 30), "reset 30.8", sample(31, a, 40, 30), sample(32, b, 40, 30),
         sample(33, b, 41, 30), sample(34, b, 42, 31), sample(40, a, 43, 32)]
 assert analyze(held)["direction"] == f"{a}->{b}" and analyze(held)["requests_before_reply_sample"] == 1
-# A later leader line is the election experiment; it must not widen the handoff gap.
-third = ({"s", "w", "p"} - {a, b}).pop()
-continued = analyze(rows[:-1] + [sample("90.0", b, 46, 32, 4).replace("router", "leader"),
-                                  "election_event at_ms=3070 event=promotion"])
-assert continued["max_sample_gap_s"] == sparse["max_sample_gap_s"] == Decimal("22.5")
-assert continued["reset_to_reply_min_s"] == sparse["reset_to_reply_min_s"]
+# Later election or teardown states after a confirmed handoff are separate
+# experiments as long as ineligible roles never report ready routes.
+third = ({"s", "w", "p", "m"} - {a, b}).pop()
+for role, ready in (("leader", 1), ("leader", 0), ("router", 0),
+                    ("child", 0), ("detached", 0), ("disabled", 0)):
+    continued = analyze(rows[:-1] + [sample("90.0", b, 46, 32, 4, role=role, ready=ready),
+                                     "election_event at_ms=3070 event=promotion",
+                                     "note: reset_reason=poweron, promoted to leader after 120s"])
+    assert continued["max_sample_gap_s"] == sparse["max_sample_gap_s"] == Decimal("22.5")
+    assert continued["reset_to_reply_min_s"] == sparse["reset_to_reply_min_s"]
 for contradicted, text in (
         ([*baseline, sample(32, b, 41, 31), sample(33, a, 41, 31)], "single-sample"),
+        ([*baseline, sample(32, b, 41, 31), sample(33, b, 41, 31, role="router", ready=0)], "single-sample"),
+        ([*baseline, sample(32, b, 41, 31), sample(33, b, 41, 31, role="leader", ready=0)], "single-sample"),
+        ([*baseline, sample(32, b, 41, 31), sample(33, b, 41, 31, role="detached", ready=0)], "single-sample"),
         ([*baseline, sample(32, b, 41, 31), sample(33, third, 41, 31)], "third gateway"),
         (rows[:-1] + [sample("90.0", "-", 46, 32, 4)], "known gateway"),
+        (rows[:-1] + [sample("90.0", b, 46, 32, 4, role="child", ready=1)], "ineligible survivor role"),
+        (rows[:-1] + [sample("90.0", b, 46, 32, 4, role="detached", ready=1)], "ineligible survivor role"),
+        (rows[:-1] + [sample("90.0", b, 46, 32, 4, role="disabled", ready=1)], "ineligible survivor role"),
         (rows[:-1] + [sample("90.0", b, 44, 31, 4)], "counter reset"),
         (rows[:-1] + [sample("90.0", b, 45, 36, 4)], "unmatched replies"),
         (rows + [sample(90, "x", 46, 32, 4)], "ambiguous sample"),
         (rows + [sample(90, "sp", 46, 32, 4)], "ambiguous sample"),
         (rows + [sample("bad-time", b, 46, 32, 4)], "ambiguous sample"),
         (rows + ["reset invalid"], "ambiguous sample"),
+        (rows + ["[monitor] reset 90.0"], "ambiguous sample"),
+        (rows + ["158.5 reset 160.0"], "ambiguous sample"),
+        (rows + ["EVENT 158.5 takeover reset 160.0"], "ambiguous sample"),
+        (rows + [f"[monitor] 90.0 {third} router 1"], "ambiguous sample"),
+        (rows + [f"EVENT 158.5 takeover 90.0 {a} router 1"], "ambiguous sample"),
+        (rows + [f"-1.0 {b} router 1"], "ambiguous sample"),
+        (rows + [f"bad-time {third} router 1"], "ambiguous sample"),
+        (rows + ["EVENT 158.5\x00takeover"], "ambiguous sample"),
+        (rows + [f"EVENT 158.5\r90.0 {a} router 1"], "ambiguous sample"),
+        (rows + [f"EVENT 158.5\n90.0 {a} router 1"], "ambiguous sample"),
+        ([*baseline, sample(32, b, 41, 31) + "\x00"], "invalid sample"),
         (rows + [sample(90, b, 46, 32, 4).replace(" ", "\t")], "ambiguous sample"),
         (rows[:-1] + [f"90.0 {b} router 1 requests=46 replies=32"], "ambiguous sample")):
     try:
@@ -166,6 +270,17 @@ with tempfile.TemporaryDirectory() as folder:
     logs[1].write_text("\n".join(dense("w", "p")[:40]) + "\n" + "x" * 3 * tool["MAX_LINE"] + "\n")
     failed = subprocess.run([sys.executable, str(TOOL), *logs], capture_output=True, text=True)
     assert failed.returncode == 2 and "trial 2: log too long at line 41" in failed.stderr
+    # Universal newline translation must not hide an embedded carriage return.
+    valid = ("\r\n".join(dense("s", "w")) + "\r\n").encode()
+    logs[0].write_bytes(valid)
+    done = subprocess.run([sys.executable, str(TOOL), logs[0]], capture_output=True, text=True, check=True)
+    assert done.stdout.strip() == first
+    for damaged, reason in ((valid + b"note\rcontinued\n", "ambiguous"),
+                            (valid[:-2] + b"\r\r\n", "invalid"),
+                            (valid[:-2] + b"\r", "invalid")):
+        logs[0].write_bytes(damaged)
+        failed = subprocess.run([sys.executable, str(TOOL), logs[0]], capture_output=True, text=True)
+        assert failed.returncode == 2 and f"trial 1: {reason} sample" in failed.stderr
     ambiguous = dense("s", "w")
     ambiguous[-1] = ambiguous[-1].replace(" w ", " p ")
     logs[0].write_text("\n".join(ambiguous) + "\n")
@@ -176,5 +291,23 @@ with tempfile.TemporaryDirectory() as folder:
     logs[0].write_text(flicker)
     failed = subprocess.run([sys.executable, str(TOOL), logs[0]], capture_output=True, text=True)
     assert failed.returncode == 2 and "trial 1: ambiguous single-sample gateway change" in failed.stderr
-print("PASS  handoff timing and observation bounds across s, w and p, simultaneous observations, "
-      "third gateways, stale, oversized and incomplete survivor logs, contradicted replies")
+    unready_confirm = "\n".join((sample("29.0", "s", 0, 0, 0), "reset 30.8", sample(32, "w", 1, 1, 0),
+                                 sample(33, "w", 1, 1, 0, role="router", ready=0))) + "\n"
+    logs[0].write_text(unready_confirm)
+    failed = subprocess.run([sys.executable, str(TOOL), logs[0]], capture_output=True, text=True)
+    assert failed.returncode == 2 and "trial 1: ambiguous single-sample gateway change" in failed.stderr
+    contradictory = dense("s", "w") + [sample(90, "w", 46, 32, 4, role="detached", ready=1)]
+    logs[0].write_text("\n".join(contradictory) + "\n")
+    failed = subprocess.run([sys.executable, str(TOOL), logs[0]], capture_output=True, text=True)
+    assert failed.returncode == 2 and "trial 1: ineligible survivor role with ready routes" in failed.stderr
+    prefixed_reset = dense("s", "w") + ["[monitor] reset 90.0"]
+    logs[0].write_text("\n".join(prefixed_reset) + "\n")
+    failed = subprocess.run([sys.executable, str(TOOL), logs[0]], capture_output=True, text=True)
+    assert failed.returncode == 2 and "trial 1: ambiguous sample" in failed.stderr
+    logs[0].write_bytes(("\n".join(dense("s", "w")) + "\n").encode("utf-8") + b"\xff\xfe\n")
+    failed = subprocess.run([sys.executable, str(TOOL), logs[0]], capture_output=True, text=True)
+    assert failed.returncode == 2 and "trial 1:" in failed.stderr
+print("PASS  handoff timing and observation bounds across s, w, p and m, simultaneous observations, "
+      "stable ready leader through first reply, survivor readiness confirmation, ineligible ready "
+      "routes, third gateways, prefixed/corrupted records, stale, oversized and incomplete survivor "
+      "logs, contradicted replies")

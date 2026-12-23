@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import qualify  # noqa: E402
 
 
-def fixture(directory, failure=None, change=False, edit_log=False):
+def fixture(directory, failure=None, change=False, edit_log=False, artifact_effect=None):
     calls = []
 
     def command(*args, **kwargs):
@@ -30,9 +30,11 @@ def fixture(directory, failure=None, change=False, edit_log=False):
     with patch.object(qualify, "checkout", side_effect=[initial, final]), \
             patch.object(qualify, "git", return_value="revision"), \
             patch.object(qualify, "record", side_effect=lambda board, profile: [board, profile]), \
+            patch.object(qualify, "check_artifacts", side_effect=artifact_effect) as recheck, \
             patch("subprocess.run", side_effect=command):
         with contextlib.redirect_stdout(io.StringIO()):
             qualify.qualify(Path("fake-sdk"), directory)
+        recheck.assert_called_once_with(directory, json.loads((directory / "report.json").read_text()))
     return calls
 
 
@@ -66,6 +68,33 @@ with tempfile.TemporaryDirectory() as tmp:
         raise AssertionError("accepted an edited SDK log")
     assert not (directory / "report.json").exists()
 print("PASS  log changes detected during qualification and after publication")
+
+with tempfile.TemporaryDirectory() as tmp:
+    directory = Path(tmp)
+    try:
+        fixture(directory, artifact_effect=ValueError("earlier build replaced"))
+    except ValueError as error:
+        assert "earlier build replaced" in str(error)
+    else:
+        raise AssertionError("published a matrix after a failed final artifact check")
+    assert len(list(directory.glob("*.log"))) == 14
+    assert not (directory / "report.json").exists() and not (directory / "report.tmp").exists()
+print("PASS  final artifact mismatch preserves logs and prevents report publication")
+
+with tempfile.TemporaryDirectory() as tmp:
+    directory = Path(tmp)
+
+    def late_edit(path, report):
+        (path / "host.log").write_bytes(b"changed during artifact validation")
+
+    try:
+        fixture(directory, artifact_effect=late_edit)
+    except ValueError as error:
+        assert "logs changed" in str(error)
+    else:
+        raise AssertionError("published after the host log changed during artifact validation")
+    assert not (directory / "report.json").exists()
+print("PASS  log changes during final image inspection prevent report publication")
 
 runs = 2 + len(qualify.PROFILES) * len(qualify.BOARDS)
 for failure in (*range(1, runs + 1), None):
@@ -112,6 +141,15 @@ with tempfile.TemporaryDirectory() as tmp:
             f"{key}:BOOL={'ON' if bit == '1' else 'OFF'}" for key, bit in zip(options, flags)]
         cache = build / "CMakeCache.txt"
         cache.write_text("\n".join(lines))
+        qualify.check_profile(build, "c3", profile)
+        cache.write_text("\n".join(lines + ["LAB_FAST_NUD:BOOL=ON"]))
+        try:
+            qualify.check_profile(build, "c3", profile)
+        except SystemExit as error:
+            assert "LAB_FAST_NUD" in str(error)
+        else:
+            raise AssertionError("experimental build accepted")
+        cache.write_text("\n".join(lines + ["LAB_FAST_NUD:BOOL=OFF"]))
         qualify.check_profile(build, "c3", profile)
         for board, variant in (("s3", profile), ("c3", "srp" if profile == "mdns" else "mdns"),
                                ("c3", profile)):
@@ -196,7 +234,15 @@ def lock_dependencies(text):
 for lock_name in ("dependencies.lock", "dependencies.esp32c3.lock"):
     evidence = qualify.ethernet_evidence(lock_dependencies((qualify.ROOT / lock_name).read_text()))
     assert [evidence[name]["version"] for name in qualify.ETHERNET_DRIVERS] == ["1.5.0", "2.0.1", "1.1.0"]
-print("PASS  qualification requires Ethernet driver versions and component hashes")
+mp10_lock = (qualify.ROOT / "dependencies.mp10.lock").read_text()
+standard_lock = (qualify.ROOT / "dependencies.lock").read_text()
+mp10_deps = lock_dependencies(mp10_lock)
+assert qualify.ethernet_evidence(mp10_deps) == qualify.ethernet_evidence(lock_dependencies(standard_lock))
+assert mp10_deps["espressif/ch390"] == {
+    "version": "0.4.1", "component_hash": "447f32e7dd8b59fa141ede52a910b8391d90b4f3dc3e85ab34219586611a7b1e"}
+manifest = next(line for line in standard_lock.splitlines() if line.startswith("manifest_hash:"))
+assert [line for line in mp10_lock.splitlines() if line.startswith("manifest_hash:")] == [manifest]
+print("PASS  qualification requires Ethernet driver versions and component hashes, including MP10 lock parity")
 
 elf = b"elf-bytes"
 for board, (chip, flash) in qualify.BOARD_IMAGE.items():
@@ -244,7 +290,7 @@ with tempfile.TemporaryDirectory() as tmp:
         raise AssertionError("symlinked qualification log accepted")
     (directory / "sdk.log").unlink()
     (directory / "sdk.log").write_bytes(b"sdk")
-    (directory / "extra.log").write_bytes(b"extra")
+    (directory / "factory-mp10.log").write_bytes(b"extra")
     try:
         qualify.command_logs(directory)
     except ValueError as error:
@@ -266,7 +312,9 @@ def build_tree(root, board, profile, image):
     (build / "partition_table").mkdir()
     (build / "bootloader/bootloader.bin").write_bytes(b"boot")
     (build / "partition_table/partition-table.bin").write_bytes(b"table")
-    (build / "sdkconfig").write_text("CONFIG_IDF_TARGET=y\n")
+    (build / "sdkconfig").write_text(
+        "CONFIG_ETHERNET_SPI_DEV0_W5500=y\nCONFIG_ETHERNET_SPI_DEV1_NONE=y\n"
+        "CONFIG_ETHERNET_SPI_USE_W5500=1\nCONFIG_OPENTHREAD_RX_ON_WHEN_IDLE=y\n")
     (build / "open_br_ping.elf").write_bytes(elf)
     (build / "open_br_ping.bin").write_bytes(image)
     if profile == "ota":
@@ -296,6 +344,14 @@ with tempfile.TemporaryDirectory() as tmp, patch.object(qualify, "ROOT", Path(tm
         assert row["ethernet_drivers"]["espressif/w5500"]["version"] == "2.0.1"
         assert row["versions"]["idf"] == "6.2.0"
         assert "ota_data_initial.bin" in row["flash_files"] and row["layout"] == "ota"
+        body = image[:-32] + b"Experimental RA reachable_time_ms=5000 when unspecified"
+        (root / "build-ota-waveshare/open_br_ping.bin").write_bytes(body + hashlib.sha256(body).digest())
+        try:
+            qualify.record("waveshare", "ota")
+        except SystemExit as error:
+            assert "LAB_FAST_NUD" in str(error)
+        else:
+            raise AssertionError("experimental image accepted with a legacy cache")
         # Same cache label, image built for the 8 MB S3.
         (root / "build-ota-waveshare/open_br_ping.bin").write_bytes(app_image(elf, 9, 3))
         try:
@@ -321,3 +377,60 @@ with tempfile.TemporaryDirectory() as tmp, patch.object(qualify, "ROOT", Path(tm
     finally:
         sys.modules.pop("yaml", None)
 print("PASS  recorded builds keep Ethernet evidence and reject a mislabeled image")
+
+
+def reject_matrix(directory, rows, message):
+    try:
+        qualify.check_artifacts(directory, {"builds": rows})
+    except ValueError as error:
+        assert message in str(error), str(error)
+    else:
+        raise AssertionError("inconsistent retained artifacts accepted")
+
+
+with tempfile.TemporaryDirectory() as tmp, patch.object(qualify, "ROOT", Path(tmp)):
+    root = Path(tmp)
+    with patch.dict(sys.modules):
+        install_yaml({"dependencies": drivers()})
+        rows = []
+        for board in qualify.BOARDS:
+            for profile in qualify.PROFILES:
+                elf = f"{profile}-{board}".encode()
+                build_tree(root, board, profile, app_image(elf, *qualify.BOARD_IMAGE[board]))
+                row = qualify.record(board, profile)
+                rows.append(row)
+                (root / f"{profile}-{board}.log").write_text(
+                    f"board={board} app_elf_sha256={row['app_elf_sha256']}\n")
+        qualify.check_artifacts(root, {"builds": rows[::-1]})
+        reject_matrix(root, rows[:-1], "Incomplete")
+        reject_matrix(root, rows[:-1] + [rows[0]], "repeated")
+        reject_matrix(root, [dict(rows[0], board="../other")] + rows[1:], "Unexpected")
+        reject_matrix(root, [dict(rows[0], board="mp10")] + rows[1:], "Unexpected")
+        config = root / "build-s3/sdkconfig"
+        original = config.read_text()
+        for invalid in (original.replace("W5500", "CH390"), original + "CONFIG_ETHERNET_SPI_USE_CH390=1\n"):
+            config.write_text(invalid)
+            reject_matrix(root, rows, "Expected W5500")
+        config.write_text(original)
+        reject_matrix(root, [None] + rows[1:], "Invalid")
+        for name in ("sdkconfig", "ota_data_initial.bin", "partition_table/partition-table.bin",
+                     "bootloader/bootloader.bin"):
+            artifact = root / "build-ota-c3" / name
+            original = artifact.read_bytes()
+            artifact.write_bytes(original + b"changed")
+            reject_matrix(root, rows, "c3/ota")
+            artifact.write_bytes(original)
+        log = root / "factory-s3.log"
+        identity = log.read_text()
+        log.write_text(identity * 2)
+        reject_matrix(root, rows, "identity disagree")
+        log.write_text(identity)
+        # An internally consistent SRP build copied from factory still
+        # cannot establish a distinct firmware identity for each profile.
+        for name in ("open_br_ping.elf", "open_br_ping.bin"):
+            (root / "build-srp-s3" / name).write_bytes((root / "build-s3" / name).read_bytes())
+        (root / "srp-s3.log").write_text(identity)
+        duplicate = [qualify.record("s3", "srp") if (r["board"], r["profile"]) == ("s3", "srp")
+                     else r for r in rows]
+        reject_matrix(root, duplicate, "Repeated ELF")
+print("PASS  retained matrix binds every board and profile to local artifacts and logged identity")

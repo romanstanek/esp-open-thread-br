@@ -33,6 +33,8 @@ static const char *const k_watch_tasks[] = {
     "sys_evt",
 #if CONFIG_ETHERNET_SPI_DEV0_W5500
     "w5500_tsk",
+#elif CONFIG_ETHERNET_SPI_DEV0_CH390
+    "ch390_tsk",
 #endif
 #if CONFIG_ETHERNET_INTERNAL_SUPPORT
     // Internal EMAC receive task (esp_eth_mac_esp.c). The IP101 PHY driver
@@ -293,8 +295,8 @@ void lab_health_print(const struct lab_health_snapshot *snap)
     putchar('\n');
 
     if (!snap->ot.available) {
-        printf("ot_status state=unavailable reason=%s\n",
-               snap->ot.unavailable_reason ? snap->ot.unavailable_reason : "unknown");
+        printf("ot_status state=unavailable reason=%s sample_s=%" PRIu64 "\n",
+               snap->ot.unavailable_reason ? snap->ot.unavailable_reason : "unknown", snap->uptime_s);
         return;
     }
 
@@ -348,7 +350,7 @@ void lab_health_print(const struct lab_health_snapshot *snap)
     }
     if (snap->ot.mle_counters_valid) {
         printf(" mle_attach=%u mle_part_chg=%u mle_parent_chg=%u"
-               " mle_detached=%u mle_child=%u mle_router=%u mle_leader=%u\n",
+               " mle_detached=%u mle_child=%u mle_router=%u mle_leader=%u",
                (unsigned)snap->ot.mle_attach,
                (unsigned)snap->ot.mle_partition_changes,
                (unsigned)snap->ot.mle_parent_changes,
@@ -357,8 +359,9 @@ void lab_health_print(const struct lab_health_snapshot *snap)
                (unsigned)snap->ot.mle_router,
                (unsigned)snap->ot.mle_leader);
     } else {
-        printf(" mle_counters=unavailable\n");
+        printf(" mle_counters=unavailable");
     }
+    printf(" sample_s=%" PRIu64 "\n", snap->uptime_s);
 }
 
 int lab_health(void)

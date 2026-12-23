@@ -29,11 +29,14 @@ static atomic_uint service_requests, service_replies, service_errors, service_un
 // Only lwIP touches these slots. The console invalidates them by changing
 // the grant epoch. Return packets never extend a wired client's window.
 enum { CLIENT_SLOTS = 8, CLIENT_MS = 30000, MAX_PENDING_ERRORS = 2 };
+struct pending_error {
+    uint64_t since;
+    uint8_t signature[4]; // UDP length and checksum in wire order
+};
 struct client {
     uint8_t peer[16];
     uint16_t port;
-    // UDP length and checksum in wire order, oldest first.
-    uint8_t quotes[MAX_PENDING_ERRORS][4];
+    struct pending_error quotes[MAX_PENDING_ERRORS]; // oldest first
     uint8_t pending_errors;
     uint64_t since;
 };
@@ -64,10 +67,14 @@ static bool client_allowed(const uint8_t *peer, const uint8_t *p, unsigned epoch
             if (action == SERVICE_REPLY) return true;
             if (action == PORT_ERROR) {
                 for (unsigned j = 0; j < c->pending_errors; j++) {
-                    if (memcmp(c->quotes[j], p + 4, 4)) continue;
+                    // New traffic refreshes the pair, never an older quote.
+                    const struct pending_error *quote = &c->quotes[j];
+                    if (now - quote->since >= CLIENT_MS || memcmp(quote->signature, p + 4, 4))
+                        continue;
                     c->pending_errors--;
                     if (j < c->pending_errors)
-                        memmove(c->quotes[j], c->quotes[j + 1], (c->pending_errors - j) * 4);
+                        memmove(c->quotes + j, c->quotes + j + 1,
+                                (c->pending_errors - j) * sizeof(c->quotes[0]));
                     return true;
                 }
                 return false;
@@ -81,9 +88,10 @@ static bool client_allowed(const uint8_t *peer, const uint8_t *p, unsigned epoch
     if (action == UDP_REQUEST) {
         if (pending == MAX_PENDING_ERRORS) {
             pending--;
-            memmove(slot->quotes[0], slot->quotes[1], pending * 4);
+            memmove(slot->quotes, slot->quotes + 1, pending * sizeof(slot->quotes[0]));
         }
-        memcpy(slot->quotes[pending++], p + 4, 4);
+        slot->quotes[pending].since = now;
+        memcpy(slot->quotes[pending++].signature, p + 4, 4);
     }
     slot->pending_errors = pending;
     memcpy(slot->peer, peer, 16);

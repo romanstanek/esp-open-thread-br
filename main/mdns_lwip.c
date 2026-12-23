@@ -396,6 +396,15 @@ static bool request_inspect(void)
 static bool backend_open(uint32_t ifindex)
 {
     if (!bound_lan || !ifindex || ifindex != bound_index) return false;
+    // This is the OT-side ring consumer. Release old capacity before a
+    // replacement socket can receive its first reply. An enqueue already
+    // in flight on lwIP still goes through the session check in poll.
+    for (unsigned i = 0; i < RING; ++i) {
+        struct event *e = pop();
+        if (!e) break;
+        free(e);
+        atomic_fetch_add(&n_stale, 1);
+    }
     if (!++last_session) ++last_session;
     open_session = last_session;
     open_epoch = lab_link_epoch();

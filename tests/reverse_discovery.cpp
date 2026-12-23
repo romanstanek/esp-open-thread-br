@@ -74,13 +74,13 @@ static void Found(otPlatDnssdBrowseCallback callback, const char *instance, uint
 }
 
 static void Service(otPlatDnssdSrvCallback callback, const char *instance, const char *host, uint32_t ttl,
-                uint32_t ifIndex)
+                uint32_t ifIndex, uint16_t port = 631)
 {
     Dnssd::SrvResult result;
     result.mServiceInstance = instance;
     result.mServiceType = kType;
     result.mHostName = host;
-    result.mPort = 631;
+    result.mPort = port;
     result.mPriority = result.mWeight = 0;
     result.mTtl = ttl;
     result.mInfraIfIndex = ifIndex;
@@ -88,13 +88,14 @@ static void Service(otPlatDnssdSrvCallback callback, const char *instance, const
     AdvanceTime(10);
 }
 
-static void Text(otPlatDnssdTxtCallback callback, const char *instance, uint32_t ttl, uint32_t ifIndex)
+static void Text(otPlatDnssdTxtCallback callback, const char *instance, uint32_t ttl, uint32_t ifIndex,
+                 const uint8_t *data = kTxt, uint16_t length = sizeof(kTxt))
 {
     Dnssd::TxtResult result;
     result.mServiceInstance = instance;
     result.mServiceType = kType;
-    result.mTxtData = kTxt;
-    result.mTxtDataLength = sizeof(kTxt);
+    result.mTxtData = data;
+    result.mTxtDataLength = length;
     result.mTtl = ttl;
     result.mInfraIfIndex = ifIndex;
     InvokeTxtResolverCallback(callback, result);
@@ -302,16 +303,82 @@ int main()
     AdvanceTime(10);
     Service(srv, "studio", "desk", kLive, kOtherIf);
     VerifyOrQuit(Calls(1, 1, 1, 0, 0, 0, 0, 0) && sBrowseInfo.mCallbackCount == 1);
-    // The recovered proxy completes a new lookup on the new interface.
+    // A replacement advertises the same instance on a different port and
+    // host. Inject the old answers while each matching resolver is active.
+    static const uint8_t replacement[] = {5, 'v', 'e', 'r', '=', '2'};
     Browse(client);
     Found(sStartBrowserInfo.mCallback, "studio", kLive, kOtherIf);
-    Service(sStartSrvResolverInfo.mCallback, "studio", "desk", kLive, kOtherIf);
-    Text(sStartTxtResolverInfo.mCallback, "studio", kLive, kOtherIf);
-    Address(sStartIp6AddrResolverInfo.mCallback, "desk", "fd00::1", kLive, nullptr, 0, kOtherIf);
+    srv = sStartSrvResolverInfo.mCallback;
+    Service(srv, "studio", "desk", kLive, kInfraIfIndex);
+    VerifyOrQuit(Calls(1, 1, 1, 0, 0, 0, 0, 0) && !sBrowseInfo.mCallbackCount);
+    Service(srv, "studio", "new-desk", 9, kOtherIf, 8631);
+    txt = sStartTxtResolverInfo.mCallback;
+    Text(txt, "studio", kLive, kInfraIfIndex);
+    VerifyOrQuit(Calls(1, 1, 1, 1, 1, 0, 0, 0) && !sBrowseInfo.mCallbackCount);
+    Text(txt, "studio", 7, kOtherIf, replacement, sizeof(replacement));
+    VerifyOrQuit(sStartIp6AddrResolverInfo.HostNameMatches("new-desk"));
+    aaaa = sStartIp6AddrResolverInfo.mCallback;
+    Address(aaaa, "new-desk", "fd00::1", kLive, nullptr, 0, kInfraIfIndex);
+    Address(aaaa, "desk", "fd00::1", kLive, nullptr, 0, kOtherIf);
+    VerifyOrQuit(Calls(1, 1, 1, 1, 1, 1, 1, 0) && !sBrowseInfo.mCallbackCount);
+    Address(aaaa, "new-desk", "fd00::2", 5, nullptr, 0, kOtherIf);
     VerifyOrQuit(Calls(1, 1, 1, 1, 1, 1, 1, 1) && sStartIf == kOtherIf && sStopIf == kOtherIf);
     VerifyOrQuit(sBrowseInfo.mCallbackCount == 1 && sBrowseInfo.mNumInstances == 1);
-    VerifyOrQuit(sBrowseInfo.mServiceInfo.mPort == 631);
-    VerifyOrQuit(AsCoreType(&sBrowseInfo.mServiceInfo.mHostAddress) == live);
+    SuccessOrQuit(sBrowseInfo.mError);
+    const auto &info = sBrowseInfo.mServiceInfo;
+    VerifyOrQuit(StringMatch(sBrowseInfo.mInstanceLabel, "studio"));
+    VerifyOrQuit(StringMatch(info.mHostNameBuffer, "new-desk.default.service.arpa."));
+    VerifyOrQuit(info.mPort == 8631 && info.mTtl == 9);
+    VerifyOrQuit(info.mTxtDataTtl == 7 && !info.mTxtDataTruncated && info.mTxtDataSize == sizeof(replacement));
+    VerifyOrQuit(!memcmp(info.mTxtData, replacement, sizeof(replacement)));
+    SuccessOrQuit(live.FromString("fd00::2"));
+    VerifyOrQuit(AsCoreType(&info.mHostAddress) == live && info.mHostAddressTtl == 5);
+
+    // Drop the same interface during AAAA resolution. The client may
+    // receive confirmed SRV/TXT, but never an address from after the stop.
+    Browse(client);
+    Found(sStartBrowserInfo.mCallback, "studio", kLive, kOtherIf);
+    Service(sStartSrvResolverInfo.mCallback, "studio", "new-desk", 9, kOtherIf, 8631);
+    Text(sStartTxtResolverInfo.mCallback, "studio", 7, kOtherIf, replacement, sizeof(replacement));
+    auto lateAddress = sStartIp6AddrResolverInfo.mCallback;
+    VerifyOrQuit(Calls(1, 1, 1, 1, 1, 1, 1, 0) && !sBrowseInfo.mCallbackCount);
+    SuccessOrQuit(otPlatInfraIfStateChanged(sInstance, kOtherIf, false));
+    AdvanceTime(10);
+    VerifyOrQuit(Calls(1, 1, 1, 1, 1, 1, 1, 1) && sStopIf == kOtherIf);
+    VerifyOrQuit(sBrowseInfo.mCallbackCount == 1 && info.mPort == 8631);
+    VerifyOrQuit(AsCoreType(&info.mHostAddress).IsUnspecified());
+    SuccessOrQuit(otPlatInfraIfStateChanged(sInstance, kOtherIf, true));
+    AdvanceTime(10);
+    Address(lateAddress, "new-desk", "fd00::2", 5, nullptr, 0, kOtherIf);
+    VerifyOrQuit(sBrowseInfo.mCallbackCount == 1 && AsCoreType(&info.mHostAddress).IsUnspecified());
+    Browse(client);
+    Found(sStartBrowserInfo.mCallback, "studio", kLive, kOtherIf);
+    Service(sStartSrvResolverInfo.mCallback, "studio", "third-desk", 9, kOtherIf, 9631);
+    Text(sStartTxtResolverInfo.mCallback, "studio", 7, kOtherIf, replacement, sizeof(replacement));
+    Address(lateAddress, "new-desk", "fd00::2", 5, nullptr, 0, kOtherIf);
+    VerifyOrQuit(Calls(1, 1, 1, 1, 1, 1, 1, 0) && !sBrowseInfo.mCallbackCount);
+    Address(sStartIp6AddrResolverInfo.mCallback, "third-desk", "fd00::3", 4, nullptr, 0, kOtherIf);
+    SuccessOrQuit(live.FromString("fd00::3"));
+    VerifyOrQuit(sBrowseInfo.mCallbackCount == 1 && info.mPort == 9631);
+    VerifyOrQuit(AsCoreType(&info.mHostAddress) == live && info.mHostAddressTtl == 4);
+    puts("PASS  late AAAA after same-interface reconnect cannot answer for a replacement host");
+
+    // Once all answer TTLs have elapsed, a fresh browse must ask the LAN
+    // again. A goodbye followed by silence cannot return the last answer.
+    AdvanceTime((kCappedTtl + 1) * 1000);
+    Browse(client);
+    VerifyOrQuit(Calls(1, 0, 0, 0, 0, 0, 0, 0) && sStartIf == kOtherIf);
+    Found(sStartBrowserInfo.mCallback, "studio", kGone, kOtherIf);
+    VerifyOrQuit(!sBrowseInfo.mCallbackCount);
+    AdvanceTime(7000);
+    VerifyOrQuit(Calls(1, 1, 0, 0, 0, 0, 0, 0) && sStopIf == kOtherIf);
+    // An active proxy returns NOERROR with no instances on browse timeout.
+    // A disabled proxy instead returns NotFound, checked above.
+    VerifyOrQuit(sBrowseInfo.mCallbackCount == 1 && sBrowseInfo.mNumInstances == 0);
+    SuccessOrQuit(sBrowseInfo.mError);
+    VerifyOrQuit(!sBrowseInfo.mServiceInfo.mPort && !sBrowseInfo.mServiceInfo.mTxtDataSize);
+    VerifyOrQuit(AsCoreType(&sBrowseInfo.mServiceInfo.mHostAddress).IsUnspecified());
+    VerifyOrQuit(otBorderRoutingGetState(sInstance) == OT_BORDER_ROUTING_STATE_DISABLED);
 
     FinalizeTest();
     VerifyOrQuit(sHeapAllocatedPtrs.IsEmpty());

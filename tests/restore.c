@@ -7,13 +7,15 @@ static bool locked, carrier, active, fail_start, fail_stop, fail_apply, matching
 static bool cancel_at_unlock, cancel_at_delay, change_dataset;
 static bool cancel_at_start, cancel_before_apply, lose_link, cancel_at_poll, skip_restore;
 static bool fail_after_link, reconnect_after_timeout;
-static unsigned applies;
+static unsigned applies, acquisitions, fail_lock_at;
+static bool missing_instance;
 static int starts, stops, attempts, delays, polls, deleted;
 static otDeviceRole role;
 
 bool esp_openthread_lock_acquire(unsigned timeout)
 {
     assert(!locked);
+    if (++acquisitions == fail_lock_at) return false;
     return locked = true;
 }
 void esp_openthread_lock_release(void)
@@ -22,8 +24,8 @@ void esp_openthread_lock_release(void)
     locked = false;
     if (cancel_at_unlock) assert(cancel_restore(&state));
 }
-otInstance *esp_openthread_get_instance(void) { assert(locked); return NULL; }
-otDeviceRole otThreadGetDeviceRole(otInstance *ot) { assert(locked); return role; }
+otInstance *esp_openthread_get_instance(void) { assert(locked); return missing_instance ? NULL : (otInstance *)&starts; }
+otDeviceRole otThreadGetDeviceRole(otInstance *ot) { assert(locked && ot); return role; }
 bool boot_matches(otInstance *ot) { assert(locked); return matching; }
 otError boot_apply(otInstance *ot)
 {
@@ -113,6 +115,12 @@ int main(void)
     restore_bind(&starts, (esp_netif_t *)&stops);
     matching = true;
     role = OT_DEVICE_ROLE_ROUTER;
+    fail_lock_at = 1;
+    run(IDLE);
+    missing_instance = true;
+    run(IDLE);
+    missing_instance = false;
+    assert(!starts && !stops && !attempts);
     cancel_at_unlock = true;
     run(IDLE);
     assert(!starts && !stops);
@@ -180,8 +188,13 @@ int main(void)
     change_dataset = false;
     matching = true;
     puts("PASS  restore rechecks dataset after link timeout before retrying");
+    carrier = false;
+    fail_lock_at = acquisitions + 2;
+    run(IDLE);
+    assert(!active && delays == 1 && starts == 14 && stops == 12 && applies == 3);
+    puts("PASS  restore handles missing Thread and lock failure before and after driver start");
     fail_stop = fail_start = true;
     run(STOP_FAILED);
-    assert(starts == 14 && stops == 12 && !start_ethernet());
+    assert(starts == 15 && stops == 13 && !start_ethernet());
     puts("PASS  restore ownership, cancellation, delayed link, partial start and failed cleanup");
 }

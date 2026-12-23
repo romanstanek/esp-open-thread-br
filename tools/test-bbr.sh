@@ -13,3 +13,5 @@ cmake --build "$build" --target openbr-bbr ot-test-multicast_listeners_table
 grep -Fxq 'All tests passed.' "$build/table.log"
 "$build/openbr-bbr" | tee "$build/observer.log"
 grep -Fxq 'PASS  OpenThread BBR subscriptions, silent renewal, expiry and role loss' "$build/observer.log"
+grep -Fxq 'PASS  simulated BBR and MLDv2 gate UDP in both directions across detach, expiry and silence' "$build/observer.log"
+grep -Fxq 'PASS  BBR mailbox rejects late tables and recovers after demotion, expiry and overflow' "$build/observer.log"

@@ -120,6 +120,7 @@ class Layout(unittest.TestCase):
                 flags.update(BOOTLOADER_WDT_ENABLE="1", BOOTLOADER_WDT_TIME_MS="9000",
                              ESP_INT_WDT="1", ESP_INT_WDT_TIMEOUT_MS="300",
                              ESP_TASK_WDT_TIMEOUT_S="5", ESP_SYSTEM_PANIC_REBOOT_DELAY_SECONDS="0")
+                flags.update(FREERTOS_NUMBER_OF_CORES="1", FREERTOS_UNICORE="1")
                 flags.update(ESP_TASK_WDT_EN="1", ESP_TASK_WDT_INIT="1", ESP_TASK_WDT_PANIC="1",
                              ESP_TASK_WDT_CHECK_IDLE_TASK_CPU0="1", ESP_SYSTEM_PANIC_PRINT_REBOOT="1")
                 for hook in hooks:
@@ -141,7 +142,7 @@ class Layout(unittest.TestCase):
                 else:
                     bad[key] = "1"
                 pairs = [(bad, flags)]
-                if not key.startswith("ESP_"):
+                if not key.startswith(("ESP_", "FREERTOS_")):
                     pairs.append((flags, bad))
                 for app, boot in pairs:
                     with self.subTest(layout=layout, key=key, app_bad=app is bad), self.assertRaises(SystemExit):
