@@ -54,3 +54,13 @@ export function parseConfig(text) {
         controller.slice(0, 16) !== awake.slice(0, 16));
     return config;
 }
+
+// Readdress only the two existing peers. The controller binding and the
+// commissioned endpoints are part of the original trial's identity.
+export function validateRenumber(previous, next) {
+    for (const cfg of [previous, next]) parseConfig(JSON.stringify(cfg));
+    requireValid(previous.interface === next.interface && previous.controller === next.controller &&
+        previous.port === next.port && previous.always_on.endpoint === next.always_on.endpoint &&
+        previous.sleepy.endpoint === next.sleepy.endpoint &&
+        addressKey(previous.always_on.address).slice(0, 16) !== addressKey(next.always_on.address).slice(0, 16));
+}
