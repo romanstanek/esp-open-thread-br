@@ -86,6 +86,8 @@ export async function main(interfacesOf = networkInterfaces, createNetwork) {
     const { BenchNetwork, openController, loadFabric, operate, closeLitSessions } = await import("./bench.mjs");
     const env = Environment.default;
     env.vars.set("storage.lock", true);
+    // Derive provenance from the selected adapter, never from trial input.
+    const transport = createNetwork ? "ipc" : "node-udp6";
     env.set(Network, new BenchNetwork(createNetwork ? await createNetwork(cfg) : new NodeJsNetwork(), cfg, role));
     let node, result;
     try {
@@ -97,7 +99,7 @@ export async function main(interfacesOf = networkInterfaces, createNetwork) {
             { flag: "wx" });
         stage = action;
         try {
-            result = await operate(node, cfg, role, action, passcode, identity);
+            result = await operate(node, cfg, role, action, passcode, identity, transport);
         } finally {
             await closeLitSessions(node, identity, role);
         }

@@ -20,7 +20,9 @@ Opaque bytes cannot establish encryption, application delivery, the reason
 for a repeat, or whether any device re-paired.
 
 For --watch-log, save both JSON lines from a single "both watch" on the
-same clock as the tap. Both records must include matching started_ms and
+same clock as the tap. The CLI requires transport=node-udp6 on both records.
+This excludes the IPC harness but cannot authenticate the devices or tap.
+Both records must include matching started_ms and
 ready_ms less than 180 seconds apart. For each peer require outbound A then
 inbound B traffic strictly between those milliseconds, and survivor traffic
 before its observed change. Require no reported interruptions and completion
@@ -49,13 +51,13 @@ def require(condition):
         raise ValueError("invalid or inconsistent watch evidence")
 
 
-def _records(text):
+def _records(text, expected_transport):
     def unique(pairs):
         obj = dict(pairs)
         require(len(obj) == len(pairs))
         return obj
 
-    require(isinstance(text, str))
+    require(isinstance(text, str) and expected_transport in ("node-udp6", "ipc"))
     try:
         lines = text.removesuffix("\n").split("\n")
         ready, done = (json.loads(line, object_pairs_hook=unique) for line in lines)
@@ -63,7 +65,7 @@ def _records(text):
         raise ValueError("expected two watch JSON records") from None
 
     for row in (ready, done):
-        require(isinstance(row, dict))
+        require(isinstance(row, dict) and row.get("transport") == expected_transport)
         require(type(row.get("started_ms")) is int and type(row.get("ready_ms")) is int)
         require(row["started_ms"] > 0 and 0 < row["ready_ms"] - row["started_ms"] < 180_000)
     require(ready["started_ms"] == done["started_ms"] and ready["ready_ms"] == done["ready_ms"])
@@ -72,7 +74,7 @@ def _records(text):
 
 def _watch(records, endpoints, port, cut_ns, restore_ns, first, exchanges):
     ready, done = records
-    common = {"role", "states", "fabric", "port", "binding", "started_ms", "ready_ms"}
+    common = {"transport", "role", "states", "fabric", "port", "binding", "started_ms", "ready_ms"}
     # Match the direct-address controller's admissible interfaces and socket.
     require(all(ip.packed[0] == 0xfd for ip in endpoints) and port >= 1024 and port not in (5353, 5540))
     binding = sha256(b"".join(ip.packed for ip in endpoints) + port.to_bytes(2, "big")).hexdigest()
@@ -107,7 +109,7 @@ def _watch(records, endpoints, port, cut_ns, restore_ns, first, exchanges):
 
 
 def verify(stream, controller, always_on, sleepy, macs, cut_ns, restore_ns, *, require_retries=False,
-           watch_log=None):
+           watch_log=None, expected_transport="node-udp6"):
     """Check a single capture and return counts and relative timing without addresses."""
     if type(cut_ns) is not int or type(restore_ns) is not int or not 0 < cut_ns < restore_ns:
         raise ValueError("expected increasing cut and restoration timestamps")
@@ -118,7 +120,7 @@ def verify(stream, controller, always_on, sleepy, macs, cut_ns, restore_ns, *, r
 
     counts = {phase: {peer: dict(inbound=0, outbound=0) for peer in PEERS} for phase in PHASES}
     first, last = {}, {}
-    records = _records(watch_log) if watch_log is not None else None
+    records = _records(watch_log, expected_transport) if watch_log is not None else None
     requests, exchanges = {}, {}
     retries = dict.fromkeys(PEERS, 0)
     pending = defaultdict(deque)
@@ -174,6 +176,7 @@ def verify(stream, controller, always_on, sleepy, macs, cut_ns, restore_ns, *, r
     result = dict(controller_port=summary["controller_port"], peer_port=summary["peer_port"],
                   phases=counts, retries=retries, first_inbound_ns=delays, inbound_gap_ns=gaps)
     if records:
+        result["transport"] = records[0]["transport"]
         result["watch"] = _watch(records, (controller, always_on, sleepy), summary["controller_port"],
                                  cut_ns, restore_ns, first, exchanges)
     return result

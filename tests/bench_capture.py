@@ -32,7 +32,8 @@ for stamp, event, *fields in trial["events"]:
     stream.write(record(ethernet + data[12:], fraction, sec))
 stream.seek(0)
 result = verify(stream, host, first, second, macs, markers["cut"], markers["restore"],
-                require_retries=True, watch_log=watch)
+                require_retries=True, watch_log=watch, expected_transport="ipc")
+assert result["transport"] == "ipc"
 assert result["controller_port"] == 5550 and min(result["retries"].values()) >= 1
 assert set(result["watch"]) == {"always_on", "sleepy"}
 print("PASS  timed subscriptions matched synthetic split, survivor and restored paths with both inbound retries", result["retries"])

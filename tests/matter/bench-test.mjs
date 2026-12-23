@@ -112,6 +112,7 @@ async function command(role, action, expectFailure = false, pin) {
     }
     assert.equal(exit, 0, errors);
     assert.equal(output.length, 1);
+    assert.equal(output[0].transport, "ipc");
     if (action === "watch") {
         const result = output[0];
         if (role === "both") watch = [ready, result];
@@ -119,7 +120,7 @@ async function command(role, action, expectFailure = false, pin) {
         assert.equal(ready.port, cfg.port);
         // Independent packed IPv6 and big-endian port fixture shared with the pcap verifier.
         assert.equal(ready.binding, "27985d8f3d0b83ce634666c03b5256836a7eb2b8c462146d75204fe6c0741068");
-        for (const field of ["fabric", "port", "binding", "started_ms", "ready_ms"])
+        for (const field of ["transport", "fabric", "port", "binding", "started_ms", "ready_ms"])
             assert.equal(result[field], ready[field]);
         assert.ok(Number.isSafeInteger(ready.started_ms) && ready.started_ms > 0 && ready.started_ms < ready.ready_ms);
         assert.ok(Number.isSafeInteger(ready.ready_ms) && ready.ready_ms > 0);

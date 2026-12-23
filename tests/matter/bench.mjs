@@ -225,7 +225,8 @@ export function watchClock(wall = Date.now, monotonic = () => performance.now())
     return { ready_ms, stamp };
 }
 
-export async function operate(node, config, role, action, passcode, identity) {
+export async function operate(node, config, role, action, passcode, identity, transport) {
+    requireState(transport === "ipc" || transport === "node-udp6");
     const fabric = identity.fingerprint.slice(0, 16);
     if (action === "watch") {
         const roles = role === "both" ? Object.keys(ids) : [role];
@@ -264,7 +265,7 @@ export async function operate(node, config, role, action, passcode, identity) {
             const elapsed = clock.ready_ms - started_ms;
             requireState(Number.isSafeInteger(started_ms) && started_ms > 0 && elapsed > 0 && elapsed < 180000 &&
                 Math.abs(elapsed - (performance.now() - setupStart)) <= 100);
-            const evidence = { role, states, fabric, port, binding, started_ms, ready_ms: clock.ready_ms };
+            const evidence = { transport, role, states, fabric, port, binding, started_ms, ready_ms: clock.ready_ms };
             console.log(JSON.stringify({ ...evidence, waitingForChange: true }));
             const changed = () => states.every(state => state.changed_ms !== undefined);
             while (!changed()) {
@@ -292,6 +293,6 @@ export async function operate(node, config, role, action, passcode, identity) {
     }
     requireState(await peer.act(a => a.network.subscriptionActive));
     const on = light.state.onOff.onOff;
-    return { role, action, subscribed: true, before, on, fabric,
+    return { transport, role, action, subscribed: true, before, on, fabric,
         transitioned: action === "on" || action === "off" ? before !== on : undefined };
 }

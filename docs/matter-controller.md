@@ -17,6 +17,12 @@ IPC. A separate replay enables long idle time (LIT) mode for one light.
 A fresh controller process performs each operation using temporary
 storage. No controller credentials are required for preparation.
 
+Every controller result includes a `transport` field. The direct controller
+reports `node-udp6`. Virtual lights report `ipc`, including when the harness
+forwards their datagrams through simulated routers. Keep the two sets of
+results separate. The label records the selected network adapter and cannot
+establish that a physical light or a specific router carried the traffic.
+
 ```sh
 tools/matter-bench.sh prepare
 umask 077
@@ -224,13 +230,15 @@ python3 tools/matter_handoff.py "$PCAP" "$HOST" "$ALWAYS_ON" "$SLEEPY" \
     --cut-ns "$CUT_NS" --restore-ns "$RESTORE_NS" --watch-log "$WATCH"
 ```
 
-With `--watch-log`, the checker matches the ordered peer and controller
+With `--watch-log`, the command requires `transport` to be `node-udp6` on
+both lines. It rejects IPC logs and older logs missing that field. Use
+path-only analysis for those older captures and collect a new watch log
+for a physical trial. The checker matches the ordered peer and controller
 addresses and controller port to the log. Both records must agree on
 fabric, starting states and the setup interval. Between `started_ms`
 and `ready_ms`, each peer needs an outbound packet through A followed
 by an inbound packet through B. Packets in either boundary millisecond
-cannot establish ordering. Older logs without `started_ms` support
-path-only analysis. Each peer needs an inbound packet through A
+cannot establish ordering. Each peer needs an inbound packet through A
 after the cut and before its first observed state change. The final states
 must be opposite the starting states with no reported subscription
 interruptions. The controller records Unix milliseconds. The checker uses

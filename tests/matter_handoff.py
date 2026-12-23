@@ -49,7 +49,7 @@ MS = 1_000_000
 
 def observations():
     binding = sha256(HOST.packed + FIRST.packed + SECOND.packed + PORT.to_bytes(2, "big")).hexdigest()
-    common = dict(role="both", fabric="abcdef0123456789", port=PORT, binding=binding,
+    common = dict(transport="node-udp6", role="both", fabric="abcdef0123456789", port=PORT, binding=binding,
                   started_ms=BASE // MS, ready_ms=CUT // MS - 1)
     states = [dict(role=name, before=bool(i), interruptions=0) for i, name in enumerate(("always_on", "sleepy"))]
     end = [dict(state, on=not state["before"], changed_ms=CUT // MS + delay)
@@ -209,6 +209,29 @@ class MatterHandoff(unittest.TestCase):
                          (BASE + MS - 1, timeline()[i+2][1]), (CUT - 1, timeline()[i+2][1])])
             check(sorted(rows), watch=watch)
 
+    def test_watch_transport(self):
+        ready, done = observations()
+        ipc = serialize(dict(ready, transport="ipc"), dict(done, transport="ipc"))
+        actual = serialize(ready, done)
+        self.assertEqual(check(timeline(), watch=actual)["transport"], "node-udp6")
+        self.assertNotIn("transport", check(timeline()))
+        for log in (ipc, serialize(dict(ready, transport="ipc"), done),
+                    serialize(ready, dict(done, transport="ipc")),
+                    actual.replace('"transport": "node-udp6", ', ""),
+                    actual.replace("node-udp6", "unknown")):
+            with self.subTest(log=log), self.assertRaises(ValueError):
+                check(timeline(), watch=log)
+        for log, expected in ((ipc, "ipc"), (actual, "ipc"), (actual, "unknown")):
+            stream = BytesIO(pcap(timeline()))
+            if log == ipc:
+                result = verify(stream, HOST, FIRST, SECOND, MACS, CUT, RESTORE, watch_log=log,
+                                expected_transport=expected)
+                self.assertEqual(result["transport"], "ipc")
+            else:
+                with self.assertRaises(ValueError):
+                    verify(stream, HOST, FIRST, SECOND, MACS, CUT, RESTORE, watch_log=log,
+                           expected_transport=expected)
+
     def test_subscription_identity_and_completeness(self):
         a, b = observations()
         valid = serialize(a, b)
@@ -235,7 +258,11 @@ class MatterHandoff(unittest.TestCase):
             partial.write_bytes(pcap(rows))
             watch = Path(tmp) / "private-marker.jsonl"
             watch.write_text(serialize(*observations()))
+            ipc = Path(tmp) / "simulated.jsonl"
+            ipc.write_text(watch.read_text().replace("node-udp6", "ipc"))
             for args, passed in ((cmd, True), (cmd + ["--watch-log", str(watch)], True),
+                                 (cmd + ["--watch-log", str(ipc)], False),
+                                 (cmd + ["--watch-log", str(ipc), "--expected-transport", "ipc"], False),
                                  (cmd + ["--watch-log", str(partial)], False), (cmd + ["--require-retries"], True),
                                  (cmd[:2] + [str(partial)] + cmd[3:] + ["--require-retries"], False),
                                  (cmd + ["private-marker"], False), (cmd[:-1] + ["private-marker"], False),
