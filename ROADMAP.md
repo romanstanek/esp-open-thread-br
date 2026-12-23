@@ -987,6 +987,17 @@ mismatched fabric. Both virtual lights were awake. A separate UDP6
 loopback check verified the selected source port. Physical commissioning,
 discovery and sleepy-device control remain open.
 
+On December 23 the [symmetric handoff test](docs/matter-controller.md#firmware-handoff-replay)
+moved both directions from B to A and back in two host firmware
+processes. Both virtual lights retried their withheld reports. Each
+switched off on A and on again after B returned on the original fabric.
+The long-idle peer sent a distinct Check-In in each phase. A separate
+status test required SDK acceptance before the first controller send.
+The 45 controller unit tests and 21 handoff tests passed. The combined
+commissioning and watch replay used synthetic records and captures.
+Verify the same sequence on a physical tap with independently identified
+devices. The simulator selects the gateway and triggers wake transitions.
+
 On December 23 the [direct controller group trial](docs/matter-controller.md#two-light-group-control)
 paired two virtual lights, including one on nested endpoint 2. Fresh
 controller processes enrolled the lights, switched both on and then
