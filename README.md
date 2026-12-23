@@ -813,8 +813,8 @@ automatic routing. Reboot to change modes after a successful start.
    prefix selection and duplicate address detection. Wait for
    `routes ready ethernet=… thread=…` and a rising ND sent count.
    `enabled=1` alone only means automatic routing was requested.
-   If the automatic Ethernet address is duplicated, `lab status` reports
-   the conflict. The router releases its own address and retries after
+   If the automatic address under the Ethernet /64 is duplicated, `lab status`
+   reports the conflict. The router releases its own address and retries after
    ten seconds. Resolve persistent conflicts on the isolated link.
    Choose the peer address under the **reported Thread /64**
    instead of the fixed example. Exclude the router's own `ot ipaddr` entries.
@@ -856,6 +856,7 @@ when eligibility is lost. Queued withdrawals can still leave on the same
 link. The disconnect event invalidates the current policy and queued work.
 A worker also samples Ethernet every 500 ms under normal load. The lwIP
 thread installs fresh routes only after address validation.
+
 Automatic mode defaults to direct ICMPv6 echo transit. Use the
 [temporary Matter grant](docs/application.md#automatic-matter-pair) for a bounded
 UDP test on both routers. Check the active peer count and remaining
@@ -869,6 +870,29 @@ It exercises full-queue disconnects, promotion expiry, polling intervals,
 address cancellation races and recovery console commands. The same
 command runs `tools/test-routing.sh` for the upstream manager on its simulated
 platform. Hardware tests still need to cover task scheduling and real links.
+
+### Ethernet link-local recovery
+
+ESP-IDF clears Ethernet IPv6 addresses on disconnect. On connection,
+`Ethernet up, IPv6 link-local setup checked` means the callback ran.
+Duplicate address detection (DAD) may still be in progress. If the callback
+cannot run, the console reports `Ethernet IPv6 setup deferred to routing worker`.
+With automatic routing enabled (including a restored boot profile) or a
+manual publication active, the worker retries setup on the next successful
+poll with the interface up, carrier present and link-local slot zero invalid.
+No second cable cycle is needed for a missed callback.
+
+Neither a late connection event nor a poll restarts DAD on a tentative
+address or replaces a valid or duplicate link-local address. Automatic
+routes and the manual gateway wait for a valid link-local address.
+If the active worker sees a duplicate with carrier up, it prints
+`Duplicate Ethernet link-local address. Resolve the conflict and reconnect Ethernet.`
+once. Repeated polls stay quiet until a disconnect event or a poll
+observes the interface down, carrier lost or the duplicate cleared.
+
+Resolve the Ethernet identity conflict before reconnecting. The ten-second
+retry applies only to the automatic address under the Ethernet /64.
+Polling cannot restore a stopped driver or a cancelled routing session.
 
 ## Optional Thread-local SRP server
 
@@ -1051,9 +1075,9 @@ idf.py -B build-s3 -p "${S3_PORT:?Set the spare S3 USB port}" flash monitor
 
 Check for `open-br>`. Without a boot profile, Ethernet stays idle after a reboot so the MAC
 will not answer neighbor probes for a previously advertised route.
-Expect `Ethernet up, IPv6 link-local configured` after starting a lab mode.
-Only a successful `lab publish` enables the fixed Ethernet address
-`fd5a:33b4:1701:1::1/64` for the manual test.
+After starting a lab mode, check [Ethernet link-local setup](#ethernet-link-local-recovery).
+After a successful `lab publish`, the worker waits for a valid link-local
+address before assigning `fd5a:33b4:1701:1::1/64` for the manual test.
 On a fresh lab board, create a new random dataset once. Use a channel clear
 of other bench traffic. The example uses channel 20.
 

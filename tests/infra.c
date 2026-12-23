@@ -1,9 +1,20 @@
 // Drive one production worker iteration at a time, with a deterministic clock.
 #include <assert.h>
+#include <stdio.h>
+#include <string.h>
 #include "lwip/err.h"
 static err_t tcpip_callback_wait(void (*fn)(void *), void *arg);
 #define tcpip_try_callback tcpip_callback_wait
+static unsigned linklocal_warnings;
+static int worker_puts(const char *line)
+{
+    if (!strcmp(line, "Duplicate Ethernet link-local address. Resolve the conflict and reconnect Ethernet."))
+        linklocal_warnings++;
+    return puts(line);
+}
+#define puts worker_puts
 #include "../main/infra.c"
+#undef puts
 #include "../main/restore.c"
 #include "storage.h"
 #ifdef LAB_SRP
@@ -371,16 +382,49 @@ static unsigned step(int64_t ms)
 static void missed_ethernet_up(bool automatic, int64_t ms)
 {
     const unsigned before = linklocal_attempts;
+    const unsigned warnings = linklocal_warnings;
     assert(netif_ip6_addr_state(&net, 0) == IP6_ADDR_INVALID);
     assert(infra_configured() == automatic);
     net.flags = NETIF_FLAG_UP | NETIF_FLAG_LINK_UP;
     // A previously detected conflict stays latched until lwIP clears the slot.
     net.ip6_addr_state[0] = IP6_ADDR_DUPLICATED;
+    assert(tcpip_callback_wait(infra_router_interface, &net) == ERR_OK);
+    assert(linklocal_warnings == warnings);
     step(ms);
+    assert(linklocal_warnings == warnings + 1);
     assert(tcpip_callback_wait(infra_router_interface, &net) == ERR_OK);
     step(ms);
+    assert(linklocal_warnings == warnings + 1);
     assert(linklocal_attempts == before && net.ip6_addr_state[0] == IP6_ADDR_DUPLICATED);
     assert(automatic ? !lab_auto_ready() : !assigned && !manual_ready_session);
+
+    // A down sample ends this warning episode even if slot zero still
+    // reports the previous duplicate. Exercise admin and carrier separately.
+    net.flags = automatic ? NETIF_FLAG_UP : NETIF_FLAG_LINK_UP;
+    step(ms);
+    step(ms);
+    assert(linklocal_warnings == warnings + 1);
+    net.flags = NETIF_FLAG_UP | NETIF_FLAG_LINK_UP;
+    step(ms);
+    step(ms);
+    assert(linklocal_warnings == warnings + 2);
+
+    // A fresh DAD attempt can discover a new conflict without a down sample.
+    net.ip6_addr_state[0] = IP6_ADDR_TENTATIVE;
+    step(ms);
+    assert(linklocal_warnings == warnings + 2);
+    net.ip6_addr_state[0] = IP6_ADDR_DUPLICATED;
+    step(ms);
+    step(ms);
+    assert(linklocal_warnings == warnings + 3 && linklocal_attempts == before);
+    assert(automatic ? !lab_auto_ready() : !assigned && !manual_ready_session);
+
+    // A short cable cycle can finish between samples.
+    infra_disconnect();
+    assert(linklocal_warnings == warnings + 3);
+    step(ms);
+    step(ms);
+    assert(linklocal_warnings == warnings + 4 && linklocal_attempts == before);
 
     // Start a clean connection with no successful IPv6 setup callback.
     net.ip6_addr_state[0] = IP6_ADDR_INVALID;
@@ -410,6 +454,7 @@ static void missed_ethernet_up(bool automatic, int64_t ms)
     assert(tcpip_callback_wait(infra_router_interface, &net) == ERR_OK);
     step(ms);
     assert(linklocal_attempts == before + 1 && net.ip6_addr_state[0] == IP6_ADDR_PREFERRED);
+    assert(linklocal_warnings == warnings + 4);
     if (automatic) {
         assert(current.up && lab_auto_ready() && lab_route(thread_prefix) == THREAD);
     } else {
@@ -1342,6 +1387,10 @@ static void router_link_tests(void)
     missed_ethernet_up(true, 52000);
     puts("PASS  automatic worker repairs missed link-local setup without resetting DAD");
     infra_stop();
+    net.ip6_addr_state[0] = IP6_ADDR_DUPLICATED;
+    step(52500);
+    assert(linklocal_warnings == 8);
+    net.ip6_addr_state[0] = IP6_ADDR_PREFERRED;
     puts("PASS  unusable router links, alternate neighbor, loss debounce and stable recovery");
 }
 
@@ -1562,5 +1611,6 @@ int main(void)
     auto_tests();
     router_link_tests();
     recovery_cycles();
+    assert(linklocal_warnings == 8);
     puts("PASS infrastructure and storage");
 }

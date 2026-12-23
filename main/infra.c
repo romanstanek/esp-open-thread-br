@@ -37,6 +37,7 @@ static uint32_t index_lan;
 static QueueHandle_t rx;
 static atomic_bool configured;
 static atomic_bool link_lost;
+static atomic_bool duplicate_link_local_warned;
 static atomic_bool published;
 static atomic_bool manual_link_lost;
 static atomic_uint manual_ready_session; // generation + 1 after Ethernet DAD
@@ -77,8 +78,15 @@ void infra_router_interface(void *arg)
         netif_create_ip6_linklocal_address(net, 1);
 }
 
-static bool link_local_ready(void)
+static bool link_local_ready(bool active, bool carrier)
 {
+    if (carrier && ip6_addr_isduplicated(netif_ip6_addr_state(lan, 0))) {
+        if (active && !atomic_exchange(&duplicate_link_local_warned, true))
+            puts("Duplicate Ethernet link-local address. Resolve the conflict and reconnect Ethernet.");
+        return false;
+    }
+    atomic_store(&duplicate_link_local_warned, false);
+    if (!active || !carrier) return false;
     // IDF clears slot zero on disconnect. Retry a missed connect callback
     // while carrier remains up, without waiting for another cable cycle.
     if (ip6_addr_isinvalid(netif_ip6_addr_state(lan, 0))) infra_router_interface(lan);
@@ -164,7 +172,7 @@ static void inspect(void *arg)
         atomic_store(&link_lost, true);
     }
     had_carrier = carrier;
-    if (!lab_enabled() || !carrier || !link_local_ready()) {
+    if (!link_local_ready(lab_enabled(), carrier)) {
         if (joined_routers) {
             mld6_leavegroup_netif(lan, &routers);
             joined_routers = false;
@@ -299,6 +307,8 @@ static bool infra_configured(void)
 
 void infra_disconnect(void)
 {
+    // A short cable cycle can complete between worker samples.
+    atomic_store(&duplicate_link_local_warned, false);
     lab_link_down();
     if (infra_configured()) {
         atomic_store(&link_lost, true);
@@ -407,7 +417,7 @@ static void sync_manual(void *arg)
     if (atomic_exchange(&manual_link_lost, false))
         nd_static_address(lan, &manual, NULL);
     bool publishing = atomic_load(&published);
-    bool want = publishing && netif_is_up(lan) && netif_is_link_up(lan) && link_local_ready();
+    bool want = link_local_ready(publishing, netif_is_up(lan) && netif_is_link_up(lan));
     // Polling can observe a disconnect before the Ethernet event arrives.
     if (publishing && !want && atomic_load(&manual_ready_session)) lab_link_down();
     static bool warned;
