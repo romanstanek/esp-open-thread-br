@@ -144,6 +144,19 @@ static otError apply_if_pending(otInstance *ot)
     return boot_apply(ot);
 }
 
+// Share one bounded budget for transient startup resource failures. The
+// profile callback claims APPLYING before any mutation, so an identical
+// error from that callback (or an accepted cancellation) cannot retry.
+static bool retry_startup(atomic_int *mode, unsigned *remaining)
+{
+    int expected = STARTING;
+    if (!*remaining || !atomic_compare_exchange_strong(mode, &expected, WAITING)) return false;
+    --*remaining;
+    puts("Boot restore will recheck Thread and retry startup in one second.");
+    vTaskDelay(pdMS_TO_TICKS(1000));
+    return true;
+}
+
 void restore_routing(void *arg)
 {
     atomic_int *mode = arg;
@@ -172,14 +185,7 @@ void restore_routing(void *arg)
             if (!atomic_compare_exchange_strong(mode, &expected, STARTING)) break;
             enum driver_result result = ensure_driver();
             if (result != DRIVER_READY) {
-                expected = STARTING;
-                if (result == DRIVER_RETRY && retries_left &&
-                    atomic_compare_exchange_strong(mode, &expected, WAITING)) {
-                    retries_left--;
-                    puts("Boot restore will recheck Thread and retry Ethernet in one second.");
-                    vTaskDelay(pdMS_TO_TICKS(1000));
-                    continue;
-                }
+                if (result == DRIVER_RETRY && retry_startup(mode, &retries_left)) continue;
                 abandon_restore(mode);
                 break;
             }
@@ -196,8 +202,10 @@ void restore_routing(void *arg)
                     applied = true;
                     break;
                 }
-                // Only an explicit link timeout or a transient Thread role
-                // can defer activation. The next loop rechecks the profile.
+                // Worker allocation and the lwIP prepare callback can run
+                // out of buffers before application. Keep the live driver.
+                if (err == OT_ERROR_NO_BUFS && retry_startup(mode, &retries_left)) continue;
+                // Link and role waits do not consume the startup budget.
                 if (err != OT_ERROR_INVALID_STATE || !(link_wait_failed || wait_for_role)) {
                     bool cancelled = atomic_load(mode) == CANCEL_PENDING;
                     abandon_restore(mode);

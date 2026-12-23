@@ -10,6 +10,8 @@ static bool cancel_at_cleanup, recover_on_delay, demote_on_delay;
 static bool cancel_at_unlock, cancel_at_delay, change_dataset;
 static bool cancel_at_start, cancel_before_apply, lose_link, cancel_at_poll, skip_restore;
 static bool fail_after_link, reconnect_after_timeout;
+static unsigned no_buffers;
+static bool cancel_during_prepare, fail_apply_buffers;
 static enum { ROLE_STABLE, DROP_BEFORE_LINK, DROP_AFTER_LINK } drop_role;
 static bool cancel_on_drop;
 static unsigned link_checks;
@@ -41,6 +43,7 @@ otError boot_apply(otInstance *ot)
 {
     assert(state == APPLYING && !cancel_restore(&state));
     applies++;
+    if (fail_apply_buffers) return OT_ERROR_NO_BUFS;
     return fail_apply ? OT_ERROR_FAILED : OT_ERROR_NONE;
 }
 static otError role_lost(bool *wait_for_role)
@@ -72,6 +75,11 @@ otError infra_start_with(bool (*start)(void), otError (*restore)(otInstance *), 
     if (fail_after_link) {
         carrier = false;
         return OT_ERROR_INVALID_STATE;
+    }
+    if (no_buffers) {
+        no_buffers--;
+        if (cancel_during_prepare) assert(cancel_restore(&state) && state == CANCEL_PENDING);
+        return OT_ERROR_NO_BUFS; // worker allocation or lwIP prepare callback
     }
     if (cancel_before_apply) assert(cancel_restore(&state) && state == CANCEL_PENDING);
     attempts++;
@@ -205,6 +213,62 @@ static void test_driver_retries(void)
     stop_failed = false; // next case is a fresh boot
     fail_start = ESP_OK;
     puts("PASS  Ethernet startup retries require clean stop, matching profile and eligible role");
+}
+
+static void test_prepare_retries(void)
+{
+    int before = starts, stopped = stops;
+    unsigned applied = applies;
+    carrier = true;
+    no_buffers = 2;
+    run(AUTO);
+    assert(active && starts == before + 1 && stops == stopped && !no_buffers);
+    assert(delays == 2 && link_checks == 3 && applies == applied + 1);
+    assert(!history.link_retries && !history.role_retries);
+    started = active = false; // fresh boot
+
+    no_buffers = 3;
+    run(IDLE);
+    assert(!active && delays == 2 && link_checks == 3 && !no_buffers);
+    assert(starts == before + 2 && stops == stopped + 1);
+
+    // A prior Ethernet retry and a prepare retry share the startup budget.
+    fail_start = ESP_ERR_TIMEOUT;
+    recover_on_delay = true;
+    no_buffers = 2;
+    run(IDLE);
+    assert(!active && delays == 2 && link_checks == 2 && !no_buffers);
+    assert(starts == before + 4 && stops == stopped + 3);
+    recover_on_delay = false;
+
+    no_buffers = 1;
+    change_dataset = true;
+    run(IDLE);
+    assert(!active && delays == 1 && link_checks == 1 && !matching);
+    change_dataset = false;
+    matching = true;
+
+    no_buffers = 1;
+    cancel_at_delay = true;
+    run(IDLE);
+    assert(!active && delays == 1 && link_checks == 1);
+    cancel_at_delay = false;
+
+    no_buffers = 1;
+    cancel_during_prepare = true;
+    run(IDLE);
+    assert(!active && !delays && link_checks == 1);
+    cancel_during_prepare = false;
+    assert(starts == before + 7 && stops == stopped + 6 && applies == applied + 1);
+
+    // Identical error after the callback claims APPLYING may follow a
+    // partial mutation. Never retry the profile itself.
+    fail_apply_buffers = true;
+    run(IDLE);
+    assert(!active && !delays && link_checks == 1 && applies == applied + 2);
+    assert(starts == before + 8 && stops == stopped + 7);
+    fail_apply_buffers = false;
+    puts("PASS  boot preparation retries are bounded and never replay profile application");
 }
 
 static void test_delayed_stop(void)
@@ -378,6 +442,7 @@ int main(void)
     puts("PASS  restore handles missing Thread and lock failure before and after driver start");
     test_role_churn();
     test_driver_retries();
+    test_prepare_retries();
     test_delayed_stop();
     int before = starts, stopped = stops;
     fail_stop = true;
