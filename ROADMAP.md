@@ -840,9 +840,13 @@ identified by MAC address. Physical socket reuse remains unverified.
 
 The [P4 USB Backbone TMF profile](experiments/p4-router/README.md)
 built and passed artifact checks on December 22. The factory image
-uses 1,302,784 bytes (62% of the 2 MiB slot). The S3, Waveshare S3
+uses 1,303,264 bytes (62% of the 2 MiB slot). The S3, Waveshare S3
 and MP10 Backbone TMF builds also passed verification with the dual
-Matter grant. These four images have not been flashed.
+Matter grant. All four include the multicast cleanup fixes. Sanitized
+lwIP tests confirmed that delayed mDNS shutdown skips a removed
+interface and that mDNS and Backbone TMF preserve another user's
+replacement join after observing membership loss. These four images
+have not been flashed.
 
 The [direct Matter controller](docs/matter-controller.md) passed an
 isolated two-light replay on December 22. Each operation ran in a fresh
@@ -936,7 +940,7 @@ checks the timeline, raw echoes and counters alongside health. Synthetic
 fixtures cover both the 48-hour and seven-day durations.
 
 The physical 48-hour run started at 17:19 PST on December 22. Across
-the first 250 minutes all 2,000 wired and 1,000 mesh probes returned. P4
+the first 270 minutes all 2,160 wired and 1,080 mesh probes returned. P4
 counted all wired requests and MP10 counted all wired replies. No
 new denials or health issues appeared. Seven wired replies took at least
 a second. Five were final echoes without a timeout notice.
@@ -954,7 +958,7 @@ a second. Five were final echoes without a timeout notice.
 Each affected five-minute interval had 40 requests on P4 and 40 replies
 on MP10. The later mesh probes in those rounds took 33–46 ms. Separately,
 one P4-to-MP10 mesh probe took 1,010 ms in round 338. The 99th percentile
-in that direction was 45 ms across 500 rounds. The logs
+in that direction was 45 ms across 540 rounds. The logs
 show no routing change and do not locate the delay. This partial report
 cannot qualify the full run. The installed images predate the new
 [MAC diagnostics](docs/health.md), so these intervals lack MAC evidence.
