@@ -2,6 +2,7 @@
 // independent partition leader. No synthetic Network Data or RAs.
 #include <openthread/border_routing.h>
 #include <openthread/netdata.h>
+#include <openthread/thread_ftd.h>
 #include "platform/nexus_core.hpp"
 #include "platform/nexus_node.hpp"
 
@@ -12,6 +13,8 @@ static Ip6::Prefix original, replacement;
 
 struct Trace {
     uint32_t retiring, survivor;
+    bool silent = false;
+    unsigned lastDeadline = 0;
     bool initialA = false, initialB = false, stopped = false;
     unsigned start = 0, withdrawn = 0, deprecated = 0, advertised = 0, expired = 0;
 };
@@ -27,6 +30,7 @@ static void Observe(const InfraIfPacketInfo &info, std::vector<uint8_t> &bytes, 
     Ip6::Nd::RouterAdvert::RxMessage ra(packet);
     VerifyOrQuit(ra.IsValid());
     const bool retiring = info.mSrcNodeId == t.retiring;
+    VerifyOrQuit(!(t.silent && t.stopped && retiring));
     const unsigned now = Core::Get().GetNow().GetValue();
     for (const auto &option : ra) {
         if (option.GetType() != Ip6::Nd::Option::kTypeRouteInfo) continue;
@@ -36,6 +40,7 @@ static void Observe(const InfraIfPacketInfo &info, std::vector<uint8_t> &bytes, 
         rio.GetPrefix(prefix);
         const uint32_t lifetime = rio.GetRouteLifetime();
         if (!t.stopped) {
+            if (retiring && prefix == original) t.lastDeadline = now + lifetime * 1000;
             if (prefix == original && lifetime > 300) (retiring ? t.initialA : t.initialB) = true;
         } else if (retiring) {
             if (prefix == original) {
@@ -54,6 +59,8 @@ static void Observe(const InfraIfPacketInfo &info, std::vector<uint8_t> &bytes, 
             } else if (lifetime <= 300) {
                 VerifyOrQuit(!t.expired && rio.GetPreference() == NetworkData::kRoutePreferenceLow);
                 if (!t.deprecated) t.deprecated = now;
+                const unsigned remaining = now - t.deprecated + lifetime * 1000;
+                VerifyOrQuit(remaining > 299000 && remaining <= 300000);
             } else {
                 VerifyOrQuit(!t.deprecated);
             }
@@ -77,30 +84,34 @@ static bool Favored(Node &node, const Ip6::Prefix &expected)
     return prefix == expected;
 }
 
-static bool Published(Node &leader, const Ip6::Prefix &prefix, Node &owner)
+static bool Published(Node &leader, const Ip6::Prefix &prefix, uint16_t owner)
 {
     otNetworkDataIterator it = OT_NETWORK_DATA_ITERATOR_INIT;
     otBorderRouterConfig config;
-    while (otNetDataGetNextOnMeshPrefix(&leader.GetInstance(), &it, &config) == OT_ERROR_NONE) {
+    bool found = false;
+    otError error;
+    while ((error = otNetDataGetNextOnMeshPrefix(&leader.GetInstance(), &it, &config)) == OT_ERROR_NONE) {
         if (AsCoreType(&config.mPrefix) != prefix) continue;
         VerifyOrQuit(config.mOnMesh && config.mStable && config.mSlaac && config.mPreferred &&
-                     config.mRloc16 == otThreadGetRloc16(&owner.GetInstance()));
-        return true;
+                     !found && config.mRloc16 == owner);
+        found = true;
     }
-    return false;
+    VerifyOrQuit(error == OT_ERROR_NOT_FOUND);
+    return found;
 }
 
 enum AddressState { Absent, Deprecated, Preferred };
 
 static AddressState Address(Node &child, const Ip6::Prefix &prefix, Ip6::Address *copy = nullptr)
 {
+    AddressState state = Absent;
     for (auto *addr = otIp6GetUnicastAddresses(&child.GetInstance()); addr; addr = addr->mNext) {
         if (!AsCoreType(&addr->mAddress).MatchesPrefix(prefix)) continue;
-        VerifyOrQuit(addr->mValid && addr->mAddressOrigin == OT_ADDRESS_ORIGIN_SLAAC);
+        VerifyOrQuit(state == Absent && addr->mValid && addr->mAddressOrigin == OT_ADDRESS_ORIGIN_SLAAC);
         if (copy) *copy = AsCoreType(&addr->mAddress);
-        return addr->mPreferred ? Preferred : Deprecated;
+        state = addr->mPreferred ? Preferred : Deprecated;
     }
-    return Absent;
+    return state;
 }
 
 // Retain the actual addresses across SLAAC removal, never pointers into
@@ -129,8 +140,10 @@ static void Reply(void *context, otMessage *, const otMessageInfo *info, const o
     p.delay[p.id] = Core::Get().GetNow().GetValue() - p.sent;
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
+    const bool cut = argc == 2 && !strcmp(argv[1], "--power-cut");
+    VerifyOrQuit(argc == 1 || cut);
     Core sim;
     Node &leader = sim.CreateNode(), &a = sim.CreateNode(), &b = sim.CreateNode(), &child = sim.CreateNode();
     sim.AdvanceTime(0);
@@ -153,6 +166,9 @@ int main(void)
     SuccessOrQuit(original.FromString("fd11:1111::/64"));
     SuccessOrQuit(replacement.FromString("fd22:2222::/64"));
     Trace trace{a.GetId(), b.GetId()};
+    trace.silent = cut;
+    const auto aRloc = otThreadGetRloc16(&a.GetInstance());
+    const auto bRloc = otThreadGetRloc16(&b.GetInstance());
     sim.SetInfraIfImpairmentHook(Observe, &trace);
     Start(a, original, OT_ROUTE_PREFERENCE_HIGH);
     sim.AdvanceTime(60000);
@@ -160,22 +176,47 @@ int main(void)
     Start(b, replacement, OT_ROUTE_PREFERENCE_LOW);
     sim.AdvanceTime(60000);
     VerifyOrQuit(trace.initialB && Favored(a, original) && Favored(b, original));
-    VerifyOrQuit(Published(leader, original, a) && !Published(leader, replacement, b));
+    VerifyOrQuit(Published(leader, original, aRloc) && !Published(leader, replacement, bRloc));
     Probes probes;
     probes.source = leader.Get<Mle::Mle>().GetMeshLocalEid();
     VerifyOrQuit(Address(child, original, &probes.oldAddr) == Preferred && Address(child, replacement) == Absent);
     Ip6::Icmp::Handler handler(Reply, &probes);
     SuccessOrQuit(leader.Get<Ip6::Icmp>().RegisterHandler(handler));
 
-    // Disable before taking the interface down, giving A its final RA.
+    // In the silent case A cannot send its final RA or remove Network Data.
+    otRouterInfo info{};
+    SuccessOrQuit(otThreadGetRouterInfo(&leader.GetInstance(), aRloc, &info));
+    VerifyOrQuit(info.mLinkEstablished);
+    unsigned lost = 0, released = 0, unpublished = 0;
     trace.stopped = true;
     trace.start = sim.GetNow().GetValue();
-    SuccessOrQuit(otBorderRoutingSetEnabled(&a.GetInstance(), false));
+    if (cut) {
+        a.SetPowered(false);
+    } else {
+        SuccessOrQuit(otBorderRoutingSetEnabled(&a.GetInstance(), false));
+    }
     unsigned deprecated = 0, preferred = 0, removed = 0;
-    for (unsigned elapsed = 100; elapsed <= 390000; elapsed += 100) {
+    unsigned offset = 0;
+    for (unsigned elapsed = 100; elapsed <= offset + 390000; elapsed += 100) {
         sim.AdvanceTime(100);
-        VerifyOrQuit(leader.Get<Mle::Mle>().IsLeader() && a.Get<Mle::Mle>().IsRouter() &&
+        VerifyOrQuit(leader.Get<Mle::Mle>().IsLeader() && (cut ? !a.IsPowered() : a.Get<Mle::Mle>().IsRouter()) &&
                      b.Get<Mle::Mle>().IsRouter() && child.Get<Mle::Mle>().IsChild());
+        if (cut) {
+            otError status = otThreadGetRouterInfo(&leader.GetInstance(), aRloc, &info);
+            if (status == OT_ERROR_NOT_FOUND) {
+                VerifyOrQuit(lost);
+                if (!released) released = elapsed;
+            } else {
+                VerifyOrQuit(status == OT_ERROR_NONE && !released);
+                if (!info.mLinkEstablished && !lost) lost = elapsed;
+                if (lost) VerifyOrQuit(!info.mLinkEstablished);
+            }
+            if (!Published(leader, original, aRloc)) {
+                if (!unpublished) unpublished = elapsed;
+            } else {
+                VerifyOrQuit(!unpublished);
+            }
+        }
         AddressState old = Address(child, original);
         if (deprecated) VerifyOrQuit(old != Preferred);
         if (removed) VerifyOrQuit(old == Absent);
@@ -187,24 +228,30 @@ int main(void)
         AddressState current = Address(child, replacement);
         if (preferred) VerifyOrQuit(current == Preferred);
         if (current == Preferred && !preferred) preferred = elapsed;
-        if (elapsed == 60000) {
-            VerifyOrQuit(trace.withdrawn && trace.withdrawn - trace.start <= 100);
+        if (cut && !offset) {
+            VerifyOrQuit(!trace.withdrawn && elapsed <= 360000);
+            if (!preferred) continue;
+            offset = elapsed;
+        }
+        unsigned since = elapsed - offset;
+        if (since == 60000) {
+            VerifyOrQuit(cut ? !trace.withdrawn : trace.withdrawn && trace.withdrawn - trace.start <= 100);
             VerifyOrQuit(trace.advertised && trace.deprecated && preferred && deprecated);
-            VerifyOrQuit(Favored(b, replacement) && Published(leader, replacement, b) && !Published(leader, original, a));
+            VerifyOrQuit(Favored(b, replacement) && Published(leader, replacement, bRloc) && !Published(leader, original, aRloc));
             VerifyOrQuit(old == Deprecated && Address(child, replacement, &probes.newAddr) == Preferred);
             probes.Send(leader, 1);
-        } else if (elapsed == 70000) {
+        } else if (since == 70000) {
             VerifyOrQuit(probes.delay[1] && old == Deprecated && current == Preferred);
             probes.Send(leader, 2);
-        } else if (elapsed == 80000) {
+        } else if (since == 80000) {
             VerifyOrQuit(probes.delay[2] && old == Deprecated && current == Preferred);
-        } else if (elapsed == 330000) {
+        } else if (since == 330000) {
             VerifyOrQuit(trace.expired && old == Absent && current == Preferred);
             probes.Send(leader, 3);
-        } else if (elapsed == 340000) {
+        } else if (since == 340000) {
             VerifyOrQuit(!probes.delay[3]);
             probes.Send(leader, 4);
-        } else if (elapsed == 350000) {
+        } else if (since == 350000) {
             VerifyOrQuit(probes.delay[4]);
         }
     }
@@ -212,8 +259,18 @@ int main(void)
     VerifyOrQuit(trace.expired && trace.expired - trace.deprecated >= 299000 &&
                  trace.expired - trace.deprecated <= 310000);
     VerifyOrQuit(removed && removed - deprecated >= 299900 && removed - deprecated <= 300100);
-    VerifyOrQuit(Favored(b, replacement) && Published(leader, replacement, b) && !Published(leader, original, a));
+    VerifyOrQuit(Favored(b, replacement) && Published(leader, replacement, bRloc) && !Published(leader, original, aRloc));
     VerifyOrQuit(Address(child, original) == Absent && Address(child, replacement) == Preferred);
+    if (cut) {
+        VerifyOrQuit(!trace.withdrawn && offset && released && unpublished && trace.lastDeadline > trace.start);
+        printf("detection ms link_lost=%u released=%u unpublished=%u last_rio_remaining=%u\n",
+               lost, released, unpublished, trace.lastDeadline - trace.start);
+        printf("power-cut ms new_rio=%u old_rio_low=%u old_rio_zero=%u new_slaac=%u old_slaac_low=%u old_slaac_gone=%u\n",
+               trace.advertised - trace.start, trace.deprecated - trace.start,
+               trace.expired - trace.start, preferred, deprecated, removed);
+        puts("PASS  silent power cut replaces the OMR and restores sleepy peer reachability without withdrawal");
+        return 0;
+    }
     printf("renumber ms withdrawal=%u new_rio=%u old_rio_low=%u old_rio_zero=%u new_slaac=%u old_slaac_low=%u old_slaac_gone=%u\n",
            trace.withdrawn - trace.start, trace.advertised - trace.start, trace.deprecated - trace.start,
            trace.expired - trace.start, preferred, deprecated, removed);

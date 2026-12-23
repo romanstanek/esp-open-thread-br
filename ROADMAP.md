@@ -353,6 +353,22 @@ The independent Thread leader reached both addresses during overlap.
 After removal only the replacement answered. Repeat on Ethernet with
 automatic prefixes using the [paired route and peer trial](docs/renumbering.md).
 
+With [the same 100 seeds](tests/renumber.py) and abrupt simulated power
+loss, the failed router sent no withdrawal. The leader observed link loss
+after 93.9–100.8 s. It released the router ID and removed the old prefix
+from Network Data in the same 100 ms sampling interval, 271.1–323.4 s
+after the cut. The survivor advertised the replacement at 273.801–324.829 s.
+The child preferred its new address at 271.4–326.6 s and removed its old
+address at 571.4–626.6 s. Thread-local probes again reached both addresses
+during overlap and only the new one after removal.
+
+The survivor sent its first zero lifetime for the old route at
+573.152–624.829 s. **The failed router's own last advertisement still
+had 1,752–1,757 s left at power loss.** These are separate next hops.
+The advertised lifetime alone cannot establish how long a Mac retains
+or selects the failed next hop. Keep the host connected and record the
+route through that later deadline.
+
 Physical expiry remains open. Run a single-router outage longer than the
 advertised lifetime, then repeat with both routers on a shared OMR. The [dual-router bench](README.md#dual-border-router-failover)
 verified both directions of controlled handoff and sudden loss of the
