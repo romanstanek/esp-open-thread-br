@@ -1,0 +1,170 @@
+"""Two synthetic taps and console epochs for selected leader loss and return."""
+from io import BytesIO
+from itertools import permutations
+import json
+from pathlib import Path
+from runpy import run_path
+from struct import pack
+import subprocess
+import sys
+import tempfile
+import unittest
+
+HERE = Path(__file__).resolve().parent
+prior = run_path(str(HERE / "power_survivor.py"))
+HOST, PEER, MACS, ROUTERS, BOARDS, BASE, S, MS, A, B, pcap, ping = (
+    prior[name] for name in ("HOST", "PEER", "MACS", "ROUTERS", "BOARDS", "BASE", "S", "MS",
+                             "A", "B", "pcap", "ping"))
+from power_return import verify
+from handoff_peers import BOARDS as LABELS
+fixture = run_path(str(HERE / "return_routers.py"))["fixture"]
+capture = prior["cut"]["capture"]
+echo = prior["cut"]["fixture"]["echo"]
+advertise = prior["routes"]["advertisement"]
+RETURN = BASE + 300*S - 500*MS
+COUNT = 152
+
+
+def evidence(root, pair=BOARDS, builds=None):
+    return fixture(root, pair, builds)
+
+
+def train(size, *, missing=(), survivor_only=False, count=COUNT):
+    rows = {"b": (BASE + 255*S, advertise(B)), "a": (RETURN + 30500*MS, advertise(A))}
+    for i in range(count):
+        start = BASE + (260 + i)*S
+        data = pack("!II", start//S, 0) + bytes(size-8)
+        for reply, transition in enumerate((90, 100)):
+            if reply and i in missing:
+                continue
+            gateway = B if survivor_only or i < transition else A
+            rows[i, reply] = start + reply*25*MS, echo(i, reply, gateway=gateway, data=data)
+    return rows
+
+
+def log(size, *, missing=(), count=COUNT):
+    text = capture(size, BASE//S % 86400 - 43200 + 260, [None if i in missing else 25 for i in range(count)])
+    return text.replace("fd01::1", str(HOST)).replace("fd02::2", str(PEER)).replace("hlim=254", "hlim=62")
+
+
+def replay(root, lines, pair=BOARDS, size=8, btmf=False, *, rows=None, **overrides):
+    trial = prior["Survivor"]()
+    options = dict(host=HOST, peer=PEER, macs=MACS, boards=pair, routers=ROUTERS, size=size,
+                   cut_count=233, count=COUNT, cut_ns=trial.cut, return_ns=RETURN,
+                   cut_ping=ping(size, [None if r == "-" else 25 for r in trial.replies]),
+                   ping=log(size), cut_polls=lines[0], polls=lines[1], build_root=root, btmf=btmf)
+    options.update(overrides)
+    return verify(BytesIO(trial.tap(size)), BytesIO(pcap(train(size) if rows is None else rows)), **options)
+
+
+class Return(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.lines = evidence(self.root)
+
+    def test_both_paths(self):
+        for size in (8, 1232):
+            result = replay(self.root, self.lines, size=size, require_round_trip=True)
+            self.assertEqual(result["cut"]["sustained_start"], 172)
+            self.assertEqual(result["recovery"]["paths"], {"survivor->survivor": 90,
+                             "returning->survivor": 10, "returning->returning": 52})
+            self.assertEqual(result["recovery"]["first_returning_round_trip_sent_after_power_ns"], 60500*MS)
+            self.assertEqual(result["recovery"]["final_success_span_ns"], 80*S)
+            self.assertEqual(result["route_coverage"]["first_positive_after_return_ns"], 30500*MS)
+            self.assertEqual(result["recovery"]["missing"], [])
+            for secret in (str(HOST), str(PEER), str(BASE), str(self.root), *MACS, *map(str, ROUTERS)):
+                self.assertNotIn(secret, json.dumps(result))
+
+    def test_short_or_inconsistent(self):
+        for kwargs in (dict(return_ns=RETURN-12*S), dict(return_ns=RETURN+S//2),
+                       dict(count=131, rows=train(8, count=131), ping=log(8, count=131)),
+                       dict(rows=train(8, survivor_only=True)), dict(cut_polls=self.lines[0][:-1]),
+                       dict(ping=log(8).replace("hlim=62", "hlim=63", 1)),
+                       dict(rows=train(8, missing=(95,))), dict(cut_ping=log(8))):
+            with self.subTest(fields=list(kwargs)), self.assertRaises(ValueError):
+                replay(self.root, self.lines, **kwargs)
+
+    def test_overlap_and_vlan(self):
+        rows = train(8)
+        rows["early"] = BASE+200*S, advertise(B)
+        with self.assertRaisesRegex(ValueError, "overlapping"):
+            replay(self.root, self.lines, rows=rows)
+        tagged = {key: (stamp, frame[:12]+bytes.fromhex("81000001")+frame[12:])
+                  for key, (stamp, frame) in train(8).items()}
+        with self.assertRaisesRegex(ValueError, "VLAN"):
+            replay(self.root, self.lines, rows=tagged)
+
+    def test_survivor_only(self):
+        lines = self.lines[1].copy()
+        lines[3] = lines[3].replace("requests=62 replies=52", "requests=0 replies=0")
+        lines[5] = lines[5].replace("requests=272 replies=307", "requests=334 replies=359")
+        opts = dict(rows=train(8, survivor_only=True), polls=lines)
+        report = replay(self.root, self.lines, **opts)
+        self.assertIsNone(report["recovery"]["first_returning_round_trip_sent_after_power_ns"])
+        with self.assertRaisesRegex(ValueError, "no complete round trip"):
+            replay(self.root, self.lines, require_round_trip=True, **opts)
+
+    def test_intermediate_loss(self):
+        opts = dict(rows=train(8, missing=(50,)), ping=log(8, missing=(50,)))
+        report = replay(self.root, self.lines, **opts)
+        self.assertEqual(report["recovery"]["missing"], [50])
+        self.assertEqual(report["recovery"]["max_reply_gap_ns"], 2*S)
+        for index in (12, 110):
+            with self.assertRaises(ValueError):
+                replay(self.root, self.lines, rows=train(8, missing=(index,)), ping=log(8, missing=(index,)))
+
+    def test_ip_bounds(self):
+        # Require enough completions on the actual request and reply
+        # routers, excluding B's traffic between the two captures.
+        for phase, index, field, original, minimum in (
+                (0, -2, "ip_rx_ok", 239, 208),
+                (1, 2, "ip_tx_ok", 434, 343), (1, 2, "ip_rx_ok", 434, 353),
+                (1, 4, "ip_tx_ok", 70, 62), (1, 4, "ip_rx_ok", 60, 52)):
+            for offset in (0, -1):
+                rows = [list(log) for log in self.lines]
+                marker = f"{field}={original} "
+                self.assertIn(marker, rows[phase][index])
+                rows[phase][index] = rows[phase][index].replace(marker, f"{field}={minimum+offset} ")
+                with self.subTest(phase=phase, index=index, field=field, offset=offset):
+                    if offset:
+                        with self.assertRaisesRegex(ValueError, "Thread traffic"):
+                            replay(self.root, rows)
+                    else:
+                        replay(self.root, rows)
+
+    def test_cli(self):
+        trial = prior["Survivor"]()
+        files = {"cut": trial.tap(8), "return": pcap(train(8)), "ping": log(8).encode(),
+                 "before": ping(8, [None if r == "-" else 25 for r in trial.replies]).encode(),
+                 "initial": "\n".join(self.lines[0]).encode(), "later": "\n".join(self.lines[1]).encode()}
+        for name, data in files.items():
+            (self.root / name).write_bytes(data)
+        args = [sys.executable, HERE.parent / "tools/power_return.py", "cut", "return", str(HOST), str(PEER),
+                "--macs", *MACS, "--boards", *BOARDS, "--routers", *map(str, ROUTERS), "--size", "8",
+                "--cut-count", "233", "--count", str(COUNT), "--cut-ns", str(trial.cut),
+                "--return-ns", str(RETURN), "--cut-ping", "before", "--ping", "ping", "--cut-polls",
+                "initial", "--polls", "later", "--build-root", self.root, "--require-round-trip"]
+        result = subprocess.check_output(args, cwd=self.root)
+        self.assertEqual(json.loads(result), replay(self.root, self.lines))
+        (self.root / "initial").write_bytes(files["later"])
+        bad = subprocess.run(args, cwd=self.root, capture_output=True)
+        self.assertEqual(bad.returncode, 2)
+        self.assertFalse(bad.stdout)
+        self.assertNotIn(str(HOST).encode(), bad.stderr)
+
+
+if __name__ == "__main__":
+    if len(sys.argv) == 3 and sys.argv[1] == "--fleet":
+        from btmf_fleet import verify_fleet
+        root = Path(sys.argv[2]).resolve()
+        builds = verify_fleet(root)
+        for pair in permutations(LABELS.values(), 2):
+            lines = evidence(root, pair, builds)
+            for size in (8, 1232):
+                report = replay(root, lines, pair, size, True, require_round_trip=True)
+                assert report["recovery"]["replies"] == COUNT
+        print("PASS  24 simulated leader cuts and automatic returns across four retained builds")
+    else:
+        unittest.main()

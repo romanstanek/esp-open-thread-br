@@ -2486,6 +2486,19 @@ clocks. Separate fixtures covered explicit rearming between commands,
 a timed-out installation and failed cleanup. Real light commissioning,
 radio roles, physical actuation and wired packet evidence remain open.
 
+### Returning the original leader on December 23
+
+The [paired power replay](FAILOVER-PLAN.md#verify-the-original-leaders-automatic-return)
+passed all twelve ordered gateway pairs at both 8 and 1,232 bytes using
+the four verified `0b12f96` builds. Run `python3 tests/power_return.py
+--fleet "$BUILD_ROOT"` in the pinned SDK environment. The cut and
+return clocks, power markers, boot records, host logs and Ethernet
+frames were synthetic. Each return fixture had 90 round trips through
+B, ten requests through A with replies through B and 52 round trips
+through A. A separate survivor-only case failed the requirement to
+observe a full round trip through A. These counts describe the test
+inputs. Physical power-on and recovery timing remain open.
+
 ### Gateway and discovery recovery on December 23
 
 On the pinned lwIP host build with ESP router forwarding enabled, a

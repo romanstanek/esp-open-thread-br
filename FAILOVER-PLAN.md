@@ -795,6 +795,76 @@ before admission and an admitted packet can fail to reach the wire.
 Review refusals, drops, IP errors and recovery time separately. A
 successful replay can include packet loss.
 
+### Verify the original leader's automatic return
+
+Use the same isolated bench, synchronized clocks, two gateway identities,
+wired host, Thread peer, VLAN and payload size as the guarded cut above.
+Before the cut, verify that A has a matching saved automatic profile and
+keep its read-only `lab boot` output. Record the actual power edges
+independently. Verify the dataset, radio identities, effective preferences
+and Ethernet cabling separately. Keep a continuous console log so that
+any manual intervention or extra restart is visible. Do not change a
+shared endurance run to collect this evidence.
+
+1. Finish the cut capture and polls with A still off. Leave B and the
+   peer running. Start a fresh capture on the same tap. Include B's
+   positive /64 RIO before the first echo request.
+2. Use the existing console owner and a fresh private path. Each
+   `exchange(board, command)` returns an echo-free, prompt-free reply
+   within three seconds. Reconnect A's identified console without
+   resetting or powering it through serial. Do not run `lab auto`.
+
+   ```python
+   from return_routers import collect
+
+   collect("private/cut/return.jsonl", ("mp10", "p4"), exchange, duration_s=420)
+   ```
+
+3. In parallel, after the initial B status and health reads, start
+   another numeric timestamped 1 Hz ping6 stream at sequence zero.
+   Allow at least 30 seconds of successful request times entirely via B.
+   Restore A and its radio between probes. Record the synchronized
+   power-on time in Unix nanoseconds. Continue until A advertises the
+   same /64 and at least 60 seconds of consecutive successful sends
+   follow that advertisement. Finish the probes and replies before the
+   scheduled closing B health read. The collector then reads A's status
+   and health and B's status. Retain the complete captures and check
+   both taps for drops. Adjust the collection duration before starting
+   if the bench needs a longer window.
+
+Replay the original cut and the return together. Use the same board and
+MAC order for both. Omit `--btmf` for standard factory firmware.
+
+```sh
+python3 tools/power_return.py "$RUN/tap.pcap" "$RUN/return.pcap" "$HOST_IP" "$PEER" \
+  --macs "$HOST_MAC" "$A_MAC" "$B_MAC" --routers "$A_LINK_LOCAL" "$B_LINK_LOCAL" \
+  --boards mp10 p4 --build-root "$BUILD_ROOT" --btmf --size "$SIZE" \
+  --cut-count "$COUNT" --count "$RETURN_COUNT" --cut-ns "$CUT_NS" --return-ns "$RETURN_NS" \
+  --cut-ping "$RUN/ping.log" --ping "$RUN/return-ping.log" --zone "$ZONE" \
+  --cut-polls "$RUN/polls.jsonl" --polls "$RUN/return.jsonl" --require-round-trip
+```
+
+The return replay requires B to remain leader of its promoted partition.
+A must report a power-on reset, an armed boot restore, compatible uptime
+and a router role in that partition. A's locator can change. The checker
+matches the original firmware and radio descriptions, compares B's
+uptime and health across the two logs and bounds forwarding counts with
+the observed traffic. Each answered request needs a Thread IP send on
+its ingress gateway, including completions with an ACK error. Each
+observed reply needs a successful Thread IP receive on its egress
+gateway. B's traffic between captures cannot satisfy the second window.
+These are aggregate lower bounds. No other echo workload may use
+these routers.
+
+`--require-round-trip` requires at least one matched request and reply
+through A. Omit it to diagnose continued service through B alone. In
+that case a null `first_returning_round_trip_sent_after_power_ns` means
+there is no evidence of a complete round trip through A. Inspect
+`recovery.paths`, `missing`, `max_reply_gap_ns`, denials and IP errors.
+The checker permits measured losses between baseline and recovery.
+The time between captures has no tap coverage. The two console snapshots
+cannot establish continuous reachability or exclude unlogged commands.
+
 ### Interpret the election counters
 
 The surviving router logs `election_event at_ms=3070 event=promotion` when

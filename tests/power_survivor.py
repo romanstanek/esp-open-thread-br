@@ -49,8 +49,13 @@ class Console:
         self.lab.fleet.roles[k] = "leader" if leader else "router"
         self.t += 100 * MS
         if command == "lab health":
-            return self.lab.health(k).replace("mle_part_chg=0", f"mle_part_chg={int(promoted)}").replace(
+            text = self.lab.health(k).replace("mle_part_chg=0", f"mle_part_chg={int(promoted)}").replace(
                 "mle_leader=0", f"mle_leader={int(promoted)}")
+            # Include Thread IP traffic for forwarded requests and replies.
+            n = self.lab.health_reads[k]
+            total = n + max(0, self.t // S)
+            return text.replace(f"ip_tx_ok={n} ", f"ip_tx_ok={total} ").replace(
+                f"ip_rx_ok={n} ", f"ip_rx_ok={total} ")
         assert command == "lab status"
         n = max(0, self.t // S + 1)
         req = Survivor.requests[:n].count("B")

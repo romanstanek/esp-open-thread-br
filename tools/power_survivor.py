@@ -86,6 +86,7 @@ def health(first, last, board, elf):
             all(delta[k] == 0 for k in ("mle_router", "mle_detached", "mle_child", "mle_parent_chg")),
             "unexpected Thread transitions")
     return dict(uptime_span_s=b["t"] - a["t"], ip_tx_errors=delta["ip_tx_err"], ip_rx_errors=delta["ip_rx_err"],
+                ip_tx_ok=delta["ip_tx_ok"], ip_rx_ok=delta["ip_rx_ok"],
                 rcp_intervals=result["rcp_intervals_observed"], usb_intervals=result["usb_intervals_observed"])
 
 

@@ -66,49 +66,48 @@ def _coverage(events, first, cut, end):
     return dict(advertisements=count, remaining_at_cut_ns=at_cut)
 
 
-def verify_routes(stream, host, peer, macs, routers, cut_ns):
-    """Require continuous advertisements from both gateways through loss of the old one.
-
-    MAC order is host, old, new. Router addresses are old, new. The caller
-    separately validates the complete ping train and physical power edge.
-    """
+def route_observations(stream, host, peer, macs, routers, edge_ns, *, returning):
+    """Read one tap. A loses or regains power at edge_ns and B stays live."""
     require_routed_pair(host, peer)
-    if type(cut_ns) is not int or cut_ns <= 0:
-        raise ValueError("invalid cut time")
+    if type(edge_ns) is not int or edge_ns <= 0:
+        raise ValueError("invalid power edge")
     if not isinstance(macs, (list, tuple)) or len(macs) != 3:
         raise ValueError("expected host and two gateway MAC addresses")
-    client, old, new = map(_mac, macs)
-    if len({client, old, new}) != 3:
+    client, a, b = map(_mac, macs)
+    if len({client, a, b}) != 3:
         raise ValueError("duplicate MAC addresses")
     if (not isinstance(routers, (list, tuple)) or len(routers) != 2 or routers[0] == routers[1]
             or not all(isinstance(ip, IPv6Address) and ip.scope_id is None and
                        ip.packed[:8] == IPv6Address("fe80::").packed[:8] and any(ip.packed[8:])
                        for ip in routers)):
         raise ValueError("expected two distinct unscoped link-local gateway addresses")
-    identities = {old: routers[0].packed, new: routers[1].packed}
-    events = {old: [], new: []}
-    neighbors = {old: 0, new: 0}
+    identities = {a: routers[0].packed, b: routers[1].packed}
+    events = {a: [], b: []}
+    neighbors = {a: 0, b: 0}
     first = last = vlan = None
     for stamp, frame in _frames(stream):
         mac = frame[6:12]
-        if mac == old and stamp >= cut_ns:
+        if not returning and mac == a and stamp >= edge_ns:
             raise ValueError("old gateway transmitted after power loss")
+        if returning and mac == a and stamp <= edge_ns:
+            raise ValueError("returning gateway transmitted before or at power return")
         tags = ipv6_vlan(frame)
         if tags is None:
             continue
         ip = frame[14 + 4 * len(tags):]
         src, dst = ip[8:24], ip[24:40]
-        if (src, dst) == (host.packed, peer.packed):
-            if mac != client or frame[:6] not in identities:
-                raise ValueError("unexpected request path")
-            decode_echo(ip, True)
-            if first is None:
+        request = (src, dst) == (host.packed, peer.packed)
+        if request or (src, dst) == (peer.packed, host.packed):
+            host_mac, gateway = (mac, frame[:6]) if request else (frame[:6], mac)
+            if host_mac != client or gateway not in identities:
+                raise ValueError("unexpected echo path")
+            decode_echo(ip, request)
+            if returning and gateway == a and (not events[a] or stamp <= events[a][0][0]):
+                raise ValueError("echo used returning gateway before confirmed advertisement")
+            if request and first is None:
                 first = stamp
-        elif (src, dst) == (peer.packed, host.packed):
-            if frame[:6] != client or mac not in identities:
-                raise ValueError("unexpected reply path")
-            decode_echo(ip, False)
-            last = stamp
+            if not request:
+                last = stamp
         elif direct_ra(ip):
             if (mac in identities or src in identities.values()) and identities.get(mac) != src:
                 raise ValueError("conflicting gateway identity")
@@ -120,7 +119,7 @@ def verify_routes(stream, host, peer, macs, routers, cut_ns):
                 continue
             if mac not in identities or dst != ALL_NODES or frame[:6] != ALL_NODES_MAC:
                 raise ValueError("unexpected OMR advertiser or destination")
-            if lifetime in (0, 0xffffffff) or stamp == cut_ns:
+            if lifetime in (0, 0xffffffff) or stamp == edge_ns:
                 raise ValueError("withdrawn, infinite or ambiguous OMR route")
             events[mac].append((stamp, stamp + lifetime * 1_000_000_000))
         elif ip[6] == 58 and ip[40] == 136 and ip[48:64] in identities.values():
@@ -133,8 +132,20 @@ def verify_routes(stream, host, peer, macs, routers, cut_ns):
         if vlan is not None and vlan != tags:
             raise ValueError("different VLANs for advertisements or probes")
         vlan = tags
-    if first is None or last is None or not first < cut_ns < last:
-        raise ValueError("missing echo bounds around power cut")
-    return dict(old=_coverage(events[old], first, cut_ns, cut_ns),
-                new=_coverage(events[new], first, cut_ns, last),
-                neighbor_advertisements=dict(old=neighbors[old], new=neighbors[new]))
+
+    if first is None or last is None or not first < edge_ns < last:
+        raise ValueError("missing echo bounds around power edge")
+    return first, last, events[a], events[b], neighbors[a], neighbors[b]
+
+
+def verify_routes(stream, host, peer, macs, routers, cut_ns):
+    """Require continuous advertisements from both gateways through loss of the old one.
+
+    MAC order is host, old, new. Router addresses are old, new. The caller
+    separately validates the complete ping train and physical power edge.
+    """
+    first, last, old, new, old_na, new_na = route_observations(
+        stream, host, peer, macs, routers, cut_ns, returning=False)
+    return dict(old=_coverage(old, first, cut_ns, cut_ns),
+                new=_coverage(new, first, cut_ns, last),
+                neighbor_advertisements=dict(old=old_na, new=new_na))

@@ -145,6 +145,9 @@ def verify(stream, host, peer, macs, count, size, cut_ns, promotion_start_ns=Non
         answered_b = sum(p["request"] == "new" and p["reply"] is not None for p in probes)
         if not (answered_b <= forwarded["requests"] <= sent_b and received_b <= forwarded["replies"] <= count):
             raise ValueError("survivor counters contradict isolated tap")
+        health = survivor["health"]
+        if answered_b > health["ip_tx_ok"] + health["ip_tx_errors"] or received_b > health["ip_rx_ok"]:
+            raise ValueError("insufficient survivor Thread traffic")
         result["survivor"] = survivor
     gap = max(b - a for a, b in zip(receipts, receipts[1:]) if a >= last_before)
     result.update(baseline_span_ns=baseline_span, recovered_span_ns=recovered_span,
