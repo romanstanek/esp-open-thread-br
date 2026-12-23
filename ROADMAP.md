@@ -2486,6 +2486,44 @@ clocks. Separate fixtures covered explicit rearming between commands,
 a timed-out installation and failed cleanup. Real light commissioning,
 radio roles, physical actuation and wired packet evidence remain open.
 
+### Gateway and discovery recovery on December 23
+
+On the pinned lwIP host build with ESP router forwarding enabled, a
+normal solicitation received flags `0xe0`. A duplicate-address probe
+for the same preferred link-local address received `0x20`, clearing the
+Router bit. The automatic gateway now returns `0xa0` to all nodes when
+its routes are ready. The host tests verified checksums, a chained
+probe with a nonce and rejection of malformed probes. Tentative
+addresses remain under lwIP duplicate detection. The [power-cut
+replay](FAILOVER-PLAN.md#derive-the-promotion-interval-from-the-surviving-console)
+checks direct gateway advertisements on the tap. There is no capture
+linking this condition to the interrupted endurance attempt.
+
+In separate host tests an mDNS retry failed immediately after silent
+link loss and at the opening deadline. A changed running SRP port
+prevented the lab from disabling a replacement server. A restart
+reusing the same port can still escape detection.
+
+Backbone TMF firmware at `0b12f96` passed verification for all four
+boards. Offline replays using the build identities passed 48 handoffs,
+four restorations, 24 power cuts and 48 discovery queries. The traffic,
+power edges and consoles were simulated.
+
+| Board | Application bytes | ELF SHA-256 |
+| --- | ---: | --- |
+| s3 | 1,117,008 | `f1f066f7379e8925fbccfbaa3236e8b14a53351c9e2af46817e3adb00712ecba` |
+| waveshare | 1,117,024 | `ddeeba26260ecc1b2c55cfc873917028382fc8ee2309e1da64c563c9d0af833b` |
+| mp10 | 1,122,320 | `53e2ab9d167dbf03e8349051ccc6eefe2518d5153d75ee8cba4cc8330094edb3` |
+| p4 | 1,315,440 | `cd2d034311e2966e4d6585261f2717a9109c7a0abbfac05bddeac069d73cc7df` |
+
+The running boards stayed on `5c76c9d`. At 225 minutes all 1,800 wired
+and 900 mesh probes had returned without health flags. MP10 handled
+both directions of the wired probes. In the shorter passive observation
+window, 478 route lookups matched their surrounding table samples.
+The table retained one gateway. The older table format lacks the
+interface index, so the replay cannot independently verify that index.
+No physical takeover occurred in the observed samples.
+
 ### Correlating recovery evidence on December 23
 
 The [Matter controller replay](docs/matter-controller.md#record-both-gateway-grants-during-commissioning)
