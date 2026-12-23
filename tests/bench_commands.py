@@ -40,9 +40,10 @@ def capture(events, *, corrupt=False, outgoing=a):
     return stream
 
 
-def replay(records, *, events=initial, corrupt=False, path=("a", "b"), physical=False, retained=None, **pair):
+def replay(records, *, events=initial, corrupt=False, path=("a", "b"), physical=False, retained=None,
+           peers=(always, sleepy), **pair):
     options = {} if physical else {"expected_transport": "ipc"}
-    return verify(capture(events, corrupt=corrupt), host, always, sleepy, macs, path,
+    return verify(capture(events, corrupt=corrupt), host, *peers, macs, path,
                   log(records), retained_from=retained, **pair, **options)
 
 
@@ -173,6 +174,42 @@ for options in (dict(paired_path=("a", "b")), dict(paired_capture=capture(initia
                 dict(paired_capture=capture(initial[:-1]), paired_path=("a", "b")),
                 dict(paired_capture=capture(initial), paired_path=("b", "a"))):
     reject(controls, events=later, retained=log(rows), **options)
+
+# Reframe only the retained IPC traffic and recompute the new address
+# binding. This exercises the passive checker, not device reconfiguration.
+original = (always, sleepy)
+current = tuple(map(IPv6Address, ("fd5a:33b4:1701:3::a", "fd5a:33b4:1701:3::b")))
+
+
+def renumber(records, events, peers=current):
+    port = records[0]["port"]
+    binding = sha256(b"".join(ip.packed for ip in (host, *peers)) + port.to_bytes(2, "big")).hexdigest()
+    moved = {str(old): str(new) for old, new in zip(original, peers)}
+    packets = [[ms, moved.get(src, src), sport, moved.get(dst, dst), dport, body]
+               for ms, src, sport, dst, dport, body in events]
+    return [dict(row, binding=binding) for row in records], packets
+
+
+shifted, packets = renumber(controls, later)
+options = dict(events=packets, peers=current, retained=log(rows))
+renumbered = replay(shifted, **options, paired_peers=original, **paired())
+assert renumbered["thread_prefix_changed"] and renumbered["paired_capture_verified"]
+assert renumbered["commands"] == strict["commands"]
+assert "thread_prefix_changed" not in strict
+reject(shifted, **options, **paired())  # no implicit change
+reject(shifted, **options, paired_peers=original)  # log-only replay is insufficient
+reject(controls, **options, paired_peers=original, **paired())
+for old in (original[::-1], original[:1], (always, current[1]), current):
+    reject(shifted, **options, paired_peers=old, **paired())
+for peers in (original, (always, current[1]), (current[0], sleepy),
+              tuple(map(IPv6Address, ("fd5a:33b4:1701:2::a", "fd5a:33b4:1701:2::b")))):
+    invalid, events = renumber(controls, later, peers)
+    reject(invalid, events=events, peers=peers, retained=log(rows), paired_peers=original, **paired())
+for patch in (dict(fabric="0"*16), dict(endpoint=2), dict(port=5551)):
+    altered = [dict(row, **patch) for row in controls]
+    reject(renumber(altered, later)[0], **options, paired_peers=original, **paired())
+reject(shifted, events=later[:1]+packets, peers=current, retained=log(rows), paired_peers=original, **paired())
+reject(shifted, **options, paired_peers=original, paired_capture=capture(initial+packets[:1]), paired_path=("a", "b"))
 for outbound in (True, False):
     replacement = []
     for direction in (True, False):
@@ -187,5 +224,8 @@ for outbound in (True, False):
     events = replacement + later[len(first):]
     assert replay(changed, events=events, retained=log(rows))["retained_control"]
     reject(changed, events=events, retained=log(rows), **paired())
+    moved, packets = renumber(changed, events)
+    reject(moved, events=packets, peers=current, retained=log(rows), paired_peers=original, **paired())
+print("PASS  explicit prefix change requires both captures and preserves role, identity and replay checks")
 print("PASS  paired capture rejects recycled exchanges with different direction digests")
 print("PASS  IPC commissioning and retained controls match synthetic Ethernet paths")

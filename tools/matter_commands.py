@@ -4,6 +4,7 @@
 python3 tools/matter_commands.py CAPTURE CONTROLLER ALWAYS_ON SLEEPY
     --macs CONTROLLER_MAC A_MAC B_MAC --expect-path a b --commands LOG
     [--retained-from PAIRED_LOG [--paired-capture PCAP --paired-path a b]]
+    [--paired-peers OLD_ALWAYS_ON OLD_SLEEPY]
 
 Save one JSON result per command in capture order. Both lights start off.
 Each executes pair, on and off, with no overlapping command windows. Use
@@ -18,6 +19,12 @@ With --retained-from, supply the six earlier pair/on/off results separately.
 Supply --paired-capture and --paired-path to recheck the six commands and
 exclude earlier encrypted payloads from the four retained exchanges.
 Otherwise only the earlier log and its direction digests are compared.
+
+After a Thread /64 change, give the current peer addresses positionally
+and both earlier addresses in role order with --paired-peers. Both logs
+and captures are mandatory. The controller, port, fabric and endpoint
+numbers must be unchanged. A new IPv6 address need not retain the old
+interface identifier. Verify device identities independently.
 """
 from argparse import RawDescriptionHelpFormatter
 from hashlib import sha256
@@ -25,7 +32,7 @@ from ipaddress import IPv6Address
 import json
 import re
 
-from matter_ports import PrivateParser, verify as verify_ports
+from matter_ports import PrivateParser, _udp, verify as verify_ports
 
 
 ROLES = ("always_on", "sleepy")
@@ -138,29 +145,48 @@ def _commands(text, endpoints, transport, prior=None):
 
 
 def verify(stream, controller, always_on, sleepy, macs, expect_path, records, *, expected_transport="node-udp6",
-           retained_from=None, paired_capture=None, paired_path=None):
+           retained_from=None, paired_capture=None, paired_path=None, paired_peers=None):
     """Correlate the controller results and every matching datagram without disclosing identifiers."""
     endpoints = (controller, always_on, sleepy)
     require(all(isinstance(ip, IPv6Address) and ip.packed[0] == 0xfd for ip in endpoints))
     require(isinstance(macs, (tuple, list)) and isinstance(expect_path, (tuple, list)))
-    prior = None if retained_from is None else _commands(retained_from, endpoints, expected_transport)
-    rows = _commands(records, endpoints, expected_transport, prior)
     require((paired_capture is None) == (paired_path is None))
+    original = endpoints
+    if paired_peers is not None:
+        require(retained_from is not None and paired_capture is not None)
+        require(isinstance(paired_peers, (list, tuple)) and len(paired_peers) == 2 and
+                all(isinstance(ip, IPv6Address) and ip.packed[0] == 0xfd for ip in paired_peers))
+        # verify_ports independently checks each pair shares one Thread
+        # /64 distinct from the wired host and contains two valid peers.
+        require(paired_peers[0].packed[:8] != always_on.packed[:8])
+        original = (controller, *paired_peers)
+    prior = None if retained_from is None else _commands(retained_from, original, expected_transport)
+    rows = _commands(records, endpoints, expected_transport, prior)
     seen = set()
     if paired_capture is not None:
         require(prior is not None and isinstance(paired_path, (list, tuple)))
-        _match(paired_capture, endpoints, macs, paired_path, prior, seen)
-    summary = _match(stream, endpoints, macs, expect_path, rows, seen)
+        _match(paired_capture, original, macs, paired_path, prior, seen,
+               excluded=endpoints[1:] if paired_peers is not None else ())
+    summary = _match(stream, endpoints, macs, expect_path, rows, seen, excluded=paired_peers or ())
+    if paired_peers is not None:
+        summary["thread_prefix_changed"] = True
     return dict(transport=expected_transport, retained_control=prior is not None,
                 paired_capture_verified=paired_capture is not None, **summary)
 
 
-def _match(stream, endpoints, macs, expect_path, rows, encrypted_seen):
+def _match(stream, endpoints, macs, expect_path, rows, encrypted_seen, *, excluded=()):
     counts = [dict.fromkeys(DIRECTIONS, 0) for _ in rows]
     digests = [{direction: sha256() for direction in DIRECTIONS} for _ in rows]
     requests = [set() for _ in rows]
     paired, sent, ordered = set(), set(), set()
     index = 0
+    other = {ip.packed: role for ip, role in zip(excluded, ROLES)}
+
+    def check_prefix(stamp, frame, observed):
+        # An old-address attempt must not silently disappear from the
+        # command transcript just because the other /64 also worked.
+        if observed is None:
+            require(_udp(frame, endpoints[0].packed, other) is None)
 
     def observe(stamp, peer, direction, gateway, data):
         nonlocal index
@@ -175,7 +201,9 @@ def _match(stream, endpoints, macs, expect_path, rows, encrypted_seen):
         # Retransmissions count toward the recorded totals. A payload
         # already observed cannot establish a fresh exchange, even when
         # the public setup traffic or the ordering changes.
-        fingerprint = peer, direction, sha256(data).digest()
+        # On a prefix change even a reassigned role cannot make an
+        # earlier encrypted payload fresh.
+        fingerprint = None if other else peer, direction, sha256(data).digest()
         fresh = encrypted and fingerprint not in encrypted_seen
         if fresh:
             encrypted_seen.add(fingerprint)
@@ -196,7 +224,8 @@ def _match(stream, endpoints, macs, expect_path, rows, encrypted_seen):
         digests[index][direction].update(len(data).to_bytes(2, "big"))
         digests[index][direction].update(data)
 
-    summary = verify_ports(stream, *endpoints, macs=macs, expect_path=expect_path, observe=observe)
+    summary = verify_ports(stream, *endpoints, macs=macs, expect_path=expect_path, observe=observe,
+                           observe_frame=check_prefix if other else None)
     require(summary["controller_port"] == rows[0]["port"])
     commands = []
     for i, (row, count, digest) in enumerate(zip(rows, counts, digests)):
@@ -220,10 +249,14 @@ def main():
     parser.add_argument("--retained-from", metavar="PAIRED_LOG", help="earlier six-command pairing JSONL")
     parser.add_argument("--paired-capture", metavar="PCAP", help="earlier commissioning and control tap")
     parser.add_argument("--paired-path", nargs=2, choices=("a", "b"), metavar=("OUTBOUND", "INBOUND"))
+    parser.add_argument("--paired-peers", nargs=2, type=IPv6Address, metavar=("OLD_ALWAYS_ON", "OLD_SLEEPY"),
+                        help="earlier Thread addresses after a /64 change (requires both captures)")
     args = vars(parser.parse_args())
     earlier = args.pop("paired_capture")
     if (earlier is None) != (args["paired_path"] is None) or (earlier and not args["retained_from"]):
         parser.error("use --paired-capture and --paired-path together with --retained-from")
+    if args["paired_peers"] is not None and earlier is None:
+        parser.error("supply paired capture for a Thread prefix change")
     try:
         if args["retained_from"] is not None:
             with open(args["retained_from"], encoding="utf-8") as prior:
