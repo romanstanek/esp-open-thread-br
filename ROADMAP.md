@@ -547,7 +547,9 @@ were unavailable, even if both /64s return unchanged. Repeat those
 negative controls on hardware. The manual
 [application experiment](docs/application.md) admits one UDP or TCP
 service port. Host tests cover transit through lwIP and locally generated
-Time Exceeded and Packet Too Big replies. The manual UDP path also
+Time Exceeded and Packet Too Big replies. The [wired UDP checker](docs/application.md#wired-udp-error-capture)
+passed on synthetic Ethernet records from four host lwIP profiles.
+Independent tap evidence remains open. The manual UDP path also
 checks peer Port Unreachable replies against independent 30-second
 request deadlines. A simulated lwIP peer generates the closed-port
 error, and the return path drops its replay. The host harness also

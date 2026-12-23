@@ -258,6 +258,11 @@ static err_t capture_error(struct netif *out, struct pbuf *p, const ip6_addr_t *
     assert(data[90] == 0x16 && data[91] == 0x33);
     if (expected_error == 2)
         assert(!memcmp(data + 44, (uint8_t[]){0, 0, 5, 0}, 4));
+    if (getenv("OPENBR_UDP_ERROR_FIXTURE")) {
+        printf("RESPONSE ");
+        for (unsigned j = 0; j < p->tot_len; ++j) printf("%02x", data[j]);
+        putchar('\n');
+    }
     sent = out;
     return ERR_OK;
 }
@@ -287,6 +292,11 @@ static void test_service_errors(void)
         expected_error = i == 2 ? 3 : i == 3 ? 2 : 0;
         struct pbuf *p = pbuf_alloc(PBUF_LINK, len, PBUF_RAM);
         assert(p && pbuf_take(p, packet, len) == ERR_OK);
+        if (expected_error && getenv("OPENBR_UDP_ERROR_FIXTURE")) {
+            printf("REQUEST ");
+            for (unsigned j = 0; j < len; ++j) printf("%02x", packet[j]);
+            putchar('\n');
+        }
         sent = NULL;
         assert(ip6_input(p, &eth) == ERR_OK);
         assert(sent == (expected_error ? &eth : NULL));

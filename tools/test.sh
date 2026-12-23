@@ -84,6 +84,7 @@ for suffix in "" -fast-nud -bbr -usb-recovery; do
         "$core"/{init,def,ip,inet_chksum,mem,memp,netif,pbuf,stats,udp}.c \
         "$core"/ipv6/{ip6,ip6_addr,nd6,icmp6,mld6}.c -o build-host/transit
     build-host/transit | tee "build-host/transit$suffix.log"
+    python3 tests/udp_errors.py build-host/transit
 done
 grep -Fxq 'manual_reverse_echo=0 reverse_requests=1 reverse_replies=1' build-host/transit.log
 # lwIP also drops expired ICMP errors. Verify only the ten valid replies

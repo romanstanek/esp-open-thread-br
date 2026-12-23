@@ -40,6 +40,42 @@ All four counters are cumulative since boot and include automatic Matter traffic
 separately. Echo policy is independent. `lab service off` works at any
 time, even while boot restore is pending.
 
+## Wired UDP error capture
+
+Use a separate manual session on an isolated bench after the automatic
+soak. Confirm the published router owns `fd5a:33b4:1701:1::1` and
+the Thread peer is external to the router. Arm UDP 5683 as above.
+Record both directions on an independent Ethernet tap after checksum
+offload. Save full frames in classic pcap without FCS. Keep the capture
+private. Use the fixed wired client on source port 49152 and send two
+unfragmented UDP datagrams to that peer on port 5683.
+
+| UDP payload | IPv6 hop limit | Expected ICMPv6 response | Quoted hop limit |
+| --- | --- | --- | --- |
+| 16 bytes | 1 | Time Exceeded, code 0 | 1 |
+| 1,233 bytes | 64 | Packet Too Big, MTU 1,280 | 63 |
+
+Use fresh payloads and wait for the first response before sending the
+second. A local send error or source fragmentation leaves this test
+unproven. Disable the grant when finished. Check the capture with
+independently recorded addresses.
+
+```sh
+python3 tools/udp_errors.py "$PCAP" "$THREAD_PEER" "$CLIENT_MAC" "$ROUTER_MAC"
+```
+
+The checker expects one exchange per row with strictly increasing
+timestamps, at most two seconds per reply, ten seconds total and
+the same VLAN stack. It rejects any peer-to-client packet.
+Keep other client-to-peer and router-to-client traffic outside the
+window except neighbor discovery. It checks both checksums and the
+entire expected quote. The pinned lwIP tests expiry before decrementing
+the hop limit and checks MTU afterward. It quotes the full short packet
+and the first 1,232 bytes of the large one. The host regression wraps
+actual lwIP output in synthetic Ethernet records. Physical delivery
+still requires a tap capture. Check successful 1,280-byte forwarding,
+mesh-side observations and automatic failover separately.
+
 ## What is forwarded
 
 The service must run on a Thread peer. The wired host is the client.
