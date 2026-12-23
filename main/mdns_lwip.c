@@ -246,18 +246,27 @@ static bool epochs_current(unsigned epoch, unsigned discovery)
 
 // ---- TCP/IP thread ----
 
+// netif_remove() drops MLD memberships and the owner can free the netif
+// before our close callback runs. Neither index nor pointer alone suffices.
+static bool interface_registered(void)
+{
+    return pcb_index && netif_get_by_index((u8_t)pcb_index) == pcb_lan;
+}
+
 // Fence an observed outage until the OT worker closes this session.
 // A missing driver event must not allow queued packets across a reconnect.
 static bool socket_usable(void)
 {
     if (!pcb || pcb_session != atomic_load(&want) || pcb_session == atomic_load(&failed)) return false;
-    if (pcb_index && netif_get_by_index((u8_t)pcb_index) == pcb_lan) {
+    if (interface_registered()) {
         ip6_addr_t g;
         group(&g, pcb_lan);
         // A bound PCB can outlive its MLD membership. Once that happens
         // teardown must not leave a later join made by another user.
         if (!mld6_lookfor_group(pcb_lan, &g)) joined = false;
         if (joined && epochs_current(pcb_epoch, pcb_discovery) && usable(pcb_lan)) return true;
+    } else {
+        joined = false;
     }
     atomic_store(&failed, pcb_session);
     return false;
@@ -309,7 +318,7 @@ static void teardown(void)
     atomic_store(&waiting, false);
     if (pcb) udp_remove(pcb);
     pcb = NULL;
-    if (joined) {
+    if (joined && interface_registered()) {
         ip6_addr_t g;
         group(&g, pcb_lan);
         mld6_leavegroup_netif(pcb_lan, &g);

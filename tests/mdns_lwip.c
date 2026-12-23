@@ -702,6 +702,42 @@ static void test_membership_loss(void)
     puts("PASS  lwIP mDNS stops on lost MLD membership and preserves a replacement join");
 }
 
+static void test_removed_interface(void)
+{
+    struct netif *old = calloc(1, sizeof(*old));
+    assert(old && netif_add_noaddr(old, NULL, setup, ip6_input) == old);
+    netif_set_up(old);
+    netif_set_link_up(old);
+    set_address(old, 0, lan_ll, IP6_ADDR_PREFERRED);
+    unsigned index = netif_get_index(old);
+    assert(lab_mdns_lwip_bind(old, index) && lab_srp_mdns_start(ot));
+    settle();
+    assert(enabled && socket_open());
+
+    // Delay close until the old storage is gone and another interface
+    // owns both the old index and an independent membership.
+    lab_srp_mdns_stop(ot);
+    assert(mailbox_count && socket_open());
+    netif_remove(old);
+    free(old);
+    struct netif replacement = {0};
+    assert(netif_add_noaddr(&replacement, NULL, setup, ip6_input) == &replacement);
+    replacement.num = index - 1;
+    assert(netif_get_by_index(index) == &replacement);
+    netif_set_up(&replacement);
+    netif_set_link_up(&replacement);
+    set_address(&replacement, 0, lan_ll, IP6_ADDR_PREFERRED);
+    ip6_addr_t g = mdns_group();
+    ip6_addr_assign_zone(&g, IP6_MULTICAST, &replacement);
+    assert(mld6_joingroup_netif(&replacement, &g) == ERR_OK);
+    settle();
+    assert(!enabled && !socket_open() && !live);
+    assert(mld6_leavegroup_netif(&replacement, &g) == ERR_OK);
+    netif_remove(&replacement);
+    assert(lab_mdns_lwip_bind(NULL, 0));
+    puts("PASS  lwIP mDNS ignores a removed interface and a replacement at its old index");
+}
+
 static void test_silent_loss(void)
 {
     // Missed driver event: lwIP reports carrier loss without an epoch change.
@@ -995,8 +1031,12 @@ static void test_address_recovery(void)
     set_address(&lan, 0, lan_ll, IP6_ADDR_PREFERRED);
     set_address(&lan, 1, g1, IP6_ADDR_PREFERRED);
     assert(idx() != old_index);
+    // Same pointer, new interface. Its first join belongs to a different user.
+    ip6_addr_t replacement_group = mdns_group();
+    assert(mld6_joingroup_netif(&lan, &replacement_group) == ERR_OK);
     settle();
-    assert(!enabled && !socket_open() && !member() && added == 0);
+    assert(!enabled && !socket_open() && member() && added == 0);
+    assert(mld6_leavegroup_netif(&lan, &replacement_group) == ERR_OK && !member());
     rem = removed_all;
     start();
     settle();
@@ -1052,7 +1092,7 @@ static void test_address_recovery(void)
 
     lab_srp_mdns_stop(ot);
     settle();
-    assert(!enabled && !socket_open() && !live);
+    assert(!enabled && !socket_open() && !member() && !live);
     puts("PASS  lwIP mDNS avoids stale address snapshots across bursts, mailbox pressure and link recovery");
 }
 
@@ -1190,6 +1230,7 @@ int main(void)
     test_failures();
     test_discovery_loss();
     test_membership_loss();
+    test_removed_interface();
     test_silent_loss();
     test_address_changes();
     test_address_recovery();
