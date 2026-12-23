@@ -28,7 +28,8 @@ const groupNexus = process.argv[2] === "--group-nexus";
 const groupTransit = groupNexus || process.argv[2] === "--group-transit";
 const groups = groupTransit || process.argv[2] === "--groups";
 const commands = process.argv[2] === "--commands";
-const watchdog = setTimeout(() => process.exit(2), lostClose ? 210000 : commands || groups ? 120000 : 60000);
+const renumber = process.argv[2] === "--renumber";
+const watchdog = setTimeout(() => process.exit(2), lostClose ? 210000 : commands || groups || renumber ? 120000 : 60000);
 const litTransit = process.argv[2] === "--lit-transit";
 const expiry = process.argv[2] === "--lit-expiry";
 const resolveProxy = process.argv[2] === "--lit-proxy";
@@ -47,7 +48,15 @@ writeFileSync(join(dir, "network.json"), JSON.stringify(cfg));
 let child;
 let groupAddress, groupRadio, groupFrames = 0, waitingForSocket = false;
 const events = [];
+const requests = new Set(), replies = new Set();
 function observe(packet) {
+    if (renumber) {
+        if (packet.destAddress === cfg.controller) {
+            assert.equal(packet.sourcePort, 5540);
+            assert.equal(packet.destPort, cfg.port);
+            replies.add(packet.sourceAddress);
+        } else requests.add(packet.destAddress);
+    }
     if (commands || groups) events.push([Date.now(), packet.sourceAddress, packet.sourcePort, packet.destAddress,
         packet.destPort, Buffer.from(packet.payload).toString("hex")]);
 }
@@ -406,6 +415,78 @@ async function litRestart(dev) {
     console.log("PASS virtual LIT registration, CASE closure, Check-In and fresh-process control");
 }
 
+// Move the existing server sockets and retain the controller's disk store.
+// Each command starts a new controller, including the post-move reads.
+async function renumberPeers() {
+    const roles = Object.keys(devices);
+    const network = join(dir, "network.json");
+    const saved = () => JSON.parse(readFileSync(join(dir, "binding.json"), "utf8"));
+    let fabric;
+    let binding = "27985d8f3d0b83ce634666c03b5256836a7eb2b8c462146d75204fe6c0741068";
+    async function exchange(role, action) {
+        requests.clear();
+        replies.clear();
+        const result = await command(role, action);
+        const expected = new Set((role === "both" ? roles : [role]).map(key => cfg[key].address));
+        assert.deepEqual(requests, expected);
+        // The other server may retry a report from the previous process.
+        // Every sender must use a current address, including those retries.
+        for (const ip of expected) assert.ok(replies.has(ip));
+        for (const ip of replies) assert.ok(roles.some(key => ip === cfg[key].address));
+        assert.equal(result.role, role);
+        assert.equal(result.action, action);
+        assert.equal(result.subscribed, true);
+        fabric ??= result.fabric;
+        assert.equal(result.fabric, fabric);
+        assert.equal(result.binding, binding);
+        if (role !== "both") {
+            assert.equal(result.endpoint, cfg[role].endpoint);
+            assert.equal(result.before, action === "off");
+            assert.equal(result.on, action === "on");
+            if (action === "on" || action === "off") assert.equal(result.transitioned, true);
+            assert.equal(lights[role].state.onOff.onOff, result.on);
+        }
+    }
+    for (const action of ["pair", "on"]) for (const role of roles) await exchange(role, action);
+    const original = saved();
+    const next = structuredClone(cfg);
+    next.always_on.address = "fd5a:33b4:1701:3::3";
+    next.sleepy.address = "fd5a:33b4:1701:3::4";
+    // A file edit alone must fail before sending to either address.
+    writeFileSync(network, JSON.stringify(next));
+    requests.clear();
+    await command("always_on", "status", true);
+    assert.equal(requests.size, 0);
+    assert.deepEqual(saved(), original);
+    writeFileSync(network, JSON.stringify(cfg));
+    const nextFile = join(dir, "network-next.json");
+    writeFileSync(nextFile, JSON.stringify({ ...next, always_on: { ...next.always_on, endpoint: 1 } }));
+    await command("both", "renumber", true);
+    assert.equal(requests.size, 0);
+    assert.deepEqual(saved(), original);
+    assert.deepEqual(JSON.parse(readFileSync(network, "utf8")), cfg);
+    writeFileSync(nextFile, JSON.stringify(next));
+    for (const role of roles) {
+        const net = devices[role].env.get(Network);
+        net.deleteAddr(cfg[role].address);
+        net.addAddr(next[role].address);
+        assert.ok(!net.shouldReceive(cfg[role].address) && net.shouldReceive(next[role].address));
+    }
+    Object.assign(cfg, next);
+    binding = "6c6fe50acc5b9e88930a964e6cf80e7a6778e61f87c7fe5f1dbace425a86cae4";
+    await exchange("both", "renumber");
+    assert.deepEqual(JSON.parse(readFileSync(network, "utf8")), cfg);
+    assert.equal(saved().fingerprint, original.fingerprint);
+    assert.notEqual(saved().binding, original.binding);
+    for (const role of roles) {
+        assert.ok(devices[role].lifecycle.isCommissioned && lights[role].state.onOff.onOff);
+        // Contradict the last state saved by the controller before reading.
+        await lights[role].set({ onOff: { onOff: false } });
+    }
+    for (const action of ["status", "on", "off"]) for (const role of roles) await exchange(role, action);
+    console.log("PASS both lights moved to a new /64, fresh controllers read and toggled each on the original fabric");
+}
+
 async function groupRestart() {
     const evidence = [];
     const roles = Object.keys(devices);
@@ -555,6 +636,7 @@ async function run() {
         }
     }
     if (lit) return litRestart(devices.sleepy);
+    if (renumber) return renumberPeers();
     if (groups) return groupRestart();
     if (commands) {
         const rows = [];
