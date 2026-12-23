@@ -373,8 +373,10 @@ profile compiles it.
   setup rechecks membership, both epochs, the registered interface and
   the original slot-zero link-local address before accepting input.
 - In `mdns_lwip` status, `bound` identifies the selected interface and
-  `open` identifies an active request. A stop clears `socket` immediately,
-  even if the TCP/IP mailbox cannot accept the close callback. Wait for
+  `open` identifies an active request. After a link or discovery epoch
+  change, `open=1 socket=0 released=0` means the old socket can no longer
+  pass traffic and cleanup is pending. A stop also clears `socket`
+  immediately, even if the TCP/IP mailbox cannot accept the close callback. Wait for
   `released=1` to confirm this backend has no outstanding socket setup or
   teardown and has relinquished UDP 5353. Another owner can still hold the
   port. Split and follow trial replays require the new field. Earlier

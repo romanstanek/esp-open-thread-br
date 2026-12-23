@@ -31,6 +31,10 @@ grep -Fxq 'PASS  lwIP mDNS confirms backend port release after queued and interr
 for released in 0 1; do
     grep -Eq "^mdns_lwip bound=1 open=0 socket=0 opened=[1-9][0-9]* .* stops=[0-9]+ released=$released$" "$build/mdns-lwip.log"
 done
+for cause in link route; do
+    grep -Eq "^$cause-fenced mdns_lwip bound=1 open=1 socket=0 .* released=0$" "$build/mdns-lwip.log"
+    grep -Eq "^$cause-rearmed mdns_lwip bound=1 open=1 socket=1 .* released=0$" "$build/mdns-lwip.log"
+done
 grep -Fxq 'PASS  lwIP mDNS bounds async socket open across clock wrap and rejects late callbacks' "$build/mdns-lwip.log"
 grep -Fxq 'PASS  lwIP mDNS stops on silent link and address loss' "$build/mdns-lwip.log"
 grep -Fxq 'PASS  lwIP mDNS stops on lost MLD membership and preserves a replacement join' "$build/mdns-lwip.log"

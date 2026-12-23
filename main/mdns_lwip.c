@@ -681,8 +681,10 @@ bool lab_mdns_lwip_released(void)
 void lab_mdns_lwip_status(void)
 {
     bool released = lab_mdns_lwip_released();
-    unsigned session = atomic_load(&applied);
-    bool ready = session && session == atomic_load(&want) && session != atomic_load(&failed);
+    // The PCB can still be bound after a link or route change has fenced
+    // traffic, before the worker gets its next chance to close it.
+    bool ready = atomic_load(&applied) == open_session && atomic_load(&want) == open_session &&
+                 session_current();
     struct lab_mdns_lwip_stats s = lab_mdns_lwip_stats();
     printf("mdns_lwip bound=%d open=%d socket=%d opened=%u open_failed=%u tx=%u tx_dropped=%u rx=%u "
            "rx_dropped=%u stale=%u stops=%u released=%d\n",

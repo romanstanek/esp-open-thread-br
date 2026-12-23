@@ -449,6 +449,9 @@ static void test_loss(void)
     inject(&lan, peer, group, LAB_MDNS_PORT, LAB_MDNS_PORT, 100);
     otPlatMdnsSendMulticast(ot, dns(100), idx());
     epoch++;
+    // Query before a poll or TCP/IP callback sees the Ethernet loss.
+    printf("link-fenced ");
+    lab_mdns_lwip_status();
     struct lab_mdns_lwip_stats before = lab_mdns_lwip_stats();
     // New input is refused before the poll has noticed anything.
     inject(&lan, peer, group, LAB_MDNS_PORT, LAB_MDNS_PORT, 100);
@@ -469,6 +472,7 @@ static void test_loss(void)
     // No restart without an explicit start, even on the same epoch.
     settle();
     assert(!enabled && !socket_open() && !mailbox_count && lab_mdns_lwip_stats().stops == after.stops);
+    assert(lab_mdns_lwip_released());
     lab_srp_mdns_status(ot);
 
     // Explicit restart on the new epoch reports addresses again.
@@ -476,6 +480,8 @@ static void test_loss(void)
     removed = removed_all;
     settle();
     assert(socket_open() && member() && removed_all == removed + 1 && added == 2);
+    printf("link-rearmed ");
+    lab_mdns_lwip_status();
     otPlatMdnsSendMulticast(ot, dns(100), idx());
     run_tcpip();
     netif_poll(&lan);
@@ -812,6 +818,8 @@ static void test_discovery_loss(void)
     otPlatMdnsSendMulticast(ot, dns(100), idx());
     assert(lab_mdns_lwip_stats().rx == before.rx + 1 && mailbox_count);
     discovery++;
+    printf("route-fenced ");
+    lab_mdns_lwip_status();
     // Neither worker has processed the route change. New sends must fail,
     // and even the queued datagram must not reach an otherwise healthy link.
     otPlatMdnsSendMulticast(ot, dns(100), idx());
@@ -822,12 +830,15 @@ static void test_discovery_loss(void)
     assert(lab_mdns_lwip_stats().rx_dropped == before.rx_dropped + 1);
     settle();
     assert(!enabled && !socket_open() && !member() && !added && received == got);
+    assert(lab_mdns_lwip_released());
     assert(lab_mdns_lwip_stats().stale == before.stale + 1);
 
     // Poll first on another withdrawal. No TCP/IP callback has marked this
     // session failed, so OT must independently reject the queued reply.
     start();
     settle();
+    printf("route-rearmed ");
+    lab_mdns_lwip_status();
     before = lab_mdns_lwip_stats();
     inject(&lan, peer, group, LAB_MDNS_PORT, LAB_MDNS_PORT, 100);
     discovery++;
