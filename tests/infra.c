@@ -301,7 +301,10 @@ bool nd_static_address(struct netif *n, struct nd_address *a, const ip6_addr_t *
 }
 struct nd_message *nd_receive(struct netif *n, struct pbuf *p)
 {
-    return calloc(1, sizeof(struct nd_message));
+    struct nd_message *msg = calloc(1, sizeof(*msg));
+    assert(msg);
+    memcpy(msg->rx_destination, (uint8_t[16]){0xff, 2, [15] = 1}, 16);
+    return msg;
 }
 err_t nd_send(struct netif *n, const struct nd_message *msg)
 {
@@ -1524,10 +1527,10 @@ static void auto_tests(void)
     assert(otPlatInfraIfSendIcmp6Nd(NULL, index_lan, &dst, packet, 8) == OT_ERROR_NONE);
     assert(atomic_load(&sent) == 1);
     unsigned poll = 500;
-    struct pending_nd item = {lab_generation() - 1, calloc(1, sizeof(struct nd_message))};
+    struct pending_nd item = {lab_generation() - 1, nd_receive(&net, NULL)};
     worker_step(item, &poll);
     assert(!atomic_load(&received));
-    item = (struct pending_nd){lab_generation(), calloc(1, sizeof(struct nd_message))};
+    item = (struct pending_nd){lab_generation(), nd_receive(&net, NULL)};
     worker_step(item, &poll);
     assert(atomic_load(&received) == 1);
 #ifdef LAB_BTMF
@@ -1594,12 +1597,18 @@ static void auto_tests(void)
     step(5000);
     assert(retries == 2);
     unsigned before = downs;
-    item = (struct pending_nd){lab_generation(), calloc(1, sizeof(struct nd_message))};
+    item = (struct pending_nd){lab_generation(), nd_receive(&net, NULL)};
     assert(xQueueSend(rx, &item, 0));
     defer_transmit = true;
     assert(otPlatInfraIfSendIcmp6Nd(NULL, index_lan, &dst, packet, 8) == OT_ERROR_NONE);
     defer_transmit = false;
     infra_disconnect();
+    assert(rx->count == 2);
+    // An Ethernet frame already waiting in lwIP can hit the input hook
+    // after the event task advanced the generation. Carrier has returned,
+    // but the down wake has not yet reached the worker.
+    assert(netif_is_link_up(&net) && atomic_load(&link_lost));
+    receive(NULL);
     assert(rx->count == 2);
     assert(delayed_tx);
     transmit(delayed_tx);
@@ -1632,11 +1641,18 @@ static void auto_tests(void)
     // advertisement and inbound ND must not survive a fast carrier return.
     before = downs;
     unsigned old_epoch = lab_link_epoch();
+    // A pending input may run before even the polling fallback notices.
+    net.flags &= ~NETIF_FLAG_UP;
+    receive(NULL);
+    net.flags |= NETIF_FLAG_UP;
+    assert(!rx->count);
     defer_transmit = true;
     assert(otPlatInfraIfSendIcmp6Nd(NULL, index_lan, &dst, packet, 8) == OT_ERROR_NONE);
     defer_transmit = false;
     for (int i = 0; i < 4; i++) receive(NULL);
     net.flags &= ~NETIF_FLAG_LINK_UP;
+    receive(NULL);
+    assert(rx->count == 4);
     fail_down = true;
     assert(step(6700) == 0); // immediately resample after polling invalidated the session
     assert(lab_link_epoch() != old_epoch && lab_route(thread_prefix) == OTHER);
@@ -1662,11 +1678,17 @@ static void auto_tests(void)
     fail_down = true;
     step(7100);
     assert(!current.up && atomic_load(&link_lost) && lab_route(thread_prefix) == OTHER);
+    // Inspection saw the new link, but OT still owes a down transition.
+    receive(NULL);
+    assert(!rx->count);
     fail_down = false;
     step(7600);
     assert(!current.up && !atomic_load(&link_lost) && lab_route(thread_prefix) == OTHER);
+    // A fresh RA may be needed to acquire routes in the first place.
+    receive(NULL);
+    assert(rx->count == 1);
     step(8100);
-    assert(current.up && lab_route(thread_prefix) == THREAD);
+    assert(current.up && lab_route(thread_prefix) == THREAD && atomic_load(&received) == 2);
 #ifdef LAB_SRP_MDNS
     assert(follow.state == FOLLOW_OFF && !lab_srp_owned(instance) && !mdns_active);
 #endif
@@ -1680,12 +1702,18 @@ static void auto_tests(void)
     step(8110);
     assert(!current.up && lab_route(thread_prefix) == OTHER && lab_link_epoch() != old_epoch);
     net.flags |= NETIF_FLAG_LINK_UP;
+    // A failed inspection never established a TCP/IP barrier. Even after
+    // OT acknowledged down, delayed Ethernet input may precede inspection.
+    assert(!atomic_load(&link_lost));
+    receive(NULL);
+    assert(!rx->count);
     transmit(delayed_tx);
     delayed_tx = NULL;
     assert(atomic_load(&sent) == 2);
     fail_inspect = false;
     step(8120);
     assert(current.up && lab_route(thread_prefix) == THREAD);
+    puts("PASS  stale Ethernet input cannot enter the ND queue during link requalification");
     // Pause disables forwarding before the manager can report down.
     // Carrier polling must still invalidate an already queued advertisement.
     old_epoch = lab_link_epoch();
@@ -2692,6 +2720,44 @@ static void neighbor_withdrawal_test(void)
     puts("PASS  empty neighbor table withdraws the OMR after 1500 ms and requalifies after 3000 ms");
 }
 
+static void nd_destination_tests(void)
+{
+    const uint8_t target[16] = {0xfd, 1, [15] = 7};
+    uint8_t *slot = (uint8_t *)ip_2_ip6(&net.ip6_addr[1])->addr;
+    assert(net.ip6_addr_state[1] == IP6_ADDR_INVALID);
+    memcpy(slot, target, 16);
+    net.ip6_addr_state[1] = IP6_ADDR_PREFERRED;
+    assert(infra_start(start) == OT_ERROR_NONE);
+    step(now + 1);
+    step(now + 3000);
+    assert(current.up && lab_auto_ready() && !rx->count);
+    unsigned before = atomic_load(&received), session = lab_generation(), link = lab_link_epoch();
+    enum { MATCH, REPLACED, INVALID, TENTATIVE };
+    for (int scenario = MATCH; scenario <= TENTATIVE; scenario++) {
+        struct pending_nd item = {session, nd_receive(&net, NULL)};
+        memcpy(item.msg->rx_destination, target, 16);
+        assert(xQueueSend(rx, &item, 0));
+        // Change only the destination slot between input and dispatch.
+        if (scenario == REPLACED) slot[15]++;
+        if (scenario == INVALID) net.ip6_addr_state[1] = IP6_ADDR_INVALID;
+        if (scenario == TENTATIVE) net.ip6_addr_state[1] = IP6_ADDR_TENTATIVE;
+        step(now + 1);
+        assert(current.up && lab_generation() == session && lab_link_epoch() == link);
+        assert(!rx->count && atomic_load(&received) == before + 1);
+        memcpy(slot, target, 16);
+        net.ip6_addr_state[1] = IP6_ADDR_PREFERRED;
+    }
+    // The same replacement must not suppress a queued all-nodes RA.
+    receive(NULL);
+    slot[15]++;
+    step(now + 1);
+    assert(lab_generation() == session && lab_link_epoch() == link && atomic_load(&received) == before + 2);
+    infra_stop();
+    net.ip6_addr_state[1] = IP6_ADDR_INVALID;
+    memset(slot, 0, 16);
+    puts("PASS  queued unicast ND requires a still-valid local destination while multicast survives replacement");
+}
+
 static void stop_rio_tests(void)
 {
     const int cases[] = { FINAL_POSITIVE, FINAL_MIXED, FINAL_DEFAULT, FINAL_WRONG };
@@ -2917,6 +2983,7 @@ int main(void)
     session_race_tests();
     neighbor_withdrawal_test();
     stop_rio_tests();
+    nd_destination_tests();
     partition_weight_test();
     assert(linklocal_warnings == 8);
     puts("PASS infrastructure and storage");

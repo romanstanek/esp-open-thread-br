@@ -9,6 +9,31 @@ static otBackboneRouterState state = OT_BACKBONE_ROUTER_STATE_DISABLED;
 static otUdpSocket sock;
 static unsigned tx, rx, live;
 static otMessageInfo received;
+static unsigned *advance_during_copy;
+static struct pbuf *copied;
+
+// Redirect only the backend's calls. The IPv6 output path requires sole
+// ownership of the pbuf, so observe its release without taking a reference.
+err_t test_btmf_take(struct pbuf *p, const void *data, u16_t len)
+{
+    err_t err = pbuf_take(p, data, len);
+    if (advance_during_copy) {
+        assert(in_tcpip && err == ERR_OK && !copied && p->ref == 1);
+        copied = p;
+        ++*advance_during_copy;
+        advance_during_copy = NULL;
+    }
+    return err;
+}
+
+u8_t test_btmf_free(struct pbuf *p)
+{
+    if (copied == p) {
+        assert(in_tcpip && p->ref == 1);
+        copied = NULL;
+    }
+    return pbuf_free(p);
+}
 
 otDeviceRole otThreadGetDeviceRole(otInstance *i) { assert(i == ot); return role; }
 const otMeshLocalPrefix *otThreadGetMeshLocalPrefix(otInstance *i) { assert(i == ot); return &prefix; }
@@ -149,6 +174,35 @@ static void check_rx(const uint8_t *dest)
     assert(!memcmp(received.mPeerAddr.mFields.m8, peer, 16));
     assert(!memcmp(received.mSockAddr.mFields.m8, dest, 16));
     drain();
+}
+
+static void test_tx_epoch_change(void)
+{
+    unsigned control = 0;
+    unsigned *changes[] = {&control, &epoch, &discovery};
+    for (unsigned i = 0; i < 3; i++) {
+        start();
+        unsigned sent = tx, before = *changes[i];
+        assert(send_group() == OT_ERROR_NONE && !live);
+        advance_during_copy = changes[i];
+        drain();
+        assert(!advance_during_copy && *changes[i] == before + 1);
+        assert(!copied);
+        assert(tx == sent + (changes[i] == &control));
+        if (changes[i] == &control) lab_btmf_stop(ot);
+        else lab_btmf_poll(ot, true);
+        drain();
+        closed();
+    }
+    start();
+    unsigned sent = tx;
+    assert(send_group() == OT_ERROR_NONE && !live);
+    drain();
+    assert(tx == sent + 1);
+    lab_btmf_stop(ot);
+    drain();
+    closed();
+    puts("PASS  Backbone TMF rechecks link and discovery epochs after copying outgoing UDP");
 }
 
 static void test_membership_loss(void)
@@ -446,6 +500,7 @@ int main(void)
     lab_btmf_stop(ot);
     drain();
     closed();
+    test_tx_epoch_change();
     netif_remove(&lan);
     puts("PASS  Backbone TMF fences preflight, primary and queued traffic across same-link renumbering");
     return 0;

@@ -169,12 +169,17 @@ static struct snapshot current; // protected by the OpenThread lock
 static bool stopping_manager; // under the same lock, only during synchronous teardown
 static struct nd_address onlink = { .owned = -1 };
 
+static bool snapshot_has_address(const struct snapshot *s, const uint8_t address[16])
+{
+    for (unsigned i = 0; i < s->count; i++)
+        if (!memcmp(address, &s->addr[i], 16)) return true;
+    return false;
+}
+
 bool otPlatInfraIfHasAddress(otInstance *ot, uint32_t index, const otIp6Address *address)
 {
-    if (index != index_lan || !current.up || current.link_epoch != lab_link_epoch()) return false;
-    for (unsigned i = 0; i < current.count; i++)
-        if (!memcmp(address, &current.addr[i], 16)) return true;
-    return false;
+    return index == index_lan && current.up && current.link_epoch == lab_link_epoch() &&
+           snapshot_has_address(&current, address->mFields.m8);
 }
 
 enum { ND_UNBOUND, ND_INSTALLED, ND_STOPPED };
@@ -277,10 +282,18 @@ otError otPlatInfraIfSendIcmp6Nd(otInstance *ot, uint32_t index, const otIp6Addr
     return OT_ERROR_NONE;
 }
 
+// TCP/IP thread only. A frame already in the lwIP mailbox can reach
+// receive() after a disconnect advanced the generation. Admit it only
+// after a successful inspection of the replacement link.
+static bool nd_rx_ready;
+static unsigned nd_rx_epoch;
+
 static void receive(struct pbuf *p)
 {
     unsigned session = lab_generation();
-    if (!atomic_load(&configured) || !lab_enabled()) return;
+    if (!atomic_load(&configured) || !lab_enabled() || !nd_rx_ready ||
+        nd_rx_epoch != lab_link_epoch() || atomic_load(&link_lost) ||
+        !netif_is_up(lan) || !netif_is_link_up(lan)) return;
     struct pending_nd item = {session, nd_receive(lan, p)};
     if (item.msg && xQueueSend(rx, &item, 0) != pdTRUE) {
         atomic_fetch_add(&dropped, 1);
@@ -293,6 +306,7 @@ static bool joined_routers; // owned MLD membership, TCP/IP thread only
 static void inspect(void *arg)
 {
     struct snapshot *s = arg;
+    nd_rx_ready = false;
     ip6_addr_t routers;
     ip6_addr_set_allrouters_linklocal(&routers);
     ip6_addr_assign_zone(&routers, IP6_MULTICAST, lan);
@@ -318,6 +332,8 @@ static void inspect(void *arg)
         joined_routers = mld6_joingroup_netif(lan, &routers) == ERR_OK;
         if (!joined_routers) return;
     }
+    nd_rx_epoch = s->link_epoch;
+    nd_rx_ready = true;
     s->up = true;
     for (int i = 0; i < LWIP_IPV6_NUM_ADDRESSES; i++)
         if (ip6_addr_isvalid(netif_ip6_addr_state(lan, i)))
@@ -1235,7 +1251,10 @@ static void worker_step(struct pending_nd item, unsigned *poll_ms)
         }
         // A disconnect can invalidate both cached sessions while OpenThread
         // handles the state notification, even with the OT lock held.
+        // A unicast destination can expire while queued on the same link.
+        // nd_receive already checked the allowed multicast destinations.
         if (next.up && msg && item.session == routes.session &&
+            (msg->rx_destination[0] == 0xff || snapshot_has_address(&next, msg->rx_destination)) &&
             next.link_epoch == lab_link_epoch() && item.session == lab_generation()) {
             otIp6Address src;
             memcpy(&src, msg->address.addr, 16);

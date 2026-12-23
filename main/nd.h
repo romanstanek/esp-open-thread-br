@@ -6,12 +6,18 @@
 // Direct ICMPv6 ND only, bounded by the Ethernet IPv6 MTU.
 struct nd_message {
     ip6_addr_t address; // RX source or TX destination
-    unsigned link_epoch, session; // queued TX only
-    unsigned withdrawal; // explicit stop completion token, zero for ordinary TX
     uint16_t length;
     uint8_t rio64; // TX only, multicast RA lifetime classes
     uint8_t route_guard; // TX only, route readiness required at dispatch
-    unsigned route_epoch;
+    // Keep both addresses for RX without growing the queued TX allocation.
+    union {
+        uint8_t rx_destination[16];
+        struct {
+            unsigned link_epoch, session;
+            unsigned withdrawal; // explicit stop token, zero for ordinary TX
+            unsigned route_epoch;
+        };
+    };
     uint8_t data[];
 };
 

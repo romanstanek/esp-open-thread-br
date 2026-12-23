@@ -888,6 +888,7 @@ static void test_nd(void)
 #endif
     struct nd_message *rx = nd_receive(&ot, p);
     assert(rx && rx->length == 16 && !memcmp(rx->data, wire + 40, 16));
+    assert(!memcmp(rx->rx_destination, wire + 24, 16));
     free(rx);
     pbuf_put_at(p, 7, 254);
     assert(!nd_receive(&ot, p));
@@ -939,7 +940,12 @@ static unsigned received_type;
 static void check_nd(struct pbuf *p)
 {
     struct nd_message *msg = nd_receive(&eth, p);
-    if (msg) received_type = msg->data[0];
+    if (msg) {
+        uint8_t destination[16];
+        assert(pbuf_copy_partial(p, destination, sizeof(destination), 24) == sizeof(destination));
+        assert(!memcmp(msg->rx_destination, destination, sizeof(destination)));
+        received_type = msg->data[0];
+    }
     free(msg);
 }
 

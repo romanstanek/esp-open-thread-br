@@ -242,7 +242,10 @@ static void transmit(void *ctx)
         ip_addr_copy_from_ip6(dest, group);
         struct pbuf *p = pbuf_alloc(PBUF_TRANSPORT, d->len, PBUF_RAM);
         if (p) {
+            // The OT and Ethernet tasks can revoke the socket while we
+            // allocate or copy. Check again at the UDP handoff.
             ok = pbuf_take(p, d->payload, d->len) == ERR_OK &&
+                 usable(d->session) && atomic_load(&receiving) == d->session &&
                  udp_sendto_if(pcb, p, &dest, PORT, binding.lan) == ERR_OK;
             pbuf_free(p);
         }

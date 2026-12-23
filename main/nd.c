@@ -50,6 +50,7 @@ struct nd_message *nd_receive(struct netif *lan, struct pbuf *packet)
     if (!msg) return NULL;
     ip6_addr_set_zero(&msg->address);
     memcpy(msg->address.addr, h + 8, 16);
+    memcpy(msg->rx_destination, dst.addr, 16);
     msg->length = len;
     struct pbuf view = { .payload = msg->data, .len = len, .tot_len = len };
     if (pbuf_copy_partial(packet, msg->data, len, 40) != len ||
