@@ -868,10 +868,15 @@ void infra_thread_changed(otChangedFlags flags, void *context)
         puts("Thread reattached. Requested Network Data update for manual withdrawal.");
     }
     if (!armed && !atomic_load(&published)) return;
-    if ((flags & OT_CHANGED_ACTIVE_DATASET) && same_active_dataset(ot, &active))
+    // Dataset reads access settings. Share one result across this locked
+    // callback, including a combined dataset/partition/role notification.
+    bool dataset_matches = (flags & OT_CHANGED_ACTIVE_DATASET) && same_active_dataset(ot, &active);
+    if (dataset_matches)
         flags &= ~OT_CHANGED_ACTIVE_DATASET;
     otDeviceRole role = otThreadGetDeviceRole(ot);
     enum lab_action action = lab_transition(flags, role, armed);
+    if (action == LAB_RESUME && !dataset_matches)
+        dataset_matches = same_active_dataset(ot, &active);
     if (armed && (flags & OT_CHANGED_THREAD_PARTITION_ID)) {
         // The new partition has already sampled its weight. Release our
         // preference before another election can run ahead of the worker.
@@ -891,7 +896,7 @@ void infra_thread_changed(otChangedFlags flags, void *context)
             otBorderRoutingGetState(ot) == OT_BORDER_ROUTING_STATE_RUNNING &&
             !atomic_load(&link_lost) && lab_auto_ready() && eligible(ot) &&
             !memcmp(&bound, otThreadGetExtendedPanId(ot), sizeof(bound)) &&
-            same_active_dataset(ot, &active) &&
+            dataset_matches &&
             lab_takeover(&partition, otThreadGetPartitionId(ot), now_ms)) {
             lab_hold_transit();
             neighbor_ready(ot, true, 0);
@@ -909,7 +914,7 @@ void infra_thread_changed(otChangedFlags flags, void *context)
         return;
     case LAB_RESUME:
         if (eligible(ot) && !memcmp(&bound, otThreadGetExtendedPanId(ot), sizeof(bound)) &&
-            same_active_dataset(ot, &active)) {
+            dataset_matches) {
             // A promotion can reuse the partition ID. Retire only the
             // router qualification, leaving any active hold untouched.
             if (role == OT_DEVICE_ROLE_LEADER && partition.qualified_router)
@@ -1082,11 +1087,14 @@ static void manual_step(unsigned *poll_ms)
 #ifdef LAB_SRP_MDNS
     // Ethernet discovery requires the manual gateway to remain ready.
     // Thread-local SRP can continue while Ethernet is unavailable.
-    if (missed_discovery || !manual_ready(instance, lab_generation()) ||
+    unsigned sampled = lab_generation();
+    bool ready = !missed_discovery && manual_ready(instance, sampled);
+    if (!ready ||
         (discovery_index && (!lan || discovery_index != netif_get_index(lan))))
         infra_mdns_off(instance);
 #ifdef LAB_BTMF
-    lab_btmf_poll(instance, !missed_discovery && manual_ready(instance, lab_generation()));
+    // Share the locked identity check, but catch a concurrent link edge.
+    lab_btmf_poll(instance, ready && sampled == lab_generation());
     lab_group_drain(instance, esp_timer_get_time() / 1000);
 #endif
     lab_mdns_lwip_poll(instance);

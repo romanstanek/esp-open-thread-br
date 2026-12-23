@@ -34,6 +34,7 @@ static otExtendedPanId xpan;
 enum identity_fault { IDENTITY_OK, CHANGE_TLVS, CHANGE_XPAN, FAIL_DATASET_READ };
 static enum identity_fault after_apply;
 static bool fail_dataset_read;
+static unsigned dataset_reads;
 
 static void inject_identity_fault(enum identity_fault fault)
 {
@@ -325,6 +326,7 @@ const otExtendedPanId *otThreadGetExtendedPanId(otInstance *ot) { return &xpan; 
 uint32_t otThreadGetPartitionId(otInstance *ot) { return id; }
 otError otDatasetGetActiveTlvs(otInstance *ot, otOperationalDatasetTlvs *out)
 {
+    dataset_reads++;
     if (fail_dataset_read) {
         fail_dataset_read = false;
         return OT_ERROR_FAILED;
@@ -867,10 +869,19 @@ static void manual_tests(void)
     assert(infra_publish(instance) == OT_ERROR_NONE);
 #ifdef LAB_BTMF
     assert(!start_btmf(instance)); // no Ethernet address yet
+    unsigned reads = dataset_reads;
     step(3600);
+    assert(dataset_reads == reads + 1);
     assert(!lab_srp_owned(instance) && start_btmf(instance));
+    reads = dataset_reads;
     unsigned drains = group_drains;
     assert(step(3700) <= 100 && btmf_active && group_drains == drains + 1);
+    assert(dataset_reads == reads + 1);
+    fail_dataset_read = true;
+    step(3710);
+    assert(!fail_dataset_read && !btmf_active && btmf_closing);
+    step(3720);
+    assert(!lab_btmf_busy() && start_btmf(instance));
     fail_manual_add = true;
     step(3800);
     assert(!btmf_active && !start_btmf(instance));
@@ -881,7 +892,7 @@ static void manual_tests(void)
     unsigned polls = mdns_polls;
     assert(step(4000) == 100 && mdns_polls == polls + 1);
 #ifdef LAB_BTMF
-    assert(!lab_btmf_busy() && btmf_starts == 1);
+    assert(!lab_btmf_busy() && btmf_starts == 2);
     puts("PASS  manual BTMF requires a ready gateway and does not restart on address recovery");
 #endif
     fail_init = true;
@@ -1491,8 +1502,10 @@ static void auto_tests(void)
     role = OT_DEVICE_ROLE_LEADER;
     id++;
     child = true;
+    unsigned promotion_reads = dataset_reads;
     infra_thread_changed(OT_CHANGED_THREAD_ROLE | OT_CHANGED_THREAD_PARTITION_ID |
                          OT_CHANGED_ACTIVE_DATASET, NULL);
+    assert(dataset_reads == promotion_reads + 1);
     assert(!partition.qualified_router && weight == 65 && lab_auto_ready());
     assert(rx->count == 1);
     assert(!neighbor_ready(NULL, false, 4569));
@@ -2357,6 +2370,20 @@ static void silent_identity_tests(void)
     step(now + 100);
     assert(!mdns_active && !lab_auto_ready() && state == OT_BORDER_ROUTING_STATE_DISABLED);
 #endif
+    // A second read during fallthrough used to turn an unreadable
+    // promotion into an automatic resume after takeover was rejected.
+    start_for_stop();
+    unsigned reads = dataset_reads;
+    role = OT_DEVICE_ROLE_LEADER;
+    id++;
+    fail_dataset_read = true;
+    infra_thread_changed(OT_CHANGED_THREAD_ROLE | OT_CHANGED_THREAD_PARTITION_ID, ot);
+    assert(!fail_dataset_read && dataset_reads == reads + 1);
+    assert(!armed && !enabled && !lab_auto_ready() && weight == 65);
+    step(now + 1);
+    assert(state == OT_BORDER_ROUTING_STATE_DISABLED);
+    role = OT_DEVICE_ROLE_ROUTER;
+    puts("PASS  promotion cannot retry a failed dataset read into a resume");
     puts("PASS  automatic worker fences silent dataset and XPAN changes and read failures before and after apply");
 }
 
