@@ -14,5 +14,7 @@ bool lab_srp_start(otInstance *ot);
 void lab_srp_stop(otInstance *ot);
 // True while this module owns an enabled server. Drops stale ownership.
 bool lab_srp_owned(otInstance *ot);
+// Disabled and available for a new lab session under the OT lock.
+bool lab_srp_idle(otInstance *ot);
 // Read-only: state, ownership and aggregate live host/service counts.
 void lab_srp_status(otInstance *ot);

@@ -59,6 +59,8 @@ bool lab_srp_mdns_bind(const struct lab_mdns_backend *backend, uint32_t ifindex)
 // lab-owned SRP server and mDNS not already enabled by someone else.
 bool lab_srp_mdns_start(otInstance *ot);
 bool lab_srp_mdns_active(otInstance *ot);
+// Disabled and available for a new lab session under the OT lock.
+bool lab_srp_mdns_idle(otInstance *ot);
 // Disable mDNS only if this module enabled it.
 void lab_srp_mdns_stop(otInstance *ot);
 // Finish a stop deferred by TX or status. Call from the worker under the OT lock.

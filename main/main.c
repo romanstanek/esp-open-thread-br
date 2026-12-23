@@ -9,7 +9,7 @@
 #ifdef LAB_SRP_MDNS
 #include "mdns_lwip.h"
 #include "srp_mdns.h"
-#define SRP_HELP " | srp on/off/status | srp mdns on/require/off | mld on/off/status"
+#define SRP_HELP " | srp on/off/status | srp mdns on/require/follow/off | mld on/off/status"
 #else
 #define SRP_HELP " | srp on/off/status"
 #endif
@@ -253,11 +253,13 @@ static int lab_command(int argc, char **argv)
         bool ok = true;
         if (!strcmp(argv[3], "on")) ok = (mode == MANUAL || mode == AUTO) && infra_mdns_on(ot, false);
         else if (!strcmp(argv[3], "require")) ok = mode == AUTO && infra_mdns_on(ot, true);
+        else if (!strcmp(argv[3], "follow")) ok = mode == AUTO && infra_mdns_follow(ot);
         else if (!strcmp(argv[3], "off")) infra_mdns_off(ot);
         else ok = false;
         lab_srp_mdns_status(ot);
         lab_mdns_lwip_status();
         printf("mdns_required=%d\n", infra_mdns_required(ot));
+        infra_mdns_follow_status();
         esp_openthread_lock_release();
         return ok ? 0 : 1;
     }
@@ -278,6 +280,7 @@ static int lab_command(int argc, char **argv)
 #ifdef LAB_SRP_MDNS
         lab_mdns_lwip_status();
         printf("mdns_required=%d\n", infra_mdns_required(ot));
+        infra_mdns_follow_status();
 #endif
         esp_openthread_lock_release();
         if (!ok) puts("Use lab srp on/off/status. Start requires an active publication or ready routes in the mDNS profile, and an available server.");

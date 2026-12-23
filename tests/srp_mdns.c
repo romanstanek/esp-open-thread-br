@@ -147,6 +147,7 @@ int main(void)
 
     test_srp(ot); // leaves the fake SRP server disabled and unowned
 
+    assert(lab_srp_idle(ot) && lab_srp_mdns_idle(ot));
     // Nothing bound: no start, no socket, traffic is dropped and freed.
     assert(!lab_srp_mdns_start(NULL) && !lab_srp_mdns_start(ot) && !enables);
     assert(otPlatMdnsSetListeningEnabled(ot, true, IF) == OT_ERROR_FAILED);
@@ -166,6 +167,7 @@ int main(void)
     assert(otPlatMdnsSetListeningEnabled(ot, true, IF) == OT_ERROR_FAILED && !opens);
     // The upstream CLI gets no socket. The lab refuses to adopt its session.
     assert(otMdnsSetEnabled(ot, true, IF) == OT_ERROR_FAILED && enabled && !opens);
+    assert(!lab_srp_mdns_idle(ot));
     otPlatMdnsSendMulticast(ot, dns(100), IF);
     assert(lab_srp_start(ot) && !lab_srp_mdns_start(ot) && !sends && !live);
     lab_srp_stop(ot);
@@ -175,6 +177,7 @@ int main(void)
     assert(lab_srp_start(ot));
     // Refuses automatic control and a failed socket.
     automatic = true;
+    assert(!lab_srp_mdns_idle(ot) && !lab_srp_idle(ot));
     assert(!lab_srp_mdns_start(ot) && !opens);
     automatic = false;
     open_ok = false;

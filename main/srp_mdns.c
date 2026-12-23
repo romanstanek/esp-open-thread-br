@@ -109,6 +109,12 @@ bool lab_srp_mdns_bind(const struct lab_mdns_backend *b, uint32_t ifindex)
     return true;
 }
 
+bool lab_srp_mdns_idle(otInstance *ot)
+{
+    return ot && !owned && !opening && !listening && !stop_pending &&
+           !otMdnsIsEnabled(ot) && !otMdnsGetAutoEnableMode(ot);
+}
+
 bool lab_srp_mdns_start(otInstance *ot)
 {
     if (!ot || opening) return false;

@@ -263,6 +263,9 @@ struct routes {
     unsigned session;
     otIp6Prefix link, omr;
     bool link_valid, valid, waiting;
+#ifdef LAB_SRP_MDNS
+    bool omr_swap; // apply() output, only for a direct replacement on a healthy socket
+#endif
     unsigned hold_token;
     int64_t dad_retry_ms;
 };
@@ -312,6 +315,11 @@ static void apply(void *arg)
     }
     if (!installed.valid || installed.session != r->session || memcmp(link, installed.link.mPrefix.mFields.m8, 8) ||
         memcmp(mesh, installed.omr.mPrefix.mFields.m8, 8)) {
+#ifdef LAB_SRP_MDNS
+        r->omr_swap = installed.valid && installed.session == r->session && lab_auto_ready() &&
+            !r->waiting && !memcmp(link, installed.link.mPrefix.mFields.m8, 8) &&
+            memcmp(mesh, installed.omr.mPrefix.mFields.m8, 8) && lab_mdns_lwip_can_follow(lan);
+#endif
         lab_auto_routes(r->session, link, mesh);
         installed = *r;
     }
@@ -345,6 +353,15 @@ static void prefer_gateway(otInstance *ot, bool qualified)
     }
 }
 
+#ifdef LAB_SRP_MDNS
+// Volatile opt-in, protected by the OT lock. No persistent permissions.
+static struct {
+    enum { FOLLOW_OFF, FOLLOW_ACTIVE, FOLLOW_PENDING } state;
+    unsigned session, link, epoch;
+    int64_t deadline_ms, last_ms;
+} follow;
+#endif
+
 // Called under the OT lock. Let the manager send its withdrawal before
 // marking the interface down, even when Ethernet is still connected.
 static bool stop_manager(otInstance *ot)
@@ -355,6 +372,7 @@ static bool stop_manager(otInstance *ot)
     lab_btmf_stop(ot);
 #endif
 #ifdef LAB_SRP_MDNS
+    follow.state = FOLLOW_OFF;
     lab_srp_stop(ot);
 #endif
     if (otBorderRoutingGetState(ot) != OT_BORDER_ROUTING_STATE_UNINITIALIZED) {
@@ -578,6 +596,7 @@ bool infra_srp_on(otInstance *ot)
 {
 #ifdef LAB_SRP_MDNS
     if (infra_configured()) {
+        follow.state = FOLLOW_OFF;
         unsigned epoch = lab_discovery_epoch();
         if (srp_epoch != epoch) lab_srp_stop(ot);
         if (!lab_srp_owned(ot)) mdns_required = false;
@@ -640,6 +659,7 @@ static uint32_t discovery_index;
 
 void infra_mdns_off(otInstance *ot)
 {
+    follow.state = FOLLOW_OFF;
     mdns_required = false;
     lab_srp_mdns_stop(ot);
     if (discovery_index && !infra_configured()) {
@@ -652,6 +672,7 @@ void infra_mdns_off(otInstance *ot)
 
 bool infra_mdns_on(otInstance *ot, bool required)
 {
+    follow.state = FOLLOW_OFF;
     if (required && !infra_configured()) return false;
     if (infra_configured()) {
         if (!auto_discovery_ready(ot, srp_epoch) || !lab_srp_owned(ot)) {
@@ -785,6 +806,7 @@ void infra_thread_changed(otChangedFlags flags, void *context)
         lab_btmf_stop(ot);
 #endif
 #ifdef LAB_SRP_MDNS
+        follow.state = FOLLOW_OFF;
         lab_srp_stop(ot);
 #endif
         int64_t now_ms = esp_timer_get_time() / 1000;
@@ -834,6 +856,7 @@ void infra_thread_changed(otChangedFlags flags, void *context)
     lab_btmf_stop(ot);
 #endif
 #ifdef LAB_SRP_MDNS
+    follow.state = FOLLOW_OFF;
     lab_srp_stop(ot);
 #endif
     prefer_gateway(ot, false);
@@ -852,13 +875,75 @@ static void retry_after_election(otInstance *ot, const otIp6Prefix *omr)
 }
 
 #ifdef LAB_SRP_MDNS
+bool infra_mdns_follow(otInstance *ot)
+{
+    follow.state = FOLLOW_OFF;
+    if (!infra_configured() || partition.missing_until_ms || current.session != lab_generation() ||
+        !infra_mdns_on(ot, true)) return false;
+    follow.state = FOLLOW_ACTIVE;
+    follow.session = current.session;
+    follow.link = current.link_epoch;
+    follow.epoch = srp_epoch;
+    return true;
+}
+
+void infra_mdns_follow_status(void)
+{
+    if (follow.state != FOLLOW_OFF) printf("mdns_follow=1 pending=%d\n", follow.state == FOLLOW_PENDING);
+}
+
+// A route gap, second transition or changed authorization cancels the request.
+// Keep the old service withdrawn during the entire qualification interval.
+static void poll_follow(otInstance *ot, const struct routes *r)
+{
+    if (follow.state == FOLLOW_OFF) return;
+    unsigned epoch = lab_discovery_epoch();
+    if (!r || !r->valid || r->waiting || r->session != follow.session ||
+        current.session != follow.session || follow.session != lab_generation() ||
+        follow.link != lab_link_epoch() || partition.missing_until_ms || !auto_discovery_ready(ot, epoch)) {
+        follow.state = FOLLOW_OFF;
+        return;
+    }
+    int64_t now = esp_timer_get_time() / 1000;
+    if (follow.state == FOLLOW_ACTIVE) {
+        if (epoch == follow.epoch) return;
+        follow.state = FOLLOW_OFF;
+        if (!r->omr_swap || epoch != follow.epoch + 1 || !infra_mdns_required(ot) ||
+            !lab_srp_mdns_active(ot)) return;
+        lab_srp_stop(ot);
+        mdns_required = false;
+        follow.state = FOLLOW_PENDING;
+        follow.epoch = epoch;
+        follow.deadline_ms = now + 3000;
+        follow.last_ms = now;
+        return;
+    }
+    if (epoch != follow.epoch || !lab_srp_idle(ot) || !lab_srp_mdns_idle(ot) ||
+        now - follow.last_ms > 1000) {
+        follow.state = FOLLOW_OFF;
+        return;
+    }
+    follow.last_ms = now;
+    if (now < follow.deadline_ms) return;
+    follow.state = FOLLOW_OFF;
+    // The OT lock was released while applying routes on the TCP/IP thread.
+    otIp6Prefix link, omr;
+    otRoutePreference pref;
+    if (otBorderRoutingGetFavoredOnLinkPrefix(ot, &link) != OT_ERROR_NONE || link.mLength != 64 ||
+        otBorderRoutingGetFavoredOmrPrefix(ot, &omr, &pref) != OT_ERROR_NONE || omr.mLength != 64 ||
+        memcmp(&link.mPrefix, &r->link.mPrefix, 8) || memcmp(&omr.mPrefix, &r->omr.mPrefix, 8)) return;
+    if (infra_srp_on(ot) && !infra_mdns_follow(ot)) lab_srp_stop(ot);
+}
+
 // Run after applying routes, including failed applies. Even an inactive
 // socket needs polling to retry a close rejected by a full lwIP mailbox.
-static void poll_auto_discovery(otInstance *ot, unsigned *poll_ms)
+static void poll_auto_discovery(otInstance *ot, unsigned *poll_ms, const struct routes *r)
 {
+    poll_follow(ot, r);
     if (lab_srp_owned(ot) && !auto_discovery_ready(ot, srp_epoch)) lab_srp_stop(ot);
     lab_mdns_lwip_poll(ot);
     bool listening = lab_srp_mdns_active(ot);
+    if (follow.state == FOLLOW_ACTIVE && !listening) follow.state = FOLLOW_OFF;
     if (ot && mdns_required && !listening) {
         mdns_required = false;
         if (lab_srp_owned(ot)) {
@@ -937,7 +1022,7 @@ static void worker_step(struct pending_nd item, unsigned *poll_ms)
         // Process it immediately even if no queue wakeup was posted.
         if (!lab_auto_ready()) qualify_gateway(ot, false);
 #ifdef LAB_SRP_MDNS
-        poll_auto_discovery(ot, poll_ms);
+        poll_auto_discovery(ot, poll_ms, NULL);
 #endif
         if (atomic_load(&link_lost)) *poll_ms = 0;
         esp_openthread_lock_release();
@@ -1029,7 +1114,7 @@ static void worker_step(struct pending_nd item, unsigned *poll_ms)
                 otBorderRoutingGetState(ot) == OT_BORDER_ROUTING_STATE_RUNNING;
             qualify_gateway(ot, installed_here);
 #ifdef LAB_SRP_MDNS
-            poll_auto_discovery(ot, poll_ms);
+            poll_auto_discovery(ot, poll_ms, &routes);
 #endif
         }
         esp_openthread_lock_release();

@@ -53,6 +53,11 @@ static bool reconcile(otInstance *ot)
 
 bool lab_srp_owned(otInstance *ot) { return ot && reconcile(ot); }
 
+bool lab_srp_idle(otInstance *ot)
+{
+    return ot && !owned && lab_mode(ot) && otSrpServerGetState(ot) == OT_SRP_SERVER_STATE_DISABLED;
+}
+
 bool lab_srp_start(otInstance *ot)
 {
     if (!ot) return false;

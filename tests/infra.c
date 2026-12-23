@@ -74,6 +74,8 @@ otInstance *esp_openthread_get_instance(void)
 // binding have their own packet tests in tests/mdns_lwip.c.
 static bool mdns_active, lose_on_bind, discovery_up, fail_init, fail_socket, replace_omr;
 static unsigned discovery_starts;
+static bool external_mdns, change_omr_after_apply;
+bool lab_srp_mdns_idle(otInstance *ot) { return !external_mdns && !mdns_active; }
 bool lab_srp_mdns_active(otInstance *ot) { return mdns_active; }
 static bool request_discovery(otInstance *ot, bool required)
 {
@@ -85,6 +87,11 @@ static bool request_discovery(otInstance *ot, bool required)
 static bool start_discovery(otInstance *ot) { return request_discovery(ot, false); }
 static unsigned mdns_polls;
 static bool refuse_bind;
+bool lab_mdns_lwip_can_follow(struct netif *lan)
+{
+    assert(!locked && lan == &net);
+    return mdns_active && !fail_socket;
+}
 bool lab_mdns_lwip_bind(struct netif *n, uint32_t index)
 {
     assert(n == &net && index == netif_get_index(n));
@@ -198,6 +205,12 @@ static err_t tcpip_callback_wait(void (*fn)(void *), void *arg)
     }
     if (invalidate_on_apply && fn == apply) lab_invalidate();
     fn(arg);
+#ifdef LAB_SRP_MDNS
+    if (fn == apply && change_omr_after_apply) {
+        change_omr_after_apply = false;
+        replace_omr = !replace_omr;
+    }
+#endif
     if (fn == prepare && detach_in_prepare) {
         detach_in_prepare = false;
         role = OT_DEVICE_ROLE_DETACHED;
@@ -831,6 +844,116 @@ static otError reject_restore(otInstance *ot)
 }
 
 #ifdef LAB_SRP_MDNS
+static void begin_follow(otInstance *ot, int64_t at)
+{
+    esp_openthread_lock_acquire(portMAX_DELAY);
+    assert(infra_srp_on(ot) && infra_mdns_follow(ot));
+    esp_openthread_lock_release();
+    assert(mdns_active && infra_mdns_required(ot) && follow.state == FOLLOW_ACTIVE);
+    replace_omr = !replace_omr;
+    step(at);
+    assert(!mdns_active && !lab_srp_owned(ot) && lab_auto_ready());
+    assert(follow.state == FOLLOW_PENDING);
+}
+
+static void follow_tests(otInstance *ot)
+{
+    begin_follow(ot, 4000);
+    for (int t = 4500; t < 7000; t += 500) step(t);
+    step(6999);
+    assert(!mdns_active && !lab_srp_owned(ot));
+    step(7000);
+    assert(mdns_active && lab_srp_owned(ot) && infra_mdns_required(ot) && follow.state == FOLLOW_ACTIVE);
+    assert(lab_route(thread_prefix) == OTHER);
+    // An armed follow can cover a later independent change, but a second
+    // switch while pending must not restart the old service.
+    replace_omr = false;
+    step(7100);
+    assert(follow.state == FOLLOW_PENDING);
+    replace_omr = true;
+    step(7200);
+    assert(follow.state == FOLLOW_OFF && !lab_srp_owned(ot));
+    for (int t = 7700; t <= 10700; t += 500) step(t);
+    assert(!mdns_active && !lab_srp_owned(ot));
+
+    begin_follow(ot, 11000);
+    step(12001); // missed observations
+    assert(follow.state == FOLLOW_OFF);
+    begin_follow(ot, 13000);
+    no_omr = true;
+    step(13100);
+    no_omr = false;
+    step(13200);
+    assert(follow.state == FOLLOW_OFF && !lab_srp_owned(ot));
+    begin_follow(ot, 14000);
+    esp_openthread_lock_acquire(portMAX_DELAY);
+    infra_mdns_off(ot);
+    esp_openthread_lock_release();
+    for (int t = 14500; t <= 17500; t += 500) step(t);
+    assert(follow.state == FOLLOW_OFF && !lab_srp_owned(ot));
+
+    begin_follow(ot, 18000);
+    refuse_bind = true;
+    for (int t = 18500; t <= 21000; t += 500) step(t);
+    refuse_bind = false;
+    step(21100);
+    assert(follow.state == FOLLOW_OFF && !mdns_active && !lab_srp_owned(ot));
+    begin_follow(ot, 22000);
+    for (int t = 22500; t <= 24500; t += 500) step(t);
+    fail_socket = true;
+    step(25000); // asynchronous failure during restart
+    fail_socket = false;
+    step(25100);
+    assert(follow.state == FOLLOW_OFF && !mdns_active && !lab_srp_owned(ot));
+    assert(infra_srp_on(ot) && infra_mdns_follow(ot));
+    fail_socket = true;
+    replace_omr = !replace_omr;
+    step(26000); // no recovery from an unconfirmed old socket
+    fail_socket = false;
+    assert(follow.state == FOLLOW_OFF && !lab_srp_owned(ot));
+    replace_omr = false;
+    step(26100);
+    extern void test_srp_set_state(otSrpServerState);
+    begin_follow(ot, 27000);
+    test_srp_set_state(OT_SRP_SERVER_STATE_RUNNING);
+    step(27100);
+    assert(follow.state == FOLLOW_OFF && otSrpServerGetState(ot) == OT_SRP_SERVER_STATE_RUNNING);
+    test_srp_set_state(OT_SRP_SERVER_STATE_DISABLED);
+    begin_follow(ot, 28000);
+    external_mdns = true;
+    step(28100);
+    external_mdns = false;
+    for (int t = 28500; t <= 31500; t += 500) step(t);
+    assert(follow.state == FOLLOW_OFF && !mdns_active && !lab_srp_owned(ot));
+    begin_follow(ot, 32000);
+    for (int t = 32500; t <= 34500; t += 500) step(t);
+    change_omr_after_apply = true;
+    step(35000);
+    assert(!change_omr_after_apply && follow.state == FOLLOW_OFF && !lab_srp_owned(ot));
+    step(35100);
+    assert(lab_route(thread_prefix) == THREAD);
+
+    begin_follow(ot, 36000);
+    neighbor = false;
+    step(36100);
+    neighbor = true;
+    step(36200);
+    assert(follow.state == FOLLOW_OFF && !lab_srp_owned(ot) && lab_auto_ready());
+    begin_follow(ot, 37000);
+    dataset.mTlvs[0]++;
+    step(37100);
+    dataset.mTlvs[0]--;
+    assert(follow.state == FOLLOW_OFF && !lab_srp_owned(ot));
+    assert(infra_srp_on(ot) && infra_mdns_follow(ot));
+    assert(request_discovery(ot, true) && follow.state == FOLLOW_OFF);
+    replace_omr = true;
+    step(38000);
+    assert(!mdns_active && !lab_srp_owned(ot));
+    replace_omr = false;
+    step(38100);
+    puts("PASS  explicit discovery follow waits for stable OMR and cancels on loss or supersession");
+}
+
 static void auto_discovery_tests(otInstance *instance)
 {
     unsigned before = downs, starts = discovery_starts, polls = mdns_polls;
@@ -1105,6 +1228,7 @@ static void auto_tests(void)
     assert(weight == 66);
 #ifdef LAB_SRP_MDNS
     auto_discovery_tests(instance);
+    follow_tests(instance);
 #endif
 #ifdef LAB_BTMF
     auto_btmf_tests(instance);
@@ -1266,6 +1390,10 @@ static void auto_tests(void)
     step(7000);
     assert(!rx->count && atomic_load(&received) == 1);
     assert(current.up && role == OT_DEVICE_ROLE_LEADER && lab_route(thread_prefix) == THREAD);
+#ifdef LAB_SRP_MDNS
+    begin_follow(instance, 7050);
+    replace_omr = false;
+#endif
     // Event first, with carrier already back and no queued traffic.
     infra_disconnect();
     fail_down = true;
@@ -1276,6 +1404,9 @@ static void auto_tests(void)
     assert(!current.up && !atomic_load(&link_lost) && lab_route(thread_prefix) == OTHER);
     step(8100);
     assert(current.up && lab_route(thread_prefix) == THREAD);
+#ifdef LAB_SRP_MDNS
+    assert(follow.state == FOLLOW_OFF && !lab_srp_owned(instance) && !mdns_active);
+#endif
     puts("PASS  polled carrier loss fences queued ND and retries a failed down edge");
     old_epoch = lab_link_epoch();
     defer_transmit = true;

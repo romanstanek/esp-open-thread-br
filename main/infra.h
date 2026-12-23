@@ -8,6 +8,8 @@
 bool infra_btmf_on(otInstance *ot); // caller holds the OpenThread lock
 #endif
 #ifdef LAB_SRP_MDNS
+bool infra_mdns_follow(otInstance *ot); // caller holds the OpenThread lock
+void infra_mdns_follow_status(void);
 bool infra_mdns_required(otInstance *ot); // caller holds the OpenThread lock
 bool infra_mdns_on(otInstance *ot, bool required); // caller holds the OpenThread lock
 void infra_mdns_off(otInstance *ot);
