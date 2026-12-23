@@ -72,7 +72,7 @@ static Route PeerRoute(Node &node, uint16_t rloc, const Ip6::Prefix &prefix)
     return Route::Absent;
 }
 
-static void Run(Loss loss, uint32_t interval)
+static void Run(Loss loss, uint32_t interval, uint32_t idleMs = 0)
 {
     Core sim;
     Node &a = sim.CreateNode();
@@ -174,7 +174,20 @@ static void Run(Loss loss, uint32_t interval)
         printf("replacement_leader=%d\n", lost.Get<Mle::Mle>().IsLeader());
     }
     uint32_t startExpiries = expiries();
+    if (idleMs)
+        VerifyOrQuit(loss == Loss::Preferred && lost.Get<Mle::Mle>().IsLeader());
     lost.SetPowered(false);
+    if (idleMs)
+    {
+        // No echo requests during the gap. Allow normal Thread control traffic.
+        sim.AdvanceTime(idleMs);
+        auto *neighbor = peer.Get<NeighborTable>().FindNeighbor(failed);
+        VerifyOrQuit(live.Get<Mle::Mle>().IsRouter() && peer.Get<Mle::Mle>().IsRouter());
+        VerifyOrQuit(route(failed) == Route::Medium && route(survivor) == Route::Medium);
+        VerifyOrQuit(next() == failed && neighbor && neighbor->GetLinkFailures() == 0);
+        VerifyOrQuit(expiries() == startExpiries);
+        printf("idle_ms=%u roles=router/router selected=%04x failures=0 peer_expiry_delta=0\n", idleMs, next());
+    }
     for (uint16_t i = 1; i <= 5; ++i)
     {
         uint16_t before = next();
@@ -296,6 +309,9 @@ int main()
     Run(Loss::LoseLeader, 1000);
     Run(Loss::Preferred, 1000);
     Run(Loss::Preferred, 250);
+    Run(Loss::Preferred, 1000, 10000);
+    Run(Loss::Preferred, 250, 10000);
+    printf("PASS  after ten idle seconds the peer still misses four replies at 1 Hz and 4 Hz\n");
     printf("PASS  leader loss delays rollback through stale route, partition split and renewed registration\n");
     printf("PASS  failed replacement blocks low route past four failures until equal preference is restored\n");
     printf("PASS  low preference keeps both routes and delivers replies before and after shutdown\n");

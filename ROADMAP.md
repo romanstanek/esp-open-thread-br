@@ -38,9 +38,8 @@ The bootloaders, partition tables and radio firmware were left in place.
 | Waveshare P4 | IP101 and USB EFR32 | `ae867832d1e2baa7` |
 
 All four reported idle boot settings. The P4 reported a ready USB radio
-without faults. Its saved channel-25 dataset differs from the matching
-channel-20 dataset on the other three hosts. Preserve this separation
-when interpreting bench results. The experimental five-second neighbor
+without faults. At installation its saved channel-25 dataset differed from the matching
+channel-20 dataset on the other three hosts. The experimental five-second neighbor
 timer is disabled on all four images.
 
 On the first channel-20 attachment attempt the MP10 was still a child
@@ -52,8 +51,61 @@ remained idle throughout.
 
 The [failover queue](FAILOVER-PLAN.md#unattended-development-queue)
 tracks the simulated leader-loss regression and the offline handoff
-checker. The twelve directed board pairs currently have synthetic test
-coverage. They still need physical handoff and endurance measurements.
+checker. All twelve directed board pairs have synthetic coverage. Physical trials
+below cover the MP10 and P4 pair. Endurance testing remains open.
+
+## Shared network and live handoffs on 22 December 2026
+
+After verifying private backups of all four active datasets, the P4
+received the same channel-20 OpenBR-Lab dataset as the other hosts.
+All four attached in one partition with four distinct router locators.
+Waveshare led the partition. The reference S3 was the independent
+Thread echo peer with Ethernet forwarding disabled. MP10 and P4
+published one shared OMR prefix and two medium-preference external
+routes. The Mac used automatic routing on en0.
+
+Each immediate withdrawal followed five successful 1,232-byte payload
+probes. The Mac sent 38 small probes at 1 Hz, and the active gateway
+received `lab stop` about 12 seconds into the run. Thread stayed up.
+In both directions sequence 12 was missing and the first sample showing
+the new gateway was at about 13.3 seconds. The survivor counted 24
+additional requests, 24 replies and no new denials during each observed
+window. Both images were rearmed with `lab auto` after their trials.
+
+| Immediate withdrawal | Received | Longest reply gap |
+| --- | ---: | ---: |
+| MP10 to P4 | 37/38 | 2.060 s |
+| P4 to MP10 | 37/38 | 2.016 s |
+
+In a second run in each direction, lower the departing router's Thread
+external route preference and Ethernet RIO preference at 12 seconds.
+The peer reported the original router at low and its replacement at
+medium. The Mac selected the replacement by the 15-second poll in both
+runs. Each survivor counted three additional replies before it counted
+a new request. Check that both traffic directions have moved before
+stopping the old router. After stable probes, paired counter increments,
+unchanged roles, partition and locators, the old router received
+`lab stop` at about 28 seconds. Clear both overrides and restart the
+routing manager after the run.
+
+| Staged withdrawal | Received | Longest reply gap |
+| --- | ---: | ---: |
+| MP10 to P4 | 50/50 | 1.025 s |
+| P4 to MP10 | 50/50 | 1.026 s |
+
+All staged replies arrived in under one second. Each survivor counted
+34 additional requests, 37 additional replies and no new denials across
+the sampled window. These are single runs. The traces show gateway
+selection and traffic deltas without a direct peer route lookup or
+independent send timestamps, so they are not a full maintenance replay.
+After the trials, all four devices remained on the same partition. Both
+gateways advertised medium preference again, reported zero route update
+failures and passed the final end-to-end check of five 1,232-byte probes
+over the selected gateway. All next-boot settings remained idle.
+
+These are planned withdrawals. A power cut can leave stale routes behind.
+The Nexus idle control still lost the first four replies after a ten-second
+quiet period at both 1 Hz and 4 Hz.
 
 ## Offline qualification on 22 December 2026
 
