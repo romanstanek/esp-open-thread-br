@@ -2342,6 +2342,41 @@ wired probes and 340 of 340 mesh probes with no health flags. MP10
 carried all observed wired traffic. This gives no physical failover
 or endurance credit to the new candidate.
 
+### Delayed discovery startup on December 23
+
+Before `20cb602`, a full TCP/IP mailbox could leave lab SRP active
+indefinitely without the required Ethernet socket. The pinned lwIP
+host test reproduced this with a simulated clock and queue. It now
+accepts setup at 2,999 ms across clock wrap and rejects setup at
+3,000 ms, including a delay during multicast join. A repeated start
+cannot extend the deadline. Worker tests cover withdrawal on the next
+poll in required and follow modes, continued optional SRP, unchanged
+routing and explicit restart. The [follow replay](docs/follow-trial.md)
+at `7489495` also rejects a measured closed interval of at least three
+seconds after rearm.
+
+The full host suite passed through the 100-seed split withdrawal
+check and the final MPL test. The separate radio-only
+`tools/test-srp-retry.sh` experiment passed five scenarios of 100
+seeds each. With timeout switching enabled on the simulated client,
+the updated listing appeared after 92.5–94.7 seconds. This setting
+applied only to that experiment.
+
+All four incremental Backbone TMF builds passed verification. Offline
+rehearsals used these images with simulated consoles and traffic for
+48 handoffs, four restorations and 48 discovery queries.
+
+| Board | Application bytes | ELF SHA-256 |
+| --- | ---: | --- |
+| s3 | 1,115,024 | `ea2770fe86f545e0b39a64d7b45b5042e7fc3ed1271e5c987f60d6a6b060f6ad` |
+| waveshare | 1,115,040 | `54be905f2a712c9ed1c16e794ddbe419a15c4ac89cd907c8e348bd7eef50d541` |
+| mp10 | 1,120,336 | `60d2d7a23a04f86638e6db9a301565fe92faa3df5fec8f6730c5ba0e1ac5023f` |
+| p4 | 1,312,928 | `e227311c641a112d7ad241376d4773e0985c9b49ceb88d1f08256b765e6c5d1c` |
+
+The running boards stayed on `5c76c9d`. At 90 minutes all 720 wired
+and 360 mesh probes returned without health flags. MP10 handled all
+wired transit. Physical evaluation of the new socket behavior remains open.
+
 ## Evidence for every milestone
 
 - Run [host tests](tools/test.sh) and [firmware verification](tools/verify.py)
