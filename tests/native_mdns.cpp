@@ -410,7 +410,7 @@ int main(int argc, char **argv)
     bool follow = pending || (argc == 2 && !strcmp(argv[1], "--follow"));
     bool missedProbe = argc == 2 && !strcmp(argv[1], "--missed-probe");
     VerifyOrQuit(argc == 1 || trial || follow || missedProbe);
-    static const lab_mdns_backend backend = {Open, Close, Send};
+    static const lab_mdns_backend backend = {Open, Close, Send, nullptr};
     InitTest();
 #if OPENTHREAD_CONFIG_BORDER_AGENT_ENABLE
     sInstance->Get<MeshCoP::BorderAgent::Manager>().SetEnabled(false);

@@ -15,6 +15,7 @@
 
 void test_srp(otInstance *ot);
 void test_srp_set_state(otSrpServerState s);
+void test_srp_set_port(uint16_t value);
 
 enum { IF = 3 };
 static otInstance *ot = (otInstance *)&ot;
@@ -119,7 +120,7 @@ static bool fake_send(const uint8_t dst[16], uint16_t port, uint32_t ifindex, co
     sent_len = len;
     return send_ok;
 }
-static const struct lab_mdns_backend fake = {fake_open, fake_close, fake_send};
+static const struct lab_mdns_backend fake = {fake_open, fake_close, fake_send, NULL};
 
 static uint8_t payload[2048];
 static otMessage *dns(uint16_t len)
@@ -460,7 +461,17 @@ int main(void)
     rx(expected_if, peer, 5353, 100);
     lab_srp_mdns_addresses(ot, expected_if, &peer, 1);
     assert(sends == sent_before + 1 && received == rx_before + 1 && removed_all == rem_before + 1);
+    // The server changed ports between polls. The first send must fence
+    // the old publisher without disabling the replacement Thread server.
+    test_srp_set_state(OT_SRP_SERVER_STATE_RUNNING);
+    assert(lab_srp_owned(ot));
+    test_srp_set_port(53536);
+    sent_before = sends;
+    closes_before = closes;
+    otPlatMdnsSendMulticast(ot, dns(100), expected_if);
+    assert(sends == sent_before && closes == closes_before + 1 && !lab_srp_owned(ot));
     lab_srp_stop(ot);
+    assert(otSrpServerGetState(ot) == OT_SRP_SERVER_STATE_RUNNING);
     assert(!enabled && !live);
     puts("PASS  Lab mDNS socket binding stays closed until bound and started");
     return 0;

@@ -288,7 +288,13 @@ Use only one controller. The upstream `ot srp server` CLI is available
 in this experimental image and can change the server independently.
 Direct CLI commands can bypass the lab leader and publication checks.
 The lab refuses an already enabled external server or automatic control.
-It cannot detect a stop and restart in the same mode between checks.
+It remembers the first nonzero port it observes while the server runs.
+A Network Data pause can temporarily report port zero without changing
+ownership. A different running port revokes ownership, so cleanup leaves
+the replacement server running and stops the lab publisher. OpenThread
+can also change ports after a bind failure. Check for an existing server
+before retrying. A restart before the first port observation or one that
+reuses the same port can still go undetected.
 The lab start request is never saved. OpenThread can save the selected
 SRP port in its settings after the first successful registration.
 Use `lab health` to track heap headroom. Deleted registrations can
@@ -381,6 +387,10 @@ profile compiles it.
   teardown and has relinquished UDP 5353. Another owner can still hold the
   port. Split and follow trial replays require the new field. Earlier
   transcripts cannot establish release.
+- Repeating a start while socket setup is pending preserves the original
+  deadline. A known socket failure, expired request or changed link or
+  discovery epoch makes a repeated start fail even before worker cleanup.
+  Wait for release before starting a fresh session.
 - Socket setup must finish within three seconds of the initial request.
   Repeating the start command leaves that deadline in place. The TCP/IP
   callback rejects late requests and closes sockets that finish setup at

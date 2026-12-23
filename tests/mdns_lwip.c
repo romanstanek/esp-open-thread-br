@@ -452,6 +452,7 @@ static void test_loss(void)
     // Query before a poll or TCP/IP callback sees the Ethernet loss.
     printf("link-fenced ");
     lab_mdns_lwip_status();
+    assert(!lab_srp_mdns_start(ot));
     struct lab_mdns_lwip_stats before = lab_mdns_lwip_stats();
     // New input is refused before the poll has noticed anything.
     inject(&lan, peer, group, LAB_MDNS_PORT, LAB_MDNS_PORT, 100);
@@ -678,6 +679,7 @@ static void test_open_deadline(void)
     assert(enabled && !mailbox_count && !socket_open() && !member());
     assert(lab_mdns_lwip_stats().stops == before.stops);
     clock_ms++;
+    assert(!lab_srp_mdns_start(ot)); // expired before the worker has polled
     lab_mdns_lwip_poll(ot);
     assert(!enabled && lab_srp_mdns_idle(ot) && lab_mdns_lwip_stats().stops == before.stops + 1);
     settle();
@@ -820,6 +822,7 @@ static void test_discovery_loss(void)
     discovery++;
     printf("route-fenced ");
     lab_mdns_lwip_status();
+    assert(lab_srp_mdns_active(ot) && !lab_srp_mdns_start(ot));
     // Neither worker has processed the route change. New sends must fail,
     // and even the queued datagram must not reach an otherwise healthy link.
     otPlatMdnsSendMulticast(ot, dns(100), idx());
@@ -1145,6 +1148,7 @@ static void test_silent_loss(void)
     inject_hop(&lan, peer, group, LAB_MDNS_PORT, LAB_MDNS_PORT, 100, 254);
     assert(lab_mdns_lwip_stats().rx_dropped == before.rx_dropped + 1);
     netif_set_link_up(&lan);
+    assert(!lab_srp_mdns_start(ot)); // failed PCB still owned until poll
     settle();
     assert(!enabled && !socket_open() && !member() && !live && epoch == initial_epoch);
     puts("PASS  lwIP mDNS stops on silent link and address loss");

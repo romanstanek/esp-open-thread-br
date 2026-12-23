@@ -807,7 +807,7 @@ bool infra_mdns_on(otInstance *ot, bool required)
         goto fail;
     if (discovery_index) {
         if (index == discovery_index && state == OT_BORDER_ROUTING_STATE_DISABLED &&
-            lab_srp_mdns_active(ot) && session == lab_generation()) return true;
+            lab_srp_mdns_active(ot) && lab_srp_mdns_start(ot) && session == lab_generation()) return true;
         goto fail;
     }
     if (!lab_mdns_lwip_bind(lan, index) || session != lab_generation() ||

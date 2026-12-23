@@ -391,7 +391,7 @@ int main(void)
     if (!publisher) client.EnableAutoStartMode(nullptr, nullptr);
     Tick(5000);
     VerifyOrQuit(publisher || client.IsRunning());
-    static const lab_mdns_backend backend = {Open, Close, Send};
+    static const lab_mdns_backend backend = {Open, Close, Send, nullptr};
     VerifyOrQuit(lab_srp_mdns_bind(&backend, kLan));
 
     // Use the router's actual favored Ethernet /64 for both service hosts.

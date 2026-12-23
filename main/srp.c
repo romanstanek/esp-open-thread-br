@@ -25,6 +25,13 @@
 
 // Set only after this module enabled a disabled server. Guarded by the OT lock.
 static otInstance *owner;
+static uint16_t owner_port;
+
+static void release_owner(void)
+{
+    owner = NULL;
+    owner_port = 0;
+}
 
 static const char *state_name(otSrpServerState s)
 {
@@ -47,8 +54,17 @@ static bool lab_mode(otInstance *ot)
 static bool reconcile(otInstance *ot)
 {
     if (ot != owner) return false;
-    if (!lab_mode(ot) || otSrpServerGetState(ot) == OT_SRP_SERVER_STATE_DISABLED)
-        owner = NULL;
+    otSrpServerState state = otSrpServerGetState(ot);
+    if (!lab_mode(ot) || state == OT_SRP_SERVER_STATE_DISABLED) {
+        release_owner();
+    } else if (state == OT_SRP_SERVER_STATE_RUNNING) {
+        // The pinned unicast server selects a port on Enable(), retaining
+        // it across Network Data pauses. A changed port means we can no
+        // longer attribute this enable to the lab. Zero reveals no port.
+        uint16_t port = otSrpServerGetPort(ot);
+        if (port && owner_port && port != owner_port) release_owner();
+        else if (port) owner_port = port;
+    }
     return owner != NULL;
 }
 
@@ -76,8 +92,8 @@ bool lab_srp_start(otInstance *ot)
         return false;
     }
     otSrpServerSetEnabled(ot, true);
-    if (otSrpServerGetState(ot) != OT_SRP_SERVER_STATE_DISABLED) owner = ot;
-    return owner != NULL;
+    owner = ot;
+    return reconcile(ot);
 }
 
 void lab_srp_stop(otInstance *ot)
@@ -88,7 +104,7 @@ void lab_srp_stop(otInstance *ot)
 #endif
     if (!reconcile(ot)) return;
     otSrpServerSetEnabled(ot, false);
-    owner = NULL;
+    release_owner();
 }
 
 void lab_srp_status(otInstance *ot)

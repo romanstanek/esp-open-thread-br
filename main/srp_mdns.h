@@ -51,6 +51,9 @@ struct lab_mdns_backend {
     // on the OT lock. The buffer is only valid during the call.
     bool (*send)(const uint8_t dst[16], uint16_t port, uint32_t ifindex,
                  const uint8_t *data, uint16_t len);
+    // Asynchronous backends may accept an open before the socket exists.
+    // True while the original request is still viable. NULL for synchronous opens.
+    bool (*current)(void);
 };
 
 struct lab_mdns_stats {
@@ -65,6 +68,8 @@ bool lab_srp_mdns_bind(const struct lab_mdns_backend *backend, uint32_t ifindex)
 // Enable upstream mDNS on the bound interface. Requires a bound backend, a
 // lab-owned SRP server and mDNS not already enabled by someone else.
 bool lab_srp_mdns_start(otInstance *ot);
+// OT ownership, including the old session during a direct OMR swap.
+// A repeated start must separately check backend viability.
 bool lab_srp_mdns_active(otInstance *ot);
 // Disabled and available for a new lab session under the OT lock.
 bool lab_srp_mdns_idle(otInstance *ot);

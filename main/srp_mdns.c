@@ -115,12 +115,17 @@ bool lab_srp_mdns_idle(otInstance *ot)
            !otMdnsIsEnabled(ot) && !otMdnsGetAutoEnableMode(ot);
 }
 
+static bool current_request(void)
+{
+    return listening && (!backend->current || backend->current());
+}
+
 bool lab_srp_mdns_start(otInstance *ot)
 {
     if (!ot || opening) return false;
     lab_srp_mdns_finish_stop(ot);
     if (reconcile(ot)) {
-        if (lab_srp_owned(ot)) return true;
+        if (lab_srp_owned(ot)) return current_request();
         lab_srp_mdns_stop(ot);
         return false;
     }
@@ -136,7 +141,7 @@ bool lab_srp_mdns_start(otInstance *ot)
     opening = true;
     otError err = otMdnsSetEnabled(ot, true, bound_ifindex);
     opening = false;
-    if (err != OT_ERROR_NONE || !listening || !owned || stop_pending || !otMdnsIsEnabled(ot) ||
+    if (err != OT_ERROR_NONE || !current_request() || !owned || stop_pending || !otMdnsIsEnabled(ot) ||
         otMdnsGetAutoEnableMode(ot) || !lab_srp_owned(ot)) {
         // OpenThread stays marked enabled when the socket fails. Undo that
         // unless another controller switched mDNS to automatic mode.
@@ -194,7 +199,7 @@ otError otPlatMdnsSetListeningEnabled(otInstance *ot, bool enable, uint32_t ifin
     }
     if (listening) {
         if (ot == owner_ot && owned && !stop_pending && !otMdnsGetAutoEnableMode(ot) && lab_srp_owned(ot))
-            return ifindex == bound_ifindex ? OT_ERROR_NONE : OT_ERROR_FAILED;
+            return ifindex == bound_ifindex && current_request() ? OT_ERROR_NONE : OT_ERROR_FAILED;
         if (ot == owner_ot) {
             if (otMdnsGetAutoEnableMode(ot) || !owned) reset_session();
             else fence_session();

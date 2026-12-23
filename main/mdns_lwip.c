@@ -585,7 +585,7 @@ static bool backend_send(const uint8_t dst[16], uint16_t port, uint32_t ifindex,
     return false;
 }
 
-static const struct lab_mdns_backend backend = {backend_open, backend_close, backend_send};
+static const struct lab_mdns_backend backend = {backend_open, backend_close, backend_send, session_current};
 
 bool lab_mdns_lwip_bind(struct netif *lan, uint32_t index)
 {

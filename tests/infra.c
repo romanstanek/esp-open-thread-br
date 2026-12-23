@@ -119,6 +119,7 @@ bool lab_mdns_lwip_bind(struct netif *n, uint32_t index)
 bool lab_srp_mdns_start(otInstance *ot)
 {
     assert(lab_srp_owned(ot));
+    if (fail_socket && mdns_active) return false;
     return mdns_active = true;
 }
 void lab_srp_mdns_stop(otInstance *ot) { mdns_active = false; }
@@ -925,6 +926,7 @@ static void manual_tests(void)
     assert(start_discovery(instance) && discovery_starts == 1);
     assert(!request_discovery(instance, true) && mdns_active && lab_srp_owned(instance));
     fail_socket = true;
+    assert(!start_discovery(instance) && !mdns_active && !discovery_up);
     step(4010);
     assert(!mdns_active && !discovery_up && !discovery_index);
     fail_socket = false;

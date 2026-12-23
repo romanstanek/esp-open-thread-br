@@ -20,11 +20,13 @@ struct otSrpServerService { bool deleted; };
 static const otSrpServerHost hosts[] = {{false}, {true}, {false}};
 static const otSrpServerService services[] = {{true}, {false}};
 static otSrpServerState state;
+static uint16_t port = 53535;
 static bool automatic;
 static otSrpServerAddressMode mode = OT_SRP_SERVER_ADDRESS_MODE_UNICAST;
 static unsigned writes;
 
 void test_srp_set_state(otSrpServerState s) { state = s; }
+void test_srp_set_port(uint16_t value) { port = value; }
 otSrpServerState otSrpServerGetState(otInstance *ot) { return state; }
 bool otSrpServerIsAutoEnableMode(otInstance *ot) { return automatic; }
 void otSrpServerSetEnabled(otInstance *ot, bool enable)
@@ -33,7 +35,10 @@ void otSrpServerSetEnabled(otInstance *ot, bool enable)
     writes++;
     state = enable ? OT_SRP_SERVER_STATE_STOPPED : OT_SRP_SERVER_STATE_DISABLED;
 }
-uint16_t otSrpServerGetPort(otInstance *ot) { return 53535; }
+uint16_t otSrpServerGetPort(otInstance *ot)
+{
+    return state == OT_SRP_SERVER_STATE_RUNNING ? port : 0;
+}
 otSrpServerAddressMode otSrpServerGetAddressMode(otInstance *ot)
 {
     return mode;
@@ -95,4 +100,32 @@ void test_srp(otInstance *ot)
     assert(writes == 4 && state == OT_SRP_SERVER_STATE_RUNNING);
     mode = OT_SRP_SERVER_ADDRESS_MODE_UNICAST;
     state = OT_SRP_SERVER_STATE_DISABLED;
+
+    // The Network Data publisher can pause the server without a new
+    // enable. Its temporary zero port must not erase the previous one.
+    assert(lab_srp_start(ot));
+    state = OT_SRP_SERVER_STATE_RUNNING;
+    port = 53554;
+    assert(lab_srp_owned(ot));
+    state = OT_SRP_SERVER_STATE_STOPPED;
+    assert(lab_srp_owned(ot) && lab_srp_start(ot));
+    state = OT_SRP_SERVER_STATE_RUNNING;
+    assert(lab_srp_owned(ot));
+    port = 0; // An unavailable port alone cannot prove a replacement.
+    assert(lab_srp_owned(ot));
+    state = OT_SRP_SERVER_STATE_STOPPED;
+    assert(lab_srp_owned(ot));
+    // Another controller disabled and re-enabled the unicast server.
+    // The port wrapped. Link-loss cleanup must leave its server running.
+    state = OT_SRP_SERVER_STATE_RUNNING;
+    port = 53535;
+    lab_srp_stop(ot);
+    assert(writes == 5 && state == OT_SRP_SERVER_STATE_RUNNING);
+    assert(!lab_srp_owned(ot) && !lab_srp_start(ot));
+    state = OT_SRP_SERVER_STATE_DISABLED;
+    assert(lab_srp_start(ot));
+    state = OT_SRP_SERVER_STATE_RUNNING;
+    assert(lab_srp_owned(ot));
+    lab_srp_stop(ot);
+    assert(writes == 7 && state == OT_SRP_SERVER_STATE_DISABLED);
 }
