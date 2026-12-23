@@ -235,6 +235,7 @@ interface. It refuses a default route or discard route at launch.
 During a trial, `route - missing` indicates a failed lookup and
 `route - unusable` indicates an unsuitable or ambiguous route. The
 route table alone cannot prove that a gateway forwarded the packet.
+
 Repeat with `--payload 1232` to exercise the IPv6 minimum MTU. A nonzero
 exit can mean missing replies or an incomplete trial. Check the summary.
 The monitor reports the longest run of missing sequences, the next received
@@ -243,7 +244,23 @@ distinct replies. A trailing gap has no observed recovery. The arrival
 interval includes the normal probe interval. Use the route log and board
 counters to identify the survivor, since replies can arrive out of order.
 
-For a repeatable record, append `--capture private/trial-01` to the
+To observe two peers during an existing workload without adding probe
+traffic, use the route-only mode on the same Mac.
+
+```sh
+python3 tools/watch-failover.py "$PEER_A" --observe-pair "$PEER_B" --interface "$IFACE" --count 121
+```
+
+This schedules one pair of local route lookups per second. The JSON
+summary assigns gateway numbers in order of observation and omits
+addresses. A null gateway denotes a failed or unusable lookup. A
+nonzero exit indicates missing observations or a lookup problem.
+`split_samples` counts pairs that selected different usable gateways.
+The two reads are sequential and can straddle a route change. Changes
+between observations can go undetected. Keep this diagnostic separate
+from the ping capture and delivery results.
+
+For a repeatable ping record, append `--capture private/trial-01` to the
 live command. Each run requires a new directory. It contains the UTC
 start time, peer, interface, probe count and payload size in `trial.json`,
 monotonic route changes in `routes.log` and raw probe output in `ping.log`.

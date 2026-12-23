@@ -94,6 +94,37 @@ def invoke(*args):
         return result, buf.getvalue()
 
 
+with patch("subprocess.run") as lookup, patch("subprocess.Popen", side_effect=AssertionError), patch("time.sleep"):
+    args = ("fd00::1", "--observe-pair", "fd00::2", "--count", "3")
+    second = host_route.replace("fd00::1", "fd00::2")
+    moved = prefix_route.replace("fe80::1", "fe80::2")
+    lookup.side_effect = [subprocess.CompletedProcess([], 0, stdout=text)
+                          for text in (prefix_route, second, moved, second, moved, moved)]
+    status, output = invoke(*args)
+    review = json.loads(output)
+    assert status == 0 and review["diagnostic_only"] and review["split_samples"] == 1
+    assert [c["gateways"] for c in review["changes"]] == [[1, 1], [2, 1], [2, 2]]
+    assert review["lookups"]["host"] == 2 and review["lookups"]["prefix"] == 4
+    assert "fe80" not in output and "fd00" not in output and "en0" not in output
+    assert all(call.args[0][:4] == ["route", "-n", "get", "-inet6"] for call in lookup.call_args_list)
+    lookup.side_effect = [subprocess.TimeoutExpired("route", 3),
+                          subprocess.CompletedProcess([], 0, stdout=second.replace("en0", "en1"))]
+    with patch("time.monotonic", side_effect=[0, 0, 3.1, 3.1, 3.1, 3.1]):
+        status, output = invoke(*args)
+    review = json.loads(output)
+    assert status == 1 and review["skipped"] == 2 and review["changes"][0]["gateways"] == [None, None]
+    assert review["lookups"]["timeout"] == review["lookups"]["wrong_interface"] == 1
+    for bad in ("fd00::1", "fd01::2", "fd00::2%en0"):
+        with contextlib.redirect_stderr(io.StringIO()):
+            try:
+                invoke("fd00::1", "--observe-pair", bad)
+            except SystemExit as exc:
+                assert exc.code == 2
+            else:
+                raise AssertionError("accepted invalid route pair")
+print("PASS  passive pair monitoring labels route changes and missed polls without sending probes")
+
+
 with tempfile.TemporaryDirectory() as tmp:
     dest = Path(tmp) / "private" / "run"
     live = ("fd00::1", "--count", "3", "--payload", "1232", "--capture", str(dest))

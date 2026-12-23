@@ -13,7 +13,7 @@ import tempfile
 REPLY = re.compile(r"\bicmp_seq=(\d+)\s+hlim=\d+\b")
 
 
-def parse_route(output, peer):
+def parse_route(output, peer, *, detail=False):
     """Recognize an OMR /64 or its cached per-peer macOS route."""
     fields = {}
     for line in output.splitlines():
@@ -40,21 +40,56 @@ def parse_route(output, peer):
     elif (destination != ipaddress.IPv6Network((target, 64), strict=False).network_address or
           ipaddress.IPv6Address(fields["mask"]) != ipaddress.IPv6Address("ffff:ffff:ffff:ffff::")):
         raise ValueError("not a route to the peer prefix")
-    return interface, str(gateway)
+    result = (interface, str(gateway))
+    return (*result, "host" if "HOST" in flags else "prefix") if detail else result
 
 
-def gateway(peer):
+def gateway(peer, *, detail=False):
+    def error(reason):
+        return ("-", reason, reason) if detail else ("-", reason)
+
     try:
         route = subprocess.run(["route", "-n", "get", "-inet6", peer],
                                text=True, capture_output=True, timeout=3)
     except subprocess.TimeoutExpired:
-        return "-", "timeout"
+        return error("timeout")
     if route.returncode:
-        return "-", "missing"
+        return error("missing")
     try:
-        return parse_route(route.stdout, peer)
+        return parse_route(route.stdout, peer, detail=detail)
     except (ValueError, KeyError):
-        return "-", "unusable"
+        return error("unusable")
+
+
+def observe_pair(peers, interface, count):
+    """Sample existing routes only. Gateway numbers are local to this run."""
+    start = time.monotonic()
+    identities, changes = {}, []
+    previous = None
+    totals = {"prefix": 0, "host": 0, "missing": 0, "unusable": 0, "timeout": 0, "wrong_interface": 0}
+    skipped = split = 0
+    for i in range(count):
+        remaining = start + i - time.monotonic()
+        if remaining <= -1:
+            skipped += 1
+            continue
+        if remaining > 0:
+            time.sleep(remaining)
+        routes = []
+        for peer in peers:
+            device, hop, kind = gateway(peer, detail=True)
+            if kind in ("prefix", "host") and device != interface:
+                kind = "wrong_interface"
+            totals[kind] += 1
+            routes.append(identities.setdefault(hop, len(identities) + 1) if kind in ("prefix", "host") else None)
+        if all(routes) and routes[0] != routes[1]:
+            split += 1
+        if previous != routes:
+            changes.append(dict(sample=i, elapsed_s=round(time.monotonic() - start, 3), gateways=routes))
+            previous = routes
+    return dict(diagnostic_only=True, requested=count, skipped=skipped, lookups=totals,
+                distinct_gateways=len(identities), split_samples=split, changes=changes,
+                elapsed_s=round(time.monotonic() - start, 3))
 
 
 def gaps(received, count):
@@ -284,6 +319,8 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--capture", type=Path, help="save a live trial in a new directory")
     mode.add_argument("--replay", type=Path, help="summarize a saved trial offline")
+    mode.add_argument("--observe-pair", type=ipaddress.IPv6Address, metavar="SECOND_PEER",
+                      help="sample both macOS routes once per second without sending pings")
     parser.add_argument("--windows", nargs=4, type=int, metavar=("FAULT", "HANDOFF", "PROMOTION", "SETTLED"),
                         help="first probe sequence of each observed phase (replay only)")
     parser.add_argument("--require-timely", action="store_true",
@@ -309,6 +346,15 @@ def main():
     if not 1 <= args.count <= 65535 or not 8 <= args.payload <= 1232:
         parser.error("Use 1..65535 packets and 8..1232 payload bytes")
     peer = str(args.peer)
+    if args.observe_pair is not None:
+        second = args.observe_pair
+        if (args.peer == second or args.peer.scope_id or second.scope_id or
+                not any(args.peer in ipaddress.IPv6Network(prefix) for prefix in ("fc00::/7", "2000::/3")) or
+                second not in ipaddress.IPv6Network((args.peer, 64), strict=False)):
+            parser.error("Expected two distinct unicast Thread peers on one /64")
+        result = observe_pair((peer, str(second)), args.interface, args.count)
+        print(json.dumps(result))
+        return int(result["lookups"]["host"] + result["lookups"]["prefix"] != 2 * args.count)
     interface, hop = gateway(peer)
     if interface != args.interface or not hop.startswith("fe80:"):
         parser.error("Expected a link-local gateway on the selected interface")
