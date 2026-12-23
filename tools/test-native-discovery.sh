@@ -12,7 +12,7 @@ cmake -S "$ot" -B "$build" -G Ninja -DOT_PLATFORM=simulation \
     -DOT_DNS_CLIENT=ON -DOT_DNSSD_SERVER=ON -DOT_DNSSD_DISCOVERY_PROXY=ON \
     -DOT_MDNS=ON -DOT_PLATFORM_DNSSD=OFF -DCMAKE_C_FLAGS="$flags" -DCMAKE_CXX_FLAGS="$flags"
 cmake --build "$build" --target openbr-native-mdns openbr-native-ownership openbr-native-reverse openbr-native-reverse-split
-for mode in early wrap pause auto; do
+for mode in early wrap pause auto mdns-auto mdns-manual; do
     "$build/openbr-native-ownership" "--$mode" >"$build/ownership-$mode.log"
     grep -Fx "PASS  native SRP ownership $mode" "$build/ownership-$mode.log"
 done

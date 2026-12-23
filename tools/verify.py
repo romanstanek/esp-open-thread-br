@@ -347,7 +347,8 @@ def verify_btmf(build, database, names, mode, bbr, *, p4=False, fleet_root=None)
     print("PASS  Isolated Backbone TMF transport linked")
 
 
-def verify(build, status_log=None, *, fleet_root=None, require_follow=False, require_srp_interpose=False):
+def verify(build, status_log=None, *, fleet_root=None, require_follow=False, require_srp_interpose=False,
+           require_mdns_interpose=False):
     cache = dict(re.findall(r"^(\w+):\w+=(.*)$", (build / "CMakeCache.txt").read_text(), re.M))
     board = cache.get("LAB_BOARD")
     if not re.fullmatch(r"[a-z0-9_-]+", board or ""):
@@ -502,7 +503,7 @@ def verify(build, status_log=None, *, fleet_root=None, require_follow=False, req
         raise SystemExit("Unexpected SRP server in standard build")
     fast_nud = cache.get("LAB_FAST_NUD", "OFF")
     elf_digest = verify_app_image(build, flags, fast_nud)
-    if require_srp_interpose:
+    if require_srp_interpose or require_mdns_interpose:
         # The linker resolves __real_ calls to the plain public API names.
         # Require global code definitions, not data or local lookalikes.
         setters = {"otSrpServerSetEnabled", "otSrpServerSetAutoEnableMode"}
@@ -511,6 +512,13 @@ def verify(build, status_log=None, *, fleet_root=None, require_follow=False, req
         if not srp or not required <= functions:
             raise SystemExit(f"Expected SRP interposition, missing {sorted(required - functions)}")
         print("PASS  SRP enable and auto-enable wrappers and public APIs linked")
+        if require_mdns_interpose:
+            if mdns_mode != "ON":
+                raise SystemExit("mDNS interposition requires LAB_SRP_MDNS=ON")
+            required = {"otMdnsSetAutoEnableMode", "__wrap_otMdnsSetAutoEnableMode"}
+            if not required <= functions:
+                raise SystemExit(f"Expected mDNS interposition, missing {sorted(required - functions)}")
+            print("PASS  mDNS auto-enable wrapper and public API linked")
     if require_follow:
         # Older retained mDNS builds remain usable for the explicit-start
         # controls. A follow trial needs the added CLI and socket safeguards.
@@ -656,9 +664,12 @@ if __name__ == "__main__":
                         help="require the opt-in SRP and mDNS recovery command and socket checks")
     parser.add_argument("--require-srp-interpose", action="store_true",
                         help="require both SRP control wrappers and their public OpenThread API functions")
+    parser.add_argument("--require-mdns-interpose", action="store_true",
+                        help="require native mDNS, the SRP and mDNS control wrappers and their public APIs")
     args = parser.parse_args()
     try:
         verify(args.build, args.status_log, require_follow=args.require_follow,
-               require_srp_interpose=args.require_srp_interpose)
+               require_srp_interpose=args.require_srp_interpose,
+               require_mdns_interpose=args.require_mdns_interpose)
     except (OSError, subprocess.CalledProcessError, ValueError, KeyError) as error:
         parser.error(str(error))

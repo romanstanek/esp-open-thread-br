@@ -65,11 +65,16 @@ static otMessage *new_message(const void *data, uint16_t len)
     return m;
 }
 otMessage *otIp6NewMessage(otInstance *i, const otMessageSettings *s) { return new_message(NULL, 0); }
+static bool disconnect_on_append;
 otError otMessageAppend(otMessage *m, const void *buf, uint16_t len)
 {
     assert(m->len + (size_t)len <= sizeof(m->data));
     memcpy(m->data + m->len, buf, len);
     m->len += len;
+    if (disconnect_on_append) {
+        disconnect_on_append = false;
+        epoch++;
+    }
     return OT_ERROR_NONE;
 }
 uint16_t otMessageGetLength(const otMessage *m) { return m->len; }
@@ -798,6 +803,61 @@ static void test_missed_probe(void)
         assert(!enabled && !socket_open() && !member() && !live);
     }
     puts("PASS  lwIP mDNS fences announcements after a missed probe and permits fresh probes after rearm");
+}
+
+// Simulate an Ethernet input already waiting behind a queued close. It
+// has not reached the UDP receive callback and has no session tag yet.
+static void queued_input(void *arg)
+{
+    inject(&lan, peer, arg, LAB_MDNS_PORT, LAB_MDNS_PORT, 100);
+}
+
+static void test_queued_input(void)
+{
+    enum { SAME_LINK, LINK_CHANGE, ROUTE_CHANGE, FULL, BURST, SCENARIOS };
+    for (unsigned i = 0; i < 2 * SCENARIOS; i++) {
+        unsigned scenario = i % SCENARIOS;
+        const uint8_t *dst = i < SCENARIOS ? group : lan_ll;
+        start();
+        settle();
+        unsigned got = received;
+        lab_srp_mdns_stop(ot);
+        assert(mailbox_count == 1);
+        if (scenario == BURST) {
+            // One close and one open are outstanding. Further starts must
+            // leave room for other users of the shared TCP/IP mailbox.
+            for (int n = 0; n < 16; n++) {
+                assert(lab_srp_mdns_start(ot));
+                lab_srp_mdns_stop(ot);
+                assert(mailbox_count == 2);
+            }
+        }
+        assert(tcpip_try_callback(queued_input, (void *)dst) == ERR_OK);
+        if (scenario == LINK_CHANGE) epoch++;
+        if (scenario == ROUTE_CHANGE) discovery++;
+        mailbox_full = scenario == FULL;
+        assert(lab_srp_mdns_start(ot));
+        mailbox_full = false;
+        run_tcpip();
+        if (scenario == FULL || scenario == BURST) {
+            assert(!socket_open() && !member() && !lab_mdns_lwip_released());
+        } else {
+            assert(socket_open() && member());
+        }
+        settle();
+        assert(enabled && socket_open() && member() && received == got);
+        inject(&lan, peer, dst, LAB_MDNS_PORT, LAB_MDNS_PORT, 100);
+        settle();
+        assert(received == got + 1);
+        // Link changes during copy, after the poll's first epoch check.
+        unsigned drops = lab_srp_mdns_stats().rx_dropped;
+        disconnect_on_append = true;
+        inject(&lan, peer, dst, LAB_MDNS_PORT, LAB_MDNS_PORT, 100);
+        settle();
+        assert(!disconnect_on_append && received == got + 1 && lab_srp_mdns_stats().rx_dropped == drops + 1);
+        assert(!enabled && !socket_open() && !member() && !live);
+    }
+    puts("PASS  lwIP mDNS rejects pre-open mailbox frames and disconnects during RX copy");
 }
 
 static void test_discovery_loss(void)
@@ -1610,6 +1670,7 @@ int main(void)
     test_socket_release();
     test_open_deadline();
     test_missed_probe();
+    test_queued_input();
     test_discovery_loss();
     test_delayed_loopback();
     test_follow_health();

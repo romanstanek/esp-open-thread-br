@@ -84,9 +84,10 @@ static atomic_uint want_started;
 static atomic_uint want;    // requested session, 0 = closed
 static atomic_uint applied; // last session the TCP/IP thread processed
 static atomic_uint failed;  // session whose socket failed to open or lost its link
-static atomic_bool sync_pending, inspect_pending;
-// A running callback clears sync_pending so another can queue behind it.
-// Count both until the TCP/IP thread has published the final socket state.
+static atomic_bool inspect_pending;
+// Allow a close and replacement open in FIFO order. Keep the count until
+// the TCP/IP thread publishes its final socket state, including during join.
+static unsigned last_posted; // OT lock only
 static atomic_uint sync_outstanding;
 static atomic_uint tx_pending;
 static atomic_bool waiting, retry_pending;
@@ -396,9 +397,12 @@ static bool open_expired(void)
 
 static void reconcile(void *arg)
 {
-    (void)arg;
-    atomic_store(&sync_pending, false);
+    unsigned posted = (unsigned)(uintptr_t)arg;
     unsigned session = atomic_load(&want);
+    // A queued close can precede input frames which have not reached UDP
+    // yet. Never open a later session at the earlier callback's position.
+    // A stale callback may tear down, but only the matching one can open.
+    if (session != posted) session = 0;
     if (session != pcb_session) {
         teardown();
         if (session) {
@@ -491,14 +495,16 @@ static void inspect(void *arg)
 }
 
 // ---- OT lock ----
-
 static void request_sync(void)
 {
-    if (atomic_exchange(&sync_pending, true)) return;
+    unsigned posted = atomic_load(&want);
+    unsigned outstanding = atomic_load(&sync_outstanding);
+    if (outstanding >= 2 || (outstanding && posted == last_posted)) return;
     atomic_fetch_add(&sync_outstanding, 1);
-    if (tcpip_try_callback(reconcile, NULL) != ERR_OK) {
-        atomic_fetch_sub(&sync_outstanding, 1);
-        atomic_store(&sync_pending, false); // poll retries
+    if (tcpip_try_callback(reconcile, (void *)(uintptr_t)posted) == ERR_OK) {
+        last_posted = posted;
+    } else {
+        atomic_fetch_sub(&sync_outstanding, 1); // poll retries
     }
 }
 

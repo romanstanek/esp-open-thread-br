@@ -395,6 +395,21 @@ The binding stays closed by default.
 - `lab_srp_stop` stops lab mDNS first. A disable from the owning
   OpenThread instance revokes the grant. Other instances cannot reopen
   or close that socket.
+- Switching to automatic mDNS control on the same running interface can
+  leave the native core enabled without a platform socket callback.
+  The firmware intercepts `otMdnsSetAutoEnableMode(true)` and revokes the
+  lab socket immediately. Clearing automatic mode before the next poll,
+  including with a manual enable, cannot restore that grant. Lab shutdown
+  leaves the external core enabled. Its owner must disable it before a
+  fresh lab start. An automatic-mode disable alone on an already manual
+  lab session leaves the socket in place.
+- The UART and P4 build scripts check the control wrappers automatically
+  for new mDNS builds. To check a retained candidate use
+  `python3 tools/verify.py BUILD --require-mdns-interpose`. This checks
+  the mDNS and SRP wrappers and public functions in the ELF. The native
+  host tests call the wrappers explicitly and check both ways of clearing
+  automatic mode. They also check that a new lab opt-in succeeds after
+  the other controller releases the core.
 - IPv6 only. Multicast goes to `ff02::fb`. Unicast replies go only to
   link-local peers. Received datagrams need a link-local source and a
   nonzero source port. Messages are limited to 12..1452 bytes in both
@@ -459,6 +474,22 @@ profile compiles it.
   deadline. A known socket failure, expired request or changed link or
   discovery epoch makes a repeated start fail even before worker cleanup.
   Wait for release before starting a fresh session.
+- Each TCP/IP socket callback carries the session requested when it
+  entered the mailbox. A stale callback can close the old socket. Only
+  a matching callback can open a socket. This preserves FIFO ordering
+  when an Ethernet input is waiting between a close and a new open.
+  The frame has no session tag until it reaches UDP. Opening the new
+  socket from the earlier close callback could incorrectly deliver that
+  frame to the new session. Up to two socket callbacks can be outstanding.
+  If neither slot is available or the mailbox is full, the poll retries
+  the current request within its original deadline.
+- The binding rechecks the backend after copying received bytes into an
+  OpenThread message. A link or route change detected then drops and
+  frees the message. The pinned lwIP host tests inject unicast and
+  multicast input across same-link restarts, link and route changes,
+  mailbox saturation and repeated starts. They also inject a disconnect
+  during message copy. These checks use a hand-driven mailbox and
+  establish no timing bound for the physical Ethernet driver.
 - Socket setup must finish within three seconds of the initial request.
   Repeating the start command leaves that deadline in place. The TCP/IP
   callback rejects late requests and closes sockets that finish setup at

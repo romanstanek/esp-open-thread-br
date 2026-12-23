@@ -35,6 +35,7 @@ endif()
 if(LAB_SRP_MDNS)
     target_sources(${COMPONENT_LIB} PRIVATE "srp_mdns.c" "mdns_lwip.c" "listeners.c" "mld.c")
     target_compile_definitions(${COMPONENT_LIB} PRIVATE LAB_SRP_MDNS=1 LAB_MLD=1)
+    target_link_options(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=otMdnsSetAutoEnableMode")
 endif()
 
 if(LAB_BBR)

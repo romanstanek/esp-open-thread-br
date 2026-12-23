@@ -61,6 +61,7 @@ bool otMdnsGetAutoEnableMode(otInstance *i) { return automatic; }
 otError otMdnsSetEnabled(otInstance *i, bool on, uint32_t ifindex)
 {
     enables++;
+    automatic = false; // Even an idempotent user request clears auto mode.
     if (!on && fail_disable) return OT_ERROR_FAILED;
     if (on == enabled) return OT_ERROR_NONE;
     enabled = on; // like upstream, this sticks even when the platform refuses
@@ -141,6 +142,55 @@ static void rx(uint32_t ifindex, const uint8_t src[16], uint16_t port, size_t le
 #ifdef LAB_SRP_INTERPOSE
 void __wrap_otSrpServerSetEnabled(otInstance *, bool);
 void __wrap_otSrpServerSetAutoEnableMode(otInstance *, bool);
+void __wrap_otMdnsSetAutoEnableMode(otInstance *, bool);
+
+// With the same running infrastructure interface, the pinned OT core
+// changes only the auto flag. There is no platform listening callback.
+static bool other_automatic;
+void __real_otMdnsSetAutoEnableMode(otInstance *i, bool on)
+{
+    if (i == ot) automatic = on;
+    else other_automatic = on;
+}
+
+static void test_external_mdns_control(void)
+{
+    enum { AUTO_OFF, MANUAL_ENABLE, PENDING_STOP };
+    otInstance *other = (otInstance *)&other;
+    for (unsigned scenario = AUTO_OFF; scenario <= PENDING_STOP; scenario++) {
+        assert(lab_srp_start(ot) && lab_srp_mdns_start(ot));
+        unsigned before = closes, sent = sends, opened = opens;
+        __wrap_otMdnsSetAutoEnableMode(ot, false);
+        __wrap_otMdnsSetAutoEnableMode(other, true);
+        assert(other_automatic && !automatic && lab_srp_mdns_active(ot) && closes == before);
+        __wrap_otMdnsSetAutoEnableMode(other, false);
+
+        if (scenario == PENDING_STOP) {
+            // SRP loss inside TX fences the socket and defers core shutdown.
+            test_srp_set_state(OT_SRP_SERVER_STATE_DISABLED);
+            otPlatMdnsSendMulticast(ot, dns(100), expected_if);
+            assert(enabled && closes == before + 1 && sends == sent);
+        }
+        __wrap_otMdnsSetAutoEnableMode(ot, true);
+        assert(automatic && enabled && closes == before + 1);
+        // No lab status read or worker poll between the two writes.
+        if (scenario == MANUAL_ENABLE)
+            assert(otMdnsSetEnabled(ot, true, expected_if) == OT_ERROR_NONE);
+        else
+            __wrap_otMdnsSetAutoEnableMode(ot, false);
+        assert(!automatic && enabled);
+        unsigned calls = enables;
+        lab_srp_mdns_finish_stop(ot);
+        otPlatMdnsSendMulticast(ot, dns(100), expected_if);
+        assert(lab_srp_owned(ot) == (scenario != PENDING_STOP));
+        assert(!lab_srp_mdns_active(ot) && !lab_srp_mdns_start(ot));
+        lab_srp_stop(ot);
+        assert(enabled && enables == calls && closes == before + 1 && opens == opened && sends == sent && !live);
+        assert(otMdnsSetEnabled(ot, false, 0) == OT_ERROR_NONE && closes == before + 1);
+        assert(lab_srp_idle(ot) && lab_srp_mdns_idle(ot));
+    }
+    puts("PASS  Same-interface mDNS takeover closes the lab socket and preserves the external core");
+}
 
 static void test_external_srp_control(void)
 {
@@ -539,6 +589,7 @@ int main(void)
     assert(!enabled && !live);
 #ifdef LAB_SRP_INTERPOSE
     test_external_srp_control();
+    test_external_mdns_control();
 #endif
     puts("PASS  Lab mDNS socket binding stays closed until bound and started");
     return 0;

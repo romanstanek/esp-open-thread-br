@@ -3,6 +3,7 @@
 #include "test_srp_server.cpp"
 #undef main
 #include <openthread/border_routing.h>
+#include <openthread/mdns.h>
 #include <openthread/netdata_publisher.h>
 #include <openthread/platform/infra_if.h>
 extern "C" {
@@ -408,12 +409,48 @@ static void RunFollow(Srp::Client &client, Srp::Client::Service &service, bool p
 extern "C" {
 void __wrap_otSrpServerSetEnabled(otInstance *, bool);
 void __wrap_otSrpServerSetAutoEnableMode(otInstance *, bool);
+void __wrap_otMdnsSetAutoEnableMode(otInstance *, bool);
 void __real_otSrpServerSetEnabled(otInstance *ot, bool enable) { otSrpServerSetEnabled(ot, enable); }
 void __real_otSrpServerSetAutoEnableMode(otInstance *ot, bool enable) { otSrpServerSetAutoEnableMode(ot, enable); }
+void __real_otMdnsSetAutoEnableMode(otInstance *ot, bool enable) { otMdnsSetAutoEnableMode(ot, enable); }
+}
+
+static void CheckMdnsTakeover(bool manual)
+{
+    VerifyOrQuit(otMdnsIsEnabled(sInstance) && !otMdnsGetAutoEnableMode(sInstance));
+    __wrap_otMdnsSetAutoEnableMode(sInstance, false);
+    VerifyOrQuit(listening && lab_srp_mdns_active(sInstance) && !otMdnsGetAutoEnableMode(sInstance));
+
+    // Same running InfraIf: OpenThread leaves the core enabled and never
+    // calls the platform to close or reopen its socket. Clear auto mode
+    // again before any worker, status or ownership check can observe it.
+    __wrap_otMdnsSetAutoEnableMode(sInstance, true);
+    VerifyOrQuit(otMdnsGetAutoEnableMode(sInstance) && otMdnsIsEnabled(sInstance) && !listening);
+    if (manual) {
+        SuccessOrQuit(otMdnsSetEnabled(sInstance, true, kLan));
+    } else {
+        __wrap_otMdnsSetAutoEnableMode(sInstance, false);
+    }
+    VerifyOrQuit(!otMdnsGetAutoEnableMode(sInstance) && otMdnsIsEnabled(sInstance) && !listening);
+    VerifyOrQuit(lab_srp_owned(sInstance) && !lab_srp_mdns_active(sInstance) && !lab_srp_mdns_start(sInstance));
+    lab_srp_stop(sInstance);
+    VerifyOrQuit(lab_srp_idle(sInstance) && otMdnsIsEnabled(sInstance) && !listening);
+
+    // Only the new controller may release its core. A fresh opt-in then works.
+    SuccessOrQuit(otMdnsSetEnabled(sInstance, false, kLan));
+    VerifyOrQuit(lab_srp_mdns_idle(sInstance) && lab_srp_start(sInstance));
+    Poll(10000);
+    Start();
+    lab_srp_stop(sInstance);
+    VerifyOrQuit(lab_srp_idle(sInstance) && lab_srp_mdns_idle(sInstance) && !listening);
 }
 
 static void CheckOwnership(const char *mode)
 {
+    if (!strcmp(mode, "mdns-auto") || !strcmp(mode, "mdns-manual")) {
+        CheckMdnsTakeover(!strcmp(mode, "mdns-manual"));
+        return;
+    }
     const uint16_t port = otSrpServerGetPort(sInstance);
     VerifyOrQuit(port && lab_srp_owned(sInstance));
     __wrap_otSrpServerSetEnabled(sInstance, true);

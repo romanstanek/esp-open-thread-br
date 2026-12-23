@@ -859,6 +859,8 @@ class VerifyBoardTests(unittest.TestCase):
                 self.assertIn("SRP enable and auto-enable wrappers and public APIs linked", proc.stdout)
         with tempfile.TemporaryDirectory() as tmp:
             build, _ = self.build_fixture(tmp, cache_overrides=flags, extra_symbols=legacy + additions)
+            with contextlib.redirect_stdout(io.StringIO()), self.assertRaisesRegex(SystemExit, "LAB_SRP_MDNS=ON"):
+                verify_mod.verify(build, require_mdns_interpose=True)
             elf = build / "open_br_ping.elf"
             original = elf.read_text()
             for symbol in (legacy[-1], *additions):
@@ -894,6 +896,28 @@ class VerifyBoardTests(unittest.TestCase):
                          drop_flags=("LWIP_NETIF_LOOPBACK",))
         self.assertIn("Native mDNS", self.assert_pass(cache_overrides=mdns, extra_symbols=bound,
                                                      flag_overrides={"LWIP_NETIF_LOOPBACK": "1"}))
+        srp_hooks = ("otSrpServerSetAutoEnableMode", "__wrap_otSrpServerSetEnabled",
+                     "__wrap_otSrpServerSetAutoEnableMode")
+        mdns_hooks = ("otMdnsSetAutoEnableMode", "__wrap_otMdnsSetAutoEnableMode")
+        with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()):
+            build, _ = self.build_fixture(tmp, cache_overrides=mdns, extra_symbols=bound + srp_hooks + mdns_hooks,
+                                          flag_overrides={"LWIP_NETIF_LOOPBACK": "1"})
+            proc = subprocess.run([sys.executable, str(ROOT / "tools/verify.py"), str(build),
+                                   "--require-mdns-interpose"], capture_output=True, text=True)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn("mDNS auto-enable wrapper and public API linked", proc.stdout)
+            elf = build / "open_br_ping.elf"
+            original = elf.read_text()
+            for symbol in srp_hooks + mdns_hooks:
+                for replacement in ("T " + symbol + "_other", "t " + symbol, "D " + symbol):
+                    with self.subTest(replacement=replacement):
+                        modified = original.replace(" T " + symbol + "\n", " " + replacement + "\n").encode()
+                        elf.write_bytes(modified)
+                        (build / "open_br_ping.bin").write_bytes(make_app_image(modified))
+                        with self.assertRaisesRegex(SystemExit, symbol):
+                            verify_mod.verify(build, require_mdns_interpose=True)
+                        if symbol in mdns_hooks:
+                            verify_mod.verify(build, require_srp_interpose=True)
         follow = ("infra_mdns_follow", "infra_mdns_follow_status", "lab_mdns_lwip_can_follow",
                   "lab_srp_idle", "lab_srp_mdns_idle", "lab_mdns_lwip_released")
         for symbols in ((), follow[:-2], follow[:-1], follow):

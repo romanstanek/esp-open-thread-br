@@ -26,6 +26,7 @@ grep -Fxq 'PASS  lwIP mDNS backend stays closed until bound and started' "$build
 grep -Fxq 'PASS  lwIP mDNS accepts only hop limit 255 for unicast and multicast' "$build/mdns-lwip.log"
 grep -Fxq 'PASS  lwIP mDNS backend sends hop limit 255 and hears its own multicast' "$build/mdns-lwip.log"
 grep -Fxq 'PASS  lwIP mDNS backend refuses stale frames and stops on link or SRP loss' "$build/mdns-lwip.log"
+grep -Fxq 'PASS  lwIP mDNS rejects pre-open mailbox frames and disconnects during RX copy' "$build/mdns-lwip.log"
 grep -Fxq 'PASS  lwIP mDNS backend survives a full TCP/IP mailbox and failed opens' "$build/mdns-lwip.log"
 grep -Fxq 'PASS  lwIP mDNS confirms backend port release after queued and interrupted socket work' "$build/mdns-lwip.log"
 for released in 0 1; do

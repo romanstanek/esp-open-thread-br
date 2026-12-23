@@ -19,6 +19,7 @@ test_binding() {
 }
 test_binding srp-mdns
 test_binding srp-interpose -DLAB_SRP_INTERPOSE=1
+grep -Fx 'PASS  Same-interface mDNS takeover closes the lab socket and preserves the external core' "$build/srp-interpose.log"
 grep -Fx 'PASS  External SRP takeover closes lab mDNS and preserves the replacement server' "$build/srp-interpose.log"
 grep -Fxq 'mdns enabled=1 owned=1 bound=1 listening=1 tx_multicast=1 tx_unicast=1 tx_dropped=11 rx=2 rx_dropped=13 open_failed=5' "$build/srp-mdns.log"
 grep -Fxq 'mdns enabled=0 owned=0 bound=0 listening=0 tx_multicast=1 tx_unicast=1 tx_dropped=11 rx=2 rx_dropped=14 open_failed=6' "$build/srp-mdns.log"

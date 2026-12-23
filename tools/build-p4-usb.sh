@@ -56,4 +56,8 @@ idf.py -C "$project" -B "$out" -DIDF_TARGET=esp32p4 -DLAB_BOARD=p4 -DLAB_SRP="$m
     -DLAB_OTA_RECOVERY="$ota_recovery" -DSDKCONFIG="$out/sdkconfig" build
 cmp experiments/p4-router/dependencies.esp32p4.lock "$project/dependencies.esp32p4.lock"
 python3 tools/p4_transport.py "$project/managed_components/esp_thread_usb_rcp"
-python3 tools/verify.py "$out"
+verify_args=("$out")
+if [[ $mdns == ON ]]; then
+    verify_args+=(--require-mdns-interpose)
+fi
+python3 tools/verify.py "${verify_args[@]}"

@@ -45,6 +45,18 @@ static void reset_session(void)
     owner_ot = NULL;
 }
 
+#ifdef LAB_SRP_INTERPOSE
+// Automatic control on the same running interface changes no socket state.
+// It can be cleared before the next poll, so relinquish our grant now.
+// The native core belongs to the external controller and stays enabled.
+void __real_otMdnsSetAutoEnableMode(otInstance *, bool);
+void __wrap_otMdnsSetAutoEnableMode(otInstance *ot, bool enabled)
+{
+    if (enabled && ot && owner_ot == ot) reset_session();
+    __real_otMdnsSetAutoEnableMode(ot, enabled);
+}
+#endif
+
 // Never disable OpenThread mDNS re-entrantly from an OT TX callback or a
 // read-only status call. Close our socket immediately and fence the session
 // so a later SRP restart cannot silently resume stale advertisements.
@@ -267,7 +279,9 @@ void lab_srp_mdns_rx(otInstance *ot, uint32_t ifindex, const uint8_t src[16], ui
     if (ensure_active(ot) && ifindex == bound_ifindex && src && data && port && lab_mdns_link_local(src) &&
         len >= LAB_MDNS_MIN_MESSAGE && len <= LAB_MDNS_MAX_MESSAGE)
         message = otIp6NewMessage(ot, NULL);
-    if (message && otMessageAppend(message, data, (uint16_t)len) != OT_ERROR_NONE) {
+    // Link and route epochs can advance outside the OT lock while the
+    // message is allocated or copied. Recheck before handing it to OT.
+    if (message && (otMessageAppend(message, data, (uint16_t)len) != OT_ERROR_NONE || !current_request())) {
         otMessageFree(message);
         message = NULL;
     }
