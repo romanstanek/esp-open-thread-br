@@ -2562,6 +2562,38 @@ The table retained one gateway. The older table format lacks the
 interface index, so the replay cannot independently verify that index.
 No physical takeover occurred in the observed samples.
 
+### SRP control changes between polls on December 23
+
+The [native ownership experiment](docs/srp.md#external-srp-control-and-ownership)
+reproduced three unintended shutdowns with the previous adapter. The
+firmware sources in `e944566` release lab ownership on public disable
+and automatic takeover. A replacement that had yet to publish, a
+replacement on the same port after 20 restarts and a server taken over
+by automatic control all survived lab stop in the simulation. Ordinary
+Network Data suppression preserved lab ownership. An internal C++
+change that bypasses the public setters still relies on polling.
+
+Incremental Backbone TMF builds passed `--require-follow` and
+`--require-srp-interpose`. Disassembly showed two manual CLI handlers
+referencing the enable wrapper and one automatic handler referencing
+the auto-enable wrapper in each ELF. The Thread-only S3 build also
+passed the wrapper and disassembly checks.
+
+| Board | Application bytes | ELF SHA-256 |
+| --- | ---: | --- |
+| s3 | 1,117,104 | `b183c58e1f6b61d71c51db2ad1f14fe16bffd4afe5efb24aef49ef852bb1852b` |
+| waveshare | 1,117,120 | `c6df4e12a413627eed11024d59c7aaffff764c1488e914e536ed3a5a900c41f6` |
+| mp10 | 1,122,416 | `c6fda57257370796aa08988cccbe9487b79b1d45b039d374274bb5cb6ee3387c` |
+| p4 | 1,315,552 | `08e578064166e9c98d66e0d1fd7f44253c973b7a3e196ffa067ade71c194554c` |
+
+Offline replay using those four identities passed 48 handoffs, four
+restorations, 24 guarded cuts, 24 paired cuts and returns and 48 discovery
+queries. The consoles, power events and traffic were synthetic. The
+physical fleet continued running `5c76c9d` without any firmware writes.
+At 4 h 10 min all 2,000 wired and 1,000 mesh probes had replies. No
+health flags were raised. MP10 forwarded every wired request and reply,
+so this interval provides no takeover measurement for the candidate.
+
 ### Correlating recovery evidence on December 23
 
 The [Matter controller replay](docs/matter-controller.md#record-both-gateway-grants-during-commissioning)

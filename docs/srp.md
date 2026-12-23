@@ -319,6 +319,8 @@ and a successful `lab publish` on the leader. Reverse echo is unnecessary.
    manual publication stops a lab-owned server. Cable loss by itself
    does not withdraw this Thread-local service.
 
+### External SRP control and ownership
+
 Use only one controller. The upstream `ot srp server` CLI is available
 in this experimental image and can change the server independently.
 Direct CLI commands can bypass the lab leader and publication checks.
