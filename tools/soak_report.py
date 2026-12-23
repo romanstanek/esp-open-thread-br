@@ -1,0 +1,199 @@
+"""Cross-check a completed four-board mixed-traffic run offline."""
+import argparse
+from datetime import datetime, timedelta
+import json
+from pathlib import Path
+import re
+import sys
+
+from fleet_endurance import PROFILES, fleet
+from soak_probes import verify_probes
+
+MODES = {"smoke": (60, 30), "soak": (172800, 300), "endurance": (604800, 300)}
+GATEWAYS = ("mp10", "p4")
+
+
+def require(test, reason):
+    if not test:
+        raise ValueError(reason)
+
+
+def unique_fields(items):
+    result = dict(items)
+    require(len(items) == len(result), "duplicate timeline field")
+    return result
+
+
+def timeline(lines, mode, *, progress=False):
+    span, interval = MODES[mode]
+    events = iter(lines)
+    previous = None
+
+    def take(**expected):
+        nonlocal previous
+        try:
+            record = json.loads(next(events), object_pairs_hook=unique_fields)
+            stamp = datetime.fromisoformat(record.pop("utc").replace("Z", "+00:00"))
+        except (StopIteration, AttributeError, KeyError, TypeError, ValueError):
+            raise ValueError("missing or malformed timeline event") from None
+        require(stamp.utcoffset() == timedelta(0) and (previous is None or stamp > previous),
+                "timeline must advance in UTC")
+        # JSON booleans compare equal to integers in Python.
+        require(json.dumps(record, sort_keys=True) == json.dumps(expected, sort_keys=True),
+                "unexpected timeline event or unsuccessful probe")
+        previous = stamp
+        return stamp
+
+    start = take(mode=mode, span=span, interval=interval)
+    samples, rounds = [], []
+    last = span // 30
+    if progress:
+        # Use only complete sample-to-sample intervals. Never pad a
+        # partial capture with a synthetic completion or zero-loss footer.
+        records = list(events)
+        if records and not records[-1].endswith("\n"):
+            records.pop()
+        count = sum('"sample"' in line for line in records)
+        require(2 <= count <= span // interval + 1, "need at least two recorded samples within this run")
+        last = (count - 1) * (interval // 30)
+        events = iter(records)
+    for i in range(last + 1):
+        offset = i * 30
+        if offset % interval == 0:
+            stamp = take(sample=len(samples))
+            samples.append((stamp - start).total_seconds())
+            require(offset <= samples[-1] < offset + 30, "health sample outside its scheduled window")
+        if i < last:
+            results = {"m": True, "p": True, "s8" if i % 2 else "s1232": True,
+                       "w1232" if i % 2 else "w8": True}
+            stamp = take(probes=i, results=results)
+            rounds.append(stamp)
+            require(offset <= (stamp - start).total_seconds() < offset + 30,
+                    "probe outside its scheduled window")
+    if progress:
+        return start, previous, samples, rounds
+    end = take(completed=True, probe_anomalies=0)
+    require(next(events, None) is None, "extra timeline events")
+    require(samples[-1] - samples[0] >= span, "short health observation window")
+    return start, end, samples, rounds
+
+
+def board_trace(lines, board, samples):
+    """Each health sample must have matching status polls on both sides."""
+    gateway = board in GATEWAYS
+    blocks = []
+    clocks = []
+    for line in lines:
+        if line.startswith("app_elf_sha256="):
+            blocks.append({})
+            continue
+        if not blocks:
+            continue
+        for key, pattern in FIELDS.items():
+            if match := pattern.fullmatch(line.strip()):
+                require(key not in blocks[-1], "duplicate status field")
+                blocks[-1][key] = match.groups()
+        if line.startswith("health uptime_s="):
+            require(len(blocks) == 2 * len(clocks) + 1, "misplaced health record")
+            uptime = re.match(r"health uptime_s=(\d{1,20})(?: |$)", line)
+            require(uptime, "invalid health clock")
+            clocks.append(int(uptime[1]))
+    require(len(blocks) == 2 * len(samples) and len(clocks) == len(samples),
+            "sample count disagrees with timeline")
+    counters = []
+    identity = None
+    for i, block in enumerate(blocks):
+        require(set(block) == (set(FIELDS) if gateway else set(FIELDS) - {"routes"}),
+                "missing or unexpected board status")
+        enabled, *values = map(int, block["counts"])
+        require(max(values) <= 0xffffffff, "out-of-range forwarding counter")
+        require(enabled == int(gateway) and block["failures"] == ("0",), "unexpected routing state")
+        current = (block["node"], block["role"], block.get("routes"))
+        if identity is None:
+            identity = current
+        require(current == identity, "topology changed during steady workload")
+        if i % 2:
+            require(values == counters[-1], "traffic during health snapshot")
+        else:
+            if counters:
+                require(all(a <= b for a, b in zip(counters[-1], values)), "counter reset")
+                require(gateway or values == counters[-1], "unexpected peer forwarding")
+            counters.append(values)
+    for t, elapsed in zip(clocks, samples):
+        require(abs((t - clocks[0]) - (elapsed - samples[0])) <= 10,
+                "board clock disagrees with sample timeline")
+    return identity, counters
+
+
+FIELDS = {
+    "role": re.compile(r"host=.+ role=(router|leader) channel=20 .*"),
+    "node": re.compile(r"thread_router rloc16=([a-fA-F0-9]{4}) partition=(\d+)"),
+    "routes": re.compile(r"routes ready ethernet=(\S+) thread=(\S+)"),
+    "counts": re.compile(r"lab enabled=([01]) requests=(\d+) replies=(\d+) denied=(\d+)"),
+    "failures": re.compile(r"Route update failures=(\d+)"),
+}
+
+
+def forwarding(traces, interval):
+    identities = [v[0] for v in traces.values()]
+    require(len({int(node[0], 16) for node, _, _ in identities}) == 4 and
+            len({int(node[1]) for node, _, _ in identities}) == 1 and
+            sum(role == ("leader",) for _, role, _ in identities) == 1,
+            "expected one partition, one leader and four distinct routers")
+    require(traces["mp10"][0][2] == traces["p4"][0][2], "gateway prefixes disagree")
+    changes = {}
+    for board in GATEWAYS:
+        rows = traces[board][1]
+        changes[board] = [[b - a for a, b in zip(first, last)] for first, last in zip(rows, rows[1:])]
+    expected = 4 * (interval // 30)
+    for index, pair in enumerate(zip(*changes.values()), 1):
+        require(list(map(sum, zip(*pair))) == [expected, expected, 0],
+                f"forwarding counters disagree with workload at interval {index}")
+    return {board: dict(zip(("requests", "replies", "denied"), map(sum, zip(*rows))))
+            for board, rows in changes.items()}
+
+
+def report(directory, root, mode, *, progress=False):
+    span, interval = MODES[mode]
+    with (directory / "timeline.jsonl").open() as stream:
+        start, end, samples, rounds = timeline(stream, mode, progress=progress)
+    logs = {board: directory / (board + ".log") for board in PROFILES}
+    minimum = max(1, int(samples[-1] - samples[0]) - 10) if progress else span
+    health = fleet(logs, root, minimum, interval + 30)
+    traces = {}
+    for board, path in logs.items():
+        with path.open() as stream:
+            traces[board] = board_trace(stream, board, samples)
+        (_, (role,), _), _ = traces[board]
+        require(health["boards"][board]["roles"] == {role: len(samples)},
+                "health roles disagree with status polls")
+    return dict(mode=mode, start=start.isoformat(), end=end.isoformat(), samples=len(samples),
+                forwarding=forwarding(traces, interval), observed_span_s=samples[-1] - samples[0],
+                probes=verify_probes(directory, len(rounds), round_times=rounds, prefix_only=progress,
+                                     routes=traces["mp10"][0][2]),
+                diagnostic_only=progress or health["diagnostic_only"],
+                health_issues=health["boards_with_issues"], passed=not progress and health["health_checks_passed"])
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("mode", choices=MODES)
+    parser.add_argument("directory", type=Path)
+    parser.add_argument("--build-root", type=Path, default=Path(__file__).resolve().parents[1])
+    parser.add_argument("--progress", action="store_true",
+                        help="diagnostic only, through the most recent completed health sample")
+    args = parser.parse_args()
+    try:
+        result = report(args.directory, args.build_root, args.mode, progress=args.progress)
+    except OSError:
+        parser.error("unreadable run evidence")
+    except (UnicodeError, OverflowError):
+        parser.error("invalid text encoding or timestamp")
+    except ValueError as error:
+        parser.error(str(error))
+    print(json.dumps(result, indent=2))
+    return int(not result["passed"])
+
+
+if __name__ == "__main__":
+    sys.exit(main())

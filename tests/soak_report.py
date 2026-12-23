@@ -1,0 +1,139 @@
+"""Exercise the actual collector's clock, topology and split forwarding model."""
+from datetime import datetime, timedelta, timezone
+import hashlib
+import json
+from pathlib import Path
+import sys
+import tempfile
+
+from soak_fixtures import TASKS, mesh, record, wired
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+from soak_report import MODES, board_trace, forwarding, report, timeline
+
+
+def reject(fn, *args):
+    try:
+        fn(*args)
+    except ValueError:
+        return
+    raise AssertionError("inconsistent evidence accepted")
+
+
+def events(mode):
+    base = datetime(2026, 12, 22, 23, 59, 45, tzinfo=timezone.utc)
+
+    def line(t, **fields):
+        return json.dumps(dict(utc=(base + timedelta(seconds=t)).isoformat(), **fields))
+
+    span, interval = MODES[mode]
+    yield line(0, mode=mode, span=span, interval=interval)
+    for t in range(0, span, 30):
+        if not t % interval:
+            yield line(t + 4, sample=t // interval)
+        sizes = {"s8": True, "w1232": True} if t % 60 else {"s1232": True, "w8": True}
+        yield line(t + 10, probes=t // 30, results=dict(m=True, p=True, **sizes))
+    yield line(span + 7, sample=span // interval)
+    yield line(span + 8, completed=True, probe_anomalies=0)
+
+
+for mode, (span, interval) in MODES.items():
+    result = timeline(events(mode), mode)
+    assert len(result[2]) == span // interval + 1
+
+raw = list(events("smoke"))
+ongoing = [line + "\n" for line in raw[:5]] + ['{"utc":']
+_, _, observed, probes = timeline(ongoing, "smoke", progress=True)
+assert observed == [4, 34] and len(probes) == 1
+reject(timeline, ongoing, "smoke")
+reject(timeline, raw, "soak")
+reject(timeline, raw[:-1], "smoke")
+reject(timeline, raw + raw[-1:], "smoke")
+reject(timeline, raw[:2] + raw[3:], "smoke")
+for i, key, value in [(0, "interval", 15), (0, "utc", "2026-12-22T23:59:45"),
+                      (1, "sample", False), (2, "probes", 1), (2, "utc", "2026-12-23T00:00:16Z"),
+                      (3, "sample", 2), (4, "results", json.loads(raw[2])["results"]),
+                      (4, "results", {"m": False, "p": True, "s8": True, "w1232": True}),
+                      (5, "utc", "2026-12-23T00:00:46Z"), (6, "probe_anomalies", 1)]:
+    changed = raw.copy()
+    changed[i] = json.dumps(dict(json.loads(raw[i]), **{key: value}))
+    reject(timeline, changed, "smoke")
+reject(timeline, [raw[0].replace("{", '{"span": 60,', 1)] + raw[1:], "smoke")
+
+
+def status(board, i, n):
+    gateway = board in ("mp10", "p4")
+    role = "leader" if board == "waveshare" else "router"
+    routes = "routes ready ethernet=fd11::/64 thread=fd22::/64\n" if gateway else ""
+    requests = n * 4 if board == "p4" else 0
+    replies = n * 4 if board == "mp10" else 0
+    return f"""app_elf_sha256={'0' * 64}
+host=esp32s3 role={role} channel=20 rcp=fixture
+thread_router rloc16={i:04x} partition=123
+{routes}Route update failures=0
+lab enabled={int(gateway)} requests={requests} replies={replies} denied=0
+"""
+
+
+samples = [4, 34, 67]
+traces = {}
+for i, board in enumerate(("s3", "waveshare", "mp10", "p4"), 1):
+    text = "".join(status(board, i, n) + f"health uptime_s={t+100}\n" + status(board, i, n)
+                   for n, t in enumerate(samples))
+    traces[board] = board_trace(text.splitlines(), board, samples)
+    reject(board_trace, text.splitlines(), board, samples[:-1])
+    for old, new in (("partition=123", "partition=333"), ("role=router", "role=leader"),
+                     ("failures=0", "failures=1"), ("uptime_s=134", "uptime_s=146"),
+                     ("denied=0", "denied=1"), ("channel=20", "channel=25")):
+        if old in text:
+            reject(board_trace, text.replace(old, new, 1).splitlines(), board, samples)
+assert forwarding(traces, 30)["p4"] == dict(requests=8, replies=0, denied=0)
+reject(forwarding, dict(traces, s3=traces["waveshare"]), 30)
+reject(forwarding, traces, 300)
+for key in range(3):
+    traces["p4"][1][1][key] += 1
+    reject(forwarding, traces, 30)
+    traces["p4"][1][1][key] -= 1
+print("PASS  mixed-traffic UTC windows, status brackets and split gateway counter reconciliation")
+
+
+# Exercise the combined positive path across two local midnights, including
+# the hashes, sample tags, independent raw responses and forwarding deltas.
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    lines = list(events("soak"))
+    (root / "timeline.jsonl").write_text("\n".join(lines) + "\n")
+    for i, board in enumerate(TASKS, 1):
+        build = root / ("build-p4-router" if board == "p4" else "build-" + board)
+        build.mkdir()
+        (build / "open_br_ping.elf").write_bytes(board.encode())
+        digest = hashlib.sha256(board.encode()).hexdigest()
+        with (root / (board + ".log")).open("w") as log:
+            for n in range(577):
+                bracket = status(board, i, n * 10).replace("0" * 64, digest)
+                health = record(board, n, 300)
+                if board == "waveshare":
+                    health = health.replace("role=router", "role=leader")
+                log.write(bracket + health + bracket)
+    with (root / "wired.txt").open("w") as lan, (root / "mesh.txt").open("w") as radio:
+        for row in map(json.loads, lines):
+            if "probes" not in row:
+                continue
+            n = row["probes"]
+            when = datetime.fromisoformat(row["utc"]) - timedelta(hours=8, seconds=5)
+            for j, size in enumerate((8, 1232) if n % 2 else (1232, 8)):
+                text = wired(0, f"fd22::{j+1}", size)
+                for seq in range(2):
+                    stamp = when + timedelta(seconds=j*2 + seq, microseconds=n)
+                    text = text.replace(f"12:00:0{seq}.000000", stamp.strftime("%H:%M:%S.%f"))
+                lan.write(text)
+                radio.write(mesh(f"fd33::{j+1}", n))
+    result = report(root, root, "soak")
+    assert result["passed"] and result["probes"]["wired_replies"] == 23040
+    assert result["forwarding"]["mp10"]["replies"] == 23040
+    assert not report(root, root, "soak", progress=True)["passed"]
+    reject(report, root, root, "endurance")
+    with (root / "mesh.txt").open("a") as radio:
+        radio.write("unexpected extra traffic")
+    reject(report, root, root, "soak")
+print("PASS  full synthetic 48-hour soak replay checks raw traffic and rejects extra records")

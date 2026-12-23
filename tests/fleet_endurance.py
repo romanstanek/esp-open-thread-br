@@ -6,21 +6,9 @@ import subprocess
 import sys
 import tempfile
 
+from soak_fixtures import TASKS, record
+
 TOOL = Path(__file__).resolve().parents[1] / "tools/fleet_endurance.py"
-TASKS = {"s3": "w5500_tsk=900", "waveshare": "w5500_tsk=900", "mp10": "ch390_tsk=900",
-         "p4": "emac_rx=900 usb_events=900 USB-CDC=900"}
-
-
-def record(board, i):
-    t = i * 900
-    uptime = f"{t//86400}d{t//3600%24:02}h{t//60%60:02}m00s"
-    return f"""health uptime_s={t} uptime={uptime} reset=poweron reset_code=1
-heap_internal free=90000 min_free=80000 largest=45000 alloc=90000 free_blocks=10 alloc_blocks=20
-stack_min_bytes caller=console:900 ot_main=900 infra=900 tcpip=900 sys_evt=900 {TASKS[board]} esp_timer=900
-ot_buffers total=65 free=60 used=5 max_used=8 ip6_mb=1/1 6lo_tx_mb=1/1 6lo_rx_mb=0/0 mpl_mb=0/0 mle_mb=0/0 coap_mb=0/0 coap_sec_mb=0/0 app_coap_mb=0/0
-ot_children role=router active=0 restoring=0 total=0 max=10 free=10 sleepy=0 queued_msgs=0
-ot_counters ip_tx_ok={i} ip_tx_err=0 ip_rx_ok={i} ip_rx_err=0 mle_attach=1 mle_part_chg=0 mle_parent_chg=0 mle_detached=0 mle_child=0 mle_router=1 mle_leader=0 sample_s={t}
-"""
 
 
 def run(code, *flags):

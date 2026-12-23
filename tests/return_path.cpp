@@ -493,12 +493,122 @@ static void RunRelay(Loss loss, uint32_t interval, Restore restore = Restore::No
     otLinkSetPcapCallback(&peer.GetInstance(), nullptr, nullptr);
     SuccessOrQuit(live.Get<Ip6::Icmp>().UnregisterHandler(handler));
 }
+// Contrast an explicit rollback on timeout with an unsafe shutdown using
+// the same stale peer view. Neither path runs the firmware stop sequence.
+enum class Timeout { Rollback, Shutdown };
+
+static void DelayedDemotion(Timeout timeout)
+{
+    Core sim;
+    Node &leader = sim.CreateNode();
+    Node &alternate = sim.CreateNode();
+    Node &peer = sim.CreateNode();
+    sim.AdvanceTime(0);
+    leader.Form();
+    sim.AdvanceTime(13000);
+    alternate.Join(leader);
+    peer.Join(leader);
+    sim.AdvanceTime(200000);
+    Publish(leader);
+    Publish(alternate);
+    sim.AdvanceTime(10000);
+    Ip6::Address src, dst;
+    Address(peer, "fd01::1234", dst);
+    Address(alternate, "fd02::5678", src);
+    Ip6::Prefix prefix;
+    SuccessOrQuit(prefix.FromString("fc00::/7"));
+    uint16_t old = leader.Get<Mle::Mle>().GetRloc16();
+    uint16_t other = alternate.Get<Mle::Mle>().GetRloc16();
+    auto next = [&]() {
+        uint16_t rloc;
+        SuccessOrQuit(peer.Get<NetworkData::Leader>().RouteLookup(dst, src, rloc));
+        return rloc;
+    };
+    auto version = [](Node &node) { return node.Get<NetworkData::Leader>().GetVersion(NetworkData::kFullSet); };
+    bool rollback = timeout == Timeout::Rollback;
+    uint8_t base = version(peer);
+    VerifyOrQuit(next() == old && base == version(leader) && base == version(alternate));
+    VerifyOrQuit(PeerRoute(peer, old, prefix) == Route::Medium && PeerRoute(peer, other, prefix) == Route::Medium);
+
+    // Isolate only the peer. The two gateways can still exchange Network Data.
+    peer.SetPosition(10, 0);
+    peer.SetRadioRange(5);
+    leader.SetRadioRange(5);
+    alternate.SetRadioRange(5);
+    PublishRoute(leader, NetworkData::kRoutePreferenceLow);
+    sim.AdvanceTime(5000);
+    uint8_t demoted = version(leader);
+    VerifyOrQuit(leader.Get<Mle::Mle>().IsLeader() && alternate.Get<Mle::Mle>().IsRouter());
+    VerifyOrQuit(peer.Get<Mle::Mle>().IsRouter() && next() == old);
+    VerifyOrQuit(demoted != base && version(alternate) == demoted && version(peer) == base);
+    VerifyOrQuit(PeerRoute(leader, old, prefix) == Route::Low && PeerRoute(alternate, old, prefix) == Route::Low);
+    VerifyOrQuit(PeerRoute(peer, old, prefix) == Route::Medium);
+    printf("delayed timeout_ms=5000 action=%s leader_version=%u alternate_version=%u peer_version=%u "
+           "peer_selected=%04x\n", rollback ? "rollback" : "shutdown", demoted, version(alternate), base, old);
+
+    if (rollback)
+    {
+        PublishRoute(leader, NetworkData::kRoutePreferenceMedium);
+        sim.AdvanceTime(100);
+        VerifyOrQuit(version(leader) != demoted && version(leader) == version(alternate));
+        VerifyOrQuit(version(peer) == base && version(leader) != base);
+        VerifyOrQuit(PeerRoute(leader, old, prefix) == Route::Medium);
+        VerifyOrQuit(PeerRoute(alternate, old, prefix) == Route::Medium);
+        // Observe delivery through either gateway while both stay online.
+        Address(leader, "fd02::5678", src);
+        leader.SetRadioRange(100);
+    }
+    else
+    {
+        leader.SetPowered(false);
+    }
+    peer.SetRadioRange(100);
+    alternate.SetRadioRange(100);
+    auto expiries = [&]() { return otLinkGetCounters(&peer.GetInstance())->mTxDirectMaxRetryExpiry; };
+    uint32_t prior = expiries();
+    uint16_t reply = 0, original = 0;
+    Ip6::Icmp::Handler liveHandler(Reply, &reply);
+    Ip6::Icmp::Handler oldHandler(Reply, &original);
+    SuccessOrQuit(alternate.Get<Ip6::Icmp>().RegisterHandler(liveHandler));
+    if (rollback)
+        SuccessOrQuit(leader.Get<Ip6::Icmp>().RegisterHandler(oldHandler));
+    for (uint16_t i = 1; i <= 12; ++i)
+    {
+        reply = original = 0;
+        uint16_t before = next();
+        alternate.SendEchoRequest(dst, i, 0, 64, &src);
+        sim.AdvanceTime(1000);
+        printf("delayed probe=%u before=%04x after=%04x peer_version=%u original=%u alternate=%u expiries=%u\n",
+               i, before, next(), version(peer), original, reply, expiries() - prior);
+        VerifyOrQuit(PeerRoute(peer, other, prefix) == Route::Medium);
+        if (rollback)
+        {
+            VerifyOrQuit(expiries() == prior && version(peer) == version(leader));
+            VerifyOrQuit(PeerRoute(peer, old, prefix) == Route::Medium);
+            VerifyOrQuit(before == (i == 1 ? old : other) && next() == other);
+            VerifyOrQuit(original == (i == 1 ? i : 0) && reply == (i == 1 ? 0 : i));
+        }
+        else
+        {
+            // Probe four switches the route before the peer learns low preference.
+            VerifyOrQuit(before == (i <= 4 ? old : other) && next() == (i < 4 ? old : other));
+            VerifyOrQuit(expiries() - prior == (i <= 4 ? i : 4u) && reply == (i <= 4 ? 0 : i));
+            VerifyOrQuit(version(peer) == (i <= 4 ? base : demoted));
+            VerifyOrQuit(PeerRoute(peer, old, prefix) == (i <= 4 ? Route::Medium : Route::Low));
+        }
+    }
+    SuccessOrQuit(alternate.Get<Ip6::Icmp>().UnregisterHandler(liveHandler));
+    if (rollback)
+        SuccessOrQuit(leader.Get<Ip6::Icmp>().UnregisterHandler(oldHandler));
+}
 } // namespace Nexus
 } // namespace ot
 
 int main()
 {
     using namespace ot::Nexus;
+    DelayedDemotion(Timeout::Rollback);
+    DelayedDemotion(Timeout::Shutdown);
     RunRelay(Loss::Preferred, 1000, Restore::DataFirst);
     RunRelay(Loss::Preferred, 1000, Restore::AckFirst);
     RunRelay(Loss::Preferred, 1000, Restore::Both);
@@ -515,6 +625,7 @@ int main()
     Run(Loss::Preferred, 250);
     Run(Loss::Preferred, 1000, 10000);
     Run(Loss::Preferred, 250, 10000);
+    printf("PASS  stale peer at demotion timeout loses four replies on shutdown and none on rollback\n");
     printf("PASS  asymmetric relay restoration separates data delivery from ACK loss and route recovery\n");
     printf("PASS  relay absorbs four retry expiries while the peer switches border routers over the same MAC hop\n");
     printf("PASS  router promotion briefly removes the child route before the next successful echo\n");

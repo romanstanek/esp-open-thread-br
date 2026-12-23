@@ -325,6 +325,55 @@ run (short span requested, gap allowance above 900 seconds or
 still requires a separate review of the workload, probe delivery,
 recovery and wall-clock overlap.
 
+## Mixed-traffic replay
+
+Use this check for the fixed OpenBR-Lab bench on channel 20. It reads
+private files only. Keep the four health logs above, `timeline.jsonl`,
+`wired.txt` and `mesh.txt` in one directory per run. Every board sample
+must contain a complete `lab status`, `lab health`, `lab status` sequence.
+Keep the same partition, locators, roles and automatic route prefixes.
+MP10 and P4 are the only gateways.
+
+Every 30 seconds the Mac sends two echoes each to the reference S3 and
+Waveshare S3. Begin with 1,232 and 8 payload bytes respectively and
+swap sizes every round. Save unmodified numeric `ping6 --apple-time`
+output on en0. Then MP10 and P4 each send a single 32-byte Thread echo
+to the other's mesh-local address, in that order. Preserve the command,
+reply, summary, completion and prompt. Collect health every 300 seconds
+before the corresponding round, plus a final sample after the full span.
+
+The timeline contains one JSON object per line, each with a UTC
+`utc` timestamp. Record the mode, span and interval in seconds first.
+Number both `sample` and `probes` events from zero. Record the latter
+when all four commands finish and include their boolean `results`.
+For example, the first round has keys `s1232`, `w8`, `m` and `p`.
+End with `completed` true and a `probe_anomalies` count. The synthetic
+[fixture](../tests/soak_report.py) shows the exact format.
+
+```sh
+python3 tools/soak_report.py soak private/soak --progress
+python3 tools/soak_report.py soak private/soak
+python3 tools/soak_report.py endurance private/endurance
+```
+
+The progress option reviews only closed health intervals. Wait until
+two samples have completed. Reading during a serial write may require
+retrying after the next sample marker. Both progress and 60-second
+`smoke` runs are diagnostic and exit 1 even when clean. A finished
+`soak` requires 5,760 rounds and `endurance` requires 20,160. Exit 0
+requires clean fleet health and complete matching traffic evidence.
+An invalid or incomplete capture exits 2. Preserve failed attempts.
+
+The checker compares Mac reply times in America/Los_Angeles with UTC
+round completion, checks both payload streams and matches the wired
+endpoints to the announced prefixes. It sums forwarding deltas across
+the two gateways because requests and replies can use different paths.
+Each five-minute interval must show 40 requests, 40 replies and no
+new denials. Extra traffic can invalidate this comparison. Console
+echoes lack independent wall timestamps. Their command order, sequence
+numbers and summaries establish coverage but cannot identify the precise
+time of a radio exchange. Review fault and recovery evidence separately.
+
 ## Known limitations
 
 - **Stack high-water marks are canary-based**: `uxTaskGetStackHighWaterMark()`

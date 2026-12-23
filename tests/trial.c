@@ -15,7 +15,8 @@ static const esp_app_desc_t desc = {.version = "fixture", .app_elf_sha256 = {[0 
 static const esp_app_desc_t *running_desc = &desc;
 static esp_ota_img_states_t image = ESP_OTA_IMG_PENDING_VERIFY;
 static bool available = true, unreadable, fail_create, null_create, fail_start, fail_confirm, lost;
-static bool jump_on_start, fire_on_stop;
+static bool jump_on_start, fire_on_stop, expire_before_start_returns;
+static bool flash_stalled;
 static jmp_buf reboot_env;
 static bool rollback_ok, lose_during_reject;
 static int confirms, rejects, restarts, creates, starts, stops, state_reads;
@@ -34,13 +35,18 @@ const esp_partition_t *esp_ota_get_running_partition(void) { return running_part
 const char *esp_err_to_name(esp_err_t err) { return "fixture"; }
 esp_err_t esp_ota_get_state_partition(const esp_partition_t *part, esp_ota_img_states_t *out)
 {
+    assert(!flash_stalled);
     state_reads++;
     assert(part != NULL && part == running_part);
     if (unreadable) return ESP_FAIL;
     *out = image;
     return ESP_OK;
 }
-bool esp_ota_check_rollback_is_possible(void) { return available; }
+bool esp_ota_check_rollback_is_possible(void)
+{
+    assert(!flash_stalled);
+    return available;
+}
 void esp_restart(void) { restarts++; }
 esp_err_t esp_ota_mark_app_valid_cancel_rollback(void)
 {
@@ -87,6 +93,17 @@ esp_err_t esp_timer_start_once(esp_timer_handle_t t, uint64_t us)
     assert(us == 120000000);
     if (jump_on_start) now += 125000000;
     t->active = !fail_start;
+    if (expire_before_start_returns) {
+        // The startup task was preempted after arming the one-shot. The
+        // timer task must still restart without inspecting flash.
+        assert(t->active && atomic_load(&state) == PENDING);
+        now += us;
+        t->active = false;
+        flash_stalled = true;
+        t->fire(NULL);
+        assert(atomic_load(&state) == EXPIRED && restarts == 1);
+        flash_stalled = false;
+    }
     return fail_start ? ESP_FAIL : ESP_OK;
 }
 esp_err_t esp_timer_stop(esp_timer_handle_t t)
@@ -245,6 +262,21 @@ static void sub_alone_confirm_fail(void)
     trial_finish(true);
     trial_finish(false);
     assert(confirms == 1 && !rejects && !restarts);
+}
+
+static void sub_expire_during_start(void)
+{
+    expire_before_start_returns = true;
+    trial_begin();
+    assert(creates == 1 && starts == 1 && !clock_task.active);
+    assert(atomic_load(&state) == EXPIRED && restarts == 1);
+    trial_begin();
+    trial_finish(true);
+    trial_finish(false);
+    clock_task.fire(NULL);
+    assert(!confirms && !rejects && !stops && restarts == 1);
+    assert(image == ESP_OTA_IMG_PENDING_VERIFY);
+    assert_status("ota_1", "pending_verify", "expired", 1, -1, false);
 }
 
 static void sub_stop_crosses_deadline(void)
@@ -428,6 +460,7 @@ int main(int argc, char **argv)
     }
     if (CASE("ok")) run_subboot(sub_ok_near_int64_max);
     if (CASE("alone-ok")) run_subboot(sub_alone_confirm_fail);
+    if (CASE("expired")) run_subboot(sub_expire_during_start);
     if (CASE("late")) {
         run_subboot(sub_stop_crosses_deadline);
         run_subboot(sub_late_exact_boundary);

@@ -628,9 +628,17 @@ passing assertions for the existing cases.
    lost probe five and switched to the alternate for probes six and
    seven. Restoring both directions at probe three delivered 8/10.
    Record relay counters alongside peer counters on indirect paths.
-3. Exercise delayed or missing Network Data updates and failures before
-   demotion has propagated. Check that a maintenance timeout cannot
-   authorize shutdown on stale evidence or leave a persistent preference.
+3. The delayed demotion Nexus regression isolates a peer for five
+   seconds while the leader publishes low preference. Both gateways
+   see the update. The peer still selects the original route at medium
+   preference. Powering down that leader at timeout loses four replies
+   and causes four retry expiries. Probe five succeeds. Restoring medium
+   preference and retaining both gateways delivers 12/12 with zero
+   expiries. The first reply arrives at the original gateway and the
+   rest arrive at the alternate. The simulation uses a shared echo
+   destination and does not execute the firmware stop sequence. Test
+   that a real maintenance timeout cancels withdrawal, clears both
+   overrides and requires fresh peer evidence before another attempt.
 4. The offline `python3 tools/maintenance.py TRIAL.json` checker now
    tests steering evidence for all twelve directed pairs across S3,
    Waveshare, MP10 and P4. See `--help` and `tests/maintenance.py` for

@@ -495,10 +495,24 @@ Use the [four-board report](docs/health.md#four-board-replay) to check
 all captures against the installed images. Physical soak and endurance
 evidence remains open.
 
+The December 22 mixed-traffic preflight spanned 63 seconds on the
+four installed hosts. P4 counted all eight wired requests, MP10
+counted all eight replies, and the two gateways exchanged four more
+echo replies over Thread. All four showed bidirectional IP progress
+in both intervals. The [workload replay](docs/health.md#mixed-traffic-replay)
+checks the timeline, raw echoes and counters alongside health. A
+synthetic 48-hour fixture exercises the combined report. The physical
+48-hour run started at 17:19 PST on December 22. The first five-minute
+interval returned 40 wired and 20 mesh echoes. All 40 requests traversed
+P4 and all 40 replies traversed MP10. No new denials or health issues
+appeared. This partial interval report cannot qualify the full run.
+
 The [opt-in OTA trial](docs/ota-rollback.md) now checks local startup
-before confirmation. Host tests inject a deadline callback during timer
-stop, timer setup failures and loss of the fallback during an OTA metadata
-write. Simulated restore and routing startup also exercise loss of the
+before confirmation. A simulated deadline firing before timer startup
+returns while flash checks are unavailable causes exactly one restart.
+Subsequent confirmation and rejection attempts leave the image pending.
+Host tests also inject a deadline callback during timer stop, timer
+setup failures and loss of the fallback during an OTA metadata write. Simulated restore and routing startup also exercise loss of the
 OpenThread lock or instance before and after Ethernet startup. The offline
 analyzer splits watchdog resets into separate runs even if uptime increases.
 The checkpoint distinguishes intentional idle boots from failures to
