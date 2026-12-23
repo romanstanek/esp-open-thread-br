@@ -1,12 +1,20 @@
 """Offline UDP socket preflight for an isolated two-device Matter trial.
 
 python3 tools/matter_ports.py CAPTURE CONTROLLER ALWAYS_ON SLEEPY [--require-return]
+    [--macs CONTROLLER_MAC GATEWAY_A_MAC GATEWAY_B_MAC] [--expect-path a b]
 
 Supply a full classic Ethernet pcap from an independent tap (after checksum
 offload), then the wired controller IPv6 address and two Thread OMR addresses.
 Both peers must share one /64 distinct from the controller's /64. All observed
 traffic to or from the peers' UDP port 5540 must share one controller port.
 Each peer needs outbound traffic and, with --require-return, inbound traffic.
+For a tap on the controller's Ethernet segment, supply three independently
+identified unicast MACs in colon notation. This adds per-gateway counts for
+each peer on one VLAN stack. Outbound uses the destination MAC and inbound
+uses the source MAC. Without --expect-path either gateway may carry traffic.
+Use --expect-path a b to require all requests via A and returns via B for
+both peers, or b b for a separate survivor phase. Either implies --require-return.
+MAC attribution identifies wired hops only and cannot prove forwarding.
 IPv6 extension headers between these endpoints are refused, including fragments
 whose ports cannot be inspected. Counts are datagrams, including retransmissions.
 This does not decode Matter, prove commissioning or predict future socket reuse.
@@ -14,9 +22,10 @@ This does not decode Matter, prove commissioning or predict future socket reuse.
 import argparse
 from ipaddress import IPv6Address
 import json
+import re
 import struct
 
-from mdns_pcap import _frames
+from mdns_pcap import _frames, ipv6_vlan
 
 
 def _udp(frame, controller, peers):
@@ -58,7 +67,16 @@ def _udp(frame, controller, peers):
     return peer, direction, client, udp[8:]
 
 
-def verify(stream, controller, always_on, sleepy, *, require_return=False):
+def _mac(value):
+    if not isinstance(value, str) or not re.fullmatch(r"(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}", value):
+        raise ValueError("invalid Ethernet address")
+    data = bytes.fromhex(value.replace(":", ""))
+    if not any(data) or data[0] & 1:
+        raise ValueError("expected unicast Ethernet address")
+    return data
+
+
+def verify(stream, controller, always_on, sleepy, *, require_return=False, macs=None, expect_path=None):
     """Return anonymous counts for three IPv6Address inputs, or raise ValueError."""
     for addr in (controller, always_on, sleepy):
         data = addr.packed
@@ -70,6 +88,19 @@ def verify(stream, controller, always_on, sleepy, *, require_return=False):
         raise ValueError("expected distinct peers on a separate Thread prefix")
     peers = {always_on.packed: "always_on", sleepy.packed: "sleepy"}
     counts = {name: dict(outbound=0, inbound=0) for name in peers.values()}
+    if expect_path is not None:
+        if macs is None or len(expect_path) != 2 or any(g not in ("a", "b") for g in expect_path):
+            raise ValueError("expected outbound and inbound gateway choices with MAC addresses")
+        require_return = True
+    if macs is not None:
+        if len(macs) != 3:
+            raise ValueError("expected controller and two gateway MAC addresses")
+        host, first, second = map(_mac, macs)
+        if len({host, first, second}) != 3:
+            raise ValueError("expected distinct Ethernet addresses")
+        gateways = {first: "a", second: "b"}
+        paths = {g: {name: dict(outbound=0, inbound=0) for name in peers.values()} for g in gateways.values()}
+        vlan = None
     port = None
     for _, frame in _frames(stream):
         observed = _udp(frame, controller.packed, peers)
@@ -78,12 +109,29 @@ def verify(stream, controller, always_on, sleepy, *, require_return=False):
         peer, direction, client, _ = observed
         if port is not None and client != port:
             raise ValueError("controller UDP port changed")
+        if macs is not None:
+            tags = ipv6_vlan(frame)
+            if vlan is not None and tags != vlan:
+                raise ValueError("mixed VLANs in trial traffic")
+            vlan = tags
+            dst, src = frame[:6], frame[6:12]
+            outbound = direction == "outbound"
+            controller_mac, gateway_mac = (src, dst) if outbound else (dst, src)
+            if controller_mac != host or gateway_mac not in gateways:
+                raise ValueError("unexpected controller or gateway Ethernet address")
+            gateway = gateways[gateway_mac]
+            if expect_path is not None and gateway != expect_path[0 if outbound else 1]:
+                raise ValueError("unexpected gateway path")
+            paths[gateway][peer][direction] += 1
         port = client
         counts[peer][direction] += 1
     for values in counts.values():
         if not values["outbound"] or (require_return and not values["inbound"]):
             raise ValueError("missing required traffic for a peer")
-    return dict(controller_port=port, peer_port=5540, **counts)
+    result = dict(controller_port=port, peer_port=5540, **counts)
+    if macs is not None:
+        result["gateways"] = paths
+    return result
 
 
 class PrivateParser(argparse.ArgumentParser):
@@ -93,12 +141,16 @@ class PrivateParser(argparse.ArgumentParser):
 
 
 def main():
-    parser = PrivateParser(description="Check a shared controller UDP port offline.")
+    parser = PrivateParser(description="Check a shared controller UDP port and wired gateways offline.",
+                           allow_abbrev=False)
     parser.add_argument("capture")
     parser.add_argument("controller")
     parser.add_argument("always_on")
     parser.add_argument("sleepy")
     parser.add_argument("--require-return", action="store_true")
+    parser.add_argument("--macs", nargs=3, metavar=("CONTROLLER_MAC", "GATEWAY_A_MAC", "GATEWAY_B_MAC"))
+    parser.add_argument("--expect-path", nargs=2, choices=("a", "b"), metavar=("OUTBOUND", "INBOUND"),
+                        help="require both peers to use these gateways in each direction (needs --macs)")
     args = parser.parse_args()
     try:
         endpoints = [IPv6Address(value) for value in (args.controller, args.always_on, args.sleepy)]
@@ -106,7 +158,8 @@ def main():
         parser.exit(2, "Invalid IPv6 endpoint\n")
     try:
         with open(args.capture, "rb") as stream:
-            result = verify(stream, *endpoints, require_return=args.require_return)
+            result = verify(stream, *endpoints, require_return=args.require_return,
+                            macs=args.macs, expect_path=args.expect_path)
     except OSError:
         parser.exit(2, "Cannot read capture\n")
     except ValueError as error:

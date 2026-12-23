@@ -259,11 +259,72 @@ peer, this grant cannot serve both concurrently. A port change requires
 replacing the complete grant on both paths. Confirm the counter advances
 once on each and repeat the commands and unsolicited report checks.
 
+To check unicast paths, place the tap on the controller's Ethernet
+segment and independently identify the controller and both router MACs.
+Use three distinct unicast addresses in colon notation. Save separate
+captures for a stable split path and the surviving router.
+
+```sh
+python3 tools/matter_ports.py split.pcap "$HOST" "$ALWAYS_ON" "$SLEEPY" \
+  --macs "$HOST_MAC" "$A_MAC" "$B_MAC" --expect-path a b
+python3 tools/matter_ports.py survivor.pcap "$HOST" "$ALWAYS_ON" "$SLEEPY" \
+  --macs "$HOST_MAC" "$A_MAC" "$B_MAC" --expect-path b b
+```
+
+The first check requires every outbound datagram to use A's destination
+MAC and every return to use B's source MAC. The second requires B both
+ways. Both checks require traffic in each direction for each peer on a
+single VLAN stack. To inspect a transition with mixed paths, omit
+`--expect-path` and add `--require-return`. Compare the per-gateway counts
+with each router's counters. These checks identify Ethernet hops only.
+
 Counts include retries. The checker does not decode Matter or establish
 commissioning success. Record controller fabric continuity, physical
 state changes, subscription events and the absence of re-pairing
 separately. Omit credentials and setup codes. Finish with
 `lab service off` on each router and check both live fields are zero.
+
+### Encrypted Matter group commands
+
+The final `tools/test-matter.sh` case commissions two virtual lights.
+The [controller](../tests/matter/group.mjs) provisions a fresh group key
+set and mapping, adds each endpoint through the Groups cluster, and grants
+the group Operate access to that endpoint's OnOff cluster. The SDK emits
+one encrypted group Toggle per step to its fabric-derived FF35 address
+on UDP 5540. Group commands have no direct response. The test checks
+each device's local state transitions and the controller's subscribed
+state. A changed device must send the first unicast datagram for its
+report through the existing unicast forwarding harness.
+
+| Step | Group grant | Members | Expected state changes |
+| --- | --- | --- | --- |
+| First enrollment | A | Left | Left only |
+| Second enrollment | A | Both | Both once |
+| Revoke A | Neither | Both | None |
+| Grant B and swap unicast paths | B | Both | Both once |
+| Remove left endpoint | B | Right | Right only |
+
+Two independent [host processes](../tests/matter_group.c) receive each
+multicast packet. Each uses lwIP IPv6 input and the firmware group policy.
+The inactive gateway must drop it. The active gateway must deliver the
+original packet with one hop removed to the Thread queue boundary and
+drop an immediate duplicate. Only after that check does the harness
+relay the payload to SDK networks that joined the group. Both unicast
+subscriptions must remain active. The fixture restricts the controller
+socket to 5550. Production group policy checks the source address and
+destination port.
+
+These multicast processes have simulated primary roles and listener
+snapshots. They are separate from the unicast processes. The grant
+transition is explicit. No Thread radio, MLR, MPL, sleepy polling or
+automatic primary election participates. For a physical trial follow the
+[backbone procedure](multicast.md#multicast-with-automatic-routing) on an isolated bench.
+Identify the actual fabric group address and verify live registration
+before granting. Repeat the table with synchronized captures on the
+wired and Thread links and local state evidence on both devices. Record
+the sleepy poll interval, duplicate counts, subscription reports and
+any explicit regrant. Revoke temporary group and unicast grants at the
+end. Keep fabric keys, setup codes and captures private.
 
 ## Manual reset and isolation
 

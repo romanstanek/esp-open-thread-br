@@ -30,6 +30,15 @@ def capture(*frames):
 
 A, B = datagram(FIRST), datagram(SECOND)
 RA, RB = datagram(FIRST, True), datagram(SECOND, True)
+MACS = ("02:00:00:00:00:01", "02:00:00:00:00:02", "02:00:00:00:00:AB")
+HOST_MAC, GW_A, GW_B = (bytes.fromhex(value.replace(":", "")) for value in MACS)
+
+
+def via(raw, gateway, inbound=False):
+    return (HOST_MAC + gateway if inbound else gateway + HOST_MAC) + raw[12:]
+
+
+SPLIT = (via(A, GW_A), via(B, GW_A), via(RA, GW_B, True), via(RB, GW_B, True))
 
 
 class MatterPorts(unittest.TestCase):
@@ -76,18 +85,62 @@ class MatterPorts(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "expected"):
                 verify(capture(A, B), HOST, FIRST, invalid)
 
+    def test_gateway_counts(self):
+        result = verify(capture(ARP, *SPLIT, via(A, GW_B), via(RB, GW_A, True)),
+                        HOST, FIRST, SECOND, macs=MACS)
+        self.assertEqual(result["gateways"], {
+            "a": {"always_on": {"outbound": 1, "inbound": 0}, "sleepy": {"outbound": 1, "inbound": 1}},
+            "b": {"always_on": {"outbound": 1, "inbound": 1}, "sleepy": {"outbound": 0, "inbound": 1}}})
+        self.assertEqual(result["always_on"], dict(outbound=2, inbound=1))
+        self.assertNotIn("gateways", self.check(*SPLIT))
+
+    def test_expected_path(self):
+        def check(frames, path=("a", "b"), macs=MACS):
+            return verify(capture(*frames), HOST, FIRST, SECOND, macs=macs, expect_path=path)
+
+        check(SPLIT)
+        check((via(A, GW_B), via(B, GW_B), *SPLIT[2:]), ("b", "b"))
+        for frames in (SPLIT[:-1], (*SPLIT, via(A, GW_B)), (*SPLIT, via(RB, GW_A, True)),
+                       (*SPLIT, via(A, bytes(6))), (*SPLIT, via(RA, GW_B)),
+                       (*SPLIT, GW_B + GW_A + A[12:]), (*SPLIT, GW_A + GW_B + RA[12:])):
+            with self.assertRaises(ValueError):
+                check(frames)
+        for path in (("b", "a"), ("a", "a"), ("a", "c"), ("a",)):
+            with self.assertRaises(ValueError):
+                check(SPLIT, path)
+        for macs in (None, MACS[:2], (*MACS[:2], MACS[1]), ("00:00:00:00:00:00", *MACS[1:]),
+                     (*MACS[:2], "33:33:00:00:00:01"), (*MACS[:2], "bad-address")):
+            with self.assertRaises(ValueError):
+                check(SPLIT, macs=macs)
+
+    def test_gateway_vlan(self):
+        def tagged(frame, outer=8, inner=9):
+            return (frame[:12] + b"\x88\xa8" + outer.to_bytes(2, "big") +
+                    b"\x81\x00" + inner.to_bytes(2, "big") + frame[12:])
+
+        frames = [tagged(f) for f in SPLIT]
+        verify(capture(*frames, tagged(SPLIT[0], 0xe008, 0x1009)), HOST, FIRST, SECOND,
+               macs=MACS, expect_path=("a", "b"))
+        for bad in (A, tagged(A, 7), tagged(A, 8, 10), tagged(A, 8, 4095)):
+            with self.assertRaisesRegex(ValueError, "VLAN"):
+                verify(capture(*frames, bad), HOST, FIRST, SECOND, macs=MACS)
+
     def test_cli_privacy(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "private-marker.pcap"
-            path.write_bytes(capture(A, B).getvalue())
+            path.write_bytes(capture(*SPLIT).getvalue())
             cmd = [sys.executable, str(TOOLS / "matter_ports.py"), str(path), str(HOST), str(FIRST), str(SECOND)]
-            for args, passed in ((cmd, True), (cmd + ["--require-return"], False),
+            for args, passed in ((cmd, True), (cmd + ["--require-return"], True),
+                                 (cmd + ["--macs", *MACS, "--expect-path", "a", "b"], True),
+                                 (cmd + ["--macs", *MACS, "--expect-path", "b", "b"], False),
+                                 (cmd + ["--macs", *MACS[:2], "private-marker"], False),
+                                 (cmd + ["--expect-path", "a", "b"], False),
                                  (cmd[:-1] + ["private-marker"], False), (cmd + ["private-marker"], False)):
                 result = subprocess.run(args, capture_output=True, text=True)
                 self.assertEqual(result.returncode == 0, passed)
                 if passed:
                     self.assertEqual(json.loads(result.stdout)["controller_port"], PORT)
-                for marker in ("private-marker", str(HOST), str(FIRST), str(SECOND)):
+                for marker in ("private-marker", str(HOST), str(FIRST), str(SECOND), *MACS):
                     self.assertNotIn(marker, result.stdout + result.stderr)
 
 

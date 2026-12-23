@@ -20,7 +20,9 @@ const matter = process.argv[2] === "matter";
 const queued = process.argv[2] === "delayed";
 const rebind = process.argv[2] === "rebind";
 const restart = rebind || process.argv[2] === "restart";
-const dual = restart || queued || process.argv[2] === "dual";
+const groupMode = process.argv[2] === "group";
+let multicast;
+const dual = groupMode || restart || queued || process.argv[2] === "dual";
 let controllerStorage;
 let controllerPort = 5550;
 let blocked;
@@ -155,6 +157,11 @@ let active = primary, returning = secondary ?? primary;
 
 function route(net, packet, local) {
     local(packet);
+    if (groupMode && packet.kind === "udp" && packet.destPort === 5540 && packet.destAddress.startsWith("ff")) {
+        assert.equal(packet.sourceAddress, host);
+        multicast(packet, nets.filter(dest => dest !== net && dest.shouldReceive(packet.destAddress)));
+        return;
+    }
     for (const dest of nets) {
         if (dest === net || packet.kind !== "udp") continue;
         if (packet.destPort === 5353) {
@@ -214,6 +221,20 @@ async function twoLights(ctl) {
     const right = await commission(ctl, "lamp2", "fd5a:33b4:1701:2::4");
     assert.notEqual(left.peer, right.peer);
     await sleep(600);
+
+    if (groupMode) {
+        const { groups } = await import("./group.mjs");
+        await groups({
+            ctl, left, right, until, sleep, traffic,
+            listen(fn) { multicast = fn; },
+            switchPaths() {
+                assert.ok(primary.idle() && secondary.idle());
+                [active, returning] = [secondary, primary];
+            },
+        });
+        assert.equal(dropped, 0);
+        return;
+    }
 
     if (queued) {
         const { delayed } = await import("./delayed.mjs");

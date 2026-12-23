@@ -19,9 +19,8 @@ behavior, application outage, capture completeness or Thread registration.
 from ipaddress import IPv6Address
 import json
 
-from discovered_wire import ipv6_vlan
 from matter_ports import PrivateParser
-from mdns_pcap import _frames, packets
+from mdns_pcap import _frames, ipv6_vlan, packets
 from mdns_wire import AAAA, PTR, SRV, TXT, records, require
 from split_wire import GROUP, label
 

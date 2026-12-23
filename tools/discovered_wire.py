@@ -9,7 +9,7 @@ import json
 import re
 
 from matter_ports import _udp, PrivateParser
-from mdns_pcap import _frames, packets
+from mdns_pcap import _frames, ipv6_vlan, packets
 from mdns_wire import AAAA, PTR, SRV, TXT, records, require
 from split_wire import GROUP, label
 
@@ -48,20 +48,6 @@ def trial(log):
         require(re.fullmatch(rf"OBR1-[0-9a-f]{{32}}-{seq}", send["nonce"]))
         nonces.append(send["nonce"].encode())
     return host, peer, port, timeout, nonces
-
-
-def ipv6_vlan(frame):
-    # Match TPID and VLAN ID at each layer. Priority and drop eligibility
-    # can legitimately differ between multicast and unicast packets.
-    tags = []
-    offset = 12
-    while frame[offset:offset+2] in (b"\x81\x00", b"\x88\xa8"):
-        require(len(tags) < 2 and len(frame) >= offset + 6)
-        vid = int.from_bytes(frame[offset+2:offset+4], "big") & 0xfff
-        require(vid != 0xfff)
-        tags.append((frame[offset:offset+2], vid))
-        offset += 4
-    return tags if frame[offset:offset+2] == b"\x86\xdd" else None
 
 
 def verify(stream, log, source, instance, hostname, txt):
