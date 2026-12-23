@@ -31,7 +31,7 @@ class Trial(unittest.TestCase):
         self.factory = stack.enter_context(patch.object(socket, "socket"))
         self.sock = self.factory.return_value.__enter__.return_value
         self.clock = 0
-        stack.enter_context(patch.object(client.time, "monotonic", side_effect=lambda: self.clock))
+        stack.enter_context(patch.object(client.time, "monotonic_ns", side_effect=lambda: round(self.clock * 10**9)))
         self.sent = []
         self.sock.sendto.side_effect = self.send
         self.sock.recvfrom.side_effect = self.receive
@@ -50,6 +50,9 @@ class Trial(unittest.TestCase):
             raise event
         timeout = self.sock.settimeout.call_args.args[0]
         self.assertGreater(timeout, 0)
+        if event == "early":
+            self.clock += timeout / 2
+            raise socket.timeout()
         if event == "timeout":
             self.clock += timeout
             raise socket.timeout()
@@ -90,6 +93,16 @@ class Trial(unittest.TestCase):
             self.assertEqual(row["nonce"].encode(), data)
             self.assertEqual(row["reply"], f"ot udp send {HOST} {PORT} {row['nonce']}")
         self.assertEqual(self.rows()[-1]["event"], "complete")
+
+    def test_full_windows_after_early_timeout(self):
+        result = self.trial(["early", "ok", "early", "timeout"], passed=True)
+        self.assertEqual(result["echo"], 1)
+        start, sent, echo, closed, complete = self.rows()
+        self.assertEqual(closed["event"], "window_end")
+        self.assertEqual(closed["monotonic_ns"] - sent["monotonic_ns"], 30 * 10**9)
+        self.assertEqual(echo["elapsed_ms"], 15100)
+        from discovered_wire import trial
+        trial(self.log.read_text().splitlines())
 
     def test_unexpected_and_duplicate(self):
         result = self.trial(["host", "port", "extra", "wrong", "ok", "ok", "timeout"])

@@ -829,15 +829,35 @@ ot udp open
 ot udp bind PEER 5540
 ```
 
-For each stable phase take a new full Ethernet pcap on an independent
-tap, with checksums intact, no drops and no truncation. Start before
-fresh multicast announcements or queries. Save all files privately.
-Require PTR, SRV, TXT and AAAA from the expected link-local router
-address. Check the advertised endpoint and the peer's address before
-using it. Choose a stable wired HOST on the installed LAN prefix. On
-both routers install the [temporary grant](application.md#automatic-matter-pair)
-with `lab service matter HOST 49153 PEER`. Check the remaining time
-and counters separately. Use a fresh file per phase.
+For each stable phase start a fresh classic Ethernet pcap on an independent
+tap before the multicast announcements or queries. Save all files privately.
+Capture full frames with intact checksums and verify zero capture drops.
+All IPv6 traffic in the file must be untagged or share one VLAN tag stack
+with identical tag types and IDs. Priority may vary. Use a separate
+continuous capture across the fault to measure interruption.
+
+On the Mac, browse and resolve the service independently. Record the
+instance, SRV target and port, TXT and AAAA. Confirm that PEER is the
+preferred address on the installed Thread OMR /64. ROUTER is the mDNS
+publisher's link-local address. Choose a stable wired HOST on the
+distinct installed LAN /64. The client uses the supplied address and
+port 5540, so keep the port fixed across the handoff.
+
+Once `lab auto` has installed both routes, run the following on **each**
+router with the same HOST and PEER. Requests and replies can take
+different gateways. Each [temporary grant](application.md#automatic-matter-pair)
+expires independently after five minutes. Traffic cannot renew it.
+
+```text
+lab service matter HOST 49153 PEER
+lab stats
+```
+
+Check `auto_matter=1`, `matter_peers=1` and sufficient `matter_remaining_ms`
+for the whole phase. Record `matter_grants`, `service_requests` and
+`service_replies` before and after each phase on each available router.
+Correlate the deltas with the Ethernet gateway MACs in each direction.
+Use the isolated Mac interface and a new log path for each run.
 
 ```bash
 python3 tools/discovered_udp.py en0 "$HOST" 49153 "$PEER" private/before.jsonl --count 2 --timeout 30
@@ -847,22 +867,34 @@ Watch the private log from a second terminal. Only after matching the
 peer's actual receipt to the logged nonce, issue the recorded `ot udp send`
 command on that peer. Preserve the independent console transcript.
 Each request keeps its entire observation window open for duplicates.
-Operator delay is included. Stop the phase capture after the client
-finishes. Use the actual router address, instance label, host label
-without `.local`, and single TXT string.
+The example takes at least 60 seconds and includes operator delay.
+Keep the client running until it exits successfully. Replay requires
+monotonic timestamps and a `window_end` event for every full window.
+Older logs without these fields cannot qualify. Stop the phase capture
+after the client finishes. Use the actual router address, instance label,
+host label without `.local`, and single TXT string.
 
 ```bash
 python3 tools/discovered_wire.py private/before.pcap private/before.jsonl "$ROUTER" bench lab-node v=1
 ```
 
-Repeat after handoff with fresh files, the replacement publisher's
-link-local source and `v=2`. Record any grant expiry and re-arm separately.
+After handoff, confirm registration on the replacement, change TXT to
+`v=2` and confirm the update. Keep the transition in the continuous
+capture. Start a fresh stable capture before a new multicast browse
+and repeat with the replacement publisher's link-local source and
+fresh files. Check the survivor's original grant before sending.
+A reboot or route change can
+revoke a grant. Record any expiry, revocation and re-arm separately.
+Report delivery after a new grant as assisted recovery.
+
 The verifier requires matching, unexpired multicast records before each
 request, then an exact request and reply in order on the same tuple.
-It rejects duplicate traffic and mismatched payloads. Keep the continuous
-fault capture separately to measure interruption. The two stable captures
-cannot establish the outage duration, distinguish manual intervention
-or authenticate an endpoint. Close the test socket with `ot udp close`,
+It rejects duplicates, mismatched payloads and relevant announcements
+or goodbyes tied with a request at the tap's timestamp resolution.
+Replay alone cannot prove browser receipt, peer identity, gateway choice,
+uninterrupted delivery or autonomous recovery. Review the browser and
+peer transcripts, router counters and continuous capture separately.
+Close the test socket with `ot udp close`,
 remove the service and issue `lab service off` on each test router.
 These tools have been exercised with synthetic captures and mocked
 sockets only.

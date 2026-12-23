@@ -30,8 +30,10 @@ class Parser(argparse.ArgumentParser):
 
 
 def run(args, log, counts):
-    def record(event, **fields):
-        print(json.dumps(dict(event=event, time_ns=time.time_ns(), **fields)), file=log, flush=True)
+    def record(event, *, stamp=None, **fields):
+        now = time.monotonic_ns() if stamp is None else stamp
+        print(json.dumps(dict(event=event, time_ns=time.time_ns(), monotonic_ns=now, **fields)),
+              file=log, flush=True)
 
     host, peer, port = str(args.host), str(args.peer), args.client_port
     record("start", interface=args.interface, host=host, port=port, peer=peer,
@@ -46,25 +48,26 @@ def run(args, log, counts):
             nonce = f"OBR1-{secrets.token_hex(16)}-{seq}"
             payload = nonce.encode("ascii")
             sock.settimeout(args.timeout)
-            start = time.monotonic()
             if sock.sendto(payload, (peer, 5540)) != len(payload):
                 raise OSError("short datagram")
+            start = time.monotonic_ns()
+            deadline = start + args.timeout * 10**9
             counts["sent"] += 1
-            record("sent", seq=seq, nonce=nonce, reply=f"ot udp send {host} {port} {nonce}")
+            record("sent", stamp=start, seq=seq, nonce=nonce, reply=f"ot udp send {host} {port} {nonce}")
             matched = False
             while True:
-                remaining = start + args.timeout - time.monotonic()
+                remaining = deadline - time.monotonic_ns()
                 if remaining <= 0:
                     break
-                sock.settimeout(remaining)
+                sock.settimeout(remaining / 10**9)
                 try:
                     data, source = sock.recvfrom(len(payload) + 1)
                 except socket.timeout:
-                    break
-                elapsed = time.monotonic() - start
+                    continue  # A socket timeout may precede the monotonic deadline.
+                received = time.monotonic_ns()
                 if IPv6Address(source[0]) != args.peer or source[1] != 5540:
                     event = "wrong_source"
-                elif data in previous or elapsed >= args.timeout:
+                elif data in previous or received >= deadline:
                     event = "stale"
                 elif data != payload:
                     event = "wrong_payload"
@@ -74,12 +77,13 @@ def run(args, log, counts):
                     matched = True
                     event = "echo"
                 counts[event] += 1
-                record(event, seq=seq, elapsed_ms=round(elapsed * 1000, 3))
+                record(event, stamp=received, seq=seq, elapsed_ms=round((received - start) / 10**6, 3))
                 if sum(counts[k] for k in ANOMALIES) >= 32:
                     raise OSError("too many unexpected packets")
             if not matched:
                 counts["timeout"] += 1
                 record("timeout", seq=seq)
+            record("window_end", seq=seq)
             previous.add(payload)
     record("complete", **counts)
 
