@@ -385,6 +385,7 @@ static bool setup(void)
     // Otherwise old announcements acquire the new session on delivery.
     netif_poll(lan);
     if (!interface_current()) return false;
+    memo_count = collect_addresses(lan, memo);
     udp_recv(pcb, receive, NULL);
     return true;
 }
@@ -399,6 +400,7 @@ static void reconcile(void *arg)
 {
     unsigned posted = (unsigned)(uintptr_t)arg;
     unsigned session = atomic_load(&want);
+    bool opened = false;
     // A queued close can precede input frames which have not reached UDP
     // yet. Never open a later session at the earlier callback's position.
     // A stale callback may tear down, but only the matching one can open.
@@ -418,12 +420,20 @@ static void reconcile(void *arg)
                 teardown();
                 atomic_store(&failed, session);
             } else {
-                atomic_fetch_add(&n_opened, 1);
+                opened = true;
             }
         }
         pcb_session = session;
     }
     atomic_store(&applied, session);
+    if (opened) {
+        // Commit before publishing: a poll crossing the deadline must
+        // never discard an on-time socket's only initial address list.
+        // UDP input runs on this same thread after the callback returns.
+        publish_snapshot(session, pcb_epoch, memo, memo_count);
+        memo_valid = true;
+        atomic_fetch_add(&n_opened, 1);
+    }
     atomic_fetch_sub(&sync_outstanding, 1);
 }
 
@@ -435,8 +445,10 @@ static void transmit(void *arg)
         return;
     }
     // Never flush delayed probes and their announcements in a single burst.
-    if (m->dst[0] == 0xff && lab_mdns_probe(m->data) &&
-        (uint32_t)(sys_now() - m->created) >= PROBE_INTERVAL_MS) {
+    bool resolve = m->dst[0] != 0xff && pcb_lan->output_ip6 == ethip6_output;
+    uint32_t limit = resolve ? RESOLVE_MS : 0;
+    if (m->dst[0] == 0xff && lab_mdns_probe(m->data)) limit = PROBE_INTERVAL_MS;
+    if (limit && (uint32_t)(sys_now() - m->created) >= limit) {
         finish_tx(m, false);
         return;
     }
@@ -444,13 +456,9 @@ static void transmit(void *arg)
     memcpy(ip_2_ip6(&dst)->addr, m->dst, 16);
     IP_SET_TYPE_VAL(dst, IPADDR_TYPE_V6);
     ip6_addr_assign_zone(ip_2_ip6(&dst), IP6_UNKNOWN, pcb_lan);
-    if (m->dst[0] != 0xff && pcb_lan->output_ip6 == ethip6_output) {
+    if (resolve) {
         // No packet reaches ND6 while its destination is unresolved.
         // Lookup and send share the TCP/IP thread, with no intervening wait.
-        if ((uint32_t)(sys_now() - m->created) >= RESOLVE_MS) {
-            finish_tx(m, false);
-            return;
-        }
         err_t result = lab_mdns_resolve(pcb_lan, ip_2_ip6(&dst));
         if (result == ERR_INPROGRESS && deferred_count < TX_PENDING) {
             deferred[deferred_count++] = m;
@@ -463,7 +471,9 @@ static void transmit(void *arg)
         }
     }
     struct pbuf *p = pbuf_alloc(PBUF_TRANSPORT, m->len, PBUF_RAM);
+    // Neighbor resolution, allocation or copying may cross the deadline.
     bool ok = p && pbuf_take(p, m->data, m->len) == ERR_OK && socket_usable() &&
+              (!limit || (uint32_t)(sys_now() - m->created) < limit) &&
               udp_sendto_if(pcb, p, &dst, m->port, pcb_lan) == ERR_OK;
     if (p) pbuf_free(p);
     finish_tx(m, ok);
@@ -641,7 +651,9 @@ void lab_mdns_lwip_poll(otInstance *ot)
             }
         }
     }
-    for (unsigned i = 0; i < RING; i++) {
+    // Setup can publish the first snapshot and enqueue a packet just
+    // after consume_snapshot(). Keep it queued for the next poll.
+    for (unsigned i = 0; i < RING && addresses_session == open_session; i++) {
         struct event *e = pop();
         if (!e) break;
         if (!session_current() || e->session != open_session || e->epoch != open_epoch) {

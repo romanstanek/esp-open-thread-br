@@ -503,6 +503,10 @@ profile compiles it.
   received datagrams and the address list to the binding, retries socket
   work that did not fit the TCP/IP mailbox and stops lab mDNS when
   `lab_link_epoch()` changed, the open failed or `lab_srp_owned` is false.
+  Each socket publishes its initial address list during setup. The worker
+  delivers that list before the first received datagram even when a full
+  mailbox delays subsequent inspections. A link or discovery epoch change
+  during address withdrawal or addition cancels the remaining additions.
   In manual mode the infrastructure worker also requires a ready gateway
   address in the same publication session. If readiness lapses, it stops
   Ethernet mDNS. Thread-local SRP can continue while its own conditions hold.
@@ -579,6 +583,9 @@ datagrams. At most 8 transmissions wait for the TCP/IP thread. Anything
 beyond these bounds is dropped and counted.
 
 OpenThread advances its name conflict timer even when a send fails.
+The backend rechecks probe and Ethernet unicast deadlines immediately
+before UDP dispatch, including time spent on neighbor resolution and
+packet assembly.
 A multicast query with proposed records in the authority section needs
 a ready socket immediately, even within the three-second setup window.
 A rejected probe, including an oversized one with a readable header,

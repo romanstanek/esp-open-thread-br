@@ -48,8 +48,21 @@ static bool srp_owned = true;
 unsigned lab_link_epoch(void) { return epoch; }
 unsigned lab_discovery_epoch(void) { return discovery; }
 bool lab_srp_owned(otInstance *i) { return srp_owned; }
-static uint32_t clock_ms;
-uint32_t sys_now(void) { return clock_ms; }
+static uint32_t clock_ms, advance_after_read;
+static bool poll_before_commit, expire_during_poll;
+uint32_t sys_now(void)
+{
+    if (poll_before_commit && udp_pcbs && udp_pcbs->recv) {
+        // Simulate the OT worker running during the final setup time check.
+        poll_before_commit = false;
+        advance_after_read = expire_during_poll;
+        lab_mdns_lwip_poll(ot);
+    }
+    uint32_t value = clock_ms;
+    clock_ms += advance_after_read;
+    advance_after_read = 0;
+    return value;
+}
 u32_t lwip_port_rand(void) { return 4; }
 
 // Fake message pool.
@@ -118,10 +131,15 @@ void otPlatMdnsHandleReceive(otInstance *i, otMessage *m, bool unicast, const ot
     last_len = m->len;
     otMessageFree(m);
 }
+static bool disconnect_on_remove, renumber_on_add;
 void otPlatMdnsHandleHostAddressRemoveAll(otInstance *i, uint32_t ifindex)
 {
     removed_all++;
     added = 0;
+    if (disconnect_on_remove) {
+        disconnect_on_remove = false;
+        epoch++;
+    }
 }
 void otPlatMdnsHandleHostAddressEvent(otInstance *i, const otIp6Address *a, bool add, uint32_t ifindex)
 {
@@ -130,6 +148,10 @@ void otPlatMdnsHandleHostAddressEvent(otInstance *i, const otIp6Address *a, bool
     memcpy(added_addrs[added], a->mFields.m8, 16);
     memcpy(last_added, a->mFields.m8, 16);
     added++;
+    if (renumber_on_add) {
+        renumber_on_add = false;
+        discovery++;
+    }
 }
 
 // Two lwIP interfaces. Only `lan` may carry mDNS.
@@ -570,6 +592,32 @@ static void test_loss(void)
     puts("PASS  lwIP mDNS backend refuses stale frames and stops on link or SRP loss");
 }
 
+static void test_first_rx(void)
+{
+    // Do not settle first. Even when no inspection can be posted, the
+    // first packet must see the new socket's own interface addresses.
+    for (unsigned restart = 0; restart < 2; ++restart) {
+        const uint8_t *local = restart ? replacement_ll : lan_ll;
+        unsigned rem = removed_all, got = received;
+        set_address(&lan, 0, local, IP6_ADDR_PREFERRED);
+        start();
+        assert(socket_open() && member() && !mailbox_count);
+        mailbox_full = true;
+        inject(&lan, peer, restart ? local : group, LAB_MDNS_PORT, LAB_MDNS_PORT, 100);
+        lab_mdns_lwip_poll(ot);
+        assert(received == got + 1 && last_rx_removed_all == rem + 1);
+        assert(has_added_addr(local) && !has_added_addr(restart ? lan_ll : replacement_ll));
+        mailbox_full = false;
+        settle();
+        assert(removed_all == rem + 1 && received == got + 1);
+        epoch++;
+        settle();
+        assert(!enabled && !socket_open() && !member() && !live);
+    }
+    set_address(&lan, 0, lan_ll, IP6_ADDR_PREFERRED);
+    puts("PASS  lwIP mDNS publishes interface addresses before first RX on open and recovery");
+}
+
 static void test_failures(void)
 {
     struct lab_mdns_lwip_stats before = lab_mdns_lwip_stats();
@@ -751,6 +799,33 @@ static void test_open_deadline(void)
     puts("PASS  lwIP mDNS bounds async socket open across clock wrap and rejects late callbacks");
 }
 
+static void test_setup_commit(void)
+{
+    for (unsigned late = 0; late < 2; ++late) {
+        unsigned rem = removed_all, got = received;
+        struct lab_mdns_lwip_stats before = lab_mdns_lwip_stats();
+        assert(lab_srp_mdns_start(ot));
+        clock_ms += 2999;
+        poll_before_commit = true;
+        expire_during_poll = late;
+        run_tcpip();
+        assert(!poll_before_commit && removed_all == rem && received == got);
+        assert(lab_mdns_lwip_stats().stale == before.stale);
+        clock_ms++;
+        if (late) {
+            assert(!socket_open() && !member() && lab_mdns_lwip_stats().opened == before.opened);
+        } else {
+            assert(socket_open() && member() && lab_mdns_lwip_stats().opened == before.opened + 1);
+            inject(&lan, peer, group, LAB_MDNS_PORT, LAB_MDNS_PORT, 100);
+            lab_mdns_lwip_poll(ot);
+            assert(received == got + 1 && last_rx_removed_all == rem + 1 && has_added_addr(lan_ll));
+            lab_srp_mdns_stop(ot);
+        }
+        settle();
+        assert(!socket_open() && !member() && !enabled && lab_mdns_lwip_released());
+    }
+}
+
 static otMessage *probe(void)
 {
     otMessage *m = dns(100);
@@ -761,7 +836,7 @@ static otMessage *probe(void)
 
 static void test_missed_probe(void)
 {
-    enum { OPENING, FULL, DELAYED, OVERSIZE, OUTPUT_ERROR };
+    enum { OPENING, FULL, DELAYED, EXPIRES_DURING_SEND, OVERSIZE, OUTPUT_ERROR };
     for (int scenario = OPENING; scenario <= OUTPUT_ERROR; scenario++) {
         unsigned sent = udp_out;
         if (scenario != OPENING) {
@@ -780,6 +855,12 @@ static void test_missed_probe(void)
         // A delayed open can still meet the socket deadline but miss the
         // probing interval. Do not let a later announcement escape first.
         if (scenario == DELAYED) clock_ms += 250;
+        else if (scenario == EXPIRES_DURING_SEND) {
+            clock_ms += 249;
+            advance_after_read = 1;
+            run_tcpip();
+            assert(!advance_after_read);
+        }
         else if (scenario == OUTPUT_ERROR) fail_udp = true;
         else {
             clock_ms += 1500;
@@ -1336,6 +1417,25 @@ static void test_address_changes(void)
     puts("PASS  lwIP mDNS prioritizes preferred addresses without truncation or duplicate refreshes");
 }
 
+static void test_stale_address_callbacks(void)
+{
+    clear_extra_addresses(&lan);
+    set_address(&lan, 1, lan_global, IP6_ADDR_PREFERRED);
+    for (unsigned first_add = 0; first_add <= 1; first_add++) {
+        start();
+        settle();
+        assert(added == 2);
+        disconnect_on_remove = !first_add;
+        renumber_on_add = first_add;
+        const uint8_t pair[][16] = {{0xfe, 0x80, [15] = 1}, {0xfd, [15] = 2}};
+        lab_srp_mdns_addresses(ot, idx(), pair, 2);
+        assert(!disconnect_on_remove && !renumber_on_add && added == first_add);
+        settle();
+        assert(!added && !enabled && !socket_open() && !live);
+    }
+    clear_extra_addresses(&lan);
+}
+
 static void test_address_recovery(void)
 {
     uint8_t g1[16], g2[16], g3[16], g4[16], g5[16], g6[16], g7[16];
@@ -1616,7 +1716,7 @@ static void test_pending_neighbor(void)
 {
     otPlatMdnsAddressInfo to = {.mPort = 4000, .mInfraIfIndex = idx()};
     memcpy(to.mAddress.mFields.m8, peer, 16);
-    for (unsigned expired = 0; expired <= 1; ++expired) {
+    for (unsigned expired = 0; expired <= 2; ++expired) {
         nd6_cleanup_netif(&lan);
         start();
         settle();
@@ -1637,9 +1737,11 @@ static void test_pending_neighbor(void)
         mailbox_full = false;
         run_tcpip();
         assert(replies == sent);
-        clock_ms += 1999 + expired;
+        clock_ms += expired == 1 ? 2000 : 1999;
         lab_mdns_lwip_poll(ot);
+        if (expired == 2) advance_after_read = 1;
         run_tcpip();
+        assert(!advance_after_read);
         settle();
         unsigned delivered = expired ? 0 : 8;
         assert(replies == sent + delivered && (expired || reply_size == 107));
@@ -1666,9 +1768,11 @@ int main(void)
     test_closed();
     test_traffic();
     test_loss();
+    test_first_rx();
     test_failures();
     test_socket_release();
     test_open_deadline();
+    test_setup_commit();
     test_missed_probe();
     test_queued_input();
     test_discovery_loss();
@@ -1679,6 +1783,7 @@ int main(void)
     test_silent_loss();
     test_link_local_replacement();
     test_address_changes();
+    test_stale_address_callbacks();
     test_address_recovery();
     test_late_neighbor();
     test_pending_neighbor();

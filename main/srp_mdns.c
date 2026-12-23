@@ -314,6 +314,9 @@ void lab_srp_mdns_addresses(otInstance *ot, uint32_t ifindex, const uint8_t (*ad
         memcpy(seen[reported], addrs[i], 16);
         otIp6Address a;
         memcpy(a.mFields.m8, addrs[i], 16);
+        // Withdrawal is unconditional. A link or route change during
+        // any callback invalidates the remaining address additions.
+        if (!current_request()) return;
         otPlatMdnsHandleHostAddressEvent(ot, &a, true, ifindex);
         reported++;
     }
