@@ -1795,6 +1795,73 @@ static void test_pending_neighbor(void)
     puts("PASS  lwIP mDNS bounds unresolved replies and expires them across clock wrap");
 }
 
+static void test_neighbor_outage(void)
+{
+    enum { RECONNECT, CARRIER_DOWN, REPLACED, TENTATIVE };
+    otPlatMdnsAddressInfo to = {.mPort = 4000, .mInfraIfIndex = idx()};
+    memcpy(to.mAddress.mFields.m8, peer, 16);
+    for (unsigned scenario = RECONNECT; scenario <= TENTATIVE; ++scenario) {
+        for (unsigned blocked = 0; blocked < 2; ++blocked) {
+            nd6_cleanup_netif(&lan);
+            start();
+            settle();
+            unsigned ns = solicitations, sent = replies;
+            unsigned dropped = lab_mdns_lwip_stats().tx_dropped;
+            for (unsigned i = 0; i < 8; ++i) otPlatMdnsSendUnicast(ot, dns(100 + i), &to);
+            run_tcpip();
+            assert(solicitations == ns + 1 && replies == sent);
+
+            // The retry is either queued before the outage or posted during it.
+            mailbox_full = blocked;
+            lab_mdns_lwip_poll(ot);
+            mailbox_full = false;
+            switch (scenario) {
+            case RECONNECT:
+                epoch++;
+                netif_set_down(&lan);
+                netif_set_link_down(&lan);
+                netif_set_up(&lan);
+                netif_set_link_up(&lan);
+                break;
+            case CARRIER_DOWN:
+                netif_set_link_down(&lan);
+                break;
+            case REPLACED:
+                set_address(&lan, 0, replacement_ll, IP6_ADDR_PREFERRED);
+                break;
+            case TENTATIVE:
+                netif_ip6_addr_set_state(&lan, 0, IP6_ADDR_TENTATIVE);
+                break;
+            }
+            if (blocked) lab_mdns_lwip_poll(ot);
+            run_tcpip();
+
+            // Restore the original address and resolve before the next OT poll.
+            netif_set_link_up(&lan);
+            set_address(&lan, 0, lan_ll, IP6_ADDR_PREFERRED);
+            advertise_browser();
+            settle();
+            assert(replies == sent && !enabled && !socket_open() && !member() && !live);
+            assert(lab_mdns_lwip_stats().tx_dropped == dropped + 8);
+
+            start();
+            settle();
+            otPlatMdnsSendUnicast(ot, dns(123), &to);
+            run_tcpip();
+            if (scenario == RECONNECT) {
+                // Administrative down flushed ND6, so a fresh NS is required.
+                assert(solicitations == ns + 2 && replies == sent);
+                advertise_browser();
+                settle();
+            }
+            assert(replies == sent + 1 && reply_size == 123);
+            lab_srp_mdns_stop(ot);
+            settle();
+        }
+    }
+    puts("PASS  lwIP mDNS drops unresolved replies across Ethernet and link-local outages");
+}
+
 int main(void)
 {
     lwip_init();
@@ -1829,5 +1896,6 @@ int main(void)
     test_address_recovery();
     test_late_neighbor();
     test_pending_neighbor();
+    test_neighbor_outage();
     return 0;
 }

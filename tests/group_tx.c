@@ -1,4 +1,5 @@
 #include "group_tx.h"
+#include "group.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
@@ -8,6 +9,9 @@
 #include <openthread/thread.h>
 
 static unsigned token = 1;
+static uint64_t clock_ms = 1000;
+static bool advance_on_append;
+uint64_t lab_group_now(void) { return clock_ms; }
 static otDeviceRole role = OT_DEVICE_ROLE_ROUTER;
 static otBackboneRouterState bbr = OT_BACKBONE_ROUTER_STATE_PRIMARY;
 static bool stalled, enabled = true, member = true, expired, fail_alloc, fail_append, fail_send, revoke, inject;
@@ -67,6 +71,7 @@ otError otMessageAppend(otMessage *m, const void *buf, uint16_t len)
     const uint8_t *bytes = buf;
     assert(allocated && m == message && len == expected_len && bytes[7] == 1);
     if (oracle) assert(bytes[23] == oracle++);
+    if (advance_on_append) clock_ms++;
     if (revoke) token++;
     return fail_append ? OT_ERROR_NO_BUFS : OT_ERROR_NONE;
 }
@@ -81,6 +86,7 @@ void otMessageFree(otMessage *m)
 otError otIp6Send(otInstance *p, otMessage *m)
 {
     assert(p == ot && no_loop && untrusted);
+    if (advance_on_append) assert(clock_ms == 1500);
     attempts++;
     otMessageFree(m);
     if (inject) {
@@ -94,6 +100,7 @@ static void deny(otInstance *p, uint64_t now)
 {
     unsigned dropped = lab_group_dropped(), sent = lab_group_sent();
     assert(lab_group_enqueue(token, packet, 48, 1000));
+    clock_ms = now;
     lab_group_drain(p, now);
     assert(!allocated && lab_group_dropped() == dropped + 1 && lab_group_sent() == sent);
 }
@@ -154,9 +161,11 @@ int main(void)
     packet[23] = 9;
     assert(!lab_group_enqueue(token, packet, 48, 1000));
     oracle = 1;
+    clock_ms = 1500;
     lab_group_drain(ot, 1500);
     assert(oracle == 5 && lab_group_sent() == 4 && lab_group_dropped() == 24);
     oracle = 0;
+    clock_ms = 1000;
     role = OT_DEVICE_ROLE_LEADER;
     inject = true;
     assert(lab_group_enqueue(token, packet, 48, 1000));
@@ -172,6 +181,21 @@ int main(void)
     assert(lab_group_sent() == 7 && lab_group_dropped() == 24 && !allocated);
     packet[4] = packet[44] = 0;
     packet[5] = packet[45] = 8;
+    expected_len = 48;
+    // Both packets start draining at age 499 ms. Copying takes one
+    // millisecond each. Only the first is still eligible at handoff.
+    unsigned sent = lab_group_sent(), dropped = lab_group_dropped();
+    unsigned tries = attempts, freed = releases;
+    assert(lab_group_enqueue(token, packet, 48, 1000));
+    assert(lab_group_enqueue(token, packet, 48, 1000));
+    advance_on_append = true;
+    clock_ms = 1499;
+    lab_group_drain(ot, clock_ms);
+    advance_on_append = false;
+    assert(clock_ms == 1501 && attempts == tries + 1 && releases == freed + 2 && !allocated);
+    assert(lab_group_sent() == sent + 1 && lab_group_dropped() == dropped + 1);
+    puts("PASS  Thread group handoff accepts age 500 ms and frees a packet reaching 501 ms during append");
+
     stalled = true;
     deny(ot, 1000);
     packet[7] = 0;

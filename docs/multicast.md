@@ -350,7 +350,9 @@ any Thread listeners. Only use a group and port under test.
   `fd5a:33b4:1701:1::2`. The four-entry queue copies validated datagrams.
   The worker rechecks the grant, actual role and current listener table
   under the OpenThread lock before `otIp6Send`. It drops queued packets
-  older than 500 ms. OpenThread adds the MPL tunnel.
+  older than 500 ms. The worker checks age again after message assembly
+  so time spent on earlier packets and the copy counts toward this limit.
+  OpenThread adds the MPL tunnel.
 - For Thread to Ethernet, join on a wired peer **after** granting access.
   Verify a fresh MLD report reaches the router. This profile accepts
   MLDv1 reports and unrestricted MLDv2 EXCLUDE reports. A Done, leave or

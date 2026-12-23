@@ -1,4 +1,5 @@
 #include "group_tx.h"
+#include "group.h"
 #include "btmf.h"
 #include "thread_listeners.h"
 #include <stdatomic.h>
@@ -69,10 +70,14 @@ unsigned lab_group_preflight(otInstance *ot, const uint8_t address[16])
     return 0;
 }
 
+static bool fresh(const struct datagram *d, uint64_t now_ms)
+{
+    return now_ms >= d->queued_ms && now_ms - d->queued_ms <= MAX_AGE_MS;
+}
+
 static bool transmit(otInstance *ot, const struct datagram *d, uint64_t now_ms)
 {
-    if (!ot || d->token != lab_group_token() || now_ms < d->queued_ms ||
-        now_ms - d->queued_ms > MAX_AGE_MS || !otIp6IsEnabled(ot)) return false;
+    if (!ot || d->token != lab_group_token() || !fresh(d, now_ms) || !otIp6IsEnabled(ot)) return false;
     otDeviceRole role = otThreadGetDeviceRole(ot);
     if ((role != OT_DEVICE_ROLE_ROUTER && role != OT_DEVICE_ROLE_LEADER) ||
         otBackboneRouterGetState(ot) != OT_BACKBONE_ROUTER_STATE_PRIMARY) return false;
@@ -90,7 +95,9 @@ static bool transmit(otInstance *ot, const struct datagram *d, uint64_t now_ms)
     if (!msg) return false;
     otMessageSetOrigin(msg, OT_MESSAGE_ORIGIN_HOST_UNTRUSTED);
     otMessageSetLoopbackToHostAllowed(msg, false);
-    if (otMessageAppend(msg, d->packet, d->len) != OT_ERROR_NONE || d->token != lab_group_token()) {
+    // The drain timestamp predates earlier packets, listener lookup and copying.
+    if (otMessageAppend(msg, d->packet, d->len) != OT_ERROR_NONE ||
+        d->token != lab_group_token() || !fresh(d, lab_group_now())) {
         otMessageFree(msg);
         return false;
     }
