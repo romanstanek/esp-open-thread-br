@@ -1577,6 +1577,44 @@ This is a progress sample. The endurance acceptance period remains open.
 | MP10 | `6d70b6a203689029` | 1,115,424 |
 | P4 | `79a52d5ef5d4eaf9` | 1,307,664 |
 
+## Withdrawal timing and endurance on December 23
+
+The [radio-only comparison](FAILOVER-PLAN.md#full-size-probes-and-shutdown-during-a-reply)
+covered 22 conditions across 100 seeds each. The host chose a gateway
+explicitly. Under immediate withdrawal, sending sequence 9 to the stopped
+gateway lost that reply at both sizes on all 100 seeds. Sending it to the
+survivor lost eight short replies and no full-size replies. With staged
+demotion, both sizes delivered every reply. The same tap reader used for
+bench captures rejected tied timestamps and identified an unanswered
+survivor request 1 ms after a simulated withdrawal. The original seven
+physical losses remain unattributed.
+
+At `a032c67` the local withdrawal check requires an all-nodes RA
+that invalidates the favored OMR when one exists. The
+[tap check](FAILOVER-PLAN.md#locate-the-withdrawal-in-the-echo-capture)
+independently requires prior publication and withdrawal of the peer's
+exact /64. Five sanitizer profiles and four incremental Backbone TMF
+builds passed. The retained build check used synthetic registration,
+48 synthetic DNS queries and two synthetic captures. The earlier clean
+qualification at `2ac5dbc` predates the current withdrawal and direct
+lookup fixes.
+
+| Board | ELF SHA-256 prefix | Application bytes |
+| --- | --- | ---: |
+| S3 | `3e41a0746289e321` | 1,110,336 |
+| Waveshare S3 | `2dcebba7c6cc256d` | 1,110,368 |
+| MP10 | `971e90f5e6fa4dea` | 1,115,584 |
+| P4 | `d03e281bd050d099` | 1,307,936 |
+
+The unchanged physical fleet reached 8 h 05 min with 3,880 wired
+and 1,940 mesh replies. The progress reader initially rejected round
+965. Both full-size wired replies and the reported minimum, average
+and maximum were 426.116 ms. macOS printed `nan` for the spread.
+The [soak verifier](docs/health.md#mixed-traffic-replay) now reports this
+condition explicitly and still requires both replies. Replay found
+three interim wired timeouts, eight wired replies of at least one second
+and no health flags. This is an interim result only.
+
 ## Evidence for every milestone
 
 - Run [host tests](tools/test.sh) and [firmware verification](tools/verify.py)

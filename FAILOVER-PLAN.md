@@ -859,6 +859,37 @@ at sequence 6, then stopped the old gateway at sequence 9. Every other
 probe returned in all 1,000 runs. The observed offsets do not establish
 a safe delay on hardware. Use the physical checks above.
 
+### Full-size probes and shutdown during a reply
+
+The same sweep also sends 1,280-byte IPv6 datagrams with 1,232 bytes
+of echo payload. The test checks every payload byte after reassembly
+and reports peer receipt and return timing for sequence 9. In 100 seeds,
+the full-size request through the survivor reached the peer 12–26 ms
+after immediate stop. The short request reached it in 0–7 ms. Full-size
+requests delivered through the survivor lost no replies at this offset.
+Sending to the disabled gateway lost sequence 9 at both sizes on every
+seed. Full-size probes alone would have missed the short return-path
+failure.
+
+In a second experiment, the survivor accepts sequence 9 while both
+gateways still forward. The simulation checks for peer receipt every
+millisecond and stops the departing router after request reassembly,
+before either gateway receives the reply. Without steering, all 100
+peer lookups selected the departing gateway. All 100 replies arrived
+via the survivor 22–40 ms after peer receipt. With staged demotion,
+the peer selected the survivor and the replies took 9–23 ms. An
+observed lookup alone cannot identify the eventual return gateway.
+
+Run `python3 tests/stop_wire.py build-ot-radio` after the radio-only
+build. The test wraps the simulated IPv6 packets in synthetic Ethernet
+headers and passes them to the tap reader without adjusting timestamps.
+For seed 4 with a 1 ms lead, it detects the withdrawal before the
+unanswered survivor request. In both in-flight tests the reply to
+sequence 9 crosses the withdrawal. A request tied with the withdrawal
+cannot establish ordering. A zero-duration echo is also rejected.
+These controls exercise the evidence reader. They do not identify
+the cause of a lost reply on hardware.
+
 ### Compare counter timing
 
 Use `counter_timing` to compare the first increases after steering or
