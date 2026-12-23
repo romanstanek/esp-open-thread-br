@@ -272,6 +272,30 @@ use the upstream CLI to override the role during this procedure.
    and wait for all four flags to clear. Verify disabled state, group
    departure and resource reuse. Stop observation with `lab mld off`.
 
+For an isolated single-group registration, check the full Ethernet
+capture at the receiving endpoint. Use the mesh-local /64 from the
+Thread network, the registered group, the negotiated timeout in seconds
+and the primary's independently recorded Ethernet MAC and link-local
+address. Supply the address without its interface suffix.
+
+```sh
+python3 tools/bmlr_wire.py "$MESH_LOCAL" "$GROUP" "$TIMEOUT_S" \
+    "$BEFORE_PCAP" "$PRIMARY_MAC" "$PRIMARY_LL" \
+    --after "$AFTER_PCAP" "$SURVIVOR_MAC" "$SURVIVOR_LL"
+```
+
+Omit `--after` for a single phase. For two phases use the same tap and
+clock, with a new registration after takeover. Capture short, separate
+windows without competing traffic to the All Network BBRs group.
+The checker derives that group from the mesh-local prefix, validates
+Ethernet and IPv6 destinations, both UDP ports, checksum, hop limit,
+CoAP NON POST path `b/bmr`, the single IP6 Addresses entry and Timeout.
+Repeated message IDs within a phase, mixed VLANs, an unchanged sender
+or reversed notification timestamps invalidate the comparison. The
+reported gap spans notifications and includes any wait for registration.
+It cannot measure the outage or establish Thread reception, application
+delivery or expiration. Keep the listener table and receiver evidence.
+
 The adapter caps each direction at four queued datagrams of up to 1232
 bytes. Output is restricted to the local backbone group on UDP 61631.
 Input requires a link-local source, hop limit one and the group or local

@@ -1,6 +1,7 @@
 // Real IP ingress and Ethernet egress. Stub the OT primary and TX queue.
 #include <assert.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "group.h"
 #include "group_tx.h"
@@ -65,6 +66,11 @@ static err_t output(struct netif *net, struct pbuf *p)
         assert(!memcmp(bytes + offset, path, sizeof(path)));
         assert(!memcmp(bytes + offset + sizeof(path), group, 16));
         assert(!memcmp(bytes + p->tot_len - sizeof(timeout), timeout, sizeof(timeout)));
+        if (getenv("OPENBR_BMLR_FIXTURE")) {
+            printf("bmlr_frame ");
+            for (unsigned i = 0; i < p->tot_len; i++) printf("%02x", bytes[i]);
+            puts("");
+        }
         notifications++;
         return ERR_OK;
     }
@@ -168,6 +174,10 @@ static void initialize(void)
     for (unsigned i = 0; i < 2; i++) {
         struct netif *n = i ? &mesh : &lan;
         assert(netif_add_noaddr(n, NULL, setup, ip6_input) == n);
+#ifdef GROUP_NEXUS
+        n->hwaddr[0] = 2;
+        n->hwaddr[5] = i + 1;
+#endif
         ip6_addr_t ll;
         assert(ip6addr_aton(i ? "fe80::b" : "fe80::a", &ll));
         ip6_addr_assign_zone(&ll, IP6_UNICAST, n);

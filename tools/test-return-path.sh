@@ -30,6 +30,7 @@ if [[ $radio == ON ]]; then
 fi
 
 python3 tests/renumber.py "$build" "$@"
+python3 tests/bmlr_wire.py "$build/openbr-mlr"
 
 # Separate processes reset all firmware singletons and the simulated clock.
 mkdir -p "$build/seed-runs"

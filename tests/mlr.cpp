@@ -133,6 +133,11 @@ int main(int argc, char **argv)
     sim.AdvanceTime(15000);
     VerifyOrQuit(br.Get<Mle::Mle>().IsLeader());
     auto *instance = &br.GetInstance();
+    if (getenv("OPENBR_BMLR_FIXTURE")) {
+        printf("bmlr_prefix ");
+        for (auto byte : otThreadGetMeshLocalPrefix(instance)->m8) printf("%02x", byte);
+        puts("");
+    }
     mlr_set_owner(instance);
     SuccessOrQuit(otSetStateChangedCallback(instance, [](otChangedFlags flags, void *context) {
         if (flags & OT_CHANGED_THREAD_BACKBONE_ROUTER_STATE)
