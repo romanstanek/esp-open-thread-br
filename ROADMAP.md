@@ -870,6 +870,16 @@ between runs. New controller processes read status, switched it on and
 switched it off on the same fabric after simulated wakes. The transport
 stayed available throughout. Physical sleep and missed wakes remain open.
 
+The [lost close replay](docs/matter-controller.md#lost-session-close-replay)
+dropped one CloseSession after a status read. With the controller
+offline the virtual light sent 15 datagrams and abandoned the stale
+subscription after 62.365 seconds. In a separate trial an immediate
+status request recovered in 63.297 seconds with simulated wake triggers.
+Both runs then switched the light on and off on the original fabric.
+The controller now allows 150 seconds of subscription polling for a
+restored LIT status read. These IPC timings apply to the simulated
+15-second idle interval and the pinned SDK.
+
 The [firmware handoff replay](docs/matter-controller.md#firmware-handoff-replay)
 on December 22 passed two-light commissioning through split lwIP
 paths. After simulated Ethernet loss on the return router, both
@@ -878,6 +888,14 @@ arrived on the original subscriptions. The returning router refused
 the stale grant. An explicit replacement restored control of both
 lights on the same fabric. A synthetic capture passed all three
 path checks. Path selection was scripted and both lights were awake.
+An additional run used a virtual long-idle light on the same two
+firmware paths. Three fresh controller processes accepted Check-In
+messages from the registered light. Forwarded Check-In traffic returned
+through B before loss, A during the outage and B after restoration.
+Both state changes survived the cut. The light then switched off on
+the survivor and back on after restoration without pairing again.
+The simulator drove wake events. No physical radio slept during this test.
+
 The timed controller replay requires an outbound packet through A and
 a later inbound packet through B for each peer during subscription
 setup in the same invocation. It rejects synthetic pre-cut changes,

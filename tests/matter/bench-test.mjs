@@ -21,9 +21,12 @@ const { NodeJsCrypto } = await import("@matter/nodejs");
 
 Logger.level = LogLevel.ERROR;
 
-const watchdog = setTimeout(() => process.exit(2), 60000);
-const transit = process.argv[2] === "--transit" ? (await import("./bench-handoff.mjs")).handoff() : undefined;
-const lit = process.argv[2] === "--lit";
+const immediate = process.argv[2] === "--recover-close";
+const lostClose = immediate || process.argv[2] === "--lost-close";
+const watchdog = setTimeout(() => process.exit(2), lostClose ? 210000 : 60000);
+const litTransit = process.argv[2] === "--lit-transit";
+const transit = (litTransit || process.argv[2] === "--transit") ? (await import("./bench-handoff.mjs")).handoff() : undefined;
+const lit = lostClose || litTransit || process.argv[2] === "--lit";
 const cfg = { interface: "fake0", controller: "fd5a:33b4:1701:1::2", port: 5550,
     always_on: { address: "fd5a:33b4:1701:2::3", endpoint: 1 }, sleepy: { address: "fd5a:33b4:1701:2::4", endpoint: 1 } };
 const sim = new NetworkSimulator();
@@ -32,7 +35,7 @@ const devices = {};
 writeFileSync(join(dir, "network.json"), JSON.stringify(cfg));
 let child;
 const drops = new Map();
-let watch;
+let watch, missedClose = 0, offlineReports = 0;
 function shouldDrop(packet) {
     const entry = drops.get(packet.sourceAddress);
     if (entry && !entry.lost) {
@@ -43,7 +46,11 @@ function shouldDrop(packet) {
     return false;
 }
 sim.router.add(packet => {
-    if (packet.destAddress !== cfg.controller || !child?.connected) return;
+    if (packet.destAddress !== cfg.controller) return;
+    if (!child?.connected) {
+        if (missedClose && packet.sourceAddress === cfg.sleepy.address) offlineReports++;
+        return;
+    }
     const receiver = child;
     if (transit) transit.route(packet, false, shouldDrop, result => {
         if (receiver.connected) receiver.send(result);
@@ -52,7 +59,11 @@ sim.router.add(packet => {
 });
 
 async function command(role, action, expectFailure = false, pin) {
-    child = fork(new URL("./bench-ipc.mjs", import.meta.url), [dir, role, action],
+    const args = [dir, role, action];
+    const lose = lostClose && !missedClose && role === "sleepy" && action === "status";
+    if (lose) args.push("--lose-close");
+    else if (lit && role !== "always_on" && action !== "pair") args.push("--check-in");
+    child = fork(new URL("./bench-ipc.mjs", import.meta.url), args,
         { silent: true, serialization: "advanced" });
     const done = once(child, "close");
     child.on("message", packet => {
@@ -62,6 +73,10 @@ async function command(role, action, expectFailure = false, pin) {
         assert.ok(roles.some(key => cfg[key].address === packet.destAddress));
         assert.equal(packet.destPort, 5540);
         assert.ok(packet.payload.byteLength <= 1232);
+        if (packet.loseClose) {
+            assert.ok(lose && ++missedClose === 1);
+            return;
+        }
         if (transit) transit.route(packet, true, undefined, result => sim.router(result));
         else sim.router(packet);
     });
@@ -125,15 +140,21 @@ async function litRestart(dev) {
     const icd = () => dev.state.icdManagement;
     assert.ok(first.subscribed && !first.on);
     assert.equal(icd().registeredClients.length, 1);
-    const checkClosed = () => {
+    const activeCount = () => {
         const sessions = dev.env.get(SessionManager).sessions;
         const active = [...sessions].flatMap(session => [...session.subscriptions]);
-        assert.equal(active.length, 0);
+        return active.length;
     };
-    checkClosed();
-    for (const action of ["status", "on", "off"]) {
+    const checkClosed = async () => {
+        // A graceful close can still be queued at the firmware bridge.
+        const until = performance.now() + 1000;
+        while (activeCount() && performance.now() < until) await sleep(10);
+        assert.equal(activeCount(), 0);
+    };
+    await checkClosed();
+    async function wakeFor(role, action, expectStale = false) {
         const before = icd().icdCounter;
-        const pending = command("sleepy", action);
+        const pending = command(role, action);
         // A wake can precede the fresh controller's socket and receive path.
         // Repeat the physical-trigger simulation while waiting for Check-In.
         let result;
@@ -141,10 +162,55 @@ async function litRestart(dev) {
             await dev.act(a => a.icdManagement.enterIdleMode());
             await dev.act(a => a.icdManagement.triggerUserActiveMode());
         }
-        checkClosed();
+        if (!expectStale) await checkClosed();
         assert.notEqual(icd().icdCounter, before);
         assert.equal(icd().registeredClients.length, 1);
         assert.equal(result.fabric, first.fabric);
+        return result;
+    }
+    if (transit) {
+        const other = await command("always_on", "pair");
+        assert.equal(other.fabric, first.fabric);
+        const joint = await wakeFor("both", "watch");
+        assert.ok(joint.states.every(state => !state.before && state.on));
+        assert.equal(drops.size, 2);
+        for (const entry of drops.values()) assert.ok(entry.retried);
+        drops.clear();
+        const survivor = await wakeFor("sleepy", "off");
+        assert.ok(survivor.transitioned && !survivor.on);
+        assert.equal([...dev.parts][0].state.onOff.onOff, false);
+        await transit.restore();
+        const restored = await wakeFor("sleepy", "on");
+        assert.ok(restored.transitioned && restored.on);
+        const awake = await command("always_on", "off");
+        assert.ok(awake.transitioned && !awake.on && awake.fabric === first.fabric);
+        assert.equal([...dev.parts][0].state.onOff.onOff, true);
+        assert.equal([...devices.always_on.parts][0].state.onOff.onOff, false);
+        await transit.check(watch, cfg, { requireCheckIn: true });
+        console.log("PASS LIT Check-In and control on survivor and restored paths");
+        return;
+    }
+    for (const action of ["status", "on", "off"]) {
+        const fault = lostClose && action === "status";
+        const result = await wakeFor("sleepy", action, fault);
+        if (fault) {
+            assert.equal(missedClose, 1);
+            assert.equal(activeCount(), 1);
+            const start = performance.now();
+            if (immediate) {
+                const recovered = await wakeFor("sleepy", "status");
+                assert.ok(recovered.subscribed && !recovered.on);
+                console.log("PASS immediate status after lost CloseSession recovered in",
+                    Math.round(performance.now() - start), "ms");
+            } else {
+                // No controller, artificial wake or subscription cancellation during this wait.
+                while (activeCount() && performance.now() - start < 180000) await sleep(100);
+                assert.equal(activeCount(), 0);
+                assert.ok(offlineReports >= 2);
+                console.log("PASS lost CloseSession, stale subscription expired after",
+                    Math.round(performance.now() - start), "ms with", offlineReports, "offline datagrams");
+            }
+        }
         assert.ok(result.subscribed);
         assert.equal(result.on, action === "on");
         if (action !== "status") assert.equal(result.transitioned, true);

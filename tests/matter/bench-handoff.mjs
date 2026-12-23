@@ -3,7 +3,41 @@ import assert from "node:assert/strict";
 import { setTimeout as delay } from "node:timers/promises";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { MessageCodec, SessionType, UNICAST_UNSECURE_SESSION_ID } from "@matter/main/protocol";
+import { SECURE_CHANNEL_PROTOCOL_ID, SecureMessageType } from "@matter/main/types";
 import { bridge } from "./bench-bridge.mjs";
+
+// Check-In uses an unsecured unicast exchange with a protected application
+// payload. Identify the wire message here. The controller authenticates it.
+function checkInPaths(events, config) {
+    const paths = ["b", "a", "b"];
+    const seen = new Set(), bodies = new Set();
+    let phase = 0;
+    for (const [, via, src, sport, dst, dport, hex] of events) {
+        if (via === "cut" || via === "restore") {
+            assert.equal(via, phase === 0 ? "cut" : "restore");
+            ++phase;
+            continue;
+        }
+        const packet = MessageCodec.decodePacket(Buffer.from(hex, "hex"));
+        if (packet.header.sessionType !== SessionType.Unicast ||
+            packet.header.sessionId !== UNICAST_UNSECURE_SESSION_ID) continue;
+        const { payloadHeader, payload } = MessageCodec.decodePayload(packet);
+        if (payloadHeader.protocolId !== SECURE_CHANNEL_PROTOCOL_ID ||
+            payloadHeader.messageType !== SecureMessageType.IcdCheckInMessage) continue;
+        assert.ok(payloadHeader.isInitiatorMessage && !payloadHeader.requiresAck);
+        assert.ok(src === config.sleepy.address && sport === 5540 && dst === config.controller && dport === config.port);
+        assert.equal(via, paths[phase]);
+        // A replay with a new exchange header cannot establish a fresh wake.
+        // Pinned encodeIcd includes nonce, counter, active-mode threshold and MIC.
+        assert.equal(payload.byteLength, 13 + 4 + 2 + 16);
+        const body = Buffer.from(payload).toString("hex");
+        if (!bodies.has(body)) seen.add(phase);
+        bodies.add(body);
+    }
+    assert.equal(phase, 2);
+    assert.equal(seen.size, 3, "Missing distinct LIT Check-In before, during or after handoff");
+}
 
 export function handoff() {
     const binary = fileURLToPath(new URL("../build-host/matter-transit", import.meta.url));
@@ -75,9 +109,10 @@ export function handoff() {
             restored = true;
             events.push([stamp(), "restore"]);
         },
-        async check(watch, config) {
+        async check(watch, config, { requireCheckIn = false } = {}) {
             await pending;
             assert.ok(restored);
+            if (requireCheckIn) checkInPaths(events, config);
             assert.equal(repeats.size, 2);
             for (const state of watch[1].states) {
                 const ns = repeats.get(config[state.role].address);

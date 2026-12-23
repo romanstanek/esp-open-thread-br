@@ -80,6 +80,13 @@ the bench. Record missed wakes and timeouts before any manual trigger.
 The virtual replay triggers wake transitions in software while the
 network stays reachable. It cannot measure radio sleep or wake latency.
 
+After a suspected missed close, use `sleepy status` to check recovery.
+For a restored LIT registration, the controller polls for a subscription
+for up to 150 seconds within its 180-second process deadline. Other actions
+retain the 30-second polling window. A long wait for a read does not
+queue a delayed switch command. These limits do not guarantee that the
+device will wake or abandon its old subscription in time.
+
 For each role, establish the initial state and command a transition.
 Observe the intended physical light and confirm that the other stays
 unchanged. Repeat in the opposite direction. For `watch`, wait for
@@ -144,6 +151,29 @@ deliveries by 5 ms to separate events at millisecond resolution. It checks
 that each specific withheld payload returns through A before the matching
 state change. The test controls the path change directly. Both lights are
 awake and no router election, physical link or Thread radio is timed.
+
+The second `transit` run configures the second light as a virtual LIT
+device. Each fresh controller handling that light after pairing must
+receive an accepted Check-In from the registered node. The harness also
+requires distinct Check-In messages forwarded through B during initial
+setup, A during the outage and B after restoration. The first controller
+observes both lights switch on during handoff. A fresh process switches
+the LIT light off through A. After restoration another switches it on,
+and a separate command switches the always-on light off. The simulator
+drives idle and wake transitions with the network still available.
+
+## Lost session close replay
+
+After preparation, run `tools/matter-bench.sh lost-close` for two
+isolated IPC trials. Each drops exactly one CloseSession sent by the
+controller after a successful status read. The virtual light must retain
+its subscription. In the first run the controller stays offline until the
+light abandons the subscription. The harness counts outbound datagrams
+without stimulating wakes during that wait. In the second run a new
+controller requests status immediately and the simulator drives wakes
+once per second while it waits. Both runs require a new accepted Check-In,
+control in both directions and the original fabric. Allow several minutes.
+This IPC experiment does not route through the lwIP bridge.
 
 ## Single-capture handoff check
 

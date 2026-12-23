@@ -20,7 +20,7 @@ case "${1-}" in
         node bench-test.mjs --lit
         touch .ready
         ;;
-    transit|always_on|sleepy|both)
+    transit|lost-close|always_on|sleepy|both)
         [[ -f build-matter-bench/.ready ]] || {
             echo 'Run tools/matter-bench.sh prepare first.' >&2
             exit 2
@@ -34,13 +34,19 @@ case "${1-}" in
         if [[ $1 == transit ]]; then
             [[ $# == 1 ]] || exit 2
             bash tests/matter_transit.sh
-            exec node build-matter-bench/bench-test.mjs --transit
+            node build-matter-bench/bench-test.mjs --transit
+            exec node build-matter-bench/bench-test.mjs --lit-transit
+        fi
+        if [[ $1 == lost-close ]]; then
+            [[ $# == 1 ]] || exit 2
+            node build-matter-bench/bench-test.mjs --lost-close
+            exec node build-matter-bench/bench-test.mjs --recover-close
         fi
         [[ $# == 2 ]] || exit 2
         exec node build-matter-bench/bench-cli.mjs private/matter-controller "$@"
         ;;
     *)
-        echo 'Usage: tools/matter-bench.sh prepare | transit | {always_on|sleepy} {pair|status|on|off|watch} | both watch' >&2
+        echo 'Usage: tools/matter-bench.sh prepare | transit | lost-close | {always_on|sleepy} {pair|status|on|off|watch} | both watch' >&2
         exit 2
         ;;
 esac

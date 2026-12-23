@@ -185,7 +185,12 @@ async function connect(node, config, role, action, passcode, { fabric }) {
         await peer.start();
     }
     requireState(peer.peerAddress.nodeId === nodeId && peer.peerAddress.fabricIndex === fabricIndex);
-    for (let i = 0; i < 300 && !await peer.act(a => a.network.subscriptionActive); i++) await sleep(100);
+    // A missed CloseSession can suppress Check-In until the light abandons
+    // the prior subscription. Allow a longer, read-only recovery observation
+    // without queuing delayed actuation or shortening the watch window.
+    const recovery = action === "status" && restored && fabric.icd.wakefulnessFor(nodeId)?.requiresAwait;
+    const polls = recovery ? 1500 : 300;
+    for (let i = 0; i < polls && !await peer.act(a => a.network.subscriptionActive); i++) await sleep(100);
     requireState(await peer.act(a => a.network.subscriptionActive));
     await requireLitRegistration(peer, fabric, restored);
     const light = [...peer.parts].find(part => part.number === config[role].endpoint);
