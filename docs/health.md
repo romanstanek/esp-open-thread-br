@@ -537,6 +537,10 @@ end-to-end probes to measure delivery.
   coverage and cannot prove continuous traffic.
 - `issues` counts observations by reason and `first_issue_sample` gives
   one-based sample locations. Insufficient coverage is assessed at EOF.
+  After the first ELF digest or health header, a boot, panic or UART
+  failure banner triggers `console_fault` even if no further sample
+  arrives. Its location is the most recent sample header, or sample 1
+  if the banner appears between the opening digest and the first sample.
   Review non-routing roles, unusual reset causes, missing OT samples,
   increasing IP errors, unavailable counters, buffer exhaustion and
   missing stack readings. Only the first sample of each boot segment

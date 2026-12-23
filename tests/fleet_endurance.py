@@ -45,6 +45,21 @@ with tempfile.TemporaryDirectory() as tmp:
     assert not result["rcp_coverage_complete"] and not any(result["rcp_intervals_observed"].values())
     run(2, "--btmf")  # Missing BTMF artifacts cannot fall back to baseline.
     baseline = {board: path.read_text() for board, path in logs.items()}
+    # A terminal crash can occur after the last health sample without
+    # another uptime reading or an observable counter reset.
+    mp10 = baseline["mp10"]
+    prefix, closing = mp10.rsplit("app_elf_sha256=", 1)
+    marker = "open-br> Guru Meditation Error: Core 1 panic'ed (PRIVATE)\n"
+    logs["mp10"].write_text(marker + mp10 + "note: " + marker)
+    run(0)  # Pre-capture boot and quoted text aren't in-run faults.
+    for capture in (prefix + marker + "app_elf_sha256=" + closing,
+                    mp10 + "UART restart withheld. No confirmed running slot.\n"):
+        logs["mp10"].write_text(capture)
+        stopped = run(1)
+        assert stopped["boards_with_issues"] == ["mp10"]
+        assert stopped["boards"]["mp10"]["first_issue_sample"] == {"console_fault": 193}
+    logs["mp10"].write_text(mp10)
+    print("PASS  terminal console faults fail fleet health despite continuous sampled counters")
     # Legacy hardware can expose a transient topology change even when
     # traffic progressed and every polled role remained a router.
     left, right = baseline["mp10"].split("sample_s=86400")

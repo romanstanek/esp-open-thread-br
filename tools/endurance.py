@@ -238,7 +238,25 @@ def summarize(lines, min_span, max_gap, max_heap_drop=None, expected_elf=None, r
         issues[reason] += 1
         first_issue.setdefault(reason, count)
 
-    for s in snapshots(lines, expected_elf):
+    def observed_lines():
+        # Ignore startup chatter before the first identity or health
+        # record. A terminal fault may have no subsequent health sample,
+        # so associate each banner with the most recent sample header.
+        observed = False
+        sample_index = 0
+        for line in lines:
+            text = line.lstrip()
+            if text.startswith("health uptime_s="):
+                sample_index += 1
+                observed = True
+            elif text.startswith("app_elf_sha256="):
+                observed = True
+            elif observed and BOOT_FAULT.match(text):
+                issues["console_fault"] += 1
+                first_issue.setdefault("console_fault", max(1, sample_index))
+            yield line
+
+    for s in snapshots(observed_lines(), expected_elf):
         if profile is not None and profile != s["task_profile"]:
             raise ValueError("mixed health task profiles")
         if tagged is not None and tagged != s["tagged"]:
