@@ -40,12 +40,13 @@ static bool lab_dataset(otInstance *ot)
 }
 
 // Bind to the entire commissioned dataset, without copying credentials to NVS.
-static bool fingerprint(otInstance *ot, uint8_t out[32], bool require_session)
+static otError fingerprint(otInstance *ot, uint8_t out[32], bool require_session)
 {
     otOperationalDatasetTlvs tlvs;
     size_t length = 0;
 
-    bool ok = otDatasetGetActiveTlvs(ot, &tlvs) == OT_ERROR_NONE &&
+    otError err = otDatasetGetActiveTlvs(ot, &tlvs);
+    bool ok = err == OT_ERROR_NONE &&
               tlvs.mLength && tlvs.mLength <= sizeof(tlvs.mTlvs) &&
               (!require_session || infra_matches_session(ot, &tlvs)) &&
               psa_hash_compute(PSA_ALG_SHA_256, tlvs.mTlvs, tlvs.mLength, out, 32, &length)
@@ -53,14 +54,28 @@ static bool fingerprint(otInstance *ot, uint8_t out[32], bool require_session)
     // Clear even a partially written dataset on failure.
     volatile unsigned char *bytes = (volatile unsigned char *)&tlvs;
     for (size_t i = 0; i < sizeof(tlvs); i++) bytes[i] = 0;
-    return ok;
+    if (err != OT_ERROR_NONE) return err;
+    return ok ? OT_ERROR_NONE : OT_ERROR_FAILED;
+}
+
+static bool matches_saved(otInstance *ot, bool retry_miss)
+{
+    uint8_t hash[32];
+    if (!ot || !valid(&saved) || !lab_name(ot)) return false;
+    for (;;) {
+        otError err = otDatasetIsCommissioned(ot) ? fingerprint(ot, hash, false) : OT_ERROR_NOT_FOUND;
+        if (err == OT_ERROR_NONE) return !memcmp(hash, saved.dataset_hash, sizeof(hash));
+        if (!retry_miss || err != OT_ERROR_NOT_FOUND) return false;
+        retry_miss = false;
+    }
 }
 
 bool boot_matches(otInstance *ot)
 {
-    uint8_t hash[32];
-    return ot && valid(&saved) && lab_dataset(ot) && fingerprint(ot, hash, false) &&
-           !memcmp(hash, saved.dataset_hash, sizeof(hash));
+    // During role/carrier polling the pinned settings backend can report
+    // a transient miss on either read. Repeat the pair once under the
+    // same lock. Joining and applying the profile remain single attempts.
+    return matches_saved(ot, true);
 }
 
 static esp_err_t read_profile(struct profile *p)
@@ -92,7 +107,7 @@ static bool capture(struct profile *p)
     otInstance *ot = esp_openthread_get_instance();
     if (!ot || !lab_enabled() || otBorderRoutingGetState(ot) != OT_BORDER_ROUTING_STATE_RUNNING ||
         !lab_role_allowed(otThreadGetDeviceRole(ot), true) || !lab_dataset(ot) ||
-        !fingerprint(ot, p->dataset_hash, true))
+        fingerprint(ot, p->dataset_hash, true) != OT_ERROR_NONE)
         return false;
     otIp6Prefix omr = {0};
     otRoutePreference preference = OT_ROUTE_PREFERENCE_MED;
@@ -165,7 +180,7 @@ static enum boot_result join_saved(otInstance *ot)
     // lock. Contradictory reads cannot certify an intentional idle boot.
     if (!otDatasetIsCommissioned(ot))
         return otDatasetIsCommissioned(ot) ? BOOT_FAILED : BOOT_IDLE;
-    if (!fingerprint(ot, hash, false)) return BOOT_FAILED;
+    if (fingerprint(ot, hash, false) != OT_ERROR_NONE) return BOOT_FAILED;
     if (memcmp(hash, saved.dataset_hash, sizeof(hash))) return BOOT_IDLE;
     // MLE restore can ignore a failed settings read. Commissioning and
     // fingerprint checks reread storage, but the name is live state. If
@@ -196,7 +211,7 @@ enum boot_result boot_join(void)
 
 otError boot_apply(otInstance *ot)
 {
-    if (!boot_matches(ot)) return OT_ERROR_INVALID_STATE;
+    if (!matches_saved(ot, false)) return OT_ERROR_INVALID_STATE;
     otIp6Prefix omr = { .mLength = 64 };
     memcpy(omr.mPrefix.mFields.m8, saved.prefix, sizeof(saved.prefix));
     otError err = otBorderRoutingSetOmrConfig(ot, saved.custom ? OT_BORDER_ROUTING_OMR_CONFIG_CUSTOM :

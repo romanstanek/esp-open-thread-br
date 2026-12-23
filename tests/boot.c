@@ -10,6 +10,7 @@ static bool locked, ipv6, fail_start, custom, running, wrong_name;
 static bool fail_ip, fail_hash, fail_read, fail_crypto, fail_lock;
 static unsigned thread_starts, commission_reads;
 static bool miss_next_read;
+static unsigned tlv_misses;
 static uint8_t identity = 1;
 static int rio = 99, applied;
 
@@ -77,6 +78,11 @@ bool otDatasetIsCommissioned(otInstance *ot)
 const char *otThreadGetNetworkName(otInstance *ot) { return wrong_name ? "other" : LAB_NAME; }
 otError otDatasetGetActiveTlvs(otInstance *ot, otOperationalDatasetTlvs *tlvs)
 {
+    assert(locked && ot == &instance);
+    if (tlv_misses) {
+        tlv_misses--;
+        return OT_ERROR_NOT_FOUND;
+    }
     tlvs->mLength = 1;
     tlvs->mTlvs[0] = identity;
     return OT_ERROR_NONE;
@@ -121,6 +127,45 @@ otError otBorderRoutingSetOmrConfig(otInstance *ot, otBorderRoutingOmrConfig mod
 }
 void otBorderRoutingSetRouteInfoOptionPreference(otInstance *ot, otRoutePreference pref) { rio = pref; }
 void otBorderRoutingClearRouteInfoOptionPreference(otInstance *ot) { rio = DYNAMIC_RIO; }
+
+static void expect_poll(bool match, unsigned reads)
+{
+    commission_reads = 0;
+    assert(boot_matches(&instance) == match);
+    assert(commission_reads == reads && !tlv_misses && !miss_next_read);
+}
+
+static void test_waiting_reads(void)
+{
+    miss_next_read = true;
+    expect_poll(true, 2);
+    tlv_misses = 1;
+    expect_poll(true, 2);
+    tlv_misses = 2;
+    expect_poll(false, 2);
+    miss_next_read = true;
+    tlv_misses = 1;
+    expect_poll(false, 2);
+
+    identity = 0;
+    expect_poll(false, 2);
+    identity = 2;
+    tlv_misses = 1;
+    expect_poll(false, 2);
+    expect_poll(false, 1);
+    identity = 1;
+    wrong_name = true;
+    expect_poll(false, 0);
+    wrong_name = false;
+    fail_hash = true;
+    expect_poll(false, 1);
+    fail_hash = false;
+
+    commission_reads = 0;
+    tlv_misses = 1;
+    assert(boot_apply(&instance) == OT_ERROR_INVALID_STATE && !applied && commission_reads == 1);
+    puts("PASS  restore polling tolerates one settings miss and rejects changed identities");
+}
 
 int main(void)
 {
@@ -203,6 +248,7 @@ int main(void)
     fail_start = false;
     assert(boot_join() == BOOT_JOINED && ipv6);
     esp_openthread_lock_acquire(0);
+    test_waiting_reads();
     identity++;
     assert(boot_apply(&instance) == OT_ERROR_INVALID_STATE && !applied);
     identity--;
