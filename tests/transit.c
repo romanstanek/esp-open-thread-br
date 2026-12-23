@@ -1872,6 +1872,13 @@ int main(void)
     inject(&eth, 64, &ot);
     inject(&ot, 63, &eth);
     inject(&eth, 1, NULL);
+    lab_manual_conflict(1);
+    assert(lab_enabled() && !lwip_hook_ip6_route(NULL, &peer_addr));
+    assert(!lwip_hook_ip6_route(NULL, &host_addr));
+    inject(&eth, 64, NULL);
+    inject(&ot, 63, NULL);
+    lab_manual_conflict(0);
+    puts("PASS  manual address conflict blocks both echo directions before OT withdrawal");
     assert(lwip_hook_ip6_route(NULL, &peer_addr) == &ot);
     assert(lwip_hook_ip6_route(NULL, &host_addr) == &eth);
 #ifdef LAB_USB_RECOVERY

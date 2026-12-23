@@ -516,6 +516,9 @@ static void sync_manual(void *arg)
     }
     unsigned previous = atomic_exchange(&manual_ready_session, want && ready ? session + 1 : 0);
     if (want && manual.duplicated) {
+        // Close the fixed routes on lwIP before waiting for the OT lock.
+        // A later publication still has to pass its own address check.
+        lab_manual_conflict(1);
         // A static duplicate never expires in lwIP. Release our slot so
         // the next explicit publish can start a fresh address check.
         nd_static_address(lan, &manual, NULL);
@@ -523,6 +526,7 @@ static void sync_manual(void *arg)
         warned = false;
         return;
     }
+    if (want && ready && session == lab_generation()) lab_manual_conflict(0);
     // Carrier may stay up while the address becomes tentative or loses
     // its slot. Fence in-flight grants too. A duplicate instead needs the
     // original generation for the worker's publication cancellation.

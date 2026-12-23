@@ -793,9 +793,11 @@ static void manual_tests(void)
         duplicate_gateway = false;
         assert(!locked && !fail_lock_in && !lose_instance_in);
         assert(enabled && !assigned && !lab_reverse_enabled() && !lab_service_enabled(NULL, NULL));
+        assert(lab_route(thread_prefix) == OTHER && lab_route(ethernet_host) == OTHER);
         fail_lock_in = 1;
         step(3503);
         assert(!fail_lock_in && enabled && !assigned && !infra_reverse_on(NULL));
+        assert(lab_route(thread_prefix) == OTHER && lab_route(ethernet_host) == OTHER);
         assert(atomic_load(&apply_failures) == failures + 2);
         step(3504);
         assert(!enabled && !assigned && !mesh_added && !route_added);
@@ -811,8 +813,14 @@ static void manual_tests(void)
     assert(enabled && !assigned);
     infra_thread_changed(OT_CHANGED_THREAD_NETWORK_NAME, NULL);
     assert(!enabled && infra_publish(NULL) == OT_ERROR_NONE);
+    assert(lab_route(thread_prefix) == OTHER);
+    fail_address = true;
+    step(3506);
+    assert(enabled && assigned && lab_route(thread_prefix) == OTHER);
+    fail_address = false;
     step(3507);
     assert(enabled && assigned && infra_reverse_on(NULL));
+    assert(lab_route(thread_prefix) == THREAD && lab_route(ethernet_host) == ETHERNET);
     fail_callback = true;
     fail_lock_in = 1;
     step(3508);

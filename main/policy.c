@@ -210,6 +210,13 @@ static int allowed_host(const uint8_t *addr)
     return automatic ? lab_route(addr) == ETHERNET : memcmp(addr, ethernet_host, 16) == 0;
 }
 
+static int manual_conflict;
+
+void lab_manual_conflict(int conflict)
+{
+    manual_conflict = conflict;
+}
+
 enum link lab_route(const void *dest)
 {
     if (automatic) {
@@ -218,6 +225,7 @@ enum link lab_route(const void *dest)
         if (memcmp(dest, lan64, 8) == 0) return ETHERNET;
         return OTHER;
     }
+    if (manual_conflict) return OTHER;
     if (memcmp(dest, thread_prefix, 8) == 0) return THREAD;
     if (memcmp(dest, ethernet_router, 8) == 0) return ETHERNET;
     return OTHER;

@@ -63,6 +63,8 @@ int lab_link_unverified(unsigned session);
 void lab_auto_routes(unsigned epoch, const uint8_t *lan, const uint8_t *mesh);
 // TCP/IP thread only. Changes when either installed /64 is replaced.
 unsigned lab_prefix_revision(void);
+// TCP/IP thread only. Keep manual transit closed until fresh DAD succeeds.
+void lab_manual_conflict(int conflict);
 enum link lab_route(const void *dest);
 // Inspect the fixed IPv6 header and the first eight ICMPv6 bytes.
 // Returns the egress link or OTHER when transit is forbidden.

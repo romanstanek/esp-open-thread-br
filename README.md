@@ -918,12 +918,13 @@ advertisement using that identity. Before resuming, the worker must
 report the outage to OpenThread and repeat duplicate address detection
 on its own Ethernet address.
 
-In manual mode, a duplicate gateway address normally cancels the
-publication. If the lock or instance is unavailable, the worker
-revokes the optional traffic grants and defers withdrawal until it
-can safely access OpenThread. Ordinary echo forwarding may remain
-enabled while withdrawal is pending. Verify the publication actually
-stopped before resolving the address conflict and publishing again.
+In manual mode, detecting a duplicate gateway address immediately
+closes the fixed routes on lwIP, including ordinary echo forwarding.
+If the lock or instance is unavailable, the worker revokes the optional
+traffic grants and defers withdrawal until it can safely access OpenThread.
+The publication can still appear enabled during this interval. Verify
+it stopped before resolving the conflict and publishing again.
+The replacement must pass its address check before transit resumes.
 A duplicate result from an older session cannot cancel a new one.
 
 ## Optional Thread-local SRP server
