@@ -2,6 +2,10 @@
 
 Use a full Ethernet tap capture with MACs ordered host, departing, survivor.
 Supply an optional withdrawal timestamp in Unix nanoseconds on the tap clock.
+Use --withdraw-router LINK_LOCAL to identify the departing router's first
+zero-lifetime advertisement of the peer /64 in the same capture. If both
+are provided, --withdraw-ns marks the start of the stop command and must
+precede the wire event. Neither timestamp establishes host processing.
 Missing means unobserved in this capture. No result certifies delivery to the
 application, the cause of loss, or that it is safe to turn off a router.
 
@@ -27,6 +31,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from handoff_preflight import scan
 from leader_wire import switched_packets
 from matter_ports import PrivateParser
+from withdrawal_wire import withdrawal_ns
 
 
 def compare_peer(text, identifier, size, probes):
@@ -86,14 +91,41 @@ def compare_host(log, host, peer, sent, replies, size, zone):
     return dict(max_arrival_difference_us=arrival_error, max_rtt_difference_us=rtt_error)
 
 
+def compare_withdrawal(ra, marker, sent, replies):
+    """Keep command, wire and echo timing distinct, including staged switches."""
+    if not sent[0][0] < ra < sent[-1][0] or (marker is not None and marker >= ra):
+        raise ValueError("withdrawal advertisement outside the stop window")
+    if any(stamp == ra for stamp, _ in sent) or any(stamp == ra for stamp, _ in replies.values()):
+        raise ValueError("ambiguous advertisement and probe ordering")
+    after = [i for i, (stamp, _) in enumerate(sent) if stamp is not None and stamp > ra]
+    old = [i for i in after if sent[i][1] == "old"]
+    new = [i for i in after if sent[i][1] == "new"]
+    return dict(
+        observed_ns=ra - sent[0][0],
+        command_to_ra_ns=None if marker is None else ra - marker,
+        requests_between=None if marker is None else [
+            i for i, (stamp, _) in enumerate(sent) if stamp is not None and marker < stamp < ra],
+        old_requests_after=old,
+        old_replies_after=sorted(i for i, (arrival, path) in replies.items() if path == "old" and arrival > ra),
+        replies_crossing=sorted(i for i, (arrival, _) in replies.items() if sent[i][0] < ra < arrival),
+        missing_old_after=[i for i in old if i not in replies],
+        missing_new_after=[i for i in new if i not in replies],
+        first_new_after_ns=sent[new[0]][0] - ra if new else None,
+    )
+
+
 def analyze(stream, host, peer, macs, count, size, *, withdraw_ns=None, ping=None, zone="UTC",
-            diagnose_gaps=False, peer_trace=None):
+            diagnose_gaps=False, peer_trace=None, withdraw_router=None):
     if type(count) is not int or not 1 <= count <= 65536 or type(size) is not int or size not in (8, 1232):
         raise ValueError("invalid probe specification")
     if withdraw_ns is not None and (type(withdraw_ns) is not int or withdraw_ns <= 0):
         raise ValueError("invalid withdrawal time")
     if type(diagnose_gaps) is not bool or (diagnose_gaps and ping is None):
         raise ValueError("gap diagnostics require a host log")
+    if withdraw_router is not None:
+        start = stream.tell()
+        ra = withdrawal_ns(stream, host, peer, macs, withdraw_router)
+        stream.seek(start)
     sent, replies, unobserved = [], {}, []
     for stamp, request, gateway, identifier, seq, payload in switched_packets(stream, host, peer, macs,
                                                                              allow_gaps=diagnose_gaps):
@@ -149,6 +181,8 @@ def analyze(stream, host, peer, macs, count, size, *, withdraw_ns=None, ping=Non
                   requests=count - len(unobserved), replies=len(replies), payload_bytes=size, probes=probes)
     if diagnose_gaps:
         result.update(diagnostic=True, host_transmitted=count, unobserved_requests=unobserved)
+    if withdraw_router is not None:
+        result["withdrawal_ra"] = compare_withdrawal(ra, withdraw_ns, sent, replies)
     if peer_trace is not None:
         result["peer_trace"] = compare_peer(peer_trace, identifier, size, probes)
     return result
@@ -163,6 +197,8 @@ def main():
     parser.add_argument("--count", type=int, required=True)
     parser.add_argument("--size", type=int, choices=(8, 1232), default=8)
     parser.add_argument("--withdraw-ns", type=int)
+    parser.add_argument("--withdraw-router", type=IPv6Address, metavar="LINK_LOCAL",
+                        help="match positive then zero RIO from the old gateway in this tap")
     parser.add_argument("--ping", help="optional numeric ping6 --apple-time host log")
     parser.add_argument("--peer-trace", help="single peer_trace=end line from the independent Thread peer")
     parser.add_argument("--diagnose-gaps", action="store_true",

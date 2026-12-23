@@ -783,13 +783,50 @@ sustained switch. Strict replay still requires every request.
 Save the departing automatic gateway's `lab stop` result. The command
 disables forwarding immediately. During a running manager's stop,
 `withdrawal_ra=sent cleanup=ok` records a locally accepted router
-advertisement with at least one zero-lifetime route option and no
-positive-lifetime route options, plus successful local cleanup.
+advertisement to all nodes with a zero-lifetime route for the favored
+OMR /64 and no positive-lifetime route options, plus successful local
+cleanup. The firmware snapshots the prefix before stopping the manager.
+A failed prefix lookup cannot establish withdrawal. If the manager
+reports an empty favored prefix, any valid zero-lifetime route counts
+locally. This fallback cannot establish withdrawal of a specific OMR.
 `none` supplies no withdrawal evidence. A missing, queued or failed
 advertisement or failed cleanup needs investigation before disconnecting.
 Check the actual OMR prefix and lifetime in the Ethernet capture and
 verify both host and peer routes. The local result cannot establish
 reception or convergence. Save it before rearming automatic routing.
+
+### Locate the withdrawal in the echo capture
+
+After the separate preflight, start the tap early enough to observe a
+positive Route Information Option (RIO) from the departing gateway for
+the peer's OMR /64. Begin the 1 Hz stream while this route is still
+live. Keep capturing through the final reply window. End the capture
+before rearming the departing router. Add the following option to the
+[per-probe replay](#identify-the-gateway-for-each-probe).
+
+```sh
+--withdraw-router "$DEPARTING_LINK_LOCAL"
+```
+
+Use the unscoped Ethernet link-local address from the departing gateway.
+The reader checks the earlier positive and first zero lifetime for the
+same prefix, gateway MAC, link-local address and VLAN stack. It requires
+direct ICMPv6 advertisements to all nodes with hop limit 255 and valid
+checksums. A later positive advertisement of this prefix invalidates the
+trial. If also supplying `--withdraw-ns`, use the synchronized start of
+the stop command, strictly before the zero RIO. Omit the marker if the
+two clocks cannot be aligned.
+
+In `withdrawal_ra`, `observed_ns` is relative to the first request.
+`command_to_ra_ns` and `requests_between` are null without the command
+marker. Inspect `old_requests_after` and `old_replies_after` independently.
+`replies_crossing` lists requests sent before the RA with replies seen
+after it. `missing_old_after` and `missing_new_after` group missing replies
+by ingress for requests sent after the RA. `first_new_after_ns` is the
+delay until the first observed survivor request after the RA, even if
+steering had switched the host earlier. These lists exclude unobserved
+requests in gap diagnostics. The tap cannot establish when the host
+processed the RA or explain the loss of a specific packet.
 
 ### Reproduce loss on either leg in Nexus
 

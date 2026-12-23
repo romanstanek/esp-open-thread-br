@@ -14,7 +14,8 @@ static unsigned Now() { return Core::Get().GetNow().GetValue(); }
 
 struct Trial
 {
-    Node &old, &live, &peer;
+    Node &old, &live, &peer, &lan;
+    const bool tap = std::getenv("OPENBR_STOP_TAP") != nullptr;
     Ip6::Address host, dst;
     Ip6::Prefix omr;
     unsigned stopped = 0, withdrawal = 0, seq = 0, lowRio = 0;
@@ -23,7 +24,20 @@ struct Trial
     bool reached = false, delivered = false;
     uint16_t selected = 0xffff, returned = 0xffff;
 
-    Trial(Node &a, Node &b, Node &p) : old(a), live(b), peer(p) {}
+    Trial(Node &a, Node &b, Node &p, Node &h) : old(a), live(b), peer(p), lan(h)
+    {
+        if (tap) printf("nodes %u %u %u\n", lan.GetId(), old.GetId(), live.GetId());
+    }
+
+    // The test supplies Ethernet headers separately. Preserve the IPv6
+    // datagram and the actual simulation clock, including ties.
+    void Tap(unsigned src, unsigned dest, const uint8_t *data, unsigned size) const
+    {
+        if (!tap) return;
+        printf("tap %llu %u %u ", static_cast<unsigned long long>(Core::Get().GetNowMicro64()), src, dest);
+        for (unsigned i = 0; i < size; ++i) printf("%02x", data[i]);
+        printf("\n");
+    }
 
     uint16_t Hop() const
     {
@@ -37,6 +51,7 @@ struct Trial
         auto &t = *static_cast<Trial *>(ctx);
         if (info.mSrcNodeId != t.old.GetId() || bytes.size() < 56 || bytes[6] != 58 ||
             bytes[40] != Ip6::Icmp6Header::kTypeRouterAdvert) return;
+        t.Tap(t.old.GetId(), 0, bytes.data(), bytes.size());
         Ip6::Nd::Icmp6Packet packet;
         packet.Init(bytes.data() + 40, bytes.size() - 40);
         Ip6::Nd::RouterAdvert::RxMessage ra(packet);
@@ -89,6 +104,7 @@ struct Trial
             t.replyAt = Now();
             t.returned = otThreadGetRloc16(&path.node.GetInstance());
             t.delivered = path.api.forward(false, in, t.bytes, Now(), out) == t.bytes;
+            if (t.delivered) t.Tap(path.node.GetId(), t.lan.GetId(), out, t.bytes);
         }
         otMessageFree(message);
     }
@@ -115,6 +131,7 @@ struct Trial
         uint16_t checksum = 65535 - sum % 65535;
         packet[42] = checksum >> 8;
         packet[43] = checksum;
+        Tap(lan.GetId(), path.node.GetId(), packet, bytes);
         if (!path.api.forward(true, packet, bytes, Now(), out)) return false;
         auto *ot = &path.node.GetInstance();
         otMessage *message = otIp6NewMessage(ot, nullptr);
@@ -157,7 +174,7 @@ int main(int argc, char **argv)
     sim.AdvanceTime(200000);
     auto *old = &a.GetInstance(), *live = &b.GetInstance();
     VerifyOrQuit(a.Get<Mle::Mle>().IsRouter() && peer.Get<Mle::Mle>().IsRouter());
-    Trial t(a, b, peer);
+    Trial t(a, b, peer, lan);
     if (mtu) t.bytes = 1280;
     sim.SetInfraIfImpairmentHook(Trial::Observe, &t);
     // Keep OMR renumbering out of this path-selection experiment.

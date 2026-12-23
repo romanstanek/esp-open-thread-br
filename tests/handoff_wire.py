@@ -1,5 +1,7 @@
 """Synthetic Ethernet evidence for a scheduled ICMPv6 gateway handoff."""
 from io import BytesIO
+from ipaddress import IPv6Address, IPv6Network
+from route_expiry_packets import ra_frame, rio_option
 import json
 from pathlib import Path
 from runpy import run_path
@@ -40,6 +42,62 @@ def trace(rx, ok, err=0, *, size=8, ident=fixture["IDENT"]):
 
 
 class Handoff(unittest.TestCase):
+    def withdrawal(self, rows, zero_ms, **kwargs):
+        router = IPv6Address("fe80::b")
+        prefix = IPv6Network((PEER, 64), strict=False)
+        for lifetime, stamp in ((1800, BASE - S), (0, BASE + zero_ms * MS)):
+            rows["ra", lifetime] = stamp, ra_frame(src=str(router), src_mac=B,
+                                                   options=[rio_option(prefix, lifetime)])
+        return analyze(BytesIO(pcap(rows)), HOST, PEER, MACS, 8, kwargs.pop("size", 8),
+                       withdraw_router=router, **kwargs)
+
+    def test_command_then_rio_then_switch(self):
+        for size in (8, 1232):
+            rows = timeline("BBBBAAAA", "BBAB-AAA", size=size)
+            del rows[3, 1]
+            result = self.withdrawal(rows, 2010, size=size, withdraw_ns=BASE + 1900 * MS,
+                                     peer_trace=trace(0xff, 0xf7, 8, size=size))
+            self.assertEqual(result["withdrawal_ra"], dict(
+                observed_ns=2010 * MS, command_to_ra_ns=110 * MS, requests_between=[2],
+                old_requests_after=[3], old_replies_after=[], replies_crossing=[2],
+                missing_old_after=[3], missing_new_after=[4], first_new_after_ns=1990 * MS))
+            self.assertEqual(result["peer_trace"]["missing_by_stage"]["output_error"], [3])
+            self.assertEqual(result["peer_trace"]["missing_by_stage"]["output_accepted_locally"], [4])
+
+    def test_staged_switch_precedes_ra(self):
+        rows = timeline()
+        result = self.withdrawal(rows, 3010)
+        ra = result["withdrawal_ra"]
+        self.assertEqual(ra["old_requests_after"], [])
+        self.assertEqual(ra["old_replies_after"], [3])
+        self.assertEqual(ra["replies_crossing"], [3])
+        self.assertEqual(ra["first_new_after_ns"], 990 * MS)
+        self.assertIsNone(ra["command_to_ra_ns"])
+        self.assertIsNone(ra["requests_between"])
+        self.assertNotIn("sent_before_withdrawal", result["probes"][0])
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "tap.pcap"
+            path.write_bytes(pcap(rows))
+            cmd = [sys.executable, str(fixture["TOOLS"] / "handoff_wire.py"), str(path),
+                   str(HOST), str(PEER), "--macs", *MACS, "--count", "8", "--withdraw-router"]
+            good = subprocess.run(cmd + ["fe80::b"], text=True, capture_output=True, check=True)
+            self.assertEqual(json.loads(good.stdout), result)
+            bad = subprocess.run(cmd + ["fe80::a"], text=True, capture_output=True)
+            self.assertEqual(bad.returncode, 2)
+            for private in (*MACS, str(HOST), str(PEER), "fe80::", str(path)):
+                self.assertNotIn(private, good.stdout + good.stderr + bad.stdout + bad.stderr)
+
+    def test_ra_outside_or_ambiguous(self):
+        for ms in (-100, 2000, 2025, 7000, 7200):
+            with self.subTest(ms=ms), self.assertRaises(ValueError):
+                self.withdrawal(timeline(), ms)
+        for ms in (2010, 2011):
+            with self.assertRaises(ValueError):
+                self.withdrawal(timeline(), 2010, withdraw_ns=BASE + ms * MS)
+        with self.assertRaises(ValueError):
+            analyze(BytesIO(pcap(timeline())), HOST, PEER, MACS, 8, 8,
+                    withdraw_router=IPv6Address("fe80::b"))
+
     def test_peer_stages(self):
         for size in (8, 1232):
             rows = timeline("BBBAAAAA", "B----AAA", size=size)

@@ -24,6 +24,7 @@ grep '^PASS  ' "$build/return.log"
 if [[ $radio == ON ]]; then
     cmake --build "$build" --target openbr-stop-path
     python3 tests/stop_path.py "$build"
+    python3 tests/stop_wire.py "$build"
 fi
 
 python3 tests/renumber.py "$build" "$@"
