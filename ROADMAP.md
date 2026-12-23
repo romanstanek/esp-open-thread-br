@@ -891,6 +891,14 @@ The controller now allows 150 seconds of subscription polling for a
 restored LIT status read. These IPC timings apply to the simulated
 15-second idle interval and the pinned SDK.
 
+After adding per-peer IPv6 and UDP endpoint checks, the virtual replay
+again recovered on the original fabric. The stale subscription expired
+after 62.622 seconds and the immediate status trial recovered in 63.264
+seconds. A separate [Thread child check](docs/sleepy-child.md) accepted
+synthetic parent changes from S3 to P4 against the retained four-board
+builds. Physical trials still require the actual parent tables and
+controller traffic for the same light.
+
 The [firmware handoff replay](docs/matter-controller.md#firmware-handoff-replay)
 on December 22 passed two-light commissioning through split lwIP
 paths. After simulated Ethernet loss on the return router, both
@@ -1270,6 +1278,13 @@ MP10 the replies. Eight wired replies took at least one second, six on
 the Waveshare 1,232-byte workload and two on S3 with 8-byte payloads.
 One mesh reply took 1,010 ms. No health issue was reported. These
 interim results do not establish either endurance duration.
+
+The [passive observer](tools/watch_soak.py) read 75 physical samples
+through 6 hours 10 minutes with no health flags. It will check continuity
+across the transition once the seven-day run records its first complete
+five-minute interval. Only a successful replay of both completed runs
+qualifies the paired result. The installed firmware predates the
+four-board Backbone TMF candidate.
 
 ## Evidence for every milestone
 
