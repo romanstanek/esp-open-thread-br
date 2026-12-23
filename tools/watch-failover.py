@@ -10,6 +10,8 @@ import subprocess
 import time
 import tempfile
 
+REPLY = re.compile(r"\bicmp_seq=(\d+)\s+hlim=\d+\b")
+
 
 def gateway(peer):
     try:
@@ -49,7 +51,7 @@ def first_rtts(output, count):
     """Missing timing on a first reply cannot be repaired by a duplicate."""
     timings = {}
     for line in output.splitlines():
-        match = re.search(r"\bicmp_seq=(\d+)\s+hlim=\d+\b", line)
+        match = REPLY.search(line)
         if not match:
             continue
         seq = int(match[1])
@@ -124,7 +126,7 @@ def arrival_gaps(output, count):
     offset = 0
     previous = None
     for line in output.splitlines():
-        reply = re.search(r"\bicmp_seq=(\d+)\s+hlim=\d+\b", line)
+        reply = REPLY.search(line)
         if not reply:
             continue
         seq = int(reply[1])
@@ -174,7 +176,7 @@ def report(output, count):
 def timely(output, count):
     """Require exactly one timed reply per probe, below the 1 Hz interval."""
     times = first_rtts(output, count)
-    sequences = re.findall(r"\bicmp_seq=(\d+)\s+hlim=\d+\b", output)
+    sequences = REPLY.findall(output)
     extra = len(sequences) - len(times)
     untimed = sum(ms is None for ms in times.values())
     late = sum(ms is not None and ms >= 1000 for ms in times.values())
@@ -185,6 +187,33 @@ def timely(output, count):
           f"late={late} untimed={untimed} extra={extra} duplicate_marker={int(bool(duplicates))} "
           f"summary={int(bool(summary))}")
     return ok
+
+
+def check_probe_identity(metadata, output):
+    """Bind saved macOS ping6 output to the requested peer and payload."""
+    if set(metadata) == {"count"}:
+        return  # Legacy sequence-only summaries have no endpoint metadata.
+    size = metadata.get("payload")
+    if type(size) is not int or not 8 <= size <= 1232 or not isinstance(metadata.get("peer"), str):
+        raise SystemExit("Invalid trial capture: missing or invalid peer or payload")
+    headers = [line for line in output.splitlines() if line.startswith("PING6(")]
+    header = len(headers) == 1 and re.fullmatch(
+        rf"PING6\({size+48}=40\+8\+{size} bytes\) \S+ --> (\S+)", headers[0])
+    try:
+        peer = ipaddress.IPv6Address(metadata["peer"])
+        if not header or ipaddress.IPv6Address(header[1]) != peer:
+            raise ValueError
+        for line in output.splitlines():
+            # Use the same reply marker as first_rtts. Route errors and
+            # interim timeouts may legitimately lack a reply address.
+            reply = REPLY.search(line)
+            if reply:
+                source = re.fullmatch(rf"(?:\d{{2}}:\d{{2}}:\d{{2}}\.\d+\s+)?{size+8} bytes from (\S+),\s+",
+                                      line[:reply.start()])
+                if not source or ipaddress.IPv6Address(source[1]) != peer:
+                    raise ValueError
+    except ValueError:
+        raise SystemExit("Invalid trial capture: ping6 peer or payload mismatch") from None
 
 
 def replay(directory, windows=None, require_timely=False, max_consecutive_misses=None):
@@ -198,6 +227,7 @@ def replay(directory, windows=None, require_timely=False, max_consecutive_misses
         output = (directory / "ping.log").read_text()
     except (OSError, ValueError, KeyError, TypeError) as error:
         raise SystemExit(f"Invalid trial capture: {error}") from error
+    check_probe_identity(metadata, output)
     print(routes, end="")
     status = report(output, count)
     if windows:

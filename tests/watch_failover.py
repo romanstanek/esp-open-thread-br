@@ -72,11 +72,12 @@ def invoke(*args):
 with tempfile.TemporaryDirectory() as tmp:
     dest = Path(tmp) / "private" / "run"
     live = ("fd00::1", "--count", "3", "--payload", "1232", "--capture", str(dest))
+    header = "PING6(1280=40+8+1232 bytes) fd11::1 --> fd00::1\n"
     with patch("subprocess.run") as lookup, patch("subprocess.Popen") as launch, patch("time.sleep"):
         lookup.return_value.stdout = "gateway: fe80::1%en0\ninterface: en0\n"
 
         def sender(cmd, stdout, **kwargs):
-            stdout.write(sample)
+            stdout.write(header + sample.replace("16 bytes", "1240 bytes"))
             child = launch.return_value
             child.__enter__.return_value.poll.side_effect = [None, 0, 0]
             return child
@@ -96,9 +97,25 @@ with tempfile.TemporaryDirectory() as tmp:
         assert launch.call_count == 1
     with patch("subprocess.run", side_effect=AssertionError), patch("subprocess.Popen", side_effect=AssertionError):
         assert invoke("--replay", str(dest)) == (status, original)
-        (dest / "ping.log").write_text(timed + "3 packets transmitted, 3 packets received\n")
+        (dest / "ping.log").write_text(header + timed.replace("16 bytes", "1240 bytes")
+                                       + "3 packets transmitted, 3 packets received\n")
         assert invoke("--replay", str(dest))[0] == 0
-        (dest / "ping.log").write_text(timed)
+        clean = header + "".join(
+            f"12:34:0{i}.000000 1240 bytes from FD00:0:0:0:0:0:0:1, icmp_seq={i} hlim=254 time=20 ms\n"
+            for i in range(3)) + "3 packets transmitted, 3 packets received\n"
+        (dest / "ping.log").write_text(clean)
+        assert invoke("--replay", str(dest), "--require-timely")[0] == 0
+        for bad in (clean.replace(header, ""), header + clean, clean.replace("--> fd00::1", "--> fd00::2"),
+                    clean.replace("1280=40+8+1232", "56=40+8+8"), clean.replace("1240 bytes", "16 bytes", 1),
+                    clean.replace("FD00:", "FD01:", 1), clean.replace("FD00:", "PRIVATE:", 1)):
+            (dest / "ping.log").write_text(bad)
+            try:
+                invoke("--replay", str(dest), "--require-timely")
+            except SystemExit as exc:
+                assert "ping6 peer or payload mismatch" in str(exc) and "PRIVATE" not in str(exc)
+            else:
+                raise AssertionError("accepted unrelated full-size probe evidence")
+        (dest / "ping.log").write_text(header + timed.replace("16 bytes", "1240 bytes"))
         for expected in ("Incomplete probe run", "Invalid trial capture"):
             try:
                 invoke("--replay", str(dest))
