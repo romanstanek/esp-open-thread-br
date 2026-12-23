@@ -2594,6 +2594,39 @@ At 4 h 10 min all 2,000 wired and 1,000 mesh probes had replies. No
 health flags were raised. MP10 forwarded every wired request and reply,
 so this interval provides no takeover measurement for the candidate.
 
+### Ethernet discovery across socket restarts on December 23
+
+With the pinned lwIP host stack and a hand-driven TCP/IP mailbox,
+the previous backend at `736072e` delivered a frame queued before a
+replacement socket request in ten of ten trials. It also delivered a
+second frame when the link epoch changed during the OpenThread message
+copy. The [revised backend](docs/srp.md#lwip-mdns-backend) at `0082925`
+rejected both frames in every trial and delivered the fresh control
+frame each time. The ten cases cover unicast and multicast across an
+unchanged link, a link change, a route change, a full mailbox and a
+burst of 16 restarts. Separate native OpenThread tests exercised
+same-interface automatic mDNS takeover and both paths back to manual
+control before a poll. The external core survived lab shutdown.
+
+All five incremental Backbone TMF builds passed the discovery and
+control-wrapper checks. Disassembly of each ELF confirmed that the CLI
+references the wrappers for mDNS automatic control and all three SRP
+control commands. C3 remains a build-only profile.
+
+| Board | Application bytes | ELF SHA-256 |
+| --- | ---: | --- |
+| s3 | 1,117,072 | `8e6b230fedeb47dd5849d1a20ba771cf90e06158f81671e4ae43de3c26cc4910` |
+| waveshare | 1,117,088 | `ff6f6b7c3518a9998c9ba90a4deee8b6b311e620591db965a47d1e18217b922b` |
+| mp10 | 1,122,384 | `bd36f178c8fdade06b6db16546da6cda733323b718b9f9c5a25e31880bd5d745` |
+| p4 | 1,315,584 | `7910bbe6bd2da342eecb71bf18a36fa21013849e0782908693c282cdaa9fe43b` |
+| c3 | 1,220,928 | `13b0585a8cc31669d1c61d44a6455b891d4b433cbc6c119926f5db7b90733b0d` |
+
+The four bench build identities passed synthetic replay of 48 handoffs,
+four restorations, 24 guarded cuts, 24 paired cuts and returns and
+48 discovery queries. No candidate was flashed. At 4 h 15 min the
+separate `5c76c9d` run had 2,040 wired and 1,020 mesh replies with no
+loss or health flags. MP10 handled all observed wired transit.
+
 ### Correlating recovery evidence on December 23
 
 The [Matter controller replay](docs/matter-controller.md#record-both-gateway-grants-during-commissioning)
