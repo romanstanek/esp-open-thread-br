@@ -1,6 +1,8 @@
 """Offline OpenThread DNS CLI evidence for a LAN rename and withdrawal."""
+from io import BytesIO
 from ipaddress import IPv6Address
 from pathlib import Path
+from struct import pack
 import subprocess
 import sys
 import tempfile
@@ -8,7 +10,9 @@ import unittest
 
 TOOLS = Path(__file__).resolve().parents[1] / "tools"
 sys.path.insert(0, str(TOOLS))
-from reverse_thread import verify
+from reverse_thread import verify, verify_update
+from mdns_wire import AAAA, PTR, SRV, TXT
+from test_mdns_pcap import SRC, GROUP, frame, header, record
 
 TOKEN = "09ab12ef"
 SERVER = IPv6Address("fd00:1::2")
@@ -39,6 +43,88 @@ UPDATED = positive("desk", 3)
 LAMP = positive("lamp", 2)
 RUN = DESK + LAMP + EMPTY
 UPDATE_RUN = DESK + UPDATED + LAMP + EMPTY
+
+
+SECOND = 10**9
+LOCAL = b"\x09_obrbench\x04_udp\x05local\0"
+INSTANCE = b"\x0ddesk-" + TOKEN.encode() + LOCAL
+TARGET = b"\x0cobr-" + TOKEN.encode() + b"\x05local\0"
+
+
+def rr(kind, value, ttl=120, flush=True):
+    name = {PTR: LOCAL, SRV: INSTANCE, AAAA: TARGET, TXT: INSTANCE}[kind]
+    cls = 0x8001 if flush and kind != PTR else 1
+    return name + pack("!HHIH", kind, cls, ttl, len(value)) + value
+
+
+VALUES = {PTR: INSTANCE, SRV: pack("!3H", 0, 0, 12345) + TARGET,
+          AAAA: PUBLISHER.packed, TXT: b"\x03v=1"}
+INITIAL = tuple(rr(kind, value) for kind, value in VALUES.items())
+CHANGE = rr(TXT, b"\x03v=3")
+
+
+def packet(ns, *answers, src=SRC, dst=GROUP, flags=0x8400):
+    dns = pack("!6H", 0, flags, 0, len(answers), 0, 0) + b"".join(answers)
+    sec, frac = divmod(ns, SECOND)
+    return record(frame(dns, src, dst), frac, sec)
+
+
+START = header(nano=True) + packet(SECOND, *INITIAL)
+UPDATE = packet(3 * SECOND, CHANGE)
+
+
+class UpdateWire(unittest.TestCase):
+    def check(self, data):
+        verify_update(BytesIO(data), SRC, TOKEN, PUBLISHER)
+
+    def test_txt_only_replacement(self):
+        self.check(START + UPDATE)
+        self.check(START + packet(121 * SECOND - 1, CHANGE))
+        self.check(START + packet(100 * SECOND, *INITIAL) + packet(121 * SECOND, CHANGE))
+
+    def test_expiry_precedes_refresh_even_in_same_packet(self):
+        # Each RR must still be live immediately before the replacement.
+        for expiring in VALUES:
+            initial = [rr(kind, value, 2 if kind == expiring else 120)
+                       for kind, value in VALUES.items()]
+            with self.subTest(expiring=expiring), self.assertRaises(ValueError):
+                self.check(header(nano=True) + packet(SECOND, *initial)
+                           + packet(3 * SECOND, *INITIAL[:3], CHANGE))
+
+    def test_missing_or_invalid_publication(self):
+        for label, data in {
+            "missing AAAA": header(nano=True) + packet(SECOND, *INITIAL[:2], INITIAL[3]) + UPDATE,
+            "same instant": START + packet(SECOND, CHANGE),
+            "conflicting TXT": START + packet(3 * SECOND, INITIAL[3], CHANGE),
+            "known answer": START + packet(3 * SECOND, CHANGE, flags=0),
+            "unicast only": START + packet(3 * SECOND, CHANGE, dst=IPv6Address("fe80::45")),
+            "no cache flush": START + packet(3 * SECOND, rr(TXT, b"\x03v=3", flush=False)),
+            "wrong publisher": START + packet(3 * SECOND, CHANGE, src=IPv6Address("fe80::45")),
+            "withdrawal": START + packet(2 * SECOND, rr(PTR, INSTANCE, 0)) + UPDATE,
+            "port": START + packet(3 * SECOND, CHANGE, rr(SRV, pack("!3H", 0, 0, 12346) + TARGET)),
+            "address": START + packet(3 * SECOND, CHANGE, rr(AAAA, SERVER.packed)),
+            "stale": START + UPDATE + packet(4 * SECOND, INITIAL[3]),
+        }.items():
+            with self.subTest(label=label), self.assertRaises(ValueError):
+                self.check(data)
+
+    def test_cli_requires_both_sources_of_evidence(self):
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory) / "private-marker.log"
+            capture = log.with_suffix(".pcap")
+            cmd = [sys.executable, str(TOOLS / "reverse_thread.py"), str(log),
+                   TOKEN, str(SERVER), str(PUBLISHER), "--update-wire", str(capture), str(SRC)]
+            for text, data, options, status in (
+                    (UPDATE_RUN, START + UPDATE, ["--update"], 0),
+                    (UPDATE_RUN, START, ["--update"], 2),
+                    (RUN, START + UPDATE, ["--update"], 2),
+                    (RUN, START + UPDATE, [], 2)):
+                log.write_text(text)
+                capture.write_bytes(data)
+                proc = subprocess.run(cmd + options, capture_output=True, text=True)
+                self.assertEqual(proc.returncode, status, proc.stderr)
+                for marker in ("private-marker", "Traceback", TOKEN, str(SRC), str(PUBLISHER)):
+                    self.assertNotIn(marker.lower(), (proc.stdout + proc.stderr).lower())
 
 
 class ReverseThread(unittest.TestCase):

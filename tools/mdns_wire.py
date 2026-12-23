@@ -68,8 +68,8 @@ def decode(packet, kind, pos, end, offsets):
         return IPv6Address(packet[pos:end])
 
 
-def records(packet):
-    """Yield (owner, type, ttl, value) only after validating the full response."""
+def records(packet, *, with_flush=False):
+    """Yield validated (owner, type, ttl, value), optionally appending the cache-flush flag."""
     require(12 <= len(packet) <= 65535)
     _, flags, questions, answers, authority, additional = struct.unpack_from("!6H", packet)
     if not flags & 0x8000:
@@ -93,7 +93,8 @@ def records(packet):
             if cls & 0x7fff == 1:
                 value = decode(packet, kind, pos, end, offsets)
                 if section != 1:
-                    result.append((owner, kind, ttl, value))
+                    record = (owner, kind, ttl, value)
+                    result.append(record + (bool(cls & 0x8000),) if with_flush else record)
             pos = end
     require(pos == len(packet))
     yield from result

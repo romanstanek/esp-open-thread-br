@@ -537,9 +537,23 @@ Retain the originals for timing. Validate the transcript with
 ```sh
 # With the in-place update
 python3 tools/reverse_thread.py --update private/reverse.txt "$TOKEN" "$SERVER" "$LAN_IP"
+# Check the same transcript against the desk phase on Ethernet
+python3 tools/reverse_thread.py --update --update-wire private/desk.pcap "$MAC_LL" \
+    private/reverse.txt "$TOKEN" "$SERVER" "$LAN_IP"
 # Without the update
 python3 tools/reverse_thread.py private/reverse.txt "$TOKEN" "$SERVER" "$LAN_IP"
 ```
+
+For `--update-wire`, use the publishing Mac's unscoped link-local IPv6
+address as `MAC_LL`. On a separate receiver, save a full classic Ethernet
+pcap starting before registration and ending after the updated desk
+queries, **before** typing `rename`. Keep the full trial capture separately.
+The check requires multicast PTR, SRV, TXT and AAAA from that sender,
+then a later cache-flush TXT with `v=3` while the original records are
+still live. The Mac may send just the changed TXT. A goodbye, competing
+publisher, return to `v=1` or changed port, target or address fails.
+The transcript and capture share the token and advertised address.
+Check the event times independently because the CLI transcript has no clock.
 
 The checker compares the translated host under `default.service.arpa.`,
 port, priority, weight, TXT bytes and AAAA, and reports the resolution
