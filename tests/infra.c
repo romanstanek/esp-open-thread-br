@@ -74,7 +74,7 @@ otInstance *esp_openthread_get_instance(void)
 // binding have their own packet tests in tests/mdns_lwip.c.
 static bool mdns_active, lose_on_bind, discovery_up, fail_init, fail_socket, replace_omr;
 static unsigned discovery_starts;
-static bool external_mdns, change_omr_after_apply, replace_lan;
+static bool external_mdns, change_omr_after_apply, lose_neighbor_after_apply, replace_lan;
 bool lab_srp_mdns_idle(otInstance *ot) { return !external_mdns && !mdns_active; }
 bool lab_srp_mdns_active(otInstance *ot) { return mdns_active; }
 static bool request_discovery(otInstance *ot, bool required)
@@ -214,6 +214,10 @@ static err_t tcpip_callback_wait(void (*fn)(void *), void *arg)
     if (fn == apply && change_omr_after_apply) {
         change_omr_after_apply = false;
         replace_omr = !replace_omr;
+    }
+    if (fn == apply && lose_neighbor_after_apply) {
+        lose_neighbor_after_apply = false;
+        neighbor = false;
     }
 #endif
     if (fn == prepare && detach_in_prepare) {
@@ -1058,6 +1062,26 @@ static void follow_tests(otInstance *ot)
     replace_lan = replace_omr = false;
     step(39100);
     assert(!mdns_active && lab_route(thread_prefix) == THREAD);
+
+    // A second prefix change can be visible only after applying a route,
+    // then reversed before the next worker iteration.
+    begin_follow(ot, 40000);
+    change_omr_after_apply = true;
+    step(40500);
+    assert(!change_omr_after_apply && !replace_omr);
+    replace_omr = true;
+    for (int t = 41000; t <= 43000; t += 500) step(t);
+    assert(follow.state == FOLLOW_OFF && !lab_srp_owned(ot) && !mdns_active && lab_auto_ready());
+
+    begin_follow(ot, 44000);
+    for (int t = 44500; t < 47000; t += 500) step(t);
+    lose_neighbor_after_apply = true;
+    step(47000);
+    assert(!lose_neighbor_after_apply && !neighbor);
+    neighbor = true;
+    step(47100);
+    assert(follow.state == FOLLOW_OFF && !lab_srp_owned(ot) && !mdns_active && lab_auto_ready());
+    puts("PASS  pending discovery rejects a stale prefix sample and last-neighbor loss during restart");
     puts("PASS  explicit discovery follow waits for stable OMR and cancels on loss or supersession");
 }
 

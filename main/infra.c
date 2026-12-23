@@ -944,9 +944,20 @@ static void poll_follow(otInstance *ot, const struct routes *r)
     unsigned epoch = lab_discovery_epoch();
     bool ready = r && r->valid && !r->waiting && r->session == current.session &&
                  r->session == lab_generation() && !partition.missing_until_ms && auto_discovery_ready(ot, epoch);
+    int64_t now_ms = esp_timer_get_time() / 1000;
+    // Applying routes releases the OT lock. Revalidate every qualification
+    // sample, including changes that may reverse before the next poll.
+    if (ready && (r->omr_swap || follow.state == FOLLOW_PENDING)) {
+        otIp6Prefix link, omr;
+        otRoutePreference pref;
+        ready = neighbor_ready(ot, false, now_ms) &&
+                otBorderRoutingGetFavoredOnLinkPrefix(ot, &link) == OT_ERROR_NONE && link.mLength == 64 &&
+                otBorderRoutingGetFavoredOmrPrefix(ot, &omr, &pref) == OT_ERROR_NONE && omr.mLength == 64 &&
+                !memcmp(&link.mPrefix, &r->link.mPrefix, 8) && !memcmp(&omr.mPrefix, &r->omr.mPrefix, 8);
+    }
     bool owned = ready && follow.state == FOLLOW_ACTIVE && infra_mdns_required(ot) && lab_srp_mdns_active(ot);
     bool idle = ready && follow.state == FOLLOW_PENDING && lab_srp_idle(ot) && lab_srp_mdns_idle(ot);
-    enum lab_follow_action action = lab_follow_step(&follow, esp_timer_get_time() / 1000,
+    enum lab_follow_action action = lab_follow_step(&follow, now_ms,
         lab_generation(), lab_link_epoch(), epoch, ready, r && r->omr_swap, owned, idle);
     if (action == LAB_FOLLOW_WITHDRAW) {
         lab_srp_stop(ot);
@@ -954,12 +965,6 @@ static void poll_follow(otInstance *ot, const struct routes *r)
         return;
     }
     if (action != LAB_FOLLOW_RESTART) return;
-    // The OT lock was released while applying routes on the TCP/IP thread.
-    otIp6Prefix link, omr;
-    otRoutePreference pref;
-    if (otBorderRoutingGetFavoredOnLinkPrefix(ot, &link) != OT_ERROR_NONE || link.mLength != 64 ||
-        otBorderRoutingGetFavoredOmrPrefix(ot, &omr, &pref) != OT_ERROR_NONE || omr.mLength != 64 ||
-        memcmp(&link.mPrefix, &r->link.mPrefix, 8) || memcmp(&omr.mPrefix, &r->omr.mPrefix, 8)) return;
     if (infra_srp_on(ot) && !infra_mdns_follow(ot)) lab_srp_stop(ot);
 }
 
