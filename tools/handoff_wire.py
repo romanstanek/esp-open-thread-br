@@ -113,10 +113,12 @@ def compare_drops(text, identifier, size, probes):
     return dict(rejected=sequences, first_seq=first, first_us=micros)
 
 
-def compare_host(log, host, peer, sent, replies, size, zone):
+def compare_host(log, host, peer, sent, replies, size, zone, *, hop_limits=None):
     trial = scan(log, size)
     if trial.pair != (host, peer) or trial.sent != len(sent) or trial.rtts_ms.keys() != replies.keys():
         raise ValueError("host and tap endpoints, counts or missing sequences disagree")
+    if hop_limits is not None and trial.hop_limits != hop_limits:
+        raise ValueError("host and tap reply hop limits disagree")
     # Require synchronized clocks. ping6's --apple-time lacks a date.
     timezone = ZoneInfo(zone)
     arrival_limit, rtt_limit = 100_000, 20_000

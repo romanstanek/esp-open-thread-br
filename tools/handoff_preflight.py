@@ -44,6 +44,7 @@ class EchoLog:
     stamps_us: list[int]
     first_reply_us: int
     earliest_us: int
+    hop_limits: dict[int, int]
 
 
 def scan(text, size, *, preflight=False):
@@ -69,6 +70,7 @@ def scan(text, size, *, preflight=False):
         _require(lines[-2] == "3 packets transmitted, 3 packets received, 0.0% packet loss")
 
     replies = {}
+    hop_limits = {}
     timeouts = {}
     stamps = []
     sends = {}
@@ -92,6 +94,7 @@ def scan(text, size, *, preflight=False):
         seq = int(reply[7])
         _require(reply[5] == str(size + 8) and _ip(reply[6]) == peer and 1 <= int(reply[8]) <= 255)
         _require(seq < sent and seq not in replies)
+        hop_limits[seq] = int(reply[8])
         replies[seq] = float(reply[9])
         sends[seq] = stamp - round(replies[seq] * 1000)
         if seq in timeouts:
@@ -110,7 +113,7 @@ def scan(text, size, *, preflight=False):
     ordered = [sends[i] for i in sorted(sends)]
     _require(all(a < b for a, b in zip(ordered, ordered[1:])))
     earliest = min([ordered[0]] + [stamp - 1_000_000 for stamp in timeouts.values()])
-    return EchoLog((host, peer), sent, replies, sends, timeouts, stamps, first_reply, earliest)
+    return EchoLog((host, peer), sent, replies, sends, timeouts, stamps, first_reply, earliest, hop_limits)
 
 
 def endpoints(text: str) -> tuple[IPv6Address, IPv6Address]:

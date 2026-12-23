@@ -419,6 +419,83 @@ invalid or incomplete. The JSON times are relative to `power-begin`.
 Require five full-size replies separately. To identify the actual
 forwarding path, correlate the probes with gateway counters and Ethernet source and destination MACs.
 
+### Optional loaded power return with independent delivery checks
+
+Choose this variant before restoring A. Label it **loaded** because
+continuous probes can change neighbor discovery and route selection.
+Use a fresh `RETURN_RUN` and follow the physical procedure above through
+`return_mark baseline`. Keep the Mac's `lan.pcap`, both route timelines
+and the same four markers. Keep `before.ping` before sampling and
+`final.ping` after sampling, outside the independent tap capture.
+
+After the first paired snapshot, start a clock-synchronized independent
+tap on the Mac's Ethernet link. Record both directions as full classic
+Ethernet frames without FCS or truncation. Confirm recording is active,
+then start the continuous stream on the Mac.
+
+```bash
+ping6 --apple-time -n -B "$IFACE" -i 1 -s 8 "$NEW_PEER" > "$RETURN_RUN/continuous.ping" 2>&1 &
+RETURN_SMALL_PID=$!
+```
+
+Before `return_mark power-begin`, confirm B's fresh NEW advertisement,
+the subsequent table snapshot and at least three replies via B on the tap.
+Restore A and record `return_mark power-end` as above. Keep the small
+stream running through the return checks. Once the conditions for
+`final-check` are met, use this block in place of the earlier final marker.
+Leave time to finish both streams and stop the tap before sampling ends.
+
+```bash
+return_mark final-check
+sleep 2
+ping6 --apple-time -n -B "$IFACE" -c 5 -s 1232 "$NEW_PEER" > "$RETURN_RUN/during.ping" 2>&1
+jobs -l
+```
+
+After the five large probes finish, stop the still-running small stream
+with SIGINT so `ping6` writes its summary.
+
+```bash
+kill -INT "$RETURN_SMALL_PID"
+wait "$RETURN_SMALL_PID"
+```
+
+Stop the independent tap **before the sampler ends**. Save its file as
+`$RETURN_RUN/tap.pcap`. Only these two echo streams may appear on the tap.
+Resume the earlier procedure at `wait "$RETURN_OBS_PID"`, including
+`final.ping` and closing the Mac capture. Check both captures for drops.
+Use the Mac's actual time zone for the timestamped ping logs.
+
+```bash
+python3 tools/return_delivery.py "$RETURN_RUN/lan.pcap" "$RETURN_RUN/tap.pcap" \
+  "$RETURN_RUN/old.jsonl" "$RETURN_RUN/new.jsonl" "$RETURN_RUN/events.txt" "$NEW_PEER" \
+  "$RETURN_RUN/continuous.ping" "$RETURN_RUN/during.ping" \
+  --macs "$A_MAC" "$B_MAC" --routers "$A_LL" "$B_LL" --host-mac "$HOST_MAC" \
+  --zone America/Los_Angeles > "$RETURN_RUN/delivery.json"
+```
+
+Use matching untagged Ethernet framing. Each incoming peer reply must
+match byte for byte on the tap and the Mac within 100 ms. The host log
+must agree on endpoints, reply sequences, hop limits, arrival times
+(within 100 ms) and RTTs (within 20 ms). Mac timestamps omit dates.
+Check capture provenance and clock synchronization separately.
+
+Exit 0 requires all echoes, no stale routes and an outbound gateway
+present in both route snapshots bracketing each request. Either gateway
+may carry the replies. Read `AB` as a request via A and a reply via B.
+Times are in nanoseconds relative to the start of the power window
+unless a field gives a duration or other units. A gap between replies
+bounds the observed silence and includes the probe interval.
+
+Exit 1 flags loss, route discrepancies or repeated reversals. As a
+diagnostic threshold, the replay flags three or more changes within
+either direction of either stream. A switch and one return therefore
+pass. Changes are counted in request sequence order. Inspect any route
+discrepancy near a switch, since snapshots alone cannot time the
+instant a route changed. Exit 2 means invalid or incomplete evidence,
+including a stream with no replies to align. Verify both routers'
+attachment and the five post-sampling replies separately.
+
 ### Simulate power return after expiry
 
 Use the same Nexus builds for a cut followed by a fresh instance of A.

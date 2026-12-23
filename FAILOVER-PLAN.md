@@ -156,6 +156,11 @@ sequences, longest outage, first successful reply through the survivor,
 role and partition changes, and 1,280-byte IPv6 results. Report cold-start
 and steady-state trials separately. Keep raw captures and datasets private.
 
+For the automatic prefix return trial, use the [loaded return
+procedure](docs/renumbering.md#optional-loaded-power-return-with-independent-delivery-checks)
+to compare Mac delivery, each Ethernet path and the sampled routes.
+Keep its results separate from the passive return and the original cut.
+
 ### Measure route expiry
 
 Use an isolated Ethernet switch so that unplugging the router leaves the

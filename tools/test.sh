@@ -106,6 +106,7 @@ python3 tests/leader_trial.py
 python3 tests/renumber_wire.py
 python3 tests/renumber_cut.py
 python3 tests/renumber_return.py
+python3 tests/return_delivery.py
 python3 tests/withdrawal_wire.py
 python3 tests/handoff_wire.py
 python3 tests/power_cut.py

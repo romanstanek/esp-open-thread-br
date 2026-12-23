@@ -9,11 +9,15 @@ from ipaddress import IPv6Network
 from renumber_cut import SECOND, event_window, ns, require, route_frames, run_cli, sampler
 
 
+def power_window(events):
+    return event_window(events, ["baseline", "power-begin", "power-end", "final-check"])
+
+
 def analyze(stream, old, new, events, macs, routers, host_mac=None):
     sampler["validate_pair"](old, new)
     require("interface_index" in old[0], "missing route interface index")
     times = list(map(ns, old))
-    begin, end, final = event_window(events, ["baseline", "power-begin", "power-end", "final-check"])
+    begin, end, final = power_window(events)
     require(times[0] < begin < end < final <= times[-1], "unbracketed power window")
     prefixes = [IPv6Network(side[0]["prefix"]) for side in (old, new)]
     history = {"A": [], "B": []}

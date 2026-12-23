@@ -42,36 +42,11 @@ def summarize(rows):
                 late=[i for i, row in enumerate(rows) if row.get("received", 0) - row["sent"] >= 10**9])
 
 
-def analyze(stream, old, new, old_peer, new_peer, macs, routers):
-    # Reuse the sampler's continuity and single-transition rules.
-    lost, gained = sampler["paired_bounds"](old, new)
-    prefixes = [IPv6Network(samples[0]["prefix"]) for samples in (old, new)]
-    require(old_peer in prefixes[0] and new_peer in prefixes[1], "peer outside sampled prefix")
-    require(len(macs) == 3 and len(routers) == 2, "expected three MACs and two routers")
-    client, a, b = map(_mac, macs)
-    require(len({client, a, b}) == 3 and len(set(routers)) == 2 and
-            all(ip.is_link_local and not ip.scope_id for ip in routers), "invalid router identities")
-    for row in old + new:
-        require(all(IPv6Address(g) in routers for g in row["gateways"]), "unexpected gateway")
-    stamps = [ns(row) for row in new]
-    require(all(a < b for a, b in zip(stamps, stamps[1:])), "ambiguous sample clock")
-    begin, end = stamps[0], stamps[-1]
-    first_new, old_absent = stamps[gained], stamps[lost]
-    b_present = [routers[1] in map(IPv6Address, row["gateways"]) for row in new]
-    require(b_present[-1], "B missing from final route")
-
-    def through_survivor(row):
-        # Require the B route on the samples bracketing the request.
-        # Forward and return MAC observations are independent evidence.
-        if row["sent"] <= first_new or row.get("received", end + 1) > end:
-            return False
-        i = bisect_right(stamps, row["sent"])
-        return (stamps[i-1] < row["sent"] and row["out"] == row["back"] == "B"
-                and b_present[i-1] and b_present[i])
-
+def echo_streams(stream, peers, prefixes, addresses, *, keep_replies=False):
+    """Group complete tap requests and matching replies by peer, wired host and identifier."""
+    client, a, b = addresses
     tags_seen = None
     streams, pending, sources = {}, {}, {}
-    peers = {old_peer.packed: "old", new_peer.packed: "new"}
     for stamp, frame in _frames(stream):
         tags = ipv6_vlan(frame)
         if tags is None:
@@ -109,6 +84,40 @@ def analyze(stream, old, new, old_peer, new_peer, macs, routers):
             require(original and original[0]["sent"] < stamp and original[1] == payload,
                     "missing, duplicate or mismatched echo")
             original[0].update(received=stamp, back=gateway)
+            if keep_replies:
+                original[0].update(frame=frame, hops=ip[7])
+    return streams, sources
+
+
+def analyze(stream, old, new, old_peer, new_peer, macs, routers):
+    # Reuse the sampler's continuity and single-transition rules.
+    lost, gained = sampler["paired_bounds"](old, new)
+    prefixes = [IPv6Network(samples[0]["prefix"]) for samples in (old, new)]
+    require(old_peer in prefixes[0] and new_peer in prefixes[1], "peer outside sampled prefix")
+    require(len(macs) == 3 and len(routers) == 2, "expected three MACs and two routers")
+    client, a, b = map(_mac, macs)
+    require(len({client, a, b}) == 3 and len(set(routers)) == 2 and
+            all(ip.is_link_local and not ip.scope_id for ip in routers), "invalid router identities")
+    for row in old + new:
+        require(all(IPv6Address(g) in routers for g in row["gateways"]), "unexpected gateway")
+    stamps = [ns(row) for row in new]
+    require(all(a < b for a, b in zip(stamps, stamps[1:])), "ambiguous sample clock")
+    begin, end = stamps[0], stamps[-1]
+    first_new, old_absent = stamps[gained], stamps[lost]
+    b_present = [routers[1] in map(IPv6Address, row["gateways"]) for row in new]
+    require(b_present[-1], "B missing from final route")
+
+    def through_survivor(row):
+        # Require the B route on the samples bracketing the request.
+        # Forward and return MAC observations are independent evidence.
+        if row["sent"] <= first_new or row.get("received", end + 1) > end:
+            return False
+        i = bisect_right(stamps, row["sent"])
+        return (stamps[i-1] < row["sent"] and row["out"] == row["back"] == "B"
+                and b_present[i-1] and b_present[i])
+
+    streams, sources = echo_streams(stream, {old_peer.packed: "old", new_peer.packed: "new"},
+                                    prefixes, (client, a, b))
     by_side = {side: [] for side in ("old", "new")}
     source_prefixes = {}
     result = []
