@@ -948,15 +948,40 @@ same SDK shell, run `python3 tools/btmf_fleet.py`. This checks the exact
 board and feature switches, runs artifact verification and requires
 four distinct ELF identities. It does not flash or contact a device.
 
-Once the candidates are installed and attached, save one raw
-`lab status` followed by `lab boot` from each board in a short, stable
-window. Include one `lab usb` on P4. Save these privately as `s3.log`,
-`waveshare.log`, `mp10.log` and `p4.log`. Run
+Once all four candidates are attached as routers, capture one short
+session per board in the same stable window. Expect one leader and
+four distinct router locators on one channel and partition. Do this
+before setting up a sleepy child or injecting faults.
+
+Run `lab status`, then `lab boot`, then `ot txpower` with no argument.
+On P4 only, finish with `lab usb`. Keep the raw command echoes and
+responses without timestamps or other commands. The version in
+`lab status` is cached. Reading transmit power sends a fresh Spinel
+request without changing the setting. A valid P4 log can end like this.
+
+```text
+open-br> lab boot
+Next boot: idle
+open-br> ot txpower
+-4 dBm
+Done
+open-br> lab usb
+usb ready=1 fault=0 halted=0 disconnects=0 errors=0 overflows=0 tx_failures=0 attempts=0 reopens=0 restore_requests=0
+```
+
+The boot preference and power value may differ. UART captures end
+after `Done`. P4 must be ready with all fault and recovery counters
+shown above at zero. Initial connection does not count as recovery.
+Keep failed attempts separately and take a fresh capture if unrelated
+output interrupts the sequence.
+
+Save the logs privately as `s3.log`, `waveshare.log`, `mp10.log` and
+`p4.log` under `private/btmf-preflight/`. Run
 `python3 tools/btmf_fleet.py --status-dir private/btmf-preflight`.
-This isolated four-router test expects one leader, four distinct router
-locators on one channel and partition, matching transports and a ready
-P4 USB link. A capture cannot establish simultaneity, Backbone Router
-ownership or multicast delivery. Test those separately.
+This matches firmware and transport settings and checks that each
+radio answered during its capture. The logs cannot establish
+simultaneity, continuing radio health, Backbone Router ownership or
+[multicast delivery](docs/multicast.md#six-packet-receiver-trial).
 
 ## Optional dual-slot build
 

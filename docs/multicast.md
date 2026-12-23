@@ -527,6 +527,12 @@ reservation on a timer.
 ### Four-board power return comparison
 
 After the endurance run, use four boards and an isolated wired sender.
+Run the [four-router preflight](../README.md#four-board-backbone-tmf-preflight)
+while all four boards are routers. Keep those captures separate from
+the fault logs. The preflight checks a live Spinel response on each
+board and expects a clean P4 USB history. It rejects a child role,
+so verify the trial topology separately after changing roles.
+
 This comparison uses a single subscribed child. The six-packet trial
 with three independent receivers still needs additional hardware.
 Assign the surviving secondary as Thread leader, the original primary

@@ -17,7 +17,7 @@ def verify_fleet(root, status_dir=None):
         # Require the exact experiment on every host before running the full
         # verifier, which also accepts passive BBR and baseline builds.
         expected = {"LAB_BOARD:STRING": board}
-        for name in ("SRP", "SRP_MDNS", "BBR", "BTMF", "FAST_NUD", "OTA", "USB_RECOVERY"):
+        for name in ("SRP", "SRP_MDNS", "BBR", "BTMF", "FAST_NUD", "OTA", "OTA_RECOVERY", "USB_RECOVERY"):
             expected[f"LAB_{name}:BOOL"] = "ON" if name in ("SRP", "SRP_MDNS", "BBR", "BTMF") else "OFF"
         for line in (build / "CMakeCache.txt").read_text().splitlines():
             if line.startswith("LAB_"):
@@ -34,6 +34,29 @@ def verify_fleet(root, status_dir=None):
     return identities
 
 
+def check_radio(board, path):
+    # lab status reads a cached version. The no-argument txpower command
+    # issues a fresh Spinel GET without changing the transmitter setting.
+    lines = [line.strip() for line in path.read_text().splitlines() if line.strip() not in ("", "open-br>")]
+    boot = [i for i, line in enumerate(lines) if line.startswith("Next boot:")]
+    if len(boot) != 1 or any("txpower" in line or " dBm" in line or "usb ready=" in line
+                             for line in lines[:boot[0]]):
+        raise ValueError(f"{board}: ambiguous radio evidence")
+    tail = lines[boot[0] + 1:]
+    if (len(tail) < 3 or not re.fullmatch(r"(?:open-br> )?ot txpower", tail[0]) or
+            not re.fullmatch(r"(?:0|-?[1-9][0-9]{0,2}) dBm", tail[1]) or
+            not -128 <= int(tail[1].split()[0]) <= 127 or tail[2] != "Done"):
+        raise ValueError(f"{board}: expected one successful ot txpower read after lab boot")
+    if board == "p4":
+        # Initial CDC connection does not count as a recovery attempt.
+        clean = ("usb ready=1 fault=0 halted=0 disconnects=0 errors=0 overflows=0 "
+                 "tx_failures=0 attempts=0 reopens=0 restore_requests=0")
+        if len(tail) != 5 or not re.fullmatch(r"(?:open-br> )?lab usb", tail[3]) or tail[4] != clean:
+            raise ValueError("p4: expected clean USB status after ot txpower")
+    elif len(tail) != 3:
+        raise ValueError(f"{board}: unexpected records after ot txpower")
+
+
 def check_attachment(root, status_dir, identities):
     """Require one coherent pre-fault snapshot per member of the four-router lab."""
     routers = []
@@ -44,12 +67,7 @@ def check_attachment(root, status_dir, identities):
         if router["identity"] is None:
             raise ValueError(f"{board}: missing router identity")
         routers.append(router)
-        if board == "p4":
-            rows = [line.strip() for line in path.read_text().splitlines() if "usb ready=" in line]
-            fields = "disconnects errors overflows tx_failures attempts reopens restore_requests"
-            pattern = "usb ready=1 fault=0 halted=0" + "".join(f" {key}=[0-9]+" for key in fields.split())
-            if len(rows) != 1 or not re.fullmatch(pattern, rows[0]):
-                raise ValueError("p4: expected one ready USB status without fault or halt")
+        check_radio(board, path)
     if (len({r["channel"] for r in routers}) != 1 or
             len({r["identity"][1] for r in routers}) != 1 or
             len({r["identity"][0] for r in routers}) != len(routers) or
@@ -59,7 +77,7 @@ def check_attachment(root, status_dir, identities):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--status-dir", type=Path, help="one lab status and lab boot per BOARD.log, plus lab usb on P4")
+    parser.add_argument("--status-dir", type=Path, help="lab status, lab boot, ot txpower, then lab usb on P4 in BOARD.log")
     args = parser.parse_args()
     try:
         root = Path(__file__).resolve().parents[1]

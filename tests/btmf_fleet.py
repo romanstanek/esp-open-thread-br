@@ -16,6 +16,7 @@ LAB_BOARD:STRING={board}
 LAB_BTMF:BOOL=ON
 LAB_FAST_NUD:BOOL=OFF
 LAB_OTA:BOOL=OFF
+LAB_OTA_RECOVERY:BOOL=OFF
 LAB_SRP:BOOL=ON
 LAB_SRP_MDNS:BOOL=ON
 LAB_USB_RECOVERY:BOOL=OFF
@@ -91,9 +92,10 @@ class Fleet(unittest.TestCase):
                 f"#define CONFIG_{k} {v}\n" for k, v in options.items()))
             role = "leader" if i == 1 else "router"
             data = (f"app_elf_sha256={self.digests[board]}\nhost={host} role={role} channel=20 rcp=test\n"
-                    f"thread_router rloc16={i*1024:04x} partition=12\nNext boot: idle\n")
+                    f"thread_router rloc16={i*1024:04x} partition=12\nNext boot: idle\n"
+                    "open-br> ot txpower\n-4 dBm\nDone\n")
             if board == "p4":
-                data += ("usb ready=1 fault=0 halted=0 disconnects=0 errors=0 overflows=0 "
+                data += ("open-br> lab usb\nusb ready=1 fault=0 halted=0 disconnects=0 errors=0 overflows=0 "
                          "tx_failures=0 attempts=0 reopens=0 restore_requests=0\n")
             (self.root / f"{board}.log").write_text(data)
 
@@ -114,6 +116,42 @@ class Fleet(unittest.TestCase):
             with self.subTest(board=board, field=old), self.assertRaises(ValueError):
                 check()
             path.write_text(original)
+
+    def test_txpower_is_a_fresh_read(self):
+        path = self.root / "s3.log"
+        boot = "Next boot: idle\n"
+        read = "ot txpower\n0 dBm\nDone\n"
+        for value in ("-128", "0", "127"):
+            path.write_text(boot + read.replace("0 dBm", value + " dBm") + "open-br> ")
+            btmf_fleet.check_radio("s3", path)
+        for bad in (boot, read + boot, read + boot + read, boot + read * 2,
+                    boot + read.replace("txpower", "txpower 0"),
+                    boot + read.replace("Done", "Error 6: InvalidArgs"),
+                    boot + read.replace("Done", ""), boot + read + "Done\n",
+                    boot + "ot txpower\nError 28: ResponseTimeout\n",
+                    *(boot + read.replace("0 dBm", value)
+                      for value in ("-129 dBm", "128 dBm", "-0 dBm", "01 dBm", "+1 dBm", "0", "0 dB"))):
+            path.write_text(bad)
+            with self.subTest(capture=bad), self.assertRaises(ValueError):
+                btmf_fleet.check_radio("s3", path)
+
+    def test_usb_status_follows_probe_and_has_clean_history(self):
+        path = self.root / "p4.log"
+        boot = "Next boot: idle\n"
+        probe = "ot txpower\n2 dBm\nDone\n"
+        usb = ("lab usb\nusb ready=1 fault=0 halted=0 disconnects=0 errors=0 overflows=0 "
+               "tx_failures=0 attempts=0 reopens=0 restore_requests=0\n")
+        path.write_text(boot + probe + usb)
+        btmf_fleet.check_radio("p4", path)
+        for field in "disconnects errors overflows tx_failures attempts reopens restore_requests".split():
+            path.write_text(boot + probe + usb.replace(field + "=0", field + "=1"))
+            with self.subTest(counter=field), self.assertRaises(ValueError):
+                btmf_fleet.check_radio("p4", path)
+        for bad in (boot + usb + probe, usb + boot + probe + usb, boot + probe + usb * 2,
+                    boot + probe + usb.removeprefix("lab usb\n"), boot + probe):
+            path.write_text(bad)
+            with self.subTest(capture=bad), self.assertRaises(ValueError):
+                btmf_fleet.check_radio("p4", path)
 
     def test_unexpected_experiment(self):
         self.cache("mp10", FLAGS.format(board="mp10") + "LAB_EXTRA:BOOL=ON\n")
