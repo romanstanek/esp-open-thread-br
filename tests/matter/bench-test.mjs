@@ -6,6 +6,7 @@ import { createInterface } from "node:readline";
 import { mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { config } from "@matter/nodejs/config";
 
 process.umask(0o077);
@@ -22,6 +23,7 @@ Logger.level = LogLevel.ERROR;
 
 const watchdog = setTimeout(() => process.exit(2), 60000);
 const transit = process.argv[2] === "--transit" ? (await import("./bench-handoff.mjs")).handoff() : undefined;
+const lit = process.argv[2] === "--lit";
 const cfg = { interface: "fake0", controller: "fd5a:33b4:1701:1::2", port: 5550,
     always_on: { address: "fd5a:33b4:1701:2::3", endpoint: 1 }, sleepy: { address: "fd5a:33b4:1701:2::4", endpoint: 1 } };
 const sim = new NetworkSimulator();
@@ -98,8 +100,9 @@ async function command(role, action, expectFailure = false, pin) {
         assert.equal(ready.port, cfg.port);
         // Independent packed IPv6 and big-endian port fixture shared with the pcap verifier.
         assert.equal(ready.binding, "27985d8f3d0b83ce634666c03b5256836a7eb2b8c462146d75204fe6c0741068");
-        for (const field of ["fabric", "port", "binding", "ready_ms"])
+        for (const field of ["fabric", "port", "binding", "started_ms", "ready_ms"])
             assert.equal(result[field], ready[field]);
+        assert.ok(Number.isSafeInteger(ready.started_ms) && ready.started_ms > 0 && ready.started_ms < ready.ready_ms);
         assert.ok(Number.isSafeInteger(ready.ready_ms) && ready.ready_ms > 0);
         assert.ok(Number.isSafeInteger(result.completed_ms) && result.completed_ms - ready.ready_ms <= 90000);
         assert.deepEqual(ready.states, result.states.map(({ role, before }) => ({ role, before, interruptions: 0 })));
@@ -112,7 +115,45 @@ async function command(role, action, expectFailure = false, pin) {
     }
     return output[0];
 }
-try {
+// A LIT ICD with a server-side subscription suppresses Check-In messages.
+// Verify the previous controller actually closed it before each restart.
+// The virtual server stays reachable and its idle/wake transitions are driven
+// here, so this exercises the protocol and disk store only.
+async function litRestart(dev) {
+    const { SessionManager } = await import("@matter/main/protocol");
+    const first = await command("sleepy", "pair");
+    const icd = () => dev.state.icdManagement;
+    assert.ok(first.subscribed && !first.on);
+    assert.equal(icd().registeredClients.length, 1);
+    const checkClosed = () => {
+        const sessions = dev.env.get(SessionManager).sessions;
+        const active = [...sessions].flatMap(session => [...session.subscriptions]);
+        assert.equal(active.length, 0);
+    };
+    checkClosed();
+    for (const action of ["status", "on", "off"]) {
+        const before = icd().icdCounter;
+        const pending = command("sleepy", action);
+        // A wake can precede the fresh controller's socket and receive path.
+        // Repeat the physical-trigger simulation while waiting for Check-In.
+        let result;
+        while (!(result = await Promise.race([pending, sleep(1000, undefined, { ref: false })]))) {
+            await dev.act(a => a.icdManagement.enterIdleMode());
+            await dev.act(a => a.icdManagement.triggerUserActiveMode());
+        }
+        checkClosed();
+        assert.notEqual(icd().icdCounter, before);
+        assert.equal(icd().registeredClients.length, 1);
+        assert.equal(result.fabric, first.fabric);
+        assert.ok(result.subscribed);
+        assert.equal(result.on, action === "on");
+        if (action !== "status") assert.equal(result.transitioned, true);
+        assert.equal([...dev.parts][0].state.onOff.onOff, result.on);
+    }
+    console.log("PASS virtual LIT registration, CASE closure, Check-In and fresh-process control");
+}
+
+async function run() {
     for (const [i, role] of ["always_on", "sleepy"].entries()) {
         const local = new Environment(role);
         const crypto = new NodeJsCrypto();
@@ -120,12 +161,24 @@ try {
         local.set(Entropy, crypto);
         local.set(Network, new MockNetwork(sim, "00:11:22:33:44:0" + (i + 2), [cfg[role].address]));
         new MockStorageService(local);
-        const dev = await ServerNode.create({ environment: local, id: "light" + i,
-            network: { port: 5540, ipv4: false, tcp: false, ble: false } });
+        const options = { environment: local, id: "light" + i,
+            network: { port: 5540, ipv4: false, tcp: false, ble: false } };
+        let dev;
+        if (lit && role === "sleepy") {
+            const { IcdManagementServer } = await import("@matter/main/behaviors/icd-management");
+            const { IcdManagement } = await import("@matter/main/clusters/icd-management");
+            const icd = IcdManagementServer.with("CheckInProtocolSupport", "UserActiveModeTrigger",
+                "LongIdleTimeSupport", "DynamicSitLitSupport");
+            dev = await ServerNode.create(ServerNode.RootEndpoint.with(icd), { ...options,
+                icdManagement: { activeModeThreshold: 5000, idleModeDuration: 15, maximumCheckInBackoff: 15,
+                    operatingMode: IcdManagement.OperatingMode.Sit } });
+            await dev.act(a => a.icdManagement.setOperatingMode(IcdManagement.OperatingMode.Lit));
+        } else dev = await ServerNode.create(options);
         devices[role] = dev;
         await dev.add(OnOffLightDevice);
         await dev.start();
     }
+    if (lit) return litRestart(devices.sleepy);
     await command("always_on", "pair", true, 12345678);
     let identity;
     for (const [role, action] of [["always_on", "pair"], ["sleepy", "pair"], ["always_on", "on"],
@@ -187,6 +240,9 @@ try {
     renameSync(join(dir, "openbr-controller"), join(dir, "missing"));
     await command("always_on", "pair", true);
     console.log("PASS mismatched and missing fabric refused");
+}
+try {
+    await run();
 } finally {
     if (child?.connected) child.kill();
     for (const dev of Object.values(devices)) await dev.close();

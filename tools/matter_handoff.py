@@ -20,9 +20,11 @@ Opaque bytes cannot establish encryption, application delivery, the reason
 for a repeat, or whether any device re-paired.
 
 For --watch-log, save both JSON lines from a single "both watch" on the
-same clock as the tap. Require uninterrupted subscriptions across the cut,
-with survivor traffic preceding each observed change and completion before
-restoration. change_after_cut_ns uses the start of the reported millisecond.
+same clock as the tap. Both records must include matching started_ms and
+ready_ms less than 180 seconds apart. For each peer require outbound A then
+inbound B traffic strictly between those milliseconds, and survivor traffic
+before its observed change. Require no reported interruptions and completion
+before restoration. change_after_cut_ns uses the start of the reported millisecond.
 Timing correlates observations without identifying which datagram carried
 an application report. Keep the original log and capture private.
 """
@@ -42,11 +44,12 @@ PEERS = ("always_on", "sleepy")
 MS = 1_000_000
 
 
-def _watch(text, endpoints, port, cut_ns, restore_ns, first):
-    def require(condition):
-        if not condition:
-            raise ValueError("invalid or inconsistent watch evidence")
+def require(condition):
+    if not condition:
+        raise ValueError("invalid or inconsistent watch evidence")
 
+
+def _records(text):
     def unique(pairs):
         obj = dict(pairs)
         require(len(obj) == len(pairs))
@@ -59,18 +62,27 @@ def _watch(text, endpoints, port, cut_ns, restore_ns, first):
     except (ValueError, RecursionError):
         raise ValueError("expected two watch JSON records") from None
 
-    common = {"role", "states", "fabric", "port", "binding", "ready_ms"}
+    for row in (ready, done):
+        require(isinstance(row, dict))
+        require(type(row.get("started_ms")) is int and type(row.get("ready_ms")) is int)
+        require(row["started_ms"] > 0 and 0 < row["ready_ms"] - row["started_ms"] < 180_000)
+    require(ready["started_ms"] == done["started_ms"] and ready["ready_ms"] == done["ready_ms"])
+    return ready, done
+
+
+def _watch(records, endpoints, port, cut_ns, restore_ns, first, exchanges):
+    ready, done = records
+    common = {"role", "states", "fabric", "port", "binding", "started_ms", "ready_ms"}
     # Match the direct-address controller's admissible interfaces and socket.
     require(all(ip.packed[0] == 0xfd for ip in endpoints) and port >= 1024 and port not in (5353, 5540))
     binding = sha256(b"".join(ip.packed for ip in endpoints) + port.to_bytes(2, "big")).hexdigest()
     for row, extra in ((ready, {"waitingForChange"}), (done, {"action", "subscribed", "completed_ms"})):
-        require(isinstance(row, dict) and row.keys() == common | extra)
+        require(row.keys() == common | extra)
         require(row["role"] == "both" and isinstance(row["states"], list) and len(row["states"]) == 2)
         require(type(row["port"]) is int and row["port"] == port and row["binding"] == binding)
         require(isinstance(row["fabric"], str) and re.fullmatch("[0-9a-f]{16}", row["fabric"]))
-        require(type(row["ready_ms"]) is int and row["ready_ms"] > 0)
     require(ready["waitingForChange"] is True and done["action"] == "watch" and done["subscribed"] is True)
-    require(ready["fabric"] == done["fabric"] and ready["ready_ms"] == done["ready_ms"])
+    require(ready["fabric"] == done["fabric"])
     # Each controller timestamp denotes a whole millisecond. Reject a marker
     # or packet inside that interval, where ordering cannot be established.
     require((ready["ready_ms"] + 1) * MS <= cut_ns)
@@ -79,6 +91,7 @@ def _watch(text, endpoints, port, cut_ns, restore_ns, first):
 
     changes = {}
     for role, initial, final in zip(PEERS, ready["states"], done["states"]):
+        require(role in exchanges and exchanges[role] < ready["ready_ms"] * MS)
         fields = {"role", "before", "interruptions"}
         require(isinstance(initial, dict) and initial.keys() == fields)
         require(isinstance(final, dict) and final.keys() == fields | {"on", "changed_ms"})
@@ -105,6 +118,8 @@ def verify(stream, controller, always_on, sleepy, macs, cut_ns, restore_ns, *, r
 
     counts = {phase: {peer: dict(inbound=0, outbound=0) for peer in PEERS} for phase in PHASES}
     first, last = {}, {}
+    records = _records(watch_log) if watch_log is not None else None
+    requests, exchanges = {}, {}
     retries = dict.fromkeys(PEERS, 0)
     pending = defaultdict(deque)
 
@@ -116,11 +131,17 @@ def verify(stream, controller, always_on, sleepy, macs, cut_ns, restore_ns, *, r
         if direction == "outbound":
             if gateway != "a":
                 raise ValueError("unexpected outbound gateway")
+            if records and phase == "before" and stamp >= (records[0]["started_ms"] + 1) * MS:
+                requests.setdefault(peer, stamp)
             return
         if gateway != ("a" if phase == "survivor" else "b"):
             raise ValueError("unexpected inbound gateway")
         first.setdefault((phase, peer), stamp)
         last[phase, peer] = stamp
+        # Keep the earliest strictly ordered pair, even if an unsolicited
+        # packet arrived first or later traffic overlapped watch readiness.
+        if phase == "before" and peer in requests and requests[peer] < stamp:
+            exchanges.setdefault(peer, stamp)
 
         # The file is time ordered. Use the oldest still eligible transmission
         # so a second repeat can match a later original, never the same one.
@@ -152,9 +173,9 @@ def verify(stream, controller, always_on, sleepy, macs, cut_ns, restore_ns, *, r
         gaps[event] = {peer: first[current, peer] - last[previous, peer] for peer in PEERS}
     result = dict(controller_port=summary["controller_port"], peer_port=summary["peer_port"],
                   phases=counts, retries=retries, first_inbound_ns=delays, inbound_gap_ns=gaps)
-    if watch_log is not None:
-        result["watch"] = _watch(watch_log, (controller, always_on, sleepy), summary["controller_port"],
-                                 cut_ns, restore_ns, first)
+    if records:
+        result["watch"] = _watch(records, (controller, always_on, sleepy), summary["controller_port"],
+                                 cut_ns, restore_ns, first, exchanges)
     return result
 
 

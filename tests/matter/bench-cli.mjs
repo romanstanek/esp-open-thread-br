@@ -83,7 +83,7 @@ export async function main(interfacesOf = networkInterfaces, createNetwork) {
     }
     const { Network } = await import("@matter/general");
     const { NodeJsNetwork } = await import("@matter/nodejs");
-    const { BenchNetwork, openController, loadFabric, operate } = await import("./bench.mjs");
+    const { BenchNetwork, openController, loadFabric, operate, closeLitSessions } = await import("./bench.mjs");
     const env = Environment.default;
     env.vars.set("storage.lock", true);
     env.set(Network, new BenchNetwork(createNetwork ? await createNetwork(cfg) : new NodeJsNetwork(), cfg, role));
@@ -96,7 +96,11 @@ export async function main(interfacesOf = networkInterfaces, createNetwork) {
         else writeFileSync("binding.json", JSON.stringify({ binding, fingerprint: identity.fingerprint }),
             { flag: "wx" });
         stage = action;
-        result = await operate(node, cfg, role, action, passcode, identity);
+        try {
+            result = await operate(node, cfg, role, action, passcode, identity);
+        } finally {
+            await closeLitSessions(node, identity, role);
+        }
         stage = "storage shutdown";
     } finally {
         await node?.close();

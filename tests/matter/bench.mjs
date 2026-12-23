@@ -1,8 +1,10 @@
 // Direct-address controller. No BLE, Thread provisioning or DNS-SD traffic.
 import { createHash } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
-import { ServerNode, ControllerBehavior, NodeId, Seconds } from "@matter/main";
-import { FabricAuthority, PeerSet } from "@matter/main/protocol";
+import { ServerNode, ControllerBehavior, IcdClient, NodeId, Seconds } from "@matter/main";
+import { IcdManagementClient } from "@matter/main/behaviors/icd-management";
+import { IcdManagement } from "@matter/main/clusters/icd-management";
+import { FabricAuthority, PeerSet, SessionManager } from "@matter/main/protocol";
 import { Network, ipv6ToBytes } from "@matter/general";
 
 const ids = { always_on: NodeId(11n), sleepy: NodeId(12n) };
@@ -99,12 +101,66 @@ export async function loadFabric(node, initialize) {
     return { fabric, fingerprint };
 }
 
+// Include the SDK call itself in the deadline, even if a peer never responds.
+async function beforeDeadline(operation, deadline) {
+    let timer;
+    try {
+        return await Promise.race([operation, new Promise((_, reject) => {
+            timer = setTimeout(() => reject(new Error("ICD timeout")), Math.max(0, deadline - performance.now()));
+        })]);
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
+// A Thread sleepy child need not be a Matter long-idle ICD. Only LIT
+// operation requires the SDK's restored Check-In receive path here.
+export async function requireLitRegistration(peer, fabric, restored, timeoutMs = 30000) {
+    if (!peer.maybeFeaturesOf(IcdManagementClient)?.longIdleTimeSupport) return;
+    const mode = peer.maybeStateOf(IcdManagementClient)?.operatingMode;
+    if (mode === IcdManagement.OperatingMode.Sit) return;
+    requireState(mode === IcdManagement.OperatingMode.Lit && IcdClient.litSupported(peer) &&
+        peer.behaviors.has(IcdClient) && restored !== false);
+    // Subscription activation triggers asynchronous auto-registration.
+    // Closing the controller before it commits can abandon the operation.
+    const deadline = performance.now() + timeoutMs;
+    for (;;) {
+        const registered = await beforeDeadline(peer.act(a => {
+            requireState(a.network.subscriptionActive);
+            return a.get(IcdClient).isRegistered;
+        }), deadline);
+        if (registered && fabric.icd.wakefulnessFor(peer.peerAddress.nodeId)?.requiresAwait) return;
+        const remaining = deadline - performance.now();
+        requireState(remaining > 0);
+        await sleep(Math.min(remaining, 100));
+    }
+}
+
+// Force-closing transport can leave a subscription on the device. While
+// that subscription exists a sleeping ICD may skip the next Check-In.
+export async function closeLitSessions(node, { fabric }, role, timeoutMs = 5000) {
+    const roles = role === "both" ? Object.keys(ids) : [role];
+    const deadline = performance.now() + timeoutMs;
+    for (const key of roles) {
+        const nodeId = ids[key];
+        if (!fabric.icd.wakefulnessFor(nodeId)?.requiresAwait) continue;
+        const manager = node.env.get(SessionManager);
+        const sessions = [...manager.sessionsFor({ fabricIndex: fabric.fabricIndex, nodeId })];
+        await beforeDeadline(Promise.all(sessions.map(session => session.initiateClose())), deadline);
+        while (sessions.some(session => !session.isClosed)) {
+            requireState(performance.now() < deadline);
+            await sleep(25);
+        }
+    }
+}
+
 async function connect(node, config, role, action, passcode, { fabric }) {
     requireState(Object.hasOwn(ids, role) && ["pair", "status", "on", "off", "watch"].includes(action));
     const nodeId = ids[role];
     const address = { type: "udp", ip: config[role].address, port: 5540 };
     const { fabricIndex } = fabric;
     let peer = node.peers.get({ fabricIndex, nodeId });
+    let restored;
     if (action === "pair") {
         requireState(!peer && Number.isInteger(passcode) && passcode > 0 && passcode <= 99999998);
         const peers = node.env.get(PeerSet);
@@ -124,11 +180,14 @@ async function connect(node, config, role, action, passcode, { fabric }) {
         }
     } else {
         requireState(peer && passcode === undefined);
+        // Snapshot before peer.start() can initiate a fresh registration.
+        restored = fabric.icd.wakefulnessFor(nodeId) !== undefined;
         await peer.start();
     }
     requireState(peer.peerAddress.nodeId === nodeId && peer.peerAddress.fabricIndex === fabricIndex);
     for (let i = 0; i < 300 && !await peer.act(a => a.network.subscriptionActive); i++) await sleep(100);
     requireState(await peer.act(a => a.network.subscriptionActive));
+    await requireLitRegistration(peer, fabric, restored);
     const light = [...peer.parts].find(part => part.number === config[role].endpoint);
     requireState(typeof light?.state.onOff?.onOff === "boolean");
     return { peer, light };
@@ -166,6 +225,10 @@ export async function operate(node, config, role, action, passcode, identity) {
     if (action === "watch") {
         const roles = role === "both" ? Object.keys(ids) : [role];
         const sessions = [];
+        const started_ms = Date.now(), setupStart = performance.now();
+        // Leave a margin at each boundary so the passive capture can order
+        // both setup exchanges against whole-millisecond controller stamps.
+        await sleep(5);
         for (const key of roles) sessions.push(await connect(node, config, key, action, passcode, identity));
         const observers = [];
         try {
@@ -189,10 +252,14 @@ export async function operate(node, config, role, action, passcode, identity) {
                 observers.push(() => event.off(record));
                 return state;
             });
+            await sleep(5);
             for (const { peer } of sessions) requireState(await peer.act(a => a.network.subscriptionActive));
             requireState(states.every(state => state.interruptions === 0 && state.changed_ms === undefined));
             clock = watchClock();
-            const evidence = { role, states, fabric, port, binding, ready_ms: clock.ready_ms };
+            const elapsed = clock.ready_ms - started_ms;
+            requireState(Number.isSafeInteger(started_ms) && started_ms > 0 && elapsed > 0 && elapsed < 180000 &&
+                Math.abs(elapsed - (performance.now() - setupStart)) <= 100);
+            const evidence = { role, states, fabric, port, binding, started_ms, ready_ms: clock.ready_ms };
             console.log(JSON.stringify({ ...evidence, waitingForChange: true }));
             const changed = () => states.every(state => state.changed_ms !== undefined);
             while (!changed()) {

@@ -49,7 +49,8 @@ MS = 1_000_000
 
 def observations():
     binding = sha256(HOST.packed + FIRST.packed + SECOND.packed + PORT.to_bytes(2, "big")).hexdigest()
-    common = dict(role="both", fabric="abcdef0123456789", port=PORT, binding=binding, ready_ms=CUT // MS - 1)
+    common = dict(role="both", fabric="abcdef0123456789", port=PORT, binding=binding,
+                  started_ms=BASE // MS, ready_ms=CUT // MS - 1)
     states = [dict(role=name, before=bool(i), interruptions=0) for i, name in enumerate(("always_on", "sleepy"))]
     end = [dict(state, on=not state["before"], changed_ms=CUT // MS + delay)
            for state, delay in zip(states, (3001, 4001))]
@@ -174,6 +175,39 @@ class MatterHandoff(unittest.TestCase):
             a["ready_ms"] = b["ready_ms"] = CUT // MS + delta
             with self.assertRaises(ValueError):
                 check(timeline(), watch=serialize(a, b))
+
+    def test_watch_setup_window(self):
+        ready, done = observations()
+        for start in (0, True, float(ready["started_ms"]), ready["ready_ms"],
+                      ready["ready_ms"] - 180_000, (BASE + S) // MS):
+            with self.subTest(start=start), self.assertRaises(ValueError):
+                check(timeline(), watch=serialize(dict(ready, started_ms=start), dict(done, started_ms=start)))
+        for key in ("ready_ms", "started_ms"):
+            with self.assertRaises(ValueError):
+                check(timeline(), watch=serialize(ready, dict(done, **{key: done[key] - 1})))
+            with self.assertRaises(ValueError):
+                check(timeline(), watch=serialize(ready, {k: v for k, v in done.items() if k != key}))
+        for end in (BASE // MS + 1, (BASE + 4*S) // MS - 1, (BASE + 4*S) // MS):
+            with self.subTest(end=end), self.assertRaises(ValueError):
+                check(timeline(), watch=serialize(dict(ready, ready_ms=end), dict(done, ready_ms=end)))
+
+    def test_watch_setup_order_for_each_peer(self):
+        ready, done = observations()
+        watch = serialize(ready, done)
+        for i in range(2):
+            for stamp in (BASE + MS - 1, timeline()[i+2][0], BASE + 5*S):
+                rows = timeline()
+                rows[i] = (stamp, rows[i][1])
+                rows.sort(key=lambda row: row[0])
+                check(rows)  # Path-only replay imposes no watch ordering.
+                with self.subTest(peer=i, stamp=stamp), self.assertRaises(ValueError):
+                    check(rows, watch=watch)
+            rows = timeline()
+            rows[i] = (BASE + MS, rows[i][1])
+            rows[i+2] = (ready["ready_ms"] * MS - 1, rows[i+2][1])
+            rows.extend([(BASE - 1, timeline()[i][1]), (BASE, timeline()[i+2][1]),
+                         (BASE + MS - 1, timeline()[i+2][1]), (CUT - 1, timeline()[i+2][1])])
+            check(sorted(rows), watch=watch)
 
     def test_subscription_identity_and_completeness(self):
         a, b = observations()

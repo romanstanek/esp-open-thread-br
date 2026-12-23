@@ -861,6 +861,15 @@ mismatched fabric. Both virtual lights were awake. A separate UDP6
 loopback check verified the selected source port. Physical commissioning,
 discovery and sleepy-device control remain open.
 
+In a separate virtual long-idle trial, shutting down the controller
+initially left a subscription on the light. It suppressed Check-In on
+the next wake. The controller now waits for registration, requests
+secure session closure and checks for restored registration on restart.
+The virtual light retained one registration and zero active subscriptions
+between runs. New controller processes read status, switched it on and
+switched it off on the same fabric after simulated wakes. The transport
+stayed available throughout. Physical sleep and missed wakes remain open.
+
 The [firmware handoff replay](docs/matter-controller.md#firmware-handoff-replay)
 on December 22 passed two-light commissioning through split lwIP
 paths. After simulated Ethernet loss on the return router, both
@@ -869,7 +878,9 @@ arrived on the original subscriptions. The returning router refused
 the stale grant. An explicit replacement restored control of both
 lights on the same fabric. A synthetic capture passed all three
 path checks. Path selection was scripted and both lights were awake.
-The timed controller replay also rejects synthetic pre-cut changes,
+The timed controller replay requires an outbound packet through A and
+a later inbound packet through B for each peer during subscription
+setup in the same invocation. It rejects synthetic pre-cut changes,
 interrupted subscriptions, mismatched peers and changes without prior
 survivor traffic. A physical capture with the matching two-device
 watch log is still required.

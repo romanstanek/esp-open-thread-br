@@ -17,6 +17,7 @@ case "${1-}" in
         npm ci --ignore-scripts --no-fund --no-audit --prefer-offline
         node --test bench-config.test.mjs bench-network.test.mjs
         node bench-test.mjs
+        node bench-test.mjs --lit
         touch .ready
         ;;
     transit|always_on|sleepy|both)

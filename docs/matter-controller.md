@@ -13,7 +13,8 @@ or issue group commands. Keep the active endurance network undisturbed.
 Run from the project root with Node.js 26 and npm. Preparation installs
 the locked Matter.js dependencies under `build-matter-bench`, tests
 address restrictions and runs two virtual lights over process-local
-IPC. A fresh controller process performs each operation using temporary
+IPC. A separate replay enables long idle time (LIT) mode for one light.
+A fresh controller process performs each operation using temporary
 storage. No controller credentials are required for preparation.
 
 ```sh
@@ -67,6 +68,17 @@ data. It cannot establish production device trust.
 tools/matter-bench.sh always_on pair < "$AWAKE_PIN_FILE"
 tools/matter-bench.sh sleepy pair < "$SLEEPY_PIN_FILE"
 ```
+
+A sleepy Thread child may operate without Matter LIT mode. For a peer
+operating in LIT, pairing also waits up to 30 seconds after subscription
+for Check-In registration. Later operations require the registration to
+survive restart. Before shutdown the controller asks the peer to close
+its secure session. A stale subscription on the light can suppress the
+next Check-In if that request is lost. A successful local close does
+not confirm remote receipt. Verify the subsequent wake and response on
+the bench. Record missed wakes and timeouts before any manual trigger.
+The virtual replay triggers wake transitions in software while the
+network stays reachable. It cannot measure radio sleep or wake latency.
 
 For each role, establish the initial state and command a transition.
 Observe the intended physical light and confirm that the other stays
@@ -170,7 +182,11 @@ python3 tools/matter_handoff.py "$PCAP" "$HOST" "$ALWAYS_ON" "$SLEEPY" \
 
 With `--watch-log`, the checker matches the ordered peer and controller
 addresses and controller port to the log. Both records must agree on
-fabric and starting states. Each peer needs an inbound packet through A
+fabric, starting states and the setup interval. Between `started_ms`
+and `ready_ms`, each peer needs an outbound packet through A followed
+by an inbound packet through B. Packets in either boundary millisecond
+cannot establish ordering. Older logs without `started_ms` support
+path-only analysis. Each peer needs an inbound packet through A
 after the cut and before its first observed state change. The final states
 must be opposite the starting states with no reported subscription
 interruptions. The controller records Unix milliseconds. The checker uses

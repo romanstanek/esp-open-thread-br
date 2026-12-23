@@ -7,7 +7,68 @@ Object.assign(config, {
     installNetwork: false, initializeStorage: false, loadConfigFile: false,
     loadProcessArgv: false, loadProcessEnv: false, trapUnhandledErrors: false,
 });
-const { BenchNetwork, watchClock } = await import("./bench.mjs");
+const { BenchNetwork, closeLitSessions, requireLitRegistration, watchClock } = await import("./bench.mjs");
+const { IcdManagement } = await import("@matter/main/clusters/icd-management");
+
+test("LIT requires a committed registration and a restored receive path on restart", async () => {
+    let active = true, registered = false, restoredPath = false, reads = 0;
+    const peer = {
+        peerAddress: { nodeId: 12n },
+        behaviors: { has: () => true },
+        maybeFeaturesOf: () => ({ longIdleTimeSupport: true }),
+        maybeStateOf: () => ({ operatingMode: IcdManagement.OperatingMode.Lit, specificationVersion: 0x01040000 }),
+        async act(fn) {
+            ++reads;
+            return fn({ network: { subscriptionActive: active }, get: () => ({ isRegistered: registered }) });
+        },
+    };
+    const fabric = { icd: { wakefulnessFor(id) {
+        assert.equal(id, peer.peerAddress.nodeId);
+        return restoredPath ? { requiresAwait: true } : undefined;
+    } } };
+    await assert.rejects(requireLitRegistration(peer, fabric, undefined, 0));
+    registered = true;
+    await assert.rejects(requireLitRegistration(peer, fabric, true, 0));
+    restoredPath = true;
+    // A new auto-registration cannot stand in for the pre-start snapshot.
+    await assert.rejects(requireLitRegistration(peer, fabric, false));
+    active = false;
+    await assert.rejects(requireLitRegistration(peer, fabric, true));
+    active = true;
+    await requireLitRegistration(peer, fabric, true);
+    const before = reads;
+    registered = false;
+    setImmediate(() => { registered = true; });
+    await requireLitRegistration(peer, fabric, undefined, 1000);
+    assert.ok(reads >= before + 2);
+    peer.act = () => new Promise(() => {});
+    await assert.rejects(requireLitRegistration(peer, fabric, true, 5), /ICD timeout/);
+});
+
+test("graceful close targets only LIT sessions and bounds stuck or deferred closes", async () => {
+    const session = { isClosed: false, async initiateClose() { setImmediate(() => { this.isClosed = true; }); } };
+    const fabric = { fabricIndex: 1, icd: { wakefulnessFor: id => ({ requiresAwait: id === 12n }) } };
+    const node = { env: { get: () => ({ sessionsFor(address) {
+        assert.deepEqual(address, { fabricIndex: 1, nodeId: 12n });
+        return [session];
+    } }) } };
+    await closeLitSessions(node, { fabric }, "both");
+    assert.ok(session.isClosed);
+    session.isClosed = false;
+    session.initiateClose = async () => {};
+    await assert.rejects(closeLitSessions(node, { fabric }, "sleepy", 5));
+    session.initiateClose = () => new Promise(() => {});
+    await assert.rejects(closeLitSessions(node, { fabric }, "sleepy", 5), /ICD timeout/);
+});
+
+test("non-ICD and short-idle operation do not require LIT registration", async () => {
+    await requireLitRegistration({ maybeFeaturesOf: () => undefined }, {}, false);
+    const peer = { maybeFeaturesOf: () => ({ longIdleTimeSupport: true }),
+        maybeStateOf: () => ({ operatingMode: IcdManagement.OperatingMode.Sit }) };
+    await requireLitRegistration(peer, {}, false);
+    peer.maybeStateOf = () => ({});
+    await assert.rejects(requireLitRegistration(peer, {}, false));
+});
 
 test("a bad observer timestamp permanently invalidates later watch samples", () => {
     for (const [fault, tick] of [[1099, 101], [1302, 201], [1201, 99], [NaN, 201], [null, 201]]) {
