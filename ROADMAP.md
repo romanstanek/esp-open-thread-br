@@ -931,6 +931,14 @@ The firmware now rejects that candidate with a verified fallback.
 All 64 cases preserved the baseline metadata sector. Failed writes
 after erase can still require an external reset.
 
+On December 22 the [offline OTA checks](docs/ota-rollback.md#offline-app-only-preflight)
+verified three clean-checkout incremental builds at `7c9dea7`. ELF prefixes
+were `9b9ba815203325c4` for MP10, `f18d5cf192b5453b` for P4 and
+`09003b7d9900c2fa` for P4 with USB recovery. The partition tables
+matched. The P4 bootloader hashes differed between profiles. Each
+application passed inactive-slot selection using a synthetic baseline
+and slot record. The four physical boards remained on factory layouts.
+
 The [P4 dual-slot profile](experiments/p4-router/README.md#dual-slot-trial)
 passed offline verification on December 22. The pre-v3 IP101/USB
 image used 1,164,832 bytes of a 2 MiB slot. The 22,832-byte bootloader

@@ -3,6 +3,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 
@@ -43,13 +44,16 @@ def record(directory, board, profile):
     check_build_log(directory, board, profile, elf)
     check_application((build / "open_br_ping.bin").read_bytes(), elf, board)
     log = (directory / f"{profile}-{board}.log").read_text(errors="replace").splitlines()
+    checksums = [line for line in log if re.match(r"^\s*[0-9a-fA-F]{64}\s+", line)]
+    expected = []
     files = {}
     for name in ("bootloader/bootloader.bin", "partition_table/partition-table.bin",
                  "ota_data_initial.bin", "open_br_ping.bin"):
         path = build / name
         files[name] = digest(path)
-        if log.count(f"{files[name]} {path.stat().st_size} {name}") != 1:
-            raise ValueError(f"build log mismatch for {name}")
+        expected.append(f"{files[name]} {path.stat().st_size} {name}")
+    if sorted(checksums) != sorted(expected):
+        raise ValueError("build log mismatch for flash files")
     return {"board": board, "profile": profile, "layout": "ota", "app_elf_sha256": elf,
             "flash_files": files, "sdkconfig_sha256": digest(build / "sdkconfig"),
             "dependency_lock_sha256": digest(lock)}
@@ -68,6 +72,9 @@ def qualify(idf, directory, board, profile):
     logs[name + ".log"] = run(directory, name, *command)
     row = record(directory, board, profile)
     logs["sdk-final.log"] = run(directory, "sdk-final", "tools/check-sdk.sh")
+    # Build directories are shared and ignored by the checkout check.
+    if record(directory, board, profile) != row:
+        raise ValueError("build artifacts changed during verification")
     report = {"scope": "single OTA build only", "checkout": initial, "sdk": sdk,
               "idf_patch_sha256": digest(ROOT / "tools/idf62-host.patch"),
               "logs": logs, "builds": [row]}

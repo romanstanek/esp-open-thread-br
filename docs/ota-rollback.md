@@ -230,10 +230,9 @@ migration commands on P4.
 Factory and OTA builds passed local verification for the 8 MB S3,
 8 MB C3 and 16 MB Waveshare. The OTA procedure above uses the reference
 S3. The MP10 UART OTA image also passed standalone build verification.
-MP10 uses CH390 and falls outside the W5500 qualification reports and
-offline slot preflight. The [P4 USB OTA build](../experiments/p4-router/README.md#dual-slot-trial)
-also has separate verification and is outside that preflight. No physical OTA migration or rollback is established
-by these builds.
+The CH390 MP10 and [P4 USB builds](../experiments/p4-router/README.md#dual-slot-trial)
+use [single-image qualification](#offline-app-only-preflight) outside the
+W5500 matrix. No physical OTA migration or rollback is established by these builds.
 Run `python3 tools/qualify.py` in the pinned SDK environment to regenerate
 the twelve W5500 build records. The matrix includes three factory and
 three OTA builds, plus SRP and mDNS variants for each board. Only the
@@ -291,6 +290,19 @@ and defer incompatible writes even when the new app boots successfully.
 
 ## Offline app-only preflight
 
+For MP10 or P4, run the matching command in a clean checkout with
+the pinned ESP-IDF environment active. Each invocation runs the build
+script and verifies a single profile. It writes a separate report and
+logs under `build-qualification-ota-*`. The build may use incremental
+objects. Use a trusted workspace and retain the report and artifacts
+before another build replaces them.
+
+```bash
+python3 tools/qualify_ota.py mp10
+python3 tools/qualify_ota.py p4
+python3 tools/qualify_ota.py p4 --profile ota-recovery
+```
+
 Keep the clean qualification reports for the running and candidate revisions
 in separate directories. Save one `lab ota` record including its `elf=` field
 in a private log. Older captures without this field and untracked slots
@@ -300,6 +312,14 @@ are intentionally rejected. For example, for the S3 profile run
 python3 tools/ota_preflight.py s3 private/running/report.json private/new/report.json \
     private/slot.log build-ota-s3/open_br_ping.bin
 ```
+
+For MP10, use `mp10` and `build-ota-mp10/open_br_ping.bin`. For P4,
+use `p4` and `build-p4-ota/open_br_ping.bin`. For the combined P4 profile,
+also pass `--profile ota-recovery` and use
+`build-p4-ota-recovery/open_br_ping.bin`. Both reports must explicitly
+identify the same MP10 or P4 profile. The P4 check enforces pre-v3
+revision bounds, DIO and 40 MHz. MP10 and Waveshare S3 both have 16 MB
+flash, so the trusted board-specific ELF is essential.
 
 The check matches the confirmed running ELF to the baseline, requires the
 same board, SDK revisions, patch, bootloader and partition table, rejects a repeated ELF, and checks the
