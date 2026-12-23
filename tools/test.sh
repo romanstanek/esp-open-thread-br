@@ -32,6 +32,7 @@ for scenario in valid unreadable ok bad rollback alone alone-ok expired late wri
     build-host/test-trial "$scenario"
 done
 bash tests/health.sh
+bash tests/spinel_reset.sh
 python3 tests/fleet_endurance.py
 python3 tests/soak_probes.py
 python3 tests/soak_report.py

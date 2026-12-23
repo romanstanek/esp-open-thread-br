@@ -55,12 +55,45 @@ Check the RCP version, Thread role, learned route and fresh peer replies
 separately. This command cannot diagnose a radio missing before the
 console starts.
 
-Run `bash tests/p4_recovery.sh` with the verified component cached in
-the P4 build project. This separate host fixture uses the pinned CDC
-callbacks with a fake host. It explicitly invokes recovery, checks that
-old bytes are discarded across a reopen, then simulates retry exhaustion.
-OpenBR does not automatically invoke these recovery hooks. The test
-does not exercise hardware, a live Spinel exchange or a Thread rejoin.
+### Offline radio recovery
+
+The host suite runs `bash tests/spinel_reset.sh` with the pinned
+OpenThread driver and a simulated transport. It checks software reset,
+hardware fallback after two simulated seconds without a reply and
+failure after two more seconds without a reset notification. The
+failure runs in its own process with a test callback enabled. The
+driver calls the callback once and exits with status 1.
+
+With the full SDK environment active and the verified P4 component
+cached in the build project, also run these tests from the repo root.
+
+```sh
+bash tests/p4_recovery.sh
+bash tests/p4_dispatch.sh
+```
+
+The first uses the pinned transport callbacks and fake CDC host.
+It checks disconnect, stale byte removal, retry exhaustion and the
+15-minute supervision deadline. A missed health sample leaves an
+existing fault countdown in place. With no known fault, the deadline
+runs from the last healthy sample or boot. The tests check the final
+millisecond, a 32-bit uptime rollover, cancellation by a healthy
+sample and suppression in observation mode.
+
+The second links the SDK's custom Spinel interface, OpenThread's
+driver and HDLC codec to the same simulated USB host. With no failure
+handler, the interface returns success from `HardwareReset` without
+opening CDC. The test explicitly registers the recovery handler and
+checks reopen on attempt three and a parked caller on exhaustion.
+Separate processes queue a valid reset frame before disconnecting.
+With a fresh reset notification after reopening, the driver exchanges
+version and capability messages with a scripted RCP. Without it,
+startup fails even though CDC reports ready. The old queued frame
+cannot satisfy the new handshake.
+
+These tests exercise startup and explicitly invoked recovery hooks.
+Runtime property restoration, network reattachment and resumed peer
+traffic still require testing on the board.
 
 **Experimental firmware.** The router image and standalone USB probe have
 different layouts. Neither should be written over an existing router

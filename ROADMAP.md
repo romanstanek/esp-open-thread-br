@@ -705,7 +705,14 @@ USB host and CDC task stack headroom. These checks have build and host
 coverage only. The P4-only `lab usb` command distinguishes CDC reopen
 counts from Spinel restoration requests. An [offline fixture](tests/p4_recovery.sh)
 exercises explicit recovery and retry exhaustion with simulated USB.
-Automatic recovery integration remains open. The P4 passed directed peer-initiated echo. Verify link and USB
+The [P4 dispatch test](experiments/p4-router/README.md#offline-radio-recovery)
+on 22 December linked the SDK adapter and OpenThread driver to fake CDC.
+With explicit recovery registration, a fresh reset notification allowed
+startup. Without it a reopened endpoint failed startup even with a valid
+reset frame queued before disconnect. Supervision tests covered blocked
+and missing samples and the 15-minute deadline. The installed firmware
+does not register these hooks. Automatic recovery integration remains open.
+The P4 passed directed peer-initiated echo. Verify link and USB
 recovery before qualifying the pairing.
 The [MP10 bench](docs/mp10.md) now covers the TI CC2674P10 and CH390
 with a separate S3/H2 destination. Repeat with both gateways on one
