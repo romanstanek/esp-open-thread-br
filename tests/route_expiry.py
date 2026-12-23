@@ -2,9 +2,12 @@
 import contextlib
 import io
 import ipaddress
+import json
 import runpy
 import struct
+import tempfile
 from pathlib import Path
+from unittest.mock import patch
 
 tool = runpy.run_path(str(Path(__file__).resolve().parents[1] / "tools/route-expiry.py"))
 prefix = ipaddress.IPv6Network("fd12:3456::/64")
@@ -122,3 +125,98 @@ assert replay([(1, packet(a, 4)), (4, packet(a, 0)), (5, packet(a, 7))],
 # Report confirmed staleness even when a second, uncorrelated hop is present.
 assert replay([(1, packet(a, 2))], lambda i: [a, b] if i < 12 else [])[0] == 1
 print("PASS  continuous expiry evidence, causal handoffs and stale precedence")
+
+
+def paired_observation():
+    other = "fd42::/64"
+    with tempfile.TemporaryDirectory() as directory:
+        output = Path(directory) / "second.jsonl"
+        argv = ["route-expiry.py", "observe", str(prefix), "--interface", "en0",
+                "--seconds", "1", "--also", other, str(output)]
+        for left, right in [("fd12:3456::%en0/64", other), (str(prefix), "fd12:3456::%en0/64"),
+                            (str(prefix), "fd12:3456:0::/64"), (str(prefix), "fd42::/48")]:
+            invalid = argv.copy()
+            invalid[2], invalid[-2] = left, right
+            with patch("sys.argv", invalid), patch("subprocess.run") as run, \
+                    contextlib.redirect_stderr(io.StringIO()):
+                try:
+                    status = tool["main"]()
+                except SystemExit as exc:
+                    status = exc.code
+                assert status == 2 and not run.called and not output.exists()
+        # A bad second route must not leave a first-only row in the evidence.
+        with patch("sys.argv", argv), patch("subprocess.run") as run, \
+                contextlib.redirect_stdout(io.StringIO()) as first, contextlib.redirect_stderr(io.StringIO()):
+            run.return_value.stdout = table + f"{other} fe80::2%en1 UGSc en0\n"
+            assert tool["main"]() == 2 and run.call_count == 1
+            assert first.getvalue() == output.read_text() == ""
+        output.unlink()
+        first = io.StringIO()
+        with patch("sys.argv", argv), patch("subprocess.run") as run, \
+                patch("time.monotonic", side_effect=[0, 0, 1]), patch("time.sleep"), \
+                patch("time.time", side_effect=[100, 101]), contextlib.redirect_stdout(first):
+            from subprocess import CompletedProcess
+            run.side_effect = [CompletedProcess([], 0, snapshot) for snapshot in
+                               (table, table.replace(str(prefix), other).replace(a, b))]
+            assert tool["main"]() == 0 and run.call_count == 2
+            with contextlib.redirect_stderr(io.StringIO()):
+                assert tool["main"]() == 2  # Never overwrite an earlier trial.
+        for data, network, hops in [(first.getvalue(), str(prefix), [[a], []]),
+                                    (output.read_text(), other, [[], [b]])]:
+            assert [json.loads(line) for line in data.splitlines()] == [
+                dict(sample=i, at=100+i, interface="en0", prefix=network, gateways=active)
+                for i, active in enumerate(hops)]
+
+
+paired_observation()
+print("PASS  paired OMR timelines share one route snapshot and timestamp per sample")
+
+
+def paired_replay():
+    def timeline(network, states):
+        return [dict(sample=i, at=100 + i, interface="en0", prefix=network, gateways=[a] if up else [])
+                for i, up in enumerate(states)]
+
+    old = timeline(str(prefix), [1, 1, 1, 0])
+    new = timeline("fd42::/64", [0, 1, 1, 1])
+    with tempfile.TemporaryDirectory() as directory:
+        paths = [Path(directory) / name for name in ("old.jsonl", "new.jsonl")]
+
+        def check(left, right, expected=2):
+            for path, rows in zip(paths, (left, right)):
+                path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+            with patch("sys.argv", ["route-expiry.py", "paired", *map(str, paths)]), \
+                    contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()):
+                assert tool["main"]() == expected
+                if expected:
+                    assert not out.getvalue()
+                return out.getvalue()
+
+        result = check(old, new, 0)
+        assert "OLD last present 102, first absent 103" in result
+        assert "NEW last absent 100, first present 101" in result
+        check([old[0], old[-1]], [new[0], new[-1]])  # same rows missing from both files
+        check([old[0], dict(old[-1], sample=1)], [new[0], dict(new[-1], sample=1)], 0)
+        check(old, new[:-1])
+        check([], [])
+        check(old, [new[0], *new[2:]])
+        check(old, [new[0], new[1], new[1], new[3]])
+        check(old, [dict(row, at=row["at"] + 0.1) for row in new])
+        check(old, [dict(row, interface="en1") for row in new])
+        check(old, [dict(row, prefix="fd12:3456:0::/64") for row in new])
+        check(old, [dict(row, prefix="fd42::%en0/64") for row in new])
+        check(old, [new[0], dict(new[1], prefix="fd43::/64"), *new[2:]])
+        check(old, [new[0], dict(new[1], gateways=[a, a]), *new[2:]])
+        check(old, [new[0], dict(new[1], gateways=[""]), *new[2:]])
+        check(old, [new[0], dict(new[1], gateways=["on-link"]), *new[2:]])
+        check([old[0], dict(old[-1], at=104)], [new[0], dict(new[-1], at=104)])
+        check(old[:-1], new[:-1])  # OLD still present
+        check(old, timeline("fd42::/64", [0, 0, 0, 0]))
+        check(old[1:], new[1:])  # NEW present before baseline
+        check(old, timeline("fd42::/64", [0, 1, 0, 1]))
+        check(timeline(str(prefix), [1, 0, 1, 0]), new)
+        check(timeline(str(prefix), [1, 0, 0, 0]), timeline("fd42::/64", [0, 0, 1, 1]))
+
+
+paired_replay()
+print("PASS  paired route brackets require synchronized, uninterrupted OLD-to-NEW evidence")

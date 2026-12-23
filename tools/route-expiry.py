@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Compare Ethernet Route Information lifetimes with a macOS route table."""
 import argparse
+from contextlib import ExitStack
 import ipaddress
 import json
 import math
@@ -11,6 +12,15 @@ import time
 
 Address = ipaddress.IPv6Address
 Network = ipaddress.IPv6Network
+
+
+def omr(text):
+    if not isinstance(text, str) or "%" in text:
+        raise ValueError("expected an unscoped OMR /64")
+    prefix = Network(text)
+    if prefix.prefixlen != 64:
+        raise ValueError("expected an OMR /64")
+    return prefix
 
 
 def gateways(table, interface, prefix):
@@ -49,14 +59,22 @@ def gateways(table, interface, prefix):
     return sorted(hops)
 
 
-def observe(args):
+def observe(args, outputs):
     end = time.monotonic() + args.seconds
+    index = 0
     while True:
         result = subprocess.run(["netstat", "-rn", "-f", "inet6"], text=True,
                                 capture_output=True, check=True, timeout=3)
-        hops = gateways(result.stdout, args.interface, args.prefix)
-        print(json.dumps(dict(at=time.time(), prefix=str(args.prefix),
-                              interface=args.interface, gateways=hops)), flush=True)
+        at = time.time()
+        # Parse the whole snapshot before writing either timeline.
+        rows = [dict(at=at, prefix=str(prefix), interface=args.interface,
+                     gateways=gateways(result.stdout, args.interface, prefix))
+                for prefix, _ in outputs]
+        for row, (_, stream) in zip(rows, outputs):
+            if len(outputs) == 2:
+                row["sample"] = index
+            print(json.dumps(row), file=stream, flush=True)
+        index += 1
         if time.monotonic() >= end:
             break
         time.sleep(1)
@@ -130,15 +148,13 @@ def routes(frame, prefix):
     yield from matches
 
 
-def report(samples, packets, tolerance):
+def validate_samples(samples):
     if len(samples) < 2:
         raise ValueError("need at least two route samples")
     first = samples[0]
     if not isinstance(first["interface"], str) or not first["interface"].strip():
         raise ValueError("missing route interface")
-    prefix = Network(first["prefix"])
-    if prefix.prefixlen != 64:
-        raise ValueError("expected an OMR /64")
+    prefix = omr(first["prefix"])
     for i, row in enumerate(samples):
         if (type(row["at"]) not in (int, float) or not math.isfinite(row["at"])
                 or not isinstance(row["gateways"], list)
@@ -149,6 +165,45 @@ def report(samples, packets, tolerance):
             raise ValueError("mixed interfaces or prefixes")
         if i and not 0 < row["at"] - samples[i-1]["at"] <= 3:
             raise ValueError("route sampling gap or clock change")
+    return prefix
+
+
+def paired(old, new):
+    """Bracket one sampled route change without inferring RIO expiry or reachability."""
+    if validate_samples(old) == validate_samples(new):
+        raise ValueError("expected two distinct /64s")
+    if len(old) != len(new) or old[0]["interface"] != new[0]["interface"]:
+        raise ValueError("unmatched route timelines")
+    lost = gained = None
+    for i, (left, right) in enumerate(zip(old, new)):
+        if any(type(row.get("sample")) is not int or row["sample"] != i for row in (left, right)):
+            raise ValueError("missing or out-of-order paired sample")
+        if left["at"] != right["at"]:
+            raise ValueError("unmatched route timestamps")
+        for hop in left["gateways"] + right["gateways"]:
+            if "%" in hop or not Address(hop).is_link_local:
+                raise ValueError("expected an unscoped link-local gateway")
+        if not i and (not left["gateways"] or right["gateways"]):
+            raise ValueError("need an OLD-only baseline")
+        if not left["gateways"] and not right["gateways"]:
+            raise ValueError("interrupted switch, neither route present")
+        if lost is None and not left["gateways"]:
+            lost = i
+        if gained is None and right["gateways"]:
+            gained = i
+        if (lost is not None and left["gateways"]) or (gained is not None and not right["gateways"]):
+            raise ValueError("interrupted route transition")
+    if lost is None or gained is None:
+        raise ValueError("need a NEW-only final sample")
+    print("Sampled route presence only (Unix seconds)")
+    print(f"OLD last present {old[lost-1]['at']}, first absent {old[lost]['at']}")
+    print(f"NEW last absent {new[gained-1]['at']}, first present {new[gained]['at']}")
+    return 0
+
+
+def report(samples, packets, tolerance):
+    prefix = validate_samples(samples)
+    first = samples[0]
     last = {}
     stale = {}
     withdrawn = set()
@@ -253,20 +308,35 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="mode", required=True)
     sample = commands.add_parser("observe")
-    sample.add_argument("prefix", type=Network)
+    sample.add_argument("prefix", type=omr)
+    sample.add_argument("--also", nargs=2, metavar=("PREFIX", "FILE"),
+                        help="sample a second /64 from each snapshot into a new JSONL file")
     sample.add_argument("--interface", required=True)
     sample.add_argument("--seconds", type=int, required=True)
     analyze = commands.add_parser("report")
     analyze.add_argument("samples")
     analyze.add_argument("capture")
     analyze.add_argument("--tolerance", type=int, default=3)
+    compare = commands.add_parser("paired", help="bracket a sampled OLD to NEW route switch")
+    compare.add_argument("old")
+    compare.add_argument("new")
     args = parser.parse_args()
     try:
         if args.mode == "observe":
-            if args.prefix.prefixlen != 64 or args.seconds < 1:
-                parser.error("use a /64 and a positive duration")
-            observe(args)
+            if args.seconds < 1 or not args.interface.strip():
+                parser.error("use a nonempty interface and a positive duration")
+            with ExitStack() as stack:
+                outputs = [(args.prefix, sys.stdout)]
+                if args.also:
+                    other = omr(args.also[0])
+                    if other == args.prefix:
+                        parser.error("--also requires a distinct /64")
+                    outputs.append((other, stack.enter_context(open(args.also[1], "x"))))
+                observe(args, outputs)
             return 0
+        if args.mode == "paired":
+            with open(args.old) as old, open(args.new) as new:
+                return paired([json.loads(line) for line in old], [json.loads(line) for line in new])
         if args.tolerance < 0:
             parser.error("tolerance must be nonnegative")
         with open(args.samples) as rows, open(args.capture, "rb") as capture:

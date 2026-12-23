@@ -1,0 +1,230 @@
+# Physical OMR renumbering and route expiry
+
+Use this procedure to test a change between two automatically selected
+off-mesh-routable (OMR) /64s. A previous [dual-router trial](../README.md#dual-border-router-failover)
+returned three replies from a deprecated address. The open questions are when
+the new preferred address becomes reachable, when the old address and route
+disappear, and whether stale forwarding continues. Record these separately.
+
+## Prepare an isolated bench
+
+Use an idle bench outside any soak. Connect a Mac and two OpenBR routers to
+an isolated switch. Leave the Mac connected throughout. Use a third device
+as a Thread echo peer with Ethernet forwarding off. Start with an already
+commissioned lab partition, verified private backups and known automatic OMR
+settings on both routers. Leave saved boot profiles, datasets, RIO and
+external route preferences unchanged. Do not add static routes or flush caches.
+
+Follow the [automatic route test](../README.md#automatic-route-test) to
+attach all three devices and run `lab auto` on both gateways. On **each
+gateway** save timestamped console output privately before the fault, at
+each transition, and after recovery.
+
+```text
+lab boot
+lab status
+lab health
+ot br omrconfig
+ot br omrprefix local
+ot br omrprefix favored
+ot br onlinkprefix favored
+ot br rioprf
+ot br routeprf
+ot netdata show
+```
+
+Require matching partition, distinct router locators, verified ELF identities,
+healthy radios and `routes ready` on both. Both OMR configurations must be
+automatic. Choose A as the router whose **local** OMR is currently favored
+on both. Set OLD to A's local prefix and NEW to B's distinct local prefix.
+If there is no unique match, stop and document the topology. Identical
+local prefixes only exercise stable-address handoff. Check that no other
+router publishes either prefix.
+
+On the peer save `ot state`, `ot partitionid`, `ot netdata show` and
+`ot ipaddr -v`. On the patched C6 also save `ot ip print` to check lwIP's
+copy. Identify a preferred peer address under OLD. Never substitute a
+gateway's own address, a locator or a mesh-local address.
+
+## Capture both routes on the Mac
+
+Use an interactive Bash shell at the repository root with capture permission. Use a new private
+directory per trial. Choose the actual Ethernet interface, and enter network
+addresses with /64 and no host bits. The example duration is one hour.
+Allow enough time for discovery, the full peer deprecation period and at
+least ten seconds beyond the last finite OLD Route Information Option (RIO)
+deadline. Repeat with a longer duration if any transition remains unobserved.
+
+```bash
+umask 077
+mkdir -p private
+RUN=$(mktemp -d private/renumber.XXXXXX) || exit 1
+read -r -p 'Ethernet interface: ' IFACE
+read -r -p 'OLD /64: ' OLD
+read -r -p 'NEW /64: ' NEW
+read -r -p 'Preferred peer address under OLD: ' OLD_PEER
+SPAN=3600
+mark() { printf '%s %s\n' "$(date -u +%s)" "$1" >> "$RUN/events.txt"; }
+ifconfig "$IFACE" > "$RUN/before.ifconfig"
+route -n get -inet6 "$OLD_PEER" > "$RUN/before.route"
+tcpdump -p -i "$IFACE" -y EN10MB -s 0 -U -w "$RUN/lan.pcap" \
+  'icmp6 and (ip6[40] == 134 or ip6[40] == 128 or ip6[40] == 129)' \
+  2> "$RUN/capture.log" &
+CAP_PID=$!
+```
+
+Confirm `capture.log` shows the capture is listening. Use classic Ethernet
+pcap on the Mac's own untagged interface. The filter assumes direct ICMPv6.
+Keep the Mac awake and its clock stable. In the **same shell**, start the
+paired sampler. It uses one route-table snapshot for both prefixes. The
+second file must not already exist.
+
+```bash
+caffeinate -i python3 tools/route-expiry.py observe "$OLD" \
+  --also "$NEW" "$RUN/new.jsonl" --interface "$IFACE" --seconds "$SPAN" \
+  > "$RUN/old.jsonl" 2> "$RUN/observe.log" &
+OBS_PID=$!
+mark baseline
+ping6 --apple-time -n -B "$IFACE" -c 5 -s 1232 "$OLD_PEER" > "$RUN/before.ping" 2>&1
+tcpdump -nn -tt -vv -r "$RUN/lan.pcap" 'icmp6 and ip6[40] == 134' > "$RUN/baseline.ra"
+```
+
+Before proceeding, check both JSONL files are growing and inspect the private files. Require five replies, a
+matching explicit OLD route on the wired interface, and fresh positive OLD
+RIOs from every observed OLD gateway **after sampling began**. Wait and
+repeat the offline tcpdump read if necessary. Record whether NEW is already
+present. Preserve the Mac's selected source address from each PING6 header.
+
+## Exercise the transition
+
+```bash
+ping6 --apple-time -n -B "$IFACE" -i 1 -s 8 "$OLD_PEER" > "$RUN/old.ping" 2>&1 &
+OLD_PID=$!
+```
+
+1. Start the OLD probe above. Confirm steady replies and increasing gateway
+   counters. Run `mark withdraw-A` immediately before issuing `lab stop` on A
+   with its Ethernet cable still attached. Record the console completion
+   time with `mark stopped-A`. Keep B and the peer running. This is a
+   connected withdrawal trial.
+2. Poll the gateway and peer commands above during the change, including
+   `lab stats` on both gateways. Timestamp observations on the Mac. Record
+   the last OLD publisher, first favored NEW prefix, first NEW RIO and
+   explicit route, and the peer's old deprecated and new preferred address
+   states. Confirm B reports NEW in `routes ready`. Record Ethernet prefix
+   and source changes independently. A reply via a retained old source can
+   differ from a fresh socket's result.
+3. As soon as the peer shows a preferred NEW address, run the second block.
+   Read the actual address from the peer. Keep sampling until the old
+   address is absent and the old route is gone. Repeat the peer checks
+   through removal. If OLD remains advertised, record its publisher and
+   lifetime. A refreshed route has a new deadline.
+
+```bash
+read -r -p 'Preferred peer address under NEW: ' NEW_PEER
+mark new-preferred
+ifconfig "$IFACE" > "$RUN/new.ifconfig"
+route -n get -inet6 "$NEW_PEER" > "$RUN/new.route"
+ping6 --apple-time -n -B "$IFACE" -i 1 -s 8 "$NEW_PEER" > "$RUN/new.ping" 2>&1 &
+NEW_PID=$!
+ping6 --apple-time -n -B "$IFACE" -c 5 -s 1232 "$NEW_PEER" > "$RUN/new-full.ping" 2>&1
+```
+
+Record failed sends and early process exits. Once OLD is absent, take
+fresh route and probe observations to distinguish a cached socket from
+current policy. Check for a covering default or a more-specific host route.
+Use the following only on the isolated link. If routing would leave the
+bench, omit the OLD probe and classify that control as unverified.
+
+```bash
+mark final-check
+netstat -rn -f inet6 > "$RUN/final.routes"
+route -n get -inet6 "$OLD_PEER" > "$RUN/old-final.route" 2>&1
+ping6 --apple-time -n -B "$IFACE" -c 3 -s 8 "$OLD_PEER" > "$RUN/old-final.ping" 2>&1
+ping6 --apple-time -n -B "$IFACE" -c 5 -s 8 "$NEW_PEER" > "$RUN/new-final.ping" 2>&1
+```
+
+## Close and replay
+
+Run `jobs -l` first. Omit any signal to an already exited probe, and skip
+commands for jobs that never started. Wait for the sampler to finish before stopping
+the capture. Check the sampler exit status and tcpdump's drop count. Save
+each report privately because the output includes next hops.
+
+```bash
+kill -INT "$OLD_PID" "$NEW_PID"
+wait "$OLD_PID"
+wait "$NEW_PID"
+wait "$OBS_PID"
+printf 'sampler exit %s\n' "$?"
+kill -INT "$CAP_PID"
+wait "$CAP_PID"
+tcpdump -nn -tt -vv -r "$RUN/lan.pcap" > "$RUN/lan.txt"
+python3 tools/route-expiry.py paired "$RUN/old.jsonl" "$RUN/new.jsonl" \
+  > "$RUN/paired.report" 2>&1
+printf 'paired report exit %s\n' "$?"
+for side in old new; do
+  python3 tools/route-expiry.py report "$RUN/$side.jsonl" "$RUN/lan.pcap" \
+    > "$RUN/$side.report" 2>&1
+  printf '%s report exit %s\n' "$side" "$?"
+done
+```
+
+The paired report requires consecutive sample numbers from zero,
+matching timestamps and interfaces, an OLD-only
+baseline and a NEW-only finish. It permits overlap and a switch between
+adjacent snapshots. Exit 2 flags incomplete or interrupted transitions,
+including a snapshot with neither route. Exit 0 describes sampled presence
+only. A short outage between snapshots can go undetected. The sampler
+timestamps each snapshot when netstat returns.
+Use the absolute timestamps in the paired JSONL files and packet capture.
+Report the interval between the last absent and first present sample for
+NEW, and the reverse for OLD. Count unanswered sequences, late replies,
+longest reply gap and first successful NEW reply. Match echo identifiers
+and sequences in the capture. `--apple-time` records receipt time, and the
+two probe streams start at different times. Report the delay before NEW
+probing started separately. A gap between streams alone cannot measure
+packet loss. Compare request and reply deltas on both routers for each
+window. Totals can include other traffic and asymmetric forwarding.
+
+A renumbering pass requires independent evidence of the OLD-to-NEW prefix
+change, the new preferred peer address, an explicit NEW route, successful
+small and full-size probes through B, and eventual removal of the old
+address and route without manual repair. Require no new route update
+failures. Record any remaining old reachability and investigate the path.
+Loss of a host route alone cannot prove the gateway rejects old traffic.
+Keep missing samples, ambiguous paths and incomplete deprecation windows
+inconclusive.
+
+## Separate silent-expiry control
+
+Repeat in a fresh directory with one publisher, then both publishers on a
+shared OMR. Use the [single-prefix procedure](../FAILOVER-PLAN.md#measure-route-expiry)
+without `--also`. After fresh positive RIOs, disconnect only the publishers'
+Ethernet cables without a console withdrawal. Keep the Mac's link up.
+Continue sampling past the longest RIO deadline plus ten seconds, then stop
+the capture before reconnecting. The report uses the matching /64 RIO,
+independently of default-router and on-link prefix lifetimes.
+
+- Exit 0 means the observed disappearance was consistent with natural expiry.
+- Exit 1 identifies a route still present beyond its deadline and the
+  default three-second tolerance. Investigate even during a withdrawal run.
+- Exit 2 cannot establish natural expiry. Expect this for a zero-lifetime
+  withdrawal or a NEW route that stays active. Inspect the reason before
+  interpreting either timeline. Gaps over three seconds, dropped capture
+  packets or missing advertisements invalidate timing evidence.
+
+## Restore the bench
+
+On success or abort, stop remaining trial jobs and preserve partial evidence.
+Reconnect any disconnected Ethernet links to their original ports. If A was
+stopped, verify its dataset and attachment are unchanged, then run `lab auto`
+on A only if it was originally active. Leave B running. For a silent outage
+first observe automatic recovery without a restart. Record any intervention.
+Recheck boot settings, both OMR configurations, preferences, Network Data,
+peer address state, router roles and partition against the baseline. Confirm
+both routers report ready routes and five fresh full-size probes reach the
+currently preferred peer address. A different working gateway is acceptable.
+Do not force failback, save a boot profile, erase NVS or replace a dataset
+to make the trial pass. If restoration fails, retain logs and flag the bench
+for recovery before the next trial. Publish only redacted timings and counts.

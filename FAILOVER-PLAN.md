@@ -150,6 +150,10 @@ tcpdump -p -i en0 -y EN10MB -s 0 -U -w private/expiry.pcap 'icmp6 and ip6[40] ==
 python3 tools/route-expiry.py observe fd12:3456::/64 --interface en0 --seconds 3600 > private/routes.jsonl
 ```
 
+For a change between distinct prefixes, use the
+[paired renumbering trial](docs/renumbering.md) to record both routes from
+the same snapshots and follow the peer's preferred and deprecated addresses.
+
 Use a host-side capture without port mirroring. The report accepts unicast
 advertisements and assumes they were sent to this Mac. The `-p` flag avoids
 requesting promiscuous mode. Replace the example prefix and duration.
