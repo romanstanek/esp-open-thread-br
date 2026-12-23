@@ -55,6 +55,42 @@ assert rate_bounds([0, 300, 600], [10, 311, 610], 100, 600, 0)["compatible"]
 reject(rate_bounds, [0, 300], [1, 2], -1, 300, 3)
 reject(rate_bounds, [0, 1], [1, 2], 1000, 300, 3)
 
+# At a strict truncation boundary, neither the next integer above
+# nor the one below the feasible interval is attainable.
+exact = rate_bounds([0, 100000], [7, 100005], 0, 200000, 0, interval=100000)
+assert exact["endpoint"]["uptime_margin_s"] == [-5, -3]
+assert exact["endpoint"]["timing_fit"] == "none"
+assert exact["endpoint"]["allowed_margin_s"] is None
+assert rate_bounds([0, 300, 600], [10, 311, 610], 0, 900, 3, interval=300) == dict(compatible=False)
+
+# The prior narrows the rate but contributes no ticks to the target.
+# A negative continuous upper margin can still permit an exact whole
+# second finish. The same rates cannot fit a new seven-day offset.
+prior_model = rate_bounds([-100000, 0, 100000], [0, 99997, 199995], 250, 200000, 3,
+                          first=1, interval=100000)
+assert prior_model["modeled_margin_s"][1] == -0.75
+assert prior_model["endpoint"] == dict(assumed_final_lag_s=3, slot_open=True, uptime_margin_s=[-3, 0],
+                                       allowed_margin_s=[0, 0], final_interval_s=[99999, 100002],
+                                       timing_fit="some")
+assert prior_model["seven_day"] == dict(utc_span_s=604800, uptime_minus_utc_s=[-20, -11], offset_fit="none")
+for ticks, offsets, fit in ((99997, [-26, -10], "some"), (100000, [-8, 8], "all"),
+                            (100004, [16, 33], "none")):
+    model = rate_bounds([0, 100000], [0, ticks], 250, 200000, 3, interval=100000)
+    assert model["seven_day"] == dict(utc_span_s=604800, uptime_minus_utc_s=offsets, offset_fit=fit)
+
+# A penultimate reading is necessary to apply the final gap limit.
+early = rate_bounds([0, 300], [0, 300], 1000, 900, 29, interval=300)["endpoint"]
+assert early["final_interval_s"] is None and early["timing_fit"] == "all"
+late = rate_bounds([0, 300], [0, 300], 1000, 600, 29, interval=300)["endpoint"]
+assert late["final_interval_s"] == [325, 333] and late["allowed_margin_s"] == [25, 30]
+assert late["timing_fit"] == "some"
+for start_lag, valid in ((26.999999, True), (27, False)):
+    slot = rate_bounds([start_lag, start_lag+300], [0, 300], 0, 600, 3, interval=300)["endpoint"]
+    assert slot["slot_open"] == valid and (slot["allowed_margin_s"] is not None) == valid
+# Reaching the duration alone cannot compensate for >10 s of offset.
+fast = rate_bounds([0, 300], [0, 304], 0, 1200, 12, interval=300)["endpoint"]
+assert fast["uptime_margin_s"][0] > 0 and fast["timing_fit"] == "none"
+
 with TemporaryDirectory() as temp:
     root = Path(temp)
     start = datetime(2026, 1, 1, tzinfo=timezone.utc)
@@ -96,6 +132,10 @@ with TemporaryDirectory() as temp:
     measured = inspect(root, "smoke", skew_ms=100, prior=prior)
     assert measured["rate_model"]["ordinary_samples"] == 4
     assert all(row["compatible"] for row in measured["rate_model"]["boards"].values())
+    for row in measured["rate_model"]["boards"].values():
+        assert row["endpoint"]["assumed_final_lag_s"] == 7
+        assert row["endpoint"]["final_interval_s"] == [32, 34]
+        assert row["endpoint"]["timing_fit"] == "all"
     del measured["rate_model"]
     assert measured == clocks
     for other in (root, prior):

@@ -32,7 +32,7 @@ def reject(fn, *args):
     raise AssertionError("inconsistent evidence accepted")
 
 
-def events(mode, offset=0):
+def events(mode, offset=0, final_delay=3):
     base = datetime(2026, 12, 22, 23, 59, 45, tzinfo=timezone.utc)
 
     def line(t, **fields):
@@ -45,8 +45,8 @@ def events(mode, offset=0):
             yield line(t + 4, sample=t // interval)
         sizes = {"s8": True, "w1232": True} if t % 60 else {"s1232": True, "w8": True}
         yield line(t + 10, probes=t // 30, results=dict(m=True, p=True, **sizes))
-    yield line(span + 7, sample=span // interval)
-    yield line(span + 8, completed=True, probe_anomalies=0)
+    yield line(span + 4 + final_delay, sample=span // interval)
+    yield line(span + 5 + final_delay, completed=True, probe_anomalies=0)
 
 
 for mode, (span, interval) in MODES.items():
@@ -254,7 +254,7 @@ def exercise_completed_loss(root):
 
 # Exercise both full durations across local midnights. In the seven-day
 # case slow the second reply of the first pair every thousand rounds.
-def exercise_capture(root, mode, *, paired=False, offset=0):
+def exercise_capture(root, mode, *, paired=False, offset=0, padded=False):
     span, interval = MODES[mode]
     btmf = mode == "endurance" and not paired
     prior = MODES["soak"][0] // interval if paired and mode == "endurance" else 0
@@ -262,7 +262,7 @@ def exercise_capture(root, mode, *, paired=False, offset=0):
     # Independent mesh senders. One wraps exactly between the two runs.
     starts = (65536 - MODES["soak"][0] // 30, 123) if paired else (0, 0)
     prior_rounds = prior * interval // 30
-    lines = list(events(mode, (prior + 1) * interval if prior else offset))
+    lines = list(events(mode, (prior + 1) * interval if prior else offset, 12 if padded else 3))
     (root / "timeline.jsonl").write_text("\n".join(lines) + "\n")
     for i, board in enumerate(TASKS, 1):
         if btmf:
@@ -275,7 +275,16 @@ def exercise_capture(root, mode, *, paired=False, offset=0):
         with (root / (board + ".log")).open("w") as log:
             for n in range(span // interval + 1):
                 bracket = status(board, i, (n + prior) * 10).replace("0" * 64, digest)
-                health = record(board, n + prior + int(bool(prior)), 300)
+                tick = n + prior + int(bool(prior))
+                uptime = tick * interval
+                if padded:
+                    # Model the entire permitted negative offset on P4.
+                    # Carry the original stage's drift across the handoff.
+                    if board == "p4":
+                        uptime -= (10 if prior else 0) + 10 * n * interval // span
+                    if n * interval == span:
+                        uptime += 12
+                health = record(board, tick, uptime_s=uptime)
                 if paired and board == "p4":
                     health = health.replace("alloc_blocks=20", "alloc_blocks=20 usb_ready=1 usb_fault=0 usb_halted=0"
                                             " usb_disconnects=0 usb_errors=0 usb_overflows=0 usb_tx_failures=0"
@@ -645,3 +654,19 @@ with tempfile.TemporaryDirectory() as tmp:
     else:
         raise AssertionError("changed partition accepted between runs")
     print("PASS  paired replay checks the gap, ordered endpoints, mesh sequence continuity and partition")
+
+# The terminal poll is planned before starting either stage. No extra
+# sample or completion record can be appended to repair a short run.
+with tempfile.TemporaryDirectory() as tmp:
+    soak, week = Path(tmp) / "soak", Path(tmp) / "week"
+    for directory, mode in ((soak, "soak"), (week, "endurance")):
+        directory.mkdir()
+        exercise_capture(directory, mode, paired=True, padded=True)
+    result = transition(soak, week, soak)
+    assert result["passed"] and result["unobserved_gap_s"] == 288
+    for mode in ("soak", "endurance"):
+        stage = result[mode]
+        assert stage["utc_span_margin_s"] == 12
+        assert stage["clocks"]["p4"]["span_margin_s"] == 2
+        assert stage["probes"]["rounds"] == MODES[mode][0] // 30
+    print("PASS  planned 12-second terminal delay covers a 10-second P4 offset in both full stages")

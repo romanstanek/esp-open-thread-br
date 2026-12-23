@@ -764,6 +764,38 @@ run. The actual final whole-second readings decide the outcome.
 Changing the final delay cannot correct an excessive difference
 between host and board clocks during the run.
 
+The `endpoint` section also accounts for whole-second readings. It
+uses the first sample's actual lag plus the requested delay to predict
+the final UTC stamp. `uptime_margin_s` gives the range of feasible
+integer margins relative to the duration target. `allowed_margin_s`
+retains only values compatible with the 30-second slot, duration and
+ten-second clock agreement. The 330-second gap limit for a long run
+is included once the penultimate sample is available. The separate
+`seven_day` projection tests only clock agreement over 604,800 seconds
+with unknown starting phase. For both projections `none`, `some` and
+`all` describe the modeled values that fit. Neither qualifies a run.
+
+### P4 duration shortfall
+
+If the completed baseline soak failed, run
+`python3 tools/soak_shortfall.py private/soak` to distinguish a P4-only
+duration shortfall from other findings. It replays the original capture,
+including the final footer and every probe. Exit zero identifies a
+diagnostic case with P4 short by 1–10 seconds and no other findings.
+The report always has `passed=false`. A passing soak, incomplete data,
+lost traffic, another health issue or a clock difference outside the
+permitted range will not match.
+
+Preserve the original records and start a new 48-hour attempt in a
+fresh directory if this occurs. Plan the final poll before collection.
+For instance, delaying the sole terminal poll by 12 seconds leaves
+two seconds beyond the allowed negative clock offset if the first
+and last polls have equal latency. All original slot, interval, probe
+and health gates still apply. Do not substitute a later reading for
+the terminal sample. Start the week only after a full passing soak.
+
+### Progress and paired replay
+
 The progress option reviews only closed health intervals. Wait until
 two samples have completed. If a read overlaps serial writes, use
 `--wait-sample` with `--progress`. After a validation error it waits

@@ -4,9 +4,9 @@ TASKS = {"s3": "w5500_tsk=900", "waveshare": "w5500_tsk=900", "mp10": "ch390_tsk
          "p4": "emac_rx=900 usb_events=900 USB-CDC=900"}
 
 
-def record(board, i, interval=900):
-    t = i * interval
-    uptime = f"{t//86400}d{t//3600%24:02}h{t//60%60:02}m00s"
+def record(board, i, interval=900, *, uptime_s=None):
+    t = i * interval if uptime_s is None else uptime_s
+    uptime = f"{t//86400}d{t//3600%24:02}h{t//60%60:02}m{t%60:02}s"
     return f"""health uptime_s={t} uptime={uptime} reset=poweron reset_code=1
 heap_internal free=90000 min_free=80000 largest=45000 alloc=90000 free_blocks=10 alloc_blocks=20
 stack_min_bytes caller=console:900 ot_main=900 infra=900 tcpip=900 sys_evt=900 {TASKS[board]} esp_timer=900
