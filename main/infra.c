@@ -338,6 +338,14 @@ static bool eligible(otInstance *ot)
 static bool armed;
 static struct lab_partition partition;
 
+// OT lock only. A running manager can have valid prefixes while lwIP
+// is still waiting for DAD or has rejected the route installation.
+static void qualify_gateway(otInstance *ot, bool qualified)
+{
+    partition.qualified_router = qualified;
+    prefer_gateway(ot, qualified);
+}
+
 static uint32_t retained_children[32];
 
 static bool neighbor_ready(otInstance *ot, bool snapshot, int64_t now)
@@ -706,7 +714,7 @@ void infra_thread_changed(otChangedFlags flags, void *context)
         int64_t now_ms = esp_timer_get_time() / 1000;
         if (action == LAB_RESUME && role == OT_DEVICE_ROLE_LEADER &&
             otBorderRoutingGetState(ot) == OT_BORDER_ROUTING_STATE_RUNNING &&
-            !atomic_load(&link_lost) && eligible(ot) &&
+            !atomic_load(&link_lost) && lab_auto_ready() && eligible(ot) &&
             !memcmp(&bound, otThreadGetExtendedPanId(ot), sizeof(bound)) &&
             same_active_dataset(ot, &active) &&
             lab_takeover(&partition, otThreadGetPartitionId(ot), now_ms)) {
@@ -851,6 +859,7 @@ static void worker_step(struct pending_nd item, unsigned *poll_ms)
     if (routes.session != lab_generation()) {
         // A down edge detected by inspect invalidated this very sample.
         // Process it immediately even if no queue wakeup was posted.
+        if (!lab_auto_ready()) qualify_gateway(ot, false);
 #ifdef LAB_SRP_MDNS
         poll_auto_discovery(ot, poll_ms);
 #endif
@@ -883,7 +892,6 @@ static void worker_step(struct pending_nd item, unsigned *poll_ms)
     bool ready = candidate && lab_partition_ready(&partition, otThreadGetPartitionId(ot),
                                                   neighbor_ready(ot, false, now_ms), now_ms);
     bool ended = waiting && !partition.election_until_ms;
-    partition.qualified_router = false;
     if (!ready || apply_state == APPLY_SUSPENDED) {
         if (otBorderRoutingGetState(ot) != OT_BORDER_ROUTING_STATE_DISABLED) {
             lab_invalidate();
@@ -898,8 +906,6 @@ static void worker_step(struct pending_nd item, unsigned *poll_ms)
             if (!next.up) atomic_store(&link_lost, true);
             next.up = false;
             current = (struct snapshot){0};
-        } else {
-            partition.qualified_router = next.up && otThreadGetDeviceRole(ot) == OT_DEVICE_ROLE_ROUTER;
         }
         if (next.up && msg && item.session == routes.session) {
             otIp6Address src;
@@ -919,7 +925,10 @@ static void worker_step(struct pending_nd item, unsigned *poll_ms)
         if (!routes.valid && now_ms < partition.retry_until_ms) routes.waiting = true;
         if (routes.valid && partition.retry_until_ms) retry_after_election(ot, &routes.omr);
     }
-    prefer_gateway(ot, partition.qualified_router && routes.valid && !atomic_load(&link_lost));
+    // Preserve an already qualified router during a healthy refresh.
+    // A promotion can run while the worker waits for lwIP without the OT lock.
+    bool router = routes.valid && otThreadGetDeviceRole(ot) == OT_DEVICE_ROLE_ROUTER;
+    if (!router || !lab_auto_ready() || atomic_load(&link_lost)) qualify_gateway(ot, false);
     *poll_ms = lab_retry_due(&partition, esp_timer_get_time() / 1000) ? 100 : 500;
     esp_openthread_lock_release();
     free(msg);
@@ -932,11 +941,20 @@ static void worker_step(struct pending_nd item, unsigned *poll_ms)
     } else if (routes.session == lab_generation()) {
         apply_state = APPLY_OK;
     }
+    if (esp_openthread_lock_acquire(portMAX_DELAY)) {
+        if (ot && ot == esp_openthread_get_instance()) {
+            bool installed_here = router && armed && lab_enabled() && routes.session == lab_generation() &&
+                lab_auto_ready() && !atomic_load(&link_lost) && next.link_epoch == lab_link_epoch() &&
+                partition.stable && partition.id == otThreadGetPartitionId(ot) &&
+                otThreadGetDeviceRole(ot) == OT_DEVICE_ROLE_ROUTER &&
+                otBorderRoutingGetState(ot) == OT_BORDER_ROUTING_STATE_RUNNING;
+            qualify_gateway(ot, installed_here);
 #ifdef LAB_SRP_MDNS
-    esp_openthread_lock_acquire(portMAX_DELAY);
-    poll_auto_discovery(esp_openthread_get_instance(), poll_ms);
-    esp_openthread_lock_release();
+            poll_auto_discovery(ot, poll_ms);
 #endif
+        }
+        esp_openthread_lock_release();
+    }
     if (ended) {
         printf("election_event at_ms=%lld event=%s\n", (long long)now_ms,
                ready ? "neighbor_seen" : "grace_ended");

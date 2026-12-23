@@ -33,6 +33,7 @@ static otOperationalDatasetTlvs dataset = {.mLength = 1, .mTlvs = {1}};
 static otExtendedPanId xpan;
 static otBorderRoutingState state = OT_BORDER_ROUTING_STATE_UNINITIALIZED;
 static bool fail_down, fail_apply, invalidate_on_apply, defer_transmit;
+static bool check_refresh;
 static struct nd_message *delayed_tx;
 static bool child, no_omr, auto_duplicate;
 static unsigned auto_adds, auto_removes;
@@ -168,6 +169,11 @@ static err_t tcpip_callback_wait(void (*fn)(void *), void *arg)
         assert(!delayed_tx);
         delayed_tx = arg;
         return ERR_OK;
+    }
+    if (fn == apply && check_refresh) {
+        // An election may race a routine policy refresh while OT is unlocked.
+        assert(partition.qualified_router && lab_auto_ready());
+        check_refresh = false;
     }
     if (invalidate_on_apply && fn == apply) lab_invalidate();
     fn(arg);
@@ -996,6 +1002,7 @@ static void auto_tests(void)
     fail_address = true;
     step(3000);
     assert(lab_route(thread_prefix) == OTHER);
+    assert(!lab_auto_ready() && !partition.qualified_router && weight == 65);
 #ifdef LAB_SRP_MDNS
     assert(state == OT_BORDER_ROUTING_STATE_RUNNING);
     assert(!infra_srp_on(instance) && !start_discovery(instance));
@@ -1004,14 +1011,26 @@ static void auto_tests(void)
 #endif
 #endif
     fail_address = false;
+    // A successful lwIP install alone cannot authorize an election upgrade.
+    fail_lock_in = 2;
+    step(3000);
+    assert(!fail_lock_in && lab_auto_ready() && !partition.qualified_router && weight == 65);
+    lose_instance_in = 2;
+    step(3000);
+    assert(!lose_instance_in && lab_auto_ready() && !partition.qualified_router && weight == 65);
     assert(step(3000) == 500);
     assert(lab_route(thread_prefix) == THREAD && partition.qualified_router);
     assert(weight == 66);
+    check_refresh = true;
     step(3001);
-    assert(weight == 66);
+    assert(!check_refresh && weight == 66);
     weight = 68; // operator override
+    no_omr = true;
     step(3002);
-    assert(weight == 68);
+    assert(!partition.qualified_router && !lab_auto_ready() && weight == 68);
+    no_omr = false;
+    step(3002);
+    assert(partition.qualified_router && lab_auto_ready() && weight == 68);
     weight = 65;
     step(3003);
     assert(weight == 66);
@@ -1045,6 +1064,7 @@ static void auto_tests(void)
     for (int i = 0; i < 5; i++) {
         step(3050 + i);
         assert(lab_route(thread_prefix) == OTHER);
+        assert(!partition.qualified_router && weight == 65);
 #ifdef LAB_SRP_MDNS
         assert(!mdns_active && !lab_srp_owned(instance));
 #endif
@@ -1309,12 +1329,15 @@ static void auto_tests(void)
     auto_duplicate = true;
     step(24003);
     assert(installed.dad_retry_ms && onlink.owned == -1 && lab_route(thread_prefix) == OTHER);
+    assert(!lab_auto_ready() && !partition.qualified_router && weight == 65);
     infra_status();
     auto_duplicate = false;
     step(34002);
     assert(onlink.owned == -1);
+    assert(!lab_auto_ready() && !partition.qualified_router && weight == 65);
     step(34003);
     assert(onlink.owned == 1 && lab_route(thread_prefix) == THREAD);
+    assert(lab_auto_ready() && partition.qualified_router && weight == 66);
     puts("PASS  neighbor debounce, link recovery, promotion wake, retained child, OMR gap and DAD retry");
     unsigned dropped_before = atomic_load(&dropped);
     for (int i = 0; i < 9; i++) receive(NULL);
@@ -1402,16 +1425,20 @@ static void router_link_tests(void)
     step(50700);
     assert(auto_removes == removes + 1 && auto_adds == adds + 1);
     assert(auto_tentative && !lab_auto_ready() && lab_route(thread_prefix) == OTHER);
+    assert(!partition.qualified_router && weight == 65);
     step(50800);
     assert(auto_tentative && !lab_auto_ready());
+    assert(!partition.qualified_router && weight == 65);
     delay_auto_dad = auto_tentative = false;
     step(50900);
     assert(auto_removes == removes + 1 && auto_adds == adds + 1);
     assert(lab_auto_ready() && lab_route(thread_prefix) == THREAD);
+    assert(partition.qualified_router && weight == 66);
     puts("PASS  automatic reconnect retries missed address withdrawal and waits for fresh DAD");
     net.flags = NETIF_FLAG_UP; // No carrier and no disconnect notification.
     net.ip6_addr_state[0] = IP6_ADDR_INVALID;
     step(51000);
+    assert(!partition.qualified_router && weight == 65);
     step(51500);
     assert(!current.up && !lab_auto_ready() && net.ip6_addr_state[0] == IP6_ADDR_INVALID);
     missed_ethernet_up(true, 52000);
