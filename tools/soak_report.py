@@ -177,6 +177,20 @@ def forwarding(traces, interval):
             for board, rows in changes.items()}
 
 
+def mesh_observations(echo, index, per_sample, losses):
+    """Compare each CLI stream with local receive callbacks over the same bracket."""
+    rows = {}
+    for direction, sender, receiver in (("m", "mp10", "p4"), ("p", "p4", "mp10")):
+        incoming, returning = echo[receiver][index], echo[sender][index]
+        first = index * per_sample
+        missed = sum(direction in losses.get(i, ()) for i in range(first, first + per_sample))
+        rows[sender + "_to_" + receiver] = dict(
+            cli_sent=per_sample, cli_received=per_sample - missed,
+            requests_observed=incoming["echo32_req"] if incoming is not None else None,
+            replies_observed=returning["echo32_reply"] if returning is not None else None)
+    return rows
+
+
 def report(directory, root, mode, *, progress=False, btmf=False, boundary=None, diagnose_loss=False):
     require(not diagnose_loss or (progress and boundary is None), "loss diagnostics require standalone progress")
     losses = {} if diagnose_loss else None
@@ -211,6 +225,7 @@ def report(directory, root, mode, *, progress=False, btmf=False, boundary=None, 
         event["sample_bounds"] = [i, i + 1]
         event["interval_ip"] = {board: ip[board][i] for board in PROFILES}
         event["interval_echo32"] = {board: echo[board][i] for board in PROFILES}
+        event["interval_mesh"] = mesh_observations(echo, i, per_sample, losses or {})
         event["interval_mac"] = {board: mac[board][i] for board in PROFILES}
         event["interval_rcp"] = {board: radio[board][i] for board in PROFILES}
         event["interval_forwarding"] = {}

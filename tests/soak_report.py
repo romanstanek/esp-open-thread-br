@@ -14,7 +14,14 @@ from soak_probes import verify_probes
 from endurance import ip_delta
 from fleet_endurance import fleet
 from soak_report import (MODES, board_trace, check_handoff, forwarding, mesh_sequences_continuous,
-                         report, timeline, transition)
+                         mesh_observations, report, timeline, transition)
+
+
+echo = {"mp10": [None, dict(echo32_req=10, echo32_reply=8)],
+        "p4": [None, dict(echo32_req=9, echo32_reply=10)]}
+observed = mesh_observations(echo, 1, 10, {9: {"m"}, 10: {"m", "p"}, 19: {"m"}, 20: {"p"}})
+assert observed["mp10_to_p4"] == dict(cli_sent=10, cli_received=8, requests_observed=9, replies_observed=8)
+assert observed["p4_to_mp10"] == dict(cli_sent=10, cli_received=9, requests_observed=10, replies_observed=10)
 
 
 def reject(fn, *args):
@@ -150,6 +157,9 @@ def exercise_completed_loss(root):
     probes = diag["probes"]
     assert [(e["round"], e["direction"]) for e in probes["mesh_losses"]] == [(981, "m")]
     assert probes["mesh_losses"][0]["sample_bounds"] == [98, 99]
+    directions = probes["mesh_losses"][0]["interval_mesh"]
+    assert directions["mp10_to_p4"] == dict(cli_sent=10, cli_received=9, requests_observed=None, replies_observed=None)
+    assert directions["p4_to_mp10"]["cli_received"] == 10
     assert probes["mesh_replies"] == 11519 and probes["wired_replies"] == 23040
     assert not (root / "validated.json").exists()
     print("PASS  single mesh loss at round 981 of 5760 is diagnostic only, strict replay rejected")
@@ -237,6 +247,9 @@ def exercise_capture(root, mode, *, paired=False, offset=0):
         assert result["echo32_intervals_observed"] == dict(s3=2016, waveshare=0, mp10=2016, p4=0)
         assert event["interval_echo32"]["mp10"] == dict(echo32_req=10, echo32_reply=9)
         assert event["interval_echo32"]["p4"] is None
+        assert event["interval_mesh"]["mp10_to_p4"] == dict(
+            cli_sent=10, cli_received=10, requests_observed=None, replies_observed=9)
+        assert event["interval_mesh"]["p4_to_mp10"]["requests_observed"] == 10
         assert result["mac_intervals_observed"] == dict(s3=2016, waveshare=0, mp10=2014, p4=0)
         assert not result["rcp_coverage_complete"]
         assert result["rcp_intervals_observed"] == dict(s3=2016, waveshare=0, mp10=2016, p4=0)

@@ -190,6 +190,25 @@ block prints `mac_counters=unavailable`.
   `mac_fcs` count duplicates and frame check failures visible to the host.
   A radio can discard corrupt frames before the host sees them.
 
+### Local mesh echo observations
+
+`echo32_req` and `echo32_reply` count unicast ICMPv6 echo requests and
+replies with code zero and exactly 32 payload bytes observed by the
+local OpenThread receive handler since boot. The handler runs after
+checksum verification and normal request processing. It neither changes
+the echo mode nor stores addresses, identifiers or payloads. A missing
+field pair means the observer was unavailable or the image predates it.
+
+For each slow or missing probe, `interval_mesh` compares the commands
+sent and replies received by the CLI with the destination's request
+count and the sender's reply count. A normal five-minute interval has
+ten probes in each direction. For example, ten requests and nine replies
+at the callbacks warrant checking the return path. Ten replies with only
+nine CLI successes warrant checking late delivery and CLI matching.
+These counts include unrelated unicast echoes of the same size.
+Processing errors can prevent callbacks and late packets can cross
+sample boundaries. Use a packet capture to locate an individual loss.
+
 ### Spinel faults and restoration
 
 The firmware copies four 32-bit counters from the host's RadioSpinel
@@ -704,7 +723,9 @@ the gateway counter deltas between the enclosing health samples.
 The corresponding `slowest_mesh_at_least_1s` entries and diagnostic
 `mesh_losses` include both preceding wired pairs and the opposite
 direction's RTT if available. A timeout has no RTT. Each event includes
-`interval_ip`, `interval_mac` and `interval_rcp` for all four boards.
+`interval_ip`, `interval_mac`, `interval_echo32` and `interval_rcp` for all four boards.
+The `echo32_intervals_observed` totals exclude gaps, counter decreases,
+missing readings and reset boundaries.
 IP deltas require every IP counter at both samples, continuous uptime,
 an unchanged reset code and no decreasing counter. A missing
 interval is `null`. The report counts usable intervals per board under

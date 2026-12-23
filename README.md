@@ -912,6 +912,12 @@ event or a 500 ms wait. On regaining access it must qualify the
 partition again before admitting transit. Check the route update
 failure count and require fresh forwarding evidence.
 
+If the Ethernet inspection also fails, the worker immediately discards
+the cached link identity. A delayed shutdown cannot send a withdrawal
+advertisement using that identity. Before resuming, the worker must
+report the outage to OpenThread and repeat duplicate address detection
+on its own Ethernet address.
+
 In manual mode, a duplicate gateway address normally cancels the
 publication. If the lock or instance is unavailable, the worker
 revokes the optional traffic grants and defers withdrawal until it
