@@ -161,28 +161,31 @@ def verify_uart_profile(profile, flags, required):
             pins[pin] = name
 
 
-def verify_uart_adapter(build, database, board):
+def compilation_sources(database, filenames):
     # A command argument or an object name can also contain the adapter name.
     # Check the actual source field against this build's generated file.
     try:
         rows = json.loads(database)
     except ValueError as exc:
-        raise SystemExit("Invalid UART compilation database") from exc
+        raise SystemExit("Invalid compilation database") from exc
     if not isinstance(rows, list):
-        raise SystemExit("Invalid UART compilation database")
-    adapters = []
+        raise SystemExit("Invalid compilation database")
     for row in rows:
         if not isinstance(row, dict) or not isinstance(row.get("file"), str) or not row["file"]:
-            raise SystemExit("Invalid UART compilation database entry")
+            raise SystemExit("Invalid compilation database entry")
         source = Path(row["file"])
-        if source.name not in ("mp10_radio_spinel.cpp", "esp_openthread_radio_spinel.cpp"):
+        if source.name not in filenames:
             continue
         if not source.is_absolute():
             directory = row.get("directory")
             if not isinstance(directory, str) or not Path(directory).is_absolute():
-                raise SystemExit("Invalid UART compilation directory")
+                raise SystemExit("Invalid compilation directory")
             source = Path(directory) / source
-        adapters.append(source)
+        yield source
+
+
+def verify_uart_adapter(build, database, board):
+    adapters = list(compilation_sources(database, {"mp10_radio_spinel.cpp", "esp_openthread_radio_spinel.cpp"}))
     if board == "mp10":
         expected = build.resolve() / "mp10_radio_spinel.cpp"
         if (len(adapters) != 1 or adapters[0].resolve() != expected or
@@ -190,6 +193,32 @@ def verify_uart_adapter(build, database, board):
             raise SystemExit("Expected MP10 Spinel adapter exactly once in this build")
     elif len(adapters) != 1 or adapters[0].name != "esp_openthread_radio_spinel.cpp":
         raise SystemExit("Expected stock UART Spinel adapter exactly once")
+
+
+def verify_btmf(build, database, names, mode, bbr):
+    if mode not in ("ON", "OFF"):
+        raise SystemExit("Invalid LAB_BTMF setting")
+    if mode == "OFF":
+        if any(name.startswith(("lab_btmf_", "otPlatUdp")) for name in names):
+            raise SystemExit("Unexpected Backbone TMF transport in non-BTMF image")
+        return
+    if bbr != "ON":
+        raise SystemExit("LAB_BTMF requires LAB_BBR")
+    required = {"lab_btmf_start", "lab_btmf_stop", "lab_btmf_status", "lab_btmf_poll",
+                "otPlatUdpSocket", "otPlatUdpClose", "otPlatUdpBind", "otPlatUdpBindToNetif",
+                "otPlatUdpSend", "otPlatUdpJoinMulticastGroup", "otPlatUdpLeaveMulticastGroup"}
+    if missing := required - names:
+        raise SystemExit(f"Missing Backbone TMF transport symbols: {sorted(missing)}")
+
+    # boards/btmf.cmake must replace both stock implementations exactly once.
+    expected = {build.resolve() / "btmf_udp6.cpp", Path(__file__).resolve().parents[1] / "main" / "btmf.c"}
+    filenames = {"btmf_udp6.cpp", "btmf.c", "udp6.cpp", "esp_openthread_udp.c"}
+    sources = list(compilation_sources(database, filenames))
+    if (len(sources) != len(expected) or any(source.is_symlink() for source in sources) or
+            {source.resolve() for source in sources} != expected or
+            any(path.is_symlink() or not path.is_file() for path in expected)):
+        raise SystemExit("Expected only this build's Backbone TMF transport sources, exactly once each")
+    print("PASS  Isolated Backbone TMF transport linked")
 
 
 def verify(build, status_log=None):
@@ -312,6 +341,7 @@ def verify(build, status_log=None):
         print("PASS  BBR listener observation and TCP/IP snapshot handoff linked")
     elif monitor.intersection(names):
         raise SystemExit("Unexpected BBR observation in non-BBR image")
+    verify_btmf(build, commands, names, cache.get("LAB_BTMF", "OFF").upper(), bbr)
     if mdns_mode == "ON":
         if not srp or not proxy or not binding <= names:
             raise SystemExit(f"Expected SRP advertising proxy and native mDNS, missing {sorted(binding - names)}")

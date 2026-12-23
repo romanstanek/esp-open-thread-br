@@ -239,6 +239,65 @@ The [pthread test](../tests/listener_exchange.c) exercises concurrent
 handoff. The worker and lwIP tests exercise delayed callbacks, lock
 failure, expiry, stop and restart. Physical task timing remains open.
 
+## Isolated Backbone TMF transport
+
+Use `tools/build.sh --btmf s3` (or `waveshare`, `c3`, `mp10`) for a
+separate factory image. It includes the passive monitor. The build checks
+the pinned OpenThread UDP source digest, then generates a local copy that
+dispatches only backbone sockets to [the Ethernet adapter](../main/btmf.c).
+It leaves the SDK tree intact. The default, automatic and passive profiles
+do not enable this experiment.
+
+Use an isolated Ethernet segment and test dataset with no other active
+Backbone Router. Enabling this role changes Thread network data. Do not
+use the upstream CLI to override the role during this procedure.
+
+1. On the leader run `lab publish` and wait for Ethernet address checks
+   to finish. Start observation with `lab mld on`. Confirm `ot bbr state`
+   shows disabled. Begin a wire capture for IPv6 MLD and UDP port 61631.
+2. Run `lab btmf on`. This queues setup. Poll `lab btmf status`.
+   `requested=1` records intent. `prepared=1` requires a bound IPv6 PCB
+   and lwIP membership in the link-local All Network BBRs group derived
+   from the mesh-local prefix. `owned=1` means the worker has enabled
+   the role. `subscribed=1` confirms the OpenThread socket joined.
+3. Check `ot bbr state` separately for primary election. Register a
+   routable multicast group on a Thread peer. Compare `lab mld status`
+   with the registration and expiry times. Look for a Backbone MLR
+   notification from a link-local address with hop limit one. Verify
+   actual reception on a second Ethernet endpoint.
+4. Disconnect Ethernet and verify withdrawal. Restore the link and
+   repeat the explicit start after readiness returns. Run `lab btmf off`
+   and wait for all four flags to clear. Verify disabled state, group
+   departure and resource reuse. Stop observation with `lab mld off`.
+
+The adapter caps each direction at four queued datagrams of up to 1232
+bytes. Output is restricted to the local backbone group on UDP 61631.
+Input requires a link-local source, hop limit one and the group or local
+link-local destination. `tx` counts lwIP send successes, `rx` counts
+deliveries to the OpenThread callback and `drops` counts discarded
+datagrams. These cumulative counters cannot establish wire delivery or
+CoAP processing. The pinned Backbone TMF resource handler has no inbound
+BMLR case. This experiment does not forward application multicast.
+
+Loss of the manual session, prefix, link epoch or local membership cancels
+the request. An outstanding TCP/IP check or missing subscription times
+out after 50 worker polls. This bound depends on the worker running.
+Cleanup retries after queue pressure. Host tests in `tests/btmf.sh` exercise
+real lwIP with simulated role callbacks. `tests/eth_membership.sh` shows
+that lwIP membership can survive a rejected Ethernet filter update.
+Physical multicast reception needs independent verification.
+
+Run `bash tools/test-btmf-dispatch.sh` for two more checks. The first
+records upstream socket operations and checks that ordinary Thread UDP
+sockets stay internal. It also reproduces successful agent startup after
+a rejected join. The second links the real OpenThread notifier, CoAP,
+adapted UDP dispatch, firmware transport and lwIP. It simulates the
+attachment gate and TCP/IP scheduler. Each cycle sends a synthetic POST
+to `b/bmr` without registration TLVs and injects a separate inbound POST.
+The test checks packet headers, callback delivery and cleanup across
+restart and link epoch change. It does not run a primary election or a
+listener registration exchange.
+
 ## Passive Ethernet observation
 
 The experimental `--mdns` and `--bbr` profiles include this monitor. On an isolated lab link with routing active, use `lab mld on`,
@@ -462,7 +521,7 @@ RFC 4291, RFC 3306, RFC 3956, and Thread border-router scope boundaries:
   mcast_tracker` and `struct mld_snooper` (for example, owning both on the lwIP
   TCP/IP thread and never taking the OpenThread lock from packet hooks).
 - **Remaining protocol pieces**: MLD querier transmission (when no external
-  querier is present or `result.query_needed` is set), Backbone Router platform UDP support and MPL
+  querier is present or `result.query_needed` is set), hardware validation of Backbone TMF and MPL
   encapsulation/decapsulation remain to be integrated.
 - **Small fixed tables**: linear scans over up to 32 listeners and 32 dedup
   entries are intentional for deterministic embedded memory usage; larger

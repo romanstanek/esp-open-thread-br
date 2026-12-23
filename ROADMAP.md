@@ -466,7 +466,21 @@ superseded frames. Host tests covered
 callback backlog, OT lock contention, a rejected post with an older
 table pending, role loss, silent expiry and same-tick monitor restart.
 The image leaves the BBR role disabled and forwards no multicast.
-Next validate the Backbone TMF UDP binding, primary election, real MLR
+
+The separate [Backbone TMF profile](docs/multicast.md#isolated-backbone-tmf-transport)
+prepares an Ethernet UDP socket and joins the local backbone group before
+requesting the role. Host tests exercised binding, group exhaustion,
+bounded queues, withdrawal and restart against lwIP. A simulated Ethernet
+filter rejection left software membership intact, so the acceptance
+procedure requires a second receiver and packet captures. The integrated
+host simulation exercised a synthetic CoAP POST through OpenThread and
+lwIP, including callback delivery after restart. The opt-in factory
+images passed artifact checks for S3, Waveshare S3, C3 and MP10.
+They occupied 51%, 51%, 56% and 52% of the 2 MiB application slot,
+respectively. P4 remains on its separate USB profile. No experimental
+image was flashed during the soak.
+
+Next validate the physical Backbone TMF UDP binding, primary election, real MLR
 registration, MLD report visibility and task timing on an isolated
 bench. Test actual forwarding on both links before enabling Matter
 group traffic.
@@ -518,9 +532,10 @@ echo replies over Thread. All four showed bidirectional IP progress
 in both intervals. The [workload replay](docs/health.md#mixed-traffic-replay)
 checks the timeline, raw echoes and counters alongside health. A
 synthetic 48-hour fixture exercises the combined report. The physical
-48-hour run started at 17:19 PST on December 22. The first five-minute
-interval returned 40 wired and 20 mesh echoes. All 40 requests traversed
-P4 and all 40 replies traversed MP10. No new denials or health issues
+48-hour run started at 17:19 PST on December 22. The first 20 minutes
+returned 160 wired echoes (80 each with 8 and 1232 bytes) and 80 mesh
+echoes. All 160 wired requests traversed P4 and all 160 replies
+traversed MP10. No new denials or health issues
 appeared. This partial interval report cannot qualify the full run.
 
 The [opt-in OTA trial](docs/ota-rollback.md) now checks local startup

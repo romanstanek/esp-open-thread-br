@@ -4,6 +4,9 @@
 
 #include "eligibility.h"
 
+#ifdef LAB_BTMF
+bool infra_btmf_on(otInstance *ot); // caller holds the OpenThread lock
+#endif
 #ifdef LAB_SRP_MDNS
 bool infra_mdns_on(otInstance *ot); // caller holds the OpenThread lock
 void infra_mdns_off(otInstance *ot);

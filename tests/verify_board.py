@@ -87,6 +87,11 @@ def make_app_image(elf_bytes, *, chip=9, flash="8MB", magic=0xe9, hash_appended=
     return body + hashlib.sha256(body).digest()
 
 
+BTMF = ("lab_btmf_start", "lab_btmf_stop", "lab_btmf_status", "lab_btmf_poll",
+        "otPlatUdpSocket", "otPlatUdpClose", "otPlatUdpBind", "otPlatUdpBindToNetif", "otPlatUdpSend",
+        "otPlatUdpJoinMulticastGroup", "otPlatUdpLeaveMulticastGroup")
+
+
 class VerifyBoardTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -489,6 +494,40 @@ class VerifyBoardTests(unittest.TestCase):
         self.assert_fail("Missing pinned OpenThread AddressResolver", drop_symbols=(CXX_SYMBOLS[0],))
         self.assert_fail("Missing upstream router advertisement code", drop_symbols=(CXX_SYMBOLS[1],))
 
+    def test_btmf_isolation(self):
+        self.assert_fail("Invalid LAB_BTMF", cache_overrides={"LAB_BTMF": "maybe"})
+        self.assert_fail("LAB_BTMF requires LAB_BBR", cache_overrides={"LAB_BTMF": "ON"}, extra_symbols=BTMF)
+        for symbol in BTMF:
+            with self.subTest(symbol=symbol):
+                self.assert_fail("Unexpected Backbone TMF", extra_symbols=(symbol,))
+                with self.assertRaisesRegex(SystemExit, "Missing Backbone TMF.*" + symbol):
+                    verify_mod.verify_btmf(ROOT, "[]", set(BTMF) - {symbol}, "ON", "ON")
+
+    def test_btmf_sources(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            build = Path(tmp).resolve()
+            generated = build / "btmf_udp6.cpp"
+            generated.touch()
+            dispatch = {"file": str(generated)}
+            transport = {"file": str(ROOT / "main/btmf.c")}
+            valid = [dispatch, transport]
+
+            def check(rows):
+                verify_mod.verify_btmf(build, json.dumps(rows), set(BTMF), "ON", "ON")
+
+            for rows in ([dispatch], [transport], valid + [dispatch], valid + [transport],
+                         valid + [{"file": "/sdk/udp6.cpp"}], valid + [{"file": "/sdk/esp_openthread_udp.c"}],
+                         [dispatch, {"file": "/other/btmf.c"}], [transport, {"file": "/other/btmf_udp6.cpp"}],
+                         [transport, {"file": "/other.cpp", "command": "cc btmf_udp6.cpp"}]):
+                with self.subTest(rows=rows), self.assertRaisesRegex(SystemExit, "Backbone TMF transport sources"):
+                    check(rows)
+            generated.unlink()
+            with self.assertRaises(SystemExit):
+                check(valid)
+            generated.symlink_to(ROOT / "main/btmf.c")
+            with self.assertRaises(SystemExit):
+                check(valid)
+
     def test_srp_opt_in(self):
         symbols = ("lab_srp_start", "lab_srp_stop", "lab_srp_status", "infra_srp_on",
                    "otSrpServerSetEnabled", "otSrpServerIsAutoEnableMode", "otSrpServerGetNextHost", "otDnssdGetCounters")
@@ -519,6 +558,16 @@ class VerifyBoardTests(unittest.TestCase):
         bbr = dict(mdns, LAB_BBR="ON")
         self.assertIn("BBR listener observation", self.assert_pass(
             cache_overrides=bbr, extra_symbols=bound + monitor, flag_overrides={"LWIP_NETIF_LOOPBACK": "1"}))
+        with tempfile.TemporaryDirectory() as tmp:
+            build, root = self.build_fixture(
+                tmp, cache_overrides=dict(bbr, LAB_BTMF="ON"), extra_symbols=bound + monitor + BTMF,
+                flag_overrides={"LWIP_NETIF_LOOPBACK": "1"})
+            (build / "btmf_udp6.cpp").touch()
+            db = build / "compile_commands.json"
+            rows = json.loads(db.read_text()) + [{"file": str(ROOT / "main/btmf.c")},
+                                                  {"file": "btmf_udp6.cpp", "directory": str(build)}]
+            db.write_text(json.dumps(rows))
+            self.assertIn("Isolated Backbone TMF", self._run(build, root))
         self.assert_fail("Invalid LAB_BBR", cache_overrides={"LAB_BBR": "maybe"})
         self.assert_fail("Unexpected BBR", cache_overrides=mdns, extra_symbols=bound + monitor)
         self.assert_fail("Expected BBR", cache_overrides={"LAB_BBR": "ON"}, extra_symbols=monitor)

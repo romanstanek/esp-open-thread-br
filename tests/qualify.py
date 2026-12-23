@@ -142,7 +142,7 @@ with tempfile.TemporaryDirectory() as tmp:
         cache = build / "CMakeCache.txt"
         cache.write_text("\n".join(lines))
         qualify.check_profile(build, "c3", profile)
-        for option in ("LAB_FAST_NUD", "LAB_BBR"):
+        for option in ("LAB_FAST_NUD", "LAB_BBR", "LAB_BTMF"):
             cache.write_text("\n".join(lines + [f"{option}:BOOL=ON"]))
             try:
                 qualify.check_profile(build, "c3", profile)

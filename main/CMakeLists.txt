@@ -26,3 +26,8 @@ if(LAB_BBR)
         "listener_snapshot.c" "listener_exchange.c")
     target_compile_definitions(${COMPONENT_LIB} PRIVATE LAB_BBR=1)
 endif()
+
+if(LAB_BTMF)
+    target_sources(${COMPONENT_LIB} PRIVATE "btmf.c")
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE LAB_BTMF=1)
+endif()

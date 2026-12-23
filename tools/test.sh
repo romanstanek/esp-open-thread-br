@@ -124,3 +124,6 @@ python3 tests/srp_trace.py
 tools/test-srp.sh
 bash tools/test-bbr.sh
 bash tests/mdns_lwip.sh
+bash tests/eth_membership.sh
+bash tests/btmf.sh
+bash tools/test-btmf-dispatch.sh

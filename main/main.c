@@ -48,6 +48,13 @@
 #include "infra.h"
 #include "policy.h"
 
+#ifdef LAB_BTMF
+#include "btmf.h"
+#define BTMF_HELP " | btmf on/off/status"
+#else
+#define BTMF_HELP ""
+#endif
+
 #define TAG "open_br"
 
 #if CONFIG_OPENTHREAD_RADIO_SPINEL_CUSTOM
@@ -120,6 +127,19 @@ static int lab_command(int argc, char **argv)
 #endif
 #ifdef LAB_SRP
 #ifdef LAB_SRP_MDNS
+#ifdef LAB_BTMF
+    if (argc == 3 && !strcmp(argv[1], "btmf")) {
+        if (!esp_openthread_lock_acquire(pdMS_TO_TICKS(2000))) return 1;
+        otInstance *ot = esp_openthread_get_instance();
+        bool ok = ot != NULL;
+        if (!strcmp(argv[2], "on")) ok = ok && mode == MANUAL && infra_btmf_on(ot);
+        else if (!strcmp(argv[2], "off")) lab_btmf_stop(ot);
+        else if (strcmp(argv[2], "status")) ok = false;
+        lab_btmf_status();
+        esp_openthread_lock_release();
+        return ok ? 0 : 1;
+    }
+#endif
     if (argc == 3 && !strcmp(argv[1], "mld")) {
         struct lab_mld_snapshot s = {0};
         bool start = !strcmp(argv[2], "on");
@@ -300,7 +320,7 @@ static int lab_command(int argc, char **argv)
         if (role == OT_DEVICE_ROLE_ROUTER || role == OT_DEVICE_ROLE_LEADER)
             printf("thread_router rloc16=%04x partition=%u\n", rloc, partition);
     } else if (argc != 2 || strcmp(argv[1], "stats") != 0) {
-        puts("Usage: lab publish | reverse on/off | reverse HOST PEER | service udp|tcp PORT/off | auto | stop | stats | status | health | boot" SRP_HELP OTA_HELP USB_HELP ". Reboot to switch modes.");
+        puts("Usage: lab publish | reverse on/off | reverse HOST PEER | service udp|tcp PORT/off | auto | stop | stats | status | health | boot" SRP_HELP BTMF_HELP OTA_HELP USB_HELP ". Reboot to switch modes.");
         return 1;
     }
     if (mode == AUTO) infra_status();
@@ -396,7 +416,7 @@ void app_main(void)
     ESP_ERROR_CHECK(err == OT_ERROR_NONE ? ESP_OK : ESP_FAIL);
     restore_bind(drivers[0], ethernet);
 
-    const esp_console_cmd_t cmd = { .command = "lab", .help = "publish | reverse on/off | reverse HOST PEER | service udp|tcp PORT/off | auto | stop | stats | status | health | boot" SRP_HELP OTA_HELP USB_HELP, .func = lab_command };
+    const esp_console_cmd_t cmd = { .command = "lab", .help = "publish | reverse on/off | reverse HOST PEER | service udp|tcp PORT/off | auto | stop | stats | status | health | boot" SRP_HELP BTMF_HELP OTA_HELP USB_HELP, .func = lab_command };
     ESP_ERROR_CHECK(esp_console_cmd_register(&cmd));
     enum boot_result boot = boot_join();
     bool restore_created = false;

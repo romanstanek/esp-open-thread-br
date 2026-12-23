@@ -1,4 +1,7 @@
 #include "infra.h"
+#ifdef LAB_BTMF
+#include "btmf.h"
+#endif
 #ifdef LAB_SRP_MDNS
 #include "mdns_lwip.h"
 #include "srp_mdns.h"
@@ -400,6 +403,9 @@ static void withdraw_manual(otInstance *ot, bool remove_route)
 {
     lab_disable();
     set_published(false);
+#ifdef LAB_BTMF
+    lab_btmf_stop(ot);
+#endif
 #ifdef LAB_SRP_MDNS
     infra_mdns_off(ot);
 #endif
@@ -445,6 +451,13 @@ static bool manual_ready(otInstance *ot, unsigned session)
     return session + 1 && atomic_load(&manual_ready_session) == session + 1 &&
            manual_session(ot) && session == lab_generation();
 }
+
+#ifdef LAB_BTMF
+bool infra_btmf_on(otInstance *ot)
+{
+    return manual_ready(ot, lab_generation()) && lab_btmf_start(ot, lan);
+}
+#endif
 
 static bool manual_grant_ready(otInstance *ot, unsigned session)
 {
@@ -682,6 +695,9 @@ static void worker_step(struct pending_nd item, unsigned *poll_ms)
         if (!manual_ready(instance, lab_generation()) ||
             (discovery_index && (!lan || discovery_index != netif_get_index(lan))))
             infra_mdns_off(instance);
+#ifdef LAB_BTMF
+        lab_btmf_poll(instance, manual_ready(instance, lab_generation()));
+#endif
         lab_mdns_lwip_poll(instance);
         if (discovery_index && !lab_srp_mdns_active(instance)) infra_mdns_off(instance);
         esp_openthread_lock_release();
