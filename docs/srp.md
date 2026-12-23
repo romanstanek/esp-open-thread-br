@@ -48,6 +48,16 @@ logged 1,157 ms of jitter from a remaining 1,215 ms window. Registration
 started at 22 s, so the scheduled transmission fell 157 ms after the
 23 s key-count check. Both are simulated timings. Older traces without
 the draw remain inconclusive.
+
+On December 23 the full host run stopped at the `DelayedCallback`
+key-count check on line 414. At 22 s the client selected 1,091 ms
+from a remaining window of 10 to 1,151 ms. No registration was
+observed before the 23 s check. An independent run selected 80 ms
+and logged both key registrations at 22.080 s. The independent SRP
+suite and the remaining multicast checks passed. The original run
+remains a failure. Neither the upstream deadline nor the client
+timers changed.
+
 On December 22 the full host suite recorded another
 `TestSrpAdvProxyPendingNameConflicts` failure at the advertisement
 count assertion on line 2989 of the pinned unit test. The client drew
