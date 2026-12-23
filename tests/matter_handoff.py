@@ -22,10 +22,17 @@ PORT = 5550
 S = 1_000_000_000
 BASE = 1_700_000_000 * S
 CUT, RESTORE = BASE + 10*S, BASE + 40*S
-LEFT, RIGHT = b"private-marker-left", b"private-marker-right"
 
 
-def packet(peer, inbound=False, gateway=A, payload=b"request", port=PORT, **opts):
+def secured(session, counter=1):
+    # Synthetic unicast envelope only. No authentication is implied.
+    return bytes((0, session, 0, 0)) + counter.to_bytes(4, "little") + b"private-marker".ljust(22, b".")
+
+
+LEFT, RIGHT = secured(1), secured(2)
+
+
+def packet(peer, inbound=False, gateway=A, payload=secured(3), port=PORT, **opts):
     src, dst, ports = (peer, HOST, (5540, port)) if inbound else (HOST, peer, (port, 5540))
     raw = frame(payload, src, dst, ports, **opts)
     return (LOCAL + gateway if inbound else gateway + LOCAL) + raw[12:]
@@ -50,7 +57,7 @@ MS = 1_000_000
 def observations():
     binding = sha256(HOST.packed + FIRST.packed + SECOND.packed + PORT.to_bytes(2, "big")).hexdigest()
     common = dict(transport="node-udp6", role="both", fabric="abcdef0123456789", port=PORT, binding=binding,
-                  started_ms=BASE // MS, ready_ms=CUT // MS - 1)
+                  started_ms=BASE // MS, ready_ms=CUT // MS - 2000)
     states = [dict(role=name, before=bool(i), interruptions=0) for i, name in enumerate(("always_on", "sleepy"))]
     end = [dict(state, on=not state["before"], changed_ms=CUT // MS + delay)
            for state, delay in zip(states, (3001, 4001))]
@@ -60,6 +67,14 @@ def observations():
 
 def serialize(*records):
     return "".join(json.dumps(record) + "\n" for record in records)
+
+
+def retry_timeline():
+    rows = timeline()
+    for i, peer in enumerate((FIRST, SECOND)):
+        rows[i+2] = rows[i+2][0], packet(peer, True, B, secured(1+i, 0))
+        rows.insert(4+i, (CUT - S + i*MS, packet(peer, True, B, secured(1+i))))
+    return rows
 
 
 def check(rows, *, watch=None, strict=False, cut=CUT, restore=RESTORE, macs=MACS, second=SECOND):
@@ -158,7 +173,7 @@ class MatterHandoff(unittest.TestCase):
 
     def test_subscription_timing(self):
         ready, done = observations()
-        result = check(timeline(), strict=True, watch=serialize(ready, done))
+        result = check(retry_timeline(), strict=True, watch=serialize(ready, done))
         self.assertEqual(result["watch"], {"always_on": {"change_after_cut_ns": 3001 * MS},
                                            "sleepy": {"change_after_cut_ns": 4001 * MS}})
         self.assertNotIn("watch", check(timeline()))
@@ -232,6 +247,88 @@ class MatterHandoff(unittest.TestCase):
                     verify(stream, HOST, FIRST, SECOND, MACS, CUT, RESTORE, watch_log=log,
                            expected_transport=expected)
 
+    def test_watch_requires_encrypted_traffic(self):
+        watch = serialize(*observations())
+        # Public Secure Channel exchanges can have the same path, timing
+        # and byte repeats as subscription traffic.
+        def public(inbound, opcode):
+            return (bytes((1 if inbound else 4,)) + bytes(15) +
+                    bytes((int(not inbound), opcode + int(inbound), 1, 0, 0, 0, 0x15, 0x18)))
+
+        for opcode in (0x20, 0x30):
+            rows = []
+            for i, (stamp, _) in enumerate(timeline()):
+                inbound = i % 4 >= 2
+                gateway = B if inbound and i // 4 != 1 else A
+                rows.append((stamp, packet((FIRST, SECOND)[i%2], inbound, gateway, public(inbound, opcode))))
+            check(rows, strict=True)
+            with self.assertRaises(ValueError):
+                check(rows, strict=True, watch=watch)
+        # A longer capture may begin with commissioning, but pairing must
+        # not overlap the watch, survivor controls or restored checks.
+        for inbound in (False, True):
+            frame = packet(FIRST, inbound, B if inbound else A, public(inbound, 0x20))
+            check([(BASE - 1, frame)] + timeline(), watch=watch)
+            for stamp in (BASE, RESTORE + 1):
+                with self.assertRaises(ValueError):
+                    check(sorted(timeline() + [(stamp, frame)]), watch=watch)
+        for i in (0, 1, 2, 3, 6, 7, 8, 9, 10, 11):
+            inbound = i % 4 >= 2
+            gateway = B if inbound and i // 4 != 1 else A
+            for data in (public(inbound, 0x30), secured(1)[:-1]):
+                rows = timeline()
+                rows[i] = rows[i][0], packet((FIRST, SECOND)[i%2], inbound, gateway, data)
+                with self.subTest(index=i), self.assertRaises(ValueError):
+                    check(rows, watch=watch)
+
+    def test_watch_inbound_session_and_restart(self):
+        ready, done = observations()
+        watch = serialize(ready, done)
+        for i, peer in enumerate((FIRST, SECOND)):
+            rows = timeline()
+            # A new process uses new directional IDs after restoration.
+            rows[8+i] = rows[8+i][0], packet(peer, payload=secured(10))
+            rows[10+i] = rows[10+i][0], packet(peer, True, B, secured(11))
+            check(rows, watch=watch)
+            for stamp in (rows[8+i][0], rows[8+i][0] - 1):
+                wrong = rows.copy()
+                wrong[10+i] = stamp, wrong[10+i][1]
+                with self.assertRaises(ValueError):
+                    check(sorted(wrong), watch=watch)
+            # The same directional ID on the other peer cannot substitute
+            # for a matching session on this one.
+            rows[6+i] = rows[6+i][0], packet(peer, True, A, secured(2-i))
+            with self.assertRaises(ValueError):
+                check(rows, watch=watch)
+            deadline = done["states"][i]["changed_ms"] * MS
+            matching = packet(peer, True, A, secured(1+i, 2))
+            check(sorted(rows + [(deadline - 1, matching)]), watch=watch)
+            with self.assertRaises(ValueError):
+                check(sorted(rows + [(deadline, matching)]), watch=watch)
+
+    def test_watch_retry_bounds(self):
+        ready, done = observations()
+        watch = serialize(ready, done)
+        # Exact repeats from initial setup still count for path-only replay.
+        check(timeline(), strict=True)
+        self.assertFalse(any(check(timeline(), watch=watch)["retries"].values()))
+        with self.assertRaises(ValueError):
+            check(timeline(), strict=True, watch=watch)
+        rows = retry_timeline()
+        earliest = (ready["ready_ms"] + 1) * MS
+        rows[4] = earliest, rows[4][1]
+        check(rows, watch=watch, strict=True)
+        rows[4] = earliest - 1, rows[4][1]
+        with self.assertRaises(ValueError):
+            check(rows, watch=watch, strict=True)
+        rows = retry_timeline()
+        deadline = done["states"][0]["changed_ms"] * MS
+        rows[8] = deadline, rows[8][1]
+        rows.append((deadline - 1, packet(FIRST, True, A, secured(1, 9))))
+        check(sorted(rows), watch=watch)
+        with self.assertRaises(ValueError):
+            check(sorted(rows), strict=True, watch=watch)
+
     def test_subscription_identity_and_completeness(self):
         a, b = observations()
         valid = serialize(a, b)
@@ -248,7 +345,7 @@ class MatterHandoff(unittest.TestCase):
     def test_cli_privacy(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "private-marker.pcap"
-            path.write_bytes(pcap(timeline()))
+            path.write_bytes(pcap(retry_timeline()))
             cmd = [sys.executable, str(TOOLS / "matter_handoff.py"), str(path),
                    str(HOST), str(FIRST), str(SECOND), "--macs", *MACS,
                    "--cut-ns", str(CUT), "--restore-ns", str(RESTORE)]

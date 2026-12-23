@@ -5,21 +5,21 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import assert from "node:assert/strict";
 if (!process.send) throw new Error("Requires an isolated fixture");
 const loseClose = process.argv[5] === "--lose-close";
-const expiry = process.argv[5] === "--lit-expiry";
-const requireCheckIn = expiry || loseClose || process.argv[5] === "--check-in";
+const guardedWake = ["--lit-expiry", "--lit-cold"].includes(process.argv[5]);
+const requireCheckIn = guardedWake || loseClose || process.argv[5] === "--check-in";
 const closing = new AsyncLocalStorage();
 let marked = 0, accepted = 0;
 const order = checkInGuard(() => accepted === 1);
 if (requireCheckIn) {
     if (loseClose) assert.deepEqual(process.argv.slice(3), ["sleepy", "status", "--lose-close"]);
-    if (expiry) assert.deepEqual(process.argv.slice(3), ["sleepy", "on", "--lit-expiry"]);
+    if (guardedWake) assert.deepEqual(process.argv.slice(3, 5), ["sleepy", "on"]);
     process.argv.pop(); // The production CLI accepts no fault flags.
 }
 await main(() => ({ fake0: [{ family: "IPv6", address: "fd5a:33b4:1701:1::2" }] }), async cfg => {
     const { MockNetwork, NetworkSimulator } = await import("@matter/general");
     let registered = false, listening = false, notified = false;
     function ready() {
-        if (expiry && registered && listening && !notified) {
+        if (guardedWake && registered && listening && !notified) {
             notified = true;
             process.send("listening");
         }
@@ -33,7 +33,7 @@ await main(() => ({ fake0: [{ family: "IPv6", address: "fd5a:33b4:1701:1::2" }] 
             const result = add.call(this, peer, event => {
                 if (event.peerNodeId === 12n) {
                     ++accepted;
-                    if (expiry) process.send("accepted");
+                    if (guardedWake) process.send("accepted");
                 }
                 return handler(event);
             });
@@ -54,11 +54,11 @@ await main(() => ({ fake0: [{ family: "IPv6", address: "fd5a:33b4:1701:1::2" }] 
     const sim = new NetworkSimulator();
     const net = new MockNetwork(sim, "00:11:22:33:44:01", [cfg.controller]);
     const groupCommand = ["group-on", "group-off"].includes(process.argv[4]);
-    if (expiry || groupCommand) {
+    if (guardedWake || groupCommand) {
         const create = net.createUdpSocket.bind(net);
         net.createUdpSocket = async options => {
             const socket = await create(options);
-            if (expiry) order.observe(socket);
+            if (guardedWake) order.observe(socket);
             if (socket.port === cfg.port) {
                 const onData = socket.onData.bind(socket);
                 socket.onData = listener => {
@@ -85,7 +85,7 @@ await main(() => ({ fake0: [{ family: "IPv6", address: "fd5a:33b4:1701:1::2" }] 
 });
 assert.equal(marked, loseClose ? 1 : 0);
 if (requireCheckIn) assert.ok(accepted > 0, "No accepted Check-In for the registered light");
-if (expiry) {
+if (guardedWake) {
     order.verify();
     assert.equal(accepted, 1);
 }

@@ -327,6 +327,20 @@ export function watchClock(wall = Date.now, monotonic = () => performance.now())
     return { ready_ms, stamp };
 }
 
+// The SDK can keep a sleepy subscription active after its CASE session
+// closes. Observe the actual peer too. Overlapping replacements are fine,
+// but a later connection cannot repair an interval with no usable session.
+function observeSession(node, peer, interrupted, observers) {
+    const peers = node.env.get(PeerSet);
+    const current = peers.get(peer.peerAddress);
+    const check = () => requireState(current?.hasSession && peers.get(peer.peerAddress) === current);
+    check();
+    const removed = () => { if (!current.hasSession) interrupted(); };
+    current.sessions.deleted.on(removed);
+    observers.push(() => current.sessions.deleted.off(removed));
+    return check;
+}
+
 export async function operate(node, config, role, action, passcode, identity, transport) {
     requireState(transport === "ipc" || transport === "node-udp6");
     const fabric = identity.fingerprint.slice(0, 16);
@@ -343,8 +357,10 @@ export async function operate(node, config, role, action, passcode, identity, tr
             const binding = captureBinding(config);
             const { port } = config;
             let clock;
+            const checks = [];
             const states = sessions.map(({ peer, light }, i) => {
                 const state = { role: roles[i], before: light.state.onOff.onOff, interruptions: 0 };
+                checks.push(observeSession(node, peer, () => state.interruptions++, observers));
                 const status = peer.events.network.subscriptionStatusChanged;
                 const observe = active => { if (!active) state.interruptions++; };
                 status.on(observe);
@@ -362,6 +378,7 @@ export async function operate(node, config, role, action, passcode, identity, tr
             });
             await sleep(5);
             for (const { peer } of sessions) requireState(await peer.act(a => a.network.subscriptionActive));
+            for (const check of checks) check();
             requireState(states.every(state => state.interruptions === 0 && state.changed_ms === undefined));
             clock = watchClock();
             const elapsed = clock.ready_ms - started_ms;
@@ -372,10 +389,11 @@ export async function operate(node, config, role, action, passcode, identity, tr
             const changed = () => states.every(state => state.changed_ms !== undefined);
             while (!changed()) {
                 await sleep(100);
-                requireState(clock.stamp() !== null);
+                requireState(clock.stamp() !== null && states.every(state => !state.interruptions));
             }
             for (const { peer } of sessions) requireState(await peer.act(a => a.network.subscriptionActive));
             for (const [i, state] of states.entries()) {
+                checks[i]();
                 requirePeerBinding(node, sessions[i].peer, config, roles[i], identity.fabric);
                 state.on = sessions[i].light.state.onOff.onOff;
                 requireState(state.on === !state.before && state.interruptions === 0);
@@ -423,6 +441,7 @@ export async function operateGroup(node, config, action, identity, transport, ne
             const before = light.state.onOff.onOff;
             requireState(enrolling || before !== target);
             const member = { role, peer, light, before, changes: [], interrupted: false };
+            member.checkSession = observeSession(node, peer, () => { member.interrupted = true; }, observers);
             const status = peer.events.network.subscriptionStatusChanged;
             const change = light.events.onOff.onOff$Changed;
             const monitor = active => { if (!active) member.interrupted = true; };
@@ -439,6 +458,7 @@ export async function operateGroup(node, config, action, identity, transport, ne
                 requireState(await m.peer.act(a => a.network.subscriptionActive));
                 requirePeerBinding(node, m.peer, config, m.role, fabric);
             }
+            for (const m of members) m.checkSession();
             requireState(members.every(m => !m.interrupted));
         }
         await checkMembers();

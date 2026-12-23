@@ -18,6 +18,7 @@ case "${1-}" in
         node --test bench-config.test.mjs bench-network.test.mjs bench-groups.test.mjs
         node bench-test.mjs
         node bench-test.mjs --lit
+        node bench-test.mjs --lit-cold
         node bench-test.mjs --commands
         node bench-test.mjs --groups
         touch .ready

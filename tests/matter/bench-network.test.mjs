@@ -341,3 +341,49 @@ test("wired group socket configures IPv6 loopback without transmitting", async (
         await active.close();
     }
 });
+
+test("a watch detects loss of the last session even if the SDK keeps subscriptionActive", async t => {
+    const { BasicSet, Observable } = await import("@matter/general");
+    const identity = { fingerprint: "a".repeat(64), fabric: { fabricIndex: 1, icd: { wakefulnessFor() {} } } };
+    const peers = new Map();
+    for (const [role, nodeId] of [["always_on", 11n], ["sleepy", 12n]]) {
+        const light = { state: { onOff: { onOff: false } }, events: { onOff: { onOff$Changed: Observable() } } };
+        peers.set(nodeId, {
+            peerAddress: { nodeId, fabricIndex: 1 },
+            sessions: new BasicSet({}),
+            get hasSession() { return this.sessions.size > 0; },
+            descriptor: { operationalAddress: { type: "udp", ip: cfg[role].address, port: 5540 } },
+            events: { network: { subscriptionStatusChanged: Observable() } },
+            async start() {}, maybeFeaturesOf() {},
+            async act(fn) { return fn({ network: { subscriptionActive: true } }); },
+            endpoints: { for: () => light },
+        });
+    }
+    const lookup = { get: ({ nodeId }) => peers.get(nodeId) };
+    const node = { peers: lookup, env: { get: () => lookup } };
+    const watch = () => operate(node, cfg, "both", "watch", undefined, identity, "ipc");
+    const first = peers.get(11n).sessions;
+    let gap = false, ready = 0;
+    t.mock.method(console, "log", line => {
+        assert.ok(JSON.parse(line).waitingForChange);
+        ready++;
+        for (const [id, peer] of peers) {
+            const light = peer.endpoints.for(1);
+            light.state.onOff.onOff = !light.state.onOff.onOff;
+            light.events.onOff.onOff$Changed.emit(light.state.onOff.onOff);
+            if (id === 11n) {
+                const [old] = first;
+                if (!gap) first.add({});
+                first.delete(old);
+                if (gap) first.add({});
+            }
+        }
+    });
+    assert.equal((await watch()).subscribed, true); // overlapping sessions
+    gap = true;
+    await assert.rejects(watch(), /Unexpected bench state/);
+    assert.equal(ready, 2);
+    first.delete([...first][0]);
+    await assert.rejects(watch(), /Unexpected bench state/);
+    assert.equal(ready, 2); // no readiness announcement without a session
+});

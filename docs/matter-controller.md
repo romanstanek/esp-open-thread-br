@@ -101,6 +101,12 @@ the bench. Record missed wakes and timeouts before any manual trigger.
 The virtual replay triggers wake transitions in software while the
 network stays reachable. It cannot measure radio sleep or wake latency.
 
+The offline `--lit-cold` test clears only the virtual light's cached
+controller address after session closure. A wake then fails to reach
+the controller despite retained registration. The fixture restores the
+address explicitly and triggers another wake. This test does not
+simulate a physical reboot or DNS resolution.
+
 After a suspected missed close, use `sleepy status` to check recovery.
 For a restored LIT registration, the controller polls for a subscription
 for up to 150 seconds within its 180-second process deadline. Other actions
@@ -128,7 +134,11 @@ read-only action opens both subscriptions on one socket. Wait for
 `waitingForChange`, perform the planned handoff, then switch both lights
 locally within the same 90-second window. Both must end in the opposite
 state. The check fails if the SDK signals an inactive subscription
-during observation. Loss of a packet alone may not cause this event.
+during observation. The controller also checks for a usable CASE session
+on each peer and records a gap if the last session closes. A sleepy
+subscription can remain marked active after that closure. A later
+reconnection cannot clear the gap. This check also applies to group
+operations. Packet loss alone may leave both checks healthy.
 Use the continuous capture below to verify timing and path. A longer outage
 can exceed the watch window and needs a separate recovery trial.
 
@@ -410,10 +420,15 @@ path-only analysis for those older captures and collect a new watch log
 for a physical trial. The checker matches the ordered peer and controller
 addresses and controller port to the log. Both records must agree on
 fabric, starting states and the setup interval. Between `started_ms`
-and `ready_ms`, each peer needs an outbound packet through A followed
-by an inbound packet through B. Packets in either boundary millisecond
-cannot establish ordering. Each peer needs an inbound packet through A
-after the cut and before its first observed state change. The final states
+and `ready_ms`, each peer needs encrypted unicast traffic outbound
+through A then inbound through B. Packets in either boundary millisecond
+cannot establish ordering. After the cut and before its first observed
+state change, each peer needs encrypted inbound traffic through A with
+an inbound session ID seen in that setup exchange. The same ordered
+encrypted exchange is required after restoration, when a restarted
+controller can use new session IDs. Public pairing parameter exchanges
+are rejected from watch start onward. The replay checks visible header
+fields and lengths and cannot authenticate the ciphertext. The final states
 must be opposite the starting states with no reported subscription
 interruptions. The controller records Unix milliseconds. The checker uses
 the start of the change millisecond for `change_after_cut_ns` and rejects
@@ -431,8 +446,10 @@ on their own.
 
 Use `--require-retries` for a controlled loss trial. Each peer must repeat
 an inbound UDP payload from B through A within 30 seconds of its original
-transmission. Each original can match once. The retry check is independent
-of the watch window and the original packet can predate readiness. A repeat is compatible with
+transmission. Each original can match once. With a watch log, the
+original must follow the readiness millisecond and the repeat must
+precede that peer’s first change millisecond in the matching inbound
+session. Path-only replay has no watch window. A repeat is compatible with
 retransmission. The capture alone cannot prove loss, Matter identity,
 actuation or uninterrupted subscriptions. Keep the controller observations
 and physical results alongside it.

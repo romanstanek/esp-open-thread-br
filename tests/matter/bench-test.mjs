@@ -31,7 +31,8 @@ const commands = process.argv[2] === "--commands";
 const watchdog = setTimeout(() => process.exit(2), lostClose ? 210000 : commands || groups ? 120000 : 60000);
 const litTransit = process.argv[2] === "--lit-transit";
 const expiry = process.argv[2] === "--lit-expiry";
-const lit = lostClose || litTransit || expiry || process.argv[2] === "--lit";
+const cold = process.argv[2] === "--lit-cold";
+const lit = lostClose || litTransit || expiry || cold || process.argv[2] === "--lit";
 const nested = !lit && !commands;
 const cfg = { interface: "fake0", controller: "fd5a:33b4:1701:1::2", port: 5550,
     always_on: { address: "fd5a:33b4:1701:2::3", endpoint: nested ? 2 : 1 }, sleepy: { address: "fd5a:33b4:1701:2::4", endpoint: 1 } };
@@ -50,6 +51,8 @@ function observe(packet) {
 }
 const drops = new Map();
 let watch, missedClose = 0, offlineReports = 0;
+const coldReady = Promise.withResolvers();
+let coldInbound = 0, coldAccepted = 0;
 function shouldDrop(packet) {
     const entry = drops.get(packet.sourceAddress);
     if (entry && !entry.lost) {
@@ -61,6 +64,7 @@ function shouldDrop(packet) {
 }
 sim.router.add(packet => {
     if (packet.destAddress !== cfg.controller) return;
+    if (cold && packet.sourceAddress === cfg.sleepy.address) coldInbound++;
     // A new IPC process can exist before it binds UDP. The simulator must
     // drop retries from earlier sessions during that gap, just as UDP does.
     if (waitingForSocket) return;
@@ -81,6 +85,7 @@ async function command(role, action, expectFailure = false, pin) {
     const lose = lostClose && !missedClose && role === "sleepy" && action === "status";
     if (lose) args.push("--lose-close");
     else if (expiry && action === "on") args.push("--lit-expiry");
+    else if (cold && action === "on") args.push("--lit-cold");
     else if (lit && role !== "always_on" && action !== "pair") args.push("--check-in");
     waitingForSocket = groups && ["group-on", "group-off"].includes(action);
     child = fork(new URL("./bench-ipc.mjs", import.meta.url), args,
@@ -94,6 +99,14 @@ async function command(role, action, expectFailure = false, pin) {
             return;
         }
         if (expiry && typeof packet === "string") return transit.signal(packet);
+        if (cold && typeof packet === "string") {
+            if (packet === "listening") coldReady.resolve();
+            else {
+                assert.equal(packet, "accepted");
+                coldAccepted++;
+            }
+            return;
+        }
         observe(packet);
         assert.equal(packet.sourceAddress, cfg.controller);
         assert.equal(packet.sourcePort, cfg.port);
@@ -223,7 +236,7 @@ async function litRestart(dev) {
         assert.equal(activeCount(), 0);
     };
     await checkClosed();
-    if (expiry) {
+    if (cold || expiry) {
         const light = lights.sleepy;
         const changes = [];
         light.events.onOff.onOff$Changed.on(on => changes.push(on));
@@ -232,18 +245,53 @@ async function litRestart(dev) {
             await dev.act(a => a.icdManagement.enterIdleMode());
             await dev.act(a => a.icdManagement.triggerUserActiveMode());
         };
-        const result = await transit.run(() => command("sleepy", "on"), wake, () => {
+        const unchanged = () => {
             assert.equal(activeCount(), 0);
             assert.deepEqual(changes, []);
             assert.equal(light.state.onOff.onOff, false);
-        });
+        };
+        let result;
+        if (cold) {
+            // Only forget the address last learned from CASE. Keep the
+            // registration, keys, fabric and remote endpoint unchanged.
+            const { PeerSet } = await import("@matter/main/protocol");
+            const [{ fabricIndex, checkInNodeId: nodeId }] = icd().registeredClients;
+            const peer = dev.env.get(PeerSet).get({ fabricIndex, nodeId });
+            assert.ok(peer && !peer.sessions.size);
+            const { operationalAddress } = peer.descriptor;
+            assert.ok(operationalAddress?.type === "udp" && operationalAddress.ip === cfg.controller &&
+                operationalAddress.port === cfg.port);
+            peer.descriptor.operationalAddress = undefined;
+            const pending = command("sleepy", "on");
+            await Promise.race([coldReady.promise, pending.then(() => assert.fail("Control before wake"))]);
+            const received = coldInbound;
+            await wake();
+            await sleep(500);
+            // A real sender attempt advances the counter even when no
+            // address resolves. This rules out a skipped wake or backoff.
+            assert.notEqual(icd().icdCounter, before);
+            assert.equal(peer.descriptor.operationalAddress, undefined);
+            assert.equal(coldInbound, received);
+            assert.equal(coldAccepted, 0);
+            unchanged();
+            const missed = icd().icdCounter;
+            peer.descriptor.operationalAddress = operationalAddress;
+            await sleep(100);
+            assert.equal(coldInbound, received);
+            unchanged();
+            await wake();
+            result = await pending;
+            assert.notEqual(icd().icdCounter, missed);
+            assert.equal(coldAccepted, 1);
+        } else result = await transit.run(() => command("sleepy", "on"), wake, unchanged);
         await checkClosed();
         assert.notEqual(icd().icdCounter, before);
         assert.equal(result.fabric, first.fabric);
         assert.ok(result.subscribed && result.transitioned && !result.before && result.on);
         assert.equal(icd().registeredClients.length, 1);
         assert.deepEqual(changes, [true]);
-        console.log("PASS expired grants dropped LIT Check-In on both routers, fresh wake restored control once");
+        console.log(cold ? "PASS missing controller address prevented LIT Check-In, restored address and fresh wake enabled one transition"
+            : "PASS expired grants dropped LIT Check-In on both routers, fresh wake restored control once");
         return;
     }
     async function wakeFor(role, action, expectStale = false) {

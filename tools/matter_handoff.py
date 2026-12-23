@@ -23,10 +23,13 @@ For --watch-log, save both JSON lines from a single "both watch" on the
 same clock as the tap. The CLI requires transport=node-udp6 on both records.
 This excludes the IPC harness but cannot authenticate the devices or tap.
 Both records must include matching started_ms and
-ready_ms less than 180 seconds apart. For each peer require outbound A then
-inbound B traffic strictly between those milliseconds, and survivor traffic
-before its observed change. Require no reported interruptions and completion
-before restoration. change_after_cut_ns uses the start of the reported millisecond.
+ready_ms less than 180 seconds apart. For each peer require encrypted unicast
+outbound A then inbound B strictly between those milliseconds and again after
+restoration. A survivor inbound must match a setup inbound session ID before
+the observed change. Count only repeats in that session from after readiness
+until the change. Reject PBKDF from watch start onward. Require no reported
+interruptions and completion before restoration. change_after_cut_ns uses the
+start of the reported millisecond.
 Timing correlates observations without identifying which datagram carried
 an application report. Keep the original log and capture private.
 """
@@ -37,6 +40,7 @@ from ipaddress import IPv6Address
 import json
 import re
 
+from matter_commands import _header
 from matter_ports import PrivateParser, verify as verify_ports
 
 
@@ -72,11 +76,13 @@ def _records(text, expected_transport):
     return ready, done
 
 
-def _watch(records, endpoints, port, cut_ns, restore_ns, first, exchanges):
+def _watch(records, endpoints, cut_ns, restore_ns):
     ready, done = records
     common = {"transport", "role", "states", "fabric", "port", "binding", "started_ms", "ready_ms"}
     # Match the direct-address controller's admissible interfaces and socket.
-    require(all(ip.packed[0] == 0xfd for ip in endpoints) and port >= 1024 and port not in (5353, 5540))
+    port = ready.get("port")
+    require(all(ip.packed[0] == 0xfd for ip in endpoints) and type(port) is int
+            and 1024 <= port <= 65535 and port not in (5353, 5540))
     binding = sha256(b"".join(ip.packed for ip in endpoints) + port.to_bytes(2, "big")).hexdigest()
     for row, extra in ((ready, {"waitingForChange"}), (done, {"action", "subscribed", "completed_ms"})):
         require(row.keys() == common | extra)
@@ -93,7 +99,6 @@ def _watch(records, endpoints, port, cut_ns, restore_ns, first, exchanges):
 
     changes = {}
     for role, initial, final in zip(PEERS, ready["states"], done["states"]):
-        require(role in exchanges and exchanges[role] < ready["ready_ms"] * MS)
         fields = {"role", "before", "interruptions"}
         require(isinstance(initial, dict) and initial.keys() == fields)
         require(isinstance(final, dict) and final.keys() == fields | {"on", "changed_ms"})
@@ -103,7 +108,7 @@ def _watch(records, endpoints, port, cut_ns, restore_ns, first, exchanges):
         require(initial["before"] is final["before"] and final["on"] is (not initial["before"]))
         changed = final["changed_ms"]
         require(type(changed) is int and changed <= done["completed_ms"])
-        require(first["survivor", role] < changed * MS)
+        require(cut_ns < changed * MS)
         changes[role] = {"change_after_cut_ns": changed * MS - cut_ns}
     return changes
 
@@ -121,7 +126,11 @@ def verify(stream, controller, always_on, sleepy, macs, cut_ns, restore_ns, *, r
     counts = {phase: {peer: dict(inbound=0, outbound=0) for peer in PEERS} for phase in PHASES}
     first, last = {}, {}
     records = _records(watch_log, expected_transport) if watch_log is not None else None
-    requests, exchanges = {}, {}
+    if records:
+        changes = _watch(records, (controller, always_on, sleepy), cut_ns, restore_ns)
+        start, ready = records[0]["started_ms"] * MS, records[0]["ready_ms"] * MS
+    requests, sessions = {}, set()
+    survivor, restored = set(), set()
     retries = dict.fromkeys(PEERS, 0)
     pending = defaultdict(deque)
 
@@ -133,17 +142,38 @@ def verify(stream, controller, always_on, sleepy, macs, cut_ns, restore_ns, *, r
         if direction == "outbound":
             if gateway != "a":
                 raise ValueError("unexpected outbound gateway")
-            if records and phase == "before" and stamp >= (records[0]["started_ms"] + 1) * MS:
-                requests.setdefault(peer, stamp)
-            return
-        if gateway != ("a" if phase == "survivor" else "b"):
+        elif gateway != ("a" if phase == "survivor" else "b"):
             raise ValueError("unexpected inbound gateway")
-        first.setdefault((phase, peer), stamp)
-        last[phase, peer] = stamp
-        # Keep the earliest strictly ordered pair, even if an unsolicited
-        # packet arrived first or later traffic overlapped watch readiness.
-        if phase == "before" and peer in requests and requests[peer] < stamp:
-            exchanges.setdefault(peer, stamp)
+        if direction == "inbound":
+            first.setdefault((phase, peer), stamp)
+            last[phase, peer] = stamp
+
+        if records:
+            if stamp < start:
+                return  # Earlier commissioning can share this capture.
+            encrypted, pairing = _header(data, direction)
+            require(pairing is None)
+            if not encrypted or stamp < start + MS:
+                return
+            # Directional session IDs need not be equal. Only compare the
+            # inbound ID across the cut, never across a controller restart.
+            session = peer, data[1:3]
+            if stamp < ready or phase == "restored":
+                key = phase, peer
+                if direction == "outbound":
+                    requests.setdefault(key, stamp)
+                elif key in requests and requests[key] < stamp:
+                    if phase == "restored":
+                        restored.add(peer)
+                    else:
+                        sessions.add(session)
+                return
+            if stamp < ready + MS or session not in sessions or stamp >= cut_ns + changes[peer]["change_after_cut_ns"]:
+                return
+            if direction == "inbound" and phase == "survivor":
+                survivor.add(peer)
+        if direction == "outbound":
+            return
 
         # The file is time ordered. Use the oldest still eligible transmission
         # so a second repeat can match a later original, never the same one.
@@ -176,9 +206,9 @@ def verify(stream, controller, always_on, sleepy, macs, cut_ns, restore_ns, *, r
     result = dict(controller_port=summary["controller_port"], peer_port=summary["peer_port"],
                   phases=counts, retries=retries, first_inbound_ns=delays, inbound_gap_ns=gaps)
     if records:
+        require(summary["controller_port"] == records[0]["port"] and survivor == restored == set(PEERS))
         result["transport"] = records[0]["transport"]
-        result["watch"] = _watch(records, (controller, always_on, sleepy), summary["controller_port"],
-                                 cut_ns, restore_ns, first, exchanges)
+        result["watch"] = changes
     return result
 
 
