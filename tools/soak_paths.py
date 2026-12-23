@@ -4,7 +4,10 @@ Usage: python3 tools/soak_paths.py soak DIR [--progress] [--btmf] [--build-root 
 A run spanning sample_bounds [a,b] covers the b-a adjacent intervals from
 sample a through sample b. Counts within a run are per interval. Changes count
 adjacent intervals with different distributions, including shifts between two
-mixed distributions. These are not individual packet paths or route lookups.
+mixed distributions. Split pairs use different gateways for request and reply.
+Bounds assume an isolated workload with one count per direction per probe
+within the same interval. Possible counts advance in steps of two from the
+minimum. Counters alone cannot identify packet paths or prove delivery.
 Exit zero means the diagnostic was produced, never a handoff qualification.
 """
 import argparse
@@ -19,11 +22,21 @@ def summarize(counters, samples):
     require(samples >= 2 and all(len(counters[b]) == samples - 1 for b in GATEWAYS),
             "incomplete interval evidence")
     runs = []
+    total = dict(min=0, max=0)
     changes = dict(requests=0, replies=0)
     counts = dict(same_gateway_intervals=0, split_intervals=0, mixed_intervals=0)
     for i in range(samples - 1):
         delta = {field: {board: rows[i][j] for board, rows in counters.items()}
                  for j, field in enumerate(changes)}
+        # With two gateways, each split pair consumes one count at each
+        # gateway. Every surplus request or reply forces a split, while
+        # matching both directions locally removes two potential splits.
+        a, b = GATEWAYS
+        requests, replies = delta["requests"], delta["replies"]
+        bounds = dict(min=abs(requests[a] - replies[a]),
+                      max=min(requests[a] + replies[a], requests[b] + replies[b]))
+        for key in total:
+            total[key] += bounds[key]
         if any(all(row.values()) for row in delta.values()):
             counts["mixed_intervals"] += 1
         elif delta["requests"] == delta["replies"]:
@@ -37,8 +50,10 @@ def summarize(counters, samples):
                 continue
             for field in changed:
                 changes[field] += 1
-        runs.append(dict(sample_bounds=[i, i + 1], **delta))
-    return dict(intervals=samples - 1, **counts, changes=changes, runs=runs)
+        runs.append(dict(sample_bounds=[i, i + 1], split_pairs_per_interval=bounds, **delta))
+    return dict(intervals=samples - 1, **counts, changes=changes, split_pairs_total=total,
+                split_pairs_assumption="Only the isolated probes contribute, once per direction in the same interval.",
+                runs=runs)
 
 
 def analyze(directory, root, mode, *, progress=False, btmf=False, diagnose_loss=False):

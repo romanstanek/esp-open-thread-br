@@ -257,6 +257,17 @@ and counts are per interval. Neither diagnostic can qualify a handoff or
 an endurance run. Explicit ROM boot, reset and panic banners after the
 first status poll invalidate the replay when present in the captured logs.
 
+For mixed intervals, `split_pairs_per_interval` bounds how many wired
+echoes used different gateways for the request and reply. If MP10
+counts 25 requests and 40 replies out of 40 probes, exactly 15 pairs
+must be split. If both directions count 20 on each gateway, anywhere
+from 0 to 40 split pairs is possible in steps of two. The report sums
+the bounds over all intervals in `split_pairs_total`. This assumes
+isolated traffic with one count per direction in the same interval.
+Forwarding counters alone cannot establish delivery or identify the
+path of a particular probe. Check [ND activity](docs/health.md#neighbor-discovery-during-endurance)
+separately when a gateway has no wired transit.
+
 ### Capture route advertisements
 
 For a change between distinct prefixes, use the

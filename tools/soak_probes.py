@@ -281,6 +281,9 @@ def verify_probes(directory: Path, rounds: int, *, round_times=None, prefix_only
                 current = (host, a, b, c, d)
                 require(host == other and len(set(current)) == 5 and all(ip in ULA for ip in current))
                 require(int(a) >> 64 == int(b) >> 64 and int(c) >> 64 == int(d) >> 64)
+                # Mesh-local traffic must not use the LAN or OMR prefix.
+                require(c.packed[:8] not in (host.packed[:8], a.packed[:8]))
+                require(any(c.packed[8:]) and any(d.packed[8:]))
                 if routes is not None:
                     require(host in lan and a in omr and b in omr)
                 require(endpoints is None or current == endpoints)

@@ -98,13 +98,16 @@ def timeline(lines, mode, *, progress=False, mesh_losses=None, interrupted=None)
 
 RIO_FIELDS = ("positive", "zero", "rejected", "failed")
 RIO_STATUS = re.compile(r"RA rio64_positive=([0-9]+) rio64_zero=([0-9]+) rejected=([0-9]+) failed=([0-9]+)")
+ND_FIELDS = ("sent", "received", "dropped")
+ND_STATUS = re.compile(r"ND sent=([0-9]+) received=([0-9]+) dropped=([0-9]+)")
+CONTROL = {"nd": ("ND sent", ND_STATUS), "rio": ("RA rio64", RIO_STATUS)}
 BOOT_FAULT = re.compile(
     r"(?:open-br>[ \t]*)?(?:ESP-ROM:esp32|rst:0x[0-9a-fA-F]+\b.*?,[ \t]*boot:0x[0-9a-fA-F]+\b"
     r"|Guru Meditation Error:)"
 )
 
 
-def board_trace(lines, board, samples, *, clocks_out=None, rio_out=None):
+def board_trace(lines, board, samples, *, clocks_out=None, rio_out=None, nd_out=None, control_bounds=None):
     """Each health sample must have matching status polls on both sides."""
     gateway = board in GATEWAYS
     blocks = []
@@ -118,10 +121,11 @@ def board_trace(lines, board, samples, *, clocks_out=None, rio_out=None):
         # A reset shortly after a low initial uptime can fit the clock
         # tolerance. Never ignore explicit in-run boot or panic banners.
         require(not BOOT_FAULT.match(line.lstrip()), f"{board}: boot or panic during observation")
-        if line.startswith("RA rio64"):
-            match = RIO_STATUS.fullmatch(line.strip())
-            require(match and "rio" not in blocks[-1], "invalid or repeated RIO status")
-            blocks[-1]["rio"] = tuple(map(int, match.groups()))
+        for name, (prefix, pattern) in CONTROL.items():
+            if line.startswith(prefix):
+                match = pattern.fullmatch(line.strip())
+                require(match and name not in blocks[-1], f"invalid or repeated {name} status")
+                blocks[-1][name] = tuple(map(int, match.groups()))
         if line.startswith("thread_router"):
             require("node" not in blocks[-1], "duplicate router identity")
             blocks[-1]["node"] = router_identity(line.strip())
@@ -145,18 +149,17 @@ def board_trace(lines, board, samples, *, clocks_out=None, rio_out=None):
     counters = []
     identity = None
     expected = set(FIELDS) | {"host", "node"}
-    if "rio" in blocks[0]:
-        expected.add("rio")
+    expected.update(CONTROL.keys() & blocks[0].keys())
     if not gateway:
         expected.remove("routes")
     for i, block in enumerate(blocks):
         require(set(block) == expected,
                 "missing or unexpected board status")
-        if "rio" in block:
-            require(max(block["rio"]) <= 0xffffffff, "out-of-range RIO counter")
+        for name in CONTROL.keys() & block.keys():
+            require(max(block[name]) <= 0xffffffff, f"out-of-range {name} counter")
             if i:
-                require(all(a <= b for a, b in zip(blocks[i-1]["rio"], block["rio"])),
-                        "RIO counter reset")
+                require(all(a <= b for a, b in zip(blocks[i-1][name], block[name])),
+                        f"{board}: {name} counter reset")
         enabled, *values = map(int, block["counts"])
         require(max(values) <= 0xffffffff, "out-of-range forwarding counter")
         require(enabled == int(gateway) and block["failures"] == ("0",), "unexpected routing state")
@@ -177,11 +180,20 @@ def board_trace(lines, board, samples, *, clocks_out=None, rio_out=None):
         clocks_out[board] = dict(uptime_span_s=clocks[-1] - clocks[0],
                                  uptime_minus_utc_s=round(offsets[-1], 6),
                                  min_offset_s=round(min(offsets), 6), max_offset_s=round(max(offsets), 6))
-    if rio_out is not None:
-        # Unlike echo traffic, a periodic RA can occur within a health poll.
-        # Include both sides of each poll, including the final one.
-        rio_out[board] = None if "rio" not in expected else dict(zip(
-            RIO_FIELDS, (b - a for a, b in zip(blocks[0]["rio"], blocks[-1]["rio"]))))
+    # Periodic ND can occur during a snapshot. Totals include both
+    # edges. Compare consecutive closing polls for quiet intervals.
+    if control_bounds is not None:
+        control_bounds[board] = {name: (blocks[0][name], blocks[-1][name])
+                                 for name in CONTROL if name in expected}
+    for name, fields, output in (("rio", RIO_FIELDS, rio_out), ("nd", ND_FIELDS, nd_out)):
+        if output is not None:
+            output[board] = None if name not in expected else dict(zip(
+                fields, (b - a for a, b in zip(blocks[0][name], blocks[-1][name]))))
+    if nd_out is not None and "nd" in expected:
+        closes = [block["nd"] for block in blocks[1::2]]
+        for j, field in enumerate(("sent", "received")):
+            nd_out[board][field + "_quiet_intervals"] = sum(
+                a[j] == b[j] for a, b in zip(closes, closes[1:]))
     return identity, counters
 
 
@@ -240,10 +252,11 @@ def report(directory, root, mode, *, progress=False, btmf=False, boundary=None,
     mac, radio, ip, echo = {}, {}, {}, {}
     health = fleet(logs, root, minimum, interval + 30, mac_intervals=mac,
                    rcp_intervals=radio, ip_intervals=ip, echo_intervals=echo, btmf=btmf)
-    traces, clocks, rio = {}, {}, {}
+    traces, clocks, rio, nd, control = {}, {}, {}, {}, {}
     for board, path in logs.items():
         with path.open() as stream:
-            traces[board] = board_trace(stream, board, samples, clocks_out=clocks, rio_out=rio)
+            traces[board] = board_trace(stream, board, samples, clocks_out=clocks, rio_out=rio,
+                                        nd_out=nd, control_bounds=control)
         clocks[board]["span_margin_s"] = clocks[board]["uptime_span_s"] - span
         (_, (role,), _, _), _ = traces[board]
         require(health["boards"][board]["roles"] == {role: len(samples)},
@@ -275,11 +288,11 @@ def report(directory, root, mode, *, progress=False, btmf=False, boundary=None,
         # Keep network identities internal to the replay.
         boundary.update(first=start + timedelta(seconds=samples[0]),
                         last=start + timedelta(seconds=samples[-1]),
-                        boards=health["boards"], traces=traces)
+                        boards=health["boards"], traces=traces, control=control)
     return dict(mode=mode, build_profile=health["build_profile"], start=start.isoformat(), end=end.isoformat(),
                 samples=len(samples), clocks=clocks, utc_span_margin_s=round(samples[-1] - samples[0] - span, 6),
                 forwarding=totals, observed_span_s=samples[-1] - samples[0], probes=probes,
-                rio64_delta=rio,
+                rio64_delta=rio, neighbor_discovery=nd,
                 echo32_intervals_observed={board: sum(row is not None for row in rows)
                                            for board, rows in echo.items()},
                 mac_intervals_observed={board: sum(row is not None for row in rows)
@@ -293,6 +306,14 @@ def report(directory, root, mode, *, progress=False, btmf=False, boundary=None,
 
 
 def transition(soak, followup, root, *, btmf=False, progress=False):
+    # A standalone capture can start during boot. In a paired run even
+    # the preamble of the second capture belongs to the observed handoff.
+    for board in PROFILES:
+        with (followup / (board + ".log")).open() as stream:
+            for line in stream:
+                if line.startswith("app_elf_sha256="):
+                    break  # board_trace checks the rest of the capture.
+                require(not BOOT_FAULT.match(line.lstrip()), f"{board}: boot or panic at handoff")
     before, after = {}, {}
     first = report(soak, root, "soak", btmf=btmf, boundary=before)
     second = report(followup, root, "endurance", btmf=btmf, boundary=after, progress=progress)
@@ -332,6 +353,11 @@ def check_handoff(first, second, before, after, *, progress=False):
         old, new = (stage["traces"][board] for stage in (before, after))
         require(old[0] == new[0] and old[1][-1] == new[1][0],
                 f"{board}: topology or forwarding changed between runs")
+        left, right = (stage["control"][board] for stage in (before, after))
+        require(left.keys() == right.keys(), f"{board}: control counter coverage changed at handoff")
+        for name in left:
+            require(all(a <= b for a, b in zip(left[name][1], right[name][0])),
+                    f"{board}: {name} counter reset at handoff")
         a, b = (stage["boards"][board] for stage in (before, after))
         require(a["expected_elf"] == b["expected_elf"], f"{board}: changed firmware")
         prior = a["segments"][-1]

@@ -135,6 +135,22 @@ assert rio["p4"] == dict(positive=5, zero=0, rejected=1, failed=1)
 for replacement in ("", ra(3)*2, ra(1), ra(2**32), ra(3).replace("failed=0", "failed=?")):
     reject(board_trace, observed.replace(ra(3), replacement).splitlines(), "p4", samples)
 print("PASS  local RIO observations span both sides of each poll, legacy coverage unknown")
+nd, bounds = {}, {}
+board_trace(observed.splitlines(), "p4", samples, nd_out=nd)
+assert nd["p4"] is None
+def nd_line(n):
+    return f"ND sent={n//4} received={n} dropped={n//5}\n"
+
+
+with_nd = observed
+for n in range(6):
+    with_nd = with_nd.replace(ra(n), nd_line(n) + ra(n))
+board_trace(with_nd.splitlines(), "p4", samples, nd_out=nd, control_bounds=bounds)
+assert nd["p4"] == dict(sent=1, received=5, dropped=1, sent_quiet_intervals=1, received_quiet_intervals=0)
+assert bounds["p4"] == dict(nd=((0, 0, 0), (1, 5, 1)), rio=((0, 1, 0, 0), (5, 1, 1, 1)))
+for replacement in ("", nd_line(3)*2, nd_line(1), nd_line(2**32), nd_line(3).replace("received=3", "received=?")):
+    reject(board_trace, with_nd.replace(nd_line(3), replacement).splitlines(), "p4", samples)
+print("PASS  ND counters include snapshot traffic and report quiet closing-poll intervals")
 reject(forwarding, dict(traces, s3=traces["waveshare"]), 30)
 reject(forwarding, traces, 300)
 for key in range(3):
@@ -413,6 +429,21 @@ with tempfile.TemporaryDirectory() as tmp:
     assert result["passed"] and result["unobserved_gap_s"] == 297
     assert result["mesh_sequences_continuous"] is True
     assert not result["diagnostic_only"]
+    # Counters and clocks remain continuous. A reset or panic between
+    # streams is still disqualifying before the first follow-up poll.
+    peer = follow / "mp10.log"
+    original = peer.read_text()
+    for marker in ("open-br> ESP-ROM:esp32s3-20210327", "Guru Meditation Error: Core 0 panic"):
+        peer.write_text("open-br>\n" + marker + "\n" + original)
+        for progress_only in (True, False):
+            try:
+                transition(soak, follow, soak, progress=progress_only)
+            except ValueError as exc:
+                assert "mp10: boot or panic at handoff" in str(exc), exc
+            else:
+                raise AssertionError("follow-up boot or panic before first poll accepted")
+    peer.write_text(original)
+    print("PASS  boot or panic before the first follow-up poll disqualifies paired replay")
     for stage in ("soak", "endurance"):
         assert result[stage]["utc_span_margin_s"] == 3
         for timing in result[stage]["clocks"].values():
@@ -504,10 +535,24 @@ with tempfile.TemporaryDirectory() as tmp:
         reject(check_handoff, first, invalid, before, after)
     reject(check_handoff, first, second, before, dict(after, first=end + timedelta(seconds=330)))
     for edge, start, sampled in ((before, 0, 172800), (after, 173100, 604800)):
+        edge["control"] = {board: {} for board in TASKS}
         edge["traces"] = {board: (123, [[0, 0, 0]]) for board in TASKS}
         edge["boards"] = {board: dict(expected_elf="a" * 64, segments=[dict(start_s=start, sampled_s=sampled)])
                           for board in TASKS}
     assert check_handoff(first, second, before, after) == 297
+    for name, width in (("nd", 3), ("rio", 4)):
+        before["control"]["p4"] = {name: ((1,) * width, (5,) * width)}
+        reject(check_handoff, first, second, before, after)
+        for i in range(width):
+            start = [6] * width
+            start[i] = 4
+            after["control"]["p4"] = {name: (tuple(start), (7,) * width)}
+            reject(check_handoff, first, second, before, after)
+        after["control"]["p4"] = {name: ((5,) * width, (8,) * width)}
+        assert check_handoff(first, second, before, after) == 297
+        before["control"]["p4"] = {}
+        reject(check_handoff, first, second, before, after)
+        after["control"]["p4"] = {}
     assert mesh_sequences_continuous(before, after)
     for change in (dict(host="fd11::2"), dict(peers=("fd22::2", "fd22::1")),
                    dict(peers=("fd22::1", "fd22::3")), dict(targets=("fd33::2", "fd33::1")),

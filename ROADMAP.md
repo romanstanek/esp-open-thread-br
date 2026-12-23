@@ -2220,6 +2220,24 @@ showed one gateway throughout. The passive event observer started later
 and its first 36 route lookups matched both adjacent samples. This
 does not exercise gateway takeover.
 
+Through two hours the December 23 attempt on `5c76c9d` returned
+960 of 960 wired and 480 of 480 mesh replies with no health flags.
+MP10 handled both directions of every wired probe. P4 handled none.
+[Neighbor Discovery](docs/health.md#neighbor-discovery-during-endurance)
+advanced in both directions on both gateways in all 24 five-minute
+intervals. MP10 sent 40 and received 160 messages. P4 sent and received
+40. Neither drop counter increased. Both gateways also showed activity
+in all 116 complete intervals of the interrupted attempt, where all
+4,640 wired pairs were split under the isolated workload assumption.
+These observations cannot establish the cause of the earlier failure
+or P4's ability to take over during the new attempt.
+
+The synthetic 48-hour and seven-day replay passed with checks for boot
+banners before follow-up polling, control counter resets across the gap
+and invalid mesh-local targets. Mesh targets must have nonzero interface
+identifiers and a shared /64 separate from Ethernet and OMR. Verify
+address ownership independently on the physical routers.
+
 [Per-interval replay](FAILOVER-PLAN.md#gateway-path-evidence) found the
 same split in every one of the earlier 116 complete five-minute intervals.
 Each contained 40 P4 requests and 40 MP10 replies. In the first eight

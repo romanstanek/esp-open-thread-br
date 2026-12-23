@@ -69,6 +69,13 @@ with tempfile.TemporaryDirectory() as tmp:
     reject(W.replace("fd22::1", "fd22::"))
     reject(W.replace("fd11::1", "fd11::"))
     reject(W.replace("fd11::1", "fd22::3"))
+    # Keep every command and reply consistent and all five endpoints distinct.
+    for prefix in ("fd11", "fd22"):
+        reject(m=M.replace("fd33::1", prefix + "::3").replace("fd33::2", prefix + "::4"))
+    for target in ("fd33::1", "fd33::2"):
+        reject(m=M.replace(target, "fd33::"))
+    (root / "mesh.txt").write_text(M)
+    print("PASS  mesh probes require nonzero identifiers on a separate mesh-local /64")
     (root / "wired.txt").write_text(W)
     try:
         verify_probes(root, 2, routes=routes[::-1])

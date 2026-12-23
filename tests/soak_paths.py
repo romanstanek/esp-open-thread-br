@@ -1,5 +1,6 @@
 """Exercise clean gateway changes and a complete synthetic smoke replay."""
 import hashlib
+from itertools import product
 import json
 from pathlib import Path
 import subprocess
@@ -38,8 +39,30 @@ class Paths(unittest.TestCase):
                          [[0, 2], [2, 3], [3, 4], [4, 5], [5, 6], [6, 8]])
         self.assertEqual(result["runs"][1]["requests"], dict(mp10=0, p4=40))
         self.assertEqual(result["runs"][-1]["requests"], dict(mp10=24, p4=16))
+        self.assertEqual(result["runs"][-2]["split_pairs_per_interval"], dict(min=15, max=15))
+        self.assertEqual(result["split_pairs_total"], dict(min=87, max=87))
         with self.assertRaises(ValueError):
             summarize(traces, 8)
+
+    def test_ambiguous_pairs(self):
+        traces = dict(mp10=[[20, 20, 0]] * 2 + [[4, 7, 0]],
+                      p4=[[20, 20, 0]] * 2 + [[36, 33, 0]])
+        result = summarize(traces, 4)
+        self.assertEqual(result["runs"][0]["split_pairs_per_interval"], dict(min=0, max=40))
+        self.assertEqual(result["runs"][1]["split_pairs_per_interval"], dict(min=3, max=11))
+        self.assertEqual(result["split_pairs_total"], dict(min=3, max=91))
+
+    def test_all_four_probe_paths(self):
+        # Enumerate every assignment to verify tight bounds independently.
+        possible = {}
+        for requests in product((0, 1), repeat=4):
+            for replies in product((0, 1), repeat=4):
+                key = sum(requests), sum(replies)
+                possible.setdefault(key, set()).add(sum(a != b for a, b in zip(requests, replies)))
+        for (r, s), splits in possible.items():
+            traces = dict(mp10=[[r, s, 0]], p4=[[4-r, 4-s, 0]])
+            bounds = summarize(traces, 2)["split_pairs_total"]
+            self.assertEqual(set(range(bounds["min"], bounds["max"] + 1, 2)), splits)
 
     def test_replay(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -81,6 +104,8 @@ class Paths(unittest.TestCase):
             self.assertTrue(result["diagnostic_only"])
             self.assertEqual(result["changes"], dict(requests=1, replies=0))
             self.assertEqual(result["split_intervals"], 1)
+            self.assertEqual(result["split_pairs_total"], dict(min=4, max=4))
+            self.assertIn("isolated", result["split_pairs_assumption"])
             log = root / "p4.log"
             good = log.read_text()
             log.write_text(good.replace("ip_tx_ok=2", "ip_tx_ok=1"))

@@ -212,6 +212,27 @@ Local output cannot prove reception. Compare the
 [sampled host table](../FAILOVER-PLAN.md) with the capture before
 attributing a gateway change to withdrawal or expiry.
 
+### Neighbor Discovery during endurance
+
+`soak_report.py` reports `neighbor_discovery` by board. The changes in
+`sent`, `received` and `dropped` span the first opening status poll to
+the last closing poll. The first two measure successful local output
+and messages passed to the routing manager. A drop can occur locally
+before transmission. Neither direction identifies a particular peer
+or message type. A null entry means the series was unavailable.
+
+`sent_quiet_intervals` and `received_quiet_intervals` count intervals
+between consecutive closing polls with no increase. The first opening
+poll is excluded from this comparison. Inactive routers can legitimately
+be quiet. Inspect the tap for advertisements and test the alternate
+gateway before concluding it can take over.
+
+Paired soak and endurance replay requires unchanged coverage of each
+ND and RIO counter series and rejects decreases across the gap. A boot
+or panic banner before the first follow-up status poll invalidates the
+pair even if clock and counter samples appear continuous. Standalone
+runs can still begin with a boot preamble.
+
 ### Local mesh echo observations
 
 `echo32_req` and `echo32_reply` count unicast ICMPv6 echo requests and
