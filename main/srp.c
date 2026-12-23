@@ -62,6 +62,11 @@ bool lab_srp_start(otInstance *ot)
 {
     if (!ot) return false;
     if (reconcile(ot)) return true;
+#ifdef LAB_SRP_MDNS
+    // An external disable can precede the worker's next ownership check.
+    // Close our orphaned publisher before a new server can mask the loss.
+    lab_srp_mdns_stop(ot);
+#endif
     if (!lab_mode(ot)) return false;
     otSrpServerState s = otSrpServerGetState(ot);
     if (s != OT_SRP_SERVER_STATE_DISABLED) {

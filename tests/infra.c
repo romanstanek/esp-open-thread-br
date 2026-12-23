@@ -869,6 +869,22 @@ static void follow_tests(otInstance *ot)
     step(7000);
     assert(mdns_active && lab_srp_owned(ot) && infra_mdns_required(ot) && follow.state == FOLLOW_ACTIVE);
     assert(lab_route(thread_prefix) == OTHER);
+    // The new server can still be waiting on Network Data. A second
+    // start while STOPPED must not tear down its publishing session.
+    esp_openthread_lock_acquire(portMAX_DELAY);
+    assert(otSrpServerGetState(ot) == OT_SRP_SERVER_STATE_STOPPED);
+    assert(lab_srp_start(ot) && mdns_active);
+    // External disable and immediate SRP-only retry before the worker
+    // observes the interruption must not carry the old publisher over.
+    otSrpServerSetEnabled(ot, false);
+    assert(infra_srp_on(ot) && lab_srp_owned(ot));
+    assert(!mdns_active && !infra_mdns_required(ot) && follow.state == FOLLOW_OFF);
+    esp_openthread_lock_release();
+    step(7050);
+    assert(!mdns_active && lab_srp_owned(ot));
+    esp_openthread_lock_acquire(portMAX_DELAY);
+    assert(infra_mdns_follow(ot));
+    esp_openthread_lock_release();
     // An armed follow can cover a later independent change, but a second
     // switch while pending must not restart the old service.
     replace_omr = false;
