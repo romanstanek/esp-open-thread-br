@@ -86,10 +86,29 @@ class Placement(unittest.TestCase):
                 patch.object(trial, "read_flags", side_effect=flags):
             for board in DIGESTS:
                 (Path(tmp) / f"{board}.log").write_text(overrides.get(board, sample(board)))
-            trial.verify(Path(tmp), SERVERS, PEERS, Path(tmp))
+            return trial.verify(Path(tmp), SERVERS, PEERS, Path(tmp))
 
     def test_split(self):
-        self.check()
+        self.assertEqual(self.check(), {"mp10": 53531, "p4": 53532})
+
+    def test_retained_names(self):
+        deleted = """old._demo._udp.default.service.arpa.
+    deleted: true
+    key-lease: 900
+    remaining key-lease: 0.001
+"""
+        start = "ot srp server service\n"
+        before = sample("mp10").replace(start, start + deleted)
+        end = "    addresses: [fd10::1]\n"
+        former = deleted.replace("old.", "former.")
+        both = before.replace(end, end + former)
+        self.assertEqual(self.check(mp10=both), {"mp10": 53531, "p4": 53532})
+        for bad in (deleted, deleted.replace("old.", "OLD."), deleted.replace("old.", "desk."),
+                    deleted.replace("old.", "lamp."), former.replace("true", "false"),
+                    former.replace("0.001", "0.000"), former.replace("0.001", "900.001"),
+                    former.replace("    key-lease: 900\n", "")):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                self.check(mp10=before.replace(end, end + bad))
 
     def test_swapped_publishers(self):
         with self.assertRaises(ValueError):
@@ -101,6 +120,8 @@ class Placement(unittest.TestCase):
             ("waveshare", "0:2]:53532", "0:1]:53532"), ("s3", "preferred:1", "preferred:0"),
             ("s3", "03763d31", "03763d32"), ("mp10", "TXT: [v=31]", "TXT: [v=32]"),
             ("p4", "171.567", "0.000"), ("mp10", "addresses: [fd10::1]", "addresses: [fd10::2]"),
+            ("p4", "171.567", "180.001"), ("mp10", "891.567", "891.566"),
+            ("mp10", "key-lease: 900", "key-lease: 2147484"),
             ("waveshare", "Registered", "Registering"), ("p4", "partition=42", "partition=43"),
             ("s3", "rloc16=0800", "rloc16=0400"), ("p4", "fd11:", "fd12:"),
             ("s3", "lab enabled=0", "lab enabled=1"), ("s3", DIGESTS["s3"], DIGESTS["waveshare"]),

@@ -41,11 +41,38 @@ class Transcript(unittest.TestCase):
             for bad in (wrong, data.replace("TTL:8", "TTL:0", 1), data[:-5]):
                 with self.assertRaises(ValueError):
                     verify(bad, SERVERS, PEERS, phase)
+            missing = data.replace(first, singleton(SERVERS[0], "desk", False))
+            with self.assertRaises(ValueError):
+                verify(missing, SERVERS, PEERS, phase)
+        # P4 must use the LAN proxy to resolve MP10's remaining service.
+        remote = singleton(SERVERS[1], "desk", True)
+        local_long = first.replace("TTL:10", "TTL:180")
+        self.assertEqual(len(verify(local_long + remote, SERVERS, PEERS, "withdrawn")), 2)
+        for field in ("TTL:10", "TTL:8", "TTL:9"):
+            for part in (0, 1):  # browse additions, explicit servicehost
+                parts = remote.split("Done")
+                parts[part] = parts[part].replace(field, "TTL:11")
+                with self.subTest(field=field, part=part), self.assertRaises(ValueError):
+                    verify(first + "Done".join(parts), SERVERS, PEERS, "withdrawn")
 
     def test_complete(self):
         report = verify("".join(map(transcript, SERVERS)), SERVERS, PEERS)
         self.assertEqual(len(report), 4)
         self.assertIn("fd00::2 lamp TTLs SRV=10 TXT=9 AAAA=8", report)
+
+    def test_split_ttl_by_owner(self):
+        for index in range(2):
+            for label, owner in (("desk", 0), ("lamp", 1)):
+                for ttl in (11, 4294967296):
+                    pair = list(map(transcript, SERVERS))
+                    prefix, records = pair[index].split(f"servicehost {label} ")
+                    pair[index] = prefix + f"servicehost {label} " + records.replace("TTL:8", f"TTL:{ttl}", 1)
+                    with self.subTest(index=index, label=label, ttl=ttl):
+                        if index == owner and ttl == 11:
+                            self.assertEqual(len(verify("".join(pair), SERVERS, PEERS)), 4)
+                        else:
+                            with self.assertRaises(ValueError):
+                                verify("".join(pair), SERVERS, PEERS)
 
     def test_reject_mismatches(self):
         example = "".join(map(transcript, SERVERS))

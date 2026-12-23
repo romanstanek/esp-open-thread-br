@@ -1,0 +1,202 @@
+"""Record and replay the four-board split discovery trial on an isolated link.
+
+The existing console owner calls collect() once per phase. No port is
+opened here. The CLI only replays saved records and two Ethernet captures.
+"""
+import argparse
+from contextlib import redirect_stdout
+from io import StringIO
+from ipaddress import IPv6Address
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import time
+from typing import NamedTuple
+
+from mdns_pcap import _frames, ipv6_vlan
+from mdns_wire import require
+import split_publishers
+import split_thread
+import split_wire
+
+GATEWAYS = ("mp10", "p4")
+OBSERVERS = ("s3", "waveshare")
+PHASES = {"local": "local", "both": "both", "disabled": "local",
+          "restored": "both", "withdrawn": "withdrawn"}
+
+
+class Snapshot(NamedTuple):
+    dns: tuple
+    opened: int
+    open_failures: tuple
+    forced_stops: int
+
+
+def status(reply, port, enabled, live):
+    """Read the five lines produced by lab srp status in the BTMF profile."""
+    rows = [line.strip() for line in reply.splitlines() if line.strip()]
+    require(len(rows) == 5)
+    count = int(live)
+    require(rows[0] == f"srp state=running owned=1 port={port} mode=unicast hosts={count} services={count}")
+    require(rows[4] == "mdns_required=0")
+
+    def values(line, keys):
+        match = re.fullmatch(" ".join(key + r"=([0-9]{1,10})" for key in keys.split()), line)
+        require(match)
+        result = tuple(map(int, match.groups()))
+        require(max(result) <= 0xffffffff)
+        return result
+
+    counters = values(rows[1], "dnssd_success dnssd_srp dnssd_name_error dnssd_failure")
+    mdns = values(rows[2].removeprefix("mdns "), "enabled owned bound listening tx_multicast "
+                  "tx_unicast tx_dropped rx rx_dropped open_failed")
+    backend = values(rows[3].removeprefix("mdns_lwip "), "bound open socket opened open_failed "
+                     "tx tx_dropped rx rx_dropped stale stops")
+    require(rows[2].startswith("mdns ") and rows[3].startswith("mdns_lwip "))
+    require(mdns[:4] == (enabled, enabled, backend[0], enabled))
+    require(backend[0] in (0, 1) and (not enabled or backend[0]) and backend[1:3] == (enabled, enabled))
+    require(not enabled or backend[3] > 0, "missing socket open")
+    return Snapshot(counters, backend[3], (mdns[-1], backend[4]), backend[-1])
+
+
+def phase(name, servers, peers, ports, exchange, previous=None):
+    """Run the identical sequence against live console adapters or saved responses."""
+    mode = PHASES[name]
+    labels = tuple(split_thread.PUBLISHERS)
+    for board, server in zip(GATEWAYS, servers):
+        lines = exchange(board, "ot ipaddr mleid").split()
+        require(len(lines) == 2 and lines[1] == "Done" and split_thread.address(lines[0]) == server)
+    for board, peer in zip(OBSERVERS, peers):
+        lines = exchange(board, "ot ipaddr -v").strip().splitlines()
+        require(lines and lines[-1].strip() == "Done")
+        rows = [line.split() for line in lines[:-1] if line.strip()]
+        require([r[1:] for r in rows if IPv6Address(r[0]) == peer] ==
+                [["origin:slaac", "plen:64", "preferred:1", "valid:1"]])
+
+    def snapshot():
+        return [status(exchange(board, "lab srp status"), ports[board], mode != "local",
+                       mode != "withdrawn" or board != "p4") for board in GATEWAYS]
+
+    baseline = snapshot()
+    if previous is not None:
+        opens = int(name in ("both", "restored"))
+        for old, new in zip(previous, baseline):
+            require(new == old._replace(opened=old.opened + opens),
+                    "unexpected mDNS session or DNS counters between phases")
+    count = 0
+    for observer in OBSERVERS:
+        transcript = []
+        for i, server in enumerate(servers):
+            wanted = {"local": (labels[i],), "both": labels, "withdrawn": ("desk",)}[mode]
+            for label in (None, *wanted):
+                op = "browse" if label is None else "servicehost " + label
+                command = f"ot dns {op} {split_thread.SERVICE} {server} 53"
+                transcript.extend([command, exchange(observer, command)])
+                current = snapshot()
+                require(current[1-i] == baseline[1-i], "unexpected response on other gateway")
+                require(current[i][1:] == baseline[i][1:], "mDNS session changed during query")
+                successes, srp, errors, failures = (new - old for new, old in zip(current[i].dns, baseline[i].dns))
+                local = (label or labels[i]) == labels[i] and not (mode == "withdrawn" and i == 1)
+                require(successes > 0 and errors == failures == 0 and
+                        (srp == successes if local else srp == 0), "inconsistent DNS response counters")
+                baseline = current
+                count += 1
+        split_thread.verify("\n".join(transcript), servers, peers, mode)
+    return count, baseline
+
+
+def registration(directory, servers, peers, root):
+    try:
+        with redirect_stdout(StringIO()):
+            return split_publishers.verify(directory / "registration", servers, peers, root)
+    except SystemExit as error:
+        raise ValueError("fleet verification failed") from error
+
+
+def collect(directory, name, servers, peers, root, exchange):
+    """exchange(board, command) returns one complete reply without echo or prompt."""
+    require(name in PHASES and all(isinstance(a, IPv6Address) and not a.scope_id for a in servers + peers))
+    ports = registration(directory, servers, peers, root)
+    path = directory / (name + ".jsonl")
+    with os.fdopen(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w") as log:
+        def ask(board, command):
+            start = time.time_ns()
+            reply = exchange(board, command)
+            end = time.time_ns()
+            require(isinstance(reply, str))
+            log.write(json.dumps([start, end, board, command, reply]) + "\n")
+            log.flush()
+            return reply
+        return phase(name, servers, peers, ports, ask)[0]
+
+
+def lan(path, routers, lower, upper, browser=None):
+    with path.open("rb") as stream:
+        split_wire.verify(stream, "_demo._udp", routers, withdrawn=browser)
+        stream.seek(0)
+        sources = {IPv6Address(row[0]).packed for row in routers}
+        links = {}
+        for stamp, frame in _frames(stream):
+            tags = ipv6_vlan(frame)
+            if tags is None:
+                continue
+            pos = 14 + len(tags) * 4
+            src = frame[pos+8:pos+24]
+            require(lower < stamp < upper, "LAN capture outside phase")
+            if src in sources:
+                link = (tuple(tags), frame[6:12])
+                require(links.setdefault(src, link) == link, "changed gateway link")
+        require(links.keys() == sources)
+        return links
+
+
+def verify(directory, servers, peers, root, links, browser):
+    ports = registration(directory, servers, peers, root)
+    last, previous = 0, None
+    windows, counts = {}, {}
+    for name in PHASES:
+        with (directory / (name + ".jsonl")).open() as log:
+            first = None
+
+            def read(board, command):
+                nonlocal first, last
+                row = json.loads(log.readline())
+                require(isinstance(row, list) and len(row) == 5)
+                start, end, source, request, reply = row
+                require(type(start) is type(end) is int and last < start <= end)
+                require(source == board and request == command and isinstance(reply, str))
+                if first is None:
+                    first = start
+                last = end
+                return reply
+
+            counts[name], previous = phase(name, servers, peers, ports, read, previous)
+            require(not log.readline(), "unexpected command")
+            windows[name] = first, last
+
+    routers = [(source, label, host, str(port), "v=" + bytes.fromhex(txt).decode(), str(peer))
+               for source, peer, (label, (host, port, txt)) in zip(links, peers, split_thread.PUBLISHERS.items())]
+    steady = lan(directory / "both.pcap", routers, windows["local"][1], windows["disabled"][0])
+    departure = lan(directory / "withdrawal.pcap", routers, windows["restored"][1],
+                    windows["withdrawn"][0], browser)
+    require(steady == departure, "different gateway MAC or VLAN across captures")
+    return dict(queries=counts, observers=len(OBSERVERS), gateways=len(GATEWAYS))
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("directory", type=Path)
+    parser.add_argument("servers", nargs=2)
+    parser.add_argument("peers", nargs=2)
+    parser.add_argument("links", nargs=2)
+    parser.add_argument("browser")
+    parser.add_argument("--build-root", type=Path, default=Path(__file__).resolve().parents[1])
+    args = parser.parse_args()
+    try:
+        result = verify(args.directory, list(map(split_thread.address, args.servers)),
+                        list(map(split_thread.address, args.peers)), args.build_root, args.links, args.browser)
+    except (OSError, ValueError, KeyError, RecursionError, subprocess.CalledProcessError):
+        parser.exit(2, "Cannot verify split discovery evidence\n")
+    print(json.dumps(result, sort_keys=True))

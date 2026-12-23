@@ -8,8 +8,8 @@ Each router supplies its link-local source, instance label, host label (omit
 .local), port, one literal TXT string and IPv6 address. Use a steady capture
 with distinct instances and hosts. Only multicast responses count. Both sets
 of records must still be live at the last mDNS packet. With --withdrawn
-instead check a goodbye from router two and a fresh post-TTL browse
-answered by router one in the same continuous capture. This checks LAN
+instead check a goodbye from router two, a fresh post-TTL browse answered
+by router one and a repeat probe at least two seconds later. This checks LAN
 evidence only and cannot establish Thread browse results or SRP ownership.
 """
 import argparse
@@ -58,11 +58,11 @@ def verify(stream, service, routers, *, withdrawn=None):
         sources.append(browser)
         query = (bytes.fromhex("000000000001000000000000") +
                  b"".join(bytes([len(part)]) + part for part in shared) + b"\0\0\x0c\0\x01")
-    end = check_link(stream, sources)
+    check_link(stream, sources)
     fields = {(key, kind) for key, (_, wanted) in expected.items() for kind in wanted}
     expires = {}
-    both = complete = False
-    goodbye = probe = None
+    complete = False
+    goodbye = probe = answered_probe = None
     last_expiry = 0
     fresh = {}
     now = 0
@@ -70,16 +70,23 @@ def verify(stream, service, routers, *, withdrawn=None):
         if dst != GROUP and withdrawn is None:
             continue
         if (withdrawn is not None and dst == GROUP and src == browser and packet.lower() == query and
-                goodbye is not None and now > max(goodbye, last_expiry) and now + 2 * SECOND <= end):
+                goodbye is not None and now > max(goodbye, last_expiry)):
+            # Only the same browser on this VLAN can close the observation.
+            if answered_probe is not None and now - answered_probe >= 2 * SECOND:
+                complete = True
             probe = now
             fresh.clear()
             continue
+        # The native responder can append the host AAAA goodbye before
+        # the service PTR, including in a separate packet. Compare against
+        # the last positive lifetimes, before processing this response.
+        both = expires.keys() == fields and min(expires.values()) > now
         for owner, kind, ttl, value in records(packet):
             if kind == PTR and owner != shared:
                 continue
             key = value if kind == PTR else owner
             if withdrawn is not None and kind == PTR:
-                require(key in expected, "unexpected instance in isolated browse")
+                require((key, PTR) in fields, "unexpected instance in isolated browse")
             if key not in expected:
                 continue
             router, wanted = expected[key]
@@ -93,25 +100,24 @@ def verify(stream, service, routers, *, withdrawn=None):
                     require(goodbye is None, "withdrawn registration reappeared")
                     last_expiry = max(last_expiry, now + ttl * SECOND)
                 continue
-            expires[key, kind] = now + ttl * SECOND
+            if ttl or withdrawn is None:
+                expires[key, kind] = now + ttl * SECOND
             if withdrawn is None:
                 continue
             if src == departing:
                 if ttl:
                     require(goodbye is None, "withdrawn registration reappeared")
                     last_expiry = max(last_expiry, expires[key, kind])
-                elif kind == PTR:
+                elif goodbye is None:
                     require(both, "missing simultaneous publications before withdrawal")
-                    if goodbye is None:
+                    if kind == PTR:
                         goodbye = now
             else:
                 require(ttl, "surviving registration withdrawn")
                 if probe is not None and 0 < now - probe <= 2 * SECOND:
                     fresh[key, kind] = expires[key, kind]
-                    if len(fresh) == 4 and min(fresh.values()) > now:
-                        complete = True
-        if expires.keys() == fields and min(expires.values()) > now:
-            both = True
+                    if len(fresh) == 4 and min(fresh.values()) > now and answered_probe is None:
+                        answered_probe = probe
     if withdrawn is not None:
         require(complete, "missing complete post-expiry browse with two seconds of observation")
         return 1

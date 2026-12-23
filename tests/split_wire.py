@@ -27,12 +27,13 @@ def label(text):
     return bytes([len(data)]) + data
 
 
-def publication(router, indices=(0, 1, 2, 3), ttl=60, flags=0x8400, src=None, dst="ff02::fb", second=100):
+def publication(router, indices=(0, 1, 2, 3), ttl=60, flags=0x8400, src=None, dst="ff02::fb", second=100,
+                ptr_host=False):
     source, instance, host, port, txt, address = router
     service = b"\x05_DEMO\x04_udp\x05local\0"
     name = label(instance) + service
     target = label(host) + b"\x05local\0"
-    answers = [(service, PTR, name), (name, SRV, pack("!3H", 0, 0, int(port)) + target),
+    answers = [(service, PTR, target if ptr_host else name), (name, SRV, pack("!3H", 0, 0, int(port)) + target),
                (name, TXT, label(txt)), (target, AAAA, IPv6Address(address).packed)]
     dns = pack("!6H", 0, flags, 0, 1, 0, len(indices) - 1)
     for i in indices:
@@ -65,9 +66,11 @@ class Split(unittest.TestCase):
     def test_withdrawn(self):
         browser = "fe80::3"
 
-        def query(second):
+        def query(second, *, mac=3, vlan=None):
             raw = bytearray(frame(QUERY, IPv6Address(browser)))
-            raw[11] = 3
+            raw[11] = mac
+            if vlan is not None:
+                raw[12:12] = pack("!HH", 0x8100, vlan)
             return record(raw, sec=second)
 
         left, right = publication(LEFT), publication(RIGHT)
@@ -75,7 +78,34 @@ class Split(unittest.TestCase):
         fresh, answer, end = query(161), publication(LEFT, second=162), query(163)
         good = (left, right, goodbye, fresh, answer, end)
         self.assertEqual(verify(capture(*good), TYPE, ROUTERS, withdrawn=browser), 1)
+        # Native OT prepares host entries before service entries. The AAAA
+        # goodbye can precede the PTR/SRV/TXT in the same multicast response.
+        native = publication(RIGHT, (3, 0, 1, 2), ttl=0, second=102)
+        self.assertEqual(verify(capture(left, right, native, goodbye, fresh, answer, end),
+                                TYPE, ROUTERS, withdrawn=browser), 1)
+        split = (publication(RIGHT, (3,), ttl=0, second=101), goodbye)
+        self.assertEqual(verify(capture(left, right, *split, fresh, answer, query(164)),
+                                TYPE, ROUTERS, withdrawn=browser), 1)
+        # Neither traffic on another VLAN nor an unrelated mDNS frame
+        # establishes the end of this browser's observation interval.
+        other_link = record(bytes.fromhex("ffffffffffff020000000003810000080806") + bytes(46), sec=164)
         for bad in (good[1:], good[:-1], (left, right, fresh, answer, end),
+                    (*good[:-1], other_link), (*good[:-1], publication(LEFT, second=164)),
+                    (*good[:-1], query(162), other_link), (*good[:-1], query(164, vlan=8)),
+                    (*good[:-1], query(164, mac=4)), (*good[:-1], query(164, mac=1)),
+                    (publication(LEFT, ttl=2), right, goodbye, fresh, answer, end),
+                    (left, publication(RIGHT, ttl=1), goodbye, fresh, answer, end),
+                    (right, split[0], publication(LEFT, second=101), goodbye, fresh, answer, end),
+                    (left, right, publication(RIGHT, (1,), ttl=1, second=101), goodbye, fresh, answer, end),
+                    (left, right, goodbye, fresh, publication(LEFT, (0,), ttl=1, second=162),
+                     publication(LEFT, (1, 2, 3), second=163), query(164)),
+                    (left, right, goodbye, fresh, publication(LEFT, (0, 1), second=162),
+                     query(162), publication(LEFT, (2, 3), second=163), query(164)),
+                    (left, right, goodbye, fresh, publication(LEFT, second=162, dst=browser), end),
+                    (left, right, goodbye, fresh, publication(LEFT, second=164), query(165)),
+                    (left, right, publication(RIGHT, (2,), ttl=80, second=101, dst=browser),
+                     goodbye, fresh, answer, end),
+                    (*good, publication(LEFT, (0,), ptr_host=True, second=165)),
                     (left, right, goodbye, query(160), answer, end),
                     (left, right, goodbye, fresh, publication(LEFT, (0, 1, 2), second=162), end),
                     (left, right, goodbye, fresh, publication(LEFT, second=161), end),

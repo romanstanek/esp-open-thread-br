@@ -705,8 +705,10 @@ assigned link-local sources. Capture a single IPv6 VLAN stack or untagged
 Ethernet throughout. Each gateway and the separate probe host must have
 a distinct, stable Ethernet source address. The Thread check requires exactly two labels
 in each browse, the expected SRV, TXT and AAAA values and positive TTLs.
-It assumes a PTR-only browse response. Verify server counter changes
-separately because the command alone cannot prove the reply source.
+Keep the additional SRV, TXT and AAAA lines on a single local browse
+result. A two-name browse returns the names alone. The pinned discovery
+proxy caps remote record TTLs at ten seconds. For counter checks across
+the whole trial, use the [combined replay](#replay-all-five-discovery-phases).
 For separate control transcripts, use the same Thread command with
 `--phase local` while mDNS is off or `--phase withdrawn` after removing
 `lamp` and waiting for expiry. Include one browse and one explicit
@@ -759,6 +761,66 @@ sockets close and both SRP entries disappear from Network Data. Restore
 the saved client autostart settings, stop the Mac tools and run
 `lab stop` on the two gateways if they began idle. Use a separate
 autostart-enabled client trial for automatic server selection after loss.
+
+### Replay all five discovery phases
+
+Use [split_trial.py](../tools/split_trial.py) from the process that
+already owns all four isolated consoles. It issues address checks,
+`lab srp status` and DNS queries through that process. It never opens
+a port, changes the configuration or removes a service. Keep one private
+trial directory with the four initial registration excerpts in
+`registration/`. Use the same synchronized clock for the recorder and
+Ethernet tap. Keep other DNS clients off the two Thread servers.
+
+With `tools` on the Python module path, call the recorder once at each
+checkpoint. Supply an `exchange(board, command)` callback that waits for
+a complete response or raises on timeout. Return the decoded response
+without prompt or command echo. Preserve `Done` on OT commands and all
+five lines from `lab srp status`. Use board names `mp10`, `p4`, `s3` and
+`waveshare`. Retain the raw console logs separately.
+
+```python
+from pathlib import Path
+from split_thread import address
+from split_trial import collect
+
+servers = [address(mp10_mleid), address(p4_mleid)]
+peers = [address(s3_omr), address(waveshare_omr)]
+queries = collect(Path(trial_dir), phase, servers, peers, Path(build_root), exchange)
+```
+
+| Phase | State and capture order | Queries |
+| --- | --- | ---: |
+| `local` | Both registrations live, mDNS off | 8 |
+| `both` | Enable mDNS on both. Capture `both.pcap` with both complete publications. Stop capture before disabling mDNS. | 12 |
+| `disabled` | Turn mDNS off, retain both registrations and wait for both sockets to close | 8 |
+| `restored` | Re-enable both, wait for both sockets and verify both names again | 12 |
+| `withdrawn` | After `restored` finishes, start `withdrawal.pcap`, refresh both publications, remove `lamp`, wait past expiry and run the two LAN probes above. Stop capture before calling `collect`. | 8 |
+
+The recorder creates one private `PHASE.jsonl` per call and refuses
+overwrites. Keep failed runs intact. For a fresh trial use a new directory.
+Use the checkout containing the four matching Backbone TMF build trees
+as `BUILD_ROOT`. Run the combined check before teardown.
+
+```sh
+python3 tools/split_trial.py "$TRIAL_DIR" "$MP10_MLEID" "$P4_MLEID" \
+  "$S3_OMR" "$WAVESHARE_OMR" "$MP10_LINK_LOCAL" "$P4_LINK_LOCAL" \
+  "$BROWSER_LINK_LOCAL" --build-root "$BUILD_ROOT"
+```
+
+The checker matches every response to the requested server and observer.
+The selected gateway must record DNS successes, with SRP answers for
+local data and none for remote-only lookups. The other gateway's DNS
+counters must stay fixed. The checker requires a new socket opening
+on each enable, stable gateway MACs and VLAN across captures, and a
+second matching LAN probe at least two seconds after the answered probe.
+These checks rely on the console mapping and clock synchronization.
+They cannot establish which packets an independent browser used or
+replace the rename, natural lease expiry and power-loss trials.
+
+For a software-only rehearsal, `python3 tests/split_trial.py --fleet
+"$BUILD_ROOT"` uses actual build artifacts and synthetic replies and
+captures in a temporary directory. It never accesses a console.
 
 ## Service discovery across a router outage
 

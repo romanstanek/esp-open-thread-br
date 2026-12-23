@@ -1,0 +1,180 @@
+"""End-to-end discovery replay with synthetic command replies, counters and Ethernet frames."""
+from hashlib import sha256
+import importlib.util
+from ipaddress import IPv6Address
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from test_mdns_pcap import frame, header, record
+# Test modules share basenames with the tools on sys.path.
+
+
+def fixture(name):
+    spec = importlib.util.spec_from_file_location("fixture_" + name, Path(__file__).with_name(name + ".py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+import split_trial as trial
+from discovery_trial import QUERY
+from split_thread import SERVICE
+pub = fixture("split_publishers")
+wire = fixture("split_wire")
+links = ["fe80::1", "fe80::2"]
+browser = "fe80::3"
+routers = [(*row[:-1], str(peer)) for row, peer in zip(wire.ROUTERS, pub.PEERS)]
+
+
+def probe(sec):
+    data = bytearray(frame(QUERY, IPv6Address(browser)))
+    data[11] = 3
+    return record(data, sec=sec)
+
+
+class Console:
+    def __init__(self):
+        self.ok = [8, 11]
+        self.local = [3, 4]
+
+    def exchange(self, board, command):
+        if board in trial.GATEWAYS:
+            i = trial.GATEWAYS.index(board)
+            if command == "ot ipaddr mleid":
+                return f"{pub.SERVERS[i]}\nDone"
+            assert command == "lab srp status"
+            on = int(self.phase in ("both", "restored", "withdrawn"))
+            bound = int(self.phase != "local")
+            opened = int(self.phase != "local") + int(self.phase in ("restored", "withdrawn"))
+            live = int(i == 0 or self.phase != "withdrawn")
+            return f"""srp state=running owned=1 port={53531+i} mode=unicast hosts={live} services={live}
+dnssd_success={self.ok[i]} dnssd_srp={self.local[i]} dnssd_name_error=0 dnssd_failure=0
+mdns enabled={on} owned={on} bound={bound} listening={on} tx_multicast=0 tx_unicast=0 tx_dropped=0 rx=0 rx_dropped=0 open_failed=0
+mdns_lwip bound={bound} open={on} socket={on} opened={opened} open_failed=0 tx=0 tx_dropped=0 rx=0 rx_dropped=0 stale=0 stops=0
+mdns_required=0"""
+        if command == "ot ipaddr -v":
+            return f"{pub.PEERS[trial.OBSERVERS.index(board)]} origin:slaac plen:64 preferred:1 valid:1\nDone"
+        words = command.split()
+        assert words[:2] == ["ot", "dns"] and words[-3] == SERVICE and words[-1] == "53"
+        i = pub.SERVERS.index(IPv6Address(words[-2]))
+        self.ok[i] += 1
+        own = ("desk", "lamp")[i] if self.phase != "withdrawn" or not i else None
+        if words[2] == "browse":
+            response = f"DNS browse response for {SERVICE}\n"
+            if self.phase in ("both", "restored"):
+                self.local[i] += 1
+                return response + "desk\nlamp\nDone"
+            label = own or "desk"
+            response += label + "\n"
+        else:
+            assert words[2] == "servicehost"
+            label = words[3]
+            response = f"DNS service resolution response for {label} for service {SERVICE}\n"
+        self.local[i] += int(label == own)
+        j = ("desk", "lamp").index(label)
+        host = ("left", "right")[j]
+        return response + f"""Port:{12345+j}, Priority:0, Weight:0, TTL:8
+Host:{host}.default.service.arpa.
+HostAddress:{pub.PEERS[j]} TTL:8
+TXT:[v=3{j+1}] TTL:8
+Done"""
+
+
+def generate(root, console, build=None):
+    for phase, sec in zip(trial.PHASES, (10, 20, 30, 40, 150)):
+        console.phase = phase
+        with patch.object(trial.time, "time_ns", side_effect=iter(range(sec*10**9, sec*10**9+500))):
+            trial.collect(root, phase, pub.SERVERS, pub.PEERS, build or root, console.exchange)
+    left, right = routers
+    packet = wire.publication
+    (root / "both.pcap").write_bytes(header() + packet(left, second=19) + packet(right, second=21))
+    (root / "withdrawal.pcap").write_bytes(header() + packet(left, second=50) + packet(right, second=50)
+        + packet(right, (0,), ttl=0, second=52) + probe(111) + packet(left, second=112) + probe(114))
+
+
+class Replay(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.ports = patch.object(trial, "registration", return_value={"mp10": 53531, "p4": 53532})
+        self.ports.start()
+        self.addCleanup(self.ports.stop)
+        generate(self.root, Console())
+
+    def verify(self):
+        return trial.verify(self.root, pub.SERVERS, pub.PEERS, self.root, links, browser)
+
+    def test_all_phases(self):
+        self.assertEqual(self.verify()["queries"], dict(local=8, both=12, disabled=8, restored=12, withdrawn=8))
+        with self.assertRaises(FileExistsError):
+            trial.collect(self.root, "local", pub.SERVERS, pub.PEERS, self.root, self.fail)
+
+    def test_counter_and_identity_failures(self):
+        path = self.root / "both.jsonl"
+        original = path.read_text()
+        rows = [json.loads(line) for line in original.splitlines()]
+        for index, old, new in ((0, "fd00::1", "fd00::2"), (2, "fd10::1", "fd10::2"),
+                                (4, "port=53531", "port=53532"), (4, "socket=1", "socket=0"),
+                                (5, "services=1", "services=0"), (7, "success=13", "success=12"),
+                                (7, "dnssd_srp=8", "dnssd_srp=7"), (8, "success=15", "success=16"),
+                                (8, "failure=0", "failure=1"), (6, "lamp", "desk")):
+            with self.subTest(index=index, old=old):
+                item = rows[index]
+                self.assertIn(old, item[-1])
+                changed = [*item[:-1], item[-1].replace(old, new)]
+                path.write_text("".join(json.dumps(r)+"\n" for r in rows[:index]+[changed]+rows[index+1:]))
+                with self.assertRaises(ValueError):
+                    self.verify()
+        path.write_text(original + original)
+        with self.assertRaises(ValueError):
+            self.verify()
+
+    def test_restart_and_clock(self):
+        path = self.root / "restored.jsonl"
+        original = path.read_text()
+        for change in ("opened=1", "opened=3"):
+            path.write_text(original.replace("opened=2", change))
+            with self.assertRaisesRegex(ValueError, "between phases"):
+                self.verify()
+        path.write_text(original.replace("40000000", "30000000"))
+        with self.assertRaises(ValueError):
+            self.verify()
+
+    def test_capture_continuity(self):
+        for second, mac in ((31, 1), (20, 9)):
+            first = bytearray(wire.publication(routers[0], second=second))
+            first[16+11] = mac
+            (self.root / "both.pcap").write_bytes(header() + first + wire.publication(routers[1], second=second))
+            with self.assertRaises(ValueError):
+                self.verify()
+
+
+def fleet(build):
+    # Use the real build verifier, but never read private console captures.
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        registration = root / "registration"
+        registration.mkdir()
+        for board, old in pub.DIGESTS.items():
+            folder = trial.split_publishers.build_directory(board, btmf=True)
+            digest = sha256((build / folder / "open_br_ping.elf").read_bytes()).hexdigest()
+            (registration / (board + ".log")).write_text(pub.sample(board).replace(old, digest))
+        generate(root, Console(), build)
+        cmd = [sys.executable, trial.__file__, root, *map(str, pub.SERVERS + pub.PEERS),
+               *links, browser, "--build-root", build]
+        output = subprocess.run(cmd, stdout=subprocess.PIPE, text=True, check=True)
+        assert sum(json.loads(output.stdout)["queries"].values()) == 48
+        print("PASS  retained fleet with synthetic registration, 48 DNS queries and two LAN captures")
+
+
+if __name__ == "__main__":
+    if len(sys.argv) == 3 and sys.argv[1] == "--fleet":
+        fleet(Path(sys.argv[2]))
+    else:
+        unittest.main()

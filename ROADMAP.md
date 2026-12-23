@@ -641,6 +641,18 @@ either router. Tests also covered concurrent requests, capacity limits,
 withdrawal and interface or mDNS shutdown. The merge adds 500 ms and
 accepts up to eight remote names per query. Hardware validation is open.
 
+On December 23, 400 Nexus runs across stock and experimental responders
+with TREL enabled and disabled checked both gateways' counters. Each
+of 1,600 explicit service resolutions increased the selected server's
+success count by one. Only local resolutions increased its SRP count.
+The other gateway's counters stayed unchanged.
+
+The [five-phase replay](docs/srp.md#replay-all-five-discovery-phases)
+checked synthetic registration, 48 queries and two synthetic Ethernet
+captures against the retained `75ac890` fleet. It checks socket reopening,
+the responding gateway, lease metadata and a fresh post-expiry answer.
+Physical registration, browser behavior and withdrawal remain open.
+
 Ten consecutive [macOS local-only trials](docs/discovery-trial.md#macos-local-only-check)
 on December 22 passed registration, conflict detection, rename and
 withdrawal. A simulated OpenThread client browsed and explicitly

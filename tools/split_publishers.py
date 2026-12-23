@@ -46,6 +46,27 @@ class Excerpt:
         self.match(rf"lab enabled={int(gateway)} requests=\d+ replies=\d+ denied=\d+")
         return (role, channel, rloc, partition), routes
 
+    def lease_ms(self, field):
+        seconds = int(self.match(rf"{field}: ([1-9][0-9]{{0,6}})")[1])
+        require(seconds <= 0x7fffffff // 1000, "invalid registration duration")
+        return seconds * 1000
+
+    def age_ms(self, field, duration):
+        remaining = self.match(rf"remaining {field}: (0|[1-9][0-9]{{0,6}})\.([0-9]{{3}})")
+        ms = int(remaining[1]) * 1000 + int(remaining[2])
+        require(0 < ms <= duration, "expired or inconsistent registration")
+        return duration - ms
+
+    def deleted_services(self, seen):
+        # lab srp status excludes deleted services. The pinned OT CLI still
+        # lists their names and key leases until the reserved names expire.
+        while self.lines and self.lines[0] != "Done" and self.lines[0].casefold() not in seen:
+            name = self.match(r"[^.\x00-\x1f]{1,63}\._[a-zA-Z0-9-]{1,15}\._(?:udp|tcp)\."
+                              + re.escape(DOMAIN))[0]
+            seen.add(name.casefold())
+            self.expect("deleted: true")
+            self.age_ms("key-lease", self.lease_ms("key-lease"))
+
     def server(self, server, peer, label):
         host, port, txt = PUBLISHERS[label]
         self.expect("ot ipaddr mleid")
@@ -53,15 +74,19 @@ class Excerpt:
         self.expect("Done", "lab srp status")
         srp = self.match(r"srp state=running owned=1 port=([1-9]\d*) mode=unicast hosts=1 services=1")
         require(int(srp[1]) <= 65535, "invalid SRP port")
-        self.expect("ot srp server service", f"{label}.{SERVICE}", "deleted: false",
+        self.expect("ot srp server service")
+        seen = {f"{name}.{SERVICE}".casefold() for name in PUBLISHERS}
+        self.deleted_services(seen)
+        self.expect(f"{label}.{SERVICE}", "deleted: false",
                     "subtypes: (null)", f"port: {port}", "priority: 0", "weight: 0")
-        for field in ("ttl", "lease", "key-lease"):
-            self.match(rf"{field}: [1-9]\d*")
-        for field in ("lease", "key-lease"):
-            remaining = self.match(rf"remaining {field}: (\d+\.\d{{3}})")
-            require(float(remaining[1]) > 0, "expired registration")
+        self.match(r"ttl: [1-9]\d*")
+        lease, key_lease = self.lease_ms("lease"), self.lease_ms("key-lease")
+        # LeaseTracker samples a single 'now' for both expiry calculations.
+        require(self.age_ms("lease", lease) == self.age_ms("key-lease", key_lease),
+                "inconsistent registration ages")
         self.expect(f"TXT: [v={txt}]", f"host: {host}.{DOMAIN}")
         require(address(self.match(r"addresses: \[(\S+)\]")[1]) == peer, "wrong server AAAA")
+        self.deleted_services(seen)
         self.expect("Done")
         return srp[1]
 
@@ -87,10 +112,12 @@ class Excerpt:
 
 
 def verify(directory, servers, peers, root):
+    """Return the verified unicast SRP ports, indexed by gateway board."""
     require(len(servers) == len(peers) == 2 and len(set(servers + peers)) == 4,
             "need four distinct endpoints")
     identities = verify_fleet(root)
     routers, prefixes = [], []
+    ports = {}
     for gateway, publisher, label, server, peer in zip(("mp10", "p4"), ("s3", "waveshare"),
                                                         PUBLISHERS, servers, peers):
         for board in (gateway, publisher):
@@ -106,6 +133,7 @@ def verify(directory, servers, peers, root):
                 require(peer in routes[1] and all(server not in network for network in routes),
                         "wrong OMR or mesh-local network")
                 srp_port = log.server(server, peer, label)
+                ports[gateway] = int(srp_port)
             else:
                 log.client(server, peer, label, srp_port)
             require(not log.lines, "extra registration records")
@@ -114,6 +142,7 @@ def verify(directory, servers, peers, root):
             and len(set(locators)) == 4, "expected four distinct routers in one partition")
     require(prefixes[0] == prefixes[1] and int(servers[0]) >> 64 == int(servers[1]) >> 64,
             "inconsistent gateway prefixes")
+    return ports
 
 
 if __name__ == "__main__":

@@ -199,6 +199,18 @@ struct Resolution {
     bool done;
 };
 
+static void CheckUnrelated(const otDnssdCounters &before, const otDnssdCounters &after)
+{
+    VerifyOrQuit(after.mNameErrorResponse == before.mNameErrorResponse &&
+                 after.mServerFailureResponse == before.mServerFailureResponse &&
+                 after.mFormatErrorResponse == before.mFormatErrorResponse &&
+                 after.mNotImplementedResponse == before.mNotImplementedResponse &&
+                 after.mOtherResponse == before.mOtherResponse);
+    const auto &a = before.mUpstreamDnsCounters;
+    const auto &b = after.mUpstreamDnsCounters;
+    VerifyOrQuit(a.mQueries == b.mQueries && a.mResponses == b.mResponses && a.mFailures == b.mFailures);
+}
+
 static void Resolved(otError error, const otDnsServiceResponse *response, void *context)
 {
     Resolution &r = *static_cast<Resolution *>(context);
@@ -287,14 +299,20 @@ int main()
         const auto &counters = *otDnssdGetCounters(&routers[i]->GetInstance());
         const auto &other = *otDnssdGetCounters(&routers[1-i]->GetInstance());
         auto before = counters;
-        auto untouched = other;
+        const auto untouched = other;
+        auto checkCounters = [&]() {
+            CheckUnrelated(before, counters);
+            CheckUnrelated(untouched, other);
+            VerifyOrQuit(other.mSuccessResponse == untouched.mSuccessResponse &&
+                         other.mResolvedBySrp == untouched.mResolvedBySrp);
+        };
         Browse b;
         SuccessOrQuit(otDnsClientBrowse(observer, fqdn, Results, &b, &configs[i]));
         sim.AdvanceTime(10000);
         printf("server=%u thread=%u lan=%u\n", i, b.mask, lanMask);
         VerifyOrQuit(b.done && counters.mResolvedBySrp == before.mResolvedBySrp + 1);
         VerifyOrQuit(counters.mSuccessResponse == before.mSuccessResponse + 1);
-        VerifyOrQuit(other.mSuccessResponse == untouched.mSuccessResponse);
+        checkCounters();
 #ifdef STOCK_DNSSD
         VerifyOrQuit(b.mask == (1u << i));
 #else
@@ -302,12 +320,15 @@ int main()
 #endif
         for (unsigned j = 0; j < 2; ++j) {
             Resolution result{j, false};
-            unsigned successes = counters.mSuccessResponse;
+            before = counters;
             SuccessOrQuit(otDnsClientResolveServiceAndHostAddress(observer, labels[j], fqdn,
                                                                  Resolved, &result, &configs[i]));
             sim.AdvanceTime(10000);
-            VerifyOrQuit(result.done && counters.mSuccessResponse > successes);
-            VerifyOrQuit(other.mSuccessResponse == untouched.mSuccessResponse);
+            const unsigned successes = counters.mSuccessResponse - before.mSuccessResponse;
+            const unsigned local = counters.mResolvedBySrp - before.mResolvedBySrp;
+            printf("servicehost server=%u label=%s success=%u srp=%u\n", i, labels[j], successes, local);
+            VerifyOrQuit(result.done && successes && (i == j ? local == successes : local == 0));
+            checkCounters();
         }
     }
 #ifdef STOCK_DNSSD

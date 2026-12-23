@@ -25,6 +25,7 @@ def verify(text, servers, peers, phase="both"):
     require(len(servers) == len(peers) == 2 and len(set(servers + peers)) == 4,
             "need two distinct server and publisher addresses")
     hosts = dict(zip(PUBLISHERS, peers))
+    owners = dict(zip(PUBLISHERS, servers))
     expected = {
         "both": (set(PUBLISHERS), set(PUBLISHERS)),
         "local": ({"desk"}, {"lamp"}),
@@ -45,13 +46,17 @@ def verify(text, servers, peers, phase="both"):
         require(result, "missing or invalid service record")
         return result
 
-    def records(label):
+    def records(server, label):
         host, port, txt = PUBLISHERS[label]
         srv = match(rf"Port:{port}, Priority:0, Weight:0, TTL:([1-9][0-9]*)")
         expect("Host:" + host + "." + DOMAIN)
         aaaa = match(r"HostAddress:(\S+) TTL:([1-9][0-9]*)")
         require(address(aaaa[1]) == hosts[label], "publisher AAAA mismatch")
         data = match(rf"TXT:\[v={txt}\] TTL:([1-9][0-9]*)")
+        # The pinned DiscoveryProxy caps SRV, TXT and AAAA independently.
+        # A local SRP result can carry the full granted TTL.
+        limit = 0xffffffff if owners[label] == server else 10
+        require(all(int(ttl) <= limit for ttl in (srv[1], data[1], aaaa[2])), "unexpected record TTL")
         return f"TTLs SRV={srv[1]} TXT={data[1]} AAAA={aaaa[2]}"
 
     results = []
@@ -69,11 +74,15 @@ def verify(text, servers, peers, phase="both"):
             expect("DNS browse response for " + SERVICE)
             wanted = names[server]
             require({take() for _ in wanted} == wanted, "wrong browse result")
-            if len(wanted) == 1 and lines and lines[0].startswith("Port:"):
-                records(next(iter(wanted)))
+            if len(wanted) == 1:
+                sole = next(iter(wanted))
+                # ResolveBySrp appends service details for a single local
+                # PTR. A remote browse can finish before proxy resolution.
+                if owners[sole] == server or (lines and lines[0].startswith("Port:")):
+                    records(server, sole)
         else:
             expect(f"DNS service resolution response for {label} for service {SERVICE}")
-            results.append(f"{server} {label} {records(label)}")
+            results.append(f"{server} {label} {records(server, label)}")
         expect("Done")
     require(not pending, "incomplete two-server transcript")
     return results
