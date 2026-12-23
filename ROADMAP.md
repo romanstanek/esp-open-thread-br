@@ -1242,6 +1242,35 @@ slot. The images were real builds and the running-slot records were
 synthetic. No board was updated. Hardware rollback, dataset retention
 and recovery of commissioned devices remain open.
 
+### Four-board candidate on 22 December 2026
+
+The [clean fleet qualification](README.md#four-board-backbone-tmf-preflight)
+at `dab72c1` passed the host suite, all four builds and the independent
+retained-file check. This is a factory-layout Backbone TMF candidate.
+Use the matching checkout for further evidence. These SHA-256 prefixes
+identify the builds separately from the installed endurance firmware.
+
+| Board | Application ELF | Flash application |
+| --- | --- | --- |
+| S3 | `f1599c0753e59f54` | `6549b29e686a4c40` |
+| Waveshare S3 | `085d48d10391d69f` | `8f742b714a451ee5` |
+| MP10 | `974f880d1a0b9b31` | `cc7943ad1231b934` |
+| P4 | `a1397ebb591d8d3d` | `70eca01b73b0c68d` |
+
+Synthetic registration and attachment excerpts using these four ELFs
+passed. A P4 USB error and a publisher selecting the wrong SRP port
+were rejected independently. The [physical publisher checks](docs/srp.md#four-board-split-registration-trial)
+still need real captures. The virtual Matter controller also reached
+a nested light on endpoint 2 and rejected the parent and an absent
+endpoint. Physical commissioning remains open.
+
+At the six-hour checkpoint the original four-board soak returned
+2,880 wired and 1,440 mesh replies. P4 forwarded the wired requests and
+MP10 the replies. Eight wired replies took at least one second, six on
+the Waveshare 1,232-byte workload and two on S3 with 8-byte payloads.
+One mesh reply took 1,010 ms. No health issue was reported. These
+interim results do not establish either endurance duration.
+
 ## Evidence for every milestone
 
 - Run [host tests](tools/test.sh) and [firmware verification](tools/verify.py)
