@@ -1,0 +1,146 @@
+"""Exercise live discovery orchestration using a synthetic tap and four console fixtures."""
+from contextlib import contextmanager, ExitStack
+from hashlib import sha256
+from pathlib import Path
+import runpy
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+data = runpy.run_path(str(Path(__file__).with_name("split_trial.py")))
+import split_run
+import split_trial
+reg = data["fixture"]("split_registration")
+pub = reg.pub
+left, right = data["routers"]
+packet = data["wire"].publication
+
+
+class Bench:
+    def __init__(self, fault=None):
+        self.fault = fault
+        self.replies, self.adds = reg.fixture()
+        self.console = data["Console"]()
+        self.console.phase = "local"
+        self.active = set()
+        self.now = 100 * 10**9
+        self.removed = False
+        self.queries = []
+        self.checks = 0
+
+    def time_ns(self):
+        self.now += 1
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += round(seconds * 10**9)
+
+    def owner(self):
+        self.checks += 1
+        return self.fault != "lost" or self.checks < 3
+
+    @property
+    def sec(self):
+        return self.now // 10**9
+
+    def exchange(self, board, cmd):
+        if cmd.startswith("lab srp mdns "):
+            if cmd.endswith(" on"):
+                self.active.add(board)
+                self.console.phase = "both" if self.console.phase in ("local", "both") else "restored"
+            else:
+                self.active.discard(board)
+                self.console.phase = "disabled" if self.console.phase in ("both", "disabled") else "exit"
+            return ""
+        if cmd == "lab srp status":
+            if self.fault == "drift" and len(self.queries) >= 6:
+                self.console.ok[0] += 1
+            if self.console.phase == "exit":
+                self.console.phase = "disabled"
+                result = self.console.exchange(board, cmd).replace("opened=1", "opened=2")
+                self.console.phase = "exit"
+                if self.removed and board == "p4":
+                    result = result.replace("hosts=1 services=1", "hosts=0 services=0")
+                return result
+            return self.console.exchange(board, cmd)
+        if cmd == "ot srp client host remove 1":
+            assert board == "waveshare" and not self.removed
+            self.removed = True
+            self.console.phase = "withdrawn"
+            if self.fault != "silent":
+                self.out.write(packet(right, (0,), ttl=0, second=self.sec))
+            return "Done"
+        if cmd.startswith("ot dns "):
+            return self.console.exchange(board, cmd)
+        reply = self.replies[board, cmd]
+        if self.fault == "partition" and self.console.phase == "restored":
+            reply = reply.replace("partition=42", "partition=43")
+        return reply
+
+    @contextmanager
+    def capture(self, path):
+        self.sleep(1)
+        with path.open("xb") as self.out:
+            self.out.write(data["header"]())
+            yield self.out.flush
+        self.sleep(1)
+        if self.fault == "drops" and path.stem == "restored":
+            raise ValueError("dropped frames")
+
+    def browse(self):
+        self.queries.append(self.sec)
+        if self.fault != "blind" or len(self.queries) < 6:
+            self.out.write(data["probe"](self.sec))
+        if self.active:
+            self.out.write(packet(left, second=self.sec+1))
+            if not self.removed:
+                self.out.write(packet(right, second=self.sec+1))
+                if self.console.phase == "restored" and len(self.queries) >= 6:
+                    self.out.write(packet(right, (3,), second=self.sec+1, ttl=115))
+
+    def execute(self, build=None):
+        with ExitStack() as stack:
+            root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+            stack.enter_context(patch.object(split_trial.time, "time_ns", self.time_ns))
+            if build is None:
+                stack.enter_context(patch.object(pub.trial, "verify_fleet", return_value=pub.DIGESTS))
+                stack.enter_context(patch.object(pub.trial, "read_flags", side_effect=reg.flags))
+            else:
+                for board, old in pub.DIGESTS.items():
+                    folder = pub.trial.build_directory(board, btmf=True)
+                    digest = sha256((build / folder / "open_br_ping.elf").read_bytes()).hexdigest()
+                    key = board, "lab status"
+                    self.replies[key] = self.replies[key].replace(old, digest)
+            return split_run.run(root / "session", pub.SERVERS, pub.PEERS, build or root,
+                                 data["links"], data["browser"], exchange=self.exchange,
+                                 adds=self.adds, capture=self.capture, browse=self.browse,
+                                 owns_lamp=self.owner, clock=self)
+
+
+class Driver(unittest.TestCase):
+    def test_rotation(self):
+        lab = Bench()
+        result = lab.execute()
+        self.assertEqual(sum(result["queries"].values()), 48)
+        self.assertEqual(len(lab.queries), 9)
+        self.assertGreater(lab.queries[-2] - lab.queries[-3], 116)
+        self.assertEqual(lab.queries[-1] - lab.queries[-2], 3)
+        self.assertFalse(lab.active)
+
+    def test_failures(self):
+        for fault in ("partition", "lost", "drops", "drift", "blind", "silent"):
+            with self.subTest(fault=fault):
+                lab = Bench(fault)
+                with self.assertRaises(ValueError):
+                    lab.execute()
+                self.assertEqual(lab.removed, fault == "silent")
+                self.assertFalse(lab.active)
+
+
+if __name__ == "__main__":
+    if len(sys.argv) == 3 and sys.argv[1] == "--fleet":
+        print(Bench().execute(Path(sys.argv[2]).resolve()))
+    else:
+        unittest.main()

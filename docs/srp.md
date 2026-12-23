@@ -863,6 +863,56 @@ For a software-only rehearsal, `python3 tests/split_trial.py --fleet
 "$BUILD_ROOT"` uses actual build artifacts and synthetic replies and
 captures in a temporary directory. It never accesses a console.
 
+### Run all five phases from the console owner
+
+After the four-board setup above, the process that owns the consoles
+can use [split_run.py](../tools/split_run.py) to collect the registration
+excerpts, exercise both mDNS sessions, remove the disposable Waveshare
+`lamp` host and check the combined evidence. Use a new private session
+directory. Keep the original add receipts from this session, each as
+a tuple of the exact command and the corresponding `Done` response.
+The runner never resends the add commands.
+
+```python
+from split_run import run
+from split_tap import Tap
+
+result = run(new_session, servers, peers, build_root, gateway_links, browser,
+             exchange=exchange, adds={"s3": desk_receipt, "waveshare": lamp_receipt},
+             capture=Tap(tap_interface), browse=send_remote_browse,
+             owns_lamp=still_own_lamp)
+```
+
+Use the same ordered IPv6 address lists and bounded `exchange` callback
+as for `collect`. Supply the MP10 and P4 link-local addresses in that
+order and the browser's link-local address as unscoped strings.
+`still_own_lamp()` must check the live exclusive console assignment and
+ownership of the disposable registration, returning `True` only while
+both hold. The runner repeats registration and firmware checks before
+withdrawal, then requires two fresh probes and complete answers before
+issuing `ot srp client host remove 1`. It polls for the PTR goodbye and
+uses the latest positive record expiry, including unicast refreshes, to
+schedule the final probes. A long advertised TTL extends the capture.
+The runner rejects deadlines over 24 hours away.
+
+Run the recorder on the dedicated receiving tap. `send_remote_browse()`
+must issue one empty-known-answer query from the independent browser
+using `discovery_trial.py browse`, wait for the send and raise on failure.
+Keep all clocks synchronized. The [tap adapter](../tools/split_tap.py)
+requires existing tcpdump access. It captures the entire isolated link
+and rejects inconsistent packet counts, drops, incomplete frames and
+captures over 64 MiB per phase. Keep the directory private. Retain
+failed sessions separately and inspect the original console logs.
+
+The runner attempts to close both mDNS sockets on exit. The console
+owner still handles the client, SRP server and routing cleanup above,
+including checking whether removal succeeded after a lost reply.
+Keep all four consoles reserved until cleanup finishes.
+
+`python3 tests/split_run.py --fleet "$BUILD_ROOT"` rehearses the driver
+with the four Backbone TMF builds, simulated consoles, a virtual clock
+and generated packets. This command does not open the tap or the boards.
+
 ## Service discovery across a router outage
 
 For an isolated automatic-routing trial with **two** working unicast

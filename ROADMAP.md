@@ -2290,6 +2290,18 @@ and no missing or ambiguous entries in 3,466 samples over 3,551
 seconds. Its shorter observation window excludes the beginning of
 the run. This checkpoint leaves endurance and recovery open.
 
+### Split discovery rehearsal on December 23
+
+The [five-phase driver](docs/srp.md#run-all-five-phases-from-the-console-owner)
+passed 48 DNS queries across two publishers and two gateways with the
+four retained Backbone TMF build identities. Generated Ethernet frames
+exercised discovery with both gateways, silence after disabling mDNS,
+republishing after restart and a fresh browse after the withdrawn
+record with the longest lifetime expired. Synthetic failures covered
+changed partitions, lost registration ownership, capture drops, counter
+drift, missing probes and missing goodbyes. No physical mDNS or Matter
+trial ran. Physical updates and natural expiry still require observation.
+
 ## Evidence for every milestone
 
 - Run [host tests](tools/test.sh) and [firmware verification](tools/verify.py)

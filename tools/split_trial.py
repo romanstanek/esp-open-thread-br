@@ -121,6 +121,12 @@ def collect(directory, name, servers, peers, root, exchange):
     """exchange(board, command) returns one complete reply without echo or prompt."""
     require(name in PHASES and all(isinstance(a, IPv6Address) and not a.scope_id for a in servers + peers))
     ports = registration(directory, servers, peers, root)
+    return record_phase(directory, name, servers, peers, ports, exchange)[0]
+
+
+def record_phase(directory, name, servers, peers, ports, exchange, previous=None):
+    """Continue an already verified session, checking counters before issuing queries."""
+    require(name in PHASES, "unknown discovery phase")
     path = directory / (name + ".jsonl")
     with os.fdopen(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w") as log:
         def ask(board, command):
@@ -131,7 +137,7 @@ def collect(directory, name, servers, peers, root, exchange):
             log.write(json.dumps([start, end, board, command, reply]) + "\n")
             log.flush()
             return reply
-        return phase(name, servers, peers, ports, ask)[0]
+        return phase(name, servers, peers, ports, ask, previous)
 
 
 def lan(path, routers, lower, upper, **control):
@@ -162,6 +168,11 @@ def lan(path, routers, lower, upper, **control):
         return links, last
 
 
+def router_specs(links, peers):
+    return [(source, label, host, str(port), "v=" + bytes.fromhex(txt).decode(), str(peer))
+            for source, peer, (label, (host, port, txt)) in zip(links, peers, split_thread.PUBLISHERS.items())]
+
+
 def verify(directory, servers, peers, root, links, browser):
     ports = registration(directory, servers, peers, root)
     last, previous = 0, None
@@ -186,8 +197,7 @@ def verify(directory, servers, peers, root, links, browser):
             require(not log.readline(), "unexpected command")
             windows[name] = first, last
 
-    routers = [(source, label, host, str(port), "v=" + bytes.fromhex(txt).decode(), str(peer))
-               for source, peer, (label, (host, port, txt)) in zip(links, peers, split_thread.PUBLISHERS.items())]
+    routers = router_specs(links, peers)
     steady, end = lan(directory / "both.pcap", routers, windows["local"][1], windows["disabled"][0])
     quiet, end = lan(directory / "disabled.pcap", routers, max(end, windows["both"][1]),
                      windows["restored"][0], disabled=browser)

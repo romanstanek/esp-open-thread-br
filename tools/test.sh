@@ -191,6 +191,10 @@ python3 tests/reverse_thread.py
 python3 tests/matter_dns.py
 python3 tests/split_wire.py
 python3 tests/split_trial.py
+python3 tests/split_registration.py
+python3 tests/split_session.py
+python3 tests/split_tap.py
+python3 tests/split_run.py
 python3 tests/discovered_udp.py
 python3 tests/discovered_wire.py
 python3 tests/discovery_trial.py

@@ -65,6 +65,20 @@ def check_restart(stream, browser, query, shared, expected, fields, restored):
 
 def verify(stream, service, routers, *, withdrawn=None, disabled=None, restored=None):
     """Check the two --router argument groups and return the publication count."""
+    return _verify(stream, service, routers, withdrawn=withdrawn, disabled=disabled, restored=restored)
+
+
+def withdrawal_deadline(stream, service, routers, browser):
+    """Return the latest cache deadline in epoch ns once the goodbye is visible.
+
+    This intermediate result only schedules fresh probes. Acceptance still
+    requires verify() on the closed capture, including the probe replies.
+    """
+    require(browser is not None, "missing independent browser")
+    return _verify(stream, service, routers, withdrawn=browser, scheduling=True)
+
+
+def _verify(stream, service, routers, *, withdrawn=None, disabled=None, restored=None, scheduling=False):
     require(re.fullmatch(r"_[a-zA-Z0-9-]{1,15}\._(?:tcp|udp)", service), "invalid service type")
     shared = tuple(label(part) for part in service.split(".")) + (b"local",)
     expected = {}
@@ -156,6 +170,8 @@ def verify(stream, service, routers, *, withdrawn=None, disabled=None, restored=
                     fresh[key, kind] = expires[key, kind]
                     if len(fresh) == 4 and min(fresh.values()) > now and answered_probe is None:
                         answered_probe = probe
+    if scheduling:
+        return None if goodbye is None else max(goodbye, last_expiry)
     if withdrawn is not None:
         require(complete, "missing complete post-expiry browse with two seconds of observation")
         return 1
