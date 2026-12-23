@@ -28,7 +28,7 @@ static inline bool lab_mdns_link_local(const uint8_t a[16]) { return a[0] == 0xf
 
 static inline bool lab_mdns_reportable(const uint8_t a[16])
 {
-    static const uint8_t zero[10];
+    static const uint8_t zero[10] = {0};
     if (a[0] == 0xff) return false;
     // Unspecified, loopback, IPv4-compatible and IPv4-mapped.
     if (!memcmp(a, zero, 10) && ((!a[10] && !a[11]) || (a[10] == 0xff && a[11] == 0xff))) return false;

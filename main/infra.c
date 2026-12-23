@@ -242,6 +242,9 @@ static void prefer_gateway(otInstance *ot, bool qualified)
 static void stop_manager(otInstance *ot)
 {
     prefer_gateway(ot, false);
+#ifdef LAB_SRP_MDNS
+    lab_srp_stop(ot);
+#endif
     if (otBorderRoutingGetState(ot) != OT_BORDER_ROUTING_STATE_UNINITIALIZED) {
         if (otBorderRoutingSetEnabled(ot, false) != OT_ERROR_NONE)
             puts("Failed to disable the routing manager");
@@ -434,9 +437,40 @@ static bool manual_session(otInstance *ot)
            otThreadGetDeviceRole(ot) == OT_DEVICE_ROLE_LEADER && same_active_dataset(ot, &active);
 }
 
+#ifdef LAB_SRP_MDNS
+// The routing worker owns InfraIf in automatic mode. Discovery may only
+// borrow it while the same installed prefixes and Thread identity are live.
+static unsigned srp_epoch; // OT lock
+
+static bool auto_discovery_ready(otInstance *ot, unsigned epoch)
+{
+    return ot && armed && lab_enabled() && lab_auto_ready() && current.up &&
+           !atomic_load(&link_lost) && current.link_epoch == lab_link_epoch() &&
+           lan && index_lan && index_lan == netif_get_index(lan) &&
+           otBorderRoutingGetState(ot) == OT_BORDER_ROUTING_STATE_RUNNING &&
+           eligible(ot) && partition.stable && !partition.election_until_ms &&
+           partition.id == otThreadGetPartitionId(ot) &&
+           !memcmp(&bound, otThreadGetExtendedPanId(ot), sizeof(bound)) &&
+           same_active_dataset(ot, &active) && epoch == lab_discovery_epoch();
+}
+#endif
+
 #ifdef LAB_SRP
 bool infra_srp_on(otInstance *ot)
 {
+#ifdef LAB_SRP_MDNS
+    if (infra_configured()) {
+        unsigned epoch = lab_discovery_epoch();
+        if (srp_epoch != epoch) lab_srp_stop(ot);
+        if (auto_discovery_ready(ot, epoch) && lab_srp_start(ot) &&
+            auto_discovery_ready(ot, epoch)) {
+            srp_epoch = epoch;
+            return true;
+        }
+        lab_srp_stop(ot);
+        return false;
+    }
+#endif
     if (!manual_session(ot)) {
         lab_srp_stop(ot);
         return false;
@@ -476,7 +510,7 @@ static uint32_t discovery_index;
 void infra_mdns_off(otInstance *ot)
 {
     lab_srp_mdns_stop(ot);
-    if (discovery_index) {
+    if (discovery_index && !infra_configured()) {
         if (otPlatInfraIfStateChanged(ot, discovery_index, false) == OT_ERROR_NONE)
             discovery_index = 0;
         else
@@ -486,6 +520,17 @@ void infra_mdns_off(otInstance *ot)
 
 bool infra_mdns_on(otInstance *ot)
 {
+    if (infra_configured()) {
+        if (!auto_discovery_ready(ot, srp_epoch) || !lab_srp_owned(ot)) {
+            lab_srp_stop(ot);
+            return false;
+        }
+        if (lab_mdns_lwip_bind(lan, index_lan) && auto_discovery_ready(ot, srp_epoch) &&
+            lab_srp_mdns_start(ot) && auto_discovery_ready(ot, srp_epoch)) return true;
+        infra_mdns_off(ot);
+        if (!auto_discovery_ready(ot, srp_epoch)) lab_srp_stop(ot);
+        return false;
+    }
     unsigned session = lab_generation();
     uint32_t index = lan ? netif_get_index(lan) : 0;
     otBorderRoutingState state = otBorderRoutingGetState(ot);
@@ -597,6 +642,9 @@ void infra_thread_changed(otChangedFlags flags, void *context)
     otDeviceRole role = otThreadGetDeviceRole(ot);
     enum lab_action action = lab_transition(flags, role, armed);
     if (armed && (flags & OT_CHANGED_THREAD_PARTITION_ID)) {
+#ifdef LAB_SRP_MDNS
+        lab_srp_stop(ot);
+#endif
         int64_t now_ms = esp_timer_get_time() / 1000;
         if (action == LAB_RESUME && role == OT_DEVICE_ROLE_LEADER &&
             otBorderRoutingGetState(ot) == OT_BORDER_ROUTING_STATE_RUNNING &&
@@ -640,6 +688,9 @@ void infra_thread_changed(otChangedFlags flags, void *context)
     case LAB_PAUSE:
         break;
     }
+#ifdef LAB_SRP_MDNS
+    lab_srp_stop(ot);
+#endif
     prefer_gateway(ot, false);
     partition = (struct lab_partition){0};
     lab_disable();
@@ -670,6 +721,17 @@ static void retry_after_election(otInstance *ot, const otIp6Prefix *omr)
         printf("Election: restarted %u OMR queries (attempt %u)\n", count, partition.restarts);
     }
 }
+
+#ifdef LAB_SRP_MDNS
+// Run after applying routes, including failed applies. Even an inactive
+// socket needs polling to retry a close rejected by a full lwIP mailbox.
+static void poll_auto_discovery(otInstance *ot, unsigned *poll_ms)
+{
+    if (lab_srp_owned(ot) && !auto_discovery_ready(ot, srp_epoch)) lab_srp_stop(ot);
+    lab_mdns_lwip_poll(ot);
+    if (lab_srp_mdns_active(ot)) *poll_ms = 100;
+}
+#endif
 
 static void worker_step(struct pending_nd item, unsigned *poll_ms)
 {
@@ -729,6 +791,9 @@ static void worker_step(struct pending_nd item, unsigned *poll_ms)
     if (routes.session != lab_generation()) {
         // A down edge detected by inspect invalidated this very sample.
         // Process it immediately even if no queue wakeup was posted.
+#ifdef LAB_SRP_MDNS
+        poll_auto_discovery(ot, poll_ms);
+#endif
         if (atomic_load(&link_lost)) *poll_ms = 0;
         esp_openthread_lock_release();
         free(msg);
@@ -807,6 +872,11 @@ static void worker_step(struct pending_nd item, unsigned *poll_ms)
     } else if (routes.session == lab_generation()) {
         apply_state = APPLY_OK;
     }
+#ifdef LAB_SRP_MDNS
+    esp_openthread_lock_acquire(portMAX_DELAY);
+    poll_auto_discovery(esp_openthread_get_instance(), poll_ms);
+    esp_openthread_lock_release();
+#endif
     if (ended) {
         printf("election_event at_ms=%lld event=%s\n", (long long)now_ms,
                ready ? "neighbor_seen" : "grace_ended");

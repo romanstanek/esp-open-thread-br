@@ -11,7 +11,7 @@ const uint8_t thread_prefix[8] = { LAB_PREFIX, 2 };
 static atomic_int automatic;
 static int have_routes;
 // Shared by the Ethernet event, console, OT and TCP/IP tasks.
-static atomic_uint generation, link_epoch;
+static atomic_uint generation, link_epoch, discovery_epoch, routes_session;
 static unsigned installed_generation;
 // Zero is always off, including at generation wrap.
 static atomic_uint reverse_session;
@@ -114,8 +114,17 @@ unsigned lab_generation(void)
     return atomic_load(&generation);
 }
 
+unsigned lab_discovery_epoch(void) { return atomic_load(&discovery_epoch); }
+
+int lab_auto_ready(void)
+{
+    unsigned tag = atomic_load(&routes_session);
+    return tag && tag == lab_generation() + 1;
+}
+
 unsigned lab_invalidate(void)
 {
+    atomic_fetch_add(&discovery_epoch, 1);
     lab_reverse_off();
     lab_service_off();
     return atomic_fetch_add(&generation, 1) + 1;
@@ -123,7 +132,8 @@ unsigned lab_invalidate(void)
 
 void lab_invalidate_if_current(unsigned session)
 {
-    atomic_compare_exchange_strong(&generation, &session, session + 1);
+    if (atomic_compare_exchange_strong(&generation, &session, session + 1))
+        atomic_fetch_add(&discovery_epoch, 1);
 }
 
 static uint8_t lan64[8], mesh64[8];
@@ -143,6 +153,7 @@ void lab_begin_auto(void)
 {
     lab_reverse_off();
     lab_service_off();
+    atomic_store(&routes_session, 0);
     automatic = 1;
     have_routes = 0;
 }
@@ -153,12 +164,15 @@ void lab_auto_routes(unsigned epoch, const uint8_t *lan, const uint8_t *mesh)
     installed_generation = epoch;
     have_routes = lan && mesh && memcmp(lan, mesh, 8) != 0;
     if (!have_routes || memcmp(lan64, lan, 8) || memcmp(mesh64, mesh, 8)) {
+        atomic_store(&routes_session, 0);
+        atomic_fetch_add(&discovery_epoch, 1);
         lab_reverse_off();
         lab_service_off();
     }
     if (have_routes) {
         memcpy(lan64, lan, 8);
         memcpy(mesh64, mesh, 8);
+        atomic_store(&routes_session, epoch + 1);
     }
 }
 

@@ -38,7 +38,7 @@ otInstance *esp_openthread_get_instance(void)
 #ifdef LAB_SRP_MDNS
 // Exercise the real worker and SRP adapter. The UDP backend and native
 // binding have their own packet tests in tests/mdns_lwip.c.
-static bool mdns_active, lose_on_bind, discovery_up, fail_init, fail_socket;
+static bool mdns_active, lose_on_bind, discovery_up, fail_init, fail_socket, replace_omr;
 static unsigned discovery_starts;
 bool lab_srp_mdns_active(otInstance *ot) { return mdns_active; }
 static bool start_discovery(otInstance *ot)
@@ -267,6 +267,9 @@ otError otBorderRoutingGetFavoredOmrPrefix(otInstance *ot, otIp6Prefix *p, otRou
 {
     p->mLength = no_omr ? 0 : 64;
     memcpy(p->mPrefix.mFields.m8, thread_prefix, 8);
+#ifdef LAB_SRP_MDNS
+    if (replace_omr) p->mPrefix.mFields.m8[7]++;
+#endif
     return OT_ERROR_NONE;
 }
 
@@ -545,6 +548,66 @@ static otError reject_restore(otInstance *ot)
     return OT_ERROR_INVALID_STATE;
 }
 
+#ifdef LAB_SRP_MDNS
+static void auto_discovery_tests(otInstance *instance)
+{
+    unsigned before = downs, starts = discovery_starts, polls = mdns_polls;
+    assert(state == OT_BORDER_ROUTING_STATE_RUNNING && installed.valid && current.up);
+    assert(!start_discovery(instance));
+    assert(infra_srp_on(instance) && start_discovery(instance) && mdns_active);
+    assert(step(3004) == 100 && mdns_polls == polls + 1 && mdns_active);
+    esp_openthread_lock_acquire(portMAX_DELAY);
+    infra_mdns_off(instance);
+    esp_openthread_lock_release();
+    assert(!mdns_active && lab_srp_owned(instance) && downs == before);
+    assert(state == OT_BORDER_ROUTING_STATE_RUNNING && current.up && lab_route(thread_prefix) == THREAD);
+
+    assert(start_discovery(instance));
+    fail_socket = true;
+    step(3005);
+    fail_socket = false;
+    assert(!mdns_active && lab_srp_owned(instance) && downs == before);
+    assert(start_discovery(instance));
+    no_omr = true;
+    step(3006);
+    assert(!installed.valid && !mdns_active && !lab_srp_owned(instance));
+    assert(!infra_srp_on(instance) && !start_discovery(instance));
+    no_omr = false;
+    step(3007);
+    assert(installed.valid && !mdns_active && !lab_srp_owned(instance));
+    assert(!start_discovery(instance));
+    assert(infra_srp_on(instance) && start_discovery(instance));
+    assert(discovery_starts == starts && downs == before && state == OT_BORDER_ROUTING_STATE_RUNNING);
+
+    // Change the favored OMR with no invalid gap, netif change or link event.
+    unsigned link = lab_link_epoch(), generation = lab_generation(), epoch = lab_discovery_epoch();
+    replace_omr = true;
+    step(3007);
+    assert(lab_link_epoch() == link && lab_generation() == generation && epoch != lab_discovery_epoch());
+    assert(lab_auto_ready() && lab_route(thread_prefix) == OTHER);
+    assert(!mdns_active && !lab_srp_owned(instance));
+    replace_omr = false;
+    step(3007);
+    assert(!start_discovery(instance) && lab_route(thread_prefix) == THREAD);
+    assert(infra_srp_on(instance) && start_discovery(instance));
+    assert(current.up && downs == before && state == OT_BORDER_ROUTING_STATE_RUNNING);
+    puts("PASS  live OMR replacement revokes discovery without bouncing automatic routing");
+
+    net.num++;
+    step(3008);
+    assert(!mdns_active && !start_discovery(instance));
+    net.num--;
+    assert(infra_srp_on(instance) && start_discovery(instance));
+    id++; // OT identity changed before the partition callback was dispatched.
+    assert(!start_discovery(instance) && !lab_srp_owned(instance) && !mdns_active);
+    assert(!infra_srp_on(instance));
+    id--;
+    step(3009);
+    assert(!mdns_active && lab_route(thread_prefix) == THREAD);
+    puts("PASS  automatic discovery shares the running manager and stops on socket, route or index loss");
+}
+#endif
+
 static void auto_tests(void)
 {
     role = OT_DEVICE_ROLE_ROUTER;
@@ -570,6 +633,10 @@ static void auto_tests(void)
     neighbor = true;
     step(0);
     step(2999);
+#ifdef LAB_SRP_MDNS
+    otInstance *instance = esp_openthread_get_instance();
+    assert(!infra_srp_on(instance) && !start_discovery(instance));
+#endif
     assert(weight == 65);
     assert(state == OT_BORDER_ROUTING_STATE_DISABLED);
     fail_enable = true;
@@ -584,6 +651,10 @@ static void auto_tests(void)
     fail_address = true;
     step(3000);
     assert(lab_route(thread_prefix) == OTHER);
+#ifdef LAB_SRP_MDNS
+    assert(state == OT_BORDER_ROUTING_STATE_RUNNING);
+    assert(!infra_srp_on(instance) && !start_discovery(instance));
+#endif
     fail_address = false;
     assert(step(3000) == 500);
     assert(lab_route(thread_prefix) == THREAD && partition.qualified_router);
@@ -596,6 +667,9 @@ static void auto_tests(void)
     weight = 65;
     step(3003);
     assert(weight == 66);
+#ifdef LAB_SRP_MDNS
+    auto_discovery_tests(instance);
+#endif
     // A lost withdrawal must close the old forwarding policy immediately.
     unsigned old_session = lab_generation();
     fail_apply = fail_state = true;
@@ -613,10 +687,16 @@ static void auto_tests(void)
     step(3040);
     assert(atomic_load(&apply_failures) == 2);
     assert(lab_route(thread_prefix) == THREAD);
+#ifdef LAB_SRP_MDNS
+    assert(infra_srp_on(instance) && start_discovery(instance) && mdns_active);
+#endif
     fail_apply = true;
     for (int i = 0; i < 5; i++) {
         step(3050 + i);
         assert(lab_route(thread_prefix) == OTHER);
+#ifdef LAB_SRP_MDNS
+        assert(!mdns_active && !lab_srp_owned(instance));
+#endif
         if (i >= 2) assert(state == OT_BORDER_ROUTING_STATE_DISABLED);
     }
     fail_apply = false;
@@ -627,6 +707,9 @@ static void auto_tests(void)
     assert(state == OT_BORDER_ROUTING_STATE_DISABLED && lab_route(thread_prefix) == OTHER);
     step(3070);
     assert(lab_route(thread_prefix) == THREAD && partition.qualified_router);
+#ifdef LAB_SRP_MDNS
+    assert(!mdns_active && !lab_srp_owned(instance));
+#endif
     puts("PASS  repeated apply failures suspend the manager until lwIP recovers");
     puts("PASS  missed route updates invalidate stale policy until fresh installation");
     assert(otPlatInfraIfHasAddress(NULL, index_lan, &current.addr[0]));
@@ -792,6 +875,9 @@ static void auto_tests(void)
     xpan.m8[0]++;
     assert(!infra_matches_session(NULL, &dataset));
     xpan.m8[0]--;
+#ifdef LAB_SRP_MDNS
+    assert(infra_srp_on(instance) && start_discovery(instance) && mdns_active);
+#endif
     dataset.mTlvs[0]++;
     assert(!infra_matches_session(NULL, &dataset));
     // A rejected manager shutdown is not proof that Ethernet went
@@ -800,10 +886,19 @@ static void auto_tests(void)
     defer_transmit = true;
     assert(otPlatInfraIfSendIcmp6Nd(NULL, index_lan, &dst, packet, 8) == OT_ERROR_NONE);
     defer_transmit = false;
+#ifdef LAB_SRP_MDNS
+    infra_thread_changed(OT_CHANGED_ACTIVE_DATASET, instance);
+#else
     infra_thread_changed(OT_CHANGED_ACTIVE_DATASET, NULL);
+#endif
     assert(weight == 65);
     fail_down = true;
     step(11400);
+#ifdef LAB_SRP_MDNS
+    assert(!mdns_active && !lab_srp_owned(instance));
+    assert(!infra_srp_on(instance) && !start_discovery(instance));
+    puts("PASS  automatic discovery loses both grants on apply failure and dataset replacement");
+#endif
     assert(atomic_load(&link_lost) && lab_link_epoch() == old_epoch);
     net.flags &= ~NETIF_FLAG_LINK_UP;
     step(11410);

@@ -9,7 +9,7 @@ lwip="$idf/components/lwip/lwip"
 core="$lwip/src/core"
 build=${LAB_MDNS_LWIP_BUILD:-build-host}
 mkdir -p "$build"
-sanitize=(-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer)
+sanitize=("-fsanitize=address,undefined" -fno-sanitize-recover=all -fno-omit-frame-pointer)
 # tests/mdns_lwip first: its lwipopts.h and lwip/tcpip.h take precedence.
 flags=(-std=gnu11 "${sanitize[@]}" -I tests/mdns_lwip -I main -I "$ot/include" -I "$lwip/src/include"
     -I "$lwip/contrib/ports/unix/port/include"
@@ -29,4 +29,5 @@ grep -Fxq 'PASS  lwIP mDNS backend refuses stale frames and stops on link or SRP
 grep -Fxq 'PASS  lwIP mDNS backend survives a full TCP/IP mailbox and failed opens' "$build/mdns-lwip.log"
 grep -Fxq 'PASS  lwIP mDNS stops on silent link and address loss' "$build/mdns-lwip.log"
 grep -Fxq 'PASS  lwIP mDNS isolates queued replies across same-link session replacement' "$build/mdns-lwip.log"
+grep -Fxq 'PASS  lwIP mDNS fences queued traffic on route changes with Ethernet still up' "$build/mdns-lwip.log"
 echo "PASS  lwIP mDNS backend host checks"

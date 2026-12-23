@@ -16,7 +16,7 @@ and [test procedure](README.md#automatic-route-test).
 | --- | --- | --- |
 | 1. Ethernet-to-Thread ping | Passed on S3/H2 | A separate Thread peer replies through the router |
 | 2. Automatic IPv6 routing | Lab echo transit and physical handoffs demonstrated. Expiry replayed offline. Repeat failover and renumbering on candidate hardware | A wired host reaches a peer without a static route |
-| 3. Service discovery | Opt-in SRP and Ethernet mDNS built for three boards, proxies simulated | Services appear, update and expire on both networks |
+| 3. Service discovery | Opt-in mDNS built for four bench profiles. Native advertisements decoded in simulation | Services appear, update and expire on both networks |
 | 4. Multicast and Matter | Host multicast and virtual Matter commissioning, commands and reports tested. Physical forwarding and Matter open | A controller commissions and controls real Thread devices |
 | 5. Recovery and endurance | Startup, NVS recovery, OTA trial decisions and soak analysis host-tested | The same devices recover after faults and pass a sustained test |
 | 6. Hardware portability | S3, Waveshare, P4 and MP10 flashed and boot-verified. C3 build verified. Candidate recovery trials remain open | Each new hardware combination repeats the acceptance tests |
@@ -393,9 +393,10 @@ The [Thread-local registration experiment](docs/srp.md) adds a manual
 SRP server and Thread-only DNS-SD responder to a separate build. The
 experimental `--mdns` profile connects the SRP advertising and DNS-SD
 discovery proxies to native mDNS through an Ethernet-bound lwIP socket
-without the vendor archive. Only `lab srp mdns on` in a ready manual
-session brings up OpenThread's infrastructure interface for discovery.
-The automatic routing manager stays disabled. Socket failure, address
+without the vendor archive. Manual discovery keeps the routing manager
+disabled. [Automatic discovery](docs/srp.md#discovery-with-automatic-routing)
+borrows the running infrastructure interface only after route installation.
+Both modes require explicit SRP and mDNS startup. Socket failure, address
 loss or an interface index change requires a fresh opt-in.
 Host tests cover the upstream proxies with simulated DNS-SD callbacks,
 the real lwIP socket code in a host harness and the worker's response to
@@ -414,6 +415,14 @@ an AAAA lookup before replacing the target host on the same interface.
 The lwIP harness separately verifies that a full old receive queue cannot
 crowd out the first new reply after a socket restart. Both proxy simulations
 keep automatic routing disabled and use a fake LAN platform.
+
+On 22 December, 20 runs of the [native proxy test](tests/native_mdns.cpp)
+used a running OpenThread routing manager, a simulated Thread network
+and the firmware mDNS binding. An independent decoder checked the
+registered OMR address, browse results, rename, port update, restart
+and silent expiry. The Ethernet socket was simulated. The mDNS build
+passed artifact checks for S3, Waveshare S3, MP10 and P4. The four
+endurance images remain unchanged.
 
 Follow the [physical discovery trial](docs/discovery-trial.md) for
 registration, advertisement and withdrawal on an isolated Ethernet link. For the reverse test, publish a uniquely named UDP service on the

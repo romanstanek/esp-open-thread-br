@@ -41,9 +41,10 @@ static void run_tcpip(void)
 }
 
 // Fake policy and SRP adapter.
-static unsigned epoch = 7;
+static unsigned epoch = 7, discovery = 3;
 static bool srp_owned = true;
 unsigned lab_link_epoch(void) { return epoch; }
+unsigned lab_discovery_epoch(void) { return discovery; }
 bool lab_srp_owned(otInstance *i) { return srp_owned; }
 u32_t lwip_port_rand(void) { return 4; }
 
@@ -585,6 +586,63 @@ static void test_failures(void)
     puts("PASS  lwIP mDNS backend survives a full TCP/IP mailbox and failed opens");
 }
 
+static void test_discovery_loss(void)
+{
+    const unsigned link = epoch, sent = udp_out, got = received;
+    // Change routes after the OT side requests a socket but before lwIP opens it.
+    struct lab_mdns_lwip_stats before = lab_mdns_lwip_stats();
+    assert(lab_srp_mdns_start(ot));
+    discovery++;
+    run_tcpip();
+    assert(!socket_open() && !member() && lab_mdns_lwip_stats().open_failed == before.open_failed + 1);
+    settle();
+    assert(!enabled);
+
+    start();
+    settle();
+    assert(socket_open() && member() && added);
+    before = lab_mdns_lwip_stats();
+    inject(&lan, peer, group, LAB_MDNS_PORT, LAB_MDNS_PORT, 100);
+    otPlatMdnsSendMulticast(ot, dns(100), idx());
+    assert(lab_mdns_lwip_stats().rx == before.rx + 1 && mailbox_count);
+    discovery++;
+    // Neither worker has processed the route change. New sends must fail,
+    // and even the queued datagram must not reach an otherwise healthy link.
+    otPlatMdnsSendMulticast(ot, dns(100), idx());
+    assert(lab_mdns_lwip_stats().tx_dropped == before.tx_dropped + 1);
+    run_tcpip();
+    assert(udp_out == sent && lab_mdns_lwip_stats().tx_dropped == before.tx_dropped + 2);
+    inject(&lan, peer, group, LAB_MDNS_PORT, LAB_MDNS_PORT, 100);
+    assert(lab_mdns_lwip_stats().rx_dropped == before.rx_dropped + 1);
+    settle();
+    assert(!enabled && !socket_open() && !member() && !added && received == got);
+    assert(lab_mdns_lwip_stats().stale == before.stale + 1);
+
+    // Poll first on another withdrawal. No TCP/IP callback has marked this
+    // session failed, so OT must independently reject the queued reply.
+    start();
+    settle();
+    before = lab_mdns_lwip_stats();
+    inject(&lan, peer, group, LAB_MDNS_PORT, LAB_MDNS_PORT, 100);
+    discovery++;
+    lab_mdns_lwip_poll(ot);
+    assert(!enabled && received == got && lab_mdns_lwip_stats().stale == before.stale + 1);
+    settle();
+    assert(!socket_open() && !member() && !live);
+
+    start();
+    settle();
+    otPlatMdnsSendMulticast(ot, dns(100), idx());
+    run_tcpip();
+    netif_poll(&lan);
+    lab_mdns_lwip_poll(ot);
+    assert(enabled && udp_out == sent + 1 && received == got + 1 && epoch == link);
+    lab_srp_mdns_stop(ot);
+    settle();
+    assert(!enabled && !socket_open() && !member() && !live);
+    puts("PASS  lwIP mDNS fences queued traffic on route changes with Ethernet still up");
+}
+
 static void test_silent_loss(void)
 {
     // Missed driver event: lwIP reports carrier loss without an epoch change.
@@ -954,6 +1012,7 @@ int main(void)
     test_traffic();
     test_loss();
     test_failures();
+    test_discovery_loss();
     test_silent_loss();
     test_address_changes();
     test_address_recovery();

@@ -1,0 +1,161 @@
+// Reuse the pinned SRP radio and clock. Only the Ethernet socket is simulated.
+#define main upstream_srp_main
+#include "test_srp_server.cpp"
+#undef main
+#include <openthread/border_routing.h>
+#include <openthread/platform/infra_if.h>
+extern "C" {
+#include "srp.h"
+#include "srp_mdns.h"
+}
+
+using namespace ot;
+static constexpr uint32_t kLan = 7;
+static const char *stage;
+static bool listening;
+static const uint8_t local[16] = {0xfe, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1};
+static uint8_t queued[32][LAB_MDNS_MAX_MESSAGE];
+static uint16_t sizes[32];
+static unsigned count;
+
+static bool Open(uint32_t index)
+{
+    VerifyOrQuit(index == kLan && !listening);
+    listening = true;
+    return true;
+}
+
+static void Close(void)
+{
+    listening = false;
+    count = 0;
+}
+
+static bool Send(const uint8_t *dst, uint16_t port, uint32_t index, const uint8_t *data, uint16_t length)
+{
+    VerifyOrQuit(listening && index == kLan && port == LAB_MDNS_PORT);
+    VerifyOrQuit(stage && dst[0] == 0xff && dst[1] == 2 && dst[15] == 0xfb);
+    VerifyOrQuit(count < 32 && length <= LAB_MDNS_MAX_MESSAGE);
+    memcpy(queued[count], data, length);
+    sizes[count++] = length;
+    printf("WIRE %s ", stage);
+    for (uint16_t i = 0; i < length; i++) printf("%02x", data[i]);
+    putchar('\n');
+    return true;
+}
+
+// Deliver local multicast loopback on a later poll, outside the TX callback.
+static void Poll(unsigned ms)
+{
+    VerifyOrQuit(ms % 100 == 0);
+    for (; ms; ms -= 100) {
+        AdvanceTime(100);
+        for (unsigned i = 0; i < count; i++)
+            lab_srp_mdns_rx(sInstance, kLan, local, LAB_MDNS_PORT, false, queued[i], sizes[i]);
+        count = 0;
+    }
+    VerifyOrQuit(otBorderRoutingGetState(sInstance) == OT_BORDER_ROUTING_STATE_RUNNING);
+}
+
+static void Start(void)
+{
+    VerifyOrQuit(lab_srp_mdns_start(sInstance) && listening);
+    lab_srp_mdns_addresses(sInstance, kLan, &local, 1);
+    Poll(10000);
+    VerifyOrQuit(sInstance->Get<Srp::AdvertisingProxy>().IsRunning());
+}
+
+int main(void)
+{
+    static const lab_mdns_backend backend = {Open, Close, Send};
+    InitTest();
+#if OPENTHREAD_CONFIG_BORDER_AGENT_ENABLE
+    sInstance->Get<MeshCoP::BorderAgent::Manager>().SetEnabled(false);
+#endif
+    SuccessOrQuit(otBorderRoutingInit(sInstance, kLan, true));
+    SuccessOrQuit(otBorderRoutingSetEnabled(sInstance, true));
+    Poll(30000);
+    VerifyOrQuit(lab_srp_start(sInstance));
+    Poll(10000);
+    VerifyOrQuit(otSrpServerGetState(sInstance) == OT_SRP_SERVER_STATE_RUNNING);
+    auto &client = sInstance->Get<Srp::Client>();
+    client.SetLeaseInterval(180);
+    client.EnableAutoStartMode(nullptr, nullptr);
+    Poll(5000);
+    VerifyOrQuit(client.IsRunning());
+    SuccessOrQuit(client.SetHostName("awesomehost"));
+    SuccessOrQuit(client.EnableAutoHostAddress());
+    Srp::Client::Service service;
+    PrepareService1(service);
+    service.mInstanceName = "office";
+    service.mName = "_demo._udp";
+    SuccessOrQuit(client.AddService(service));
+    Poll(15000);
+    VerifyOrQuit(service.GetState() == Srp::Client::kRegistered && !listening);
+    VerifyOrQuit(!sInstance->Get<Srp::AdvertisingProxy>().IsRunning());
+
+    // Supply the independent decoder with the registered OMR address.
+    otIp6Prefix omr;
+    otRoutePreference preference;
+    SuccessOrQuit(otBorderRoutingGetFavoredOmrPrefix(sInstance, &omr, &preference));
+    VerifyOrQuit(omr.mLength == 64);
+    const otSrpServerHost *host = otSrpServerGetNextHost(sInstance, nullptr);
+    VerifyOrQuit(host && !otSrpServerHostIsDeleted(host));
+    uint8_t num;
+    const otIp6Address *addresses = otSrpServerHostGetAddresses(host, &num);
+    unsigned routable = 0;
+    for (unsigned i = 0; i < num; i++) {
+        if (memcmp(addresses[i].mFields.m8, omr.mPrefix.mFields.m8, 8)) continue;
+        printf("OMR ");
+        for (uint8_t b : addresses[i].mFields.m8) printf("%02x", b);
+        putchar('\n');
+        routable++;
+    }
+    VerifyOrQuit(routable);
+
+    stage = "replay";
+    VerifyOrQuit(lab_srp_mdns_bind(&backend, kLan));
+    Start();
+    stage = "browse";
+    const uint8_t query[] = {0,0,0,0,0,1,0,0,0,0,0,0,
+        5,'_','d','e','m','o',4,'_','u','d','p',5,'l','o','c','a','l',0,0,12,0,1};
+    uint8_t peer[16];
+    memcpy(peer, local, sizeof(peer));
+    peer[15] = 2;
+    lab_srp_mdns_rx(sInstance, kLan, peer, LAB_MDNS_PORT, false, query, sizeof(query));
+    Poll(1000);
+
+    stage = "renamed";
+    SuccessOrQuit(client.RemoveService(service));
+    Poll(15000);
+    VerifyOrQuit(service.GetState() == Srp::Client::kRemoved);
+    PrepareService1(service);
+    service.mName = "_demo._udp";
+    service.mInstanceName = "studio";
+    service.mPort = 888;
+    SuccessOrQuit(client.AddService(service));
+    Poll(15000);
+    VerifyOrQuit(service.GetState() == Srp::Client::kRegistered);
+    lab_srp_mdns_stop(sInstance);
+    VerifyOrQuit(!listening && lab_srp_owned(sInstance));
+    Poll(1000);
+    stage = "restart";
+    Start();
+    stage = "expiry";
+    client.ClearHostAndServices();
+    Poll(190000);
+    host = otSrpServerGetNextHost(sInstance, nullptr);
+    VerifyOrQuit(host && otSrpServerHostIsDeleted(host));
+    // An independent browse after the goodbye interval must find no service.
+    stage = "expired";
+    lab_srp_mdns_rx(sInstance, kLan, peer, LAB_MDNS_PORT, false, query, sizeof(query));
+    Poll(2000);
+    lab_mdns_stats stats = lab_srp_mdns_stats();
+    VerifyOrQuit(stats.rx == stats.tx_multicast + 2 && stats.tx_multicast &&
+                 !stats.tx_unicast && !stats.tx_dropped && !stats.rx_dropped);
+    lab_srp_stop(sInstance);
+    VerifyOrQuit(!listening && !lab_srp_owned(sInstance));
+    FinalizeTest();
+    puts("PASS  native mDNS with the routing manager running");
+    return 0;
+}

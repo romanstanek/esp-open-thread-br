@@ -39,6 +39,9 @@ enum link matter_route(enum link ingress, const uint8_t header[48], size_t total
 void lab_begin_auto(void);
 // Queued withdrawals survive role changes, never Ethernet disconnects.
 unsigned lab_link_epoch(void);
+// Unlike the link epoch, also fence discovery on route or identity changes.
+unsigned lab_discovery_epoch(void);
+int lab_auto_ready(void);
 void lab_link_down(void);
 unsigned lab_generation(void);
 unsigned lab_invalidate(void);

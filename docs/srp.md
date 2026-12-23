@@ -1,7 +1,7 @@
 # Thread-local registration and DNS-SD queries
 
 This experiment adds the upstream Service Registration Protocol (SRP)
-server to the manual lab. It accepts registrations on Thread. A successful
+server to the lab. It accepts registrations on Thread. A successful
 registration says nothing about visibility on Ethernet or reachability
 of the registered port. Application transit stays off by default.
 
@@ -207,9 +207,10 @@ on Ethernet. It implements OpenThread's `otPlatMdns*` socket platform, so
 the upstream native mDNS module and SRP advertising proxy can do the
 probing, announcing, conflict handling and expiry. No vendor mDNS library
 is used. Use `tools/build.sh --mdns s3` to build the separate factory
-profile in `build-mdns-s3`. Substitute `c3` or `waveshare` for the other
-boards. All three builds linked the native mDNS core, socket platform
-and both advertising and discovery proxies with the pinned SDK. The verifier requires those
+profile in `build-mdns-s3`. Substitute `c3`, `waveshare` or `mp10` for
+other UART hosts. Use `tools/build-p4-usb.sh --mdns` for the separate
+P4 USB build in `build-p4-mdns`. The four bench profiles linked the native
+mDNS core, socket platform and both proxies with the pinned SDK. The verifier requires those
 symbols in this profile and rejects them in the ordinary `--srp`, OTA
 and default builds. Linking the platform alone does not open UDP 5353.
 
@@ -279,9 +280,12 @@ profile compiles it.
   received datagrams and the address list to the binding, retries socket
   work that did not fit the TCP/IP mailbox and stops lab mDNS when
   `lab_link_epoch()` changed, the open failed or `lab_srp_owned` is false.
-  The infrastructure worker also requires a ready manual gateway address
-  in the same publication session. If readiness lapses, it stops Ethernet
-  mDNS. Thread-local SRP can continue while its own conditions hold.
+  In manual mode the infrastructure worker also requires a ready gateway
+  address in the same publication session. If readiness lapses, it stops
+  Ethernet mDNS. Thread-local SRP can continue while its own conditions hold.
+  In automatic mode a separate discovery epoch also invalidates requests,
+  socket traffic and address snapshots when either prefix changes, even
+  when the Ethernet link stays up.
   The backend also checks carrier, bound netif index and link-local
   address validity on input, output and periodic address inspection. If
   it observes an outage or netif renumbering without a driver
@@ -361,7 +365,58 @@ link-local address is still tentative fails that way. More than 16
 datagrams per 100 ms are dropped. The looped copy of our own multicast
 shares lwIP's loopback queue (`CONFIG_LWIP_LOOPBACK_MAX_PBUFS`, 8 here).
 
-## Isolated bench procedure
+## Discovery with automatic routing
+
+On an isolated network, install the matching `--mdns` build on one
+router. Keep discovery off on the other routers for this trial.
+Use the [physical trial](discovery-trial.md) for identity checks, a
+fresh service name, an idle peer, independent browsing and cleanup.
+Replace the manual `lab publish` and fixed prefixes with the following
+sequence. Do not mix manual and automatic routing in one boot.
+
+1. Run `lab auto` and wait for `lab status` to show ready Ethernet and
+   Thread routes. Verify the peer is on the same partition and has a
+   preferred address on the favored Thread OMR /64. Record both prefixes.
+2. Run `lab srp on` and poll `lab srp status` for `state=running owned=1`
+   and a port. The server may be owned while still waiting to publish.
+   Register on Thread with mDNS off. Record the service and its OMR
+   address. Check for no matching advertisement from this router.
+3. Run `lab srp mdns on` and wait for `socket=1`. Browse and resolve the
+   existing registration from Ethernet. Compare the AAAA record to the
+   peer's OMR address. Repeat the rename, port change and expiry checks.
+4. Run `lab srp mdns off`. Check that registration remains available on
+   Thread, the socket closes and automatic routing still works. Restart
+   mDNS and verify only current services return. A socket failure alone
+   also leaves the Thread server available while routes remain valid.
+5. In separate fault trials, change the favored prefix or interrupt the
+   Ethernet link. Check that both lab-owned services stop. Returning to
+   ready routes alone must not reopen discovery. Explicitly start both
+   services again and repeat the browse with fresh addresses. Check for
+   stale responses after cache expiry. End with `lab srp off`.
+
+The automatic worker uses a 100 ms poll interval while mDNS is active.
+It rechecks route installation, manager state, partition qualification,
+dataset identity and the Ethernet interface. Starting or stopping discovery
+never reinitializes the automatic routing manager or signals link down.
+These commands do not enable application transit or group forwarding.
+
+## Native mDNS simulation
+
+`tools/test-native-discovery.sh` uses the pinned OpenThread SRP client,
+server, routing manager and native advertising proxy with the firmware
+SRP and mDNS adapters. An in-memory socket loops multicast back and
+injects a PTR browse from a link-local address. The independent
+[decoder](../tests/native_mdns.py) checks complete PTR, SRV, TXT and
+AAAA responses against the registered OMR address. It also checks
+goodbyes for the old name and expired replacement. Retained KEY and
+NSEC records may outlive a removed service. The harness continues
+routing through mDNS shutdown and restart, then browses after expiry.
+
+This single-instance simulation has no physical radio or Ethernet
+traffic. The lwIP socket and automatic worker have separate host tests.
+The reverse discovery simulation still uses platform callbacks.
+
+## Isolated manual bench procedure
 
 Use the isolated manual publication procedure and wait for the
 Ethernet address to pass duplicate address detection. Run `lab srp on`,

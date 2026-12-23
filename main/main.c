@@ -189,7 +189,7 @@ static int lab_command(int argc, char **argv)
         if (!esp_openthread_lock_acquire(pdMS_TO_TICKS(2000))) return 1;
         otInstance *ot = esp_openthread_get_instance();
         bool ok = true;
-        if (!strcmp(argv[3], "on")) ok = mode == MANUAL && infra_mdns_on(ot);
+        if (!strcmp(argv[3], "on")) ok = (mode == MANUAL || mode == AUTO) && infra_mdns_on(ot);
         else if (!strcmp(argv[3], "off")) infra_mdns_off(ot);
         else ok = false;
         lab_srp_mdns_status(ot);
@@ -202,7 +202,7 @@ static int lab_command(int argc, char **argv)
         if (!esp_openthread_lock_acquire(pdMS_TO_TICKS(2000))) return 1;
         otInstance *ot = esp_openthread_get_instance();
         bool ok = true;
-        if (!strcmp(argv[2], "on")) ok = mode == MANUAL && infra_srp_on(ot);
+        if (!strcmp(argv[2], "on")) ok = (mode == MANUAL || mode == AUTO) && infra_srp_on(ot);
         else if (!strcmp(argv[2], "off")) {
 #ifdef LAB_SRP_MDNS
             infra_mdns_off(ot);
@@ -215,7 +215,7 @@ static int lab_command(int argc, char **argv)
         lab_mdns_lwip_status();
 #endif
         esp_openthread_lock_release();
-        if (!ok) puts("Use lab srp on/off/status. Start requires an active manual publication and an available server.");
+        if (!ok) puts("Use lab srp on/off/status. Start requires an active publication or ready routes in the mDNS profile, and an available server.");
         return ok ? 0 : 1;
     }
 #endif

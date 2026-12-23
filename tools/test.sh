@@ -114,6 +114,9 @@ cc -std=gnu11 "${sanitize[@]}" -Wall -Wextra -Werror -Wno-unused-parameter -I te
 build-host/test-mdns-worker > build-host/mdns-worker.log
 grep -F 'PASS  mDNS worker' build-host/mdns-worker.log
 grep -F 'PASS  manual discovery binds the live interface' build-host/mdns-worker.log
+grep -F 'PASS  automatic discovery shares the running manager' build-host/mdns-worker.log
+grep -F 'PASS  live OMR replacement revokes discovery' build-host/mdns-worker.log
+grep -F 'PASS  automatic discovery loses both grants' build-host/mdns-worker.log
 cc -std=gnu11 "${sanitize[@]}" -Wall -Wextra -Werror -Wno-unused-parameter -I tests/platform -I "$ot/include" \
     -DLAB_MLD=1 -DLAB_BBR=1 "${includes[@]}" main/policy.c main/storage.c tests/infra.c \
     main/bbr_observer.c main/listener_snapshot.c main/thread_listeners.c main/listeners.c -o build-host/test-bbr-worker
@@ -122,6 +125,7 @@ grep -F 'PASS  BBR worker' build-host/bbr-worker.log
 tools/test-routing.sh
 tools/test-return-path.sh
 python3 tests/srp_trace.py
+tools/test-native-discovery.sh
 tools/test-srp.sh
 bash tools/test-bbr.sh
 bash tests/mdns_lwip.sh

@@ -868,9 +868,12 @@ control registration. This build also starts the Thread-internal DNS-SD
 responder when the Thread IPv6 interface comes up.
 
 The separate `tools/build.sh --mdns s3` profile includes both the SRP
-advertising proxy and the DNS-SD discovery proxy. After manual publication
-and SRP startup, use `lab srp mdns on` to expose the Ethernet interface
-to OpenThread. This leaves the routing manager disabled. Follow the
+advertising proxy and the DNS-SD discovery proxy. Use
+`tools/build-p4-usb.sh --mdns` for P4. After manual publication or
+[automatic route qualification](docs/srp.md#discovery-with-automatic-routing),
+use `lab srp on`, then `lab srp mdns on`. Manual discovery leaves the
+routing manager disabled. Automatic discovery uses the running manager.
+Follow the
 [isolated discovery procedure](ROADMAP.md#3-make-services-discoverable)
 to test each direction. Physical discovery remains unverified.
 

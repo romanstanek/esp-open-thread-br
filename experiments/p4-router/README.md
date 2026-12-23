@@ -14,6 +14,12 @@ of the installed component against the lock. It checks the image, USB callbacks,
 partition layout and absence of the vendor border-router archive. It never
 flashes a device.
 
+For the opt-in [SRP and mDNS experiment](../../docs/srp.md#discovery-with-automatic-routing),
+run `tools/build-p4-usb.sh --mdns`. It uses `build-p4-mdns-project` and
+`build-p4-mdns`, separate from the standard P4 project and image.
+Both use the same factory partition layout and USB transport lock.
+The mDNS profile has passed build and link checks only.
+
 For an offline recheck of an existing installation, run
 `python3 tools/p4_transport.py build-p4-router-project/managed_components/esp_thread_usb_rcp`
 from the repository root with the pinned environment active. This verifies

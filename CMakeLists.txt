@@ -10,7 +10,7 @@ set(SDKCONFIG_DEFAULTS "sdkconfig.defaults;${profile}")
 option(LAB_FAST_NUD "Advertise 5 s neighbor reachability on an isolated LAN" OFF)
 option(LAB_OTA "Dual OTA partition layout with app rollback" OFF)
 option(LAB_SRP "Thread-local SRP server experiment" OFF)
-option(LAB_SRP_MDNS "Experimental IPv6 Ethernet mDNS for manual SRP" OFF)
+option(LAB_SRP_MDNS "Experimental IPv6 Ethernet mDNS for opt-in SRP" OFF)
 option(LAB_BBR "Experimental Thread listener observation alongside Ethernet MLD" OFF)
 option(LAB_BTMF "Isolated Ethernet Backbone TMF experiment" OFF)
 if(LAB_BTMF AND NOT LAB_BBR)
@@ -48,7 +48,8 @@ project(open_br_ping)
 if(LAB_BOARD STREQUAL "p4")
     if(NOT CONFIG_OPENTHREAD_RADIO_SPINEL_CUSTOM OR CONFIG_OPENTHREAD_BORDER_ROUTER
        OR CONFIG_OPENTHREAD_RX_ON_WHEN_IDLE OR NOT CONFIG_ETHERNET_PHY_IP101
-       OR NOT CONFIG_ESP32P4_SELECTS_REV_LESS_V3 OR LAB_OTA OR LAB_SRP)
+       OR NOT CONFIG_ESP32P4_SELECTS_REV_LESS_V3 OR LAB_OTA OR LAB_BBR
+       OR (LAB_SRP AND NOT LAB_SRP_MDNS))
         message(FATAL_ERROR "P4 requires the experimental pre-v3 USB Spinel/IP101 factory profile")
     endif()
 elseif(CONFIG_OPENTHREAD_BORDER_ROUTER OR NOT CONFIG_OPENTHREAD_RADIO_SPINEL_UART)

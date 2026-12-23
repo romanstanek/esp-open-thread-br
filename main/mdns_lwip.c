@@ -61,7 +61,7 @@ static const uint8_t group_bytes[16] = {0xff, 0x02, [15] = 0xfb};
 static struct netif *bound_lan;
 static uint32_t bound_index;
 static unsigned open_session; // 0 while closed or fenced
-static unsigned open_epoch;
+static unsigned open_epoch, open_discovery;
 static unsigned last_session;
 static unsigned addresses_session; // session whose address list reached OpenThread
 static uint16_t delivered_count;
@@ -72,7 +72,7 @@ static unsigned inspect_ticks;
 // A torn read only produces a session that differs from `want`, which the
 // next poll reconciles.
 static _Atomic(struct netif *) want_lan;
-static atomic_uint want_index, want_epoch;
+static atomic_uint want_index, want_epoch, want_discovery;
 static atomic_uint want;    // requested session, 0 = closed
 static atomic_uint applied; // last session the TCP/IP thread processed
 static atomic_uint failed;  // session whose socket failed to open or lost its link
@@ -82,7 +82,7 @@ static atomic_uint tx_pending;
 // TCP/IP thread only.
 static struct udp_pcb *pcb;
 static struct netif *pcb_lan;
-static unsigned pcb_index, pcb_session, pcb_epoch;
+static unsigned pcb_index, pcb_session, pcb_epoch, pcb_discovery;
 static bool joined;
 static bool memo_valid;
 static uint16_t memo_count;
@@ -229,6 +229,13 @@ static bool usable(struct netif *lan)
            ip6_addr_isvalid(netif_ip6_addr_state(lan, 0)) && ip6_addr_islinklocal(netif_ip6_addr(lan, 0));
 }
 
+// Each socket session retains its original link and discovery epochs.
+// A route withdrawal or renumbering can leave the Ethernet link intact.
+static bool epochs_current(unsigned epoch, unsigned discovery)
+{
+    return epoch == lab_link_epoch() && discovery == lab_discovery_epoch();
+}
+
 // ---- TCP/IP thread ----
 
 // Fence an observed outage until the OT worker closes this session.
@@ -236,8 +243,8 @@ static bool usable(struct netif *lan)
 static bool socket_usable(void)
 {
     if (!pcb || pcb_session != atomic_load(&want) || pcb_session == atomic_load(&failed)) return false;
-    if (pcb_epoch == lab_link_epoch() && pcb_index && netif_get_by_index((u8_t)pcb_index) == pcb_lan &&
-        usable(pcb_lan))
+    if (epochs_current(pcb_epoch, pcb_discovery) && pcb_index &&
+        netif_get_by_index((u8_t)pcb_index) == pcb_lan && usable(pcb_lan))
         return true;
     atomic_store(&failed, pcb_session);
     return false;
@@ -297,9 +304,9 @@ static bool setup(void)
     struct netif *lan = atomic_load(&want_lan);
     unsigned index = atomic_load(&want_index);
     pcb_epoch = atomic_load(&want_epoch);
-    // Refuse a netif that was removed or renumbered, a link that is not
-    // ready and a request made before the last link loss.
-    if (!lan || !index || netif_get_by_index((u8_t)index) != lan || !usable(lan) || pcb_epoch != lab_link_epoch())
+    pcb_discovery = atomic_load(&want_discovery);
+    if (!lan || !index || netif_get_by_index((u8_t)index) != lan || !usable(lan) ||
+        !epochs_current(pcb_epoch, pcb_discovery))
         return false;
     pcb_lan = lan;
     pcb_index = index;
@@ -345,7 +352,7 @@ static void transmit(void *arg)
     struct tx *m = arg;
     struct pbuf *p = NULL;
     atomic_fetch_sub(&tx_pending, 1);
-    // A close or link loss after the datagram was queued refuses it here.
+    // A close, link loss or route change after the datagram was queued refuses it here.
     if (m->session == pcb_session && m->epoch == pcb_epoch && socket_usable())
         p = pbuf_alloc(PBUF_TRANSPORT, m->len, PBUF_RAM);
     bool ok = false;
@@ -355,7 +362,7 @@ static void transmit(void *arg)
         memcpy(ip_2_ip6(&dst)->addr, m->dst, 16);
         IP_SET_TYPE_VAL(dst, IPADDR_TYPE_V6);
         ip6_addr_assign_zone(ip_2_ip6(&dst), IP6_UNKNOWN, pcb_lan);
-        ok = pbuf_take(p, m->data, m->len) == ERR_OK &&
+        ok = pbuf_take(p, m->data, m->len) == ERR_OK && socket_usable() &&
              udp_sendto_if(pcb, p, &dst, m->port, pcb_lan) == ERR_OK;
         pbuf_free(p);
     }
@@ -408,12 +415,14 @@ static bool backend_open(uint32_t ifindex)
     if (!++last_session) ++last_session;
     open_session = last_session;
     open_epoch = lab_link_epoch();
+    open_discovery = lab_discovery_epoch();
     addresses_session = 0;
     delivered_count = 0;
     inspect_ticks = 0;
     atomic_store(&want_lan, bound_lan);
     atomic_store(&want_index, bound_index);
     atomic_store(&want_epoch, open_epoch);
+    atomic_store(&want_discovery, open_discovery);
     atomic_store(&want, open_session);
     // The socket is created on the TCP/IP thread. A failure there is
     // reported through `failed` and stops mDNS from the next poll.
@@ -431,11 +440,16 @@ static void backend_close(void)
     request_sync();
 }
 
+static bool session_current(void)
+{
+    return open_session && epochs_current(open_epoch, open_discovery) && atomic_load(&failed) != open_session;
+}
+
 static bool backend_send(const uint8_t dst[16], uint16_t port, uint32_t ifindex, const uint8_t *data, uint16_t len)
 {
     struct tx *m = NULL;
-    if (open_session && ifindex == bound_index && open_epoch == lab_link_epoch() && dst && data && port &&
-        len >= LAB_MDNS_MIN_MESSAGE && len <= LAB_MDNS_MAX_MESSAGE && atomic_load(&failed) != open_session &&
+    if (session_current() && ifindex == bound_index && dst && data && port &&
+        len >= LAB_MDNS_MIN_MESSAGE && len <= LAB_MDNS_MAX_MESSAGE &&
         atomic_load(&tx_pending) < TX_PENDING)
         m = malloc(sizeof(*m) + len);
     if (m) {
@@ -479,7 +493,7 @@ void lab_mdns_lwip_poll(otInstance *ot)
     // A TX callback may already have closed the socket and cleared open_session.
     lab_srp_mdns_finish_stop(ot);
     unsigned session = open_session;
-    if (session && (open_epoch != lab_link_epoch() || atomic_load(&failed) == session || !lab_srp_owned(ot))) {
+    if (session && (!session_current() || !lab_srp_owned(ot))) {
         atomic_fetch_add(&n_stops, 1);
         // The interface has no usable address for the records any more.
         lab_srp_mdns_addresses(ot, bound_index, NULL, 0);
@@ -491,8 +505,7 @@ void lab_mdns_lwip_poll(otInstance *ot)
     }
     const struct addr_snapshot *snap = consume_snapshot();
     if (snap) {
-        if (!open_session || snap->session != open_session || snap->epoch != lab_link_epoch() ||
-            atomic_load(&failed) == open_session) {
+        if (!session_current() || snap->session != open_session || snap->epoch != open_epoch) {
             atomic_fetch_add(&n_stale, 1);
         } else if (addresses_session != snap->session || snap->count != delivered_count ||
                    (snap->count && memcmp(snap->addrs, delivered, (size_t)snap->count * 16) != 0)) {
@@ -508,8 +521,7 @@ void lab_mdns_lwip_poll(otInstance *ot)
     for (unsigned i = 0; i < RING; i++) {
         struct event *e = pop();
         if (!e) break;
-        if (!open_session || e->session != open_session || e->epoch != lab_link_epoch() ||
-            atomic_load(&failed) == open_session) {
+        if (!session_current() || e->session != open_session || e->epoch != open_epoch) {
             atomic_fetch_add(&n_stale, 1);
         } else {
             lab_srp_mdns_rx(ot, bound_index, e->src, e->port, e->unicast, e->data, e->len);
@@ -518,7 +530,7 @@ void lab_mdns_lwip_poll(otInstance *ot)
     }
     if (atomic_load(&applied) != atomic_load(&want)) {
         request_sync();
-    } else if (open_session && atomic_load(&failed) != open_session) {
+    } else if (session_current()) {
         if (addresses_session != open_session) {
             inspect_ticks = 0;
             request_inspect();
