@@ -188,9 +188,35 @@ def routes(frame, prefix):
     yield from matches
 
 
+def read_samples(stream):
+    """Decode one JSON object per line without silently replacing observations."""
+    def unique(pairs):
+        row = dict(pairs)
+        if len(row) != len(pairs):
+            raise ValueError("duplicate field")
+        return row
+
+    def invalid_constant(_):
+        raise ValueError("nonfinite number")
+
+    rows = []
+    try:
+        for line in stream:
+            row = json.loads(line, object_pairs_hook=unique, parse_constant=invalid_constant)
+            if not isinstance(row, dict):
+                raise ValueError("not an object")
+            rows.append(row)
+    except (ValueError, RecursionError):
+        raise ValueError("invalid route sample JSON") from None
+    return rows
+
+
 def validate_samples(samples, *, require_index=False):
     if len(samples) < 2:
         raise ValueError("need at least two route samples")
+    required = {"prefix", "at", "gateways", "interface"}
+    if any(not isinstance(row, dict) or not required <= row.keys() for row in samples):
+        raise ValueError("incomplete route sample")
     first = samples[0]
     if not isinstance(first["interface"], str) or not first["interface"].strip():
         raise ValueError("missing route interface")
@@ -206,6 +232,9 @@ def validate_samples(samples, *, require_index=False):
                 or any(not isinstance(h, str) for h in row["gateways"])
                 or len(set(row["gateways"])) != len(row["gateways"])):
             raise ValueError("invalid route sample")
+        for hop in row["gateways"]:
+            if hop != "on-link" and ("%" in hop or str(Address(hop)) != hop):
+                raise ValueError("invalid route gateway")
         if (row["interface"], row["prefix"]) != (first["interface"], first["prefix"]):
             raise ValueError("mixed interfaces or prefixes")
         if i and not 0 < row["at"] - samples[i-1]["at"] <= 3:
@@ -393,14 +422,14 @@ def main():
                 observe(args, outputs)
             return 0
         if args.mode == "paired":
-            with open(args.old) as old, open(args.new) as new:
-                return paired([json.loads(line) for line in old], [json.loads(line) for line in new])
+            with open(args.old, encoding="utf-8") as old, open(args.new, encoding="utf-8") as new:
+                return paired(read_samples(old), read_samples(new))
         if args.tolerance < 0:
             parser.error("tolerance must be nonnegative")
-        with open(args.samples) as rows, open(args.capture, "rb") as capture:
-            return report([json.loads(line) for line in rows], frames(capture), args.tolerance)
-    except (ValueError, KeyError, TypeError, OverflowError, OSError, subprocess.SubprocessError) as exc:
-        print(f"Incomplete trial: {exc}", file=sys.stderr)
+        with open(args.samples, encoding="utf-8") as rows, open(args.capture, "rb") as capture:
+            return report(read_samples(rows), frames(capture), args.tolerance)
+    except (ValueError, KeyError, TypeError, OverflowError, OSError, subprocess.SubprocessError):
+        print("Incomplete trial: check route samples, interface and capture", file=sys.stderr)
         return 2
 
 

@@ -48,11 +48,15 @@ def packet(hop, lifetime, vlan=False, length=2):
     return bytes(12) + tag + bytes.fromhex("86dd6000000000203aff") + addresses + ra
 
 
-def capture(records, fraction=0, minor=4, snaplen=65535):
+def pcap(records, fraction=0, minor=4, snaplen=65535):
     data = struct.pack("<IHHIIII", 0xa1b2c3d4, 2, minor, 0, 0, snaplen, 1)
     for sec, frame in records:
         data += struct.pack("<IIII", sec, fraction, len(frame), len(frame)) + frame
-    return tool["frames"](io.BytesIO(data))
+    return data
+
+
+def capture(records, **options):
+    return tool["frames"](io.BytesIO(pcap(records, **options)))
 
 
 def trial(records, end=16, gone=12, switch=None, skip=()):
@@ -281,3 +285,37 @@ def paired_replay():
 
 paired_replay()
 print("PASS  paired route brackets require synchronized, uninterrupted OLD-to-NEW evidence")
+
+
+def malformed_samples():
+    old = [dict(sample=i, at=i, prefix=str(prefix), interface="en0", gateways=[a] if i < 12 else [])
+           for i in range(17)]
+    new = [dict(row, prefix="fd42::/64", gateways=[b] if row["sample"] >= 10 else []) for row in old]
+    lines = list(map(json.dumps, old))
+    # At t=16 a retained route would be stale. A second "gateways" key
+    # must not turn that final sample into evidence of disappearance.
+    duplicate = lines[-1].replace('"gateways": []', '"gateways": ["fe80::1"], "gateway\\u0073": []')
+    with tempfile.TemporaryDirectory() as directory:
+        left, right, tap = (Path(directory) / name for name in ("PRIVATE-old", "new", "tap"))
+        tap.write_bytes(pcap(normal))
+        right.write_text("".join(json.dumps(row) + "\n" for row in new))
+        for last in (lines[-1], duplicate, lines[-1].replace('"at": 16', '"at": 15, "at": 16'),
+                     "null", "true", "[]", "{}", '"PRIVATE"', "{", "", "[" * 2000 + "]" * 2000,
+                     json.dumps(dict(old[-1], gateways=["PRIVATE"])), json.dumps(dict(old[-1], at=float("nan")))):
+            left.write_text("\n".join([*lines[:-1], last]) + "\n")
+            for command, other in (("paired", right), ("report", tap)):
+                with patch("sys.argv", ["route-expiry.py", command, str(left), str(other)]), \
+                        contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
+                    assert tool["main"]() == (0 if last == lines[-1] else 2)
+                    if last != lines[-1]:
+                        assert not out.getvalue() and "PRIVATE" not in err.getvalue() and "Traceback" not in err.getvalue()
+    for bad in (None, [], 1, {}, "sample"):
+        try:
+            tool["validate_samples"]([old[0], bad])
+        except ValueError:
+            continue
+        raise AssertionError("accepted malformed in-memory row")
+
+
+malformed_samples()
+print("PASS  both route replay commands reject ambiguous JSON and malformed samples without raw errors")
