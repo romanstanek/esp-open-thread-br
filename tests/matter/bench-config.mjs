@@ -45,11 +45,24 @@ function addressKey(address) {
     return key;
 }
 
+// Ports and endpoint IDs are the only numeric fields. JSON.parse can round a
+// fractional literal to a valid ID before Number.isInteger sees it. Check the
+// original digits too, allowing exact integer spellings such as 1.0 and 10e-1.
+function exactNumber(key, value, context) {
+    if (typeof value === "number") {
+        const [mantissa, exponent = "0"] = context.source.toLowerCase().split("e");
+        const [whole, fraction = ""] = mantissa.split(".");
+        const places = fraction.length - Number(exponent);
+        if (places > 0) requireValid(/^0+$/.test((whole + fraction).slice(-places)));
+    }
+    return value;
+}
+
 export function parseConfig(text) {
     requireValid(typeof text === "string");
     let config;
     try {
-        config = JSON.parse(text);
+        config = JSON.parse(text, exactNumber);
     } catch {
         // JSON.parse may include the offending input in the exception.
         requireValid(false);

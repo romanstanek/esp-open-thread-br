@@ -55,8 +55,9 @@ Before every physical action, including pairing, the Mac checks the
 interface type, carrier, MAC, address ownership and route to each
 selected peer. Each route needs `UP` and `GATEWAY`, a link-local next
 hop scoped to that interface and either the exact peer host route or
-its Thread /64. A default route or a route flagged `REJECT` or
-`BLACKHOLE` fails. A cached host route cannot establish which router
+its Thread /64. A default route or a route flagged `REJECT`, `LOCAL`
+or `BLACKHOLE` fails. A light address or next hop belonging to the
+selected Mac interface also fails. A cached host route cannot establish which router
 advertised the prefix. The Mac repeats these checks after reading the
 pairing input, after controller startup, before commissioning or
 actuation and before reporting success. It refreshes the interface
@@ -76,6 +77,27 @@ retrying because the action may already have taken effect.
   "sleepy": { "address": "fd22::4", "endpoint": 1 }
 }
 ```
+
+Before opening either commissioning window, check the two paths together.
+
+```sh
+tools/matter-bench.sh preflight
+```
+
+This macOS command checks the prepared controller's direct dependency
+versions, private workspace permissions, configuration, saved binding
+consistency and wired routes for **both** lights. It reads no setup code,
+opens no Matter session, sends no probe and creates no controller files.
+A failure identifies the stage without printing addresses or file contents.
+If the workspace is busy or has an unfinished renumbering, resolve that
+condition before repeating the check. Never remove a lock from a running
+controller.
+
+The result is a snapshot. It cannot prove UDP delivery, the origin of a
+cached route, endpoint identity, the saved fabric's authenticity or the
+actual radio role of either device. Each physical command still rechecks
+its selected paths. Use exact integers for the controller port and endpoint
+numbers. The two devices can use the same endpoint number.
 
 Keep this directory dedicated to one trial. Its contents include fabric
 keys. Back up the complete directory privately while the controller is

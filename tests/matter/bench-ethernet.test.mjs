@@ -65,6 +65,24 @@ test("wired path permits gateway failover and checks both peer routes again", ()
     assert.throws(check, /Unexpected controller route/);
 });
 
+test("wired paths reject local delivery and a next hop owned by the controller", () => {
+    for (const address of ["FE80:0::2", "fe80::2%en7", "fe80::2%11"]) {
+        let inventory = { en7: [entry], en0: [{ ...entry, address: "fe80::2%en0" }] };
+        const check = wiredPath(cfg, "both", () => inventory, (_, args) =>
+            args.at(-1) === cfg.sleepy.address ? cached : route("en7"));
+        check(); // Link-local addresses on other links are independent.
+        inventory = { en7: [entry, { ...entry, address }] };
+        assert.throws(check, /Unexpected controller route/);
+    }
+    for (const [bad, addresses] of [
+        [cached.replace("HOST,", "HOST,LOCAL,"), [entry]],
+        [route("en7"), [entry, { ...entry, address: "fe80::1" }]],
+        [cached, [entry, { ...entry, address: cfg.sleepy.address }]],
+    ]) {
+        assert.throws(() => checkEthernet(cfg, "sleepy", addresses, () => bad), /Unexpected controller route/);
+    }
+});
+
 test("the wired interface alone cannot authorize a fallback or a wrong-scope route", () => {
     const prefix = route("en7");
     for (const bad of [

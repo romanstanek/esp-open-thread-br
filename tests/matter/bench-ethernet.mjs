@@ -8,7 +8,7 @@ const helper = fileURLToPath(new URL("./matter-publisher", import.meta.url));
 // As in watch-failover.py, accept an OMR /64 or the exact peer's cached
 // host route. A default route can survive RIO expiry on the same Ethernet.
 // A cached host route alone cannot establish how the route was learned.
-function wiredRoute(output, name, address) {
+function wiredRoute(output, name, address, local) {
     const fields = {};
     for (const line of output.split("\n")) {
         const field = /^\s*(interface|gateway|destination|mask|flags):\s*(.*)$/.exec(line);
@@ -19,11 +19,12 @@ function wiredRoute(output, name, address) {
     if (fields.interface !== name || !/^<[A-Z0-9_, ]+>$/.test(fields.flags)) return false;
     const flags = fields.flags.slice(1, -1).split(",").map(flag => flag.trim());
     if (!flags.includes("UP") || !flags.includes("GATEWAY") ||
-        flags.includes("REJECT") || flags.includes("BLACKHOLE")) return false;
+        flags.includes("REJECT") || flags.includes("BLACKHOLE") || flags.includes("LOCAL")) return false;
     const [gateway, scope, extra] = (fields.gateway ?? "").split("%");
-    if (scope !== name || extra !== undefined || !/^fe[89ab]/.test(ipv6Key(gateway))) return false;
+    const hop = ipv6Key(gateway);
+    if (scope !== name || extra !== undefined || !/^fe[89ab]/.test(hop) || local.has(hop)) return false;
     const peer = ipv6Key(address), destination = ipv6Key(fields.destination);
-    if (!peer || !destination) return false;
+    if (!peer || !destination || local.has(peer)) return false;
     if (flags.includes("HOST")) return destination === peer && !Object.hasOwn(fields, "mask");
     return destination === peer.slice(0, 16).padEnd(32, "0") &&
         ipv6Key(fields.mask) === "ffffffffffffffff0000000000000000";
@@ -55,10 +56,14 @@ export function checkEthernet(cfg, role, addresses, run = execFileSync, original
     if (original && original !== mac.toLowerCase()) throw new Error("Invalid wired identity");
     const input = mac.replaceAll(":", "").toUpperCase() + " " + cfg.controller + "\n";
     run(helper, ["--check-wired", cfg.interface], { input, timeout: 3000, stdio: ["pipe", "ignore", "ignore"] });
+    // The inventory is already scoped to this link. Node can expose a zone
+    // separately from the address, while route always prints it inline.
+    const local = new Set(addresses.filter(a => a.family === "IPv6")
+        .map(a => ipv6Key(a.address.split("%", 1)[0])));
     for (const key of role === "both" ? ["always_on", "sleepy"] : [role]) {
         const route = run("/sbin/route", ["-n", "get", "-inet6", cfg[key].address],
             { encoding: "utf8", timeout: 3000, stdio: ["ignore", "pipe", "ignore"] });
-        if (!wiredRoute(route, cfg.interface, cfg[key].address)) throw new Error("Unexpected controller route");
+        if (!wiredRoute(route, cfg.interface, cfg[key].address, local)) throw new Error("Unexpected controller route");
     }
     return mac.toLowerCase();
 }

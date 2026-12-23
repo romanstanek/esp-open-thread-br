@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { PassThrough, Readable } from "node:stream";
-import { pairingInput, parseConfig } from "./bench-config.mjs";
+import { pairingInput, parseConfig, validateRenumber } from "./bench-config.mjs";
 
 test("pairing reads one bounded line without blocking the setup watchdog", async () => {
     const stream = new PassThrough();
@@ -70,6 +70,35 @@ test("requires an interface token and integer ports and endpoints", () => {
     }
     for (const key of ["always_on", "sleepy"]) {
         for (const value of [0, -1, 65535, 1.1, "1", null, true]) invalid(c => c[key].endpoint = value);
+    }
+});
+
+test("fractional JSON values cannot round onto a valid port or physical endpoint", () => {
+    const text = JSON.stringify(base);
+    reject(text.replace("5550", "5550.0000000000001"));
+    for (const literal of ["1.0000000000000001", "0.99999999999999999", "65534.000000000001",
+                           "10000000000000001e-16"]) {
+        reject(text.replace('"endpoint":1', '"endpoint":' + literal));
+        reject(text.replace('"endpoint":1}}', '"endpoint":' + literal + "}}"));
+    }
+    const exact = text.replace("5550", "5.550E+3").replace('"endpoint":1', '"endpoint":10e-1')
+        .replace('"endpoint":1}}', '"endpoint":1.00}}');
+    assert.deepEqual(parseConfig(exact), base);
+});
+
+test("endpoint numbers are per device but a renumber cannot merge two roles onto one address", () => {
+    const next = structuredClone(base);
+    next.always_on.address = "fd00:3::3";
+    next.sleepy.address = "fd00:3::4";
+    assert.doesNotThrow(() => validateRenumber(base, next));
+    for (const address of ["FD00:0003:0:0:0:0:0:3", "fd00:3::0.0.0.3"]) {
+        next.sleepy.address = address;
+        assert.throws(() => validateRenumber(base, next), /Invalid Matter bench/);
+        invalid(c => {
+            c.sleepy.endpoint = 2;
+            c.sleepy.address = address;
+            c.always_on.address = next.always_on.address;
+        });
     }
 });
 

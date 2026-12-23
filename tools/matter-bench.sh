@@ -17,7 +17,7 @@ case "${1-}" in
         cp tests/matter/{package.json,package-lock.json,bench*.mjs,nexus.mjs} build-matter-bench/
         cd build-matter-bench
         npm ci --ignore-scripts --no-fund --no-audit --prefer-offline
-        node --test bench-deadline.test.mjs bench-ethernet.test.mjs bench-publisher-lifecycle.test.mjs bench-config.test.mjs bench-store.test.mjs bench-tree.test.mjs bench-recovery.test.mjs bench-renumber.test.mjs bench-network.test.mjs bench-groups.test.mjs
+        node --test bench-preflight.test.mjs bench-deadline.test.mjs bench-ethernet.test.mjs bench-publisher-lifecycle.test.mjs bench-config.test.mjs bench-store.test.mjs bench-tree.test.mjs bench-recovery.test.mjs bench-renumber.test.mjs bench-network.test.mjs bench-groups.test.mjs
         node bench-test.mjs
         node bench-test.mjs --lit
         node bench-test.mjs --lit-cold
@@ -41,7 +41,7 @@ case "${1-}" in
         [[ $# == 1 ]] || exit 2
         exec node tests/matter/bench-recover.mjs private/matter-controller
         ;;
-    group-nexus|transit|lost-close|always_on|sleepy|both)
+    preflight|group-nexus|transit|lost-close|always_on|sleepy|both)
         [[ -f build-matter-bench/.ready ]] || {
             echo 'Run tools/matter-bench.sh prepare first.' >&2
             exit 2
@@ -52,6 +52,14 @@ case "${1-}" in
                 exit 2
             }
         done
+        if [[ $1 == preflight ]]; then
+            [[ $# == 1 && $(uname -s) == Darwin ]] || exit 2
+            if [[ ! -x build-matter-bench/matter-publisher || tools/matter_publisher.c -nt build-matter-bench/matter-publisher ]]; then
+                echo 'Run tools/matter-bench.sh prepare to rebuild the wired helper.' >&2
+                exit 2
+            fi
+            exec node build-matter-bench/bench-preflight.mjs </dev/null
+        fi
         if [[ $1 == group-nexus ]]; then
             [[ $# == 1 ]] || exit 2
             bash tests/matter_group.sh
@@ -126,7 +134,7 @@ case "${1-}" in
         exec node build-matter-bench/bench-cli.mjs private/matter-controller "$@"
         ;;
     *)
-        echo 'Usage: tools/matter-bench.sh prepare | finish-renumber | group-nexus | transit | lost-close | {always_on|sleepy} {pair|status|on|off|watch} | sleepy status --require-check-in [--advertise] | both {watch|renumber|enroll-group|group-on|group-off|group-status} [--advertise]' >&2
+        echo 'Usage: tools/matter-bench.sh prepare | preflight | finish-renumber | group-nexus | transit | lost-close | {always_on|sleepy} {pair|status|on|off|watch} | sleepy status --require-check-in [--advertise] | both {watch|renumber|enroll-group|group-on|group-off|group-status} [--advertise]' >&2
         exit 2
         ;;
 esac
