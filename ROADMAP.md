@@ -704,6 +704,14 @@ validate or start a saved profile. The verifier also checks the boot,
 interrupt and idle-task watchdog settings. Physical watchdog resets
 and rollback to a known-good slot remain open.
 
+The [boot selection replay](docs/ota-rollback.md#boot-selection-replay)
+ran 16 cases in each slot direction with both metadata sector orders,
+pinned SDK functions and simulated flash. A failed erase could leave the selected candidate
+marked NEW and eligible for repeated boots without a trial deadline.
+The firmware now rejects that candidate with a verified fallback.
+All 64 cases preserved the baseline metadata sector. Failed writes
+after erase can still require an external reset.
+
 The [P4 dual-slot profile](experiments/p4-router/README.md#dual-slot-trial)
 passed offline verification on December 22. The pre-v3 IP101/USB
 image used 1,161,952 bytes of a 2 MiB slot. The 22,832-byte bootloader

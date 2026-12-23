@@ -36,6 +36,7 @@ cc -std=gnu11 "${sanitize[@]}" -Wall -Wextra -Werror -Wno-unused-parameter -I te
 for scenario in ok alone-ok expired late; do
     build-host/test-trial-usb "$scenario"
 done
+bash tests/ota_boot.sh
 bash tests/health.sh
 bash tests/spinel_reset.sh
 bash tests/spinel_live.sh

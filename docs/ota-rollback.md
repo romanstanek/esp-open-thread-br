@@ -64,7 +64,12 @@ select startup confirmation.
 ## Trial health and recovery
 
 At entry to `app_main`, the image logs its slot, version and OTA state.
-Only `ESP_OTA_IMG_PENDING_VERIFY` starts a trial. With initially erased
+Only `ESP_OTA_IMG_PENDING_VERIFY` starts a trial. The selected slot must
+match the running partition. If the selected image still reads `NEW`,
+the bootloader failed to persist its pending marker. The application
+requests rollback only with a verified fallback. If invalidation fails,
+it stays up for inspection because an automatic restart can select
+the same `NEW` image indefinitely. With initially erased
 metadata and no factory partition, the pinned bootloader normally records
 the first bootable OTA slot as valid. Booting that image alone does not
 exercise rollback. An unavailable metadata record appears as `untracked`
@@ -113,7 +118,11 @@ it rechecks the fallback before restarting. A definite failure, including
 inability to arm the timer, requests invalidation and rollback only if
 the fallback still verifies. After a failed confirmation or invalidation
 write, the startup task checks the fallback again before restarting.
-If verification fails, it stays up for diagnostics.
+If verification fails, it stays up for diagnostics. The application checks
+the selected address and expected state before confirmation or rejection
+and reads the running slot back after a successful confirmation. It
+reports a local failure if the record is missing or the wrong slot is
+selected. These checks cannot make separate flash operations atomic.
 
 The timer callback relies on the fallback verified at startup. It
 restarts without reading flash so it can still act if startup stalls
@@ -211,6 +220,40 @@ Run `python3 tools/qualify.py` in the pinned SDK environment to regenerate
 the twelve W5500 build records. The matrix includes three factory and
 three OTA builds, plus SRP and mDNS variants for each board. Only the
 three OTA records describe dual-slot layouts.
+
+## Boot selection replay
+
+With the pinned SDK active, run `bash tests/ota_boot.sh`. The host suite
+also runs it. The harness compiles selected functions verbatim from
+ESP-IDF's bootloader and app update sources together with `main/trial.c`.
+Source digest checks require review when updating the SDK. Two 4 KiB
+RAM sectors hold the real metadata structures. The harness substitutes
+host CRC32, partition lookup, flash I/O, verification of the image
+contents, timer, radio and restart. It checks the chosen index after
+reset. It does not execute the ROM, load a firmware binary, simulate
+a physical brownout or prove that the selected image can start.
+
+Each run starts with erased metadata. The harness models either slot as
+the first successful load, so the first record in sector zero can refer
+to either image. It establishes a confirmed baseline, runs 16 scenarios
+in both directions with both sector orders and checks all 4 KiB of the
+baseline sector in each of the 64 cases. The following outcomes were observed in both directions.
+
+| Injected event | Result in the host replay |
+| --- | --- |
+| Healthy checkpoint | The new slot remained selected across two further selections |
+| Rejection, timeout or interrupted trial | The previous slot was selected. Rejection recorded INVALID and an interrupted pending trial became ABORTED |
+| Bootloader failed to erase the NEW record | The firmware rejected the unprotected candidate and the next selection returned to the baseline |
+| Both attempts to erase NEW failed | The application stayed up. A simulated manual reset after writes recovered retried the candidate |
+| Bootloader erased NEW but failed to write PENDING | The application saw an untracked slot. A simulated external reset selected the baseline |
+| Confirmation or rejection failed after erase | The candidate record was absent. The application stayed up and a simulated external reset selected the baseline |
+| Confirmation reported success without storing data | Readback failed and the firmware did not report a valid trial |
+| Confirmation persisted but returned an error | The application reported failure. The next selection followed the stored VALID record |
+
+A missing fallback is tested by making the previous image fail verification.
+The test restores its simulated availability before any further reset.
+These results do not establish unattended recovery for a missing fallback
+or an untracked image.
 
 ## Bench acceptance still required
 

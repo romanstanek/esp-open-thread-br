@@ -49,10 +49,25 @@ static void expired(void *arg)
     esp_restart();
 }
 
-static void rollback(const char *reason)
+// The SDK confirmation and rejection APIs modify the active metadata
+// entry. A fallback can become active while the candidate is still running.
+static bool selected_image(esp_ota_img_states_t expected)
+{
+    const esp_partition_t *run = esp_ota_get_running_partition();
+    const esp_partition_t *selected = esp_ota_get_boot_partition();
+    esp_ota_img_states_t current;
+    return run && selected && run->address == selected->address &&
+           esp_ota_get_state_partition(run, &current) == ESP_OK && current == expected;
+}
+
+static void rollback(const char *reason, esp_ota_img_states_t expected)
 {
     if (!esp_ota_check_rollback_is_possible()) {
         ESP_LOGE(TAG, "%s, no fallback slot: staying up, data untouched", reason);
+        return;
+    }
+    if (!selected_image(expected)) {
+        ESP_LOGE(TAG, "%s, active slot changed: leaving metadata untouched", reason);
         return;
     }
     ESP_LOGE(TAG, "%s, rolling back", reason);
@@ -60,6 +75,12 @@ static void rollback(const char *reason)
     // IDF verifies the alternative again immediately before invalidation.
     if (err == ESP_ERR_OTA_ROLLBACK_FAILED) {
         ESP_LOGE(TAG, "Fallback unavailable, leaving image unconfirmed");
+        return;
+    }
+    // Unlike PENDING_VERIFY, a surviving NEW entry will be retried on
+    // reset. Repeated erase failures must not cause a restart loop.
+    if (expected == ESP_OTA_IMG_NEW) {
+        ESP_LOGE(TAG, "Cannot invalidate NEW image, check slots before reset");
         return;
     }
     // A failed metadata write may also have changed fallback availability.
@@ -98,7 +119,22 @@ void trial_begin(void)
     ESP_LOGI(TAG, "slot=%.*s version=%.*s ota_state=%s",
              (int)sizeof(run->label), run ? run->label : "?",
              (int)sizeof(app->version), app ? app->version : "?", name);
+    // The bootloader may still select NEW after failing to persist
+    // PENDING_VERIFY. Without a durable pending record a reset alone
+    // would select this same untested image again.
+    if (s == ESP_OTA_IMG_NEW && selected_image(s)) {
+        fallback = esp_ota_check_rollback_is_possible();
+        atomic_store(&state, FAILED);
+        if (fallback) rollback("Missing pending marker", s);
+        else ESP_LOGE(TAG, "Missing pending marker and no fallback, staying up");
+        return;
+    }
     if (s != ESP_OTA_IMG_PENDING_VERIFY) return;
+    if (!selected_image(s)) {
+        atomic_store(&state, FAILED);
+        ESP_LOGE(TAG, "Pending image differs from boot selection, leaving metadata untouched");
+        return;
+    }
     fallback = esp_ota_check_rollback_is_possible();
     if (!fallback) {
         // A restart could abort the only bootable image. Stay up for diagnostics.
@@ -111,7 +147,7 @@ void trial_begin(void)
     if (esp_timer_create(&args, &handle) != ESP_OK || !handle) {
         ESP_LOGE(TAG, "Cannot enforce the trial deadline");
         atomic_store(&state, FAILED);
-        rollback("Deadline timer failed");
+        rollback("Deadline timer failed", ESP_OTA_IMG_PENDING_VERIFY);
         return;
     }
     timer = handle;
@@ -122,7 +158,7 @@ void trial_begin(void)
         ESP_LOGE(TAG, "Cannot enforce the trial deadline");
         int expect = PENDING;
         if (atomic_compare_exchange_strong(&state, &expect, FAILED))
-            rollback("Deadline timer failed");
+            rollback("Deadline timer failed", ESP_OTA_IMG_PENDING_VERIFY);
     } else
         ESP_LOGW(TAG, "Trial started, confirm within %ds", TRIAL_DEADLINE_S);
 }
@@ -177,6 +213,10 @@ void trial_checkpoint(bool healthy)
 
 void trial_finish(bool healthy)
 {
+    if (atomic_load(&state) != PENDING) return;
+    // Keep the deadline live while reading flash, and recheck time after
+    // the timer stops before committing the decision.
+    bool matched = healthy && selected_image(ESP_OTA_IMG_PENDING_VERIFY);
     int expect = PENDING;
     if (!atomic_compare_exchange_strong(&state, &expect, BUSY)) return;
     if (timer) esp_timer_stop(timer);
@@ -193,8 +233,18 @@ void trial_finish(bool healthy)
         return;
     }
     if (healthy) {
+        if (!matched) {
+            atomic_store(&state, FAILED);
+            ESP_LOGE(TAG, "Trial metadata changed, skipping confirmation");
+            return;
+        }
         esp_err_t err = esp_ota_mark_app_valid_cancel_rollback();
         if (err == ESP_OK) {
+            if (!selected_image(ESP_OTA_IMG_VALID)) {
+                atomic_store(&state, FAILED);
+                ESP_LOGE(TAG, "Confirmation readback failed, check slots before reset");
+                return;
+            }
             atomic_store(&state, VALID);
             ESP_LOGI(TAG, "Image confirmed valid");
             return;
@@ -211,7 +261,7 @@ void trial_finish(bool healthy)
         return;
     }
     atomic_store(&state, FAILED);
-    rollback("Health check failed");
+    rollback("Health check failed", ESP_OTA_IMG_PENDING_VERIFY);
 }
 
 void trial_status(void)

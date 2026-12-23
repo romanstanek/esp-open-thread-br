@@ -12,6 +12,15 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@v4
         with:
+          repository: espressif/esp-idf
+          ref: 9675f1c40ed1233502d2764767edf4537dec13e0
+          path: build-sdk
+          sparse-checkout: |
+            components/app_update
+            components/bootloader_support
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
           repository: espressif/esp-lwip
           ref: 1fca0d20768f2339815dbf90dc07532fd630fe17
           path: build-sdk/components/lwip/lwip

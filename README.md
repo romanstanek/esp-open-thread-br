@@ -720,10 +720,13 @@ the caller's SDK variables or search path. The build, verification and
 test scripts resolve relative `IDF_PATH` values from the caller's working
 directory. Run `tests/check-sdk.sh` with a full local SDK to test rejection
 of staged, unstaged and untracked changes in disposable local clones.
-The lightweight CI checkout only contains the two network stacks.
+The lightweight CI checkout includes both network stacks and the pinned
+ESP-IDF bootloader support and app update sources for
+[OTA reset tests](docs/ota-rollback.md#boot-selection-replay).
 
-The host tests require native C and C++ compilers, CMake, Ninja, Python 3
-and the SDK's lwIP Unix port. The firmware build checks resolved
+The host tests require native C and C++ compilers, CMake, Ninja, Python 3,
+zlib development headers and the SDK's lwIP Unix port. The firmware build
+checks resolved
 GPIOs, SDK settings, the Ninja build graph, linker map, and ELF symbols.
 It checks the application image digest and matches its embedded ELF hash
 to the ELF used for symbol checks. Compare the full `app_elf_sha256` in

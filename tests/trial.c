@@ -9,7 +9,7 @@
 #include <unistd.h>
 #include "../main/trial.c"
 
-static const esp_partition_t slot = {"ota_1"};
+static const esp_partition_t slot = {"ota_1", 0x220000};
 static const esp_partition_t *running_part = &slot;
 static const esp_app_desc_t desc = {.version = "fixture", .app_elf_sha256 = {[0 ... 31] = 0xaa}};
 static const esp_app_desc_t *running_desc = &desc;
@@ -72,6 +72,7 @@ static void assert_status_full(const char *slot_name, const char *version, const
                                const char *elf, bool echo);
 
 const esp_app_desc_t *esp_app_get_description(void) { return running_desc; }
+const esp_partition_t *esp_ota_get_boot_partition(void) { return running_part; }
 const esp_partition_t *esp_ota_get_running_partition(void) { return running_part; }
 const char *esp_err_to_name(esp_err_t err) { return "fixture"; }
 esp_err_t esp_ota_get_state_partition(const esp_partition_t *part, esp_ota_img_states_t *out)
@@ -314,7 +315,14 @@ static void sub_non_pending_state(esp_ota_img_states_t st, const char *name)
     assert(!confirms && !rejects && !restarts);
 }
 
-static void sub_state_new(void) { sub_non_pending_state(ESP_OTA_IMG_NEW, "new"); }
+static void sub_state_new(void)
+{
+    image = ESP_OTA_IMG_NEW;
+    trial_begin();
+    trial_checkpoint(true);
+    assert(atomic_load(&state) == FAILED && !confirms && !creates);
+    assert(rejects == (int)available && !restarts);
+}
 static void sub_state_invalid(void) { sub_non_pending_state(ESP_OTA_IMG_INVALID, "invalid"); }
 static void sub_state_aborted(void) { sub_non_pending_state(ESP_OTA_IMG_ABORTED, "aborted"); }
 static void sub_state_undefined(void) { sub_non_pending_state(ESP_OTA_IMG_UNDEFINED, "undefined"); }
@@ -568,6 +576,9 @@ int main(int argc, char **argv)
     if (CASE("valid")) {
         run_subboot(sub_finish_before_begin);
         run_subboot(sub_state_new);
+        available = false;
+        run_subboot(sub_state_new);
+        available = true;
         run_subboot(sub_state_invalid);
         run_subboot(sub_state_aborted);
         run_subboot(sub_state_undefined);
