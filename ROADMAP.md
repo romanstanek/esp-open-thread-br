@@ -450,6 +450,20 @@ The verifier checks the ELF for the manager and platform hooks and rejects
 the vendor archive. The data path follows one favored Ethernet /64 and one
 favored Thread OMR /64 and retains the ICMPv6 echo restriction.
 
+At `49bea10` all five sanitizer-enabled host worker profiles passed the
+[silent dataset change tests](FAILOVER-PLAN.md#2-bind-automatic-routing-to-the-current-thread-network).
+Incremental Backbone TMF builds passed fleet verification. Simulated
+consoles exercised 48 discovery queries, 48 handoffs and four restorations.
+These images were not flashed. The four-board endurance run on `5c76c9d`
+cannot qualify this change.
+
+| Board | Application bytes | ELF SHA-256 |
+| --- | ---: | --- |
+| s3 | 1115296 | `acc5eb1713e7e8ae4ad2f60d804758ed3fc8a7b2f57700611dcdb1aacbf6a07b` |
+| waveshare | 1115312 | `9bef37feef3df889222d2755903e879762d282d0edff066f6742d3bd153ac4e6` |
+| mp10 | 1120624 | `43cdddea532032fa22083d5554b05ca313dc968cfadb70546dee9ec8221b19f9` |
+| p4 | 1313296 | `22b49235ee24e2ba85f4af740225ad792570f5bcc5342dd38f86a178e754be80` |
+
 The [C6 interface test](README.md#c6-interface-recovery) reproduced the
 failure twice over Thread alone. Restoring the missing lwIP address on
 the peer restored replies. The patched C6 passed three direct Thread

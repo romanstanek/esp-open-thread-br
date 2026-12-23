@@ -94,6 +94,14 @@ image before depending on live dataset changes.
   with a clear diagnostic until reinitialization. Repeating initialization
   with the same interface index does not rebuild the manager in this SDK.
 
+Host tests at `49bea10` change the dataset or extended PAN ID without a
+callback and inject dataset read failures on either side of route
+installation. They also exercise first detection during ND output and
+rejection of previously queued advertisements. On isolated hardware,
+repeat with a packet capture and measure worker latency under ND load.
+Reading the dataset accesses NVS under the OpenThread lock. An A → B → A
+transition entirely between observations can still escape detection.
+
 ## 3. Qualify two copies of the firmware
 
 Keep a separate raw `lab status` log per board and build. After saving

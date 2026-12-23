@@ -797,6 +797,13 @@ Options (RIOs). Use the [reference boot procedure](#1-start-the-s3) through
 all manual address and route commands. Connect Ethernet before starting
 automatic routing. Reboot to change modes after a successful start.
 
+The candidate checks the network name, extended PAN ID and active dataset
+before and after applying automatic routes and before sending ordinary
+Neighbor Discovery traffic. A mismatch or failed dataset read cancels
+automatic routing even if the change notification is late. Check the
+dataset and partition before running `lab auto` again. Restoring the
+previous dataset alone does not rearm routing.
+
 1. Run `lab auto` and [join the separate peer](#2-join-the-independent-thread-peer)
    using the private dataset. A lone leader waits without advertising.
    Automatic routing requires a neighbor on the same observed partition
