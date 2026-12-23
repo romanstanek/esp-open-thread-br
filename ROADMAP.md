@@ -2499,6 +2499,31 @@ through A. A separate survivor-only case failed the requirement to
 observe a full round trip through A. These counts describe the test
 inputs. Physical power-on and recovery timing remain open.
 
+The replay also distinguishes requests and replies seen through A before
+or at its first fresh positive route advertisement. A full round trip
+through A only qualifies if the request was sent strictly afterward.
+All 24 synthetic returns passed again with this check.
+
+### Short discovery outages and four-hour checkpoint on December 23
+
+The [matched Nexus comparison](docs/srp-return.md) covered 600 simulations
+across radio-only and TREL transports. When A returned after five seconds,
+B held the registration in all 400 return trials. Compared with leaving A
+off, median registration was 181.3 seconds earlier on radio alone and
+180.6 seconds earlier with TREL. A fresh browser resolved the service
+6.1–18.6 seconds after the cut. Both browsers followed the TXT and port
+update and cleared the service on removal. The [startup timer replay](docs/srp.md#replay-the-exact-send-boundaries)
+separately reproduced the 91 ms deadline miss and followed registration
+through removal. Both experiments used simulated time.
+
+The physical four-board run on `5c76c9d` reached four hours with
+1,920 of 1,920 wired and 960 of 960 mesh replies and no health flags.
+MP10 forwarded every wired request and reply. The 14,029 passive route
+samples showed one gateway. All 536 lookups in the shorter event trace
+matched both adjacent samples, subject to the same missing interface
+index. No physical takeover occurred during this interval. The 48-hour
+endurance test remains in progress.
+
 ### Gateway and discovery recovery on December 23
 
 On the pinned lwIP host build with ESP router forwarding enabled, a
