@@ -164,7 +164,7 @@ int main(int argc, char **argv)
         } else if (dual && !strcmp(line, "UP\n")) {
             if (netif_is_link_up(&eth)) return 2;
             netif_set_link_up(&eth);
-            lab_auto_routes(lab_generation(), ethernet_host, thread_prefix);
+            lab_auto_routes(lab_generation(), ethernet_host, pin.peer);
             if (!lab_auto_ready()) return 1;
             // A pending request from the prior session must not reopen the grant.
             lab_matter_control(&pin);
@@ -172,6 +172,17 @@ int main(int argc, char **argv)
             pin.session = lab_generation();
             pin.discovery = lab_discovery_epoch();
             puts("UP");
+        } else if (dual && !strcmp(line, "RENUMBER\n")) {
+            // Direct OMR replacement on the same Ethernet link. The real
+            // route install must revoke both peers without an explicit OFF.
+            if (!netif_is_link_up(&eth) || pin.peer[7] != 2) return 2;
+            unsigned epoch = lab_discovery_epoch();
+            pin.peer[7] = pin.second[7] = 3;
+            lab_auto_routes(pin.session, ethernet_host, pin.peer);
+            if (!lab_auto_ready() || lab_generation() != pin.session ||
+                lab_discovery_epoch() != epoch + 1 || lab_matter_enabled(clock_ms)) return 1;
+            pin.discovery = lab_discovery_epoch();
+            puts("RENUMBER");
         } else if (dual && !strncmp(line, "GRANT ", 6)) {
             // Host harness only. Keep both the routing session and policy clock.
             unsigned now, client = pin.client_port;
