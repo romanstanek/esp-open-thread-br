@@ -6,6 +6,7 @@
 #endif
 
 #include <stdatomic.h>
+#include <limits.h>
 #include <stdio.h>
 #include <string.h>
 #include <stdbool.h>
@@ -24,6 +25,10 @@
 
 static struct netif *lan, *mesh;
 static atomic_bool enabled;
+// Only an intentional stop advances by one. Other transitions invalidate
+// the TCP/IP thread's observation, including a disable without a new route.
+static atomic_uint forwarding_epoch, stop_session;
+static atomic_ullong stop_us;
 #ifdef LAB_MLD
 static atomic_uint disable_epoch;
 #endif
@@ -213,11 +218,26 @@ bool lab_enabled(void)
 
 void lab_enable(void)
 {
+    atomic_fetch_add(&forwarding_epoch, 2);
     atomic_store(&enabled, true);
 }
 
-void lab_disable(void)
+static uint64_t trace_time_us(void)
 {
+#ifdef ESP_PLATFORM
+    return esp_timer_get_time();
+#else
+    return (uint64_t)sys_now() * 1000;
+#endif
+}
+
+static void disable_forwarding(bool intentional)
+{
+    if (intentional) {
+        atomic_store(&stop_session, lab_generation());
+        atomic_store(&stop_us, trace_time_us());
+    }
+    atomic_fetch_add(&forwarding_epoch, intentional ? 1 : 2);
     atomic_store(&enabled, false);
 #ifdef LAB_BTMF
     lab_group_revoke();
@@ -227,6 +247,16 @@ void lab_disable(void)
 #endif
     lab_reverse_off();
     lab_service_off();
+}
+
+void lab_disable(void)
+{
+    disable_forwarding(false);
+}
+
+void lab_stop_forwarding(void)
+{
+    disable_forwarding(lab_enabled());
 }
 
 static bool ready(const struct netif *n)
@@ -590,6 +620,65 @@ static bool valid_checksum(struct pbuf *p, const uint8_t h[48])
     return ip6_chksum_pseudo(&view, h[6], len, &src, &dst) == 0;
 }
 
+// The console reaches these fields only through a TCP/IP callback. A
+// request may have entered the other gateway, so learn the stream from
+// the first rejected reply, independently of any Ethernet observations.
+static struct lab_drop_trace drops;
+static unsigned drop_session, drop_epoch;
+
+void lab_drop_control(void *arg)
+{
+    struct lab_drop_trace *request = arg;
+    request->ok = false;
+    if (request->start) {
+        unsigned epoch = atomic_load(&forwarding_epoch);
+        unsigned session = lab_generation();
+        if (drops.start || peer_output || !lab_enabled() || !ready(lan) || !ready(mesh) ||
+            !lab_unicast_endpoint(request->host) || !lab_unicast_endpoint(request->peer) ||
+            !remote_endpoint(request->host) || !remote_endpoint(request->peer) ||
+            lab_route(request->host) != ETHERNET || lab_route(request->peer) != THREAD ||
+            epoch != atomic_load(&forwarding_epoch) || session != lab_generation()) return;
+        drop_epoch = epoch;
+        drop_session = session;
+        drops = (struct lab_drop_trace){.start = true};
+        memcpy(drops.host, request->host, 16);
+        memcpy(drops.peer, request->peer, 16);
+    } else {
+        if (!drops.start) return;
+        if (lab_enabled() || lab_generation() != drop_session + 1 ||
+            atomic_load(&stop_session) != drop_session ||
+            atomic_load(&forwarding_epoch) != drop_epoch + 1) drops.conflict = true;
+        *request = drops;
+        request->start = false;
+        memset(&drops, 0, sizeof(drops));
+    }
+    request->ok = true;
+}
+
+static void observe_drop(struct pbuf *p, const uint8_t h[48])
+{
+    if (h[0] >> 4 != 6 || h[6] != 58 || h[40] != 129 || h[41] ||
+        memcmp(h + 8, drops.peer, 16) || memcmp(h + 24, drops.host, 16)) return;
+    uint64_t delay = trace_time_us() - atomic_load(&stop_us);
+    unsigned id = (unsigned)h[44] << 8 | h[45];
+    unsigned seq = (unsigned)h[46] << 8 | h[47];
+    unsigned payload = p->tot_len - 48;
+    if (atomic_load(&forwarding_epoch) != drop_epoch + 1 || delay > UINT_MAX ||
+        h[7] <= 1 || seq >= 64 || (payload != 8 && payload != 1232) || !valid_checksum(p, h) ||
+        (drops.rejected && (drops.identifier != id || drops.payload != payload)) ||
+        (drops.rejected & (UINT64_C(1) << seq))) {
+        drops.conflict = true;
+        return;
+    }
+    if (!drops.rejected) {
+        drops.identifier = id;
+        drops.payload = payload;
+        drops.first_seq = seq;
+        drops.first_us = (unsigned)delay;
+    }
+    drops.rejected |= UINT64_C(1) << seq;
+}
+
 // Only the selected UDP endpoint may report a closed port. The quote may
 // stop after the UDP header, but cannot describe a packet above the mesh MTU.
 static bool port_unreachable(struct pbuf *p, const uint8_t h[48], unsigned session)
@@ -640,7 +729,11 @@ int lwip_hook_ip6_input(struct pbuf *p, struct netif *in)
             receive_nd(p);
         return 0;
     }
-    if (n != sizeof(header) || !lab_enabled()) goto drop;
+    if (n != sizeof(header)) goto drop;
+    if (!lab_enabled()) {
+        if (drops.start && in == mesh) observe_drop(p, header);
+        goto drop;
+    }
 
     // Bind any queued packet to the policy used for its original lookup.
     // The Ethernet event task can advance the generation during ingress.

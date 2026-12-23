@@ -11,6 +11,16 @@ struct lab_peer_trace {
     bool start, ok, conflict;
 };
 void lab_peer_control(void *arg);
+// Departing gateway, TCP/IP thread only. Bit i records a valid echo
+// reply rejected by the disabled policy after one intentional stop.
+struct lab_drop_trace {
+    uint8_t host[16], peer[16];
+    uint64_t rejected;
+    unsigned identifier, payload, first_seq, first_us;
+    bool start, ok, conflict;
+};
+void lab_drop_control(void *arg);
+void lab_stop_forwarding(void);
 struct lab_pair {
     uint8_t host[16], peer[16];
     unsigned session, discovery;
