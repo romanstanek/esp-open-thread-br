@@ -672,6 +672,37 @@ static void test_auto_matter(const ip6_addr_t *host, const ip6_addr_t *peer)
     inject_service(&eth, SERVICE_UDP, 49152, 5540, 64, &ot);
     puts("PASS  automatic Matter isolates two selected peers and revokes both on invalid regrant or expiry");
 
+    // Replace the controller address, client port and first peer within
+    // their original prefixes. Only the second peer retains its address.
+    struct lab_matter moved = pin;
+    moved.dual = true;
+    moved.client_port = 49153;
+    const char *controllers[] = {saved_host, "fd13:11::982"};
+    ip6_addr_t endpoint;
+    assert(ip6addr_aton(controllers[1], &endpoint));
+    memcpy(moved.host, endpoint.addr, 16);
+    assert(ip6addr_aton(peers[2], &endpoint));
+    memcpy(moved.peer, endpoint.addr, 16);
+    unsigned grants = lab_matter_stats(clock_ms).grants;
+    lab_matter_control(&moved);
+    assert(moved.accepted);
+    for (unsigned h = 0; h < 2; ++h) {
+        host_text = controllers[h];
+        for (unsigned i = 0; i < 3; ++i) {
+            peer_text = peers[i];
+            for (unsigned port = 49152; port <= 49153; ++port) {
+                bool accepted = h == 1 && i != 0 && port == moved.client_port;
+                inject_service(&ot, SERVICE_UDP, 5540, port, 64, accepted ? &eth : NULL);
+                inject_service(&eth, SERVICE_UDP, port, 5540, 64, accepted ? &ot : NULL);
+            }
+        }
+    }
+    struct lab_matter_stats stats = lab_matter_stats(clock_ms);
+    assert(stats.grants == grants + 1 && stats.remaining_ms == 300000 && stats.peers == 2);
+    host_text = saved_host;
+    peer_text = saved_peer;
+    puts("PASS  changed Matter endpoints reject all stale and mixed address and port combinations");
+
     // Restoring the original prefixes cannot resurrect a revoked grant.
     ip6_addr_t replacement;
     assert(ip6addr_aton("fd42:23::cafe", &replacement));

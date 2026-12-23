@@ -12,3 +12,5 @@ node controller.mjs reports
 node controller.mjs matter
 node controller.mjs dual
 node controller.mjs delayed
+node controller.mjs restart
+node controller.mjs rebind

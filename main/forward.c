@@ -251,7 +251,10 @@ void lab_stats(void)
     printf("manual_service=%s service_requests=%u service_replies=%u service_errors=%u service_unreachable=%u\n", selected,
            atomic_load(&service_requests), atomic_load(&service_replies), atomic_load(&service_errors),
            atomic_load(&service_unreachable));
-    printf("auto_matter=%d\n", lab_matter_enabled(service_time()));
+    struct lab_matter_stats matter = lab_matter_stats(service_time());
+    printf("auto_matter=%d\n", matter.remaining_ms != 0);
+    printf("matter_grants=%u matter_remaining_ms=%u matter_peers=%u\n",
+           matter.grants, matter.remaining_ms, matter.peers);
     printf("manual_service_reports=%d\n", lab_service_reports_enabled());
     struct lab_hold_stats h = lab_hold_stats();
     printf("election promotions=%u enqueued=%u reinjected=%u expired=%u cancelled=%u "

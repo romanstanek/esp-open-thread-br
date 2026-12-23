@@ -506,6 +506,15 @@ static void test_auto_reverse_policy(void)
     puts("PASS  automatic reverse echo requires a pair and never enables service forwarding");
 }
 
+static void check_matter_stats(uint64_t now, unsigned grants, unsigned remaining, unsigned peers)
+{
+    struct lab_matter_stats stats = lab_matter_stats(now);
+    assert(stats.grants == grants);
+    assert(stats.remaining_ms == remaining);
+    assert(stats.peers == peers);
+    assert(lab_matter_enabled(now) == (remaining != 0));
+}
+
 static void test_auto_matter_policy(void)
 {
     uint8_t host[16], peer[16], pkt[48];
@@ -517,7 +526,11 @@ static void test_auto_matter_policy(void)
     lab_auto_routes(session, host, peer);
     assert(!lab_matter_arm(session, host, 0, peer, start));
     assert(!lab_matter_arm(session, peer, 5550, host, start));
+    check_matter_stats(start, 0, 0, 0);
     assert(lab_matter_arm(session, host, 5550, peer, start));
+    check_matter_stats(start - 1, 1, 300000, 1);
+    check_matter_stats(start + 299999, 1, 1, 1);
+    check_matter_stats(start + 300000, 1, 0, 0);
     assert(!lab_service_enabled(NULL, NULL) && !lab_pair_enabled());
     build_port(pkt, SERVICE_UDP, "2001:db8:1::2", "fd00:42::1234", 5550, 5540);
     set_service_length(pkt, 1280);
@@ -535,6 +548,7 @@ static void test_auto_matter_policy(void)
     assert(matter_route(ETHERNET, pkt, 1280, start) == OTHER);
     lab_link_down();
     assert(!lab_matter_enabled(start));
+    check_matter_stats(start, 1, 0, 0);
     session = lab_generation();
     lab_auto_routes(session, host, peer);
     assert(!lab_matter_enabled(start));
@@ -561,8 +575,12 @@ static void test_matter_peers(void)
     const uint8_t *wired = req[0] + 8, *a = rep[0] + 8, *b = rep[1] + 8, *c = rep[2] + 8;
     unsigned session = lab_generation();
     uint64_t now = 100;
+    unsigned grants = lab_matter_stats(now).grants;
     lab_auto_routes(session, wired, a);
     assert(lab_matter_arm_peers(session, wired, 5550, a, b, now));
+    check_matter_stats(now, ++grants, 300000, 2);
+    lab_auto_routes(session, wired, a);
+    check_matter_stats(now + 250, grants, 299750, 2);
     for (unsigned i = 0; i < 3; i++) {
         // Replies may arrive first on an asymmetric path.
         assert(matter_route(THREAD, rep[i], 48, now) == (i < 2 ? ETHERNET : OTHER));
@@ -573,6 +591,7 @@ static void test_matter_peers(void)
 
     now += 300000;
     assert(lab_matter_arm_peers(session, wired, 5550, b, c, now));
+    check_matter_stats(now, ++grants, 300000, 2);
     assert(matter_route(ETHERNET, req[0], 48, now) == OTHER);
     assert(matter_route(THREAD, rep[2], 48, now) == ETHERNET);
     uint8_t wrong[48];
@@ -583,6 +602,7 @@ static void test_matter_peers(void)
     build_port(wrong, SERVICE_UDP, host, peers[2], 5550, 5541);
     assert(matter_route(ETHERNET, wrong, 48, now) == OTHER);
     assert(lab_matter_arm(session, wired, 5550, a, now));
+    check_matter_stats(now, ++grants, 300000, 1);
     assert(matter_route(THREAD, rep[0], 48, now) == ETHERNET);
     assert(matter_route(ETHERNET, req[1], 48, now) == OTHER);
     assert(matter_route(THREAD, rep[2], 48, now) == OTHER);
@@ -595,6 +615,7 @@ static void test_matter_peers(void)
     for (unsigned i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
         assert(lab_matter_arm_peers(session, wired, 5550, a, b, now));
         assert(!lab_matter_arm_peers(session, wired, 5550, a, bad[i], now));
+        check_matter_stats(now, ++grants, 0, 0);
         assert(!lab_matter_enabled(now));
         assert(matter_route(ETHERNET, req[0], 48, now) == OTHER);
         assert(matter_route(THREAD, rep[1], 48, now) == OTHER);
@@ -607,12 +628,21 @@ static void test_matter_peers(void)
     assert(lab_matter_arm_peers(session, wired, 5550, a, b, now));
     lab_auto_routes(session, wired, off_mesh);
     lab_auto_routes(session, wired, a);
+    check_matter_stats(now, ++grants, 0, 0);
     assert(!lab_matter_enabled(now));
     assert(lab_matter_arm_peers(session, wired, 5550, a, b, now));
     lab_link_down();
     lab_auto_routes(lab_generation(), wired, a);
     assert(!lab_matter_enabled(now));
     assert(!lab_matter_arm_peers(session, wired, 5550, a, b, now));
+    check_matter_stats(now, ++grants, 0, 0);
+    session = lab_generation();
+    assert(lab_matter_arm(session, wired, 5551, a, now));
+    lab_service_off();
+    check_matter_stats(now, ++grants, 0, 0);
+    assert(lab_matter_arm(session, wired, 5551, a, now));
+    lab_invalidate_if_current(session); // generation only, no service epoch change
+    check_matter_stats(now, ++grants, 0, 0);
     lab_auto_routes(lab_generation(), NULL, NULL);
     puts("PASS  Matter peers share one controller, deadline and revocation with atomic replacement");
 }

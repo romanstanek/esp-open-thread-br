@@ -157,10 +157,16 @@ int main(int argc, char **argv)
             puts("DROP");
         } else if (dual && !strncmp(line, "GRANT ", 6)) {
             // Host harness only. Keep both the routing session and policy clock.
-            unsigned now;
+            unsigned now, client = pin.client_port;
             line[strcspn(line, "\n")] = 0;
+            char *port_arg = strchr(line + 6, ' ');
+            if (port_arg) {
+                *port_arg++ = 0;
+                if (!number(port_arg, UINT16_MAX, &client) || !client) return 2;
+            }
             if (!number(line + 6, UINT32_MAX, &now) || now < clock_ms) return 2;
             clock_ms = now;
+            pin.client_port = client;
             lab_matter_control(&pin);
             puts(pin.accepted ? "GRANTED" : "DENIED");
         } else if (!transit(line)) puts("DROP");

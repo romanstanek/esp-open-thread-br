@@ -6,6 +6,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { ServerNode, ControllerBehavior, FabricId, Seconds, Logger, LogLevel } from "@matter/main";
 import { OnOffLightDevice } from "@matter/main/devices/on-off-light";
+import { FabricAuthority } from "@matter/main/protocol";
 import { NetworkSimulator, MockNetwork, Environment, Network, MockStorageService, Crypto, Entropy } from "@matter/general";
 import { NodeJsCrypto } from "@matter/nodejs";
 
@@ -17,7 +18,13 @@ setTimeout(() => {
 const reports = process.argv[2] === "reports";
 const matter = process.argv[2] === "matter";
 const queued = process.argv[2] === "delayed";
-const dual = queued || process.argv[2] === "dual";
+const rebind = process.argv[2] === "rebind";
+const restart = rebind || process.argv[2] === "restart";
+const dual = restart || queued || process.argv[2] === "dual";
+let controllerStorage;
+let controllerPort = 5550;
+let blocked;
+const originalFrames = new Map();
 let intercept, expiry;
 const traffic = [];
 let now = 0, passed = 0, dropped = 0, firstAfterGap;
@@ -33,16 +40,32 @@ function router() {
         dual ? ["dual"] : matter ? ["matter"] : reports ? ["reports"] : [], { stdio: ["pipe", "pipe", "inherit"] });
     const finished = new Promise(resolve => bridge.on("close", resolve));
     const pending = [];
+    let grantedPort = 5550;
     const counts = { wired: 0, thread: 0 };
     createInterface({ input: bridge.stdout }).on("line", line => {
-        const { packet, dest, frame, time, grant } = pending.shift();
+        const { packet, dest, frame, time, grant, negative } = pending.shift();
+        if (negative) {
+            assert.equal(line, "DROP");
+            negative();
+            return;
+        }
         if (grant) {
             assert.equal(line, "GRANTED");
+            grantedPort = controllerPort;
             grant();
             return;
         }
         if (time && !firstAfterGap) firstAfterGap = packet.sourceAddress;
         if (line === "DROP") {
+            if (rebind && grantedPort === 5551 && packet.destAddress === host && packet.destPort === 5550) {
+                assert.equal(packet.sourcePort, 5540);
+                return;
+            }
+            if (blocked && packet.sourceAddress === host && packet.sourcePort === 5551) {
+                assert.equal(counts, active.counts);
+                blocked.add(frame);
+                return;
+            }
             if (expiry) {
                 assert.equal(counts, expiry.router.counts);
                 assert.equal(packet.sourceAddress, expiry.source);
@@ -61,8 +84,12 @@ function router() {
         if (dual) {
             const wired = packet.sourceAddress === host;
             assert.equal(counts, (wired ? active : returning).counts);
-            assert.equal(packet.sourcePort, wired ? 5550 : 5540);
-            assert.equal(packet.destPort, wired ? 5540 : 5550);
+            assert.equal(packet.sourcePort, wired ? grantedPort : 5540);
+            assert.equal(packet.destPort, wired ? 5540 : grantedPort);
+            if (rebind && !wired && packet.destPort !== controllerPort) return; // Closed controller socket.
+            if (rebind && grantedPort === 5550) {
+                originalFrames.set(wired ? packet.destAddress + "/out" : packet.sourceAddress + "/in", frame);
+            }
             traffic.push({ ip: wired ? packet.destAddress : packet.sourceAddress, wired });
         }
         if (packet.sourceAddress === host) {
@@ -98,7 +125,13 @@ function router() {
         grant() {
             return new Promise(grant => {
                 pending.push({ grant });
-                bridge.stdin.write("GRANT " + now + "\n");
+                bridge.stdin.write(`GRANT ${now} ${controllerPort}\n`);
+            });
+        },
+        deny(frame) {
+            return new Promise(negative => {
+                pending.push({ negative });
+                bridge.stdin.write(now + " " + frame + "\n");
             });
         },
         send(packet, dest) {
@@ -134,15 +167,18 @@ function route(net, packet, local) {
 
 async function setup(id, ip, controller) {
     const env = new Environment(id);
-    const net = new MockNetwork(new NetworkSimulator(), "00:11:22:33:44:0" + (nets.length + 1), [ip]);
+    const net = new MockNetwork(new NetworkSimulator(), "00:11:22:33:44:0" + (controller ? 1 : nets.length + 1), [ip]);
     const crypto = new NodeJsCrypto();
     env.set(Crypto, crypto);
     env.set(Entropy, crypto);
     env.set(Network, net);
-    new MockStorageService(env);
+    if (restart && controller) {
+        if (controllerStorage) new MockStorageService(env, namespace => controllerStorage.store(namespace).clone());
+        else controllerStorage = new MockStorageService(env);
+    } else new MockStorageService(env);
     net.simulator.router.intercept((packet, local) => route(net, packet, local));
     nets.push(net);
-    const config = { environment: env, id, network: { port: controller ? 5550 : 5540, ipv4: false, tcp: false, ble: false } };
+    const config = { environment: env, id, network: { port: controller ? controllerPort : 5540, ipv4: false, tcp: false, ble: false } };
     if (controller) Object.assign(config, { commissioning: { enabled: false }, controller: { adminFabricId: FabricId(1) } });
     else if (dual) config.commissioning = { discriminator: ip === lamp ? 101 : 202 };
     const root = controller ? ServerNode.RootEndpoint.with(ControllerBehavior) : ServerNode.RootEndpoint;
@@ -223,6 +259,79 @@ async function twoLights(ctl) {
             other.light.events.onOff.onOff$Changed.off(record);
             other.remote.events.onOff.onOff$Changed.off(record);
         }
+    }
+
+    if (restart) {
+        async function identity(node) {
+            const { fabrics } = await node.env.load(FabricAuthority);
+            assert.equal(fabrics.length, 1);
+            const [{ fabricId, fabricIndex, nodeId, rootCert }] = fabrics;
+            const root = Buffer.from(rootCert);
+            assert.ok(root.length);
+            return { fabricId, fabricIndex, nodeId, root };
+        }
+        const original = await identity(ctl);
+        const devices = [left, right];
+        const addresses = devices.map(({ peer }) => peer.peerAddress);
+        await change(left, right, true);
+        await ctl.close();
+        await until(() => primary.idle() && secondary.idle());
+        assert.equal(nodes[0], ctl);
+        nodes.shift();
+        nets.shift();
+        await right.light.set({ onOff: { onOff: true } });
+        [active, returning] = [secondary, primary];
+        traffic.length = 0;
+        if (rebind) {
+            blocked = new Set();
+            controllerPort = 5551;
+        }
+        const starting = setup("control", host, true);
+        if (rebind) {
+            await until(() => blocked.size);
+            assert.equal(traffic.length, 0);
+            await primary.deny([...blocked][0]);
+            assert.equal(originalFrames.size, 4);
+            // Replay captured SDK payloads with fresh UDP checksums. The
+            // negative checks stop at lwIP and never reach a Matter peer.
+            for (const router of [primary, secondary]) {
+                for (const frame of originalFrames.values()) {
+                    await router.deny(frame.replace(" 5550 ", " 5551 "));
+                }
+            }
+            await Promise.all([primary.grant(), secondary.grant()]);
+            blocked = undefined;
+            for (const router of [primary, secondary]) {
+                for (const frame of originalFrames.values()) await router.deny(frame);
+            }
+            console.log("Both routers refused the new port until regranted and then rejected the old port in both directions.");
+        }
+        const fresh = await starting;
+        const current = await identity(fresh);
+        assert.ok(current.root.equals(original.root), "fabric root changed");
+        for (const key of ["fabricId", "fabricIndex", "nodeId"]) assert.ok(current[key] === original[key]);
+        assert.equal([...fresh.peers].length, 2);
+        for (const [index, target] of devices.entries()) {
+            const peer = fresh.peers.get(addresses[index]);
+            assert.ok(peer && peer !== target.peer);
+            await until(() => peer.act(a => a.network.subscriptionActive));
+            target.peer = peer;
+            [target.remote] = peer.parts;
+            assert.ok(target.dev.lifecycle.isCommissioned);
+            await until(() => target.remote.state.onOff.onOff === true);
+            const path = traffic.filter(event => event.ip === target.ip);
+            assert.ok(path.some(event => event.wired) && path.some(event => !event.wired));
+        }
+        await sleep(600);
+        await change(left, right, false);
+        await change(right, left, false);
+        for (const { peer } of devices) assert.ok(await peer.act(a => a.network.subscriptionActive));
+        await change(right, left, true);
+        await change(left, right, true);
+        for (const { peer } of devices) assert.ok(await peer.act(a => a.network.subscriptionActive));
+        assert.equal(dropped, 0);
+        console.log("Controller restart restored both commissioned peers and subscriptions across swapped paths.");
+        return;
     }
 
     for (const [first, second] of [[left, right], [right, left]]) {

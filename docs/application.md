@@ -132,7 +132,21 @@ lab service matter HOST CLIENT_PORT PEER
 lab service matter HOST CLIENT_PORT PEER SECOND
 ```
 
-Check `lab stats` for `auto_matter=1`. This permits UDP between
+Check `lab stats` for `auto_matter=1`. The next line reports three
+values without listing device addresses or ports.
+
+| Field | Interpretation |
+| --- | --- |
+| `matter_grants` | Successful installations this boot, including identical replacements |
+| `matter_remaining_ms` | Time left on the current grant, up to 300,000 ms |
+| `matter_peers` | Number of authorized devices, one or two |
+
+The last two fields read zero after expiry or revocation. A refused
+replacement clears the live fields without incrementing the count.
+Check each router separately. A count increase cannot identify which
+addresses or port were accepted.
+
+The grant permits UDP between
 HOST:CLIENT_PORT and port 5540 of each listed peer in either direction,
 including a report arriving first. All endpoints must be global or
 unique-local unicast addresses on their
@@ -202,6 +216,54 @@ unsolicited report and two live subscriptions. This delivery gate models
 delay and loss. It has no Thread radio, parent election or sleep schedule.
 Separate lwIP tests cover an unlisted third device, invalid replacements
 and returning to a single peer.
+
+### Controller restart and port changes
+
+The final two `tools/test-matter.sh` cases shut down the controller
+cleanly and create a new Matter.js controller and network adapter from
+copies of its in-memory stores. Both virtual lights stay online. One
+changes while the controller is closed. The harness swaps the two lwIP
+paths, checks the fabric root, fabric and controller identities and
+looks up the two original peers without commissioning. It requires
+active subscriptions, current state, new device-initiated reports and
+independent On commands for both lights.
+
+The first restart keeps UDP port 5550. The second uses 5551. Both
+routers must reject the new socket before replacement. After each has
+an explicit replacement, both must reject the old socket. Negative
+tests replay captured SDK payloads through lwIP in both directions for
+each peer. No rejected payload reaches a device. A late report to the
+original port may still pass the original grant while the controller
+socket is closed. These cases use synthetic mDNS, two awake devices
+and a clean object restart in one process. They do not test recovery
+from corrupt storage, a crash or a physical device outage.
+
+For a physical trial, identify the controller's wired address and each
+device's OMR address independently. Confirm both services advertise UDP
+5540. Save a full classic Ethernet pcap on an independent tap after
+checksum offload. Keep captures private. With service forwarding off,
+attempt a connection to each known peer. The initial requests can
+identify the source port even if the routers block them.
+
+```sh
+python3 tools/matter_ports.py before.pcap "$HOST" "$ALWAYS_ON" "$SLEEPY"
+python3 tools/matter_ports.py active.pcap "$HOST" "$ALWAYS_ON" "$SLEEPY" --require-return
+```
+
+Use the first result's `controller_port` in the two-peer grant on both
+routers. Run the second check on a new capture after granting. It
+requires traffic in both directions for both peers. The checker rejects
+port changes within one capture. Run it separately for each restart
+phase and compare ports. If a controller uses a different socket per
+peer, this grant cannot serve both concurrently. A port change requires
+replacing the complete grant on both paths. Confirm the counter advances
+once on each and repeat the commands and unsolicited report checks.
+
+Counts include retries. The checker does not decode Matter or establish
+commissioning success. Record controller fabric continuity, physical
+state changes, subscription events and the absence of re-pairing
+separately. Omit credentials and setup codes. Finish with
+`lab service off` on each router and check both live fields are zero.
 
 ## Manual reset and isolation
 

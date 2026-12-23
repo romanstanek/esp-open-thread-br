@@ -24,6 +24,11 @@ static atomic_uint service_epoch;
 // session and deadline, and any task can revoke the session.
 static atomic_uint matter_session;
 static atomic_ullong matter_deadline;
+// Published by the TCP/IP thread after acceptance. High half identifies
+// the service epoch, low half counts successful installations this boot.
+static atomic_ullong matter_publication;
+static atomic_uint matter_peer_count;
+enum { MATTER_WINDOW_MS = 300000 };
 static uint8_t matter_host[16], matter_peers[2][16];
 static uint16_t matter_client;
 
@@ -255,6 +260,25 @@ int lab_matter_enabled(uint64_t now)
     return tag && tag == lab_generation() + 1 && now < atomic_load(&matter_deadline);
 }
 
+struct lab_matter_stats lab_matter_stats(uint64_t now)
+{
+    uint64_t published = atomic_load(&matter_publication);
+    struct lab_matter_stats stats = { .grants = (uint32_t)published };
+    unsigned peers = atomic_load(&matter_peer_count);
+    uint64_t deadline = atomic_load(&matter_deadline);
+    unsigned tag = atomic_load(&matter_session);
+    // Every replacement changes the epoch before touching the deadline
+    // or peer count. Suppress live fields if the sample crossed a change.
+    if (tag && tag == lab_generation() + 1 && deadline > now &&
+        (published >> 32) == lab_service_epoch()) {
+        // The console may have sampled its clock just before installation.
+        uint64_t remaining = deadline - now;
+        stats.remaining_ms = remaining > MATTER_WINDOW_MS ? MATTER_WINDOW_MS : (unsigned)remaining;
+        stats.peers = peers;
+    }
+    return stats;
+}
+
 int lab_unicast_endpoint(const uint8_t addr[16])
 {
     // Unique-local or global unicast, excluding subnet-router anycast.
@@ -268,7 +292,7 @@ int lab_matter_arm_peers(unsigned session, const uint8_t host[16], uint16_t clie
     lab_service_off();
     unsigned epoch = lab_service_epoch();
     if (!automatic || !host || !peer || !client_port || session != lab_generation() ||
-        now > UINT64_MAX - 300000 ||
+        now > UINT64_MAX - MATTER_WINDOW_MS ||
         !lab_unicast_endpoint(host) || !lab_unicast_endpoint(peer) ||
         lab_route(host) != ETHERNET || lab_route(peer) != THREAD) return 0;
     if (second && (!memcmp(peer, second, 16) || !lab_unicast_endpoint(second) ||
@@ -278,10 +302,14 @@ int lab_matter_arm_peers(unsigned session, const uint8_t host[16], uint16_t clie
     // Overwrite both slots on a one-peer replacement, too.
     memcpy(matter_peers[1], second ? second : peer, 16);
     matter_client = client_port;
-    atomic_store(&matter_deadline, now + 300000);
+    atomic_store(&matter_deadline, now + MATTER_WINDOW_MS);
+    atomic_store(&matter_peer_count, second ? 2 : 1);
     atomic_store(&matter_session, session + 1);
     if (epoch != lab_service_epoch()) atomic_store(&matter_session, 0);
-    return lab_matter_enabled(now);
+    if (!lab_matter_enabled(now)) return 0;
+    uint32_t grants = (uint32_t)atomic_load(&matter_publication) + 1u;
+    atomic_store(&matter_publication, (uint64_t)epoch << 32 | grants);
+    return 1;
 }
 
 int lab_matter_arm(unsigned session, const uint8_t host[16], uint16_t client_port,

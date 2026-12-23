@@ -43,6 +43,7 @@ bash tests/spinel_live.sh
 python3 tests/fleet_endurance.py
 python3 tests/soak_probes.py
 python3 tests/soak_report.py
+python3 tests/matter_ports.py
 
 lwip="$IDF_PATH/components/lwip/lwip"
 core="$lwip/src/core"

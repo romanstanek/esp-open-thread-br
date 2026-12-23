@@ -853,7 +853,10 @@ A worker also samples Ethernet every 500 ms under normal load. The lwIP
 thread installs fresh routes only after address validation.
 Automatic mode defaults to direct ICMPv6 echo transit. Use the
 [temporary Matter grant](docs/application.md#automatic-matter-pair) for a bounded
-UDP test on both routers. Run `tools/test.sh` to exercise
+UDP test on both routers. Check the active peer count and remaining
+grant time with `lab stats`. The [controller restart trial](docs/application.md#controller-restart-and-port-changes)
+covers port changes and offline Ethernet capture checks.
+Run `tools/test.sh` to exercise
 packet handling, policy, manual withdrawal, worker qualification, promotion,
 link loss, dataset changes and storage recovery checks. The harness drives
 `infra.c` with a controlled clock, a bounded queue and injected failures.

@@ -670,9 +670,22 @@ Both subscriptions survived. A delivery gate simulated a poll. Both
 virtual lights were always awake. Physical commissioning, sleepy
 operation and group control remain open.
 
+In [controller restart trials](docs/application.md#controller-restart-and-port-changes)
+a new Matter.js controller loaded the retained fabric, recovered both
+subscriptions across swapped routes and received independent unsolicited
+reports. Keeping the original UDP socket number required no new grant.
+Changing it from 5550 to 5551 required explicit replacement on both
+routers. Each router denied the new port before replacement and the old
+port afterwards. These were clean restarts with in-memory storage.
+
+The physical procedure now includes an offline check for a shared
+controller port. Firmware reports the accepted grant count, remaining
+time and number of active peers on each router. Synthetic Ethernet
+captures tested the checker. Physical socket reuse remains unverified.
+
 The [P4 USB Backbone TMF profile](experiments/p4-router/README.md)
 built and passed artifact checks on December 22. The factory image
-uses 1,297,200 bytes (61% of the 2 MiB slot). The S3, Waveshare S3
+uses 1,302,016 bytes (62% of the 2 MiB slot). The S3, Waveshare S3
 and MP10 Backbone TMF builds also passed verification with the dual
 Matter grant. These four images have not been flashed.
 
@@ -730,7 +743,7 @@ checks the timeline, raw echoes and counters alongside health. Synthetic
 fixtures cover both the 48-hour and seven-day durations.
 
 The physical 48-hour run started at 17:19 PST on December 22. Across
-the first 160 minutes all 1,280 wired and 640 mesh probes returned. P4
+the first 165 minutes all 1,320 wired and 660 mesh probes returned. P4
 counted all wired requests and MP10 counted all wired replies. No
 new denials or health issues appeared. Seven wired replies took at least
 a second. Five were final echoes without a timeout notice.

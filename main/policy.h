@@ -36,6 +36,11 @@ int lab_matter_arm_peers(unsigned session, const uint8_t host[16], uint16_t clie
 int lab_matter_arm(unsigned session, const uint8_t host[16], uint16_t client_port,
                    const uint8_t peer[16], uint64_t now);
 int lab_matter_enabled(uint64_t now);
+// Console-safe snapshot. Only the accepted grant count survives revocation.
+struct lab_matter_stats {
+    unsigned grants, remaining_ms, peers;
+};
+struct lab_matter_stats lab_matter_stats(uint64_t now);
 enum link matter_route(enum link ingress, const uint8_t header[48], size_t total, uint64_t now);
 
 // Once, while forwarding and the automatic worker are both disabled.
