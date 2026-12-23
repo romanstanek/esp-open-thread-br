@@ -114,15 +114,18 @@ static void start(void)
     assert(queued && !member() && state == OT_BACKBONE_ROUTER_STATE_DISABLED);
     drain();
     assert(member() && state == OT_BACKBONE_ROUTER_STATE_DISABLED);
+    assert(!lab_btmf_standby());
     lab_btmf_poll(ot, true);
     assert(state == OT_BACKBONE_ROUTER_STATE_SECONDARY);
     drain();
+    assert(!lab_btmf_primary());
+    assert((lab_btmf_standby() & 1) == !defer_socket);
 }
 
 static void closed(void)
 {
     assert(!queued && !live && !member() && state == OT_BACKBONE_ROUTER_STATE_DISABLED);
-    assert(!lab_btmf_busy() && !lab_btmf_primary());
+    assert(!lab_btmf_busy() && !lab_btmf_primary() && !lab_btmf_standby());
     struct udp_pcb *probe = udp_new_ip_type(IPADDR_TYPE_V6);
     assert(probe && udp_bind(probe, IP6_ADDR_ANY, PORT) == ERR_OK);
     udp_remove(probe);
@@ -230,21 +233,76 @@ int main(void)
     puts("PASS  Backbone TMF fails closed on MLD exhaustion, absent subscription and prefix change");
 
     start();
-    assert(!lab_btmf_primary());
+    unsigned cancelled = lab_btmf_standby();
+    lab_btmf_stop(ot);
+    assert(!lab_btmf_standby());
+    drain();
+    closed();
+    full = true;
+    assert(!lab_btmf_start(ot, &lan) && !lab_btmf_standby());
+    full = false;
+    start();
+    unsigned restored = lab_btmf_standby();
+    assert(restored != cancelled);
+    discovery += 2;
+    assert(!lab_btmf_standby());
+    lab_btmf_poll(ot, true);
+    drain();
+    closed();
+    start();
+    unsigned old_link = lab_btmf_standby();
+    epoch++;
+    assert(!lab_btmf_standby());
+    lab_btmf_poll(ot, true);
+    drain();
+    closed();
+
+    start();
+    unsigned missed = lab_btmf_standby();
+    // Promotion and loss before the worker poll. A coalesced notifier
+    // reports only the final secondary state.
+    lab_btmf_role_changed(ot);
+    assert(!lab_btmf_standby());
+    lab_btmf_poll(ot, true);
+    drain();
+    unsigned repeated = lab_btmf_standby();
+    assert(repeated && repeated != missed);
     state = OT_BACKBONE_ROUTER_STATE_PRIMARY;
+    lab_btmf_role_changed(ot);
+    assert(lab_btmf_standby() == repeated);
+    lab_btmf_role_changed(ot); // another promotion implies an intervening loss
+    assert(!lab_btmf_standby() && !lab_btmf_primary());
+    state = OT_BACKBONE_ROUTER_STATE_SECONDARY;
+    lab_btmf_role_changed(ot);
+    lab_btmf_poll(ot, true);
+    drain();
+    unsigned reserved = lab_btmf_standby();
+    assert(reserved && reserved != repeated && reserved != missed && reserved != restored &&
+           reserved != old_link && reserved != cancelled);
+    lab_btmf_poll(ot, true);
+    drain();
+    assert(lab_btmf_standby() == reserved);
+    state = OT_BACKBONE_ROUTER_STATE_PRIMARY;
+    lab_btmf_revoke();
+    lab_btmf_role_changed(ot);
+    assert(lab_btmf_standby() == reserved && !lab_btmf_primary());
     lab_btmf_poll(ot, true);
     drain();
     unsigned first = lab_btmf_primary();
-    assert(first);
+    assert(first == reserved && !lab_btmf_standby());
+    puts("PASS  standby survives secondary polls and promotion only within its subscribed session");
     lab_btmf_revoke();
-    assert(!lab_btmf_primary());
+    assert(!lab_btmf_primary() && !lab_btmf_standby());
     lab_btmf_poll(ot, true);
     drain();
     assert(lab_btmf_primary() && lab_btmf_primary() != first);
+    unsigned promoted = lab_btmf_primary();
     state = OT_BACKBONE_ROUTER_STATE_SECONDARY;
+    lab_btmf_role_changed(ot);
+    assert(!lab_btmf_primary() && !lab_btmf_standby());
     lab_btmf_poll(ot, true);
     drain();
-    assert(!lab_btmf_primary());
+    assert(!lab_btmf_primary() && lab_btmf_standby() && lab_btmf_standby() != promoted);
     puts("PASS  primary epochs change across a same-poll revocation and demotion");
     check_rx(group.mFields.m8);
     check_rx(local);

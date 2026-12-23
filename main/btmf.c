@@ -4,6 +4,7 @@
 #include "forward.h"
 #include "policy.h"
 
+#include <limits.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -29,7 +30,10 @@ static struct {
 } binding;
 static atomic_uint wanted, prepared, failed, receiving;
 static atomic_bool pending;
-static atomic_uint primary;
+// Zero is inactive. Even reserves the next odd primary token, so promotion
+// publishes the role and token together without a transient inactive state.
+static atomic_uint role_epoch;
+static unsigned next_epoch = 2; // OT lock only. Never recycle a cancelled reservation.
 
 static bool current(unsigned session)
 {
@@ -39,19 +43,52 @@ static bool current(unsigned session)
            atomic_load(&binding.discovery) == lab_discovery_epoch();
 }
 
-unsigned lab_btmf_primary(void)
+static unsigned role_token(bool primary)
 {
-    unsigned epoch = atomic_load(&primary);
+    unsigned token = atomic_load(&role_epoch);
     unsigned session = atomic_load(&receiving);
-    return (epoch & 1) && current(session) && session == atomic_load(&prepared) &&
-           epoch == atomic_load(&primary) ? epoch : 0;
+    return token && (token & 1) == primary && current(session) &&
+           session == atomic_load(&prepared) && token == atomic_load(&role_epoch) ? token | 1u : 0;
 }
+
+unsigned lab_btmf_primary(void) { return role_token(true); }
+unsigned lab_btmf_standby(void) { return role_token(false); }
 
 // Called under the OT lock. A fast role loss and return must still revoke
 // every earlier packet and grant before the TCP/IP worker runs again.
 void lab_btmf_revoke(void)
 {
-    if (atomic_load(&primary) & 1) atomic_fetch_add(&primary, 1);
+    if (atomic_load(&role_epoch) & 1) atomic_store(&role_epoch, 0);
+}
+
+static void cancel_roles(void)
+{
+    atomic_store(&role_epoch, 0);
+}
+
+void lab_btmf_role_changed(otInstance *ot)
+{
+    // The notifier may coalesce a promotion and demotion between polls.
+    // Two promotion notifications for one reservation imply an intervening
+    // loss, even when neither callback reported the secondary state.
+    static unsigned notified;
+    unsigned reserved = lab_btmf_standby();
+    if (reserved && reserved != notified && ot &&
+        otBackboneRouterGetState(ot) == OT_BACKBONE_ROUTER_STATE_PRIMARY)
+        notified = reserved;
+    else
+        cancel_roles();
+}
+
+static void publish_role(bool primary)
+{
+    unsigned epoch = atomic_load(&role_epoch);
+    if (!epoch || ((epoch & 1) && !primary)) {
+        epoch = next_epoch;
+        next_epoch = epoch && epoch < UINT_MAX - 1 ? epoch + 2 : 0;
+    }
+    if (epoch) atomic_store(&role_epoch, epoch | (unsigned)primary);
+    else cancel_roles();
 }
 static atomic_uint drops, received, transmitted, queued;
 
@@ -259,7 +296,7 @@ otError otPlatUdpLeaveMulticastGroup(otUdpSocket *s, otNetifIdentifier id, const
     if (!s || s != owner || !subscribed || id != OT_NETIF_BACKBONE || !addr ||
         memcmp(addr->mFields.m8, binding.group, 16)) return OT_ERROR_INVALID_ARGS;
     subscribed = false;
-    lab_btmf_revoke();
+    cancel_roles();
     atomic_store(&receiving, 0);
     atomic_store(&failed, serial);
     return OT_ERROR_NONE;
@@ -268,7 +305,7 @@ otError otPlatUdpLeaveMulticastGroup(otUdpSocket *s, otNetifIdentifier id, const
 otError otPlatUdpClose(otUdpSocket *s)
 {
     if (!s || owner != s) return OT_ERROR_INVALID_STATE;
-    lab_btmf_revoke();
+    cancel_roles();
     atomic_store(&receiving, 0);
     atomic_store(&failed, serial);
     bound = subscribed = false;
@@ -361,7 +398,7 @@ bool lab_btmf_start(otInstance *ot, struct netif *lan)
 void lab_btmf_stop(otInstance *ot)
 {
     atomic_store(&wanted, 0);
-    lab_btmf_revoke();
+    cancel_roles();
     atomic_store(&receiving, 0);
     if (owned && ot) {
         owned = false;
@@ -401,7 +438,8 @@ void lab_btmf_poll(otInstance *ot, bool ready_for_bbr)
         owned = true;
         otBackboneRouterSetEnabled(ot, true);
     }
-    if (otBackboneRouterGetState(ot) == OT_BACKBONE_ROUTER_STATE_DISABLED ||
+    otBackboneRouterState role = otBackboneRouterGetState(ot);
+    if (role == OT_BACKBONE_ROUTER_STATE_DISABLED ||
         (!subscribed && ++waits >= START_POLLS)) {
         lab_btmf_stop(ot);
         return;
@@ -410,11 +448,14 @@ void lab_btmf_poll(otInstance *ot, bool ready_for_bbr)
         lab_btmf_stop(ot);
         return;
     }
-    if (subscribed && valid(owner) &&
-        otBackboneRouterGetState(ot) == OT_BACKBONE_ROUTER_STATE_PRIMARY) {
-        if (!(atomic_load(&primary) & 1)) atomic_fetch_add(&primary, 1);
+    if (!subscribed || !valid(owner)) {
+        cancel_roles();
+    } else if (role == OT_BACKBONE_ROUTER_STATE_PRIMARY) {
+        publish_role(true);
+    } else if (role == OT_BACKBONE_ROUTER_STATE_SECONDARY) {
+        publish_role(false);
     } else {
-        lab_btmf_revoke();
+        cancel_roles();
     }
     drain(ot);
 }

@@ -191,6 +191,121 @@ static struct lab_group_request auto_grant(const uint8_t host[16])
 #endif
 
 #ifndef GROUP_STACK
+static unsigned standby;
+unsigned lab_btmf_standby(void) { return standby; }
+
+static struct lab_group_request request_standby(const uint8_t host[16], unsigned expected_primary)
+{
+    struct lab_group_request s = {.action = GROUP_STANDBY, .port = 5540, .automatic = true};
+    s.expected_primary = expected_primary;
+    memcpy(s.address, group, 16);
+    memcpy(s.host, host, 16);
+    lab_group_control(&s);
+    return s;
+}
+
+static void check_standby(bool pending)
+{
+    struct lab_group_request s = command(GROUP_STATUS, 0);
+    assert(s.pending == pending && !s.active && !s.joined && !lab_group_token());
+}
+
+static void standby_groups(void)
+{
+    const uint8_t host[16] = {0xfd, 0x21, [15] = 42};
+    unsigned session = lab_generation(), before = queued;
+    lab_auto_routes(session, host, thread_prefix);
+    assert(!request_standby(host, standby).pending); // still primary
+    primary = 0;
+    assert(!request_standby(host, standby).pending); // no next-primary token
+    standby = 7;
+    assert(!request_standby(host, 0).pending);
+    assert(!request_standby(host, standby - 2).pending); // stale CLI request
+    assert(!command(GROUP_STANDBY, 5540).pending); // manual request
+    assert(!request_standby(ethernet_host, standby).pending);
+    lab_auto_routes(session, NULL, NULL);
+    assert(!request_standby(host, standby).pending);
+    lab_auto_routes(session, host, thread_prefix);
+    struct lab_mld_snapshot m = {.action = LAB_MLD_STOP};
+    lab_mld_control(&m);
+    assert(!m.active && !request_standby(host, standby).pending);
+    m.action = LAB_MLD_START;
+    lab_mld_control(&m);
+    assert(m.active);
+    assert(request_standby(host, standby).pending);
+    check_standby(true);
+    inject_from(&lan, 30, 64, 5540, false, host);
+    assert(queued == before);
+
+    // A capture queued before promotion cannot authorize traffic from the new primary.
+    now += 299000;
+    view(true, true);
+    primary = standby;
+    standby = 0;
+    check_standby(true);
+    view(true, false);
+    check_standby(true);
+    inject_from(&lan, 31, 64, 5540, false, host);
+    assert(queued == before);
+    view(true, true);
+    struct lab_group_request s = command(GROUP_STATUS, 0);
+    assert(s.active && s.joined && !s.pending && s.automatic && !memcmp(s.host, host, 16));
+    now += 999;
+    inject_from(&lan, 32, 64, 5540, false, host);
+    assert(queued == before + 1);
+    now++;
+    assert(!lab_group_token()); // The OT queue must reject it before the next TCP/IP poll.
+    inject_from(&lan, 33, 64, 5540, false, host);
+    assert(queued == before + 1);
+    check_standby(false);
+
+    // Each cancellation must survive promotion and a new authoritative listener report.
+    enum { EXPIRE, OFF, STOP, RENUMBER, MISSED, WRONG_PRIMARY };
+    for (unsigned reason = EXPIRE; reason <= WRONG_PRIMARY; reason++) {
+        standby = primary + 2;
+        primary = 0;
+        assert(request_standby(host, standby).pending);
+        switch (reason) {
+        case EXPIRE:
+            now += 299999;
+            check_standby(true);
+            now++;
+            break;
+        case OFF:
+            assert(!command(GROUP_OFF, 0).pending);
+            break;
+        case STOP:
+            m.action = LAB_MLD_STOP;
+            lab_mld_control(&m);
+            assert(!m.active);
+            m.action = LAB_MLD_START;
+            lab_mld_control(&m);
+            assert(m.active);
+            break;
+        case RENUMBER:
+            lab_auto_routes(session, ethernet_host, thread_prefix);
+            lab_auto_routes(session, host, thread_prefix);
+            break;
+        case MISSED:
+            standby += 2; // the reserved primary epoch already came and went
+            break;
+        case WRONG_PRIMARY:
+            primary = standby + 2;
+            standby = 0;
+            break;
+        }
+        check_standby(false);
+        if (!primary) primary = standby;
+        standby = 0;
+        lab_mld_service(NULL);
+        view(true, true);
+        check_standby(false);
+        inject_from(&lan, 40 + reason, 64, 5540, false, host);
+        assert(queued == before + 1);
+    }
+    puts("PASS  standby requires the next primary and fresh MLR, with one five-minute deadline");
+}
+
 static void automatic_groups(void)
 {
     const uint8_t host[16] = {0xfd, 0x21, [15] = 42};
@@ -309,6 +424,7 @@ int main(void)
     assert(!lab_group_token() && !command(GROUP_STATUS, 0).joined);
     puts("PASS  group grant revoked on superseded loss marker, primary change, silence and link loss");
     automatic_groups();
+    standby_groups();
 }
 
 #else
@@ -390,6 +506,37 @@ void mlr_auto_start(const uint8_t host[16])
     struct lab_mld_snapshot m = {.action = LAB_MLD_START};
     lab_mld_control(&m);
     assert(m.active && lab_auto_ready());
+}
+
+void mlr_standby(otInstance *instance, const uint8_t host[16])
+{
+    struct lab_group_request request = {.action = GROUP_STANDBY, .port = 5540, .automatic = true};
+    memcpy(request.address, group, 16);
+    memcpy(request.host, host, 16);
+    request.expected_primary = lab_group_preflight(instance, group);
+    assert(request.expected_primary);
+    lab_group_control(&request);
+    assert(request.pending && !request.active && !request.joined && !lab_group_token());
+    unsigned sent = lab_group_sent();
+    inject_from(&lan, 98, 64, 5540, false, host);
+    lab_group_drain(instance, now);
+    assert(lab_group_sent() == sent);
+}
+
+unsigned mlr_queue_before_deadline(const uint8_t host[16])
+{
+    struct lab_group_request before = command(GROUP_STATUS, 0);
+    assert(before.active && before.joined && lab_group_token());
+    inject_from(&lan, 97, 64, 5540, false, host);
+    assert(command(GROUP_STATUS, 0).queued == before.queued + 1);
+    return lab_group_dropped();
+}
+
+bool mlr_expired(unsigned drops)
+{
+    assert(!lab_group_token() && lab_group_dropped() == drops + 1);
+    struct lab_group_request after = command(GROUP_STATUS, 0);
+    return !after.pending && !after.active && !after.joined;
 }
 
 void mlr_auto_arm(const uint8_t host[16])

@@ -17,6 +17,7 @@ for seed in {1..100}; do
     log="$build/seed-runs/$seed.log"
     if ! OT_NEXUS_SEED="$seed" "$build/openbr-mlr" >"$log" 2>&1 ||
        ! grep -Fxq 'PASS  sleepy proxy registers with alternate primary and returns after failback' "$log" ||
+       ! grep -Fxq 'PASS  standby expires with a queued packet while the primary and listener stay live' "$log" ||
        ! grep -Fxq 'PASS  automatic group drops queued traffic on OMR replacement and recovers after fresh registration' "$log"; then
         echo "Nexus MLR failure with OT_NEXUS_SEED=$seed" >&2
         cat "$log" >&2
@@ -25,13 +26,25 @@ for seed in {1..100}; do
 done
 grep '^PASS  ' "$build/seed-runs/1.log"
 awk '
+    /^standby joined by / {
+        joined++
+        if (joined == 1 || $4 < first) first = $4
+        if ($4 > last) last = $4
+    }
+    /^standby delivered by / {
+        delivered++
+        if (delivered == 1 || $4 < fast) fast = $4
+        if ($4 > slow) slow = $4
+    }
     /^(alternate|original) registration observed by / {
         count[$1]++
         if (count[$1] == 1 || $5 < low[$1]) low[$1] = $5
         if ($5 > high[$1]) high[$1] = $5
     }
     END {
-        if (count["alternate"] != 100 || count["original"] != 100) exit 1
+        if (count["alternate"] != 100 || count["original"] != 100 || joined != 100 || delivered != 100) exit 1
+        printf "PASS  100 Nexus seeds, sleepy child received by %d-%d ms after withdrawal\n", fast, slow
+        printf "PASS  100 Nexus seeds, standby joined Ethernet by %d-%d ms after withdrawal\n", first, last
         printf "PASS  100 Nexus seeds, registration observed by %d-%d ms on alternate and %d-%d ms on return\n",
                low["alternate"], high["alternate"], low["original"], high["original"]
     }

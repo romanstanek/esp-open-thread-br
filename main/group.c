@@ -12,13 +12,22 @@
 
 static atomic_uint grant, primary, monitor, generation, discovery;
 static atomic_bool automatic;
+enum { STANDBY_MS = 300000 };
+static atomic_ullong deadline; // zero for direct grants
+// Only the TCP/IP thread may arm or consume a standby request.
+static struct {
+    unsigned primary, monitor, generation, discovery;
+    uint64_t until;
+} standby;
 static struct lab_group_request state;
 static ip6_addr_t destination;
 
 unsigned lab_group_token(void)
 {
     unsigned token = atomic_load(&grant);
-    return (token & 1) && lab_enabled() && atomic_load(&generation) == lab_generation() &&
+    uint64_t until = atomic_load(&deadline);
+    return (token & 1) && (!until || lab_group_now() < until) && lab_enabled() &&
+           atomic_load(&generation) == lab_generation() &&
            atomic_load(&discovery) == lab_discovery_epoch() &&
            (atomic_load(&automatic) ? lab_auto_ready() : !lab_automatic()) &&
            atomic_load(&primary) == lab_btmf_primary() && atomic_load(&monitor) == lab_mld_session() &&
@@ -42,7 +51,7 @@ void group_close(struct mcast_tracker *tracker, struct netif *lan)
     mcast_set_enabled(tracker, false);
     if (state.joined && lan && mld6_lookfor_group(lan, &destination))
         mld6_leavegroup_netif(lan, &destination);
-    state.joined = state.active = false;
+    state.pending = state.joined = state.active = false;
 }
 
 static bool allowed_port(unsigned port)
@@ -68,20 +77,59 @@ static bool allowed_host(const struct group_context *c, const struct lab_group_r
 void group_sync(const struct group_context *c, struct lab_group_request *request)
 {
     unsigned epoch = lab_discovery_epoch();
-    bool live = c->primary && c->monitor && lab_enabled() && ready(c->mesh) && ready(c->lan) &&
+    bool ready_now = c->monitor && c->monitor == lab_mld_session() && lab_enabled() &&
+                     c->generation == lab_generation() && ready(c->mesh) && ready(c->lan);
+    bool live = ready_now && c->primary && c->primary == lab_btmf_primary() &&
                 listener_snapshot_poll(c->receiver, c->tracker, c->now);
-    if ((request && request->action != GROUP_STATUS) || !live || !lab_group_token())
+    bool replace = request && request->action != GROUP_STATUS;
+    if (replace || !ready_now || (state.active && (!live || !lab_group_token() || !allowed_host(c, &state))))
         group_close(c->tracker, c->lan);
 
-    if (live && request && request->action == GROUP_ON && allowed_host(c, request) &&
-        allowed_port(request->port) && request->address[1] == 0x35 &&
+    bool activate = false;
+    uint64_t until = 0;
+    if (state.pending) {
+        // Promotion advances the monitor once. The old listener table
+        // cannot authorize a packet, even if it named the same group.
+        // The OT worker may publish promotion after group_context was
+        // sampled. Wait for lwIP to advance the monitor in that case.
+        bool waiting = !c->primary && c->monitor == standby.monitor &&
+                       (standby.primary == lab_btmf_standby() || standby.primary == lab_btmf_primary());
+        bool promoted = c->primary == standby.primary && c->monitor == standby.monitor + 2;
+        if ((!waiting && !promoted) || c->now >= standby.until ||
+            epoch != standby.discovery || c->generation != standby.generation ||
+            !allowed_host(c, &state)) {
+            group_close(c->tracker, c->lan);
+        } else if (promoted && live &&
+                   mcast_has_listener(c->tracker, MCAST_LINK_THREAD, state.address, c->now)) {
+            activate = true;
+            until = standby.until;
+            state.pending = false;
+        }
+    }
+    if (ready_now && replace && (request->action == GROUP_ON || request->action == GROUP_STANDBY) &&
+        allowed_host(c, request) && allowed_port(request->port) && request->address[1] == 0x35 &&
         mcast_validate_group(request->address, MCAST_SCOPE_SITE_LOCAL) == MCAST_OK) {
-        // Require a fresh wired report after every grant.
-        mcast_leave_group(c->tracker, MCAST_LINK_ETHERNET, request->address, c->now);
-        memcpy(state.address, request->address, 16);
-        state.automatic = request->automatic;
-        memcpy(state.host, state.automatic ? request->host : ethernet_host, 16);
-        state.port = request->port;
+        if (request->action == GROUP_STANDBY && request->automatic && !c->primary &&
+            c->now <= UINT64_MAX - STANDBY_MS && request->expected_primary &&
+            request->expected_primary == lab_btmf_standby()) {
+            standby.primary = request->expected_primary;
+            standby.monitor = c->monitor;
+            standby.generation = c->generation;
+            standby.discovery = epoch;
+            standby.until = c->now + STANDBY_MS;
+            state.pending = true;
+        }
+        activate = request->action == GROUP_ON && live;
+        if (activate || state.pending) {
+            memcpy(state.address, request->address, 16);
+            state.automatic = request->automatic;
+            memcpy(state.host, state.automatic ? request->host : ethernet_host, 16);
+            state.port = request->port;
+        }
+    }
+    if (activate) {
+        mcast_leave_group(c->tracker, MCAST_LINK_ETHERNET, state.address, c->now);
+        atomic_store(&deadline, until);
         memset(&destination, 0, sizeof(destination));
         memcpy(destination.addr, state.address, 16);
         ip6_addr_assign_zone(&destination, IP6_MULTICAST, c->lan);
@@ -93,8 +141,6 @@ void group_sync(const struct group_context *c, struct lab_group_request *request
         atomic_fetch_add(&grant, 1);
         state.active = true;
         mcast_set_enabled(c->tracker, true);
-    } else if (state.active && !allowed_host(c, &state)) {
-        group_close(c->tracker, c->lan);
     }
     if (state.active) {
         bool want = mcast_has_listener(c->tracker, MCAST_LINK_THREAD, state.address, c->now);

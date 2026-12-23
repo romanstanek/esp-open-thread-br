@@ -894,7 +894,8 @@ service. A second [single-group grant](docs/multicast.md#single-group-forwarding
 allows UDP forwarding for one group and port while this router is primary.
 With [automatic routing](docs/multicast.md#multicast-with-automatic-routing),
 `lab group ADDRESS PORT HOST` selects one wired sender for delivery to
-Thread. A primary change requires a fresh grant. Leave both features
+Thread. A secondary can take over with a [five-minute standby reservation](docs/multicast.md#one-shot-standby)
+for its next promotion. Without one, issue a fresh grant. Leave both features
 off during baseline unicast failover and endurance measurements.
 
 ## Optional dual-slot build

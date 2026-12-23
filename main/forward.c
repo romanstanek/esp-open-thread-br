@@ -343,6 +343,8 @@ static bool observation_active(void)
 
 #ifdef LAB_BBR
 #ifdef LAB_BTMF
+uint64_t lab_group_now(void) { return observe_time(); }
+
 static unsigned observed_primary;
 static struct group_context group_context(void)
 {
@@ -361,7 +363,8 @@ void lab_mld_service(void *arg)
     if (observed_primary != primary) {
         observed_primary = primary;
         atomic_fetch_add(&monitor, 2); // require a capture from this primary epoch
-        group_close(&listeners, lan);
+        // group_sync closes the old grant and can preserve a pending
+        // standby request across exactly this transition.
     }
 #endif
     unsigned tag = 0;

@@ -8,6 +8,9 @@
 // Lock-free session check supplied by the forwarding policy. Zero denies TX.
 unsigned lab_group_token(void);
 
+// OT lock only. Bind standby to a secondary with no retained registration.
+unsigned lab_group_preflight(otInstance *ot, const uint8_t address[16]);
+
 // Single TCP/IP producer. Submit only a policy-approved, checksum-validated
 // packet with the hop limit already decremented and link padding removed.
 // The queue owns a copy on success. Both clocks use the same monotonic epoch.

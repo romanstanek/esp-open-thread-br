@@ -17,6 +17,10 @@ void mlr_withdraw(otInstance *);
 void mlr_restart(otInstance *);
 void mlr_auto_start(const uint8_t host[16]);
 void mlr_auto_arm(const uint8_t host[16]);
+unsigned mlr_queue_before_deadline(const uint8_t host[16]);
+bool mlr_expired(unsigned drops);
+void mlr_standby(otInstance *, const uint8_t host[16]);
+void lab_btmf_role_changed(otInstance *);
 void mlr_auto_send(otInstance *, const uint8_t host[16], unsigned id, bool renumber);
 bool mlr_active(void);
 void mlr_inject(otInstance *, unsigned id);
@@ -105,6 +109,10 @@ int main()
     VerifyOrQuit(br.Get<Mle::Mle>().IsLeader());
     auto *instance = &br.GetInstance();
     mlr_set_owner(instance);
+    SuccessOrQuit(otSetStateChangedCallback(instance, [](otChangedFlags flags, void *context) {
+        if (flags & OT_CHANGED_THREAD_BACKBONE_ROUTER_STATE)
+            lab_btmf_role_changed(static_cast<otInstance *>(context));
+    }, instance));
     mlr_start(instance);
     auto advance = [&](unsigned ms) {
         for (unsigned i = 0; i < ms; i += 100) {
@@ -292,6 +300,9 @@ int main()
     mlr_restart(instance);
     advance(10000);
     VerifyOrQuit(backup.IsPrimary() && !local.IsPrimary() && !mlr_active());
+    mlr_standby(instance, host.mFields.m8);
+    advance(2000);
+    VerifyOrQuit(!mlr_active() && !mlr_ready() && sleepyRx.received == 4);
     reports = mlr_reports();
     backup.SetEnabled(false);
     unsigned failback = 0;
@@ -300,15 +311,36 @@ int main()
         failback += 100;
     }
     printf("original registration observed by %u ms\n", failback);
-    advance(2000);
+    unsigned ready = failback;
+    while (ready < 30000 && !mlr_ready()) {
+        advance(100);
+        ready += 100;
+    }
     VerifyOrQuit(local.IsPrimary() && !backup.IsPrimary() && mlr_reports() > reports);
-    VerifyOrQuit(Remaining(instance) && !mlr_active());
-    mlr_auto_arm(host.mFields.m8);
+    VerifyOrQuit(Remaining(instance) && mlr_active() && mlr_ready());
+    printf("standby joined by %u ms\n", ready);
     sleepyRx.id = 8;
     mlr_auto_send(instance, host.mFields.m8, 8, false);
-    advance(20000);
+    unsigned delivery = 0;
+    while (delivery < 20000 && sleepyRx.received == 4) {
+        advance(100);
+        delivery += 100;
+    }
+    VerifyOrQuit(sleepyRx.received == 5);
+    printf("standby delivered by %u ms\n", ready + delivery);
+    advance(20000 - delivery); // keep observing for duplicates
     VerifyOrQuit(sleepyRx.received == 5 && routerRx.received == 1);
     puts("PASS  sleepy proxy registers with alternate primary and returns after failback");
+    // Measure from the original reservation, including 2 s spent on
+    // standby. The packet is only 100 ms old at drain, below the 500 ms cap.
+    advance(300000 - 2000 - ready - 20000 - 100);
+    unsigned dropped = mlr_queue_before_deadline(host.mFields.m8);
+    advance(100);
+    VerifyOrQuit(mlr_expired(dropped) && Remaining(instance) && local.IsPrimary());
+    advance(10000);
+    VerifyOrQuit(sleepyRx.received == 5 && !mlr_active());
+    puts("PASS  standby expires with a queued packet while the primary and listener stay live");
+    mlr_auto_arm(host.mFields.m8);
     mlr_auto_send(instance, host.mFields.m8, 10, true);
     advance(30000);
     VerifyOrQuit(!mlr_active() && !local.IsPrimary() && sleepyRx.received == 5);

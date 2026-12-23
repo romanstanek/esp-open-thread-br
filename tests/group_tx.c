@@ -22,6 +22,7 @@ static otMessage *const message = (otMessage *)&storage;
 static bool allocated, untrusted, no_loop;
 static unsigned attempts, releases, oracle, expected_len = 48;
 
+unsigned lab_btmf_standby(void) { return 3; }
 unsigned lab_group_token(void) { return token; }
 bool otIp6IsEnabled(otInstance *p) { assert(p == ot); return enabled; }
 otDeviceRole otThreadGetDeviceRole(otInstance *p) { assert(p == ot); return role; }
@@ -99,6 +100,17 @@ static void deny(otInstance *p, uint64_t now)
 
 int main(void)
 {
+    assert(!lab_group_preflight(ot, packet + 24)); // primary
+    bbr = OT_BACKBONE_ROUTER_STATE_SECONDARY;
+    assert(!lab_group_preflight(ot, packet + 24)); // retained listener
+    member = false;
+    assert(lab_group_preflight(ot, packet + 24) == 3);
+    stalled = true;
+    assert(!lab_group_preflight(ot, packet + 24));
+    stalled = false;
+    member = true;
+    bbr = OT_BACKBONE_ROUTER_STATE_PRIMARY;
+    puts("PASS  standby refuses retained listener registrations and incomplete tables");
     assert(!lab_group_enqueue(0, packet, 48, 0));
     assert(!lab_group_enqueue(2, packet, 48, 0));
     assert(!lab_group_enqueue(1, NULL, 48, 0));

@@ -51,7 +51,8 @@
 #ifdef LAB_BTMF
 #include "btmf.h"
 #include "group.h"
-#define BTMF_HELP " | btmf on/off/status | group ADDRESS PORT [HOST]/off/status"
+#include "group_tx.h"
+#define BTMF_HELP " | btmf on/off/status | group [standby] ADDRESS PORT [HOST]/off/status"
 #else
 #define BTMF_HELP ""
 #endif
@@ -137,25 +138,33 @@ static int lab_command(int argc, char **argv)
 #ifdef LAB_SRP
 #ifdef LAB_SRP_MDNS
 #ifdef LAB_BTMF
-    if (argc >= 3 && argc <= 5 && !strcmp(argv[1], "group")) {
+    if (argc >= 3 && argc <= 6 && !strcmp(argv[1], "group")) {
         struct lab_group_request request = {0};
         if (argc >= 4) {
-            request.automatic = argc == 5;
-            if (mode != (request.automatic ? AUTO : MANUAL) ||
-                !(request.port = service_port(argv[3])) ||
-                inet_pton(AF_INET6, argv[2], request.address) != 1 ||
-                (request.automatic && inet_pton(AF_INET6, argv[4], request.host) != 1)) {
-                puts("Use lab group ADDRESS PORT in manual mode or lab group ADDRESS PORT HOST in automatic mode.");
+            bool standby = !strcmp(argv[2], "standby");
+            int first = standby ? 3 : 2;
+            request.automatic = argc == first + 3;
+            if ((standby && !request.automatic) || (!standby && argc > 5) ||
+                mode != (request.automatic ? AUTO : MANUAL) ||
+                !(request.port = service_port(argv[first + 1])) ||
+                inet_pton(AF_INET6, argv[first], request.address) != 1 ||
+                (request.automatic && inet_pton(AF_INET6, argv[first + 2], request.host) != 1)) {
+                puts("Use lab group ADDRESS PORT in manual mode or lab group [standby] ADDRESS PORT HOST in automatic mode.");
                 return 1;
             }
-            request.action = GROUP_ON;
+            request.action = standby ? GROUP_STANDBY : GROUP_ON;
+            if (standby) {
+                if (!esp_openthread_lock_acquire(pdMS_TO_TICKS(2000))) return 1;
+                request.expected_primary = lab_group_preflight(esp_openthread_get_instance(), request.address);
+                esp_openthread_lock_release();
+            }
         } else if (!strcmp(argv[2], "off")) request.action = GROUP_OFF;
         else if (strcmp(argv[2], "status")) return 1;
         if (tcpip_callback_wait(lab_group_control, &request) != ERR_OK) return 1;
-        printf("group active=%d joined=%d port=%u queued=%u sent=%u dropped=%u ethernet=%u errors=%u rejected=%u\n",
+        printf("group active=%d joined=%d port=%u queued=%u sent=%u dropped=%u ethernet=%u errors=%u rejected=%u pending=%d\n",
                request.active, request.joined, request.port, request.queued, request.sent,
-               request.dropped, request.ethernet, request.errors, request.rejected);
-        return argc >= 4 && !request.active;
+               request.dropped, request.ethernet, request.errors, request.rejected, request.pending);
+        return argc >= 4 && !request.active && !request.pending;
     }
     if (argc == 3 && !strcmp(argv[1], "btmf")) {
         if (!esp_openthread_lock_acquire(pdMS_TO_TICKS(2000))) return 1;

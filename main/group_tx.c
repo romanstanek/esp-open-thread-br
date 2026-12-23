@@ -1,4 +1,5 @@
 #include "group_tx.h"
+#include "btmf.h"
 #include "thread_listeners.h"
 #include <stdatomic.h>
 #include <string.h>
@@ -49,6 +50,23 @@ bool lab_group_enqueue(unsigned token, const uint8_t *packet, size_t len, uint64
     memcpy(d->packet, packet, len);
     atomic_store_explicit(&head, write + 1, memory_order_release);
     return true;
+}
+
+unsigned lab_group_preflight(otInstance *ot, const uint8_t address[16])
+{
+    unsigned expected = lab_btmf_standby();
+    if (!expected || !ot || !address ||
+        otBackboneRouterGetState(ot) != OT_BACKBONE_ROUTER_STATE_SECONDARY) return 0;
+    // A demoted primary can retain its old listener table. Only a new
+    // registration after takeover may activate this one-shot permission.
+    otBackboneRouterMulticastListenerIterator it = OT_BACKBONE_ROUTER_MULTICAST_LISTENER_ITERATOR_INIT;
+    otBackboneRouterMulticastListenerInfo info;
+    for (unsigned i = 0; i <= THREAD_LISTENERS_MAX_SNAPSHOT; ++i) {
+        otError error = otBackboneRouterMulticastListenerGetNext(ot, &it, &info);
+        if (error == OT_ERROR_NOT_FOUND) return expected == lab_btmf_standby() ? expected : 0;
+        if (error != OT_ERROR_NONE || !memcmp(info.mAddress.mFields.m8, address, 16)) return 0;
+    }
+    return 0;
 }
 
 static bool transmit(otInstance *ot, const struct datagram *d, uint64_t now_ms)

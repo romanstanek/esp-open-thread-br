@@ -537,6 +537,18 @@ Automatic group forwarding is currently Ethernet to Thread only.
 The S3, Waveshare S3, MP10 and P4 USB candidates passed build and
 artifact checks with this mode. The four live soak images are unchanged.
 
+A subsequent [one-shot standby trial](docs/multicast.md#one-shot-standby)
+reserved one wired sender on the secondary before the alternate withdrew.
+All 200 Nexus seeds passed without another grant command at takeover.
+The replacement joined Ethernet in 1.1–6.0 simulated seconds. The sleepy
+child received the first authorized datagram in 1.3–10.1 seconds from
+withdrawal (median 5.6 seconds). Sampling was at 100 ms intervals.
+A packet queued 100 ms before reservation expiry was discarded at the
+five-minute boundary while the primary and listener were still live.
+The four candidate builds passed artifact checks. These were simulated
+UDP payloads and a controlled withdrawal. Physical power loss and
+Matter group delivery remain unverified.
+
 On 22 December the [host Matter test](docs/application.md#delayed-matter-reports)
 commissioned a virtual light through lwIP. The ordinary service filter
 dropped a report after 60 seconds of simulated inactivity. The opt-in

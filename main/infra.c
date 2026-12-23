@@ -643,7 +643,8 @@ void infra_thread_changed(otChangedFlags flags, void *context)
 {
     otInstance *ot = context;
 #ifdef LAB_BTMF
-    if (flags & (OT_CHANGED_THREAD_BACKBONE_ROUTER_STATE | OT_CHANGED_THREAD_PARTITION_ID |
+    if (flags & OT_CHANGED_THREAD_BACKBONE_ROUTER_STATE) lab_btmf_role_changed(ot);
+    if (flags & (OT_CHANGED_THREAD_PARTITION_ID |
                  OT_CHANGED_THREAD_ROLE | OT_CHANGED_ACTIVE_DATASET))
         lab_btmf_revoke();
 #endif

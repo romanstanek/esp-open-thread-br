@@ -199,6 +199,7 @@ def verify_btmf(build, database, names, mode, bbr, *, p4=False):
     if mode not in ("ON", "OFF"):
         raise SystemExit("Invalid LAB_BTMF setting")
     forwarding = {"lab_group_control", "group_forward", "lab_group_enqueue", "lab_group_drain",
+                  "lab_group_preflight", "lab_btmf_standby", "lab_btmf_role_changed",
                   "lab_group_token", "lab_btmf_primary", "listener_snapshot_prepare", "mcast_decide"}
     if mode == "OFF":
         if forwarding.intersection(names) or any(name.startswith(("lab_btmf_", "otPlatUdp")) for name in names):

@@ -3,14 +3,16 @@
 struct netif;
 struct pbuf;
 struct lab_group_request {
-    enum { GROUP_STATUS, GROUP_ON, GROUP_OFF } action;
+    enum { GROUP_STATUS, GROUP_ON, GROUP_OFF, GROUP_STANDBY } action;
     uint8_t address[16], host[16];
     uint16_t port;
-    bool automatic, active, joined;
+    bool automatic, active, joined, pending;
+    unsigned expected_primary; // standby preflight under the OpenThread lock
     unsigned queued, sent, dropped, ethernet, errors, rejected;
 };
 void lab_group_control(void *arg);
 unsigned lab_group_token(void);
+uint64_t lab_group_now(void);
 void lab_group_revoke(void);
 
 struct group_context {

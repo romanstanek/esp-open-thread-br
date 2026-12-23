@@ -379,9 +379,10 @@ listener report. Unicast Matter traffic requires its [own grant](application.md#
    link-local group. Verify none of these controls cross the router.
 2. Run `lab btmf off` on the primary. Record the last delivery, new
    primary election, listener registration and first delivery on the
-   replacement separately. The replacement must have no active grant
-   until the operator issues the group command there. Record that delay
-   separately from election time. Repeat with reversed roles.
+   replacement separately. For the baseline, leave standby off. The
+   replacement must have no active grant until the operator grants
+   access there. Record that delay separately from election time. Repeat
+   with the standby procedure below and then reverse the roles.
 3. Change the advertised OMR on the isolated bench. Confirm the old
    grant and socket close, including when the original prefix returns.
    Wait for route readiness, explicitly restart the role and recheck
@@ -394,6 +395,38 @@ scheduling. A partition change stops the service even during the
 temporary unicast election hold. Returning to readiness never creates
 a new grant. Separate host tests exercise the routing worker with fake
 socket callbacks and the real lwIP adapter with a simulated scheduler.
+
+### One-shot standby
+
+On a subscribed **secondary** with automatic routes and observation
+running, reserve the same group, destination port and controller address
+as the primary. Use this only on the isolated test network.
+
+```text
+lab group standby ff35:40:fd12:3456:789a:bcde::1234 5540 fd31:42::20
+lab group status
+```
+
+Expect `pending=1`, `active=0` and `joined=0`. A secondary can retain
+registrations from an earlier primary role. The command refuses a
+matching retained entry or an incomplete listener scan. Check the
+secondary role and listener table before retrying.
+
+Withdraw the current primary within five minutes. Do not issue another
+group command on the replacement. Only its next promotion can use the
+reservation. The router waits for a new authoritative listener table
+that includes the group before joining Ethernet. Check for `pending=0`,
+`active=1` and `joined=1`. Send a uniquely numbered datagram and verify
+delivery on the subscribed peers. Measure the first delivery separately
+from role election, registration and Ethernet join. Check for duplicates.
+
+The deadline runs for five minutes from reservation, including time
+spent waiting for promotion. Neither promotion nor traffic extends it.
+Confirm that a command queued before expiry cannot leave after expiry.
+A second role change, session loss, route replacement, stopping observation
+or `lab group off` cancels the permission. Repeat the baseline with no
+reservation to confirm the replacement stays closed. A direct grant on
+a primary retains its existing session lifetime.
 
 ## Peer registration and handoff in Nexus
 
@@ -427,11 +460,18 @@ The first router is the only parent available to the sleepy child.
    with the alternate. A simulated wired host sends through the alternate.
    With the original adapter stopped, the test installs synthetic
    automatic prefixes and changes the wired sender. The original returns
-   as secondary. After the alternate withdraws, the original regains
-   primary state and the proxy registers again. Only the selected sender
-   reaches the sleepy child after explicit re-arming.
-6. The test queues another command, replaces the OMR and restores it
-   before draining the queue. The old command is dropped. The child
+   as secondary and reserves the group while the alternate still owns
+   the role. A probe at this point is blocked. After the alternate
+   withdraws, the original regains primary state and the proxy registers
+   again. The standby joins without another command. The test sends
+   from two addresses and verifies that only the selected sender reaches
+   the sleepy child, exactly once.
+6. The test queues a packet 100 ms before the five-minute deadline.
+   At expiry the primary and listener are still live. The packet drops
+   even though it is younger than the 500 ms queue limit. The child
+   receives no further packet in the following ten seconds.
+7. After a direct grant, the test queues another command, replaces the
+   OMR and restores it before draining the queue. The old command is dropped. The child
    receives a fresh command after restarting the adapter, registering
    again and explicitly granting access. Nexus injects these prefixes
    directly into policy. It does not run the firmware routing worker.
@@ -439,7 +479,9 @@ The first router is the only parent available to the sleepy child.
 Read `build-ot-return/seed-runs/<seed>.log` for each run. Registration
 times are sampled every 100 ms of simulated time from role withdrawal.
 The return measurement also waits for the firmware's BMLR notification.
-These timings exclude manual re-arming and the next child poll. They
+The standby timestamps measure the Ethernet join and sleepy child's
+first UDP delivery separately from the alternate's withdrawal. The test
+sends the authorized datagram when it observes the join. These timings
 cannot establish an uninterrupted service interval. The simulated peers
 use UDP port 5540 without Matter commissioning or application traffic.
 Physical MLR, reassembly, multicast filtering and receiver delivery

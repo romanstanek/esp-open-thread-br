@@ -83,6 +83,7 @@ bool lab_btmf_start(otInstance *ot, struct netif *n)
     if (invalidate_on_btmf_start) lab_invalidate_if_current(lab_generation());
     return btmf_active = true;
 }
+void lab_btmf_role_changed(otInstance *ot) { assert(ot == (otInstance *)&net); }
 void lab_btmf_revoke(void) {} // Revoking a primary token alone does not close the socket.
 void lab_btmf_stop(otInstance *ot)
 {
