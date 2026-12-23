@@ -187,18 +187,23 @@ def summarize(rows, samples, at=None, peer=None):
         counts[kind + "_" + target] += 1
         left, right = bisect_left(times, receipt) - 1, bisect_right(times, receipt)
         bracketed = left >= 0 and right < len(times)
+        matching = None
         if not bracketed:
             unbracketed += 1
         elif kind == "get" and not error and target in ("prefix", "host"):
             # A tied snapshot can contradict both strict time bounds.
-            if (hop and row["interface_match"] and flags & 3 == 3 and not flags & 0x1008
-                    and all(hop in samples[j]["gateways"] for j in range(left, right + 1))):
+            matching = (hop is not None and row["interface_match"] and flags & 3 == 3
+                        and not flags & 0x1008
+                        and all(hop in samples[j]["gateways"] for j in range(left, right + 1)))
+            if matching:
                 matched += 1
             else:
                 unmatched += 1
         if stamp is not None and abs(receipt - stamp) <= 2:
             near.append(dict(offset_s=round(receipt - stamp, 6), kind=kind, target=target,
                              gateway=labels.get(hop), interface_match=row["interface_match"], error=error))
+            if kind == "get":
+                near[-1].update(flags=flags, matching_both_samples=matching)
             if peer is not None and target != "prefix":
                 near[-1]["same_destination"] = dest == peer
     require(first["at"] < times[-1] and last["at"] > times[0])

@@ -230,8 +230,10 @@ failed peer's earlier probes. A /64 reply cannot identify a particular
 peer. Gateway numbers share the table's labels. A successful GET with
 the expected scope, flags and gateway in both surrounding samples
 and any sample tied with the event
-counts toward `gets_matching_both_samples`. GET reports a lookup,
-not a route change. Inspect the error number before interpreting
+counts toward `gets_matching_both_samples`. Each nearby GET includes
+the Darwin route flags and `matching_both_samples`. A null match
+means missing sample coverage, a lookup-only destination or an error.
+GET reports a lookup. Inspect the error number before interpreting
 add, delete or change messages.
 
 The observer writes a heartbeat every ten seconds. Replay checks
@@ -257,6 +259,11 @@ the two stable destinations in the sampled /64, the last scheduled slot
 and all earlier wired pairs. It distinguishes a command timeout, a
 nonzero exit and an unrecognized path. The timestamp records detection
 of the failure. A two-second timeout may have begun before the bracket.
+For a timeout, `timeout_window.samples` also covers the two seconds
+before detection, including timestamp ties and both outer samples.
+`complete=false` means there was no sample strictly before that window.
+The collector records detection after the command returns, so this
+window cannot establish the exact lookup start.
 The count of earlier mesh losses comes from the timeline only.
 
 The second command checks the completed intervals against the raw wired

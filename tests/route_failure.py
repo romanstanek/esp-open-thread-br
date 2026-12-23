@@ -29,7 +29,8 @@ lookup = event(35, index=1, peer="s", code=0, hop="-", stdout="PRIVATE", stderr=
 with tempfile.TemporaryDirectory() as temp:
     d = Path(temp)
 
-    def run(failed=lookup, log=prior, events=timeline, table=rows, expected=None, kernel=None):
+    def run(failed=lookup, log=prior, events=timeline, table=rows, expected=None, kernel=None,
+            complete_window=False):
         for name, records in (("timeline.jsonl", events), ("routes", table)):
             (d / name).write_text("".join(json.dumps(rec) + "\n" for rec in records))
         (d / "failed-route.json").write_text(failed if isinstance(failed, str) else json.dumps(failed))
@@ -51,10 +52,18 @@ with tempfile.TemporaryDirectory() as temp:
             not events[2]["results"][key] for key in ("m", "p"))
         assert out["peer"] == ("s3" if log == prior else "waveshare")
         assert [row["gateways"] for row in out["bracket"]] == [[1], [], [2]]
+        if expected == "timeout":
+            window = out["timeout_window"]
+            assert window["complete"] is complete_window
+            assert window["samples"][-3:] == out["bracket"]
+            assert len(window["samples"]) == len(table)
+        else:
+            assert "timeout_window" not in out
         if kernel is not None:
             nearby = out["events"]["within_two_seconds"]
             assert [r["same_destination"] for r in nearby] == [log == prior, log != prior]
             assert [r["gateway"] for r in nearby] == [2, None]
+            assert nearby[0]["flags"] == 7 and nearby[0]["matching_both_samples"] is None
 
     run(expected="unrecognized_path")
     # Last wired reply at :07. The two serial mesh probes must fit
@@ -68,6 +77,9 @@ with tempfile.TemporaryDirectory() as temp:
     run(dict(lookup, code=1), expected="command_failed")
     timeout = event(35, index=1, peer="w", timeout=True)
     run(timeout, partial, expected="timeout")
+    full = [dict(rows[0], at=start.timestamp()+t, sample=i) for i, t in enumerate((32, 33))]
+    run(timeout, partial, expected="timeout", complete_window=True,
+        table=full + [dict(r, sample=r["sample"] + 2) for r in rows])
     # The last S3 reply must leave two seconds for the Waveshare timeout.
     run(timeout, prior + wired(33, "fd22::2", 8))
     # S3 is first, so its timeout must fit after the health sample at :31.

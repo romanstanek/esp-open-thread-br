@@ -257,7 +257,7 @@ def validate_samples(samples, *, require_index=False):
     return prefix
 
 
-def continuity(samples, at=None):
+def continuity(samples, at=None, *, timeout=False):
     """Describe sampled prefix changes without inferring expiry or peer reachability."""
     validate_samples(samples, require_index=True)
     labels, changes = {}, []
@@ -289,10 +289,20 @@ def continuity(samples, at=None):
         after = next((row for row in samples if row["at"] > stamp), None)
         if before is None or after is None:
             raise ValueError("event outside observed interval")
-        result["bracket"] = [
-            dict(sample=row["sample"], offset_s=round(row["at"] - stamp, 6),
-                 gateways=sorted(0 if h == "on-link" else labels[h] for h in row["gateways"]))
-            for row in samples[before["sample"]:after["sample"] + 1]]
+
+        def window(first):
+            return [
+                dict(sample=row["sample"], offset_s=round(row["at"] - stamp, 6),
+                     gateways=sorted(0 if h == "on-link" else labels[h] for h in row["gateways"]))
+                for row in samples[first["sample"]:after["sample"] + 1]]
+
+        result["bracket"] = window(before)
+        if timeout:
+            # Detection can lag process exit. Show the two seconds before
+            # detection, without claiming to know the exact lookup start.
+            lower = next((row for row in reversed(samples) if row["at"] < stamp - 2), None)
+            result["timeout_window"] = dict(complete=lower is not None,
+                                            samples=window(lower or samples[0]))
     return result
 
 
@@ -498,7 +508,10 @@ def main():
                 from route_failure import failure
                 prefix = validate_samples(samples, require_index=True)
                 event, at, peer = failure(Path(args.directory), prefix, samples[0]["interface"])
-                result = dict(diagnostic_only=True, **event, bracket=continuity(samples, at)["bracket"])
+                review = continuity(samples, at, timeout=event["outcome"] == "timeout")
+                result = dict(diagnostic_only=True, **event, bracket=review["bracket"])
+                if "timeout_window" in review:
+                    result["timeout_window"] = review["timeout_window"]
             else:
                 at = args.at
                 peer = None

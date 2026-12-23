@@ -342,6 +342,16 @@ assert [c["offset_s"] for c in review["bracket"]] == [-1, 0, 1]
 assert not any(field in json.dumps(review) for field in ("fe80", "fd12", "en0"))
 review = tool["continuity"](timeline, "1970-01-01T00:01:43.500Z")
 assert [c["offset_s"] for c in review["bracket"]] == [-0.5, 0.5]
+assert "timeout_window" not in review
+# The gateway vanished and recovered before the detection bracket.
+timeout = tool["continuity"](timeline, "1970-01-01T00:01:44.500Z", timeout=True)
+assert all(c["gateways"] for c in timeout["bracket"])
+window = timeout["timeout_window"]
+assert window["complete"] and [c["offset_s"] for c in window["samples"]] == [-2.5, -1.5, -0.5, 0.5]
+assert [c["gateways"] for c in window["samples"]] == [[1, 2], [], [0], [2]]
+# A tie with the start of the window is not a strict lower bound.
+tied = tool["continuity"](timeline, "1970-01-01T00:01:42Z", timeout=True)["timeout_window"]
+assert not tied["complete"] and [c["offset_s"] for c in tied["samples"]] == [-2, -1, 0, 1]
 for rows, at in ((timeline[1:], None), (timeline, "1970-01-01T00:01:43"),
                  (timeline, "1970-01-01T00:01:45Z"), (timeline, "1970-01-01T00:01:40Z"),
                  (timeline[:-1]+[dict(timeline[-1], at=108)], None),

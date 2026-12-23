@@ -159,6 +159,15 @@ class RouteEvents(unittest.TestCase):
         self.assertEqual([r["kind"] for r in near], ["delete", "miss", "add", "get"])
         self.assertEqual([r["gateway"] for r in near], [1, None, 1, 2])
         self.assertEqual(near[1]["error"], 3)
+        self.assertEqual(near[-1]["flags"], 7)
+        self.assertIs(near[-1]["matching_both_samples"], False)
+        for flags, error, wanted in ((7, 0, True), (7 | 8, 0, False), (7 | 0x1000, 0, False),
+                                     (7, 3, None)):
+            updated = events.copy()
+            updated[5] = dict(events[5], gateway=GATEWAY, flags=flags, error=error)
+            get = summarize(updated, samples, at)["within_two_seconds"][-1]
+            self.assertEqual(get["flags"], flags)
+            self.assertIs(get["matching_both_samples"], wanted)
         for private in (GATEWAY, PEER, "en0", "fe80::9", str(PREFIX)):
             self.assertNotIn(private, str(report))
         for index, change in [(0, {"interface": "en1"}), (0, {"prefix": "fd10::/64"}),
