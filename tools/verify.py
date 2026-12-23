@@ -271,7 +271,7 @@ def verify_usb_recovery(cache, names):
     elif trial & names:
         raise SystemExit("Unexpected OTA USB recovery hook outside combined profile")
     hooks = {"lab_usb_on_failure", "lab_usb_reset_failed", "usb_watch", "lab_usb_available",
-             "lab_usb_incompatible", "lab_usb_receive",
+             "lab_usb_incompatible", "lab_usb_receive", "lab_usb_startup_exit",
              "usb_update", "usb_process", "lab_usb_tx", "lab_usb_rx", "lab_usb_notice_begin", "lab_usb_notice_seen"}
     if mode == "OFF":
         if hooks & names:
@@ -283,7 +283,7 @@ def verify_usb_recovery(cache, names):
         raise SystemExit("LAB_USB_RECOVERY requires the isolated P4 factory or explicit OTA recovery profile")
     if combined == "ON":
         hooks.update(trial)
-    required = hooks | {"usb_rcp_supervise", "usb_rcp_recover", "otPlatRadioGetTransmitPower",
+    required = hooks | {"otExitSetHandler", "usb_rcp_supervise", "usb_rcp_recover", "otPlatRadioGetTransmitPower",
                         "esp_openthread_platform_workflow_register",
                         "esp_openthread_register_rcp_failure_handler",
                         "esp_openthread_set_compatibility_error_callback",
@@ -418,7 +418,7 @@ def verify(build, status_log=None, *, fleet_root=None):
         raise SystemExit("Unexpected radio-only NCP implementation in host build")
     verify_spinel_adapter(build, commands, board)
     if not p4:
-        required_funcs.update({"lab_uart_reset_failed", "lab_uart_incompatible",
+        required_funcs.update({"lab_uart_reset_failed", "lab_uart_incompatible", "lab_uart_startup_exit", "otExitSetHandler",
                                "esp_openthread_set_compatibility_error_callback",
                                "esp_openthread_set_coprocessor_reset_failure_callback"})
         if any(symbol.startswith("usb_rcp_") for symbol in names):

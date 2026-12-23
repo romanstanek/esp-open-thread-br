@@ -129,7 +129,8 @@ class RestoreTrial(unittest.TestCase):
     def test_uart_incompatible_is_not_a_missing_radio(self):
         flags = self.uart_fixture()
         valid = UART_FAULT + UART_RESTART
-        for text in (INCOMPATIBLE + UART_RESTART, "open-br> " + INCOMPATIBLE + valid,
+        startup = INCOMPATIBLE.replace("RCP incompatible", "OpenThread startup failed")
+        for text in (startup + valid, valid + startup, INCOMPATIBLE + UART_RESTART, "open-br> " + INCOMPATIBLE + valid,
                      UART_FAULT + INCOMPATIBLE + UART_RESTART, valid + INCOMPATIBLE):
             (self.root / "fault.log").write_text(text)
             with self.subTest(text=text), self.assertRaises(ValueError):

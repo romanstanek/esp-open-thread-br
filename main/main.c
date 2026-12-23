@@ -66,6 +66,7 @@
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "freertos/task.h"
+#include "lib/platform/exit_code.h"
 #include "uart_fault.h"
 #endif
 
@@ -80,6 +81,7 @@
 #include "freertos/task.h"
 #include "usb_recovery.h"
 #include "usb_watch.h"
+#include "usb_exit.h"
 
 static _Atomic(enum lab_usb_stage) usb_stage = LAB_USB_WAIT_CDC;
 static uint64_t usb_boot_id;
@@ -569,12 +571,14 @@ void app_main(void)
     ESP_ERROR_CHECK(usb_rcp_wait_ready());
 #ifdef LAB_USB_RECOVERY
     atomic_store(&usb_stage, LAB_USB_WAIT_OT);
+    otExitSetHandler(lab_usb_startup_exit, &usb_startup_query);
     esp_openthread_register_rcp_failure_handler(lab_usb_on_failure);
     esp_openthread_set_compatibility_error_callback(lab_usb_incompatible);
     esp_openthread_set_coprocessor_reset_failure_callback(lab_usb_reset_failed);
 #endif
 #endif
 #if CONFIG_OPENTHREAD_RADIO_SPINEL_UART
+    otExitSetHandler(lab_uart_startup_exit, NULL);
     esp_openthread_set_compatibility_error_callback(lab_uart_incompatible);
     esp_openthread_set_coprocessor_reset_failure_callback(lab_uart_reset_failed);
 #endif
@@ -595,6 +599,10 @@ void app_main(void)
 #ifdef LAB_USB_RECOVERY
     ESP_ERROR_CHECK(esp_openthread_platform_workflow_register(usb_update, usb_process, "openbr_usb"));
     atomic_store(&usb_stage, LAB_USB_RUNNING);
+#endif
+#if CONFIG_OPENTHREAD_RADIO_SPINEL_UART || defined(LAB_USB_RECOVERY)
+    // Registration is process-wide. Clear it under the OT lock before normal operation.
+    otExitSetHandler(NULL, NULL);
 #endif
     otError err = otSetStateChangedCallback(instance, infra_thread_changed, instance);
     esp_openthread_lock_release();

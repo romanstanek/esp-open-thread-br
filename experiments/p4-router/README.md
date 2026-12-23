@@ -103,10 +103,14 @@ the wait for its reply. Both recovery profiles park the Spinel owner
 on an explicit transport failure during those queries. They also park
 when RadioSpinel calls the SDK compatibility handler. This keeps the
 existing restart deadline and OTA validation guard in control. An
-empty nonblocking read is normal. If CDC stays open and the radio
-never answers a property query, the pinned driver's internal timeout
-can still exit fatally. Its early protocol-version check also bypasses
-the compatibility handler.
+empty nonblocking read is normal. If CDC stays open but a property
+query times out, the pinned driver can request termination without
+another transport callback. During startup an OpenThread exit handler
+parks the owner on generic failure or protocol incompatibility after
+a non-reset transaction begins. The handler records a generic failure
+because the exit code alone cannot identify a timeout. The OT instance
+cannot resume after this point. Successful startup clears the handler
+under the OT lock before ordinary operation.
 
 A second disconnect can interrupt a Spinel property write while the
 radio is still quarantined. The recovery transport parks the owner
@@ -253,8 +257,11 @@ transmit and a scripted RCP supplies replies.
 Two startup controls unplug CDC just before or just after writing
 the first protocol query. Each unguarded process exits inside driver
 initialization. Each guarded process records one disconnect and parks.
-A third test keeps CDC connected but withholds the response, reproducing
-the remaining fatal timeout. These are simulated transport tests.
+Additional controls keep CDC open and either withhold the protocol
+response or supply an incompatible version. The unguarded processes
+exit with codes 1 and 3. Guarded processes park without reopening CDC.
+Pre-query failures and invalid arguments retain the original exit
+behavior. These are simulated transport tests.
 
 The dispatch test links the SDK's custom Spinel interface, OpenThread's
 driver and HDLC codec to the same simulated USB host. With no failure

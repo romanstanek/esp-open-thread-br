@@ -18,7 +18,8 @@ from soak_probes import check_stamp, elapsed_ms, wired_pair
 from verify import read_flags
 
 
-UART_MARKERS = ("UART RCP reset failed", "UART RCP incompatible", "uart_restart", "UART restart withheld")
+UART_MARKERS = ("UART RCP reset failed", "UART RCP incompatible", "UART OpenThread startup failed",
+                "uart_restart", "UART restart withheld")
 
 
 def require(condition, reason):

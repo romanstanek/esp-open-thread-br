@@ -73,3 +73,17 @@ static void lab_uart_incompatible(void)
     static const char reason[] = "UART RCP incompatible. Forwarding disabled. Waiting 30 seconds.\r\n";
     uart_fault_stop(reason, sizeof(reason) - 1);
 }
+
+// A protocol mismatch terminates SpinelDriver before the RadioSpinel
+// compatibility callback. Generic startup failure also covers property
+// timeouts, but does not establish which operation failed.
+static void lab_uart_startup_exit(uint8_t code, void *context)
+{
+    (void)context;
+    if (code == OT_EXIT_RADIO_SPINEL_INCOMPATIBLE) {
+        lab_uart_incompatible();
+    } else if (code == OT_EXIT_FAILURE) {
+        static const char reason[] = "UART OpenThread startup failed. Forwarding disabled. Waiting 30 seconds.\r\n";
+        uart_fault_stop(reason, sizeof(reason) - 1);
+    }
+}
