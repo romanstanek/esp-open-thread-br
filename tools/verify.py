@@ -19,6 +19,12 @@ def matches_board(image, flags):
     # ESP-IDF esp_app_format.h encodes log2(flash size in MB) in byte 3.
     chip = {'"esp32c3"': 5, '"esp32s3"': 9, '"esp32p4"': 18}[flags["IDF_TARGET"]]
     flash = {'"8MB"': 3, '"16MB"': 4}[flags["ESPTOOLPY_FLASHSIZE"]]
+    if chip == 18:
+        # P4 revisions share the chip ID. The pinned pre-v3 profile uses
+        # DIO, 40 MHz, 16 MB and full revision bounds v0.0 through v1.99.
+        if (image[2:4] != b"\x02\x40" or int.from_bytes(image[15:17], "little") != 0 or
+                int.from_bytes(image[17:19], "little") != 199):
+            return False
     return (image[3] >> 4 == flash and int.from_bytes(image[12:14], "little") == chip and
             re.fullmatch(f"0x0*{chip:x}", flags["IDF_FIRMWARE_CHIP_ID"].lower()) is not None)
 
@@ -417,6 +423,17 @@ def verify(build, status_log=None):
 def verify_settings(layout, flags, boot, names):
     csv = '"partitions-ota.csv"' if layout == "ota" else '"partitions.csv"'
     for component, config in (("application", flags), ("bootloader", boot)):
+        if flags.get("IDF_TARGET") == '"esp32p4"':
+            expected = {
+                "ESP32P4_SELECTS_REV_LESS_V3": "1", "ESP32P4_REV_MIN_0": "1",
+                "ESP32P4_REV_MIN_FULL": "0", "ESP_REV_MIN_FULL": "0",
+                "ESP32P4_REV_MAX_FULL": "199", "ESP_REV_MAX_FULL": "199",
+                "BOOTLOADER_OFFSET_IN_FLASH": "0x2000", "ESP_ROM_BOOTLOADER_OFFSET_FLASH": "0x2000",
+                "ESPTOOLPY_FLASHMODE": '"dio"', "ESPTOOLPY_FLASHFREQ": '"40m"',
+            }
+            for key, value in expected.items():
+                if config.get(key) != value:
+                    raise SystemExit(f"Pre-v3 P4 {component} requires {key}={value}")
         if "BOOTLOADER_APP_ANTI_ROLLBACK" in config:
             raise SystemExit(f"Unexpected eFuse anti-rollback in {component}")
         if (config.get("PARTITION_TABLE_FILENAME") != csv or
@@ -459,6 +476,10 @@ def verify_settings(layout, flags, boot, names):
     hooks = {"trial_begin", "trial_finish", "trial_checkpoint", "otPlatRadioGetTransmitPower",
              "esp_timer_start_once_at", "esp_ota_mark_app_valid_cancel_rollback",
              "esp_ota_mark_app_invalid_rollback_and_reboot"}
+    if flags.get("IDF_TARGET") == '"esp32p4"':
+        # The transport itself can reference the getter even without a
+        # checkpoint. Require the pinned build's trial helpers as well.
+        hooks.update({"usb_rcp_get_link_state", "transport_ready", "trial_radio_ready"})
     if layout == "ota" and not hooks <= names:
         raise SystemExit(f"Missing application rollback confirmation symbols: {sorted(hooks - names)}")
 
@@ -479,7 +500,11 @@ def verify_layout(build, cache, flags, names):
     if manifest.get("extra_esptool_args", {}).get("chip") != flags["IDF_TARGET"].strip('"'):
         raise SystemExit("Flasher chip does not match the board target")
     boot_image = (build / "bootloader/bootloader.bin").read_bytes()
-    if (len(boot_image) < 56 or boot_image[0] != 0xe9 or boot_image[23] != 1 or
+    # The first segment starts with the pinned 80-byte esp_bootloader_desc_t.
+    # A checksummed application for the same board is not a bootloader.
+    if (len(boot_image) < 32 + 80 + 32 or boot_image[0] != 0xe9 or boot_image[23] != 1 or
+            not 80 <= int.from_bytes(boot_image[28:32], "little") <= len(boot_image) - 64 or
+            boot_image[32] != 0x50 or
             not matches_board(boot_image, flags) or
             hashlib.sha256(boot_image[:-32]).digest() != boot_image[-32:]):
         raise SystemExit("Invalid bootloader image, target or digest")

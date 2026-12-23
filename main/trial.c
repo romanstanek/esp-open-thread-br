@@ -18,6 +18,9 @@
 #include "openthread/platform/radio.h"
 #include "esp_openthread.h"
 #include "esp_openthread_lock.h"
+#if CONFIG_OPENTHREAD_RADIO_SPINEL_CUSTOM
+#include "usb_rcp_transport.h"
+#endif
 
 enum { TRIAL_DEADLINE_S = 120 };
 #define TRIAL_DEADLINE_US ((int64_t)TRIAL_DEADLINE_S * 1000000)
@@ -124,13 +127,26 @@ void trial_begin(void)
         ESP_LOGW(TAG, "Trial started, confirm within %ds", TRIAL_DEADLINE_S);
 }
 
+static bool transport_ready(void)
+{
+#if CONFIG_OPENTHREAD_RADIO_SPINEL_CUSTOM
+    // The CDC callback can latch a fault even while the OT lock is held.
+    usb_rcp_link_state_t link = usb_rcp_get_link_state();
+    if (!link.ready || link.fault) {
+        ESP_LOGE(TAG, "Trial USB transport unavailable");
+        return false;
+    }
+#endif
+    return true;
+}
+
 static bool trial_radio_ready(void)
 {
     if (!esp_openthread_lock_acquire(pdMS_TO_TICKS(2000))) {
         ESP_LOGE(TAG, "Trial radio lock timed out");
         return false;
     }
-    if (atomic_load(&state) != PENDING || deadline_passed(esp_timer_get_time())) {
+    if (atomic_load(&state) != PENDING || deadline_passed(esp_timer_get_time()) || !transport_ready()) {
         esp_openthread_lock_release();
         return false;
     }
@@ -154,7 +170,9 @@ void trial_checkpoint(bool healthy)
                   atomic_load(&state) == PENDING && !deadline_passed(esp_timer_get_time()) &&
                   trial_radio_ready();
     }
-    trial_finish(healthy);
+    // Check after the GET, including a disconnect racing a valid reply.
+    // With no fallback, inspect only cached link state without any I/O.
+    trial_finish(healthy && transport_ready());
 }
 
 void trial_finish(bool healthy)

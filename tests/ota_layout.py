@@ -164,6 +164,41 @@ class Layout(unittest.TestCase):
         with self.assertRaises(LayoutError):
             check(parse(build(FACTORY)), "factory", 16 * MB, bootloader_size=0x6001, boot_offset=0x2000)
 
+    def test_p4_ota_plan(self):
+        options = "--flash-mode dio --flash-freq 40m --flash-size 16MB"
+        files = {"0x2000": "bootloader/bootloader.bin", "0x8000": "partition_table/partition-table.bin",
+                 "0xf000": "ota_data_initial.bin", "0x20000": "open_br_ping.bin"}
+        args = {"flash_files": files, "write_flash_args": options.split()}
+        plan = options + "\n" + "".join(f"{k} {v}\n" for k, v in files.items())
+
+        def verify(manifest=args, response=plan, layout="ota", p4=True):
+            check_flash_plan(manifest, response, layout, "open_br_ping.bin", 16 * MB, p4=p4)
+
+        verify()
+        with self.assertRaises(LayoutError):
+            verify(layout="factory")
+        with self.assertRaises(LayoutError):
+            verify(p4=False)
+        # Independently corrupt each manifest. Neither may erase storage or write ota_1.
+        for bad in (plan.replace("0x2000 ", "0x0 "), plan.replace("40m", "80m"),
+                    plan.replace("16MB", "8MB"), plan.replace("0xf000 ota_data_initial.bin\n", ""),
+                    plan.replace("0xf000", "0x500000"), plan.replace("0x20000 ", "0x220000 "),
+                    plan + "0x220000 open_br_ping.bin\n", plan + "0x9000 nvs.bin\n"):
+            lines = bad.splitlines()
+            manifest = {"write_flash_args": lines[0].split(), "flash_files": dict(line.split() for line in lines[1:])}
+            with self.subTest(response=bad), self.assertRaises(LayoutError):
+                verify(response=bad)
+            with self.subTest(manifest=manifest), self.assertRaises(LayoutError):
+                verify(manifest=manifest)
+
+    def test_p4_ota_size_limits(self):
+        entries = parse(build(OTA))
+        self.assertEqual(check(entries, "ota", 16 * MB, 2 * MB, 0x6000, boot_offset=0x2000), 2 * MB)
+        with self.assertRaisesRegex(LayoutError, "bootloader overlaps partition table"):
+            check(entries, "ota", 16 * MB, 2 * MB, 0x6001, boot_offset=0x2000)
+        with self.assertRaisesRegex(LayoutError, "exceeds"):
+            check(entries, "ota", 16 * MB, 2 * MB + 1, 0x6000, boot_offset=0x2000)
+
     def test_serial_flash_plan(self):
         options = "--flash-mode dio --flash-freq 80m --flash-size 8MB"
         files = {"0x0": "bootloader/bootloader.bin", "0x8000": "partition_table/partition-table.bin",

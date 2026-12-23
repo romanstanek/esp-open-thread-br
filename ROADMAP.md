@@ -688,7 +688,7 @@ of the delay remains unknown. This partial interval report cannot
 qualify the full run.
 
 The [opt-in OTA trial](docs/ota-rollback.md) now checks local startup
-before confirmation. Pending UART images with a fallback must also
+before confirmation. Pending images with a fallback must also
 complete a live Spinel query. Host tests cover lock loss, missing radio
 instance, query failure, expiry during the query and loss of the fallback.
 A simulated 30-second delay in arming the absolute timer left 90 seconds.
@@ -703,6 +703,15 @@ The checkpoint distinguishes intentional idle boots from failures to
 validate or start a saved profile. The verifier also checks the boot,
 interrupt and idle-task watchdog settings. Physical watchdog resets
 and rollback to a known-good slot remain open.
+
+The [P4 dual-slot profile](experiments/p4-router/README.md#dual-slot-trial)
+passed offline verification on December 22. The pre-v3 IP101/USB
+image used 1,161,952 bytes of a 2 MiB slot. The 22,832-byte bootloader
+fit between `0x2000` and `0x8000`. Inspection of the linked trial code
+confirmed USB link checks before and after the live Spinel query.
+Simulated trials rejected a missing or faulted CDC link and a disconnect
+during a successful query. The profile excludes the separate USB
+recovery supervisor. No physical migration or rollback took place.
 
 Protect the stored dataset across upgrades and restarts. Exercise cold
 power-up, delayed Ethernet, cable loss, RCP reset and interrupted UART

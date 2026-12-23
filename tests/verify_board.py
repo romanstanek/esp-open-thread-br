@@ -87,6 +87,10 @@ def make_app_image(elf_bytes, *, chip=9, flash="8MB", magic=0xe9, hash_appended=
     return body + hashlib.sha256(body).digest()
 
 
+def make_boot_image(**kwargs):
+    return make_app_image(b"boot", desc_magic=0x50, **kwargs)
+
+
 BTMF = ("lab_group_control", "group_forward", "lab_group_enqueue", "lab_group_drain",
         "lab_group_preflight", "lab_btmf_standby", "lab_btmf_role_changed",
         "lab_group_token", "lab_btmf_primary", "listener_snapshot_prepare", "mcast_decide",
@@ -197,7 +201,7 @@ class VerifyBoardTests(unittest.TestCase):
         symbols = [s for s in symbols if s not in set(drop_symbols)] + list(extra_symbols)
         elf_bytes = "".join(f"{0x42000000 + i * 4:08x} T {sym}\n" for i, sym in enumerate(symbols)).encode()
         (build / "open_br_ping.elf").write_bytes(elf_bytes)
-        (build / "bootloader/bootloader.bin").write_bytes(make_app_image(b"boot", chip=chip, flash=flash_size))
+        (build / "bootloader/bootloader.bin").write_bytes(make_boot_image(chip=chip, flash=flash_size))
         (build / "open_br_ping.bin").write_bytes(make_app_image(elf_bytes, chip=chip, flash=flash_size) if app_bytes is None else app_bytes)
         (build / "partition_table/partition-table.bin").write_bytes(
             build_table(LAYOUTS[layout]) if table_blob is None else table_blob
@@ -284,6 +288,48 @@ class VerifyBoardTests(unittest.TestCase):
             log.write_text("no records")
             with self.assertRaises(SystemExit):
                 verify_mod.verify_status(log, verify_mod.read_flags(build), digest)
+
+    def test_p4_revision_and_flash_config(self):
+        p4 = dict(IDF_TARGET='"esp32p4"', ESP32P4_SELECTS_REV_LESS_V3="1", ESP32P4_REV_MIN_0="1",
+                  ESP32P4_REV_MIN_FULL="0", ESP_REV_MIN_FULL="0", ESP32P4_REV_MAX_FULL="199",
+                  ESP_REV_MAX_FULL="199", BOOTLOADER_OFFSET_IN_FLASH="0x2000",
+                  ESP_ROM_BOOTLOADER_OFFSET_FLASH="0x2000", ESPTOOLPY_FLASHMODE='"dio"',
+                  ESPTOOLPY_FLASHFREQ='"40m"')
+        with tempfile.TemporaryDirectory() as tmp:
+            build, _ = self.build_fixture(tmp, flag_overrides=p4, boot_flag_overrides=p4)
+            app = verify_mod.read_flags(build)
+            boot = verify_mod.read_flags(build / "bootloader")
+            verify_mod.verify_settings("factory", app, boot, set())
+            for config in (app, boot):
+                for key in p4.keys() - {"IDF_TARGET"}:
+                    with self.subTest(component="app" if config is app else "boot", key=key):
+                        with patch.dict(config, {key: "300"}), self.assertRaisesRegex(SystemExit, key):
+                            verify_mod.verify_settings("factory", app, boot, set())
+
+        with tempfile.TemporaryDirectory() as tmp:
+            build, _ = self.build_fixture(tmp, ota=True, flag_overrides=p4, boot_flag_overrides=p4)
+            app = verify_mod.read_flags(build)
+            boot = verify_mod.read_flags(build / "bootloader")
+            usb = {"usb_rcp_get_link_state", "transport_ready", "trial_radio_ready"}
+            names = set(OTA_HOOKS) | usb
+            verify_mod.verify_settings("ota", app, boot, names)
+            for hook in usb:
+                with self.subTest(hook=hook), self.assertRaisesRegex(SystemExit, hook):
+                    verify_mod.verify_settings("ota", app, boot, names - {hook})
+
+    def test_p4_image_revision_and_flash_mode(self):
+        flags = dict(IDF_TARGET='"esp32p4"', IDF_FIRMWARE_CHIP_ID="0x12", ESPTOOLPY_FLASHSIZE='"16MB"')
+
+        def image(low=0, high=199, mode=2, size_speed=0x40):
+            body = bytearray(make_app_image(b"elf", chip=18, flash="16MB")[:-32])
+            body[2:4] = bytes((mode, size_speed))
+            body[15:19] = low.to_bytes(2, "little") + high.to_bytes(2, "little")
+            return body + hashlib.sha256(body).digest()
+
+        self.assertTrue(verify_mod.matches_board(image(), flags))
+        for bad in (image(300, 399), image(low=1), image(high=399), image(mode=0), image(size_speed=0x4f)):
+            with self.subTest(header=bad[:24]):
+                self.assertFalse(verify_mod.matches_board(bad, flags))
 
     def test_p4_usb_recovery_isolated(self):
         hook = {"lab_usb_on_failure", "lab_usb_reset_failed", "usb_watch", "lab_usb_available",
@@ -727,12 +773,13 @@ class VerifyBoardTests(unittest.TestCase):
                 self._run(build, root)
         with tempfile.TemporaryDirectory() as tmp:
             build, root = self.build_fixture(tmp)
-            for bad in (b"", make_app_image(b"boot", chip=5), make_app_image(b"boot", flash="16MB"),
-                        make_app_image(b"boot")[:-1]):
+            for bad in (b"", make_app_image(b"wrong binary"), make_boot_image(seg_len=79),
+                        make_boot_image(seg_len=257), make_boot_image(chip=5), make_boot_image(flash="16MB"),
+                        make_boot_image()[:-1]):
                 (build / "bootloader/bootloader.bin").write_bytes(bad)
                 with self.assertRaisesRegex(SystemExit, "Invalid bootloader"):
                     self._run(build, root)
-            (build / "bootloader/bootloader.bin").write_bytes(make_app_image(b"boot"))
+            (build / "bootloader/bootloader.bin").write_bytes(make_boot_image())
             elf = (build / "open_br_ping.elf").read_bytes()
             (build / "open_br_ping.bin").write_bytes(make_app_image(elf, chip=5))
             with self.assertRaisesRegex(SystemExit, "Application image target"):

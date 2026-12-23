@@ -26,6 +26,11 @@ static struct fake_timer { void (*fire)(void *); bool active; } clock_task;
 
 enum probe_mode { LIVE, BUSY_LOCK, NO_INSTANCE, NO_REPLY, EXPIRE_IN_GET, LATE_LOCK };
 static enum probe_mode probe;
+#if CONFIG_OPENTHREAD_RADIO_SPINEL_CUSTOM
+static usb_rcp_link_state_t link_state = {.ready = true};
+static bool unplug_in_get;
+usb_rcp_link_state_t usb_rcp_get_link_state(void) { return link_state; }
+#endif
 static bool locked;
 static int locks, queries;
 static otInstance *const radio = (otInstance *)&clock_task;
@@ -47,6 +52,9 @@ otError otPlatRadioGetTransmitPower(otInstance *instance, int8_t *power)
 {
     assert(locked && instance == radio && clock_task.active && atomic_load(&state) == PENDING);
     queries++;
+#if CONFIG_OPENTHREAD_RADIO_SPINEL_CUSTOM
+    if (unplug_in_get) link_state.fault = true;
+#endif
     if (probe == EXPIRE_IN_GET) {
         now = start_us + TRIAL_DEADLINE_US;
         clock_task.active = false;
@@ -238,6 +246,33 @@ static void sub_radio(void)
         assert(!confirms && rejects == 1 && restarts == 1 && atomic_load(&state) == FAILED);
     }
 }
+
+#if CONFIG_OPENTHREAD_RADIO_SPINEL_CUSTOM
+static void sub_usb_fault(void)
+{
+    trial_begin();
+    trial_checkpoint(true);
+    assert(!locked && !confirms && !clock_task.active && atomic_load(&state) == FAILED);
+    assert(queries == (int)unplug_in_get);
+    assert(locks == (int)available && rejects == (int)available && restarts == (int)available);
+}
+
+static void usb_faults(void)
+{
+    link_state.ready = false;
+    run_subboot(sub_usb_fault);
+    link_state.ready = true;
+    link_state.fault = true;
+    run_subboot(sub_usb_fault);
+    available = false;
+    run_subboot(sub_usb_fault);
+    available = true;
+    link_state.fault = false;
+    unplug_in_get = true;
+    run_subboot(sub_usb_fault);
+    unplug_in_get = false;
+}
+#endif
 
 static void sub_radio_bad_clock(void)
 {
@@ -548,6 +583,9 @@ int main(int argc, char **argv)
         probe = LIVE;
         run_subboot(sub_radio_lost_fallback);
         run_subboot(sub_radio_bad_clock);
+#if CONFIG_OPENTHREAD_RADIO_SPINEL_CUSTOM
+        usb_faults();
+#endif
     }
     if (CASE("alone-ok")) run_subboot(sub_alone_confirm_fail);
     if (CASE("expired")) run_subboot(sub_expire_during_start);

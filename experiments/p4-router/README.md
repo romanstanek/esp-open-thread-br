@@ -1,6 +1,6 @@
 # Waveshare ESP32-P4-Module-DEV-KIT with a USB Thread RCP
 
-This experimental OpenBR factory profile targets **pre-3.0 P4 silicon,
+This experimental OpenBR profile targets **pre-3.0 P4 silicon,
 16 MB flash and IP101GRI Ethernet**. It uses the public
 [USB CDC-ACM component](https://github.com/romanstanek/esp-thread-usb-rcp)
 pinned by Git commit in `idf_component.yml`. It has a dedicated component
@@ -286,3 +286,21 @@ byte after cleanup and both nodes were left disabled.
 
 Peer-initiated echo, physical USB hotplug and multi-router failover
 remain unverified on this P4.
+
+## Dual-slot trial
+
+Run `tools/build-p4-usb.sh --ota` with the pinned SDK active. It stages
+`build-p4-ota-project` and verifies `build-p4-ota`. The bootloader starts
+at `0x2000` and must fit before the table at `0x8000`. The two 2 MiB
+slots start at `0x20000` and `0x220000`. Initial metadata at `0xF000`
+is erased. The default factory build is unchanged.
+
+This profile excludes mDNS, Backbone TMF and the USB recovery supervisor.
+The [trial checkpoint](../../docs/ota-rollback.md#trial-health-and-recovery)
+requires a live Spinel response on a healthy CDC link for pending images
+with a verified fallback. In a physical trial check for a confirmed first
+slot before exercising the other slot. Test loss of CDC before the
+checkpoint and verify the previous image, dataset and connectivity after
+rollback. Do not remove the radio from a sole pending image. It can wait
+indefinitely for USB before console startup. No P4 migration, update
+transport or physical rollback has been verified.

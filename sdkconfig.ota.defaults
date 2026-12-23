@@ -1,5 +1,5 @@
 # Opt-in OTA profile, applied after sdkconfig.defaults and the board profile
-# only by tools/build.sh --ota (CMake -DLAB_OTA=ON). See docs/ota-rollback.md.
+# by either build script with --ota (CMake -DLAB_OTA=ON). See docs/ota-rollback.md.
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions-ota.csv"
 CONFIG_BOOTLOADER_APP_ROLLBACK=y
 CONFIG_BOOTLOADER_APP_ROLLBACK_CONFIRM_BY_APP=y
