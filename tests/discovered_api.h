@@ -14,6 +14,7 @@ typedef struct DiscoveredApi {
     void (*drop_control)(void *);
     int (*forward)(bool from_lan, const uint8_t *packet, uint16_t length, uint32_t now, uint8_t *out);
     void (*routes)(const uint8_t *link, const uint8_t *omr);
+    unsigned (*discovery_epoch)(void);
 } DiscoveredApi;
 
 extern const DiscoveredApi discovered_a __attribute__((visibility("default")));

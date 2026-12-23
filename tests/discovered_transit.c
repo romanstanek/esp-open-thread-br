@@ -119,4 +119,5 @@ __attribute__((visibility("default"))) const DiscoveredApi DISCOVERED_API = {
     .drop_control = lab_drop_control,
     .forward = discovered_forward,
     .routes = discovered_routes,
+    .discovery_epoch = lab_discovery_epoch,
 };

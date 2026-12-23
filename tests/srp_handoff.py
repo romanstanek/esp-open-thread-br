@@ -27,6 +27,10 @@ def run(build, mode, seeds):
         marker = "PASS  discovered LAN UDP round trips across SRP failover and enforces grants"
     if mode == "split-grants":
         marker = "PASS  independent router grants gate both directions through expiry, revocation and SRP failover"
+    if mode == "cable-shared":
+        marker = "PASS  shared OMR preserves survivor discovery after cable loss"
+    if mode == "cable-renumber":
+        marker = "PASS  OMR change withdraws discovery until explicit opt-in on the survivor"
     results = []
     for seed in range(1, seeds + 1):
         log = directory / f"{seed}.log"
@@ -53,6 +57,22 @@ def run(build, mode, seeds):
             if not row or not 0 < int(row[1]) <= 180100 or lines.count("cut_delay_ms=315000") != 1:
                 raise SystemExit(f"Bad no-survivor control in {log}")
             results.append(dict(expired=int(row[1])))
+            continue
+        if mode.startswith("cable-"):
+            row = re.fullmatch(r"cable stopped=(\d+) offline=(\d+) stale=(\d+) absent=(\d+) "
+                               r"committed=(\d+) resolved=(\d+)", lines[-2])
+            if not row:
+                raise SystemExit(f"Missing discovery measurements in {log}")
+            stopped, offline, stale, absent, committed, resolved = map(int, row.groups())
+            if mode == "cable-renumber":
+                if not (0 < stopped <= offline < absent <= 180100 and 0 < stale <= absent - offline and not committed):
+                    raise SystemExit(f"Unexpected discovery withdrawal in {log}")
+                results.append(dict(stopped=stopped, offline=offline, stale=stale, absent=absent,
+                                    resolved_after_opt_in=resolved))
+            else:
+                if stopped or offline or stale or absent or not committed:
+                    raise SystemExit(f"Unexpected shared OMR interruption in {log}")
+                results.append(dict(committed=committed, cold_browse=resolved))
             continue
         if mode == "mdns-only":
             continue
@@ -157,5 +177,6 @@ if __name__ == "__main__":
             for job in jobs:
                 job.result()
         sys.exit(0)
-    for scenario in ("power-cut", "withdraw", "mdns-only", "warm", "aged", "wired", "split-grants"):
+    for scenario in ("power-cut", "withdraw", "mdns-only", "warm", "aged", "wired", "split-grants",
+                     "cable-shared", "cable-renumber"):
         run(Path(sys.argv[1]).resolve(), scenario, 100)

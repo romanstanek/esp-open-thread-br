@@ -3,6 +3,8 @@
 #include <openthread/mdns.h>
 #include <openthread/border_routing.h>
 #include <openthread/udp.h>
+#include <openthread/platform/infra_if.h>
+#include <openthread/trel.h>
 #include <openthread/srp_server.h>
 #include "platform/nexus_core.hpp"
 #include "platform/nexus_node.hpp"
@@ -130,6 +132,22 @@ static void Deliver(Core &sim, Node &server, Node &peer, unsigned version)
     SuccessOrQuit(otUdpClose(&peer.GetInstance(), &listener));
 }
 
+static Ip6::Address PreferredAddress(Node &peer, const Ip6::Prefix &prefix)
+{
+    Ip6::Address selected;
+    bool found = false;
+    for (auto *ip = otIp6GetUnicastAddresses(&peer.GetInstance()); ip; ip = ip->mNext) {
+        if (!AsCoreType(&ip->mAddress).MatchesPrefix(prefix)) continue;
+        VerifyOrQuit(!found && ip->mPreferred && ip->mValid && ip->mAddressOrigin == OT_ADDRESS_ORIGIN_SLAAC);
+        selected = AsCoreType(&ip->mAddress);
+        found = true;
+    }
+    VerifyOrQuit(found);
+    return selected;
+}
+
+#include "srp_cable.hpp"
+
 int main(int argc, char **argv)
 {
     unsigned drops = 0;
@@ -149,13 +167,21 @@ int main(int argc, char **argv)
     bool split = argc == 2 && !strcmp(argv[1], "--split-grants");
     wired = split || (argc == 2 && !strcmp(argv[1], "--wired"));
     WiredTrial trial;
-    bool warm = retry || aged || wired || (argc == 2 && !strcmp(argv[1], "--warm"));
+    bool renumber = argc == 2 && !strcmp(argv[1], "--cable-renumber");
+    bool cable = renumber || (argc == 2 && !strcmp(argv[1], "--cable-shared"));
+    bool warm = cable || retry || aged || wired || (argc == 2 && !strcmp(argv[1], "--warm"));
     bool cut = warm || (argc == 2 && !strcmp(argv[1], "--power-cut"));
     bool mdnsOnly = argc == 2 && !strcmp(argv[1], "--mdns-only");
     VerifyOrQuit(argc == 1 || cut || mdnsOnly);
     Core sim;
     Node &peer = sim.CreateNode(), &first = sim.CreateNode(), &second = sim.CreateNode();
     Node &lan = sim.CreateNode();
+#if OPENTHREAD_CONFIG_RADIO_LINK_TREL_ENABLE
+    if (cable) {
+        sim.AdvanceTime(0);
+        for (Node *node : {&peer, &first, &second, &lan}) otTrelSetEnabled(&node->GetInstance(), false);
+    }
+#endif
     peer.Form();
     sim.AdvanceTime(15000);
     VerifyOrQuit(peer.Get<Mle::Mle>().IsLeader());
@@ -167,7 +193,7 @@ int main(int argc, char **argv)
         node->Get<BorderRouter::InfraIf>().Init(1, true);
         if (warm) {
             Ip6::Prefix prefix;
-            SuccessOrQuit(prefix.FromString("fd31:42:1::/64"));
+            SuccessOrQuit(prefix.FromString(renumber && node == &second ? "fd31:42:2::/64" : "fd31:42:1::/64"));
             auto *ot = &node->GetInstance();
             node->Get<BorderRouter::RoutingManager>().Init();
             SuccessOrQuit(otBorderRoutingSetOmrConfig(ot, OT_BORDER_ROUTING_OMR_CONFIG_CUSTOM,
@@ -198,14 +224,7 @@ int main(int argc, char **argv)
     if (warm) {
         Ip6::Prefix prefix;
         SuccessOrQuit(prefix.FromString("fd31:42:1::/64"));
-        bool found = false;
-        for (auto *ip = otIp6GetUnicastAddresses(&peer.GetInstance()); ip; ip = ip->mNext) {
-            if (!AsCoreType(&ip->mAddress).MatchesPrefix(prefix)) continue;
-            VerifyOrQuit(!found && ip->mPreferred && ip->mValid && ip->mAddressOrigin == OT_ADDRESS_ORIGIN_SLAAC);
-            address = AsCoreType(&ip->mAddress);
-            found = true;
-        }
-        VerifyOrQuit(found);
+        address = PreferredAddress(peer, prefix);
         SuccessOrQuit(client.EnableAutoHostAddress());
     } else {
         SuccessOrQuit(client.SetHostAddresses(&address, 1));
@@ -255,6 +274,10 @@ int main(int argc, char **argv)
         SuccessOrQuit(otMdnsSetEnabled(&lan.GetInstance(), false, 1));
     }
 
+    if (cable) {
+        CableDiscovery(sim, first, second, peer, lan, old, replacement, service, renumber);
+        return 0;
+    }
     if (mdnsOnly) {
         // Disable publication but leave the selected unicast server in Network Data.
         SuccessOrQuit(otMdnsSetEnabled(&first.GetInstance(), false, 1));
