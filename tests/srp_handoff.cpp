@@ -28,28 +28,73 @@ static const char type[] = "_demo._udp";
 static const char label[] = "bench";
 static const char host[] = "lab-node";
 
-static void Observe(Node &node)
+// During rapid re-opt-in the original browser retains its cache. Inspect
+// every address callback, including transitions between 100 ms samples.
+static struct {
+    Ip6::Address previous;
+    unsigned start, firstNew, oldGone, mixed;
+    bool hasOld, hasNew;
+
+    void Update(const otMdnsAddressResult &r)
+    {
+        bool old = false, next = false;
+        for (unsigned i = 0; i < r.mAddressesLength; i++) {
+            const auto &ip = AsCoreType(&r.mAddresses[i].mAddress);
+            VerifyOrQuit(r.mAddresses[i].mTtl && (ip == previous || ip == address));
+            bool &seen = ip == previous ? old : next;
+            VerifyOrQuit(!seen);
+            seen = true;
+        }
+        unsigned elapsed = WiredTrial::Now() - start;
+        if (old && next) ++mixed;
+        if (next && !firstNew) firstNew = elapsed;
+        if (!old && hasOld) oldGone = elapsed;
+        VerifyOrQuit(!oldGone || !old);
+        hasOld = old;
+        hasNew = next;
+    }
+} rapidCache;
+
+static struct {
+    otInstance *instance;
+    bool ptr, aaaa;
+    unsigned srv, txt;
+} fresh;
+
+static void Observe(Node &node, bool independent = false)
 {
     auto *ot = &node.GetInstance();
     SuccessOrQuit(otMdnsSetEnabled(ot, true, 1));
-    ptr = aaaa = false;
-    srv = txt = 0;
-    otMdnsBrowser browser{type, nullptr, 1, [](otInstance *, const otMdnsBrowseResult *r) {
+    if (independent) {
+        VerifyOrQuit(!fresh.instance);
+        fresh.instance = ot;
+    } else {
+        ptr = aaaa = false;
+        srv = txt = 0;
+    }
+    otMdnsBrowser browser{type, nullptr, 1, [](otInstance *observer, const otMdnsBrowseResult *r) {
         VerifyOrQuit(!strcmp(r->mServiceInstance, label));
-        ptr = r->mTtl != 0;
+        (observer == fresh.instance ? fresh.ptr : ptr) = r->mTtl != 0;
     }};
-    otMdnsSrvResolver service{label, type, 1, [](otInstance *, const otMdnsSrvResult *r) {
+    otMdnsSrvResolver service{label, type, 1, [](otInstance *observer, const otMdnsSrvResult *r) {
         if (r->mTtl) VerifyOrQuit((r->mPort == Port(1) || r->mPort == Port(2)) && !strcmp(r->mHostName, host));
-        srv = r->mTtl ? r->mPort : 0;
+        (observer == fresh.instance ? fresh.srv : srv) = r->mTtl ? r->mPort : 0;
     }};
-    otMdnsTxtResolver text{label, type, 1, [](otInstance *, const otMdnsTxtResult *r) {
+    otMdnsTxtResolver text{label, type, 1, [](otInstance *observer, const otMdnsTxtResult *r) {
         if (r->mTtl) VerifyOrQuit(r->mTxtDataLength == 4 && !memcmp(r->mTxtData, "\003v=", 3) &&
                                  (r->mTxtData[3] == '1' || r->mTxtData[3] == '2'));
-        txt = r->mTtl ? r->mTxtData[3] - '0' : 0;
+        (observer == fresh.instance ? fresh.txt : txt) = r->mTtl ? r->mTxtData[3] - '0' : 0;
     }};
-    otMdnsAddressResolver ip{host, 1, [](otInstance *, const otMdnsAddressResult *r) {
+    otMdnsAddressResolver ip{host, 1, [](otInstance *observer, const otMdnsAddressResult *r) {
+        if (observer == fresh.instance) {
+            fresh.aaaa = r->mAddressesLength != 0;
+            if (fresh.aaaa) VerifyOrQuit(r->mAddressesLength == 1 && r->mAddresses[0].mTtl &&
+                                        AsCoreType(&r->mAddresses[0].mAddress) == address);
+            return;
+        }
         aaaa = r->mAddressesLength != 0;
         if (aaaa) resolvedAddress = AsCoreType(&r->mAddresses[0].mAddress);
+        if (rapidCache.start) return rapidCache.Update(*r);
         if (aaaa) VerifyOrQuit(r->mAddressesLength == 1 && r->mAddresses[0].mTtl &&
                                otIp6IsAddressEqual(&r->mAddresses[0].mAddress, &address));
     }};
@@ -167,7 +212,8 @@ int main(int argc, char **argv)
     bool split = argc == 2 && !strcmp(argv[1], "--split-grants");
     wired = split || (argc == 2 && !strcmp(argv[1], "--wired"));
     WiredTrial trial;
-    bool renumber = argc == 2 && !strcmp(argv[1], "--cable-renumber");
+    bool rapid = argc == 2 && !strcmp(argv[1], "--cable-rapid");
+    bool renumber = rapid || (argc == 2 && !strcmp(argv[1], "--cable-renumber"));
     bool cable = renumber || (argc == 2 && !strcmp(argv[1], "--cable-shared"));
     bool warm = cable || retry || aged || wired || (argc == 2 && !strcmp(argv[1], "--warm"));
     bool cut = warm || (argc == 2 && !strcmp(argv[1], "--power-cut"));
@@ -275,7 +321,7 @@ int main(int argc, char **argv)
     }
 
     if (cable) {
-        CableDiscovery(sim, first, second, peer, lan, old, replacement, service, renumber);
+        CableDiscovery(sim, first, second, peer, lan, old, replacement, service, renumber, rapid);
         return 0;
     }
     if (mdnsOnly) {

@@ -31,6 +31,8 @@ def run(build, mode, seeds):
         marker = "PASS  shared OMR preserves survivor discovery after cable loss"
     if mode == "cable-renumber":
         marker = "PASS  OMR change withdraws discovery until explicit opt-in on the survivor"
+    if mode == "cable-rapid":
+        marker = "PASS  rapid survivor opt-in replaces warm AAAA and serves a fresh browser"
     results = []
     for seed in range(1, seeds + 1):
         log = directory / f"{seed}.log"
@@ -57,6 +59,19 @@ def run(build, mode, seeds):
             if not row or not 0 < int(row[1]) <= 180100 or lines.count("cut_delay_ms=315000") != 1:
                 raise SystemExit(f"Bad no-survivor control in {log}")
             results.append(dict(expired=int(row[1])))
+            continue
+        if mode == "cable-rapid":
+            row = re.fullmatch(r"rapid stopped=(\d+) offline=(\d+) committed=(\d+) first_new=(\d+) "
+                               r"old_gone=(\d+) old_only=(\d+) mixed=0 mixed_callbacks=0 incomplete=0 "
+                               r"resolved=(\d+) cold=(\d+)", lines[-2])
+            if not row:
+                raise SystemExit(f"Missing or mixed AAAA during rapid re-opt-in in {log}")
+            stopped, offline, committed, new, gone, old_only, resolved, cold = map(int, row.groups())
+            if not (0 < stopped <= offline <= stopped + 3000 and 0 < committed <= resolved
+                    and old_only < new == gone <= old_only + 100 <= resolved and 0 < cold <= 5000):
+                raise SystemExit(f"Inconsistent warm AAAA change in {log}")
+            results.append(dict(stopped=stopped, offline=offline, committed_after_opt_in=committed,
+                                stale_after_opt_in=gone, resolved_after_opt_in=resolved, cold_browse=cold))
             continue
         if mode.startswith("cable-"):
             row = re.fullmatch(r"cable stopped=(\d+) offline=(\d+) stale=(\d+) absent=(\d+) "
@@ -178,5 +193,5 @@ if __name__ == "__main__":
                 job.result()
         sys.exit(0)
     for scenario in ("power-cut", "withdraw", "mdns-only", "warm", "aged", "wired", "split-grants",
-                     "cable-shared", "cable-renumber"):
+                     "cable-shared", "cable-renumber", "cable-rapid"):
         run(Path(sys.argv[1]).resolve(), scenario, 100)
