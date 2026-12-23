@@ -74,6 +74,22 @@ class Trial(unittest.TestCase):
 
         self.assertEqual(self.check(prioritize)["answers"]["rename"]["complete_browses"], 2)
 
+    def test_tied_live_queries_cannot_share_an_answer(self):
+        # A second request in the same capture tick must not disappear
+        # into the first request's evidence.
+        for phase, stamp in (("on", 14), ("update", 19), ("rename", 214), ("control", 231)):
+            with self.subTest(phase=phase), self.assertRaisesRegex(ValueError, phase + ": ambiguous"):
+                self.check(lambda *_: None, [(stamp, trial.QUERY)])
+
+    def test_tied_refreshes_must_agree(self):
+        # A repeated observation of identical records is harmless. Different
+        # TTLs for the same data leave the cache deadline ambiguous.
+        reply = response(2)
+        self.check(lambda *_: None, [(20, reply)])
+        changed = reply.replace(pack("!HHI", PTR, 1, 3), pack("!HHI", PTR, 1, 4), 1)
+        with self.assertRaisesRegex(ValueError, "update: conflicting"):
+            self.check(lambda *_: None, [(20, changed)])
+
     def test_late_grants(self):
         times = [s * trial.SECOND for s in (1, 2, 3, 4, 10, 205, 710, 720)]
 

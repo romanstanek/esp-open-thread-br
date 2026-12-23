@@ -135,6 +135,7 @@ def verify(frames, times, router, browser, address, *, native_startup=False, lea
     withdrawals = {}
     answers = {phase: {} for phase in LIVE}
     probes = {}
+    last_record = {}
     # Only the native runner marks the actual start call and guarantees a
     # query-free interval. Physical captures may begin browsing immediately.
     startup_until = {}
@@ -157,7 +158,8 @@ def verify(frames, times, router, browser, address, *, native_startup=False, lea
                     first_browse = stamp
                 # Keep unanswered probes too. A later success cannot cover
                 # a gap while the service should have remained available.
-                answers[phase].setdefault(stamp, [])
+                require(stamp not in answers[phase], f"{phase}: ambiguous simultaneous browse probes")
+                answers[phase][stamp] = []
                 probes[phase] = stamp
             continue
         for owner, kind, ttl, value in records(payload):
@@ -168,6 +170,14 @@ def verify(frames, times, router, browser, address, *, native_startup=False, lea
             version = LIVE.get(phase, WITHDRAW.get(phase))
             require(version, "publication before mDNS startup")
             wanted = entries[version]
+            # A replacement may withdraw the old value and announce a new
+            # one together. For identical data, capture order cannot settle
+            # conflicting lifetimes at the same timestamp.
+            if wanted.get(key) == value:
+                previous = last_record.get(key)
+                require(not previous or previous[0] != stamp or previous[1] == ttl,
+                        f"{phase}: conflicting lifetimes at the same timestamp")
+                last_record[key] = stamp, ttl
             if not ttl:
                 if phase == "clear" and wanted.get(key) == value:
                     withdrawals.setdefault(kind, stamp)
