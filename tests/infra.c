@@ -1570,9 +1570,11 @@ static void start_for_stop(void)
 
 static void stop_result(unsigned ra, bool cleaned)
 {
-    unsigned before = intentional_stops;
+    unsigned before = intentional_stops, session = lab_generation();
     bool success = infra_stop();
     assert(intentional_stops == before + 1);
+    // A clean stop must preserve the single transition required by droptrace.
+    if (success) assert(lab_generation() == session + 1);
     assert(!locked && !armed && !enabled && !queued_tx && !lab_auto_ready());
     assert(lab_route(thread_prefix) == OTHER);
     assert(success == (cleaned && ra == RA_SENT));
