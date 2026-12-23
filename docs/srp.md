@@ -177,6 +177,10 @@ enables ECDSA, which the server requires. The SRP server opens
 its socket on the internal Thread interface. The upstream routing manager
 is compiled directly, so its SRP auto-enable mode must remain off.
 
+The lab records the OpenThread instance that enabled the server.
+Calls on a different instance cannot inherit the running session or
+stop its publisher. This is still a single-server adapter.
+
 The host suite exercises the lab controls against a fake server, then
 runs `tools/test-srp.sh` against the pinned OpenThread simulation. The
 latter builds the upstream SRP server, advertising proxy, DNS-SD discovery
@@ -390,6 +394,11 @@ profile compiles it.
   that send a lower hop limit. Looped copies of this backend's own transmissions
   carry hop limit 255 and pass the check. The binding then applies its
   link-local source rule.
+- lwIP checks the link-local source scope before allocating a receive
+  event. The binding checks it again under the OpenThread lock. An
+  out-of-scope datagram now increments the lwIP backend's `rx_dropped`
+  counter. The host test injects 16 such datagrams before one poll,
+  then verifies that all 16 slots are available to link-local peers.
 - Every queued frame and address snapshot carries the socket session and
   link epoch. Frames and snapshots queued before a close or link loss
   are discarded on both sides instead of being sent or delivered.
@@ -806,9 +815,28 @@ queries = collect(Path(trial_dir), phase, servers, peers, Path(build_root), exch
 | --- | --- | ---: |
 | `local` | Both registrations live, mDNS off | 8 |
 | `both` | Enable mDNS on both. Capture `both.pcap` with both complete publications. Stop capture before disabling mDNS. | 12 |
-| `disabled` | Turn mDNS off, retain both registrations and wait for both sockets to close | 8 |
-| `restored` | Re-enable both, wait for both sockets and verify both names again | 12 |
+| `disabled` | Turn mDNS off, retain both registrations and wait for both sockets to close. Record the two probes in `disabled.pcap`. | 8 |
+| `restored` | Re-enable both, wait for both sockets and record the same probes and both answers in `restored.pcap`. | 12 |
 | `withdrawn` | After `restored` finishes, start `withdrawal.pcap`, refresh both publications, remove `lamp`, wait past expiry and run the two LAN probes above. Stop capture before calling `collect`. | 8 |
+
+Use the same independent browser and tap for all four captures. For
+`disabled` and `restored`, start a fresh capture once the corresponding
+socket state settles. Send the pair of `discovery_trial.py browse`
+commands above, three seconds apart, without known answers. Stop the
+capture after the second query. Collect the phase's Thread results
+before moving to the next state. Keep captures ordered and disjoint.
+Each must start after the previous phase's console exchanges and end
+before the next phase's exchanges. Start the withdrawal capture after
+the restored console checks and capture finish.
+
+The replay requires exactly two matching queries two to ten seconds
+apart. During the disabled window it rejects any observed gateway mDNS
+traffic and any matching publication. After restart it needs multicast
+PTR, SRV, TXT and AAAA records for both services within two seconds
+after the first query, strictly before the second query and still live
+then. Check for capture drops separately. Two quiet probes alone cannot
+prove that the gateways received them. Earlier two-capture recordings
+lack these controls and cannot pass the combined check.
 
 The recorder creates one private `PHASE.jsonl` per call and refuses
 overwrites. Keep failed runs intact. For a fresh trial use a new directory.
@@ -904,8 +932,11 @@ When one installed OMR /64 directly replaces another on the same
 Ethernet /64, the worker checks that the previous socket was usable.
 It withdraws the lab server and publisher. During `mdns_follow=1 pending=1`
 both are off. The worker observes the new routes for at least three
-seconds, checks the manager's live prefixes again and attempts one
-fresh start. On success follow stays armed for later independent
+seconds before attempting one fresh start. Applying routes releases
+the OpenThread lock. After taking it again on the initial swap and
+each pending poll, the worker rechecks the favored Ethernet and OMR
+prefixes and neighbor eligibility. Changes entirely between checks
+can still escape observation. On success follow stays armed for later independent
 changes. Clients must register again. No old registration database,
 Matter grants, reverse forwarding or multicast permissions are restored.
 

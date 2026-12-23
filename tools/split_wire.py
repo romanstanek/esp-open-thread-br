@@ -29,7 +29,41 @@ def label(value):
     return data.lower()
 
 
-def verify(stream, service, routers, *, withdrawn=None):
+def check_restart(stream, browser, query, shared, expected, fields, restored):
+    """Fresh multicast probes bracket silence or a complete post-restart answer."""
+    probes = []
+    live = {}
+    last_answer = None
+    routers = {src for src, _ in expected.values()}
+    for now, src, dst, packet in packets(stream):
+        if src == browser and dst == GROUP and packet.lower() == query:
+            probes.append(now)
+            continue
+        if not restored:
+            require(src not in routers, "gateway mDNS traffic while disabled")
+        for owner, kind, ttl, value in records(packet):
+            if kind == PTR and owner != shared:
+                continue
+            key = value if kind == PTR else owner
+            if kind == PTR:
+                require((key, PTR) in fields, "unexpected instance in isolated browse")
+            if (key, kind) not in fields:
+                continue
+            router, wanted = expected[key]
+            require(restored and src == router and ttl and value == wanted[kind],
+                    "unexpected LAN publication during restart")
+            if dst == GROUP and len(probes) == 1 and 0 < now - probes[0] <= 2 * SECOND:
+                live[key, kind] = now + ttl * SECOND
+                last_answer = now
+    require(len(probes) == 2 and 2 * SECOND <= probes[1] - probes[0] <= 10 * SECOND,
+            "need two fresh probes two to ten seconds apart")
+    if restored:
+        require(live.keys() == fields and last_answer < probes[1] < min(live.values()),
+                "missing fresh answers from both gateways")
+    return 2 if restored else 0
+
+
+def verify(stream, service, routers, *, withdrawn=None, disabled=None, restored=None):
     """Check the two --router argument groups and return the publication count."""
     require(re.fullmatch(r"_[a-zA-Z0-9-]{1,15}\._(?:tcp|udp)", service), "invalid service type")
     shared = tuple(label(part) for part in service.split(".")) + (b"local",)
@@ -50,8 +84,10 @@ def verify(stream, service, routers, *, withdrawn=None):
         expected[target] = (src, {AAAA: addr})
     require(len(sources) == 2, "need two routers")
 
-    if withdrawn is not None:
-        browser = IPv6Address(withdrawn)
+    controls = [value for value in (withdrawn, disabled, restored) if value is not None]
+    require(len(controls) <= 1, "select one capture phase")
+    if controls:
+        browser = IPv6Address(controls[0])
         require(browser.is_link_local and browser.scope_id is None and browser not in sources,
                 "expected a separate link-local browser")
         departing = sources[1]
@@ -60,6 +96,8 @@ def verify(stream, service, routers, *, withdrawn=None):
                  b"".join(bytes([len(part)]) + part for part in shared) + b"\0\0\x0c\0\x01")
     check_link(stream, sources)
     fields = {(key, kind) for key, (_, wanted) in expected.items() for kind in wanted}
+    if disabled is not None or restored is not None:
+        return check_restart(stream, browser, query, shared, expected, fields, restored is not None)
     expires = {}
     complete = False
     goodbye = probe = answered_probe = None

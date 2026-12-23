@@ -1,7 +1,7 @@
 """Record and replay the four-board split discovery trial on an isolated link.
 
 The existing console owner calls collect() once per phase. No port is
-opened here. The CLI only replays saved records and two Ethernet captures.
+opened here. The CLI only replays saved records and four Ethernet captures.
 """
 import argparse
 from contextlib import redirect_stdout
@@ -134,24 +134,32 @@ def collect(directory, name, servers, peers, root, exchange):
         return phase(name, servers, peers, ports, ask)[0]
 
 
-def lan(path, routers, lower, upper, browser=None):
+def lan(path, routers, lower, upper, **control):
     with path.open("rb") as stream:
-        split_wire.verify(stream, "_demo._udp", routers, withdrawn=browser)
+        split_wire.verify(stream, "_demo._udp", routers, **control)
         stream.seek(0)
         sources = {IPv6Address(row[0]).packed for row in routers}
+        if control:
+            browser = IPv6Address(next(iter(control.values()))).packed
+            sources.add(browser)
         links = {}
+        last = lower
         for stamp, frame in _frames(stream):
+            require(lower < stamp < upper, "LAN capture outside phase")
+            last = stamp
             tags = ipv6_vlan(frame)
             if tags is None:
                 continue
             pos = 14 + len(tags) * 4
             src = frame[pos+8:pos+24]
-            require(lower < stamp < upper, "LAN capture outside phase")
             if src in sources:
                 link = (tuple(tags), frame[6:12])
                 require(links.setdefault(src, link) == link, "changed gateway link")
-        require(links.keys() == sources)
-        return links
+        if "disabled" in control:
+            require(browser in links)
+        else:
+            require(links.keys() == sources)
+        return links, last
 
 
 def verify(directory, servers, peers, root, links, browser):
@@ -180,10 +188,15 @@ def verify(directory, servers, peers, root, links, browser):
 
     routers = [(source, label, host, str(port), "v=" + bytes.fromhex(txt).decode(), str(peer))
                for source, peer, (label, (host, port, txt)) in zip(links, peers, split_thread.PUBLISHERS.items())]
-    steady = lan(directory / "both.pcap", routers, windows["local"][1], windows["disabled"][0])
-    departure = lan(directory / "withdrawal.pcap", routers, windows["restored"][1],
-                    windows["withdrawn"][0], browser)
-    require(steady == departure, "different gateway MAC or VLAN across captures")
+    steady, end = lan(directory / "both.pcap", routers, windows["local"][1], windows["disabled"][0])
+    quiet, end = lan(directory / "disabled.pcap", routers, max(end, windows["both"][1]),
+                     windows["restored"][0], disabled=browser)
+    active, end = lan(directory / "restored.pcap", routers, max(end, windows["disabled"][1]),
+                      windows["withdrawn"][0], restored=browser)
+    departure, _ = lan(directory / "withdrawal.pcap", routers, max(end, windows["restored"][1]),
+                       windows["withdrawn"][0], withdrawn=browser)
+    require(active == departure and all(active[k] == v for k, v in (*steady.items(), *quiet.items())),
+            "different Ethernet address or VLAN across captures")
     return dict(queries=counts, observers=len(OBSERVERS), gateways=len(GATEWAYS))
 
 
