@@ -1394,12 +1394,20 @@ static void observe_thread(void)
 }
 #endif
 
+static TickType_t worker_wait_ticks(unsigned poll_ms)
+{
+    // A zero delay requests an immediate resample. A positive remainder
+    // shorter than one scheduler tick must still block on an empty queue.
+    TickType_t ticks = pdMS_TO_TICKS(poll_ms);
+    return poll_ms && !ticks ? 1 : ticks;
+}
+
 static void worker(void *arg)
 {
     unsigned poll_ms = 500;
     for (;;) {
         struct pending_nd item = {0};
-        xQueueReceive(rx, &item, pdMS_TO_TICKS(poll_ms));
+        xQueueReceive(rx, &item, worker_wait_ticks(poll_ms));
         worker_step(item, &poll_ms);
 #ifdef LAB_BBR
         observe_thread();

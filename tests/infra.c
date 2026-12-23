@@ -12,6 +12,8 @@ static int worker_puts(const char *line)
         linklocal_warnings++;
     return puts(line);
 }
+// ESP-IDF defaults to 100 Hz and rounds positive sub-tick waits down.
+#define pdMS_TO_TICKS(ms) ((ms) / 10U)
 #define puts worker_puts
 #include "../main/infra.c"
 #undef puts
@@ -1414,7 +1416,7 @@ bool esp_netif_is_netif_up(esp_netif_t *n) { assert(n == &net); return true; }
 
 void vTaskDelay(unsigned ticks)
 {
-    assert(!locked && ticks == 1000 && restore_state == WAITING);
+    assert(!locked && ticks == pdMS_TO_TICKS(1000) && restore_state == WAITING);
     assert(!armed && !enabled && !profile_applies && !infra_configured());
     assert(restore_waits < 2);
     assert(role == (restore_waits ? OT_DEVICE_ROLE_DETACHED : OT_DEVICE_ROLE_CHILD));
@@ -3040,6 +3042,10 @@ static void test_bbr_worker(void)
 
 int main(void)
 {
+    assert(worker_wait_ticks(0) == 0);
+    assert(worker_wait_ticks(1) == 1 && worker_wait_ticks(9) == 1);
+    assert(worker_wait_ticks(10) == 1 && worker_wait_ticks(210) == 21);
+    puts("PASS  100 Hz worker blocks for sub-tick waits and preserves immediate retries");
 #ifdef LAB_BBR
     test_bbr_worker();
 #endif
