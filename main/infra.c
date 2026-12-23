@@ -5,6 +5,7 @@
 #include "group_tx.h"
 #endif
 #ifdef LAB_SRP_MDNS
+#include "discovery_follow.h"
 #include "mdns_lwip.h"
 #include "srp_mdns.h"
 #endif
@@ -354,12 +355,7 @@ static void prefer_gateway(otInstance *ot, bool qualified)
 }
 
 #ifdef LAB_SRP_MDNS
-// Volatile opt-in, protected by the OT lock. No persistent permissions.
-static struct {
-    enum { FOLLOW_OFF, FOLLOW_ACTIVE, FOLLOW_PENDING } state;
-    unsigned session, link, epoch;
-    int64_t deadline_ms, last_ms;
-} follow;
+static struct lab_follow follow; // OT lock
 #endif
 
 // Called under the OT lock. Let the manager send its withdrawal before
@@ -880,10 +876,7 @@ bool infra_mdns_follow(otInstance *ot)
     follow.state = FOLLOW_OFF;
     if (!infra_configured() || partition.missing_until_ms || current.session != lab_generation() ||
         !infra_mdns_on(ot, true)) return false;
-    follow.state = FOLLOW_ACTIVE;
-    follow.session = current.session;
-    follow.link = current.link_epoch;
-    follow.epoch = srp_epoch;
+    lab_follow_arm(&follow, current.session, current.link_epoch, srp_epoch);
     return true;
 }
 
@@ -898,34 +891,18 @@ static void poll_follow(otInstance *ot, const struct routes *r)
 {
     if (follow.state == FOLLOW_OFF) return;
     unsigned epoch = lab_discovery_epoch();
-    if (!r || !r->valid || r->waiting || r->session != follow.session ||
-        current.session != follow.session || follow.session != lab_generation() ||
-        follow.link != lab_link_epoch() || partition.missing_until_ms || !auto_discovery_ready(ot, epoch)) {
-        follow.state = FOLLOW_OFF;
-        return;
-    }
-    int64_t now = esp_timer_get_time() / 1000;
-    if (follow.state == FOLLOW_ACTIVE) {
-        if (epoch == follow.epoch) return;
-        follow.state = FOLLOW_OFF;
-        if (!r->omr_swap || epoch != follow.epoch + 1 || !infra_mdns_required(ot) ||
-            !lab_srp_mdns_active(ot)) return;
+    bool ready = r && r->valid && !r->waiting && r->session == current.session &&
+                 r->session == lab_generation() && !partition.missing_until_ms && auto_discovery_ready(ot, epoch);
+    bool owned = ready && follow.state == FOLLOW_ACTIVE && infra_mdns_required(ot) && lab_srp_mdns_active(ot);
+    bool idle = ready && follow.state == FOLLOW_PENDING && lab_srp_idle(ot) && lab_srp_mdns_idle(ot);
+    enum lab_follow_action action = lab_follow_step(&follow, esp_timer_get_time() / 1000,
+        lab_generation(), lab_link_epoch(), epoch, ready, r && r->omr_swap, owned, idle);
+    if (action == LAB_FOLLOW_WITHDRAW) {
         lab_srp_stop(ot);
         mdns_required = false;
-        follow.state = FOLLOW_PENDING;
-        follow.epoch = epoch;
-        follow.deadline_ms = now + 3000;
-        follow.last_ms = now;
         return;
     }
-    if (epoch != follow.epoch || !lab_srp_idle(ot) || !lab_srp_mdns_idle(ot) ||
-        now - follow.last_ms > 1000) {
-        follow.state = FOLLOW_OFF;
-        return;
-    }
-    follow.last_ms = now;
-    if (now < follow.deadline_ms) return;
-    follow.state = FOLLOW_OFF;
+    if (action != LAB_FOLLOW_RESTART) return;
     // The OT lock was released while applying routes on the TCP/IP thread.
     otIp6Prefix link, omr;
     otRoutePreference pref;

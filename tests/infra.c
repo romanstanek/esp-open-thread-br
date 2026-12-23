@@ -74,7 +74,7 @@ otInstance *esp_openthread_get_instance(void)
 // binding have their own packet tests in tests/mdns_lwip.c.
 static bool mdns_active, lose_on_bind, discovery_up, fail_init, fail_socket, replace_omr;
 static unsigned discovery_starts;
-static bool external_mdns, change_omr_after_apply;
+static bool external_mdns, change_omr_after_apply, replace_lan;
 bool lab_srp_mdns_idle(otInstance *ot) { return !external_mdns && !mdns_active; }
 bool lab_srp_mdns_active(otInstance *ot) { return mdns_active; }
 static bool request_discovery(otInstance *ot, bool required)
@@ -447,7 +447,11 @@ otError otBorderRoutingGetOnLinkPrefix(otInstance *ot, otIp6Prefix *p)
 }
 otError otBorderRoutingGetFavoredOnLinkPrefix(otInstance *ot, otIp6Prefix *p)
 {
-    return otBorderRoutingGetOnLinkPrefix(ot, p);
+    otError result = otBorderRoutingGetOnLinkPrefix(ot, p);
+#ifdef LAB_SRP_MDNS
+    if (replace_lan) p->mPrefix.mFields.m8[7]++;
+#endif
+    return result;
 }
 otError otBorderRoutingGetFavoredOmrPrefix(otInstance *ot, otIp6Prefix *p, otRoutePreference *pref)
 {
@@ -951,6 +955,15 @@ static void follow_tests(otInstance *ot)
     assert(!mdns_active && !lab_srp_owned(ot));
     replace_omr = false;
     step(38100);
+    // An Ethernet prefix change must never be classified as a
+    // Thread-only replacement, even with the same netif and link epoch.
+    assert(infra_srp_on(ot) && infra_mdns_follow(ot));
+    replace_lan = replace_omr = true;
+    step(39000);
+    assert(lab_auto_ready() && follow.state == FOLLOW_OFF && !lab_srp_owned(ot));
+    replace_lan = replace_omr = false;
+    step(39100);
+    assert(!mdns_active && lab_route(thread_prefix) == THREAD);
     puts("PASS  explicit discovery follow waits for stable OMR and cancels on loss or supersession");
 }
 
