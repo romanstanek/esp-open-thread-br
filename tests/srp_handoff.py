@@ -17,6 +17,12 @@ def run(build, mode, seeds):
               if mode == "mdns-only" else "PASS  automatic SRP handoff and cold Ethernet resolution")
     if mode in ("warm", "aged"):
         marker = "PASS  warm LAN observer follows SRP failover and updated Thread UDP endpoint"
+    if mode.startswith("miss"):
+        marker = "PASS  transient response loss recovers on the original server"
+    if mode == "no-survivor":
+        marker = "PASS  no surviving router leaves no cached service"
+    if mode == "retry":
+        marker = "PASS  timeout switch preserves discovery before old server removal"
     if mode == "wired":
         marker = "PASS  discovered LAN UDP round trips across SRP failover and enforces grants"
     if mode == "split-grants":
@@ -30,6 +36,24 @@ def run(build, mode, seeds):
         lines = log.read_text().splitlines()
         if proc.returncode or not lines or lines[-1] != marker:
             raise SystemExit(f"Nexus SRP {mode} failed for seed {seed}, see {log}")
+        if mode.startswith("miss"):
+            drops = int(mode[-1])
+            case = int(drops == 3)
+            pattern = (rf"miss={drops} remaining=0 timeouts={drops} switch=(\d+) "
+                       r"overlap=0 gap=0 original=1 standby=0 registered=1")
+            rows = [re.fullmatch(pattern, line) for line in lines if line.startswith("miss=")]
+            row = rows[0] if len(rows) == 1 else None
+            if (not row or bool(int(row[1])) != bool(case) or lines.count("cut_delay_ms=315000") != 1
+                    or lines.count(f"duplicates={case} other=0 selected_first=1") != 1):
+                raise SystemExit(f"Bad response loss control in {log}")
+            results.append(dict(switch=int(row[1])))
+            continue
+        if mode == "no-survivor":
+            row = re.fullmatch(r"expired=(\d+)", lines[-2])
+            if not row or not 0 < int(row[1]) <= 180100 or lines.count("cut_delay_ms=315000") != 1:
+                raise SystemExit(f"Bad no-survivor control in {log}")
+            results.append(dict(expired=int(row[1])))
+            continue
         if mode == "mdns-only":
             continue
         rows = [re.fullmatch(r"removed=(\d+) selected=(\d+) committed=(\d+) resolved=(\d+)", line)
@@ -37,7 +61,11 @@ def run(build, mode, seeds):
         if len(rows) != 1 or not rows[0]:
             raise SystemExit(f"Missing handoff measurements in {log}")
         removed, selected, committed, resolved = map(int, rows[0].groups())
-        if not 0 < removed == selected <= committed < resolved <= 600000:
+        if mode == "retry":
+            if (not 0 < selected <= committed < resolved < removed <= 600000
+                    or lines.count("timeouts=3") != 1 or lines.count("cut_delay_ms=315000") != 1):
+                raise SystemExit(f"Invalid early timeout switch in {log}")
+        elif not 0 < removed == selected <= committed < resolved <= 600000:
             raise SystemExit(f"Unexpected SRP transition order in {log}")
         row = dict(removed=removed, selected=selected, committed=committed, resolved=resolved,
                    registration_after_selection=committed-selected)
@@ -68,7 +96,7 @@ def run(build, mode, seeds):
                         or (forwarded, delivered, returned) != (expected,) * 3
                         or received != ("0" if seq in blocked_replies else expected)):
                     raise SystemExit(f"Unexpected UDP path for request {seq} in {log}")
-        if mode in ("warm", "aged", "wired", "split-grants"):
+        if mode in ("warm", "aged", "retry", "wired", "split-grants"):
             samples = [re.fullmatch(r"incomplete_ms=(\d+) first_update=(\d+)", line)
                        for line in lines if line.startswith("incomplete_ms=")]
             if len(samples) != 1 or not samples[0]:
@@ -76,6 +104,19 @@ def run(build, mode, seeds):
             missing, updated = map(int, samples[0].groups())
             if not committed < updated <= resolved or missing > resolved:
                 raise SystemExit(f"Invalid warm cache observation in {log}")
+            if mode == "retry" and missing:
+                raise SystemExit(f"Discovery gap after early switch in {log}")
+            if mode == "aged":
+                traces = [re.fullmatch(r"refresh record=(ptr|srv|txt|aaaa) ttl_s=180 last_ms=-(\d+) missing_ms=(\d+)", line)
+                          for line in lines if line.startswith("refresh ")]
+                if (len(traces) != 4 or not all(traces)
+                        or {m[1] for m in traces} != {"ptr", "srv", "txt", "aaaa"}):
+                    raise SystemExit(f"Missing refresh evidence in {log}")
+                for m in traces:
+                    age, observed = int(m[2]), int(m[3])
+                    if not (0 < age < 180000 and 180000 <= age + observed <= 180100):
+                        raise SystemExit(f"Unexpected cache expiry in {log}")
+                    row[m[1] + "_age"] = age
             if mode in ("aged", "split-grants"):
                 if lines.count("cut_delay_ms=315000") != 1:
                     raise SystemExit(f"Missing matched cut delay in {log}")
@@ -108,5 +149,13 @@ def run(build, mode, seeds):
 
 
 if __name__ == "__main__":
+    if sys.argv[2:] == ["--retry"]:
+        from concurrent.futures import ThreadPoolExecutor
+        modes = ("retry", "miss1", "miss2", "miss3", "no-survivor")
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            jobs = [pool.submit(run, Path(sys.argv[1]).resolve(), mode, 100) for mode in modes]
+            for job in jobs:
+                job.result()
+        sys.exit(0)
     for scenario in ("power-cut", "withdraw", "mdns-only", "warm", "aged", "wired", "split-grants"):
         run(Path(sys.argv[1]).resolve(), scenario, 100)

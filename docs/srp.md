@@ -858,9 +858,56 @@ All 400 trials had one contiguous sampled gap with PTR, SRV, TXT and
 AAAA all absent. The first incomplete sample matched exactly in each
 of the 200 seed pairs. Grant changes and probe traffic are unnecessary
 to reproduce this gap. The early power cuts therefore do not establish
-continuous discovery. These samples do not identify the last refresh
-packet or measure application downtime. Repeat both cut timings on the
-bench with continuous browser logs and multicast capture.
+continuous discovery. Repeat both cut timings on the bench with continuous
+browser logs and multicast capture.
+
+### Cache expiry and client timeout switching
+
+In `aged`, the [Nexus packet observer](../tests/srp_refresh.hpp) parses
+the first router's mDNS responses before the cut. A refresh with an
+unchanged TTL can leave the browser callbacks silent. Across 200 runs
+the last response for each record was 59.085–70.333 seconds old at the
+cut and advertised a 180-second TTL. Each of the 800 first missing
+observations matched that record's projected expiry within 100 ms.
+This explains the end of cache coverage in this test. It does not
+measure application downtime.
+
+Run `tools/test-srp-retry.sh` from the pinned SDK shell for a separate
+radio-only build under `build-ot-srp-retry`. This changes the simulated
+Thread publisher's OpenThread setting
+`OPENTHREAD_CONFIG_SRP_CLIENT_DISALLOW_SERVER_SWITCH_WITH_REGISTERED_HOST`
+to zero. The lease, TTL, three-timeout threshold and 315-second cut
+delay stay unchanged. The stock client waits for removal of the selected
+server from Network Data after a successful registration. The experiment
+allows a registered client to try the other server on timeout.
+
+| Radio-only power cut, seeds 1–100 | Stock client | Timeout switch |
+| --- | ---: | ---: |
+| Standby selected | 177.0–209.3 s | 91.1–93.2 s |
+| New port and TXT observed | 181.4–215.4 s | 92.5–94.7 s |
+| Median time to updated listing | 192.2 s | 93.6 s |
+| Runs with an incomplete 100 ms sample | 100 | 0 |
+
+Every early switch followed three response timeouts. The observer kept
+a complete listing through removal of the obsolete entry at 177.0–326.3
+seconds. The test then checked Thread-local UDP delivery and withdrawal.
+When both routers lost power, the records disappeared in 109.7–120.9
+seconds and stayed absent through 360 seconds in all 100 runs.
+
+**A timeout can also trigger a false switch.** In three further groups
+of 100 runs, a UDP receiver consumed only the first one, two or three
+replies from the original server while both servers stayed online.
+One or two missed replies kept the original selection. With three,
+every publisher tried the standby, received one duplicate-name error
+and recovered on the original server. The auto-start callback captures
+short selections between samples. No 100 ms sample showed simultaneous
+live registrations or a missing listing over 360 seconds. Explicit
+removal then cleared the service on both servers and the LAN observer.
+
+Keep this option experimental. A gateway cannot change a third-party
+publisher's selection policy. Different renewal schedules, partitions
+and record lifetimes can change the result. No board firmware setting
+was changed.
 
 ### Physical discovery and UDP evidence
 
@@ -882,6 +929,22 @@ Capture full frames with intact checksums and verify zero capture drops.
 All IPv6 traffic in the file must be untagged or share one VLAN tag stack
 with identical tag types and IDs. Priority may vary. Use a separate
 continuous capture across the fault to measure interruption.
+
+Record the cut time as Unix nanoseconds on the tap clock and document
+the uncertainty. End the continuous capture before restoring the old
+server. For a fixed peer, host and port, inspect the multicast timeline
+with the two link-local publisher addresses.
+
+```bash
+python3 tools/discovery_gap.py private/transition.pcap "$FAULT_NS" "$OLD_ROUTER" "$NEW_ROUTER" bench lab-node v=1 "$PEER" --updated-txt v=2
+```
+
+The JSON uses signed nanoseconds relative to the fault. Check each
+record's last refresh, projected expiry, goodbye and first replacement.
+A complete replacement requires overlapping live records from the new
+router. A null value means the event was unobserved. This diagnostic
+excludes unicast responses. Compare with browser logs before inferring
+a cache gap. Keep the stable-phase checks below separate.
 
 On the Mac, browse and resolve the service independently. Record the
 instance, SRV target and port, TXT and AAAA. Confirm that PEER is the

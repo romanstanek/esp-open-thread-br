@@ -552,8 +552,15 @@ disappeared for 63.0–103.7 simulated seconds. Another 200 idle controls
 without grant changes or pre-fault traffic lost the same four records
 at the same first sample for every matched seed. Idle gaps lasted
 62.2–105.7 seconds. Recovery of the listing did not restore a revoked
-grant. Use the
-[physical procedure](docs/srp.md#physical-discovery-and-udp-evidence)
+grant. In 200 idle runs all 800 observed record losses matched their
+advertised expiry within 100 ms.
+
+An [experimental publisher setting](docs/srp.md#cache-expiry-and-client-timeout-switching)
+reduced median time to the updated listing from 192.2 to 93.6 simulated
+seconds across 100 matched radio-only seeds. All three-reply loss controls
+with both servers alive triggered a false switch and a duplicate-name
+error before recovery. This client option remains outside board firmware.
+Use the [physical procedure](docs/srp.md#physical-discovery-and-udp-evidence)
 to confirm independent grants, host route choice and actual peer receipts.
 UDP echo on port 5540 does not demonstrate Matter commissioning.
 
@@ -852,7 +859,7 @@ checks the timeline, raw echoes and counters alongside health. Synthetic
 fixtures cover both the 48-hour and seven-day durations.
 
 The physical 48-hour run started at 17:19 PST on December 22. Across
-the first 195 minutes all 1,560 wired and 780 mesh probes returned. P4
+the first 200 minutes all 1,600 wired and 800 mesh probes returned. P4
 counted all wired requests and MP10 counted all wired replies. No
 new denials or health issues appeared. Seven wired replies took at least
 a second. Five were final echoes without a timeout notice.
@@ -870,7 +877,7 @@ a second. Five were final echoes without a timeout notice.
 Each affected five-minute interval had 40 requests on P4 and 40 replies
 on MP10. The later mesh probes in those rounds took 33–46 ms. Separately,
 one P4-to-MP10 mesh probe took 1,010 ms in round 338. The 99th percentile
-in that direction was 45 ms across 390 rounds. The logs
+in that direction was 45 ms across 400 rounds. The logs
 show no routing change and do not locate the delay. This partial report
 cannot qualify the full run. The installed images predate the new
 [MAC diagnostics](docs/health.md), so these intervals lack MAC evidence.
