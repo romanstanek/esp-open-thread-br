@@ -1935,6 +1935,59 @@ No candidate was flashed. At 9 h 20 min the physical run on `5c76c9d`
 had 4,480 of 4,480 wired replies and 2,239 of 2,240 mesh replies.
 The MP10-to-P4 timeout in round 981 rules out a zero-loss pass.
 
+### Missed link observations and mesh probes on December 23
+
+Two host regressions reproduced unsafe behavior in the previous worker.
+A failed Ethernet inspection followed by missed OpenThread access let
+the old manager send a withdrawal using an unverified link. A manual
+address conflict left ordinary echo forwarding active until the worker
+could withdraw the publication. Firmware through `1d21022` now fences
+the link before waiting for OpenThread and blocks both manual echo
+directions at duplicate detection. The five worker profiles passed
+under sanitizers. The four lwIP variants rejected traffic in both
+directions while the conflict was active.
+
+In 100 Nexus runs per configuration, with and without TREL support,
+the [echo observer](docs/health.md#local-mesh-echo-observations) counted
+ten requests and ten replies on each simulated node. Suppressing replies
+on one node raised its request count to eleven while the other node
+still had ten replies. Payloads of 8, 31, 33 and 1,232 bytes left these
+counts unchanged. The health formatter and offline parser also agreed
+on a synthetic interval with one missing reply.
+
+In the physical run on `5c76c9d`, the CLI received nine of ten replies
+from P4 in the five-minute interval containing round 981. The opposite
+direction returned all ten. The installed images have no echo observer,
+so both endpoint counts remain unknown. Through 9 h 25 min, 4,520 of
+4,520 wired probes and 2,259 of 2,260 mesh probes returned.
+
+The [native discovery test](docs/srp.md#native-mdns-simulation) changed
+the OMR during a pending service update in 100 simulations. Only the new
+address appeared in the retried registration and fresh browse while the
+old address was still assigned. A synthetic Ethernet replay exposed
+a separate false pass on TXT rollback. The checker now rejects it.
+Both virtual Matter lights also accepted fresh reads and toggles on
+the replacement /64 through the surviving lwIP process. Physical service
+publication, commissioning and control remain open.
+
+These incremental candidates passed image verification and ELF and binary
+hash comparisons against the build logs. Every ELF contained the new
+echo observer and both link and manual conflict checks. All three P4
+project copies matched the checkout. The synthetic rotation replay
+used the four local Backbone TMF identities. No board was reflashed.
+
+| Build directory | Application bytes | ELF SHA-256 |
+| --- | ---: | --- |
+| `build-btmf-mp10` | 1119440 | `83146a6f792a78a2d6cf75ebc511f5d638569017d1c1ed7824eba529e5ed576d` |
+| `build-btmf-s3` | 1114176 | `e9fb0f785420da1bdb53c8ae6a02b0ef5b235cab2762f5fe89187bd58a0b7816` |
+| `build-btmf-waveshare` | 1114208 | `f0c1f6019b70ff371264bbb11392aeed899a889ad98952078c972d2c55b392b7` |
+| `build-ota-mp10` | 1002128 | `fcbc9c250c8a73d60ff5e2ec37fcc639f545ff05cd8ce05af67fdc4ae41f569f` |
+| `build-ota-s3` | 996736 | `bb26ab4131fb54f139445a29806171daead66e84ad938eef49ede6af3e4f1d3e` |
+| `build-ota-waveshare` | 996752 | `629ba860c4e88b58eb85b6099bd016d421eb797b06b24c418e359b81f92a6ea9` |
+| `build-p4-btmf` | 1312144 | `8f2e00f11a09cd2ad317e07ce4882557477d9c14a549eb5c733d590194105127` |
+| `build-p4-ota-recovery` | 1174416 | `7b7c1056054a8077b8bec39320009517781ea22805a5b6c8732be58f42013f23` |
+| `build-p4-ota` | 1170832 | `d9735b332eca614b87cc2d44a8a404b8a2ec3e414ddd1c35a9439902a16fe8b5` |
+
 ## Evidence for every milestone
 
 - Run [host tests](tools/test.sh) and [firmware verification](tools/verify.py)
