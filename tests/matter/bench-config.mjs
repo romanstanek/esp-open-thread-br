@@ -13,16 +13,20 @@ function shape(value, keys) {
         Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key)));
 }
 
-function addressKey(address) {
-    requireValid(typeof address === "string" && !address.includes("%") && isIPv6(address));
+export function ipv6Key(address) {
+    if (typeof address !== "string" || address.includes("%") || !isIPv6(address)) return undefined;
     // URL normalizes dotted tails and hex casing without resolving the host.
     const normalized = new URL(`http://[${address}]/`).hostname.slice(1, -1);
     const [head, tail = ""] = normalized.split("::");
     const words = part => part ? part.split(":").map(word => word.padStart(4, "0")).join("") : "";
     const right = words(tail);
-    const key = words(head).padEnd(32 - right.length, "0") + right;
+    return words(head).padEnd(32 - right.length, "0") + right;
+}
+
+function addressKey(address) {
+    const key = ipv6Key(address);
     // Match the forwarding policy's exclusion of subnet-router anycast.
-    requireValid(key.startsWith("fd") && key.slice(16) !== "0000000000000000");
+    requireValid(key?.startsWith("fd") && key.slice(16) !== "0000000000000000");
     return key;
 }
 

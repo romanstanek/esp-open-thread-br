@@ -28,9 +28,10 @@ outbound A then inbound B strictly between those milliseconds and again after
 restoration. Neither direction of the restored exchange can rely solely on
 copies of earlier UDP payloads for that peer and direction. Require encrypted
 outbound traffic during the outage. A survivor inbound must match a setup
-inbound session ID before the observed change. Count only repeats in that
-session from after readiness until the change. Reject PBKDF from watch
-start onward. Require no reported
+inbound session ID before the observed change. Inbound payloads already
+seen through the readiness millisecond cannot establish a later change
+or a watch retry. Count only repeats in that session from after readiness
+until the change. Reject PBKDF from watch start onward. Require no reported
 interruptions and completion before restoration. change_after_cut_ns uses the
 start of the reported millisecond.
 Timing correlates observations without identifying which datagram carried
@@ -134,7 +135,7 @@ def verify(stream, controller, always_on, sleepy, macs, cut_ns, restore_ns, *, r
         start, ready = records[0]["started_ms"] * MS, records[0]["ready_ms"] * MS
     requests, sessions = {}, set()
     survivor, survivor_out, restored = set(), set(), set()
-    prior_payloads = set()
+    prior_payloads, setup_inbound = set(), set()
     retries = dict.fromkeys(PEERS, 0)
     pending = defaultdict(deque)
 
@@ -158,6 +159,8 @@ def verify(stream, controller, always_on, sleepy, macs, cut_ns, restore_ns, *, r
             fingerprint = peer, direction, sha256(data).digest()
             if phase != "restored":
                 prior_payloads.add(fingerprint)
+            if direction == "inbound" and stamp < ready + MS:
+                setup_inbound.add(fingerprint)
             if stamp < start:
                 return  # Earlier commissioning can share this capture.
             encrypted, pairing = _header(data, direction)
@@ -182,9 +185,12 @@ def verify(stream, controller, always_on, sleepy, macs, cut_ns, restore_ns, *, r
                     else:
                         sessions.add(session)
                 return
-            if stamp < ready + MS or session not in sessions or stamp >= cut_ns + changes[peer]["change_after_cut_ns"]:
+            # A late retry of subscription setup can traverse both gateways
+            # without any post-readiness report from the device.
+            if (direction != "inbound" or fingerprint in setup_inbound or session not in sessions
+                    or stamp >= cut_ns + changes[peer]["change_after_cut_ns"]):
                 return
-            if direction == "inbound" and phase == "survivor":
+            if phase == "survivor":
                 survivor.add(peer)
         if direction == "outbound":
             return

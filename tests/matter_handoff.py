@@ -38,11 +38,13 @@ def packet(peer, inbound=False, gateway=A, payload=secured(3), port=PORT, **opts
     return (LOCAL + gateway if inbound else gateway + LOCAL) + raw[12:]
 
 
-def timeline():
+def timeline(*, repeat_setup=False):
     rows = []
     for start, gateway, times in ((0, B, (3, 4)), (10, A, (13, 14)), (40, B, (45, 47))):
         counter = 100 if start == 40 else 1
         outbound = secured(3, counter)
+        if start == 0 and not repeat_setup:
+            counter = 0
         rows.extend([(start + 1, packet(FIRST, payload=outbound)), (start + 2, packet(SECOND, payload=outbound)),
                      (times[0], packet(FIRST, True, gateway, secured(1, counter))),
                      (times[1], packet(SECOND, True, gateway, secured(2, counter)))])
@@ -74,7 +76,6 @@ def serialize(*records):
 def retry_timeline():
     rows = timeline()
     for i, peer in enumerate((FIRST, SECOND)):
-        rows[i+2] = rows[i+2][0], packet(peer, True, B, secured(1+i, 0))
         rows.insert(4+i, (CUT - S + i*MS, packet(peer, True, B, secured(1+i))))
     return rows
 
@@ -85,7 +86,7 @@ def check(rows, *, watch=None, strict=False, cut=CUT, restore=RESTORE, macs=MACS
 
 class MatterHandoff(unittest.TestCase):
     def test_paths_and_measurements(self):
-        rows = timeline()
+        rows = timeline(repeat_setup=True)
         rows.insert(4, (CUT - 1, ARP))
         rows.insert(5, (CUT + 1, packet(IPv6Address("fd00:2::5"), True, B, LEFT, PORT + 1)))
         result = check(rows, strict=True)
@@ -125,7 +126,7 @@ class MatterHandoff(unittest.TestCase):
         # outbound request and the restored return must not satisfy the cut.
         for i, peer, role, payload in ((6, FIRST, "always_on", RIGHT), (7, SECOND, "sleepy", LEFT)):
             for body in (payload, b"request", (LEFT if i == 6 else RIGHT)[:-1] + b"!"):
-                rows = timeline()
+                rows = timeline(repeat_setup=True)
                 rows[i] = (rows[i][0], packet(peer, True, A, body))
                 counts = check(rows)["retries"]
                 self.assertEqual(counts[role], 0)
@@ -134,7 +135,7 @@ class MatterHandoff(unittest.TestCase):
                     check(rows, strict=True)
 
     def test_retry_window_and_one_to_one_matching(self):
-        rows = timeline()
+        rows = timeline(repeat_setup=True)
         rows.insert(8, (BASE + 33*S, packet(FIRST, True, A, LEFT)))
         rows.insert(9, (BASE + 36*S, packet(FIRST, True, A, LEFT)))
         del rows[6]  # first matching return now exactly 30 seconds after original
@@ -323,11 +324,29 @@ class MatterHandoff(unittest.TestCase):
             with self.assertRaises(ValueError):
                 check(sorted(rows + [(deadline, matching)]), watch=watch)
 
+    def test_setup_retransmissions_cannot_prove_a_later_change(self):
+        watch = serialize(*observations())
+        for i, peer in enumerate((FIRST, SECOND)):
+            rows = retry_timeline()
+            # Only this peer repeats its setup bytes after ready over B,
+            # then over A. Session, path and timestamps all match.
+            rows[4+i] = rows[4+i][0], rows[2+i][1]
+            rows[8+i] = rows[8+i][0], packet(peer, True, A, secured(1+i, 0))
+            check(rows, strict=True)
+            with self.assertRaises(ValueError):
+                check(rows, watch=watch)
+            # A fresh inbound can establish progress, but stale setup
+            # retransmissions must still not satisfy --require-retries.
+            rows.insert(9+i, (rows[8+i][0]+1, packet(peer, True, A, secured(1+i, 9))))
+            self.assertEqual(check(rows, watch=watch)["retries"][("always_on", "sleepy")[i]], 0)
+            with self.assertRaises(ValueError):
+                check(rows, watch=watch, strict=True)
+
     def test_watch_retry_bounds(self):
         ready, done = observations()
         watch = serialize(ready, done)
         # Exact repeats from initial setup still count for path-only replay.
-        check(timeline(), strict=True)
+        check(timeline(repeat_setup=True), strict=True)
         self.assertFalse(any(check(timeline(), watch=watch)["retries"].values()))
         with self.assertRaises(ValueError):
             check(timeline(), strict=True, watch=watch)
@@ -366,7 +385,7 @@ class MatterHandoff(unittest.TestCase):
             cmd = [sys.executable, str(TOOLS / "matter_handoff.py"), str(path),
                    str(HOST), str(FIRST), str(SECOND), "--macs", *MACS,
                    "--cut-ns", str(CUT), "--restore-ns", str(RESTORE)]
-            rows = timeline()
+            rows = timeline(repeat_setup=True)
             rows[7] = (rows[7][0], packet(SECOND, True, A, b"private-marker-new"))
             partial = Path(tmp) / "private-marker-partial.pcap"
             partial.write_bytes(pcap(rows))

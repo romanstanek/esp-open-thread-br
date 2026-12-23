@@ -51,9 +51,11 @@ Thread /64 and a separate wired /64.
 
 Before every physical action, including pairing, the Mac checks the
 interface type, carrier, MAC, address ownership and route to each
-selected peer. The route must name the wired interface and include
-`UP`. A route flagged `REJECT` or `BLACKHOLE` fails the check even if
-it names that interface. It repeats these checks before reporting success. The
+selected peer. Each route needs `UP` and `GATEWAY`, a link-local next
+hop scoped to that interface and either the exact peer host route or
+its Thread /64. A default route or a route flagged `REJECT` or
+`BLACKHOLE` fails. A cached host route cannot establish which router
+advertised the prefix. The Mac repeats these checks before reporting success. The
 checks do not advertise a service. They cannot detect a temporary path
 change between observations. Confirm the physical path independently
 with a tap. If a final check fails, inspect the device and fabric before
@@ -677,7 +679,9 @@ an inbound UDP payload from B through A within 30 seconds of its original
 transmission. Each original can match once. With a watch log, the
 original must follow the readiness millisecond and the repeat must
 precede that peer’s first change millisecond in the matching inbound
-session. Path-only replay has no watch window. A repeat is compatible with
+session. Copies of inbound payloads already observed through the
+readiness millisecond cannot support a state change or count as a
+watch retry. Path-only replay has no watch window. A repeat is compatible with
 retransmission. The capture alone cannot prove loss, Matter identity,
 actuation or uninterrupted subscriptions. Keep the controller observations
 and physical results alongside it.

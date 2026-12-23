@@ -1,8 +1,33 @@
 // Physical controller only. Keep addresses and interface identity out of logs.
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { ipv6Key } from "./bench-config.mjs";
 
 const helper = fileURLToPath(new URL("./matter-publisher", import.meta.url));
+
+// As in watch-failover.py, accept an OMR /64 or the exact peer's cached
+// host route. A default route can survive RIO expiry on the same Ethernet.
+// A cached host route alone cannot establish how the route was learned.
+function wiredRoute(output, name, address) {
+    const fields = {};
+    for (const line of output.split("\n")) {
+        const field = /^\s*(interface|gateway|destination|mask|flags):\s*(.*)$/.exec(line);
+        if (!field) continue;
+        if (Object.hasOwn(fields, field[1])) return false;
+        fields[field[1]] = field[2].trim();
+    }
+    if (fields.interface !== name || !/^<[A-Z0-9_, ]+>$/.test(fields.flags)) return false;
+    const flags = fields.flags.slice(1, -1).split(",").map(flag => flag.trim());
+    if (!flags.includes("UP") || !flags.includes("GATEWAY") ||
+        flags.includes("REJECT") || flags.includes("BLACKHOLE")) return false;
+    const [gateway, scope, extra] = (fields.gateway ?? "").split("%");
+    if (scope !== name || extra !== undefined || !/^fe[89ab]/.test(ipv6Key(gateway))) return false;
+    const peer = ipv6Key(address), destination = ipv6Key(fields.destination);
+    if (!peer || !destination) return false;
+    if (flags.includes("HOST")) return destination === peer && !Object.hasOwn(fields, "mask");
+    return destination === peer.slice(0, 16).padEnd(32, "0") &&
+        ipv6Key(fields.mask) === "ffffffffffffffff0000000000000000";
+}
 
 export function checkEthernet(cfg, role, addresses, run = execFileSync) {
     const host = new URL("http://[" + cfg.controller + "]/").hostname;
@@ -16,14 +41,6 @@ export function checkEthernet(cfg, role, addresses, run = execFileSync) {
     for (const key of role === "both" ? ["always_on", "sleepy"] : [role]) {
         const route = run("/sbin/route", ["-n", "get", "-inet6", cfg[key].address],
             { encoding: "utf8", timeout: 3000, stdio: ["ignore", "pipe", "ignore"] });
-        // A successful Darwin route lookup can name the wired interface
-        // even when packets would be discarded or rejected. Catch this
-        // before opening a controller or staging a renumbering attempt.
-        const interfaces = [...route.matchAll(/^[ \t]*interface:[ \t]+(\S+)[ \t]*$/gm)];
-        const routes = [...route.matchAll(/^[ \t]*flags:[ \t]+<([^<>\r\n]+)>[ \t]*$/gm)];
-        const flags = routes[0]?.[1].split(",").map(flag => flag.trim()) ?? [];
-        if (interfaces.length !== 1 || interfaces[0][1] !== cfg.interface || routes.length !== 1 ||
-            !flags.includes("UP") || flags.includes("REJECT") || flags.includes("BLACKHOLE"))
-            throw new Error("Unexpected controller route");
+        if (!wiredRoute(route, cfg.interface, cfg[key].address)) throw new Error("Unexpected controller route");
     }
 }
