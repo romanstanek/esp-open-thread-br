@@ -131,9 +131,11 @@ static void Deliver(Core &sim, Node &server, Node &peer, unsigned version)
 
 int main(int argc, char **argv)
 {
-    wired = argc == 2 && !strcmp(argv[1], "--wired");
+    bool aged = argc == 2 && !strcmp(argv[1], "--aged");
+    bool split = argc == 2 && !strcmp(argv[1], "--split-grants");
+    wired = split || (argc == 2 && !strcmp(argv[1], "--wired"));
     WiredTrial trial;
-    bool warm = wired || (argc == 2 && !strcmp(argv[1], "--warm"));
+    bool warm = aged || wired || (argc == 2 && !strcmp(argv[1], "--warm"));
     bool cut = warm || (argc == 2 && !strcmp(argv[1], "--power-cut"));
     bool mdnsOnly = argc == 2 && !strcmp(argv[1], "--mdns-only");
     VerifyOrQuit(argc == 1 || cut || mdnsOnly);
@@ -210,9 +212,18 @@ int main(int argc, char **argv)
     Observe(lan);
     sim.AdvanceTime(5000);
     VerifyOrQuit(Complete(1));
+    uint32_t ready = WiredTrial::Now();
     if (wired) {
         trial.Start(lan, peer, first, second, resolvedAddress);
-        trial.Probe(sim, lan, first, srv, true);
+        if (split) {
+            trial.Split(sim, lan, first, second, srv);
+            VerifyOrQuit(Complete(1) && selected(first) && Live(first) && !Live(second));
+        } else {
+            trial.Probe(sim, lan, first, srv, true);
+        }
+    } else if (aged) {
+        sim.AdvanceTime(315000);
+        VerifyOrQuit(Complete(1) && selected(first) && Live(first) && !Live(second));
     } else if (warm) {
         Deliver(sim, second, peer, 1);
     } else {
@@ -234,6 +245,10 @@ int main(int argc, char **argv)
         puts("PASS  mDNS-only shutdown leaves SRP selection unchanged and restart republishes");
         return 0;
     }
+    if (aged || split) {
+        VerifyOrQuit(WiredTrial::Now() - ready == 315000);
+        printf("cut_delay_ms=%u\n", WiredTrial::Now() - ready);
+    }
     if (cut) {
         first.SetPowered(false);
     } else {
@@ -242,12 +257,27 @@ int main(int argc, char **argv)
         VerifyOrQuit(!Live(first));
     }
     unsigned incompleteMs = 0, firstUpdate = 0;
+    unsigned missingPtr = 0, missingSrv = 0, missingTxt = 0, missingAaaa = 0;
+    unsigned firstGap = 0, longestGap = 0, currentGap = 0;
     unsigned removed = 0, switched = 0, committed = 0, resolved = 0;
     for (unsigned ms = 100; ms <= 600000; ms += 100) {
         sim.AdvanceTime(100);
         VerifyOrQuit(peer.Get<Mle::Mle>().IsLeader() && second.Get<Mle::Mle>().IsRouter());
         VerifyOrQuit(Advertised(peer, replacement));
-        if (warm && !Complete(1) && !Complete(2)) incompleteMs += 100;
+        if (warm) {
+            if (!ptr) missingPtr += 100;
+            if (!srv) missingSrv += 100;
+            if (!txt) missingTxt += 100;
+            if (!aaaa) missingAaaa += 100;
+            if (!Complete(1) && !Complete(2)) {
+                if (!firstGap) firstGap = ms;
+                incompleteMs += 100;
+                currentGap += 100;
+                if (currentGap > longestGap) longestGap = currentGap;
+            } else {
+                currentGap = 0;
+            }
+        }
         if (!removed && !Advertised(peer, old)) removed = ms;
         if (!switched && selected(second)) switched = ms;
         if (!committed && Live(second) && service.GetState() == Srp::Client::kRegistered &&
@@ -281,29 +311,41 @@ int main(int argc, char **argv)
         VerifyOrQuit(Live(second, 2) && service.GetState() == Srp::Client::kRegistered);
         if (wired) {
             VerifyOrQuit(resolvedAddress == trial.endpoint);
-            trial.Probe(sim, lan, second, srv, true);
-            trial.Probe(sim, lan, second, 12345, false);
-            // The replacement registration must not renew the original grant.
-            uint32_t age = WiredTrial::Now() - trial.armed;
-            VerifyOrQuit(age < 300000);
-            sim.AdvanceTime(300000 - age);
-            VerifyOrQuit(Complete(2) && Live(second, 2) && resolvedAddress == trial.endpoint);
-            trial.Probe(sim, lan, second, srv, false);
-            discovered_arm(WiredTrial::Now());
-            trial.Probe(sim, lan, second, srv, true);
-            discovered_off();
-            trial.Probe(sim, lan, second, srv, false);
-            discovered_arm(WiredTrial::Now());
-            trial.Probe(sim, lan, second, srv, true);
+            trial.CheckPrefixes(second);
+            if (split) {
+                VerifyOrQuit(trial.survivorRenewed && WiredTrial::Now() - trial.survivorRenewed < 300000);
+                // DNS-SD recovery cannot replace the survivor's missing grant.
+                trial.Probe(sim, lan, second, srv, false);
+                trial.Policy(second).arm(WiredTrial::Now());
+                trial.Probe(sim, lan, second, srv, true, &second);
+            } else {
+                trial.Probe(sim, lan, second, srv, true, &second);
+                trial.Probe(sim, lan, second, 12345, false);
+                // The replacement registration must not renew the original grant.
+                uint32_t age = WiredTrial::Now() - trial.armed;
+                VerifyOrQuit(age < 300000);
+                sim.AdvanceTime(300000 - age);
+                VerifyOrQuit(Complete(2) && Live(second, 2) && resolvedAddress == trial.endpoint);
+                trial.Probe(sim, lan, second, srv, false);
+                trial.Policy(second).arm(WiredTrial::Now());
+                trial.Probe(sim, lan, second, srv, true, &second);
+                trial.Policy(second).off();
+                trial.Probe(sim, lan, second, srv, false);
+                trial.Policy(second).arm(WiredTrial::Now());
+                trial.Probe(sim, lan, second, srv, true, &second);
+            }
             SuccessOrQuit(otUdpClose(trial.publisher, &trial.listener));
         } else {
             Deliver(sim, second, peer, 2);
         }
+        if (split || aged) printf("gap first=%u longest=%u ptr=%u srv=%u txt=%u aaaa=%u\n",
+                          firstGap, longestGap, missingPtr, missingSrv, missingTxt, missingAaaa);
         printf("incomplete_ms=%u first_update=%u\n", incompleteMs, firstUpdate);
         SuccessOrQuit(client.RemoveHostAndServices(true));
         sim.AdvanceTime(15000);
         VerifyOrQuit(!Live(second) && !ptr && !srv && !txt && !aaaa);
-        if (wired) puts("PASS  discovered LAN UDP round trips across SRP failover and enforces grants");
+        if (split) puts("PASS  independent router grants gate both directions through expiry, revocation and SRP failover");
+        else if (wired) puts("PASS  discovered LAN UDP round trips across SRP failover and enforces grants");
         else puts("PASS  warm LAN observer follows SRP failover and updated Thread UDP endpoint");
         return 0;
     }

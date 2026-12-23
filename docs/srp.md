@@ -706,8 +706,8 @@ health check or automatic synchronization of server databases occurs.
 ### Nexus measurements
 
 Run `tools/test-return-path.sh` in the pinned SDK shell. It builds
-`openbr-srp-handoff` and runs seeds 1–100 in each of five independent
-scenarios. Logs are under `build-ot-return/srp-{withdraw,power-cut,mdns-only,warm,wired}`.
+`openbr-srp-handoff` and runs seeds 1–100 in each of seven independent
+scenarios. Logs are under `build-ot-return/srp-{withdraw,power-cut,mdns-only,warm,aged,wired,split-grants}`.
 The client is the stable Thread leader. Two routers advertise distinct
 unicast server addresses. A fourth simulated node uses native mDNS
 on the shared infrastructure. The first three scenarios use one explicitly
@@ -802,9 +802,14 @@ The [packet adapter](../tests/discovered_path.hpp) consumes these copies
 and selects one entry router explicitly. The [lwIP adapter](../tests/discovered_transit.c)
 runs the production forwarding and policy code for requests and replies.
 Only packets emitted on the opposite interface proceed. The return router
-is determined by OpenThread. One shared policy instance models identical
-grants on both gateways. This does not exercise independent firmware state,
-host route selection, Ethernet drivers or the Matter protocol.
+is determined by OpenThread. The harness checks the peer's route lookup
+against the router that actually receives the reply. It checks both
+routers' favored prefixes at startup and the survivor's after handoff.
+Each router has a separately linked copy of lwIP and the production
+forwarding, neighbor discovery and policy code. The two libraries share
+one process but expose separate entry points and keep independent state.
+The adapter supplies routes and grants. Host route selection, Ethernet
+drivers and the Matter protocol remain outside this simulation.
 
 Across seeds 1–100 in each build, the initial reply used the other
 router 49 times with TREL and 51 times without. Following power loss,
@@ -814,6 +819,48 @@ The radio-only build observed the updated record at 135.7–167.9 seconds
 the original grant expires at 300 seconds even after the SRP update,
 and checks revocation and fresh grants. The probes sample specific
 points and do not establish continuous delivery.
+
+### Independent grants and delayed power loss
+
+In `split-grants`, both gateways initially allow the same endpoint pair
+for 300 seconds. At 294 seconds a probe identifies the return router.
+The test renews only the opposite gateway at 297 seconds and sends
+through it. At 300 seconds the original return router rejects an inbound
+request. At 303 seconds the other gateway still delivers the request to
+the peer, which sends a valid reply. The return router blocks that reply.
+Renewing its grant restores the round trip. Explicit revocation reproduces
+the one-way failure and another grant restores delivery.
+
+Before cutting power to the first SRP server at 315 seconds, the harness
+revokes the standby's grant. After the browser learns TXT `v=2`, the
+survivor still rejects the request while its revoked grant would otherwise
+be valid. A fresh grant restores delivery. All nine probes check the
+selected ingress, peer delivery, actual return path and LAN receipt
+separately. The adapter validates addresses, ports, token and UDP checksum.
+All 200 simulations passed these checks. Recovery required a new grant.
+
+The `aged` control uses the same 315-second delay after initial discovery
+with no UDP probes or policy changes before the cut. It follows the
+`warm` procedure for the service update and Thread-local delivery.
+Both delayed scenarios check the cut time explicitly. Each row below
+covers seeds 1–100. Times are simulated seconds after power loss for
+the first incomplete sample and updated listing. Gap is the duration
+of the consecutive incomplete samples at 100 ms resolution.
+
+| Scenario | TREL | First incomplete | Gap (min / median / max) | First updated listing |
+| --- | --- | ---: | ---: | ---: |
+| Idle | Off | 109.7–120.9 | 62.2 / 76.45 / 100.3 | 181.4–215.4 |
+| Independent grants | Off | 109.7–120.9 | 63.1 / 75.65 / 103.7 | 181.4–214.3 |
+| Idle | On | 109.8–121.0 | 66.5 / 76.1 / 105.7 | 182.5–219.4 |
+| Independent grants | On | 109.8–121.0 | 63.0 / 77.95 / 101.3 | 182.2–217.7 |
+
+All 400 trials had one contiguous sampled gap with PTR, SRV, TXT and
+AAAA all absent. The first incomplete sample matched exactly in each
+of the 200 seed pairs. Grant changes and probe traffic are unnecessary
+to reproduce this gap. The early power cuts therefore do not establish
+continuous discovery. These samples do not identify the last refresh
+packet or measure application downtime. Repeat both cut timings on the
+bench with continuous browser logs and multicast capture.
 
 ### Physical discovery and UDP evidence
 

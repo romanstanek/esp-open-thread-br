@@ -1,0 +1,21 @@
+#pragma once
+#include <stdbool.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct DiscoveredApi {
+    void (*init)(const uint8_t *host, const uint8_t *peer, uint32_t now);
+    void (*arm)(uint32_t now);
+    void (*off)(void);
+    int (*forward)(bool from_lan, const uint8_t *packet, uint16_t length, uint32_t now, uint8_t *out);
+} DiscoveredApi;
+
+extern const DiscoveredApi discovered_a __attribute__((visibility("default")));
+extern const DiscoveredApi discovered_b __attribute__((visibility("default")));
+
+#ifdef __cplusplus
+}
+#endif

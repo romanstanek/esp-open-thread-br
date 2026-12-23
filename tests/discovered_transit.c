@@ -4,6 +4,7 @@
 #include <string.h>
 #include "lwip/init.h"
 #include "lwip/ip6.h"
+#include "discovered_api.h"
 #include "forward.h"
 #include "policy.h"
 
@@ -34,12 +35,12 @@ static err_t setup(struct netif *n)
     return ERR_OK;
 }
 
-void discovered_off(void)
+static void discovered_off(void)
 {
     lab_service_off();
 }
 
-void discovered_arm(uint32_t now)
+static void discovered_arm(uint32_t now)
 {
     assert(now >= clock_ms);
     clock_ms = now;
@@ -49,7 +50,7 @@ void discovered_arm(uint32_t now)
     assert(grant.accepted);
 }
 
-void discovered_init(const uint8_t *host, const uint8_t *peer, uint32_t now)
+static void discovered_init(const uint8_t *host, const uint8_t *peer, uint32_t now)
 {
     assert(!netif_list);
     clock_ms = now;
@@ -76,7 +77,7 @@ void discovered_init(const uint8_t *host, const uint8_t *peer, uint32_t now)
     discovered_arm(now);
 }
 
-int discovered_forward(bool from_lan, const uint8_t *packet, uint16_t length, uint32_t now, uint8_t *out)
+static int discovered_forward(bool from_lan, const uint8_t *packet, uint16_t length, uint32_t now, uint8_t *out)
 {
     assert(now >= clock_ms);
     clock_ms = now;
@@ -93,3 +94,12 @@ int discovered_forward(bool from_lan, const uint8_t *packet, uint16_t length, ui
     memcpy(out, frame, length);
     return length;
 }
+
+// Each library exports only its own table. The callbacks and every symbol
+// they call in lwIP and the firmware stay local to this particular router.
+__attribute__((visibility("default"))) const DiscoveredApi DISCOVERED_API = {
+    .init = discovered_init,
+    .arm = discovered_arm,
+    .off = discovered_off,
+    .forward = discovered_forward,
+};

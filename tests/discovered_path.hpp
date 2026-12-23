@@ -1,21 +1,39 @@
-// Single serialized OpenBR policy instance shared by the simulated next hops.
-// The Thread and infrastructure packets themselves travel through Nexus.
+// Independent OpenBR and lwIP state for each next hop. Nexus carries
+// actual packets between the simulated Ethernet and Thread interfaces.
 #pragma once
-extern "C" {
-void discovered_init(const uint8_t *, const uint8_t *, uint32_t);
-void discovered_arm(uint32_t);
-void discovered_off(void);
-int discovered_forward(bool, const uint8_t *, uint16_t, uint32_t, uint8_t *);
-}
+#include "discovered_api.h"
 
 struct WiredTrial {
     Node *gateway = nullptr, *client = nullptr;
-    uint32_t armed = 0;
+    const DiscoveredApi &Policy(Node &node) const
+    {
+        VerifyOrQuit(&node == paths[0].node || &node == paths[1].node);
+        return &node == paths[0].node ? discovered_a : discovered_b;
+    }
+
+    uint32_t armed = 0, survivorRenewed = 0;
     Ip6::Address host, endpoint;
     otUdpSocket listener{};
     uint8_t token = 0;
-    unsigned attempted = 0, forwarded = 0, delivered = 0, returned = 0, received = 0;
+    unsigned attempted = 0, forwarded = 0, delivered = 0, returned = 0, emitted = 0, received = 0;
     uint32_t replyRouter = 0;
+    uint16_t nextHop = 0;
+
+    // Validate the actual 1-byte UDP datagram even on negative controls.
+    // A malformed packet must never count as a policy rejection.
+    static void CheckUdp(const uint8_t *in, const Ip6::Address &src, const Ip6::Address &dst,
+                         uint16_t sport, uint16_t dport)
+    {
+        auto word = [in](unsigned index) { return (in[index] << 8) | in[index+1]; };
+        VerifyOrQuit((in[0] >> 4) == 6 && word(4) == 9 && in[6] == 17 && word(44) == 9 &&
+                     !memcmp(in + 8, src.mFields.m8, 16) && !memcmp(in + 24, dst.mFields.m8, 16) &&
+                     word(40) == sport && word(42) == dport && word(46));
+        unsigned sum = 9 + 17 + (in[48] << 8);
+        for (unsigned index = 8; index < 48; index += 2) sum += word(index);
+        VerifyOrQuit(sum % 65535 == 0);
+    }
+
+    uint16_t servicePort = 0;
 
     static uint32_t Now() { return Core::Get().GetNow().GetValue(); }
 
@@ -36,9 +54,10 @@ struct WiredTrial {
         // Nexus fans traffic for Thread destinations out to every node.
         // Consume every copy, including the publisher's direct LAN copy.
         if (&instance != &trial.gateway->GetInstance()) return true;
+        CheckUdp(in, trial.host, trial.endpoint, 49153, trial.servicePort);
         ++trial.attempted;
         VerifyOrQuit(in[7] == 64 && in[48] == trial.token);
-        int length = discovered_forward(true, in, sizeof(in), Now(), out);
+        int length = trial.Policy(*trial.gateway).forward(true, in, sizeof(in), Now(), out);
         if (!length) return true;
         VerifyOrQuit(length == sizeof(in) && out[7] == 63);
         ++trial.forwarded;
@@ -62,11 +81,16 @@ struct WiredTrial {
             in[6] == 17 && !memcmp(in + 24, trial.host.mFields.m8, 16)) {
             VerifyOrQuit(otMessageGetOrigin(message) == OT_MESSAGE_ORIGIN_THREAD_NETIF &&
                          in[7] == 64 && in[48] == trial.token);
+            CheckUdp(in, trial.endpoint, trial.host, 5540, 49153);
+            VerifyOrQuit(otThreadGetRloc16(&path.node->GetInstance()) == trial.nextHop);
             ++trial.returned;
             trial.replyRouter = path.node->GetId();
-            int length = discovered_forward(false, in, sizeof(in), Now(), out);
-            VerifyOrQuit(length == sizeof(in) && out[7] == 63);
-            SuccessOrQuit(path.node->mInfraIf.SendRawIp6(out, length));
+            int length = trial.Policy(*path.node).forward(false, in, sizeof(in), Now(), out);
+            if (length) {
+                VerifyOrQuit(length == sizeof(in) && out[7] == 63);
+                ++trial.emitted;
+                SuccessOrQuit(path.node->mInfraIf.SendRawIp6(out, length));
+            }
         }
         otMessageFree(message);
     }
@@ -81,6 +105,8 @@ struct WiredTrial {
                      info->mPeerPort == 49153 && info->mSockPort == 5540 && byte == trial.token &&
                      otIp6IsAddressEqual(&info->mPeerAddr, &trial.host) &&
                      otIp6IsAddressEqual(&info->mSockAddr, &trial.endpoint));
+        SuccessOrQuit(AsCoreType(trial.publisher).Get<NetworkData::Leader>().RouteLookup(
+            trial.endpoint, trial.host, trial.nextHop));
         ++trial.delivered;
         otMessageInfo reply{};
         reply.mPeerAddr = trial.host;
@@ -94,6 +120,16 @@ struct WiredTrial {
     }
 
     otInstance *publisher = nullptr;
+    void CheckPrefixes(Node &node)
+    {
+        Ip6::Prefix onLink, omr;
+        otRoutePreference preference;
+        SuccessOrQuit(otBorderRoutingGetFavoredOnLinkPrefix(&node.GetInstance(), &onLink));
+        SuccessOrQuit(otBorderRoutingGetFavoredOmrPrefix(&node.GetInstance(), &omr, &preference));
+        const auto *source = client->mInfraIf.FindAddress(onLink);
+        VerifyOrQuit(source && *source == host && host.MatchesPrefix(onLink) && endpoint.MatchesPrefix(omr));
+    }
+
     void Start(Node &lan, Node &peer, Node &a, Node &b, const Ip6::Address &resolved)
     {
         client = &lan;
@@ -103,8 +139,11 @@ struct WiredTrial {
         const auto *source = lan.mInfraIf.FindAddress(onLink);
         VerifyOrQuit(source);
         host = *source;
+        CheckPrefixes(a);
+        CheckPrefixes(b);
         armed = Now();
-        discovered_init(host.mFields.m8, endpoint.mFields.m8, armed);
+        discovered_a.init(host.mFields.m8, endpoint.mFields.m8, armed);
+        discovered_b.init(host.mFields.m8, endpoint.mFields.m8, armed);
         for (Node *node : {&a, &b, &peer, &lan}) node->mInfraIf.SetIp6Hook(Ingress, this);
         unsigned i = 0;
         for (Node *node : {&a, &b}) {
@@ -119,12 +158,40 @@ struct WiredTrial {
         SuccessOrQuit(otUdpBind(publisher, &listener, &local, OT_NETIF_THREAD_INTERNAL));
     }
 
-    void Probe(Core &sim, Node &lan, Node &via, uint16_t service, bool allow)
+    // Identify the actual return path just before expiry. Renew only the
+    // other router so that a denied reply cannot be mistaken for a lost request.
+    void Split(Core &sim, Node &lan, Node &a, Node &b, uint16_t port)
+    {
+        sim.AdvanceTime(294000);
+        Probe(sim, lan, a, port, true);
+        Node &egress = replyRouter == a.GetId() ? a : b;
+        Node &ingress = &egress == &a ? b : a;
+        VerifyOrQuit(replyRouter == egress.GetId());
+        if (&ingress == &b) survivorRenewed = Now();
+        Policy(ingress).arm(Now());
+        Probe(sim, lan, ingress, port, true, &egress);
+        VerifyOrQuit(Now() - armed == 300000);
+        Probe(sim, lan, egress, port, false);
+        Probe(sim, lan, ingress, port, true, &egress, true);
+        Policy(egress).arm(Now());
+        Probe(sim, lan, ingress, port, true, &egress);
+        Policy(egress).off();
+        Probe(sim, lan, ingress, port, true, &egress, true);
+        if (&egress == &b) survivorRenewed = Now();
+        Policy(egress).arm(Now());
+        Probe(sim, lan, ingress, port, true, &egress);
+        // The standby loses its grant before the original server powers off.
+        Policy(b).off();
+    }
+
+    void Probe(Core &sim, Node &lan, Node &via, uint16_t service, bool allow, Node *expectedReturn = nullptr, bool denyReply = false)
     {
         gateway = &via;
         replyRouter = 0;
+        servicePort = service;
+        VerifyOrQuit(token < 255);
         ++token;
-        attempted = forwarded = delivered = returned = received = 0;
+        attempted = forwarded = delivered = returned = emitted = received = 0;
         auto *message = lan.Get<Ip6::Ip6>().NewMessage();
         VerifyOrQuit(message);
         SuccessOrQuit(message->AppendBytes(&token, 1));
@@ -132,7 +199,8 @@ struct WiredTrial {
         sim.AdvanceTime(3000);
         printf("wired token=%u via=%u attempts=%u forwarded=%u delivered=%u returned=%u received=%u reply_via=%u\n",
                token, via.GetId(), attempted, forwarded, delivered, returned, received, replyRouter);
-        if (allow && token > 1) VerifyOrQuit(replyRouter == via.GetId());
-        VerifyOrQuit(attempted == 1 && forwarded == allow && delivered == allow && returned == allow && received == allow);
+        if (expectedReturn) VerifyOrQuit(replyRouter == expectedReturn->GetId());
+        VerifyOrQuit(attempted == 1 && forwarded == allow && delivered == allow &&
+                     returned == allow && emitted == (allow && !denyReply) && received == emitted);
     }
 };
