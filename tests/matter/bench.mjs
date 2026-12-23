@@ -185,6 +185,14 @@ export async function closeLitSessions(node, { fabric }, role, timeoutMs = 5000)
     }
 }
 
+// A composed device may place the configured light below another endpoint.
+// Use the reported node-wide index and never create or substitute an endpoint.
+export function onOffEndpoint(peer, number) {
+    const light = peer.endpoints.for(number);
+    requireState(typeof light.state.onOff?.onOff === "boolean");
+    return light;
+}
+
 async function connect(node, config, role, action, passcode, { fabric }) {
     requireState(Object.hasOwn(ids, role) && ["pair", "status", "on", "off", "watch"].includes(action));
     const nodeId = ids[role];
@@ -224,9 +232,7 @@ async function connect(node, config, role, action, passcode, { fabric }) {
     for (let i = 0; i < polls && !await peer.act(a => a.network.subscriptionActive); i++) await sleep(100);
     requireState(await peer.act(a => a.network.subscriptionActive));
     await requireLitRegistration(peer, fabric, restored);
-    const light = [...peer.parts].find(part => part.number === config[role].endpoint);
-    requireState(typeof light?.state.onOff?.onOff === "boolean");
-    return { peer, light };
+    return { peer, light: onOffEndpoint(peer, config[role].endpoint) };
 }
 
 // The pcap uses wall time. A failed sample invalidates the entire watch,

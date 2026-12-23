@@ -28,13 +28,14 @@ const watchdog = setTimeout(() => process.exit(2), lostClose ? 210000 : process.
 const litTransit = process.argv[2] === "--lit-transit";
 const expiry = process.argv[2] === "--lit-expiry";
 const lit = lostClose || litTransit || expiry || process.argv[2] === "--lit";
+const nested = !lit && process.argv[2] !== "--commands";
 const cfg = { interface: "fake0", controller: "fd5a:33b4:1701:1::2", port: 5550,
-    always_on: { address: "fd5a:33b4:1701:2::3", endpoint: 1 }, sleepy: { address: "fd5a:33b4:1701:2::4", endpoint: 1 } };
+    always_on: { address: "fd5a:33b4:1701:2::3", endpoint: nested ? 2 : 1 }, sleepy: { address: "fd5a:33b4:1701:2::4", endpoint: 1 } };
 const transit = expiry ? (await import("./bench-handoff.mjs")).litExpiry(cfg)
     : (litTransit || process.argv[2] === "--transit") ? (await import("./bench-handoff.mjs")).handoff() : undefined;
 const sim = new NetworkSimulator();
 const env = Environment.default;
-const devices = {};
+const devices = {}, lights = {};
 writeFileSync(join(dir, "network.json"), JSON.stringify(cfg));
 let child;
 const commands = process.argv[2] === "--commands";
@@ -105,7 +106,7 @@ async function command(role, action, expectFailure = false, pin) {
             ready = event;
             for (const { role: key, before } of event.states) {
                 if (role === "both") drops.set(cfg[key].address, {});
-                void [...devices[key].parts][0].set({ onOff: { onOff: !before } });
+                void lights[key].set({ onOff: { onOff: !before } });
             }
         } else output.push(event);
     });
@@ -167,7 +168,7 @@ async function litRestart(dev) {
     };
     await checkClosed();
     if (expiry) {
-        const light = [...dev.parts][0];
+        const light = lights.sleepy;
         const changes = [];
         light.events.onOff.onOff$Changed.on(on => changes.push(on));
         const before = icd().icdCounter;
@@ -215,14 +216,14 @@ async function litRestart(dev) {
         drops.clear();
         const survivor = await wakeFor("sleepy", "off");
         assert.ok(survivor.transitioned && !survivor.on);
-        assert.equal([...dev.parts][0].state.onOff.onOff, false);
+        assert.equal(lights.sleepy.state.onOff.onOff, false);
         await transit.restore();
         const restored = await wakeFor("sleepy", "on");
         assert.ok(restored.transitioned && restored.on);
         const awake = await command("always_on", "off");
         assert.ok(awake.transitioned && !awake.on && awake.fabric === first.fabric);
-        assert.equal([...dev.parts][0].state.onOff.onOff, true);
-        assert.equal([...devices.always_on.parts][0].state.onOff.onOff, false);
+        assert.equal(lights.sleepy.state.onOff.onOff, true);
+        assert.equal(lights.always_on.state.onOff.onOff, false);
         await transit.check(watch, cfg, { requireCheckIn: true });
         console.log("PASS LIT Check-In and control on survivor and restored paths");
         return;
@@ -251,7 +252,7 @@ async function litRestart(dev) {
         assert.ok(result.subscribed);
         assert.equal(result.on, action === "on");
         if (action !== "status") assert.equal(result.transitioned, true);
-        assert.equal([...dev.parts][0].state.onOff.onOff, result.on);
+        assert.equal(lights.sleepy.state.onOff.onOff, result.on);
     }
     console.log("PASS virtual LIT registration, CASE closure, Check-In and fresh-process control");
 }
@@ -278,22 +279,35 @@ async function run() {
             await dev.act(a => a.icdManagement.setOperatingMode(IcdManagement.OperatingMode.Lit));
         } else dev = await ServerNode.create(options);
         devices[role] = dev;
-        await dev.add(OnOffLightDevice);
+        if (nested && role === "always_on") {
+            const { AggregatorEndpoint } = await import("@matter/main/endpoints/aggregator");
+            const parent = await dev.add(AggregatorEndpoint);
+            lights[role] = await parent.add(OnOffLightDevice);
+        } else lights[role] = await dev.add(OnOffLightDevice);
         await dev.start();
+        assert.equal(lights[role].number, cfg[role].endpoint);
+        if (nested && role === "always_on") {
+            const { onOffEndpoint } = await import("./bench.mjs");
+            assert.ok(![...dev.parts].includes(lights[role]));
+            assert.equal(onOffEndpoint(dev, 2), lights[role]);
+            assert.throws(() => onOffEndpoint(dev, 1)); // Aggregator, no OnOff
+            assert.throws(() => onOffEndpoint(dev, 3)); // Missing
+            console.log("PASS nested light selected, parent and missing endpoints refused");
+        }
     }
     if (lit) return litRestart(devices.sleepy);
     if (commands) {
         const rows = [];
         for (const action of ["pair", "on", "off", "on", "off"]) {
             for (const role of Object.keys(devices)) {
-                const other = [...devices[role === "sleepy" ? "always_on" : "sleepy"].parts][0];
+                const other = lights[role === "sleepy" ? "always_on" : "sleepy"];
                 const changed = other.events.onOff.onOff$Changed;
                 const before = other.state.onOff.onOff, changes = [];
                 const record = value => changes.push(value);
                 changed.on(record);
                 try {
                     const result = await command(role, action);
-                    assert.equal([...devices[role].parts][0].state.onOff.onOff, result.on);
+                    assert.equal(lights[role].state.onOff.onOff, result.on);
                     assert.equal(other.state.onOff.onOff, before);
                     assert.deepEqual(changes, []);
                     rows.push(result);
@@ -311,7 +325,7 @@ async function run() {
     for (const [role, action] of [["always_on", "pair"], ["sleepy", "pair"], ["always_on", "on"],
         ["sleepy", "status"], ["sleepy", "on"], ["always_on", "off"], ["sleepy", "watch"]]) {
         // Change the light after the previous controller process has exited.
-        if (action === "status") await [...devices.sleepy.parts][0].set({ onOff: { onOff: true } });
+        if (action === "status") await lights.sleepy.set({ onOff: { onOff: true } });
         const result = await command(role, action);
         identity ??= result.fabric;
         assert.equal(result.fabric, identity);
@@ -327,9 +341,9 @@ async function run() {
         if (action === "pair" && role === "always_on") {
             await command("sleepy", "on", true);
         }
-        assert.equal([...devices[role].parts][0].state.onOff.onOff, state.on);
+        assert.equal(lights[role].state.onOff.onOff, state.on);
         if (action === "pair") await command(role, action, true);
-        if (action === "status") await [...devices.sleepy.parts][0].set({ onOff: { onOff: false } });
+        if (action === "status") await lights.sleepy.set({ onOff: { onOff: false } });
         console.log("PASS", role, action);
     }
     await command("both", "on", true);
@@ -347,7 +361,7 @@ async function run() {
             const restored = await command(role, "off");
             assert.equal(restored.fabric, identity);
             assert.ok(restored.before && !restored.on && restored.subscribed);
-            assert.equal([...devices[role].parts][0].state.onOff.onOff, false);
+            assert.equal(lights[role].state.onOff.onOff, false);
         }
         await transit.check(watch, cfg);
     }

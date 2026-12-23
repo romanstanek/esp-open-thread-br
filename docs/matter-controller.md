@@ -4,7 +4,12 @@ Use the macOS controller on an isolated wired bench with two authorized
 On/Off lights already attached to the test Thread network. One must be
 always on and the other a sleepy end device. Establish their actual
 radio roles, OMR addresses, commissioning windows, UDP 5540 service and
-OnOff endpoint numbers independently. The controller pairs over IP.
+OnOff endpoint numbers independently. For a composed device, use the
+light's endpoint number, even if it sits below another endpoint. The
+controller checks the exact endpoint for a Boolean OnOff value after
+commissioning and subscription. A wrong number can therefore leave a
+fabric installed even when the pair command fails. Check the device and
+saved fabric before retrying. The controller pairs over IP.
 It does not provision Thread credentials, scan with BLE, discover peers
 or issue group commands. Keep the active endurance network undisturbed.
 
@@ -13,7 +18,9 @@ or issue group commands. Keep the active endurance network undisturbed.
 Run from the project root with Node.js 26 and npm. Preparation installs
 the locked Matter.js dependencies under `build-matter-bench`, tests
 address restrictions and runs two virtual lights over process-local
-IPC. A separate replay enables long idle time (LIT) mode for one light.
+IPC. The basic trial places one light below an aggregator and checks
+that neither the aggregator nor a missing endpoint can substitute for
+the light. A separate replay enables long idle time (LIT) mode for one light.
 A fresh controller process performs each operation using temporary
 storage. No controller credentials are required for preparation.
 
