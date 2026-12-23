@@ -166,6 +166,23 @@ def latency_summary(values):
                 at_least_1s=sum(t >= 1000 for t in ordered))
 
 
+def by_payload_order(rounds, slow, slow_mesh, losses):
+    """Count every outlier before truncating the detailed event lists."""
+    result = []
+    for parity, (s3, waveshare) in enumerate(((1232, 8), (8, 1232))):
+        count = (rounds + 1 - parity) // 2
+        if not count:
+            continue
+        wired = [event["round"] for event in slow if event["round"] % 2 == parity]
+        mesh = [event["round"] for event in slow_mesh if event["round"] % 2 == parity]
+        missing = [event["round"] for event in losses if event["round"] % 2 == parity]
+        result.append(dict(s3_payload=s3, waveshare_payload=waveshare, rounds=count,
+                           wired_at_least_1s=len(wired), wired_slow_rounds=len(set(wired)),
+                           mesh_at_least_1s=len(mesh), mesh_losses=len(missing),
+                           shared_outlier_rounds=len(set(wired).intersection(mesh + missing))))
+    return result
+
+
 def verify_probes(directory: Path, rounds: int, *, round_times=None, prefix_only=False, routes=None,
                   round_starts=None, latency=False, boundary=None, mesh_losses=None):
     """Check complete captures, or an explicitly diagnostic prefix of a live run.
@@ -280,6 +297,7 @@ def verify_probes(directory: Path, rounds: int, *, round_times=None, prefix_only
     if nan_events:
         result["wired_equal_rtt_nan_stddev"] = nan_events
     if latency:
+        result["by_payload_order"] = by_payload_order(rounds, slow, slow_mesh, losses)
         result["latency"] = {key: latency_summary(values) for key, values in sorted(timings.items())}
         result["mesh_at_least_1s"] = len(slow_mesh)
         result["slowest_mesh_at_least_1s"] = sorted(slow_mesh, key=lambda event: -event["rtt_ms"])[:10]

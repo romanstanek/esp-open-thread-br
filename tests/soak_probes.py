@@ -7,7 +7,7 @@ import tempfile
 from soak_fixtures import mesh, wired
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-from soak_probes import latency_summary, verify_probes, wired_pair
+from soak_probes import by_payload_order, latency_summary, verify_probes, wired_pair
 
 
 W = (wired(0, "fd22::1", 1232) + wired(2, "fd22::2", 8)
@@ -125,6 +125,7 @@ with tempfile.TemporaryDirectory() as tmp:
     (root / "mesh.txt").write_text(gaps)
     bounds = {}
     stats = verify_probes(root, 4, mesh_losses=events, latency=True, boundary=bounds)
+    assert [entry["mesh_losses"] for entry in stats["by_payload_order"]] == [1, 2]
     assert stats["mesh_replies"] == 5 and stats["wired_replies"] == 16
     assert [(e["round"], e["direction"], e["other_direction_ms"]) for e in stats["mesh_losses"]] == [
         (1, "m", None), (1, "p", None), (2, "m", 32)]
@@ -169,6 +170,17 @@ with tempfile.TemporaryDirectory() as tmp:
              other_seq_ms=32.0, mp10_to_p4_ms=32, p4_to_mp10_ms=32)]
     (root / "mesh.txt").write_text(edges)
     stats = verify_probes(root, 2, latency=True, mesh_losses={0: {"m"}, 1: {"p"}})
+    assert stats["by_payload_order"] == [
+        dict(s3_payload=1232, waveshare_payload=8, rounds=1, wired_at_least_1s=1,
+             wired_slow_rounds=1, mesh_at_least_1s=0, mesh_losses=1, shared_outlier_rounds=1),
+        dict(s3_payload=8, waveshare_payload=1232, rounds=1, wired_at_least_1s=0,
+             wired_slow_rounds=0, mesh_at_least_1s=0, mesh_losses=1, shared_outlier_rounds=0)]
+    # Multiple replies in one round count once toward cross-path overlap.
+    rows = by_payload_order(7, [{"round": i // 2} for i in range(14)], [{"round": 6}], [{"round": 6}])
+    assert [row["rounds"] for row in rows] == [4, 3]
+    assert [row["wired_at_least_1s"] for row in rows] == [8, 6]
+    assert [row["wired_slow_rounds"] for row in rows] == [4, 3]
+    assert [row["shared_outlier_rounds"] for row in rows] == [1, 0]
     event, = stats["slowest_wired_at_least_1s"]
     assert "mp10_to_p4_ms" not in event and event["p4_to_mp10_ms"] == 32
     (root / "mesh.txt").write_text(M)

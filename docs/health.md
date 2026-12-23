@@ -652,6 +652,16 @@ collector order above. The `wired_at_least_1s` count includes delayed
 second replies even when ping6 printed no notice. This is diagnostic
 and does not impose a one-second delivery deadline.
 
+`by_payload_order` separates rounds with the 1,232-byte payload on the
+S3 from rounds with it on Waveshare. It counts all replies of at least
+one second and all confirmed mesh losses before the detailed lists
+are capped. Each round has four wired and two mesh attempts.
+`wired_slow_rounds` counts rounds with at least one slow wired reply.
+`shared_outlier_rounds` counts those rounds that also had a slow or
+missing mesh reply. The payload order alternates every 30 seconds,
+so this comparison cannot distinguish a size effect from timing or
+device-specific effects.
+
 `slowest_wired_at_least_1s` shows up to ten such replies in descending
 RTT order, with earlier rounds first for ties. Each entry contains the
 other reply's RTT, the pair's timeout flag, both later mesh RTTs and
