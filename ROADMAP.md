@@ -331,6 +331,20 @@ record route lifetimes, both forwarding directions and the gateway's
 neighbor state before attributing the delay to Thread. Retain strict
 replay as the default and report asymmetric trials separately.
 
+On a Thread partition change, the gateway now restores its managed
+leader weight from 66 to 65 in the OpenThread callback. Previously,
+another election could sample 66 before the next worker poll. This
+change affects future elections only. OpenThread has already chosen
+the new partition's weight by the time it calls the gateway.
+
+All five [host worker profiles](tests/infra.c) passed under ASan and
+UBSan. A router that changed partitions regained 66 after three seconds
+of stable neighbor observations and successful route installation.
+An operator override of 68 survived the change. Direct promotion to
+leader preserved the existing five-second grace period. The
+[policy tests](tests/policy.c) also passed. The timing and effect on
+subsequent elections still need verification on hardware.
+
 ## Next qualification run
 
 The [December 21 resets](README.md#december-21-controlled-resets) used
