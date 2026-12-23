@@ -995,7 +995,7 @@ static void test_onlink(void)
     netif_ip6_addr_set_state(&eth, slot, IP6_ADDR_PREFERRED);
     uint8_t omr[8] = {0xfd, 0x42};
     netif_ip6_addr_set_state(&eth, slot, IP6_ADDR_DUPLICATED);
-    assert(!nd_routes_ready(&eth, &address, prefix, omr) && address.duplicated);
+    assert(!nd_routes_ready(&eth, &address, prefix, omr, 0) && address.duplicated);
     assert(!nd_onlink(&eth, &address, NULL) && address.owned == -1);
     assert(ip6_addr_isinvalid(netif_ip6_addr_state(&eth, slot)));
     assert(!nd_onlink(&eth, &address, prefix) && !address.duplicated);
@@ -1003,11 +1003,31 @@ static void test_onlink(void)
     assert(slot > 0 && ip6_addr_istentative(netif_ip6_addr_state(&eth, slot)));
     netif_ip6_addr_set_state(&eth, slot, IP6_ADDR_PREFERRED);
     puts("PASS  automatic duplicate removal permits a fresh tentative address");
-    assert(nd_routes_ready(&eth, &address, prefix, omr));
-    assert(!nd_routes_ready(&eth, &address, prefix, NULL));
+    assert(nd_routes_ready(&eth, &address, prefix, omr, 0));
+    assert(!nd_routes_ready(&eth, &address, prefix, NULL, 0));
     assert(address.owned == slot && netif_ip6_addr_state(&eth, slot) == IP6_ADDR_PREFERRED);
-    assert(nd_routes_ready(&eth, &address, prefix, omr));
+    assert(nd_routes_ready(&eth, &address, prefix, omr, 0));
     puts("PASS  transient OMR loss closes transit without restarting Ethernet DAD");
+    // Skip the withdrawal callback entirely during a brief cable bounce.
+    assert(!nd_routes_ready(&eth, &address, prefix, omr, 1));
+    slot = address.owned;
+    assert(slot > 0 && ip6_addr_istentative(netif_ip6_addr_state(&eth, slot)));
+    netif_ip6_addr_set_state(&eth, slot, IP6_ADDR_PREFERRED);
+    assert(nd_routes_ready(&eth, &address, prefix, omr, 1));
+    // If a different owner replaced the slot while we were away, keep it.
+    ip6_addr_t replacement;
+    assert(ip6addr_aton("fd13:11::b", &replacement));
+    netif_ip6_addr_set(&eth, slot, &replacement);
+    assert(!nd_routes_ready(&eth, &address, prefix, omr, 2));
+    assert(ip6_addr_isvalid(netif_ip6_addr_state(&eth, slot)));
+    assert(ip6_addr_cmp(netif_ip6_addr(&eth, slot), &replacement));
+    netif_ip6_addr_set_state(&eth, slot, IP6_ADDR_INVALID);
+    assert(!nd_routes_ready(&eth, &address, prefix, omr, 2));
+    slot = address.owned;
+    assert(slot > 0 && ip6_addr_istentative(netif_ip6_addr_state(&eth, slot)));
+    netif_ip6_addr_set_state(&eth, slot, IP6_ADDR_PREFERRED);
+    assert(nd_routes_ready(&eth, &address, prefix, omr, 2));
+    puts("PASS  missed withdrawal repeats automatic DAD and preserves a replaced slot");
     netif_set_link_down(&eth);
     assert(!nd_onlink(&eth, &address, prefix) && address.owned == -1);
     assert(ip6_addr_isinvalid(netif_ip6_addr_state(&eth, slot)));

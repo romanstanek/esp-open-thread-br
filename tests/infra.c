@@ -35,6 +35,8 @@ static otBorderRoutingState state = OT_BORDER_ROUTING_STATE_UNINITIALIZED;
 static bool fail_down, fail_apply, invalidate_on_apply, defer_transmit;
 static struct nd_message *delayed_tx;
 static bool child, no_omr, auto_duplicate;
+static unsigned auto_adds, auto_removes;
+static bool delay_auto_dad, auto_tentative;
 static enum { ROUTER_OK, ROUTER_LOOKUP_FAILED, ROUTER_UNLINKED, ROUTER_NO_INBOUND, ROUTER_NO_OUTBOUND } router_status;
 static bool alternate_router;
 static bool foreign, fail_enable, fail_state, fail_callback, fail_inspect, fail_address;
@@ -195,9 +197,17 @@ void lab_finish_hold(unsigned t, bool deliver)
 }
 void lab_set_nd_receiver(void (*fn)(struct pbuf *)) {}
 bool nd_onlink(struct netif *n, struct nd_address *a, const uint8_t *p) {
+    if (!p && a->owned >= 0) {
+        auto_removes++;
+        auto_tentative = false;
+    }
+    if (p && a->owned < 0) {
+        auto_adds++;
+        auto_tentative = delay_auto_dad;
+    }
     a->owned = p ? 1 : -1;
     a->duplicated = p && auto_duplicate;
-    return p && !fail_address && !a->duplicated;
+    return p && !auto_tentative && !fail_address && !a->duplicated;
 }
 bool nd_static_address(struct netif *n, struct nd_address *a, const ip6_addr_t *desired)
 {
@@ -1379,6 +1389,26 @@ static void router_link_tests(void)
     assert(!lab_auto_ready());
     step(50500);
     assert(partition.qualified_router && lab_auto_ready());
+    // Carrier has already returned on the same prefix. The down notification
+    // succeeds, but lwIP misses the callback that would retire our address.
+    assert(onlink.owned == 1);
+    unsigned adds = auto_adds, removes = auto_removes;
+    infra_disconnect();
+    fail_apply = true;
+    step(50600);
+    fail_apply = false;
+    assert(!current.up && !lab_auto_ready() && onlink.owned == 1 && auto_removes == removes);
+    delay_auto_dad = true;
+    step(50700);
+    assert(auto_removes == removes + 1 && auto_adds == adds + 1);
+    assert(auto_tentative && !lab_auto_ready() && lab_route(thread_prefix) == OTHER);
+    step(50800);
+    assert(auto_tentative && !lab_auto_ready());
+    delay_auto_dad = auto_tentative = false;
+    step(50900);
+    assert(auto_removes == removes + 1 && auto_adds == adds + 1);
+    assert(lab_auto_ready() && lab_route(thread_prefix) == THREAD);
+    puts("PASS  automatic reconnect retries missed address withdrawal and waits for fresh DAD");
     net.flags = NETIF_FLAG_UP; // No carrier and no disconnect notification.
     net.ip6_addr_state[0] = IP6_ADDR_INVALID;
     step(51000);

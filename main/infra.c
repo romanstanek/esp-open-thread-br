@@ -209,6 +209,9 @@ static void read_routes(void *arg)
 static void apply(void *arg)
 {
     struct routes *r = arg;
+    // Sample before checking the session. A concurrent down event must
+    // never stamp the old address as validated on the replacement link.
+    unsigned link_epoch = lab_link_epoch();
     if (r->session != lab_generation()) return;
     const uint8_t *link = r->link.mPrefix.mFields.m8;
     const uint8_t *mesh = r->omr.mPrefix.mFields.m8;
@@ -222,7 +225,7 @@ static void apply(void *arg)
         return;
     }
     installed.dad_retry_ms = 0;
-    if (!nd_routes_ready(lan, &onlink, keep ? link : NULL, r->valid ? mesh : NULL)) {
+    if (!nd_routes_ready(lan, &onlink, keep ? link : NULL, r->valid ? mesh : NULL, link_epoch)) {
         if (onlink.duplicated) {
             nd_onlink(lan, &onlink, NULL); // release only our own slot
             installed.session = r->session;

@@ -19,13 +19,20 @@ struct nd_address {
     int owned; // -1 if borrowing an existing address or inactive
     ip6_addr_t assigned;
     bool duplicated; // latest DAD result, including a borrowed address
+    unsigned link_epoch; // last automatic address reconciliation
 };
 bool nd_static_address(struct netif *lan, struct nd_address *state, const ip6_addr_t *desired);
 bool nd_onlink(struct netif *lan, struct nd_address *state, const uint8_t *prefix);
 
 // Retain the Ethernet address across OMR churn, but close transit immediately.
 static inline bool nd_routes_ready(struct netif *lan, struct nd_address *state,
-                                   const uint8_t *link, const uint8_t *mesh)
+                                   const uint8_t *link, const uint8_t *mesh, unsigned link_epoch)
 {
+    // A failed TCP/IP callback may have skipped the down sample. A
+    // preferred address we installed on the old link must pass DAD again.
+    if (link_epoch != state->link_epoch) {
+        if (state->owned >= 0) nd_onlink(lan, state, NULL);
+        state->link_epoch = link_epoch;
+    }
     return nd_onlink(lan, state, link) && mesh && memcmp(link, mesh, 8) != 0;
 }
