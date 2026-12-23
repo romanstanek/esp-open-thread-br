@@ -1,10 +1,35 @@
 """Run isolated OpenThread Nexus processes and summarize simulated elapsed milliseconds."""
+import argparse
 import os
 from pathlib import Path
 import re
 import statistics
 import subprocess
-import sys
+
+
+RETURN_MODES = ("aged-return", "aged-return-late")
+
+
+def return_measurements(lines, mode, log):
+    fields = "power router ready opt_in advertised removed committed fresh warm gap updated".split()
+    pattern = "return_ms " + " ".join(name + r"=([0-9]+)" for name in fields) + " owner=([AB])"
+    rows = [line for line in lines if line.startswith("return_ms ")]
+    match = re.fullmatch(pattern, rows[0]) if len(rows) == 1 else None
+    if not match or [line for line in lines if line.startswith("cut_delay_ms=")] != ["cut_delay_ms=315000"]:
+        raise SystemExit(f"Missing aged power return evidence in {log}")
+    *times, owner = match.groups()
+    row = dict(zip(fields, map(int, times)))
+    delay = 180000 if mode == "aged-return-late" else 0
+    if not (all(t <= 600000 and t % 100 == 0 for t in row.values())
+            and row["power"] == 5000 < row["router"] <= row["ready"]
+            and row["ready"] + delay == row["opt_in"] <= row["advertised"]
+            and row["power"] < row["removed"] and row["power"] < row["fresh"]
+            and row["power"] < row["committed"]
+            and (owner == "B" or row["advertised"] <= row["committed"])
+            and (row["gap"] == row["warm"] == 0 or 0 < row["gap"] <= row["warm"] - row["power"])
+            and 0 < row["updated"] <= 60000):
+        raise SystemExit(f"Inconsistent aged power return evidence in {log}")
+    return owner, row
 
 
 def run(build, mode, seeds):
@@ -33,6 +58,9 @@ def run(build, mode, seeds):
         marker = "PASS  OMR change withdraws discovery until explicit opt-in on the survivor"
     if mode == "cable-rapid":
         marker = "PASS  rapid survivor opt-in replaces warm AAAA and serves a fresh browser"
+    if mode in RETURN_MODES:
+        marker = "PASS  early power return preserves single SRP ownership and recovers both observers"
+        owners = dict(A=0, B=0)
     results = []
     for seed in range(1, seeds + 1):
         log = directory / f"{seed}.log"
@@ -42,6 +70,11 @@ def run(build, mode, seeds):
         lines = log.read_text().splitlines()
         if proc.returncode or not lines or lines[-1] != marker:
             raise SystemExit(f"Nexus SRP {mode} failed for seed {seed}, see {log}")
+        if mode in RETURN_MODES:
+            owner, row = return_measurements(lines, mode, log)
+            owners[owner] += 1
+            results.append(row)
+            continue
         if mode.startswith("miss"):
             drops = int(mode[-1])
             case = int(drops == 3)
@@ -176,22 +209,51 @@ def run(build, mode, seeds):
                 raise SystemExit(f"Missing router recovery in {log}")
             row["router_restored"] = restored[0]
         results.append(row)
+    if mode in RETURN_MODES:
+        print(f"{mode} final owner A={owners['A']} B={owners['B']}")
     if results:
         for field in results[0]:
             values = [row[field] for row in results]
             print(f"{mode} {field} min={min(values)} median={statistics.median(values)} max={max(values)} ms")
     print(f"PASS  Nexus SRP {mode}, {seeds} seeds", flush=True)
+    return results
+
+
+def compare_return(control, immediate, delayed):
+    # run() appends one validated row per seed in ascending order.
+    # Keep data in memory so stale logs cannot enter a paired comparison.
+    if not control or len(control) != len(immediate) or len(control) != len(delayed):
+        raise SystemExit("Incomplete SRP power-return sweep")
+    for left, right, label, fields in (
+            (control, immediate, "outage minus immediate", ("removed", "committed")),
+            (delayed, immediate, "delayed minus immediate", ("removed", "committed", "fresh"))):
+        for field in fields:
+            delta = [a[field] - b[field] for a, b in zip(left, right)]
+            print(f"paired {label} {field} min={min(delta)} median={statistics.median(delta)} "
+                  f"max={max(delta)} ms unchanged={delta.count(0)}/{len(delta)}")
 
 
 if __name__ == "__main__":
-    if sys.argv[2:] == ["--retry"]:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("build", type=Path)
+    variants = parser.add_mutually_exclusive_group()
+    variants.add_argument("--retry", action="store_true")
+    variants.add_argument("--return", dest="power_return", action="store_true")
+    parser.add_argument("--seeds", type=int, default=100)
+    args = parser.parse_args()
+    if args.seeds < 1:
+        parser.error("--seeds must be positive")
+    build = args.build.resolve()
+    if args.retry:
         from concurrent.futures import ThreadPoolExecutor
         modes = ("retry", "miss1", "miss2", "miss3", "no-survivor")
         with ThreadPoolExecutor(max_workers=3) as pool:
-            jobs = [pool.submit(run, Path(sys.argv[1]).resolve(), mode, 100) for mode in modes]
+            jobs = [pool.submit(run, build, mode, args.seeds) for mode in modes]
             for job in jobs:
                 job.result()
-        sys.exit(0)
-    for scenario in ("power-cut", "withdraw", "mdns-only", "warm", "aged", "wired", "split-grants",
-                     "cable-shared", "cable-renumber", "cable-rapid"):
-        run(Path(sys.argv[1]).resolve(), scenario, 100)
+    else:
+        modes = ("aged",) if args.power_return else (
+            "power-cut", "withdraw", "mdns-only", "warm", "aged", "wired", "split-grants",
+            "cable-shared", "cable-renumber", "cable-rapid")
+        results = {mode: run(build, mode, args.seeds) for mode in modes + RETURN_MODES}
+        compare_return(results["aged"], *(results[mode] for mode in RETURN_MODES))

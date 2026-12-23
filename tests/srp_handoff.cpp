@@ -15,7 +15,7 @@ using namespace ot::Nexus;
 #include "discovered_path.hpp"
 #include "srp_refresh.hpp"
 
-static bool wired;
+static bool wired, rejectOriginal;
 static Ip6::Address address, resolvedAddress;
 static unsigned Port(unsigned version) { return wired ? 5540 : 12344 + version; }
 static bool ptr, aaaa;
@@ -77,12 +77,14 @@ static void Observe(Node &node, bool independent = false)
         (observer == fresh.instance ? fresh.ptr : ptr) = r->mTtl != 0;
     }};
     otMdnsSrvResolver service{label, type, 1, [](otInstance *observer, const otMdnsSrvResult *r) {
+        if (rejectOriginal && r->mTtl) VerifyOrQuit(r->mPort == Port(2));
         if (r->mTtl) VerifyOrQuit((r->mPort == Port(1) || r->mPort == Port(2)) && !strcmp(r->mHostName, host));
         (observer == fresh.instance ? fresh.srv : srv) = r->mTtl ? r->mPort : 0;
     }};
     otMdnsTxtResolver text{label, type, 1, [](otInstance *observer, const otMdnsTxtResult *r) {
         if (r->mTtl) VerifyOrQuit(r->mTxtDataLength == 4 && !memcmp(r->mTxtData, "\003v=", 3) &&
                                  (r->mTxtData[3] == '1' || r->mTxtData[3] == '2'));
+        if (rejectOriginal && r->mTtl) VerifyOrQuit(r->mTxtData[3] == '2');
         (observer == fresh.instance ? fresh.txt : txt) = r->mTtl ? r->mTxtData[3] - '0' : 0;
     }};
     otMdnsAddressResolver ip{host, 1, [](otInstance *observer, const otMdnsAddressResult *r) {
@@ -193,6 +195,150 @@ static Ip6::Address PreferredAddress(Node &peer, const Ip6::Prefix &prefix)
 
 #include "srp_cable.hpp"
 
+// Return before the original server disappears from Network Data. The
+// operator starts discovery explicitly, either on the first usable route
+// sample or 180 s later. The warm browser never stops resolving.
+static void AgedReturn(Core &sim, Node &peer, Node &first, Node &second, Node &lan, const Ip6::SockAddr &old,
+                       const Ip6::SockAddr &replacement, Srp::Client::Service &service, uint8_t &value,
+                       bool late)
+{
+    const unsigned power = 5000;
+    auto &client = peer.Get<Srp::Client>();
+    auto partition = otThreadGetPartitionId(&peer.GetInstance());
+    Ip6::Prefix prefix;
+    SuccessOrQuit(prefix.FromString("fd31:42:1::/64"));
+    Ip6::SockAddr restored;
+    unsigned router = 0, ready = 0, optIn = 0, advertised = 0, removed = 0, committed = 0;
+    unsigned cold = 0, warm = 0, gap = 0, updated = 0;
+    Node *owner = nullptr;
+    auto live = [](Node &node, unsigned version) {
+        auto *ot = &node.GetInstance();
+        auto *h = otSrpServerGetNextHost(ot, nullptr);
+        if (!h) return false;
+        VerifyOrQuit(!otSrpServerGetNextHost(ot, h));
+        auto *s = otSrpServerHostGetNextService(h, nullptr);
+        if (!s) return false;
+        VerifyOrQuit(!otSrpServerHostGetNextService(h, s));
+        if (otSrpServerServiceIsDeleted(s)) return false;
+        uint16_t len;
+        const uint8_t *data = otSrpServerServiceGetTxtData(s, &len);
+        VerifyOrQuit(Live(node, version) && len == 4 && !memcmp(data, "\003v=", 3) && data[3] == '0' + version);
+        return true;
+    };
+    auto complete = [](unsigned v) {
+        return fresh.ptr && fresh.srv == Port(v) && fresh.txt == v && fresh.aaaa;
+    };
+    auto registered = [&]() {
+        return client.IsRunning() && client.GetServices().GetHead() == &service &&
+               service.GetState() == Srp::Client::kRegistered &&
+               client.GetHostInfo().GetState() == Srp::Client::kRegistered;
+    };
+    first.SetPowered(false);
+    for (unsigned ms = 100; ms <= 600000; ms += 100) {
+        sim.AdvanceTime(100);
+        VerifyOrQuit(peer.Get<Mle::Mle>().IsLeader() && second.Get<Mle::Mle>().IsRouter() &&
+                     otThreadGetPartitionId(&peer.GetInstance()) == partition && Advertised(peer, replacement));
+        if (ms == power) {
+            VerifyOrQuit(Advertised(peer, old) && Complete(1));
+            first.SetPowered(true);
+            SuccessOrQuit(otIp6SetEnabled(&first.GetInstance(), true));
+            SuccessOrQuit(otThreadSetEnabled(&first.GetInstance(), true));
+            Node &observer = sim.CreateNode();
+            sim.AdvanceTime(0);
+            Observe(observer, true);
+        }
+        if (ms >= power) {
+            auto *ot = &first.GetInstance();
+            if (!router && first.Get<Mle::Mle>().IsRouter()) {
+                router = ms;
+                SuccessOrQuit(otBorderRoutingInit(ot, 1, true));
+                SuccessOrQuit(otBorderRoutingSetOmrConfig(ot, OT_BORDER_ROUTING_OMR_CONFIG_CUSTOM,
+                                                         &prefix, OT_ROUTE_PREFERENCE_MED));
+                SuccessOrQuit(otBorderRoutingSetEnabled(ot, true));
+            }
+            if (router) {
+                VerifyOrQuit(first.Get<Mle::Mle>().IsRouter() && otThreadGetPartitionId(ot) == partition);
+                Ip6::Prefix link, omr;
+                otRoutePreference pref;
+                bool usable = otBorderRoutingGetState(ot) == OT_BORDER_ROUTING_STATE_RUNNING &&
+                              otBorderRoutingGetFavoredOnLinkPrefix(ot, &link) == OT_ERROR_NONE &&
+                              otBorderRoutingGetFavoredOmrPrefix(ot, &omr, &pref) == OT_ERROR_NONE &&
+                              link.mLength == 64 && link != prefix && omr == prefix;
+                if (!ready && usable) ready = ms;
+                if (ready) VerifyOrQuit(usable);
+                if (ready && ms == ready + (late ? 180000 : 0)) {
+                    optIn = ms;
+                    Start(first);
+                }
+            }
+            if (!optIn) VerifyOrQuit(otSrpServerGetState(ot) == OT_SRP_SERVER_STATE_DISABLED && !live(first, 1));
+            if (optIn && !advertised && otSrpServerGetState(ot) == OT_SRP_SERVER_STATE_RUNNING) {
+                restored.SetAddress(first.Get<Mle::Mle>().GetMeshLocalEid());
+                restored.SetPort(first.Get<Srp::Server>().GetPort());
+                VerifyOrQuit(restored.GetPort() && restored.GetPort() != old.GetPort());
+                if (Advertised(peer, restored)) advertised = ms;
+            }
+            if (advertised) VerifyOrQuit(Advertised(peer, restored));
+        }
+        if (!Advertised(peer, old)) {
+            if (!removed) removed = ms;
+        } else VerifyOrQuit(!removed);
+        bool a = optIn && live(first, 1);
+        bool b = live(second, 1);
+        VerifyOrQuit(!a || !b);
+        if (!committed && (a || b) && registered()) {
+            committed = ms;
+            owner = a ? &first : &second;
+        }
+        if (owner) VerifyOrQuit((owner == &first ? a : b) &&
+                                client.GetServerAddress() == (owner == &first ? restored : replacement));
+        if (!Complete(1)) {
+            gap += 100;
+            warm = 0;
+        } else if (gap && !warm) warm = ms;
+        if (!cold && complete(1)) cold = ms;
+        if (removed && advertised && committed && registered() && Complete(1) && complete(1)) break;
+    }
+    VerifyOrQuit(removed && advertised && committed && cold && registered() && Complete(1) && complete(1));
+    VerifyOrQuit(PreferredAddress(peer, prefix) == address);
+    Node &other = owner == &first ? second : first;
+    auto stable = [&]() {
+        VerifyOrQuit(!Advertised(peer, old) && Advertised(peer, restored) && Advertised(peer, replacement) &&
+                     !live(other, 2) && client.GetServerAddress() == (owner == &first ? restored : replacement));
+    };
+    SuccessOrQuit(client.ClearService(service));
+    value = '2';
+    service.mPort = Port(2);
+    SuccessOrQuit(client.AddService(service));
+    for (unsigned ms = 100; ms <= 60000; ms += 100) {
+        sim.AdvanceTime(100);
+        stable();
+        if (registered() && live(*owner, 2) && Complete(2) && complete(2)) {
+            updated = ms;
+            break;
+        }
+    }
+    VerifyOrQuit(updated);
+    rejectOriginal = true;
+    Deliver(sim, *owner, peer, 2);
+    stable();
+    VerifyOrQuit(live(*owner, 2) && Complete(2) && complete(2));
+    SuccessOrQuit(client.RemoveHostAndServices(true));
+    sim.AdvanceTime(15000);
+    stable();
+    VerifyOrQuit(!live(*owner, 2) && !ptr && !srv && !txt && !aaaa &&
+                 !fresh.ptr && !fresh.srv && !fresh.txt && !fresh.aaaa);
+    SuccessOrQuit(otMdnsSetEnabled(&lan.GetInstance(), false, 1));
+    Observe(lan);
+    sim.AdvanceTime(5000);
+    stable();
+    VerifyOrQuit(!live(*owner, 2) && !ptr && !srv && !txt && !aaaa);
+    printf("return_ms power=%u router=%u ready=%u opt_in=%u advertised=%u removed=%u committed=%u "
+           "fresh=%u warm=%u gap=%u updated=%u owner=%c\n",
+           power, router, ready, optIn, advertised, removed, committed, cold, warm, gap, updated,
+           owner == &first ? 'A' : 'B');
+}
+
 int main(int argc, char **argv)
 {
     unsigned drops = 0;
@@ -208,6 +354,8 @@ int main(int argc, char **argv)
                      !OPENTHREAD_CONFIG_SRP_CLIENT_DISALLOW_SERVER_SWITCH_WITH_REGISTERED_HOST &&
                      OPENTHREAD_CONFIG_SRP_CLIENT_MAX_TIMEOUT_FAILURES_TO_SWITCH_SERVER == 3);
     }
+    bool late = argc == 2 && !strcmp(argv[1], "--aged-return-late");
+    bool returning = late || (argc == 2 && !strcmp(argv[1], "--aged-return"));
     bool aged = argc == 2 && !strcmp(argv[1], "--aged");
     bool split = argc == 2 && !strcmp(argv[1], "--split-grants");
     wired = split || (argc == 2 && !strcmp(argv[1], "--wired"));
@@ -215,7 +363,7 @@ int main(int argc, char **argv)
     bool rapid = argc == 2 && !strcmp(argv[1], "--cable-rapid");
     bool renumber = rapid || (argc == 2 && !strcmp(argv[1], "--cable-renumber"));
     bool cable = renumber || (argc == 2 && !strcmp(argv[1], "--cable-shared"));
-    bool warm = cable || retry || aged || wired || (argc == 2 && !strcmp(argv[1], "--warm"));
+    bool warm = cable || retry || aged || returning || wired || (argc == 2 && !strcmp(argv[1], "--warm"));
     bool cut = warm || (argc == 2 && !strcmp(argv[1], "--power-cut"));
     bool mdnsOnly = argc == 2 && !strcmp(argv[1], "--mdns-only");
     VerifyOrQuit(argc == 1 || cut || mdnsOnly);
@@ -251,10 +399,11 @@ int main(int argc, char **argv)
     // A rejected switch can start and finish between two 100 ms samples.
     struct Selection {
         const Ip6::SockAddr *standby = nullptr;
-        unsigned start = 0, elapsed = 0;
+        unsigned start = 0, elapsed = 0, starts = 0;
     } selection;
     client.EnableAutoStartMode([](const otSockAddr *server, void *context) {
         auto &trace = *static_cast<Selection *>(context);
+        if (server && trace.standby) ++trace.starts;
         if (server && trace.standby && !trace.elapsed && *trace.standby == AsCoreType(server))
             trace.elapsed = WiredTrial::Now() - trace.start;
     }, &selection);
@@ -311,7 +460,7 @@ int main(int argc, char **argv)
         } else {
             trial.Probe(sim, lan, first, srv, true);
         }
-    } else if (aged || retry) {
+    } else if (aged || returning || retry) {
         sim.AdvanceTime(315000);
         VerifyOrQuit(Complete(1) && selected(first) && Live(first) && !Live(second));
     } else if (warm) {
@@ -349,9 +498,17 @@ int main(int argc, char **argv)
             else if (error != OT_ERROR_NONE) ++counts.other;
         }, &events);
     }
-    if (aged || split || retry) {
+    if (aged || returning || split || retry) {
         VerifyOrQuit(WiredTrial::Now() - ready == 315000);
         printf("cut_delay_ms=%u\n", WiredTrial::Now() - ready);
+    }
+    if (returning) {
+        selection.standby = &replacement;
+        selection.start = WiredTrial::Now();
+        AgedReturn(sim, peer, first, second, lan, old, replacement, service, value, late);
+        VerifyOrQuit(selection.starts == 1);
+        puts("PASS  early power return preserves single SRP ownership and recovers both observers");
+        return 0;
     }
     if (isolated) {
         first.SetPowered(false);

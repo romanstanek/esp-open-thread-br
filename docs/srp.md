@@ -1293,6 +1293,9 @@ selected ingress, peer delivery, actual return path and LAN receipt
 separately. The adapter validates addresses, ports, token and UDP checksum.
 All 200 simulations passed these checks. Recovery required a new grant.
 
+For a five-second outage with immediate or delayed discovery restart on
+the returning router, see [SRP power return](srp-return.md).
+
 The `aged` control uses the same 315-second delay after initial discovery
 with no UDP probes or policy changes before the cut. It follows the
 `warm` procedure for the service update and Thread-local delivery.
