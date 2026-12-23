@@ -1630,6 +1630,18 @@ record lifetimes. The test withdraws the old name, publishes a new one,
 updates the same name in place and cuts communication for 125 simulated
 seconds. It checks expiry, rediscovery, proxy restart and final withdrawal.
 
+The [reverse lifecycle test](../tests/native_lifecycle.hpp) also runs
+the seven DNS operations from the wired trial against a native OpenThread
+publisher. It browses and resolves desk, updates only the TXT value,
+repeats both operations, renames desk to lamp and repeats them again.
+After removal it waits 245 simulated seconds and requires a successful
+empty browse. Closing the simulated socket during this sequence fails
+the test. The [replay](../tests/native_lifecycle.py) wraps both stacks'
+DNS payloads in synthetic Ethernet frames and checks the same LAN
+requirements as the [wired replay](discovery-trial.md#full-reverse-discovery-replay).
+It uses the final client callback time as the query deadline. The
+command transcript and physical socket counters remain separate checks.
+
 The same simulation issues four cold `_matter._tcp` service-and-host
 queries without browsing first. After 1.5 seconds the publisher changes
 the port and TXT while adding the first host address. In another run it

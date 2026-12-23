@@ -5,6 +5,8 @@
 // The pinned client owns the response only for the duration of the callback.
 static const char kPrinterService[] = "_printer._tcp.default.service.arpa.";
 static struct NativeBrowseResult {
+    const char *service;
+    uint32_t completed;
     unsigned callbacks;
     otError error;
     Dns::Name::LabelBuffer label;
@@ -17,6 +19,7 @@ static void NativeBrowseCallback(otError error, const otDnsBrowseResponse *answe
 {
     auto &result = *static_cast<NativeBrowseResult *>(context);
     result.callbacks++;
+    result.completed = otPlatAlarmMilliGetNow();
     VerifyOrQuit(result.callbacks == 1);
     result.error = error;
     if (error != kErrorNone) return;
@@ -24,7 +27,7 @@ static void NativeBrowseCallback(otError error, const otDnsBrowseResponse *answe
     const auto &response = AsCoreType(answer);
     char name[256];
     SuccessOrQuit(response.GetServiceName(name, sizeof(name)));
-    VerifyOrQuit(StringMatch(name, kPrinterService));
+    VerifyOrQuit(StringMatch(name, result.service));
     // A negative answer can be NXDOMAIN or NOERROR with an empty answer.
     otError first = response.GetServiceInstance(0, result.label, sizeof(result.label));
     if (first == kErrorNotFound) return;
@@ -43,16 +46,17 @@ static void NativeBrowseCallback(otError error, const otDnsBrowseResponse *answe
     VerifyOrQuit(response.GetHostAddress(result.host, 1, other, ttl) == kErrorNotFound);
 }
 
-static void BeginBrowse(NativeBrowseResult &result = sNativeBrowse)
+static void BeginBrowse(NativeBrowseResult &result = sNativeBrowse, const char *service = kPrinterService)
 {
     result = {};
+    result.service = service;
     auto &client = sInstance->Get<Dns::Client>();
     // Override only this query so the server learned from SRP stays current.
     Dns::Client::QueryConfig config;
     config.Clear();
     config.mResponseTimeout = 120 * 1000;
     config.mNat64Mode = OT_DNS_NAT64_DISALLOW;
-    SuccessOrQuit(client.Browse(kPrinterService, NativeBrowseCallback, &result, &config));
+    SuccessOrQuit(client.Browse(service, NativeBrowseCallback, &result, &config));
 }
 
 static void CheckBrowse(const char *instance, const char *host, uint16_t port, const char *address,

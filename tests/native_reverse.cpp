@@ -30,7 +30,7 @@ extern "C" otError otPlatInfraIfSendIcmp6Nd(otInstance *, uint32_t index, const 
 #include "native_browse.hpp"
 #include "native_publisher.hpp"
 
-static bool publisher, listening, isolated;
+static bool publisher, listening, isolated, tracing;
 static int channel;
 static uint8_t local[16] = {0xfe, 0x80}, remote[16] = {0xfe, 0x80};
 static unsigned sentQueries, receivedAnswers;
@@ -53,6 +53,7 @@ static bool Open(uint32_t index)
 
 static void Close(void)
 {
+    VerifyOrQuit(!tracing);
     listening = false;
     count = 0;
 }
@@ -83,6 +84,14 @@ static void Transfer(void *data, size_t len, bool sending)
     }
 }
 
+static void Trace(const Datagram &packet, const char *sender)
+{
+    if (!tracing || publisher) return;
+    printf("REVERSE %u %s %u ", unsigned(otPlatAlarmMilliGetNow()), sender, unsigned(packet.unicast));
+    for (unsigned j = 0; j < packet.length; ++j) printf("%02x", packet.data[j]);
+    putchar('\n');
+}
+
 static void Flush(void)
 {
     unsigned batch = count;
@@ -90,6 +99,7 @@ static void Flush(void)
     for (unsigned i = 0; i < batch; ++i) {
         Datagram &packet = queued[i];
         Transfer(&packet, offsetof(Datagram, data) + packet.length, true);
+        Trace(packet, "proxy");
         if (!packet.unicast)
             lab_srp_mdns_rx(sInstance, kLan, local, LAB_MDNS_PORT, false, packet.data, packet.length);
     }
@@ -109,6 +119,7 @@ static void Receive(void)
         VerifyOrQuit(packet.length >= LAB_MDNS_MIN_MESSAGE && packet.length <= LAB_MDNS_MAX_MESSAGE);
         Transfer(packet.data, packet.length, false);
         if (!listening || isolated) continue;
+        Trace(packet, "publisher");
         if (packet.data[2] & 0x80) receivedAnswers++;
         lab_srp_mdns_rx(sInstance, kLan, remote, LAB_MDNS_PORT, packet.unicast, packet.data, packet.length);
     }
@@ -552,6 +563,8 @@ static void Retarget(unsigned delay, const char *first, const char *second, otDn
 #include "native_paired.hpp"
 #endif
 
+#include "native_lifecycle.hpp"
+
 int main(void)
 {
     int ends[2];
@@ -560,6 +573,9 @@ int main(void)
     VerifyOrQuit(child >= 0);
     alarm(45);
     publisher = child == 0;
+    // Only the router emits the wire trace. Child diagnostics on stderr
+    // remain visible without interleaving unit-platform logs with frames.
+    if (publisher) VerifyOrQuit(freopen("/dev/null", "w", stdout));
     close(ends[!publisher]);
     channel = ends[publisher];
     local[15] = publisher ? 2 : 1;
@@ -653,6 +669,7 @@ int main(void)
     PairedShutdown(second);
     UnpairedMatter();
 #endif
+    ReverseLifecycle(first);
     lab_mdns_stats stats = lab_srp_mdns_stats();
     VerifyOrQuit(!stats.tx_dropped && !stats.rx_dropped && !stats.open_failed);
     lab_srp_stop(sInstance);

@@ -251,6 +251,22 @@ class ReverseThread(unittest.TestCase):
         self.assertEqual(verify(RUN.replace("\r\n", "\n"), TOKEN, str(SERVER), str(PUBLISHER)), expected)
         self.assertEqual(self.check(RUN.replace("TTL:11", "TTL:4294967295"))[0]["srv"], 4294967295)
 
+    def test_browse_without_additional_aaaa(self):
+        live = f"HostAddress:{PUBLISHER} TTL:21"
+        missing = "HostAddress:0:0:0:0:0:0:0:0 TTL:0"
+        inline = positive("desk", 1, True) + LAMP + EMPTY
+        partial = inline.replace(live, missing, 1)
+        self.assertEqual(self.check(partial), self.check(RUN))
+        for invalid in ("HostAddress::: TTL:0", missing.replace("TTL:0", "TTL:1"), live.replace("TTL:21", "TTL:0"),
+                        "HostAddress:fd11::3 TTL:21", ""):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                self.check(partial.replace(missing, invalid))
+        # The following explicit resolution and all SRV/TXT checks remain mandatory.
+        for old, new in ((live, missing), ("TTL:11", "TTL:0"), ("v=31", "v=33"),
+                         ("TXT:[v=31] TTL:31", "TXT:[] TTL:0")):
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                self.check(partial.replace(old, new, 1))
+
     def test_update_keeps_desk_identity(self):
         def check(text):
             return verify(text, TOKEN, SERVER, PUBLISHER, update=True)

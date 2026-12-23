@@ -888,6 +888,15 @@ trials rejected a missing withdrawal, stale desk records, a second
 publisher, refresh at expiry and a closed proxy. A physical replay and
 the separate disabled-proxy and silent-expiry controls remain open.
 
+On December 23 the stock and split responders each passed 20 runs of
+the [native reverse lifecycle](tests/native_lifecycle.hpp). The simulated
+Thread client browsed and resolved both versions of desk and the renamed
+lamp, then received an empty answer after removal and expiry. The LAN
+checker accepted the OpenThread packets in synthetic Ethernet frames.
+Removing the final proxy queries or truncating the capture before the
+callback failed replay on both variants. These runs used two host
+processes and no physical radios.
+
 **Pass when** a LAN client can browse and resolve a Thread service, a Thread
 client can find a LAN service, and renames, lease expiry and reconnection
 remove stale records without duplicating advertisements.

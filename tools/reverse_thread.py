@@ -70,15 +70,22 @@ def verify(text, token, server, ipv6, *, update=False):
         require(match and int(match[1]) <= 0xffffffff, "invalid DNS record or TTL")
         return int(match[1])
 
-    def details(port, version):
+    def details(port, version, *, inline=False):
         srv = record(f"Port:{port}, Priority:0, Weight:0, TTL:")
         expect(f"Host:obr-{token}.{DOMAIN}")
-        host = re.fullmatch(r"HostAddress:(\S+) TTL:" + TTL, take())
-        require(host and address(host[1]) == publisher and int(host[2]) <= 0xffffffff,
-                "invalid publisher address or TTL")
+        line = take()
+        # The pinned CLI prints an unspecified address when the browse
+        # response has SRV but no additional AAAA. Require a live AAAA on servicehost.
+        if inline and line == "HostAddress:0:0:0:0:0:0:0:0 TTL:0":
+            aaaa = None
+        else:
+            host = re.fullmatch(r"HostAddress:(\S+) TTL:" + TTL, line)
+            require(host and address(host[1]) == publisher and int(host[2]) <= 0xffffffff,
+                    "invalid publisher address or TTL")
+            aaaa = int(host[2])
         # OpenThread prints the TXT value bytes in hexadecimal.
         txt = record(f"TXT:[v=3{version}] TTL:")
-        return dict(srv=srv, txt=txt, aaaa=int(host[2]))
+        return dict(srv=srv, txt=txt, aaaa=aaaa)
 
     results = []
     stages = [("desk", 12345, 1), ("lamp", 12346, 2)]
@@ -88,9 +95,9 @@ def verify(text, token, server, ipv6, *, update=False):
         label = f"{stem}-{token}"
         browse()
         expect(label)
-        # Browse may include the complete service info as additional records.
+        # Browse may include service info as additional records.
         if lines and lines[0].startswith("Port:"):
-            details(port, version)
+            details(port, version, inline=True)
         expect("Done")
         query("servicehost", label)
         expect(f"DNS service resolution response for {label} for service {SERVICE}")

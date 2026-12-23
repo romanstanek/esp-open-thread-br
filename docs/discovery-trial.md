@@ -557,7 +557,11 @@ Check the event times independently because the CLI transcript has no clock.
 
 The checker compares the translated host under `default.service.arpa.`,
 port, priority, weight, TXT bytes and AAAA, and reports the resolution
-TTLs. A timeout, stale name or incomplete answer fails. Save a separate
+TTLs. The pinned CLI can print `HostAddress:0:0:0:0:0:0:0:0 TTL:0` when
+the inline browse details omit AAAA. Only the browse may use that
+placeholder. The following `servicehost` must return the publisher's
+address with a positive TTL. A timeout, stale name or incomplete
+resolution fails. Save a separate
 disabled-proxy control and check for absence of LAN queries. To measure
 silent expiry, isolate the publisher's link without sending a goodbye
 and wait through the last observed TTL before repeating the browse.
