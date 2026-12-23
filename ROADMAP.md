@@ -377,7 +377,12 @@ S3, Waveshare S3, MP10 and P4. The same four profiles also passed with
 In [200 simulated cable outages](docs/renumbering.md#simulated-cable-return-during-renumbering)
 the returning router kept the survivor's automatic prefix in all 100
 automatic trials. A configured higher preference reclaimed the original
-prefix in all 100 controls. Wired reachability during return remains open.
+prefix in all 100 controls. In a second 200 simulated returns, the
+survivor forwarded 100/100 in-flight sleepy replies with automatic
+preference and rejected 100/100 after switching back to the higher
+priority prefix. Later probes to the winning prefix passed through both
+routers. Physical return and [wired replay](docs/renumbering.md#replay-wired-echoes)
+remain open.
 
 The [route expiry procedure](FAILOVER-PLAN.md#measure-route-expiry)
 now pairs Ethernet advertisements with host route samples. Offline fixtures
@@ -1693,6 +1698,28 @@ The discovery replay now checks each live browse independently.
 can compare individual encrypted payloads across the initial and recovery
 captures. Virtual devices and synthetic Ethernet framing exercised the
 checks. Physical commissioning and state changes remain unverified.
+
+### Neighbor Discovery during session changes
+
+Host tests reproduced a queued positive advertisement surviving a dataset
+change and return while Ethernet stayed connected. They also exposed a
+send before partition requalification and a queued receive after a
+disconnect during the OpenThread interface callback. Changes `fa68df2`
+and `0ec30fa` check both the session and link generation. Intentional
+withdrawals still work. All five worker sanitizer profiles passed.
+
+These incremental Backbone TMF builds include both changes. All four
+passed local image verification and the synthetic split discovery replay.
+The physical soak continues on `5c76c9d`. Through 8 h 35 min it recorded
+4,120 of 4,120 wired replies and 2,059 of 2,060 mesh replies. The one
+loss in round 981 remains unexplained.
+
+| Board | ELF SHA-256 prefix | Application bytes |
+| --- | --- | ---: |
+| S3 | `0feca2a5730ef174` | 1,112,032 |
+| Waveshare S3 | `6fe95b1ab653b77b` | 1,112,048 |
+| MP10 | `75b10d3464ab846f` | 1,117,344 |
+| P4 | `aa600003cdb682b9` | 1,309,648 |
 
 ## Evidence for every milestone
 

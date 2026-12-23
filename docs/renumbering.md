@@ -75,7 +75,9 @@ CAP_PID=$!
 
 Confirm `capture.log` shows the capture is listening. Use classic Ethernet
 pcap on the Mac's own untagged interface. The filter assumes direct ICMPv6.
-Keep the Mac awake and its clock stable. In the **same shell**, start the
+For [wire replay](#replay-wired-echoes), also start an independent Ethernet
+tap on the Mac's link before the first ping. Keep the Mac awake and its
+clock stable. In the **same shell**, start the
 paired sampler. It uses one route-table snapshot for both prefixes. The
 second file must not already exist.
 
@@ -142,6 +144,7 @@ netstat -rn -f inet6 > "$RUN/final.routes"
 route -n get -inet6 "$OLD_PEER" > "$RUN/old-final.route" 2>&1
 ping6 --apple-time -n -B "$IFACE" -c 3 -s 8 "$OLD_PEER" > "$RUN/old-final.ping" 2>&1
 ping6 --apple-time -n -B "$IFACE" -c 5 -s 8 "$NEW_PEER" > "$RUN/new-final.ping" 2>&1
+ping6 --apple-time -n -B "$IFACE" -c 5 -s 1232 "$NEW_PEER" > "$RUN/new-final-full.ping" 2>&1
 ```
 
 ## Close and replay
@@ -186,6 +189,42 @@ two probe streams start at different times. Report the delay before NEW
 probing started separately. A gap between streams alone cannot measure
 packet loss. Compare request and reply deltas on both routers for each
 window. Totals can include other traffic and asymmetric forwarding.
+
+### Replay wired echoes
+
+Use a separate, clock-synchronized tap to see final transmit checksums
+after offload. Keep the original Mac capture for advertisements. Save
+complete classic Ethernet frames without FCS in `tap.pcap`, from before
+the first probe through the last reply. Filter to direct ICMPv6 echo
+requests and replies on one VLAN stack. For an untagged link use
+`icmp6 and (ip6[40] == 128 or ip6[40] == 129)`. Check capture drops and
+clock skew before comparing the two timelines. Supply the Ethernet MACs
+in host, A, B order and the unscoped link-local addresses from A and B.
+
+```bash
+python3 tools/renumber_wire.py "$RUN/tap.pcap" "$RUN/old.jsonl" "$RUN/new.jsonl" \
+  "$OLD_PEER" "$NEW_PEER" --macs "$HOST_MAC" "$A_MAC" "$B_MAC" \
+  --routers "$A_LL" "$B_LL" > "$RUN/wire.json"
+```
+
+Each stream groups one peer, source address and echo identifier. Use a
+fresh identifier per socket and consecutive sequences starting at zero.
+Source and /64 numbers are local to this report. `BA` means the request
+went to B and the reply came from A. A dash means no matching reply.
+Late replies took at least one second. Compare against the ping logs for
+local send failures, missing trailing packets and actual host delivery.
+
+NEW timing uses requests within the sampling window and their replies
+through the final sample. A negative send offset means probing started
+before the first sampled NEW route. The interval from first send to first
+reply can span different probes. Counts via B require both Ethernet
+directions through B and B in the snapshots strictly bracketing the send.
+`new_only_round_trips_via_b` further requires a send after the first OLD
+absence. Distinguish OLD replies already in flight at that observation
+from round trips started afterward. Treat timing differences within clock
+uncertainty as inconclusive. Exit zero means replay succeeded.
+
+### Evaluate the trial
 
 A renumbering pass requires independent evidence of the OLD-to-NEW prefix
 change, the new preferred peer address, an explicit NEW route, successful
@@ -326,3 +365,42 @@ the winning address after expiry. Address samples are 100 ms apart.
 These are Thread-side probes. A retained route via the disconnected
 router can still disrupt a wired host. The Mac capture, actual Ethernet
 recovery, firmware worker timing and physical peer trial remain necessary.
+
+A second set of 100 seeds per policy adds a simulated Ethernet host and
+the lwIP forwarding hooks. The host sends to the sleepy child's NEW
+address through B at the instant A reconnects (60 s after the cut).
+B admits every request. With automatic preference B delivers all 100
+replies at 63.309–64.053 s. With A high and B low, B installs OLD at the
+60.500 s poll and rejects all 100 returning NEW replies at 63.313–64.056 s,
+before A sends its first returning RIO. The child still has NEW at this
+point. Its address lifetime alone cannot predict wired reachability.
+
+Probes to the winning address at 71 s via A and 81 s via B all return
+via B. The losing address fails at 91 s and the winner still works via A
+at 425 s. These tests force the next hop and sample the managers every
+500 ms. They omit Ethernet DAD, the firmware worker and Mac route
+selection. The results describe this probe schedule only.
+
+### Probe timing around cable return
+
+After building the radio-only target, run
+`python3 tests/renumber.py build-ot-radio --radio-only --offsets`.
+Each offset uses a separate run per seed so one request cannot alter
+the next sleepy poll. The simulator processes pending replies, refreshes
+the routes on the 500 ms boundary, then submits new requests.
+
+| NEW request relative to A reconnecting (ms) | Delivered | Reply rejected by B | Request rejected by B |
+| ---: | ---: | ---: | ---: |
+| −1,700 | 100 | 0 | 0 |
+| −1,500 | 65 | 35 | 0 |
+| −1,300 | 41 | 59 | 0 |
+| −1,100 | 17 | 83 | 0 |
+| −1,000 | 6 | 94 | 0 |
+| −900, −100, 0, +400 (each) | 0 | 100 | 0 |
+| +500, +2,000 (each) | 0 | 0 | 100 |
+
+The table covers A high and B low. Automatic preference delivered all
+100 probes at each offset. The sharp change at +500 ms follows the
+scripted policy refresh. The earlier losses depend on how long the
+child takes to reply. These measurements do not establish a safe delay
+for returning a physical gateway.

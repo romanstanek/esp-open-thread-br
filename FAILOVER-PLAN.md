@@ -150,6 +150,12 @@ tcpdump -p -i en0 -y EN10MB -s 0 -U -w private/expiry.pcap 'icmp6 and ip6[40] ==
 python3 tools/route-expiry.py observe fd12:3456::/64 --interface en0 --seconds 3600 > private/routes.jsonl
 ```
 
+The sampler requires an up, direct link-local route on the selected
+interface with a stable link index. Losing that route invalidates the
+observation. Its presence does not prove physical carrier. Retain every
+indexed row starting at zero. The single-prefix report still reads
+older unindexed logs, where an omitted row may be undetectable.
+
 For a change between distinct prefixes, use the
 [paired renumbering trial](docs/renumbering.md) to record both routes from
 the same snapshots and follow the peer's preferred and deprecated addresses.
