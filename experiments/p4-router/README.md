@@ -1,0 +1,138 @@
+# Waveshare ESP32-P4-Module-DEV-KIT with a USB Thread RCP
+
+This experimental OpenBR factory profile targets **pre-3.0 P4 silicon,
+16 MB flash and IP101GRI Ethernet**. It uses the public
+[USB CDC-ACM component](https://github.com/romanstanek/esp-thread-usb-rcp)
+pinned by Git commit in `idf_component.yml`. It has a dedicated component
+lock and build directory. No KinCony checkout is required.
+
+From the repository root with the pinned ESP-IDF environment active, run
+`tools/build-p4-usb.sh`. The first build fetches the dependency through
+HTTPS. The script checks the transport revision and Git source before
+building, then verifies both the cached component hash and a fresh hash
+of the installed component against the lock. It checks the image, USB callbacks, PHY, routing hooks,
+partition layout and absence of the vendor border-router archive. It never
+flashes a device.
+
+For an offline recheck of an existing installation, run
+`python3 tools/p4_transport.py build-p4-router-project/managed_components/esp_thread_usb_rcp`
+from the repository root with the pinned environment active. This verifies
+the P4 target, manifest hash, direct dependency records, Ethernet version
+pins and USB transport contents. It rejects local overrides, symlinks and
+extra component files even in normally excluded directories. It does
+not inspect the connected radio or verify installed Ethernet driver files.
+
+### USB recovery diagnostics
+
+Once the console is running, use `lab usb` before and after a suspected
+disconnect. It reads the transport directly without acquiring the
+OpenThread lock. The first three fields describe the current link and
+halt state. The remaining counters accumulate since boot. A disconnect
+can race a snapshot, so repeat it if the state is changing. Compare
+`reopens` with `restore_requests`. Neither proves that Spinel recovered.
+Check the RCP version, Thread role, learned route and fresh peer replies
+separately. This command cannot diagnose a radio missing before the
+console starts.
+
+Run `bash tests/p4_recovery.sh` with the verified component cached in
+the P4 build project. This separate host fixture uses the pinned CDC
+callbacks with a fake host. It explicitly invokes recovery, checks that
+old bytes are discarded across a reopen, then simulates retry exhaustion.
+OpenBR does not automatically invoke these recovery hooks. The test
+does not exercise hardware, a live Spinel exchange or a Thread rejoin.
+
+**Experimental firmware.** The router image and standalone USB probe have
+different layouts. Neither should be written over an existing router
+without a separate attended backup and partition review. The host waits
+for the radio before starting OpenThread. No CDC reconnect or supervisory
+restart hooks are enabled in this OpenBR experiment. Do not infer physical
+radio traffic, recovery, or network interoperability from a passing build.
+
+## Bench setup
+
+- With Ethernet on the left, the ZBT-2 uses the adjacent lower Type-A
+  socket, port 1, with the jumper set to HOST. Ports 2–4 use the CH334
+  hub and are outside this test. See the [Waveshare port photo](https://docs.waveshare.com/assets/images/ESP32-P4-USB-6848eed08e2e1a2477a910ccc822e6c4.webp).
+- Use the native USB-C port for programming and the interactive USB
+  Serial/JTAG console at 115200. The separate UART Type-C port was used
+  by the earlier UART console build. The Mac does not enumerate the
+  radio attached to the P4. Opening the native port can reset the host.
+  Keep one console session open through the test.
+- The [board guide](https://www.waveshare.com/wiki/ESP32-P4-Module-DEV-KIT-StartPage)
+  and board defaults use IP101GRI RMII, MDC 31, MDIO 52, reset 51
+  and external clock input 50. The existing W5500 router profiles do not
+  describe this interface. Use an isolated network.
+
+The reference device uses USB 303a:831a, interface 0 at 460800 baud,
+8N1. DTR and RTS are asserted without bootloader pulses. Disable Espressif's
+optional RX-on-idle capability for this MG24 profile. The
+[standalone USB probe](https://github.com/romanstanek/esp-thread-usb-rcp/tree/main/examples/p4-usb)
+can check descriptors on a dedicated test board.
+
+For physical qualification first identify the host revision and confirm
+the existing radio firmware. Verify the reported RCP version, idle startup,
+Ethernet link and independent Thread peer traffic before routing tests.
+
+## Attended check on December 21, 2026
+
+A revision 1.0 P4 with 16 MB flash was backed up and verified before
+changing layouts. All three written regions passed readback verification.
+The native USB console reported application ELF SHA-256
+`51100bf35b9fe322b9e450ab136fd2ecaa5d64673e3e57eb3f865436e5c6307e`.
+
+- The ZBT-2 identified as 303a:831a with SL-OPENTHREAD 2.7.2.0 at
+  460800 baud. A new isolated OpenBR-Lab dataset reached leader on
+  channel 25. Manual publication added the Thread prefix
+  `fd5a:33b4:1701:2::/64` and external route `fd5a:33b4:1701:1::/64`.
+- IP101 negotiated 100 Mbps full duplex. Mac-to-P4 link-local IPv6
+  returned 4/5 replies starting immediately after link-up (sequence 0
+  missing), then 10/10 with 1232-byte echo payloads and 20/20 with
+  standard payloads. The initial loss has no confirmed cause.
+- Stopping Thread before withdrawal completed produced a deferred
+  withdrawal warning. There were no other nodes on this test dataset.
+  After USB reset the host retained the network name and channel,
+  reported Thread disabled and forwarding off, and answered neither of
+  two wired probes while idle.
+
+### Automatic forwarding to an independent C6
+
+The same installed image used transport `893f17c`. The C6 initially tried
+its cached parent. An explicit `ot state detached` triggered a new attachment.
+Both nodes reported partition 1688670744, with the P4 as leader and the
+C6 as child. The Mac learned the Thread /64 via the P4 link-local address
+on the isolated wired interface without manual route or address changes.
+
+| Mac to C6 echo probes | Replies |
+| --- | ---: |
+| Default payload | 10/10 |
+| 512-byte payload | 5/5 |
+| 1232-byte payload (1280-byte IPv6 packet) | 5/5 |
+| After `lab stop` and `lab auto` | 5/5 |
+| After stopping and starting Thread on the C6 | 5/5 |
+
+The P4 counted 30 requests, 30 replies and zero denials. Both explicit
+routing stops removed the learned route. During the short C6 outage its
+child entry remained cached with a 240-second timeout. This did not test
+withdrawal after child expiry. The C6 logged three receive failures after
+interface shutdown. Its original active dataset was restored and compared
+byte for byte. Both Thread interfaces finished down.
+
+### Repeat with USB transport 31224791
+
+The December 21 app-only update used ELF SHA-256
+`1fa58d3227c63e6b021b41c88bd40897d9da324794d820781c277889f9f2cba9`.
+The previous app slot and Thread storage were backed up and verified.
+Readback matched the new app, unchanged bootloader, partition table and
+Thread storage. The running console confirmed that ELF and RCP 2.7.2.0.
+
+The same five probe batches above passed again (30/30). Both nodes
+reported partition 1849315040 on channel 25. The P4 admitted 30 requests
+and 30 replies, with no denials or route update failures. The C6 reported
+zero MAC receive security errors. Both stops withdrew the wired route.
+The C6 reattached in under a second after the short stop, while the
+child entry was still cached. The three receive warnings after C6
+interface shutdown recurred. Both original datasets matched byte for
+byte after cleanup and both nodes were left disabled.
+
+Peer-initiated echo, physical USB hotplug and multi-router failover
+remain unverified on this P4.

@@ -1,0 +1,425 @@
+# Multicast listener tracking and forwarding decisions
+
+The listener tracker, Ethernet MLDv1/MLDv2 snooper and Thread listener
+adapter use fixed memory. These modules are standalone C11/GNU11 with no
+ESP-IDF, lwIP, OpenThread, heap, or wall-clock dependencies.
+
+## Thread listener events in simulation
+
+[`thread_listeners.h`](../main/thread_listeners.h) accepts aggregate
+group additions, removals and complete snapshots. Activate the adapter
+only while its event source is authoritative. A role change clears
+Thread memberships. Reconcile a complete snapshot after activation or
+missed events. Check the result's `full` and `ignored` counts before
+treating a snapshot as complete. Supply remaining lifetimes in milliseconds.
+Zero selects the configured default. Use a removal for expired groups.
+A snapshot counts each valid group once and uses its longest remaining
+lifetime regardless of input order. The adapter owns the Thread side of
+the tracker. Reconciliation discards non-aggregate Thread listener IDs,
+and removing a group clears every Thread listener ID for that group.
+
+Serialize both sources on the same tracker and monotonic clock.
+The tracker counts Thread expiries even when Ethernet activity prunes
+both links. The active adapter picks up those counts on its next prune.
+A replacement adapter excludes expiries from before activation. Its
+expiry function returns only the Thread entries removed during that call.
+Reinitialize the adapter when replacing or resetting its tracker.
+
+The combined host test joins one group through an Ethernet MLDv2 report and
+a simulated Thread event. It checks both egress decisions, role loss and
+independent expiry. There is no live Backbone Router callback or packet
+transmission in this test. The firmware monitor still observes Ethernet only.
+
+## OpenThread Backbone Router integration on the host
+
+Run `bash tools/test-bbr.sh` after loading the pinned SDK environment.
+The test builds the upstream multicast listener table and the
+[observer](../main/bbr_observer.c) in `build-ot-bbr`. Set `LAB_BBR_BUILD`
+to select another directory. Only this simulation enables the Backbone
+Router (BBR) multicast options. It uses OpenThread's actual table,
+callback and public iterator with a simulated clock and injected BBR roles.
+It does not register devices over the radio or elect a Primary BBR.
+
+The caller must own the single callback, serialize access to the tracker
+and OpenThread, and stop the observer before releasing the instance.
+Pass the current role to each poll. Signal detach or dataset replacement
+by stopping the observer. A callback marks the table dirty so the next
+poll reads it after the mutation finishes. Registration can replay
+existing listeners synchronously. Renewals of existing registrations
+produce no callback in the pinned SDK, so poll at least once a second
+and before relying on membership after a change.
+
+The iterator reports whole seconds remaining. Dropping a zero-second
+entry can end observation up to one second early and prevents accidentally
+granting a new default lifetime. The adapter filters unsupported groups.
+On capacity loss the observer clears the Thread view and retries a full
+snapshot on the next poll. Neither overflow nor role loss clears unexpired
+Ethernet memberships. The observer never enables forwarding.
+
+Stopping the observer discards its sample time and pending callback flag.
+The host test binds it to a fresh tracker whose clock starts at zero,
+overflows the first sample and verifies recovery on the next poll after
+the table fits. A non-primary poll also clears inherited Thread entries
+on a replacement tracker before the observer binds to it.
+
+The simulation checks a prefix-based site-local group, a rejected global
+group, silent renewal, independent expiry, explicit removal, overflow
+recovery, role changes and clock rollback. The OpenThread callback must
+never edit the live lwIP tracker directly. Firmware integration goes
+through the serialized handoff below.
+
+## Offline snapshot handoff toward the Ethernet tracker
+
+[`listener_snapshot.h`](../main/listener_snapshot.h) carries a complete
+Thread listener table from the OpenThread side to the context that owns
+the tracker. The BBR host simulation calls `bbr_capture()` on the real
+OpenThread table and delivers the bytes to the receiver with simulated
+delay. It checks that a renewal after capture only affects a later frame.
+No firmware target compiles this path yet.
+
+The same simulation delivers a checksummed Ethernet MLDv2 report and
+a serialized primary BBR snapshot to one tracker. Only the test explicitly
+enables packet decisions. `listener_snapshot_prepare()` rejects disabled
+forwarding, invalid ingress and missing packet or length pointers without
+advancing the tracker clock. It then checks freshness before deciding
+either direction. A missing or expired primary view
+blocks both paths, even when an Ethernet membership is still valid.
+A fresh, empty Thread table permits Thread traffic to a subscribed LAN
+group but gives Ethernet traffic no Thread destination.
+
+On approval, the helper decrements the IPv6 hop limit once and returns
+the declared IPv6 packet length without link padding. Callers must use
+that length and avoid a second forwarding decrement. A denial preserves
+the bytes and length. The test checks duplicates, expired hop limits,
+link-local scope, independent membership expiry, detach and recovery
+after missing updates. It uses synthetic UDP datagrams and never sends
+traffic or exercises MPL or Matter commissioning.
+
+Under the OpenThread lock, supply the current attachment state, role and
+capture time to `bbr_capture()`. Keep one zero-initialized `bbr_producer`
+across role changes. Send every successful result, including role-loss
+and incomplete-table markers. Encoding failures leave the sequence unchanged.
+The producer reads the table and calls `listener_snapshot_encode()`. The result is one self-contained frame of
+at most 2,588 bytes with a sequence number, the capture time, up to 128
+groups with their remaining lifetimes and a CRC-32. The producer never
+touches the tracker.
+
+The OpenThread host simulation passes each capture through a single-slot
+mailbox. The producer and consumer use separate frame buffers. A host
+mutex serializes `listener_snapshot_post()` and `listener_snapshot_take()`.
+The test releases it before applying the frame to the Ethernet tracker.
+Before each UDP decision the consumer services the slot, including a
+pending role-loss marker. Posting validates the complete frame and CRC before comparing
+sequences. A damaged sequence cannot displace a pending role-loss marker
+or block future updates. Allow for the checksum time under the lock.
+A newer valid frame replaces any pending copy. The mailbox remembers
+the highest accepted sequence even after a take, so a late table cannot
+replace a newer role-loss marker. A short destination buffer leaves the
+frame pending. Provide `LISTENER_SNAPSHOT_MAX_LEN` bytes.
+
+After releasing the lock, the consumer calls `listener_snapshot_service()`
+with the copied length, including zero when the slot is empty. Service
+checks freshness on every call. Waiting in the slot counts toward age.
+The consumer validates the full frame, including its CRC, before applying
+it. Initialize the mailbox and receiver together on sequence restart.
+The simulation exercises these cases with the upstream listener table
+and a checksummed Ethernet MLDv2 report.
+
+- A secondary-role marker replaces a queued primary snapshot. Reposting
+  the old bytes fails both before and after the consumer takes the marker.
+- A one-second lease expires in the slot even though OpenThread renews
+  it before delivery. The new lease takes effect on the next capture.
+- Two groups exceed a one-entry Thread limit. Neither direction passes
+  traffic until a complete table fits again. The Ethernet listener
+  survives and expires independently at three seconds.
+- A frame held for 5,001 ms fails the five-second freshness check even
+  if Ethernet membership was just refreshed. A new primary capture
+  restores both directions.
+
+The test schedules producer and consumer calls sequentially. It does
+not measure concurrent task races, ESP-IDF lock timing, delivery on the
+TCP/IP thread or propagation of a demotion posted after a take.
+
+Producer rules:
+
+- Use one sequence counter that starts at 1 and only increases, across
+  tables and markers alike. Before restarting the sequence, drain old
+  frames and reinitialize the consumer. Initialization alone has no
+  tracker reference. Poll immediately to clear inherited Thread entries,
+  or stop the old consumer before reuse. Activation starts a fresh expiry
+  count after removing old memberships. Unexpired Ethernet listeners and
+  duplicate history survive the restart.
+- Read the capture time from the same monotonic clock the tracker uses.
+- Send a frame at least once per `max_age_ms` (default 5 s), changed or
+  not. Once a second matches the observer's poll and carries renewals.
+- Drop entries with no whole second left before encoding. A zero
+  lifetime is refused so that it can never become a default lease.
+- On detach, dataset change or loss of the Primary role, send a frame
+  without `LISTENER_SNAPSHOT_FLAG_AUTHORITATIVE`.
+- When the table does not fit or iteration fails, send an authoritative
+  frame with `LISTENER_SNAPSHOT_FLAG_OVERFLOW`. Marker frames carry no
+  entries. A partial table is never handed over.
+
+A complete snapshot activates the Thread view. Replays leave it active
+only while `listener_snapshot_poll()` still returns true. Call the poll at least once per `max_age_ms`.
+
+| Input | Status | Thread entries |
+| --- | --- | --- |
+| Complete, authoritative, newer, fresh | `ok` | replaced by the snapshot |
+| Sequence not newer than the last accepted frame | `replay` | unchanged |
+| Role-loss marker | `role_lost` | cleared |
+| Overflow marker, or more than 128 entries | `overflow` | cleared |
+| More in-scope groups than the Thread link may hold | `full` | cleared |
+| Captured more than `max_age_ms` before arrival | `stale` | cleared |
+| Capture time regressed (including across role loss), future capture, or time behind the tracker | `clock` | cleared |
+| Bad length, magic, version, flags, CRC, zero sequence or lifetime | `malformed` | cleared |
+| No accepted frame for longer than `max_age_ms` | poll returns false | cleared |
+
+A cleared view also deactivates the adapter, so stray listener events
+are refused until the next complete snapshot. A rejected frame with a
+valid checksum still advances the sequence, so nothing older can follow
+it. A damaged frame does not. Replays cannot extend the age limit.
+
+Lifetimes are measured at capture. The consumer subtracts the time spent
+in transit and leaves out entries that ran out, which removes them from
+the tracker. Out-of-scope groups are ignored as in the adapter. The
+consumer checksums each frame in full and keeps a 2,560-byte decode
+buffer in its own state.
+
+## Passive Ethernet observation
+
+Only the experimental `--mdns` profile on each board includes this
+monitor. On an isolated lab link with routing active, use `lab mld on`,
+then `lab mld status` to inspect aggregate membership, report, join,
+leave and capacity counters. Use `lab mld off` to erase the observations.
+Disabling routing or changing the routing generation invalidates the
+session, even if routing restarts before the next packet. Restart the
+monitor explicitly.
+
+The passive monitor uses one slot per group across all reporting hosts.
+`leaves` counts observed in-scope leave records and Done messages. These
+do not shorten membership because the monitor cannot query remaining
+listeners. A group may therefore remain visible for 260 seconds after
+the last report. `queries` counts accepted queries and `querier=1` means
+one arrived within the last 260 seconds. Without periodic queries,
+memberships can expire even if hosts are still listening. `rejected`
+includes oversized candidates and parser failures. The hook can also
+see unrelated multicast with a Hop-by-Hop header and hop limit one.
+
+The lwIP input hook copies at most 1,500 bytes on the TCP/IP thread,
+including split buffers, and leaves the original packet with lwIP.
+The monitor observes only traffic delivered to the interface. It does
+not join additional groups, send queries, or forward traffic. The switch
+or Ethernet controller may filter reports before they reach the hook.
+Host tests cover the input path. Hardware capture remains open.
+
+## Standalone host tests
+
+The host suite runs listener and MLD tests under sanitizers. To run both the listener
+tracker and MLD snooper tests standalone from the repository root (using an
+ignored scratch directory such as `build-ag-mld`):
+
+```bash
+mkdir -p build-ag-mld
+cc -std=gnu11 -Wall -Wextra -Werror -I main tests/listeners.c main/listeners.c -o build-ag-mld/test-listeners
+build-ag-mld/test-listeners
+cc -std=gnu11 -Wall -Wextra -Werror -I main tests/mld.c main/mld.c main/thread_listeners.c main/listeners.c -o build-ag-mld/test-mld
+build-ag-mld/test-mld
+```
+
+The host suite runs the snapshot handoff under ASan and UBSan. To run it separately, use
+
+```bash
+cc -std=gnu11 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer \
+    -Wall -Wextra -Werror -I main tests/listener_snapshot.c main/listener_snapshot.c \
+    main/thread_listeners.c main/listeners.c -o build-ag-mld/test-listener-snapshot-san
+build-ag-mld/test-listener-snapshot-san
+```
+
+Sanitizer check (ASan + UBSan):
+
+```bash
+cc -std=gnu11 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer \
+    -Wall -Wextra -Werror -I main tests/listeners.c main/listeners.c -o build-ag-mld/test-listeners-san
+build-ag-mld/test-listeners-san
+cc -std=gnu11 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer \
+    -Wall -Wextra -Werror -I main tests/mld.c main/mld.c main/thread_listeners.c main/listeners.c -o build-ag-mld/test-mld-san
+build-ag-mld/test-mld-san
+```
+
+## Design summary
+
+### Fail-closed initialization and bounded memory
+
+- `struct mcast_tracker` stores all state in fixed-size arrays
+  (`MCAST_MAX_LISTENERS = 32`, `MCAST_DEDUP_CAPACITY = 32`) with zero dynamic
+  allocation and no global mutable state.
+- `mcast_tracker_init()` validates configuration bounds and starts with
+  forwarding disabled (`mcast_is_enabled() == false`). An invalid config or
+  zeroed uninitialized struct fails closed.
+- Per-link fairness (`max_per_link`, default `16`) prevents listener churn on
+  one interface from starving registrations on the opposite interface.
+- All timestamps are caller-supplied monotonic milliseconds (`uint64_t now_ms`).
+  Expiries use elapsed-time arithmetic (`now_ms - start_ms >= duration_ms`) so
+  timestamps near `UINT64_MAX` cannot overflow. Backwards clock jumps are
+  clamped to the last observed timestamp and counted in `clock_regressions`.
+  Invalid joins, invalid link arguments and disabled forwarding decisions
+  do not advance the clock. Use a trusted monotonic clock. A future timestamp can stall expiry until
+  the clock catches up. Reinitialize the tracker on clock resets, a change
+  of routing identity or an implausible clock jump.
+
+### Listener lifecycle (`join`, `leave`, `prune`)
+
+- Entries are keyed by `(link, group[16], listener_id)`.
+  - Pass `listener_id = 0` for aggregate link-level tracking (for example,
+    OpenThread Backbone Router MLR table summaries or aggregate MLD state).
+  - Pass distinct non-zero `listener_id` values to track independent subscribers
+    so one subscriber leaving does not cut off another subscriber in the same
+    group.
+- Re-joining an existing `(link, group, listener_id)` refreshes its lifetime in
+  place, even when the table or link cap is full.
+- Zero TTL is rejected (`MCAST_ERR_INVALID_TTL`). Lifetimes above `max_ttl_ms`
+  (default 1 hour) are clamped so no entry can persist indefinitely.
+- When a link or total table reaches capacity, expired entries are pruned first.
+  Active entries are never evicted by new joins; excess joins fail with
+  `MCAST_ERR_FULL` and increment `listener_full`.
+- `mcast_leave_group()` removes all listeners for `(link, group)`.
+  `mcast_shorten_ttl()` and `mcast_shorten_group_ttl()` cap the remaining TTL
+  of existing active listeners (used for MLD Last Listener Query Time grace)
+  without creating absent entries or extending shorter lifetimes.
+  `mcast_clear_link()` removes all listeners on one link (for Ethernet cable
+  loss or Thread detach/dataset changes), or on both links for `MCAST_LINK_NONE`.
+- `mcast_next_expiry_delay_ms()` reports the earliest remaining listener expiry
+  for scheduling timer wakeups.
+
+### Ethernet MLDv1/MLDv2 snooping (`main/mld.h`, `main/mld.c`)
+
+`mld_process_packet()` connects validated Ethernet-side MLDv1 (RFC 2710) and
+MLDv2 (RFC 3810) messages to `struct mcast_tracker` while keeping forwarding
+disabled by default:
+
+- **Strict cross-link isolation**: only `MCAST_LINK_ETHERNET` ingress is
+  accepted. MLD packets arriving on `MCAST_LINK_THREAD`, `MCAST_LINK_NONE`, or
+  invalid link values fail closed with `MLD_ERR_WRONG_LINK` without touching
+  tracker state or advancing its clock. Accepted Ethernet reports update only
+  `MCAST_LINK_ETHERNET` listeners (enabling Thread → Ethernet once forwarding
+  is enabled) and never affect `MCAST_LINK_THREAD` listeners. Raw MLD control
+  packets are always denied by `mcast_decide()`.
+- **Two-pass atomic validation**: before mutating tracker state, the snooper
+  verifies IPv6 version/length (`<= 1500` bytes, tolerating trailing Ethernet
+  padding), `hop_limit == 1`, Hop-by-Hop Options with a single RFC 2711 Router
+  Alert (`0x0000`) immediately followed by ICMPv6 (`58`), ICMPv6 code `0`,
+  RFC 8200 pseudo-header checksum, link-local source address (with RFC 3590
+  `::` allowed on Reports only, never on Queries or MLDv1 Done), exact RFC
+  destination address (`ff02::16` for MLDv2 Report, `ff02::2` for MLDv1 Done,
+  reported group for MLDv1 Report, `ff02::1` or queried group for Queries),
+  bounded record count (`<= 64`), and exact MLDv2 record framing. Any framing
+  error rejects the entire packet atomically.
+- **Scoped group filtering**: out-of-scope records common in real host reports
+  (such as mDNS `ff02::fb`, solicited-node `ff02::1:ff...`, realm-local
+  `ff03::1`, SSM `ff3x:0000::/32`, or global groups above `cfg.max_scope`) are
+  skipped and counted without aborting valid scoped records in the same report.
+- **Standalone tracker modes**: outside passive observation, by default (`track_per_host = true`),
+  each Ethernet `fe80::` host receives a deterministic non-zero 64-bit
+  `listener_id`, so one host's MLDv2 `CHANGE_TO_INCLUDE(0)` /
+  `MODE_IS_INCLUDE(0)` leave does not disrupt other subscribers in the same
+  group. For MLDv1 Done (RFC 2710 report suppression) and aggregate mode
+  (`track_per_host = false`), `leave_grace_ms` (default 2 s LLQT) shortens
+  remaining TTL via `mcast_shorten_group_ttl()` / `mcast_shorten_ttl()` and
+  sets `result.query_needed` with `result.query_group` so an integrated caller
+  can emit a Group-Specific Query. `BLOCK_OLD_SOURCES` and unknown record types
+  are ignored conservatively in `(*, G)` tracking, and unspecified `::` leaves
+  never remove named `fe80::` hosts or aggregate memberships.
+- **Queries**: valid MLDv1 and MLDv2 General and Group-Specific Queries record
+  the external querier address/timestamp (`mld_reset_querier()` clears it on
+  link loss) without adding, removing, or extending listeners.
+
+### Safe scope and packet restrictions
+
+Every listener join and every packet evaluated by `mcast_decide()` enforces
+RFC 4291, RFC 3306, RFC 3956, and Thread border-router scope boundaries:
+
+- **Always denied scopes**: `0x0` (Reserved), `0x1` (Interface-Local), `0x2`
+  (Link-Local: `ff02::1`, `ff02::2`, mDNS `ff02::fb`, MLDv2 `ff02::16`,
+  solicited-node), `0x3` (Realm-Local: Thread mesh-local `ff03::1`, MPL
+  `ff03::fc`, `ff33::/16`), unassigned scopes (`0x6`, `0x7`, `0x9`–`0xD`), and
+  `0xF` (Reserved).
+- **Forwardable scopes**: `0x4` (Admin-Local), `0x5` (Site-Local), `0x8`
+  (Organization-Local), and `0xE` (Global), bounded by `cfg.max_scope`. The
+  default `max_scope` is `MCAST_SCOPE_SITE_LOCAL` (`0x5`), which permits
+  Admin-Local and Site-Local groups (including Matter RFC 3306 groups such as
+  `ff35:0040:fd...`) while denying Organization-Local and Global unless opted
+  in.
+- **Multicast flags and group ID**: allows only valid flag nibbles (`0x0`
+  permanent, `0x1` transient, `0x3` RFC 3306 prefix-based, `0x7` RFC 3956
+  embedded-RP), rejects reserved group ID `0`, enforces `1 <= plen <= 64` with zero
+  trailing prefix bits for `P=1`, and enforces RFC 3956 `riid` rules for `R=1`.
+  The lab additionally requires the entire embedded prefix to lie within
+  `2000::/3` or `fc00::/7`. Enabled OMR and mesh-local prefixes must be
+  from those blocks and must differ. This local filter does not establish
+  reachability. Source-specific groups require source lists and are rejected.
+- **Source address hygiene**: permits only IANA routable unicast sources
+  (`2000::/3` GUA and `fc00::/7` ULA), rejecting `::`, `::1`, link-local
+  `fe80::/10`, deprecated site-local `fec0::/10`, IPv4-mapped `::ffff:0:0/96`,
+  and multicast sources. When `cfg.has_mesh_local_prefix` is set, packets
+  sourced from the Thread mesh-local `/64` (ML-EID/RLOC/ALOC) are also denied.
+  With `cfg.has_omr_prefix`, only Thread ingress can use a source inside
+  `cfg.omr_prefix` and Thread sources outside that /64 are rejected.
+- **Framing and hop limit**: IPv6 only, payload within buffer and total IPv6
+  length `<= 1280` bytes (trailing Ethernet padding is tolerated), and
+  `hop_limit > 1`.
+- **Protocol filter**: allows UDP (`17`) with `payload_len >= 8`, matching UDP
+  length, non-zero destination port and a non-zero checksum, plus
+  optional ICMPv6 Echo Request (`58`, type `128`, code `0`, enabled by default).
+  Both protocols require a valid IPv6 pseudo-header checksum. The tracker
+  checks exactly the declared payload, excluding link padding. A bad
+  checksum increments `denied_protocol` before the listener lookup or
+  duplicate cache insertion. Corrupt packets cannot evict valid entries.
+  Extension headers, fragments (`44`), TCP (`6`), No Next Header (`59`),
+  ICMPv6 errors, Echo Replies, MLD, and Neighbor Discovery are denied.
+- **Egress listener check**: a packet arriving on `ingress` may only forward to
+  the opposite link when that egress link has at least one active listener for
+  the destination group.
+
+### Duplicate suppression
+
+- Only packets that pass all checks and are approved for forwarding are
+  recorded in the bounded duplicate cache (`dedup_capacity`, default 32 entries;
+  `dedup_window_ms`, default 2 s). Denied packets never populate the cache.
+- Cache keys compare `src[16]`, `dst[16]`, `next_header`, and `payload_len`
+  verbatim alongside a 128-bit SipHash-2-4 digest (two fixed domain-separated
+  keys) over the IPv6 payload bytes.
+- Keys intentionally exclude `ingress`, Hop Limit, Traffic Class, Flow Label,
+  and trailing Ethernet padding so both same-link MPL retransmissions and
+  cross-link reflections (for example, via a second border router decrementing
+  Hop Limit) are suppressed.
+- Suppression uses a fixed window from initial forwarding time rather than
+  sliding on duplicate hits, so periodic identical packets outside the window
+  are not permanently starved.
+- When all dedup slots are active and unexpired, a new distinct forwarded
+  packet evicts the entry with the earliest expiry (tie-breaking by oldest
+  sequence number) and increments `dedup_evictions`.
+
+## Limitations and remaining M4 integration
+
+- **Passive observation only**. The hook does not transmit MLD
+  Group-Specific Queries, decrement Hop Limit,
+  transmit forwarded frames or update Ethernet
+  multicast MAC filters (W5500 multicast filter / promiscuous multicast).
+- **No internal locking**: callers must serialize access to both `struct
+  mcast_tracker` and `struct mld_snooper` (for example, owning both on the lwIP
+  TCP/IP thread and never taking the OpenThread lock from packet hooks).
+- **Remaining protocol pieces**: MLD querier transmission (when no external
+  querier is present or `result.query_needed` is set), Thread Backbone Router
+  Multicast Listener Registration (MLR) callbacks in firmware with a
+  transport for the snapshot handoff, and MPL
+  encapsulation/decapsulation remain to be integrated.
+- **Small fixed tables**: linear scans over up to 32 listeners and 32 dedup
+  entries are intentional for deterministic embedded memory usage; larger
+  deployments would need higher bounds or indexed structures.
+- **Deterministic fixed SipHash keys**: suitable for bounded loop, retransmit
+  suppression, and per-host MLD listener IDs on a local border router, not a
+  randomized WAN DoS defense.
+- **No hardware or Matter bench evidence yet**: physical commissioning,
+  always-on and sleepy Matter devices, and wire captures showing link-local
+  isolation are still required before marking Milestone 4 complete.

@@ -1,0 +1,10 @@
+# Opt-in OTA profile, applied after sdkconfig.defaults and the board profile
+# only by tools/build.sh --ota (CMake -DLAB_OTA=ON). See docs/ota-rollback.md.
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions-ota.csv"
+CONFIG_BOOTLOADER_APP_ROLLBACK=y
+CONFIG_BOOTLOADER_APP_ROLLBACK_CONFIRM_BY_APP=y
+# A starved timer task cannot enforce the trial deadline on its own.
+CONFIG_ESP_TASK_WDT_EN=y
+CONFIG_ESP_TASK_WDT_INIT=y
+CONFIG_ESP_TASK_WDT_PANIC=y
+CONFIG_ESP_SYSTEM_PANIC_PRINT_REBOOT=y

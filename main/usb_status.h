@@ -1,0 +1,17 @@
+#pragma once
+#include <inttypes.h>
+#include <stdio.h>
+#include "usb_rcp_transport.h"
+
+// Called by the serial console even when the OpenThread owner is blocked.
+// A reopened CDC channel alone says nothing about Spinel or attachment.
+static inline void lab_usb_status(void)
+{
+    usb_rcp_stats_t s;
+    usb_rcp_get_stats(&s);
+    printf("usb ready=%d fault=%d halted=%d disconnects=%" PRIu32
+           " errors=%" PRIu32 " overflows=%" PRIu32 " tx_failures=%" PRIu32
+           " attempts=%" PRIu32 " reopens=%" PRIu32 " restore_requests=%" PRIu32 "\n",
+           s.ready, s.fault, s.halted, s.disconnects, s.usb_errors, s.rx_overflows,
+           s.tx_failures, s.recovery_attempts, s.recoveries, s.rcp_restorations);
+}

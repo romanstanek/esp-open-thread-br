@@ -1,4 +1,11 @@
 #include "infra.h"
+#ifdef LAB_SRP_MDNS
+#include "mdns_lwip.h"
+#include "srp_mdns.h"
+#endif
+#ifdef LAB_SRP
+#include "srp.h"
+#endif
 #include "forward.h"
 #include "policy.h"
 #include "nd.h"
@@ -28,11 +35,12 @@ static atomic_bool configured;
 static atomic_bool link_lost;
 static atomic_bool published;
 static atomic_bool manual_link_lost;
+static atomic_uint manual_ready_session; // generation + 1 after Ethernet DAD
 struct pending_nd {
     unsigned session;
     struct nd_message *msg;
 };
-static atomic_uint sent, received, dropped;
+static atomic_uint sent, received, dropped, apply_failures;
 
 // IDF's source-built otPlatGetInfraIfLinkLayerAddress calls this accessor.
 esp_netif_t *esp_openthread_get_backbone_netif(void)
@@ -47,6 +55,7 @@ void infra_bind(esp_netif_t *net)
 }
 
 struct snapshot {
+    unsigned link_epoch;
     bool up;
     unsigned count;
     otIp6Address addr[LWIP_IPV6_NUM_ADDRESSES];
@@ -56,7 +65,7 @@ static struct nd_address onlink = { .owned = -1 };
 
 bool otPlatInfraIfHasAddress(otInstance *ot, uint32_t index, const otIp6Address *address)
 {
-    if (index != index_lan) return false;
+    if (index != index_lan || !current.up || current.link_epoch != lab_link_epoch()) return false;
     for (unsigned i = 0; i < current.count; i++)
         if (!memcmp(address, &current.addr[i], 16)) return true;
     return false;
@@ -75,9 +84,15 @@ otError otPlatInfraIfSendIcmp6Nd(otInstance *ot, uint32_t index, const otIp6Addr
                                 const uint8_t *data, uint16_t len)
 {
     if (!atomic_load(&configured) || index != index_lan || len < 8 || len > 1460) return OT_ERROR_INVALID_ARGS;
+    // The manager may still be running on its old snapshot between a
+    // disconnect and the worker reporting that edge to OpenThread.
+    if (!current.up || current.link_epoch != lab_link_epoch()) {
+        atomic_fetch_add(&dropped, 1);
+        return OT_ERROR_FAILED;
+    }
     struct nd_message *msg = calloc(1, sizeof(*msg) + len);
     if (!msg) return OT_ERROR_NO_BUFS;
-    msg->generation = lab_link_epoch();
+    msg->generation = current.link_epoch;
     memcpy(msg->address.addr, dest, 16);
     msg->length = len;
     memcpy(msg->data, data, len);
@@ -91,7 +106,8 @@ otError otPlatInfraIfSendIcmp6Nd(otInstance *ot, uint32_t index, const otIp6Addr
 static void receive(struct pbuf *p)
 {
     if (!atomic_load(&configured) || !lab_enabled()) return;
-    struct pending_nd item = {lab_generation(), nd_receive(lan, p)};
+    unsigned session = lab_generation();
+    struct pending_nd item = {session, nd_receive(lan, p)};
     if (item.msg && xQueueSend(rx, &item, 0) != pdTRUE) {
         atomic_fetch_add(&dropped, 1);
         free(item.msg);
@@ -106,8 +122,18 @@ static void inspect(void *arg)
     ip6_addr_t routers;
     ip6_addr_set_allrouters_linklocal(&routers);
     ip6_addr_assign_zone(&routers, IP6_MULTICAST, lan);
-    if (!lab_enabled() || !netif_is_up(lan) || !netif_is_link_up(lan) ||
-        !ip6_addr_isvalid(netif_ip6_addr_state(lan, 0))) {
+    static bool had_carrier; // TCP/IP thread only, independent of MLD membership
+    bool carrier = netif_is_up(lan) && netif_is_link_up(lan);
+    // Polling can beat the Ethernet event task. Fence queued ND before
+    // the next transmit callback can run, even if joining MLD failed.
+    // Thread pause can leave a send queued. A pending down notification
+    // may only mean manager shutdown failed, so always fence a falling edge.
+    if (had_carrier && !carrier) {
+        lab_link_down();
+        atomic_store(&link_lost, true);
+    }
+    had_carrier = carrier;
+    if (!lab_enabled() || !carrier || !ip6_addr_isvalid(netif_ip6_addr_state(lan, 0))) {
         if (joined_routers) {
             mld6_leavegroup_netif(lan, &routers);
             joined_routers = false;
@@ -129,6 +155,7 @@ struct routes {
     otIp6Prefix link, omr;
     bool link_valid, valid, waiting;
     unsigned hold_token;
+    int64_t dad_retry_ms;
 };
 static struct routes installed; // TCP/IP thread only
 
@@ -146,10 +173,29 @@ static void apply(void *arg)
     const uint8_t *link = r->link.mPrefix.mFields.m8;
     const uint8_t *mesh = r->omr.mPrefix.mFields.m8;
     bool keep = lab_enabled() && r->link_valid;
+    int64_t now = esp_timer_get_time() / 1000;
+    if (!keep || installed.session != r->session ||
+        memcmp(link, installed.link.mPrefix.mFields.m8, 8))
+        installed.dad_retry_ms = 0;
+    if (now < installed.dad_retry_ms) {
+        lab_finish_hold(r->hold_token, false);
+        return;
+    }
+    installed.dad_retry_ms = 0;
     if (!nd_routes_ready(lan, &onlink, keep ? link : NULL, r->valid ? mesh : NULL)) {
+        if (onlink.duplicated) {
+            nd_onlink(lan, &onlink, NULL); // release only our own slot
+            installed.session = r->session;
+            installed.link = r->link;
+            installed.dad_retry_ms = now + 10000;
+            puts("Duplicate automatic Ethernet address. Retrying DAD in 10 seconds.");
+        }
         if (installed.valid) lab_auto_routes(r->session, NULL, NULL);
         installed.valid = false;
-        lab_finish_hold(r->hold_token, false);
+        // Transit stays closed. Retain only a bounded election batch while
+        // Network Data is rebuilt, never across link loss or a DAD failure.
+        if (!(keep && !r->valid && r->waiting && !installed.dad_retry_ms))
+            lab_finish_hold(r->hold_token, false);
         return;
     }
     if (!installed.valid || installed.session != r->session || memcmp(link, installed.link.mPrefix.mFields.m8, 8) ||
@@ -167,15 +213,38 @@ static void prepare(void *arg)
     lab_set_nd_receiver(receive);
 }
 
+// These FTD builds report weight 65 even when used solely as a Thread
+// endpoint. Prefer the partition formed by a qualified gateway over an
+// otherwise equal endpoint. This affects future elections only, never
+// forces a role change, and leaves non-default operator settings alone.
+// Called under the OpenThread lock.
+static void prefer_gateway(otInstance *ot, bool qualified)
+{
+    enum { DEFAULT_WEIGHT = 65, GATEWAY_WEIGHT = DEFAULT_WEIGHT + 1 };
+    static bool owned;
+    uint8_t weight = otThreadGetLocalLeaderWeight(ot);
+    if (owned && weight != GATEWAY_WEIGHT) owned = false;
+    if (qualified && weight == DEFAULT_WEIGHT) {
+        otThreadSetLocalLeaderWeight(ot, GATEWAY_WEIGHT);
+        owned = true;
+    } else if (!qualified && owned) {
+        otThreadSetLocalLeaderWeight(ot, DEFAULT_WEIGHT);
+        owned = false;
+    }
+}
+
 // Called under the OT lock. Let the manager send its withdrawal before
 // marking the interface down, even when Ethernet is still connected.
 static void stop_manager(otInstance *ot)
 {
+    prefer_gateway(ot, false);
     if (otBorderRoutingGetState(ot) != OT_BORDER_ROUTING_STATE_UNINITIALIZED) {
         if (otBorderRoutingSetEnabled(ot, false) != OT_ERROR_NONE)
             puts("Failed to disable the routing manager");
-        if (otPlatInfraIfStateChanged(ot, index_lan, false) != OT_ERROR_NONE)
+        if (otPlatInfraIfStateChanged(ot, index_lan, false) != OT_ERROR_NONE) {
+            atomic_store(&link_lost, true);
             puts("Failed to report Ethernet down");
+        }
     }
     current = (struct snapshot){0};
 }
@@ -218,16 +287,39 @@ static bool eligible(otInstance *ot)
 static bool armed;
 static struct lab_partition partition;
 
-static bool has_neighbor(otInstance *ot)
+// A retained child is not evidence that the router table has recovered.
+// Child IDs occupy the low ten RLOC16 bits. Bound the wait for networks
+// whose only remaining peers are children.
+static uint32_t retained_children[32];
+
+static bool neighbor_ready(otInstance *ot, bool snapshot, int64_t now)
 {
     otNeighborInfoIterator it = OT_NEIGHBOR_INFO_ITERATOR_INIT;
     otNeighborInfo info;
-    return otThreadGetNextNeighborInfo(ot, &it, &info) == OT_ERROR_NONE;
+    if (snapshot) memset(retained_children, 0, sizeof(retained_children));
+    while (otThreadGetNextNeighborInfo(ot, &it, &info) == OT_ERROR_NONE) {
+        unsigned child = info.mRloc16 & 0x3ff;
+        uint32_t bit = UINT32_C(1) << (child % 32);
+        if (snapshot) {
+            if (info.mIsChild) retained_children[child / 32] |= bit;
+        } else if (!partition.election_until_ms || !info.mIsChild ||
+                   !(retained_children[child / 32] & bit) ||
+                   now >= partition.election_until_ms - LAB_ELECTION_MS + 1500) {
+            return true;
+        }
+    }
+    return false;
 }
 static otExtendedPanId bound;
 // Never log the active dataset. OpenThread also signals a dataset change
 // when restoring unchanged settings during leader election.
 static otOperationalDatasetTlvs active;
+
+bool infra_matches_session(otInstance *ot, const otOperationalDatasetTlvs *dataset)
+{
+    return armed && lab_enabled() && lab_same_dataset(&active, dataset) &&
+           !memcmp(&bound, otThreadGetExtendedPanId(ot), sizeof(bound));
+}
 
 static bool same_active_dataset(otInstance *ot, const otOperationalDatasetTlvs *saved)
 {
@@ -261,13 +353,17 @@ static void set_published(bool value)
 
 static void sync_manual(void *arg)
 {
+    unsigned session = lab_generation();
     ip6_addr_t address = {0};
     memcpy(address.addr, ethernet_router, 16);
     // Consume the edge only on lwIP so a failed callback cannot lose it.
     // Even a brief disconnect requires fresh DAD for an owned address.
     if (atomic_exchange(&manual_link_lost, false))
         nd_static_address(lan, &manual, NULL);
-    bool want = atomic_load(&published) && netif_is_up(lan) && netif_is_link_up(lan);
+    bool publishing = atomic_load(&published);
+    bool want = publishing && netif_is_up(lan) && netif_is_link_up(lan);
+    // Polling can observe a disconnect before the Ethernet event arrives.
+    if (publishing && !want && atomic_load(&manual_ready_session)) lab_link_down();
     static bool warned;
     bool ready = nd_static_address(lan, &manual, want ? &address : NULL);
     // Cancellation can race with address assignment. Never leave a late add.
@@ -275,6 +371,7 @@ static void sync_manual(void *arg)
         nd_static_address(lan, &manual, NULL);
         want = false;
     }
+    unsigned previous = atomic_exchange(&manual_ready_session, want && ready ? session + 1 : 0);
     if (want && manual.duplicated) {
         // A static duplicate never expires in lwIP. Release our slot so
         // the next explicit publish can start a fresh address check.
@@ -283,6 +380,11 @@ static void sync_manual(void *arg)
         warned = false;
         return;
     }
+    // Carrier may stay up while the address becomes tentative or loses
+    // its slot. Fence in-flight grants too. A duplicate instead needs the
+    // original generation for the worker's publication cancellation.
+    if (want && !ready && previous && previous == session + 1)
+        lab_invalidate_if_current(session);
     bool unavailable = want && !ready && manual.owned < 0;
     if (unavailable && !warned) puts("Manual Ethernet address unavailable");
     warned = unavailable;
@@ -298,6 +400,12 @@ static void withdraw_manual(otInstance *ot, bool remove_route)
 {
     lab_disable();
     set_published(false);
+#ifdef LAB_SRP_MDNS
+    infra_mdns_off(ot);
+#endif
+#ifdef LAB_SRP
+    lab_srp_stop(ot);
+#endif
     lab_invalidate();
     otIp6Prefix mesh = { .mLength = 64 }, lan = { .mLength = 64 };
     memcpy(mesh.mPrefix.mFields.m8, thread_prefix, 8);
@@ -313,12 +421,105 @@ static void withdraw_manual(otInstance *ot, bool remove_route)
     memset(&active, 0, sizeof(active));
 }
 
+static bool manual_session(otInstance *ot)
+{
+    return atomic_load(&published) && lab_enabled() &&
+           otThreadGetDeviceRole(ot) == OT_DEVICE_ROLE_LEADER && same_active_dataset(ot, &active);
+}
+
+#ifdef LAB_SRP
+bool infra_srp_on(otInstance *ot)
+{
+    if (!manual_session(ot)) {
+        lab_srp_stop(ot);
+        return false;
+    }
+    return lab_srp_start(ot);
+}
+#endif
+
+static bool manual_ready(otInstance *ot, unsigned session)
+{
+    // Never publish implicitly. Recheck identity before granting permission,
+    // including when the dataset callback has not yet been dispatched.
+    return session + 1 && atomic_load(&manual_ready_session) == session + 1 &&
+           manual_session(ot) && session == lab_generation();
+}
+
+static bool manual_grant_ready(otInstance *ot, unsigned session)
+{
+    if (manual_ready(ot, session)) return true;
+    lab_reverse_off();
+    lab_service_off();
+    return false;
+}
+
+#ifdef LAB_SRP_MDNS
+// Both native proxies require a running InfraIf. This is separate from
+// enabling the routing manager, which must stay disabled in manual mode.
+static uint32_t discovery_index;
+
+void infra_mdns_off(otInstance *ot)
+{
+    lab_srp_mdns_stop(ot);
+    if (discovery_index) {
+        if (otPlatInfraIfStateChanged(ot, discovery_index, false) == OT_ERROR_NONE)
+            discovery_index = 0;
+        else
+            puts("Failed to report discovery link down");
+    }
+}
+
+bool infra_mdns_on(otInstance *ot)
+{
+    unsigned session = lab_generation();
+    uint32_t index = lan ? netif_get_index(lan) : 0;
+    otBorderRoutingState state = otBorderRoutingGetState(ot);
+    if (!index || !manual_ready(ot, session) || !lab_srp_owned(ot) ||
+        (state != OT_BORDER_ROUTING_STATE_UNINITIALIZED && state != OT_BORDER_ROUTING_STATE_DISABLED))
+        goto fail;
+    if (discovery_index) {
+        if (index == discovery_index && state == OT_BORDER_ROUTING_STATE_DISABLED &&
+            lab_srp_mdns_active(ot) && session == lab_generation()) return true;
+        goto fail;
+    }
+    if (!lab_mdns_lwip_bind(lan, index) || session != lab_generation() ||
+        otBorderRoutingInit(ot, index, false) != OT_ERROR_NONE ||
+        otBorderRoutingGetState(ot) != OT_BORDER_ROUTING_STATE_DISABLED ||
+        !lab_srp_mdns_start(ot) || session != lab_generation()) goto fail;
+    discovery_index = index;
+    if (otPlatInfraIfStateChanged(ot, index, true) == OT_ERROR_NONE &&
+        session == lab_generation() && manual_ready(ot, session)) return true;
+fail:
+    infra_mdns_off(ot);
+    return false;
+}
+#endif
+
+bool infra_service_on(otInstance *ot, uint8_t proto, uint16_t port)
+{
+    unsigned session = lab_generation();
+    if (!manual_grant_ready(ot, session)) return false;
+    lab_service_arm(session, proto, port);
+    return lab_service_enabled(NULL, NULL);
+}
+
+bool infra_reverse_on(otInstance *ot)
+{
+    unsigned session = lab_generation();
+    if (!manual_grant_ready(ot, session)) return false;
+    lab_reverse_arm(session);
+    return lab_reverse_enabled();
+}
+
 // Called with the OpenThread lock held, like infra_thread_changed.
 otError infra_publish(otInstance *ot)
 {
     bool existing = atomic_load(&published);
     otOperationalDatasetTlvs dataset;
-    if (armed || !lab_role_allowed(otThreadGetDeviceRole(ot), false) ||
+    // Automatic policy and its worker remain configured after lab stop.
+    // Only reboot can restore the manual forwarding path.
+    if (infra_configured() || armed || !lab_role_allowed(otThreadGetDeviceRole(ot), false) ||
         strcmp(otThreadGetNetworkName(ot), LAB_NAME) != 0 ||
         otDatasetGetActiveTlvs(ot, &dataset) != OT_ERROR_NONE || !dataset.mLength ||
         (existing && !lab_same_dataset(&active, &dataset))) {
@@ -369,14 +570,19 @@ void infra_thread_changed(otChangedFlags flags, void *context)
     otDeviceRole role = otThreadGetDeviceRole(ot);
     enum lab_action action = lab_transition(flags, role, armed);
     if (armed && (flags & OT_CHANGED_THREAD_PARTITION_ID)) {
+        int64_t now_ms = esp_timer_get_time() / 1000;
         if (action == LAB_RESUME && role == OT_DEVICE_ROLE_LEADER &&
             otBorderRoutingGetState(ot) == OT_BORDER_ROUTING_STATE_RUNNING &&
             !atomic_load(&link_lost) && eligible(ot) &&
             !memcmp(&bound, otThreadGetExtendedPanId(ot), sizeof(bound)) &&
             same_active_dataset(ot, &active) &&
-            lab_takeover(&partition, otThreadGetPartitionId(ot), esp_timer_get_time() / 1000)) {
+            lab_takeover(&partition, otThreadGetPartitionId(ot), now_ms)) {
             lab_hold_transit();
-            puts("Leader promotion: retaining active routing during neighbor recovery");
+            neighbor_ready(ot, true, 0);
+            // Start checking neighbors without waiting for the idle poll.
+            struct pending_nd wake = {0};
+            xQueueSendToFront(rx, &wake, 0); // a full queue already wakes the worker
+            printf("election_event at_ms=%lld event=promotion\n", (long long)now_ms);
             return;
         }
         partition = (struct lab_partition){0};
@@ -407,6 +613,7 @@ void infra_thread_changed(otChangedFlags flags, void *context)
     case LAB_PAUSE:
         break;
     }
+    prefer_gateway(ot, false);
     partition = (struct lab_partition){0};
     lab_disable();
     lab_invalidate();
@@ -420,7 +627,7 @@ static void retry_after_election(otInstance *ot, const otIp6Prefix *omr)
 {
     int64_t now = esp_timer_get_time() / 1000;
     if (!lab_retry_due(&partition, now) || otThreadGetDeviceRole(ot) != OT_DEVICE_ROLE_LEADER ||
-        !has_neighbor(ot)) return;
+        partition.election_until_ms || !neighbor_ready(ot, false, now)) return;
     otCacheEntryIterator it = {0};
     otCacheEntryInfo entry;
     unsigned count = 0;
@@ -439,59 +646,100 @@ static void retry_after_election(otInstance *ot, const otIp6Prefix *omr)
 
 static void worker_step(struct pending_nd item, unsigned *poll_ms)
 {
+    // Worker-owned. Allow one retry before withdrawing advertisements.
+    // A successful empty update proves lwIP can take callbacks again.
+    enum { APPLY_OK, APPLY_RETRY, APPLY_SUSPENDED };
+    static unsigned apply_state;
     if (!atomic_load(&configured)) {
         // Reconcile the latest intent on lwIP, including after link recovery
         // or a failed callback. No queued operation carries a stale address.
         unsigned session = lab_generation();
         bool duplicate = false;
-        if (tcpip_callback_wait(sync_manual, &duplicate) == ERR_OK && duplicate) {
+        err_t result = tcpip_callback_wait(sync_manual, &duplicate);
+        if (result != ERR_OK || duplicate) {
             // A cancellation and new publish may have raced the lwIP callback.
             esp_openthread_lock_acquire(portMAX_DELAY);
             if (atomic_load(&published) && session == lab_generation()) {
-                withdraw_manual(esp_openthread_get_instance(), true);
-                puts("Duplicate Ethernet gateway fd5a:33b4:1701:1::1. Manual routing cancelled. "
-                     "Resolve the address conflict and run lab publish again.");
+                if (result != ERR_OK) {
+                    // A missed sample can hide a bounce. Recheck the address
+                    // on lwIP before accepting any new grants.
+                    if (!atomic_exchange(&manual_link_lost, true)) lab_link_down();
+                    atomic_store(&manual_ready_session, 0);
+                } else {
+                    withdraw_manual(esp_openthread_get_instance(), true);
+                    puts("Duplicate Ethernet gateway fd5a:33b4:1701:1::1. Manual routing cancelled. "
+                         "Resolve the address conflict and run lab publish again.");
+                }
             }
             esp_openthread_lock_release();
         }
+#ifdef LAB_SRP_MDNS
+        *poll_ms = 100;
+        esp_openthread_lock_acquire(portMAX_DELAY);
+        otInstance *instance = esp_openthread_get_instance();
+        // Ethernet discovery requires the manual gateway to remain ready.
+        // Thread-local SRP can continue while Ethernet is unavailable.
+        if (!manual_ready(instance, lab_generation()) ||
+            (discovery_index && (!lan || discovery_index != netif_get_index(lan))))
+            infra_mdns_off(instance);
+        lab_mdns_lwip_poll(instance);
+        if (discovery_index && !lab_srp_mdns_active(instance)) infra_mdns_off(instance);
+        esp_openthread_lock_release();
+#endif
         free(item.msg);
         return;
     }
     struct nd_message *msg = item.msg;
-    struct snapshot next = {0};
     struct routes routes = { .session = lab_generation() };
-    if (tcpip_callback_wait(inspect, &next) != ERR_OK) next.up = false;
+    struct snapshot next = { .link_epoch = lab_link_epoch() };
+    bool inspected = tcpip_callback_wait(inspect, &next) == ERR_OK;
     esp_openthread_lock_acquire(portMAX_DELAY);
     otInstance *ot = esp_openthread_get_instance();
     if (routes.session != lab_generation()) {
+        // A down edge detected by inspect invalidated this very sample.
+        // Process it immediately even if no queue wakeup was posted.
+        if (atomic_load(&link_lost)) *poll_ms = 0;
         esp_openthread_lock_release();
         free(msg);
         return;
     }
-    if (atomic_exchange(&link_lost, false)) {
-        partition = (struct lab_partition){0};
+    // Route withdrawal alone does not invalidate a queued ND transmit.
+    if (!inspected) {
+        lab_link_down();
+        routes.session = lab_generation();
+    }
+    bool lost = atomic_exchange(&link_lost, false);
+    if (lost) {
+        // Never report up until OpenThread has acknowledged the previous
+        // outage. A failed notification must survive a fast carrier return.
         current = (struct snapshot){0};
-        if (otPlatInfraIfStateChanged(ot, index_lan, false) != OT_ERROR_NONE)
+        if (otPlatInfraIfStateChanged(ot, index_lan, false) != OT_ERROR_NONE) {
+            atomic_store(&link_lost, true);
             puts("Failed to report Ethernet down");
+        }
         next = (struct snapshot){0};
     }
     routes.hold_token = lab_hold_token();
     bool candidate = armed && lab_enabled() && eligible(ot);
     if (!candidate) partition = (struct lab_partition){0};
+    bool waiting = partition.election_until_ms != 0;
+    int64_t now_ms = esp_timer_get_time() / 1000;
     bool ready = candidate && lab_partition_ready(&partition, otThreadGetPartitionId(ot),
-                                                  has_neighbor(ot), esp_timer_get_time() / 1000);
+                                                  neighbor_ready(ot, false, now_ms), now_ms);
+    bool ended = waiting && !partition.election_until_ms;
     partition.qualified_router = false;
-    if (!ready) {
+    if (!ready || apply_state == APPLY_SUSPENDED) {
         if (otBorderRoutingGetState(ot) != OT_BORDER_ROUTING_STATE_DISABLED) {
             lab_invalidate();
             routes.session = lab_generation();
             stop_manager(ot);
         }
     } else if (otBorderRoutingGetState(ot) != OT_BORDER_ROUTING_STATE_DISABLED ||
-               otBorderRoutingSetEnabled(ot, true) == OT_ERROR_NONE) {
+               (!atomic_load(&link_lost) && otBorderRoutingSetEnabled(ot, true) == OT_ERROR_NONE)) {
         routes.waiting = partition.election_until_ms != 0;
         current = next;
-        if (otPlatInfraIfStateChanged(ot, index_lan, next.up) != OT_ERROR_NONE) {
+        if (!lost && otPlatInfraIfStateChanged(ot, index_lan, next.up) != OT_ERROR_NONE) {
+            if (!next.up) atomic_store(&link_lost, true);
             next.up = false;
             current = (struct snapshot){0};
         } else {
@@ -510,12 +758,28 @@ static void worker_step(struct pending_nd item, unsigned *poll_ms)
         routes.valid = routes.link_valid &&
             otBorderRoutingGetFavoredOmrPrefix(ot, &routes.omr, &pref) == OT_ERROR_NONE &&
             routes.omr.mLength == 64;
+        // A neighbor may return before the OMR. Neither event alone
+        // releases the hold, and neither extends the original deadline.
+        if (!routes.valid && now_ms < partition.retry_until_ms) routes.waiting = true;
         if (routes.valid && partition.retry_until_ms) retry_after_election(ot, &routes.omr);
     }
+    prefer_gateway(ot, partition.qualified_router && routes.valid && !atomic_load(&link_lost));
     *poll_ms = lab_retry_due(&partition, esp_timer_get_time() / 1000) ? 100 : 500;
     esp_openthread_lock_release();
     free(msg);
-    tcpip_callback_wait(apply, &routes);
+    if (tcpip_callback_wait(apply, &routes) != ERR_OK) {
+        // lwIP can fail to allocate its completion semaphore before apply
+        // runs. Block the previous prefixes until a fresh snapshot installs.
+        lab_invalidate_if_current(routes.session);
+        atomic_fetch_add(&apply_failures, 1);
+        apply_state = apply_state == APPLY_OK ? APPLY_RETRY : APPLY_SUSPENDED;
+    } else if (routes.session == lab_generation()) {
+        apply_state = APPLY_OK;
+    }
+    if (ended) {
+        printf("election_event at_ms=%lld event=%s\n", (long long)now_ms,
+               ready ? "neighbor_seen" : "grace_ended");
+    }
 }
 
 static void worker(void *arg)
@@ -528,26 +792,32 @@ static void worker(void *arg)
     }
 }
 
-otError infra_start(bool (*start_ethernet)(void))
+otError infra_start_with(bool (*start_ethernet)(void), otError (*restore)(otInstance *))
 {
     if (lab_enabled()) return OT_ERROR_NONE;
 
-    esp_openthread_lock_acquire(portMAX_DELAY);
+    if (!esp_openthread_lock_acquire(portMAX_DELAY)) return OT_ERROR_FAILED;
     otInstance *ot = esp_openthread_get_instance();
     otError err = OT_ERROR_NONE;
     otOperationalDatasetTlvs dataset;
-    if (!eligible(ot) || otDatasetGetActiveTlvs(ot, &dataset) != OT_ERROR_NONE) {
+    if (!ot || !eligible(ot) || otDatasetGetActiveTlvs(ot, &dataset) != OT_ERROR_NONE) {
         esp_openthread_lock_release();
         return OT_ERROR_INVALID_STATE;
     }
     const otExtendedPanId identity = *otThreadGetExtendedPanId(ot);
     esp_openthread_lock_release();
     if (!start_ethernet()) return OT_ERROR_INVALID_STATE;
-    esp_openthread_lock_acquire(portMAX_DELAY);
+    if (!esp_openthread_lock_acquire(portMAX_DELAY)) return OT_ERROR_FAILED;
+    if (ot != esp_openthread_get_instance()) {
+        esp_openthread_lock_release();
+        return OT_ERROR_INVALID_STATE;
+    }
     armed = false;
     partition = (struct lab_partition){0};
-    if (otBorderRoutingGetState(ot) == OT_BORDER_ROUTING_STATE_UNINITIALIZED) {
-        // lwIP assigns the actual index during driver start, after infra_bind.
+    // A cancelled restore stops Ethernet. lwIP may assign another index
+    // on the next start, even though the netif object is unchanged.
+    if (otBorderRoutingGetState(ot) == OT_BORDER_ROUTING_STATE_UNINITIALIZED ||
+        index_lan != netif_get_index(lan)) {
         index_lan = netif_get_index(lan);
         err = otBorderRoutingInit(ot, index_lan, false);
     } else {
@@ -560,11 +830,11 @@ otError infra_start(bool (*start_ethernet)(void))
     if (err != OT_ERROR_NONE) return err;
     drain();
     if (tcpip_callback_wait(prepare, NULL) != ERR_OK) return OT_ERROR_NO_BUFS;
-    esp_openthread_lock_acquire(portMAX_DELAY);
+    if (!esp_openthread_lock_acquire(portMAX_DELAY)) return OT_ERROR_FAILED;
     // The pinned manager caches the local prefix while disabled. Reusing
     // the same interface index does not force it to recompute that prefix.
     otIp6Prefix local;
-    if (!eligible(ot) || !same_active_dataset(ot, &dataset) ||
+    if (ot != esp_openthread_get_instance() || !eligible(ot) || !same_active_dataset(ot, &dataset) ||
         memcmp(&identity, otThreadGetExtendedPanId(ot), sizeof(identity)) ||
         (infra_configured() && memcmp(&bound, &identity, sizeof(identity))) ||
         otBorderRoutingGetOnLinkPrefix(ot, &local) != OT_ERROR_NONE || local.mLength != 64 ||
@@ -572,6 +842,7 @@ otError infra_start(bool (*start_ethernet)(void))
         puts("Routing identity changed or prefix stale. Verify the dataset and reboot before activation.");
         err = OT_ERROR_INVALID_STATE;
     }
+    if (err == OT_ERROR_NONE && restore) err = restore(ot);
     // The worker enables advertisements only after partition qualification.
     if (err == OT_ERROR_NONE) {
         // Publish the initial empty policy before enabling either packet path.
@@ -612,8 +883,15 @@ void infra_status(void)
         otIp6PrefixToString(&r.omr, mesh, sizeof(mesh));
         printf("routes ready ethernet=%s thread=%s\n", link, mesh);
     } else {
-        puts("automatic routes inactive");
+        if (r.dad_retry_ms && r.session == lab_generation())
+            puts("automatic routes inactive: duplicate Ethernet address, DAD retry pending");
+        else
+            puts("automatic routes inactive");
     }
+    printf("Route update failures=%u\n", atomic_load(&apply_failures));
+#if LAB_FAST_NUD
+    puts("Experimental RA reachable_time_ms=5000 when unspecified");
+#endif
     printf("ND sent=%u received=%u dropped=%u\n", atomic_load(&sent),
            atomic_load(&received), atomic_load(&dropped));
 }

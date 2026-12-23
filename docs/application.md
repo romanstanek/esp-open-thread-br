@@ -1,0 +1,148 @@
+# Application traffic in the manual lab
+
+By default the router forwards only ICMPv6 echo between the fixed wired
+host `fd5a:33b4:1701:1::2` and the Thread lab /64 `fd5a:33b4:1701:2::/64`.
+For Milestone 2 application tests you can turn on unicast UDP or TCP for
+one service port. The opt-in lasts for one session, applies only in manual
+mode and allows one protocol and port at a time.
+
+## Commands
+
+```
+lab publish
+lab service udp 5683
+lab stats
+lab service off
+```
+
+`lab service udp|tcp PORT` requires an active `lab publish` session and
+a ready Ethernet gateway. `infra_service_on()` applies the same session
+check as `lab reverse on`. Ports 1 to 65535 are accepted. A new `lab service`
+command replaces the previous selection. Example `lab stats` output follows.
+
+```
+manual_service=udp/5683 service_requests=N service_replies=M service_errors=E service_unreachable=U
+```
+
+`service_requests` counts admitted wired-to-Thread packets.
+`service_replies` counts admitted Thread-to-wired packets. The `service_errors`
+counter tracks packets handed to lwIP for hop-limit or MTU rejection.
+Actual error delivery depends on source selection and output success.
+`service_unreachable` counts admitted UDP Port Unreachable messages from Thread.
+All four counters are cumulative since boot. `manual_service=off` disables application
+traffic. Echo policy is independent. `lab service off` works at any time, even while boot restore
+is pending.
+
+## What is forwarded
+
+The service must run on a Thread peer. The wired host is the client.
+
+| Direction | Source | Destination | Port rule |
+| --- | --- | --- | --- |
+| Ethernet to Thread | `fd5a:33b4:1701:1::2` only | Any address in the Thread lab /64 | Destination port equals the selected port |
+| Thread to Ethernet | Any address in the Thread lab /64 | `fd5a:33b4:1701:1::2` only | Source port equals the selected port |
+
+The following rules also apply.
+
+- The IPv6 next header is the selected protocol. Extension headers and
+  fragments are refused.
+- The IPv6 payload length fits the received frame. lwIP decrements the hop
+  limit once. An authorized packet whose hop limit would expire is passed
+  to lwIP, which returns Time Exceeded to the sender.
+- Packets up to 1,280 bytes are forwarded. A wired-to-Thread packet of
+  1,281 to 1,500 bytes is passed to lwIP only while the Thread MTU is
+  1,280. lwIP then returns Packet Too Big to the wired host. All other
+  oversize packets are dropped.
+- UDP needs its full 8-byte header, and its length field must equal the
+  IPv6 payload length. The UDP checksum field must be nonzero. TCP needs at least 20 bytes
+  and a data offset within the segment. Port zero is refused.
+- Neither endpoint is an address owned by the router. Multicast,
+  link-local, other LAN hosts and the router's own `::1` are refused.
+
+The hook drops a Thread-originated TCP SYN without ACK. Both UDP and TCP
+return packets must match a Thread peer and client port recently admitted
+from the wired host. Up to eight pairs can be active. A ninth pair is
+denied until a slot expires. Only admitted outbound traffic refreshes the
+30-second lab window. Reissuing the grant clears all pairs. This simple
+filter cannot authenticate a peer or track TCP sequence numbers. Idle
+connections and delayed replies can time out. Use an isolated lab only.
+
+## Reset and isolation
+
+The grant is held in RAM only and is never saved. It is tied to the current
+routing generation. These events clear it.
+
+- `lab service off`
+- Ethernet disconnect or any other policy invalidation
+- `lab_disable()`
+- switching to automatic mode, where the grant is always refused
+- reboot
+
+Reverse echo (`lab reverse on`) and service forwarding are separate
+grants. Turning one on or off does not change the other. A failed session
+check for either command clears both grants, because the session is no
+longer valid.
+
+Only ICMPv6 echo requests use the election FIFO while a promoted router
+waits for its first Thread neighbor. UDP and TCP packets are never held.
+A UDP source port from 32768 through 33023 shares its first byte with the echo
+request type, so the hook checks the next header first. During election
+these packets are forwarded or dropped immediately.
+
+## Closed UDP ports
+
+With an active UDP grant, a Thread peer may return ICMPv6 Destination
+Unreachable, Port Unreachable (type 1, code 4) to the wired client. The
+router verifies the ICMPv6 checksum and requires a hop limit above one
+and a packet that fits both the Ethernet MTU and the 1,280-byte limit.
+The quoted request must include the complete IPv6 and UDP headers and
+a nonzero hop limit. Its addresses must reverse the outer
+addresses, and its ports must match the service and a live client entry.
+The quote may omit UDP data. The quoted UDP length and checksum must match
+a pending request. Identical headers can still match multiple requests,
+so this check does not authenticate the sender.
+
+Each admitted wired UDP request allows one Port Unreachable response.
+Each peer and client port pair retains the two most recent unanswered
+requests. Errors may arrive in either order. A third request replaces
+the oldest pending entry. Invalid errors consume no allowance. Ordinary UDP
+replies remain independent. Errors never create or refresh client entries,
+and each unused allowance expires 30 seconds after its own request.
+A later datagram on the same client port can keep ordinary replies
+open without extending an earlier error allowance.
+
+## Tests
+
+`tests/policy.c` covers the default denial, invalid grants,
+independence from reverse echo, wrong port and protocol, inbound
+connections, header and length validation, address scope, invalidation,
+link loss, stale sessions and refusal in automatic mode.
+`tests/transit.c` runs UDP and TCP through the real lwIP input and
+forwarding path. It checks the hop limit and the exact forwarded bytes, and
+rejects router-owned peers. Tests verify generated ICMPv6 checksums and
+quoted endpoints, then confirm that rejected requests leave no reply
+window. Split-buffer tests cover complete and truncated quotes, incorrect
+checksums, endpoint substitution, expiry and regrant. The suite also
+checks the election queue, link loss and `lab_disable()`.
+
+The host harness passes a forwarded request to a separate lwIP interface
+with no UDP listener. It feeds the resulting Port Unreachable back through
+the router twice and expects exactly one copy on Ethernet. A second test
+uses a Thread reply with hop limit one. Only an active client entry
+permits Time Exceeded back to the peer. The harness checks the ICMPv6
+checksum, quoted endpoints and ports, and confirms the error does not
+extend the client window. Both interfaces are simulated.
+
+## Limitations
+
+- The router forwards one protocol and port, and the service must be on
+  the Thread side. A service on the wired host cannot be reached from
+  Thread.
+- The router generates Time Exceeded and Packet Too Big itself. ICMPv6
+  errors from other routers and all peer errors except the UDP case above
+  are dropped.
+  Thread-to-wired packets over 1,280 bytes are dropped without an error.
+- Endpoints remain responsible for transport checksum validation. lwIP forwards the bytes as
+  received.
+- Automatic mode does not forward UDP or TCP. No physical bench run has
+  been recorded.

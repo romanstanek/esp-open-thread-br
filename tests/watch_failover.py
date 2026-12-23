@@ -3,6 +3,8 @@ import contextlib
 import io
 import runpy
 import subprocess
+import tempfile
+import json
 from unittest.mock import patch
 from pathlib import Path
 
@@ -20,7 +22,8 @@ From fe80::1 icmp_seq=1 Destination unreachable
 3 packets transmitted, 2 packets received, +1 duplicates
 """
 assert replies(sample, 3) == {0, 2}
-for incomplete in ("", sample.replace("3 packets", "13 packets")):
+for incomplete in ("", sample.replace("3 packets", "13 packets"),
+                   sample.replace("2 packets received", "3 packets received")):
     try:
         replies(incomplete, 3)
     except SystemExit:
@@ -58,3 +61,194 @@ assert "Missing 1..1, next received sequence 2" in summary.getvalue()
 assert "Missing 4..5, next received sequence not observed" in summary.getvalue()
 assert "3.250s (sequence 0 to 3)" in summary.getvalue()
 print("PASS  reply gaps across midnight, reordering, duplicates and trailing outages")
+
+
+def invoke(*args):
+    with patch("sys.argv", ["watch-failover.py", *args]), contextlib.redirect_stdout(io.StringIO()) as buf:
+        result = watch["main"]()
+        return result, buf.getvalue()
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    dest = Path(tmp) / "private" / "run"
+    live = ("fd00::1", "--count", "3", "--payload", "1232", "--capture", str(dest))
+    with patch("subprocess.run") as lookup, patch("subprocess.Popen") as launch, patch("time.sleep"):
+        lookup.return_value.stdout = "gateway: fe80::1%en0\ninterface: en0\n"
+
+        def sender(cmd, stdout, **kwargs):
+            stdout.write(sample)
+            child = launch.return_value
+            child.__enter__.return_value.poll.side_effect = [None, 0, 0]
+            return child
+
+        launch.side_effect = sender
+        status, original = invoke(*live)
+        assert status == 1 and "route en0 fe80::1%en0" in original
+        assert dest.stat().st_mode & 0o077 == 0
+        assert json.loads((dest / "trial.json").read_text())["payload"] == 1232
+        with contextlib.redirect_stderr(io.StringIO()):
+            try:
+                invoke(*live)
+            except SystemExit as exc:
+                assert exc.code == 2
+            else:
+                raise AssertionError("reused an existing capture")
+        assert launch.call_count == 1
+    with patch("subprocess.run", side_effect=AssertionError), patch("subprocess.Popen", side_effect=AssertionError):
+        assert invoke("--replay", str(dest)) == (status, original)
+        (dest / "ping.log").write_text(timed + "3 packets transmitted, 3 packets received\n")
+        assert invoke("--replay", str(dest))[0] == 0
+        (dest / "ping.log").write_text(timed)
+        for expected in ("Incomplete probe run", "Invalid trial capture"):
+            try:
+                invoke("--replay", str(dest))
+            except SystemExit as exc:
+                assert expected in str(exc)
+            else:
+                raise AssertionError("accepted broken capture")
+            (dest / "trial.json").write_text('{"count":false}')
+print("PASS  private capture, overwrite refusal, offline replay, loss and incomplete trials")
+
+# The probe sent at promotion returns after the next probe. A later
+# duplicate must not replace a missing first RTT or change the peak.
+phases = """reply icmp_seq=0 hlim=63 time=14.50 ms
+reply icmp_seq=1 hlim=63 time=12 ms
+reply icmp_seq=4 hlim=63 time=34 ms
+reply icmp_seq=6 hlim=63 time=2 ms
+reply icmp_seq=5 hlim=63 time=1497 ms
+reply icmp_seq=7 hlim=63
+reply icmp_seq=7 hlim=63 time=2000 ms (DUP!)
+reply icmp_seq=8 hlim=63 time=999.99 ms
+10 packets transmitted, 7 packets received
+"""
+with tempfile.TemporaryDirectory() as tmp:
+    path = Path(tmp)
+    (path / "trial.json").write_text('{"count":10}')
+    (path / "routes.log").write_text("2.01s route - timeout\n4.02s route en0 fe80::2%en0\n")
+    (path / "ping.log").write_text(phases)
+    with patch("subprocess.run", side_effect=AssertionError), patch("subprocess.Popen", side_effect=AssertionError):
+        args = ("--replay", tmp, "--windows")
+        status, result = invoke(*args, "2", "4", "5", "8")
+        assert status == 1
+        assert "baseline seq=0..1 replies=2/2 missing=0" in result
+        assert "gateway seq=2..3 replies=0/2 missing=2 late=0 untimed=0 max_rtt_ms=unknown" in result
+        assert "between seq=4..4 replies=1/1" in result
+        assert "election seq=5..7 replies=3/3 missing=0 late=1 untimed=1 max_rtt_ms=1497.000" in result
+        assert "after seq=8..9 replies=1/2 missing=1 late=0" in result
+        assert "between seq=" not in invoke(*args, "2", "4", "4", "8")[1]
+        # Fast recovery between sends cannot establish zero loss or latency.
+        status, result = invoke(*args, "2", "2", "5", "5")
+        assert status == 1
+        assert "gateway no probes sent" in result and "election no probes sent" in result
+        assert "after seq=5..9 replies=4/5" in result
+        for cuts in ("0 4 5 8", "3 2 5 8", "2 6 5 8", "2 4 5 4", "2 4 5 10"):
+            try:
+                invoke(*args, *cuts.split())
+            except SystemExit as error:
+                assert "Expected" in str(error)
+            else:
+                raise AssertionError("accepted invalid phase boundaries")
+        (path / "ping.log").write_text(phases * 2)
+        try:
+            invoke(*args, "2", "4", "5", "8")
+        except SystemExit as error:
+            assert "Incomplete probe run" in str(error)
+        else:
+            raise AssertionError("accepted concatenated probe trials")
+print("PASS  gateway and election windows, untimed duplicates, later loss and mixed runs")
+
+with tempfile.TemporaryDirectory() as tmp, patch("subprocess.run", side_effect=AssertionError), \
+        patch("subprocess.Popen", side_effect=AssertionError):
+    path = Path(tmp)
+    (path / "trial.json").write_text('{"count": 2}')
+    (path / "routes.log").write_text("")
+    clean = ("reply icmp_seq=0 hlim=63 time=999.9 ms\n"
+             "reply icmp_seq=1 hlim=63 time=32 ms\n"
+             "2 packets transmitted, 2 packets received\n")
+    for trial in (clean, clean.replace("999.9", "1000"), clean.replace(" time=32 ms", ""),
+                  clean + "reply icmp_seq=0 hlim=63 time=10 ms\n",
+                  clean.replace("received", "received, +1 duplicates"),
+                  clean.replace(", 2 packets received", ""),
+                  clean.replace("32 ms", "32 ms (DUP!)")):
+        (path / "ping.log").write_text(trial)
+        assert invoke("--replay", tmp)[0] == 0
+        status, out = invoke("--replay", tmp, "--require-timely")
+        assert status == (0 if trial == clean else 1)
+        assert ("Timely replies PASS" in out) == (trial == clean)
+print("PASS  optional timely replay rejects late, untimed, duplicate and incomplete evidence")
+
+# Gateway loss is expected. Consecutive misses are counted inside each
+# observed phase, so an election run cannot hide inside the handoff gap.
+election_loss = """reply icmp_seq=0 hlim=63 time=14.50 ms
+reply icmp_seq=1 hlim=63 time=12 ms
+reply icmp_seq=4 hlim=63 time=34 ms
+reply icmp_seq=8 hlim=63 time=22 ms
+reply icmp_seq=9 hlim=63 time=18 ms
+10 packets transmitted, 5 packets received
+"""
+with tempfile.TemporaryDirectory() as tmp, patch("subprocess.run", side_effect=AssertionError), \
+        patch("subprocess.Popen", side_effect=AssertionError):
+    path = Path(tmp)
+    (path / "trial.json").write_text('{"count":10}')
+    (path / "routes.log").write_text("2.01s route - timeout\n")
+    (path / "ping.log").write_text(phases)
+    windows = ("--replay", tmp, "--windows", "2", "4", "5", "8")
+    status, result = invoke(*windows)
+    assert status == 1
+    assert "consecutive_misses=" not in result
+    status, result = invoke(*windows, "--max-consecutive-misses", "0", "2", "0", "0", "1")
+    assert status == 0
+    assert "baseline consecutive_misses=0 limit=0 PASS" in result
+    assert "gateway consecutive_misses=2 limit=2 PASS" in result
+    assert "between consecutive_misses=0 limit=0 PASS" in result
+    assert "election consecutive_misses=0 limit=0 PASS" in result
+    assert "after consecutive_misses=1 limit=1 PASS" in result
+    status, result = invoke(*windows, "--max-consecutive-misses", "0", "1", "0", "0", "1")
+    assert status == 1 and "gateway consecutive_misses=2 limit=1 FAIL" in result
+    (path / "ping.log").write_text(election_loss)
+    # Sequences 5-7 are missing together. Isolated later loss is a separate run.
+    status, result = invoke(*windows, "--max-consecutive-misses", "0", "2", "0", "3", "0")
+    assert status == 0 and "election consecutive_misses=3 limit=3 PASS" in result
+    status, result = invoke(*windows, "--max-consecutive-misses", "0", "2", "0", "2", "0")
+    assert status == 1 and "election consecutive_misses=3 limit=2 FAIL" in result
+    # A miss that starts before election stays split at the explicit boundary.
+    split = election_loss.replace("reply icmp_seq=4 hlim=63 time=34 ms\n", "")
+    (path / "ping.log").write_text(split.replace("5 packets received", "4 packets received"))
+    status, result = invoke(*windows, "--max-consecutive-misses", "0", "2", "1", "3", "0")
+    assert status == 0
+    assert "between consecutive_misses=1 limit=1 PASS" in result
+    assert "election consecutive_misses=3 limit=3 PASS" in result
+    (path / "ping.log").write_text(phases)
+    try:
+        invoke("--replay", tmp, "--max-consecutive-misses", "0", "2", "0", "0", "1")
+    except SystemExit as error:
+        assert error.code == 2
+    else:
+        raise AssertionError("accepted consecutive miss limits without windows")
+    try:
+        invoke(*windows, "--max-consecutive-misses", "0", "2", "0", "0", "-1")
+    except SystemExit as error:
+        assert "non-negative" in str(error)
+    else:
+        raise AssertionError("accepted a negative consecutive miss limit")
+    try:
+        invoke("--replay", tmp, "--windows", "2", "2", "5", "5",
+               "--max-consecutive-misses", "0", "0", "0", "0", "0")
+    except SystemExit as error:
+        assert "Ambiguous phase" in str(error) and "no probes sent" in str(error)
+    else:
+        raise AssertionError("accepted an empty observed phase")
+    try:
+        invoke("fd00::1", "--max-consecutive-misses", "0", "0", "0", "0", "0")
+    except SystemExit as error:
+        assert error.code == 2
+    else:
+        raise AssertionError("accepted consecutive miss limits on a live trial")
+    (path / "ping.log").write_text(phases.replace("10 packets transmitted", "20 packets transmitted"))
+    try:
+        invoke(*windows, "--max-consecutive-misses", "0", "2", "0", "0", "1")
+    except SystemExit as error:
+        assert "Incomplete probe run" in str(error)
+    else:
+        raise AssertionError("enforced limits on an incomplete trial")
+print("PASS  optional per-phase consecutive miss limits, election runs and ambiguous inputs")

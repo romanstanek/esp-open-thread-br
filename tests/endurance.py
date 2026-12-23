@@ -1,0 +1,288 @@
+"""Exercise the offline analyzer with real lab_health() mock output."""
+import json
+from pathlib import Path
+import re
+import runpy
+import subprocess
+import sys
+import tempfile
+
+SCRIPT = Path(__file__).resolve().parents[1] / "tools/endurance.py"
+summarize = runpy.run_path(str(SCRIPT))["summarize"]
+raw = Path(sys.argv[1]).read_text()
+lines = raw.splitlines(keepends=True)
+assert len(lines) == 18
+first, middle, last = ("".join(lines[i:i + 6]) for i in (0, 6, 12))
+
+
+def scan(text, span=1200, gap=900):
+    return summarize(text.splitlines(), span, gap)
+
+
+def stamp(t):
+    uptime = f"{t//86400}d{t//3600%24:02}h{t//60%60:02}m{t%60:02}s"
+    return first.replace("3600 uptime=0d01h00m00s", f"{t} uptime={uptime}").replace("sample_s=3600", f"sample_s={t}")
+
+
+def cli(text, code, *options):
+    with tempfile.TemporaryDirectory() as tmp:
+        log = Path(tmp) / "capture"
+        log.write_bytes(text.replace("\n", "\r\n").encode())
+        p = subprocess.run([sys.executable, str(SCRIPT), str(log), *options],
+                           text=True, capture_output=True)
+        assert p.returncode == code, p.stderr
+        assert "PRIVATE" not in p.stdout + p.stderr
+        if code == 2:
+            assert not p.stdout and "Traceback" not in p.stderr
+            return
+        assert not p.stderr
+        return json.loads(p.stdout)
+
+
+digest = "app_elf_sha256=" + "a" * 64 + "\n"
+clean = cli(digest + "PRIVATE noise\n" + raw + digest, 0, "--min-span-s", "1200")
+assert clean["queue_buffer_peaks"]["6lo_tx_mb"] == 3
+assert clean["samples"] == 3 and clean["longest_run_s"] == 1200
+assert clean["segments"][0]["counter_delta"]["ip_tx_ok"] == 20
+assert clean["minima"]["stack_tcpip"] == 1620 and clean["roles"] == {"leader": 3}
+assert clean["task_profile"] == "w5500"
+mp10 = raw.replace("w5500_tsk", "ch390_tsk")
+assert cli(mp10, 0, "--min-span-s", "1200")["task_profile"] == "ch390"
+cli(raw + mp10, 2)
+p4 = Path(sys.argv[2]).read_text()
+usb = cli(p4, 0, "--min-span-s", "1200")
+assert usb["task_profile"] == "p4-usb" and usb["samples"] == 3
+p4_first, p4_mid, p4_last = ("health uptime_s=" + part for part in p4.split("health uptime_s=")[1:])
+for task, value in (("emac_rx", 3100), ("usb_events", 2900), ("USB-CDC", 2200)):
+    assert usb["minima"]["stack_" + task] == value
+    item = f"{task}={value}"
+    assert scan(p4.replace(item, f"{task}=inactive", 1))["issues"] == {"missing_stack": 1}
+    assert scan(p4_first + p4_mid + p4_last.replace(item, f"{task}=511"))["issues"] == {"low_stack": 1}
+    cli(p4.replace(item, "", 1), 2)
+cli(raw + p4, 2)
+cli(p4 + raw, 2)
+print("PASS  P4 USB and EMAC stack minima, inactive tasks and mixed-profile rejection")
+assert cli(raw, 1)["issues"] == {"insufficient_span": 1}
+for hours in (48, 168):
+    span = hours * 3600
+    # Begin beyond UINT32 milliseconds and cross several day boundaries.
+    series = "".join(stamp(5000000 + t) for t in range(0, span + 1, 900))
+    report = scan(series, span)
+    assert report["samples"] == 1 + span // 900 and not report["issues"]
+    assert scan(series, span + 1)["issues"] == {"insufficient_span": 1}
+    # Continuous timestamps alone are insufficient for an active traffic run.
+    workload = "".join(stamp(5000000 + i * 900).replace("ip_tx_ok=120", f"ip_tx_ok={120+i}")
+                       .replace("ip_rx_ok=118", f"ip_rx_ok={118+i}") for i in range(span // 900 + 1))
+    options = ("--min-span-s", str(span), "--expected-elf", "a" * 64, "--require-ip-progress")
+    assert cli(digest + workload + digest, 0, *options)["bidirectional_intervals"] == span // 900
+    idle = cli(digest + series + digest, 1, *options)
+    assert idle["issues"] == {"ip_tx_ok_no_progress": span // 900, "ip_rx_ok_no_progress": span // 900}
+print("PASS  firmware snapshots, CLI privacy, 48-hour and seven-day cadence")
+
+gap = scan(first + last)
+assert gap["longest_run_s"] == 0 and gap["largest_gap_s"] == 1200
+assert gap["issues"] == {"sampling_gap": 1, "insufficient_span": 1}
+assert scan(first + raw)["issues"] == {"duplicate_uptime": 1}
+reset = scan(raw + raw.replace("poweron reset_code=1", "panic reset_code=4"))
+assert reset["issues"] == {"boot_discontinuity": 1, "reset_needs_review": 1}
+assert reset["first_issue_sample"]["boot_discontinuity"] == 4
+assert [b["counter_delta"]["ip_tx_ok"] for b in reset["segments"]] == [20, 20]
+# Uptime alone can look continuous if the next poll arrives well after a reset.
+for code, reason in ((5, "int_wdt"), (6, "task_wdt"), (7, "wdt")):
+    after = (middle + last).replace("poweron reset_code=1", f"{reason} reset_code={code}")
+    report = scan(first + after, span=600)
+    assert report["issues"] == {"boot_discontinuity": 1, "reset_needs_review": 1}
+    assert report["longest_run_s"] == 600
+    before_boot, after_boot = report["segments"]
+    assert before_boot["counter_delta"] is None and after_boot["counter_delta"]["ip_tx_ok"] == 10
+assert len(scan(raw + raw)["segments"]) == 2
+assert len(scan(raw.replace("poweron reset_code=1", "sw reset_code=3", 1))["segments"]) == 2
+assert scan(first)["segments"][0]["counter_delta"] is None
+
+wrap = scan(first.replace("ip_tx_ok=120", "ip_tx_ok=4294967295").replace(
+    "mle_attach=3", "mle_attach=65535") + middle + last)
+assert wrap["issues"] == {"counter_decrease": 2}
+assert wrap["segments"][0]["counter_delta"]["ip_tx_ok"] is None
+assert wrap["segments"][0]["counter_delta"]["mle_attach"] is None
+assert wrap["segments"][0]["counter_delta"]["ip_rx_ok"] == 20
+assert scan(raw.replace("ip_tx_err=2", "ip_tx_err=1", 1))["issues"] == {"ip_errors_increased": 1}
+print("PASS  resets, missing coverage, duplicate readings and ambiguous wraps")
+
+for reason in ("lock_timeout", "no_instance"):
+    unavailable = "".join(lines[6:9]) + f"ot_status state=unavailable reason={reason} sample_s=4200\n"
+    report = scan(first + unavailable.replace("tcpip=1620", "tcpip=511") + last.replace("tcpip=1620", "tcpip=511"))
+    assert report["issues"] == {reason: 1, "low_stack": 2}
+    assert report["minima"]["stack_tcpip"] == 511
+    assert all(v is None for v in report["segments"][0]["counter_delta"].values())
+unknown = middle.replace("total=65 free=60 used=5", "total=unknown free=unknown used=unknown")
+unknown = re.sub(r"ot_counters .*", "ot_counters ip_counters=unavailable mle_counters=unavailable sample_s=4200", unknown)
+assert scan(first + unknown + last)["issues"] == {"unknown_buffers": 1, "missing_counters": 1}
+pressure = last.replace("largest=131072", "largest=16383").replace("free=184320", "free=180000")
+pressure = pressure.replace("free=60 used=5 max_used=19", "free=0 used=65 max_used=65")
+pressure = pressure.replace("infra=2480", "infra=inactive").replace("role=leader", "role=detached")
+report = scan(first + middle + pressure)
+assert report["segments"][0]["heap_free_change"] == -4320
+assert report["peaks"]["used"] == 65 and report["minima"]["buffers_free"] == 0
+assert report["issues"] == dict(buffers_exhausted=1, missing_stack=1, small_largest_block=1, not_routing_role=1)
+assert not scan(raw.replace("infra=2480", "infra=inactive", 1).replace(
+    "tcpip=1620", "tcpip=512").replace("largest=131072", "largest=16384"))["issues"]
+dip = first + middle.replace("free=184320", "free=180000") + last
+assert cli(dip, 1, "--min-span-s", "1200", "--max-heap-drop", "4319")["issues"] == {"heap_drop_exceeded": 1}
+assert not cli(dip, 0, "--min-span-s", "1200", "--max-heap-drop", "4320")["issues"]
+after_gap = scan(first + unavailable + last + stamp(5400).replace("ip_tx_err=2", "ip_tx_err=3"))
+assert after_gap["issues"]["ip_errors_increased"] == 1
+assert after_gap["segments"][0]["counter_delta"]["ip_tx_err"] is None
+print("PASS  unavailable OT retains system metrics, unknown counters and low headroom")
+
+for bad in ("", first + lines[6], raw + lines[5], raw + "time " + first,
+            digest + raw + digest.replace("a" * 64, "b" * 64),
+            raw.replace("uptime_s=3600", "uptime_s=0"),
+            raw.replace("largest=131072", "largest=123 largest=456"),
+            raw.replace("used=5 ", "used=6 "), raw.replace("mle_attach=3", "mle_attach=65536"),
+            raw.replace("ip_tx_ok=120", "ip_tx_ok=4294967296"), raw.replace("role=leader", "role=PRIVATE"),
+            raw.replace("ip6_mb=1/2", "ip6_mb=PRIVATE"), raw.replace("tcpip=1620", "tcpip=-1")):
+    try:
+        scan(bad)
+    except ValueError as error:
+        assert "PRIVATE" not in str(error)
+    else:
+        raise AssertionError("accepted malformed capture")
+cli(raw.replace("ip_tx_ok=120", "ip_tx_ok=PRIVATE"), 2)
+cli(raw, 2, "--max-gap-s", "0")
+print("PASS  truncated, malformed, out-of-range and mixed-image logs rejected")
+
+strict = ("--min-span-s", "1200", "--expected-elf", "a" * 64, "--require-ip-progress")
+for capture in (raw, p4):
+    checked = cli(digest + capture + digest, 0, *strict)
+    assert checked["expected_elf"] == "a" * 64 and checked["bidirectional_intervals"] == 2
+    for incomplete in (capture, digest + capture, capture + digest, digest + first + digest + middle + last):
+        cli(incomplete, 2, *strict)
+cli(digest + raw + digest, 2, "--expected-elf", "b" * 64)
+cli(digest + raw + digest, 2, "--expected-elf", "PRIVATE")
+cli(digest + lines[0] + digest + "".join(lines[1:]) + digest, 2, *strict)
+for field, old, new in (("ip_tx_ok", 130, 120), ("ip_rx_ok", 128, 118)):
+    stalled = raw.replace(f"{field}={old}", f"{field}={new}")
+    assert not scan(stalled)["issues"]
+    checked = cli(digest + stalled + digest, 1, *strict)
+    assert checked["bidirectional_intervals"] == 1
+    assert checked["first_issue_sample"] == {field + "_no_progress": 2}
+checked = cli(digest + first + unavailable + last + digest, 1, *strict)
+assert checked["issues"]["ip_progress_unknown"] == 2 and not checked["bidirectional_intervals"]
+assert scan(first + last)["bidirectional_intervals"] == 0
+assert scan(raw + raw)["bidirectional_intervals"] == 4
+print("PASS  firmware identity at both endpoints and bidirectional IP progress per interval")
+
+# A transient loss of contiguous space can be hidden by stable total free
+# heap and identical first and last readings.
+for capture in (raw, p4):
+    start, mid, end = capture.split("health uptime_s=")[1:]
+    drift = "health uptime_s=" + start + "health uptime_s=" + mid.replace(
+        "largest=131072", "largest=98304") + "health uptime_s=" + end
+    options = ("--min-span-s", "1200", "--max-largest-drop")
+    result = cli(drift, 1, *options, "32767")
+    assert result["issues"] == {"largest_drop_exceeded": 1}
+    assert result["first_issue_sample"] == {"largest_drop_exceeded": 2}
+    seg = result["segments"][0]
+    assert seg["largest_change"] == seg["worst_free_drop"] == 0
+    assert seg["worst_largest_drop"] == 32768 and seg["worst_largest_drop_sample"] == 2
+    assert seg["complete_ot_s"] == seg["sampled_s"] == 1200 and not seg["gap_s"]
+    assert not cli(drift, 0, *options, "32768")["issues"]
+cli(raw, 2, "--max-largest-drop", "-1")
+assert scan(dip)["segments"][0]["worst_free_drop"] == 4320
+# A peak reached after startup also counts. A reboot or a gap breaks the series.
+peak = middle.replace("largest=131072", "largest=150000")
+assert scan(first + peak + last)["segments"][0]["worst_largest_drop"] == 18928
+for capture in (peak + stamp(5400), peak + first, peak + middle):
+    assert all(seg["worst_largest_drop"] == 0 for seg in scan(capture)["segments"])
+seg = scan(first + last + stamp(5400))["segments"][0]
+assert seg["gap_s"] == 1200 and seg["sampled_s"] == seg["complete_ot_s"] == 600
+assert seg["span_s"] == seg["gap_s"] + seg["sampled_s"]
+for skipped in (unknown, unavailable, re.sub(r"mle_attach=.*", "mle_counters=unavailable sample_s=4200", middle)):
+    seg = scan(first + skipped + last + stamp(5400))["segments"][0]
+    assert seg["sampled_s"] == 1800 and seg["complete_ot_s"] == 600
+raised = first.replace("max_used=19", "max_used=25")
+assert scan(raised + unavailable + last)["first_issue_sample"]["buffer_watermark_reset"] == 3
+assert "buffer_watermark_reset" not in scan(raised + stamp(100))["issues"]
+print("PASS  contiguous heap drift, OT coverage gaps and buffer watermark resets")
+
+for capture in (raw, p4):
+    assert scan(capture)["sample_uptime_checked"]
+    legacy = re.sub(r" sample_s=[0-9]+", "", capture)
+    assert not scan(legacy)["sample_uptime_checked"]
+    cli(legacy, 2, "--require-sample-uptime")
+    cli(capture, 0, "--require-sample-uptime", "--min-span-s", "1200")
+    cli(capture.replace(" sample_s=3600", ""), 2)
+    cli(capture.replace("sample_s=4200", "sample_s=3600"), 2)
+    pieces = capture.splitlines(keepends=True)
+    # A matching section order can hide missing lines at every split.
+    for n in range(1, 6):
+        cli("".join(pieces[:n] + pieces[n+6:]), 2, "--max-gap-s", "1200")
+    cli(pieces[0] + digest + "".join(pieces[1:]), 2)
+    missing = scan(capture.replace("infra=2480", "infra=inactive"))
+    assert missing["issues"] == {"missing_stack": 2}
+    assert missing["first_issue_sample"]["missing_stack"] == 2
+    for bad_max in ("2", "66"):
+        cli(capture.replace("max_used=19", "max_used=" + bad_max), 2)
+    assert scan(capture.replace("max_used=19", "max_used=65"))["issues"] == {"buffer_limit_reached": 1}
+assert scan(first + (middle + last).replace("max_used=19", "max_used=65"))["first_issue_sample"] == {
+    "buffer_limit_reached": 2}
+cli(unavailable.replace("sample_s=4200", "sample_s=4800"), 2)
+print("PASS  snapshot splice rejection, legacy coverage, inactive infra and buffer capacity evidence")
+
+# Stack high-water marks are monotonic non-increasing within one boot across
+# all watched board profiles and per named caller task.
+for capture, checks in (
+    (raw, (("w5500_tsk", 1180), ("tcpip", 1620))),
+    (mp10, (("ch390_tsk", 1180),)),
+    (p4, (("emac_rx", 3100), ("usb_events", 2900), ("USB-CDC", 2200))),
+):
+    s1, s2, s3 = ("health uptime_s=" + part for part in capture.split("health uptime_s=")[1:])
+    for task, value in checks:
+        item = f"{task}={value}"
+        lower = f"{task}={value - 100}"
+        monotonic = s1 + s2.replace(item, lower) + s3.replace(item, lower)
+        ok = scan(monotonic)
+        assert not ok["issues"] and ok["minima"]["stack_" + task] == value - 100
+        rebound = s1 + s2.replace(item, lower) + s3 + s3.replace(
+            "4800 uptime=0d01h20m00s", "5400 uptime=0d01h30m00s").replace("sample_s=4800", "sample_s=5400")
+        flagged = cli(rebound, 1, "--min-span-s", "1200")
+        assert flagged["issues"] == {"stack_watermark_reset": 1}
+        assert flagged["first_issue_sample"] == {"stack_watermark_reset": 3}
+        assert flagged["minima"]["stack_" + task] == value - 100
+# A reset is still caught across an inactive stack sample or an unavailable OT sample.
+across_inactive = first + middle.replace("infra=2480", "infra=inactive") + last.replace("infra=2480", "infra=2500")
+report = scan(across_inactive)
+assert report["issues"] == {"missing_stack": 1, "stack_watermark_reset": 1}
+assert report["first_issue_sample"] == {"missing_stack": 2, "stack_watermark_reset": 3}
+assert not scan(first.replace("infra=2480", "infra=inactive") + middle + last.replace("infra=2480", "infra=2400"))["issues"]
+across_unavail = first + unavailable.replace("tcpip=1620", "tcpip=1200") + last
+report = scan(across_unavail)
+assert report["issues"] == {"no_instance": 1, "stack_watermark_reset": 1}
+assert report["first_issue_sample"]["stack_watermark_reset"] == 3
+assert report["minima"]["stack_tcpip"] == 1200
+# A boot discontinuity resets the stack baseline; multiple tasks in one sample count separately.
+rebooted = first + middle.replace("tcpip=1620", "tcpip=1200") + stamp(100)
+assert "stack_watermark_reset" not in scan(rebooted)["issues"]
+multi = first + middle.replace("tcpip=1620", "tcpip=1400").replace("ot_main=4816", "ot_main=4500") + last
+report = scan(multi)
+assert report["issues"] == {"stack_watermark_reset": 2}
+assert report["first_issue_sample"] == {"stack_watermark_reset": 3}
+# Named callers are tracked independently; unknown caller names are not linked.
+same_caller = first + middle.replace("caller=console_repl:1944", "caller=console_repl:1800") + last
+assert scan(same_caller)["issues"] == {"stack_watermark_reset": 1}
+assert scan(same_caller)["first_issue_sample"] == {"stack_watermark_reset": 3}
+other_caller = first + middle.replace("caller=console_repl:1944", "caller=alt_cli:2400") + last
+assert not scan(other_caller)["issues"]
+return_higher = first + middle.replace("caller=console_repl:1944", "caller=alt_cli:2400") + last.replace(
+    "caller=console_repl:1944", "caller=console_repl:2000")
+assert scan(return_higher)["issues"] == {"stack_watermark_reset": 1}
+assert scan(return_higher)["first_issue_sample"] == {"stack_watermark_reset": 3}
+caller_gap = first + middle.replace("caller=console_repl:1944", "caller=console_repl:unknown") + last.replace(
+    "caller=console_repl:1944", "caller=console_repl:2000")
+assert scan(caller_gap)["issues"] == {"missing_stack": 1, "stack_watermark_reset": 1}
+assert scan(caller_gap)["first_issue_sample"]["stack_watermark_reset"] == 3
+unknown_caller = (first.replace("caller=console_repl:1944", "caller=unknown:1944")
+                  + middle.replace("caller=console_repl:1944", "caller=unknown:2400")
+                  + last.replace("caller=console_repl:1944", "caller=unknown:2500"))
+assert not scan(unknown_caller)["issues"]
+print("PASS  stack watermark monotonicity across board profiles, gaps, reboots and callers")

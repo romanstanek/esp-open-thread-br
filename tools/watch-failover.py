@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Observe one macOS IPv6 failover trial. Never configure routes or devices."""
 import argparse
+from contextlib import ExitStack
+from pathlib import Path
+import json
 import ipaddress
 import re
 import subprocess
@@ -32,19 +35,86 @@ def gaps(received, count):
 
 
 def replies(output, count):
-    if not re.search(rf"(?m)^{count} packets? transmitted\b", output):
-        raise SystemExit("Incomplete probe run: " + output[-500:])
-    return {int(n) for n in re.findall(r"\bicmp_seq=(\d+)\s+hlim=", output)
-            if int(n) < count}
+    totals = re.findall(r"(?m)^(\d+) packets? transmitted\b", output)
+    if totals != [str(count)]:
+        raise SystemExit("Incomplete probe run: expected one matching transmission summary")
+    received = set(first_rtts(output, count))
+    summary = re.search(r"(?m)^\d+ packets? transmitted,\s*(\d+) packets? received\b", output)
+    if summary and int(summary[1]) != len(received):
+        raise SystemExit("Incomplete probe run: received count disagrees with unique replies")
+    return received
+
+
+def first_rtts(output, count):
+    """Missing timing on a first reply cannot be repaired by a duplicate."""
+    timings = {}
+    for line in output.splitlines():
+        match = re.search(r"\bicmp_seq=(\d+)\s+hlim=\d+\b", line)
+        if not match:
+            continue
+        seq = int(match[1])
+        if seq < count and seq not in timings:
+            rtt = re.search(r"\btime=(\d+(?:\.\d+)?) ms\b", line[match.end():])
+            timings[seq] = float(rtt[1]) if rtt else None
+    return timings
 
 
 def slow_replies(output, count):
-    # Count a sequence once, using its first valid reply even if duplicated.
-    timings = {}
-    for seq, ms in re.findall(r"\bicmp_seq=(\d+)\s+hlim=\d+\s+time=([0-9.]+) ms", output):
-        if int(seq) < count:
-            timings.setdefault(int(seq), float(ms))
-    return {seq: ms for seq, ms in timings.items() if ms >= 1000}
+    return {seq: ms for seq, ms in first_rtts(output, count).items() if ms is not None and ms >= 1000}
+
+
+PHASES = ("baseline", "gateway", "between", "election", "after")
+
+
+def phase_cuts(count, boundaries):
+    """Use observed send sequences, never estimate sequences from elapsed time."""
+    fault, handoff, promotion, settled = boundaries
+    if not 0 < fault <= handoff <= promotion <= settled < count:
+        raise SystemExit("Expected 0 < fault <= handoff <= promotion <= settled < probe count")
+    return (0, *boundaries, count)
+
+
+def summarize_windows(output, count, boundaries):
+    times = first_rtts(output, count)
+    cuts = phase_cuts(count, boundaries)
+    for label, start, stop in zip(("baseline", "gateway", "between", "election", "after"), cuts, cuts[1:]):
+        if start == stop:
+            print(f"{label} no probes sent")
+            continue
+        values = [times[seq] for seq in range(start, stop) if seq in times]
+        known = [ms for ms in values if ms is not None]
+        peak = f"{max(known):.3f}" if known else "unknown"
+        print(f"{label} seq={start}..{stop-1} replies={len(values)}/{stop-start} "
+              f"missing={stop-start-len(values)} late={sum(ms >= 1000 for ms in known)} "
+              f"untimed={len(values)-len(known)} max_rtt_ms={peak}")
+
+
+def longest_consecutive_misses(received, start, stop):
+    longest = run = 0
+    for seq in range(start, stop):
+        if seq not in received:
+            run += 1
+            longest = max(longest, run)
+        else:
+            run = 0
+    return longest
+
+
+def enforce_phase_misses(output, count, boundaries, limits):
+    """Cap consecutive misses inside each observed phase. Empty phases are ambiguous."""
+    if len(limits) != len(PHASES) or any(type(limit) is not int or limit < 0 for limit in limits):
+        raise SystemExit("Expected five non-negative consecutive miss limits")
+    received = replies(output, count)
+    cuts = phase_cuts(count, boundaries)
+    ok = True
+    for label, start, stop, limit in zip(PHASES, cuts, cuts[1:], limits):
+        if start == stop:
+            raise SystemExit(f"Ambiguous phase {label}: no probes sent")
+        longest = longest_consecutive_misses(received, start, stop)
+        phase_ok = longest <= limit
+        ok = ok and phase_ok
+        print(f"{label} consecutive_misses={longest} limit={limit} {'PASS' if phase_ok else 'FAIL'}")
+    return ok
 
 
 def arrival_gaps(output, count):
@@ -54,7 +124,7 @@ def arrival_gaps(output, count):
     offset = 0
     previous = None
     for line in output.splitlines():
-        reply = re.search(r"\bicmp_seq=(\d+)\s+hlim=", line)
+        reply = re.search(r"\bicmp_seq=(\d+)\s+hlim=\d+\b", line)
         if not reply:
             continue
         seq = int(reply[1])
@@ -92,13 +162,86 @@ def summarize_gaps(output, received, count):
         print("Reply interval unavailable (need two timestamped replies and a stable clock)")
 
 
+def report(output, count):
+    received = replies(output, count)
+    print(f"{len(received)}/{count} replies, missing sequence ranges {gaps(received, count)}")
+    summarize_gaps(output, received, count)
+    late = slow_replies(output, count)
+    print(f"Replies taking at least one probe interval (sequence to RTT in ms): {late}")
+    return 0 if len(received) == count else 1
+
+
+def timely(output, count):
+    """Require exactly one timed reply per probe, below the 1 Hz interval."""
+    times = first_rtts(output, count)
+    sequences = re.findall(r"\bicmp_seq=(\d+)\s+hlim=\d+\b", output)
+    extra = len(sequences) - len(times)
+    untimed = sum(ms is None for ms in times.values())
+    late = sum(ms is not None and ms >= 1000 for ms in times.values())
+    summary = re.search(r"(?m)^\d+ packets? transmitted,\s*\d+ packets? received\b(.*)$", output)
+    duplicates = "(DUP!)" in output or (summary and re.search(r"\b[1-9]\d* duplicates?\b", summary[1]))
+    ok = bool(summary and len(times) == count and not (extra or duplicates or untimed or late))
+    print(f"Timely replies {'PASS' if ok else 'FAIL'} missing={count-len(times)} "
+          f"late={late} untimed={untimed} extra={extra} duplicate_marker={int(bool(duplicates))} "
+          f"summary={int(bool(summary))}")
+    return ok
+
+
+def replay(directory, windows=None, require_timely=False, max_consecutive_misses=None):
+    # Never use a saved address or interface to launch a new probe.
+    try:
+        metadata = json.loads((directory / "trial.json").read_text())
+        count = metadata["count"]
+        if type(count) is not int or not 1 <= count <= 65535:
+            raise ValueError("invalid probe count")
+        routes = (directory / "routes.log").read_text()
+        output = (directory / "ping.log").read_text()
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise SystemExit(f"Invalid trial capture: {error}") from error
+    print(routes, end="")
+    status = report(output, count)
+    if windows:
+        summarize_windows(output, count, windows)
+    if max_consecutive_misses is not None:
+        if not windows:
+            raise SystemExit("Consecutive miss limits require explicit phase windows")
+        if not enforce_phase_misses(output, count, windows, max_consecutive_misses):
+            return 1
+        # Expected handoff loss can still satisfy the per-phase consecutive caps.
+        status = 0
+    if require_timely and not timely(output, count):
+        return 1
+    return status
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("peer", type=ipaddress.IPv6Address)
+    parser.add_argument("peer", nargs="?", type=ipaddress.IPv6Address)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--capture", type=Path, help="save a live trial in a new directory")
+    mode.add_argument("--replay", type=Path, help="summarize a saved trial offline")
+    parser.add_argument("--windows", nargs=4, type=int, metavar=("FAULT", "HANDOFF", "PROMOTION", "SETTLED"),
+                        help="first probe sequence of each observed phase (replay only)")
+    parser.add_argument("--require-timely", action="store_true",
+                        help="require one reply below 1000 ms for every probe (replay only)")
+    parser.add_argument("--max-consecutive-misses", nargs=5, type=int,
+                        metavar=("BASELINE", "GATEWAY", "BETWEEN", "ELECTION", "AFTER"),
+                        help="maximum consecutive missed probes in each observed phase "
+                             "(replay with --windows only)")
     parser.add_argument("--interface", default="en0")
     parser.add_argument("--count", type=int, default=300)
     parser.add_argument("--payload", type=int, default=8)
     args = parser.parse_args()
+    if args.replay:
+        if args.peer:
+            parser.error("Replay uses the saved trial only. Omit the peer.")
+        if args.max_consecutive_misses is not None and not args.windows:
+            parser.error("--max-consecutive-misses requires --windows")
+        return replay(args.replay, args.windows, args.require_timely, args.max_consecutive_misses)
+    if args.windows or args.require_timely or args.max_consecutive_misses is not None:
+        parser.error("--windows, --require-timely and --max-consecutive-misses require --replay")
+    if not args.peer:
+        parser.error("A live trial requires a peer")
     if not 1 <= args.count <= 65535 or not 8 <= args.payload <= 1232:
         parser.error("Use 1..65535 packets and 8..1232 payload bytes")
     peer = str(args.peer)
@@ -107,30 +250,40 @@ def main():
         parser.error("Expected a link-local gateway on the selected interface")
     # Bind probes to the test link even if a default route appears during loss.
     cmd = ["ping6", "--apple-time", "-n", "-B", interface, "-c", str(args.count), "-s", str(args.payload), peer]
-    start = time.monotonic()
-    last = None
-    # A pipe read only at the end would block the sender on long trials.
-    with tempfile.TemporaryFile(mode="w+") as log, subprocess.Popen(
-        cmd, stdout=log, stderr=subprocess.STDOUT, text=True
-    ) as ping:
-        try:
-            while ping.poll() is None:
-                route = gateway(peer)
-                if route != last:
-                    print(f"{time.monotonic()-start:.2f}s route", *route, flush=True)
-                    last = route
-                time.sleep(0.25)
-        finally:
-            if ping.poll() is None:
-                ping.terminate()
+    with ExitStack() as files:
+        routes = None
+        if args.capture:
+            try:
+                args.capture.mkdir(mode=0o700, parents=True)
+                metadata = dict(peer=peer, interface=interface, count=args.count, payload=args.payload,
+                                start_utc=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
+                (args.capture / "trial.json").write_text(json.dumps(metadata) + "\n")
+                routes = files.enter_context((args.capture / "routes.log").open("x"))
+                log = files.enter_context((args.capture / "ping.log").open("x+"))
+            except OSError as error:
+                parser.error(f"Cannot create new trial capture: {error}")
+        else:
+            log = files.enter_context(tempfile.TemporaryFile(mode="w+"))
+        start = time.monotonic()
+        last = None
+        # Write directly to a file so the sender cannot block on a full pipe.
+        with subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, text=True) as ping:
+            try:
+                while ping.poll() is None:
+                    route = gateway(peer)
+                    if route != last:
+                        line = f"{time.monotonic()-start:.2f}s route {route[0]} {route[1]}"
+                        print(line, flush=True)
+                        if routes:
+                            print(line, file=routes, flush=True)
+                        last = route
+                    time.sleep(0.25)
+            finally:
+                if ping.poll() is None:
+                    ping.terminate()
         log.seek(0)
         output = log.read()
-    received = replies(output, args.count)
-    print(f"{len(received)}/{args.count} replies, missing sequence ranges {gaps(received, args.count)}")
-    summarize_gaps(output, received, args.count)
-    late = slow_replies(output, args.count)
-    print(f"Replies taking at least one probe interval (sequence to RTT in ms): {late}")
-    return 0 if len(received) == args.count else 1
+    return report(output, args.count)
 
 
 if __name__ == "__main__":

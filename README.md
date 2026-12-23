@@ -6,6 +6,17 @@ OpenThread, ESP-IDF and lwIP without Espressif's precompiled
 `libopenthread_br.a` library. The first bench setup pairs an ESP32-S3
 with a W5500 Ethernet controller and an ESP32-H2 running UART Spinel.
 
+The experimental [SONOFF Dongle-MP10 profile](boards/mp10.defaults) uses
+an ESP32-S3, CH390 Ethernet and a TI CC2674P10. It replaces the C6 on the
+current bench. [Build instructions and radio results](docs/mp10.md) cover
+the first host conversion and bidirectional Thread test.
+
+The separate [P4 and ZBT-2 experiment](experiments/p4-router/README.md)
+uses the [shared USB radio transport](https://github.com/romanstanek/esp-thread-usb-rcp)
+and IP101 Ethernet. A revision 1.0 host reached Thread leader and passed
+wired IPv6 checks. The Mac received 30/30 replies from a separate C6
+through automatic P4 routing on each of two USB transport revisions.
+
 **Automatic IPv6 routing is experimental.** Run [the automatic route test](#automatic-route-test)
 on an isolated link. The manual baseline is still available after a reboot.
 
@@ -36,7 +47,8 @@ Run `lab auto` on Waveshare and set `ot br omrconfig custom <leader-OMR/64> low`
 there for a stable shared prefix. Check both publisher IDs in Network
 Data before testing. Use `ot br rioprf low` or `high` on Waveshare to
 select the initial gateway, then confirm the actual host route.
-These runtime settings need to be reapplied after a reboot.
+These trials reapplied runtime settings after each reboot. Newer firmware
+has an [opt-in startup profile](#unattended-lab-startup).
 
 | Controlled withdrawal with 1 Hz probes | First gateway change | Replies | 1,280-byte probes on survivor |
 | --- | ---: | ---: | ---: |
@@ -166,6 +178,46 @@ Requests held for three seconds or more are discarded. Delivery goes
 through normal lwIP input again to check the route, destination, link and
 hop limit. A session change invalidates the batch. No replies are
 synthesized. The queue can introduce latency and overflow under load.
+
+The latest changes wake the worker on promotion. A router
+neighbor or a new child ID allows immediate recovery. If only previously
+attached children remain, the worker waits 1.5 seconds before accepting
+them. While the favored OMR is missing, transit closes and the existing
+batch can wait within the original election and packet deadlines. The
+December 21 reset tests used these changes.
+
+#### December 21 controlled resets
+
+Both S3 hosts had verified full backups and application readbacks. Each
+trial started with a shared OMR, the C6 as a router and the selected
+gateway as leader. The Mac sent 205 probes at 1 Hz using normal source
+selection on en0. Only the selected S3 was reset about 31 s into each run.
+The H2s stayed powered.
+
+| Reset host → survivor | Lost at handoff | Longest reply gap | Lost at election | Late election reply | 1,280-byte follow-up |
+| --- | --- | ---: | ---: | --- | ---: |
+| Espressif → Waveshare | 31–57 (27) | 28.118 s | 0 | 157 at 1,818 ms | 5/5 |
+| Waveshare → Espressif | 32–57 (26) | 27.122 s | 0 | 159 at 1,341 ms | 5/5 |
+
+All other sequences arrived. In both runs, the survivor counted four
+requests before its first reply and the C6 reattached as a child at
+election. Neither election met a one-second deadline. A single trial
+in each direction cannot establish an improvement or isolate the effect
+of individual fixes. Duplicate addresses, transient OMR loss, Ethernet
+flaps and retained children were covered in host tests only on this build.
+
+After Espressif withdrew at cleanup, macOS again selected the idle
+Waveshare for the shared /64. Rejoining Waveshare and issuing a connected
+`lab stop` removed the route. This was assisted cleanup. The natural
+expiry time was not measured.
+
+Application SHA-256 digests were
+`b220ad97a6ee2bdca15d2f3b9df59579e72ab72a8154cd319a42c525f2f9064d`
+(Espressif) and
+`ba1b3dd0396ea79e51eebe95d25b9318e9b33702c65fb44141b3387d19bd5bf1`
+(Waveshare).
+
+#### Earlier buffered reset trials
 
 The first buffered S3 reset trial per direction used the same shared OMR and a C6
 starting as a router. Both survivors stayed selected through election,
@@ -584,9 +636,13 @@ fd5a:33b4:1701:1::2  ──────  …:1::1 / lwIP ── UART RCP ── 
   lwIP decrements the hop limit and transmits via the selected interface.
   ESP-IDF's source-built OpenThread network interface handles transfer to and
   from OpenThread. The vendor BR option stays disabled.
-- [policy.c](main/policy.c) allows only direct ICMPv6 echo requests from the
+- [policy.c](main/policy.c) by default allows direct ICMPv6 echo requests from the
   designated Ethernet host in manual mode or the selected Ethernet /64
-  in automatic mode to the Thread /64, plus replies in the reverse direction. Transit excludes extension headers, fragments and IPv6 packets
+  in automatic mode to the Thread /64, plus replies in the reverse direction.
+  Both modes offer an opt-in [Thread-initiated echo test](#optional-thread-initiated-echo).
+  Manual mode also supports a [single UDP or TCP service](docs/application.md).
+  Both experiments are off at boot.
+  Transit excludes extension headers, fragments and IPv6 packets
   over 1280 bytes. Local traffic and neighbor discovery stay with lwIP.
   This is a lab filter, with no session tracking.
 - The automatic data path handles one pair of distinct /64s. It does not
@@ -663,9 +719,46 @@ The lightweight CI checkout only contains the two network stacks.
 The host tests require native C and C++ compilers, CMake, Ninja, Python 3
 and the SDK's lwIP Unix port. The firmware build checks resolved
 GPIOs, SDK settings, the Ninja build graph, linker map, and ELF symbols.
-It prints SHA-256 hashes of the three host images. Run `tools/build.sh`
+It checks the application image digest and matches its embedded ELF hash
+to the ELF used for symbol checks. Compare the full `app_elf_sha256` in
+the build output with `lab status` on each router. Record the separate
+binary hashes for the files used during installation. This comparison
+helps identify mixed builds and does not authenticate firmware. Run `tools/build.sh`
 without arguments for the reference S3. Recheck an existing build with
 `python3 tools/verify.py build-s3` or `python3 tools/verify.py build-c3`.
+
+For a full local preflight run `python3 tools/qualify.py` in the pinned
+ESP-IDF environment. It checks the SDK, runs host tests and builds the
+factory, OTA, Thread-local SRP and experimental Ethernet mDNS variants of all
+three W5500 boards (S3, C3 and Waveshare S3/H2). P4 and MP10 require
+separate checks. The runner checks each resolved board and profile against
+the requested build before recording it. Standard qualification excludes
+the [fast NUD experiment](docs/mp10.md#isolated-lan-experiment-for-silent-loss).
+It checks both the CMake setting and the status string in the flash image,
+including when rechecking older builds that predate the switch.
+Each run creates a new
+ignored `build-qualification-*` directory. Keep its logs private. A
+successful run writes `report.json` with SDK revisions, dependency
+versions, Ethernet component hashes from the lock file, image hashes,
+command log hashes and the checkout state. Each application must match
+the expected chip, flash size and ELF digest. The runner reopens the
+twelve image sets, checks their distinct ELF identities against the build
+logs, then rechecks the checkout and all fourteen logs before saving the
+report. To check a retained directory against its trusted report,
+run `python3 tools/qualify.py --check-logs <directory>` without the SDK.
+This detects changed or missing logs but cannot authenticate a replaced
+report. Paired-router and OTA preflight require clean qualification reports. No board connection
+is needed.
+
+Before using retained images, activate the pinned SDK Python environment
+and run `python3 tools/qualify.py --check-artifacts <directory>`. Keep the
+original build directories and dependency locks in place. This offline
+check verifies all fourteen logs and reconstructs all twelve build records
+from the local ELF files, flash images, configurations and dependency
+locks. Each board/profile pair must occur once, with a distinct ELF digest
+matching its build log. A rebuild that replaced any recorded file may
+require a new qualification. This check neither rebuilds the current
+checkout nor identifies firmware installed on a device.
 
 Board profiles supply wiring and serial settings on top of the shared
 [sdkconfig defaults](sdkconfig.defaults). ESP-IDF retains the generated
@@ -676,8 +769,14 @@ To add another UART/W5500 board, copy a profile to `boards/<name>.defaults`,
 set its IDF target and wiring, install the matching toolchain and run
 `tools/build.sh <name>`. Use lowercase letters, digits, underscores or
 hyphens. Keep the generated dependency lock for each new target. Verify
-the chip supports the selected UART, USB Serial/JTAG and all assigned
-pins before testing on hardware.
+the chip supports the selected UART and USB Serial/JTAG. The verifier
+checks the port against the target's high-performance UART count and
+accepts baud rates from 9,600 through 5,000,000. Use plain decimal
+digits without leading zeros and match the radio's configured rate.
+The compiler
+checks input and output capability against the chip's GPIO masks, including
+the gap at GPIOs 22–25 on the S3. Check the actual module schematic for
+reserved flash, PSRAM and strapping pins before testing on hardware.
 
 ## Automatic route test
 
@@ -692,11 +791,17 @@ automatic routing. Reboot to change modes after a successful start.
 1. Run `lab auto` and [join the separate peer](#2-join-the-independent-thread-peer)
    using the private dataset. A lone leader waits without advertising.
    Automatic routing requires a neighbor on the same observed partition
-   for three seconds. Check `ot partitionid` on both nodes.
+   for three seconds. Check `ot partitionid` on both nodes. After qualification,
+   a continuous neighbor outage of 1.5 seconds triggers withdrawal outside
+   election grace. Ethernet loss closes transit immediately while Thread
+   qualification continues independently.
 2. Check `lab status` and `ot netdata show`. Allow time for router discovery,
    prefix selection and duplicate address detection. Wait for
    `routes ready ethernet=… thread=…` and a rising ND sent count.
    `enabled=1` alone only means automatic routing was requested.
+   If the automatic Ethernet address is duplicated, `lab status` reports
+   the conflict. The router releases its own address and retries after
+   ten seconds. Resolve persistent conflicts on the isolated link.
    Choose the peer address under the **reported Thread /64**
    instead of the fixed example. Exclude the router's own `ot ipaddr` entries.
 3. On macOS, set `IFACE` to the isolated interface and `PEER` to that address.
@@ -737,7 +842,7 @@ when eligibility is lost. Queued withdrawals can still leave on the same
 link. The disconnect event invalidates the current policy and queued work.
 A worker also samples Ethernet every 500 ms under normal load. The lwIP
 thread installs fresh routes only after address validation.
-Only direct ICMPv6 echo transit is enabled. Run `tools/test.sh` to exercise
+Automatic mode enables only direct ICMPv6 echo transit. Run `tools/test.sh` to exercise
 packet handling, policy, manual withdrawal, worker qualification, promotion,
 link loss, dataset changes and storage recovery checks. The harness drives
 `infra.c` with a controlled clock, a bounded queue and injected failures.
@@ -745,6 +850,89 @@ It exercises full-queue disconnects, promotion expiry, polling intervals,
 address cancellation races and recovery console commands. The same
 command runs `tools/test-routing.sh` for the upstream manager on its simulated
 platform. Hardware tests still need to cover task scheduling and real links.
+
+## Optional Thread-local SRP server
+
+Build with `tools/build.sh --srp s3` and follow the
+[registration experiment](docs/srp.md). The SRP server starts disabled.
+After manual publication, `lab srp on`, `lab srp status` and `lab srp off`
+control registration. This build also starts the Thread-internal DNS-SD
+responder when the Thread IPv6 interface comes up.
+
+The separate `tools/build.sh --mdns s3` profile includes both the SRP
+advertising proxy and the DNS-SD discovery proxy. After manual publication
+and SRP startup, use `lab srp mdns on` to expose the Ethernet interface
+to OpenThread. This leaves the routing manager disabled. Follow the
+[isolated discovery procedure](ROADMAP.md#3-make-services-discoverable)
+to test each direction. Physical discovery remains unverified.
+
+## Optional dual-slot build
+
+Run `tools/build.sh --ota s3` to build and verify two application slots
+in a separate directory. The default build retains the factory layout.
+The [rollback design and bench plan](docs/ota-rollback.md) describes
+migration and recovery. Pending OTA images confirm after local startup
+checks. Use `lab ota` to inspect the slot and trial status. No update
+transport is included, and physical rollback still needs bench testing.
+
+## Runtime diagnostics
+
+Run [`lab health`](docs/health.md) to check uptime, reset cause, heap and
+stack headroom, Thread buffers, child capacity and packet counters. If
+the OpenThread lock times out, the command still reports system metrics.
+Run `python3 tools/endurance.py private/soak.log` for an
+[offline 48-hour coverage and health report](docs/health.md#offline-endurance-analysis).
+
+## Unattended lab startup
+
+The default remains idle. On a spare, first commission the private
+`OpenBR-Lab` dataset, start Thread and run `lab auto`. Wait for the
+border routing manager to be running. Configure the desired automatic or
+custom OMR /64 before saving. Choose the Route Information Option (RIO)
+preference for the next boot explicitly.
+
+| Command | Effect |
+| --- | --- |
+| `lab boot` | Show next-boot mode and preferences without printing credentials |
+| `lab boot save auto` | Save the current OMR configuration and let OpenThread choose RIO preference |
+| `lab boot save low`, `med` or `high` | Save the current OMR configuration and the selected fixed RIO preference |
+| `lab boot off` | Remove the profile for future boots, leaving the current session unchanged |
+| `lab stop` | Cancel a pending restore or stop active routing for this session only |
+
+The versioned profile lives in default NVS. It stores the OMR settings,
+RIO preference and a SHA-256 fingerprint of the active dataset TLVs.
+The dataset stays in `br_lab`. Protect both NVS backups. Someone with the
+fingerprint can check guesses of the complete dataset against it.
+Erasing default NVS also disables unattended
+startup. A missing, invalid or mismatched profile leaves routing idle.
+The save command checks that the current dataset and extended PAN ID still
+match the running routing session. After changing datasets, start a fresh
+session on the intended network before saving again.
+
+On a match the host starts Thread and waits for a router or leader role
+and Ethernet carrier. It rechecks identity before applying preferences
+and arming the existing neighbor and partition guards. Use `lab status`
+and `lab stats` to check progress. Cancelling a pending restore or failing
+to apply the saved settings stops Ethernet if the restore started it.
+During Ethernet startup, `lab stop` requests cancellation. The worker
+finishes driver cleanup before accepting another routing command. Once
+the worker starts applying the saved profile, cancellation is too late.
+If the console reports a busy restore, retry `lab stop` after startup.
+A missing cable keeps the restore pending. If the link drops during
+activation and the six-second link wait expires, the worker retries
+after one second and rechecks the dataset and Thread role. Other startup
+errors trigger cleanup and end the attempt even if the cable also drops. If the driver fails to stop, reboot
+before retrying routing.
+Stopping routing does not disable the
+Thread interface. Disable the boot profile before idle-boot trials.
+
+**Physical qualification pending.** On both boards, compare the configured
+OMR and RIO before and after a cold boot, repeat with delayed Ethernet,
+cancel a pending restore and confirm that reconnecting the cable elicits
+no neighbor replies, then retry `lab auto`. Verify a changed dataset
+prevents startup and that an isolated
+leader does not advertise. Check transit and counters after rejoining
+without console intervention. Keep the profile and flash backups private.
 
 ## NVS recovery over USB
 
@@ -782,7 +970,7 @@ and application at the offsets in `build-s3/flash_args`.
 idf.py -B build-s3 -p "${S3_PORT:?Set the spare S3 USB port}" flash monitor
 ```
 
-Check for `open-br>`. Ethernet stays idle after a reboot so the MAC
+Check for `open-br>`. Without a boot profile, Ethernet stays idle after a reboot so the MAC
 will not answer neighbor probes for a previously advertised route.
 Expect `Ethernet up, IPv6 link-local configured` after starting a lab mode.
 Only a successful `lab publish` enables the fixed Ethernet address
@@ -801,8 +989,8 @@ ot state
 ```
 
 Wait for `leader`, then record `lab status` before publishing. It prints
-the host target, UART wiring and speed, Thread role and channel, RCP version and
-forwarding counters. The radio version comes from the Spinel handshake.
+the application ELF digest, host target, UART wiring and speed, Thread role
+and channel, RCP version and forwarding counters. The radio version comes from the Spinel handshake.
 Use a physical peer ping to check that the radio still passes traffic.
 
 ```text
@@ -889,7 +1077,56 @@ on the router's other interface. Check actual replies at the host.
 observe both counters advance. Record the firmware digest, peer address,
 route output, packet loss and counter deltas. Aim for 5/5 replies. As a
 negative control, stop Thread on the spare peer and confirm replies stop,
-then restart the peer and retest. Remove only the temporary test settings.
+then restart the peer and retest.
+
+### Optional Thread-initiated echo
+
+Use the same isolated manual setup before removing the wired address and
+return route. Wait for the gateway ping to work. On the router, run
+`lab reverse on` after `lab publish`. Check `lab stats` for
+`manual_reverse_echo=1`. On the independent peer, substitute its actual
+address under `fd5a:33b4:1701:2::/64` and run
+
+```text
+ot ping -I <peer-address> fd5a:33b4:1701:1::2 8 5
+```
+
+Check the replies on the peer and compare `reverse_requests` and
+`reverse_replies` in `lab stats` before and after. These cumulative
+counters measure admissions. The original `requests` and `replies`
+still count only the wired-initiated direction. The filter is stateless.
+While enabled, it accepts echo replies from the designated wired host to
+the Thread lab prefix even without a matching request.
+
+Run `lab reverse off` and repeat the peer ping as a negative control.
+Reverse echo starts off and clears on Ethernet disconnect or withdrawal of
+the manual publication. The leader-election queue never handles reverse
+echo. Both reverse paths have been tested in lwIP simulation only.
+
+#### Automatic mode with one endpoint pair
+
+On an isolated link, run `lab auto` and wait for `lab status` to show
+ready routes. Confirm wired-initiated echo first. Choose the Mac's address
+under the current Ethernet /64 and the peer's address under the OMR /64.
+
+1. On the peer, run `ot ping -I <peer-address> <wired-address> 8 5`.
+   Confirm it fails with reverse echo off and no other router active.
+2. On the router, run `lab reverse <wired-address> <peer-address>`.
+   Check `lab stats` for `auto_reverse_echo=1`. Repeat the peer ping and
+   check both reverse counters and the five replies.
+3. Run `lab reverse off` and confirm the peer ping fails again while
+   wired-initiated echo still works.
+
+The automatic grant admits reverse echo for that exact pair. It does
+not correlate identifiers or sequence numbers. The manual shortcut
+`lab reverse on` cannot enable it. Reissue the grant after a route
+withdrawal, prefix change, session invalidation or reboot. In a two-router
+test each router needs its own grant. The P4 build shares the console
+code, but its physical reverse path still needs qualification.
+
+### Clean up the manual test
+
+Remove only the temporary test settings.
 
 ```bash
 sudo route -n delete -inet6 -net fd5a:33b4:1701:2::/64 "$GW"
@@ -901,3 +1138,9 @@ Thread interface and `lab publish`. If only requests increase, check
 `ot netdata show` on the peer, its SLAAC address and radio connectivity.
 If both increase without a reply at the host, inspect Ethernet neighbor
 discovery and the host packet capture.
+
+## License
+
+Original OpenBR code is available under the [MIT License](LICENSE).
+ESP-IDF, OpenThread, lwIP and other third-party software retain their own
+licenses, including upstream code shown in patches.

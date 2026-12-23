@@ -1,5 +1,12 @@
 #pragma once
 #include <stdbool.h>
+#include <stdint.h>
+struct lab_pair {
+    uint8_t host[16], peer[16];
+    unsigned session;
+    bool accepted;
+};
+void lab_pair_control(void *arg);
 struct netif;
 struct pbuf;
 void lab_set_nd_receiver(void (*receiver)(struct pbuf *));
@@ -9,6 +16,22 @@ void lab_bind(struct netif *eth, struct netif *thread);
 void lab_enable(void);
 void lab_disable(void);
 void lab_stats(void);
+#ifdef LAB_MLD
+// Called only on the TCP/IP thread. Observation never turns on forwarding.
+struct lab_mld_snapshot {
+    enum { LAB_MLD_STATUS, LAB_MLD_START, LAB_MLD_STOP } action;
+    bool active;
+    bool querier;
+    unsigned listeners, packets, joins, leaves, full, queries, rejected;
+};
+void lab_mld_control(void *arg);
+#endif
+
+// Per-counter snapshots. Reinjection still goes through normal IP checks.
+struct lab_hold_stats {
+    unsigned enqueued, reinjected, expired, cancelled, full, no_memory, max_wait_ms;
+};
+struct lab_hold_stats lab_hold_stats(void);
 
 // Announce promotion under the OT lock. Drain only on the lwIP thread.
 void lab_hold_transit(void);

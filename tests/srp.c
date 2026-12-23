@@ -1,0 +1,92 @@
+// Link the real lab adapter against the pinned headers and a deterministic
+// server. The separate upstream simulation exercises registration and leases.
+#include <assert.h>
+#include <stddef.h>
+#include <openthread/srp_server.h>
+#include "srp.h"
+#include <openthread/dnssd_server.h>
+
+const otDnssdCounters *otDnssdGetCounters(otInstance *ot)
+{
+    assert(ot);
+    static const otDnssdCounters counters = {
+        .mSuccessResponse = 15, .mResolvedBySrp = 12, .mNameErrorResponse = 2, .mServerFailureResponse = 1
+    };
+    return &counters;
+}
+
+struct otSrpServerHost { bool deleted; };
+struct otSrpServerService { bool deleted; };
+static const otSrpServerHost hosts[] = {{false}, {true}, {false}};
+static const otSrpServerService services[] = {{true}, {false}};
+static otSrpServerState state;
+static bool automatic;
+static otSrpServerAddressMode mode = OT_SRP_SERVER_ADDRESS_MODE_UNICAST;
+static unsigned writes;
+
+void test_srp_set_state(otSrpServerState s) { state = s; }
+otSrpServerState otSrpServerGetState(otInstance *ot) { return state; }
+bool otSrpServerIsAutoEnableMode(otInstance *ot) { return automatic; }
+void otSrpServerSetEnabled(otInstance *ot, bool enable)
+{
+    assert(!automatic);
+    writes++;
+    state = enable ? OT_SRP_SERVER_STATE_STOPPED : OT_SRP_SERVER_STATE_DISABLED;
+}
+uint16_t otSrpServerGetPort(otInstance *ot) { return 53535; }
+otSrpServerAddressMode otSrpServerGetAddressMode(otInstance *ot)
+{
+    return mode;
+}
+const otSrpServerHost *otSrpServerGetNextHost(otInstance *ot, const otSrpServerHost *host)
+{
+    if (!host) return hosts;
+    return host == &hosts[2] ? NULL : host + 1;
+}
+bool otSrpServerHostIsDeleted(const otSrpServerHost *host) { return host->deleted; }
+const otSrpServerService *otSrpServerHostGetNextService(const otSrpServerHost *host,
+                                                        const otSrpServerService *service)
+{
+    assert(!host->deleted);
+    if (!service) return services;
+    return service == &services[1] ? NULL : service + 1;
+}
+bool otSrpServerServiceIsDeleted(const otSrpServerService *service) { return service->deleted; }
+
+void test_srp(otInstance *ot)
+{
+    assert(!lab_srp_start(NULL));
+    automatic = true;
+    assert(!lab_srp_start(ot));
+    automatic = false;
+    mode = OT_SRP_SERVER_ADDRESS_MODE_UNICAST_FORCE_ADD;
+    assert(!lab_srp_start(ot));
+    mode = OT_SRP_SERVER_ADDRESS_MODE_UNICAST;
+    state = OT_SRP_SERVER_STATE_RUNNING;
+    assert(!lab_srp_start(ot));
+    lab_srp_stop(ot);
+    assert(!writes);
+    state = OT_SRP_SERVER_STATE_DISABLED;
+    assert(lab_srp_start(ot) && lab_srp_start(ot));
+    assert(writes == 1 && state == OT_SRP_SERVER_STATE_STOPPED);
+    state = OT_SRP_SERVER_STATE_RUNNING;
+    lab_srp_status(ot);
+    assert(writes == 1);
+    automatic = true;
+    lab_srp_stop(ot);
+    assert(writes == 1 && state == OT_SRP_SERVER_STATE_RUNNING);
+    automatic = false;
+    state = OT_SRP_SERVER_STATE_DISABLED;
+    assert(lab_srp_start(ot));
+    lab_srp_stop(ot);
+    lab_srp_stop(ot);
+    assert(writes == 3 && state == OT_SRP_SERVER_STATE_DISABLED);
+    assert(lab_srp_start(ot));
+    // External disable, change of mode and restart between observations.
+    mode = OT_SRP_SERVER_ADDRESS_MODE_ANYCAST;
+    state = OT_SRP_SERVER_STATE_RUNNING;
+    lab_srp_stop(ot);
+    assert(writes == 4 && state == OT_SRP_SERVER_STATE_RUNNING);
+    mode = OT_SRP_SERVER_ADDRESS_MODE_UNICAST;
+    state = OT_SRP_SERVER_STATE_DISABLED;
+}

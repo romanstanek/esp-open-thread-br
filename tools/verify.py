@@ -1,29 +1,89 @@
 """Check the resolved host firmware against its board profile."""
+import argparse
 import hashlib
+import json
 import re
 import subprocess
-import sys
 from pathlib import Path
 
+from fast_nud import check_fast_nud
+from ota_layout import LayoutError, check, check_flash_plan, parse
 
-def verify(build):
-    cache = dict(re.findall(r"^(\w+):\w+=(.*)$", (build / "CMakeCache.txt").read_text(), re.M))
-    board = cache.get("LAB_BOARD")
-    if not re.fullmatch(r"[a-z0-9_-]+", board or ""):
-        raise SystemExit("Missing or unknown LAB_BOARD. Rebuild with tools/build.sh")
-    profile = Path(__file__).resolve().parents[1] / "boards" / f"{board}.defaults"
+
+def read_flags(build):
     header = (build / "config/sdkconfig.h").read_text()
-    flags = dict(re.findall(r'^#define CONFIG_(\w+) (.+)$', header, re.M))
-    required = {
-        "ESP_CONSOLE_USB_SERIAL_JTAG": 1,
-        "OPENTHREAD_FTD": 1, "OPENTHREAD_PLATFORM_NETIF": 1,
-        "OPENTHREAD_RADIO_SPINEL_UART": 1, "OPENTHREAD_CLI": 1,
-        "LWIP_IPV6_NUM_ADDRESSES": 12, "LWIP_IPV6_FORWARD": 1, "LWIP_HOOK_IP6_ROUTE_CUSTOM": 1,
-        "LWIP_HOOK_IP6_INPUT_CUSTOM": 1,
-        "ETHERNET_SPI_DEV0_W5500": 1,
-        "LWIP_FORCE_ROUTER_FORWARDING": 1,
-    }
+    return dict(re.findall(r'^#define CONFIG_(\w+) (.+)$', header, re.M))
+
+
+def matches_board(image, flags):
+    # ESP-IDF esp_app_format.h encodes log2(flash size in MB) in byte 3.
+    chip = {'"esp32c3"': 5, '"esp32s3"': 9, '"esp32p4"': 18}[flags["IDF_TARGET"]]
+    flash = {'"8MB"': 3, '"16MB"': 4}[flags["ESPTOOLPY_FLASHSIZE"]]
+    return (image[3] >> 4 == flash and int.from_bytes(image[12:14], "little") == chip and
+            re.fullmatch(f"0x0*{chip:x}", flags["IDF_FIRMWARE_CHIP_ID"].lower()) is not None)
+
+
+def verify_app_image(build, flags, fast_nud):
+    """Match the unsigned IDF image to the ELF used for symbol checks."""
+    image = (build / "open_br_ping.bin").read_bytes()
+    # ESP image header (24), first segment header (8), esp_app_desc_t
+    # (256). The ELF SHA-256 field starts at byte 144 of the descriptor.
+    desc = image[32:288]
+    if (len(image) < 320 or image[0] != 0xe9 or image[23] != 1 or
+            int.from_bytes(image[28:32], "little") < 256 or
+            int.from_bytes(desc[:4], "little") != 0xabcd5432):
+        raise SystemExit("Missing ESP-IDF application descriptor or image digest")
+    if hashlib.sha256(image[:-32]).digest() != image[-32:]:
+        raise SystemExit("Application image digest mismatch")
+    digest = hashlib.sha256((build / "open_br_ping.elf").read_bytes()).digest()
+    if desc[144:176] != digest:
+        raise SystemExit("Application binary and verified ELF do not match")
+    if not matches_board(image, flags):
+        raise SystemExit("Application image target mismatch")
+    check_fast_nud(image, fast_nud)
+    return digest.hex()
+
+
+def parse_uart_status(line, flags):
+    expected = (flags["IDF_TARGET"].strip('"'), flags["LAB_RCP_UART"], flags["LAB_RCP_RX"],
+                flags["LAB_RCP_TX"], flags["LAB_RCP_BAUD"])
+    match = re.fullmatch(r"host=(\S+) uart=([0-9]+) rx=([0-9]+) tx=([0-9]+) baud=([0-9]+) "
+                         r"role=(\S+) channel=([0-9]{1,3}) rcp=(.+)", line)
+    if not match or match.groups()[:5] != expected:
+        raise ValueError("mismatched UART/host")
+    return match[6], int(match[7]), match[8].strip()
+
+
+def verify_status(path, flags, digest):
+    """Match every raw lab status pair without echoing serial log contents."""
+    pending = False
+    pairs = 0
+    with path.open(errors="replace") as log:
+        for number, line in enumerate(log, 1):
+            line = line.strip()
+            if line.startswith("app_elf_sha256="):
+                if pending or line != f"app_elf_sha256={digest}":
+                    raise SystemExit(f"Unexpected or unpaired ELF digest at status line {number}")
+                pending = True
+            elif line.startswith("host="):
+                try:
+                    if not pending:
+                        raise ValueError("missing digest")
+                    parse_uart_status(line, flags)
+                except ValueError:
+                    raise SystemExit(f"Missing digest or mismatched UART/host at status line {number}") from None
+                pending = False
+                pairs += 1
+    if pending or not pairs:
+        raise SystemExit("Incomplete lab status capture")
+    return pairs
+
+
+def verify_uart_profile(profile, flags, required):
+    driver = "CH390" if profile.stem == "mp10" else "W5500"
+    choice = "ETHERNET_SPI_DEV0_" + driver
     fields = {
+        choice,
         "ESPTOOLPY_FLASHSIZE", "IDF_TARGET", "LAB_RCP_UART", "LAB_RCP_RX", "LAB_RCP_TX", "LAB_RCP_BAUD",
         "ETHERNET_SPI_HOST", "ETHERNET_SPI_CLOCK_MHZ", "ETHERNET_SPI_PHY_ADDR0",
         "ETHERNET_SPI_SCLK_GPIO", "ETHERNET_SPI_MOSI_GPIO", "ETHERNET_SPI_MISO_GPIO",
@@ -33,26 +93,139 @@ def verify(build):
     if flags.get("IDF_TARGET") not in usb_pins:
         raise SystemExit("Define USB Serial/JTAG pins for this target before verifying the profile")
     pins = dict.fromkeys(usb_pins[flags["IDF_TARGET"]], "USB Serial/JTAG")
+    disabled = {"OPENTHREAD_RX_ON_WHEN_IDLE"} if driver == "CH390" else set()
+    if driver == "CH390" and (disabled & flags.keys() or "OPENTHREAD_CSL_ENABLE" in flags):
+        raise SystemExit("Unsupported MP10 receive capabilities")
     for line in profile.read_text().splitlines():
         if not line.startswith("CONFIG_"):
             continue
-        name, value = line[7:].split("=", 1)
+        name, sep, value = line[7:].partition("=")
+        if not sep or not value:
+            raise SystemExit(f"Malformed setting {name} in {profile}")
+        if name == "ESPTOOLPY_FLASHSIZE":
+            raise SystemExit("Use the 8MB or 16MB flash size choice in the board profile")
         if name in ("ESPTOOLPY_FLASHSIZE_8MB", "ESPTOOLPY_FLASHSIZE_16MB") and value == "y":
             name, value = "ESPTOOLPY_FLASHSIZE", '"' + name.split("_")[-1] + '"'
+        if name in disabled and value == "n":
+            disabled.remove(name)
+            continue
+        if name == choice:
+            if value != "y":
+                raise SystemExit("Expected enabled Ethernet driver")
+            value = "1"
         if name not in fields or name in required:
             raise SystemExit(f"Unknown or repeated setting {name} in {profile}")
         required[name] = value
+    if missing := (fields - required.keys()) | disabled:
+        raise SystemExit(f"Missing settings in {profile}: {sorted(missing)}")
+    if flags["IDF_TARGET"] != required["IDF_TARGET"]:
+        raise SystemExit(f'Unexpected IDF_TARGET = {flags["IDF_TARGET"]} (expected {required["IDF_TARGET"]})')
+    uart = required["LAB_RCP_UART"]
+    if not re.fullmatch(r"0|[1-9][0-9]*", uart):
+        raise SystemExit(f"Invalid UART {uart}")
+    if not flags.get("SOC_UART_HP_NUM", "").isdigit() or int(flags["SOC_UART_HP_NUM"]) < 1:
+        raise SystemExit("Missing or invalid SOC_UART_HP_NUM")
+    if int(uart) >= int(flags["SOC_UART_HP_NUM"]):
+        raise SystemExit(f"Invalid UART {uart} for {flags['IDF_TARGET']}")
+    # Mirror the LAB_RCP_BAUD range in main/Kconfig.projbuild.
+    baud = required["LAB_RCP_BAUD"]
+    if not re.fullmatch(r"[1-9][0-9]{3,6}", baud) or not 9600 <= int(baud) <= 5000000:
+        raise SystemExit(f"Invalid RCP baud rate {baud}")
+    if not flags.get("SOC_GPIO_PIN_COUNT", "").isdigit():
+        raise SystemExit("Missing or invalid SOC_GPIO_PIN_COUNT")
+    for name, value in required.items():
         if name.endswith("_GPIO") or name in ("LAB_RCP_RX", "LAB_RCP_TX"):
+            if not re.fullmatch(r"-?[0-9]+", value):
+                raise SystemExit(f"Invalid GPIO {value} for {name}")
             pin = int(value)
             if pin == -1 and name in ("ETHERNET_SPI_INT0_GPIO", "ETHERNET_SPI_PHY_RST0_GPIO"):
                 continue
-            if not 0 <= pin < int(flags["SOC_GPIO_PIN_COUNT"]):
+            if (not 0 <= pin < int(flags["SOC_GPIO_PIN_COUNT"]) or
+                    (flags["IDF_TARGET"] == '"esp32s3"' and 22 <= pin <= 25)):
                 raise SystemExit(f"Invalid GPIO {pin} for {name}")
             if pin in pins:
                 raise SystemExit(f"GPIO {value} shared by {pins[pin]} and {name}")
             pins[pin] = name
-    if missing := fields - required.keys():
-        raise SystemExit(f"Missing settings in {profile}: {sorted(missing)}")
+
+
+def verify_uart_adapter(build, database, board):
+    # A command argument or an object name can also contain the adapter name.
+    # Check the actual source field against this build's generated file.
+    try:
+        rows = json.loads(database)
+    except ValueError as exc:
+        raise SystemExit("Invalid UART compilation database") from exc
+    if not isinstance(rows, list):
+        raise SystemExit("Invalid UART compilation database")
+    adapters = []
+    for row in rows:
+        if not isinstance(row, dict) or not isinstance(row.get("file"), str) or not row["file"]:
+            raise SystemExit("Invalid UART compilation database entry")
+        source = Path(row["file"])
+        if source.name not in ("mp10_radio_spinel.cpp", "esp_openthread_radio_spinel.cpp"):
+            continue
+        if not source.is_absolute():
+            directory = row.get("directory")
+            if not isinstance(directory, str) or not Path(directory).is_absolute():
+                raise SystemExit("Invalid UART compilation directory")
+            source = Path(directory) / source
+        adapters.append(source)
+    if board == "mp10":
+        expected = build.resolve() / "mp10_radio_spinel.cpp"
+        if (len(adapters) != 1 or adapters[0].resolve() != expected or
+                expected.is_symlink() or not expected.is_file()):
+            raise SystemExit("Expected MP10 Spinel adapter exactly once in this build")
+    elif len(adapters) != 1 or adapters[0].name != "esp_openthread_radio_spinel.cpp":
+        raise SystemExit("Expected stock UART Spinel adapter exactly once")
+
+
+def verify(build, status_log=None):
+    cache = dict(re.findall(r"^(\w+):\w+=(.*)$", (build / "CMakeCache.txt").read_text(), re.M))
+    board = cache.get("LAB_BOARD")
+    if not re.fullmatch(r"[a-z0-9_-]+", board or ""):
+        raise SystemExit("Missing or unknown LAB_BOARD. Rebuild with tools/build.sh")
+    profile = Path(__file__).resolve().parents[1] / "boards" / f"{board}.defaults"
+    p4 = board == "p4"
+    if p4:
+        profile = profile.parents[1] / "experiments/p4-router/p4.defaults"
+    if not profile.is_file():
+        raise SystemExit("Missing or unknown LAB_BOARD. Rebuild with tools/build.sh")
+    flags = read_flags(build)
+    required = {
+        "OPENTHREAD_FTD": 1, "OPENTHREAD_PLATFORM_NETIF": 1,
+        "OPENTHREAD_CLI": 1,
+        "LWIP_IPV6_NUM_ADDRESSES": 12, "LWIP_IPV6_FORWARD": 1, "LWIP_HOOK_IP6_ROUTE_CUSTOM": 1,
+        "LWIP_HOOK_IP6_INPUT_CUSTOM": 1,
+        "LWIP_FORCE_ROUTER_FORWARDING": 1,
+    }
+    if p4:
+        required.update(IDF_TARGET='"esp32p4"', ESPTOOLPY_FLASHSIZE='"16MB"',
+                        P4_ZBT2_USB_VID="0x303a", P4_ZBT2_USB_PID="0x831a",
+                        P4_ZBT2_CDC_INTERFACE=0, P4_ZBT2_BAUDRATE=460800)
+        for line in profile.read_text().splitlines():
+            if not line.startswith("CONFIG_"):
+                continue
+            key, value = line[7:].split("=", 1)
+            if value == "n":
+                if key in flags:
+                    raise SystemExit(f"Unexpected P4 option {key}")
+            else:
+                required[key] = "1" if value == "y" else value
+        if status_log is not None:
+            raise SystemExit("UART RCP log verification does not apply to USB Spinel")
+    else:
+        required.update(ESP_CONSOLE_USB_SERIAL_JTAG=1, OPENTHREAD_RADIO_SPINEL_UART=1)
+        driver = "CH390" if board == "mp10" else "W5500"
+        required["ETHERNET_SPI_USE_" + driver] = 1
+        required["ETHERNET_SPI_DEV1_NONE"] = 1
+        if driver == "W5500":
+            required["OPENTHREAD_RX_ON_WHEN_IDLE"] = 1
+        allowed = {"ETHERNET_SPI_DEV0_" + driver, "ETHERNET_SPI_USE_" + driver,
+                   "ETHERNET_SPI_DEV1_NONE", "ETHERNET_SPI_DEV0_ID"}
+        if any(k.startswith(("ETHERNET_SPI_DEV0_", "ETHERNET_SPI_DEV1_", "ETHERNET_SPI_USE_"))
+               and v != "0" and k not in allowed for k, v in flags.items()):
+            raise SystemExit("Conflicting Ethernet driver")
+        verify_uart_profile(profile, flags, required)
     for name, value in required.items():
         if flags.get(name) != str(value):
             raise SystemExit(f"Unexpected {name} = {flags.get(name)} (expected {value})")
@@ -62,6 +235,8 @@ def verify(build):
     for filename in ["open_br_ping.map", "build.ninja"]:
         if "libopenthread_br.a" in (build / filename).read_text():
             raise SystemExit(f"Vendor BR archive in {filename}")
+    if not cache.get("CMAKE_NM"):
+        raise SystemExit("Missing CMAKE_NM in the build cache")
     nm = subprocess.check_output(
         [cache["CMAKE_NM"], "--defined-only", "--demangle", build / "open_br_ping.elf"], text=True)
     names = {line.split()[-1] for line in nm.splitlines() if line.strip()}
@@ -73,21 +248,170 @@ def verify(build):
                       "otBorderRoutingGetFavoredOmrPrefix", "otBorderRoutingGetFavoredOnLinkPrefix",
                       "otPlatInfraIfSendIcmp6Nd", "otPlatInfraIfRecvIcmp6Nd",
                       "otPlatInfraIfStateChanged", "otPlatInfraIfHasAddress"}
+    if p4:
+        required_funcs.update({"usb_rcp_start", "usb_rcp_wait_ready", "usb_rcp_get_stats", "usb_rcp_transport_rx",
+                               "usb_rcp_transport_tx", "esp_openthread_transport_notify_host_rx",
+                               "esp_eth_phy_new_ip101", "cdc_acm_host_install"})
+    commands = (build / "compile_commands.json").read_text()
+    if "esp_openthread_ncp.cpp" in commands:
+        raise SystemExit("Unexpected radio-only NCP implementation in host build")
+    if not p4:
+        if any(symbol.startswith("usb_rcp_") for symbol in names):
+            raise SystemExit("Unexpected USB RCP implementation in UART image")
+        verify_uart_adapter(build, commands, board)
+        other = "w5500" if driver == "CH390" else "ch390"
+        for prefix in ("esp_eth_mac_new_", "esp_eth_phy_new_"):
+            required_funcs.add(prefix + driver.lower())
+            if prefix + other in names:
+                raise SystemExit("Conflicting Ethernet driver symbol " + prefix + other)
     if missing := required_funcs - names:
         raise SystemExit(f"Missing functions: {sorted(missing)}")
     if "ot::AddressResolver::RestartAddressQueries()" not in names:
         raise SystemExit("Missing pinned OpenThread AddressResolver::RestartAddressQueries()")
-    if "esp_openthread_ncp.cpp" in (build / "compile_commands.json").read_text():
-        raise SystemExit("Unexpected radio-only NCP implementation in host build")
     if "RoutingManager::SendRouterAdvertisement(" not in nm:
         raise SystemExit("Missing upstream router advertisement code")
     if "esp_openthread_border_router_init" in names:
         raise SystemExit("Unexpected ESP BR entry point")
-    print(f"PASS  {flags['IDF_TARGET']} + UART Spinel + W5500, no libopenthread_br.a, OT routing manager and lwIP hooks linked")
-    for path in ["bootloader/bootloader.bin", "partition_table/partition-table.bin", "open_br_ping.bin"]:
+    layout, usage = verify_layout(build, cache, flags, names)
+    mode = cache.get("LAB_SRP", "OFF").upper()
+    srp = mode in ("ON", "1", "TRUE", "YES", "Y")
+    if not srp and mode not in ("OFF", "0", "FALSE", "NO", "N"):
+        raise SystemExit(f"Invalid LAB_SRP setting {mode!r}")
+    server = {"otDnssdGetCounters", "lab_srp_start", "lab_srp_stop", "lab_srp_status", "infra_srp_on",
+              "otSrpServerSetEnabled", "otSrpServerIsAutoEnableMode", "otSrpServerGetNextHost"}
+    mdns_mode = cache.get("LAB_SRP_MDNS", "OFF").upper()
+    if mdns_mode not in ("ON", "OFF"):
+        raise SystemExit(f"Invalid LAB_SRP_MDNS setting {mdns_mode!r}")
+    proxy = "ot::Srp::AdvertisingProxy::" in nm
+    discovery = "ot::Dns::ServiceDiscovery::Server::DiscoveryProxy::" in nm
+    binding = {"otPlatMdnsSendMulticast", "otPlatMdnsSendUnicast", "otPlatMdnsSetListeningEnabled",
+               "lab_srp_mdns_stop", "lab_srp_mdns_status", "lab_mdns_lwip_poll", "lab_mdns_lwip_bind",
+               "infra_mdns_on", "infra_mdns_off", "lab_srp_mdns_active", "lab_mld_control", "mld_process_packet"}
+    if mdns_mode == "ON":
+        if not srp or not proxy or not binding <= names:
+            raise SystemExit(f"Expected SRP advertising proxy and native mDNS, missing {sorted(binding - names)}")
+        if not discovery:
+            raise SystemExit("Missing DNS-SD discovery proxy")
+        if flags.get("LWIP_NETIF_LOOPBACK") != "1":
+            raise SystemExit("Native mDNS requires CONFIG_LWIP_NETIF_LOOPBACK")
+        print("PASS  Native mDNS, SRP advertising proxy and DNS-SD discovery proxy linked")
+    elif proxy or binding.intersection(names):
+        raise SystemExit("Unexpected SRP advertising proxy")
+    elif discovery:
+        raise SystemExit("Unexpected DNS-SD discovery proxy")
+    if srp:
+        if layout != "factory" or not server <= names:
+            raise SystemExit(f"Expected factory SRP build, missing symbols {sorted(server - names)}")
+        print("PASS  Thread-local SRP server linked with DNS-SD counters")
+    elif server.intersection(names):
+        raise SystemExit("Unexpected SRP server in standard build")
+    fast_nud = cache.get("LAB_FAST_NUD", "OFF")
+    elf_digest = verify_app_image(build, flags, fast_nud)
+    if fast_nud == "ON":
+        print("Experimental RA reachable time enabled. Use an isolated LAN only.")
+    if status_log is not None:
+        pairs = verify_status(status_log, flags, elf_digest)
+        print(f"PASS  {pairs} lab status record(s) match the verified ELF, target and UART settings")
+    print(f"board={board} app_elf_sha256={elf_digest}")
+    link = "USB Spinel + IP101" if p4 else f"UART Spinel + {driver}"
+    print(f"PASS  {flags['IDF_TARGET']} + {link}, no libopenthread_br.a, OT routing manager and lwIP hooks linked")
+    print(f"PASS  {layout} layout, {usage}")
+    files = ["bootloader/bootloader.bin", "partition_table/partition-table.bin", "open_br_ping.bin"]
+    if layout == "ota":
+        files.insert(2, "ota_data_initial.bin")
+    for path in files:
         data = (build / path).read_bytes()
         print(hashlib.sha256(data).hexdigest(), len(data), path)
 
 
+def verify_settings(layout, flags, boot, names):
+    csv = '"partitions-ota.csv"' if layout == "ota" else '"partitions.csv"'
+    for component, config in (("application", flags), ("bootloader", boot)):
+        if "BOOTLOADER_APP_ANTI_ROLLBACK" in config:
+            raise SystemExit(f"Unexpected eFuse anti-rollback in {component}")
+        if (config.get("PARTITION_TABLE_FILENAME") != csv or
+                config.get("PARTITION_TABLE_CUSTOM_FILENAME") != csv or
+                config.get("PARTITION_TABLE_OFFSET") != "0x8000" or
+                config.get("PARTITION_TABLE_MD5") != "1" or config.get("PARTITION_TABLE_CUSTOM") != "1"):
+            raise SystemExit(f"Unexpected {component} partition table settings for {layout}")
+        if layout == "ota" and (config.get("BOOTLOADER_APP_ROLLBACK") != "1" or
+                                config.get("BOOTLOADER_APP_ROLLBACK_CONFIRM_BY_APP") != "1" or
+                                "BOOTLOADER_APP_ROLLBACK_CONFIRM_ON_STARTUP" in config):
+            raise SystemExit(f"OTA {component} needs rollback with application confirmation")
+        if layout == "ota" and (config.get("BOOTLOADER_WDT_ENABLE") != "1" or
+                                config.get("BOOTLOADER_WDT_TIME_MS") != "9000" or
+                                "BOOTLOADER_WDT_DISABLE_IN_USER_CODE" in config):
+            raise SystemExit(f"Unexpected {component} boot watchdog settings")
+    if layout == "ota":
+        # Preserve the pinned lab timings even when a cached sdkconfig wins
+        # over defaults. A watchdog that merely exists can still fire too late.
+        for key, value in {"ESP_TASK_WDT_TIMEOUT_S": "5", "ESP_INT_WDT_TIMEOUT_MS": "300",
+                           "ESP_SYSTEM_PANIC_REBOOT_DELAY_SECONDS": "0"}.items():
+            if flags.get(key) != value:
+                raise SystemExit(f"OTA recovery requires {key}={value}")
+        watchdog = {"ESP_INT_WDT", "ESP_TASK_WDT_EN", "ESP_TASK_WDT_INIT", "ESP_TASK_WDT_PANIC",
+                    "ESP_TASK_WDT_CHECK_IDLE_TASK_CPU0", "ESP_SYSTEM_PANIC_PRINT_REBOOT"}
+        cores = flags.get("FREERTOS_NUMBER_OF_CORES")
+        if (cores not in ("1", "2") or
+                flags.get("FREERTOS_UNICORE") != ("1" if cores == "1" else None) or
+                (flags.get("IDF_TARGET") == '"esp32c3"' and cores != "1")):
+            raise SystemExit("OTA recovery requires consistent FreeRTOS core settings")
+        if cores == "2":
+            watchdog.update({"ESP_TASK_WDT_CHECK_IDLE_TASK_CPU1", "ESP_INT_WDT_CHECK_CPU1"})
+        for key in sorted(watchdog):
+            if flags.get(key) != "1":
+                raise SystemExit(f"OTA recovery requires {key}")
+    startup = {"esp_ota_auto_confirm_include", "_esysev_PRE_APP_MAIN_esp_ota_auto_confirm"}
+    if layout == "ota" and startup.intersection(names):
+        raise SystemExit("Unexpected pre-app OTA confirmation")
+    if layout == "factory" and {"trial_begin", "trial_finish"}.intersection(names):
+        raise SystemExit("Unexpected OTA trial in factory image")
+    hooks = {"trial_begin", "trial_finish", "esp_ota_mark_app_valid_cancel_rollback",
+             "esp_ota_mark_app_invalid_rollback_and_reboot"}
+    if layout == "ota" and not hooks <= names:
+        raise SystemExit(f"Missing application rollback confirmation symbols: {sorted(hooks - names)}")
+
+
+def verify_layout(build, cache, flags, names):
+    """Check the generated partition table, rollback settings and flash file list."""
+    mode = cache.get("LAB_OTA", "OFF").upper()
+    ota = mode in ("ON", "1", "TRUE", "YES", "Y")
+    if not ota and mode not in ("OFF", "0", "FALSE", "NO", "N"):
+        raise SystemExit(f"Invalid LAB_OTA setting {mode!r}")
+    layout = "ota" if ota else "factory"
+    boot = read_flags(build / "bootloader")
+    verify_settings(layout, flags, boot, names)
+    for key in ("IDF_TARGET", "ESPTOOLPY_FLASHSIZE", "IDF_FIRMWARE_CHIP_ID"):
+        if key not in flags or boot.get(key) != flags[key]:
+            raise SystemExit(f"Bootloader and application disagree on {key}")
+    manifest = json.loads((build / "flasher_args.json").read_text())
+    if manifest.get("extra_esptool_args", {}).get("chip") != flags["IDF_TARGET"].strip('"'):
+        raise SystemExit("Flasher chip does not match the board target")
+    boot_image = (build / "bootloader/bootloader.bin").read_bytes()
+    if (len(boot_image) < 56 or boot_image[0] != 0xe9 or boot_image[23] != 1 or
+            not matches_board(boot_image, flags) or
+            hashlib.sha256(boot_image[:-32]).digest() != boot_image[-32:]):
+        raise SystemExit("Invalid bootloader image, target or digest")
+    flash_size = int(flags["ESPTOOLPY_FLASHSIZE"].strip('"').removesuffix("MB")) << 20
+    app_size = (build / "open_br_ping.bin").stat().st_size
+    try:
+        p4 = flags["IDF_TARGET"] == '"esp32p4"'
+        slot = check(parse((build / "partition_table/partition-table.bin").read_bytes()), layout, flash_size,
+                     app_size, len(boot_image), boot_offset=0x2000 if p4 else 0)
+        check_flash_plan(manifest, (build / "flash_args").read_text(), layout, "open_br_ping.bin", flash_size, p4=p4)
+    except LayoutError as e:
+        raise SystemExit(str(e))
+    if ota and (build / "ota_data_initial.bin").read_bytes() != b"\xff" * 0x2000:
+        raise SystemExit("Initial otadata is not erased")
+    return layout, f"{app_size * 100 // slot}% of {slot >> 20}MB app slot, br_lab unchanged"
+
+
 if __name__ == "__main__":
-    verify(Path(sys.argv[1] if len(sys.argv) > 1 else "build-s3"))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("build", type=Path, nargs="?", default=Path("build-s3"))
+    parser.add_argument("--status-log", type=Path, help="check saved raw lab status output offline")
+    args = parser.parse_args()
+    try:
+        verify(args.build, args.status_log)
+    except (OSError, subprocess.CalledProcessError, ValueError, KeyError) as error:
+        parser.error(str(error))

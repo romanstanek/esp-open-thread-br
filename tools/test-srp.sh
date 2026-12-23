@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+# Native simulation only. The proxy test supplies its own fake DNS-SD platform.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+ot="${IDF_PATH:?Source ESP-IDF first}/components/openthread/openthread"
+build=${LAB_SRP_BUILD:-build-ot-srp}
+mkdir -p "$build"
+# Lab mDNS socket binding and SRP adapter against fake OpenThread layers.
+cc -std=gnu11 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer \
+    -Wall -Wextra -Werror -Wno-unused-parameter -I "$ot/include" -I main \
+    -DLAB_SRP=1 -DLAB_SRP_MDNS=1 -DOPENTHREAD_CONFIG_SRP_SERVER_ENABLE=1 -DOPENTHREAD_CONFIG_DNSSD_SERVER_ENABLE=1 \
+    -DOPENTHREAD_CONFIG_BORDER_ROUTING_ENABLE=1 -DOPENTHREAD_CONFIG_MULTICAST_DNS_ENABLE=1 \
+    -DOPENTHREAD_CONFIG_MULTICAST_DNS_PUBLIC_API_ENABLE=1 -DOPENTHREAD_CONFIG_MULTICAST_DNS_AUTO_ENABLE_ON_INFRA_IF=0 \
+    main/srp.c main/srp_mdns.c tests/srp.c tests/srp_mdns.c -o "$build/test-srp-mdns"
+"$build/test-srp-mdns" > "$build/srp-mdns.log"
+grep -Fxq 'mdns enabled=1 owned=1 bound=1 listening=1 tx_multicast=1 tx_unicast=1 tx_dropped=11 rx=2 rx_dropped=13 open_failed=5' "$build/srp-mdns.log"
+grep -Fxq 'mdns enabled=0 owned=0 bound=0 listening=0 tx_multicast=1 tx_unicast=1 tx_dropped=11 rx=2 rx_dropped=14 open_failed=6' "$build/srp-mdns.log"
+grep -Fxq 'PASS  Lab mDNS socket binding stays closed until bound and started' "$build/srp-mdns.log"
+# The binding must refuse to compile with upstream auto-enable on.
+if cc -std=gnu11 -fsyntax-only -I "$ot/include" -I main -DOPENTHREAD_CONFIG_MULTICAST_DNS_ENABLE=1 \
+    -DOPENTHREAD_CONFIG_MULTICAST_DNS_PUBLIC_API_ENABLE=1 main/srp_mdns.c 2>/dev/null; then
+    echo "srp_mdns.c accepted mDNS auto-enable" >&2
+    exit 1
+fi
+echo "PASS  Lab mDNS binding host checks"
+selection=-DOPENTHREAD_CONFIG_PLATFORM_DNSSD_ALLOW_RUN_TIME_SELECTION=1
+# INFO logs put the SRP client's actual tx jitter draws in the saved traces.
+# Logging draws no random numbers and simulated time does not depend on it.
+cmake -S "$ot" -B "$build" -G Ninja -DOT_PLATFORM=simulation -DOT_LOG_LEVEL=INFO \
+    -DCMAKE_PROJECT_openthread_INCLUDE="$PWD/tests/srp_lifecycle.cmake" \
+    -DOT_BORDER_ROUTER=ON -DOT_BORDER_ROUTING=ON -DOT_COMPILE_WARNING_AS_ERROR=OFF \
+    -DOT_SERVICE=ON -DOT_SRP_SERVER=ON -DOT_SRP_CLIENT=ON -DOT_ECDSA=ON -DOT_SRP_ADV_PROXY=ON \
+    -DOT_DNS_CLIENT=ON -DOT_DNSSD_SERVER=ON -DOT_DNSSD_DISCOVERY_PROXY=ON \
+    -DOT_MDNS=ON -DOT_PLATFORM_DNSSD=ON \
+    -DCMAKE_C_FLAGS="$selection" -DCMAKE_CXX_FLAGS="$selection"
+cmake --build "$build" --target openbr-lifecycle openbr-reverse-discovery ot-test-srp_server ot-test-srp_adv_proxy ot-test-dnssd_discovery_proxy ot-test-mdns ot-test-dns_client
+if ! "$build/openbr-lifecycle" > "$build/lifecycle.log" 2>&1; then
+    tail -n 25 "$build/lifecycle.log" >&2
+    exit 1
+fi
+grep -Fx 'PASS  simulated SRP rename, reconnect, renewal and silent lease expiry' "$build/lifecycle.log"
+if ! "$build/openbr-lifecycle" --expire-keys > "$build/key-expiry.log" 2>&1; then
+    tail -n 25 "$build/key-expiry.log" >&2
+    exit 1
+fi
+grep -Fx 'PASS  simulated retained keys expire while the SRP server stays running' "$build/key-expiry.log"
+if ! "$build/openbr-reverse-discovery" > "$build/reverse-discovery.log" 2>&1; then
+    tail -n 25 "$build/reverse-discovery.log" >&2
+    exit 1
+fi
+grep -Fx 'PASS  simulated reverse discovery drops stale results across removal and interface changes' "$build/reverse-discovery.log"
+for log in lifecycle key-expiry; do
+    grep -Fx 'PASS  late service conflict across two reconnects leaves the renewed registration intact' "$build/$log.log"
+done
+grep -Fx 'PASS  late AAAA after same-interface reconnect cannot answer for a replacement host' "$build/reverse-discovery.log"
+for suite in srp_server srp_adv_proxy dnssd_discovery_proxy mdns dns_client; do
+    # Keep the failing trace across reruns, including assertions on stderr.
+    # Compiled-out tests also return zero, so check the completion marker.
+    log="$build/$suite.log"
+    if ! "$build/tests/unit/ot-test-$suite" > "$log" 2>&1 ||
+       ! grep -Fxq 'All tests passed' "$log"; then
+        trace=$(mktemp "$build/$suite.failed.XXXXXX")
+        cp "$log" "$trace"
+        echo "FAILED  $suite simulation. Trace saved in $trace" >&2
+        # Buffered stdout can put the assertion well before the last event.
+        grep -F 'FAILED ' "$trace" >&2 || true
+        tail -n 15 "$trace" >&2
+        if [[ $suite == srp_adv_proxy ]]; then
+            # Diagnostics must never mask the original failure.
+            python3 tools/srp-trace.py --openthread "$ot" "$trace" >&2 || true
+        fi
+        exit 1
+    fi
+done
+grep -Fq 'End of TestSrpServerRetainedServiceKeyLease' "$build/srp_server.log"
+grep -Fq 'End of TestSrpAdvProxyDelayedCallback' "$build/srp_adv_proxy.log"
+grep -Fq 'End of TestSrpAdvProxyReplacedEntries' "$build/srp_adv_proxy.log"
+grep -Fq 'End of TestSrpAdvProxyPendingNameConflicts' "$build/srp_adv_proxy.log"
+grep -Eq 'End of TestDnsClient$' "$build/dns_client.log"
+grep -Eq 'End of TestDnssdSoaNsResponse$' "$build/dns_client.log"
+for scenario in Basic Timeout SharedResolver FilterInvalidAddresses StateChanges; do
+    grep -Eq "End of TestProxy${scenario}$" "$build/dnssd_discovery_proxy.log"
+done
+grep -Fq 'End of TestRecordQuerierNullNextLabels' "$build/mdns.log"
+echo "PASS  Simulated DNS-SD discovery proxy and mDNS"
+echo "PASS  OpenThread SRP server and simulated advertising proxy"

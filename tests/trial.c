@@ -1,0 +1,539 @@
+// Each invocation represents one boot. Exercise the production state machine
+// with a controllable timer task and no real partition writes or resets.
+#include <assert.h>
+#include <fcntl.h>
+#include <setjmp.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#include "../main/trial.c"
+
+static const esp_partition_t slot = {"ota_1"};
+static const esp_partition_t *running_part = &slot;
+static const esp_app_desc_t desc = {.version = "fixture", .app_elf_sha256 = {[0 ... 31] = 0xaa}};
+static const esp_app_desc_t *running_desc = &desc;
+static esp_ota_img_states_t image = ESP_OTA_IMG_PENDING_VERIFY;
+static bool available = true, unreadable, fail_create, null_create, fail_start, fail_confirm, lost;
+static bool jump_on_start, fire_on_stop;
+static jmp_buf reboot_env;
+static bool rollback_ok, lose_during_reject;
+static int confirms, rejects, restarts, creates, starts, stops, state_reads;
+static int64_t now = 500000;
+static struct fake_timer { void (*fire)(void *); bool active; } clock_task;
+
+static const char expected_elf[] =
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+static void assert_status_full(const char *slot_name, const char *version, const char *ota_state,
+                               const char *trial_name, int fb, long long deadline_s,
+                               const char *elf, bool echo);
+
+const esp_app_desc_t *esp_app_get_description(void) { return running_desc; }
+const esp_partition_t *esp_ota_get_running_partition(void) { return running_part; }
+const char *esp_err_to_name(esp_err_t err) { return "fixture"; }
+esp_err_t esp_ota_get_state_partition(const esp_partition_t *part, esp_ota_img_states_t *out)
+{
+    state_reads++;
+    assert(part != NULL && part == running_part);
+    if (unreadable) return ESP_FAIL;
+    *out = image;
+    return ESP_OK;
+}
+bool esp_ota_check_rollback_is_possible(void) { return available; }
+void esp_restart(void) { restarts++; }
+esp_err_t esp_ota_mark_app_valid_cancel_rollback(void)
+{
+    confirms++;
+    assert(atomic_load(&state) == BUSY);
+    assert_status_full("ota_1", "fixture", "pending_verify", "busy", fallback ? 1 : 0, -1,
+                       expected_elf, false);
+    if (clock_task.fire) clock_task.fire(NULL); // already dispatched at stop
+    assert(atomic_load(&state) == BUSY);
+    if (fail_confirm) return ESP_FAIL;
+    image = ESP_OTA_IMG_VALID;
+    return ESP_OK;
+}
+esp_err_t esp_ota_mark_app_invalid_rollback_and_reboot(void)
+{
+    rejects++;
+    assert(atomic_load(&state) == FAILED);
+    if (clock_task.fire) clock_task.fire(NULL); // already dispatched at stop
+    assert(atomic_load(&state) == FAILED);
+    if (rollback_ok) {
+        image = ESP_OTA_IMG_INVALID;
+        longjmp(reboot_env, 1);
+    }
+    if (lose_during_reject) available = false;
+    return lost ? ESP_ERR_OTA_ROLLBACK_FAILED : ESP_FAIL; // success never returns
+}
+int64_t esp_timer_get_time(void) { return now; }
+esp_err_t esp_timer_create(const esp_timer_create_args_t *args, esp_timer_handle_t *out)
+{
+    creates++;
+    if (fail_create) return ESP_FAIL;
+    if (null_create) {
+        *out = NULL;
+        return ESP_OK;
+    }
+    clock_task.fire = args->callback;
+    *out = &clock_task;
+    return ESP_OK;
+}
+esp_err_t esp_timer_start_once(esp_timer_handle_t t, uint64_t us)
+{
+    starts++;
+    assert(t == &clock_task);
+    assert(us == 120000000);
+    if (jump_on_start) now += 125000000;
+    t->active = !fail_start;
+    return fail_start ? ESP_FAIL : ESP_OK;
+}
+esp_err_t esp_timer_stop(esp_timer_handle_t t)
+{
+    stops++;
+    assert(t == &clock_task);
+    t->active = false;
+    if (fire_on_stop) {
+        now = start_us + 120000000;
+        t->fire(NULL); // Already dispatched when the stop request arrived.
+        assert(atomic_load(&state) == BUSY && !restarts);
+        return ESP_FAIL;
+    }
+    return ESP_OK;
+}
+bool esp_timer_is_active(esp_timer_handle_t t) { return t->active; }
+
+static void assert_status_full(const char *slot_name, const char *version, const char *ota_state,
+                               const char *trial_name, int fb, long long deadline_s,
+                               const char *elf, bool echo)
+{
+    int fds[2];
+    assert(pipe(fds) == 0);
+    fflush(stdout);
+    int saved = dup(STDOUT_FILENO);
+    assert(saved >= 0);
+    assert(dup2(fds[1], STDOUT_FILENO) >= 0);
+    close(fds[1]);
+
+    trial_status();
+    fflush(stdout);
+
+    assert(dup2(saved, STDOUT_FILENO) >= 0);
+    close(saved);
+
+    char actual[256];
+    ssize_t n = read(fds[0], actual, sizeof(actual) - 1);
+    close(fds[0]);
+    assert(n > 0);
+    actual[n] = '\0';
+
+    char expected[256];
+    int m = snprintf(expected, sizeof(expected),
+                     "ota_slot=%s version=%s ota_state=%s trial=%s fallback=%d "
+                     "deadline_s=%lld elf=%s\n",
+                     slot_name, version, ota_state, trial_name, fb, deadline_s, elf);
+    assert(m > 0 && (size_t)m < sizeof(expected));
+    assert(strcmp(actual, expected) == 0);
+    if (echo) {
+        fputs(actual, stdout);
+        fflush(stdout);
+    }
+}
+
+static void assert_status(const char *slot_name, const char *ota_state, const char *trial_name,
+                          int fb, long long deadline_s, bool echo)
+{
+    assert_status_full(slot_name, "fixture", ota_state, trial_name, fb, deadline_s,
+                       expected_elf, echo);
+}
+
+static void run_subboot(void (*fn)(void))
+{
+    fflush(NULL);
+    pid_t pid = fork();
+    assert(pid >= 0);
+    if (pid == 0) {
+        int devnull = open("/dev/null", O_WRONLY);
+        assert(devnull >= 0);
+        assert(dup2(devnull, STDOUT_FILENO) >= 0);
+        close(devnull);
+        fn();
+        exit(0);
+    }
+    int status = 0;
+    assert(waitpid(pid, &status, 0) == pid);
+    assert(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+}
+
+static void sub_finish_before_begin(void)
+{
+    trial_finish(true);
+    trial_finish(false);
+    assert(atomic_load(&state) == NONE);
+    assert(!confirms && !rejects && !restarts && !creates && !starts && !stops);
+    assert_status("ota_1", "pending_verify", "none", 1, -1, false);
+}
+
+static void sub_non_pending_state(esp_ota_img_states_t st, const char *name)
+{
+    image = st;
+    trial_begin();
+    trial_begin();
+    assert(atomic_load(&state) == NONE);
+    assert(!creates && !starts && !stops && !clock_task.fire);
+    assert_status("ota_1", name, "none", 1, -1, false);
+    trial_finish(true);
+    trial_finish(false);
+    assert(atomic_load(&state) == NONE);
+    assert(!confirms && !rejects && !restarts);
+}
+
+static void sub_state_new(void) { sub_non_pending_state(ESP_OTA_IMG_NEW, "new"); }
+static void sub_state_invalid(void) { sub_non_pending_state(ESP_OTA_IMG_INVALID, "invalid"); }
+static void sub_state_aborted(void) { sub_non_pending_state(ESP_OTA_IMG_ABORTED, "aborted"); }
+static void sub_state_undefined(void) { sub_non_pending_state(ESP_OTA_IMG_UNDEFINED, "undefined"); }
+
+static void sub_null_partition(void)
+{
+    running_part = NULL;
+    trial_begin();
+    trial_begin();
+    assert(state_reads == 0);
+    assert(atomic_load(&state) == NONE);
+    assert(!creates && !starts && !stops && !clock_task.fire);
+    assert_status("?", "untracked", "none", 1, -1, false);
+    assert(state_reads == 0);
+    trial_finish(true);
+    trial_finish(false);
+    assert(!confirms && !rejects && !restarts);
+}
+
+static void sub_null_app_desc(void)
+{
+    unreadable = true;
+    running_desc = NULL;
+    trial_begin();
+    assert(atomic_load(&state) == NONE);
+    assert_status_full("ota_1", "?", "untracked", "none", 1, -1, "?", false);
+}
+
+static void sub_ok_near_int64_max(void)
+{
+    now = INT64_MAX - 50000000;
+    trial_begin();
+    assert(atomic_load(&state) == PENDING && clock_task.active);
+    now = INT64_MAX - 1; // 49.999999 s elapsed (< 120 s)
+    assert_status("ota_1", "pending_verify", "pending", 1, 70, false);
+    trial_finish(true);
+    assert(atomic_load(&state) == VALID);
+    assert(confirms == 1 && !rejects && !restarts && stops == 1 && !clock_task.active);
+    assert(image == ESP_OTA_IMG_VALID);
+}
+
+static void sub_alone_confirm_fail(void)
+{
+    available = false;
+    fail_confirm = true;
+    trial_begin();
+    assert(atomic_load(&state) == PENDING && !creates);
+    trial_finish(true);
+    assert(atomic_load(&state) == FAILED);
+    assert(confirms == 1 && !rejects && !restarts && !stops);
+    assert(image == ESP_OTA_IMG_PENDING_VERIFY);
+    assert_status("ota_1", "pending_verify", "failed", 0, -1, false);
+    trial_finish(true);
+    trial_finish(false);
+    assert(confirms == 1 && !rejects && !restarts);
+}
+
+static void sub_stop_crosses_deadline(void)
+{
+    trial_begin();
+    now = start_us + 119999999;
+    fire_on_stop = true;
+    trial_finish(true);
+    assert(atomic_load(&state) == EXPIRED);
+    clock_task.fire(NULL);
+    trial_finish(false);
+    assert(!confirms && !rejects && restarts == 1 && stops == 1 && !clock_task.active);
+}
+
+static void sub_late_exact_boundary(void)
+{
+    trial_begin();
+    now = start_us + 120000000;
+    assert_status("ota_1", "pending_verify", "pending", 1, 0, false);
+    trial_finish(true);
+    assert(atomic_load(&state) == EXPIRED);
+    assert(!confirms && !rejects && restarts == 1 && stops == 1 && !clock_task.active);
+    assert_status("ota_1", "pending_verify", "expired", 1, -1, false);
+}
+
+static void sub_late_backward_clock(void)
+{
+    trial_begin();
+    now = start_us - 1;
+    assert_status("ota_1", "pending_verify", "pending", 1, 0, false);
+    trial_finish(true);
+    assert(atomic_load(&state) == EXPIRED);
+    assert(!confirms && !rejects && restarts == 1 && stops == 1 && !clock_task.active);
+}
+
+static void sub_late_lost_fallback(void)
+{
+    trial_begin();
+    available = false;
+    now = start_us + 120000000;
+    trial_finish(true);
+    assert(atomic_load(&state) == EXPIRED);
+    assert(!confirms && !rejects && !restarts && stops == 1 && !clock_task.active);
+    trial_finish(true);
+    trial_finish(false);
+    assert(!confirms && !rejects && !restarts);
+}
+
+static void sub_late_unhealthy_lost_fallback(void)
+{
+    trial_begin();
+    available = false;
+    now = start_us + 120000000;
+    trial_finish(false);
+    assert(atomic_load(&state) == EXPIRED);
+    assert(!confirms && !rejects && !restarts && stops == 1 && !clock_task.active);
+}
+
+static void sub_write_lost_fallback(void)
+{
+    fail_confirm = true;
+    trial_begin();
+    available = false;
+    trial_finish(true);
+    assert(atomic_load(&state) == FAILED);
+    assert(confirms == 1 && !rejects && !restarts && stops == 1 && !clock_task.active);
+    assert_status("ota_1", "pending_verify", "failed", 1, -1, false);
+    trial_finish(true);
+    trial_finish(false);
+    assert(confirms == 1 && !rejects && !restarts);
+}
+
+static void sub_create_null_handle(void)
+{
+    null_create = true;
+    trial_begin();
+    assert(atomic_load(&state) == FAILED);
+    assert(creates == 1 && !starts && !stops && rejects == 1 && restarts == 1 && !timer);
+    assert_status("ota_1", "pending_verify", "failed", 1, -1, false);
+    trial_finish(true);
+    trial_finish(false);
+    assert(!confirms && rejects == 1 && restarts == 1);
+}
+
+static void sub_create_lost_fallback(void)
+{
+    fail_create = true;
+    lost = true;
+    trial_begin();
+    assert(atomic_load(&state) == FAILED);
+    assert(creates == 1 && !starts && !stops && rejects == 1 && !restarts && !timer);
+    assert_status("ota_1", "pending_verify", "failed", 1, -1, false);
+}
+
+static void sub_create_rollback_ok(void)
+{
+    fail_create = true;
+    rollback_ok = true;
+    if (setjmp(reboot_env)) {
+        assert(atomic_load(&state) == FAILED);
+        assert(creates == 1 && !starts && !stops && rejects == 1 && !confirms && !restarts);
+        assert(image == ESP_OTA_IMG_INVALID);
+        return;
+    }
+    trial_begin();
+    assert(0);
+}
+
+static void sub_start_lost_fallback(void)
+{
+    fail_start = true;
+    lost = true;
+    trial_begin();
+    assert(atomic_load(&state) == FAILED);
+    assert(creates == 1 && starts == 1 && !stops && rejects == 1 && !restarts && !clock_task.active);
+    assert_status("ota_1", "pending_verify", "failed", 1, -1, false);
+}
+
+static void sub_start_rollback_ok(void)
+{
+    fail_start = true;
+    rollback_ok = true;
+    if (setjmp(reboot_env)) {
+        assert(atomic_load(&state) == FAILED);
+        assert(creates == 1 && starts == 1 && !stops && rejects == 1 && !confirms && !restarts);
+        assert(!clock_task.active && image == ESP_OTA_IMG_INVALID);
+        return;
+    }
+    trial_begin();
+    assert(0);
+}
+
+static void sub_start_clock_jump(void)
+{
+    fail_start = true;
+    jump_on_start = true;
+    trial_begin();
+    assert(atomic_load(&state) == FAILED);
+    assert(creates == 1 && starts == 1 && !stops && rejects == 1 && restarts == 1);
+}
+
+static void sub_lost_during_rejection(void)
+{
+    trial_begin();
+    lose_during_reject = true;
+    trial_finish(false);
+    assert(atomic_load(&state) == FAILED && !available);
+    assert(rejects == 1 && !confirms && !restarts && stops == 1);
+    clock_task.fire(NULL);
+    trial_finish(true);
+    assert(rejects == 1 && !confirms && !restarts);
+}
+
+static void sub_lost_before_rollback(void)
+{
+    trial_begin();
+    available = false;
+    trial_finish(false);
+    assert(atomic_load(&state) == FAILED);
+    assert(!confirms && !rejects && !restarts && stops == 1 && !clock_task.active);
+    assert(image == ESP_OTA_IMG_PENDING_VERIFY);
+    trial_finish(true);
+    assert(!confirms && !rejects && !restarts);
+}
+
+#define CASE(s) (!strcmp(argv[1], s))
+int main(int argc, char **argv)
+{
+    assert(argc == 2);
+    if (CASE("valid")) {
+        run_subboot(sub_finish_before_begin);
+        run_subboot(sub_state_new);
+        run_subboot(sub_state_invalid);
+        run_subboot(sub_state_aborted);
+        run_subboot(sub_state_undefined);
+        image = ESP_OTA_IMG_VALID;
+    }
+    if (CASE("unreadable")) {
+        run_subboot(sub_null_partition);
+        run_subboot(sub_null_app_desc);
+    }
+    if (CASE("ok")) run_subboot(sub_ok_near_int64_max);
+    if (CASE("alone-ok")) run_subboot(sub_alone_confirm_fail);
+    if (CASE("late")) {
+        run_subboot(sub_stop_crosses_deadline);
+        run_subboot(sub_late_exact_boundary);
+        run_subboot(sub_late_backward_clock);
+        run_subboot(sub_late_lost_fallback);
+        run_subboot(sub_late_unhealthy_lost_fallback);
+    }
+    if (CASE("write")) run_subboot(sub_write_lost_fallback);
+    if (CASE("create")) {
+        run_subboot(sub_create_null_handle);
+        run_subboot(sub_create_lost_fallback);
+        run_subboot(sub_create_rollback_ok);
+    }
+    if (CASE("start")) {
+        run_subboot(sub_start_lost_fallback);
+        run_subboot(sub_start_rollback_ok);
+        run_subboot(sub_start_clock_jump);
+    }
+    if (CASE("lost")) {
+        run_subboot(sub_lost_before_rollback);
+        run_subboot(sub_lost_during_rejection);
+    }
+
+    unreadable = CASE("unreadable");
+    available = !CASE("alone") && !CASE("alone-ok");
+    fail_create = CASE("create");
+    fail_start = CASE("start");
+    fail_confirm = CASE("write");
+    lost = CASE("lost");
+    rollback_ok = CASE("rollback");
+    if (setjmp(reboot_env)) {
+        assert(rollback_ok && rejects == 1 && !confirms && !restarts && stops == 1);
+        assert(!clock_task.active && atomic_load(&state) == FAILED);
+        assert(image == ESP_OTA_IMG_INVALID);
+        return 0;
+    }
+
+    int64_t boot_now = now;
+    trial_begin();
+    int creates_after_begin = creates, starts_after_begin = starts;
+    int rejects_after_begin = rejects, restarts_after_begin = restarts;
+    int state_after_begin = atomic_load(&state);
+    int64_t start_after_begin = start_us;
+    now += 1000;
+    trial_begin(); // must be idempotent
+    assert(creates == creates_after_begin && starts == starts_after_begin);
+    assert(rejects == rejects_after_begin && restarts == restarts_after_begin);
+    assert(atomic_load(&state) == state_after_begin && start_us == start_after_begin);
+    now = boot_now;
+
+    if (CASE("valid")) {
+        assert(atomic_load(&state) == NONE && !creates && !starts && !clock_task.fire);
+        assert_status("ota_1", "valid", "none", 1, -1, true);
+    } else if (unreadable) {
+        assert(atomic_load(&state) == NONE && !creates && !starts && !clock_task.fire);
+        assert_status("ota_1", "untracked", "none", 1, -1, true);
+    } else if (!available) {
+        assert(atomic_load(&state) == PENDING && !creates && !starts && !clock_task.fire);
+        assert_status("ota_1", "pending_verify", "pending", 0, -1, true);
+    } else if (fail_create || fail_start) {
+        assert(atomic_load(&state) == FAILED && creates == 1 && starts == fail_start && !stops);
+        assert(!clock_task.active && rejects == 1 && restarts == 1);
+        assert_status("ota_1", "pending_verify", "failed", 1, -1, true);
+    } else {
+        assert(atomic_load(&state) == PENDING && creates == 1 && starts == 1 && clock_task.active);
+        assert(start_us == boot_now);
+        assert_status("ota_1", "pending_verify", "pending", 1, 120, true);
+    }
+
+    if (CASE("ok")) {
+        now = boot_now + 119999999; // 1 us before deadline
+        assert_status("ota_1", "pending_verify", "pending", 1, 0, false);
+    } else if (CASE("alone") || CASE("alone-ok")) {
+        now = boot_now + 200000000; // past 120 s; no deadline without fallback
+    } else if (CASE("expired")) {
+        now = boot_now + 120000000;
+        clock_task.active = false;
+        clock_task.fire(NULL);
+        assert(atomic_load(&state) == EXPIRED && restarts == 1);
+    } else if (CASE("late")) {
+        now = boot_now + 122500000; // 2.5 s overdue while timer still active
+        assert_status("ota_1", "pending_verify", "pending", 1, 0, false);
+    }
+
+    trial_finish(!rollback_ok && !CASE("bad") && !CASE("alone") && !lost);
+    assert(!rollback_ok);
+    trial_finish(true);
+    trial_finish(false);
+    if (clock_task.fire) clock_task.fire(NULL);
+
+    int expected_state =
+        (CASE("valid") || unreadable) ? NONE :
+        (CASE("ok") || CASE("alone-ok")) ? VALID :
+        (CASE("expired") || CASE("late")) ? EXPIRED : FAILED;
+    assert(atomic_load(&state) == expected_state);
+    assert(!clock_task.active);
+
+    const char *expected_ota =
+        unreadable ? "untracked" :
+        (CASE("valid") || CASE("ok") || CASE("alone-ok")) ? "valid" : "pending_verify";
+    assert_status("ota_1", expected_ota, names[expected_state], available ? 1 : 0, -1, true);
+
+    assert(confirms == (CASE("ok") || CASE("alone-ok") || fail_confirm));
+    assert(rejects == (CASE("bad") || lost || fail_start || fail_create));
+    assert(restarts == (CASE("expired") || CASE("late") || CASE("bad") ||
+                        fail_start || fail_create || fail_confirm));
+    assert(stops == (CASE("ok") || CASE("bad") || CASE("late") || fail_confirm || lost));
+    assert(!confirms || fail_confirm || image == ESP_OTA_IMG_VALID);
+}

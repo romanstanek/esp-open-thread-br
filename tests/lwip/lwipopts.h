@@ -14,7 +14,7 @@
 #define LWIP_IPV6_REASS 0
 #define LWIP_IPV6_FRAG 0
 #define LWIP_ICMP6 1
-#define LWIP_UDP 0
+#define LWIP_UDP 1
 #define LWIP_TCP 0
 #define LWIP_RAW 0
 #define LWIP_DNS 0

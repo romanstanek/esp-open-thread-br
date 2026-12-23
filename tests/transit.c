@@ -13,7 +13,15 @@
 #include "lwip_default_hooks.h"
 
 static uint32_t clock_ms;
-uint32_t sys_now(void) { return clock_ms; }
+static bool disconnect_on_timestamp;
+uint32_t sys_now(void)
+{
+    if (disconnect_on_timestamp) {
+        disconnect_on_timestamp = false;
+        lab_link_down();
+    }
+    return clock_ms;
+}
 static struct netif eth, ot;
 static struct netif *sent;
 static uint8_t wire[56];
@@ -40,7 +48,7 @@ static err_t setup(struct netif *n)
     return ERR_OK;
 }
 
-static void inject(struct netif *in, unsigned ttl, struct netif *expected)
+static void inject_echo(struct netif *in, unsigned ttl, struct netif *expected, uint8_t type)
 {
     ip6_addr_t host, peer;
     assert(ip6addr_aton(host_text, &host));
@@ -48,7 +56,7 @@ static void inject(struct netif *in, unsigned ttl, struct netif *expected)
     ip6_addr_t *src = in == &eth ? &host : &peer;
     ip6_addr_t *dst = in == &eth ? &peer : &host;
     uint8_t packet[56] = { 0x60, 0, 0, 0, 0, 16, 58, ttl,
-                            [40] = in == &eth ? 128 : 129, [45] = 5, [47] = 1 };
+                            [40] = type, [45] = 5, [47] = 1 };
     memcpy(packet + 8, src->addr, 16);
     memcpy(packet + 24, dst->addr, 16);
     memcpy(packet + 48, "lab-ping", 8);
@@ -67,6 +75,11 @@ static void inject(struct netif *in, unsigned ttl, struct netif *expected)
         packet[7]--;
         assert(!memcmp(packet, wire, sizeof(wire)));
     }
+}
+
+static void inject(struct netif *in, unsigned ttl, struct netif *expected)
+{
+    inject_echo(in, ttl, expected, in == &eth ? 128 : 129);
 }
 
 static err_t capture_mtu(struct netif *out, struct pbuf *p, const ip6_addr_t *dst)
@@ -116,29 +129,36 @@ static void feed_capture(struct netif *in, struct netif *expected)
 
 // Temporarily present a separate peer endpoint to lwIP for local ICMP
 // processing. Never assign the target address to either router interface.
-static void round_trip(void)
+static void add_peer(struct netif *peer, const ip6_addr_t *peer_ip)
 {
-    inject(&eth, 64, &ot);
-    struct netif peer = {0};
-    ip6_addr_t peer_ip, host_ip;
-    assert(ip6addr_aton(peer_text, &peer_ip));
-    assert(ip6addr_aton(host_text, &host_ip));
-    assert(netif_add_noaddr(&peer, NULL, setup, ip6_input) == &peer);
+    assert(netif_add_noaddr(peer, NULL, setup, ip6_input) == peer);
     ip6_addr_t ll;
     assert(ip6addr_aton("fe80::c", &ll));
-    ip6_addr_assign_zone(&ll, IP6_UNICAST, &peer);
-    netif_ip6_addr_set(&peer, 0, &ll);
-    netif_ip6_addr_set_state(&peer, 0, IP6_ADDR_PREFERRED);
-    netif_ip6_addr_set(&peer, 1, &peer_ip);
-    netif_ip6_addr_set_state(&peer, 1, IP6_ADDR_PREFERRED);
-    netif_set_link_up(&peer);
-    netif_set_up(&peer);
+    ip6_addr_assign_zone(&ll, IP6_UNICAST, peer);
+    netif_ip6_addr_set(peer, 0, &ll);
+    netif_ip6_addr_set_state(peer, 0, IP6_ADDR_PREFERRED);
+    netif_ip6_addr_set(peer, 1, peer_ip);
+    netif_ip6_addr_set_state(peer, 1, IP6_ADDR_PREFERRED);
+    netif_set_link_up(peer);
+    netif_set_up(peer);
+}
+
+static void round_trip(bool reverse)
+{
+    struct netif *from = reverse ? &ot : &eth;
+    struct netif *to = reverse ? &eth : &ot;
+    inject_echo(from, 64, to, 128);
+    struct netif peer = {0};
+    ip6_addr_t peer_ip, host_ip;
+    assert(ip6addr_aton(reverse ? host_text : peer_text, &peer_ip));
+    assert(ip6addr_aton(reverse ? peer_text : host_text, &host_ip));
+    add_peer(&peer, &peer_ip);
     feed_capture(&peer, &peer);
     netif_remove(&peer);
 
     assert(wire[40] == 129);
     unsigned ttl = wire[7];
-    feed_capture(&ot, &eth);
+    feed_capture(to, from);
     assert(wire[7] == ttl - 1 && wire[40] == 129);
     assert(!memcmp(wire + 8, peer_ip.addr, 16));
     assert(!memcmp(wire + 24, host_ip.addr, 16));
@@ -147,7 +167,425 @@ static void round_trip(void)
     assert(echo && pbuf_take(echo, wire + 40, 16) == ERR_OK);
     assert(ip6_chksum_pseudo(echo, 58, 16, &peer_ip, &host_ip) == 0);
     pbuf_free(echo);
-    puts("PASS  simulated peer returned a valid echo reply to the Ethernet host");
+    puts(reverse ? "PASS  simulated wired host returned a valid echo reply to the Thread peer" :
+                   "PASS  simulated peer returned a valid echo reply to the Ethernet host");
+}
+
+static uint8_t service_wire[104];
+static unsigned service_len;
+
+static err_t capture_service(struct netif *out, struct pbuf *p, const ip6_addr_t *dst)
+{
+    assert(!sent && p->tot_len <= sizeof(service_wire));
+    service_len = pbuf_copy_partial(p, service_wire, p->tot_len, 0);
+    assert(service_len == p->tot_len && !memcmp(dst->addr, service_wire + 24, 16));
+    sent = out;
+    return ERR_OK;
+}
+
+// UDP with eight data bytes or a bare 20-byte TCP SYN. lwIP forwards
+// without verifying transport checksums, so compare the bytes exactly.
+static uint8_t udp_variant;
+static uint8_t tcp_offset = 0x50, tcp_reply = 0x12;
+static void inject_service(struct netif *in, uint8_t proto, unsigned sport, unsigned dport,
+                           unsigned ttl, struct netif *expected)
+{
+    ip6_addr_t host, peer;
+    assert(ip6addr_aton(host_text, &host) && ip6addr_aton(peer_text, &peer));
+    unsigned payload = proto == SERVICE_TCP ? 20 : 16;
+    uint8_t packet[60] = { 0x60, 0, 0, 0, 0, (uint8_t)payload, proto, (uint8_t)ttl,
+                           [40] = (uint8_t)(sport >> 8), [41] = (uint8_t)sport,
+                           [42] = (uint8_t)(dport >> 8), [43] = (uint8_t)dport };
+    memcpy(packet + 8, (in == &eth ? &host : &peer)->addr, 16);
+    memcpy(packet + 24, (in == &eth ? &peer : &host)->addr, 16);
+    if (proto == SERVICE_UDP) {
+        packet[45] = 16;
+        memcpy(packet + 48, "lab-udp!", 8);
+        packet[48] ^= udp_variant;
+    } else {
+        packet[52] = tcp_offset;
+        packet[53] = in == &eth ? 0x02 : tcp_reply;
+        packet[55] = 0xff;
+    }
+    unsigned len = 40 + payload;
+    struct pbuf body = {.payload = packet + 40, .len = payload, .tot_len = payload};
+    uint16_t sum = ip6_chksum_pseudo(&body, proto, payload, in == &eth ? &host : &peer,
+                                     in == &eth ? &peer : &host);
+    if (proto == SERVICE_UDP && !sum) sum = 0xffff;
+    memcpy(packet + (proto == SERVICE_TCP ? 56 : 46), &sum, 2);
+    struct pbuf *p = pbuf_alloc(PBUF_LINK, len, PBUF_RAM);
+    assert(p && pbuf_take(p, packet, len) == ERR_OK);
+    sent = NULL;
+    service_len = 0;
+    assert(ip6_input(p, in) == ERR_OK);
+    assert(sent == expected);
+    if (sent && sent != in) {
+        packet[7]--;
+        assert(service_len == len && !memcmp(packet, service_wire, len));
+    }
+}
+
+// The real lwIP forwarder must return an error to the wired client and
+// must never put either offending packet on the mesh.
+static uint8_t expected_error;
+
+static err_t capture_error(struct netif *out, struct pbuf *p, const ip6_addr_t *dst)
+{
+    ip6_addr_t host;
+    assert(ip6addr_aton(host_text, &host) && ip6_addr_cmp(dst, &host));
+    assert(!sent && out == &eth && expected_error);
+    uint8_t data[1280];
+    assert(p->tot_len >= 96 && p->tot_len <= sizeof(data));
+    assert(pbuf_copy_partial(p, data, p->tot_len, 0) == p->tot_len);
+    unsigned len = ((unsigned)data[4] << 8) + data[5];
+    assert(len + 40 == p->tot_len);
+    ip6_addr_t router = {0}, peer;
+    memcpy(router.addr, ethernet_router, 16);
+    struct pbuf body = {.payload = data + 40, .len = len, .tot_len = len};
+    assert(ip6_chksum_pseudo(&body, 58, len, &router, &host) == 0);
+    assert(data[6] == 58 && data[40] == expected_error && data[41] == 0);
+    assert(!memcmp(data + 8, ethernet_router, 16));
+    assert(!memcmp(data + 24, host.addr, 16));
+    assert(!memcmp(data + 56, host.addr, 16) && data[54] == SERVICE_UDP);
+    assert(ip6addr_aton(peer_text, &peer) && !memcmp(data + 72, peer.addr, 16));
+    assert(data[88] == 0xc0 && data[89] == 0);
+    assert(data[90] == 0x16 && data[91] == 0x33);
+    if (expected_error == 2)
+        assert(!memcmp(data + 44, (uint8_t[]){0, 0, 5, 0}, 4));
+    sent = out;
+    return ERR_OK;
+}
+
+static void test_service_errors(void)
+{
+    ip6_addr_t router, host, peer;
+    assert(ip6addr_aton("fd5a:33b4:1701:1::1", &router));
+    assert(ip6addr_aton(host_text, &host) && ip6addr_aton(peer_text, &peer));
+    netif_ip6_addr_set(&eth, 1, &router);
+    netif_ip6_addr_set_state(&eth, 1, IP6_ADDR_PREFERRED);
+    eth.output_ip6 = capture_error;
+    lab_service_arm(lab_generation(), SERVICE_UDP, 5683);
+    for (unsigned i = 0; i < 6; ++i) {
+        unsigned len = i % 2 ? 1281 : 64;
+        unsigned body = len - 40;
+        uint8_t packet[1281] = {0x60, [4] = body >> 8, [5] = (uint8_t)body,
+            [6] = SERVICE_UDP, [7] = i % 2 ? 64 : 1, [40] = 0xc0,
+            [42] = 0x16, [43] = i < 2 ? 0x34 : 0x33,
+            [44] = body >> 8, [45] = (uint8_t)body};
+        memcpy(packet + 8, host.addr, 16);
+        memcpy(packet + 24, peer.addr, 16);
+        struct pbuf payload = {.payload = packet + 40, .len = body, .tot_len = body};
+        uint16_t checksum = ip6_chksum_pseudo(&payload, SERVICE_UDP, body, &host, &peer);
+        memcpy(packet + 46, &checksum, 2);
+        if (i == 4) lab_service_off();
+        expected_error = i == 2 ? 3 : i == 3 ? 2 : 0;
+        struct pbuf *p = pbuf_alloc(PBUF_LINK, len, PBUF_RAM);
+        assert(p && pbuf_take(p, packet, len) == ERR_OK);
+        sent = NULL;
+        assert(ip6_input(p, &eth) == ERR_OK);
+        assert(sent == (expected_error ? &eth : NULL));
+        // A rejected request must never open the return path.
+        if (expected_error) {
+            eth.output_ip6 = capture_service;
+            inject_service(&ot, SERVICE_UDP, 5683, 49152, 64, NULL);
+            eth.output_ip6 = capture_error;
+        }
+    }
+    eth.output_ip6 = capture;
+    netif_ip6_addr_set_state(&eth, 1, IP6_ADDR_INVALID);
+    puts("PASS  authorized UDP returns Time Exceeded and Packet Too Big to wired client");
+}
+
+// Destination Unreachable (type 1) from the Thread peer, quoting the wired
+// UDP request as the mesh received it. Split across pbufs so the quote is
+// never contiguous with the outer header. Only BAD_SUM corrupts the outer checksum.
+enum flaw { CLEAN, BAD_SUM, QUOTED_HOST, QUOTED_SERVICE, OFF_PATH, MIN_QUOTE, SHORT_QUOTE, EXPIRED_HOP,
+            OTHER_HOST, ZERO_QUOTED_HOP, VARIANT_ONE, VARIANT_TWO, WRONG_LENGTH };
+static void inject_unreachable(unsigned client, uint8_t code, enum flaw flaw, struct netif *expected)
+{
+    ip6_addr_t host, peer, other, target;
+    assert(ip6addr_aton(host_text, &host) && ip6addr_aton(peer_text, &peer));
+    assert(ip6addr_aton(flaw == OTHER_HOST ? "fd5a:33b4:1701:1::3" : host_text, &target));
+    assert(ip6addr_aton(flaw == OFF_PATH ? "fd5a:33b4:1701:2::beef" : peer_text, &other));
+    uint8_t packet[104] = { 0x60, [5] = 64, [6] = 58, [7] = 64, [40] = 1, [41] = code,
+                            [48] = 0x60, [53] = 16, [54] = SERVICE_UDP, [55] = 63,
+                            [88] = (uint8_t)(client >> 8), [89] = (uint8_t)client,
+                            [90] = 0x16, [91] = flaw == QUOTED_SERVICE ? 0x34 : 0x33, [93] = 16 };
+    memcpy(packet + 8, other.addr, 16);
+    memcpy(packet + 24, target.addr, 16);
+    memcpy(packet + 56, host.addr, 16);
+    memcpy(packet + 72, peer.addr, 16);
+    memcpy(packet + 96, "lab-udp!", 8);
+    if (flaw == VARIANT_ONE) packet[96] ^= 1;
+    if (flaw == VARIANT_TWO) packet[96] ^= 2;
+    struct pbuf udp = {.payload = packet + 88, .len = 16, .tot_len = 16};
+    uint16_t sum = ip6_chksum_pseudo(&udp, SERVICE_UDP, 16, &host, &peer);
+    memcpy(packet + 94, &sum, 2);
+    if (flaw == WRONG_LENGTH) packet[53] = packet[93] = 17;
+    if (flaw == QUOTED_HOST) packet[71] ^= 1; // another wired source in the quote
+    unsigned len = flaw == MIN_QUOTE ? 96 : flaw == SHORT_QUOTE ? 95 : sizeof(packet);
+    packet[5] = len - 40;
+    if (flaw == ZERO_QUOTED_HOP) packet[55] = 0;
+    if (flaw == EXPIRED_HOP) packet[7] = 1;
+    struct pbuf body = {.payload = packet + 40, .len = len - 40, .tot_len = len - 40};
+    sum = ip6_chksum_pseudo(&body, 58, len - 40, &other, &target);
+    if (flaw == BAD_SUM) sum ^= 0x0100;
+    memcpy(packet + 42, &sum, 2);
+    struct pbuf *p = pbuf_alloc(PBUF_LINK, 43, PBUF_RAM);
+    struct pbuf *tail = pbuf_alloc(PBUF_RAW, len - 43, PBUF_RAM);
+    assert(p && tail);
+    pbuf_cat(p, tail);
+    assert(pbuf_take(p, packet, len) == ERR_OK);
+    sent = NULL;
+    service_len = 0;
+    assert(ip6_input(p, &ot) == ERR_OK);
+    assert(sent == expected);
+    if (sent) {
+        packet[7]--;
+        assert(service_len == len && !memcmp(packet, service_wire, len));
+    }
+}
+
+// Run the forwarded datagram through a peer's real lwIP UDP demux with
+// no socket bound. Reinject its ICMPv6 response on the mesh interface.
+static void test_closed_udp_peer(void)
+{
+    struct netif peer = {0};
+    ip6_addr_t addr;
+    assert(ip6addr_aton(peer_text, &addr));
+    lab_service_arm(lab_generation(), SERVICE_UDP, 5683);
+    inject_service(&eth, SERVICE_UDP, 49152, 5683, 64, &ot);
+    uint8_t request[56];
+    assert(service_len == sizeof(request));
+    memcpy(request, service_wire, sizeof(request));
+    add_peer(&peer, &addr);
+    peer.output_ip6 = capture_service;
+    struct pbuf *p = pbuf_alloc(PBUF_LINK, sizeof(request), PBUF_RAM);
+    assert(p && pbuf_take(p, request, sizeof(request)) == ERR_OK);
+    sent = NULL;
+    assert(ip6_input(p, &peer) == ERR_OK && sent == &peer);
+    netif_remove(&peer);
+    assert(service_len >= 96 && service_len <= 104 && service_wire[6] == 58);
+    assert(service_wire[40] == 1 && service_wire[41] == 4);
+    assert(!memcmp(service_wire + 48, request, service_len - 48));
+    uint8_t error[104];
+    unsigned len = service_len;
+    memcpy(error, service_wire, len);
+    for (int attempt = 0; attempt < 2; attempt++) {
+        p = pbuf_alloc(PBUF_LINK, len, PBUF_RAM);
+        assert(p && pbuf_take(p, error, len) == ERR_OK);
+        sent = NULL;
+        assert(ip6_input(p, &ot) == ERR_OK);
+        assert(sent == (attempt ? NULL : &eth));
+        if (!attempt) {
+            assert(service_len == len && service_wire[7] == error[7] - 1);
+            service_wire[7]++;
+            assert(!memcmp(service_wire, error, len));
+        }
+    }
+    lab_service_off();
+    puts("PASS  closed UDP peer generates a real lwIP error forwarded exactly once");
+}
+
+static void test_expiring_udp_reply(void)
+{
+    ip6_addr_t router, peer, host;
+    assert(ip6addr_aton("fd5a:33b4:1701:2::1", &router));
+    assert(ip6addr_aton(peer_text, &peer) && ip6addr_aton(host_text, &host));
+    netif_ip6_addr_set(&ot, 1, &router);
+    netif_ip6_addr_set_state(&ot, 1, IP6_ADDR_PREFERRED);
+    lab_service_arm(lab_generation(), SERVICE_UDP, 5683);
+    inject_service(&ot, SERVICE_UDP, 5683, 49152, 1, NULL);
+    inject_service(&eth, SERVICE_UDP, 49152, 5683, 64, &ot);
+    clock_ms += 29999;
+    inject_service(&ot, SERVICE_UDP, 5683, 49152, 1, &ot);
+    assert(service_len >= 96 && service_wire[6] == 58);
+    assert(service_wire[40] == 3 && service_wire[41] == 0);
+    assert(!memcmp(service_wire + 8, router.addr, 16) && !memcmp(service_wire + 24, peer.addr, 16));
+    assert(!memcmp(service_wire + 56, peer.addr, 16) && !memcmp(service_wire + 72, host.addr, 16));
+    assert(service_wire[54] == SERVICE_UDP && !memcmp(service_wire + 88, "\x16\x33\xc0\x00", 4));
+    struct pbuf body = {.payload = service_wire + 40, .len = service_len - 40, .tot_len = service_len - 40};
+    assert(ip6_chksum_pseudo(&body, 58, body.len, &router, &peer) == 0);
+    clock_ms++;
+    inject_service(&ot, SERVICE_UDP, 5683, 49152, 1, NULL);
+    inject_service(&ot, SERVICE_UDP, 5683, 49152, 64, NULL);
+    lab_service_off();
+    netif_ip6_addr_set_state(&ot, 1, IP6_ADDR_INVALID);
+    puts("PASS  only a live UDP reply can trigger Time Exceeded back to the Thread peer");
+}
+
+static void test_unreachable(void)
+{
+    eth.output_ip6 = capture_service;
+    ot.output_ip6 = capture_service;
+    test_closed_udp_peer();
+    test_expiring_udp_reply();
+    inject_unreachable(49152, 4, CLEAN, NULL); // no grant
+    lab_service_arm(lab_generation(), SERVICE_UDP, 5683);
+    inject_unreachable(49152, 4, CLEAN, NULL); // no wired request yet
+    inject_service(&eth, SERVICE_UDP, 49152, 5683, 64, &ot);
+    inject_unreachable(49152, 4, VARIANT_ONE, NULL); // valid UDP, different payload
+    inject_unreachable(49152, 4, WRONG_LENGTH, NULL);
+    inject_unreachable(49152, 4, CLEAN, &eth);
+    inject_unreachable(49152, 4, CLEAN, NULL); // one request permits one error
+    inject_service(&ot, SERVICE_UDP, 5683, 49152, 64, &eth); // ordinary replies remain open
+    // Only the newest two requests survive. Consume them in reverse order.
+    for (int i = 2; i >= 0; i--) {
+        udp_variant = i;
+        inject_service(&eth, SERVICE_UDP, 49152, 5683, 64, &ot);
+    }
+    inject_unreachable(49152, 4, VARIANT_TWO, NULL); // oldest was evicted
+    inject_unreachable(49152, 4, MIN_QUOTE, &eth);
+    inject_unreachable(49152, 4, CLEAN, NULL);
+    inject_unreachable(49152, 4, VARIANT_ONE, &eth);
+    inject_unreachable(49152, 4, CLEAN, NULL); // at most two pending
+    inject_service(&eth, SERVICE_UDP, 49152, 5683, 64, &ot);
+    inject_service(&eth, SERVICE_UDP, 49152, 5683, 64, &ot);
+    inject_unreachable(49152, 4, ZERO_QUOTED_HOP, NULL);
+    eth.mtu = 103;
+    inject_unreachable(49152, 4, CLEAN, NULL);
+    eth.mtu = 1500;
+    inject_unreachable(49152, 4, SHORT_QUOTE, NULL);
+    inject_unreachable(49152, 4, EXPIRED_HOP, NULL);
+    inject_unreachable(49152, 4, BAD_SUM, NULL);
+    inject_unreachable(49153, 4, CLEAN, NULL); // client port without a flow
+    inject_unreachable(49152, 4, QUOTED_HOST, NULL);
+    inject_unreachable(49152, 4, QUOTED_SERVICE, NULL);
+    inject_unreachable(49152, 4, OFF_PATH, NULL); // only the queried peer may answer
+    inject_unreachable(49152, 1, CLEAN, NULL); // other codes stay closed
+    const char *saved_peer = peer_text;
+    peer_text = "fd5a:33b4:1701:2::dead";
+    inject_unreachable(49152, 4, CLEAN, NULL); // peer the client never queried
+    peer_text = saved_peer;
+    const char *saved_host = host_text;
+    host_text = "fd5a:33b4:1701:1::3";
+    inject_unreachable(49152, 4, CLEAN, NULL); // another wired client
+    host_text = saved_host;
+    inject_unreachable(49152, 4, OTHER_HOST, NULL); // the client's quote sent to another wired host
+    // Invalid errors consumed neither allowance.
+    inject_unreachable(49152, 4, CLEAN, &eth);
+    inject_unreachable(49152, 4, CLEAN, &eth);
+    inject_service(&eth, SERVICE_UDP, 49152, 5683, 64, &ot);
+    inject_service(&eth, SERVICE_UDP, 49152, 5683, 64, &ot);
+    // Errors never extend the client's window.
+    clock_ms += 29999;
+    inject_unreachable(49152, 4, CLEAN, &eth);
+    clock_ms++;
+    inject_unreachable(49152, 4, CLEAN, NULL);
+    // A second request refreshes normal replies, not the older error.
+    inject_service(&eth, SERVICE_UDP, 49152, 5683, 64, &ot);
+    clock_ms += 29999;
+    udp_variant = 1;
+    inject_service(&eth, SERVICE_UDP, 49152, 5683, 64, &ot);
+    udp_variant = 0;
+    clock_ms++;
+    inject_unreachable(49152, 4, CLEAN, NULL);
+    inject_unreachable(49152, 4, VARIANT_ONE, &eth);
+    inject_service(&ot, SERVICE_UDP, 5683, 49152, 64, &eth);
+    // A regrant or withdrawal forgets every flow.
+    inject_service(&eth, SERVICE_UDP, 49152, 5683, 64, &ot);
+    lab_service_arm(lab_generation(), SERVICE_UDP, 5683);
+    inject_unreachable(49152, 4, CLEAN, NULL);
+    inject_service(&eth, SERVICE_UDP, 49152, 5683, 64, &ot);
+    inject_unreachable(49152, 4, CLEAN, &eth);
+    lab_service_off();
+    inject_unreachable(49152, 4, CLEAN, NULL);
+    eth.output_ip6 = capture;
+    ot.output_ip6 = capture;
+    puts("PASS  Thread peer port unreachable reaches only the active wired UDP client");
+}
+
+static void test_service(void)
+{
+    eth.output_ip6 = capture_service;
+    ot.output_ip6 = capture_service;
+    struct lab_hold_stats before = lab_hold_stats();
+
+    // Default: no UDP or TCP transit, even while reverse echo is enabled.
+    lab_reverse_arm(lab_generation());
+    inject_service(&eth, SERVICE_UDP, 49152, 5683, 64, NULL);
+    inject_service(&ot, SERVICE_UDP, 5683, 49152, 64, NULL);
+    lab_reverse_off();
+
+    lab_service_arm(lab_generation(), SERVICE_UDP, 5683);
+    assert(lab_service_enabled(NULL, NULL) && !lab_reverse_enabled());
+    inject_service(&ot, SERVICE_UDP, 5683, 49152, 64, NULL);
+    inject_service(&eth, SERVICE_UDP, 49152, 5683, 64, &ot);
+    inject_service(&ot, SERVICE_UDP, 5683, 49152, 63, &eth);
+    inject_service(&ot, SERVICE_UDP, 5683, 49153, 63, NULL);
+    const char *saved_peer = peer_text;
+    peer_text = "fd5a:33b4:1701:2::dead";
+    inject_service(&ot, SERVICE_UDP, 5683, 49152, 63, NULL);
+    peer_text = saved_peer;
+    clock_ms += 29999;
+    inject_service(&ot, SERVICE_UDP, 5683, 49152, 63, &eth);
+    clock_ms++;
+    inject_service(&ot, SERVICE_UDP, 5683, 49152, 63, NULL);
+    for (unsigned i = 0; i < 8; i++)
+        inject_service(&eth, SERVICE_UDP, 49152 + i, 5683, 64, &ot);
+    inject_service(&eth, SERVICE_UDP, 49160, 5683, 64, NULL);
+    lab_service_arm(lab_generation(), SERVICE_UDP, 5683);
+    inject_service(&ot, SERVICE_UDP, 5683, 49152, 63, NULL);
+    inject_service(&eth, SERVICE_UDP, 49152, 5683, 64, &ot);
+    inject_service(&eth, SERVICE_UDP, 49152, 5684, 64, NULL);
+    inject_service(&ot, SERVICE_UDP, 49152, 5683, 64, NULL); // Thread client to wired port
+    inject_service(&eth, SERVICE_TCP, 49152, 5683, 64, NULL);
+    // Echo still works and reverse echo stays off.
+    eth.output_ip6 = capture;
+    ot.output_ip6 = capture;
+    inject(&eth, 64, &ot);
+    inject_echo(&ot, 64, NULL, 128);
+    eth.output_ip6 = capture_service;
+    ot.output_ip6 = capture_service;
+
+    // During promotion, a source port with the echo request type byte
+    // (128) is forwarded at once, never held in the election queue.
+    unsigned token = lab_hold_token();
+    lab_hold_transit();
+    inject_service(&eth, SERVICE_UDP, 0x8000, 5683, 64, &ot);
+    struct lab_hold_stats during = lab_hold_stats();
+    assert(during.enqueued == before.enqueued && during.full == before.full);
+    lab_finish_hold(token + 1, true);
+
+    // A router-owned Thread address must not serve or answer as a peer.
+    ip6_addr_t own;
+    assert(ip6addr_aton(peer_text, &own));
+    netif_ip6_addr_set(&ot, 1, &own);
+    netif_ip6_addr_set_state(&ot, 1, IP6_ADDR_PREFERRED);
+    inject_service(&eth, SERVICE_UDP, 49152, 5683, 64, NULL);
+    inject_service(&ot, SERVICE_UDP, 5683, 49152, 64, NULL);
+    netif_ip6_addr_set_state(&ot, 1, IP6_ADDR_INVALID);
+
+    lab_service_arm(lab_generation(), SERVICE_TCP, 8080);
+    inject_service(&ot, SERVICE_TCP, 8080, 49152, 64, NULL);
+    inject_service(&eth, SERVICE_TCP, 49152, 8080, 64, &ot);
+    inject_service(&ot, SERVICE_TCP, 8080, 49152, 64, &eth);
+    tcp_reply = 0x02;
+    inject_service(&ot, SERVICE_TCP, 8080, 49152, 64, NULL);
+    tcp_reply = 0x12;
+    tcp_offset = 0x40;
+    inject_service(&eth, SERVICE_TCP, 49152, 8080, 64, NULL);
+    tcp_offset = 0x60;
+    inject_service(&eth, SERVICE_TCP, 49152, 8080, 64, NULL);
+    tcp_offset = 0x50;
+    inject_service(&eth, SERVICE_UDP, 49152, 8080, 64, NULL);
+
+    // Ethernet loss ends the session; a later grant needs the fresh one.
+    lab_link_down();
+    inject_service(&eth, SERVICE_TCP, 49152, 8080, 64, NULL);
+    lab_service_arm(lab_generation(), SERVICE_TCP, 8080);
+    inject_service(&eth, SERVICE_TCP, 49152, 8080, 64, &ot);
+    lab_service_off();
+    inject_service(&ot, SERVICE_TCP, 8080, 49152, 64, NULL);
+    lab_service_arm(lab_generation(), SERVICE_UDP, 5683);
+    lab_disable();
+    assert(!lab_service_enabled(NULL, NULL));
+    lab_enable();
+    inject_service(&eth, SERVICE_UDP, 49152, 5683, 64, NULL);
+
+    eth.output_ip6 = capture;
+    ot.output_ip6 = capture;
+    puts("PASS  lwIP forwards opt-in UDP and TCP for one wired host and service port only");
 }
 
 static void test_nd(void)
@@ -161,20 +599,40 @@ static void test_nd(void)
     assert(wire[7] == 255 && wire[6] == 58 && wire[40] == 134);
     assert(!memcmp(wire + 8, netif_ip6_addr(&eth, 0)->addr, 16));
 
+    assert(!memcmp(ra->data + 8, (uint8_t[4]){0}, 4));
+#if LAB_FAST_NUD
+    assert(!memcmp(wire + 48, (uint8_t[]){0, 0, 0x13, 0x88}, 4));
+#else
+    assert(!memcmp(wire + 48, (uint8_t[4]){0}, 4));
+#endif
+
     // Split inside the checksum field to exercise the real chained input path.
     struct pbuf *p = pbuf_alloc(PBUF_RAW, 43, PBUF_RAM);
     struct pbuf *tail = pbuf_alloc(PBUF_RAW, sizeof(wire) - 43, PBUF_RAM);
     assert(p && tail);
     pbuf_cat(p, tail);
     assert(pbuf_take(p, wire, sizeof(wire)) == ERR_OK);
-    struct nd_message *rx = nd_receive(&eth, p);
+#if LAB_FAST_NUD
+    assert(!nd_receive(&eth, p)); // reflected local advertisement
+#endif
+    struct nd_message *rx = nd_receive(&ot, p);
     assert(rx && rx->length == 16 && !memcmp(rx->data, wire + 40, 16));
     free(rx);
     pbuf_put_at(p, 7, 254);
-    assert(!nd_receive(&eth, p));
+    assert(!nd_receive(&ot, p));
     pbuf_put_at(p, 7, 255);
     pbuf_put_at(p, 55, 1);
-    assert(!nd_receive(&eth, p));
+    assert(!nd_receive(&ot, p));
+    // Leave explicit timers, solicitations and invalid codes untouched.
+    for (unsigned i = 0; i < 3; i++) {
+        ra->data[0] = i == 1 ? 133 : 134;
+        ra->data[1] = i == 2;
+        ra->data[11] = i == 0 ? 42 : 0;
+        sent = NULL;
+        assert(nd_send(&eth, ra) == ERR_OK);
+        assert(!memcmp(wire + 48, ra->data + 8, 4));
+    }
+    ra->data[1] = 0;
     // Generate valid checksums for each invalid destination and option.
     const struct {
         const char *dst;
@@ -289,6 +747,15 @@ static void test_onlink(void)
     assert(slot > 0 && ip6_addr_cmp(netif_ip6_addr(&eth, slot), &existing));
     netif_ip6_addr_set_state(&eth, slot, IP6_ADDR_PREFERRED);
     uint8_t omr[8] = {0xfd, 0x42};
+    netif_ip6_addr_set_state(&eth, slot, IP6_ADDR_DUPLICATED);
+    assert(!nd_routes_ready(&eth, &address, prefix, omr) && address.duplicated);
+    assert(!nd_onlink(&eth, &address, NULL) && address.owned == -1);
+    assert(ip6_addr_isinvalid(netif_ip6_addr_state(&eth, slot)));
+    assert(!nd_onlink(&eth, &address, prefix) && !address.duplicated);
+    slot = address.owned;
+    assert(slot > 0 && ip6_addr_istentative(netif_ip6_addr_state(&eth, slot)));
+    netif_ip6_addr_set_state(&eth, slot, IP6_ADDR_PREFERRED);
+    puts("PASS  automatic duplicate removal permits a fresh tentative address");
     assert(nd_routes_ready(&eth, &address, prefix, omr));
     assert(!nd_routes_ready(&eth, &address, prefix, NULL));
     assert(address.owned == slot && netif_ip6_addr_state(&eth, slot) == IP6_ADDR_PREFERRED);
@@ -463,6 +930,9 @@ static void test_promotion_fifo(void)
     // Second finish with same token must be a no-op (no duplicates).
     lab_finish_hold(current_token, true);
     assert(fifo_count == 4);
+    struct lab_hold_stats stats = lab_hold_stats();
+    assert(stats.enqueued == 4 && stats.reinjected == 4 && stats.full == 2);
+    assert(!stats.no_memory && !stats.expired && !stats.cancelled);
     // Subsequent packet forwards immediately once hold is finished.
     inject_seq(&eth, 64, 7, host_text, peer_text);
     assert(fifo_count == 5 && fifo_log[4].seq == 7 && fifo_log[4].ttl == 63);
@@ -528,6 +998,9 @@ static void test_promotion_fifo(void)
     clock_ms += 3000u;
     lab_finish_hold(lab_hold_token(), true);
     assert(fifo_count == 0);
+
+    stats = lab_hold_stats();
+    assert(stats.max_wait_ms == 2999 && stats.expired == 2 && stats.cancelled == 1);
 
     // 4. Cancellation (deliver=false), disable, link loss, and router-owned target.
     reset_fifo_log();
@@ -612,6 +1085,31 @@ static void test_promotion_fifo(void)
     lab_finish_hold(lab_hold_token(), true);
     assert(fifo_count == 0);
 
+    // The Ethernet task can disconnect after policy lookup but before
+    // an empty FIFO records its first request. Reusing the same prefixes
+    // after reconnect must never replay that request into the new session.
+    reset_fifo_log();
+    lab_hold_transit();
+    disconnect_on_timestamp = true;
+    inject_seq(&eth, 64, 56, host_text, peer_text);
+    assert(!disconnect_on_timestamp);
+    lab_auto_routes(lab_generation(), (const uint8_t *)host_addr.addr, (const uint8_t *)peer_addr.addr);
+    inject_seq(&eth, 64, 57, host_text, peer_text);
+    lab_finish_hold(lab_hold_token(), true);
+    assert(fifo_count == 1 && fifo_log[0].seq == 57);
+
+    // Restoring identical prefixes after a failed route callback cannot
+    // revive packets that were buffered before the failure.
+    reset_fifo_log();
+    lab_hold_transit();
+    inject_seq(&eth, 64, 58, host_text, peer_text);
+    inject_seq(&eth, 64, 59, host_text, peer_text);
+    unsigned prior_cancelled = lab_hold_stats().cancelled;
+    lab_invalidate_if_current(lab_generation());
+    lab_auto_routes(lab_generation(), (const uint8_t *)host_addr.addr, (const uint8_t *)peer_addr.addr);
+    lab_finish_hold(lab_hold_token(), true);
+    assert(!fifo_count && lab_hold_stats().cancelled == prior_cancelled + 2);
+
     // 6. Chained 1280-byte MTU requests fill the FIFO intact; 1281-byte drops without taking a slot.
     reset_fifo_log();
     lab_hold_transit();
@@ -662,8 +1160,106 @@ static void test_promotion_fifo(void)
 
     eth.output_ip6 = capture;
     ot.output_ip6 = capture;
+    stats = lab_hold_stats();
+    assert(stats.enqueued == stats.reinjected + stats.expired + stats.cancelled);
+    assert(stats.full == 3 && stats.expired == 2 && stats.cancelled == 7);
     puts("PASS  promotion FIFO order, capacity, expiry, cancellation, prefix changes and MTU");
 }
+
+#ifdef LAB_MLD
+#include "mld.h"
+
+static void test_mld_ingress(void)
+{
+    // MLDv1 site-local report with Router Alert split over two pbufs.
+    uint8_t report[72] = {0x60, [5] = 32, [7] = 1, [8] = 0xfe, 0x80, [23] = 2,
+                          [24] = 0xff, 5, [39] = 0x55, [40] = 58, 0, 5, 2, 0, 0, 1, 0, 131};
+    memcpy(report + 56, report + 24, 16);
+    uint16_t sum = mld_icmpv6_checksum(report + 8, report + 24, report + 48, 24);
+    report[50] = sum >> 8;
+    report[51] = sum;
+    struct pbuf *p = pbuf_alloc(PBUF_RAW, 43, PBUF_RAM);
+    struct pbuf *tail = pbuf_alloc(PBUF_RAW, sizeof(report) - 43, PBUF_RAM);
+    assert(p && tail);
+    pbuf_cat(p, tail);
+    assert(pbuf_take(p, report, sizeof(report)) == ERR_OK);
+    struct lab_mld_snapshot s = {.action = LAB_MLD_START};
+    lab_mld_control(&s);
+    assert(!s.active && !lwip_hook_ip6_input(p, &eth));
+    lab_enable();
+    assert(!lwip_hook_ip6_input(p, &eth));
+    lab_mld_control(&s);
+    assert(!s.active);
+    s.action = LAB_MLD_START;
+    lab_mld_control(&s);
+    assert(s.active && !s.packets);
+    assert(!lwip_hook_ip6_input(p, &ot));
+    assert(!lwip_hook_ip6_input(p, &eth));
+    lab_mld_control(&s);
+    assert(s.listeners == 1 && s.packets == 1 && s.joins == 1 && !sent);
+    s.action = LAB_MLD_START;
+    lab_mld_control(&s);
+    assert(s.active && s.listeners == 1 && !s.querier && !s.queries);
+    pbuf_put_at(p, 50, report[50] ^ 1);
+    assert(!lwip_hook_ip6_input(p, &eth));
+    assert(pbuf_take(p, report, sizeof(report)) == ERR_OK);
+    struct pbuf *large = pbuf_alloc(PBUF_RAW, 1501, PBUF_RAM);
+    assert(large && pbuf_take(large, report, sizeof(report)) == ERR_OK);
+    assert(!lwip_hook_ip6_input(large, &eth));
+    pbuf_free(large);
+    lab_mld_control(&s);
+    assert(s.rejected == 2 && s.packets == 1);
+    uint8_t query[72];
+    memcpy(query, report, sizeof(query));
+    query[25] = 2;
+    query[39] = 1;
+    query[48] = 130;
+    query[50] = query[51] = 0;
+    memset(query + 56, 0, 16);
+    sum = mld_icmpv6_checksum(query + 8, query + 24, query + 48, 24);
+    query[50] = sum >> 8;
+    query[51] = sum;
+    assert(pbuf_take(p, query, sizeof(query)) == ERR_OK);
+    assert(!lwip_hook_ip6_input(p, &eth));
+    lab_mld_control(&s);
+    assert(s.querier && s.queries == 1 && s.listeners == 1);
+    query[39] = 2;
+    query[48] = 132;
+    query[50] = query[51] = 0;
+    memcpy(query + 56, report + 56, 16);
+    sum = mld_icmpv6_checksum(query + 8, query + 24, query + 48, 24);
+    query[50] = sum >> 8;
+    query[51] = sum;
+    assert(pbuf_take(p, query, sizeof(query)) == ERR_OK);
+    assert(!lwip_hook_ip6_input(p, &eth));
+    lab_mld_control(&s);
+    assert(s.leaves == 1 && s.listeners == 1);
+    assert(pbuf_take(p, report, sizeof(report)) == ERR_OK);
+    clock_ms += MLD_DEFAULT_MALI_MS;
+    lab_mld_control(&s);
+    assert(s.active && !s.listeners && !s.querier && s.queries == 1);
+    assert(!lwip_hook_ip6_input(p, &eth));
+    lab_disable();
+    lab_enable();
+    lab_mld_control(&s);
+    assert(!s.active && !s.packets && !s.listeners);
+    s.action = LAB_MLD_START;
+    lab_mld_control(&s);
+    assert(s.active && !s.rejected);
+    s.action = LAB_MLD_STOP;
+    lab_mld_control(&s);
+    assert(!s.active);
+    s.action = LAB_MLD_START;
+    lab_mld_control(&s);
+    assert(!lwip_hook_ip6_input(p, &eth));
+    lab_link_down();
+    lab_mld_control(&s);
+    assert(!s.active && !s.listeners && !s.packets);
+    assert(pbuf_free(p) == 2);
+    lab_disable();
+    puts("PASS  passive MLD observes only Ethernet, preserves chained pbufs and resets on link loss");
+}
+#endif
 
 int main(void)
 {
@@ -681,6 +1277,9 @@ int main(void)
         netif_set_up(n);
     }
     lab_bind(&eth, &ot);
+#ifdef LAB_MLD
+    test_mld_ingress();
+#endif
     ip6_addr_t peer_addr, host_addr;
     assert(ip6addr_aton(peer_text, &peer_addr));
     assert(ip6addr_aton(host_text, &host_addr));
@@ -723,8 +1322,24 @@ int main(void)
     inject(&eth, 64, NULL);
     netif_ip6_addr_set_state(&ot, 1, IP6_ADDR_INVALID);
     inject(&eth, 64, &ot);
-    round_trip();
+    round_trip(false);
+    inject_echo(&ot, 64, NULL, 128);
+    inject_echo(&eth, 64, NULL, 129);
+    lab_reverse_arm(lab_generation());
+    round_trip(true);
+    inject_echo(&ot, 1, NULL, 128);
+    netif_ip6_addr_set_state(&ot, 1, IP6_ADDR_PREFERRED);
+    inject_echo(&ot, 64, NULL, 128); // spoofed router source
+    inject_echo(&eth, 64, NULL, 129); // router-owned target
+    netif_ip6_addr_set_state(&ot, 1, IP6_ADDR_INVALID);
+    lab_reverse_off();
+    inject_echo(&eth, 64, NULL, 129);
+    test_service_errors();
+    test_unreachable();
+    test_service();
+    lab_reverse_arm(lab_generation());
     lab_disable();
+    assert(!lab_reverse_enabled());
     assert(!lwip_hook_ip6_route(NULL, &peer_addr));
     inject(&eth, 64, NULL);
     test_nd();
@@ -739,12 +1354,53 @@ int main(void)
     assert(ip6addr_aton(host_text, &host_addr));
     assert(ip6addr_aton(peer_text, &peer_addr));
     lab_auto_routes(lab_generation(), (const uint8_t *)host_addr.addr, (const uint8_t *)peer_addr.addr);
-    round_trip();
+    round_trip(false);
     test_mtu();
+    lab_stats(); // baseline for the offline election counter parser
+    struct lab_pair pair = { .session = lab_generation() };
+    memcpy(pair.host, host_addr.addr, 16);
+    memcpy(pair.peer, peer_addr.addr, 16);
+    inject_echo(&ot, 64, NULL, 128);
+    lab_pair_control(&pair);
+    assert(pair.accepted && lab_pair_enabled() && !lab_reverse_enabled());
+    round_trip(true);
+    const char *host_saved = host_text, *peer_saved = peer_text;
+    host_text = "fd13:11::982";
+    inject_echo(&ot, 64, NULL, 128);
+    inject_echo(&eth, 64, NULL, 129);
+    round_trip(false);
+    host_text = host_saved;
+    peer_text = "fd41:22::caff";
+    inject_echo(&ot, 64, NULL, 128);
+    inject_echo(&eth, 64, NULL, 129);
+    peer_text = peer_saved;
+    lab_reverse_off();
+    inject_echo(&ot, 64, NULL, 128);
+    netif_ip6_addr_set(&ot, 1, &peer_addr);
+    netif_ip6_addr_set_state(&ot, 1, IP6_ADDR_PREFERRED);
+    lab_pair_control(&pair);
+    assert(!pair.accepted);
+    netif_ip6_addr_set_state(&ot, 1, IP6_ADDR_INVALID);
+    lab_pair_control(&pair);
+    assert(pair.accepted);
+    lab_auto_routes(pair.session, NULL, NULL);
+    lab_auto_routes(pair.session, pair.host, pair.peer);
+    assert(!lab_pair_enabled());
+    lab_pair_control(&pair);
+    assert(pair.accepted);
+    pair.host[0] ^= 1;
+    lab_pair_control(&pair);
+    assert(!pair.accepted && !lab_pair_enabled());
+    pair.host[0] ^= 1;
+    puts("PASS  automatic reverse echo pins both endpoints and clears on withdrawal or bad regrant");
     test_promotion_fifo();
     unsigned stale = lab_generation();
+    pair.session = stale;
+    lab_pair_control(&pair);
+    assert(pair.accepted);
     netif_set_link_down(&eth);
     lab_invalidate();
+    assert(!lab_pair_enabled());
     inject(&ot, 64, NULL);
     netif_set_link_up(&eth);
     // A delayed worker snapshot must not restore pre-disconnect routes.
@@ -754,10 +1410,16 @@ int main(void)
     inject(&eth, 64, NULL);
     inject(&ot, 64, NULL);
     lab_auto_routes(lab_generation(), (const uint8_t *)host_addr.addr, (const uint8_t *)peer_addr.addr);
-    round_trip();
+    round_trip(false);
     ip6_addr_t replacement;
+    lab_pair_control(&pair);
+    assert(!pair.accepted); // grant from the old generation
+    pair.session = lab_generation();
+    lab_pair_control(&pair);
+    assert(pair.accepted);
     assert(ip6addr_aton("fd42:23::cafe", &replacement));
     lab_auto_routes(lab_generation(), (const uint8_t *)host_addr.addr, (const uint8_t *)replacement.addr);
+    assert(!lab_pair_enabled());
     lab_auto_routes(stale, (const uint8_t *)host_addr.addr, (const uint8_t *)peer_addr.addr);
     assert(!lwip_hook_ip6_route(NULL, &peer_addr));
     assert(lwip_hook_ip6_route(NULL, &replacement) == &ot);

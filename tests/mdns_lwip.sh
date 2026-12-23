@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# Native lwIP mDNS backend with the real binding and the pinned lwIP core
+# against fake OpenThread mDNS and a hand-driven TCP/IP mailbox.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+idf=${IDF_PATH:?Source ESP-IDF first}
+ot="$idf/components/openthread/openthread"
+lwip="$idf/components/lwip/lwip"
+core="$lwip/src/core"
+build=${LAB_MDNS_LWIP_BUILD:-build-host}
+mkdir -p "$build"
+sanitize=(-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer)
+# tests/mdns_lwip first: its lwipopts.h and lwip/tcpip.h take precedence.
+flags=(-std=gnu11 "${sanitize[@]}" -I tests/mdns_lwip -I main -I "$ot/include" -I "$lwip/src/include"
+    -I "$lwip/contrib/ports/unix/port/include"
+    -DLAB_SRP=1 -DLAB_SRP_MDNS=1 -DOPENTHREAD_CONFIG_MULTICAST_DNS_ENABLE=1
+    -DOPENTHREAD_CONFIG_MULTICAST_DNS_PUBLIC_API_ENABLE=1 -DOPENTHREAD_CONFIG_MULTICAST_DNS_AUTO_ENABLE_ON_INFRA_IF=0)
+cc "${flags[@]}" -Wall -Wextra -Werror -c main/mdns_lwip.c -o "$build/mdns_lwip.backend.o"
+cc "${flags[@]}" -Wall -Wextra -Werror -Wno-unused-parameter -c main/srp_mdns.c -o "$build/mdns_lwip.binding.o"
+cc "${flags[@]}" -Wall -Wextra -Werror -Wno-unused-parameter -c tests/mdns_lwip.c -o "$build/mdns_lwip.test.o"
+cc "${flags[@]}" "$build"/mdns_lwip.{backend,binding,test}.o \
+    "$core"/{init,def,ip,inet_chksum,mem,memp,netif,pbuf,stats,udp}.c \
+    "$core"/ipv6/{ip6,ip6_addr,nd6,icmp6,mld6}.c -o "$build/test-mdns-lwip"
+"$build/test-mdns-lwip" > "$build/mdns-lwip.log"
+grep -Fxq 'PASS  lwIP mDNS backend stays closed until bound and started' "$build/mdns-lwip.log"
+grep -Fxq 'PASS  lwIP mDNS accepts only hop limit 255 for unicast and multicast' "$build/mdns-lwip.log"
+grep -Fxq 'PASS  lwIP mDNS backend sends hop limit 255 and hears its own multicast' "$build/mdns-lwip.log"
+grep -Fxq 'PASS  lwIP mDNS backend refuses stale frames and stops on link or SRP loss' "$build/mdns-lwip.log"
+grep -Fxq 'PASS  lwIP mDNS backend survives a full TCP/IP mailbox and failed opens' "$build/mdns-lwip.log"
+grep -Fxq 'PASS  lwIP mDNS stops on silent link and address loss' "$build/mdns-lwip.log"
+grep -Fxq 'PASS  lwIP mDNS isolates queued replies across same-link session replacement' "$build/mdns-lwip.log"
+echo "PASS  lwIP mDNS backend host checks"

@@ -13,9 +13,57 @@ Skipping the clear reproduced stale forwarding in simulation. The updated
 test invalidates the policy and injects a delayed snapshot between link
 transitions. The 500 ms worker now receives a wakeup on disconnect.
 The host harness exercises a bounded queue, callback failures and
-disconnects between samples. Manual mode also records the edge and
-rechecks an owned gateway after reconnect. Real task scheduling and
+disconnects between samples. It delays a send across a disconnect and
+requests a second send before the worker sees the change. Both must be
+rejected, even if carrier is back. The next fresh snapshot restores ND.
+Manual mode also records the edge and rechecks an owned gateway after
+reconnect. Real task scheduling and
 Ethernet event ordering still require a physical trial.
+
+The automatic worker also watches carrier during lwIP inspection. When
+inspection sees an outage before the Ethernet event, it invalidates queued
+ND traffic on the TCP/IP thread and requests an immediate worker pass.
+If OpenThread rejects a down notification, the worker retries it before
+accepting a new up snapshot. The host test delays an advertisement,
+queues four inbound ND messages and restores carrier while the down
+notification is failing. No old message may cross the outage. It also
+repeats the failure with an explicit disconnect and no queued traffic.
+The offline tests also hide the disconnect event and fail an inspection.
+Automatic routing discards advertisements queued before the failed check.
+Manual routing revokes reverse and service permissions on a failed check
+or observed carrier loss. The host tests also keep carrier up while the
+gateway address becomes tentative or loses its slot. Both permissions
+must expire immediately on detection, and Ethernet discovery must stop
+while Thread-local SRP stays available. Restoring the address alone
+must not restore those permissions. After a missed callback, the worker removes and
+rechecks its owned address for duplicates. Permissions require a new
+explicit grant. A separate Thread detach test keeps rejecting the down
+notification through router qualification. The disabled manager must
+wait for acknowledgment before it can restart.
+
+Queue an advertisement before Thread detach, then simulate a carrier
+drop without an Ethernet event. Repeat after dataset cancellation while
+OpenThread rejects the down notification. Restore carrier before running
+the delayed send in both cases. The send count must stay unchanged.
+Thread shutdown alone leaves the Ethernet link available for withdrawals.
+A pending down notification does not establish that a physical disconnect
+has already invalidated queued traffic.
+
+A brief outage between successful polls with no driver event is invisible.
+These checks cannot remove a route already cached by the wired host.
+
+A failed lwIP route update closes forwarding for that session until a
+fresh update succeeds. The host test injects a lost withdrawal and a
+failure of both inspection and installation. Record the change in
+`Route update failures` from `lab stats` alongside the outage. This
+counter tracks failed worker callbacks, including allocation failures,
+and excludes normal withdrawals and duplicate address detection.
+Even a single failure invalidates queued packets from that session.
+The TCP/IP thread releases those copies on the next successful drain
+or prune. After two consecutive failures the next worker iteration
+stops the routing manager. The worker must successfully apply an empty
+update before it can resume advertising. A host may retain an earlier
+advertisement until its lifetime expires if withdrawal fails.
 
 - In automatic mode, close the forwarding gate on the disconnect event.
   Invalidate pending snapshots and received ND messages from the previous
@@ -47,6 +95,20 @@ image before depending on live dataset changes.
   with the same interface index does not rebuild the manager in this SDK.
 
 ## 3. Qualify two copies of the firmware
+
+Keep a separate raw `lab status` log per board and build. After saving
+the logs, verify the application ELF digest, target and UART wiring
+offline. Substitute the actual build directories for OTA trials.
+
+```sh
+python3 tools/verify.py build-s3 --status-log private/leader.log
+python3 tools/verify.py build-waveshare --status-log private/survivor.log
+```
+
+Use unprefixed serial lines. Each `app_elf_sha256` line must pair with
+a following `host=` line. Mixed builds, missing pairs and mismatched UART
+settings invalidate the comparison. Record the radio version separately.
+These checks identify the build and cannot establish successful transit.
 
 The role checks now share `main/eligibility.h`.
 Permit an attached router or leader on the approved lab dataset. Preserve
@@ -81,14 +143,17 @@ second terminal. The capture requires local packet-capture permissions.
 
 ```bash
 mkdir -p private
-tcpdump -i en0 -y EN10MB -s 0 -U -w private/expiry.pcap 'icmp6 and ip6[40] == 134'
+tcpdump -p -i en0 -y EN10MB -s 0 -U -w private/expiry.pcap 'icmp6 and ip6[40] == 134'
 ```
 
 ```bash
 python3 tools/route-expiry.py observe fd12:3456::/64 --interface en0 --seconds 3600 > private/routes.jsonl
 ```
 
-Replace the example prefix and duration. Allow time for a fresh advertisement
+Use a host-side capture without port mirroring. The report accepts unicast
+advertisements and assumes they were sent to this Mac. The `-p` flag avoids
+requesting promiscuous mode. Replace the example prefix and duration.
+Allow time for a fresh advertisement
 from each publisher, then disconnect their Ethernet cables without issuing
 `lab stop`. Keep the Mac awake and its clock stable. Continue past the
 longest advertised Route Information lifetime plus at least ten seconds.
@@ -100,13 +165,23 @@ to classic Ethernet pcap first if necessary.
 python3 tools/route-expiry.py report private/routes.jsonl private/expiry.pcap
 ```
 
-The report tracks the last matching /64 Route Information option per
-link-local advertiser. The router default lifetime and on-link prefix
+The sampler requires an IPv6 route table and an exact /64 on the selected
+interface. It excludes down, reject, blackhole and host routes. A missing
+IPv6 table or conflicting interface scope invalidates the sample.
+The report checks each gateway sample against the most recent matching
+/64 Route Information option from that advertiser at the sample time.
+A later refresh cannot hide a stale route observed earlier in the run.
+The router default lifetime and on-link prefix
 lifetime do not set the OMR deadline. The report ignores default routes,
 shows next-hop changes and brackets the final disappearance between samples.
+Once a gateway matches a positive advertisement, each subsequent gateway
+must have a matching advertisement by the time it appears. The last
+nonempty sample must include a gateway with the latest expiry deadline.
 Exit 0 means timing is consistent with expiry. Exit 1 flags a gateway
-present past its deadline. Exit 2 means the run cannot establish natural
-expiry, including explicit withdrawal, missing evidence or an early end.
+present beyond its deadline and tolerance, even if another gateway lacks
+evidence. Exit 2 means the run cannot establish natural expiry. This
+includes a route disappearing and returning, an explicit withdrawal even
+if later refreshed, missing evidence or an early end.
 The default tolerance is three seconds. A sample gap over three seconds
 invalidates the trial. Treat a lossy capture as inconclusive regardless
 of the exit code.
@@ -148,13 +223,196 @@ distinct replies. A trailing gap has no observed recovery. The arrival
 interval includes the normal probe interval. Use the route log and board
 counters to identify the survivor, since replies can arrive out of order.
 
+For a repeatable record, append `--capture private/trial-01` to the
+live command. Each run requires a new directory. It contains the UTC
+start time, peer, interface, probe count and payload size in `trial.json`,
+monotonic route changes in `routes.log` and raw probe output in `ping.log`.
+Keep these files private because they contain network addresses.
+Run `python3 tools/watch-failover.py --replay private/trial-01` to recompute
+the summary offline. An interrupted run may retain partial logs. Replay
+rejects a missing, repeated or mismatched transmission count and checks
+the received count against unique replies when that count is available.
+
+To separate gateway loss from election latency, correlate the wired
+request capture with the fault marker, gateway selection and the
+survivor's timestamped promotion and recovery messages. Record the first
+zero-based request sequence **sent** at or after each event. For example,
+if the fault, handoff, promotion and end of election recovery begin at
+sequences 35, 58, 92 and 97, replay with
+
+```bash
+python3 tools/watch-failover.py --replay private/trial-01 --windows 35 58 92 97
+```
+
+The summary groups probes by send sequence into baseline, gateway change,
+intervening traffic, election and subsequent traffic. A reordered reply
+stays in its original group. `late` counts first RTTs of at least 1,000 ms,
+`untimed` counts replies without a usable first RTT and `max_rtt_ms`
+uses only known first RTTs. The exit code still reflects probe loss.
+Report delayed service even if every sequence returned.
+
+For unattended analysis append `--require-timely` to the replay command.
+It returns success only with a matching transmission and receive summary,
+one timed reply per probe, every RTT below 1,000 ms and no duplicate
+markers or extra reply sequences. This checks the entire capture, including
+the baseline. A passing result alone cannot show that a fault occurred or
+that a particular gateway was selected. Keep the observed phase markers
+and independent route evidence.
+
+Use these windows only when the events are independently observed in
+that order. Events between the same two sends share a sequence. An
+empty window says `no probes sent` and provides no latency sample. If the
+events overlap, the trial ends before recovery, or clocks cannot be
+aligned, retain the unsegmented report. Route polling timeouts do not
+establish gateway loss, and the groups alone cannot establish causation.
+
 Test a powered-off router and a freshly rebooted, idle router separately.
 Earlier images answered neighbor discovery while idle. Current images
-defer Ethernet startup until a lab command requests it.
+defer Ethernet startup until a lab command or a matching opt-in boot
+profile requests it. Disable the profile for the idle trial.
 Record the selected next hop and the idle board's denied counter before
 intervening. If the route remains stuck, report how long it was observed
 and when any intervention occurred. Do not count assisted recovery as an
 unattended pass. For each run record which node actually becomes leader.
+
+### Reproduce lost replies on the Thread return path
+
+Run `tools/test-return-path.sh` with the pinned SDK. The Nexus simulation
+forms three routers. Two publish the same on-mesh prefix and equal-preference
+`fc00::/7` routes, as in the [MP10 trials](docs/mp10.md#silent-resets-with-experimental-mp10-firmware-december-22).
+The survivor sends echo requests using a stand-in address for the wired
+host. This isolates Thread routing from Ethernet gateway selection.
+
+When the peer's selected border router loses power, the first four echo
+replies fail. Each failure increments both the peer's direct retry expiry
+counter and the failed neighbor's link failure count. On the fourth
+failure the peer selects the survivor. Probe five succeeds at both 1 Hz
+and 4 Hz. See `kFailedRouterTransmissions` in the pinned OpenThread
+`src/core/thread/mesh_forwarder.hpp` and `UpdateNeighborLinkFailures`
+in `mesh_forwarder.cpp`. Losing the other router causes no missed replies.
+Withdrawing the selected external route and waiting until the peer selects
+the survivor before shutdown also avoids misses in this simulation.
+
+The [test](tests/return_path.cpp) records route choices and per-neighbor
+failures in `build-ot-return/return.log`. It does not exercise the firmware's
+stop sequence, Ethernet timers or the later leader election. On hardware,
+repeat at both rates and capture the destination of failed transmissions
+alongside the peer's router table. For planned shutdown, record when the
+peer stops using the departing route relative to when forwarding stops.
+A request to update Network Data alone does not confirm convergence.
+
+### Separate gateway selection from survivor traffic
+
+Run `python3 tools/handoff.py private/reset-s.log private/reset-w.log`
+on the dual-router console monitor logs. This is a separate input from
+`watch-failover.py` captures. Each file must cover one reset and use the
+same monotonic clock for the reset marker and survivor status samples.
+Use `s` for Espressif S3, `w` for Waveshare S3, `p` for P4 and `m` for MP10. Use only
+two gateway labels per reset trial. Record elapsed seconds,
+the Mac's selected gateway, the survivor's role, a routes-ready bit and
+its cumulative echo counters. A short example follows.
+
+```text
+29.0 s router 1 requests=0 replies=0 denied=0
+reset 30.8
+31.9 s router 1 requests=0 replies=0 denied=0
+32.9 w router 1 requests=1 replies=0 denied=0
+33.9 w router 1 requests=2 replies=1 denied=0
+```
+
+The tool measures the first observed gateway change, request and reply
+counter increments, and the largest polling gap through that reply.
+Use a single probe stream. The counters can include unrelated traffic.
+Keep the default strict replay for an idle survivor. When the survivor
+already forwards replies for the outgoing gateway, run
+`python3 tools/handoff.py --asymmetric LOG` separately. The log must show
+reply-only growth before reset, then at least one unchanged counter poll
+after reset on the old gateway following the last such increment.
+The reported `pre_switch_return_replies` are excluded from recovery.
+A request or denial before the switch still invalidates the run.
+Use the Mac's ping log to establish delivery. These counters cannot
+identify which probe triggered a reply.
+The survivor must be a ready router or leader and keep its baseline role
+through the first reply. Analyze a simultaneous role change separately.
+Same-sample events have zero observed separation but may occur apart.
+The `*_min_s` and `*_max_s` fields bound each interval using adjacent
+polls, assuming events follow the reset marker and occur in order.
+For reset-to-gateway and reset-to-reply, the observed delays also give
+the upper bounds. In the example, the gateway changes between 1.1 and
+2.1 seconds after the marker. The first request appears in that same
+poll, so its delay from the change could be anywhere from 0 to 1 second.
+Route lookup and console reads are sequential. These estimates depend on
+poll timing. The reset marker precedes the USB reset command.
+Keep recording for at least one more poll if the gateway change and
+first reply appear together. An immediate return to the original gateway,
+or an unready or ineligible survivor on that next poll, makes that single
+observation ambiguous. Once two polls have shown the new gateway on a
+ready router or leader, a later return or readiness loss is a separate
+event. A file ending at the first reply can establish timing but cannot
+show that the change held.
+
+The analyzer checks later samples for unknown or third gateways, counter
+resets, unmatched reply increments, non-increasing time and ready routes
+reported while detached, disabled or a child. It rejects malformed,
+prefixed or control-corrupted sample records and additional reset markers.
+Use UTF-8 logs with LF or CRLF line endings. A bare carriage return is
+ambiguous and invalid. Election notes and ping summaries do not extend
+the measured intervals or polling gap. Later elections and probe loss require the separate ping
+analysis above.
+
+In ten saved S3 reset runs across firmware revisions the gateway change
+appeared 4.0–27.3 s after the marker. The first request increment preceded
+the first reply increment by 4.0–4.2 s in all ten. Each survivor counted
+four requests before the first sample with a reply and no new denials.
+The December 21 runs both measured 22.7 s to the gateway change, then
+1.0 s to the first request. Their largest polling gaps were 1.7 and 1.8 s.
+These counters advance before lwIP output. They cannot prove radio
+delivery or establish which requests received replies.
+
+For the next attended run, correlate the first five requests with
+survivor `lab health` IP transmit success and failure deltas, the peer's
+IP receive and transmit counters, and wired capture timestamps. Record
+the peer's route to the Ethernet prefix. Keep the gateway change and the
+later leader election separate when comparing changes.
+
+### Interpret the election counters
+
+The surviving router logs `election_event at_ms=3070 event=promotion` when
+it enters the hold and wakes the routing worker. A router or a new child ID
+can qualify on the first worker pass. Previously attached children
+alone qualify after 1.5 seconds. The `neighbor_seen` event records
+that qualification even if the favored OMR is still missing and `grace_ended` means it left the grace
+period without qualifying. A link or session reset can interrupt the
+pair. These timestamps are milliseconds since router boot. Use their
+difference for the observed wait and timestamp the console capture on
+the probe host to correlate it with the gateway log. Confirm recovery
+with replies, since a neighbor alone does not prove delivery.
+
+Take `lab stats` on the surviving router before the fault, just after
+the gateway changes and again after election. Compare the `election`
+line within a single boot. `promotions` counts entries into the hold
+window. `enqueued` counts accepted copies. `full` and `no_memory` count
+requests refused before enqueueing. When the queue drains and traffic
+settles, the increase in `enqueued` should equal the sum of increases in
+`reinjected`, `expired` and `cancelled`. The counters are sampled separately.
+
+Save each adjacent pair of complete, unprefixed `election` lines in a
+private file in capture order. Compare each pair offline with
+`python3 tools/election-delta.py private/fault-to-handoff.log`. Use a
+second file for handoff through election. The tool rejects decreases
+(including counter wrap) and requires exactly two readings. Verify
+board identity and boot continuity separately, since increasing counts
+alone cannot establish either. A successful comparison only means
+the counters could be read. Check refusals, expirations, cancellations
+and outstanding packets before drawing conclusions.
+
+`reinjected` counts packets returned to lwIP for fresh checks. A prefix
+or link change can still prevent delivery. `max_wait_ms` is the largest
+queue residence time among reinjected packets since boot. It excludes
+radio delivery and address resolution. Match these readings against
+the gateway log, query restart messages and end-to-end RTTs. A loss
+before the surviving router sees a request cannot be attributed to
+its election queue from the missing sequence alone.
 
 ### Isolate leader election from initial gateway loss
 
@@ -166,7 +424,22 @@ counters and peer replies through the election. Check whether the peer
 reattaches as a child. Keep the same destination and source selection.
 A stable gateway alone does not show continuous forwarding.
 
+On an established partition, sample an empty neighbor table briefly and
+then continuously. The first observation starts a 1.5 s timer. Sustained
+absence must withdraw routing. An Ethernet flap must close transit and
+run fresh address checks without restarting Thread qualification while
+the partition stays healthy. For an automatic address conflict, check
+`lab status` for a duplicate warning and a DAD retry after 10 s. Verify
+that a borrowed address is never removed.
+
 For an established router promoted directly to leader, verify that:
+
+- Promotion wakes the worker immediately. With only children retained
+  from promotion, wait 1.5 s before treating them as recovery evidence.
+  A router or a new child ID may satisfy this check sooner. Test both
+  orders of neighbor and OMR recovery. A missing OMR must close transit
+  without discarding the pending batch before the election deadline.
+  The three-second per-packet expiry still applies.
 
 - Losing neighbors for less than five seconds during promotion does not
   restart the routing manager. A lone fresh leader must still stay silent.
@@ -187,3 +460,31 @@ For an established router promoted directly to leader, verify that:
   to distinguish reordering, delayed replies and missing packets.
 - Record every missed sequence. Repeat in both directions and with real
   power removal before declaring the election interruption eliminated.
+
+## Check both router identities
+
+Keep the clean qualification directory and the matching build directories
+on the same host. Before each fault, save one raw `lab status` followed
+by one `lab boot` from each attached router in separate private files.
+Use plain output without timestamps or prompt prefixes. For the default
+S3 and Waveshare images, run
+
+```bash
+python3 tools/pair_preflight.py "$QUALIFICATION_DIR" --profile factory \
+  --s3 private/s3-before.txt --waveshare private/waveshare-before.txt
+```
+
+Select the same profile for both boards. The tool also accepts `--c3`
+as either UART board. It checks the fourteen log hashes against the
+trusted report, each local sdkconfig against its recorded hash, and the
+captured ELF digest, target and UART wiring against that board's build.
+The S3 boards share UART settings, so the ELF identity matters.
+A channel mismatch, two leaders, a missing radio version or an ambiguous
+capture stops the check. The JSON includes a hash of the reported radio
+version. Retain the actual version in the private capture.
+
+The boot preference describes the next boot. Record the current startup
+mode separately. A matching channel cannot establish a shared partition,
+common dataset or reachability. Check those before the fault and retain
+independent probes. The tool reads local files only and cannot establish
+capture freshness or radio responsiveness.

@@ -8,10 +8,76 @@ const uint8_t ethernet_router[16] = { LAB_PREFIX, 1, [15] = 1 };
 static const uint8_t ethernet_host[16] = { LAB_PREFIX, 1, [15] = 2 };
 const uint8_t thread_prefix[8] = { LAB_PREFIX, 2 };
 
-static int automatic, have_routes;
-// Only these counters are shared with the Ethernet event and OT tasks.
+static atomic_int automatic;
+static int have_routes;
+// Shared by the Ethernet event, console, OT and TCP/IP tasks.
 static atomic_uint generation, link_epoch;
 static unsigned installed_generation;
+// Zero is always off, including at generation wrap.
+static atomic_uint reverse_session;
+static uint8_t pair_host[16], pair_peer[16];
+// (session + 1) << 32 | protocol << 16 | port. Zero is off.
+static atomic_ullong service_grant;
+static atomic_uint service_epoch;
+
+unsigned lab_service_epoch(void)
+{
+    return atomic_load(&service_epoch);
+}
+
+void lab_service_arm(unsigned session, uint8_t proto, uint16_t port)
+{
+    lab_service_off();
+    unsigned long long tag = automatic || !port ||
+                             (proto != SERVICE_UDP && proto != SERVICE_TCP) ? 0 : session + 1u;
+    atomic_store(&service_grant, tag ? tag << 32 | (unsigned)proto << 16 | port : 0);
+}
+
+void lab_service_off(void)
+{
+    atomic_store(&service_grant, 0);
+    atomic_fetch_add(&service_epoch, 1);
+}
+
+int lab_service_enabled(uint8_t *proto, uint16_t *port)
+{
+    unsigned long long grant = atomic_load(&service_grant);
+    unsigned tag = (unsigned)(grant >> 32);
+    if (automatic || !tag || tag != lab_generation() + 1) return 0;
+    if (proto) *proto = (uint8_t)(grant >> 16);
+    if (port) *port = (uint16_t)grant;
+    return 1;
+}
+
+void lab_reverse_arm(unsigned session)
+{
+    atomic_store(&reverse_session, automatic ? 0 : session + 1);
+}
+
+void lab_reverse_off(void)
+{
+    atomic_store(&reverse_session, 0);
+}
+
+static int reverse_current(void)
+{
+    unsigned tag = atomic_load(&reverse_session);
+    return tag && tag == lab_generation() + 1;
+}
+
+int lab_reverse_enabled(void) { return !automatic && reverse_current(); }
+int lab_pair_enabled(void) { return automatic && reverse_current(); }
+
+int lab_pair_arm(unsigned session, const uint8_t host[16], const uint8_t peer[16])
+{
+    lab_reverse_off();
+    if (!automatic || session != lab_generation() || lab_route(host) != ETHERNET ||
+        lab_route(peer) != THREAD) return 0;
+    memcpy(pair_host, host, 16);
+    memcpy(pair_peer, peer, 16);
+    atomic_store(&reverse_session, session + 1);
+    return lab_pair_enabled();
+}
 
 unsigned lab_generation(void)
 {
@@ -20,7 +86,14 @@ unsigned lab_generation(void)
 
 unsigned lab_invalidate(void)
 {
+    lab_reverse_off();
+    lab_service_off();
     return atomic_fetch_add(&generation, 1) + 1;
+}
+
+void lab_invalidate_if_current(unsigned session)
+{
+    atomic_compare_exchange_strong(&generation, &session, session + 1);
 }
 
 static uint8_t lan64[8], mesh64[8];
@@ -38,6 +111,8 @@ void lab_link_down(void)
 
 void lab_begin_auto(void)
 {
+    lab_reverse_off();
+    lab_service_off();
     automatic = 1;
     have_routes = 0;
 }
@@ -47,6 +122,8 @@ void lab_auto_routes(unsigned epoch, const uint8_t *lan, const uint8_t *mesh)
     if (epoch != lab_generation()) return;
     installed_generation = epoch;
     have_routes = lan && mesh && memcmp(lan, mesh, 8) != 0;
+    if (!have_routes || memcmp(lan64, lan, 8) || memcmp(mesh64, mesh, 8))
+        lab_reverse_off();
     if (have_routes) {
         memcpy(lan64, lan, 8);
         memcpy(mesh64, mesh, 8);
@@ -78,11 +155,42 @@ enum link echo_route(enum link ingress, const uint8_t h[48], size_t total)
     size_t length = 40u + ((unsigned)h[4] << 8) + h[5];
     if (length < 48 || length > total || length > 1280) return OTHER;
 
-    if (ingress == ETHERNET && h[40] == 128 &&
+    int reverse = lab_reverse_enabled();
+    if (lab_pair_enabled()) {
+        reverse = !memcmp(pair_host, h + (ingress == ETHERNET ? 8 : 24), 16) &&
+                  !memcmp(pair_peer, h + (ingress == THREAD ? 8 : 24), 16);
+    }
+    if (ingress == ETHERNET && (h[40] == 128 || (reverse && h[40] == 129)) &&
         allowed_host(h + 8) && lab_route(h + 24) == THREAD)
         return THREAD;
-    if (ingress == THREAD && h[40] == 129 &&
+    if (ingress == THREAD && (h[40] == 129 || (reverse && h[40] == 128)) &&
         lab_route(h + 8) == THREAD && allowed_host(h + 24))
+        return ETHERNET;
+    return OTHER;
+}
+
+enum link service_route(enum link ingress, const uint8_t h[48], size_t total, unsigned mtu)
+{
+    uint8_t proto;
+    uint16_t port;
+    if (automatic || !lab_service_enabled(&proto, &port)) return OTHER;
+    // No extension headers, so fragments and routing headers are refused.
+    if (total < 48 || h[0] >> 4 != 6 || h[6] != proto) return OTHER;
+    size_t payload = ((unsigned)h[4] << 8) + h[5];
+    size_t length = 40u + payload;
+    if (payload < (proto == SERVICE_TCP ? 20u : 8u) || length > total || length > 1500)
+        return OTHER;
+    // Only hand oversize traffic to lwIP if it will reject it at the
+    // egress MTU. A zero MTU disables lwIP's check.
+    if (length > 1280 && (ingress != ETHERNET || mtu != 1280)) return OTHER;
+    if (proto == SERVICE_UDP && (((unsigned)h[44] << 8) + h[45] != payload ||
+                                 (!h[46] && !h[47]))) return OTHER;
+    unsigned src = ((unsigned)h[40] << 8) + h[41], dst = ((unsigned)h[42] << 8) + h[43];
+    if (!src || !dst) return OTHER;
+
+    if (ingress == ETHERNET && dst == port && allowed_host(h + 8) && lab_route(h + 24) == THREAD)
+        return THREAD;
+    if (ingress == THREAD && src == port && lab_route(h + 8) == THREAD && allowed_host(h + 24))
         return ETHERNET;
     return OTHER;
 }

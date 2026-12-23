@@ -5,25 +5,86 @@ if(NOT LAB_BOARD MATCHES "^[a-z0-9_-]+$" OR NOT EXISTS "${profile}")
     message(FATAL_ERROR "Unknown LAB_BOARD: ${LAB_BOARD}")
 endif()
 set(SDKCONFIG_DEFAULTS "sdkconfig.defaults;${profile}")
+# Opt-in dual OTA slots with app rollback. Use tools/build.sh --ota, which
+# keeps it in its own build directory (docs/ota-rollback.md).
+option(LAB_FAST_NUD "Advertise 5 s neighbor reachability on an isolated LAN" OFF)
+option(LAB_OTA "Dual OTA partition layout with app rollback" OFF)
+option(LAB_SRP "Thread-local SRP server experiment" OFF)
+option(LAB_SRP_MDNS "Experimental IPv6 Ethernet mDNS for manual SRP" OFF)
+if(LAB_SRP_MDNS AND NOT LAB_SRP)
+    message(FATAL_ERROR "LAB_SRP_MDNS requires LAB_SRP")
+endif()
+if(LAB_SRP AND LAB_OTA)
+    message(FATAL_ERROR "Build the SRP experiment separately from OTA")
+endif()
+if(LAB_OTA)
+    list(APPEND SDKCONFIG_DEFAULTS "sdkconfig.ota.defaults")
+endif()
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 file(STRINGS "${profile}" board_target REGEX "^CONFIG_IDF_TARGET=")
 if(NOT board_target STREQUAL "CONFIG_IDF_TARGET=\"${IDF_TARGET}\"")
     message(FATAL_ERROR "Target ${IDF_TARGET} does not match ${profile}")
 endif()
-if(NOT IDF_TARGET STREQUAL "esp32s3")
+if(LAB_BOARD STREQUAL "mp10")
+    idf_build_set_property(DEPENDENCIES_LOCK "dependencies.mp10.lock")
+elseif(NOT IDF_TARGET STREQUAL "esp32s3")
     idf_build_set_property(DEPENDENCIES_LOCK "dependencies.${IDF_TARGET}.lock")
 endif()
 set(COMPONENTS main)
+if(LAB_OTA)
+    # app_update provides otadata handling and the application rollback API.
+    list(APPEND COMPONENTS app_update)
+endif()
 set(PROJECT_VER "0.1.0-lab")
 project(open_br_ping)
-if(CONFIG_OPENTHREAD_BORDER_ROUTER OR NOT CONFIG_OPENTHREAD_RADIO_SPINEL_UART)
+if(LAB_BOARD STREQUAL "p4")
+    if(NOT CONFIG_OPENTHREAD_RADIO_SPINEL_CUSTOM OR CONFIG_OPENTHREAD_BORDER_ROUTER
+       OR CONFIG_OPENTHREAD_RX_ON_WHEN_IDLE OR NOT CONFIG_ETHERNET_PHY_IP101
+       OR NOT CONFIG_ESP32P4_SELECTS_REV_LESS_V3 OR LAB_OTA OR LAB_SRP)
+        message(FATAL_ERROR "P4 requires the experimental pre-v3 USB Spinel/IP101 factory profile")
+    endif()
+elseif(CONFIG_OPENTHREAD_BORDER_ROUTER OR NOT CONFIG_OPENTHREAD_RADIO_SPINEL_UART)
     message(FATAL_ERROR "Requires UART Spinel with the ESP-IDF BR component disabled")
+endif()
+if(CONFIG_BOOTLOADER_APP_ANTI_ROLLBACK)
+    message(FATAL_ERROR "Lab builds forbid eFuse anti-rollback")
+endif()
+if(NOT CONFIG_PARTITION_TABLE_CUSTOM OR NOT CONFIG_PARTITION_TABLE_MD5 OR
+   NOT CONFIG_PARTITION_TABLE_OFFSET STREQUAL "0x8000")
+    message(FATAL_ERROR "Lab builds require the custom partition table with MD5 at 0x8000")
+endif()
+if(LAB_OTA)
+    if(NOT CONFIG_PARTITION_TABLE_CUSTOM_FILENAME STREQUAL "partitions-ota.csv" OR
+       NOT CONFIG_BOOTLOADER_APP_ROLLBACK OR NOT CONFIG_BOOTLOADER_APP_ROLLBACK_CONFIRM_BY_APP OR
+       CONFIG_BOOTLOADER_APP_ROLLBACK_CONFIRM_ON_STARTUP)
+        message(FATAL_ERROR "LAB_OTA needs its own build directory. Use tools/build.sh --ota")
+    endif()
+elseif(NOT CONFIG_PARTITION_TABLE_CUSTOM_FILENAME STREQUAL "partitions.csv")
+    message(FATAL_ERROR "Factory build has an OTA sdkconfig. Use tools/build.sh without --ota")
 endif()
 
 # Compile the upstream routing manager directly. IDF's BR switch also pulls
 # in a vendor archive, so leave it off and supply the platform hooks here.
 idf_component_get_property(ot_lib openthread COMPONENT_LIB)
+if(LAB_BOARD STREQUAL "mp10")
+    include(boards/mp10.cmake)
+endif()
 set(br_dir "$ENV{IDF_PATH}/components/openthread/openthread/src/core/border_router")
 file(GLOB br_sources CONFIGURE_DEPENDS "${br_dir}/*.cpp")
 target_sources(${ot_lib} PRIVATE ${br_sources} "${CMAKE_CURRENT_SOURCE_DIR}/main/election.cpp")
 target_compile_definitions(${ot_lib} PUBLIC OPENTHREAD_CONFIG_BORDER_ROUTING_ENABLE=1)
+
+if(LAB_SRP)
+    # All users of the OpenThread instance must agree on the core layout.
+    target_compile_definitions(${ot_lib} PUBLIC OPENTHREAD_CONFIG_SRP_SERVER_ENABLE=1
+        OPENTHREAD_CONFIG_DNSSD_SERVER_ENABLE=1)
+endif()
+
+if(LAB_SRP_MDNS)
+    target_compile_definitions(${ot_lib} PUBLIC
+        OPENTHREAD_CONFIG_MULTICAST_DNS_ENABLE=1
+        OPENTHREAD_CONFIG_MULTICAST_DNS_PUBLIC_API_ENABLE=1
+        OPENTHREAD_CONFIG_MULTICAST_DNS_AUTO_ENABLE_ON_INFRA_IF=0
+        OPENTHREAD_CONFIG_DNSSD_DISCOVERY_PROXY_ENABLE=1
+        OPENTHREAD_CONFIG_SRP_SERVER_ADVERTISING_PROXY_ENABLE=1)
+endif()

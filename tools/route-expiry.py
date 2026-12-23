@@ -15,19 +15,35 @@ Network = ipaddress.IPv6Network
 
 def gateways(table, interface, prefix):
     """Only explicit routes to this /64 count. A default can mask expiry."""
-    if not any(row.split()[:4] == ["Destination", "Gateway", "Flags", "Netif"]
-               for row in table.splitlines()):
+    rows = (line.split() for line in table.splitlines() if line.strip())
+    if not any(fields == ["Internet6:"] for fields in rows):
+        raise ValueError("missing IPv6 route table")
+    if next(rows, [])[:4] != ["Destination", "Gateway", "Flags", "Netif"]:
         raise ValueError("unrecognized netstat output")
     hops = set()
-    for row in table.splitlines():
-        fields = row.split()
-        if len(fields) < 4 or fields[3] != interface or "/" not in fields[0]:
+    for fields in rows:
+        if len(fields) == 1 and fields[0].endswith(":"):
+            break
+        if "/" not in fields[0]:
             continue
         destination, length = fields[0].rsplit("/", 1)
-        if length != "64" or Network((destination.split("%")[0], 64), strict=False) != prefix:
+        address, scoped, zone = destination.partition("%")
+        if length != "64" or Address(address) != prefix.network_address:
+            continue
+        if len(fields) < 4:
+            raise ValueError("incomplete route row")
+        if fields[3] != interface:
+            continue
+        if scoped and zone != interface:
+            raise ValueError("destination scope does not match route interface")
+        flags = fields[2]
+        if "U" not in flags or any(flag in flags for flag in "RBH"):
             continue
         if not fields[1].startswith("link#"):
-            hops.add(str(Address(fields[1].split("%")[0])))
+            address, scoped, zone = fields[1].partition("%")
+            if scoped and zone != interface:
+                raise ValueError("gateway scope does not match route interface")
+            hops.add(str(Address(address)))
         else:
             hops.add("on-link")
     return sorted(hops)
@@ -54,13 +70,18 @@ def frames(stream):
     if len(header) != 24 or header[:4] not in formats:
         raise ValueError("expected classic pcap, not pcapng")
     endian, scale = formats[header[:4]]
+    major, minor, snaplen = struct.unpack_from(endian + "HH8xI", header, 4)
+    if (major, minor) != (2, 4) or snaplen < 14:
+        raise ValueError("expected pcap 2.4 with an Ethernet snapshot length")
     if struct.unpack_from(endian + "I", header, 20)[0] & 0xffff != 1:
         raise ValueError("expected Ethernet capture")
     while record := stream.read(16):
         if len(record) != 16:
             raise ValueError("partial packet header")
         sec, frac, size, original = struct.unpack(endian + "4I", record)
-        if size > 1 << 20 or size != original:
+        if frac >= scale:
+            raise ValueError("invalid packet timestamp fraction")
+        if not 14 <= size <= min(snaplen, 1 << 20) or size != original:
             raise ValueError("oversized or truncated capture packet")
         data = stream.read(size)
         if len(data) != size:
@@ -70,6 +91,8 @@ def frames(stream):
 
 def routes(frame, prefix):
     """Extract matching /64 RIOs from direct ICMPv6 RAs on the bench."""
+    if prefix.prefixlen != 64:
+        raise ValueError("expected an OMR /64")
     offset = 12
     while frame[offset:offset+2] in (b"\x81\x00", b"\x88\xa8"):
         offset += 4
@@ -80,12 +103,17 @@ def routes(frame, prefix):
         return
     size = int.from_bytes(ip[4:6], "big")
     src = Address(ip[8:24])
+    dst = Address(ip[24:40])
+    if dst.is_unspecified or (dst.is_multicast and dst != Address("ff02::1")):
+        return
     ra = ip[40:40+size]
     if len(ra) != size or size < 16 or ip[7] != 255 or not src.is_link_local or ra[1]:
         raise ValueError("invalid or incomplete router advertisement")
     pseudo = ip[8:40] + struct.pack("!II", size, 58)
     if size % 8 or sum(word for word, in struct.iter_unpack("!H", pseudo + ra)) % 65535:
         raise ValueError("invalid RA length or checksum")
+    # Validate the complete advertisement before exposing any route.
+    matches = []
     pos = 16
     while pos < size:
         length = ra[pos+1] * 8
@@ -95,26 +123,64 @@ def routes(frame, prefix):
         if opt[0] == 24 and opt[2] == 64:
             if length not in (16, 24):
                 raise ValueError("invalid /64 route option")
-            if opt[8:16] == prefix.network_address.packed[:8]:
-                yield str(src), int.from_bytes(opt[4:8], "big")
+            # Reserved preference (binary 10) invalidates only this RIO.
+            if (opt[3] & 0x18) != 0x10 and opt[8:16] == prefix.network_address.packed[:8]:
+                matches.append((str(src), int.from_bytes(opt[4:8], "big")))
         pos += length
+    yield from matches
 
 
 def report(samples, packets, tolerance):
     if len(samples) < 2:
         raise ValueError("need at least two route samples")
     first = samples[0]
+    if not isinstance(first["interface"], str) or not first["interface"].strip():
+        raise ValueError("missing route interface")
     prefix = Network(first["prefix"])
     if prefix.prefixlen != 64:
         raise ValueError("expected an OMR /64")
     for i, row in enumerate(samples):
-        if not math.isfinite(row["at"]) or not isinstance(row["gateways"], list):
+        if (type(row["at"]) not in (int, float) or not math.isfinite(row["at"])
+                or not isinstance(row["gateways"], list)
+                or any(not isinstance(h, str) for h in row["gateways"])
+                or len(set(row["gateways"])) != len(row["gateways"])):
             raise ValueError("invalid route sample")
         if (row["interface"], row["prefix"]) != (first["interface"], first["prefix"]):
             raise ValueError("mixed interfaces or prefixes")
         if i and not 0 < row["at"] - samples[i-1]["at"] <= 3:
             raise ValueError("route sampling gap or clock change")
     last = {}
+    stale = {}
+    withdrawn = set()
+    unsupported = set()
+    baseline = False
+    gap = interrupted = None
+    pending = iter(samples)
+    sample = next(pending)
+
+    def check_before(limit):
+        # Check each sample against only the advertisements seen by then.
+        # Process all RAs at the same timestamp before judging that sample.
+        nonlocal sample, baseline, gap, interrupted
+        while sample is not None and sample["at"] < limit:
+            hops = sample["gateways"]
+            # Initial table entries can predate capture. Once an advertised
+            # route is observed, every subsequent hop needs prior evidence.
+            if baseline and not hops and gap is None:
+                gap = sample["at"]
+            if gap is not None and hops and interrupted is None:
+                interrupted = gap, sample["at"]
+            if any(h in last and last[h][1] for h in hops):
+                baseline = True
+            if baseline:
+                unsupported.update(h for h in hops if h not in last)
+            for gateway in hops:
+                if gateway in last:
+                    received, lifetime = last[gateway]
+                    if lifetime != 0xffffffff and sample["at"] > received + lifetime + tolerance:
+                        stale.setdefault(gateway, (sample["at"], received + lifetime))
+            sample = next(pending, None)
+
     previous = None
     for at, frame in packets:
         if previous is not None and at < previous:
@@ -122,9 +188,13 @@ def report(samples, packets, tolerance):
         previous = at
         if first["at"] <= at <= samples[-1]["at"]:
             for hop, lifetime in routes(frame, prefix):
+                check_before(at)
+                if lifetime == 0:
+                    withdrawn.add(hop)
                 last[hop] = at, lifetime
+    check_before(math.inf)
     observed = {hop for row in samples for hop in row["gateways"]}
-    if not last or not observed or observed - last.keys():
+    if not last or not observed:
         raise ValueError("missing matching advertisements or baseline gateway")
     start = first["at"]
     previous = None
@@ -135,18 +205,25 @@ def report(samples, packets, tolerance):
     status = 0
     for hop, (at, lifetime) in sorted(last.items()):
         print(f"{hop} last advertisement +{at-start:.2f}s, lifetime {lifetime}s")
-        if not lifetime:
-            print("  Explicit withdrawal, not a natural expiry trial")
+        if hop in withdrawn:
+            print("  Explicit withdrawal during trial")
             status = 2
         elif lifetime == 0xffffffff:
             print("  Infinite route lifetime")
             status = 2
-    for hop in observed:
-        at, lifetime = last[hop]
-        if any(hop in row["gateways"] and row["at"] > at + lifetime + tolerance
-               for row in samples):
-            print(f"STALE: {hop} remained beyond its deadline and tolerance")
-            return 1
+    if stale:
+        for hop, (seen, deadline) in sorted(stale.items()):
+            print(f"STALE: {hop} at +{seen-start:.2f}s exceeded deadline +{deadline-start:.2f}s and tolerance")
+        return 1
+    if observed - last.keys():
+        raise ValueError("missing matching advertisements for observed gateway")
+    if unsupported:
+        print("INCONCLUSIVE: gateway selected before matching advertisement")
+        return 2
+    if interrupted is not None:
+        lost, restored = interrupted
+        print(f"INTERRUPTED: absent at +{lost-start:.2f}s, present again at +{restored-start:.2f}s")
+        return 2
     if status:
         return status
     deadline = max(at + lifetime for at, lifetime in last.values())
@@ -160,6 +237,11 @@ def report(samples, packets, tolerance):
         return 2
     before, after = samples[final]["at"], samples[final+1]["at"]
     print(f"Final disappearance between +{before-start:.2f}s and +{after-start:.2f}s")
+    # The final observed hop must itself carry a longest-lived RIO.
+    # A later advertisement for a different hop is not evidence of use.
+    if not any(last[h][0] + last[h][1] == deadline for h in samples[final]["gateways"]):
+        print("INCONCLUSIVE: final gateway does not match the latest expiry deadline")
+        return 2
     if after < deadline - tolerance or before < max(at for at, _ in last.values()):
         print("INCONCLUSIVE: route disappeared early or no baseline after the last RA")
         return 2
@@ -189,7 +271,7 @@ def main():
             parser.error("tolerance must be nonnegative")
         with open(args.samples) as rows, open(args.capture, "rb") as capture:
             return report([json.loads(line) for line in rows], frames(capture), args.tolerance)
-    except (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError) as exc:
+    except (ValueError, KeyError, TypeError, OverflowError, OSError, subprocess.SubprocessError) as exc:
         print(f"Incomplete trial: {exc}", file=sys.stderr)
         return 2
 

@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+set -euo pipefail
+repo=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd -P)
+idf="${IDF_PATH:?Source ESP-IDF first}"
+ot="$idf/components/openthread/openthread/include"
+if [[ ! -f "$ot/openthread/message.h" ]]; then
+    echo "OpenThread headers not found under $ot (set IDF_PATH)" >&2
+    exit 1
+fi
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+build() {
+    local out=$1
+    shift
+    cc -std=gnu11 -Wall -Wextra -Werror "$@" \
+        -I "$repo/tests/health_platform" \
+        -I "$ot" \
+        -I "$repo/main" \
+        "$repo/main/health.c" "$repo/tests/health.c" \
+        -o "$out"
+}
+san=(-fsanitize=address,undefined -fno-omit-frame-pointer)
+
+# W5500 and UART Spinel boards (C3, S3, Waveshare).
+build "$tmp/test-health"
+"$tmp/test-health"
+build "$tmp/test-health-san" "${san[@]}"
+"$tmp/test-health-san"
+"$tmp/test-health-san" --emit-soak > "$tmp/soak.log"
+
+# ESP32-P4 with internal EMAC, IP101 and USB CDC-ACM Spinel.
+build "$tmp/test-health-p4" -DLAB_HEALTH_TEST_P4
+"$tmp/test-health-p4"
+build "$tmp/test-health-p4-san" -DLAB_HEALTH_TEST_P4 "${san[@]}"
+"$tmp/test-health-p4-san"
+"$tmp/test-health-p4-san" --emit-soak > "$tmp/p4.log"
+python3 "$repo/tests/endurance.py" "$tmp/soak.log" "$tmp/p4.log"

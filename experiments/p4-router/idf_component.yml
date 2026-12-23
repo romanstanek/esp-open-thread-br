@@ -1,0 +1,7 @@
+dependencies:
+  idf: ">=6.2.0-beta1"
+  espressif/ethernet_init: "1.5.0"
+  espressif/ip101: "1.1.0"
+  esp_thread_usb_rcp:
+    git: https://github.com/romanstanek/esp-thread-usb-rcp.git
+    version: "31224791bebc54ca029b67f5465d2c231600211d"

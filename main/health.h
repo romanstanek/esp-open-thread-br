@@ -1,0 +1,92 @@
+#pragma once
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+enum {
+    LAB_HEALTH_OT_LOCK_TIMEOUT_MS = 500,
+    // Caller plus the largest board watchlist (P4: USB Spinel and internal EMAC).
+    LAB_HEALTH_MAX_TASKS = 9,
+    LAB_HEALTH_TASK_NAME_LEN = 16,
+    LAB_HEALTH_BUFFERS_UNKNOWN = 0xffffu,
+};
+
+struct lab_health_task {
+    char name[LAB_HEALTH_TASK_NAME_LEN];
+    size_t min_free_bytes;
+    bool present;
+    bool is_caller;
+};
+
+struct lab_health_queue {
+    uint16_t messages;
+    uint16_t buffers;
+    uint32_t bytes;
+};
+
+struct lab_health_ot {
+    bool available;
+    const char *unavailable_reason;
+    const char *role;
+    uint16_t buffers_total;
+    uint16_t buffers_free;
+    uint16_t buffers_max_used;
+    struct lab_health_queue q_ip6;
+    struct lab_health_queue q_6lo_send;
+    struct lab_health_queue q_6lo_reassembly;
+    struct lab_health_queue q_mpl;
+    struct lab_health_queue q_mle;
+    struct lab_health_queue q_coap;
+    struct lab_health_queue q_coap_secure;
+    struct lab_health_queue q_app_coap;
+    uint16_t children_active;
+    uint16_t children_restoring;
+    uint16_t children_max;
+    uint16_t children_sleepy;
+    uint32_t children_queued_msgs;
+    bool ip_counters_valid;
+    uint32_t ip_tx_ok;
+    uint32_t ip_tx_err;
+    uint32_t ip_rx_ok;
+    uint32_t ip_rx_err;
+    bool mle_counters_valid;
+    uint16_t mle_attach;
+    uint16_t mle_partition_changes;
+    uint16_t mle_parent_changes;
+    uint16_t mle_detached;
+    uint16_t mle_child;
+    uint16_t mle_router;
+    uint16_t mle_leader;
+};
+
+struct lab_health_snapshot {
+    uint64_t uptime_s;
+    int reset_code;
+    const char *reset_name;
+    size_t heap_free;
+    size_t heap_min_free;
+    size_t heap_largest_block;
+    size_t heap_allocated;
+    size_t heap_free_blocks;
+    size_t heap_allocated_blocks;
+    size_t task_count;
+    struct lab_health_task tasks[LAB_HEALTH_MAX_TASKS];
+    struct lab_health_ot ot;
+};
+
+// Collect and print read-only, non-secret runtime health diagnostics.
+// Returns 0 on success, 1 if OpenThread metrics could not be sampled.
+int lab_health(void);
+
+// Sample metrics without printing. Returns true when OpenThread metrics were
+// collected; returns false (with system metrics still populated) if the OT
+// lock timed out or the OT instance was unavailable.
+bool lab_health_collect(struct lab_health_snapshot *out);
+
+// Print a previously sampled snapshot to stdout in parseable key=value lines.
+void lab_health_print(const struct lab_health_snapshot *snap);
+
+// Pure formatting helpers.
+const char *lab_health_reset_name(int reason);
+void lab_health_format_uptime(uint64_t uptime_s, char *buf, size_t size);

@@ -1,0 +1,172 @@
+// Exercise the firmware boot path with simulated persistence and Thread state.
+#include <assert.h>
+#include "../main/boot.c"
+
+static struct profile disk;
+static size_t bytes;
+static bool locked, ipv6, fail_start, custom, running, wrong_name;
+static bool fail_ip, fail_hash, fail_read, fail_crypto, fail_lock;
+static unsigned thread_starts;
+static uint8_t identity = 1;
+static int rio = 99, applied;
+
+bool esp_openthread_lock_acquire(unsigned timeout) { assert(!locked); if (fail_lock) return false; locked = true; return true; }
+void esp_openthread_lock_release(void) { assert(locked); locked = false; }
+otInstance *esp_openthread_get_instance(void) { assert(locked); return NULL; }
+bool infra_matches_session(otInstance *ot, const otOperationalDatasetTlvs *dataset)
+{
+    assert(locked);
+    return running && dataset->mLength == 1 && dataset->mTlvs[0] == 1;
+}
+bool lab_enabled(void) { return running; }
+const char *esp_err_to_name(esp_err_t e) { return "fixture"; }
+esp_err_t nvs_open(const char *name, int mode, nvs_handle_t *h)
+{
+    assert(!locked && !strcmp(name, "openbr"));
+    *h = 1;
+    return ESP_OK;
+}
+void nvs_close(nvs_handle_t h) { assert(!locked); }
+esp_err_t nvs_commit(nvs_handle_t h) { assert(!locked); return ESP_OK; }
+esp_err_t nvs_get_blob(nvs_handle_t h, const char *key, void *out, size_t *len)
+{
+    assert(!strcmp(key, "boot") && *len >= bytes);
+    if (fail_read) return ESP_ERR_INVALID_STATE;
+    if (!bytes) return ESP_ERR_NVS_NOT_FOUND;
+    memcpy(out, &disk, bytes);
+    *len = bytes;
+    return ESP_OK;
+}
+esp_err_t nvs_set_blob(nvs_handle_t h, const char *key, const void *src, size_t len)
+{
+    assert(!strcmp(key, "boot") && len == sizeof(disk));
+    memcpy(&disk, src, len);
+    bytes = len;
+    return ESP_OK;
+}
+esp_err_t nvs_erase_key(nvs_handle_t h, const char *key)
+{
+    assert(!strcmp(key, "boot"));
+    bytes = 0;
+    return ESP_OK;
+}
+
+int psa_crypto_init(void) { return fail_crypto ? -1 : PSA_SUCCESS; }
+int psa_hash_compute(int alg, const uint8_t *in, size_t len, uint8_t *out, size_t size, size_t *written)
+{
+    // A distinct fixture value per simulated dataset. No actual credentials.
+    assert(alg == PSA_ALG_SHA_256 && len == 1 && size == 32);
+    if (fail_hash) return -1;
+    memset(out, in[0], size);
+    *written = size;
+    return PSA_SUCCESS;
+}
+bool otDatasetIsCommissioned(otInstance *ot) { return identity != 0; }
+const char *otThreadGetNetworkName(otInstance *ot) { return wrong_name ? "other" : LAB_NAME; }
+otError otDatasetGetActiveTlvs(otInstance *ot, otOperationalDatasetTlvs *tlvs)
+{
+    tlvs->mLength = 1;
+    tlvs->mTlvs[0] = identity;
+    return OT_ERROR_NONE;
+}
+otError otIp6SetEnabled(otInstance *ot, bool on) {
+    assert(locked);
+    if (on && fail_ip) return OT_ERROR_FAILED;
+    ipv6 = on;
+    return OT_ERROR_NONE;
+}
+otError otThreadSetEnabled(otInstance *ot, bool on)
+{
+    assert(locked && ipv6 && on);
+    thread_starts++;
+    return fail_start ? OT_ERROR_FAILED : OT_ERROR_NONE;
+}
+otBorderRoutingState otBorderRoutingGetState(otInstance *ot) { return OT_BORDER_ROUTING_STATE_RUNNING; }
+otDeviceRole otThreadGetDeviceRole(otInstance *ot) { return OT_DEVICE_ROLE_ROUTER; }
+otBorderRoutingOmrConfig otBorderRoutingGetOmrConfig(otInstance *ot, otIp6Prefix *p, otRoutePreference *pref)
+{
+    if (!custom) return OT_BORDER_ROUTING_OMR_CONFIG_AUTO;
+    p->mLength = 64;
+    p->mPrefix.mFields.m8[0] = 0xfd;
+    p->mPrefix.mFields.m8[7] = 5;
+    *pref = OT_ROUTE_PREFERENCE_LOW;
+    return OT_BORDER_ROUTING_OMR_CONFIG_CUSTOM;
+}
+otError otBorderRoutingSetOmrConfig(otInstance *ot, otBorderRoutingOmrConfig mode,
+                                     const otIp6Prefix *p, otRoutePreference pref)
+{
+    assert(locked && p->mLength == 64);
+    if (custom) {
+        assert(mode == OT_BORDER_ROUTING_OMR_CONFIG_CUSTOM && pref == OT_ROUTE_PREFERENCE_LOW);
+        assert(p->mPrefix.mFields.m8[0] == 0xfd && p->mPrefix.mFields.m8[7] == 5);
+    } else assert(mode == OT_BORDER_ROUTING_OMR_CONFIG_AUTO);
+    applied++;
+    return OT_ERROR_NONE;
+}
+void otBorderRoutingSetRouteInfoOptionPreference(otInstance *ot, otRoutePreference pref) { rio = pref; }
+void otBorderRoutingClearRouteInfoOptionPreference(otInstance *ot) { rio = DYNAMIC_RIO; }
+
+int main(void)
+{
+    assert(boot_checkpoint(BOOT_IDLE, true, false));
+    assert(!boot_checkpoint(BOOT_IDLE, false, false));
+    assert(!boot_checkpoint(BOOT_FAILED, true, false));
+    assert(!boot_checkpoint(BOOT_FAILED, true, true));
+    assert(!boot_checkpoint(BOOT_JOINED, false, true));
+    assert(!boot_checkpoint(BOOT_JOINED, true, false));
+    assert(boot_checkpoint(BOOT_JOINED, true, true));
+    puts("PASS  OTA boot checkpoint requires radio and requested restore task");
+    char *save[] = {"lab", "boot", "save", "high"};
+    char *off[] = {"lab", "boot", "off"};
+    assert(boot_join() == BOOT_IDLE && !ipv6);
+    assert(boot_command(4, save, false) && !bytes);
+    assert(boot_command(4, save, true) && !bytes);
+    running = custom = true;
+    assert(!boot_command(4, save, true));
+    // A dataset replacement can precede its asynchronous state callback.
+    // Do not save the previous routing settings against the new dataset.
+    struct profile original = disk;
+    identity = 2;
+    assert(boot_command(4, save, true) && !memcmp(&disk, &original, sizeof(disk)));
+    identity = 1;
+    bytes--;
+    assert(boot_join() == BOOT_FAILED);
+    bytes++;
+    disk.version++;
+    assert(boot_join() == BOOT_FAILED);
+    disk.version--;
+    identity = 0;
+    assert(boot_join() == BOOT_IDLE);
+    identity = 2;
+    assert(boot_join() == BOOT_IDLE);
+    identity = 1;
+    wrong_name = true;
+    assert(boot_join() == BOOT_IDLE && !ipv6);
+    wrong_name = false;
+    bool *faults[] = {&fail_read, &fail_crypto, &fail_lock, &fail_hash, &fail_ip};
+    for (size_t i = 0; i < sizeof(faults) / sizeof(faults[0]); i++) {
+        *faults[i] = true;
+        assert(boot_join() == BOOT_FAILED && !locked && !ipv6 && !thread_starts);
+        *faults[i] = false;
+    }
+    fail_start = true;
+    assert(boot_join() == BOOT_FAILED && !locked && !ipv6 && thread_starts == 1);
+    assert(!memcmp(&disk, &original, sizeof(disk)));
+    puts("PASS  boot faults are distinct from idle and preserve the saved profile");
+    fail_start = false;
+    assert(boot_join() == BOOT_JOINED && ipv6);
+    esp_openthread_lock_acquire(0);
+    identity++;
+    assert(boot_apply(NULL) == OT_ERROR_INVALID_STATE && !applied);
+    identity--;
+    assert(boot_apply(NULL) == OT_ERROR_NONE && applied == 1 && rio == 1);
+    esp_openthread_lock_release();
+    save[3] = "auto";
+    custom = false;
+    assert(!boot_command(4, save, true) && boot_join() == BOOT_JOINED);
+    esp_openthread_lock_acquire(0);
+    assert(boot_apply(NULL) == OT_ERROR_NONE && applied == 2 && rio == DYNAMIC_RIO);
+    esp_openthread_lock_release();
+    assert(!boot_command(3, off, true) && boot_join() == BOOT_IDLE);
+    puts("PASS  opt-in boot, dataset binding, failed join, routing preferences and disable");
+}

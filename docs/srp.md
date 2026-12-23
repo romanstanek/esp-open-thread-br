@@ -1,0 +1,376 @@
+# Thread-local registration and DNS-SD queries
+
+This experiment adds the upstream Service Registration Protocol (SRP)
+server to the manual lab. It accepts registrations on Thread. A successful
+registration says nothing about visibility on Ethernet or reachability
+of the registered port. Application transit stays off by default.
+
+The `--srp` build also enables OpenThread's DNS-SD server on the internal
+Thread interface (UDP 53). OpenThread attempts to start this responder
+when its IPv6 interface comes up, even before registration is enabled.
+`lab srp off` stops lab-owned registrations only. The responder follows
+the interface lifetime. It can resolve local SRP entries. It has no LAN
+proxy or upstream resolver. Standard and OTA builds omit both servers.
+
+## Diagnose a failed advertising proxy simulation
+
+The host runner preserves a failing proxy log under
+`build-ot-srp/srp_adv_proxy.failed.*` and prints a timing summary.
+When `LAB_SRP_BUILD` is set, look in that directory instead.
+To compare one saved run with another, supply each log as a separate
+argument to `python3 tools/srp-trace.py --json`. Use `--openthread` with
+the source directory used for that simulation to read the client timers
+and test waits. Without a local SDK cache, the tool uses embedded defaults.
+
+The report compares the first logged DNS-SD key registration with the
+test deadline. For `ReplacedEntries` it also reports time left after the
+first response timeout. The retry can reuse existing DNS-SD requests.
+A missing second key registration alone cannot establish a failed retry.
+Only a logged random delay counts as a jitter measurement. A requested
+maximum is a limit. The tool exits nonzero for failed or incomplete runs
+and requires all three monitored scenarios to finish for a pass.
+
+The analyzer reports `first_jitter_ms` only for a single in-range
+SRP client draw at registration time immediately before the matching
+`AdvanceTime` wait. For `PendingNameConflicts`, the wait itself marks
+registration. `first_jitter_margin_ms` subtracts the draw from the wait.
+A negative result produces `initial_jitter_exceeds_wait`. This compares
+a scheduled delay with a deadline. Only a logged key registration supplies
+the observed `first_margin_ms`. Missing or ambiguous draws leave the
+timer comparison unset. No timing finding changes the test exit status.
+
+The host simulation now enables INFO logging and line-buffers the
+upstream suites. A recorded `PendingNameConflicts` failure had 1,288 ms
+left in the server-start jitter window when registration began. The
+client selected 1,269 ms against the test's 1,000 ms wait. This explains
+that missed check. A separate December 21 `DelayedCallback` failure
+logged 1,157 ms of jitter from a remaining 1,215 ms window. Registration
+started at 22 s, so the scheduled transmission fell 157 ms after the
+23 s key-count check. Both are simulated timings. Older traces without
+the draw remain inconclusive.
+The SDK sources, assertions and simulated waits are unchanged.
+
+## Build and test locally
+
+With the pinned ESP-IDF environment active in Bash, run
+
+```bash
+tools/test.sh
+tools/build.sh --srp s3
+```
+
+Use `c3` or `waveshare` for the other profiles. Output goes to
+`build-srp-<profile>` with the factory partition layout. The standard
+and OTA builds exclude the server. The verifier checks the application
+symbols and rejects the vendor BR archive. The Thread-only `--srp`
+profile excludes the advertising proxy. The separate `--mdns` profile
+links it along with native mDNS and the DNS-SD discovery proxy.
+
+The pinned ESP port normally enables SRP server support inside its vendor
+BR configuration. The experiment instead defines
+`OPENTHREAD_CONFIG_SRP_SERVER_ENABLE=1` and
+`OPENTHREAD_CONFIG_DNSSD_SERVER_ENABLE=1` for the source-built OpenThread
+component and its consumers. The pinned FTD profile already supplies the
+Network Data service publisher. Its default SRP client configuration
+enables ECDSA, which the server requires. The SRP server opens
+its socket on the internal Thread interface. The upstream routing manager
+is compiled directly, so its SRP auto-enable mode must remain off.
+
+The host suite exercises the lab controls against a fake server, then
+runs `tools/test-srp.sh` against the pinned OpenThread simulation. The
+latter builds the upstream SRP server, advertising proxy, DNS-SD discovery
+proxy, DNS client and mDNS tests in `build-ot-srp`. Discovery cases cover timeouts,
+shared resolvers, invalid addresses and state changes. It checks specific test completions as well as exit codes
+because disabled test binaries can exit successfully. The proxies
+use simulated DNS-SD callbacks. No Ethernet multicast traffic is needed.
+
+### Simulated publishing lifecycle
+
+Run `tools/test-srp.sh` in the pinned environment. The local
+[lifecycle test](../tests/srp_lifecycle.cpp) reuses the upstream simulated
+radio and clock with the actual OpenThread SRP client, server and advertising
+proxy. It observes calls to the simulated DNS-SD platform. The build adds
+a separate executable without patching the SDK. Inspect
+`build-ot-srp/lifecycle.log` or repeat `build-ot-srp/openbr-lifecycle`.
+
+1. Publish `office._srv1._udp` on port 777. Remove the instance and wait
+   for its withdrawal before adding `studio._srv1._udp` on port 778.
+2. Restart the DNS-SD platform twice with the service acknowledgments
+   delayed. Expect one new registration of `studio` per restart. Deliver
+   the first request's conflict after the second registration starts,
+   then acknowledge the current request. The old name's KEY lease
+   survives removal, so the proxy can register the `office` key again
+   without publishing that service.
+3. Advance past the requested 180-second lease with the client active.
+   A successful renewal must produce no duplicate service registration.
+4. Clear the client without sending a delete. Read the server's remaining
+   lease. Check that the service is still published 1 ms before expiry
+   and withdrawn exactly once by 1 ms after expiry. Restart the platform
+   again and verify neither instance returns.
+
+The expected totals are four service registrations and two withdrawals.
+Platform shutdown discards its records directly. This exercise does not
+send Ethernet packets or measure browser cache expiry.
+
+Run `build-ot-srp/openbr-lifecycle --expire-keys` to repeat the scenario
+with a 900-second KEY lease. The old name expires first, followed by the
+replacement and host keys while the server stays up. This override only
+affects the simulation. The normal run uses the SDK limit of 189 hours
+and checks key removal at shutdown.
+
+`build-ot-srp/openbr-reverse-discovery` exercises the opposite direction.
+A simulated Thread client browses a fake LAN through the DNS-SD proxy.
+The test checks for no LAN requests before link activation and rejects
+withdrawn records, late replies and answers on an old interface index.
+After an interface change and a DNS-SD restart, the same instance name
+returns with a new host, port, TXT value and IPv6 address. While each
+resolver is active, the test injects an answer from the old interface.
+Only the replacement records reach the client, with independent SRV, TXT
+and AAAA lifetimes of 9, 7 and 5 seconds. A second outage interrupts
+an AAAA lookup. On the same interface, the old host's late answer
+cannot complete a query for the replacement host. The new answer has
+port 9631, address `fd00::3` and a four-second address TTL. This test
+distinguishes host names. The platform callback alone cannot distinguish
+two identical requests on the same interface. After the proxy TTL cap has
+elapsed, a fresh browse gets a goodbye and then silence. The active
+proxy returns a successful empty browse after six simulated seconds.
+A disabled proxy returns `NotFound` without starting a LAN browse.
+
+The fake platform supplies these callbacks directly. This checks how
+the proxy answers a new query. Native mDNS cache expiry and packet
+delivery across a real Ethernet reconnect still need a bench run.
+
+## Bench procedure still to run
+
+Use a dedicated isolated lab and a spare Thread client with no existing
+registrations. Start with the [manual setup](../README.md#physical-ping-test)
+and a successful `lab publish` on the leader. Reverse echo is unnecessary.
+
+1. Run `lab srp status`. Expect `state=disabled owned=0` on a fresh boot.
+   Run `lab srp on`, then inspect status again. The server can be
+   `stopped` while waiting for Network Data publication. Wait for
+   `state=running owned=1` and a nonzero port. Check the DNS/SRP service
+   entry in Thread Network Data. Record baseline host and service counts.
+2. On the spare peer with SRP client support, use the following commands
+   (omit `ot` on a bare OpenThread CLI).
+
+   ```text
+   ot srp client autostart enable
+   ot srp client host name lab-node
+   ot srp client host address auto
+   ot srp client service add bench _demo._udp 12345
+   ot srp client service
+   ```
+
+3. Check that the peer reports registration and that `lab srp status`
+   gains one host and service. From a Thread DNS client, explicitly query
+   the router's Thread address on port 53 for the PTR records of
+   `_demo._udp.default.service.arpa.`. Resolve the instance SRV and TXT
+   and the target AAAA. Compare `dnssd_srp` and `dnssd_success` before and
+   after the queries. Check the result matches the peer and port 12345.
+   Remove the test service on that peer with
+   `ot srp client service remove bench _demo._udp`. Check the service
+   count returns to baseline and repeat the uncached browse to verify removal. Remove the test host with
+   `ot srp client host remove 1` and restore the previous client autostart
+   setting. Check the live host count. The lab summary excludes deleted
+   records retained for a key lease and prints no names, addresses or TXT.
+4. Run `lab srp off` and check the service entry disappears after Network
+   Data converges. Repeat with a loss of leader role. Withdrawal of the
+   manual publication stops a lab-owned server. Cable loss by itself
+   does not withdraw this Thread-local service.
+
+Use only one controller. The upstream `ot srp server` CLI is available
+in this experimental image and can change the server independently.
+Direct CLI commands can bypass the lab leader and publication checks.
+The lab refuses an already enabled external server or automatic control.
+It cannot detect a stop and restart in the same mode between checks.
+The lab start request is never saved. OpenThread can save the selected
+SRP port in its settings after the first successful registration.
+Use `lab health` to track heap headroom. Deleted registrations can
+consume memory until key leases expire even when live counts reach zero.
+
+## Experimental Ethernet mDNS socket binding
+
+`main/srp_mdns.c` is the first step toward announcing Thread registrations
+on Ethernet. It implements OpenThread's `otPlatMdns*` socket platform, so
+the upstream native mDNS module and SRP advertising proxy can do the
+probing, announcing, conflict handling and expiry. No vendor mDNS library
+is used. Use `tools/build.sh --mdns s3` to build the separate factory
+profile in `build-mdns-s3`. Substitute `c3` or `waveshare` for the other
+boards. All three builds linked the native mDNS core, socket platform
+and both advertising and discovery proxies with the pinned SDK. The verifier requires those
+symbols in this profile and rejects them in the ordinary `--srp`, OTA
+and default builds. Linking the platform alone does not open UDP 5353.
+
+The binding stays closed by default.
+
+- It refuses to compile unless
+  `OPENTHREAD_CONFIG_MULTICAST_DNS_AUTO_ENABLE_ON_INFRA_IF=0`, native mDNS
+  and its public API are set, and platform DNS-SD is off.
+- The socket opens only from `lab_srp_mdns_start`. That needs a bound
+  backend on one interface index and a lab-owned SRP server. An enable from
+  the upstream CLI or any other controller gets no socket, and the lab
+  will not adopt it. OpenThread still reports such a session as enabled.
+  Nothing is sent or accepted for it.
+- `lab_srp_stop` stops lab mDNS first. A disable from the owning
+  OpenThread instance revokes the grant. Other instances cannot reopen
+  or close that socket.
+- IPv6 only. Multicast goes to `ff02::fb`. Unicast replies go only to
+  link-local peers. Received datagrams need a link-local source and a
+  nonzero source port. Messages are limited to 12..1452 bytes in both
+  directions, so nothing is fragmented.
+- The interface address list replaces the previous one and is capped at
+  8 distinct unicast IPv6 addresses. IPv4 and IPv4-mapped entries are skipped.
+- `lab srp status` gains one `mdns` line with state and drop counters. It
+  prints no names or addresses.
+
+The UDP socket is not part of this file. A backend supplies `open`,
+`close` and `send` (see `struct lab_mdns_backend` in `main/srp_mdns.h`)
+and hands received datagrams and address lists to `lab_srp_mdns_rx` and
+`lab_srp_mdns_addresses` under the OT lock.
+
+`tools/test-srp.sh` builds the binding with the real SRP adapter against
+fake OpenThread mDNS, message and socket layers under ASan and UBSan. It
+covers the closed default, refusal paths, bounds, source and destination
+policy, message ownership, address replacement and stop ordering. Set
+`LAB_SRP_BUILD` to use a build directory other than `build-ot-srp`.
+
+Global or ULA mDNS sources are dropped, which is stricter than RFC 6762.
+Known-answer lists above 1452 bytes are dropped. The binding checks
+SRP ownership on each send and receive. If automatic mDNS control
+takes over the interface, the binding closes its own socket and leaves
+the other controller's mDNS core enabled.
+
+If a transmit callback or status check detects lost SRP ownership, the
+binding immediately blocks traffic and requests socket closure. The next
+worker poll finishes disabling the lab-owned core outside the callback,
+even if SRP has already restarted. An explicit `lab srp mdns on` is
+required to resume. Host tests simulate this race and failed socket
+cleanup. Physical advertisement withdrawal still needs a LAN browser.
+
+## lwIP mDNS backend
+
+`main/mdns_lwip.c` is the native IPv6 socket for the binding above. It
+uses one lwIP UDP PCB and no vendor mDNS library. Only the mDNS build
+profile compiles it.
+
+- `lab_mdns_lwip_bind(lan, index)` selects the Ethernet netif and its lwIP
+  index and registers the backend with `lab_srp_mdns_bind`. It opens
+  nothing. A null netif or index 0 disarms.
+- The socket is created only after `lab_srp_mdns_start`: port 5353, any
+  IPv6 address, bound to the Ethernet netif, hop limit 255 for multicast
+  and unicast, multicast loopback on and an MLD join of `ff02::fb`. It
+  does not set `SO_REUSEADDR`, so the open fails if another PCB holds 5353.
+- The open also fails when the netif is down, has no link, has no valid
+  link-local address, changed its index, or the link epoch moved since the
+  request.
+- `lab_mdns_lwip_poll(ot)` runs every 100 ms under the OT lock. It hands
+  received datagrams and the address list to the binding, retries socket
+  work that did not fit the TCP/IP mailbox and stops lab mDNS when
+  `lab_link_epoch()` changed, the open failed or `lab_srp_owned` is false.
+  The infrastructure worker also requires a ready manual gateway address
+  in the same publication session. If readiness lapses, it stops Ethernet
+  mDNS. Thread-local SRP can continue while its own conditions hold.
+  The backend also checks carrier, bound netif index and link-local
+  address validity on input, output and periodic address inspection. If
+  it observes an outage or netif renumbering without a driver
+  notification, it blocks queued traffic until the worker withdraws the
+  addresses and stops mDNS. Restart requires an explicit command. An
+  outage between observations can still go undetected.
+- Received datagrams must arrive on the bound netif for `ff02::fb` or a
+  unicast address, with IPv6 hop limit 255, 12..1452 bytes and a nonzero
+  source port. Datagrams with any other hop limit are dropped and counted
+  in `rx_dropped` on the lwIP input path before queuing. This opt-in lab
+  policy also drops queries from on-link peers and legacy unicast clients
+  that send a lower hop limit. Looped copies of this backend's own transmissions
+  carry hop limit 255 and pass the check. The binding then applies its
+  link-local source rule.
+- Every queued frame and address snapshot carries the socket session and
+  link epoch. Frames and snapshots queued before a close or link loss
+  are discarded on both sides instead of being sent or delivered.
+  Before requesting a replacement socket, the OpenThread consumer
+  drains up to 16 old receive events. This leaves room for a fresh
+  reply even when the previous queue was full. An old enqueue racing
+  with the drain still faces the session check at delivery. The host
+  test also queues publications on either side of the restart and
+  checks that only the new datagram leaves the simulated interface.
+- The address list selects up to 8 distinct valid reportable IPv6
+  addresses from the netif. Link-local addresses come first. Within each
+  scope, preferred addresses precede deprecated ones, with ties broken
+  by address bytes. This keeps slot order from deciding which addresses
+  survive the cap during renumbering. The selected set is
+  canonicalized and deduplicated against the last delivered set so slot
+  reordering, duplicate or non-reportable lwIP slots, overflow churn and
+  preferred-to-deprecated flips within the same reported set do not
+  trigger duplicate refreshes. It is reported after each open and when
+  the effective set changes, checked once per second. If the TCP/IP
+  mailbox is full when inspection is due, the next 100 ms poll retries
+  immediately.
+
+Locking: the OT side never waits for lwIP. Socket changes, transmissions
+and address inspection are posted with `tcpip_try_callback`. The TCP/IP
+thread never takes the OT lock. Received datagrams cross through a
+16-entry single-producer ring that the poll drains. Address snapshots
+cross separately through a three-slot buffer that keeps the newest snapshot with
+no heap allocation, so a full datagram ring cannot block or stall an
+address refresh and the poll applies the latest snapshot before draining
+datagrams. At most 8 transmissions wait for the TCP/IP thread. Anything
+beyond these bounds is dropped and counted.
+
+The file refuses to compile without lwIP IPv6, UDP, MLD,
+`LWIP_MULTICAST_TX_OPTIONS` and netif loopback
+(`CONFIG_LWIP_NETIF_LOOPBACK=y`, set in `build-s3`). The pinned lwIP
+delivers the looped multicast copy only through that loopback queue.
+
+`tests/mdns_lwip.sh` builds the backend and the real binding with the
+pinned lwIP core under ASan and UBSan, against fake OpenThread mDNS and a
+hand-driven TCP/IP mailbox. It exercises multicast and unicast hop limit
+255 acceptance, drops at every hop limit from 0 through 254, loopback
+delivery, deferred session cleanup, preferred-over-deprecated IPv6
+renumbering at the eight-address cap, duplicate-refresh suppression across
+slot churn, full-ring and full-mailbox address refresh retry, stale
+snapshot discard across link recovery and netif index renumbering.
+Same-link restart tests run the OpenThread poll both before and after
+socket replacement. When old and new datagrams share the receive queue,
+only the new session's datagram reaches OpenThread. These checks rely on
+a session change or an observed link event. A brief outage that leaves
+both identifiers unchanged between checks can go undetected. Set
+`LAB_MDNS_LWIP_BUILD` to use a build directory other than `build-host`.
+`tools/test.sh` runs it.
+
+These are host simulation and firmware build results. No Ethernet
+announcement, IPv6 renumbering on wire or peer hop-limit behavior has
+been verified on hardware. Non-outage IPv6 address changes can wait up
+to one 1 s inspection interval before being sampled on the TCP/IP thread.
+The queues can consume roughly 36 KiB of temporary heap at maximum packet
+size.
+`lab_srp_mdns_start` returns true before the socket exists. A failed open shows up within one poll as a stop and
+in the `open_failed` counter of `lab_mdns_lwip_status`. A start while the
+link-local address is still tentative fails that way. More than 16
+datagrams per 100 ms are dropped. The looped copy of our own multicast
+shares lwIP's loopback queue (`CONFIG_LWIP_LOOPBACK_MAX_PBUFS`, 8 here).
+
+## Isolated bench procedure
+
+Use the isolated manual publication procedure and wait for the
+Ethernet address to pass duplicate address detection. Run `lab srp on`,
+then `lab srp mdns on`. Socket creation is asynchronous. Check
+`lab srp status` for `mdns_lwip` with `socket=1` before testing.
+Run `lab srp mdns off` to stop Ethernet discovery while retaining the
+Thread server. After link or gateway address loss, wait for address
+readiness again and explicitly restart mDNS. Verify that returning to a
+ready state alone does not resume Ethernet advertisements. The
+worker polls at 100 ms in manual mode. Measure heap and stack headroom
+with registered services before expanding the experiment.
+
+Repeat the rename with an independent Ethernet browser. Record the PTR
+instance set and resolve SRV, TXT and AAAA before and after each change.
+Check for stale names and ports after cache expiry. For silent loss, stop
+the client without deregistering and record the last renewal, granted
+lease, goodbye packets and browser removal time separately. Verify name
+conflicts on the isolated link before claiming LAN discovery. Reverse
+DNS-SD discovery of LAN services is compiled into `--mdns` and still
+needs [physical validation](../ROADMAP.md#3-make-services-discoverable).
+The manual session signals link readiness to OpenThread only after
+explicit mDNS startup. Automatic routing stays disabled. See the separate
+[manual application test](application.md) for UDP and TCP transit.

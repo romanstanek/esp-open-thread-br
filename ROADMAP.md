@@ -15,11 +15,146 @@ and [test procedure](README.md#automatic-route-test).
 | Milestone | Status | Completion test |
 | --- | --- | --- |
 | 1. Ethernet-to-Thread ping | Passed on S3/H2 | A separate Thread peer replies through the router |
-| 2. Automatic IPv6 routing | Peer, cable and reset recovery observed. Split partitions and route expiry open | A wired host reaches a peer without a static route |
-| 3. Service discovery | Planned | Services appear, update and expire on both networks |
-| 4. Multicast and Matter | Planned | A controller commissions and controls real Thread devices |
-| 5. Recovery and endurance | Planned | The same devices recover after faults and pass a sustained test |
-| 6. Hardware portability | In progress | Each new hardware combination repeats the acceptance tests |
+| 2. Automatic IPv6 routing | Lab echo transit and physical handoffs demonstrated. Expiry replayed offline. Repeat failover and renumbering on candidate hardware | A wired host reaches a peer without a static route |
+| 3. Service discovery | Opt-in SRP and Ethernet mDNS built for three boards, proxies simulated | Services appear, update and expire on both networks |
+| 4. Multicast and Matter | Passive Ethernet MLD monitor built for three boards. Bidirectional forwarding simulated. Physical forwarding and Matter open | A controller commissions and controls real Thread devices |
+| 5. Recovery and endurance | Startup, NVS recovery, OTA trial decisions and soak analysis host-tested | The same devices recover after faults and pass a sustained test |
+| 6. Hardware portability | S3 and C3 builds verified. Waveshare, P4 and MP10 have bench results on earlier images. Candidate recovery trials remain open | Each new hardware combination repeats the acceptance tests |
+
+## Offline qualification on 22 December 2026
+
+Two consecutive runs used the same working tree based on `0451f5a` with
+local changes. Each host log recorded 154 passing checks. The twelve
+W5500 build records matched across runs, covering factory, dual-slot,
+SRP and mDNS on S3, C3 and Waveshare S3/H2. Rechecking each report
+verified all fourteen command logs and all twelve sets of artifacts.
+These were incremental builds. Repeat on a clean candidate before paired
+hardware tests or OTA preflight.
+
+An earlier OTA layout fixture omitted the FreeRTOS core count. After the
+fixture was corrected, all 14 layout tests and 25 board-verifier tests
+passed. Host fault injection covered loss of the OpenThread lock during
+startup and a trial deadline crossing during timer shutdown. Physical
+watchdog resets, rollback and sustained operation remain open.
+
+Outside the matrix, the P4 factory build passed and the existing MP10
+image passed a separate artifact check. A [simulated P4 USB test](tests/p4_recovery.sh)
+confirmed that an explicit CDC reopen discarded stale receive bytes and
+that exhausting retries halted the transport. Automatic Spinel recovery,
+physical hotplug and resumed peer traffic still need verification.
+
+## Local verification on 21 December 2026
+
+The pinned SDK checks and 130 host checks passed at `3a96f5e`. The suite
+includes sanitizer runs, 168 simulated fault cycles, failover replay,
+OTA trial decisions, synthetic health logs and simulated SRP advertising.
+The following builds passed image and link checks with the vendor border
+router archive excluded and the `br_lab` partition layout unchanged.
+
+| Profile | S3 | C3 | Waveshare S3/H2 |
+| --- | --- | --- | --- |
+| Default factory | Pass | Pass | Pass |
+| Opt-in dual-slot rollback | Pass | Pass | Pass |
+| Opt-in Thread SRP on factory layout | Pass | Pass | Pass |
+| Opt-in Ethernet mDNS on factory layout | Pass | Pass | Pass |
+
+A clean `python3 tools/qualify.py` run at that revision recorded all
+twelve images in one local report. All fourteen command logs and all
+twelve build records matched on recheck. This covers compilation and
+image checks only. The runner now reopens every image set and checks
+the logged ELF identities before writing a report. A mismatch leaves
+the command logs for diagnosis. The report checks tracked edits and
+untracked file contents, modes and symlink targets at the start and end
+of the run. Ignored build products and private logs stay outside that
+fingerprint. OTA preflight still requires a clean checkout.
+All profiles retain idle startup
+by default. No hardware trials were performed in this run.
+
+The integrated host suite passed on rerun, but the pinned upstream
+`ot-test-srp_adv_proxy` simulation failed intermittently. One of twelve
+standalone repeats failed in `TestSrpAdvProxyPendingNameConflicts` at
+the first advertisement count. An earlier full run failed checking
+key registrations in the delayed callback test. The expanded host suite
+reproduced the pending-name failure at simulated time 23 s. The upstream
+test checks the first advertisement 1 s after adding the service. The
+client normally uses up to 500 ms of jitter, with longer windows for
+server and address changes. Trace the actual delay and client state on
+failure before attributing it to jitter. Keep the assertion enabled.
+Another run failed the key registration count in
+`TestSrpAdvProxyReplacedEntries` after a 1.2 s simulated wait and passed
+on rerun. The same scenario later failed the second advertisement count.
+That trace showed registration at 23.187 s and a client response timeout
+at 24.987 s, just before the 25.200 s check. The simulation runner
+now preserves failed traces in the build
+directory under `<suite>.failed.*` so a rerun cannot overwrite them.
+The [offline trace analyzer](docs/srp.md#diagnose-a-failed-advertising-proxy-simulation)
+measured 13 ms of margin at the first check and 213 ms remaining after
+the timeout in that run. The selected jitter was absent from the log.
+
+### December 21 evening integration
+
+The local host suite passed after adding the asymmetric return-path
+[replay option](FAILOVER-PLAN.md#separate-gateway-selection-from-survivor-traffic),
+gateway election weight checks and MP10 compilation database checks.
+An earlier check used cached W5500 and MP10 artifacts. The subsequent
+offline qualification rebuilt the twelve W5500 profiles from a working
+tree based on `0451f5a` with local changes. The host log recorded 144
+passing checks, including simulated reverse discovery and bidirectional
+multicast. All fourteen log hashes and twelve image records matched
+on recheck. Each image linked without the vendor border-router archive
+and preserved the `br_lab` partition. MP10 and P4 were outside this run.
+
+A second run after moving the checkout and log checks after final image
+inspection passed 145 host checks. All twelve build records matched the
+earlier run. Both reports describe local changes and cannot serve as
+clean baselines for paired-router or OTA preflight. Neither run used
+hardware.
+
+## Follow-up after the December 22 checks
+
+- Keep the upstream SRP assertions enabled. Offline replay of two
+  `DelayedCallback` failures found initial client delays exceeding the
+  1,000 ms wait by 97 and 157 ms. An older failure lacked the draw.
+  Both December 22 runs passed the simulation and analyzer tests.
+  The intermittent failure remains unresolved. On the next failure,
+  preserve the trace and distinguish the initial timer from a retry
+  after a response timeout.
+- The offline tests cover stale gateway permissions, queued advertisements
+  across detach and multicast listener recovery. Check these on the
+  isolated bench before claiming physical recovery. Live multicast
+  forwarding and Matter commissioning remain open.
+
+The [MP10 reset trials](docs/mp10.md#election-preference-retest) left
+the initial handoff delay unresolved. For the next isolated bench run,
+record route lifetimes, both forwarding directions and the gateway's
+neighbor state before attributing the delay to Thread. Retain strict
+replay as the default and report asymmetric trials separately.
+
+## Next qualification run
+
+The [December 21 resets](README.md#december-21-controlled-resets) used
+`1fe3e39` with the six routing fixes. The images did not include the
+additional startup, discovery and recovery work on the integration
+branch. Use the reset results as a baseline. Qualify both S3/H2
+hosts from the same candidate revision and record each image digest,
+radio version, board profile and startup mode. Repeat the manual and
+automatic checks after a cold boot. Published host-test results do not
+establish physical behavior. Run the [paired capture check](FAILOVER-PLAN.md#check-both-router-identities)
+on the pre-fault logs before comparing the two routers.
+
+1. Check default idle boot, opt-in startup with delayed Ethernet, wrong
+   dataset rejection, isolated-leader suppression and two-router return
+   without re-entering the OMR or route preference.
+2. Pull each Ethernet cable in turn with both routers running this project.
+   Measure brief outages, gateway reselection, explicit withdrawal and
+   natural expiry separately. Observe what happens after reconnect.
+3. Repeat actual power removal in both directions at 1 Hz with normal and
+   1,280-byte probes. Record the initial outage separately from election,
+   delayed replies, query restarts and any later losses. Keep cold and
+   steady-state runs separate.
+4. Test splits with neighbors on both sides, independent prefix expiry,
+   and A → B → A dataset changes with the manager enabled and disabled.
+   See the [failover plan](FAILOVER-PLAN.md) for the evidence required.
 
 ## 1. Prove the packet path
 
@@ -61,9 +196,15 @@ recovery cycles and [three wired cycles](README.md#ethernet-retest-with-the-patc
 without manual repair or a routing manager restart. The S3 also passed
 [Ethernet cable recovery](README.md#ethernet-cable-recovery) and connected
 withdrawal with the W5500 filter change. The Mac retained its route during
-the short outage. The [route expiry procedure](FAILOVER-PLAN.md#measure-route-expiry)
+the short outage. Host simulations cover carrier loss observed before the
+Ethernet event, rejected interface-down notifications and stale queued
+ND traffic after carrier returns. Repeat those cases on hardware.
+The [route expiry procedure](FAILOVER-PLAN.md#measure-route-expiry)
 now pairs Ethernet advertisements with host route samples. Offline fixtures
 cover refreshes, withdrawals, handoffs, stale routes and missing evidence.
+[Simulated 32-minute replays](tests/expiry_replay.py) exercise VLAN-tagged
+advertisements with overlapping 1,800-second lifetimes and up to three
+publishers. They check for interrupted routes and unsupported handoffs.
 Physical expiry remains open. Run a single-router outage longer than the
 advertised lifetime, then repeat with both routers on a shared OMR. The [dual-router bench](README.md#dual-border-router-failover)
 verified both directions of controlled handoff and sudden loss of the
@@ -77,13 +218,32 @@ also recovered without intervention, with 10 missed probes at failover
 and 16 at election. The [reverse trial](README.md#reverse-physical-power-loss)
 lost 20 consecutive probes at failover and 17 at election, plus one
 isolated miss. [Buffered election recovery](README.md#preserving-packets-during-leader-election)
-delivered all election probes in four reset trials. The slowest election
-reply took 1.497 s. Investigate a later isolated loss, reduce this delay,
-address the initial 21–29 missed probes, and repeat
+delivered all election probes in six reset trials. The slowest election
+reply took 1.818 s. Investigate a later isolated loss, reduce this delay,
+use the [handoff replay](FAILOVER-PLAN.md#separate-gateway-selection-from-survivor-traffic)
+to isolate the initial 21–29 missed probes, and repeat
 both physical power tests. Test splits where both partitions have
 neighbors and independent automatic prefixes over
 the full deprecation period.
 A host retaining an old Ethernet source address can still lose reachability.
+
+The default filter passes Ethernet-initiated echoes and the matching
+direction of replies. An [opt-in reverse test](README.md#optional-thread-initiated-echo)
+also passes Thread-initiated echo to one wired host in lwIP simulation.
+Automatic mode pins the grant to one wired address and one Thread peer.
+Host checks cover endpoint substitution, link loss, route withdrawal and
+renumbering. Verify peer-initiated echo on hardware. The manual
+[application experiment](docs/application.md) admits one UDP or TCP
+service port. Host tests cover transit through lwIP and locally generated
+Time Exceeded and Packet Too Big replies. The manual UDP path also
+checks peer Port Unreachable replies against independent 30-second
+request deadlines. A simulated lwIP peer generates the closed-port
+error, and the return path drops its replay. The host harness also
+checks Time Exceeded for a Thread reply just before client expiry.
+Verify both directions, expired
+hop limits, MTU signaling and link-local isolation on the wire. General
+application routing and other peer-generated errors remain open. Keep
+the restricted experiment available during development.
 
 **Pass when** a wired host learns the Thread route automatically, traffic
 works in both directions, and a cable disconnect and reconnect withdraws
@@ -92,9 +252,43 @@ MTU handling and link-local traffic isolation.
 
 ## 3. Make services discoverable
 
-Connect the Thread Service Registration Protocol (SRP) server and advertising
-proxy to Ethernet mDNS. Add DNS-SD discovery in the reverse direction,
-upstream DNS resolution and MeshCoP advertisements for commissioning.
+The [Thread-local registration experiment](docs/srp.md) adds a manual
+SRP server and Thread-only DNS-SD responder to a separate build. The
+experimental `--mdns` profile connects the SRP advertising and DNS-SD
+discovery proxies to native mDNS through an Ethernet-bound lwIP socket
+without the vendor archive. Only `lab srp mdns on` in a ready manual
+session brings up OpenThread's infrastructure interface for discovery.
+The automatic routing manager stays disabled. Socket failure, address
+loss or an interface index change requires a fresh opt-in.
+Host tests cover the upstream proxies with simulated DNS-SD callbacks,
+the real lwIP socket code in a host harness and the worker's response to
+loss of gateway readiness. The [publishing lifecycle simulation](docs/srp.md#simulated-publishing-lifecycle)
+checks rename, a changed port, retained keys, renewal without duplicates,
+silent lease expiry and platform restart before and after expiry.
+A second run caps KEY leases at 900 seconds in simulation. It checks each
+withdrawal 1 ms either side of its deadline while the server stays up.
+The [reverse discovery simulation](tests/reverse_discovery.cpp) checks
+that a Thread browse starts no LAN work before opt-in, drops withdrawn
+records and rejects old-interface replies during active SRV, TXT and AAAA
+lookups. It verifies replacement data and individual TTLs for a reused
+instance name, then an empty browse after withdrawal. The December 22
+tests delay a service conflict across two platform restarts and interrupt
+an AAAA lookup before replacing the target host on the same interface.
+The lwIP harness separately verifies that a full old receive queue cannot
+crowd out the first new reply after a socket restart. Both proxy simulations
+keep automatic routing disabled and use a fake LAN platform.
+
+Verify registration, advertisement and withdrawal on an isolated Ethernet
+link. For the reverse test, publish a uniquely named UDP service on the
+LAN with an IPv6 address reachable from Thread. Use a Thread client to
+browse the service type under `default.service.arpa.` against the router's
+Thread address. Resolve the instance and compare its port, TXT data and
+AAAA records with the LAN publisher. Record the returned TTLs. Rename
+and then remove the service. After cache expiry, confirm that fresh
+queries no longer return stale records. Repeat with `lab srp mdns off`
+and verify no LAN browsing occurs. This checks discovery only. Application
+transit is separately restricted. Upstream DNS resolution and MeshCoP
+advertisements for commissioning remain open.
 
 **Pass when** a LAN client can browse and resolve a Thread service, a Thread
 client can find a LAN service, and renames, lease expiry and reconnection
@@ -102,8 +296,27 @@ remove stale records without duplicating advertisements.
 
 ## 4. Validate multicast and Matter
 
-Implement listener tracking and scoped multicast forwarding. Test joins,
-leaves and duplicate suppression before enabling Matter group traffic.
+The [listener tracker](docs/multicast.md) exercises scoped decisions,
+joins, expiry, leaves and duplicate suppression. Host tests verify UDP
+and ICMPv6 checksums before a packet can enter the duplicate cache. The experimental mDNS
+image includes an opt-in passive Ethernet MLD monitor. Host tests combine
+MLDv2 reports with simulated Thread listener events in one tracker.
+A separate [BBR host simulation](docs/multicast.md#openthread-backbone-router-integration-on-the-host)
+connects the pinned OpenThread listener table to the tracker. It checks
+silent renewals, expiry, scope filtering and recovery after capacity or
+role loss. A [host-only snapshot test](docs/multicast.md#offline-snapshot-handoff-toward-the-ethernet-tracker)
+checks serialized handoff, transit delay, replay and loss of updates.
+The December 22 host simulation delivers OpenThread snapshots through
+the single-slot mailbox to the same tracker that consumes Ethernet MLDv2
+reports. It verifies demotion overtaking a queued table, replay rejection,
+renewal during transit, independent lease expiry and recovery after
+capacity loss. Scoped UDP decisions in both directions reject stale,
+duplicate and link-local traffic. The host mutex runs on a deterministic
+schedule. Test concurrent delivery and the platform lock on the TCP/IP
+worker before attempting live multicast traffic.
+Connecting the producer and consumer in firmware and verifying hardware
+report visibility remain open. Test actual
+forwarding on both links before enabling Matter group traffic.
 Exercise commissioning, discovery, commands and subscriptions with a real
 Matter controller, one always-on Thread device and one sleepy device.
 
@@ -113,10 +326,52 @@ subscribers and link-local multicast stays on its own link.
 
 ## 5. Qualify recovery and endurance
 
+The [opt-in startup profile](README.md#unattended-lab-startup) binds
+automatic routing settings to a commissioned lab dataset. NVS recovery
+commands and the profile have host coverage. Cancellation tests now
+interrupt Ethernet driver startup, a dropped link and the final step
+before applying the saved profile. Host tests also check that a skipped
+profile cannot override an accepted cancellation and that only a failed
+link wait retries activation. Test startup and cancellation on spare hardware,
+including persistent opt-out and failure to restore the saved profile.
+Keep idle startup as the default until physical qualification.
+
+The host worker test advances a simulated clock through 168 hourly fault
+cycles. Each cycle fills the receive queue, disconnects Ethernet, detaches
+and rejoins Thread, then fails four consecutive lwIP route callbacks.
+It checks forwarding on every 500 ms tick and counts stale messages and
+recoveries. Hardware endurance, radio stability, scheduling and memory
+headroom still require the sustained trials below.
+
+The [offline health analyzer](docs/health.md#offline-endurance-analysis)
+checks saved samples for coverage gaps, resets, resource pressure and
+counter discontinuities. It reports peak-to-trough declines in free heap
+and the largest free block, and counts intervals with complete OpenThread
+readings separately from elapsed uptime. It recognizes W5500, MP10 CH390 and P4 USB task lists
+and rejects mixed captures. A rising stack low-water mark for a known
+task within one boot is flagged for investigation. Optional checks match the firmware digest
+at both ends of a capture and require successful IP traffic in both
+directions in each interval. Synthetic tests cover both durations with
+active and idle counters. For new captures, use `--require-sample-uptime`
+to check that each snapshot starts and ends with the same uptime.
+Physical soak and endurance evidence remains open.
+
+The [opt-in OTA trial](docs/ota-rollback.md) now checks local startup
+before confirmation. Host tests inject a deadline callback during timer
+stop, timer setup failures and loss of the fallback during an OTA metadata
+write. Simulated restore and routing startup also exercise loss of the
+OpenThread lock or instance before and after Ethernet startup. The offline
+analyzer splits watchdog resets into separate runs even if uptime increases.
+The checkpoint distinguishes intentional idle boots from failures to
+validate or start a saved profile. The verifier also checks the boot,
+interrupt and idle-task watchdog settings. Physical watchdog resets
+and rollback to a known-good slot remain open.
+
 Protect the stored dataset across upgrades and restarts. Exercise cold
 power-up, delayed Ethernet, cable loss, RCP reset and interrupted UART
-communication. Track free heap, stack headroom, message buffers, child
-capacity, packet loss and reset reasons.
+communication. Capture [`lab health`](docs/health.md) before and after each
+fault to track heap, stack headroom, message buffers, child capacity and
+reset reasons. Measure end-to-end packet loss with independent probes.
 
 **Pass when** the original mesh and Matter devices recover without manual
 repair or re-pairing. Run a 48-hour mixed-traffic soak followed by a
@@ -126,16 +381,37 @@ deployment.
 
 ## 6. Expand hardware coverage
 
-Track host builds separately from hardware qualification. The S3 and C3
-profiles exercise Xtensa and RISC-V builds. Next, test a second UART
+The [qualification runner](tools/qualify.py) records SDK revisions and
+hashes for factory, dual-slot, SRP and mDNS images. The profile field
+distinguishes the three builds that share a factory layout. Recheck the
+retained UART matrix with `python3 tools/qualify.py --check-artifacts <directory>`
+before selecting images. Record radio versions separately on hardware.
+The S3 and C3 profiles exercise Xtensa and RISC-V builds. Next, test a second UART
 Spinel RCP on the reference host, then reuse a known working RCP on
 the C3. Record the RCP version, link settings, boot log, network data
 and physical peer ping for each pairing. Change one variable at a time.
 
 The 16 MB Waveshare S3/H2 has a verified board profile and passed
 physical transit as a second router. Repeat with other board revisions
-before generalizing these results. Evaluate USB Spinel radios such as the ZBT-2, the MP10 and native-radio
-ESP32-S31 hardware independently. Keep NAT64, Wi-Fi backbone support and
+before generalizing these results.
+
+The [Waveshare ESP32-P4-Module-DEV-KIT and ZBT-2 profile](experiments/p4-router/README.md)
+links the shared CDC transport, custom Spinel callbacks and IP101 Ethernet
+without the vendor BR archive. It remains outside the UART build matrix.
+The December 21 bench test confirmed RCP identity, leader election, manual
+Network Data publication, wired IPv6, idle reboot and automatic forwarding
+to a C6 on both USB transport revisions. The newer factory build verifies
+the installed transport contents against the lock and records EMAC,
+USB host and CDC task stack headroom. These checks have build and host
+coverage only. The P4-only `lab usb` command distinguishes CDC reopen
+counts from Spinel restoration requests. An [offline fixture](tests/p4_recovery.sh)
+exercises explicit recovery and retry exhaustion with simulated USB.
+Automatic recovery integration remains open. Verify link recovery, USB recovery
+and peer-initiated traffic before qualifying the pairing.
+The [MP10 bench](docs/mp10.md) now covers the TI CC2674P10 and CH390
+with a separate S3/H2 destination. Repeat with both gateways on one
+candidate revision, then test cold startup and physical link loss.
+Evaluate the native-radio ESP32-S31 independently. Keep NAT64, Wi-Fi backbone support and
 a management UI separate from the initial Ethernet milestones.
 
 ## Evidence for every milestone

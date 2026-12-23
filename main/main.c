@@ -1,7 +1,32 @@
 #include <stdio.h>
+#include <stdatomic.h>
+#include "boot.h"
+#include "restore.h"
+#include "health.h"
+#ifdef LAB_SRP
+#include "srp.h"
+#ifdef LAB_SRP_MDNS
+#include "mdns_lwip.h"
+#include "srp_mdns.h"
+#define SRP_HELP " | srp on/off/status | srp mdns on/off | mld on/off/status"
+#else
+#define SRP_HELP " | srp on/off/status"
+#endif
+#else
+#define SRP_HELP ""
+#endif
+#ifdef LAB_OTA
+#include "trial.h"
+#define OTA_HELP " | ota"
+#else
+#define OTA_HELP ""
+#endif
 #include "lwip/tcpip.h"
+#include "lwip/sockets.h"
 #include <string.h>
+#include <stdlib.h>
 
+#include "esp_app_desc.h"
 #include "esp_console.h"
 #include "esp_eth.h"
 #include "esp_event.h"
@@ -13,6 +38,7 @@
 #include "esp_openthread_netif_glue.h"
 #include "esp_vfs_eventfd.h"
 #include "ethernet_init.h"
+#include "hal/gpio_types.h"
 #include "storage.h"
 #include "openthread/thread.h"
 #include "openthread/link.h"
@@ -24,28 +50,36 @@
 
 #define TAG "open_br"
 
+#if CONFIG_OPENTHREAD_RADIO_SPINEL_CUSTOM
+#include "usb_status.h"
+#define USB_HELP " | usb"
+#else
+#define USB_HELP ""
 _Static_assert(CONFIG_ETHERNET_SPI_HOST >= 1 &&
                CONFIG_ETHERNET_SPI_HOST < CONFIG_SOC_SPI_PERIPH_NUM,
                "Select a general-purpose SPI host supported by this chip");
 _Static_assert(CONFIG_LAB_RCP_UART >= 0 && CONFIG_LAB_RCP_UART < CONFIG_SOC_UART_HP_NUM,
                "Invalid RCP UART on this chip");
 
-static esp_netif_t *ethernet;
-static esp_eth_handle_t driver;
+// Numeric Kconfig ranges include holes such as S3 GPIOs 22 through 25.
+// Use the chip header's masks, including output capability for driven pins.
+_Static_assert(GPIO_IS_VALID_GPIO(CONFIG_LAB_RCP_RX), "Invalid GPIO for RCP RX");
+_Static_assert(GPIO_IS_VALID_OUTPUT_GPIO(CONFIG_LAB_RCP_TX), "Invalid GPIO for RCP TX");
+_Static_assert(GPIO_IS_VALID_GPIO(CONFIG_ETHERNET_SPI_MISO_GPIO), "Invalid GPIO for MISO");
+_Static_assert(GPIO_IS_VALID_OUTPUT_GPIO(CONFIG_ETHERNET_SPI_MOSI_GPIO), "Invalid GPIO for MOSI");
+_Static_assert(GPIO_IS_VALID_OUTPUT_GPIO(CONFIG_ETHERNET_SPI_SCLK_GPIO), "Invalid GPIO for SCLK");
+_Static_assert(GPIO_IS_VALID_OUTPUT_GPIO(CONFIG_ETHERNET_SPI_CS0_GPIO), "Invalid GPIO for CS");
+#if CONFIG_ETHERNET_SPI_INT0_GPIO != -1
+_Static_assert(GPIO_IS_VALID_GPIO(CONFIG_ETHERNET_SPI_INT0_GPIO), "Invalid GPIO for Ethernet IRQ");
+#endif
+#if CONFIG_ETHERNET_SPI_PHY_RST0_GPIO != -1
+_Static_assert(GPIO_IS_VALID_OUTPUT_GPIO(CONFIG_ETHERNET_SPI_PHY_RST0_GPIO), "Invalid GPIO for PHY reset");
+#endif
 
-// An idle reboot must not answer neighbor probes for a cached next hop.
-// Only the console starts Ethernet, once per boot.
-static bool start_ethernet(void)
-{
-    static bool started;
-    if (!started) {
-        if (esp_eth_start(driver) != ESP_OK) return false;
-        started = true;
-    }
-    for (unsigned i = 0; i < 60 && !esp_netif_is_netif_up(ethernet); i++)
-        vTaskDelay(pdMS_TO_TICKS(100));
-    return esp_netif_is_netif_up(ethernet);
-}
+#endif
+
+static esp_netif_t *ethernet;
+static atomic_int mode;
 
 static void router_interface(void *arg)
 {
@@ -78,7 +112,137 @@ static void ethernet_up(void *arg, esp_event_base_t base, int32_t event, void *d
 
 static int lab_command(int argc, char **argv)
 {
-    static enum { IDLE, MANUAL, AUTO } mode;
+#ifdef LAB_OTA
+    if (argc == 2 && !strcmp(argv[1], "ota")) {
+        trial_status();
+        return 0;
+    }
+#endif
+#ifdef LAB_SRP
+#ifdef LAB_SRP_MDNS
+    if (argc == 3 && !strcmp(argv[1], "mld")) {
+        struct lab_mld_snapshot s = {0};
+        bool start = !strcmp(argv[2], "on");
+        if (start) s.action = LAB_MLD_START;
+        else if (!strcmp(argv[2], "off")) s.action = LAB_MLD_STOP;
+        else if (strcmp(argv[2], "status")) return 1;
+        if (tcpip_callback_wait(lab_mld_control, &s) != ERR_OK) return 1;
+        printf("mld observing=%d forwarding=0 listeners=%u packets=%u joins=%u leaves=%u full=%u "
+               "querier=%d queries=%u rejected=%u\n",
+               s.active, s.listeners, s.packets, s.joins, s.leaves, s.full,
+               s.querier, s.queries, s.rejected);
+        return start && !s.active;
+    }
+    if (argc == 4 && !strcmp(argv[1], "srp") && !strcmp(argv[2], "mdns")) {
+        if (!esp_openthread_lock_acquire(pdMS_TO_TICKS(2000))) return 1;
+        otInstance *ot = esp_openthread_get_instance();
+        bool ok = true;
+        if (!strcmp(argv[3], "on")) ok = mode == MANUAL && infra_mdns_on(ot);
+        else if (!strcmp(argv[3], "off")) infra_mdns_off(ot);
+        else ok = false;
+        lab_srp_mdns_status(ot);
+        lab_mdns_lwip_status();
+        esp_openthread_lock_release();
+        return ok ? 0 : 1;
+    }
+#endif
+    if (argc == 3 && !strcmp(argv[1], "srp")) {
+        if (!esp_openthread_lock_acquire(pdMS_TO_TICKS(2000))) return 1;
+        otInstance *ot = esp_openthread_get_instance();
+        bool ok = true;
+        if (!strcmp(argv[2], "on")) ok = mode == MANUAL && infra_srp_on(ot);
+        else if (!strcmp(argv[2], "off")) {
+#ifdef LAB_SRP_MDNS
+            infra_mdns_off(ot);
+#endif
+            lab_srp_stop(ot);
+        }
+        else if (strcmp(argv[2], "status")) ok = false;
+        lab_srp_status(ot);
+#ifdef LAB_SRP_MDNS
+        lab_mdns_lwip_status();
+#endif
+        esp_openthread_lock_release();
+        if (!ok) puts("Use lab srp on/off/status. Start requires an active manual publication and an available server.");
+        return ok ? 0 : 1;
+    }
+#endif
+#if CONFIG_OPENTHREAD_RADIO_SPINEL_CUSTOM
+    if (argc == 2 && !strcmp(argv[1], "usb")) {
+        lab_usb_status();
+        return 0;
+    }
+#endif
+    if (argc == 2 && !strcmp(argv[1], "health")) return lab_health();
+    if (argc >= 2 && !strcmp(argv[1], "boot"))
+        return boot_command(argc, argv, atomic_load(&mode) == AUTO);
+    if (argc == 2 && !strcmp(argv[1], "stop")) {
+        if (cancel_restore(&mode)) {
+            int result = atomic_load(&mode);
+            if (result == STOP_FAILED) return 1;
+            puts(result == IDLE ? "Boot restore cancelled for this session. Use lab boot off to disable future starts." :
+                 "Boot restore cancellation requested. Waiting for Ethernet cleanup.");
+            return 0;
+        }
+    }
+    if (argc == 3 && !strcmp(argv[1], "reverse") && !strcmp(argv[2], "off")) {
+        lab_reverse_off();
+        puts("manual_reverse_echo=0\nauto_reverse_echo=0");
+        return 0;
+    }
+    if (argc == 3 && !strcmp(argv[1], "service") && !strcmp(argv[2], "off")) {
+        lab_service_off();
+        puts("manual_service=off");
+        return 0;
+    }
+    if (atomic_load(&mode) >= WAITING &&
+        !(argc == 2 && (!strcmp(argv[1], "status") || !strcmp(argv[1], "stats")))) {
+        puts(atomic_load(&mode) == STOP_FAILED ? "Ethernet stop failed. Reboot before retrying routing." :
+             "Boot restore pending. Retry lab stop between connection attempts.");
+        return 1;
+    }
+    if (argc == 4 && !strcmp(argv[1], "reverse") && mode == AUTO) {
+        struct lab_pair pair = { .session = lab_generation() };
+        lab_reverse_off();
+        if (inet_pton(AF_INET6, argv[2], pair.host) != 1 ||
+            inet_pton(AF_INET6, argv[3], pair.peer) != 1 ||
+            tcpip_callback_wait(lab_pair_control, &pair) != ERR_OK || !pair.accepted) {
+            puts("Use lab reverse HOST PEER with ready automatic routes and non-router IPv6 addresses.");
+            return 1;
+        }
+        puts("auto_reverse_echo=1");
+        return 0;
+    }
+    if (argc == 3 && !strcmp(argv[1], "reverse") && mode == MANUAL &&
+        !strcmp(argv[2], "on")) {
+        if (!esp_openthread_lock_acquire(pdMS_TO_TICKS(2000))) {
+            puts("OpenThread busy. Retry lab reverse on.");
+            return 1;
+        }
+        bool ok = infra_reverse_on(esp_openthread_get_instance());
+        esp_openthread_lock_release();
+        if (!ok) puts("Reverse echo requires lab publish and a ready Ethernet gateway.");
+        printf("manual_reverse_echo=%d\n", lab_reverse_enabled());
+        return ok ? 0 : 1;
+    }
+    if (argc == 4 && !strcmp(argv[1], "service")) {
+        uint8_t proto = !strcmp(argv[2], "udp") ? SERVICE_UDP : !strcmp(argv[2], "tcp") ? SERVICE_TCP : 0;
+        char *end;
+        unsigned long port = strtoul(argv[3], &end, 10);
+        if (!proto || mode != MANUAL || argv[3][0] < '1' || argv[3][0] > '9' || *end || port > 65535) {
+            puts("Use lab service udp|tcp PORT (1-65535) after lab publish, or lab service off.");
+            return 1;
+        }
+        if (!esp_openthread_lock_acquire(pdMS_TO_TICKS(2000))) {
+            puts("OpenThread busy. Retry lab service.");
+            return 1;
+        }
+        bool ok = infra_service_on(esp_openthread_get_instance(), proto, (uint16_t)port);
+        esp_openthread_lock_release();
+        if (!ok) puts("Service forwarding requires lab publish and a ready Ethernet gateway.");
+        lab_stats();
+        return ok ? 0 : 1;
+    }
     if (argc == 2 && strcmp(argv[1], "auto") == 0 && mode != MANUAL) {
         otError err = infra_start(start_ethernet);
         if (err != OT_ERROR_NONE) {
@@ -109,11 +273,24 @@ static int lab_command(int argc, char **argv)
         char radio[128];
         snprintf(radio, sizeof(radio), "%s", version ? version : "unknown");
         esp_openthread_lock_release();
+        // The IDF startup log normally abbreviates the ELF digest. Record
+        // all 32 bytes so bench runs can be paired with verified artifacts.
+        const esp_app_desc_t *app = esp_app_get_description();
+        char digest[2 * sizeof(app->app_elf_sha256) + 1];
+        for (size_t i = 0; i < sizeof(app->app_elf_sha256); i++)
+            snprintf(digest + 2 * i, 3, "%02x", (unsigned)app->app_elf_sha256[i]);
+        printf("app_elf_sha256=%s\n", digest);
+#if CONFIG_OPENTHREAD_RADIO_SPINEL_CUSTOM
+        printf("host=%s usb_cdc=%04x:%04x baud=%d role=%s channel=%u rcp=%s\n",
+               CONFIG_IDF_TARGET, CONFIG_P4_ZBT2_USB_VID, CONFIG_P4_ZBT2_USB_PID,
+               CONFIG_P4_ZBT2_BAUDRATE, otThreadDeviceRoleToString(role), channel, radio);
+#else
         printf("host=%s uart=%d rx=%d tx=%d baud=%d role=%s channel=%u rcp=%s\n",
                CONFIG_IDF_TARGET, CONFIG_LAB_RCP_UART, CONFIG_LAB_RCP_RX,
                CONFIG_LAB_RCP_TX, CONFIG_LAB_RCP_BAUD, otThreadDeviceRoleToString(role), channel, radio);
+#endif
     } else if (argc != 2 || strcmp(argv[1], "stats") != 0) {
-        puts("Usage: lab publish | auto | stop | stats | status. Reboot to switch modes.");
+        puts("Usage: lab publish | reverse on/off | reverse HOST PEER | service udp|tcp PORT/off | auto | stop | stats | status | health | boot" SRP_HELP OTA_HELP USB_HELP ". Reboot to switch modes.");
         return 1;
     }
     if (mode == AUTO) infra_status();
@@ -123,6 +300,9 @@ static int lab_command(int argc, char **argv)
 
 void app_main(void)
 {
+#ifdef LAB_OTA
+    trial_begin();
+#endif
     ESP_ERROR_CHECK(esp_netif_init());
     ESP_ERROR_CHECK(esp_event_loop_create_default());
     esp_vfs_eventfd_config_t fds = { .max_fds = 4 };
@@ -135,7 +315,12 @@ void app_main(void)
     esp_console_dev_usb_serial_jtag_config_t usb = ESP_CONSOLE_DEV_USB_SERIAL_JTAG_CONFIG_DEFAULT();
     ESP_ERROR_CHECK(esp_console_new_repl_usb_serial_jtag(&usb, &repl_cfg, &repl));
 
-    if (!lab_storage_ready(repl)) return;
+    if (!lab_storage_ready(repl)) {
+#ifdef LAB_OTA
+        trial_finish(false);
+#endif
+        return;
+    }
 
     esp_eth_handle_t *drivers = NULL;
     uint8_t count = 0;
@@ -153,6 +338,14 @@ void app_main(void)
         .netif_config = ESP_NETIF_DEFAULT_OPENTHREAD(),
         .platform_config = {
             .radio_config = {
+#if CONFIG_OPENTHREAD_RADIO_SPINEL_CUSTOM
+                .radio_mode = RADIO_MODE_TRANSPORT,
+                .radio_transport_config = {
+                    .transport_tx = usb_rcp_transport_tx,
+                    .transport_rx = usb_rcp_transport_rx,
+                    .bus_speed = CONFIG_P4_ZBT2_BAUDRATE,
+                },
+#else
                 .radio_mode = RADIO_MODE_UART_RCP,
                 .radio_uart_config = {
                     .port = CONFIG_LAB_RCP_UART,
@@ -163,12 +356,17 @@ void app_main(void)
                         .flow_ctrl = UART_HW_FLOWCTRL_DISABLE, .source_clk = UART_SCLK_DEFAULT,
                     },
                 },
+#endif
             },
             .host_config.host_connection_mode = HOST_CONNECTION_MODE_NONE,
             .port_config = { .storage_partition_name = "br_lab", .netif_queue_size = 10,
                              .task_queue_size = 10 },
         },
     };
+#if CONFIG_OPENTHREAD_RADIO_SPINEL_CUSTOM
+    ESP_ERROR_CHECK(usb_rcp_start());
+    ESP_ERROR_CHECK(usb_rcp_wait_ready());
+#endif
     ESP_ERROR_CHECK(esp_openthread_start(&ot));
     struct netif *lan = esp_netif_get_netif_impl(ethernet);
     struct netif *mesh = esp_netif_get_netif_impl(esp_netif_get_handle_from_ifkey("OT_DEF"));
@@ -177,13 +375,35 @@ void app_main(void)
     infra_bind(ethernet);
     ESP_ERROR_CHECK(esp_openthread_lock_acquire(portMAX_DELAY) ? ESP_OK : ESP_FAIL);
     otInstance *instance = esp_openthread_get_instance();
+#ifdef LAB_OTA
+    // Spinel caches the RCP version during initialization, even on idle boots.
+    const char *version = instance ? otPlatRadioGetVersionString(instance) : NULL;
+    bool radio_ready = version && version[0];
+#endif
+    ESP_ERROR_CHECK(instance ? ESP_OK : ESP_ERR_INVALID_STATE);
     otError err = otSetStateChangedCallback(instance, infra_thread_changed, instance);
     esp_openthread_lock_release();
     ESP_ERROR_CHECK(err == OT_ERROR_NONE ? ESP_OK : ESP_FAIL);
-    driver = drivers[0];
+    restore_bind(drivers[0], ethernet);
 
-    const esp_console_cmd_t cmd = { .command = "lab", .help = "publish | auto | stop | stats | status", .func = lab_command };
+    const esp_console_cmd_t cmd = { .command = "lab", .help = "publish | reverse on/off | reverse HOST PEER | service udp|tcp PORT/off | auto | stop | stats | status | health | boot" SRP_HELP OTA_HELP USB_HELP, .func = lab_command };
     ESP_ERROR_CHECK(esp_console_cmd_register(&cmd));
-    ESP_LOGI(TAG, "Thread idle. Configure a private " LAB_NAME " mesh before lab publish or lab auto.");
+    enum boot_result boot = boot_join();
+    bool restore_created = false;
+    if (boot == BOOT_JOINED) {
+        atomic_store(&mode, WAITING);
+        restore_created = xTaskCreate(restore_routing, "br_restore", 6144, &mode, 3, NULL) == pdPASS;
+        if (!restore_created) {
+            atomic_store(&mode, IDLE);
+            puts("Thread started but restore task unavailable. Use lab auto.");
+        } else {
+            puts("Boot restore waiting for Thread router or leader and Ethernet.");
+        }
+    } else {
+        ESP_LOGI(TAG, "Thread idle. Configure a private " LAB_NAME " mesh before lab publish or lab auto.");
+    }
     ESP_ERROR_CHECK(esp_console_start_repl(repl));
+#ifdef LAB_OTA
+    trial_finish(boot_checkpoint(boot, radio_ready, restore_created));
+#endif
 }
