@@ -1414,6 +1414,10 @@ static void auto_tests(void)
     assert(neighbor_ready(NULL, false, 4570));
     assert(step(3100) == 100);
     assert(!retries && token != handled && partition.election_until_ms);
+    int64_t deadline = partition.election_until_ms;
+    unsigned hold = token;
+    infra_thread_changed(OT_CHANGED_THREAD_ROLE, esp_openthread_get_instance());
+    assert(partition.election_until_ms == deadline && token == hold && token != handled);
 #ifdef LAB_BTMF
     assert(!btmf_active && !start_btmf(instance));
 #endif
@@ -2221,6 +2225,16 @@ static void partition_weight_test(void)
     for (unsigned i = 0; i < 2; i++) {
         assert(partition.qualified_router && weight == 66 && lab_auto_ready());
         if (i) weight = 68; // operator choice made since the previous worker sample
+        unsigned session = lab_generation(), held = token;
+        role = OT_DEVICE_ROLE_LEADER;
+        infra_thread_changed(OT_CHANGED_THREAD_ROLE, esp_openthread_get_instance());
+        assert(!partition.qualified_router && weight == (i ? 68 : 65));
+        assert(!partition.election_until_ms && token == held && lab_generation() == session && lab_auto_ready());
+        role = OT_DEVICE_ROLE_ROUTER;
+        infra_thread_changed(OT_CHANGED_THREAD_ROLE, esp_openthread_get_instance());
+        assert(!partition.qualified_router);
+        step(now + 1);
+        assert(partition.qualified_router && weight == (i ? 68 : 66));
         id++;
         infra_thread_changed(OT_CHANGED_THREAD_PARTITION_ID, esp_openthread_get_instance());
         // A subsequent election can sample the local weight before the

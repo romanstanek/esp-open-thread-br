@@ -876,6 +876,10 @@ void infra_thread_changed(otChangedFlags flags, void *context)
     case LAB_RESUME:
         if (eligible(ot) && !memcmp(&bound, otThreadGetExtendedPanId(ot), sizeof(bound)) &&
             same_active_dataset(ot, &active)) {
+            // A promotion can reuse the partition ID. Retire only the
+            // router qualification, leaving any active hold untouched.
+            if (role == OT_DEVICE_ROLE_LEADER && partition.qualified_router)
+                qualify_gateway(ot, false);
             lab_enable();
             return;
         }
