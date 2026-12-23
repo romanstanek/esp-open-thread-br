@@ -463,17 +463,25 @@ three-second requalification. The Backbone TMF profile also confirmed
 one dataset read per ready manual poll with the service idle or active.
 Hardware latency and recovery after these faults remain unmeasured.
 
-Incremental Backbone TMF builds at `96fac20` passed fleet verification.
+The [delayed advertisement tests](FAILOVER-PLAN.md#delayed-advertisements-during-recovery)
+at `d3412e7` reproduced stale positive RIO output after DAD recovery
+and a delayed withdrawal after forwarding resumed using forced callback
+ordering. All five sanitized host worker profiles passed after the fix.
+Four lwIP configurations passed transit tests. An advertisement with
+any positive RIO during shutdown is rejected in full, so capture the
+actual withdrawal on the wire.
+
+Incremental Backbone TMF builds at `d3412e7` passed fleet verification.
 Simulated consoles exercised 48 discovery queries, 48 handoffs and four
 restorations. These images were not flashed. The four-board endurance
 run on `5c76c9d` cannot qualify these changes.
 
 | Board | Application bytes | ELF SHA-256 |
 | --- | ---: | --- |
-| s3 | 1115360 | `e253b261ab0437e8f0304793fcd732b548f9a4142c1a5b2e737c941c169204ed` |
-| waveshare | 1115376 | `44bf15f1a6c2d316512c3e475e11ecf0755451ae3664d2cce7c640d1019f0392` |
-| mp10 | 1120704 | `27682ff99d301851cbf4753186e7249badbd55e72956b4e162d5d48e8cb97e34` |
-| p4 | 1313344 | `6e342defdc99b7b05402d4548d480ec35c23a92a815a502fdc1573a692509579` |
+| s3 | 1115520 | `304435953ba1056f59065845e35f9e7b8b22f9b874cc9dfabf3b0444e92a800a` |
+| waveshare | 1115536 | `400cc39f8a9acd97153cb2d08607083bde1dd872468a51074a7f01dba672d8ff` |
+| mp10 | 1120864 | `163d5e85528b11a276332dbfae096d8f98a0d1f55bcf37ec59daa7189b022b93` |
+| p4 | 1313536 | `ec7aa559cb0ef90b75ebb2edb1f4b2d17814cc9ec30c79c5387f5afb15cdd8d9` |
 
 The [C6 interface test](README.md#c6-interface-recovery) reproduced the
 failure twice over Thread alone. Restoring the missing lwIP address on

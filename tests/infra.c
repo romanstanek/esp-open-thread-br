@@ -51,7 +51,7 @@ static struct nd_message *queued_tx;
 static bool emit_ra, fail_enqueue, fail_output, skip_ra, fail_disable, fast_output, expect_stale_ra;
 static unsigned ra_outputs, unmatched_outputs;
 static enum { FINAL_NORMAL, FINAL_WRONG, FINAL_MULTIPLE, FINAL_RESERVED, FINAL_SHORT, FINAL_BAD_TAIL,
-              FINAL_WRONG_DEST, FINAL_NO_LOOKUP, FINAL_RENUMBER, FINAL_POSITIVE, FINAL_MIXED } final_ra;
+              FINAL_WRONG_DEST, FINAL_NO_LOOKUP, FINAL_RENUMBER, FINAL_POSITIVE, FINAL_MIXED, FINAL_DEFAULT } final_ra;
 static bool child, no_omr, auto_duplicate;
 static unsigned auto_adds, auto_removes;
 static bool delay_auto_dad, auto_tentative;
@@ -428,6 +428,12 @@ otError otBorderRoutingSetEnabled(otInstance *ot, bool on)
         unsigned len = 40;
         switch (final_ra) {
         case FINAL_POSITIVE: ra[31] = 60; break;
+        case FINAL_DEFAULT: // minimum-size positive RIO, no /64 observation
+            ra[25] = 1;
+            ra[26] = 0;
+            ra[31] = 60;
+            len = 32;
+            break;
         case FINAL_MIXED:
             // Extra RA options can follow the manager's valid zero RIO.
             memcpy(ra + 40, ra + 24, 16);
@@ -449,7 +455,8 @@ otError otBorderRoutingSetEnabled(otInstance *ot, bool on)
         default: break;
         }
         otError result = otPlatInfraIfSendIcmp6Nd(ot, manager_index, &dest, ra, len);
-        bool reject = expect_stale_ra || final_ra == FINAL_POSITIVE || final_ra == FINAL_MIXED;
+        bool reject = expect_stale_ra || final_ra == FINAL_POSITIVE || final_ra == FINAL_MIXED ||
+                      final_ra == FINAL_DEFAULT;
         assert(result == (reject ? OT_ERROR_FAILED : fail_enqueue ? OT_ERROR_NO_BUFS : OT_ERROR_NONE));
     }
     state = on ? OT_BORDER_ROUTING_STATE_RUNNING : OT_BORDER_ROUTING_STATE_DISABLED;
@@ -2247,7 +2254,38 @@ static void delayed_rio_tests(void)
     otIp6Address dest = {.mFields.m8 = {0xff, 2, [15] = 1}};
     uint8_t ra[32] = {134, [16] = 24, 2, 64, [23] = 60};
     memcpy(ra + 24, thread_prefix, 8);
-    start_for_stop();
+    // An initial advertisement can precede DAD. Preserve it and
+    // ordinary zero-lifetime traffic even before the first route.
+    delay_auto_dad = true;
+    assert(infra_start(start) == OT_ERROR_NONE);
+    step(now + 1);
+    step(now + 3000);
+    assert(current.up && auto_tentative && !lab_auto_ready());
+    unsigned startup = atomic_load(&sent);
+    assert(otPlatInfraIfSendIcmp6Nd(ot, index_lan, &dest, ra, sizeof(ra)) == OT_ERROR_NONE);
+    ra[23] = 0;
+    assert(otPlatInfraIfSendIcmp6Nd(ot, index_lan, &dest, ra, sizeof(ra)) == OT_ERROR_NONE);
+    assert(atomic_load(&sent) == startup + 2);
+    ra[23] = 60;
+    delay_auto_dad = auto_tentative = false;
+    step(now + 1);
+    assert(lab_auto_ready());
+    // Unicast output uses the same guard but never changes the
+    // all-nodes counters. Dispatch while the OMR is missing.
+    otIp6Address peer = {.mFields.m8 = {0xfe, 0x80, [15] = 2}};
+    unsigned unicast_failed = atomic_load(&rio64_failed);
+    defer_transmit = true;
+    assert(otPlatInfraIfSendIcmp6Nd(ot, index_lan, &peer, ra, sizeof(ra)) == OT_ERROR_NONE);
+    defer_transmit = false;
+    no_omr = true;
+    step(now + 1);
+    assert(!lab_auto_ready());
+    transmit(delayed_tx);
+    delayed_tx = NULL;
+    assert(atomic_load(&sent) == startup + 2 && atomic_load(&rio64_failed) == unicast_failed);
+    no_omr = false;
+    step(now + 1);
+    assert(lab_auto_ready());
     unsigned session = lab_generation(), epoch = lab_link_epoch();
     unsigned outputs = atomic_load(&sent), failures = atomic_load(&rio64_failed);
     defer_transmit = true;
@@ -2598,7 +2636,7 @@ static void neighbor_withdrawal_test(void)
 
 static void stop_rio_tests(void)
 {
-    const int cases[] = { FINAL_POSITIVE, FINAL_MIXED, FINAL_WRONG };
+    const int cases[] = { FINAL_POSITIVE, FINAL_MIXED, FINAL_DEFAULT, FINAL_WRONG };
     emit_ra = true;
     for (unsigned automatic = 0; automatic < 2; ++automatic) {
         for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
@@ -2626,7 +2664,7 @@ static void stop_rio_tests(void)
             assert(unmatched_outputs == unmatched + (safe && !automatic));
             assert(atomic_load(&rio64_positive) == positive);
             assert(atomic_load(&rio64_zero) == zero + safe);
-            assert(atomic_load(&rio64_rejected) == rejected + !safe);
+            assert(atomic_load(&rio64_rejected) == rejected + (!safe && final_ra != FINAL_DEFAULT));
             final_ra = FINAL_NORMAL;
         }
     }

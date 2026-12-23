@@ -199,8 +199,10 @@ lwIP output, once per advertisement per lifetime class. A single
 renumbering packet can increment both. These cover all advertised /64s,
 including old prefixes, and do not identify the current OMR.
 `rejected` counts packets refused before dispatch due to stale state,
-allocation or enqueue failure. `failed` counts queued packets that later
-failed the link or session check or local output. Each failure counts
+allocation or enqueue failure, or a positive route during manager
+shutdown. `failed` counts queued packets that later failed the link,
+session or [route readiness check](../FAILOVER-PLAN.md#delayed-advertisements-during-recovery)
+or local output. Each failure counts
 once even for mixed lifetimes.
 
 `soak_report.py` reports `rio64_delta` between the first and last status

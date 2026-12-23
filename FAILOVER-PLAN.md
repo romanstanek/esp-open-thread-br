@@ -1134,6 +1134,35 @@ Check the actual OMR prefix and lifetime in the Ethernet capture and
 verify both host and peer routes. The local result cannot establish
 reception or convergence. Save it before rearming automatic routing.
 
+### Delayed advertisements during recovery
+
+At `d3412e7`, the candidate checks positive Route Information Options
+again at local dispatch if forwarding was ready when the packet was
+queued. Withdrawal and reinstallation of the same route, or a change
+away and back to the original prefix, retires the queued advertisement.
+An automatic stop packet arriving after forwarding has resumed is
+discarded too. The host test deliberately delays callbacks beyond the
+normal lwIP FIFO order. It does not establish that the boards have
+exhibited that ordering.
+
+During explicit or automatic manager shutdown a positive RIO anywhere
+in the advertisement prevents the entire packet from being sent. This
+includes a positive default route or an extra option after a valid
+withdrawal. In that mixed case the zero lifetime is also lost. Check
+for `withdrawal_ra=missing` on explicit stop and verify the cached
+route separately. A zero-only withdrawal for a previous prefix remains
+eligible for output even when it cannot prove the favored OMR was
+withdrawn.
+
+This guard does not suppress new advertisements generated while routes
+are absent. OpenThread can advertise before Ethernet address validation
+finishes. The pinned manager advances its send count before platform
+output and may wait 165–195 seconds between steady-state attempts.
+On an isolated link capture the first advertisement, DAD completion,
+first successful probe, induced duplicate and recovery. Record which
+positive and zero lifetimes reach the host. Include the period when
+the manager is running but forwarding is unavailable.
+
 ### Locate the withdrawal in the echo capture
 
 After the separate preflight, start the tap early enough to observe a
