@@ -2081,6 +2081,66 @@ for each board. The active devices were left on the existing firmware.
 | mp10 | 1120032 | `a313aa1357842c67fd867e568f2bf0d56d4331ec5fc23255f186b4b9fa5f9395` |
 | p4 | 1312608 | `f40769e4347e3b67ed1769dfa55c0fe94ce5225ac8a764cabce053860b6be42f` |
 
+### Discovery, multicast and Matter handoff checks on December 23
+
+The native mDNS test replayed a registration with two renewals and
+observed the goodbye at estimated lease expiry. The macOS LocalOnly
+trial carried rename and withdrawal through the simulated Thread proxy.
+The capture reader now rejects multicast announcements and goodbyes
+addressed to the wrong Ethernet group or from an invalid source.
+Neither test establishes physical Ethernet-to-radio discovery.
+
+The [Backbone MLR capture check](tools/bmlr_wire.py) decoded seven
+Ethernet frames in each of six Nexus runs, seeds 1, 3 and 56 in both
+radio configurations. The frames came from the simulated primary's
+lwIP output and the test supplied tap timestamps. The two-primary
+comparison used synthetic frames. The [six-packet trial](docs/multicast.md#six-packet-receiver-trial)
+now checks the sender MAC, VLAN stack and transport counter continuity.
+Paired replay also matches each receiver across two different primaries.
+Real registration, negative controls and subscriber delivery remain open.
+
+All 41 Matter bench unit tests passed. The stricter wired preflight
+accepted both existing Thread peer routes on the Mac. Those peers were
+routers. No Matter action was issued to them. Virtual lights passed
+renumbering, fresh Check-In and six group handoffs. In two independent
+IPC trials with one lost CloseSession each, a stale subscription expired
+after 62.591 seconds and 15 outbound datagrams in the offline case.
+An immediate status attempt in the other trial recovered in 63.468 seconds.
+The handoff verifier now excludes encrypted copies of setup traffic
+from watch retries and progress. Commissioning and control of a physical
+always-on light and sleepy light remain unverified.
+
+### Clean Backbone TMF images at `9d7f142`
+
+The clean checkout passed the host suite and all four builds with
+ESP-IDF `9675f1c`, OpenThread `66adc00` and lwIP `1fca0d2`. A separate
+`qualify_fleet.py --check` validated the resulting files and logs.
+All four ELFs contained the RIO counters and passed the discovery
+recovery checks. The P4 binary was 80 bytes larger than the incremental
+image. The differing printable strings of at least 12 bytes in its
+first segment matched after normalizing the checkout path and build
+timestamp. Use the exact clean artifacts for hardware qualification.
+
+| Board | Application bytes | ELF SHA-256 |
+| --- | ---: | --- |
+| s3 | 1114752 | `c351ff193027fad4efae67331096619f8968b38b55a8868feded51d7e5b08f20` |
+| waveshare | 1114768 | `bebeebb358f0ea6424ee859aaef2bd306c08eeed22db3ffd720dc2ec3051aca0` |
+| mp10 | 1120032 | `56f266da42e799b2b8b325ee75b02a33e4b5542905a871746a77de97cb918a9f` |
+| p4 | 1312688 | `433e9b5e6b0f6ac940d9ec3553cbe49e40eb1f3fa1c2a15893626c9f8edf8477` |
+
+Saved installation logs and partition readbacks agreed with the
+retained baseline. The generated bootloaders differed only in timestamp
+and trailer fields. No current slot readback or on-device bootloader
+verification was performed. Both peer rotations passed with synthetic
+attachments. The physical boards continued running `5c76c9d`.
+
+The full host suite passed again at `bc548de` with the new capture
+checks. At the 20-minute checkpoint of the fresh physical attempt,
+all 160 wired and 80 mesh probes returned. MP10 handled both wired
+directions, with no health flags on any board. All 1,123 sampled Mac
+route snapshots contained the same single gateway. These observations
+cover steady operation only. Both endurance durations remain open.
+
 ## Evidence for every milestone
 
 - Run [host tests](tools/test.sh) and [firmware verification](tools/verify.py)
