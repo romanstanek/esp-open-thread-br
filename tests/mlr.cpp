@@ -12,6 +12,7 @@ void mlr_set_owner(otInstance *instance);
 void mlr_start(otInstance *instance);
 void mlr_step(otInstance *instance, uint32_t elapsed);
 bool mlr_ready(void);
+bool mlr_joined(void);
 void mlr_arm(void);
 void mlr_withdraw(otInstance *);
 void mlr_restart(otInstance *);
@@ -95,8 +96,10 @@ static void FromThread(otMessage *message, void *)
     otMessageFree(message);
 }
 
-int main()
+int main(int argc, char **argv)
 {
+    bool cut = argc == 2 && strcmp(argv[1], "--power-cut") == 0;
+    VerifyOrQuit(argc == 1 || cut);
     Core sim;
     Node &br = sim.CreateNode();
     Node &peer = sim.CreateNode();
@@ -301,24 +304,50 @@ int main()
     advance(10000);
     VerifyOrQuit(backup.IsPrimary() && !local.IsPrimary() && !mlr_active());
     mlr_standby(instance, host.mFields.m8);
-    advance(2000);
+    constexpr unsigned reservationAge = 2000;
+    constexpr unsigned expires = 300000 - reservationAge;
+    advance(reservationAge);
     VerifyOrQuit(!mlr_active() && !mlr_ready() && sleepyRx.received == 4);
     reports = mlr_reports();
-    backup.SetEnabled(false);
-    unsigned failback = 0;
-    while (failback < 30000 && (!Remaining(instance) || mlr_reports() == reports)) {
-        advance(100);
-        failback += 100;
+    const auto partition = otThreadGetPartitionId(instance);
+    if (cut) {
+        alternate.SetPowered(false);
+        VerifyOrQuit(!alternate.IsPowered() && br.Get<BackboneRouter::Leader>().HasPrimary());
+    } else {
+        backup.SetEnabled(false);
     }
-    printf("original registration observed by %u ms\n", failback);
-    unsigned ready = failback;
-    while (ready < 30000 && !mlr_ready()) {
+    const unsigned limit = cut ? 420000 : 30000;
+    unsigned primary = 0, registered = 0, ready = 0;
+    for (; ready < limit; ready += 100) {
+        VerifyOrQuit(br.Get<Mle::Mle>().IsLeader() && otThreadGetPartitionId(instance) == partition);
+        if (!primary && local.IsPrimary()) primary = ready;
+        if (!registered && Remaining(instance) && mlr_reports() > reports) registered = ready;
+        if (mlr_joined()) {
+            VerifyOrQuit(primary && registered && ready < expires);
+            break;
+        }
+        // A fresh registration must be reflected by the next worker
+        // snapshot unless the original permission has already expired.
+        if (cut && registered && ready >= expires) break;
+        VerifyOrQuit(!registered || ready - registered < 1000);
         advance(100);
-        ready += 100;
     }
-    VerifyOrQuit(local.IsPrimary() && !backup.IsPrimary() && mlr_reports() > reports);
-    VerifyOrQuit(Remaining(instance) && mlr_active() && mlr_ready());
-    printf("standby joined by %u ms\n", ready);
+    VerifyOrQuit(primary && registered && ready < limit && local.IsPrimary() && Remaining(instance));
+    VerifyOrQuit(cut ? !alternate.IsPowered() : !backup.IsPrimary());
+    printf("standby primary by %u ms\n", primary);
+    printf("original registration observed by %u ms\n", registered);
+    const bool rearm = !mlr_joined();
+    if (rearm) {
+        VerifyOrQuit(cut && ready >= expires);
+        advance(5000);
+        VerifyOrQuit(!mlr_joined() && !mlr_active() && !mlr_ready());
+        mlr_auto_arm(host.mFields.m8);
+        ready += 5000;
+        printf("explicit rearm by %u ms\n", ready);
+    } else {
+        printf("standby joined by %u ms\n", ready);
+    }
+    VerifyOrQuit(mlr_joined() && mlr_active() && mlr_ready());
     sleepyRx.id = 8;
     mlr_auto_send(instance, host.mFields.m8, 8, false);
     unsigned delivery = 0;
@@ -327,13 +356,24 @@ int main()
         delivery += 100;
     }
     VerifyOrQuit(sleepyRx.received == 5);
-    printf("standby delivered by %u ms\n", ready + delivery);
+    printf("%s delivered by %u ms\n", rearm ? "rearmed" : "standby", ready + delivery);
     advance(20000 - delivery); // keep observing for duplicates
     VerifyOrQuit(sleepyRx.received == 5 && routerRx.received == 1);
     puts("PASS  sleepy proxy registers with alternate primary and returns after failback");
+    if (cut) {
+        // Token expiry is immediate. lwIP leaves on the next 1 s worker tick.
+        if (!rearm && ready + 20000 < expires + 1000)
+            advance(expires + 1000 - ready - 20000);
+        VerifyOrQuit(mlr_joined() == rearm && !alternate.IsPowered());
+        VerifyOrQuit(sleepyRx.received == 5 && local.IsPrimary() && Remaining(instance));
+        SuccessOrQuit(otUdpClose(&peer.GetInstance(), &routerRx.socket));
+        SuccessOrQuit(otUdpClose(&sleepy.GetInstance(), &sleepyRx.socket));
+        puts("PASS  sleepy proxy recovers after abrupt primary power cut");
+        return 0;
+    }
     // Measure from the original reservation, including 2 s spent on
     // standby. The packet is only 100 ms old at drain, below the 500 ms cap.
-    advance(300000 - 2000 - ready - 20000 - 100);
+    advance(expires - ready - 20000 - 100);
     unsigned dropped = mlr_queue_before_deadline(host.mFields.m8);
     advance(100);
     VerifyOrQuit(mlr_expired(dropped) && Remaining(instance) && local.IsPrimary());

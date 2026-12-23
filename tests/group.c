@@ -508,6 +508,17 @@ void mlr_auto_start(const uint8_t host[16])
     assert(m.active && lab_auto_ready());
 }
 
+// Observe the worker without a GROUP_STATUS request, which itself services MLD.
+bool mlr_joined(void)
+{
+    ip6_addr_t destination = {0};
+    memcpy(destination.addr, group, 16);
+    ip6_addr_assign_zone(&destination, IP6_MULTICAST, &lan);
+    bool member = mld6_lookfor_group(&lan, &destination) != NULL;
+    assert(member == (lab_group_token() != 0));
+    return member;
+}
+
 void mlr_standby(otInstance *instance, const uint8_t host[16])
 {
     struct lab_group_request request = {.action = GROUP_STANDBY, .port = 5540, .automatic = true};

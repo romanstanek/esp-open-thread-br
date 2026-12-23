@@ -428,6 +428,12 @@ or `lab group off` cancels the permission. Repeat the baseline with no
 reservation to confirm the replacement stays closed. A direct grant on
 a primary retains its existing session lifetime.
 
+**Abrupt power loss can outlast standby.** Even a failure two seconds
+after reservation can leave the old primary advertised beyond the
+deadline. After expiry check the new primary, automatic routes and
+fresh listener table before granting access again. Do not renew the
+reservation on a timer.
+
 ## Peer registration and handoff in Nexus
 
 Run `tools/test-return-path.sh` with the pinned SDK. Its second executable
@@ -486,6 +492,26 @@ cannot establish an uninterrupted service interval. The simulated peers
 use UDP port 5540 without Matter commissioning or application traffic.
 Physical MLR, reassembly, multicast filtering and receiver delivery
 remain bench checks.
+
+### Abrupt loss of the alternate
+
+The script also runs each seed with `--power-cut`. See
+`build-ot-return/power-cut/<seed>.log`. At step 5 Nexus powers off the
+alternate without withdrawing its service. The surviving Thread leader
+still sees a primary immediately after the cut. The test checks that
+the partition and leader stay unchanged during takeover. It samples
+the actual lwIP membership and forwarding token without issuing status
+commands that could service the worker. Both must remain absent until
+promotion and fresh registration.
+
+The five-minute reservation has 298 seconds left at the cut. When it
+expires before the join, the test waits five seconds past both expiry
+and observed registration, verifies forwarding is still closed and
+issues a fresh direct grant. Logs separate these deliveries from
+automatic standby. A sleepy child may receive an already transmitted
+datagram after permission expires. Both paths check the sender and
+watch for duplicate delivery for the remainder of a 20-second window.
+The failed node stays off. This case does not exercise its reboot.
 
 ## Passive Ethernet observation
 

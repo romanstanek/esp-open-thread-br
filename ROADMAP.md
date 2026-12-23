@@ -549,6 +549,15 @@ The four candidate builds passed artifact checks. These were simulated
 UDP payloads and a controlled withdrawal. Physical power loss and
 Matter group delivery remain unverified.
 
+[Abrupt simulated power loss](docs/multicast.md#abrupt-loss-of-the-alternate)
+gave a different result. Across Nexus seeds 1–200 the replacement became
+primary 263.4–334.3 seconds after the cut. Only **118/200** trials joined
+before standby expired. Those children received the datagram after
+269.1–301.9 seconds, including the wait for a sleepy poll. The other
+82 remained closed until a new explicit grant and delivered after
+303.3–340.8 seconds. These trials retained the same leader and partition.
+The five-minute grant cannot guarantee automatic recovery on power loss.
+
 On 22 December the [host Matter test](docs/application.md#delayed-matter-reports)
 commissioned a virtual light through lwIP. The ordinary service filter
 dropped a report after 60 seconds of simulated inactivity. The opt-in
