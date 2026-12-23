@@ -27,6 +27,7 @@ class Bench:
         self.active = set()
         self.now = 100 * 10**9
         self.removed = False
+        self.removals = 0
         self.queries = []
         self.checks = 0
 
@@ -68,10 +69,19 @@ class Bench:
         if cmd == "ot srp client host remove 1":
             assert board == "waveshare" and not self.removed
             self.removed = True
+            self.removals += 1
             self.console.phase = "withdrawn"
             if self.fault != "silent":
                 self.out.write(packet(right, (0,), ttl=0, second=self.sec))
             return "Done"
+        if board == "waveshare" and self.removed:
+            if cmd == "ot srp client host":
+                if self.fault in ("lost-ack", "new-peer"):
+                    address = "fd10::5" if self.fault == "new-peer" else "fd10::2"
+                    return f'name:"right", state:Removing, addrs:[{address}]\nDone'
+                return "name:(null), state:Removed, addrs:[]\nDone"
+            if cmd == "ot srp client service":
+                return "Done"
         if cmd.startswith("ot dns "):
             return self.console.exchange(board, cmd)
         reply = self.replies[board, cmd]
@@ -128,6 +138,16 @@ class Driver(unittest.TestCase):
         self.assertGreater(lab.queries[-2] - lab.queries[-3], 116)
         self.assertEqual(lab.queries[-1] - lab.queries[-2], 3)
         self.assertFalse(lab.active)
+
+    def test_client_must_finish_even_after_goodbye(self):
+        for fault in ("lost-ack", "new-peer"):
+            with self.subTest(fault=fault):
+                lab = Bench(fault)
+                with self.assertRaisesRegex(ValueError, "did not complete|deadline missed|changed address"):
+                    lab.execute()
+                self.assertEqual(lab.removals, 1)
+                self.assertEqual(len(lab.queries), 7)
+                self.assertFalse(lab.active)
 
     def test_failures(self):
         for fault in ("partition", "lost", "drops", "drift", "blind", "silent"):

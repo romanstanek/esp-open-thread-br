@@ -7,6 +7,7 @@ from discovery_trial import SECOND
 from mdns_wire import require
 import split_registration
 from split_session import mdns
+from split_removal import await_removal
 import split_trial
 import split_wire
 
@@ -123,6 +124,7 @@ def run(directory, servers, peers, root, links, browser, *, exchange, adds, capt
             require(owns_lamp() is True, "lost ownership before removal")
             require(exchange("waveshare", "ot srp client host remove 1").strip() == "Done",
                     "lamp removal not acknowledged")
+            await_removal(exchange, clock, peer=peers[1])
             wait_goodbye(path, flush)
             for board in split_trial.GATEWAYS:
                 split_trial.status(exchange(board, "lab srp status"), ports[board], True, board == "mp10")

@@ -890,7 +890,11 @@ order and the browser's link-local address as unscoped strings.
 ownership of the disposable registration, returning `True` only while
 both hold. The runner repeats registration and firmware checks before
 withdrawal, then requires two fresh probes and complete answers before
-issuing `ot srp client host remove 1`. It polls for the PTR goodbye and
+issuing `ot srp client host remove 1`. Within 30 seconds Waveshare must
+report a removed host, an empty service list and an enabled SRP client.
+A lost acknowledgement can leave the client retrying even after a
+server goodbye. The runner never repeats the removal. It checks the
+captured PTR goodbye and
 uses the latest positive record expiry, including unicast refreshes, to
 schedule the final probes. A long advertised TTL extends the capture.
 The runner rejects deadlines over 24 hours away.
