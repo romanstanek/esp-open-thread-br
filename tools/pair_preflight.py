@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 
 from verify import parse_uart_status, parse_usb_status
-from qualify import BOARDS, PROFILES, ROOT, check_build_log, command_logs, sha256_hex
+from qualify import BOARDS, PROFILES, ROOT, check_application, check_build_log, command_logs, sha256_hex
 
 MISSING_RADIO = {"unknown", "none", "n/a", "n.a.", "na", "null", "nil",
                  "unavailable", "-", "?", "??", "???"}
@@ -30,9 +30,28 @@ def sdkconfig_flags(data):
     return flags
 
 
+def build_directory(board, profile):
+    return f"build-{board}" if profile == "factory" else f"build-{profile}-{board}"
+
+
+def reports_identity(board, profile, row, root):
+    # Missing serial output cannot distinguish an old binary from a truncated
+    # capture. Use the trusted flash digest and embedded ELF for that decision.
+    image = (root / build_directory(board, profile) / "open_br_ping.bin").read_bytes()
+    if hashlib.sha256(image).hexdigest() != row["flash_files"]["open_br_ping.bin"]:
+        raise ValueError("application differs from qualification")
+    try:
+        check_application(image, row["app_elf_sha256"], board)
+    except SystemExit as exc:
+        raise ValueError("invalid qualified application") from exc
+    if (b"app_elf_sha256=%s\n" not in image or
+            b"host=%s uart=%d rx=%d tx=%d baud=%d role=%s channel=%u rcp=%s\n" not in image):
+        raise ValueError("unrecognized UART status format")
+    return b"thread_router" in image
+
+
 def configuration(board, profile, row, root):
-    directory = f"build-{board}" if profile == "factory" else f"build-{profile}-{board}"
-    data = (root / directory / "sdkconfig").read_bytes()
+    data = (root / build_directory(board, profile) / "sdkconfig").read_bytes()
     if hashlib.sha256(data).hexdigest() != row["sdkconfig_sha256"]:
         raise ValueError("local sdkconfig differs from qualification")
     flags = sdkconfig_flags(data)
@@ -118,6 +137,8 @@ def check(directory, profile, captures, root=ROOT):
         check_build_log(directory, board, profile, elf)
         flags = configuration(board, profile, rows[0], root)
         routers[board] = capture(path, flags, elf)
+        if reports_identity(board, profile, rows[0], root) != (routers[board]["identity"] is not None):
+            raise ValueError("router identity record disagrees with qualified firmware")
     a, b = routers.values()
     if a["channel"] != b["channel"] or a["role"] == b["role"] == "leader":
         raise ValueError("inconsistent pre-fault channel or two leaders")
@@ -135,12 +156,15 @@ def check(directory, profile, captures, root=ROOT):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
+    parser.add_argument("--build-root", type=Path, help="retained checkout containing the board builds")
     parser.add_argument("--profile", choices=PROFILES, required=True)
     for board in BOARDS:
         parser.add_argument("--" + board, type=Path)
     args = parser.parse_args()
     try:
-        result = check(args.directory, args.profile, {b: getattr(args, b) for b in BOARDS if getattr(args, b)})
+        root = args.build_root or (args.directory.resolve().parent
+                                  if args.directory.name.startswith("build-qualification-") else ROOT)
+        result = check(args.directory, args.profile, {b: getattr(args, b) for b in BOARDS if getattr(args, b)}, root)
     except (KeyError, TypeError, ValueError, OSError):
-        parser.error("check the qualification, matching sdkconfigs and two raw status/boot captures")
+        parser.error("check the qualification, matching images and sdkconfigs, and two raw status/boot captures")
     print(json.dumps(result, sort_keys=True, indent=2))

@@ -594,14 +594,19 @@ python3 tools/pair_preflight.py "$QUALIFICATION_DIR" --profile factory \
 
 Select the same profile for both boards. The tool also accepts `--c3`
 as either UART board. It checks the fourteen log hashes against the
-trusted report, each local sdkconfig against its recorded hash, and the
+trusted report and verifies each local sdkconfig and application image
+against its recorded hash. It checks the embedded ELF digest and the
 captured ELF digest, target and UART wiring against that board's build.
 The S3 boards share UART settings, so the ELF identity matters.
 Current router and leader status includes `thread_router rloc16=HHHH partition=N`
 from the same locked snapshot as the role. Preflight rejects different
 partitions, duplicate or invalid router locators and mixed legacy/current
-records. If both records lack the line, JSON reports
-`router_identity_checked=false`. Keep the raw locator mapping private.
+records. Both captures must include the identity when their verified
+images contain the router status field. Only two verified older images
+can omit it. Such replays report `router_identity_checked=false`.
+Keep the raw locator mapping private. The checker looks for the builds
+beside the standard `build-qualification-*` directory. Specify
+`--build-root PATH` if they are stored elsewhere.
 A channel mismatch, two leaders, a missing radio version or an ambiguous
 capture stops the check. The JSON includes a hash of the reported radio
 version. Retain the actual version in the private capture.

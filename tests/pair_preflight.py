@@ -2,12 +2,29 @@
 import hashlib
 import json
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import pair_preflight as pair
-from qualify import BOARDS, PROFILES, command_logs
+from qualify import BOARD_IMAGE, BOARDS, PROFILES, command_logs
+
+
+def install_image(directory, row, *, modern=False, unknown=False, other_elf=False):
+    body = bytearray(288)
+    chip, flash = BOARD_IMAGE[row["board"]]
+    body[0], body[3], body[12], body[23] = 0xe9, flash << 4, chip, 1
+    body[28:32] = (256).to_bytes(4, "little")
+    body[32:36] = (0xabcd5432).to_bytes(4, "little")
+    body[176:208] = bytes.fromhex("0" * 64 if other_elf else row["app_elf_sha256"])
+    if not unknown:
+        body.extend(b"app_elf_sha256=%s\n\0host=%s uart=%d rx=%d tx=%d baud=%d role=%s channel=%u rcp=%s\n\0")
+    if modern:
+        body.extend(b"thread_router rloc16=%04x partition=%u\n\0")
+    image = bytes(body) + hashlib.sha256(body).digest()
+    (directory / "open_br_ping.bin").write_bytes(image)
+    row["flash_files"] = {"open_br_ping.bin": hashlib.sha256(image).hexdigest()}
 
 
 # ESP-IDF repeats identical compatibility aliases.
@@ -53,6 +70,7 @@ with tempfile.TemporaryDirectory() as tmp:
         report["builds"].append(dict(board=board, profile="factory", layout="factory",
                                      app_elf_sha256=char * 64,
                                      sdkconfig_sha256=hashlib.sha256(config.read_bytes()).hexdigest()))
+        install_image(config.parent, report["builds"][-1])
         (root / f"factory-{board}.log").write_text(f"board={board} app_elf_sha256={char * 64}\n")
         captures[board] = root / (board + ".txt")
         captures[board].write_text(f"app_elf_sha256={char * 64}\r\nPRIVATE noise\r\n"
@@ -90,13 +108,35 @@ with tempfile.TemporaryDirectory() as tmp:
         wave.write_text(good + extra)
         rejected()
     assert result["router_identity_checked"] is False
+    wave.write_text(good)
+    # Absence of both lines is acceptable only for verified legacy images.
+    first = report["builds"][0]
+    for options in ({"unknown": True}, {"other_elf": True}, {"modern": True}):
+        install_image(root / "build-s3", first, **options)
+        path.write_text(json.dumps(report))
+        rejected()
     info = "thread_router rloc16=0400 partition=123456789"
     captures["s3"].write_text(leader.replace("Next boot:", info + "\nNext boot:"))
+    rejected()  # Modern S3 and legacy Waveshare, each with its genuine format.
     other = info.replace("0400", "0800")
     wave.write_text(good.replace("Next boot:", other + "\nNext boot:"))
+    rejected()  # A legacy image cannot have emitted the supplied identity.
+    install_image(root / "build-waveshare", report["builds"][1], modern=True)
+    path.write_text(json.dumps(report))
     checked = pair.check(root, "factory", captures, root)
     assert checked["router_identity_checked"] is True
     assert "123456789" not in json.dumps(checked)
+    # A current checker can resolve a retained checkout from its standard
+    # qualification directory without using any current-tree build files.
+    directory = root / "build-qualification-test"
+    directory.mkdir()
+    for source in (*root.glob("*.log"), path):
+        (directory / source.name).write_bytes(source.read_bytes())
+    for location in ([directory], [root, "--build-root", root]):
+        output = subprocess.check_output([sys.executable, "-B", pair.__file__, *location,
+                                          "--profile", "factory", "--s3", captures["s3"],
+                                          "--waveshare", wave], text=True)
+        assert json.loads(output) == checked and "PRIVATE" not in output
     for bad in ("", info, other + "\n" + other, other + "0", other.replace("0800", "0801"),
                 other.replace("0800", "fc00"), other.replace("123456789", "4294967296"),
                 "noise " + other, other.replace("partition=", "partition=0")):
@@ -104,6 +144,14 @@ with tempfile.TemporaryDirectory() as tmp:
         rejected()
     captures["s3"].write_text(leader)
     wave.write_text(good)
+    rejected()  # Both modern status records truncated.
+    for row in report["builds"]:
+        install_image(root / ("build-" + row["board"]), row)
+    path.write_text(json.dumps(report))
+    assert not pair.check(root, "factory", captures, root)["router_identity_checked"]
+    install_image(root / "build-s3", dict(first), modern=True)
+    rejected()  # A valid replacement image with a different flash digest.
+    install_image(root / "build-s3", first)
     report["checkout"]["dirty"] = True
     path.write_text(json.dumps(report))
     rejected()
@@ -169,6 +217,7 @@ with tempfile.TemporaryDirectory() as tmp:
                                          layout="ota" if profile == "ota" else "factory",
                                          app_elf_sha256=char * 64,
                                          sdkconfig_sha256=hashlib.sha256(config.read_bytes()).hexdigest()))
+            install_image(config.parent, report["builds"][-1])
             (root / f"{profile}-{board}.log").write_text(f"board={board} app_elf_sha256={char * 64}\n")
             captures[board] = root / f"{profile}-{board}.txt"
             host = uart.get(board, "host=esp32s3 uart=1 rx=17 tx=18 baud=460800")
