@@ -845,6 +845,19 @@ class VerifyBoardTests(unittest.TestCase):
         self.assert_fail("Unexpected eFuse anti-rollback in bootloader",
                          boot_flag_overrides={"BOOTLOADER_APP_ANTI_ROLLBACK": "1"})
 
+    def test_ota_bootloader_timestamp(self):
+        stamp = {"BOOTLOADER_COMPILE_TIME_DATE": "1"}
+        self.assert_fail("disable the bootloader timestamp", ota=True, flag_overrides=stamp)
+        self.assert_fail("disable the bootloader timestamp", ota=True, boot_flag_overrides=stamp)
+        with tempfile.TemporaryDirectory() as tmp:
+            build, root = self.build_fixture(tmp, ota=True)
+            path = build / "bootloader/bootloader.bin"
+            data = bytearray(path.read_bytes()[:-32])
+            data[72:75] = b"Dec"
+            path.write_bytes(data + hashlib.sha256(data).digest())
+            with self.assertRaisesRegex(SystemExit, "timestamp in binary"):
+                self._run(build, root)
+
     def test_uart_recovery(self):
         for hook in ("lab_uart_reset_failed", "esp_openthread_set_coprocessor_reset_failure_callback",
                      "lab_spinel_metrics"):

@@ -495,6 +495,8 @@ def verify_settings(layout, flags, boot, names):
                 config.get("PARTITION_TABLE_OFFSET") != "0x8000" or
                 config.get("PARTITION_TABLE_MD5") != "1" or config.get("PARTITION_TABLE_CUSTOM") != "1"):
             raise SystemExit(f"Unexpected {component} partition table settings for {layout}")
+        if layout == "ota" and "BOOTLOADER_COMPILE_TIME_DATE" in config:
+            raise SystemExit(f"OTA {component} must disable the bootloader timestamp")
         if layout == "ota" and (config.get("BOOTLOADER_APP_ROLLBACK") != "1" or
                                 config.get("BOOTLOADER_APP_ROLLBACK_CONFIRM_BY_APP") != "1" or
                                 "BOOTLOADER_APP_ROLLBACK_CONFIRM_ON_STARTUP" in config):
@@ -562,6 +564,9 @@ def verify_layout(build, cache, flags, names):
             not matches_board(boot_image, flags) or
             hashlib.sha256(boot_image[:-32]).digest() != boot_image[-32:]):
         raise SystemExit("Invalid bootloader image, target or digest")
+    # Pinned esp_bootloader_desc_t.date_time occupies bytes 40..63.
+    if layout == "ota" and any(boot_image[32 + 40:32 + 64]):
+        raise SystemExit("Unexpected OTA bootloader timestamp in binary")
     flash_size = int(flags["ESPTOOLPY_FLASHSIZE"].strip('"').removesuffix("MB")) << 20
     app_size = (build / "open_br_ping.bin").stat().st_size
     try:

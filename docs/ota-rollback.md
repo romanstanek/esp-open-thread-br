@@ -346,6 +346,12 @@ update time. This tool neither signs nor installs an image.
   `CONFIG_AUTO_UPDATE_RCP` remains rejected by `verify.py`.
 - **Test wiring.** `tools/test.sh` includes layout tests. Only the two generator
   comparisons require the full ESP-IDF checkout.
-- **Reproducibility.** Bootloader hashes differ between build directories
-  because of embedded paths. Compare layouts with `verify.py`, not by
-  bootloader hash.
+- **Reproducibility.** OTA profiles omit the bootloader compile timestamp.
+  Clean S3, C3 and Waveshare builds at `e547315` and `2b678fb` differed
+  in the bootloader date field, checksum and appended digest. The strict
+  preflight rejected all three comparisons. Use fresh OTA build directories
+  after changing defaults and retain previous reports and binaries.
+  Establish a matching baseline before an update. A timestamp-free build
+  cannot substitute for an earlier timestamped bootloader. The verifier
+  checks both configuration headers and the binary descriptor. The update
+  preflight still requires identical complete bootloader hashes.
