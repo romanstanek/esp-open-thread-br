@@ -115,6 +115,40 @@ class Return(unittest.TestCase):
             with self.assertRaises(ValueError):
                 replay(self.root, self.lines, rows=train(8, missing=(index,)), ping=log(8, missing=(index,)))
 
+    def test_early_returning_traffic(self):
+        # The tap sees a lost request to A, an asymmetric reply via A,
+        # and a full A round trip whose request ties the first RIO.
+        lines = self.lines[1].copy()
+        lines[3] = lines[3].replace("requests=62 replies=52", "requests=1 replies=2")
+        lines[5] = lines[5].replace("requests=272 replies=307", "requests=332 replies=356")
+        rows = train(8, missing=(50,), survivor_only=True)
+        for index in ((50, 0), (55, 1), (70, 0), (70, 1)):
+            stamp, frame = rows[index]
+            rows[index] = stamp, frame.replace(B, A, 1)
+        opts = dict(rows=rows, polls=lines, ping=log(8, missing=(50,)))
+        result = replay(self.root, self.lines, **opts)["recovery"]
+        self.assertEqual(result["returning_before_or_at_first_positive"],
+                         dict(requests=[50, 70], replies=[55]))
+        self.assertEqual(result["missing"], [50])
+        self.assertIsNone(result["first_returning_round_trip_sent_after_power_ns"])
+        with self.assertRaisesRegex(ValueError, "no complete round trip"):
+            replay(self.root, self.lines, require_round_trip=True, **opts)
+        positive, advertisement = rows["a"]
+        rows["a"] = positive + 25*MS, advertisement
+        result = replay(self.root, self.lines, **opts)["recovery"]
+        self.assertEqual(result["returning_before_or_at_first_positive"],
+                         dict(requests=[50, 70], replies=[55, 70]))
+        self.assertIsNone(result["first_returning_round_trip_sent_after_power_ns"])
+        # A first advertisement one nanosecond earlier qualifies the
+        # same round trip. The earlier observations remain diagnostic.
+        rows["a"] = positive - 1, advertisement
+        result = replay(self.root, self.lines, require_round_trip=True, **opts)["recovery"]
+        self.assertEqual(result["first_returning_round_trip_sent_after_power_ns"], 30500*MS)
+        self.assertEqual(result["returning_before_or_at_first_positive"], dict(requests=[50], replies=[55]))
+        lines[3] = lines[3].replace("replies=2", "replies=1")
+        with self.assertRaisesRegex(ValueError, "gateway counters"):
+            replay(self.root, self.lines, **opts)
+
     def test_ip_bounds(self):
         # Require enough completions on the actual request and reply
         # routers, excluding B's traffic between the two captures.

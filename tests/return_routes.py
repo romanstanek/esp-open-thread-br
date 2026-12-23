@@ -63,7 +63,10 @@ class ReturnRoutes(unittest.TestCase):
             rows[index] = timeline("BBAAAAAA", "BBAAAAAA")[index]
             for stamp in (rows[index][0], POSITIVE):
                 rows[index] = stamp, rows[index][1]
-                with self.assertRaisesRegex(ValueError, "before confirmed"):
+                self.assertEqual(check(rows)[0], POSITIVE)
+            for stamp in (RETURN - 1, RETURN):
+                rows[index] = stamp, rows[index][1]
+                with self.assertRaisesRegex(ValueError, "before or at power return"):
                     check(rows)
         for gateway in ("A", "B"):
             rows = capture("B"*8, "B"*8)

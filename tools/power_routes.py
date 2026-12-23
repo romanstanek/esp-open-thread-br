@@ -102,8 +102,11 @@ def route_observations(stream, host, peer, macs, routers, edge_ns, *, returning)
             if host_mac != client or gateway not in identities:
                 raise ValueError("unexpected echo path")
             decode_echo(ip, request)
-            if returning and gateway == a and (not events[a] or stamp <= events[a][0][0]):
-                raise ValueError("echo used returning gateway before confirmed advertisement")
+            # A cached route can direct a request to A after power returns
+            # but before its first RIO. The return replay reports these
+            # probes separately and still requires a survivor-only baseline.
+            if returning and gateway == a and stamp <= edge_ns:
+                raise ValueError("echo used returning gateway before or at power return")
             if request and first is None:
                 first = stamp
             if not request:

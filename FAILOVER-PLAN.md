@@ -857,9 +857,14 @@ These are aggregate lower bounds. No other echo workload may use
 these routers.
 
 `--require-round-trip` requires at least one matched request and reply
-through A. Omit it to diagnose continued service through B alone. In
-that case a null `first_returning_round_trip_sent_after_power_ns` means
-there is no evidence of a complete round trip through A. Inspect
+through A with the request sent strictly after A's first positive /64 RIO.
+Omit it to diagnose continued service through B alone. A null
+`first_returning_round_trip_sent_after_power_ns` means no such round trip
+was observed. A cached route can direct requests to A earlier, and Thread
+can select A for replies independently. In `recovery`,
+`returning_before_or_at_first_positive` lists those request and reply
+sequence numbers separately using each frame's timestamp. These frames
+still count toward the traffic and console checks. Inspect
 `recovery.paths`, `missing`, `max_reply_gap_ns`, denials and IP errors.
 The checker permits measured losses between baseline and recovery.
 The time between captures has no tap coverage. The two console snapshots

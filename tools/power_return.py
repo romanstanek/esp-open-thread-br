@@ -45,6 +45,7 @@ def recovery(traffic, origin, return_ns, positive, console, require_round_trip):
     receipts = []
     tail = None
     first_a = None
+    early = dict(requests=[], replies=[])
     for p in probes:
         sent = origin + p["sent_ns"]
         received = None if p["reply"] is None else sent + p["rtt_ns"]
@@ -59,7 +60,13 @@ def recovery(traffic, origin, return_ns, positive, console, require_round_trip):
             tail = None
         elif tail is None:
             tail = sent
-        if p["request"] == p["reply"] == "old" and first_a is None:
+        # Receipt can follow the advertisement even for a request that
+        # preceded it. Report each direction by its own tap timestamp.
+        if p["request"] == "old" and sent <= positive:
+            early["requests"].append(p["seq"])
+        if p["reply"] == "old" and received <= positive:
+            early["replies"].append(p["seq"])
+        if sent > positive and p["request"] == p["reply"] == "old" and first_a is None:
             first_a = sent - return_ns
     require(baseline and baseline[-1] - origin >= 30 * SECOND, "need 30 s baseline before return")
     require(tail is not None and sent - tail >= 60 * SECOND, "need 60 s recovered after advertisement")
@@ -85,6 +92,7 @@ def recovery(traffic, origin, return_ns, positive, console, require_round_trip):
                 missing=[p["seq"] for p in probes if p["reply"] is None],
                 baseline_span_ns=baseline[-1] - origin, final_success_span_ns=sent-tail,
                 max_reply_gap_ns=max(y-x for x, y in zip(receipts, receipts[1:])),
+                returning_before_or_at_first_positive=early,
                 first_returning_round_trip_sent_after_power_ns=first_a,
                 host_comparison=traffic["host_comparison"])
 
