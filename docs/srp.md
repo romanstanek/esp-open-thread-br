@@ -1000,10 +1000,16 @@ survivor's build directory in place of `build-btmf-s3`.
 python3 tools/verify.py build-btmf-s3 --require-follow --status-log private/survivor.log
 ```
 
-The optional flag requires the follow command help and status strings
-and the linked socket and ownership checks. It checks the firmware
-artifact and saved identity. Use the following commands on the survivor
-to exercise the feature.
+The optional flag requires the follow command help, pending and release
+status strings and the linked socket, release and ownership checks.
+With a status log it also checks the saved identity. On December 23,
+all four candidate builds at `bc63cd7` passed the artifact check.
+The retained S3 build at `9d7f142` lacked the release check. Host tests
+covered delayed and stalled shutdown, 48 simulated discovery queries
+and 48 simulated handoffs with four restorations. Physical follow
+testing is still open.
+
+Use the following commands on the survivor to exercise the feature.
 
 ```text
 lab srp on
@@ -1020,8 +1026,10 @@ When one installed OMR /64 directly replaces another on the same
 Ethernet /64, the worker checks that the previous socket was usable.
 It withdraws the lab server and publisher. During `mdns_follow=1 pending=1`
 both are off. The worker observes the new routes for at least three
-seconds before attempting one fresh start. Applying routes releases
-the OpenThread lock. After taking it again on the initial swap and
+seconds before attempting one fresh start. If the previous socket has
+not reported release at that attempt, follow disarms and the services
+stay off. Applying routes releases the OpenThread lock. After taking
+it again on the initial swap and
 each pending poll, the worker rechecks the favored Ethernet and OMR
 prefixes and neighbor eligibility. Changes entirely between checks
 can still escape observation. On success follow stays armed for later independent

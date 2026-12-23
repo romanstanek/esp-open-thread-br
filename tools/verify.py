@@ -506,11 +506,12 @@ def verify(build, status_log=None, *, fleet_root=None, require_follow=False):
         # Older retained mDNS builds remain usable for the explicit-start
         # controls. A follow trial needs the added CLI and socket safeguards.
         required = {"infra_mdns_follow", "infra_mdns_follow_status", "lab_mdns_lwip_can_follow",
-                    "lab_srp_idle", "lab_srp_mdns_idle"}
+                    "lab_srp_idle", "lab_srp_mdns_idle", "lab_mdns_lwip_released"}
         if mdns_mode != "ON" or not required <= names:
             raise SystemExit(f"Expected mDNS follow support, missing {sorted(required - names)}")
         app = (build / "open_br_ping.bin").read_bytes()
-        if b"srp mdns on/require/follow/off" not in app or b"mdns_follow=1 pending=%d" not in app:
+        if any(marker not in app for marker in (b"srp mdns on/require/follow/off", b"mdns_follow=1 pending=%d",
+                                                b"stops=%u released=%d")):
             raise SystemExit("Missing mDNS follow command help or status in application")
         print("PASS  mDNS follow command, status and socket checks linked")
     if fast_nud == "ON":

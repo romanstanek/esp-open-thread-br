@@ -862,8 +862,8 @@ class VerifyBoardTests(unittest.TestCase):
         self.assertIn("Native mDNS", self.assert_pass(cache_overrides=mdns, extra_symbols=bound,
                                                      flag_overrides={"LWIP_NETIF_LOOPBACK": "1"}))
         follow = ("infra_mdns_follow", "infra_mdns_follow_status", "lab_mdns_lwip_can_follow",
-                  "lab_srp_idle", "lab_srp_mdns_idle")
-        for symbols in ((), follow[:-1], follow):
+                  "lab_srp_idle", "lab_srp_mdns_idle", "lab_mdns_lwip_released")
+        for symbols in ((), follow[:-2], follow[:-1], follow):
             with tempfile.TemporaryDirectory() as tmp:
                 build, root = self.build_fixture(tmp, cache_overrides=mdns, extra_symbols=bound + symbols,
                                                 flag_overrides={"LWIP_NETIF_LOOPBACK": "1"})
@@ -873,7 +873,8 @@ class VerifyBoardTests(unittest.TestCase):
                     continue
                 image = build / "open_br_ping.bin"
                 body = image.read_bytes()[:-32]
-                for marker in (b"srp mdns on/require/follow/off", b"mdns_follow=1 pending=%d"):
+                for marker in (b"srp mdns on/require/follow/off", b"mdns_follow=1 pending=%d",
+                               b"stops=%u released=%d"):
                     with self.assertRaisesRegex(SystemExit, "Missing mDNS follow command"):
                         self._run(build, root, require_follow=True)
                     body += marker + b"\x00"
