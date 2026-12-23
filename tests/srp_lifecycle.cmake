@@ -10,3 +10,11 @@ function(openbr_trace_flush)
 endfunction()
 cmake_language(DEFER CALL openbr_trace_flush srp_server srp_adv_proxy dnssd_discovery_proxy mdns dns_client)
 cmake_language(DEFER CALL openbr_simulation openbr-startup ot-test-srp_adv_proxy srp_startup.cpp)
+
+# Only the boundary probe can reschedule the private client timer.
+function(openbr_startup_boundary)
+    openbr_simulation(openbr-startup-boundary ot-test-srp_adv_proxy srp_startup.cpp)
+    target_compile_options(openbr-startup-boundary PRIVATE -fno-access-control)
+    target_compile_definitions(openbr-startup-boundary PRIVATE OPENBR_STARTUP_BOUNDARY=1)
+endfunction()
+cmake_language(DEFER CALL openbr_startup_boundary)

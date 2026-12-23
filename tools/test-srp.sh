@@ -24,7 +24,7 @@ if cc -std=gnu11 -fsyntax-only -I "$ot/include" -I main -DOPENTHREAD_CONFIG_MULT
 fi
 echo "PASS  Lab mDNS binding host checks"
 tools/configure-srp.sh
-cmake --build "$build" --target openbr-lifecycle openbr-startup openbr-reverse-discovery ot-test-srp_server ot-test-srp_adv_proxy ot-test-dnssd_discovery_proxy ot-test-mdns ot-test-dns_client
+cmake --build "$build" --target openbr-lifecycle openbr-startup openbr-startup-boundary openbr-reverse-discovery ot-test-srp_server ot-test-srp_adv_proxy ot-test-dnssd_discovery_proxy ot-test-mdns ot-test-dns_client
 if ! "$build/openbr-lifecycle" > "$build/lifecycle.log" 2>&1; then
     tail -n 25 "$build/lifecycle.log" >&2
     exit 1
@@ -87,6 +87,16 @@ for mode in baseline early retry settled; do
         }
     ' "$build/startup-runs/$mode-"{1..12}.log
 done
+for schedule in 999 1000 1001 1091 1199 1200 1201 3199 3200 3201; do
+    log="$build/startup-runs/controlled-$schedule.log"
+    if ! "$build/openbr-startup-boundary" "$schedule" >"$log" 2>&1 ||
+       ! grep -q "^controlled send=$schedule ms " "$log" ||
+       ! grep -q '^PASS  startup pending at ' "$log"; then
+        tail -n 25 "$log" >&2
+        exit 1
+    fi
+done
+echo "PASS  controlled SRP startup and retry across 1000, 1200 and 3200 ms deadlines"
 for suite in srp_server srp_adv_proxy dnssd_discovery_proxy mdns dns_client; do
     # Keep the failing trace across reruns, including assertions on stderr.
     # Compiled-out tests also return zero, so check the completion marker.

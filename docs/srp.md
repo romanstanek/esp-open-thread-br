@@ -139,6 +139,31 @@ host and service each had three matching TTL-zero announcements at
 distinct times, with no additional host-only KEY message. These
 measurements compare record names, types, TTLs and timing.
 
+### Replay the exact send boundaries
+
+`tools/test-srp.sh` also runs ten fresh `openbr-startup-boundary` processes.
+Only this host target uses `-fno-access-control` to move the client's
+already armed send timer after its normal jitter draw. The response
+timeout still runs for 1,800 ms. Read the `controlled send=` lines in
+`startup-runs/controlled-*.log` for the injected schedule. The native
+jitter log in these files describes the original draw.
+
+The simulation checked the proxy one millisecond before each send and
+at the send itself. At each deadline, the send exactly on the deadline
+was visible and the send one millisecond later was still pending.
+
+| Check from service add | Controlled send times (ms) |
+| --- | --- |
+| First advertisement at 1,000 ms | 999, 1,000, 1,001, 1,091 |
+| First advertisement at 1,200 ms, earlier startup | 1,199, 1,200, 1,201 |
+| Retry at 3,200 ms after a first send at 1,000 ms | 3,199, 3,200, 3,201 |
+
+The 1,091 ms case reproduced the 91 ms miss. All ten simulated clients
+rejected both competing names, completed registration after the last
+callback and removed the service and keys. These runs establish recovery
+under controlled timing. The original failed trace ends at the assertion.
+The upstream suite keeps its original waits and can still fail independently.
+
 ### Check registration after the startup jitter expires
 
 The `--settled` case checks that the client is running at 22 s, then

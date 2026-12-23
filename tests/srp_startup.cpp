@@ -61,10 +61,28 @@ static void RacePendingName(Srp::Server &server)
 
 int main(int argc, char **argv)
 {
+#ifdef OPENBR_STARTUP_BOUNDARY
+    struct Schedule { const char *name; unsigned first, second; };
+    const Schedule cases[] = {
+        {"999", 999, 0}, {"1000", 1000, 0}, {"1001", 1001, 0}, {"1091", 1091, 0},
+        {"1199", 1199, 400}, {"1200", 1200, 400}, {"1201", 1201, 400},
+        {"3199", 1000, 399}, {"3200", 1000, 400}, {"3201", 1000, 401},
+    };
+    const Schedule *schedule = nullptr;
+    VerifyOrQuit(argc == 2);
+    for (const auto &entry : cases) {
+        if (StringMatch(argv[1], entry.name)) schedule = &entry;
+    }
+    VerifyOrQuit(schedule);
+    const bool settled = false, retry = schedule->second != 0;
+    // Exercise the 1200 ms boundary in the wider early startup window.
+    const bool early = retry && schedule->first > 1000;
+#else
     bool early = argc == 2 && StringMatch(argv[1], "--early");
     bool settled = argc == 2 && StringMatch(argv[1], "--settled");
     bool retry = settled || (argc == 2 && StringMatch(argv[1], "--retry"));
     VerifyOrQuit(argc == 1 || early || retry || (argc == 2 && StringMatch(argv[1], "--baseline")));
+#endif
     InitTest();
     auto &server = sInstance->Get<Srp::Server>();
     auto &client = sInstance->Get<Srp::Client>();
@@ -105,6 +123,36 @@ int main(int argc, char **argv)
 
     // Observe the original initial deadline, then follow the same client.
     const unsigned deadline = retry ? 1200 : 1000;
+#ifdef OPENBR_STARTUP_BOUNDARY
+    // Keep the native jitter draw and response timeout. Only move the
+    // already armed send timer in this separate host test executable.
+    auto forceSend = [&](unsigned delay, unsigned count) {
+        VerifyOrQuit(client.GetState() == Srp::Client::kStateToUpdate && client.mTimer.IsRunning());
+        client.mTimer.Start(delay);
+        const unsigned due = sNow + delay;
+        const unsigned check = start + (count ? 3200 : deadline);
+        if (check < due) {
+            VerifyOrQuit(check > sNow);
+            AdvanceTime(check - sNow);
+            VerifyOrQuit(proxy.GetCounters().mAdvTotal == count);
+        }
+        if (sNow < due - 1) AdvanceTime(due - 1 - sNow);
+        VerifyOrQuit(proxy.GetCounters().mAdvTotal == count && !server.GetNextHost(nullptr));
+        if (!count) {
+            VerifyOrQuit(!registeredAt && !sProcessedClientCallback && !sDnssdRegHostRequests.GetLength() &&
+                         !sDnssdRegServiceRequests.GetLength() && !sDnssdRegKeyRequests.GetLength());
+        }
+        AdvanceTime(1);
+        VerifyOrQuit(sNow == due && proxy.GetCounters().mAdvTotal == count + 1);
+        if (check > due) AdvanceTime(check - due);
+        VerifyOrQuit(proxy.GetCounters().mAdvTotal == count + 1 && !server.GetNextHost(nullptr));
+        printf("controlled send=%u ms deadline=%u ms late=%d\n", due - start, check - start, due > check);
+        return due > check;
+    };
+    bool late = forceSend(schedule->first, 0);
+    VerifyOrQuit(registeredAt == start + schedule->first);
+    unsigned elapsed = sNow - start;
+#else
     if (settled) {
         AdvanceTime(9);
         VerifyOrQuit(!registeredAt && !proxy.GetCounters().mAdvTotal && !sProcessedClientCallback);
@@ -129,13 +177,22 @@ int main(int argc, char **argv)
         AdvanceTime(10);
         elapsed += 10;
     }
+#endif
     VerifyOrQuit(proxy.GetCounters().mAdvTotal == 1);
     VerifyOrQuit(registeredAt >= start && registeredAt <= start + elapsed);
     VerifyOrQuit(late == (registeredAt > start + deadline));
     if (retry) {
         // Do not acknowledge anything until the same update has retried.
         // Bound from the actual first request, including its response timeout.
+#ifdef OPENBR_STARTUP_BOUNDARY
+        AdvanceTime(registeredAt + 1799 - sNow);
+        VerifyOrQuit(!sProcessedClientCallback && proxy.GetCounters().mAdvTotal == 1);
+        AdvanceTime(1);
+        VerifyOrQuit(sProcessedClientCallback && sLastClientCallbackError == kErrorResponseTimeout);
+        forceSend(schedule->second, 1);
+#else
         while (proxy.GetCounters().mAdvTotal == 1 && sNow - registeredAt < 2500) AdvanceTime(10);
+#endif
         VerifyOrQuit(sProcessedClientCallback && sLastClientCallbackError == kErrorResponseTimeout);
         VerifyOrQuit(proxy.GetCounters().mAdvTotal == 2 && !proxy.GetCounters().mAdvReplaced);
         VerifyOrQuit(!server.GetNextHost(nullptr));
