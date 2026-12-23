@@ -156,6 +156,23 @@ observation. Its presence does not prove physical carrier. Retain every
 indexed row starting at zero. The single-prefix report still reads
 older unindexed logs, where an omitted row may be undetectable.
 
+To investigate a failed peer lookup during an endurance run, record
+the same indexed table on the wired Mac. Use the UTC timestamp from
+the failed lookup, or omit `--at` for a summary of the whole file.
+
+```bash
+python3 tools/route-expiry.py continuity private/routes.jsonl --at "$LOOKUP_UTC"
+```
+
+The report assigns positive numbers to link-local gateways within this
+file. Zero means on-link and an empty list means no matching usable
+prefix row was observed. The bracket includes samples immediately before
+and after the timestamp and any tied sample. A missing index, a gap over
+three seconds or an event without both bounds invalidates the comparison.
+The table can change between samples. It cannot establish which cached
+host route the Mac selected, delivery to either peer or why a route
+disappeared. Keep raw lookups and tables private.
+
 For a change between distinct prefixes, use the
 [paired renumbering trial](docs/renumbering.md) to record both routes from
 the same snapshots and follow the peer's preferred and deprecated addresses.

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Compare Ethernet Route Information lifetimes with a macOS route table."""
 import argparse
+from datetime import datetime, timezone
 from contextlib import ExitStack
 import ipaddress
 import json
@@ -242,6 +243,45 @@ def validate_samples(samples, *, require_index=False):
     return prefix
 
 
+def continuity(samples, at=None):
+    """Describe sampled prefix changes without inferring expiry or peer reachability."""
+    validate_samples(samples, require_index=True)
+    labels, changes = {}, []
+    previous = None
+    empty = multiple = 0
+    for i, row in enumerate(samples):
+        hops = row["gateways"]
+        if any(h != "on-link" and not Address(h).is_link_local for h in hops):
+            raise ValueError("unexpected gateway")
+        current = sorted(0 if h == "on-link" else labels.setdefault(h, len(labels) + 1)
+                         for h in hops)
+        empty += not current
+        multiple += len(current) > 1
+        if previous != current:
+            changes.append(dict(sample=i, utc=datetime.fromtimestamp(row["at"], timezone.utc).isoformat(),
+                                gateways=current))
+            previous = current
+    result = dict(diagnostic_only=True, samples=len(samples), empty_samples=empty,
+                  multiple_samples=multiple, distinct_gateways=len(labels), changes=changes,
+                  span_s=round(samples[-1]["at"] - samples[0]["at"], 3),
+                  max_interval_s=round(max(b["at"] - a["at"] for a, b in zip(samples, samples[1:])), 3))
+    if at is not None:
+        event = datetime.fromisoformat(at.replace("Z", "+00:00"))
+        if event.tzinfo is None:
+            raise ValueError("event requires a timezone")
+        stamp = event.timestamp()
+        # A timestamp tie cannot establish whether a lookup preceded the sample.
+        before = next((row for row in reversed(samples) if row["at"] < stamp), None)
+        after = next((row for row in samples if row["at"] > stamp), None)
+        if before is None or after is None:
+            raise ValueError("event outside observed interval")
+        result["bracket"] = [
+            dict(sample=row["sample"], offset_s=round(row["at"] - stamp, 6),
+                 gateways=sorted(0 if h == "on-link" else labels[h] for h in row["gateways"]))
+            for row in samples[before["sample"]:after["sample"] + 1]]
+    return result
+
+
 def paired_bounds(old, new):
     """Return indices of the first OLD absence and first NEW presence."""
     if validate_samples(old, require_index=True) == validate_samples(new, require_index=True):
@@ -400,6 +440,9 @@ def main():
                         help="sample a second /64 from each snapshot into a new JSONL file")
     sample.add_argument("--interface", required=True)
     sample.add_argument("--seconds", type=int, required=True)
+    review = commands.add_parser("continuity", help="summarize sampled /64 changes without a packet capture")
+    review.add_argument("samples")
+    review.add_argument("--at", help="bracket an ISO 8601 event time with explicit timezone")
     analyze = commands.add_parser("report")
     analyze.add_argument("samples")
     analyze.add_argument("capture")
@@ -420,6 +463,10 @@ def main():
                         parser.error("--also requires a distinct /64")
                     outputs.append((other, stack.enter_context(open(args.also[1], "x"))))
                 observe(args, outputs)
+            return 0
+        if args.mode == "continuity":
+            with open(args.samples, encoding="utf-8") as rows:
+                print(json.dumps(continuity(read_samples(rows), args.at)))
             return 0
         if args.mode == "paired":
             with open(args.old, encoding="utf-8") as old, open(args.new, encoding="utf-8") as new:

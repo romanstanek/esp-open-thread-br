@@ -319,3 +319,27 @@ def malformed_samples():
 
 malformed_samples()
 print("PASS  both route replay commands reject ambiguous JSON and malformed samples without raw errors")
+
+# A peer lookup may fail between good table samples. Never claim continuous
+# reachability or RIO expiry from this timeline alone.
+timeline = [dict(sample=i, at=100 + i, prefix=str(prefix), interface="en0", gateways=hops)
+            for i, hops in enumerate(([a], [a, b], [b, a], [], ["on-link"], [b]))]
+review = tool["continuity"](timeline, "1970-01-01T01:01:43+01:00")
+assert review["diagnostic_only"] and review["distinct_gateways"] == 2
+assert review["empty_samples"] == 1 and review["multiple_samples"] == 2
+assert [c["sample"] for c in review["changes"]] == [0, 1, 3, 4, 5]
+assert [c["gateways"] for c in review["bracket"]] == [[1, 2], [], [0]]
+assert [c["offset_s"] for c in review["bracket"]] == [-1, 0, 1]
+assert not any(field in json.dumps(review) for field in ("fe80", "fd12", "en0"))
+review = tool["continuity"](timeline, "1970-01-01T00:01:43.500Z")
+assert [c["offset_s"] for c in review["bracket"]] == [-0.5, 0.5]
+for rows, at in ((timeline[1:], None), (timeline, "1970-01-01T00:01:43"),
+                 (timeline, "1970-01-01T00:01:45Z"), (timeline, "1970-01-01T00:01:40Z"),
+                 (timeline[:-1]+[dict(timeline[-1], at=108)], None),
+                 (timeline[:-1]+[dict(timeline[-1], gateways=["fd12::1"])], None)):
+    try:
+        tool["continuity"](rows, at)
+    except ValueError:
+        continue
+    raise AssertionError("accepted incomplete continuity evidence")
+print("PASS  anonymized prefix changes and strictly bracketed event times")
