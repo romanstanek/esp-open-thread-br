@@ -22,6 +22,10 @@ function(openbr_return_path)
     target_link_libraries(openbr-return-path PRIVATE ot-nexus-platform)
     target_include_directories(openbr-return-path PRIVATE "${CMAKE_SOURCE_DIR}/tests/nexus")
 
+    add_executable(openbr-echo-metrics "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/echo_metrics.cpp")
+    target_link_libraries(openbr-echo-metrics PRIVATE ot-nexus-platform)
+    target_include_directories(openbr-echo-metrics PRIVATE "${CMAKE_SOURCE_DIR}/tests/nexus")
+
     add_executable(openbr-renumber "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/renumber.cpp")
     target_link_libraries(openbr-renumber PRIVATE ot-nexus-platform)
     target_include_directories(openbr-renumber PRIVATE "${CMAKE_SOURCE_DIR}/tests/nexus")

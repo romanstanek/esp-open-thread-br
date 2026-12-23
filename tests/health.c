@@ -17,6 +17,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "openthread/link.h"
+#include "openthread/icmp6.h"
 #include "openthread/message.h"
 #include "openthread/thread.h"
 #include "openthread/thread_ftd.h"
@@ -85,6 +86,39 @@ static struct {
 } m;
 
 static int fake_ot_instance;
+static otIcmp6Handler *observer;
+static int fake_message;
+static unsigned payload;
+static bool reject_registration;
+
+otError otIcmp6RegisterHandler(otInstance *ot, otIcmp6Handler *handler)
+{
+    assert(m.ot_locked && ot == (otInstance *)&fake_ot_instance && !observer);
+    if (reject_registration) return OT_ERROR_ALREADY;
+    observer = handler;
+    return OT_ERROR_NONE;
+}
+
+uint16_t otMessageGetLength(const otMessage *msg)
+{
+    assert(msg == (otMessage *)&fake_message && m.ot_locked);
+    return payload + 48;
+}
+
+uint16_t otMessageGetOffset(const otMessage *msg)
+{
+    assert(msg == (otMessage *)&fake_message && m.ot_locked);
+    return 48;
+}
+
+static void observe(unsigned type, unsigned code, unsigned size, bool multicast)
+{
+    otMessageInfo info = {0};
+    info.mSockAddr.mFields.m8[0] = multicast ? 0xff : 0xfd;
+    otIcmp6Header header = { .mType = type, .mCode = code };
+    payload = size;
+    observer->mReceiveCallback(observer->mContext, (otMessage *)&fake_message, &info, &header);
+}
 static int fake_caller_handle;
 static int fake_task_handles[TEST_TASK_COUNT];
 
@@ -682,6 +716,31 @@ static void test_buffer_and_child_boundaries(void)
     assert(strstr(out, "ot_children role=detached active=0 restoring=0 total=0 max=0 free=0 sleepy=0 queued_msgs=0\n") != NULL);
 }
 
+static void test_echo(void)
+{
+    reset_mocks();
+    char out[4096];
+    reject_registration = true;
+    assert(esp_openthread_lock_acquire(1));
+    lab_health_watch_echo(esp_openthread_get_instance());
+    esp_openthread_lock_release();
+    assert(!observer && capture_lab_health(out, sizeof(out)) == 0 && !strstr(out, "echo32_"));
+    reject_registration = false;
+    assert(esp_openthread_lock_acquire(1));
+    lab_health_watch_echo(esp_openthread_get_instance());
+    lab_health_watch_echo(esp_openthread_get_instance());
+    observe(128, 0, 32, false);
+    observe(129, 0, 32, false);
+    observe(128, 0, 32, false);
+    observe(128, 0, 32, true);
+    observe(129, 1, 32, false);
+    observe(128, 0, 8, false);
+    observe(133, 0, 32, false);
+    esp_openthread_lock_release();
+    assert(capture_lab_health(out, sizeof(out)) == 0);
+    assert(strstr(out, " spinel_parse=0 echo32_req=2 echo32_reply=1 sample_s=3661"));
+}
+
 static int emit_soak_fixture(void)
 {
     reset_mocks();
@@ -718,6 +777,7 @@ int main(int argc, char **argv)
     test_board_watchlist();
     test_ot_unavailable_paths();
     test_buffer_and_child_boundaries();
+    test_echo();
 #if defined(LAB_USB_RECOVERY)
     puts("PASS  health diagnostics host tests (p4 USB recovery profile)");
 #elif defined(LAB_HEALTH_TEST_P4)

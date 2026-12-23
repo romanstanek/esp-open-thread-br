@@ -608,6 +608,7 @@ void app_main(void)
     otExitSetHandler(NULL, NULL);
 #endif
     otError err = otSetStateChangedCallback(instance, infra_thread_changed, instance);
+    lab_health_watch_echo(instance);
     esp_openthread_lock_release();
     ESP_ERROR_CHECK(err == OT_ERROR_NONE ? ESP_OK : ESP_FAIL);
     restore_bind(drivers[0], ethernet);

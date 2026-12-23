@@ -3,6 +3,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <openthread/instance.h>
 #include "spinel_metrics.h"
 
 enum {
@@ -76,6 +77,8 @@ struct lab_health_ot {
     uint32_t mac_dup;
     uint32_t mac_fcs;
     struct lab_spinel_metrics spinel;
+    bool echo_observed;
+    uint32_t echo_requests, echo_replies;
 };
 
 struct lab_health_snapshot {
@@ -96,6 +99,9 @@ struct lab_health_snapshot {
 // Collect and print read-only, non-secret runtime health diagnostics.
 // Returns 0 on success, 1 if OpenThread metrics could not be sampled.
 int lab_health(void);
+
+// Register once under the OT lock before starting the console.
+void lab_health_watch_echo(otInstance *instance);
 
 // Sample metrics without printing. Returns true when OpenThread metrics were
 // collected; returns false (with system metrics still populated) if the OT

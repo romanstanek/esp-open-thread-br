@@ -53,6 +53,25 @@ radio_block = " rcp_timeout=0 rcp_reset=0 rcp_restore=0 spinel_parse=0"
 zeros = dict(rcp_timeout=0, rcp_reset=0, rcp_restore=0, spinel_parse=0)
 assert clean["rcp_samples"] == 3 and clean["rcp_intervals_observed"] == 2
 assert clean["segments"][0]["rcp_start"] == clean["segments"][0]["rcp_delta"] == zeros
+def with_echo(text, req, reply):
+    return text.replace(radio_block, radio_block + f" echo32_req={req} echo32_reply={reply}")
+
+
+def echo_changes(text):
+    changes = []
+    summarize(text.splitlines(), 1200, 900, echo_intervals=changes)
+    return changes
+
+
+one, two, three = with_echo(first, 0, 0), with_echo(middle, 10, 9), with_echo(last, 20, 19)
+assert echo_changes(one + two + three) == [dict(echo32_req=10, echo32_reply=9), dict(echo32_req=10, echo32_reply=10)]
+assert echo_changes(raw) == [None, None]
+assert echo_changes(one + three) == [None]
+assert echo_changes(two + with_echo(last, 20, 0)) == [None]
+assert echo_changes(three + one) == [None]
+for bad in ("", " echo32_req=0", " echo32_reply=0 echo32_req=0", " echo32_req=0 echo32_reply=4294967296"):
+    cli(one + two.replace(" echo32_req=10 echo32_reply=9", bad) + three, 2)
+print("PASS  local echo counts remain unknown across gaps, legacy rows, decreases and resets")
 legacy = raw.replace(radio_block, "")
 old = scan(legacy)
 assert old["rcp_samples"] == old["rcp_intervals_observed"] == 0 and not old["issues"]

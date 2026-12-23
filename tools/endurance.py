@@ -21,6 +21,7 @@ MLE = "mle_attach mle_part_chg mle_parent_chg mle_detached mle_child mle_router 
 TOPOLOGY = {"mle_part_chg", "mle_detached", "mle_child", "mle_router", "mle_leader"}
 MAC = ("mac_tx mac_rx mac_ack_req mac_acked mac_direct_exp mac_indirect_exp mac_cca "
        "mac_abort mac_busy mac_dup mac_fcs").split()
+ECHO = ["echo32_req", "echo32_reply"]
 RCP = "rcp_timeout rcp_reset rcp_restore spinel_parse".split()
 RESETS = ("unknown poweron ext sw panic int_wdt task_wdt wdt deepsleep brownout sdio usb jtag "
           "efuse pwr_glitch cpu_lockup").split()
@@ -107,7 +108,9 @@ def decode(parts):
         tokens = tokens[len(MAC):]
     if tokens:
         require(tagged)
-        sample["rcp"] = {k: number(v) for k, v in fields(tokens, RCP).items()}
+        sample["rcp"] = {k: number(v) for k, v in fields(tokens[:len(RCP)], RCP).items()}
+        if len(tokens) > len(RCP):
+            sample["echo"] = {k: number(v) for k, v in fields(tokens[len(RCP):], ECHO).items()}
     return dict(sample, role=role, free=free, used=used, queues=queues, max_used=maximum, total=total,
                 queued=c["queued_msgs"], children=c["total"])
 
@@ -117,7 +120,7 @@ def snapshots(lines, expected_elf=None):
     parts = []
     digest = None
     mac_format = None
-    rcp_format = None
+    rcp_format = echo_format = None
     for line_no, line in enumerate(lines, 1):
         # A prefixed snapshot cannot be safely ignored among raw samples.
         if any(marker in line and not line.lstrip().startswith(marker)
@@ -159,6 +162,10 @@ def snapshots(lines, expected_elf=None):
                 if rcp_format is not None and rcp_format != has_rcp:
                     raise ValueError(f"mixed Spinel counter formats at line {line_no}")
                 rcp_format = has_rcp
+                has_echo = "echo" in sample
+                if echo_format is not None and echo_format != has_echo:
+                    raise ValueError(f"mixed echo counter formats at line {line_no}")
+                echo_format = has_echo
             yield sample
             parts = []
     if parts:
@@ -167,14 +174,18 @@ def snapshots(lines, expected_elf=None):
         raise ValueError("missing build identity after last sample")
 
 
-def ip_delta(previous, current, max_gap):
+def interval_delta(previous, current, max_gap, group, keys):
     """Never infer zero errors from a gap, reset or incomplete counter row."""
     if previous["code"] != current["code"] or not 0 < current["t"] - previous["t"] <= max_gap:
         return None
-    a, b = previous["counters"], current["counters"]
-    if any(k not in a or k not in b or a[k] > b[k] for k in IP):
+    a, b = previous.get(group, {}), current.get(group, {})
+    if any(k not in a or k not in b or a[k] > b[k] for k in keys):
         return None
-    return {k: b[k] - a[k] for k in IP}
+    return {k: b[k] - a[k] for k in keys}
+
+
+def ip_delta(previous, current, max_gap):
+    return interval_delta(previous, current, max_gap, "counters", IP)
 
 
 def mac_delta(previous, current, max_gap):
@@ -189,7 +200,7 @@ def mac_delta(previous, current, max_gap):
 
 
 def summarize(lines, min_span, max_gap, max_heap_drop=None, expected_elf=None, require_ip_progress=False,
-              max_largest_drop=None, *, mac_intervals=None, rcp_intervals=None, ip_intervals=None,
+              max_largest_drop=None, *, mac_intervals=None, rcp_intervals=None, ip_intervals=None, echo_intervals=None,
               require_stable_topology=False):
     active_intervals = 0
     rcp_samples = rcp_observed = 0
@@ -218,6 +229,8 @@ def summarize(lines, min_span, max_gap, max_heap_drop=None, expected_elf=None, r
         if previous is not None:
             if ip_intervals is not None:
                 ip_intervals.append(ip_delta(previous, s, max_gap))
+            if echo_intervals is not None:
+                echo_intervals.append(interval_delta(previous, s, max_gap, "echo", ECHO))
             changes = mac_delta(previous, s, max_gap)
             if mac_intervals is not None:
                 mac_intervals.append(changes)

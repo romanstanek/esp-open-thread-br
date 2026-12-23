@@ -187,6 +187,7 @@ def exercise_capture(root, mode, *, paired=False, offset=0):
                     if board == "mp10" and n == 100:
                         block = "mac_counters=unavailable"
                     block += " rcp_timeout=0 rcp_reset=0 rcp_restore=0 spinel_parse=0"
+                    block += f" echo32_req={n*10} echo32_reply={n*9}"
                     health = health.replace(" sample_s=", f" {block} sample_s=")
                 if board == "waveshare":
                     health = health.replace("role=router", "role=leader")
@@ -233,6 +234,9 @@ def exercise_capture(root, mode, *, paired=False, offset=0):
         assert [e["round"] for e in probes["slowest_wired_at_least_1s"]] == list(range(0, 10000, 1000))
         event = probes["slowest_wired_at_least_1s"][1]
         assert event["sample_bounds"] == [100, 101]
+        assert result["echo32_intervals_observed"] == dict(s3=2016, waveshare=0, mp10=2016, p4=0)
+        assert event["interval_echo32"]["mp10"] == dict(echo32_req=10, echo32_reply=9)
+        assert event["interval_echo32"]["p4"] is None
         assert result["mac_intervals_observed"] == dict(s3=2016, waveshare=0, mp10=2014, p4=0)
         assert not result["rcp_coverage_complete"]
         assert result["rcp_intervals_observed"] == dict(s3=2016, waveshare=0, mp10=2016, p4=0)

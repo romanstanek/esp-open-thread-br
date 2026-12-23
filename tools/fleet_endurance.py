@@ -32,7 +32,7 @@ def build_directory(board, btmf=False):
 
 
 def fleet(logs, root, min_span=SPAN, max_gap=GAP, require_ip_progress=True, *, mac_intervals=None,
-          rcp_intervals=None, ip_intervals=None, btmf=False):
+          rcp_intervals=None, ip_intervals=None, echo_intervals=None, btmf=False):
     if set(logs) != set(PROFILES) or min_span <= 0 or max_gap <= 0:
         raise ValueError("require all four boards and positive span and gap")
     captures, digests, reports = set(), set(), {}
@@ -54,10 +54,11 @@ def fleet(logs, root, min_span=SPAN, max_gap=GAP, require_ip_progress=True, *, m
             intervals = [] if mac_intervals is not None else None
             radio = [] if rcp_intervals is not None else None
             ip = [] if ip_intervals is not None else None
+            echo = [] if echo_intervals is not None else None
             with log.open(encoding="utf-8", errors="replace") as lines:
                 report = endurance.summarize(lines, min_span, max_gap, expected_elf=digest,
                                              require_ip_progress=require_ip_progress, mac_intervals=intervals,
-                                             rcp_intervals=radio, ip_intervals=ip,
+                                             rcp_intervals=radio, ip_intervals=ip, echo_intervals=echo,
                                              require_stable_topology=require_ip_progress)
             if report["task_profile"] != profile or not report["sample_uptime_checked"]:
                 raise ValueError("wrong board task profile or missing sample uptime")
@@ -67,6 +68,8 @@ def fleet(logs, root, min_span=SPAN, max_gap=GAP, require_ip_progress=True, *, m
                 rcp_intervals[board] = radio
             if ip_intervals is not None:
                 ip_intervals[board] = ip
+            if echo_intervals is not None:
+                echo_intervals[board] = echo
             reports[board] = report
         except OSError as error:
             raise ValueError(f"{board}: cannot read capture or ELF") from error

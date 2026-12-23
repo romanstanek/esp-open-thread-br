@@ -1,4 +1,5 @@
 #include "health.h"
+#include "echo_metrics.h"
 
 #include <inttypes.h>
 #include <stdio.h>
@@ -26,6 +27,14 @@
 #ifndef TCPIP_THREAD_NAME
 #define TCPIP_THREAD_NAME "tcpip"
 #endif
+
+static struct lab_echo_metrics echoes;
+static bool echo_observed;
+
+void lab_health_watch_echo(otInstance *instance)
+{
+    if (!echo_observed) echo_observed = lab_echo_register(instance, &echoes) == OT_ERROR_NONE;
+}
 
 static const char *const k_watch_tasks[] = {
     CONFIG_OPENTHREAD_TASK_NAME,
@@ -213,6 +222,9 @@ static bool collect_ot(struct lab_health_ot *out)
     }
     // Cached host counters only. Never initiate a transaction on a sick RCP.
     lab_spinel_metrics(&out->spinel);
+    out->echo_observed = echo_observed;
+    out->echo_requests = echoes.requests;
+    out->echo_replies = echoes.replies;
 
     esp_openthread_lock_release();
 
@@ -397,6 +409,9 @@ void lab_health_print(const struct lab_health_snapshot *snap)
     const struct lab_spinel_metrics *radio = &snap->ot.spinel;
     printf(" rcp_timeout=%" PRIu32 " rcp_reset=%" PRIu32 " rcp_restore=%" PRIu32 " spinel_parse=%" PRIu32,
            radio->timeout, radio->reset, radio->restore, radio->parse);
+    if (snap->ot.echo_observed)
+        printf(" echo32_req=%" PRIu32 " echo32_reply=%" PRIu32,
+               snap->ot.echo_requests, snap->ot.echo_replies);
     printf(" sample_s=%" PRIu64 "\n", snap->uptime_s);
 }
 
