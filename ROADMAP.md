@@ -2082,6 +2082,16 @@ At 30 minutes, the new attempt had 240 of 240 wired replies, 120 of
 with no denials. The first 1,709 route snapshots showed one gateway
 with no observed change. These samples measure steady operation only.
 
+[Per-interval replay](FAILOVER-PLAN.md#gateway-path-evidence) found the
+same split in every one of the earlier 116 complete five-minute intervals.
+Each contained 40 P4 requests and 40 MP10 replies. In the first eight
+intervals of the new run, MP10 handled all 40 requests and 40 replies
+per interval. All 320 wired and 160 mesh probes returned. Neither run
+shows a change within the observed interval counts. Replaying simulated
+lookup timeouts for rounds 79 and 80 against copies of the new probe
+history verified the diagnostic on both peer slots. The live collector
+observed no such timeout in those rounds.
+
 Two independent tests explored how a wired route could disappear.
 
 - Across five sanitized host profiles, an empty neighbor table led to

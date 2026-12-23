@@ -28,7 +28,7 @@ def unique_fields(items):
     return result
 
 
-def timeline(lines, mode, *, progress=False, mesh_losses=None):
+def timeline(lines, mode, *, progress=False, mesh_losses=None, interrupted=None):
     require(mesh_losses is None or (progress and mesh_losses == {}), "mesh diagnostics require progress")
     span, interval = MODES[mode]
     events = iter(lines)
@@ -57,7 +57,13 @@ def timeline(lines, mode, *, progress=False, mesh_losses=None):
     start = take(mode=mode, span=span, interval=interval)
     samples, rounds = [], []
     last = span // 30
-    if progress:
+    if interrupted is not None:
+        # A failed pre-probe lookup leaves no completion for this round.
+        # Read through the last event, including a new health sample if due.
+        require(progress and type(interrupted) is int and 0 <= interrupted < last,
+                "invalid interrupted round")
+        last = interrupted
+    elif progress:
         # Use only complete sample-to-sample intervals. Never pad a
         # partial capture with a synthetic completion or zero-loss footer.
         records = list(events)
@@ -80,6 +86,8 @@ def timeline(lines, mode, *, progress=False, mesh_losses=None):
             rounds.append(stamp)
             require(offset <= (stamp - start).total_seconds() < offset + 30,
                     "probe outside its scheduled window")
+    if interrupted is not None:
+        require(next(events, None) is None, "extra events after interruption")
     if progress:
         return start, previous, samples, rounds
     end = take(completed=True, probe_anomalies=0)
@@ -90,6 +98,10 @@ def timeline(lines, mode, *, progress=False, mesh_losses=None):
 
 RIO_FIELDS = ("positive", "zero", "rejected", "failed")
 RIO_STATUS = re.compile(r"RA rio64_positive=([0-9]+) rio64_zero=([0-9]+) rejected=([0-9]+) failed=([0-9]+)")
+BOOT_FAULT = re.compile(
+    r"(?:open-br>[ \t]*)?(?:ESP-ROM:esp32|rst:0x[0-9a-fA-F]+\b.*?,[ \t]*boot:0x[0-9a-fA-F]+\b"
+    r"|Guru Meditation Error:)"
+)
 
 
 def board_trace(lines, board, samples, *, clocks_out=None, rio_out=None):
@@ -103,6 +115,9 @@ def board_trace(lines, board, samples, *, clocks_out=None, rio_out=None):
             continue
         if not blocks:
             continue
+        # A reset shortly after a low initial uptime can fit the clock
+        # tolerance. Never ignore explicit in-run boot or panic banners.
+        require(not BOOT_FAULT.match(line.lstrip()), f"{board}: boot or panic during observation")
         if line.startswith("RA rio64"):
             match = RIO_STATUS.fullmatch(line.strip())
             require(match and "rio" not in blocks[-1], "invalid or repeated RIO status")
@@ -178,7 +193,7 @@ FIELDS = {
 }
 
 
-def forwarding(traces, interval):
+def forwarding(traces, interval, path_deltas=None):
     identities = [v[0] for v in traces.values()]
     require(len({node[0] for node, _, _, _ in identities}) == 4 and
             len({node[1] for node, _, _, _ in identities}) == 1 and
@@ -193,6 +208,8 @@ def forwarding(traces, interval):
     for index, pair in enumerate(zip(*changes.values()), 1):
         require(list(map(sum, zip(*pair))) == [expected, expected, 0],
                 f"forwarding counters disagree with workload at interval {index}")
+    if path_deltas is not None:
+        path_deltas.update(changes)
     return {board: dict(zip(("requests", "replies", "denied"), map(sum, zip(*rows))))
             for board, rows in changes.items()}
 
@@ -211,7 +228,8 @@ def mesh_observations(echo, index, per_sample, losses):
     return rows
 
 
-def report(directory, root, mode, *, progress=False, btmf=False, boundary=None, diagnose_loss=False):
+def report(directory, root, mode, *, progress=False, btmf=False, boundary=None,
+           diagnose_loss=False, path_deltas=None):
     require(not diagnose_loss or (progress and boundary is None), "loss diagnostics require standalone progress")
     losses = {} if diagnose_loss else None
     span, interval = MODES[mode]
@@ -234,7 +252,7 @@ def report(directory, root, mode, *, progress=False, btmf=False, boundary=None, 
     per_sample = interval // 30
     starts = [start + timedelta(seconds=i * 30 if i % per_sample else samples[i // per_sample])
               for i in range(len(rounds))]
-    totals = forwarding(traces, interval)
+    totals = forwarding(traces, interval, path_deltas)
     probes = verify_probes(directory, len(rounds), round_times=rounds, prefix_only=progress,
                            routes=traces["mp10"][0][2], round_starts=starts, latency=True,
                            boundary=boundary, mesh_losses=losses)

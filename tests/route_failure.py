@@ -1,0 +1,67 @@
+"""Interrupted collector replay. Inputs are entirely synthetic."""
+from datetime import datetime, timedelta, timezone
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+from soak_fixtures import wired
+
+tool = Path(__file__).resolve().parents[1] / "tools" / "route-expiry.py"
+start = datetime(2026, 12, 23, 20, tzinfo=timezone.utc)
+
+
+def event(t, **kwargs):
+    return dict(utc=(start + timedelta(seconds=t)).isoformat(), **kwargs)
+
+
+timeline = [event(0, mode="smoke", span=60, interval=30), event(1, sample=0),
+            event(9, probes=0, results=dict(s1232=True, w8=True, p=True, m=False)),
+            event(31, sample=1)]
+prior = wired(3, "fd22::2", 1232) + wired(6, "fd22::3", 8)
+partial = prior + wired(32, "fd22::2", 8)
+rows = [dict(at=start.timestamp()+i+34, sample=i, interface="en0",
+             prefix="fd22::/64", gateways=hops)
+        for i, hops in enumerate([["fe80::1"], [], ["fe80::2"]])]
+lookup = event(35, index=1, peer="s", code=0, hop="-", stdout="PRIVATE", stderr="PRIVATE")
+
+with tempfile.TemporaryDirectory() as temp:
+    d = Path(temp)
+
+    def run(failed=lookup, log=prior, events=timeline, table=rows, expected=None):
+        for name, records in (("timeline.jsonl", events), ("routes", table)):
+            (d / name).write_text("".join(json.dumps(rec) + "\n" for rec in records))
+        (d / "failed-route.json").write_text(failed if isinstance(failed, str) else json.dumps(failed))
+        (d / "wired.txt").write_text(log)
+        result = subprocess.run([sys.executable, tool, "failure", d / "routes", d],
+                                text=True, capture_output=True)
+        assert not any(token in result.stdout + result.stderr for token in
+                       ("PRIVATE", "fd22", "fe80", str(d), "Traceback"))
+        if expected is None:
+            assert result.returncode == 2 and not result.stdout, result
+            return
+        assert result.returncode == 0 and not result.stderr, result
+        out = json.loads(result.stdout)
+        assert out["diagnostic_only"] and out["outcome"] == expected
+        assert out["round"] == 1 and out["prior_mesh_losses"] == 1
+        assert out["peer"] == ("s3" if log == prior else "waveshare")
+        assert [row["gateways"] for row in out["bracket"]] == [[1], [], [2]]
+
+    run(expected="unrecognized_path")
+    run(dict(lookup, code=1), expected="command_failed")
+    timeout = event(35, index=1, peer="w", timeout=True)
+    run(timeout, partial, expected="timeout")
+    run(timeout)
+    run(log=partial)
+    run(log=prior.replace("fd22::3", "fd22::2"))
+    run(log=prior.replace("fd22", "fd33"))
+    run(events=timeline[:-1])
+    run(events=timeline + [event(36, probes=1)])
+    run(table=rows[:-1])
+    run(table=[dict(row, interface="en1") for row in rows])
+    run(json.dumps(lookup).replace('{"utc"', '{"code":1,"utc"'))
+    for override in (dict(hop="p"), dict(index=True), dict(index=None), dict(code=False),
+                     dict(peer="p"), dict(utc=event(30)["utc"]), dict(utc=event(61)["utc"])):
+        run({**lookup, **override})
+print("PASS  interrupted Mac lookup matched to the last scheduled probe and sampled route bracket")

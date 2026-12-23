@@ -443,6 +443,9 @@ def main():
     review = commands.add_parser("continuity", help="summarize sampled /64 changes without a packet capture")
     review.add_argument("samples")
     review.add_argument("--at", help="bracket an ISO 8601 event time with explicit timezone")
+    failed = commands.add_parser("failure", help="bracket an interrupted soak lookup")
+    failed.add_argument("samples")
+    failed.add_argument("directory")
     analyze = commands.add_parser("report")
     analyze.add_argument("samples")
     analyze.add_argument("capture")
@@ -464,6 +467,16 @@ def main():
                     outputs.append((other, stack.enter_context(open(args.also[1], "x"))))
                 observe(args, outputs)
             return 0
+        if args.mode == "failure":
+            from pathlib import Path
+            from route_failure import failure
+            with open(args.samples, encoding="utf-8") as rows:
+                samples = read_samples(rows)
+            prefix = validate_samples(samples, require_index=True)
+            event, at = failure(Path(args.directory), prefix, samples[0]["interface"])
+            review = continuity(samples, at)
+            print(json.dumps(dict(diagnostic_only=True, **event, bracket=review["bracket"])))
+            return 0
         if args.mode == "continuity":
             with open(args.samples, encoding="utf-8") as rows:
                 print(json.dumps(continuity(read_samples(rows), args.at)))
@@ -475,7 +488,7 @@ def main():
             parser.error("tolerance must be nonnegative")
         with open(args.samples, encoding="utf-8") as rows, open(args.capture, "rb") as capture:
             return report(read_samples(rows), frames(capture), args.tolerance)
-    except (ValueError, KeyError, TypeError, OverflowError, OSError, subprocess.SubprocessError):
+    except (ValueError, KeyError, TypeError, OverflowError, OSError, RecursionError, subprocess.SubprocessError):
         print("Incomplete trial: check route samples, interface and capture", file=sys.stderr)
         return 2
 

@@ -106,6 +106,21 @@ for i, board in enumerate(("s3", "waveshare", "mp10", "p4"), 1):
         if old in text:
             reject(board_trace, text.replace(old, new, 1).splitlines(), board, samples)
 assert forwarding(traces, 30)["p4"] == dict(requests=8, replies=0, denied=0)
+# A reset during the first interval can be hidden by the clock tolerance
+# when the baseline uptime is only a few seconds. Keep the measured clock
+# and counters plausible so the console evidence alone catches the fault.
+peer = status("s3", 1, 0)
+first = peer + "health uptime_s=3\n" + peer
+second = peer + "health uptime_s=28\n" + peer
+for marker in ("ESP-ROM:esp32s3-20210327", "ESP-ROM:esp32p4-eco2-20240710",
+               "rst:0x1 (POWERON),boot:0x8 (SPI_FAST_FLASH_BOOT)",
+               "open-br> ESP-ROM:esp32s3-20210327",
+               "Guru Meditation Error: Core  1 panic'ed (LoadProhibited). Exception was unhandled."):
+    reject(board_trace, (first + marker + "\n" + second).splitlines(), "s3", [0, 30])
+    # The operator may start recording before the first status poll.
+    board_trace((marker + "\n" + first + second).splitlines(), "s3", [0, 30])
+board_trace((first + "note: ESP-ROM:esp32s3-20210327\n" + second).splitlines(), "s3", [0, 30])
+print("PASS  in-run ROM reset and panic evidence defeats apparently continuous status polls")
 rio = {}
 board_trace(text.splitlines(), "p4", samples, rio_out=rio)
 assert rio == {"p4": None}

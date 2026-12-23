@@ -156,6 +156,8 @@ observation. Its presence does not prove physical carrier. Retain every
 indexed row starting at zero. The single-prefix report still reads
 older unindexed logs, where an omitted row may be undetectable.
 
+### Gateway path evidence
+
 To investigate a failed peer lookup during an endurance run, record
 the same indexed table on the wired Mac. Use the UTC timestamp from
 the failed lookup, or omit `--at` for a summary of the whole file.
@@ -172,6 +174,36 @@ three seconds or an event without both bounds invalidates the comparison.
 The table can change between samples. It cannot establish which cached
 host route the Mac selected, delivery to either peer or why a route
 disappeared. Keep raw lookups and tables private.
+
+If the collector stopped and saved `failed-route.json`, cross-check the
+interruption against the complete timeline prefix and both ping6 streams.
+
+```bash
+python3 tools/route-expiry.py failure private/routes.jsonl "$RUN"
+python3 tools/soak_paths.py soak "$RUN" --progress
+```
+
+The first command expects the en0 collector layout and at least one
+previous round. A failed S3 lookup leaves no wired output in that round.
+A failed Waveshare lookup leaves only the S3 pair. The checker verifies
+the two stable destinations in the sampled /64, the last scheduled slot
+and all earlier wired pairs. It distinguishes a command timeout, a
+nonzero exit and an unrecognized path. The timestamp records detection
+of the failure. A two-second timeout may have begun before the bracket.
+The count of earlier mesh losses comes from the timeline only.
+
+The second command checks the completed intervals against the raw wired
+and mesh replies, firmware identities and health records. For a run with
+a recorded mesh loss, add `--diagnose-loss` alongside `--progress` and
+retain the failed qualification result. A split interval has all requests
+on one gateway and all replies on the other. A mixed interval has traffic
+on both gateways in at least one direction. The output combines adjacent
+intervals with identical counts. Bounds [2, 5] cover three intervals
+and counts are per interval. Neither diagnostic can qualify a handoff or
+an endurance run. Explicit ROM boot, reset and panic banners after the
+first status poll invalidate the replay when present in the captured logs.
+
+### Capture route advertisements
 
 For a change between distinct prefixes, use the
 [paired renumbering trial](docs/renumbering.md) to record both routes from
