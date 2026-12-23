@@ -57,6 +57,8 @@ unsigned lab_generation(void);
 unsigned lab_invalidate(void);
 // Return 1 only if the worker invalidated this session, never a newer one.
 int lab_invalidate_if_current(unsigned session);
+// Always fence the unobserved link. Invalidate only the sampled session.
+int lab_link_unverified(unsigned session);
 // Called only on the lwIP thread. NULL withdraws both automatic routes.
 void lab_auto_routes(unsigned epoch, const uint8_t *lan, const uint8_t *mesh);
 // TCP/IP thread only. Changes when either installed /64 is replaced.

@@ -32,11 +32,11 @@ static otDeviceRole role = OT_DEVICE_ROLE_LEADER;
 static otOperationalDatasetTlvs dataset = {.mLength = 1, .mTlvs = {1}};
 static otExtendedPanId xpan;
 static otBorderRoutingState state = OT_BORDER_ROUTING_STATE_UNINITIALIZED;
-static bool fail_down, fail_apply, invalidate_on_apply, defer_transmit;
+static bool fail_down, fail_apply, invalidate_on_apply, invalidate_on_inspect, defer_transmit;
 static bool check_refresh;
 static struct nd_message *delayed_tx;
 static struct nd_message *queued_tx;
-static bool emit_ra, fail_enqueue, fail_output, positive_rio, skip_ra, fail_disable, fast_output;
+static bool emit_ra, fail_enqueue, fail_output, positive_rio, skip_ra, fail_disable, fast_output, expect_stale_ra;
 static unsigned ra_outputs, unmatched_outputs;
 static enum { FINAL_NORMAL, FINAL_WRONG, FINAL_MULTIPLE, FINAL_RESERVED, FINAL_SHORT, FINAL_BAD_TAIL,
               FINAL_WRONG_DEST, FINAL_NO_LOOKUP, FINAL_RENUMBER } final_ra;
@@ -191,6 +191,7 @@ static err_t tcpip_callback_wait(void (*fn)(void *), void *arg)
         transmit(queued_tx);
         queued_tx = NULL;
     }
+    if (invalidate_on_inspect && fn == inspect) lab_invalidate(); // Thread changed during inspection
     if (fail_callback || (fail_inspect && fn == inspect) || (fail_apply && fn == apply)) return ERR_MEM;
 #ifdef LAB_BBR
     if (fn == consume_observation) {
@@ -416,7 +417,7 @@ otError otBorderRoutingSetEnabled(otInstance *ot, bool on)
         default: break;
         }
         otError result = otPlatInfraIfSendIcmp6Nd(ot, manager_index, &dest, ra, len);
-        assert(result == (fail_enqueue ? OT_ERROR_NO_BUFS : OT_ERROR_NONE));
+        assert(result == (expect_stale_ra ? OT_ERROR_FAILED : fail_enqueue ? OT_ERROR_NO_BUFS : OT_ERROR_NONE));
     }
     state = on ? OT_BORDER_ROUTING_STATE_RUNNING : OT_BORDER_ROUTING_STATE_DISABLED;
     return OT_ERROR_NONE;
@@ -1786,6 +1787,69 @@ static void missed_thread_tests(void)
     puts("PASS  automatic worker fences stale routes and requalifies after missing lock or instance");
 }
 
+static void missed_link_and_thread_tests(void)
+{
+    role = OT_DEVICE_ROLE_ROUTER;
+    neighbor = true;
+    assert(infra_start(start) == OT_ERROR_NONE);
+    step(now + 1);
+    step(now + 3000);
+    for (unsigned i = 0; i < 2; i++) {
+        assert(current.up && current.count && partition.qualified_router && weight == 66);
+        assert(otPlatInfraIfHasAddress(NULL, index_lan, &current.addr[0]));
+        unsigned epoch = lab_link_epoch(), sent_before = atomic_load(&sent), down_before = downs;
+        unsigned session = lab_generation();
+        unsigned received_before = atomic_load(&received);
+        // A quick cable cycle evades the event task and the down sample.
+        // The same worker pass also misses the OT lock or the instance.
+        receive(NULL);
+        receive(NULL);
+        net.flags &= ~NETIF_FLAG_LINK_UP;
+        fail_inspect = true;
+        if (i) {
+            invalidate_on_inspect = true;
+            lose_instance_in = 1;
+        } else fail_lock_in = 1;
+        step(now + 1);
+        fail_inspect = invalidate_on_inspect = false;
+        net.flags |= NETIF_FLAG_LINK_UP;
+        assert(!lab_auto_ready() && !fail_lock_in && !lose_instance_in);
+        assert(lab_generation() == session + 1); // Never invalidate a replacement session.
+        assert(!otPlatInfraIfHasAddress(NULL, index_lan, &current.addr[0]));
+        // An old manager may still attempt a synchronous withdrawal before
+        // fresh DAD. This exception to the session check needs a link fence.
+        emit_ra = expect_stale_ra = true;
+        fail_down = true;
+        router_status = ROUTER_NO_OUTBOUND;
+        step(now + 1);
+        emit_ra = expect_stale_ra = false;
+        assert(lab_link_epoch() != epoch && atomic_load(&sent) == sent_before);
+        assert(!rx->count && atomic_load(&received) == received_before);
+        assert(!current.up && atomic_load(&link_lost) && !lab_auto_ready());
+        assert(!partition.tracking && weight == 65 && downs == down_before);
+        fail_down = false;
+        fail_lock_in = 1; // A second missed OT sample must retain the down notification.
+        step(now + 1);
+        assert(!fail_lock_in && atomic_load(&link_lost) && downs == down_before);
+        step(now + 1);
+        assert(!atomic_load(&link_lost) && downs == down_before + 1 && !current.up);
+        step(now + 3000);
+        assert(!lab_auto_ready() && !partition.tracking);
+        router_status = ROUTER_OK;
+        step(now + 1);
+        step(now + 2999);
+        assert(!lab_auto_ready() && !partition.qualified_router);
+        delay_auto_dad = true;
+        step(now + 1);
+        assert(onlink.tentative && !lab_auto_ready() && weight == 65);
+        delay_auto_dad = auto_tentative = false;
+        step(now + 1);
+        assert(lab_auto_ready() && current.up && partition.qualified_router && weight == 66);
+    }
+    infra_stop();
+    puts("PASS  simultaneous link and Thread sample failures fence stale withdrawal and retry down");
+}
+
 static void election_dad_tests(void)
 {
     role = OT_DEVICE_ROLE_ROUTER;
@@ -2291,6 +2355,7 @@ int main(void)
     router_link_tests();
     missed_thread_tests();
     election_dad_tests();
+    missed_link_and_thread_tests();
     recovery_cycles();
     withdrawal_tests();
     dataset_tx_tests();

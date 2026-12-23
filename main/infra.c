@@ -1032,12 +1032,19 @@ static void worker_step(struct pending_nd item, unsigned *poll_ms)
     struct routes routes = { .session = lab_generation() };
     struct snapshot next = { .link_epoch = lab_link_epoch(), .session = routes.session };
     bool inspected = tcpip_callback_wait(inspect, &next) == ERR_OK;
+    // A failed inspection can hide a cable cycle. Fence the old address
+    // before waiting on OT. A manager stopping after a missed lock may
+    // send its final RA across a session change, never across a link change.
+    if (!inspected) {
+        if (lab_link_unverified(routes.session)) routes.session++;
+        atomic_store(&link_lost, true);
+    }
     bool acquired = esp_openthread_lock_acquire(portMAX_DELAY);
     otInstance *ot = acquired ? esp_openthread_get_instance() : NULL;
     if (!ot) {
         // No safe manager access. Fence the sampled routes and queued ND
         // now, then withdraw and qualify anew on the next locked sample.
-        lab_invalidate_if_current(routes.session);
+        if (inspected) lab_invalidate_if_current(routes.session);
         atomic_fetch_add(&apply_failures, 1);
         missed_thread_sample = true;
         *poll_ms = 500;
@@ -1056,11 +1063,6 @@ static void worker_step(struct pending_nd item, unsigned *poll_ms)
         esp_openthread_lock_release();
         free(msg);
         return;
-    }
-    // Route withdrawal alone does not invalidate a queued ND transmit.
-    if (!inspected) {
-        lab_link_down();
-        routes.session = lab_generation();
     }
     bool lost = atomic_exchange(&link_lost, false);
     if (lost) {

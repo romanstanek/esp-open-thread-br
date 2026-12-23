@@ -164,6 +164,14 @@ void lab_link_down(void)
     lab_invalidate();
 }
 
+int lab_link_unverified(unsigned session)
+{
+    // A concurrent Thread change retires ordinary traffic, but a final
+    // withdrawal is still allowed until the Ethernet epoch advances.
+    atomic_fetch_add(&link_epoch, 1);
+    return lab_invalidate_if_current(session);
+}
+
 int lab_automatic(void) { return atomic_load(&automatic); }
 
 void lab_begin_auto(void)
