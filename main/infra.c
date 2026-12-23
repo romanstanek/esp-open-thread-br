@@ -989,15 +989,28 @@ static void worker(void *arg)
     }
 }
 
-otError infra_start_with(bool (*start_ethernet)(void), otError (*restore)(otInstance *))
+// Classify the role under the same OT lock as the failed startup check.
+// A later role sample could mask an unrelated failure or miss reattachment.
+static bool startup_role(otInstance *ot, bool *wait_for_role)
 {
+    otDeviceRole role = otThreadGetDeviceRole(ot);
+    if (wait_for_role && (role == OT_DEVICE_ROLE_DETACHED || role == OT_DEVICE_ROLE_CHILD))
+        *wait_for_role = true;
+    return lab_role_allowed(role, true);
+}
+
+otError infra_start_with(bool (*start_ethernet)(void), otError (*restore)(otInstance *), bool *wait_for_role)
+{
+    if (wait_for_role) *wait_for_role = false;
     if (lab_enabled()) return OT_ERROR_NONE;
 
     if (!esp_openthread_lock_acquire(portMAX_DELAY)) return OT_ERROR_FAILED;
     otInstance *ot = esp_openthread_get_instance();
     otError err = OT_ERROR_NONE;
     otOperationalDatasetTlvs dataset;
-    if (!ot || !eligible(ot) || otDatasetGetActiveTlvs(ot, &dataset) != OT_ERROR_NONE) {
+    if (!ot || strcmp(otThreadGetNetworkName(ot), LAB_NAME) ||
+        otDatasetGetActiveTlvs(ot, &dataset) != OT_ERROR_NONE || !dataset.mLength ||
+        dataset.mLength > sizeof(dataset.mTlvs) || !startup_role(ot, wait_for_role)) {
         esp_openthread_lock_release();
         return OT_ERROR_INVALID_STATE;
     }
@@ -1031,12 +1044,15 @@ otError infra_start_with(bool (*start_ethernet)(void), otError (*restore)(otInst
     // The pinned manager caches the local prefix while disabled. Reusing
     // the same interface index does not force it to recompute that prefix.
     otIp6Prefix local;
-    if (ot != esp_openthread_get_instance() || !eligible(ot) || !same_active_dataset(ot, &dataset) ||
+    if (ot != esp_openthread_get_instance() || strcmp(otThreadGetNetworkName(ot), LAB_NAME) ||
+        !same_active_dataset(ot, &dataset) ||
         memcmp(&identity, otThreadGetExtendedPanId(ot), sizeof(identity)) ||
         (infra_configured() && memcmp(&bound, &identity, sizeof(identity))) ||
         otBorderRoutingGetOnLinkPrefix(ot, &local) != OT_ERROR_NONE || local.mLength != 64 ||
         !lab_local_prefix_matches(local.mPrefix.mFields.m8, identity.m8)) {
         puts("Routing identity changed or prefix stale. Verify the dataset and reboot before activation.");
+        err = OT_ERROR_INVALID_STATE;
+    } else if (!startup_role(ot, wait_for_role)) {
         err = OT_ERROR_INVALID_STATE;
     }
     if (err == OT_ERROR_NONE && restore) err = restore(ot);

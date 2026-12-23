@@ -4,6 +4,7 @@
 static err_t tcpip_callback_wait(void (*fn)(void *), void *arg);
 #define tcpip_try_callback tcpip_callback_wait
 #include "../main/infra.c"
+#include "../main/restore.c"
 #include "storage.h"
 #ifdef LAB_SRP
 #include <openthread/srp_server.h>
@@ -119,6 +120,7 @@ static bool defer_observation;
 static unsigned wakeups;
 #endif
 static unsigned fail_lock_in;
+static bool detach_in_prepare;
 bool esp_openthread_lock_acquire(unsigned timeout)
 {
     assert(!locked);
@@ -143,6 +145,10 @@ static err_t tcpip_callback_wait(void (*fn)(void *), void *arg)
     }
     if (invalidate_on_apply && fn == apply) lab_invalidate();
     fn(arg);
+    if (fn == prepare && detach_in_prepare) {
+        detach_in_prepare = false;
+        role = OT_DEVICE_ROLE_DETACHED;
+    }
     if (fn == sync_manual && replace_after_duplicate) {
         assert(*(bool *)arg);
         infra_thread_changed(OT_CHANGED_THREAD_NETWORK_NAME, NULL);
@@ -320,6 +326,9 @@ otError otBorderRoutingGetFavoredOmrPrefix(otInstance *ot, otIp6Prefix *p, otRou
 
 static bool start(void) { assert(!locked); return true; }
 static bool change_identity(void) { dataset.mTlvs[0]++; return start(); }
+static otDeviceRole role_after_start;
+static bool change_role(void) { role = role_after_start; return start(); }
+static bool change_both(void) { dataset.mTlvs[0]++; return change_role(); }
 static unsigned step(int64_t ms)
 {
     now = ms;
@@ -727,6 +736,51 @@ static void auto_btmf_tests(otInstance *instance)
 }
 #endif
 
+// Exercise the real restore task and manager together. Drop the role
+// once during driver startup and once during the TCP/IP callback.
+static atomic_int restore_state;
+static unsigned driver_starts, restore_waits, profile_checks, profile_applies, task_exits;
+static otOperationalDatasetTlvs boot_dataset;
+
+bool boot_matches(otInstance *ot)
+{
+    assert(locked && ot == (otInstance *)&net);
+    profile_checks++;
+    return lab_same_dataset(&dataset, &boot_dataset);
+}
+
+otError boot_apply(otInstance *ot)
+{
+    assert(locked && restore_state == APPLYING && !armed && !enabled);
+    assert(ot == (otInstance *)&net && role == OT_DEVICE_ROLE_ROUTER);
+    assert(lab_same_dataset(&dataset, &boot_dataset));
+    profile_applies++;
+    return OT_ERROR_NONE;
+}
+
+int esp_eth_start(esp_eth_handle_t handle)
+{
+    assert(handle == &net && !locked && restore_state == STARTING);
+    driver_starts++;
+    role = OT_DEVICE_ROLE_CHILD;
+    return ESP_OK;
+}
+
+int esp_eth_stop(esp_eth_handle_t handle) { assert(false); return -1; }
+bool esp_netif_is_netif_up(esp_netif_t *n) { assert(n == &net); return true; }
+
+void vTaskDelay(unsigned ticks)
+{
+    assert(!locked && ticks == 1000 && restore_state == WAITING);
+    assert(!armed && !enabled && !profile_applies && !infra_configured());
+    assert(restore_waits < 2);
+    assert(role == (restore_waits ? OT_DEVICE_ROLE_DETACHED : OT_DEVICE_ROLE_CHILD));
+    restore_waits++;
+    role = OT_DEVICE_ROLE_ROUTER;
+}
+
+void vTaskDelete(TaskHandle_t task) { assert(!task && !locked); task_exits++; }
+
 static void auto_tests(void)
 {
     role = OT_DEVICE_ROLE_ROUTER;
@@ -734,7 +788,31 @@ static void auto_tests(void)
     stale = true;
     assert(infra_start(start) == OT_ERROR_INVALID_STATE);
     stale = false;
-    assert(infra_start_with(start, reject_restore) == OT_ERROR_INVALID_STATE);
+    bool wait_for_role = true;
+    assert(infra_start_with(start, reject_restore, &wait_for_role) == OT_ERROR_INVALID_STATE);
+    assert(!wait_for_role);
+    const otDeviceRole roles[] = {OT_DEVICE_ROLE_CHILD, OT_DEVICE_ROLE_DETACHED, OT_DEVICE_ROLE_DISABLED};
+    for (unsigned i = 0; i < sizeof(roles) / sizeof(roles[0]); ++i) {
+        role_after_start = roles[i];
+        role = OT_DEVICE_ROLE_ROUTER;
+        assert(infra_start_with(change_role, reject_restore, &wait_for_role) == OT_ERROR_INVALID_STATE);
+        assert(wait_for_role == (role != OT_DEVICE_ROLE_DISABLED));
+        assert(infra_start_with(start, reject_restore, &wait_for_role) == OT_ERROR_INVALID_STATE);
+        assert(wait_for_role == (role != OT_DEVICE_ROLE_DISABLED));
+        assert(!armed && !enabled && !infra_configured() && !locked);
+    }
+    role_after_start = OT_DEVICE_ROLE_CHILD;
+    role = OT_DEVICE_ROLE_ROUTER;
+    assert(infra_start_with(change_both, reject_restore, &wait_for_role) == OT_ERROR_INVALID_STATE);
+    assert(!wait_for_role);
+    dataset.mTlvs[0]--;
+    role = OT_DEVICE_ROLE_ROUTER;
+    stale = true;
+    assert(infra_start_with(change_role, reject_restore, &wait_for_role) == OT_ERROR_INVALID_STATE);
+    assert(!wait_for_role);
+    stale = false;
+    role = OT_DEVICE_ROLE_ROUTER;
+    puts("PASS  startup defers only transient roles and never masks stale prefixes or dataset changes");
     assert(!armed && !enabled && !infra_configured());
     for (unsigned stage = 1; stage <= 3; stage++) {
         fail_lock_in = stage;
@@ -747,7 +825,15 @@ static void auto_tests(void)
     puts("PASS  automatic routing stays disabled at every startup lock failure");
     net.num++; // Ethernet stopped after failed restore, then restarted.
     assert(manager_index != netif_get_index(&net));
-    assert(infra_start(start) == OT_ERROR_NONE);
+    boot_dataset = dataset;
+    restore_state = WAITING;
+    detach_in_prepare = true;
+    restore_bind(&net, &net);
+    restore_routing(&restore_state);
+    assert(restore_state == AUTO && task_exits == 1 && enabled && armed);
+    assert(profile_checks == 3 && profile_applies == 1 && driver_starts == 1 && restore_waits == 2);
+    assert(!detach_in_prepare && !partition.stable && lab_route(thread_prefix) == OTHER);
+    puts("PASS  restore worker survives demotion at Ethernet start and detachment during route preparation");
     assert(manager_index == netif_get_index(&net) && manager_index == index_lan);
     neighbor = true;
     step(0);

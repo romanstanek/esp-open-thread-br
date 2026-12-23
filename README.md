@@ -983,9 +983,16 @@ the worker starts applying the saved profile, cancellation is too late.
 If the console reports a busy restore, retry `lab stop` after startup.
 A missing cable keeps the restore pending. If the link drops during
 activation and the six-second link wait expires, the worker retries
-after one second and rechecks the dataset and Thread role. Other startup
-errors trigger cleanup and end the attempt even if the cable also drops. If the driver fails to stop, reboot
-before retrying routing.
+after one second and rechecks the dataset and Thread role. It also
+waits if Thread has become detached or a child by either role check
+during activation. It keeps the existing Ethernet driver and requires
+a router or leader role again before applying the profile. Disabling
+Thread, changing the dataset, a stale local prefix or a separate startup
+error ends the attempt. A driver stop failure requires a reboot.
+
+`lab status` reports the [boot worker's recorded outcome](docs/health.md#automatic-startup-after-a-reset).
+It stays separate from the current routing state and the profile
+selected for the next boot.
 Stopping routing does not disable the
 Thread interface. Disable the boot profile before idle-boot trials.
 

@@ -24,10 +24,11 @@ void infra_thread_changed(otChangedFlags flags, void *context);
 
 void infra_bind(esp_netif_t *eth);
 // Optional restore hook runs under the OT lock after identity checks and before arming.
-otError infra_start_with(bool (*start_ethernet)(void), otError (*restore)(otInstance *));
+// wait_for_role distinguishes a temporary demotion from other startup failures.
+otError infra_start_with(bool (*start_ethernet)(void), otError (*restore)(otInstance *), bool *wait_for_role);
 static inline otError infra_start(bool (*start_ethernet)(void))
 {
-    return infra_start_with(start_ethernet, NULL);
+    return infra_start_with(start_ethernet, NULL, NULL);
 }
 // Caller holds the OT lock. Check the exact bytes about to be fingerprinted.
 bool infra_matches_session(otInstance *ot, const otOperationalDatasetTlvs *dataset);

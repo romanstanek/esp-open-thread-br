@@ -80,12 +80,16 @@ startup and callback registration, a nonempty Spinel version from the RCP
 handshake, and a started console. If a saved profile starts Thread, its
 restore task must also be created. A missing profile, an uncommissioned
 device or a different dataset permits an idle boot. A malformed or
-unreadable saved profile, failure to compute the dataset fingerprint,
+unreadable saved profile, a missing OpenThread instance during a
+configured restore, failure to compute the dataset fingerprint,
 failure to acquire the startup lock, or failure to start IPv6 or Thread
 fails the local checkpoint. The saved profile remains available for
 diagnosis or a return to the previous firmware. Ethernet carrier,
 attachment, neighbors and forwarding
 are deliberately outside this check. Routing workers start on demand.
+The pinned SDK can report an active dataset read failure as
+uncommissioned. An idle checkpoint alone cannot verify dataset
+preservation. Compare the private dataset before and after every trial.
 The version string is cached. Before confirming a healthy pending
 image with a fallback, the checkpoint verifies the fallback again and
 waits up to two seconds for the OpenThread lock. It then issues a live

@@ -11,3 +11,4 @@ void restore_bind(esp_eth_handle_t driver, esp_netif_t *ethernet);
 bool start_ethernet(void);
 bool cancel_restore(atomic_int *mode);
 void restore_routing(void *arg);
+void restore_status(void);

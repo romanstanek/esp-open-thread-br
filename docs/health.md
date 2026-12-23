@@ -190,6 +190,69 @@ block prints `mac_counters=unavailable`.
   `mac_fcs` count duplicates and frame check failures visible to the host.
   A radio can discard corrupt frames before the host sees them.
 
+## Automatic startup after a reset
+
+`lab status` starts with the boot worker's record. `boot_restore=not_started`
+means the task has not run. This includes idle boots, a task that could
+not be created and failures before the task started. Check the startup
+console to distinguish them. A running worker reports `pending`.
+After it exits the result stays fixed until reboot. For example, a host
+test produced the following line.
+
+```text
+boot_restore=armed started_ms=234 finished_ms=2234 role_waits=1 link_waits=0 role_retries=1 link_retries=0
+```
+
+- `armed` means the worker applied the profile and entered automatic
+  mode. `unarmed` includes cancellation and startup errors. A later
+  manual start or stop does not change this history.
+- Both timestamps are milliseconds since startup. The interval covers
+  the worker only. Partition qualification, Ethernet address validation
+  and the first forwarded packet can happen later.
+- Waits count polling iterations without an eligible Thread role or
+  Ethernet link. Retries count activation attempts returned to the
+  waiting state because the role changed or the link wait expired.
+
+### Cold-start replay on one gateway
+
+Run separately on each candidate after endurance, using the verified
+Backbone TMF builds. The tested board must be the sole active gateway
+on an isolated Ethernet link. Keep a Thread neighbor and a wired host
+running. Use the same Ethernet and OMR /64s throughout. This trial
+requires both directions through the tested router. Measure multi-router
+handoff separately.
+
+1. [Save automatic startup](../README.md#unattended-lab-startup).
+   Wait for steady routing. Record one complete `lab status`, `lab boot`,
+   `lab usb` (P4 only) and `lab health` in that order in `before.log`.
+   Use unprefixed output starting at `boot_restore=`. Preserve the
+   original console and host timestamps privately. Allow more uptime
+   here than the expected duration of the post-boot capture.
+2. Power-cycle only the gateway. Record power return on the host clock.
+   Leave the dataset, preferences and routing controls untouched. Save
+   the same four or three command outputs in `ready.log` when automatic
+   routing is armed and both prefixes are ready. Keep earlier polls
+   separately. Require the power-on reset reason. Compare the dataset
+   privately and check for any unexpected manual intervention.
+3. Run `ping6 --apple-time -n -B "$INTERFACE" -c 2 -s 8 "$THREAD_PEER"`
+   on the Mac. Save its output alone as `wired.txt`. Collect another
+   snapshot as `after.log`. Use quiet links. The checker requires two
+   additional requests and replies, no denials or route update failures,
+   and a stable post-boot router identity.
+4. Run `python3 tools/restore_trial.py s3 "$DIRECTORY"` from the project
+   root, substituting `waveshare`, `mp10` or `p4` as needed. The report
+   compares the running ELF identity with the local build, checks the
+   RCP version, boot settings and health sample, and reports the first
+   supplied ready snapshot's uptime and both RTTs. It cannot identify
+   the precise first usable route or prove that no console commands
+   were omitted. Review the continuous records as well.
+
+Repeat with delayed carrier. Separately test cancellation during the
+wait, opt-out on the next boot and an isolated leader without neighbors.
+Expect no transit in those negative controls. An isolated leader can
+reach `armed` without ready routes. The positive replay must reject
+these cases. Restore the saved lab settings afterwards.
+
 ## Suggested Endurance Sampling Cadence
 
 - Poll `lab health` (alongside `lab stats` / `lab status`) every **5–15 minutes**

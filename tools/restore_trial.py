@@ -1,0 +1,107 @@
+#!/usr/bin/env python3
+"""Check saved cold-start evidence for one isolated, sole Ethernet gateway."""
+import argparse
+import hashlib
+from ipaddress import IPv6Network
+import json
+from pathlib import Path
+import re
+
+from endurance import snapshots
+from fleet_endurance import PROFILES, build_directory
+from pair_preflight import capture
+from soak_probes import wired_pair
+from verify import read_flags
+
+
+def require(condition, reason):
+    if not condition:
+        raise ValueError(reason)
+
+
+def snapshot(path, board, flags, elf):
+    lines = [line.strip() for line in path.read_text().splitlines() if line.strip()]
+
+    def one(marker, pattern):
+        found = [line for line in lines if marker in line]
+        match = re.fullmatch(pattern, found[0]) if len(found) == 1 else None
+        require(match, "missing or ambiguous " + marker)
+        return match.groups()
+
+    require(len(lines) > 2 and lines[0].startswith("boot_restore=") and
+            lines[1] == "app_elf_sha256=" + elf, "expected a complete status after the boot record")
+    info = capture(path, flags, elf)
+    require(info["identity"] and info["next_boot"]["mode"] == "automatic", "missing automatic boot profile")
+    require(not any(re.search(r"\blab (auto|stop|publish|boot (save|off))\b", line) for line in lines),
+            "unexpected routing or profile command")
+    phase, *fields = one("boot_restore=", r"boot_restore=(armed|unarmed|not_started)"
+                         r"(?: started_ms=(\d+) finished_ms=(\d+) role_waits=(\d+) link_waits=(\d+)"
+                         r" role_retries=(\d+) link_retries=(\d+))?")
+    require((phase == "not_started") == (fields[0] is None), "incomplete boot record")
+    records = list(snapshots(lines))
+    require(len(records) == 1 and records[0]["tagged"] and records[0]["task_profile"] == PROFILES[board]
+            and records[0].get("role") == info["role"], "inconsistent health sample")
+    health = records[0]
+    require(health["stack"]["infra"] is not None and "ip_tx_ok" in health["counters"]
+            and "mle_attach" in health["counters"], "missing routing task or Thread counters")
+    markers = ["host=", "thread_router ", "routes ready ", "Route update failures=", "lab enabled=", "Next boot:"]
+    if board == "p4":
+        markers.append("usb ready=")
+    markers.append("health ")
+    require([marker for line in lines for marker in markers if line.startswith(marker)] == markers,
+            "unexpected snapshot order")
+    timing = None
+    if fields[0] is not None:
+        timing = tuple(map(int, fields))
+        start, end, *counts = timing
+        require(0 <= start <= end < (health["t"] + 1) * 1000 and end <= (2**63 - 1) // 1000
+                and max(counts) < 2**32,
+                "inconsistent restore clock")
+    if board == "p4":
+        one("usb ready=", r"usb ready=1 fault=0 halted=0 disconnects=\d+ errors=\d+ overflows=\d+ "
+                          r"tx_failures=\d+ attempts=\d+ reopens=\d+ restore_requests=\d+")
+    routes = tuple(map(IPv6Network, one("routes ready", r"routes ready ethernet=(\S+) thread=(\S+)")))
+    require(all(net.prefixlen == 64 for net in routes) and routes[0] != routes[1] and
+            not any("automatic routes inactive" in line for line in lines), "invalid active routes")
+    one("Route update failures=", r"Route update failures=0")
+    traffic = tuple(map(int, one("lab enabled=", r"lab enabled=1 requests=(\d+) replies=(\d+) denied=(\d+)")))
+    require(max(traffic) < 2**32, "invalid forwarding counters")
+    return info, health, phase, timing, routes, traffic
+
+
+def verify(directory, board, flags, elf):
+    before, ready, after = [snapshot(directory / (name + ".log"), board, flags, elf)
+                            for name in ("before", "ready", "after")]
+    for field in ("next_boot", "channel", "radio_version_sha256"):
+        require(before[0][field] == ready[0][field] == after[0][field], "changed boot or radio settings")
+    require(ready[0] == after[0], "Thread identity changed during probes")
+    require(ready[2] == after[2] == "armed" and ready[3] == after[3], "no stable automatic activation")
+    require(ready[1]["reset"] == after[1]["reset"] == "poweron" and
+            ready[1]["t"] < after[1]["t"] < before[1]["t"], "expected a fresh power-on and increasing uptime")
+    require(all(after[1]["counters"][key] >= value for key, value in ready[1]["counters"].items()),
+            "Thread counters went backwards during the probe interval")
+    require(before[4] == ready[4] == after[4], "routes changed across boot")
+    require(tuple(b - a for a, b in zip(ready[5], after[5])) == (2, 2, 0), "expected two forwarded echo pairs")
+    with (directory / "wired.txt").open() as stream:
+        source, target, timeout, rtts, _ = wired_pair(stream, 8, set(), None, None)
+        require(not stream.read(1), "extra wired evidence")
+    require(source in ready[4][0] and target in ready[4][1], "echo endpoints outside installed routes")
+    start, end, roles, links, role_retries, link_retries = ready[3]
+    return dict(board=board, worker_started_ms=start, armed_ms=end, worker_elapsed_ms=end-start,
+                role_waits=roles, link_waits=links, role_retries=role_retries, link_retries=link_retries,
+                observed_ready_uptime_s=ready[1]["t"], wired_rtt_ms=rtts, interim_timeout=timeout)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("board", choices=PROFILES)
+    parser.add_argument("directory", type=Path)
+    args = parser.parse_args()
+    build = Path(__file__).resolve().parents[1] / build_directory(args.board, btmf=True)
+    try:
+        image = (build / "open_br_ping.elf").read_bytes()
+        require(image, "empty ELF")
+        report = verify(args.directory, args.board, read_flags(build), hashlib.sha256(image).hexdigest())
+    except (OSError, ValueError, KeyError):
+        parser.error("check private snapshots, matching Backbone TMF build and wired echo evidence")
+    print(json.dumps(report, sort_keys=True))

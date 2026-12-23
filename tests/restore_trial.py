@@ -1,0 +1,122 @@
+"""Offline automatic restore replay with synthetic status, health and ping records."""
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+
+from soak_fixtures import record, wired
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+from restore_trial import verify
+
+
+ELF = "a" * 64
+ARMED = ("boot_restore=armed started_ms=500 finished_ms=10500 role_waits=3 link_waits=0 "
+         "role_retries=1 link_retries=0")
+BOOT = "Next boot: automatic, OMR=auto RIO=med (requires matching dataset)"
+USB = ("usb ready=1 fault=0 halted=0 disconnects=0 errors=0 overflows=0 "
+       "tx_failures=0 attempts=0 reopens=0 restore_requests=0\n")
+PING = wired(0, "fd22::ab", 8)
+
+
+def fixture(directory, board):
+    if board == "p4":
+        flags = dict(IDF_TARGET='"esp32p4"', P4_ZBT2_USB_VID="0x303a", P4_ZBT2_USB_PID="0x831a",
+                     P4_ZBT2_BAUDRATE="460800")
+        host = "esp32p4 usb_cdc=303a:831a baud=460800"
+    else:
+        rx, tx = ("18", "17") if board == "mp10" else ("17", "18")
+        flags = dict(IDF_TARGET='"esp32s3"', LAB_RCP_UART="1", LAB_RCP_RX=rx,
+                     LAB_RCP_TX=tx, LAB_RCP_BAUD="460800")
+        host = f"esp32s3 uart=1 rx={rx} tx={tx} baud=460800"
+
+    for phase, uptime, count in (("before", 900, 30), ("ready", 60, 4), ("after", 120, 6)):
+        state = "boot_restore=not_started" if phase == "before" else ARMED
+        status = f"""{state}
+app_elf_sha256={ELF}
+host={host} role=router channel=20 rcp=test
+thread_router rloc16=0400 partition=12
+routes ready ethernet=fd11::/64 thread=fd22::/64
+Route update failures=0
+lab enabled=1 requests={count} replies={count} denied=0
+{BOOT}
+"""
+        if board == "p4":
+            status += USB
+        (directory / f"{phase}.log").write_text(status + record(board, uptime // 60, 60))
+    (directory / "wired.txt").write_text(PING)
+    return flags
+
+
+class RestoreTrial(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+
+    def test_all_boards(self):
+        for board in ("s3", "waveshare", "mp10", "p4"):
+            with self.subTest(board=board):
+                flags = fixture(self.root, board)
+                self.assertIsInstance(verify(self.root, board, flags, ELF), dict)
+
+    def reject(self, filename, old, new, board="s3"):
+        with self.subTest(board=board, file=filename, old=old, new=new):
+            flags = fixture(self.root, board)
+            path = self.root / filename
+            original = path.read_text()
+            self.assertIn(old, original)
+            path.write_text(original.replace(old, new, 1))
+            with self.assertRaises(ValueError):
+                verify(self.root, board, flags, ELF)
+
+    def test_phase_and_clock(self):
+        for state in ("boot_restore=not_started", "boot_restore=pending", ARMED.replace("armed", "unarmed"),
+                      "open-br> " + ARMED, "boot_restore=pending\n" + ARMED, "", ARMED + "\norphan"):
+            self.reject("ready.log", ARMED, state)
+        # Keep both records identical so an invalid clock fails on its own.
+        for bad in (ARMED.replace("10500", "499"), ARMED.replace("10500", "64000"),
+                    ARMED.replace("role_waits=3", "role_waits=4294967296")):
+            flags = fixture(self.root, "s3")
+            for name in ("ready.log", "after.log"):
+                path = self.root / name
+                path.write_text(path.read_text().replace(ARMED, bad))
+            with self.subTest(clock=bad), self.assertRaises(ValueError):
+                verify(self.root, "s3", flags, ELF)
+        self.reject("after.log", "role_retries=1", "role_retries=2")
+        self.reject("before.log", record("s3", 15, 60), record("s3", 1, 60))
+        self.reject("after.log", record("s3", 2, 60), record("s3", 1, 60))
+
+    def test_identity_and_health(self):
+        for phase in ("before", "ready", "after"):
+            self.reject(phase + ".log", ELF, "b" * 64)
+        self.reject("ready.log", "role=router", "role=child")
+        self.reject("ready.log", "rx=18 tx=17", "rx=17 tx=18", "mp10")
+        self.reject("after.log", "partition=12", "partition=13")
+        self.reject("after.log", "sample_s=120", "sample_s=60")
+        self.reject("after.log", "ip_tx_ok=2", "ip_tx_ok=0")
+        self.reject("ready.log", "infra=900", "infra=inactive")
+        self.reject("ready.log", "Route update failures=0\nlab enabled=1 requests=4 replies=4 denied=0",
+                    "lab enabled=1 requests=4 replies=4 denied=0\nRoute update failures=0")
+        self.reject("after.log", "reset=poweron reset_code=1", "reset=task_wdt reset_code=6")
+        for old, new in ((USB, ""), ("ready=1", "ready=0"), ("fault=0", "fault=1"), ("halted=0", "halted=1")):
+            self.reject("ready.log", old, new, "p4")
+
+    def test_permission_and_forwarding(self):
+        for command in ("auto", "stop", "publish", "boot save", "boot off"):
+            self.reject("ready.log", BOOT, f"open-br> lab {command}\n{BOOT}")
+        self.reject("before.log", BOOT, "Next boot: idle")
+        self.reject("after.log", "RIO=med", "RIO=low")
+        for old, new in (("enabled=1", "enabled=0"), ("thread=fd22", "thread=fd33"),
+                         ("failures=0", "failures=1"), ("denied=0", "denied=1"),
+                         ("requests=6", "requests=5"), ("replies=6", "replies=7")):
+            self.reject("after.log", old, new)
+
+    def test_ping(self):
+        for bad in ("", PING * 2, PING.replace("seq=1", "seq=0"), PING.replace("2 packets received", "1 packet received"),
+                    PING.replace("fd11::1", "fd33::1"), wired(0, "fd33::ab", 8)):
+            self.reject("wired.txt", PING, bad)
+
+
+if __name__ == "__main__":
+    unittest.main()

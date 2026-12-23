@@ -3,6 +3,8 @@
 #include "../main/boot.c"
 
 static struct profile disk;
+static struct otInstance { int unused; } instance;
+static bool missing_instance;
 static size_t bytes;
 static bool locked, ipv6, fail_start, custom, running, wrong_name;
 static bool fail_ip, fail_hash, fail_read, fail_crypto, fail_lock;
@@ -12,7 +14,7 @@ static int rio = 99, applied;
 
 bool esp_openthread_lock_acquire(unsigned timeout) { assert(!locked); if (fail_lock) return false; locked = true; return true; }
 void esp_openthread_lock_release(void) { assert(locked); locked = false; }
-otInstance *esp_openthread_get_instance(void) { assert(locked); return NULL; }
+otInstance *esp_openthread_get_instance(void) { assert(locked); return missing_instance ? NULL : &instance; }
 bool infra_matches_session(otInstance *ot, const otOperationalDatasetTlvs *dataset)
 {
     assert(locked);
@@ -61,7 +63,7 @@ int psa_hash_compute(int alg, const uint8_t *in, size_t len, uint8_t *out, size_
     *written = size;
     return PSA_SUCCESS;
 }
-bool otDatasetIsCommissioned(otInstance *ot) { return identity != 0; }
+bool otDatasetIsCommissioned(otInstance *ot) { assert(ot == &instance); return identity != 0; }
 const char *otThreadGetNetworkName(otInstance *ot) { return wrong_name ? "other" : LAB_NAME; }
 otError otDatasetGetActiveTlvs(otInstance *ot, otOperationalDatasetTlvs *tlvs)
 {
@@ -81,7 +83,11 @@ otError otThreadSetEnabled(otInstance *ot, bool on)
     thread_starts++;
     return fail_start ? OT_ERROR_FAILED : OT_ERROR_NONE;
 }
-otBorderRoutingState otBorderRoutingGetState(otInstance *ot) { return OT_BORDER_ROUTING_STATE_RUNNING; }
+otBorderRoutingState otBorderRoutingGetState(otInstance *ot)
+{
+    assert(ot == &instance);
+    return OT_BORDER_ROUTING_STATE_RUNNING;
+}
 otDeviceRole otThreadGetDeviceRole(otInstance *ot) { return OT_DEVICE_ROLE_ROUTER; }
 otBorderRoutingOmrConfig otBorderRoutingGetOmrConfig(otInstance *ot, otIp6Prefix *p, otRoutePreference *pref)
 {
@@ -129,6 +135,16 @@ int main(void)
     identity = 2;
     assert(boot_command(4, save, true) && !memcmp(&disk, &original, sizeof(disk)));
     identity = 1;
+    missing_instance = true;
+    assert(boot_command(4, save, true) && !locked);
+    enum boot_result result = boot_join();
+    assert(result == BOOT_FAILED && !boot_checkpoint(result, true, true));
+    assert(!locked && !ipv6 && !thread_starts && !memcmp(&disk, &original, sizeof(disk)));
+    esp_openthread_lock_acquire(0);
+    assert(!boot_matches(NULL) && boot_apply(NULL) == OT_ERROR_INVALID_STATE && !applied);
+    esp_openthread_lock_release();
+    missing_instance = false;
+    puts("PASS  missing OpenThread instance rejects profile save, join and restore");
     bytes--;
     assert(boot_join() == BOOT_FAILED);
     bytes++;
@@ -157,15 +173,15 @@ int main(void)
     assert(boot_join() == BOOT_JOINED && ipv6);
     esp_openthread_lock_acquire(0);
     identity++;
-    assert(boot_apply(NULL) == OT_ERROR_INVALID_STATE && !applied);
+    assert(boot_apply(&instance) == OT_ERROR_INVALID_STATE && !applied);
     identity--;
-    assert(boot_apply(NULL) == OT_ERROR_NONE && applied == 1 && rio == 1);
+    assert(boot_apply(&instance) == OT_ERROR_NONE && applied == 1 && rio == 1);
     esp_openthread_lock_release();
     save[3] = "auto";
     custom = false;
     assert(!boot_command(4, save, true) && boot_join() == BOOT_JOINED);
     esp_openthread_lock_acquire(0);
-    assert(boot_apply(NULL) == OT_ERROR_NONE && applied == 2 && rio == DYNAMIC_RIO);
+    assert(boot_apply(&instance) == OT_ERROR_NONE && applied == 2 && rio == DYNAMIC_RIO);
     esp_openthread_lock_release();
     assert(!boot_command(3, off, true) && boot_join() == BOOT_IDLE);
     puts("PASS  opt-in boot, dataset binding, failed join, routing preferences and disable");

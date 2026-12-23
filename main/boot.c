@@ -54,7 +54,7 @@ static bool fingerprint(otInstance *ot, uint8_t out[32], bool require_session)
 bool boot_matches(otInstance *ot)
 {
     uint8_t hash[32];
-    return valid(&saved) && lab_dataset(ot) && fingerprint(ot, hash, false) &&
+    return ot && valid(&saved) && lab_dataset(ot) && fingerprint(ot, hash, false) &&
            !memcmp(hash, saved.dataset_hash, sizeof(hash));
 }
 
@@ -85,7 +85,7 @@ static esp_err_t write_profile(const struct profile *p)
 static bool capture(struct profile *p)
 {
     otInstance *ot = esp_openthread_get_instance();
-    if (!lab_enabled() || otBorderRoutingGetState(ot) != OT_BORDER_ROUTING_STATE_RUNNING ||
+    if (!ot || !lab_enabled() || otBorderRoutingGetState(ot) != OT_BORDER_ROUTING_STATE_RUNNING ||
         !lab_role_allowed(otThreadGetDeviceRole(ot), true) || !lab_dataset(ot) ||
         !fingerprint(ot, p->dataset_hash, true))
         return false;
@@ -154,6 +154,7 @@ usage:
 static enum boot_result join_saved(otInstance *ot)
 {
     uint8_t hash[32];
+    if (!ot) return BOOT_FAILED;
     if (!lab_dataset(ot)) return BOOT_IDLE;
     if (!fingerprint(ot, hash, false)) return BOOT_FAILED;
     if (memcmp(hash, saved.dataset_hash, sizeof(hash))) return BOOT_IDLE;

@@ -4,12 +4,36 @@
 #include "infra.h"
 #include "esp_openthread.h"
 #include "esp_openthread_lock.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
 static esp_netif_t *ethernet;
 static esp_eth_handle_t driver;
 static bool started, stop_failed;
+
+// The one boot worker publishes an immutable record on exit. Later
+// manual starts and stops cannot create or replace this evidence.
+enum restore_phase { RESTORE_NOT_STARTED, RESTORE_PENDING, RESTORE_UNARMED, RESTORE_ARMED };
+static atomic_int restore_phase;
+static struct {
+    int64_t started_ms, finished_ms;
+    unsigned role_waits, link_waits, role_retries, link_retries;
+} history;
+
+void restore_status(void)
+{
+    int phase = atomic_load(&restore_phase);
+    if (phase < RESTORE_UNARMED) {
+        puts(phase == RESTORE_PENDING ? "boot_restore=pending" : "boot_restore=not_started");
+        return;
+    }
+    printf("boot_restore=%s started_ms=%lld finished_ms=%lld role_waits=%u link_waits=%u "
+           "role_retries=%u link_retries=%u\n",
+           phase == RESTORE_ARMED ? "armed" : "unarmed",
+           (long long)history.started_ms, (long long)history.finished_ms, history.role_waits,
+           history.link_waits, history.role_retries, history.link_retries);
+}
 
 void restore_bind(esp_eth_handle_t handle, esp_netif_t *netif)
 {
@@ -101,6 +125,9 @@ static otError apply_if_pending(otInstance *ot)
 void restore_routing(void *arg)
 {
     atomic_int *mode = arg;
+    atomic_store(&restore_phase, RESTORE_PENDING);
+    history.started_ms = esp_timer_get_time() / 1000;
+    bool applied = false;
     for (;;) {
         if (atomic_load(mode) != WAITING) break;
         if (!esp_openthread_lock_acquire(portMAX_DELAY)) {
@@ -124,31 +151,41 @@ void restore_routing(void *arg)
                 abandon_restore(mode);
                 break;
             }
+            bool wait_for_role = false;
+            link_wait_failed = false;
             if (esp_netif_is_netif_up(ethernet)) {
-                link_wait_failed = false;
                 worker_mode = mode;
-                otError err = infra_start_with(restore_link_ready, apply_if_pending);
+                otError err = infra_start_with(restore_link_ready, apply_if_pending, &wait_for_role);
                 worker_mode = NULL;
                 // Success counts only if the profile was applied. A start
                 // that skipped it must not overwrite an accepted cancellation.
                 expected = APPLYING;
-                if (err == OT_ERROR_NONE && atomic_compare_exchange_strong(mode, &expected, AUTO)) break;
-                // Only retry a failed link wait. Sampling carrier again here
-                // could mask an unrelated startup error or miss a reconnect.
-                if (err != OT_ERROR_INVALID_STATE || !link_wait_failed) {
+                if (err == OT_ERROR_NONE && atomic_compare_exchange_strong(mode, &expected, AUTO)) {
+                    applied = true;
+                    break;
+                }
+                // Only an explicit link timeout or a transient Thread role
+                // can defer activation. The next loop rechecks the profile.
+                if (err != OT_ERROR_INVALID_STATE || !(link_wait_failed || wait_for_role)) {
                     bool cancelled = atomic_load(mode) == CANCEL_PENDING;
                     abandon_restore(mode);
                     if (!cancelled) puts("Boot restore failed. Check lab status and dataset.");
                     break;
                 }
+            } else {
+                history.link_waits++;
             }
             expected = STARTING;
             if (!atomic_compare_exchange_strong(mode, &expected, WAITING)) {
                 abandon_restore(mode);
                 break;
             }
-        }
+            if (wait_for_role) history.role_retries++;
+            if (link_wait_failed) history.link_retries++;
+        } else history.role_waits++;
         vTaskDelay(pdMS_TO_TICKS(1000));
     }
+    history.finished_ms = esp_timer_get_time() / 1000;
+    atomic_store(&restore_phase, applied ? RESTORE_ARMED : RESTORE_UNARMED);
     vTaskDelete(NULL);
 }

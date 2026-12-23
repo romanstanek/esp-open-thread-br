@@ -685,7 +685,7 @@ captures tested the checker. Physical socket reuse remains unverified.
 
 The [P4 USB Backbone TMF profile](experiments/p4-router/README.md)
 built and passed artifact checks on December 22. The factory image
-uses 1,302,016 bytes (62% of the 2 MiB slot). The S3, Waveshare S3
+uses 1,302,784 bytes (62% of the 2 MiB slot). The S3, Waveshare S3
 and MP10 Backbone TMF builds also passed verification with the dual
 Matter grant. These four images have not been flashed.
 
@@ -707,9 +707,21 @@ automatic routing settings to a commissioned lab dataset. NVS recovery
 commands and the profile have host coverage. Cancellation tests now
 interrupt Ethernet driver startup, a dropped link and the final step
 before applying the saved profile. Host tests also check that a skipped
-profile cannot override an accepted cancellation and that only a failed
-link wait retries activation. Test startup and cancellation on spare hardware,
-including persistent opt-out and failure to restore the saved profile.
+profile cannot override an accepted cancellation. Link timeouts and
+temporary loss of router eligibility defer activation. In a combined
+host test the node became a child at Ethernet startup and detached
+during route preparation. The real restore task and manager made three
+profile checks, started Ethernet once and applied the profile once.
+The simulated partition still had to qualify before transit.
+The [boot record](docs/health.md#automatic-startup-after-a-reset)
+distinguishes an armed restore from later manual activation. The current
+soak started after boot and cannot establish unattended restart.
+Both the Backbone TMF and dual-slot builds passed artifact checks on
+S3, Waveshare S3, MP10 and P4. All eight binaries contain the new boot
+record. The cold-start replay passed synthetic captures matched to the
+four local Backbone TMF ELFs. No trial image was flashed.
+Repeat startup and cancellation on hardware, including persistent
+opt-out and failure to restore the saved profile.
 Keep idle startup as the default until physical qualification.
 
 The host worker test advances a simulated clock through 168 hourly fault
@@ -743,7 +755,7 @@ checks the timeline, raw echoes and counters alongside health. Synthetic
 fixtures cover both the 48-hour and seven-day durations.
 
 The physical 48-hour run started at 17:19 PST on December 22. Across
-the first 165 minutes all 1,320 wired and 660 mesh probes returned. P4
+the first 170 minutes all 1,360 wired and 680 mesh probes returned. P4
 counted all wired requests and MP10 counted all wired replies. No
 new denials or health issues appeared. Seven wired replies took at least
 a second. Five were final echoes without a timeout notice.
@@ -798,7 +810,7 @@ after erase can still require an external reset.
 
 The [P4 dual-slot profile](experiments/p4-router/README.md#dual-slot-trial)
 passed offline verification on December 22. The pre-v3 IP101/USB
-image used 1,161,952 bytes of a 2 MiB slot. The 22,832-byte bootloader
+image used 1,164,832 bytes of a 2 MiB slot. The 22,832-byte bootloader
 fit between `0x2000` and `0x8000`. Inspection of the linked trial code
 confirmed USB link checks before and after the live Spinel query.
 Simulated trials rejected a missing or faulted CDC link and a disconnect

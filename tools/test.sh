@@ -24,8 +24,10 @@ build-host/test-mld
 for test in boot restore; do
     cc -std=gnu11 "${sanitize[@]}" -Wall -Wextra -Werror -Wno-unused-parameter -I tests/platform -I "$ot/include" -I main \
         "tests/$test.c" -o "build-host/test-$test"
-    "build-host/test-$test"
+    "build-host/test-$test" | tee "build-host/$test.log"
 done
+grep -Fxq 'boot_restore=armed started_ms=234 finished_ms=2234 role_waits=1 link_waits=0 role_retries=1 link_retries=0' build-host/restore.log
+grep -Fxq 'boot_restore=unarmed started_ms=234 finished_ms=234 role_waits=0 link_waits=0 role_retries=0 link_retries=0' build-host/restore.log
 cc -std=gnu11 "${sanitize[@]}" -Wall -Wextra -Werror -Wno-unused-parameter -I tests/trial -I tests/platform -I "$ot/include" \
     tests/trial.c -o build-host/test-trial
 for scenario in valid unreadable ok bad rollback alone alone-ok expired late write create start lost; do
@@ -44,6 +46,7 @@ python3 tests/fleet_endurance.py
 python3 tests/soak_probes.py
 python3 tests/soak_report.py
 python3 tests/matter_ports.py
+python3 tests/restore_trial.py
 
 lwip="$IDF_PATH/components/lwip/lwip"
 core="$lwip/src/core"

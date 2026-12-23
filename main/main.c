@@ -392,8 +392,14 @@ static int lab_command(int argc, char **argv)
         // Manual publication can also be used before the cable is plugged in.
         if (!start_ethernet()) puts("Waiting for Ethernet. Retry lab publish if needed.");
     } else if (argc == 2 && strcmp(argv[1], "status") == 0) {
+        restore_status();
         if (!esp_openthread_lock_acquire(pdMS_TO_TICKS(2000))) return 1;
         otInstance *ot = esp_openthread_get_instance();
+        if (!ot) {
+            esp_openthread_lock_release();
+            puts("OpenThread instance unavailable.");
+            return 1;
+        }
         otDeviceRole role = otThreadGetDeviceRole(ot);
         unsigned channel = otLinkGetChannel(ot);
         // Bind the short address to this role and partition before a fault.

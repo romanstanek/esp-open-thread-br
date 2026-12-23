@@ -7,10 +7,15 @@ static bool locked, carrier, active, fail_start, fail_stop, fail_apply, matching
 static bool cancel_at_unlock, cancel_at_delay, change_dataset;
 static bool cancel_at_start, cancel_before_apply, lose_link, cancel_at_poll, skip_restore;
 static bool fail_after_link, reconnect_after_timeout;
+static enum { ROLE_STABLE, DROP_BEFORE_LINK, DROP_AFTER_LINK } drop_role;
+static bool cancel_on_drop;
+static unsigned link_checks;
 static unsigned applies, acquisitions, fail_lock_at;
 static bool missing_instance;
 static int starts, stops, attempts, delays, polls, deleted;
 static otDeviceRole role;
+static int64_t elapsed_ms;
+int64_t esp_timer_get_time(void) { return elapsed_ms * 1000; }
 
 bool esp_openthread_lock_acquire(unsigned timeout)
 {
@@ -33,19 +38,32 @@ otError boot_apply(otInstance *ot)
     applies++;
     return fail_apply ? OT_ERROR_FAILED : OT_ERROR_NONE;
 }
-otError infra_start_with(bool (*start)(void), otError (*restore)(otInstance *))
+static otError role_lost(bool *wait_for_role)
 {
-    assert(!locked && active);
+    assert(state == STARTING && active && carrier);
+    role = drop_role == DROP_BEFORE_LINK ? OT_DEVICE_ROLE_CHILD : OT_DEVICE_ROLE_DETACHED;
+    drop_role = ROLE_STABLE;
+    *wait_for_role = true;
+    if (cancel_on_drop) assert(cancel_restore(&state) && state == CANCEL_PENDING);
+    return OT_ERROR_INVALID_STATE;
+}
+otError infra_start_with(bool (*start)(void), otError (*restore)(otInstance *), bool *wait_for_role)
+{
+    assert(!locked && active && wait_for_role);
+    *wait_for_role = false;
     if (skip_restore) {
         // Routing that is already enabled reports success without a profile.
         assert(cancel_restore(&state) && state == CANCEL_PENDING);
         return OT_ERROR_NONE;
     }
+    if (drop_role == DROP_BEFORE_LINK) return role_lost(wait_for_role);
+    link_checks++;
     if (lose_link) carrier = false;
     if (!start()) {
         if (reconnect_after_timeout) carrier = true;
         return OT_ERROR_INVALID_STATE;
     }
+    if (drop_role == DROP_AFTER_LINK) return role_lost(wait_for_role);
     if (fail_after_link) {
         carrier = false;
         return OT_ERROR_INVALID_STATE;
@@ -86,6 +104,8 @@ bool esp_netif_is_netif_up(esp_netif_t *netif)
 }
 void vTaskDelay(unsigned ticks)
 {
+    assert(restore_phase == RESTORE_PENDING);
+    elapsed_ms += ticks;
     if (ticks == 100) {
         assert(lose_link && !locked && !delays && state == STARTING);
         assert(++polls <= 60);
@@ -98,20 +118,76 @@ void vTaskDelay(unsigned ticks)
     if (cancel_at_delay) assert(cancel_restore(&state));
     else if (change_dataset) matching = false;
     else if (role == OT_DEVICE_ROLE_CHILD) role = OT_DEVICE_ROLE_ROUTER;
+    else if (role == OT_DEVICE_ROLE_DETACHED) role = OT_DEVICE_ROLE_CHILD;
     else carrier = true;
 }
 void vTaskDelete(TaskHandle_t task) { assert(!task && !locked); deleted++; }
 
 static void run(enum mode expected)
 {
+    // Each run represents a separate cold boot.
+    memset(&history, 0, sizeof(history));
+    elapsed_ms = 234;
     state = WAITING;
-    delays = polls = deleted = 0;
+    delays = polls = deleted = link_checks = 0;
     restore_routing(&state);
     assert(deleted == 1 && state == (int)expected && !cancel_restore(&state));
+    assert(restore_phase == (expected == AUTO ? RESTORE_ARMED : RESTORE_UNARMED));
+    assert(history.started_ms == 234 && history.finished_ms == 234 + delays * 1000 + polls * 100);
+}
+
+static void test_role_churn(void)
+{
+    int before = starts, stopped = stops, tried = attempts;
+    unsigned applied = applies;
+    carrier = true;
+    drop_role = DROP_BEFORE_LINK;
+    run(AUTO);
+    assert(active && delays == 1 && link_checks == 1 && starts == before + 1 && stops == stopped);
+    assert(history.role_retries == 1 && !history.role_waits && !history.link_retries);
+    assert(attempts == tried + 1 && applies == applied + 1);
+    started = active = false;
+    drop_role = DROP_AFTER_LINK;
+    run(AUTO);
+    // Detached -> child -> router, keeping the same driver through both waits.
+    assert(active && delays == 2 && link_checks == 2 && starts == before + 2 && stops == stopped);
+    assert(history.role_retries == 1 && history.role_waits == 1 && !history.link_waits);
+    restore_status();
+    assert(attempts == tried + 2 && applies == applied + 2);
+    started = active = false;
+    puts("PASS  transient role loss before and after link readiness reuses Ethernet and applies once");
+
+    drop_role = DROP_AFTER_LINK;
+    change_dataset = true;
+    run(IDLE);
+    assert(!active && delays == 1 && link_checks == 1 && starts == before + 3 && stops == stopped + 1);
+    change_dataset = false;
+    matching = true;
+    role = OT_DEVICE_ROLE_ROUTER;
+    drop_role = DROP_BEFORE_LINK;
+    cancel_at_delay = true;
+    run(IDLE);
+    assert(!active && delays == 1 && !link_checks && starts == before + 4 && stops == stopped + 2);
+    cancel_at_delay = false;
+    role = OT_DEVICE_ROLE_ROUTER;
+    drop_role = DROP_AFTER_LINK;
+    cancel_on_drop = true;
+    run(IDLE);
+    assert(!active && !delays && link_checks == 1 && starts == before + 5 && stops == stopped + 3);
+    assert(!history.role_retries && !history.link_retries);
+    state = AUTO; // A later manual start cannot change the boot record.
+    assert(restore_phase == RESTORE_UNARMED);
+    restore_status();
+    assert(attempts == tried + 2 && applies == applied + 2);
+    cancel_on_drop = false;
+    role = OT_DEVICE_ROLE_ROUTER;
+    puts("PASS  dataset mismatch and cancellation during or after role loss prevent reactivation");
 }
 
 int main(void)
 {
+    assert(restore_phase == RESTORE_NOT_STARTED);
+    restore_status();
     restore_bind(&starts, (esp_netif_t *)&stops);
     matching = true;
     role = OT_DEVICE_ROLE_ROUTER;
@@ -142,6 +218,7 @@ int main(void)
     role = OT_DEVICE_ROLE_CHILD;
     run(IDLE);
     assert(delays == 2 && starts == 4 && attempts == 1 && stops == 4 && !active);
+    assert(history.role_waits == 1 && history.link_waits == 1);
     fail_apply = false;
     run(AUTO);
     assert(!delays && starts == 5 && attempts == 2 && stops == 4 && active);
@@ -174,6 +251,7 @@ int main(void)
     lose_link = reconnect_after_timeout = true;
     run(AUTO);
     assert(active && polls == 60 && delays == 1 && starts == 11 && stops == 9 && applies == 3);
+    assert(history.link_retries == 1 && !history.role_retries);
     puts("PASS  link loss during activation keeps the restore pending");
     started = active = false;
     reconnect_after_timeout = false;
@@ -193,8 +271,10 @@ int main(void)
     run(IDLE);
     assert(!active && delays == 1 && starts == 14 && stops == 12 && applies == 3);
     puts("PASS  restore handles missing Thread and lock failure before and after driver start");
+    test_role_churn();
+    int before = starts, stopped = stops;
     fail_stop = fail_start = true;
     run(STOP_FAILED);
-    assert(starts == 15 && stops == 13 && !start_ethernet());
+    assert(starts == before + 1 && stops == stopped + 1 && !start_ethernet());
     puts("PASS  restore ownership, cancellation, delayed link, partial start and failed cleanup");
 }
