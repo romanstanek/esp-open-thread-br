@@ -146,6 +146,7 @@ static void Reply(void *context, otMessage *, const otMessageInfo *info, const o
 }
 
 #include "cable.hpp"
+#include "rio_loss.hpp"
 
 int main(int argc, char **argv)
 {
@@ -161,10 +162,11 @@ int main(int argc, char **argv)
         argc -= 2;
     }
     auto mode = [&](const char *name) { return argc == 2 && !strcmp(argv[1], name); };
+    const bool rioLoss = mode("--rio-loss") || mode("--rio-solicit");
     const bool wired = mode("--cable-wired") || mode("--cable-high-wired");
     VerifyOrQuit(!sweep || wired);
     const bool custom = mode("--cable-high") || mode("--cable-high-wired");
-    const bool cable = wired || custom || mode("--cable");
+    const bool cable = rioLoss || wired || custom || mode("--cable");
     VerifyOrQuit(!cable || radioOnly);
     const bool asymmetric = mode("--one-way");
     const bool stagger = mode("--stagger") || mode("--stagger-live");
@@ -177,7 +179,7 @@ int main(int argc, char **argv)
     VerifyOrQuit((argc == 1 || cut || healthy || cable) && (!asymmetric || radioOnly));
     Core sim;
     Node &leader = sim.CreateNode(), &a = sim.CreateNode(), &b = sim.CreateNode(), &child = sim.CreateNode();
-    Node *lan = wired ? &sim.CreateNode() : nullptr;
+    Node *lan = wired || rioLoss ? &sim.CreateNode() : nullptr;
     sim.AdvanceTime(0);
 #if OPENTHREAD_CONFIG_RADIO_LINK_TREL_ENABLE
     if (radioOnly) {
@@ -270,7 +272,8 @@ int main(int argc, char **argv)
     if (!probing) SuccessOrQuit(leader.Get<Ip6::Icmp>().RegisterHandler(handler));
 
     if (cable) {
-        Cable(sim, leader, a, b, child, probes, custom, lan, offsetMs);
+        if (rioLoss) RioLoss(sim, a, b, child, probes.oldAddr, *lan, mode("--rio-solicit"));
+        else Cable(sim, leader, a, b, child, probes, custom, lan, offsetMs);
         SuccessOrQuit(leader.Get<Ip6::Icmp>().UnregisterHandler(handler));
         return 0;
     }

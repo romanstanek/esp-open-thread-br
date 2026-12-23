@@ -23,7 +23,11 @@ def run(build, mode, radio, *, offset=None, seeds=range(1, 101)):
         command += ["--offset-ms", str(offset)]
     healthy = mode in ("healthy", "five-live", "stagger-live")
     keys = "new_rio old_rio_low old_rio_zero new_slaac old_slaac_low old_slaac_gone".split()
-    if mode.startswith("cable"):
+    if mode in ("rio-loss", "rio-solicit"):
+        markers = ["PASS  " + ("passive" if mode == "rio-loss" else "solicited") +
+                   " recovery after missed RIO refreshes"]
+        keys = ["expiry", "readmit", "outage"]
+    elif mode.startswith("cable"):
         markers = ["PASS  cable"]
         keys = "takeover deprecated preferred restored returned expired zero".split()
         if mode.endswith("-wired"):
@@ -57,7 +61,7 @@ def run(build, mode, radio, *, offset=None, seeds=range(1, 101)):
         if result.returncode or any(lines.count(marker) != 1 for marker in markers):
             raise SystemExit(f"Nexus {label} failed for seed {seed}, see {log}")
         for line in lines:
-            if line.startswith(("renumber ms ", "cable ms ", "crossing ms ", "power-cut ms ", "detection ms ",
+            if line.startswith(("renumber ms ", "cable ms ", "rio ms ", "crossing ms ", "power-cut ms ", "detection ms ",
                                 "quality ms ", "retry counts ", "one-way quality ")):
                 for item in line.split()[2:]:
                     key, value = item.split("=")
@@ -96,6 +100,13 @@ def run(build, mode, radio, *, offset=None, seeds=range(1, 101)):
     return results
 
 
+def rio_compare(build, pool, seeds=range(1, 101)):
+    trials = [pool.submit(run, build, mode, True, seeds=seeds) for mode in ("rio-loss", "rio-solicit")]
+    passive, solicit = [trial.result() for trial in trials]
+    if passive["expiry"] != solicit["expiry"] or median(solicit["readmit"]) >= median(passive["readmit"]):
+        raise SystemExit("Unmatched RIO loss or no median benefit from soliciting a refresh")
+
+
 if __name__ == "__main__":
     sweep = sys.argv[2:] == ["--radio-only", "--offsets"]
     if len(sys.argv) < 2 or not sweep and sys.argv[2:] not in ([], ["--radio-only"]):
@@ -114,6 +125,7 @@ if __name__ == "__main__":
             job.result()
         if sweep:
             sys.exit(0)
+        rio_compare(build, pool, seeds=range(1, 6))
         for radio in ([True] if sys.argv[2:] else [False, True]):
             cases = modes + (["one-way", "cable", "cable-high", "cable-wired", "cable-high-wired"] if radio else [])
             runs = {mode: pool.submit(run, build, mode, radio) for mode in cases}
