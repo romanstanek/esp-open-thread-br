@@ -25,6 +25,13 @@ UART_RESTART = "uart_restart start_us=905000000 elapsed_us=30000000\n"
 WITHHELD = "UART restart withheld. No confirmed running slot.\n"
 POWER_ON = "reset=poweron reset_code=1"
 SOFTWARE = "reset=sw reset_code=3"
+QUIET = """manual_reverse_echo=0 reverse_requests=0 reverse_replies=0
+auto_reverse_echo=0
+manual_service=off service_requests=0 service_replies=0 service_errors=0 service_unreachable=0
+auto_matter=0
+matter_grants=0 matter_remaining_ms=0 matter_peers=0
+manual_service_reports=0
+"""
 
 
 def fixture(directory, board, *, counters=""):
@@ -103,6 +110,7 @@ class RestoreTrial(unittest.TestCase):
         path.write_text("open-br> " + valid)
         self.assertEqual(verify(self.root, "s3", flags, ELF, uart_restart=True)["uart_delay_us"], 30000000)
         for text in ("", UART_FAULT, UART_RESTART, UART_RESTART + UART_FAULT,
+                     UART_FAULT + "open-br> lab   auto\n" + UART_RESTART,
                      "open-br>" + valid, "open-br> open-br> " + valid, "some log " + valid,
                      UART_FAULT + "open-br> " + UART_RESTART,
                      UART_FAULT + valid, valid + UART_RESTART, valid + WITHHELD,
@@ -214,8 +222,90 @@ class RestoreTrial(unittest.TestCase):
         for old, new in ((USB, ""), ("ready=1", "ready=0"), ("fault=0", "fault=1"), ("halted=0", "halted=1")):
             self.reject("ready.log", old, new, "p4")
 
+    def test_worker_delay_lower_bounds(self):
+        # Four backoffs at 100 Hz allow four partial ticks. Link timeouts
+        # require another 60 polls plus their own one-second backoff.
+        for hz, link, minimum in ((100, 0, 3960), (100, 1, 10350), (1000, 1, 10935)):
+            for delta in (0, -1):
+                flags = fixture(self.root, "s3")
+                flags["FREERTOS_HZ"] = str(hz)
+                state = ARMED.replace("10500", str(500 + minimum + delta)).replace(
+                    "link_retries=0", f"link_retries={link}")
+                for name in ("ready.log", "after.log"):
+                    path = self.root / name
+                    path.write_text(path.read_text().replace(ARMED, state))
+                with self.subTest(tick_rate=hz, link_retries=link, delta=delta):
+                    if delta:
+                        with self.assertRaises(ValueError):
+                            verify(self.root, "s3", flags, ELF)
+                    else:
+                        verify(self.root, "s3", flags, ELF)
+
+    def test_postboot_thread_continuity(self):
+        for uart in (False, True):
+            flags = self.uart_fixture() if uart else fixture(self.root, "s3")
+            # Recovery itself can change role and router locator.
+            path = self.root / "before.log"
+            path.write_text(path.read_text().replace("role=router", "role=leader")
+                            .replace("rloc16=0400", "rloc16=0800").replace("mle_leader=0", "mle_leader=1"))
+            verify(self.root, "s3", flags, ELF, uart_restart=uart)
+            path = self.root / "after.log"
+            text = path.read_text()
+            for key in ("mle_part_chg", "mle_detached", "mle_child", "mle_router", "mle_leader"):
+                old = 1 if key == "mle_router" else 0
+                path.write_text(text.replace(f"{key}={old}", f"{key}=2"))
+                with self.subTest(uart=uart, key=key), self.assertRaises(ValueError):
+                    verify(self.root, "s3", flags, ELF, uart_restart=uart)
+            path.write_text(text.replace("mle_attach=1", "mle_attach=2"))
+            verify(self.root, "s3", flags, ELF, uart_restart=uart)
+
+    def test_permissions_recorded_on_restart(self):
+        flags = fixture(self.root, "s3")
+        path = self.root / "ready.log"
+        text = path.read_text().replace("routes ready", "withdrawal_ra=none cleanup=none\nroutes ready")
+        text = text.replace(BOOT, QUIET + BOOT)
+        path.write_text(text)
+        verify(self.root, "s3", flags, ELF)
+        for old, new in (("withdrawal_ra=none", "withdrawal_ra=sent"), ("cleanup=none", "cleanup=failed"),
+                         ("matter_grants=0", "matter_grants=1"), ("auto_matter=0", "auto_matter=1"),
+                         ("auto_reverse_echo=0", "auto_reverse_echo=1"), ("reverse_requests=0", "reverse_requests=1"),
+                         ("manual_service=off", "manual_service=udp/5540"), ("service_requests=0", "service_requests=1"),
+                         ("manual_service_reports=0", "manual_service_reports=1")):
+            path.write_text(text.replace(old, new))
+            with self.subTest(field=old), self.assertRaises(ValueError):
+                verify(self.root, "s3", flags, ELF)
+
+    def test_probe_span(self):
+        flags = fixture(self.root, "s3")
+        path = self.root / "after.log"
+        path.write_text(path.read_text().replace("uptime_s=120 uptime=0d00h02m00s", "uptime_s=61 uptime=0d00h01m01s")
+                        .replace("sample_s=120", "sample_s=61"))
+        ping = self.root / "wired.txt"
+        ping.write_text(PING.replace("12:00:00.", "23:59:59.").replace("12:00:01.", "00:00:00."))
+        verify(self.root, "s3", flags, ELF)
+        ping.write_text(PING.replace("12:00:01.", "12:00:10."))
+        with self.assertRaises(ValueError):
+            verify(self.root, "s3", flags, ELF)
+        # Reordered replies after a timeout. A longer first RTT must not
+        # disappear from the bound just because that reply arrived last.
+        for delay in (1200, 2400):
+            lines = PING.splitlines()
+            lines[1:3] = ["12:00:01.000000 Request timeout for seq 0",
+                          lines[2].replace(".000000 ", ".032000 "),
+                          lines[1].replace("12:00:00.000000", f"12:00:0{delay//1000}.{delay%1000:03}000")
+                          .replace("30.000 ms", f"{delay}.000 ms")]
+            lines[-1] = (f"round-trip min/avg/max/std-dev = 32.000/{(delay+32)/2:.3f}/"
+                         f"{delay}.000/{(delay-32)/2:.3f} ms")
+            ping.write_text("\n".join(lines) + "\n")
+            if delay == 1200:
+                self.assertTrue(verify(self.root, "s3", flags, ELF)["interim_timeout"])
+            else:
+                with self.assertRaises(ValueError):
+                    verify(self.root, "s3", flags, ELF)
+
     def test_permission_and_forwarding(self):
-        for command in ("auto", "stop", "publish", "boot save", "boot off"):
+        for command in ("auto", "stop", "publish", "boot save", "boot off", "  stop", "boot\toff",
+                        "reverse on", "service udp 5540"):
             self.reject("ready.log", BOOT, f"open-br> lab {command}\n{BOOT}")
         self.reject("before.log", BOOT, "Next boot: idle")
         self.reject("after.log", "RIO=med", "RIO=low")

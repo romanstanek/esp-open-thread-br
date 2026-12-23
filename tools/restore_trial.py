@@ -14,7 +14,7 @@ import re
 from endurance import snapshots
 from fleet_endurance import PROFILES, build_directory
 from pair_preflight import capture
-from soak_probes import wired_pair
+from soak_probes import check_stamp, elapsed_ms, wired_pair
 from verify import read_flags
 
 
@@ -23,7 +23,12 @@ def require(condition, reason):
         raise ValueError(reason)
 
 
-def snapshot(path, board, flags, elf, *, live_usb=False):
+def check_commands(lines):
+    require(not any(re.search(r"\blab\s+(?:auto|stop|publish|reverse|service|boot\s+(?:save|off))\b", line)
+                    for line in lines), "unexpected routing or profile command")
+
+
+def snapshot(path, board, flags, elf, *, live_usb=False, post_boot=False):
     require(not live_usb or board == "p4", "USB recovery requires P4")
     lines = [line.strip() for line in path.read_text().splitlines() if line.strip()]
 
@@ -38,8 +43,18 @@ def snapshot(path, board, flags, elf, *, live_usb=False):
     info = capture(path, flags, elf)
     require(info["identity"] and (live_usb or info["next_boot"]["mode"] == "automatic"),
             "missing router identity or automatic boot profile")
-    require(not any(re.search(r"\blab (auto|stop|publish|boot (save|off))\b", line) for line in lines),
-            "unexpected routing or profile command")
+    check_commands(lines)
+    if post_boot:
+        # Older captures may predate individual grants. Explicit permission
+        # or its recorded use contradicts an unattended, echo-only reboot.
+        for pattern in ("manual_reverse_echo=0 reverse_requests=0 reverse_replies=0",
+                        "auto_reverse_echo=0",
+                        "manual_service=off service_requests=0 service_replies=0 service_errors=0 service_unreachable=0",
+                        "auto_matter=0", "matter_grants=0 matter_remaining_ms=0 matter_peers=0",
+                        "manual_service_reports=0", "withdrawal_ra=none cleanup=none"):
+            marker = pattern.partition("=")[0] + "="
+            if any(marker in line for line in lines):
+                one(marker, pattern)
     phase, *fields = one("boot_restore=", r"boot_restore=(armed|unarmed|not_started)"
                          r"(?: started_ms=(\d+) finished_ms=(\d+) role_waits=(\d+) link_waits=(\d+)"
                          r" role_retries=(\d+) link_retries=(\d+))?")
@@ -49,6 +64,7 @@ def snapshot(path, board, flags, elf, *, live_usb=False):
     require(len(records) == 1 and records[0]["tagged"] and records[0]["task_profile"] == profile
             and records[0].get("role") == info["role"], "inconsistent health sample")
     health = records[0]
+    require(health["t"] <= (2**63 - 1) // 1_000_000, "invalid device uptime")
     require(health["stack"]["infra"] is not None and "ip_tx_ok" in health["counters"]
             and "mle_attach" in health["counters"], "missing routing task or Thread counters")
     markers = ["host=", "thread_router ", "routes ready ", "Route update failures=", "lab enabled=", "Next boot:"]
@@ -64,6 +80,12 @@ def snapshot(path, board, flags, elf, *, live_usb=False):
         require(0 <= start <= end < (health["t"] + 1) * 1000 and end <= (2**63 - 1) // 1000
                 and max(counts) < 2**32,
                 "inconsistent restore clock")
+        # Each counted iteration backs off for a second. A link retry also
+        # exhausted sixty 100 ms polls. Allow one early tick per delay.
+        tick_hz = int(flags.get("FREERTOS_HZ", 100))
+        require(tick_hz > 0, "invalid scheduler rate")
+        ticks = sum(counts) * (tick_hz - 1) + counts[3] * 60 * max(0, tick_hz // 10 - 1)
+        require((end - start + 1) * tick_hz > ticks * 1000, "restore waits exceed elapsed time")
     if board == "p4":
         usb = one("usb ready=", r"usb ready=1 fault=0 halted=0 disconnects=([0-9]+) errors=([0-9]+) "
                                 r"overflows=([0-9]+) tx_failures=([0-9]+) attempts=([0-9]+) "
@@ -81,7 +103,9 @@ def snapshot(path, board, flags, elf, *, live_usb=False):
 
 def uart_delay(path, uptime):
     markers = ("UART RCP reset failed", "uart_restart", "UART restart withheld")
-    rows = [line.strip() for line in path.read_text().splitlines() if any(m in line for m in markers)]
+    lines = path.read_text().splitlines()
+    check_commands(lines)
+    rows = [line.strip() for line in lines if any(m in line for m in markers)]
     # An idle REPL prints its prompt without a newline before this asynchronous fault.
     require(len(rows) == 2 and rows[0].removeprefix("open-br> ") ==
             "UART RCP reset failed. Forwarding disabled. Waiting 30 seconds.",
@@ -94,8 +118,39 @@ def uart_delay(path, uptime):
     return elapsed
 
 
+def check_probe_health(ready, after):
+    """Check the two decoded health samples bracketing the wired probes."""
+    require(ready["t"] < after["t"], "non-increasing probe uptime")
+    left, right = ready["counters"], after["counters"]
+    require(all(right[key] >= value for key, value in left.items()),
+            "Thread counters went backwards during the probe interval")
+    # SetRole and SetLeaderData count actual transitions. A detach and
+    # rejoin can end with the original role, partition and router locator.
+    require(all(right[key] == left[key] for key in
+                ("mle_part_chg", "mle_detached", "mle_child", "mle_router", "mle_leader")),
+            "Thread role or partition changed during probes")
+
+
+def check_wired(path, size, routes, ready, after):
+    """Bound the ping interval by device uptime without assuming synchronized clocks."""
+    with path.open() as stream:
+        source, target, timeout, rtts, last = wired_pair(stream, size, set(), None, None)
+        require(not stream.read(1), "extra wired evidence")
+        stream.seek(0)
+        stream.readline()  # Validated ping6 header.
+        # An interim timeout can precede either reply. Anchor the start
+        # to sequence zero's actual arrival and RTT, even if it was last.
+        first = check_stamp(next(line for line in stream if "icmp_seq=0 " in line).split()[0], None)
+    require(source in routes[0] and target in routes[1], "echo endpoints outside installed routes")
+    # Uptime truncates to seconds. Allow nearly one extra second plus
+    # wired_pair's 5 ms output skew.
+    duration = elapsed_ms(first, last, None) + rtts[0]
+    require(duration < (after["t"] - ready["t"] + 1) * 1000 + 5, "probes exceed uptime window")
+    return timeout, rtts
+
+
 def verify(directory, board, flags, elf, *, uart_restart=False):
-    before, ready, after = [snapshot(directory / (name + ".log"), board, flags, elf)
+    before, ready, after = [snapshot(directory / (name + ".log"), board, flags, elf, post_boot=name != "before")
                             for name in ("before", "ready", "after")]
     for field in ("next_boot", "channel", "radio_version_sha256"):
         require(before[0][field] == ready[0][field] == after[0][field], "changed boot or radio settings")
@@ -104,8 +159,7 @@ def verify(directory, board, flags, elf, *, uart_restart=False):
     reset = "sw" if uart_restart else "poweron"
     require(ready[1]["reset"] == after[1]["reset"] == reset and
             ready[1]["t"] < after[1]["t"] < before[1]["t"], "unexpected reset reason or uptime")
-    require(all(after[1]["counters"][key] >= value for key, value in ready[1]["counters"].items()),
-            "Thread counters went backwards during the probe interval")
+    check_probe_health(ready[1], after[1])
     # The old boot may have had faults. On the new boot even identical
     # nonzero samples indicate a problem before the first ready snapshot.
     samples = (before[1], ready[1], after[1])
@@ -127,10 +181,7 @@ def verify(directory, board, flags, elf, *, uart_restart=False):
                 "missing or decreasing MAC counters during probes")
     require(before[4] == ready[4] == after[4], "routes changed across boot")
     require(tuple(b - a for a, b in zip(ready[5], after[5])) == (2, 2, 0), "expected two forwarded echo pairs")
-    with (directory / "wired.txt").open() as stream:
-        source, target, timeout, rtts, _ = wired_pair(stream, 8, set(), None, None)
-        require(not stream.read(1), "extra wired evidence")
-    require(source in ready[4][0] and target in ready[4][1], "echo endpoints outside installed routes")
+    timeout, rtts = check_wired(directory / "wired.txt", 8, ready[4], ready[1], after[1])
     start, end, roles, links, role_retries, link_retries = ready[3]
     return dict(board=board, reset=reset, uart_delay_us=delay, worker_started_ms=start, armed_ms=end, worker_elapsed_ms=end-start,
                 rcp_samples=rcp_samples, rcp_coverage_complete=rcp_samples == 3,
