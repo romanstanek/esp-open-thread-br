@@ -1,0 +1,10 @@
+{
+  "name": "openbr-matter-host",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@matter/general": "0.18.2",
+    "@matter/main": "0.18.2",
+    "@matter/nodejs": "0.18.2"
+  }
+}

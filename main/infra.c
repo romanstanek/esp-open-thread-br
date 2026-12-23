@@ -518,6 +518,14 @@ bool infra_service_on(otInstance *ot, uint8_t proto, uint16_t port)
     return lab_service_enabled(NULL, NULL);
 }
 
+bool infra_service_reports_on(otInstance *ot)
+{
+    unsigned session = lab_generation();
+    if (!manual_grant_ready(ot, session)) return false;
+    lab_service_arm_reports(session);
+    return lab_service_reports_enabled();
+}
+
 bool infra_reverse_on(otInstance *ot)
 {
     unsigned session = lab_generation();

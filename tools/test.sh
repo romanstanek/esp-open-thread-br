@@ -60,9 +60,9 @@ for suffix in "" -fast-nud -bbr; do
     build-host/transit | tee "build-host/transit$suffix.log"
 done
 grep -Fxq 'manual_reverse_echo=0 reverse_requests=1 reverse_replies=1' build-host/transit.log
-# lwIP also drops expired ICMP errors. Verify only the nine valid replies
+# lwIP also drops expired ICMP errors. Verify only the ten valid replies
 # passed the hook, even when a later drop would hide an incorrect admission.
-grep -Eq '^manual_service=.* service_unreachable=9$' build-host/transit.log
+grep -Eq '^manual_service=.* service_unreachable=10$' build-host/transit.log
 # Validate the parser against the actual firmware format and a drained FIFO.
 python3 tools/election-delta.py build-host/transit.log | tee build-host/election.log
 grep -Fq 'balanced with enqueued +' build-host/election.log

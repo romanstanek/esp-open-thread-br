@@ -301,7 +301,8 @@ static void test_service_errors(void)
 // never contiguous with the outer header. Only BAD_SUM corrupts the outer checksum.
 enum flaw { CLEAN, BAD_SUM, QUOTED_HOST, QUOTED_SERVICE, OFF_PATH, MIN_QUOTE, SHORT_QUOTE, EXPIRED_HOP,
             OTHER_HOST, ZERO_QUOTED_HOP, VARIANT_ONE, VARIANT_TWO, WRONG_LENGTH };
-static void inject_unreachable(unsigned client, uint8_t code, enum flaw flaw, struct netif *expected)
+static void inject_unreachable_port(unsigned client, unsigned port, uint8_t code,
+                                    enum flaw flaw, struct netif *expected)
 {
     ip6_addr_t host, peer, other, target;
     assert(ip6addr_aton(host_text, &host) && ip6addr_aton(peer_text, &peer));
@@ -310,7 +311,8 @@ static void inject_unreachable(unsigned client, uint8_t code, enum flaw flaw, st
     uint8_t packet[104] = { 0x60, [5] = 64, [6] = 58, [7] = 64, [40] = 1, [41] = code,
                             [48] = 0x60, [53] = 16, [54] = SERVICE_UDP, [55] = 63,
                             [88] = (uint8_t)(client >> 8), [89] = (uint8_t)client,
-                            [90] = 0x16, [91] = flaw == QUOTED_SERVICE ? 0x34 : 0x33, [93] = 16 };
+                            [90] = (uint8_t)(port >> 8), [91] = (uint8_t)port, [93] = 16 };
+    if (flaw == QUOTED_SERVICE) packet[91]++;
     memcpy(packet + 8, other.addr, 16);
     memcpy(packet + 24, target.addr, 16);
     memcpy(packet + 56, host.addr, 16);
@@ -344,6 +346,11 @@ static void inject_unreachable(unsigned client, uint8_t code, enum flaw flaw, st
         packet[7]--;
         assert(service_len == len && !memcmp(packet, service_wire, len));
     }
+}
+
+static void inject_unreachable(unsigned client, uint8_t code, enum flaw flaw, struct netif *expected)
+{
+    inject_unreachable_port(client, 5683, code, flaw, expected);
 }
 
 // Run the forwarded datagram through a peer's real lwIP UDP demux with
@@ -493,6 +500,53 @@ static void test_unreachable(void)
     eth.output_ip6 = capture;
     ot.output_ip6 = capture;
     puts("PASS  Thread peer port unreachable reaches only the active wired UDP client");
+}
+
+static void test_service_reports(void)
+{
+    eth.output_ip6 = capture_service;
+    ot.output_ip6 = capture_service;
+    lab_service_arm_reports(lab_generation());
+    uint8_t proto;
+    uint16_t port;
+    assert(lab_service_enabled(&proto, &port) && proto == SERVICE_UDP && port == 5540);
+    inject_service(&ot, SERVICE_UDP, 5540, 49152, 64, NULL);
+    inject_service(&eth, SERVICE_TCP, 49152, 5540, 64, NULL);
+    inject_service(&eth, SERVICE_UDP, 49152, 5683, 64, NULL);
+
+    // Use separate clients so consuming the first quote cannot explain the second drop.
+    inject_service(&eth, SERVICE_UDP, 49154, 5540, 64, &ot);
+    inject_service(&eth, SERVICE_UDP, 49152, 5540, 64, &ot);
+    clock_ms += 29999;
+    inject_unreachable_port(49154, 5540, 4, CLEAN, &eth);
+    clock_ms++;
+    inject_unreachable_port(49152, 5540, 4, CLEAN, NULL);
+    inject_service(&ot, SERVICE_UDP, 5540, 49152, 64, &eth);
+    const char *saved_peer = peer_text;
+    peer_text = "fd5a:33b4:1701:2::dead";
+    inject_service(&ot, SERVICE_UDP, 5540, 49152, 64, NULL);
+    peer_text = saved_peer;
+    inject_service(&ot, SERVICE_UDP, 5540, 49153, 64, NULL);
+    clock_ms += 299999 - 30000;
+    inject_service(&ot, SERVICE_UDP, 5540, 49152, 64, &eth);
+    clock_ms++;
+    inject_service(&ot, SERVICE_UDP, 5540, 49152, 64, NULL);
+
+    // Regranting the same port without reports must forget the live flow and its quotes.
+    inject_service(&eth, SERVICE_UDP, 49152, 5540, 64, &ot);
+    inject_service(&ot, SERVICE_UDP, 5540, 49152, 64, &eth);
+    lab_service_arm(lab_generation(), SERVICE_UDP, 5540);
+    inject_service(&ot, SERVICE_UDP, 5540, 49152, 64, NULL);
+    inject_unreachable_port(49152, 5540, 4, CLEAN, NULL);
+    inject_service(&eth, SERVICE_UDP, 49152, 5540, 64, &ot);
+    clock_ms += 29999;
+    inject_service(&ot, SERVICE_UDP, 5540, 49152, 64, &eth);
+    clock_ms++;
+    inject_service(&ot, SERVICE_UDP, 5540, 49152, 64, NULL);
+    lab_service_off();
+    eth.output_ip6 = capture;
+    ot.output_ip6 = capture;
+    puts("PASS  explicit UDP 5540 reports expire after five minutes and ICMP quotes after 30 seconds");
 }
 
 static void test_service(void)
@@ -1400,6 +1454,7 @@ int main(void)
     inject_echo(&eth, 64, NULL, 129);
     test_service_errors();
     test_unreachable();
+    test_service_reports();
     test_service();
     lab_reverse_arm(lab_generation());
     lab_disable();

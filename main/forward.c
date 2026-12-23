@@ -32,7 +32,7 @@ static atomic_uint service_requests, service_replies, service_errors, service_un
 
 // Only lwIP touches these slots. The console invalidates them by changing
 // the grant epoch. Return packets never extend a wired client's window.
-enum { CLIENT_SLOTS = 8, CLIENT_MS = 30000, MAX_PENDING_ERRORS = 2 };
+enum { CLIENT_SLOTS = 8, CLIENT_MS = 30000, REPORT_MS = 300000, MAX_PENDING_ERRORS = 2 };
 struct pending_error {
     uint64_t since;
     uint8_t signature[4]; // UDP length and checksum in wire order
@@ -63,9 +63,11 @@ static bool client_allowed(const uint8_t *peer, const uint8_t *p, unsigned epoch
     uint16_t port = (uint16_t)((p[0] << 8) | p[1]);
     struct client *slot = NULL;
     unsigned pending = 0;
+    // Reports extend the client window only. ICMP quotes still expire after 30s.
+    unsigned window = lab_service_reports_enabled() ? REPORT_MS : CLIENT_MS;
     for (size_t i = 0; i < CLIENT_SLOTS; i++) {
         struct client *c = &clients[i];
-        if (!c->port || now - c->since >= CLIENT_MS) {
+        if (!c->port || now - c->since >= window) {
             slot = c;
         } else if (c->port == port && !memcmp(c->peer, peer, 16)) {
             if (action == SERVICE_REPLY) return true;
@@ -241,6 +243,7 @@ void lab_stats(void)
     printf("manual_service=%s service_requests=%u service_replies=%u service_errors=%u service_unreachable=%u\n", selected,
            atomic_load(&service_requests), atomic_load(&service_replies), atomic_load(&service_errors),
            atomic_load(&service_unreachable));
+    printf("manual_service_reports=%d\n", lab_service_reports_enabled());
     struct lab_hold_stats h = lab_hold_stats();
     printf("election promotions=%u enqueued=%u reinjected=%u expired=%u cancelled=%u "
            "full=%u no_memory=%u max_wait_ms=%u\n", lab_hold_token(), h.enqueued, h.reinjected,

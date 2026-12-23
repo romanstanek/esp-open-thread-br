@@ -304,6 +304,7 @@ static void manual_tests(void)
     assert(enabled && mesh_added && route_added && registrations == 1);
     assert(!infra_reverse_on(NULL));
     assert(!infra_service_on(NULL, SERVICE_UDP, 5683));
+    assert(!infra_service_reports_on(NULL) && !lab_service_reports_enabled());
     step(0);
     assert(assigned);
     unsigned generation = lab_generation();
@@ -311,6 +312,14 @@ static void manual_tests(void)
     assert(assigned && enabled && registrations == 1 && !rx->count);
     assert(lab_generation() == generation);
 
+    uint8_t proto;
+    uint16_t port;
+    assert(infra_service_reports_on(NULL) && lab_service_reports_enabled());
+    assert(lab_service_enabled(&proto, &port) && proto == SERVICE_UDP && port == 5540);
+    assert(infra_service_on(NULL, SERVICE_UDP, 5540) && !lab_service_reports_enabled());
+    assert(infra_service_reports_on(NULL));
+    lab_service_off();
+    assert(!lab_service_reports_enabled() && !lab_service_enabled(NULL, NULL));
     assert(infra_service_on(NULL, SERVICE_UDP, 5683) && !lab_reverse_enabled());
     assert(infra_reverse_on(NULL) && lab_reverse_enabled());
     assert(lab_service_enabled(NULL, NULL));
@@ -320,6 +329,7 @@ static void manual_tests(void)
     dataset.mTlvs[0]++;
     assert(!infra_service_on(NULL, SERVICE_TCP, 8080));
     assert(!lab_service_enabled(NULL, NULL) && !lab_reverse_enabled());
+    assert(!infra_service_reports_on(NULL) && !lab_service_reports_enabled());
     assert(!infra_reverse_on(NULL) && !lab_reverse_enabled());
 #ifdef LAB_SRP
     assert(!infra_srp_on(instance)); // changed dataset before callback
@@ -371,12 +381,13 @@ static void manual_tests(void)
     fail_callback = false;
     step(63);
     assert(!manual_link_lost && assigned && manual_adds == 4 && manual_removes == 3);
-    assert(infra_reverse_on(NULL));
+    assert(infra_reverse_on(NULL) && infra_service_reports_on(NULL));
     net.flags &= ~NETIF_FLAG_LINK_UP;
     step(64);
-    assert(!assigned && !lab_reverse_enabled());
+    assert(!assigned && !lab_reverse_enabled() && !lab_service_reports_enabled());
     net.flags |= NETIF_FLAG_LINK_UP;
     step(65);
+    assert(!lab_service_reports_enabled() && !lab_service_enabled(NULL, NULL));
     // An owned address can become tentative while carrier stays up.
     assert(infra_reverse_on(NULL) && infra_service_on(NULL, SERVICE_UDP, 5683));
     fail_address = true;

@@ -32,3 +32,10 @@ jobs:
       - run: tools/test.sh
         env:
           IDF_PATH: ${{ github.workspace }}/build-sdk
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '26'
+      - name: Matter commissioning, subscription and router switch
+        run: tools/test-matter.sh
+        env:
+          IDF_PATH: ${{ github.workspace }}/build-sdk

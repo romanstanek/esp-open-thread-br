@@ -16,7 +16,8 @@ static unsigned installed_generation;
 // Zero is always off, including at generation wrap.
 static atomic_uint reverse_session;
 static uint8_t pair_host[16], pair_peer[16];
-// (session + 1) << 32 | protocol << 16 | port. Zero is off.
+// (session + 1) << 32 | reports << 24 | protocol << 16 | port. Zero is off.
+enum { SERVICE_REPORTS = 1u << 24 };
 static atomic_ullong service_grant;
 static atomic_uint service_epoch;
 
@@ -25,12 +26,22 @@ unsigned lab_service_epoch(void)
     return atomic_load(&service_epoch);
 }
 
-void lab_service_arm(unsigned session, uint8_t proto, uint16_t port)
+static void service_arm(unsigned session, uint8_t proto, uint16_t port, unsigned flags)
 {
     lab_service_off();
     unsigned long long tag = automatic || !port ||
                              (proto != SERVICE_UDP && proto != SERVICE_TCP) ? 0 : session + 1u;
-    atomic_store(&service_grant, tag ? tag << 32 | (unsigned)proto << 16 | port : 0);
+    atomic_store(&service_grant, tag ? tag << 32 | flags | (unsigned)proto << 16 | port : 0);
+}
+
+void lab_service_arm(unsigned session, uint8_t proto, uint16_t port)
+{
+    service_arm(session, proto, port, 0);
+}
+
+void lab_service_arm_reports(unsigned session)
+{
+    service_arm(session, SERVICE_UDP, 5540, SERVICE_REPORTS);
 }
 
 void lab_service_off(void)
@@ -39,11 +50,23 @@ void lab_service_off(void)
     atomic_fetch_add(&service_epoch, 1);
 }
 
-int lab_service_enabled(uint8_t *proto, uint16_t *port)
+static uint32_t current_service(void)
 {
     unsigned long long grant = atomic_load(&service_grant);
     unsigned tag = (unsigned)(grant >> 32);
     if (automatic || !tag || tag != lab_generation() + 1) return 0;
+    return (uint32_t)grant;
+}
+
+int lab_service_reports_enabled(void)
+{
+    return (current_service() & SERVICE_REPORTS) != 0;
+}
+
+int lab_service_enabled(uint8_t *proto, uint16_t *port)
+{
+    uint32_t grant = current_service();
+    if (!grant) return 0;
     if (proto) *proto = (uint8_t)(grant >> 16);
     if (port) *port = (uint16_t)grant;
     return 1;

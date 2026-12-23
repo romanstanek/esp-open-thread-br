@@ -20,6 +20,9 @@ int lab_pair_enabled(void);
 enum { SERVICE_TCP = 6, SERVICE_UDP = 17 };
 // Grant one protocol and port for this routing session. Ignored in automatic mode.
 void lab_service_arm(unsigned session, uint8_t proto, uint16_t port);
+// Manual UDP/5540 only. Allow reports for five minutes after each wired request.
+void lab_service_arm_reports(unsigned session);
+int lab_service_reports_enabled(void);
 void lab_service_off(void);
 unsigned lab_service_epoch(void); // changes even on a same-port regrant
 // Fills proto and port when the current manual session allows a service.

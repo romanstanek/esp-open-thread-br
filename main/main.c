@@ -269,19 +269,26 @@ static int lab_command(int argc, char **argv)
         printf("manual_reverse_echo=%d\n", lab_reverse_enabled());
         return ok ? 0 : 1;
     }
-    if (argc == 4 && !strcmp(argv[1], "service")) {
-        uint8_t proto = !strcmp(argv[2], "udp") ? SERVICE_UDP : !strcmp(argv[2], "tcp") ? SERVICE_TCP : 0;
-        char *end;
-        unsigned long port = strtoul(argv[3], &end, 10);
-        if (!proto || mode != MANUAL || argv[3][0] < '1' || argv[3][0] > '9' || *end || port > 65535) {
-            puts("Use lab service udp|tcp PORT (1-65535) after lab publish, or lab service off.");
+    if (argc >= 2 && !strcmp(argv[1], "service")) {
+        bool reports = argc == 3 && !strcmp(argv[2], "reports");
+        uint8_t proto = 0;
+        unsigned long port = 0;
+        if (argc == 4) {
+            proto = !strcmp(argv[2], "udp") ? SERVICE_UDP : !strcmp(argv[2], "tcp") ? SERVICE_TCP : 0;
+            char *end;
+            port = strtoul(argv[3], &end, 10);
+            if (argv[3][0] < '1' || argv[3][0] > '9' || *end || port > 65535) proto = 0;
+        }
+        if (mode != MANUAL || (!reports && !proto)) {
+            puts("Use lab service udp|tcp PORT (1-65535) or lab service reports (UDP 5540) after lab publish, or lab service off.");
             return 1;
         }
         if (!esp_openthread_lock_acquire(pdMS_TO_TICKS(2000))) {
             puts("OpenThread busy. Retry lab service.");
             return 1;
         }
-        bool ok = infra_service_on(esp_openthread_get_instance(), proto, (uint16_t)port);
+        otInstance *ot = esp_openthread_get_instance();
+        bool ok = reports ? infra_service_reports_on(ot) : infra_service_on(ot, proto, (uint16_t)port);
         esp_openthread_lock_release();
         if (!ok) puts("Service forwarding requires lab publish and a ready Ethernet gateway.");
         lab_stats();
@@ -340,7 +347,7 @@ static int lab_command(int argc, char **argv)
         if (role == OT_DEVICE_ROLE_ROUTER || role == OT_DEVICE_ROLE_LEADER)
             printf("thread_router rloc16=%04x partition=%u\n", rloc, partition);
     } else if (argc != 2 || strcmp(argv[1], "stats") != 0) {
-        puts("Usage: lab publish | reverse on/off | reverse HOST PEER | service udp|tcp PORT/off | auto | stop | stats | status | health | boot" SRP_HELP BTMF_HELP OTA_HELP USB_HELP ". Reboot to switch modes.");
+        puts("Usage: lab publish | reverse on/off | reverse HOST PEER | service udp|tcp PORT/reports/off | auto | stop | stats | status | health | boot" SRP_HELP BTMF_HELP OTA_HELP USB_HELP ". Reboot to switch modes.");
         return 1;
     }
     if (mode == AUTO) infra_status();
@@ -436,7 +443,7 @@ void app_main(void)
     ESP_ERROR_CHECK(err == OT_ERROR_NONE ? ESP_OK : ESP_FAIL);
     restore_bind(drivers[0], ethernet);
 
-    const esp_console_cmd_t cmd = { .command = "lab", .help = "publish | reverse on/off | reverse HOST PEER | service udp|tcp PORT/off | auto | stop | stats | status | health | boot" SRP_HELP BTMF_HELP OTA_HELP USB_HELP, .func = lab_command };
+    const esp_console_cmd_t cmd = { .command = "lab", .help = "publish | reverse on/off | reverse HOST PEER | service udp|tcp PORT/reports/off | auto | stop | stats | status | health | boot" SRP_HELP BTMF_HELP OTA_HELP USB_HELP, .func = lab_command };
     ESP_ERROR_CHECK(esp_console_cmd_register(&cmd));
     enum boot_result boot = boot_join();
     bool restore_created = false;

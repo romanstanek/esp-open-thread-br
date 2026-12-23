@@ -17,7 +17,7 @@ and [test procedure](README.md#automatic-route-test).
 | 1. Ethernet-to-Thread ping | Passed on S3/H2 | A separate Thread peer replies through the router |
 | 2. Automatic IPv6 routing | Lab echo transit and physical handoffs demonstrated. Expiry replayed offline. Repeat failover and renumbering on candidate hardware | A wired host reaches a peer without a static route |
 | 3. Service discovery | Opt-in SRP and Ethernet mDNS built for three boards, proxies simulated | Services appear, update and expire on both networks |
-| 4. Multicast and Matter | Single-group UDP forwarding linked. Host tests reached Ethernet frames and the MPL queue. Physical forwarding and Matter open | A controller commissions and controls real Thread devices |
+| 4. Multicast and Matter | Host multicast and virtual Matter commissioning, commands and reports tested. Physical forwarding and Matter open | A controller commissions and controls real Thread devices |
 | 5. Recovery and endurance | Startup, NVS recovery, OTA trial decisions and soak analysis host-tested | The same devices recover after faults and pass a sustained test |
 | 6. Hardware portability | S3, Waveshare, P4 and MP10 flashed and boot-verified. C3 build verified. Candidate recovery trials remain open | Each new hardware combination repeats the acceptance tests |
 
@@ -500,6 +500,13 @@ MLR notification on return took 1.0–5.1 seconds. These are simulated
 control-plane measurements. The experiment used one firmware adapter,
 one Nexus alternate and explicit re-arming. The child reassembled a
 1,280-byte IPv6 packet. Physical failover and Matter tests remain open.
+
+On 22 December the [host Matter test](docs/application.md#delayed-matter-reports)
+commissioned a virtual light through lwIP. The ordinary service filter
+dropped a report after 60 seconds of simulated inactivity. The opt-in
+five-minute UDP 5540 window passed it. Switching to a second router
+process required a controller command to restore return traffic.
+Discovery was synthetic and both routers were manually configured.
 
 Next validate the physical Backbone TMF UDP binding, primary election, real MLR
 registration, MLD report visibility and task timing on an isolated

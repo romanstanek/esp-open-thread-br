@@ -22,6 +22,7 @@ command replaces the previous selection. Example `lab stats` output follows.
 
 ```
 manual_service=udp/5683 service_requests=N service_replies=M service_errors=E service_unreachable=U
+manual_service_reports=0
 ```
 
 `service_requests` counts admitted wired-to-Thread packets.
@@ -63,9 +64,42 @@ The hook drops a Thread-originated TCP SYN without ACK. Both UDP and TCP
 return packets must match a Thread peer and client port recently admitted
 from the wired host. Up to eight pairs can be active. A ninth pair is
 denied until a slot expires. Only admitted outbound traffic refreshes the
-30-second lab window. Reissuing the grant clears all pairs. This simple
+default 30-second lab window. Reissuing the grant clears all pairs. This simple
 filter cannot authenticate a peer or track TCP sequence numbers. Idle
 connections and delayed replies can time out. Use an isolated lab only.
+
+## Delayed Matter reports
+
+After `lab publish`, use `lab service reports` to select UDP 5540 and allow
+replies for five minutes from the last admitted wired request for each
+peer and client port. Check for `manual_service_reports=1` in `lab stats`.
+A reply cannot renew the window. ICMPv6 error quotes still expire at 30
+seconds. This setting applies to **all matching UDP traffic**. The router
+does not parse or validate Matter subscriptions. A longer window holds
+each of the eight slots for longer and increases exposure to spoofed packets.
+
+`lab service udp 5540` clears all client entries and restores the ordinary
+30-second limit. The window governs individual entries. The manual grant
+itself persists until revoked. Use `lab service off` at the end of the test.
+
+With ESP-IDF sourced, Node.js 24 or 26 and npm installed, run
+`tools/test-matter.sh`. It installs pinned dependencies under
+`build-matter/` and starts a Matter.js controller and On/Off light on
+separate in-memory IPv6 links. A synthetic mDNS relay supplies discovery.
+Every application datagram crosses the firmware policy and lwIP IPv6
+input in a host process. The harness checks the outgoing interface,
+hop decrement, addresses, ports and payload before delivering it.
+
+The controller commissions the light, subscribes and switches it on.
+Only the router clock advances by 60 seconds. Switching off locally then
+leaves the controller stale under the ordinary grant. The same change
+reaches the controller under the reports grant. Switching both directions
+to a second preconfigured process loses the client entry. Its first
+unsolicited report is dropped. The controller sends Off and On, and a
+subsequent local change reaches it without recommissioning. A controller
+must initiate traffic on the new path before it can receive such reports.
+This test has no radios, physical discovery, automatic router election,
+sleepy devices or group commands.
 
 ## Reset and isolation
 

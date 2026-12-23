@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Optional online dependency install. Keep npm artifacts out of the source tree.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+bash tests/matter_transit.sh
+mkdir -p build-matter
+cp tests/matter/{controller.mjs,package.json,package-lock.json} build-matter/
+cd build-matter
+npm ci --ignore-scripts --no-fund --no-audit --prefer-offline
+node controller.mjs
+node controller.mjs reports
