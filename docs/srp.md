@@ -706,12 +706,12 @@ health check or automatic synchronization of server databases occurs.
 ### Nexus measurements
 
 Run `tools/test-return-path.sh` in the pinned SDK shell. It builds
-`openbr-srp-handoff` and runs seeds 1–100 in each of three independent
-scenarios. Logs are under `build-ot-return/srp-{withdraw,power-cut,mdns-only}`.
+`openbr-srp-handoff` and runs seeds 1–100 in each of four independent
+scenarios. Logs are under `build-ot-return/srp-{withdraw,power-cut,mdns-only,warm}`.
 The client is the stable Thread leader. Two routers advertise distinct
 unicast server addresses. A fourth simulated node uses native mDNS
-on the shared infrastructure. The service uses one explicitly supplied
-ULA. This exercises OpenThread protocol behavior. The ESP routing
+on the shared infrastructure. The first three scenarios use one explicitly
+supplied ULA. This exercises OpenThread protocol behavior. The ESP routing
 worker and socket failure policy are tested separately with host mocks.
 
 The client adds one service before the second server starts. After
@@ -743,6 +743,50 @@ server. This explains why a successful Thread registration alone is
 insufficient for a LAN handoff. Physical tests must separately cover
 router placement, client retry behavior, stale browser caches, duplicate
 publishers and the application's actual connectivity.
+
+### Radio-only discovery
+
+Run `tools/test-return-path.sh --radio-only` to repeat the suite with TREL
+compiled out, matching the four candidate router configurations. Logs go
+to `build-ot-radio`. The [CMake setup](../tests/return_path.cmake) derives
+the configuration from the pinned Nexus header. A [build-local header
+correction](../tests/nexus_radio.cmake) omits a specialization that refers
+to an absent TREL member. The SDK tree stays unchanged. The simulated
+Ethernet link still carries mDNS and router advertisements.
+
+Across seeds 1–100 a cold observer obtained a complete record set in
+2.1–11.7 seconds after withdrawal and 138.4–197.5 seconds after abrupt
+power loss. The respective medians were 7.3 and 143.65 seconds. After
+power loss the original endpoint disappeared from Thread Network Data
+at 135.9–187.7 seconds. Cold resolution took another 0.9–1.0 seconds
+once the replacement registration was confirmed.
+
+### Continuous observation through power loss
+
+The `warm` scenario keeps the same LAN browser and its SRV, TXT and
+AAAA resolvers running across the power cut. Both routing managers use
+the same configured OMR /64. The publisher obtains a preferred address
+through SLAAC and uses automatic SRP host address registration.
+Once the replacement server holds the original registration, the client
+changes the UDP port from 12345 to 12346 and the TXT value from 1 to 2.
+The test requires matching PTR, SRV, TXT and AAAA records, a confirmed
+registration and UDP delivery to that address and port. Explicit service
+removal must clear all four records.
+
+| Simulated time to first complete updated answer | Minimum | Median | Maximum |
+| --- | ---: | ---: | ---: |
+| From power loss with TREL | 135.5 s | 140.35 s | 166.2 s |
+| From power loss without TREL | 135.0 s | 140.15 s | 165.3 s |
+| From requesting the update, both builds | 0.1 s | 0.3 s | 0.6 s |
+
+Across 100 seeds per build, every 100 ms sample contained a complete
+old or new record set. The cache can mask server loss. Shorter gaps
+between samples remain possible. The UDP sender was the surviving
+Thread router, using its mesh-local address. The test checked delivery
+before the fault and after the update. It does not establish uninterrupted
+application access or Ethernet-to-Thread forwarding. This scenario uses
+different routing and registration settings from the cold test, so timing
+differences cannot be attributed to caching alone.
 
 ## Native mDNS simulation
 

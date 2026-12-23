@@ -1,6 +1,8 @@
 // Two independent Thread SRP servers, one publisher and a cold LAN observer.
 // Nexus uses one OpenThread instance per node. No physical network access.
 #include <openthread/mdns.h>
+#include <openthread/border_routing.h>
+#include <openthread/udp.h>
 #include <openthread/srp_server.h>
 #include "platform/nexus_core.hpp"
 #include "platform/nexus_node.hpp"
@@ -83,9 +85,49 @@ static void Start(Node &node)
     otSrpServerSetEnabled(ot, true);
 }
 
+// Keep the LAN observer on the same cache while the Thread publisher and
+// replacement server exchange a real datagram using the discovered tuple.
+static void Deliver(Core &sim, Node &server, Node &peer, unsigned version)
+{
+    VerifyOrQuit(Complete(version));
+    otUdpSocket sender{}, listener{};
+    otSockAddr local{};
+    local.mPort = 12344 + srv;
+    unsigned received = 0;
+    auto receive = [](void *context, otMessage *message, const otMessageInfo *info) {
+        auto offset = otMessageGetOffset(message);
+        uint8_t byte;
+        VerifyOrQuit(otMessageGetLength(message) == offset + 1 &&
+                     otMessageRead(message, offset, &byte, 1) == 1);
+        VerifyOrQuit(otIp6IsAddressEqual(&info->mSockAddr, &address) &&
+                     info->mSockPort == 12344 + byte && !info->mIsHostInterface);
+        auto &value = *static_cast<unsigned *>(context);
+        VerifyOrQuit(!value);
+        value = byte;
+    };
+    SuccessOrQuit(otUdpOpen(&peer.GetInstance(), &listener, receive, &received));
+    SuccessOrQuit(otUdpBind(&peer.GetInstance(), &listener, &local, OT_NETIF_THREAD_INTERNAL));
+    auto *ot = &server.GetInstance();
+    SuccessOrQuit(otUdpOpen(ot, &sender, nullptr, nullptr));
+    otMessageInfo destination{};
+    destination.mSockAddr = *otThreadGetMeshLocalEid(ot);
+    destination.mPeerAddr = address;
+    destination.mPeerPort = local.mPort;
+    otMessage *message = otUdpNewMessage(ot, nullptr);
+    VerifyOrQuit(message);
+    uint8_t data = version;
+    SuccessOrQuit(otMessageAppend(message, &data, sizeof(data)));
+    SuccessOrQuit(otUdpSend(ot, &sender, message, &destination));
+    sim.AdvanceTime(3000);
+    VerifyOrQuit(received == version);
+    SuccessOrQuit(otUdpClose(ot, &sender));
+    SuccessOrQuit(otUdpClose(&peer.GetInstance(), &listener));
+}
+
 int main(int argc, char **argv)
 {
-    bool cut = argc == 2 && !strcmp(argv[1], "--power-cut");
+    bool warm = argc == 2 && !strcmp(argv[1], "--warm");
+    bool cut = warm || (argc == 2 && !strcmp(argv[1], "--power-cut"));
     bool mdnsOnly = argc == 2 && !strcmp(argv[1], "--mdns-only");
     VerifyOrQuit(argc == 1 || cut || mdnsOnly);
     Core sim;
@@ -100,6 +142,15 @@ int main(int argc, char **argv)
     for (Node *node : {&first, &second}) {
         VerifyOrQuit(node->Get<Mle::Mle>().IsRouter());
         node->Get<BorderRouter::InfraIf>().Init(1, true);
+        if (warm) {
+            Ip6::Prefix prefix;
+            SuccessOrQuit(prefix.FromString("fd31:42:1::/64"));
+            auto *ot = &node->GetInstance();
+            node->Get<BorderRouter::RoutingManager>().Init();
+            SuccessOrQuit(otBorderRoutingSetOmrConfig(ot, OT_BORDER_ROUTING_OMR_CONFIG_CUSTOM,
+                                                     &prefix, OT_ROUTE_PREFERENCE_MED));
+            SuccessOrQuit(otBorderRoutingSetEnabled(ot, true));
+        }
     }
     auto &client = peer.Get<Srp::Client>();
     client.EnableAutoStartMode(nullptr, nullptr);
@@ -112,7 +163,21 @@ int main(int argc, char **argv)
     VerifyOrQuit(selected(first) && first.Get<Srp::AdvertisingProxy>().IsRunning());
     SuccessOrQuit(address.FromString("fd31:42:1::123"));
     SuccessOrQuit(client.SetHostName(host));
-    SuccessOrQuit(client.SetHostAddresses(&address, 1));
+    if (warm) {
+        Ip6::Prefix prefix;
+        SuccessOrQuit(prefix.FromString("fd31:42:1::/64"));
+        bool found = false;
+        for (auto *ip = otIp6GetUnicastAddresses(&peer.GetInstance()); ip; ip = ip->mNext) {
+            if (!AsCoreType(&ip->mAddress).MatchesPrefix(prefix)) continue;
+            VerifyOrQuit(!found && ip->mPreferred && ip->mValid && ip->mAddressOrigin == OT_ADDRESS_ORIGIN_SLAAC);
+            address = AsCoreType(&ip->mAddress);
+            found = true;
+        }
+        VerifyOrQuit(found);
+        SuccessOrQuit(client.EnableAutoHostAddress());
+    } else {
+        SuccessOrQuit(client.SetHostAddresses(&address, 1));
+    }
     client.SetLeaseInterval(180);
     Srp::Client::Service service{};
     uint8_t value = '1';
@@ -138,7 +203,11 @@ int main(int argc, char **argv)
     Observe(lan);
     sim.AdvanceTime(5000);
     VerifyOrQuit(Complete(1));
-    SuccessOrQuit(otMdnsSetEnabled(&lan.GetInstance(), false, 1));
+    if (warm) {
+        Deliver(sim, second, peer, 1);
+    } else {
+        SuccessOrQuit(otMdnsSetEnabled(&lan.GetInstance(), false, 1));
+    }
 
     if (mdnsOnly) {
         // Disable publication but leave the selected unicast server in Network Data.
@@ -162,27 +231,53 @@ int main(int argc, char **argv)
         otSrpServerSetEnabled(&first.GetInstance(), false);
         VerifyOrQuit(!Live(first));
     }
+    unsigned incompleteMs = 0, firstUpdate = 0;
     unsigned removed = 0, switched = 0, committed = 0, resolved = 0;
     for (unsigned ms = 100; ms <= 600000; ms += 100) {
         sim.AdvanceTime(100);
         VerifyOrQuit(peer.Get<Mle::Mle>().IsLeader() && second.Get<Mle::Mle>().IsRouter());
         VerifyOrQuit(Advertised(peer, replacement));
+        if (warm && !Complete(1) && !Complete(2)) incompleteMs += 100;
         if (!removed && !Advertised(peer, old)) removed = ms;
         if (!switched && selected(second)) switched = ms;
         if (!committed && Live(second) && service.GetState() == Srp::Client::kRegistered &&
             client.GetHostInfo().GetState() == Srp::Client::kRegistered) {
             VerifyOrQuit(switched && selected(second));
             committed = ms;
+            if (warm) {
+                // Change both port and TXT before accepting recovery. The old
+                // cached answer cannot satisfy the new version.
+                SuccessOrQuit(client.ClearService(service));
+                value = '2';
+                service.mPort = 12346;
+                SuccessOrQuit(client.AddService(service));
+                continue;
+            }
             Observe(lan);
             VerifyOrQuit(!ptr && !srv && !txt && !aaaa);
         }
-        if (committed && Complete(1)) {
+        if (committed && Complete(warm ? 2 : 1)) {
+            if (warm) {
+                if (!firstUpdate) firstUpdate = ms;
+                if (service.GetState() != Srp::Client::kRegistered) continue;
+            }
             resolved = ms;
             break;
         }
     }
     printf("removed=%u selected=%u committed=%u resolved=%u\n", removed, switched, committed, resolved);
-    VerifyOrQuit(removed && resolved && selected(second) && Live(second));
+    VerifyOrQuit(removed && resolved && selected(second));
+    if (warm) {
+        VerifyOrQuit(Live(second, 2) && service.GetState() == Srp::Client::kRegistered);
+        Deliver(sim, second, peer, 2);
+        printf("incomplete_ms=%u first_update=%u\n", incompleteMs, firstUpdate);
+        SuccessOrQuit(client.RemoveHostAndServices(true));
+        sim.AdvanceTime(15000);
+        VerifyOrQuit(!Live(second) && !ptr && !srv && !txt && !aaaa);
+        puts("PASS  warm LAN observer follows SRP failover and updated Thread UDP endpoint");
+        return 0;
+    }
+    VerifyOrQuit(Live(second));
     if (cut) {
         // Nexus resets the instance on power restoration. Start Thread
         // from its retained network settings without joining it again.

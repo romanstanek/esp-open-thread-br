@@ -531,7 +531,14 @@ A [two-server discovery trial](docs/srp.md#service-discovery-across-a-router-out
 covered 100 Nexus seeds per scenario. Fresh LAN resolution after planned
 withdrawal took 2.0–11.7 simulated seconds. A power cut took 138.3–171.4
 seconds, mostly waiting for Thread Network Data to remove the old
-endpoint. Stopping mDNS alone left the client registered on the original
+endpoint. With [TREL compiled out](docs/srp.md#radio-only-discovery) the
+corresponding ranges were 2.1–11.7 and 138.4–197.5 seconds.
+A [continuously observing browser](docs/srp.md#continuous-observation-through-power-loss)
+retained a complete record set in every 100 ms sample across 200 simulated
+power cuts. With TREL disabled it learned the changed UDP port and TXT
+135.0–165.3 seconds after power loss. The surviving router delivered UDP
+to the updated Thread endpoint. Repeat from a wired host.
+Stopping mDNS alone left the client registered on the original
 server throughout a 30-second LAN outage. Automatic mode now offers
 `lab srp mdns require` to withdraw local SRP on a detected socket failure.
 Worker tests verified that a failed bind or a detected socket loss
