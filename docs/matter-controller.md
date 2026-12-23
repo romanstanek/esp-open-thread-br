@@ -378,11 +378,15 @@ pairing. For a recovery using B in both directions, run
 ```sh
 python3 tools/matter_commands.py private/recovery.pcap "$CONTROLLER" "$AWAKE" "$SLEEPY" \
   --macs "$HOST_MAC" "$A_MAC" "$B_MAC" --expect-path b b \
-  --commands private/recovery.jsonl --retained-from private/initial.jsonl
+  --commands private/recovery.jsonl --retained-from private/initial.jsonl \
+  --paired-capture private/initial.pcap --paired-path a b
 ```
 
-The second invocation checks continuity with the earlier results. Keep
-the original capture and its separate replay result. The checker requires
+The second invocation checks continuity with the earlier results.
+It replays the original six commands on path A/B before checking the
+four recovery commands on path B/B. Keep both captures on the same tap
+with the same three MAC identities. Check for `paired_capture_verified`
+in the report. Keep the original capture and its separate replay result. The checker requires
 one endpoint per role, the same controller binding, port and fabric,
 a subscription, and reported state changes. Each command requires an
 outbound encrypted unicast packet followed by an inbound encrypted
@@ -394,10 +398,10 @@ and response. These parameter messages are rejected during control. Each directi
 and SHA-256 digest over the ordered UDP payloads, each prefixed with its
 two-byte big-endian length. Retransmissions contribute to counts and
 digests. They cannot supply either half of a fresh exchange if already
-observed for that peer and direction. Across separate captures only
-the direction digests are available for comparison. The checker rejects
-a repeated whole direction but cannot detect reuse of individual
-datagrams from the older capture. Missing or extra traffic, reordering within
+observed for that peer and direction in either capture. If the earlier
+capture is unavailable, omit both `--paired-capture` and `--paired-path`.
+That weaker comparison can reject a repeated whole direction using the
+earlier log but cannot detect individual datagrams reused across runs. Missing or extra traffic, reordering within
 a direction, or a path change can invalidate this strict observation.
 Keep the logs private. The CLI requires `node-udp6`. Packet matching
 correlates observations but cannot authenticate a log, establish the

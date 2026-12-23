@@ -3,7 +3,7 @@
 
 python3 tools/matter_commands.py CAPTURE CONTROLLER ALWAYS_ON SLEEPY
     --macs CONTROLLER_MAC A_MAC B_MAC --expect-path a b --commands LOG
-    [--retained-from PAIRED_LOG]
+    [--retained-from PAIRED_LOG [--paired-capture PCAP --paired-path a b]]
 
 Save one JSON result per command in capture order. Both lights start off.
 Each executes pair, on and off, with no overlapping command windows. Use
@@ -15,8 +15,9 @@ Matching bytes do not authenticate devices or establish which datagram
 caused an observed state change.
 
 With --retained-from, supply the six earlier pair/on/off results separately.
-Verify their capture in the original run. This replay checks continuity
-and matches only the four later on/off commands against the new capture.
+Supply --paired-capture and --paired-path to recheck the six commands and
+exclude earlier encrypted payloads from the four retained exchanges.
+Otherwise only the earlier log and its direction digests are compared.
 """
 from argparse import RawDescriptionHelpFormatter
 from hashlib import sha256
@@ -137,18 +138,28 @@ def _commands(text, endpoints, transport, prior=None):
 
 
 def verify(stream, controller, always_on, sleepy, macs, expect_path, records, *, expected_transport="node-udp6",
-           retained_from=None):
+           retained_from=None, paired_capture=None, paired_path=None):
     """Correlate the controller results and every matching datagram without disclosing identifiers."""
     endpoints = (controller, always_on, sleepy)
     require(all(isinstance(ip, IPv6Address) and ip.packed[0] == 0xfd for ip in endpoints))
     require(isinstance(macs, (tuple, list)) and isinstance(expect_path, (tuple, list)))
     prior = None if retained_from is None else _commands(retained_from, endpoints, expected_transport)
     rows = _commands(records, endpoints, expected_transport, prior)
+    require((paired_capture is None) == (paired_path is None))
+    seen = set()
+    if paired_capture is not None:
+        require(prior is not None and isinstance(paired_path, (list, tuple)))
+        _match(paired_capture, endpoints, macs, paired_path, prior, seen)
+    summary = _match(stream, endpoints, macs, expect_path, rows, seen)
+    return dict(transport=expected_transport, retained_control=prior is not None,
+                paired_capture_verified=paired_capture is not None, **summary)
+
+
+def _match(stream, endpoints, macs, expect_path, rows, encrypted_seen):
     counts = [dict.fromkeys(DIRECTIONS, 0) for _ in rows]
     digests = [{direction: sha256() for direction in DIRECTIONS} for _ in rows]
     requests = [set() for _ in rows]
     paired, sent, ordered = set(), set(), set()
-    encrypted_seen = set()
     index = 0
 
     def observe(stamp, peer, direction, gateway, data):
@@ -195,7 +206,7 @@ def verify(stream, controller, always_on, sleepy, macs, expect_path, records, *,
                 raise ValueError("command datagram count or digest mismatch")
         commands.append(dict(role=row["role"], action=row["action"],
                              duration_ms=row["completed_ms"] - row["started_ms"], **count))
-    return dict(transport=expected_transport, retained_control=prior is not None, commands=commands, **summary)
+    return dict(commands=commands, **summary)
 
 
 def main():
@@ -207,13 +218,22 @@ def main():
     parser.add_argument("--expect-path", nargs=2, choices=("a", "b"), required=True, metavar=("OUTBOUND", "INBOUND"))
     parser.add_argument("--commands", required=True, metavar="LOG")
     parser.add_argument("--retained-from", metavar="PAIRED_LOG", help="earlier six-command pairing JSONL")
+    parser.add_argument("--paired-capture", metavar="PCAP", help="earlier commissioning and control tap")
+    parser.add_argument("--paired-path", nargs=2, choices=("a", "b"), metavar=("OUTBOUND", "INBOUND"))
     args = vars(parser.parse_args())
+    earlier = args.pop("paired_capture")
+    if (earlier is None) != (args["paired_path"] is None) or (earlier and not args["retained_from"]):
+        parser.error("use --paired-capture and --paired-path together with --retained-from")
     try:
         if args["retained_from"] is not None:
             with open(args["retained_from"], encoding="utf-8") as prior:
                 args["retained_from"] = prior.read()
         with open(args.pop("commands"), encoding="utf-8") as log, open(args.pop("capture"), "rb") as stream:
-            result = verify(stream, records=log.read(), **args)
+            if earlier is None:
+                result = verify(stream, records=log.read(), **args)
+            else:
+                with open(earlier, "rb") as paired:
+                    result = verify(stream, records=log.read(), paired_capture=paired, **args)
     except (OSError, UnicodeError):
         parser.exit(2, "Cannot read capture or command log\n")
     except ValueError as error:

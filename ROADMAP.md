@@ -1644,8 +1644,8 @@ This cannot explain a gateway-to-gateway timeout during steady operation.
 Clean OTA builds passed for P4 standard and USB recovery at `e591593`
 and for MP10 at `0f8a5ca` with the UART compatibility callback.
 They predate the new drop trace. Simulated USB startup disconnects now
-park the owner during a property write or read. A silent response with
-CDC still open can still trigger the SDK fatal timeout. Incompatible
+park the owner during a property write or read. The USB recovery build at that revision still exited on a silent
+property read with CDC open. Incompatible
 UART radio and missing-reset records are distinguished before accepting
 recovery evidence. Physical fault injection and rollback remain open.
 
@@ -1660,6 +1660,39 @@ captures. The physical boards continue to run `5c76c9d`.
 | Waveshare S3 | `da1cf6325d457a98` | 1,111,792 |
 | MP10 | `e5af8cb52ef07b09` | 1,117,088 |
 | P4 | `0e22d93643d99b46` | 1,309,552 |
+
+### Startup supervision and replay on December 23
+
+The firmware change in `8373b0b` handles two earlier Spinel failures.
+After a valid reset, a simulated radio either withheld its protocol reply
+or reported an incompatible version. The pinned driver exited with codes
+1 and 3 in the controls. The P4 recovery builds parked under supervision.
+The UART fixture waited 30 simulated seconds before restart and parked
+during pending OTA validation. These tests do not establish physical
+radio recovery. The following incremental builds passed verification.
+
+| Profile | ELF SHA-256 prefix | Application bytes |
+| --- | --- | ---: |
+| S3 Backbone TMF | `36f049c7aebdf54a` | 1,111,936 |
+| Waveshare Backbone TMF | `8c5195fb03b7bbce` | 1,111,952 |
+| MP10 Backbone TMF | `8331f7a6bd010bc4` | 1,117,248 |
+| P4 Backbone TMF | `973531cdd58d62a2` | 1,309,552 |
+| C3 OTA | `082ea722cf8f6b72` | 1,078,992 |
+| MP10 OTA | `e61b4c7d0eb4451c` | 1,001,136 |
+| P4 USB recovery | `a1716141b49f9486` | 1,159,952 |
+| P4 OTA recovery | `1ae775dce730d147` | 1,173,360 |
+
+Physical sample 102 at 8 h 30 min on the original fleet showed 4,080
+wired replies and 2,039 of 2,040 mesh replies. In round 981 the P4
+to MP10 echo returned in 36 ms after the MP10 timeout. All four IP
+error deltas were zero between samples 98 and 99. Unknown MAC and radio
+deltas remain unavailable. This attempt still fails the zero-loss gate.
+
+The discovery replay now checks each live browse independently.
+[Paired Matter replay](docs/matter-controller.md#match-commands-to-the-wired-path)
+can compare individual encrypted payloads across the initial and recovery
+captures. Virtual devices and synthetic Ethernet framing exercised the
+checks. Physical commissioning and state changes remain unverified.
 
 ## Evidence for every milestone
 

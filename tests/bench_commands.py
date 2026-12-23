@@ -23,7 +23,7 @@ def log(records):
     return "".join(json.dumps(row) + "\n" for row in records)
 
 
-def capture(events, *, corrupt=False):
+def capture(events, *, corrupt=False, outgoing=a):
     stream = BytesIO()
     stream.write(header(nano=True))
     for i, (ms, src, port, dst, service, payload) in enumerate(events):
@@ -33,17 +33,17 @@ def capture(events, *, corrupt=False):
             body = bytes([body[0] ^ 1]) + body[1:]
         outbound = src == host
         data = frame(body, src, dst, (port, service), hops=64 if outbound else 63)
-        ethernet = a + controller if outbound else controller + b
+        ethernet = outgoing + controller if outbound else controller + b
         sec, fraction = divmod(ms, 1000)
         stream.write(record(ethernet + data[12:], fraction * 1000000, sec))
     stream.seek(0)
     return stream
 
 
-def replay(records, *, events=initial, corrupt=False, path=("a", "b"), physical=False, retained=None):
+def replay(records, *, events=initial, corrupt=False, path=("a", "b"), physical=False, retained=None, **pair):
     options = {} if physical else {"expected_transport": "ipc"}
     return verify(capture(events, corrupt=corrupt), host, always, sleepy, macs, path,
-                  log(records), retained_from=retained, **options)
+                  log(records), retained_from=retained, **pair, **options)
 
 
 def reject(records, **kw):
@@ -157,4 +157,35 @@ for direction in ("outbound", "inbound"):
     duplicate = list(rows)
     duplicate[2] = dict(rows[2], **{direction: controls[0][direction]})
     reject(controls, events=later, retained=log(duplicate))
+# Recheck both full captures. A copied exchange with additional retries
+# has different whole-direction digests and escapes a log-only comparison.
+assert not recovered["paired_capture_verified"]
+def paired():
+    return dict(paired_capture=capture(initial), paired_path=("a", "b"))
+
+strict = replay(controls, events=later, retained=log(rows), **paired())
+assert strict["paired_capture_verified"] and strict["commands"] == recovered["commands"]
+survivor = verify(capture(later, outgoing=b), host, always, sleepy, macs, ("b", "b"),
+                  log(controls), expected_transport="ipc", retained_from=log(rows), **paired())
+assert survivor["paired_capture_verified"] and survivor["commands"] == recovered["commands"]
+reject(rows, **paired())
+for options in (dict(paired_path=("a", "b")), dict(paired_capture=capture(initial)),
+                dict(paired_capture=capture(initial[:-1]), paired_path=("a", "b")),
+                dict(paired_capture=capture(initial), paired_path=("b", "a"))):
+    reject(controls, events=later, retained=log(rows), **options)
+for outbound in (True, False):
+    replacement = []
+    for direction in (True, False):
+        source = earlier * 2 if direction == outbound else first
+        replacement.extend([controls[0]["started_ms"], *e[1:]] for e in source
+                           if (e[1] == str(host)) == direction)
+    changed = [dict(row) for row in controls]
+    direction = "outbound" if outbound else "inbound"
+    data = [bytes.fromhex(e[-1]) for e in replacement if (e[1] == str(host)) == outbound]
+    digest = sha256(b"".join(len(d).to_bytes(2, "big") + d for d in data))
+    changed[0][direction] = dict(count=len(data), sha256=digest.hexdigest())
+    events = replacement + later[len(first):]
+    assert replay(changed, events=events, retained=log(rows))["retained_control"]
+    reject(changed, events=events, retained=log(rows), **paired())
+print("PASS  paired capture rejects recycled exchanges with different direction digests")
 print("PASS  IPC commissioning and retained controls match synthetic Ethernet paths")
