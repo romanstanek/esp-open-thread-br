@@ -238,6 +238,68 @@ def probe_boundary(root, seq, *, host="fd11::1", peers=("fd22::1", "fd22::2"), t
     return edge
 
 
+def exercise_mesh_loss(root, follow):
+    # Two closed intervals, with losses immediately on either side of a poll.
+    root.mkdir()
+    for board in TASKS:
+        name = board + ".log"
+        blocks = (follow / name).read_text().split("app_elf_sha256=", 7)
+        (root / name).write_text("app_elf_sha256=".join(blocks[:7]))
+    timeline_path, radio = root / "timeline.jsonl", root / "mesh.txt"
+    lines = (follow / timeline_path.name).read_text().splitlines(keepends=True)[:24]
+    (root / "wired.txt").write_bytes((follow / "wired.txt").read_bytes())
+    prompt = "open-br> "
+    raw = (follow / radio.name).read_text().split(prompt, 40)[:40]
+
+    def capture(losses, *, timeline_only=False):
+        updated, commands = lines.copy(), raw.copy()
+        for n, direction in losses:
+            index = 2 + n + n // 10
+            row = json.loads(updated[index])
+            assert row["probes"] == n
+            row["results"][direction] = False
+            updated[index] = json.dumps(row) + "\n"
+            slot = 2 * n + (direction == "p")
+            commands[slot] = (commands[slot].splitlines()[0] + "\n"
+                              "1 packets transmitted, 0 packets received. Packet loss = 100.0%.\nDone\n")
+        timeline_path.write_text("".join(updated))
+        if not timeline_only:
+            radio.write_text("".join(command + prompt for command in commands))
+
+    def replay(diagnose=True):
+        return report(root, follow, "endurance", progress=True, diagnose_loss=diagnose)
+
+    losses = [(9, "m"), (10, "p")]
+    capture(losses)
+    reject(replay, False)
+    result = replay()
+    assert result["passed"] is False and result["diagnostic_only"] is True
+    probes = result["probes"]
+    assert probes["mesh_replies"] == 38 and probes["wired_replies"] == 80
+    assert probes["latency"]["mp10_to_p4"]["count"] == probes["latency"]["p4_to_mp10"]["count"] == 19
+    assert [(e["round"], e["direction"], e["sample_bounds"]) for e in probes["mesh_losses"]] == [
+        (9, "m", [0, 1]), (10, "p", [1, 2])]
+    for event in probes["mesh_losses"]:
+        assert event["interval_forwarding"] == {"mp10": dict(requests=0, replies=40),
+                                                "p4": dict(requests=40, replies=0)}
+    # The remaining second fits two fast successes, but not a 1 s timeout
+    # followed by the other sender's 32 ms success.
+    early = timeline_path.read_text().splitlines(keepends=True)
+    row = json.loads(early[11])
+    assert row["probes"] == 9
+    row["utc"] = (datetime.fromisoformat(row["utc"]) - timedelta(seconds=1)).isoformat()
+    early[11] = json.dumps(row) + "\n"
+    timeline_path.write_text("".join(early))
+    reject(replay)
+    for changed in ([], [(9, "p"), (10, "m")], [(8, "m"), (10, "p")]):
+        capture(changed, timeline_only=True)
+        reject(replay)
+    capture([])
+    capture(losses, timeline_only=True)
+    reject(replay)
+    print("PASS  mesh losses require matching timeline and raw commands and cannot qualify a run")
+
+
 with tempfile.TemporaryDirectory() as tmp:
     soak, follow = Path(tmp) / "first", Path(tmp) / "next"
     for directory, mode in ((soak, "soak"), (follow, "endurance")):
@@ -256,6 +318,7 @@ with tempfile.TemporaryDirectory() as tmp:
             assert timing["uptime_span_s"] == MODES[stage][0] and timing["span_margin_s"] == 0
             assert timing["uptime_minus_utc_s"] == timing["min_offset_s"] == -3
             assert timing["max_offset_s"] == 0
+    exercise_mesh_loss(Path(tmp) / "loss", follow)
     # A completed soak and only the first closed five-minute follow-up
     # interval can diagnose the boundary. Never report a seven-day pass.
     partial = Path(tmp) / "partial"
