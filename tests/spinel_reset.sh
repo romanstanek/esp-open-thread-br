@@ -27,6 +27,9 @@ fi
 echo "PASS  silent Spinel RCP invokes the failure callback once and exits with OT_EXIT_FAILURE"
 check_restart() {
     local scenario output
+    output=$("$build/test" incompatible)
+    [[ $output == $'UART RCP incompatible. Forwarding disabled. Waiting 30 seconds.\r\nuart_restart start_us=4000000 elapsed_us=30000000\r\nPASS  incompatible UART restarted' ]]
+    echo "PASS  incompatible UART restarts with distinct diagnostic after a successful reset"
     for scenario in restart timeout busy uninstalled; do
         output=$("$build/test" "$scenario")
         if [[ $scenario == busy || $scenario == uninstalled ]]; then
@@ -40,6 +43,9 @@ check_restart() {
 check_restart
 build_reset -DLAB_OTA=1
 check_restart
+output=$("$build/test" incompatible-park)
+[[ $output == $'UART RCP incompatible. Forwarding disabled. Waiting 30 seconds.\r\nUART restart withheld. No confirmed running slot.\r\nPASS  incompatible UART parked' ]]
+echo "PASS  incompatible UART respects pending OTA restart guard"
 output=$("$build/test" park)
 [[ $output == $'UART RCP reset failed. Forwarding disabled. Waiting 30 seconds.\r\nUART restart withheld. No confirmed running slot.\r\nPASS  silent UART parked' ]]
 for scenario in park-busy park-uninstalled; do

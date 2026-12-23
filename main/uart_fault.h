@@ -18,17 +18,15 @@ static char *uart_fault_number(char *end, uint64_t value)
     return end;
 }
 
-// SpinelDriver calls this on the OT owner after both reset waits fail.
-// Returning from the callback goes directly to the driver's fatal exit.
-static void lab_uart_reset_failed(void)
+// Neither failure callback can return to the driver's fatal exit.
+static void uart_fault_stop(const char *reason, size_t length)
 {
 #ifdef LAB_OTA
     trial_uart_fault();
 #endif
     lab_disable();
     lab_link_down();
-    static const char failure[] = "UART RCP reset failed. Forwarding disabled. Waiting 30 seconds.\r\n";
-    (void)uart_fault_write(failure, sizeof(failure) - 1);
+    (void)uart_fault_write(reason, length);
     int64_t start = esp_timer_get_time();
     vTaskDelay(pdMS_TO_TICKS(30000));
     // The first tick may be partial. A task delay can also be aborted.
@@ -59,4 +57,19 @@ static void lab_uart_reset_failed(void)
     if (uart_fault_write(p, end - p))
         (void)usb_serial_jtag_wait_tx_done(pdMS_TO_TICKS(50));
     esp_restart();
+}
+
+// SpinelDriver exhausted both reset waits without a notification.
+static void lab_uart_reset_failed(void)
+{
+    static const char reason[] = "UART RCP reset failed. Forwarding disabled. Waiting 30 seconds.\r\n";
+    uart_fault_stop(reason, sizeof(reason) - 1);
+}
+
+// RadioSpinel rejected the radio after the initial handshake. This must
+// never be presented as evidence of a missing reset notification.
+static void lab_uart_incompatible(void)
+{
+    static const char reason[] = "UART RCP incompatible. Forwarding disabled. Waiting 30 seconds.\r\n";
+    uart_fault_stop(reason, sizeof(reason) - 1);
 }

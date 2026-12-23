@@ -562,6 +562,7 @@ void app_main(void)
 #endif
 #endif
 #if CONFIG_OPENTHREAD_RADIO_SPINEL_UART
+    esp_openthread_set_compatibility_error_callback(lab_uart_incompatible);
     esp_openthread_set_coprocessor_reset_failure_callback(lab_uart_reset_failed);
 #endif
     ESP_ERROR_CHECK(esp_openthread_start(&ot));

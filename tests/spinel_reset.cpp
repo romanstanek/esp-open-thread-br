@@ -110,6 +110,7 @@ enum Step { Initial, Disabled, Down, Delayed, Checked, Draining, Drained };
 enum Console { Connected, TimedOut, Busy, Uninstalled };
 static unsigned driver_checks, writes;
 static Action action;
+static bool incompatible;
 static Step step;
 static Console console;
 #ifdef LAB_OTA
@@ -144,7 +145,7 @@ static void vTaskDelay(uint32_t ticks)
             woke = true;
             return; // Even if the first delay returns, the owner must park again.
         }
-        puts("PASS  silent UART parked");
+        puts(incompatible ? "PASS  incompatible UART parked" : "PASS  silent UART parked");
         std::exit(0);
     }
     if (step == Down && now == 4000000) {
@@ -183,7 +184,8 @@ static bool usb_serial_jtag_is_driver_installed()
 static int usb_serial_jtag_write_bytes(const void *data, size_t size, uint32_t ticks)
 {
     assert(console != Uninstalled && !ticks && ++writes == driver_checks);
-    const char *expected = writes == 1 ? "UART RCP reset failed. Forwarding disabled. Waiting 30 seconds.\r\n"
+    const char *expected = writes == 1 && incompatible ? "UART RCP incompatible. Forwarding disabled. Waiting 30 seconds.\r\n"
+                         : writes == 1 ? "UART RCP reset failed. Forwarding disabled. Waiting 30 seconds.\r\n"
                          : action == Park ? "UART restart withheld. No confirmed running slot.\r\n"
                          : "uart_restart start_us=4000000 elapsed_us=30000000\r\n";
     assert(size == strlen(expected) && !memcmp(data, expected, size));
@@ -204,7 +206,7 @@ static int usb_serial_jtag_wait_tx_done(uint32_t ticks)
     assert(action == Restart && step == Drained);
     assert(driver_checks == 2 && writes == (console == Uninstalled ? 0u : 2u));
     assert(now == (console == TimedOut ? 34050000u : 34000000u));
-    puts("PASS  silent UART restarted");
+    puts(incompatible ? "PASS  incompatible UART restarted" : "PASS  silent UART restarted");
     std::exit(0);
 }
 // The failure callback must never wait on stdio, even if the driver is absent.
@@ -225,7 +227,9 @@ static void reset_failed(void *context)
 int main(int argc, char **argv)
 {
     assert(argc == 2);
-    if (!strcmp(argv[1], "restart")) action = Restart;
+    incompatible = !strcmp(argv[1], "incompatible") || !strcmp(argv[1], "incompatible-park");
+    if (incompatible) action = !strcmp(argv[1], "incompatible") ? Restart : Park;
+    else if (!strcmp(argv[1], "restart")) action = Restart;
     else if (!strcmp(argv[1], "busy")) { action = Restart; console = Busy; }
     else if (!strcmp(argv[1], "timeout")) { action = Restart; console = TimedOut; }
     else if (!strcmp(argv[1], "uninstalled")) { action = Restart; console = Uninstalled; }
@@ -235,7 +239,7 @@ int main(int argc, char **argv)
     else if (!strcmp(argv[1], "park-uninstalled")) { action = Park; console = Uninstalled; }
 #endif
     else assert(!strcmp(argv[1], "software") || !strcmp(argv[1], "hardware") || !strcmp(argv[1], "silent"));
-    Scenario mode = !strcmp(argv[1], "software") ? Software : !strcmp(argv[1], "hardware") ? Hardware : Silent;
+    Scenario mode = incompatible || !strcmp(argv[1], "software") ? Software : !strcmp(argv[1], "hardware") ? Hardware : Silent;
     FakeRcp rcp(mode);
     SpinelDriver driver;
     driver.SetCoprocessorResetFailureCallback(reset_failed, &rcp);
@@ -244,5 +248,13 @@ int main(int argc, char **argv)
     assert(type == OT_COPROCESSOR_RCP);
     assert(mode != Silent && rcp.commands == 4 && !rcp.pending && !strcmp(driver.GetVersion(), "rcp"));
     assert(rcp.hardware == (mode == Hardware) && now == (rcp.hardware ? 2000000u : 0u));
+    if (incompatible) {
+        // The fake radio identifies itself correctly, but lacks the MAC_RAW
+        // capability. Inject the IDF callback after the real driver handshake.
+        assert(!driver.CoprocessorHasCap(SPINEL_CAP_MAC_RAW));
+        now = 4000000;
+        lab_uart_incompatible();
+        assert(false);
+    }
     printf("PASS  SpinelDriver.Init via %s reset\n", argv[1]);
 }
