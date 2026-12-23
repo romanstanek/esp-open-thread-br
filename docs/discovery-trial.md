@@ -344,6 +344,25 @@ which command ran on the peer.
 
 ## LAN publisher to Thread client
 
+### Updates while a LAN browse is pending
+
+Run `tools/test-native-discovery.sh` with the pinned SDK. Four simulated
+Thread browsers start while the printer service lacks an IPv6 address.
+After 1.5 seconds, the publisher changes the port from 631 to 9631 and
+TXT from `id=1` to `id=3` while adding the address. The stock control
+returns the old port and TXT alongside the new address. The split
+responder must return the updated tuple. Separate cases withdraw the
+service, let it expire silently, stop the proxy or leave it unchanged.
+
+The split responder retains a collector slot through the native
+single-instance lookup. Before sending a delayed answer, it rebuilds
+the records once from the current cache, outside the receive callback.
+The original six-second deadline and four-slot limit remain. A service
+that is still current can return without AAAA. Recheck the address
+before connecting. An update missed by the router cannot be recovered
+from the cache. Direct resolution and subtype queries follow the
+upstream implementation and need separate checks.
+
 ### macOS local-only check
 
 With the pinned ESP-IDF environment active, run

@@ -1,6 +1,7 @@
 // Two independent OpenThread stacks. The router runs a Thread DNS client
 // and the native proxy. A second process publishes on the simulated LAN.
 #include <errno.h>
+#include <initializer_list>
 #include <sys/socket.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -9,6 +10,7 @@
 #undef main
 #include <openthread/border_routing.h>
 #include <openthread/dns_client.h>
+#include <openthread/dnssd_server.h>
 #include <openthread/mdns.h>
 extern "C" {
 #include "srp.h"
@@ -144,6 +146,68 @@ static void Browse(const char *instance = nullptr, const char *host = nullptr, u
     if (!publisher) CheckBrowse(instance, host, port, address, txt, kTtl);
 }
 
+enum class Pending { Update, Goodbye, Stop, Expire, Unchanged };
+
+static void CheckPartial(const NativeBrowseResult &result)
+{
+    VerifyOrQuit(result.callbacks == 1 && result.error == kErrorNone &&
+                 !strcmp(result.label, "office") && result.info.mPort == 631 &&
+                 result.info.mTtl && !result.info.mHostAddressTtl);
+}
+
+static void PendingBrowse(Pending action, const char *address)
+{
+    // Let PTR, SRV and TXT arrive without AAAA. The proxy has already
+    // appended those records by the time we change the publication.
+    if (!publisher) lab_srp_mdns_stop(sInstance);
+    if (publisher) Publish("office", "desk", 631, nullptr, "id=1", action == Pending::Expire ? 3 : kTtl);
+    Tick(10000);
+    unsigned before = receivedAnswers;
+    // Fill every slot. The native proxy can share one resolver across
+    // the pending requests. Each must still get exactly one callback.
+    NativeBrowseResult pending[4]{};
+    if (publisher) CheckPublished();
+    else {
+        Start();
+        for (auto &result : pending) BeginBrowse(result);
+    }
+    Tick(1500);
+    if (!publisher) {
+        VerifyOrQuit(receivedAnswers > before && otDnssdGetNextQuery(sInstance, nullptr));
+        for (auto &result : pending) VerifyOrQuit(!result.callbacks);
+    }
+    if (action == Pending::Update) {
+        if (publisher) Publish("office", "desk", 9631, address, "id=3", kTtl);
+    } else if (action == Pending::Goodbye) {
+        if (publisher) Withdraw();
+    } else if (action == Pending::Stop) {
+        if (!publisher) lab_srp_mdns_stop(sInstance);
+    } else if (action == Pending::Expire) {
+        isolated = true;
+    }
+    Tick(6500);
+    if (!publisher) {
+        VerifyOrQuit(!otDnssdGetNextQuery(sInstance, nullptr));
+        for (const auto &result : pending) {
+#ifdef OPENBR_SPLIT
+            if (action == Pending::Update) CheckBrowse("office", "desk", 9631, address, "id=3", 10, result);
+            else if (action == Pending::Unchanged) CheckPartial(result);
+            else CheckBrowse(nullptr, nullptr, 0, nullptr, nullptr, 0, result);
+#else
+            // Stock combines old SRV and TXT with the new address, or
+            // returns withdrawn records on cancellation or timeout.
+            if (action == Pending::Update) CheckBrowse("office", "desk", 631, address, "id=1", 10, result);
+            else CheckPartial(result);
+#endif
+        }
+    }
+    if (action == Pending::Update) Browse("office", "desk", 9631, address, "id=3");
+    else if (action != Pending::Unchanged) Browse();
+    isolated = false;
+    if (publisher && action != Pending::Goodbye) Withdraw();
+    Tick(5000);
+}
+
 int main(void)
 {
     int ends[2];
@@ -230,6 +294,8 @@ int main(void)
     if (publisher) Withdraw();
     Tick(5000);
     Browse();
+    for (Pending action : {Pending::Update, Pending::Unchanged, Pending::Goodbye, Pending::Expire, Pending::Stop})
+        PendingBrowse(action, second);
     lab_mdns_stats stats = lab_srp_mdns_stats();
     VerifyOrQuit(!stats.tx_dropped && !stats.rx_dropped && !stats.open_failed);
     lab_srp_stop(sInstance);
@@ -238,6 +304,11 @@ int main(void)
     if (publisher) _exit(0);
     int status;
     VerifyOrQuit(waitpid(child, &status, 0) == child && WIFEXITED(status) && !WEXITSTATUS(status));
+#ifdef OPENBR_SPLIT
+    puts("PASS  pending LAN browse rechecks updates, goodbye, expiry and shutdown");
+#else
+    puts("PASS  stock pending LAN browse reproduces mixed and withdrawn answers");
+#endif
     puts("PASS  native Thread browse resolves Ethernet rename, withdrawal, silent expiry and restart");
     return 0;
 }

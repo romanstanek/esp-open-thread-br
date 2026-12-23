@@ -47,6 +47,8 @@ RegisterLogModule("DnssdServer");
 #include "split_browse.h"
     #include "split_begin.h"
     switch (response.ResolveBySrp())
+    VerifyOrExit(!mMessage.IsNull());
+    #include "split_send.h"
     const bool nativeAction = aInfo.mAction != kNoAction;
     mDiscoveryProxy.CancelAction(aQuery, aInfo);
     if (mQueryUnsubscribe.IsSet() && !nativeAction && !SplitOwns(aQuery))
@@ -803,7 +805,7 @@ class VerifyBoardTests(unittest.TestCase):
             generated.write_text(SPLIT_SOURCE)
             staged = build.with_name("build-p4-mdns-project") / "main"
             staged.mkdir(parents=True)
-            headers = [ROOT / "main" / name for name in ("split_browse.h", "split_begin.h", "split_finish.h")]
+            headers = [ROOT / "main" / name for name in ("split_browse.h", "split_begin.h", "split_send.h", "split_finish.h")]
 
             def check():
                 verify_mod.verify_split_browse(build, json.dumps([{"file": str(generated)}]), p4=True)

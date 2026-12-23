@@ -9,6 +9,10 @@ struct SplitBrowse {
     };
 
     Message *query;
+    // During the native continuation keep the same bounded slot but
+    // no browser. Only a synchronous cache walk sees one coherent set.
+    enum Phase { kCollect, kCacheWalk, kWaiting } phase;
+    uint16_t questionBytes;
     otInstance *owner;
     otMdnsBrowser browser;
     char type[48];

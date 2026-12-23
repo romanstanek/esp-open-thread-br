@@ -14,6 +14,8 @@ function(openbr_split_browse source output)
         "    #include \"split_begin.h\"\n    switch (response.ResolveBySrp())" code "${code}")
     string(REPLACE "    response.SetResponseCode(aResponseCode);"
         "    #include \"split_finish.h\"\n    response.SetResponseCode(aResponseCode);" code "${code}")
+    string(REPLACE "    VerifyOrExit(!mMessage.IsNull());"
+        "    VerifyOrExit(!mMessage.IsNull());\n    #include \"split_send.h\"" code "${code}")
     # A later application handler owns neither a collector nor a query
     # handed back to the native proxy. CancelAction clears mAction.
     string(REPLACE "    mDiscoveryProxy.CancelAction(aQuery, aInfo);"

@@ -31,14 +31,15 @@ static void PrinterRegistered(otInstance *ot, otMdnsRequestId id, otError error)
 
 static void CheckPublished(void)
 {
-    VerifyOrQuit(printer.owner == sInstance && printer.hostReady && printer.serviceReady);
+    VerifyOrQuit(printer.owner == sInstance && printer.serviceReady &&
+                 (printer.host.mAddressesLength != 0) == printer.hostReady);
 }
 
 static void Withdraw(void)
 {
     CheckPublished();
     SuccessOrQuit(otMdnsUnregisterService(sInstance, &printer.service));
-    SuccessOrQuit(otMdnsUnregisterHost(sInstance, &printer.host));
+    if (printer.hostReady) SuccessOrQuit(otMdnsUnregisterHost(sInstance, &printer.host));
     printer.owner = nullptr;
     printer.hostReady = printer.serviceReady = false;
 }
@@ -46,7 +47,7 @@ static void Withdraw(void)
 static void Publish(const char *instance, const char *host, uint16_t port, const char *address,
                     const char *txt, unsigned ttl)
 {
-    VerifyOrQuit(instance && *instance && host && *host && port && address && txt);
+    VerifyOrQuit(instance && *instance && host && *host && port && txt);
     const size_t length = strlen(txt);
     VerifyOrQuit(strlen(instance) < sizeof(printer.instanceName) && strlen(host) < sizeof(printer.hostName));
     VerifyOrQuit(length < sizeof(printer.txt));
@@ -62,13 +63,13 @@ static void Publish(const char *instance, const char *host, uint16_t port, const
     printer.hostReady = printer.serviceReady = false;
     strcpy(printer.instanceName, instance);
     strcpy(printer.hostName, host);
-    SuccessOrQuit(otIp6AddressFromString(address, &printer.address));
+    if (address) SuccessOrQuit(otIp6AddressFromString(address, &printer.address));
     printer.txt[0] = static_cast<uint8_t>(length);
     memcpy(printer.txt + 1, txt, length);
 
     printer.host.mHostName = printer.hostName;
     printer.host.mAddresses = &printer.address;
-    printer.host.mAddressesLength = 1;
+    printer.host.mAddressesLength = address ? 1 : 0;
     printer.host.mTtl = ttl;
     printer.service.mHostName = printer.hostName;
     printer.service.mServiceInstance = printer.instanceName;
@@ -78,6 +79,6 @@ static void Publish(const char *instance, const char *host, uint16_t port, const
     printer.service.mTxtDataLength = static_cast<uint16_t>(length + 1);
     printer.service.mTtl = ttl;
 
-    SuccessOrQuit(otMdnsRegisterHost(sInstance, &printer.host, printer.hostId, PrinterRegistered));
+    if (address) SuccessOrQuit(otMdnsRegisterHost(sInstance, &printer.host, printer.hostId, PrinterRegistered));
     SuccessOrQuit(otMdnsRegisterService(sInstance, &printer.service, printer.hostId + 1, PrinterRegistered));
 }

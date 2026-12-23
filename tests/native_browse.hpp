@@ -15,9 +15,9 @@ static struct NativeBrowseResult {
 
 static void NativeBrowseCallback(otError error, const otDnsBrowseResponse *answer, void *context)
 {
-    auto &result = sNativeBrowse;
+    auto &result = *static_cast<NativeBrowseResult *>(context);
     result.callbacks++;
-    VerifyOrQuit(context == sInstance && result.callbacks == 1);
+    VerifyOrQuit(result.callbacks == 1);
     result.error = error;
     if (error != kErrorNone) return;
 
@@ -43,22 +43,21 @@ static void NativeBrowseCallback(otError error, const otDnsBrowseResponse *answe
     VerifyOrQuit(response.GetHostAddress(result.host, 1, other, ttl) == kErrorNotFound);
 }
 
-static void BeginBrowse()
+static void BeginBrowse(NativeBrowseResult &result = sNativeBrowse)
 {
-    sNativeBrowse = {};
+    result = {};
     auto &client = sInstance->Get<Dns::Client>();
     // Override only this query so the server learned from SRP stays current.
     Dns::Client::QueryConfig config;
     config.Clear();
     config.mResponseTimeout = 120 * 1000;
     config.mNat64Mode = OT_DNS_NAT64_DISALLOW;
-    SuccessOrQuit(client.Browse(kPrinterService, NativeBrowseCallback, sInstance, &config));
+    SuccessOrQuit(client.Browse(kPrinterService, NativeBrowseCallback, &result, &config));
 }
 
 static void CheckBrowse(const char *instance, const char *host, uint16_t port, const char *address,
-                        const char *txt, unsigned maxTtl)
+                        const char *txt, unsigned maxTtl, const NativeBrowseResult &result = sNativeBrowse)
 {
-    const auto &result = sNativeBrowse;
     VerifyOrQuit(result.callbacks == 1);
     if (!instance) {
         VerifyOrQuit((result.error == kErrorNotFound || result.error == kErrorNone) && !result.label[0]);
