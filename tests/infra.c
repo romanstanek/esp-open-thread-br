@@ -2096,6 +2096,27 @@ static void dataset_tx_tests(void)
     uint8_t ra[32] = {134, [16] = 24, 2, 64, [23] = 60};
     memcpy(ra + 24, thread_prefix, 8);
     start_for_stop();
+    uint8_t mixed[48];
+    memcpy(mixed, ra, sizeof(ra));
+    memcpy(mixed + 32, ra + 16, 16);
+    mixed[39] = 0;
+    mixed[40] ^= 1;
+    assert(rio64_classes(mixed, sizeof(mixed)) == (RIO_POSITIVE | RIO_ZERO));
+    assert(!rio64_classes(mixed, sizeof(mixed) - 1));
+    mixed[35] = 0x10;
+    assert(rio64_classes(mixed, sizeof(mixed)) == RIO_POSITIVE);
+    mixed[17] = 0;
+    assert(!rio64_classes(mixed, sizeof(mixed)));
+    unsigned positive = atomic_load(&rio64_positive), zero = atomic_load(&rio64_zero);
+    unsigned rejected = atomic_load(&rio64_rejected), failed = atomic_load(&rio64_failed);
+    fail_enqueue = true;
+    assert(otPlatInfraIfSendIcmp6Nd(ot, index_lan, &dest, ra, sizeof(ra)) == OT_ERROR_NO_BUFS);
+    fail_enqueue = false;
+    fail_output = true;
+    assert(otPlatInfraIfSendIcmp6Nd(ot, index_lan, &dest, ra, sizeof(ra)) == OT_ERROR_NONE);
+    fail_output = false;
+    assert(atomic_load(&rio64_rejected) == rejected + 1 && atomic_load(&rio64_failed) == failed + 1);
+    assert(atomic_load(&rio64_positive) == positive && atomic_load(&rio64_zero) == zero);
     unsigned epoch = lab_link_epoch(), session = lab_generation(), outputs = atomic_load(&sent);
     defer_transmit = true;
     assert(otPlatInfraIfSendIcmp6Nd(ot, index_lan, &dest, ra, sizeof(ra)) == OT_ERROR_NONE);
@@ -2130,6 +2151,9 @@ static void dataset_tx_tests(void)
     assert(atomic_load(&sent) == outputs + 3);
     stop_result(RA_SENT, true);
     assert(atomic_load(&sent) == outputs + 4 && lab_link_epoch() == epoch);
+    assert(atomic_load(&rio64_positive) == positive + 2 && atomic_load(&rio64_zero) == zero + 2);
+    assert(atomic_load(&rio64_rejected) == rejected + 2 && atomic_load(&rio64_failed) == failed + 2);
+    puts("PASS  multicast /64 advertisements distinguish local output, stale sessions and enqueue failures");
     emit_ra = false;
     puts("PASS  dataset A-B-A fences queued and late advertisements but preserves final withdrawals");
 }
@@ -2184,6 +2208,61 @@ static void session_race_tests(void)
     stop_result(RA_SENT, true);
     emit_ra = false;
     puts("PASS  stale manager sends wait for requalification and disconnect fences mid-callback RX");
+}
+
+static void neighbor_withdrawal_test(void)
+{
+    otInstance *ot = esp_openthread_get_instance();
+    otIp6Address dest = {.mFields.m8 = {0xff, 2, [15] = 1}};
+    uint8_t ra[32] = {134, [16] = 24, 2, 64, [22] = 7, 8}; // 1800 s
+    memcpy(ra + 24, thread_prefix, 8);
+    assert(infra_start(start) == OT_ERROR_NONE);
+    step(now + 1);
+    step(now + 3000);
+    assert(partition.qualified_router && installed.valid && lab_auto_ready());
+    otIp6Prefix omr = installed.omr;
+    unsigned epoch = lab_link_epoch(), session = lab_generation(), outputs = atomic_load(&sent);
+    unsigned failures = atomic_load(&apply_failures), drops = atomic_load(&dropped);
+    unsigned stops = intentional_stops;
+    uint32_t partition_id = id;
+
+    unsigned positive = atomic_load(&rio64_positive), zero = atomic_load(&rio64_zero);
+    // An empty neighbor table alone can stop the manager on a live link.
+    emit_ra = defer_transmit = true;
+    neighbor = false;
+    step(now + 500);
+    step(now + 1499);
+    assert(lab_auto_ready() && partition.qualified_router && lab_generation() == session);
+    assert(!delayed_tx && atomic_load(&sent) == outputs);
+    step(now + 1);
+    assert(armed && enabled && state == OT_BORDER_ROUTING_STATE_DISABLED);
+    assert(!current.up && !installed.valid && !lab_auto_ready() && lab_route(thread_prefix) == OTHER);
+    assert(!partition.qualified_router && lab_generation() != session && weight == 65);
+    assert(delayed_tx && !delayed_tx->withdrawal && !memcmp(delayed_tx->address.addr, &dest, 16));
+    assert(invalidating_ra(delayed_tx->data, delayed_tx->length, &omr));
+    defer_transmit = false;
+    transmit(delayed_tx);
+    delayed_tx = NULL;
+    assert(atomic_load(&sent) == outputs + 1 && !(atomic_load(&withdrawal_ra) & RA_MASK));
+    assert(atomic_load(&rio64_positive) == positive && atomic_load(&rio64_zero) == zero + 1);
+    step(now + 500);
+    neighbor = true;
+    step(now + 500);
+    step(now + 2999);
+    assert(state == OT_BORDER_ROUTING_STATE_DISABLED && !lab_auto_ready() && !installed.valid);
+    assert(atomic_load(&sent) == outputs + 1 && intentional_stops == stops);
+    step(now + 1);
+    assert(state == OT_BORDER_ROUTING_STATE_RUNNING && current.up && partition.qualified_router);
+    assert(installed.valid && lab_auto_ready() && lab_route(thread_prefix) == THREAD && weight == 66);
+    assert(role == OT_DEVICE_ROLE_ROUTER && id == partition_id && lab_link_epoch() == epoch);
+    // The fake manager has no RA timer. Exercise its positive refresh path explicitly.
+    assert(otPlatInfraIfSendIcmp6Nd(ot, index_lan, &dest, ra, sizeof(ra)) == OT_ERROR_NONE);
+    assert(atomic_load(&sent) == outputs + 2 && atomic_load(&dropped) == drops);
+    assert(atomic_load(&apply_failures) == failures);
+    assert(atomic_load(&rio64_positive) == positive + 1 && atomic_load(&rio64_zero) == zero + 1);
+    stop_result(RA_SENT, true);
+    emit_ra = false;
+    puts("PASS  empty neighbor table withdraws the OMR after 1500 ms and requalifies after 3000 ms");
 }
 
 static esp_err_t default_error, lab_error, erase_error;
@@ -2368,6 +2447,7 @@ int main(void)
     withdrawal_tests();
     dataset_tx_tests();
     session_race_tests();
+    neighbor_withdrawal_test();
     assert(linklocal_warnings == 8);
     puts("PASS infrastructure and storage");
 }

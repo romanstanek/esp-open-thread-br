@@ -9,6 +9,7 @@ struct nd_message {
     unsigned link_epoch, session; // queued TX only
     unsigned withdrawal; // explicit stop completion token, zero for ordinary TX
     uint16_t length;
+    uint16_t rio64; // TX only, multicast RA lifetime classes
     uint8_t data[];
 };
 

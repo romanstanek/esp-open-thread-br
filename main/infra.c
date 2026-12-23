@@ -48,6 +48,25 @@ struct pending_nd {
     struct nd_message *msg;
 };
 static atomic_uint sent, received, dropped, apply_failures;
+static atomic_uint rio64_positive, rio64_zero, rio64_rejected, rio64_failed;
+enum { RIO_POSITIVE = 1, RIO_ZERO = 2 };
+
+// Count each lifetime class at most once per all-nodes RA. A renumbering
+// RA can carry both. These observations never authorize a withdrawal.
+static uint8_t rio64_classes(const uint8_t *data, unsigned len)
+{
+    if (len < 16 || data[0] != 134 || data[1]) return 0;
+    uint8_t classes = 0;
+    for (unsigned pos = 16; pos < len;) {
+        unsigned size = len - pos >= 2 ? 8u * data[pos + 1] : 0;
+        if (!size || size > len - pos) return 0;
+        if (data[pos] == 24 && (size == 16 || size == 24) && data[pos + 2] == 64 &&
+            (data[pos + 3] & 0x18) != 0x10)
+            classes |= memcmp(data + pos + 4, (uint8_t[4]){0}, 4) ? RIO_POSITIVE : RIO_ZERO;
+        pos += size;
+    }
+    return classes;
+}
 
 // Only an explicit stop observes the pinned manager's synchronous final RA.
 // The low bits describe the result. A new arm retires outstanding callbacks.
@@ -161,6 +180,10 @@ static void transmit(void *arg)
               msg->link_epoch == lab_link_epoch() && nd_send(lan, msg) == ERR_OK;
     if (ok) atomic_fetch_add(&sent, 1);
     else atomic_fetch_add(&dropped, 1);
+    if (ok) {
+        if (msg->rio64 & RIO_POSITIVE) atomic_fetch_add(&rio64_positive, 1);
+        if (msg->rio64 & RIO_ZERO) atomic_fetch_add(&rio64_zero, 1);
+    } else if (msg->rio64) atomic_fetch_add(&rio64_failed, 1);
     if ((token & RA_MASK) == RA_QUEUED) {
         unsigned completed = (token & ~RA_MASK) | (ok ? RA_SENT : RA_OUTPUT_FAILED);
         atomic_compare_exchange_strong(&withdrawal_ra, &token, completed);
@@ -174,7 +197,9 @@ otError otPlatInfraIfSendIcmp6Nd(otInstance *ot, uint32_t index, const otIp6Addr
     if (!atomic_load(&configured) || index != index_lan || len < 8 || len > 1460) return OT_ERROR_INVALID_ARGS;
     unsigned token = 0;
     static const uint8_t all_nodes[16] = {0xff, 2, [15] = 1};
-    if (withdrawing.active && withdrawing.known && !memcmp(dest, all_nodes, sizeof(all_nodes)) &&
+    bool multicast = !memcmp(dest, all_nodes, sizeof(all_nodes));
+    uint8_t classes = multicast ? rio64_classes(data, len) : 0;
+    if (withdrawing.active && withdrawing.known && multicast &&
         invalidating_ra(data, len, &withdrawing.omr)) {
         token = (atomic_load(&withdrawal_ra) & ~RA_MASK) | RA_QUEUED;
         atomic_store(&withdrawal_ra, (token & ~RA_MASK) | RA_ENQUEUE_FAILED);
@@ -184,17 +209,20 @@ otError otPlatInfraIfSendIcmp6Nd(otInstance *ot, uint32_t index, const otIp6Addr
     unsigned session = lab_generation();
     if (!current.up || current.link_epoch != lab_link_epoch() ||
         (!stopping_manager && (current.session != session || !lab_enabled()))) {
+        if (classes) atomic_fetch_add(&rio64_rejected, 1);
         atomic_fetch_add(&dropped, 1);
         return OT_ERROR_FAILED;
     }
     struct nd_message *msg = calloc(1, sizeof(*msg) + len);
     if (!msg) {
+        if (classes) atomic_fetch_add(&rio64_rejected, 1);
         atomic_fetch_add(&dropped, 1);
         return OT_ERROR_NO_BUFS;
     }
     msg->link_epoch = current.link_epoch;
     msg->session = session;
     msg->withdrawal = token;
+    msg->rio64 = classes;
     // Still dispatch an unmatched final RA, but fence it across rearm.
     // RA_MISSING carries the attempt number without certifying output.
     if (!token && withdrawing.active && data[0] == 134)
@@ -205,6 +233,7 @@ otError otPlatInfraIfSendIcmp6Nd(otInstance *ot, uint32_t index, const otIp6Addr
     // lwIP can complete before the posting task returns.
     if (token) atomic_store(&withdrawal_ra, token);
     if (tcpip_try_callback(transmit, msg) != ERR_OK) {
+        if (classes) atomic_fetch_add(&rio64_rejected, 1);
         if (token) atomic_store(&withdrawal_ra, (token & ~RA_MASK) | RA_ENQUEUE_FAILED);
         atomic_fetch_add(&dropped, 1);
         free(msg);
@@ -1358,4 +1387,7 @@ void infra_status(void)
 #endif
     printf("ND sent=%u received=%u dropped=%u\n", atomic_load(&sent),
            atomic_load(&received), atomic_load(&dropped));
+    printf("RA rio64_positive=%u rio64_zero=%u rejected=%u failed=%u\n",
+           atomic_load(&rio64_positive), atomic_load(&rio64_zero),
+           atomic_load(&rio64_rejected), atomic_load(&rio64_failed));
 }
