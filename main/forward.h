@@ -9,10 +9,10 @@ struct lab_pair {
 };
 void lab_pair_control(void *arg);
 struct lab_matter {
-    uint8_t host[16], peer[16];
+    uint8_t host[16], peer[16], second[16];
     unsigned session;
     uint16_t client_port;
-    bool accepted;
+    bool dual, accepted;
 };
 void lab_matter_control(void *arg);
 struct netif;

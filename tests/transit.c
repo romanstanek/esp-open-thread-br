@@ -596,7 +596,8 @@ static void test_auto_matter(const ip6_addr_t *host, const ip6_addr_t *peer)
     inject_service(&eth, SERVICE_UDP, 49152, 5540, 64, NULL);
     inject_service(&ot, SERVICE_UDP, 5540, 49152, 64, NULL);
     host_text = saved_host;
-    peer_text = "fd41:22::caff";
+    const char *second = "fd41:22::caff";
+    peer_text = second;
     inject_service(&eth, SERVICE_UDP, 49152, 5540, 64, NULL);
     inject_service(&ot, SERVICE_UDP, 5540, 49152, 64, NULL);
     peer_text = saved_peer;
@@ -609,6 +610,62 @@ static void test_auto_matter(const ip6_addr_t *host, const ip6_addr_t *peer)
     clock_ms++;
     inject_service(&eth, SERVICE_UDP, 49152, 5540, 64, NULL);
     inject_service(&ot, SERVICE_UDP, 5540, 49152, 64, NULL);
+
+    // Both selected peers may report first. A third peer in the same /64 stays blocked.
+    ip6_addr_t second_addr;
+    assert(ip6addr_aton(second, &second_addr));
+    memcpy(pin.second, second_addr.addr, 16);
+    pin.dual = true;
+    lab_matter_control(&pin);
+    assert(pin.accepted);
+    const char *peers[] = {saved_peer, second, "fd41:22::dead"};
+    for (unsigned i = 0; i < 3; i++) {
+        peer_text = peers[i];
+        inject_service(&ot, SERVICE_UDP, 5540, 49152, 64, i < 2 ? &eth : NULL);
+        inject_service(&eth, SERVICE_UDP, 49152, 5540, 64, i < 2 ? &ot : NULL);
+    }
+
+    // Remove the router address before probing, so local delivery cannot hide a stale grant.
+    netif_ip6_addr_set(&ot, 1, &second_addr);
+    netif_ip6_addr_set_state(&ot, 1, IP6_ADDR_PREFERRED);
+    lab_matter_control(&pin);
+    assert(!pin.accepted);
+    netif_ip6_addr_set_state(&ot, 1, IP6_ADDR_INVALID);
+    for (unsigned i = 0; i < 2; i++) {
+        peer_text = peers[i];
+        inject_service(&ot, SERVICE_UDP, 5540, 49152, 64, NULL);
+        inject_service(&eth, SERVICE_UDP, 49152, 5540, 64, NULL);
+    }
+
+    lab_matter_control(&pin);
+    assert(pin.accepted);
+    clock_ms += 299999;
+    for (unsigned i = 0; i < 2; i++) {
+        peer_text = peers[i];
+        inject_service(&ot, SERVICE_UDP, 5540, 49152, 64, &eth);
+        inject_service(&eth, SERVICE_UDP, 49152, 5540, 64, &ot);
+    }
+    clock_ms++;
+    for (unsigned i = 0; i < 2; i++) {
+        peer_text = peers[i];
+        inject_service(&ot, SERVICE_UDP, 5540, 49152, 64, NULL);
+        inject_service(&eth, SERVICE_UDP, 49152, 5540, 64, NULL);
+    }
+
+    // Replacing a live dual grant with a single grant discards the second peer immediately.
+    lab_matter_control(&pin);
+    assert(pin.accepted);
+    peer_text = second;
+    inject_service(&ot, SERVICE_UDP, 5540, 49152, 64, &eth);
+    pin.dual = false;
+    lab_matter_control(&pin);
+    assert(pin.accepted);
+    inject_service(&ot, SERVICE_UDP, 5540, 49152, 64, NULL);
+    inject_service(&eth, SERVICE_UDP, 49152, 5540, 64, NULL);
+    peer_text = saved_peer;
+    inject_service(&ot, SERVICE_UDP, 5540, 49152, 64, &eth);
+    inject_service(&eth, SERVICE_UDP, 49152, 5540, 64, &ot);
+    puts("PASS  automatic Matter isolates two selected peers and revokes both on invalid regrant or expiry");
 
     // Restoring the original prefixes cannot resurrect a revoked grant.
     ip6_addr_t replacement;

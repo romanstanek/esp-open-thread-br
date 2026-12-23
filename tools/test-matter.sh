@@ -10,3 +10,4 @@ npm ci --ignore-scripts --no-fund --no-audit --prefer-offline
 node controller.mjs
 node controller.mjs reports
 node controller.mjs matter
+node controller.mjs dual

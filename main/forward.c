@@ -480,14 +480,20 @@ void lab_pair_control(void *arg)
                      lab_pair_arm(pair->session, pair->host, pair->peer);
 }
 
+static bool remote_endpoint(const uint8_t address[16])
+{
+    return !local_destination(lan, address) && !local_destination(mesh, address);
+}
+
 void lab_matter_control(void *arg)
 {
     struct lab_matter *pin = arg;
     lab_service_off();
     pin->accepted = lab_enabled() && ready(lan) && ready(mesh) &&
-                    !local_destination(lan, pin->host) && !local_destination(mesh, pin->peer) &&
-                    !local_destination(mesh, pin->host) && !local_destination(lan, pin->peer) &&
-                    lab_matter_arm(pin->session, pin->host, pin->client_port, pin->peer, service_time());
+                    remote_endpoint(pin->host) && remote_endpoint(pin->peer) &&
+                    (!pin->dual || remote_endpoint(pin->second)) &&
+                    lab_matter_arm_peers(pin->session, pin->host, pin->client_port, pin->peer,
+                                         pin->dual ? pin->second : NULL, service_time());
 }
 
 static bool valid_checksum(struct pbuf *p, const uint8_t h[48])

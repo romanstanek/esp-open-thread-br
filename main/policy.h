@@ -30,6 +30,9 @@ int lab_service_enabled(uint8_t *proto, uint16_t *port);
 
 // Automatic routes only. Install and match on the TCP/IP thread.
 // Absolute monotonic milliseconds. No packet extends this authorization.
+// Replace the entire grant. A NULL second peer selects one Thread endpoint.
+int lab_matter_arm_peers(unsigned session, const uint8_t host[16], uint16_t client_port,
+                         const uint8_t peer[16], const uint8_t second[16], uint64_t now);
 int lab_matter_arm(unsigned session, const uint8_t host[16], uint16_t client_port,
                    const uint8_t peer[16], uint64_t now);
 int lab_matter_enabled(uint64_t now);

@@ -549,6 +549,74 @@ static void test_auto_matter_policy(void)
     puts("PASS  Matter scope, packet limits, long uptime, absolute expiry and link revocation");
 }
 
+static void test_matter_peers(void)
+{
+    const char *host = "2001:db8:1::2";
+    const char *peers[] = {"fd00:42::3", "fd00:42::4", "fd00:42::5"};
+    uint8_t req[3][48], rep[3][48];
+    for (unsigned i = 0; i < 3; i++) {
+        build_port(req[i], SERVICE_UDP, host, peers[i], 5550, 5540);
+        build_port(rep[i], SERVICE_UDP, peers[i], host, 5540, 5550);
+    }
+    const uint8_t *wired = req[0] + 8, *a = rep[0] + 8, *b = rep[1] + 8, *c = rep[2] + 8;
+    unsigned session = lab_generation();
+    uint64_t now = 100;
+    lab_auto_routes(session, wired, a);
+    assert(lab_matter_arm_peers(session, wired, 5550, a, b, now));
+    for (unsigned i = 0; i < 3; i++) {
+        // Replies may arrive first on an asymmetric path.
+        assert(matter_route(THREAD, rep[i], 48, now) == (i < 2 ? ETHERNET : OTHER));
+        assert(matter_route(ETHERNET, req[i], 48, now + 299999) == (i < 2 ? THREAD : OTHER));
+        assert(matter_route(THREAD, rep[i], 48, now + 300000) == OTHER);
+        assert(matter_route(ETHERNET, req[i], 48, now + 300000) == OTHER);
+    }
+
+    now += 300000;
+    assert(lab_matter_arm_peers(session, wired, 5550, b, c, now));
+    assert(matter_route(ETHERNET, req[0], 48, now) == OTHER);
+    assert(matter_route(THREAD, rep[2], 48, now) == ETHERNET);
+    uint8_t wrong[48];
+    build_port(wrong, SERVICE_UDP, peers[2], host, 5540, 5551);
+    assert(matter_route(THREAD, wrong, 48, now) == OTHER);
+    build_port(wrong, SERVICE_UDP, "2001:db8:1::3", peers[2], 5550, 5540);
+    assert(matter_route(ETHERNET, wrong, 48, now) == OTHER);
+    build_port(wrong, SERVICE_UDP, host, peers[2], 5550, 5541);
+    assert(matter_route(ETHERNET, wrong, 48, now) == OTHER);
+    assert(lab_matter_arm(session, wired, 5550, a, now));
+    assert(matter_route(THREAD, rep[0], 48, now) == ETHERNET);
+    assert(matter_route(ETHERNET, req[1], 48, now) == OTHER);
+    assert(matter_route(THREAD, rep[2], 48, now) == OTHER);
+
+    // A failed replacement revokes the entire old grant, even if peer A is valid.
+    uint8_t anycast[16], off_mesh[16];
+    address(anycast, "fd00:42::");
+    address(off_mesh, "fd00:43::3");
+    const uint8_t *bad[] = {a, wired, anycast, off_mesh};
+    for (unsigned i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+        assert(lab_matter_arm_peers(session, wired, 5550, a, b, now));
+        assert(!lab_matter_arm_peers(session, wired, 5550, a, bad[i], now));
+        assert(!lab_matter_enabled(now));
+        assert(matter_route(ETHERNET, req[0], 48, now) == OTHER);
+        assert(matter_route(THREAD, rep[1], 48, now) == OTHER);
+    }
+    assert(!lab_matter_arm_peers(session, wired, 5550, NULL, b, now));
+    assert(!lab_matter_arm_peers(session, NULL, 5550, a, b, now));
+    assert(!lab_matter_arm_peers(session, wired, 0, a, b, now));
+    assert(!lab_matter_arm_peers(session, wired, 5550, a, b, UINT64_MAX));
+    assert(!lab_matter_enabled(0));
+    assert(lab_matter_arm_peers(session, wired, 5550, a, b, now));
+    lab_auto_routes(session, wired, off_mesh);
+    lab_auto_routes(session, wired, a);
+    assert(!lab_matter_enabled(now));
+    assert(lab_matter_arm_peers(session, wired, 5550, a, b, now));
+    lab_link_down();
+    lab_auto_routes(lab_generation(), wired, a);
+    assert(!lab_matter_enabled(now));
+    assert(!lab_matter_arm_peers(session, wired, 5550, a, b, now));
+    lab_auto_routes(lab_generation(), NULL, NULL);
+    puts("PASS  Matter peers share one controller, deadline and revocation with atomic replacement");
+}
+
 int main(void)
 {
     assert(lab_role_allowed(OT_DEVICE_ROLE_LEADER, false));
@@ -819,6 +887,7 @@ int main(void)
     assert(lab_route(p + 24) == OTHER);
     test_auto_reverse_policy();
     test_auto_matter_policy();
+    test_matter_peers();
     puts("PASS  automatic prefix replacement, overlap and withdrawal");
     puts("PASS  lab prefixes, echo directions, malformed and out-of-scope traffic");
 }

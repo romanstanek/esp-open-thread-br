@@ -1,7 +1,7 @@
 # Application traffic in the lab
 
 The [automatic Matter test](#automatic-matter-pair) uses a separate,
-short-lived grant for a single endpoint pair.
+short-lived grant for one controller socket and one or two Thread devices.
 
 ## Manual mode
 
@@ -35,7 +35,7 @@ manual_service_reports=0
 counter tracks packets handed to lwIP for hop-limit or MTU rejection.
 Actual error delivery depends on source selection and output success.
 `service_unreachable` counts admitted UDP Port Unreachable messages from Thread.
-All four counters are cumulative since boot and include automatic pair traffic.
+All four counters are cumulative since boot and include automatic Matter traffic.
 `manual_service=off` refers only to the manual grant. Check `auto_matter`
 separately. Echo policy is independent. `lab service off` works at any
 time, even while boot restore is pending.
@@ -123,22 +123,28 @@ reply can take different routers. After `lab auto` has installed distinct
 Ethernet and Thread routes, run this on **each participating router**.
 Replace HOST with the wired controller IPv6 address, CLIENT_PORT with its
 actual UDP source port and PEER with the Thread device's routable OMR
-address. Neither endpoint may be a local router address.
+address. For two devices on the same controller socket, append the
+second device's distinct OMR address. No endpoint may belong to the
+router. Choose one of the following commands for each router.
 
 ```
 lab service matter HOST CLIENT_PORT PEER
-lab stats
+lab service matter HOST CLIENT_PORT PEER SECOND
 ```
 
-Expect `auto_matter=1`. This authorizes only HOST:CLIENT_PORT and PEER:5540
-over UDP in either direction, including a report arriving first. Both
-endpoints must be global or unique-local unicast addresses on their
+Check `lab stats` for `auto_matter=1`. This permits UDP between
+HOST:CLIENT_PORT and port 5540 of each listed peer in either direction,
+including a report arriving first. All endpoints must be global or
+unique-local unicast addresses on their
 respective installed /64s. Packets must pass IPv6 and UDP length checks
 and UDP checksum validation, with no extension headers or fragments and
 a maximum IPv6 length of 1,280 bytes. Forwarding cannot authenticate
 the sender or distinguish Matter from other UDP on the same tuple.
 
-Each grant expires five minutes after installation regardless of traffic.
+Both peers share a five-minute deadline from installation regardless of
+traffic. Each command replaces the complete list. Issuing the single-peer
+form removes the second peer. A duplicate, malformed, router-owned or
+off-prefix second address closes the entire grant.
 Route withdrawal, prefix changes, invalidation, a replacement attempt in
 automatic mode or `lab service off` revoke it. Reboot does not restore it.
 A changed controller address or port requires a new grant. This experiment
@@ -153,6 +159,16 @@ direction. Repeat after switching routers. Confirm a mismatched client
 port fails and that the original pair stops working at expiry. Finish
 with `lab service off` on both routers. Never record setup codes or keys.
 
+For the two-device trial use an always-on device and a sleepy device.
+Record the device type, advertised OMR address, controller port and
+sleep interval. Confirm both subscriptions are active. Command each
+device independently and check the other device stays unchanged. Trigger
+local changes on both and verify unsolicited reports, then repeat after
+a router handoff. Check the surviving router's counters and verify no
+re-pairing was required. A recovered router needs fresh routes and a new
+grant. Verify that removing the second peer blocks its traffic and leaves
+the first usable. Record any regrant separately from automatic recovery.
+
 The third case in `tools/test-matter.sh` uses independent lwIP processes
 for the two directions from commissioning onwards. It checks that each
 router initially sees only one direction, swaps the paths, and verifies
@@ -161,6 +177,15 @@ gaps. It then discards one command and one report after lwIP output in
 separate trials. Each time the harness moves both directions to the
 survivor and requires a byte-identical retry there. The path change is
 scripted. It does not measure route convergence or simulate radio loss.
+
+The fourth case commissions two virtual lights using one controller
+socket. It checks independent commands and reports before and after
+swapping the two paths. It loses a command for one light and a report
+from the other and checks the corresponding retries through the surviving
+router. Both subscriptions must remain active through 299 seconds of
+simulated policy time. These lights have no radio sleep cycle. The
+separate lwIP tests check the five-minute boundary, an unlisted third
+device, invalid replacements and returning to a single peer.
 
 ## Manual reset and isolation
 

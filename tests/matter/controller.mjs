@@ -16,6 +16,8 @@ setTimeout(() => {
 }, 45000).unref();
 const reports = process.argv[2] === "reports";
 const matter = process.argv[2] === "matter";
+const dual = process.argv[2] === "dual";
+const traffic = [];
 let now = 0, passed = 0, dropped = 0, firstAfterGap;
 const host = "fd5a:33b4:1701:1::2";
 const lamp = "fd5a:33b4:1701:2::3";
@@ -26,7 +28,7 @@ let outage;
 
 function router() {
     const bridge = spawn(fileURLToPath(new URL("../build-host/matter-transit", import.meta.url)),
-        matter ? ["matter"] : reports ? ["reports"] : [], { stdio: ["pipe", "pipe", "inherit"] });
+        dual ? ["dual"] : matter ? ["matter"] : reports ? ["reports"] : [], { stdio: ["pipe", "pipe", "inherit"] });
     const finished = new Promise(resolve => bridge.on("close", resolve));
     const pending = [];
     const counts = { wired: 0, thread: 0 };
@@ -34,12 +36,19 @@ function router() {
         const { packet, dest, frame, time } = pending.shift();
         if (time && !firstAfterGap) firstAfterGap = packet.sourceAddress;
         if (line === "DROP") {
-            assert.ok(!matter && (!reports || !counts.wired) && time && packet.sourceAddress === lamp,
+            assert.ok(!dual && !matter && (!reports || !counts.wired) && time && packet.sourceAddress === lamp,
                 `unexpected drop from UDP port ${packet.sourcePort} to ${packet.destPort} at ${time}ms`);
             dropped++;
             return;
         }
         assert.ok(line === "PASS " + frame, "packet changed during transit");
+        if (dual) {
+            const wired = packet.sourceAddress === host;
+            assert.equal(counts, (wired ? active : returning).counts);
+            assert.equal(packet.sourcePort, wired ? 5550 : 5540);
+            assert.equal(packet.destPort, wired ? 5540 : 5550);
+            traffic.push({ ip: wired ? packet.destAddress : packet.sourceAddress, wired });
+        }
         if (packet.sourceAddress === host) {
             counts.wired++;
             if (time === 61000) interrupted.add(frame);
@@ -48,7 +57,8 @@ function router() {
         passed++;
         // Lose exactly one datagram after lwIP output, then move both paths.
         // Require the SDK to send the same bytes through the survivor.
-        if (outage && packet.sourceAddress === outage.source) {
+        if (outage && packet.sourceAddress === outage.source &&
+            (!outage.destination || packet.destAddress === outage.destination)) {
             if (!outage.frame) {
                 assert.ok(counts === outage.failed.counts);
                 outage.frame = frame;
@@ -77,7 +87,7 @@ function router() {
 }
 
 const primary = router();
-let secondary = matter ? router() : undefined;
+let secondary = matter || dual ? router() : undefined;
 let active = primary, returning = secondary ?? primary;
 
 function route(net, packet, local) {
@@ -104,6 +114,7 @@ async function setup(id, ip, controller) {
     nets.push(net);
     const config = { environment: env, id, network: { port: controller ? 5550 : 5540, ipv4: false, tcp: false, ble: false } };
     if (controller) Object.assign(config, { commissioning: { enabled: false }, controller: { adminFabricId: FabricId(1) } });
+    else if (dual) config.commissioning = { discriminator: ip === lamp ? 101 : 202 };
     const root = controller ? ServerNode.RootEndpoint.with(ControllerBehavior) : ServerNode.RootEndpoint;
     const node = await ServerNode.create(root, config);
     nodes.push(node);
@@ -120,9 +131,8 @@ async function until(condition) {
     assert.fail("Matter state did not converge");
 }
 
-try {
-    const ctl = await setup("control", host, true);
-    const dev = await setup("lamp", lamp, false);
+async function commission(ctl, id, ip) {
+    const dev = await setup(id, ip, false);
     const { passcode, discriminator } = dev.state.commissioning;
     const peer = await ctl.peers.commission({ passcode, discriminator, timeout: Seconds(15) });
     assert.ok(dev.lifecycle.isCommissioned && passed > 0);
@@ -130,6 +140,86 @@ try {
     const [remote] = peer.parts;
     const [light] = dev.parts;
     assert.equal(light.state.onOff.onOff, false);
+    return { dev, peer, remote, light, ip };
+}
+
+async function twoLights(ctl) {
+    const left = await commission(ctl, "lamp", lamp);
+    const right = await commission(ctl, "lamp2", "fd5a:33b4:1701:2::4");
+    assert.notEqual(left.peer, right.peer);
+    await sleep(600);
+
+    async function change(target, other, command, gap = 60000) {
+        assert.ok(primary.idle() && secondary.idle());
+        assert.equal(target.light.state.onOff.onOff, !command);
+        assert.equal(target.remote.state.onOff.onOff, !command);
+        const unchanged = other.light.state.onOff.onOff;
+        assert.equal(other.remote.state.onOff.onOff, unchanged);
+        const otherChanges = [];
+        const record = value => otherChanges.push(value);
+        other.light.events.onOff.onOff$Changed.on(record);
+        other.remote.events.onOff.onOff$Changed.on(record);
+        traffic.length = 0;
+        try {
+            if (command) {
+                await target.remote.act(a => a.onOff.on());
+            } else {
+                // Advance only policy time. The first datagram for this peer
+                // must be an unsolicited report, with no controller refresh.
+                now += gap;
+                await target.light.set({ onOff: { onOff: false } });
+            }
+            await until(() => target.light.state.onOff.onOff === command &&
+                target.remote.state.onOff.onOff === command);
+            await sleep(600);
+            const path = traffic.filter(event => event.ip === target.ip);
+            assert.equal(path[0]?.wired, command);
+            assert.ok(path.some(event => !event.wired));
+            assert.deepEqual(otherChanges, []);
+            assert.equal(other.light.state.onOff.onOff, unchanged);
+            assert.equal(other.remote.state.onOff.onOff, unchanged);
+        } finally {
+            other.light.events.onOff.onOff$Changed.off(record);
+            other.remote.events.onOff.onOff$Changed.off(record);
+        }
+    }
+
+    for (const [first, second] of [[left, right], [right, left]]) {
+        await change(first, second, true);
+        await change(second, first, true);
+        await change(first, second, false);
+        await change(second, first, false);
+        for (const { dev, peer } of [first, second]) {
+            assert.ok(dev.lifecycle.isCommissioned && await peer.act(a => a.network.subscriptionActive));
+        }
+        assert.ok(primary.idle() && secondary.idle());
+        if (first === left) [active, returning] = [secondary, primary];
+    }
+    assert.equal(dropped, 0);
+    console.log("Two lights commissioned on one controller port. Independent commands and delayed reports passed before and after the path swap with zero drops.");
+
+    // Exercise a lost command to one subscriber and a lost report from the
+    // other while both subscriptions remain live under the same grant.
+    outage = { source: host, destination: left.ip, failed: secondary, survivor: primary };
+    await change(left, right, true);
+    assert.ok(outage.recovered);
+    outage = undefined;
+    await change(right, left, true);
+    outage = { source: right.ip, destination: host, failed: primary, survivor: secondary };
+    await change(right, left, false, 30000);
+    assert.ok(outage.recovered);
+    outage = undefined;
+    await change(left, right, false, 29000);
+    assert.equal(now, 299000);
+    for (const { dev, peer } of [left, right]) {
+        assert.ok(dev.lifecycle.isCommissioned && await peer.act(a => a.network.subscriptionActive));
+    }
+    assert.equal(dropped, 0);
+    console.log("Both subscriptions survived a command loss and a report loss on different lights through 299 seconds of policy time.");
+}
+
+async function singleLight(ctl) {
+    const { dev, peer, remote, light } = await commission(ctl, "lamp", lamp);
     await remote.act(a => a.onOff.on());
     await until(() => light.state.onOff.onOff && remote.state.onOff.onOff);
     await sleep(600);
@@ -214,6 +304,12 @@ try {
         await until(() => !remote.state.onOff.onOff);
         console.log("Asymmetric return path blocked. Controller retried after both paths switched. On and reports recovered without pairing again.");
     }
+}
+
+try {
+    const ctl = await setup("control", host, true);
+    if (dual) await twoLights(ctl);
+    else await singleLight(ctl);
 } finally {
     for (const node of nodes) await node.close();
     if (secondary) await secondary.close();

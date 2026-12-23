@@ -546,6 +546,17 @@ Waveshare S3 and MP10 with the Backbone TMF profile and for the P4 with
 its USB profile. The four boards remained on the original endurance
 images. Verify the temporary grant on hardware after the soak.
 
+The [two-device grant](docs/application.md#automatic-matter-pair) now
+lets a single controller socket reach two explicitly selected Thread
+addresses on each router. In the virtual trial, both lights retained
+independent control and subscriptions across a path swap. After a lost
+command to one light and a lost report from the other, the controller
+and device retried through the respective surviving routers. Both
+subscriptions remained active at 299 seconds of simulated policy time.
+Separate lwIP tests rejected an unlisted third device and blocked both
+peers at 300 seconds. Both virtual lights were always awake. Physical
+commissioning, sleepy operation and group control remain open.
+
 Next validate the physical Backbone TMF UDP binding, primary election, real MLR
 registration, MLD report visibility and task timing on an isolated
 bench. Test actual forwarding on both links before enabling Matter

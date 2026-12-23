@@ -24,7 +24,7 @@ static atomic_uint service_epoch;
 // session and deadline, and any task can revoke the session.
 static atomic_uint matter_session;
 static atomic_ullong matter_deadline;
-static uint8_t matter_host[16], matter_peer[16];
+static uint8_t matter_host[16], matter_peers[2][16];
 static uint16_t matter_client;
 
 unsigned lab_service_epoch(void)
@@ -260,21 +260,32 @@ static int unicast_endpoint(const uint8_t addr[16])
            memcmp(addr + 8, (const uint8_t[8]){0}, 8);
 }
 
-int lab_matter_arm(unsigned session, const uint8_t host[16], uint16_t client_port,
-                   const uint8_t peer[16], uint64_t now)
+int lab_matter_arm_peers(unsigned session, const uint8_t host[16], uint16_t client_port,
+                         const uint8_t peer[16], const uint8_t second[16], uint64_t now)
 {
     lab_service_off();
     unsigned epoch = lab_service_epoch();
-    if (!automatic || !client_port || session != lab_generation() ||
+    if (!automatic || !host || !peer || !client_port || session != lab_generation() ||
+        now > UINT64_MAX - 300000 ||
         !unicast_endpoint(host) || !unicast_endpoint(peer) ||
         lab_route(host) != ETHERNET || lab_route(peer) != THREAD) return 0;
+    if (second && (!memcmp(peer, second, 16) || !unicast_endpoint(second) ||
+                   lab_route(second) != THREAD)) return 0;
     memcpy(matter_host, host, 16);
-    memcpy(matter_peer, peer, 16);
+    memcpy(matter_peers[0], peer, 16);
+    // Overwrite both slots on a one-peer replacement, too.
+    memcpy(matter_peers[1], second ? second : peer, 16);
     matter_client = client_port;
     atomic_store(&matter_deadline, now + 300000);
     atomic_store(&matter_session, session + 1);
     if (epoch != lab_service_epoch()) atomic_store(&matter_session, 0);
     return lab_matter_enabled(now);
+}
+
+int lab_matter_arm(unsigned session, const uint8_t host[16], uint16_t client_port,
+                   const uint8_t peer[16], uint64_t now)
+{
+    return lab_matter_arm_peers(session, host, client_port, peer, NULL, now);
 }
 
 enum link matter_route(enum link ingress, const uint8_t h[48], size_t total, uint64_t now)
@@ -283,8 +294,9 @@ enum link matter_route(enum link ingress, const uint8_t h[48], size_t total, uin
     enum link to = port_route(ingress, h, total, 0, SERVICE_UDP, 5540);
     if (to == OTHER) return OTHER;
     const uint8_t *client = h + (to == THREAD ? 40 : 42);
+    const uint8_t *peer = h + (to == THREAD ? 24 : 8);
     if (((unsigned)client[0] << 8 | client[1]) != matter_client ||
         memcmp(matter_host, h + (to == THREAD ? 8 : 24), 16) ||
-        memcmp(matter_peer, h + (to == THREAD ? 24 : 8), 16)) return OTHER;
+        (memcmp(matter_peers[0], peer, 16) && memcmp(matter_peers[1], peer, 16))) return OTHER;
     return to;
 }

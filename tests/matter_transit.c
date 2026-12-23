@@ -111,7 +111,8 @@ int main(int argc, char **argv)
 {
     unsigned port = 5540;
     bool reports = argc == 2 && !strcmp(argv[1], "reports");
-    bool matter = argc == 2 && !strcmp(argv[1], "matter");
+    bool dual = argc == 2 && !strcmp(argv[1], "dual");
+    bool matter = dual || (argc == 2 && !strcmp(argv[1], "matter"));
     if (argc > 2 || (argc == 2 && !reports && !matter &&
                      (!number(argv[1], UINT16_MAX, &port) || !port))) return 2;
     lwip_init();
@@ -138,6 +139,11 @@ int main(int argc, char **argv)
         memcpy(pin.host, ethernet_host, sizeof(pin.host));
         memcpy(pin.peer, thread_prefix, sizeof(thread_prefix));
         pin.peer[15] = 3;
+        if (dual) {
+            pin.dual = true;
+            memcpy(pin.second, pin.peer, sizeof(pin.second));
+            pin.second[15] = 4;
+        }
         lab_matter_control(&pin);
         if (!pin.accepted) return 1;
     } else if (reports) lab_service_arm_reports(lab_generation());

@@ -641,8 +641,8 @@ fd5a:33b4:1701:1::2  ──────  …:1::1 / lwIP ── UART RCP ── 
   in automatic mode to the Thread /64, plus replies in the reverse direction.
   Both modes offer an opt-in [Thread-initiated echo test](#optional-thread-initiated-echo).
   Manual mode also supports a [single UDP or TCP service](docs/application.md).
-  Automatic mode can temporarily allow one [Matter UDP pair](docs/application.md#automatic-matter-pair)
-  on multiple routers. These experiments are off at boot.
+  Automatic mode can temporarily allow [one controller and up to two Thread devices](docs/application.md#automatic-matter-pair)
+  over UDP on multiple routers. These experiments are off at boot.
   Transit excludes extension headers, fragments and IPv6 packets
   over 1280 bytes. Local traffic and neighbor discovery stay with lwIP.
   The filter does not authenticate application sessions.
@@ -849,7 +849,7 @@ link. The disconnect event invalidates the current policy and queued work.
 A worker also samples Ethernet every 500 ms under normal load. The lwIP
 thread installs fresh routes only after address validation.
 Automatic mode defaults to direct ICMPv6 echo transit. Use the
-[temporary Matter pair](docs/application.md#automatic-matter-pair) for a bounded
+[temporary Matter grant](docs/application.md#automatic-matter-pair) for a bounded
 UDP test on both routers. Run `tools/test.sh` to exercise
 packet handling, policy, manual withdrawal, worker qualification, promotion,
 link loss, dataset changes and storage recovery checks. The harness drives
