@@ -19,21 +19,29 @@ let now = 0, passed = 0, dropped = 0, firstAfterGap;
 const host = "fd5a:33b4:1701:1::2";
 const lamp = "fd5a:33b4:1701:2::3";
 const nodes = [], nets = [];
+const interrupted = new Set();
+let retried = false;
 
 function router() {
     const bridge = spawn(fileURLToPath(new URL("../build-host/matter-transit", import.meta.url)),
         reports ? ["reports"] : [], { stdio: ["pipe", "pipe", "inherit"] });
     const finished = new Promise(resolve => bridge.on("close", resolve));
     const pending = [];
+    let wiredSeen = false;
     createInterface({ input: bridge.stdout }).on("line", line => {
         const { packet, dest, frame, time } = pending.shift();
         if (time && !firstAfterGap) firstAfterGap = packet.sourceAddress;
         if (line === "DROP") {
-            assert.ok((!reports || time === 61000) && time && packet.sourceAddress === lamp, "unexpected drop");
+            assert.ok((!reports || !wiredSeen) && time && packet.sourceAddress === lamp, "unexpected drop");
             dropped++;
             return;
         }
         assert.ok(line === "PASS " + frame, "packet changed during transit");
+        if (packet.sourceAddress === host) {
+            wiredSeen = true;
+            if (time === 61000) interrupted.add(frame);
+            if (time === 62000 && interrupted.has(frame)) retried = true;
+        }
         passed++;
         dest.router({ ...packet, payload: Uint8Array.from(Buffer.from(line.split(" ")[5], "hex")) });
     });
@@ -54,7 +62,7 @@ function router() {
 }
 
 const primary = router();
-let active = primary;
+let active = primary, returning = primary;
 
 function route(net, packet, local) {
     local(packet);
@@ -63,7 +71,7 @@ function route(net, packet, local) {
         if (packet.destPort === 5353) {
             dest.router(packet);
         } else if (dest.shouldReceive(packet.destAddress)) {
-            active.send(packet, dest);
+            (packet.sourceAddress === host ? active : returning).send(packet, dest);
         }
     }
 }
@@ -125,28 +133,33 @@ try {
         await remote.act(a => a.onOff.on());
         await until(() => light.state.onOff.onOff);
     } else {
-        // Switch both directions to a fresh, independently armed router.
+        // Move the return path first. Wired commands still use the primary.
         await sleep(600);
         assert.ok(active.idle());
-        active = router();
+        returning = router();
         now = 61000;
         await light.set({ onOff: { onOff: true } });
         await until(() => dropped > 0);
         assert.equal(remote.state.onOff.onOff, false);
+        const lost = dropped;
+        const off = remote.act(a => a.onOff.off());
+        await until(() => !light.state.onOff.onOff && dropped > lost);
+        // The request reached the device, but the other router lacks its entry.
+        active = returning;
         now = 62000;
         const before = passed;
-        await remote.act(a => a.onOff.off());
-        await until(() => !light.state.onOff.onOff);
+        await off;
+        assert.ok(retried, "expected a controller retry on the second path");
         await remote.act(a => a.onOff.on());
         await until(() => light.state.onOff.onOff && remote.state.onOff.onOff);
         assert.ok(passed > before && dev.lifecycle.isCommissioned);
         await sleep(600);
         await light.set({ onOff: { onOff: false } });
         await until(() => !remote.state.onOff.onOff);
-        console.log("Cold router dropped unsolicited traffic. Off, On and subscription recovered without pairing again.");
+        console.log("Asymmetric return path blocked. Controller retried after both paths switched. On and reports recovered without pairing again.");
     }
 } finally {
     for (const node of nodes) await node.close();
-    if (active !== primary) await active.close();
+    if (returning !== primary) await returning.close();
     await primary.close();
 }

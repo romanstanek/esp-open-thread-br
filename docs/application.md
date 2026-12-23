@@ -93,11 +93,20 @@ hop decrement, addresses, ports and payload before delivering it.
 The controller commissions the light, subscribes and switches it on.
 Only the router clock advances by 60 seconds. Switching off locally then
 leaves the controller stale under the ordinary grant. The same change
-reaches the controller under the reports grant. Switching both directions
-to a second preconfigured process loses the client entry. Its first
-unsolicited report is dropped. The controller sends Off and On, and a
-subsequent local change reaches it without recommissioning. A controller
-must initiate traffic on the new path before it can receive such reports.
+reaches the controller under the reports grant.
+
+The test next moves only the return path to a second preconfigured
+router process. That router has no matching client entry. It drops a
+local update and return traffic while the controller's Off command
+reaches the lamp via the first router. After moving the outbound path
+as well, the test requires an identical controller datagram to traverse
+the new router before Off completes. On and a new local update then
+succeed without recommissioning.
+
+Persistent asymmetric routing remains a limitation. A longer reply window
+cannot create state on a router that never saw a request. For a physical
+trial, record the request and reply counters on **both** routers and
+whether the controller retries before the paths converge.
 This test has no radios, physical discovery, automatic router election,
 sleepy devices or group commands.
 

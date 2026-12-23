@@ -504,8 +504,9 @@ one Nexus alternate and explicit re-arming. The child reassembled a
 On 22 December the [host Matter test](docs/application.md#delayed-matter-reports)
 commissioned a virtual light through lwIP. The ordinary service filter
 dropped a report after 60 seconds of simulated inactivity. The opt-in
-five-minute UDP 5540 window passed it. Switching to a second router
-process required a controller command to restore return traffic.
+five-minute UDP 5540 window passed it. Moving only the return path
+to a second router process blocked the reply. The controller retried
+successfully once both paths used that router.
 Discovery was synthetic and both routers were manually configured.
 
 Next validate the physical Backbone TMF UDP binding, primary election, real MLR
