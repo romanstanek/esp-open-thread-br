@@ -13,14 +13,48 @@ import tempfile
 REPLY = re.compile(r"\bicmp_seq=(\d+)\s+hlim=\d+\b")
 
 
+def parse_route(output, peer):
+    """Recognize an OMR /64 or its cached per-peer macOS route."""
+    fields = {}
+    for line in output.splitlines():
+        key, sep, value = line.strip().partition(":")
+        if not sep or key not in ("interface", "gateway", "flags", "destination", "mask"):
+            continue
+        if key in fields:
+            raise ValueError("ambiguous route")
+        fields[key] = value.strip()
+    interface = fields["interface"]
+    gateway = ipaddress.IPv6Address(fields["gateway"])
+    target = ipaddress.IPv6Address(peer)
+    destination = ipaddress.IPv6Address(fields["destination"])
+    flags = fields["flags"]
+    if not re.fullmatch(r"<[A-Z0-9_, ]+>", flags):
+        raise ValueError("missing route flags")
+    flags = {flag.strip() for flag in flags[1:-1].split(",")}
+    if (not {"UP", "GATEWAY"} <= flags or flags.intersection({"REJECT", "BLACKHOLE"}) or
+            not gateway.is_link_local or gateway.scope_id != interface or not interface):
+        raise ValueError("unusable gateway")
+    if "HOST" in flags:
+        if destination != target or "mask" in fields:
+            raise ValueError("wrong host route")
+    elif (destination != ipaddress.IPv6Network((target, 64), strict=False).network_address or
+          ipaddress.IPv6Address(fields["mask"]) != ipaddress.IPv6Address("ffff:ffff:ffff:ffff::")):
+        raise ValueError("not a route to the peer prefix")
+    return interface, str(gateway)
+
+
 def gateway(peer):
     try:
         route = subprocess.run(["route", "-n", "get", "-inet6", peer],
                                text=True, capture_output=True, timeout=3)
     except subprocess.TimeoutExpired:
         return "-", "timeout"
-    fields = dict(re.findall(r"^\s*(gateway|interface):\s*(\S+)", route.stdout, re.M))
-    return fields.get("interface", "-"), fields.get("gateway", "-")
+    if route.returncode:
+        return "-", "missing"
+    try:
+        return parse_route(route.stdout, peer)
+    except (ValueError, KeyError):
+        return "-", "unusable"
 
 
 def gaps(received, count):

@@ -35,6 +35,31 @@ with patch("subprocess.run", side_effect=subprocess.TimeoutExpired("route", 3)):
     assert watch["gateway"]("fd00::1") == ("-", "timeout")
 print("PASS  route lookup timeout keeps the probe run alive")
 
+prefix_route = """destination: fd00::
+ mask: ffff:ffff:ffff:ffff::
+ gateway: fe80::1%en0
+ interface: en0
+ flags: <UP,GATEWAY,DONE,PRCLONING>
+"""
+host_route = """destination: fd00::1
+ gateway: fe80::1%en0
+ interface: en0
+ flags: <UP,GATEWAY,HOST,DONE,WASCLONED,IFSCOPE,IFREF>
+"""
+with patch("subprocess.run") as lookup:
+    for text in (prefix_route, host_route):
+        lookup.return_value = subprocess.CompletedProcess([], 0, stdout=text)
+        assert watch["gateway"]("fd00::1") == ("en0", "fe80::1%en0")
+    for text in (prefix_route.replace("fd00::", "default"), prefix_route.replace("ffff:", "", 1),
+                 prefix_route.replace("UP,", ""), prefix_route.replace("GATEWAY", "GATEWAY,REJECT"),
+                 host_route.replace("UP,", "UP,BLACKHOLE,"), host_route.replace("fd00::1", "fd00::2"),
+                 host_route.replace("%en0", "%en1"), host_route + "interface: en0\n"):
+        lookup.return_value = subprocess.CompletedProcess([], 0, stdout=text)
+        assert watch["gateway"]("fd00::1") == ("-", "unusable")
+    lookup.return_value = subprocess.CompletedProcess([], 1, stdout=host_route)
+    assert watch["gateway"]("fd00::1") == ("-", "missing")
+print("PASS  macOS prefix and cached host routes reject discard, fallback and wrong-scope lookups")
+
 timed = """14:23:00.000100 16 bytes from fd00::1, icmp_seq=0 hlim=254 time=33.1 ms
 14:23:01.000100 16 bytes from fd00::1, icmp_seq=0 hlim=254 time=1033.1 ms (DUP!)
 14:23:02.000100 16 bytes from fd00::1, icmp_seq=1 hlim=254 time=1000.0 ms
@@ -74,7 +99,7 @@ with tempfile.TemporaryDirectory() as tmp:
     live = ("fd00::1", "--count", "3", "--payload", "1232", "--capture", str(dest))
     header = "PING6(1280=40+8+1232 bytes) fd11::1 --> fd00::1\n"
     with patch("subprocess.run") as lookup, patch("subprocess.Popen") as launch, patch("time.sleep"):
-        lookup.return_value.stdout = "gateway: fe80::1%en0\ninterface: en0\n"
+        lookup.return_value = subprocess.CompletedProcess([], 0, stdout=prefix_route)
 
         def sender(cmd, stdout, **kwargs):
             stdout.write(header + sample.replace("16 bytes", "1240 bytes"))

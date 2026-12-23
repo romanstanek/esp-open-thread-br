@@ -229,6 +229,12 @@ solicitations and advertisements.
 Record at least 30 seconds of successful traffic before the fault and
 continue through leader election and at least another minute of replies.
 Use `python3 tools/watch-failover.py <C6-OMR> --count 300` on macOS.
+The monitor checks for an up gateway route to the peer's /64 or an
+exact host route, with a link-local next hop scoped to the selected
+interface. It refuses a default route or discard route at launch.
+During a trial, `route - missing` indicates a failed lookup and
+`route - unusable` indicates an unsuitable or ambiguous route. The
+route table alone cannot prove that a gateway forwarded the packet.
 Repeat with `--payload 1232` to exercise the IPv6 minimum MTU. A nonzero
 exit can mean missing replies or an incomplete trial. Check the summary.
 The monitor reports the longest run of missing sequences, the next received
