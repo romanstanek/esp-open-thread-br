@@ -7,9 +7,10 @@ from pathlib import Path
 import re
 import tempfile
 
+from btmf_fleet import check_btmf_profile
 from fleet_endurance import build_directory
 from pair_preflight import MISSING_RADIO, router_identity
-from qualify import ROOT, digest
+from qualify import ROOT, check_profile, digest
 from qualify_fleet import regular
 from verify import parse_uart_status, parse_usb_status, read_flags
 
@@ -52,12 +53,15 @@ def snapshot(text, elf, flags, network):
         if address in network:
             require(match.groups()[1:] == ("slaac", "64", "1", "1") and any(address.packed[8:]))
             hosts.append(str(address))
-        # Bind the table itself to the router in both status excerpts. ALOCs
-        # also have the short-address IID but their final 16 bits differ.
+        # Require a single valid mesh-local router locator. Thread anycast
+        # locators share this IID prefix but use reserved router ID 63.
         if (match[2] == "thread" and match[3] == "64" and match[5] == "1"
-                and address.packed[8:] == b"\x00\x00\x00\xff\xfe\x00" + identity[3].to_bytes(2, "big")):
-            mesh.append(address.packed[:8])
-    require(len(hosts) == len(mesh) == 1 and mesh[0][0] == 0xfd)
+                and address.packed[0] == 0xfd and address.packed[8:14] == b"\x00\x00\x00\xff\xfe\x00"):
+            locator = int.from_bytes(address.packed[14:], "big")
+            if locator < 0xfc00 and not locator & 0x3ff:
+                require(locator == identity[3])
+                mesh.append(address.packed[:8])
+    require(len(hosts) == len(mesh) == 1)
     require(status() == identity and next(lines, None) is None)
     return identity, hosts[0], mesh[0]
 
@@ -74,8 +78,14 @@ def stable_peers(before, after, omr, root=ROOT, *, btmf=False):
         result = {}
         for label, board in BOARDS.items():
             build = Path(root).resolve() / build_directory(board, btmf)
-            cache = regular(build, "CMakeCache.txt").read_text().splitlines()
-            require([line for line in cache if line.startswith("LAB_BOARD:")] == ["LAB_BOARD:STRING=" + board])
+            regular(build, "CMakeCache.txt")
+            if btmf:
+                check_btmf_profile(build, board)
+            else:
+                try:
+                    check_profile(build, board, "factory")
+                except SystemExit:
+                    raise ValueError("unexpected factory profile") from None
             regular(build, "config/sdkconfig.h")
             flags = read_flags(build)
             require(flags["IDF_TARGET"] == ('"esp32p4"' if board == "p4" else '"esp32s3"'))

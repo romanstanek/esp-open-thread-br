@@ -16,6 +16,12 @@ from handoff_peers import BOARDS, build_directory, digest, stable_peers
 OMR = "fd23:4567::/64"
 
 
+def profile(board, btmf=False):
+    features = ("SRP", "SRP_MDNS", "BBR", "BTMF", "FAST_NUD", "OTA", "OTA_RECOVERY", "USB_RECOVERY")
+    return f"LAB_BOARD:STRING={board}\n" + "".join(
+        f"LAB_{key}:BOOL={'ON' if btmf and key in features[:4] else 'OFF'}\n" for key in features)
+
+
 class Peers(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -28,7 +34,7 @@ class Peers(unittest.TestCase):
         for index, (label, board) in enumerate(BOARDS.items()):
             build = self.root / build_directory(board)
             (build / "config").mkdir(parents=True)
-            (build / "CMakeCache.txt").write_text("LAB_BOARD:STRING=" + board + "\n")
+            (build / "CMakeCache.txt").write_text(profile(board))
             elf = build / "open_br_ping.elf"
             elf.write_bytes(board.encode())
             if board == "p4":
@@ -63,7 +69,33 @@ class Peers(unittest.TestCase):
         self.assertEqual(self.read(), self.expected)
         for board in BOARDS.values():
             (self.root / build_directory(board)).rename(self.root / build_directory(board, True))
+        with self.assertRaises(ValueError):
+            self.read(btmf=True)
+        for board in BOARDS.values():
+            (self.root / build_directory(board, True) / "CMakeCache.txt").write_text(profile(board, True))
         self.assertEqual(self.read(btmf=True), self.expected)
+
+    def test_mixed_fleet_profile(self):
+        cache = self.root / build_directory("p4") / "CMakeCache.txt"
+        for contents in (profile("p4", True), profile("p4") + "LAB_BTMF:BOOL=ON\n",
+                         profile("p4").replace("LAB_OTA:BOOL=OFF", "LAB_OTA:BOOL=ON")):
+            cache.write_text(contents)
+            with self.assertRaises(ValueError):
+                self.read()
+
+    def test_extra_router_locator(self):
+        log = self.before / "s.log"
+        original = log.read_text()
+
+        def extra(locator):
+            row = f"fd10::ff:fe00:{locator} origin:thread plen:64 preferred:0 valid:1\n"
+            log.write_text(original.replace("Done", row + "Done"))
+
+        extra("fc00")  # Leader ALOC is not a second router locator.
+        self.assertEqual(self.read(), self.expected)
+        extra("400")
+        with self.assertRaises(ValueError):
+            self.read()
 
     def test_malformed_or_changed(self):
         log = self.after / "p.log"
@@ -103,10 +135,10 @@ class Peers(unittest.TestCase):
 
     def test_wrong_build_or_reused_capture(self):
         cache = self.root / build_directory("s3") / "CMakeCache.txt"
-        cache.write_text("LAB_BOARD:STRING=waveshare\n")
+        cache.write_text(profile("waveshare"))
         with self.assertRaises(ValueError):
             self.read()
-        cache.write_text("LAB_BOARD:STRING=s3\n")
+        cache.write_text(profile("s3"))
         log = self.after / "s.log"
         log.unlink()
         os.link(self.before / "s.log", log)
