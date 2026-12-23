@@ -1664,6 +1664,131 @@ static void test_peer_trace(void)
     puts("PASS  peer echo trace distinguishes input, checksum rejection and local output results");
 }
 
+// The departing gateway sees a reply from Thread even after it stopped
+// forwarding. Split the ICMP header across pbufs, as on a real MTU frame.
+enum drop_fault { DROP_CLEAN, DROP_CORRUPT, DROP_TRUNCATED, DROP_BAD_LENGTH };
+static void drop_reply(struct netif *in, const struct lab_drop_trace *t, unsigned id,
+                       unsigned seq, unsigned payload, enum drop_fault fault)
+{
+    ip6_addr_t peer = {0}, host = {0};
+    memcpy(peer.addr, t->peer, 16);
+    memcpy(host.addr, t->host, 16);
+    unsigned len = payload + 8;
+    uint8_t packet[1280] = {0x60, [4] = len >> 8, (uint8_t)len, 58, 63,
+                            [40] = 129, [44] = id >> 8, (uint8_t)id, seq >> 8, (uint8_t)seq};
+    assert(len <= sizeof(packet) - 40);
+    memcpy(packet + 8, peer.addr, 16);
+    memcpy(packet + 24, host.addr, 16);
+    packet[39 + len] = 0xab;
+    struct pbuf body = {.payload = packet + 40, .len = len, .tot_len = len};
+    uint16_t sum = ip6_chksum_pseudo(&body, 58, len, &peer, &host) ^ (fault == DROP_CORRUPT);
+    memcpy(packet + 42, &sum, 2);
+    if (fault == DROP_BAD_LENGTH) ++packet[5];
+    struct pbuf *p = pbuf_alloc(PBUF_LINK, 43, PBUF_RAM);
+    struct pbuf *tail = pbuf_alloc(PBUF_RAW, len - 3 - (fault == DROP_TRUNCATED), PBUF_RAM);
+    assert(p && tail);
+    pbuf_cat(p, tail);
+    assert(pbuf_take(p, packet, p->tot_len) == ERR_OK);
+    sent = NULL;
+    assert(ip6_input(p, in) == ERR_OK && !sent);
+}
+
+static void arm_drop(struct lab_drop_trace *t)
+{
+    lab_auto_routes(lab_generation(), t->host, t->peer);
+    lab_enable();
+    lab_drop_control(t);
+    assert(t->ok);
+}
+
+static void test_drop_trace(const ip6_addr_t *host, const ip6_addr_t *peer)
+{
+    struct lab_drop_trace start = {.start = true}, end = {0};
+    memcpy(start.host, host->addr, 16);
+    memcpy(start.peer, peer->addr, 16);
+    lab_drop_control(&start);
+    assert(!start.ok);
+    lab_enable();
+    lab_drop_control(&start); // no installed automatic routes
+    assert(!start.ok);
+    lab_auto_routes(lab_generation(), start.host, start.peer);
+    netif_ip6_addr_set(&ot, 1, peer);
+    netif_ip6_addr_set_state(&ot, 1, IP6_ADDR_PREFERRED);
+    lab_drop_control(&start);
+    assert(!start.ok);
+    netif_ip6_addr_set_state(&ot, 1, IP6_ADDR_INVALID);
+    for (unsigned large = 0; large < 2; ++large) {
+        unsigned payload = large ? 1232 : 8;
+        arm_drop(&start);
+        lab_drop_control(&start);
+        assert(!start.ok);
+        inject(&ot, 63, &eth); // forwarded before stop, never part of the drop stream
+        clock_ms += 51;
+        lab_stop_forwarding();
+        lab_invalidate();
+        assert(!lab_enabled());
+        inject_echo(&ot, 63, NULL, 128);
+        drop_reply(&eth, &start, 2, 17, payload, DROP_CLEAN);
+        struct lab_drop_trace other = start;
+        other.peer[15] ^= 1;
+        drop_reply(&ot, &other, 2, 18, payload, DROP_CLEAN);
+        other = start;
+        other.host[15] ^= 1;
+        drop_reply(&ot, &other, 2, 19, payload, DROP_CLEAN);
+        clock_ms += large ? 0 : 13;
+        drop_reply(&ot, &start, 0x1234, 63, payload, DROP_CLEAN);
+        clock_ms += 42;
+        drop_reply(&ot, &start, 0x1234, 0, payload, DROP_CLEAN);
+        lab_drop_control(&end);
+        assert(end.ok && !end.conflict && end.identifier == 0x1234 && end.payload == payload);
+        assert(end.rejected == (UINT64_C(1) << 63 | 1));
+        assert(end.first_seq == 63 && end.first_us == (large ? 0 : 13000));
+        lab_drop_control(&end);
+        assert(!end.ok);
+    }
+    for (unsigned i = 0; i < 9; ++i) {
+        arm_drop(&start);
+        lab_stop_forwarding();
+        lab_invalidate();
+        drop_reply(&ot, &start, 5, 3, 8, DROP_CLEAN);
+        switch (i) {
+        case 0: drop_reply(&ot, &start, 5, 3, 8, DROP_CLEAN); break; // duplicate
+        case 1: drop_reply(&ot, &start, 6, 4, 8, DROP_CLEAN); break; // mixed ID
+        case 2: drop_reply(&ot, &start, 5, 4, 1232, DROP_CLEAN); break; // mixed size
+        case 3: drop_reply(&ot, &start, 5, 64, 8, DROP_CLEAN); break;
+        case 4: drop_reply(&ot, &start, 5, 4, 8, DROP_CORRUPT); break;
+        case 5: drop_reply(&ot, &start, 5, 4, 8, DROP_TRUNCATED); break;
+        case 6: drop_reply(&ot, &start, 5, 4, 8, DROP_BAD_LENGTH); break;
+        case 7: inject(&ot, 1, NULL); break;
+        case 8:
+            clock_ms += UINT32_MAX / 1000 + 1; // elapsed microseconds cannot fit
+            inject(&ot, 63, NULL);
+            break;
+        }
+        lab_drop_control(&end);
+        assert(end.ok && end.conflict && end.rejected == 8);
+    }
+    for (unsigned i = 0; i < 6; ++i) {
+        arm_drop(&start);
+        switch (i) {
+        case 0: break; // retrieval while still forwarding
+        case 1: lab_disable(); lab_invalidate(); break; // ordinary shutdown
+        case 2: lab_stop_forwarding(); break; // missing generation transition
+        case 3: lab_stop_forwarding(); lab_invalidate(); lab_link_down(); break;
+        case 4: lab_stop_forwarding(); lab_invalidate(); lab_enable(); break;
+        case 5: lab_stop_forwarding(); lab_invalidate(); lab_stop_forwarding(); break;
+        }
+        lab_drop_control(&end);
+        assert(end.ok && end.conflict && !end.rejected);
+    }
+    arm_drop(&start);
+    lab_stop_forwarding();
+    lab_invalidate();
+    lab_drop_control(&end);
+    assert(end.ok && !end.conflict && !end.rejected);
+    puts("PASS  gateway drop trace binds checked Thread replies to a single intentional forwarding stop");
+}
+
 int main(void)
 {
     lwip_init();
@@ -1871,6 +1996,7 @@ int main(void)
     inject(&eth, 64, NULL);
     lab_disable();
     lab_stats();
+    test_drop_trace(&host_addr, &peer_addr);
     puts("PASS  both links gate transit and router-owned targets are rejected");
     puts("PASS  lwIP forwards request and reply, decrements hop limit once, gates link loss");
 }
