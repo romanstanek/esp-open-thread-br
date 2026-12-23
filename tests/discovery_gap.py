@@ -14,6 +14,7 @@ from discovery_gap import SECOND, report
 OLD = ("fe80::1", "desk", "lab-node", "5540", "v=1", "fd00:2::3")
 NEW = ("fe80::2", *OLD[1:])
 UPDATE = (*NEW[:4], "v=2", NEW[-1])
+RENUMBERED = (*NEW[:-1], "fd00:3::4")
 ARGS = (OLD[0], NEW[0], OLD[1], OLD[2], OLD[4], OLD[5])
 FAULT = 110 * SECOND
 BASE = publication(OLD)
@@ -40,6 +41,28 @@ class Gap(unittest.TestCase):
         self.assertEqual(result["records"]["AAAA"], dict(last_refresh_ns=-3 * SECOND,
                          ttl_s=10, natural_expiry_ns=7 * SECOND, old_goodbye_ns=None,
                          first_replacement_ns=20 * SECOND))
+
+    def test_renumbering(self):
+        peer = RENUMBERED[-1]
+        three = publication(NEW, (0, 1, 2), second=115)
+        goodbye = publication(OLD, (3,), ttl=0, second=120)
+        last = publication(RENUMBERED, (3,), second=130)
+        change = publication((*UPDATE[:-1], peer), second=135)
+        r = check(BASE, three, goodbye, last, change, updated_txt="v=2", new_peer=peer)
+        self.assertTrue(r["expect_prefix_change"])
+        self.assertEqual(r["records"]["AAAA"]["old_goodbye_ns"], 10 * SECOND)
+        self.assertEqual(r["first_complete_replacement_ns"], 20 * SECOND)
+        self.assertEqual(r["first_complete_updated_ns"], 25 * SECOND)
+        self.assertIsNone(check(BASE, three, goodbye, new_peer=peer)["first_complete_replacement_ns"])
+        for rows in ((BASE, RETURN), (BASE, three, last, publication(NEW, second=140)),
+                     (BASE, publication((OLD[0], *RENUMBERED[1:]), ttl=0, second=125), last)):
+            with self.assertRaises(ValueError):
+                check(*rows, new_peer=peer)
+        for bad in (OLD[-1], "fd00:2::5", "fd00:3::", "fe80::4", peer+"%en0"):
+            with self.assertRaises(ValueError):
+                check(BASE, three, new_peer=bad)
+        with self.assertRaises(ValueError):
+            check(BASE, three, last)
 
     def test_no_replacement(self):
         goodbye = publication(OLD, ttl=0, second=111)
@@ -113,6 +136,11 @@ class Gap(unittest.TestCase):
                     self.assertEqual(json.loads(result.stdout)["first_complete_replacement_ns"], 20 * SECOND)
                 for marker in ("private-marker", *ARGS):
                     self.assertNotIn(marker, result.stdout + result.stderr)
+            path.write_bytes(capture(BASE, publication(RENUMBERED, second=130)).getvalue())
+            result = subprocess.run(cmd + ["--new-peer", RENUMBERED[-1]], text=True, capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue(json.loads(result.stdout)["expect_prefix_change"])
+            self.assertNotIn(RENUMBERED[-1], result.stdout + result.stderr)
 
 
 if __name__ == "__main__":

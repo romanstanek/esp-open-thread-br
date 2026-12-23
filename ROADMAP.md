@@ -1721,6 +1721,30 @@ loss in round 981 remains unexplained.
 | MP10 | `75b10d3464ab846f` | 1,117,344 |
 | P4 | `aa600003cdb682b9` | 1,309,648 |
 
+### Discovery under cable loss and recovery checks
+
+In [400 simulated cable cuts](docs/srp.md#cable-loss-with-shared-and-changing-prefixes)
+the shared-prefix trials kept discovery available. In the 200 prefix
+changes both servers withdrew within 200 ms. The warm browser retained
+stale records for about 172 seconds. Explicitly starting discovery on
+the survivor restored the service with the new address in 1.2–14.0 s.
+Automatic recovery across renumbering remains open. The physical test
+must distinguish a cached result from a fresh publication.
+
+The pinned lwIP host test reproduced an old AAAA reaching a replacement
+mDNS socket after a full mailbox deferred multicast loopback. The fix
+in `36eafd5` passed the sanitizer test. Incremental Backbone TMF images
+passed verification and synthetic discovery and cold-start replay.
+The recovery checker now rejects two apparent echo pairs accompanied
+by flat Thread traffic counters. These images have not been flashed.
+
+| Board | ELF SHA-256 prefix | Application bytes |
+| --- | --- | ---: |
+| S3 | `0e0057ec0e24838c` | 1,112,032 |
+| Waveshare S3 | `7cbd48b469402023` | 1,112,048 |
+| MP10 | `473ea73a6a142964` | 1,117,360 |
+| P4 | `b04c96ef22303c82` | 1,309,648 |
+
 ## Evidence for every milestone
 
 - Run [host tests](tools/test.sh) and [firmware verification](tools/verify.py)

@@ -2,11 +2,12 @@
 """Report multicast _demo._udp record timing around a two-router outage.
 
 python3 tools/discovery_gap.py CAPTURE FAULT_NS OLD_ROUTER NEW_ROUTER INSTANCE HOST TXT PEER
-    [--port 5540] [--updated-txt v=2]
+    [--port 5540] [--updated-txt v=2] [--new-peer NEW_OMR_ADDRESS]
 
 Supply Unix nanoseconds on the tap's clock, two link-local publisher
 addresses, single instance and host labels, one initial TXT string and
-the unchanged OMR AAAA. Use a continuous, single-VLAN classic Ethernet
+the original OMR AAAA. For a prefix change, supply the preferred address
+on the replacement /64 with --new-peer. Use continuous, single-VLAN Ethernet
 capture, ending before the old publisher returns. Require distinct, stable
 publisher MACs and the mDNS multicast destination. Only multicast answers
 count. Each initial record must be live when the fault occurs.
@@ -30,13 +31,17 @@ KINDS = {PTR: "PTR", SRV: "SRV", TXT: "TXT", AAAA: "AAAA"}
 
 
 def report(stream, fault_ns, old_router, new_router, instance, host, txt, peer, *,
-           port=5540, updated_txt=None):
+           port=5540, updated_txt=None, new_peer=None):
     """Return observations for one unambiguous publication and its replacement."""
     old, new, address = map(IPv6Address, (old_router, new_router, peer))
     require(type(fault_ns) is int and fault_ns > 0 and type(port) is int and 1 <= port <= 65535)
     require(old != new and all(a.is_link_local and a.scope_id is None for a in (old, new)))
-    require(address.scope_id is None and any(address.packed[8:]) and
-            (address.packed[0] & 0xfe == 0xfc or address.packed[0] & 0xe0 == 0x20))
+    successor = address if new_peer is None else IPv6Address(new_peer)
+    for endpoint in (address, successor):
+        require(endpoint.scope_id is None and any(endpoint.packed[8:]) and
+                (endpoint.packed[0] & 0xfe == 0xfc or endpoint.packed[0] & 0xe0 == 0x20))
+    if new_peer is not None:
+        require(address.packed[:8] != successor.packed[:8], "need a different replacement /64")
     require("." not in host and 1 <= len(txt.encode()) <= 255)
     if updated_txt is not None:
         require(updated_txt != txt and 1 <= len(updated_txt.encode()) <= 255)
@@ -68,7 +73,10 @@ def report(stream, fault_ns, old_router, new_router, instance, host, txt, peer, 
                 require(previous[1:] == (ttl, value), "conflicting records at same timestamp")
             last[src, kind] = (stamp, ttl, value)
             changed = kind == TXT and updated_txt is not None and value == (updated_txt.encode(),)
-            require(value == wanted[key] or (changed and offset > 0 and src == new),
+            # A goodbye from the departing router still describes the old
+            # address. Never let the survivor complete a set with that AAAA.
+            expected = successor if kind == AAAA and src == new else wanted[key]
+            require(value == expected or (changed and offset > 0 and src == new),
                     "unexpected record value")
             if offset < 0:
                 require(src == old, "multiple pre-fault publishers")
@@ -101,6 +109,7 @@ def report(stream, fault_ns, old_router, new_router, instance, host, txt, peer, 
     require(len(initial) == 4 and all(row["natural_expiry_ns"] > 0 for row in initial.values()),
             "need a live pre-fault record set")
     return dict(scope="multicast observations relative to fault", capture_end_ns=end - fault_ns,
+                expect_prefix_change=successor != address,
                 records={kind: initial[key] for key, kind in KINDS.items()},
                 first_natural_expiry_ns=min(row["natural_expiry_ns"] for row in initial.values()),
                 first_complete_replacement_ns=complete, first_complete_updated_ns=updated)
@@ -114,6 +123,7 @@ def main():
         parser.add_argument(field)
     parser.add_argument("--port", type=int, default=5540)
     parser.add_argument("--updated-txt")
+    parser.add_argument("--new-peer")
     args = vars(parser.parse_args())
     try:
         with open(args.pop("capture"), "rb") as stream:

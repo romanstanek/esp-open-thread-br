@@ -325,8 +325,12 @@ through renewal, immediately after clear and every second near expiry
 until deletion. Keep each command under one second. The checker allows
 12 seconds between samples, one second of command latency and 250 ms
 of timing uncertainty. It requires renewal before clear, a live record
-after clear, deletion near the last estimated expiry and a first PTR
-goodbye from 1.25 seconds before to three seconds after that estimate.
+after clear and deletion near the last estimated expiry. For this
+dedicated host, the first matching PTR, SRV, TXT and AAAA goodbyes
+must each follow the last live sample and fall between 1.25 seconds
+before and three seconds after estimated expiry. Separate frames are
+valid. Later repeats cannot correct an early withdrawal. Start the
+quiet probe after all four first goodbyes and the original TTLs expire.
 A later observed renewal moves the deadline. The pinned client clears
 its host, services and retry state on `host clear`. Allow one in-flight
 update. The checker subtracts 180 seconds from each new projected

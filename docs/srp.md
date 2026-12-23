@@ -399,6 +399,12 @@ profile compiles it.
   with the drain still faces the session check at delivery. The host
   test also queues publications on either side of the restart and
   checks that only the new datagram leaves the simulated interface.
+- A full TCP/IP mailbox can also strand a multicast loopback copy in
+  lwIP before it reaches the receive queue. On socket replacement,
+  the TCP/IP thread polls the interface queue before enabling the new
+  mDNS receive callback. Host tests delay an old AAAA announcement
+  through renumbering and cable return, check that it cannot reach the
+  new session and verify that unrelated UDP traffic is still delivered.
 - Ethernet unicast replies stay in the same eight transmit slots while
   the browser's link-layer address is unknown. The mDNS build compiles
   the pinned lwIP ND6 source through [a small adapter](../main/mdns_nd6.c)
@@ -861,8 +867,8 @@ health check or automatic synchronization of server databases occurs.
 ### Nexus measurements
 
 Run `tools/test-return-path.sh` in the pinned SDK shell. It builds
-`openbr-srp-handoff` and runs seeds 1–100 in each of seven independent
-scenarios. Logs are under `build-ot-return/srp-{withdraw,power-cut,mdns-only,warm,aged,wired,split-grants}`.
+`openbr-srp-handoff` and runs seeds 1–100 in each of nine independent
+scenarios. See `build-ot-return/srp-*` for the per-seed logs.
 The client is the stable Thread leader. Two routers advertise distinct
 unicast server addresses. A fourth simulated node uses native mDNS
 on the shared infrastructure. The first three scenarios use one explicitly
@@ -974,6 +980,38 @@ The radio-only build observed the updated record at 135.7–167.9 seconds
 the original grant expires at 300 seconds even after the SRP update,
 and checks revocation and fresh grants. The probes sample specific
 points and do not establish continuous delivery.
+
+### Cable loss with shared and changing prefixes
+
+The [cable tests](../tests/srp_cable.hpp) disconnect only the selected
+server's Ethernet. Its final LAN announcements are lost. The test runs
+the OpenThread protocols and the firmware's route and discovery epoch
+logic. It models the worker's stop decision at 100 ms intervals and the
+operator's explicit restart. Both configurations below passed 100 seeds
+with TREL compiled out and 100 with TREL disabled at runtime.
+
+- In `cable-shared`, both gateways use the same configured OMR /64. The
+  warm browser retains a complete answer. The client registers with the
+  survivor in 0.9–10.9 s. A fresh browser also resolves the service.
+- In `cable-renumber`, the survivor switches to a different /64. At the
+  first 100 ms poll its old permission to publish has expired. Within
+  200 ms both SRP endpoints are absent and the client has stopped. The
+  warm browser still shows a complete stale answer for 171.9–172.1 s
+  while offline. All four records disappear by 172.3 s. A new observer
+  starting at 210 s sees nothing for five seconds.
+- At 215 s the test explicitly starts discovery on the survivor. The
+  original client registers without another add command. A complete
+  answer with the preferred NEW AAAA arrives 1.2–14.0 s later, while
+  OLD is still deprecated on the peer. Thread UDP delivery and final
+  withdrawal both pass. This recovery required operator intervention.
+
+On hardware, compare the two servers' Network Data entries, the client's
+selected endpoint and a fresh LAN browse with the warm browser's cache.
+Keep sampling through record expiry before re-enabling the survivor in
+the renumbering case. Save the time of each `lab srp on` and
+`lab srp mdns require` command. Measure recovery from those events
+separately from the outage that began at cable loss. Verify the actual
+preferred peer address against the [paired route trial](renumbering.md).
 
 ### Independent grants and delayed power loss
 
@@ -1088,11 +1126,19 @@ continuous capture across the fault to measure interruption.
 Record the cut time as Unix nanoseconds on the tap clock and document
 the uncertainty. End the continuous capture before restoring the old
 server. For a fixed peer, host and port, inspect the multicast timeline
-with the two link-local publisher addresses.
+with the two link-local publisher addresses. Each publisher needs a distinct,
+stable Ethernet source MAC. Multicast frames must also use the
+corresponding multicast Ethernet destination.
 
 ```bash
 python3 tools/discovery_gap.py private/transition.pcap "$FAULT_NS" "$OLD_ROUTER" "$NEW_ROUTER" bench lab-node v=1 "$PEER" --updated-txt v=2
 ```
+
+For renumbering, keep the original address in `PEER` and append
+`--new-peer "$NEW_PEER"` with the preferred address on a different /64.
+The old publisher's goodbye must still name OLD. A positive AAAA for
+OLD from the new publisher fails replay. The `expect_prefix_change`
+field describes the input. Check for an observed replacement separately.
 
 The JSON uses signed nanoseconds relative to the fault. Check each
 record's last refresh, projected expiry, goodbye and first replacement.
