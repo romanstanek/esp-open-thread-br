@@ -6,6 +6,8 @@ Use --withdraw-router LINK_LOCAL to identify the departing router's first
 zero-lifetime advertisement of the peer /64 in the same capture. If both
 are provided, --withdraw-ns marks the start of the stop command and must
 precede the wire event. Neither timestamp establishes host processing.
+unanswered_before lists observed pre-advertisement requests by ingress with
+no reply anywhere on this tap, excluding replies that crossed the event.
 Missing means unobserved in this capture. No result certifies delivery to the
 application, the cause of loss, or that it is safe to turn off a router.
 
@@ -97,6 +99,10 @@ def compare_withdrawal(ra, marker, sent, replies):
         raise ValueError("withdrawal advertisement outside the stop window")
     if any(stamp == ra for stamp, _ in sent) or any(stamp == ra for stamp, _ in replies.values()):
         raise ValueError("ambiguous advertisement and probe ordering")
+    unanswered = {"old": [], "new": []}
+    for seq, (stamp, path) in enumerate(sent):
+        if stamp is not None and stamp < ra and seq not in replies:
+            unanswered[path].append(seq)
     after = [i for i, (stamp, _) in enumerate(sent) if stamp is not None and stamp > ra]
     old = [i for i in after if sent[i][1] == "old"]
     new = [i for i in after if sent[i][1] == "new"]
@@ -105,6 +111,7 @@ def compare_withdrawal(ra, marker, sent, replies):
         command_to_ra_ns=None if marker is None else ra - marker,
         requests_between=None if marker is None else [
             i for i, (stamp, _) in enumerate(sent) if stamp is not None and marker < stamp < ra],
+        unanswered_before=unanswered,
         old_requests_after=old,
         old_replies_after=sorted(i for i, (arrival, path) in replies.items() if path == "old" and arrival > ra),
         replies_crossing=sorted(i for i, (arrival, _) in replies.items() if sent[i][0] < ra < arrival),

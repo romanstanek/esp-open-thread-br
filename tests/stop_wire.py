@@ -41,7 +41,7 @@ def replay(binary, mode, *args, seed=4):
         return analyze(BytesIO(frames), host, peer, [mac(node).hex(":") for node in nodes], 24,
                        1232 if "--mtu" in args else 8, withdraw_router=withdraw)
 
-    if mode == "ingress" and seed == 4:
+    if not args and mode == "ingress" and seed == 4:
         # On this seed the simulator processes request and reply 17 at
         # the same instant. Do not invent extra timestamp precision.
         try:
@@ -66,19 +66,28 @@ def replay(binary, mode, *args, seed=4):
         print(f"PASS  simulated tap {mode} locates loss and rejects tied RA")
         return
     report = read(router)
-    lost = mode == "return" and args == ("1",)
+    before = args == ("--after", "30", "--mtu")
+    lost = before or (mode == "return" and args == ("1",))
     assert report["sustained"] and report["replies"] == (23 if lost else 24)
-    assert report["first_new_request"] == (6 if mode == "staged" else 9)
+    assert report["first_new_request"] == {"staged": 6, "ingress": 10}.get(mode, 9)
     ra = report["withdrawal_ra"]
     assert not ra["old_requests_after"] and not ra["old_replies_after"]
-    assert ra["missing_new_after"] == ([9] if lost else [])
-    if lost:
+    unanswered = {"old": [], "new": []}
+    if before:
+        assert b"phase=reply" in result.stdout and b"seq9=stale-return" in result.stdout
+        assert ra["observed_ns"] - report["probes"][9]["sent_ns"] == 30_000_000
+        unanswered["old" if mode == "ingress" else "new"] = [9]
+    assert ra["unanswered_before"] == unanswered
+    assert not ra["missing_old_after"]
+    assert ra["missing_new_after"] == ([9] if lost and not before else [])
+    if lost and not before:
         assert ra["first_new_after_ns"] == 1_000_000
     if "--in-flight" in args:
         assert ra["replies_crossing"] == [9]
     else:
         assert not ra["replies_crossing"]
-    print(f"PASS  simulated tap {mode} {report['payload_bytes']} bytes, missing {report['missing_new']}, crossing {ra['replies_crossing']}")
+    print(f"PASS  simulated tap {mode} {report['payload_bytes']} bytes, {report['replies']}/24 replies, "
+          f"unanswered before {unanswered}, missing after {ra['missing_new_after']}, crossing {ra['replies_crossing']}")
 
 
 if __name__ == "__main__":
@@ -91,3 +100,5 @@ if __name__ == "__main__":
     replay(executable, "settled", "--mtu")
     replay(executable, "return", "--in-flight", "--mtu")
     replay(executable, "staged", "--in-flight", "--mtu")
+    replay(executable, "ingress", "--after", "30", "--mtu", seed=16)
+    replay(executable, "return", "--after", "30", "--mtu", seed=2)

@@ -59,15 +59,35 @@ class Handoff(unittest.TestCase):
                                      peer_trace=trace(0xff, 0xf7, 8, size=size))
             self.assertEqual(result["withdrawal_ra"], dict(
                 observed_ns=2010 * MS, command_to_ra_ns=110 * MS, requests_between=[2],
+                unanswered_before={"old": [], "new": []},
                 old_requests_after=[3], old_replies_after=[], replies_crossing=[2],
                 missing_old_after=[3], missing_new_after=[4], first_new_after_ns=1990 * MS))
             self.assertEqual(result["peer_trace"]["missing_by_stage"]["output_error"], [3])
             self.assertEqual(result["peer_trace"]["missing_by_stage"]["output_accepted_locally"], [4])
 
+    def test_unanswered_before_excludes_late_replies_and_gaps(self):
+        for size in (8, 1232):
+            rows = timeline(size=size)
+            # A reply via the other gateway after the withdrawal still counts.
+            rows[2, 1] = BASE + 5200 * MS, rows[2, 1][1]
+            ra = self.withdrawal(rows, 5010, size=size, withdraw_ns=BASE + 3900 * MS)["withdrawal_ra"]
+            self.assertEqual(ra["unanswered_before"], {"old": [1], "new": [4]})
+            self.assertEqual(ra["replies_crossing"], [2, 5])
+            self.assertEqual(ra["missing_old_after"] + ra["missing_new_after"], [])
+
+            rows = timeline(size=size)
+            del rows[1, 0]
+            log = capture(size, BASE // S % 86400 - 43200, [25, None, 25, 25, None, 25, 25, 25])
+            log = log.replace("fd01::1", str(HOST)).replace("fd02::2", str(PEER))
+            report = self.withdrawal(rows, 5010, size=size, diagnose_gaps=True, ping=log)
+            self.assertEqual(report["unobserved_requests"], [1])
+            self.assertEqual(report["withdrawal_ra"]["unanswered_before"], {"old": [], "new": [4]})
+
     def test_staged_switch_precedes_ra(self):
         rows = timeline()
         result = self.withdrawal(rows, 3010)
         ra = result["withdrawal_ra"]
+        self.assertEqual(ra["unanswered_before"], {"old": [1], "new": []})
         self.assertEqual(ra["old_requests_after"], [])
         self.assertEqual(ra["old_replies_after"], [3])
         self.assertEqual(ra["replies_crossing"], [3])
