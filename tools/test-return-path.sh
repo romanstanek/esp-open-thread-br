@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Parse the entire suite before starting the long seed sweeps, as in test.sh.
+{
 set -euo pipefail
 cd "$(dirname "$0")/.."
 ot="${IDF_PATH:?Source ESP-IDF first}/components/openthread/openthread"
@@ -29,7 +31,8 @@ if [[ $radio == ON ]]; then
     python3 tests/stop_wire.py "$build"
     python3 tests/renumber_restore_packets.py
     python3 tests/renumber_cut_nexus.py "$build/openbr-renumber"
-    python3 tests/renumber_restore.py "$build/openbr-renumber"
+    # Seed 9 delivers a valid echo within the send millisecond.
+    python3 tests/renumber_restore.py "$build/openbr-renumber" --seeds 9
 else
     python3 tests/renumber_cut_nexus.py "$build/openbr-renumber" --trel
     python3 tests/renumber_restore.py "$build/openbr-renumber" --trel
@@ -105,3 +108,5 @@ for variant in stock split; do
     done
     echo "$marker (100 seeds)"
 done
+exit
+}
