@@ -876,6 +876,11 @@ advertising proxy and the DNS-SD discovery proxy. Use
 [automatic route qualification](docs/srp.md#discovery-with-automatic-routing),
 use `lab srp on`, then `lab srp mdns on`. Manual discovery leaves the
 routing manager disabled. Automatic discovery uses the running manager.
+In an automatic two-server trial, `lab srp mdns require` opts into
+[withdrawing SRP on mDNS failure](docs/srp.md#service-discovery-across-a-router-outage).
+A failed socket can then remove local registrations. For planned
+maintenance, `lab srp off` withdraws the server and stops publishing.
+Stopping only mDNS leaves the Thread server available.
 Follow the
 [isolated discovery procedure](ROADMAP.md#3-make-services-discoverable)
 to test each direction. Physical discovery remains unverified.

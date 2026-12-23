@@ -41,17 +41,20 @@ otInstance *esp_openthread_get_instance(void)
 static bool mdns_active, lose_on_bind, discovery_up, fail_init, fail_socket, replace_omr;
 static unsigned discovery_starts;
 bool lab_srp_mdns_active(otInstance *ot) { return mdns_active; }
-static bool start_discovery(otInstance *ot)
+static bool request_discovery(otInstance *ot, bool required)
 {
     esp_openthread_lock_acquire(portMAX_DELAY);
-    bool ok = infra_mdns_on(ot);
+    bool ok = infra_mdns_on(ot, required);
     esp_openthread_lock_release();
     return ok;
 }
+static bool start_discovery(otInstance *ot) { return request_discovery(ot, false); }
 static unsigned mdns_polls;
+static bool refuse_bind;
 bool lab_mdns_lwip_bind(struct netif *n, uint32_t index)
 {
     assert(n == &net && index == netif_get_index(n));
+    if (refuse_bind) return false;
     if (lose_on_bind) infra_disconnect();
     return true;
 }
@@ -562,6 +565,7 @@ static void manual_tests(void)
     fail_state = false;
     assert(start_discovery(instance) && mdns_active && discovery_up);
     assert(start_discovery(instance) && discovery_starts == 1);
+    assert(!request_discovery(instance, true) && mdns_active && lab_srp_owned(instance));
     fail_socket = true;
     step(4010);
     assert(!mdns_active && !discovery_up && !discovery_index);
@@ -624,7 +628,27 @@ static void auto_discovery_tests(otInstance *instance)
     step(3005);
     fail_socket = false;
     assert(!mdns_active && lab_srp_owned(instance) && downs == before);
-    assert(start_discovery(instance));
+    assert(request_discovery(instance, true) && infra_mdns_required(instance));
+    assert(infra_srp_on(instance) && infra_mdns_required(instance));
+    fail_socket = true;
+    step(3005);
+    fail_socket = false;
+    assert(!mdns_active && !lab_srp_owned(instance) && !infra_mdns_required(instance));
+    assert(!start_discovery(instance) && lab_auto_ready() && downs == before);
+    assert(infra_srp_on(instance) && !infra_mdns_required(instance));
+    refuse_bind = true;
+    assert(!request_discovery(instance, true) && !lab_srp_owned(instance));
+    refuse_bind = false;
+    assert(infra_srp_on(instance) && request_discovery(instance, true));
+    esp_openthread_lock_acquire(portMAX_DELAY);
+    infra_mdns_off(instance);
+    esp_openthread_lock_release();
+    step(3005);
+    assert(!mdns_active && lab_srp_owned(instance) && !infra_mdns_required(instance));
+    assert(request_discovery(instance, true) && start_discovery(instance));
+    assert(!infra_mdns_required(instance) && lab_srp_owned(instance));
+    puts("PASS  required mDNS withdraws automatic SRP on socket failure without disabling routes");
+    assert(request_discovery(instance, true));
     no_omr = true;
     step(3006);
     assert(!installed.valid && !mdns_active && !lab_srp_owned(instance));

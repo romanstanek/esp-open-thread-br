@@ -456,6 +456,18 @@ OMR AAAA advertisement arrived after 771–990 simulated ms (median 909).
 The later browse took 29–114 ms for a complete answer (median 62.5).
 These timings cover different operations and exclude hardware latency.
 
+A [two-server discovery trial](docs/srp.md#service-discovery-across-a-router-outage)
+covered 100 Nexus seeds per scenario. Fresh LAN resolution after planned
+withdrawal took 2.0–11.7 simulated seconds. A power cut took 138.3–171.4
+seconds, mostly waiting for Thread Network Data to remove the old
+endpoint. Stopping mDNS alone left the client registered on the original
+server throughout a 30-second LAN outage. Automatic mode now offers
+`lab srp mdns require` to withdraw local SRP on a detected socket failure.
+Worker tests verified that a failed bind or a detected socket loss
+withdraws the required service without stopping automatic routes.
+The four isolated Backbone TMF builds passed artifact checks. The
+endurance images are unchanged. Physical discovery takeover remains open.
+
 Follow the [physical discovery trial](docs/discovery-trial.md) for
 registration, advertisement and withdrawal on an isolated Ethernet link. For the reverse test, publish a uniquely named UDP service on the
 LAN with an IPv6 address reachable from Thread. Use a Thread client to
@@ -701,7 +713,10 @@ second, including a final echo that produced no timeout notice.
 Each affected five-minute interval had 40 requests on P4 and 40 replies
 on MP10. The later mesh probes in those rounds took 33–46 ms. The logs
 show no routing change and do not locate the delay. This partial report
-cannot qualify the full run. The installed images predate the new
+cannot qualify the full run. At 140 minutes all 1,120 wired and 560
+mesh probes had returned. A fourth slow wired reply occurred in round
+277 on Waveshare S3, sequence 1 with 1,232 payload bytes. It took
+1,350.819 ms without a timeout notice. The installed images predate the new
 [MAC diagnostics](docs/health.md), so these intervals lack MAC evidence.
 
 Separately, replaying the original physical reset captures with

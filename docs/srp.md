@@ -86,7 +86,8 @@ arrives, even after the service and both key callbacks have succeeded.
 The test then checks successful registration, complete removal including
 key leases, and an empty heap after shutdown.
 
-`tools/test-srp.sh` runs twelve trials of each setup, including the retry case below. Logs are in
+`tools/test-srp.sh` runs twelve trials each for baseline, early, retry
+and settled registration. Logs are in
 `build-ot-srp/startup-runs` unless `LAB_SRP_BUILD` overrides the build
 directory. The original upstream tests run separately with their
 original deadlines. Failure in either suite fails the command.
@@ -127,6 +128,28 @@ host update. In 30 separate native mDNS simulations, the final control
 host and service each had three matching TTL-zero announcements at
 distinct times, with no additional host-only KEY message. These
 measurements compare record names, types, TTLs and timing.
+
+### Check registration after the startup jitter expires
+
+The `--settled` case checks that the client is running at 22 s, then
+waits ten simulated seconds before adding the service. This lets the
+server-start jitter window expire. The client still chooses both send
+delays at random. The runner checks that both logged ranges are
+10–500 ms and compares the measured times with the selected delays.
+
+At 9 ms after adding the service, the proxy must have no requests.
+At 500, 1,000 and 1,200 ms it must have one pending host, one service
+and two KEY requests. With callbacks withheld, the first send delay,
+1,800 ms response timeout and second send delay total at most 2,800 ms.
+At 3,200 ms the proxy must still have exactly two updates sharing the
+same requests. The conflict, acknowledgment and removal checks follow.
+
+In the first twelve settled trials the first request arrived after
+54–470 ms and the retry was observed after 2,350–2,660 ms, measured
+from service addition. In the same run one baseline request arrived
+after 1,005 ms and one ordinary retry exceeded 3,200 ms. The settled
+case isolates the normal jitter range. The original startup scenarios
+and upstream assertions still run with their existing deadlines.
 
 ## Build and test locally
 
@@ -476,6 +499,69 @@ It rechecks route installation, manager state, partition qualification,
 dataset identity and the Ethernet interface. Starting or stopping discovery
 never reinitializes the automatic routing manager or signals link down.
 These commands do not enable application transit or group forwarding.
+
+## Service discovery across a router outage
+
+For an isolated automatic-routing trial with **two** working unicast
+SRP servers, `lab srp mdns require` starts Ethernet publishing and
+requests withdrawal of the local lab SRP server if publishing fails.
+Run `lab srp on` first. Verify `mdns_required=1`, `socket=1` and a live
+registration on the selected server. Verify the alternate is advertising
+an SRP endpoint in Thread Network Data and can publish on Ethernet.
+Starting this mode can remove existing registrations if the bind fails.
+The routing worker catches an asynchronous socket failure on a
+subsequent poll. It leaves automatic routing running. Recovery requires
+explicitly starting SRP and mDNS again.
+
+The option applies to that server session only. `lab srp mdns on` returns
+to independent operation. Explicit `lab srp mdns off` clears the
+requirement and retains local SRP. For planned maintenance use
+`lab srp off` to withdraw both. Check registration on the replacement
+and verify a fresh LAN browse before cutting power. The policy detects
+loss of the local binding. Packet loss downstream, a filtered multicast
+group or a silent Ethernet peer can leave the socket open. No standby
+health check or automatic synchronization of server databases occurs.
+
+### Nexus measurements
+
+Run `tools/test-return-path.sh` in the pinned SDK shell. It builds
+`openbr-srp-handoff` and runs seeds 1–100 in each of three independent
+scenarios. Logs are under `build-ot-return/srp-{withdraw,power-cut,mdns-only}`.
+The client is the stable Thread leader. Two routers advertise distinct
+unicast server addresses. A fourth simulated node uses native mDNS
+on the shared infrastructure. The service uses one explicitly supplied
+ULA. This exercises OpenThread protocol behavior. The ESP routing
+worker and socket failure policy are tested separately with host mocks.
+
+The client adds one service before the second server starts. After
+the fault, it selects and registers with the replacement without
+another add command. A new browser starts only after the replacement
+holds a live host and service and the client reports both registered.
+It must receive PTR, SRV, TXT and AAAA with the expected values.
+
+| Time since fault in simulated seconds | Planned withdrawal | Power cut |
+| --- | ---: | ---: |
+| Old endpoint gone and replacement selected | ≤0.1 | 135.8–162.5 |
+| Registration confirmed | 1.0–10.7 | 137.3–170.4 |
+| Complete fresh LAN result | 2.0–11.7 | 138.3–171.4 |
+| Median time to complete LAN result | 6.35 | 143.7 |
+
+Times are sampled every 100 ms. Removal and selection occurred in the
+same sample in every run. A restarted node regained router status
+20.0–140.2 seconds after power restoration using retained network
+settings. The harness explicitly restarted its Thread interface,
+server and mDNS. The client stayed with the replacement even after both
+servers advertised again. The test updated the same service's port and
+TXT, removed the host and services, then checked the active observer and
+a fresh browser for stale records.
+
+Stopping only mDNS left the client's selection unchanged and a fresh
+browser without records for the entire 30-second observation in all
+100 trials. Restarting mDNS restored the records on the original
+server. This explains why a successful Thread registration alone is
+insufficient for a LAN handoff. Physical tests must separately cover
+router placement, client retry behavior, stale browser caches, duplicate
+publishers and the application's actual connectivity.
 
 ## Native mDNS simulation
 

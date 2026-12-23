@@ -5,6 +5,10 @@ function(openbr_return_path)
     target_link_libraries(openbr-return-path PRIVATE ot-nexus-platform)
     target_include_directories(openbr-return-path PRIVATE "${CMAKE_SOURCE_DIR}/tests/nexus")
 
+    add_executable(openbr-srp-handoff "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/srp_handoff.cpp")
+    target_link_libraries(openbr-srp-handoff PRIVATE ot-nexus-platform)
+    target_include_directories(openbr-srp-handoff PRIVATE "${CMAKE_SOURCE_DIR}/tests/nexus")
+
     set(source "${CMAKE_SOURCE_DIR}/src/core/net/udp6.cpp")
     set(output "${CMAKE_BINARY_DIR}/btmf_udp6.cpp")
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${source}")

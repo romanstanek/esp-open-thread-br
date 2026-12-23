@@ -444,6 +444,12 @@ static bool manual_session(otInstance *ot)
 // The routing worker owns InfraIf in automatic mode. Discovery may only
 // borrow it while the same installed prefixes and Thread identity are live.
 static unsigned srp_epoch; // OT lock
+static bool mdns_required; // only for the current automatic SRP session
+
+bool infra_mdns_required(otInstance *ot)
+{
+    return mdns_required && infra_configured() && lab_srp_owned(ot);
+}
 
 static bool auto_discovery_ready(otInstance *ot, unsigned epoch)
 {
@@ -465,6 +471,7 @@ bool infra_srp_on(otInstance *ot)
     if (infra_configured()) {
         unsigned epoch = lab_discovery_epoch();
         if (srp_epoch != epoch) lab_srp_stop(ot);
+        if (!lab_srp_owned(ot)) mdns_required = false;
         if (auto_discovery_ready(ot, epoch) && lab_srp_start(ot) &&
             auto_discovery_ready(ot, epoch)) {
             srp_epoch = epoch;
@@ -524,6 +531,7 @@ static uint32_t discovery_index;
 
 void infra_mdns_off(otInstance *ot)
 {
+    mdns_required = false;
     lab_srp_mdns_stop(ot);
     if (discovery_index && !infra_configured()) {
         if (otPlatInfraIfStateChanged(ot, discovery_index, false) == OT_ERROR_NONE)
@@ -533,17 +541,21 @@ void infra_mdns_off(otInstance *ot)
     }
 }
 
-bool infra_mdns_on(otInstance *ot)
+bool infra_mdns_on(otInstance *ot, bool required)
 {
+    if (required && !infra_configured()) return false;
     if (infra_configured()) {
         if (!auto_discovery_ready(ot, srp_epoch) || !lab_srp_owned(ot)) {
             lab_srp_stop(ot);
             return false;
         }
         if (lab_mdns_lwip_bind(lan, index_lan) && auto_discovery_ready(ot, srp_epoch) &&
-            lab_srp_mdns_start(ot) && auto_discovery_ready(ot, srp_epoch)) return true;
+            lab_srp_mdns_start(ot) && auto_discovery_ready(ot, srp_epoch)) {
+            mdns_required = required;
+            return true;
+        }
         infra_mdns_off(ot);
-        if (!auto_discovery_ready(ot, srp_epoch)) lab_srp_stop(ot);
+        if (required || !auto_discovery_ready(ot, srp_epoch)) lab_srp_stop(ot);
         return false;
     }
     unsigned session = lab_generation();
@@ -753,7 +765,17 @@ static void poll_auto_discovery(otInstance *ot, unsigned *poll_ms)
 {
     if (lab_srp_owned(ot) && !auto_discovery_ready(ot, srp_epoch)) lab_srp_stop(ot);
     lab_mdns_lwip_poll(ot);
-    if (lab_srp_mdns_active(ot) && *poll_ms > 100) *poll_ms = 100;
+    bool listening = lab_srp_mdns_active(ot);
+    if (ot && mdns_required && !listening) {
+        mdns_required = false;
+        if (lab_srp_owned(ot)) {
+            // An SRP client can keep renewing here indefinitely even if
+            // the LAN can no longer discover any of its services.
+            lab_srp_stop(ot);
+            puts("Withdrew lab SRP after loss of required mDNS");
+        }
+    }
+    if (listening && *poll_ms > 100) *poll_ms = 100;
 #ifdef LAB_BTMF
     lab_btmf_poll(ot, lab_btmf_busy() && auto_discovery_ready(ot, btmf_epoch));
     lab_group_drain(ot, esp_timer_get_time() / 1000);

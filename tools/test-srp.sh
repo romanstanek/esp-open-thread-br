@@ -56,17 +56,21 @@ grep -Fx 'PASS  late AAAA after same-interface reconnect cannot answer for a rep
 # Follow each initial SRP send through both conflicting names and
 # removal. Preserve the upstream suite and its one-second assertions.
 mkdir -p "$build/startup-runs"
-for mode in baseline early retry; do
+for mode in baseline early retry settled; do
     for run in {1..12}; do
         log="$build/startup-runs/$mode-$run.log"
         if ! "$build/openbr-startup" "--$mode" >"$log" 2>&1 ||
            ! awk -v mode="$mode" '
-             /Use random tx jitter/ { draw[++n] = $8 }
+             /Use random tx jitter/ {
+                 draw[++n] = $8
+                 if (mode == "settled" && n <= 2 &&
+                     ($10 != "[10," || $11 != "500]" || $8 < 10 || $8 > 500)) exit 1
+             }
              /^retry observed by / { retries++; retry = $4 }
              /^PASS  startup pending at / { found++; elapsed = $5 }
              END {
                  if (found != 1 || draw[1] < 10 || draw[1] > 10000 || elapsed != draw[1]) exit 1
-                 if (mode == "retry") {
+                 if (mode == "retry" || mode == "settled") {
                      # The proxy counter is sampled every 10 ms after the first deadline.
                      delay = retry - elapsed - 1800 - draw[2]
                      if (retries != 1 || draw[2] < 10 || delay < 0 || delay >= 10) exit 1
@@ -81,13 +85,14 @@ for mode in baseline early retry; do
     awk -v mode="$mode" '
         /^retry observed by / && $4 > 3200 { second++ }
         /^PASS  startup pending at / {
-            if ($5 > (mode == "retry" ? 1200 : 1000)) late++
+            if ($5 > (mode == "retry" || mode == "settled" ? 1200 : 1000)) late++
             if ($5 > longest) longest = $5
         }
         END {
             printf "PASS  SRP %s startup, %d/12 past first deadline, longest %d ms, conflicts and removal checked\n",
                    mode, late, longest
-            if (mode == "retry") printf "PASS  12 retries reused pending requests, %d beyond 3200 ms\n", second
+            if (mode == "retry" || mode == "settled")
+                printf "PASS  12 retries reused pending requests, %d beyond 3200 ms\n", second
         }
     ' "$build/startup-runs/$mode-"{1..12}.log
 done

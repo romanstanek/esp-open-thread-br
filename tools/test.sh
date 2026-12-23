@@ -124,6 +124,7 @@ cc -std=gnu11 "${sanitize[@]}" -Wall -Wextra -Werror -Wno-unused-parameter -I te
 build-host/test-mdns-worker > build-host/mdns-worker.log
 grep -F 'PASS  mDNS worker' build-host/mdns-worker.log
 grep -F 'PASS  manual discovery binds the live interface' build-host/mdns-worker.log
+grep -F 'PASS  required mDNS withdraws' build-host/mdns-worker.log
 grep -F 'PASS  automatic discovery shares the running manager' build-host/mdns-worker.log
 grep -F 'PASS  live OMR replacement revokes discovery' build-host/mdns-worker.log
 grep -F 'PASS  automatic discovery loses both grants' build-host/mdns-worker.log

@@ -1,4 +1,5 @@
 // Observe the first-second boundary without modifying the upstream suite.
+#include <initializer_list>
 #include <openthread/platform/dnssd.h>
 #define otPlatDnssdUnregisterKey RecordWithdrawal
 #define otPlatDnssdRegisterService RecordService
@@ -61,7 +62,8 @@ static void RacePendingName(Srp::Server &server)
 int main(int argc, char **argv)
 {
     bool early = argc == 2 && StringMatch(argv[1], "--early");
-    bool retry = argc == 2 && StringMatch(argv[1], "--retry");
+    bool settled = argc == 2 && StringMatch(argv[1], "--settled");
+    bool retry = settled || (argc == 2 && StringMatch(argv[1], "--retry"));
     VerifyOrQuit(argc == 1 || early || retry || (argc == 2 && StringMatch(argv[1], "--baseline")));
     InitTest();
     auto &server = sInstance->Get<Srp::Server>();
@@ -91,15 +93,33 @@ int main(int argc, char **argv)
     client.SetLeaseInterval(180);
     client.EnableAutoStartMode(nullptr, nullptr);
     AdvanceTime(2000);
+    VerifyOrQuit(client.IsRunning() && sNow == (early ? 18000u : 22000u));
+    // Let the server-start jitter request expire before adding the service.
+    // Keep the client's normal random draws and all post-add deadlines.
+    if (settled) AdvanceTime(10000);
     const unsigned start = sNow;
-    VerifyOrQuit(client.IsRunning() && start == (early ? 18000u : 22000u));
+    VerifyOrQuit(client.IsRunning() && proxy.IsRunning());
     SuccessOrQuit(client.SetHostName(kHostName));
     SuccessOrQuit(client.EnableAutoHostAddress());
     SuccessOrQuit(client.AddService(service));
 
     // Observe the original initial deadline, then follow the same client.
     const unsigned deadline = retry ? 1200 : 1000;
-    AdvanceTime(deadline);
+    if (settled) {
+        AdvanceTime(9);
+        VerifyOrQuit(!registeredAt && !proxy.GetCounters().mAdvTotal && !sProcessedClientCallback);
+        VerifyOrQuit(!sDnssdRegHostRequests.GetLength() && !sDnssdRegServiceRequests.GetLength() &&
+                     !sDnssdRegKeyRequests.GetLength());
+        for (unsigned checkpoint : {500u, 1000u, 1200u}) {
+            AdvanceTime(start + checkpoint - sNow);
+            VerifyOrQuit(registeredAt >= start + 10 && registeredAt <= start + 500);
+            VerifyOrQuit(proxy.GetCounters().mAdvTotal == 1 && !sProcessedClientCallback);
+            VerifyOrQuit(!server.GetNextHost(nullptr) && sDnssdRegHostRequests.GetLength() == 1 &&
+                         sDnssdRegServiceRequests.GetLength() == 1 && sDnssdRegKeyRequests.GetLength() == 2);
+        }
+    } else {
+        AdvanceTime(deadline);
+    }
     bool late = !proxy.GetCounters().mAdvTotal;
     unsigned elapsed = deadline;
     while (!proxy.GetCounters().mAdvTotal && elapsed < 10100) {
@@ -121,6 +141,13 @@ int main(int argc, char **argv)
         VerifyOrQuit(!server.GetNextHost(nullptr));
         printf("retry observed by %u ms from add, %u ms from first registration\n",
                unsigned(sNow - start), unsigned(sNow - registeredAt));
+        if (settled) {
+            // Two draws of at most 500 ms plus the 1800 ms response timeout.
+            VerifyOrQuit(sNow <= start + 2800);
+            AdvanceTime(start + 3200 - sNow);
+            VerifyOrQuit(proxy.GetCounters().mAdvTotal == 2 && !proxy.GetCounters().mAdvReplaced);
+            VerifyOrQuit(!server.GetNextHost(nullptr));
+        }
         sProcessedClientCallback = false;
     }
     const unsigned updates = retry ? 2 : 1;
