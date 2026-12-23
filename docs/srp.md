@@ -1033,6 +1033,11 @@ Both tests simulate the LAN and radio. The reverse test accepts outbound
 neighbor discovery without simulating competing routers. The lwIP socket
 and automatic worker have separate host tests.
 
+The [Mac LAN publisher and Thread transcript check](discovery-trial.md#lan-publisher-to-thread-client)
+cover the reverse direction. The local-only test uses actual macOS DNS-SD
+registrations with a simulated OpenThread proxy. Use the separate wired
+mode only on an isolated discovery bench.
+
 ## Isolated manual bench procedure
 
 Use the isolated manual publication procedure and wait for the

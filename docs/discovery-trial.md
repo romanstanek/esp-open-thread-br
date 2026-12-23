@@ -296,3 +296,105 @@ PTR goodbye delay from each marker. A coincident announcement can fall
 in a probe window. Inspect the trace and corresponding client observations
 before attributing a response to a particular query. Missing evidence,
 unexpected addresses, stale data and conflicting publishers fail the check.
+
+## LAN publisher to Thread client
+
+### macOS local-only check
+
+With the pinned ESP-IDF environment active, run
+`tools/test-mac-discovery.sh` on macOS. This builds
+`build-ot-srp/lan-publisher` and exercises the pinned OpenThread
+DNS-SD discovery proxy. The publisher and independent DNS-SD client
+use the system daemon with `kDNSServiceInterfaceIndexLocalOnly`.
+No Ethernet or radio advertisement is required. A conflicting host
+registration must fail before the publisher announces readiness.
+
+The client observes the instance through DNSServiceBrowse, uses
+DNSServiceResolve for SRV and TXT and queries the host AAAA separately.
+The test passes these results to OpenThread's platform callbacks. The
+simulated DNS client browses and explicitly resolves the service and
+host at each name. During the rename the simulated infrastructure
+interface goes down. The Mac must see the change while a Thread browse
+gets no records and starts no platform query. Recovery starts fresh
+Mac browse and AAAA requests and must resolve the replacement.
+After withdrawal the Mac must report the removals,
+and the active proxy must finish an empty browse. The adapter uses
+120-second PTR, SRV and TXT lifetimes because those two macOS callbacks
+do not return TTLs. The AAAA lifetime comes from DNSServiceQueryRecord.
+This test exercises local registration and proxy translation. Ethernet
+packet delivery, real cache timing and Thread radio behavior need the
+following bench run.
+
+### Isolated Ethernet trial
+
+Use a spare mDNS-enabled router and an attached Thread client as in
+[bench preparation](#prepare-the-bench). Keep the service and reverse
+echo grants off. Verify the router's mesh-local EID with `ot ipaddr mleid`.
+Record `lab srp status` before and after each phase. Require continuous
+SRP, mDNS listening and a live socket, unchanged router identity and
+no failed opens or dropped messages. Capture IPv6 UDP 5353 on the
+isolated Ethernet link and keep all logs private.
+
+Choose the wired Mac interface and an assigned, unscoped fd00::/8
+address on its routed /64. Verify the address and route independently.
+Run these commands in one Mac terminal with `IFACE` and `LAN_IP` set
+to those values. Save the printed token. It identifies just this run.
+
+```sh
+TOKEN=$(python3 -c 'import secrets; print(secrets.token_hex(4))')
+printf '%s\n' "$TOKEN"
+build-ot-srp/lan-publisher --interface "$IFACE" "$TOKEN" "$LAN_IP"
+```
+
+The publisher checks the wired interface and assigned address before
+registration. It advertises records only and opens no UDP service.
+Replace TOKEN and SERVER in the Thread CLI commands below with the
+literal token and router mesh-local EID. Wait for each command to finish.
+
+1. After `READY desk`, confirm the LAN advertisement independently.
+   Require one instance, host `obr-TOKEN.local.`, port 12345, TXT
+   `v=1` and the selected AAAA. On the Thread peer run
+
+   ```text
+   ot dns browse _obrbench._udp.default.service.arpa. SERVER 53
+   ot dns servicehost desk-TOKEN _obrbench._udp.default.service.arpa. SERVER 53
+   ```
+
+2. Type `rename` in the publisher terminal. After `READY lamp`, verify
+   withdrawal of the old instance and a single replacement at the same
+   host, port 12346 and TXT `v=2`. Check the wire records and allow stale
+   cache entries to expire. Then run
+
+   ```text
+   ot dns browse _obrbench._udp.default.service.arpa. SERVER 53
+   ot dns servicehost lamp-TOKEN _obrbench._udp.default.service.arpa. SERVER 53
+   ```
+
+3. Type `remove` and wait for `REMOVED`. Verify the LAN goodbyes and wait
+   past the latest advertised expiry before a fresh Thread query.
+
+   ```text
+   ot dns browse _obrbench._udp.default.service.arpa. SERVER 53
+   ```
+
+4. Require the named browse response with no instances and `Done`.
+   Verify that the proxy stayed operational throughout the query.
+   Proxy shutdown can also complete a pending request with an empty
+   answer. Repeat with a fresh token as a positive control. Use `quit`
+   to end each publisher process. EOF also closes the registration.
+
+Keep each five-command transcript separately, including commands and
+complete answers through `Done` without prompts or unrelated log lines.
+Retain the originals for timing. Validate the transcript with
+
+```sh
+python3 tools/reverse_thread.py private/reverse.txt "$TOKEN" "$SERVER" "$LAN_IP"
+```
+
+The checker compares the translated host under `default.service.arpa.`,
+port, priority, weight, TXT bytes and AAAA, and reports the resolution
+TTLs. A timeout, stale name or incomplete answer fails. Save a separate
+disabled-proxy control and check for absence of LAN queries. To measure
+silent expiry, isolate the publisher's link without sending a goodbye
+and wait through the last observed TTL before repeating the browse.
+Keep those controls separate from the explicit removal transcript.

@@ -582,6 +582,15 @@ either router. Tests also covered concurrent requests, capacity limits,
 withdrawal and interface or mDNS shutdown. The merge adds 500 ms and
 accepts up to eight remote names per query. Hardware validation is open.
 
+Ten consecutive [macOS local-only trials](docs/discovery-trial.md#macos-local-only-check)
+on December 22 passed registration, conflict detection, rename and
+withdrawal. A simulated OpenThread client browsed and explicitly
+resolved both names through the proxy using records from the Mac's
+DNS-SD daemon. The Mac renamed the service during simulated link loss.
+Fresh discovery after reconnection returned only the new name, port
+and TXT value. The final browse was empty after service and host
+removal. This leaves actual Ethernet and radio delivery unverified.
+
 Follow the [physical discovery trial](docs/discovery-trial.md) for
 registration, advertisement and withdrawal on an isolated Ethernet link. For the reverse test, publish a uniquely named UDP service on the
 LAN with an IPv6 address reachable from Thread. Use a Thread client to

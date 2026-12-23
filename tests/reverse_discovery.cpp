@@ -44,8 +44,8 @@ FORWARD(StartIp6AddressResolver, otPlatDnssdAddressResolver, sStartIf)
 FORWARD(StopIp6AddressResolver, otPlatDnssdAddressResolver, sStopIf)
 
 static constexpr uint32_t kLive = 300, kGone = 0, kOtherIf = 2;
-static const char kType[] = "_printer._tcp";
-static const char kDomainType[] = "_printer._tcp.default.service.arpa.";
+static const char *kType = "_printer._tcp";
+static const char *kDomainType = "_printer._tcp.default.service.arpa.";
 static const uint8_t kTxt[] = {4, 'p', 'd', 'l', '='};
 
 // Start and stop counts for browser, SRV, TXT and AAAA. IPv4 and generic
@@ -142,8 +142,16 @@ static void CheckPartialAnswer(uint16_t instances)
     VerifyOrQuit(AsCoreType(&sBrowseInfo.mServiceInfo.mHostAddress).IsUnspecified());
 }
 
-int main()
+#ifdef __APPLE__
+#include "mac_reverse.hpp"
+#endif
+
+int main(int argc, char **argv)
 {
+#ifndef __APPLE__
+    (void)argv;
+    VerifyOrQuit(argc == 1);
+#endif
     InitTest();
     auto &srpServer = sInstance->Get<Srp::Server>();
     auto &srpClient = sInstance->Get<Srp::Client>();
@@ -175,6 +183,16 @@ int main()
     SuccessOrQuit(otPlatInfraIfStateChanged(sInstance, kInfraIfIndex, true));
     AdvanceTime(10);
     VerifyOrQuit(otBorderRoutingGetState(sInstance) == OT_BORDER_ROUTING_STATE_DISABLED);
+
+#ifdef __APPLE__
+    if (argc == 3 && !strcmp(argv[1], "--mac-local")) {
+        MacReverse(client, argv[2]);
+        FinalizeTest();
+        VerifyOrQuit(sHeapAllocatedPtrs.IsEmpty());
+        return 0;
+    }
+    VerifyOrQuit(argc == 1);
+#endif
 
     // Service removal. "office" left the LAN while "studio" stays.
     Browse(client);
