@@ -3,6 +3,8 @@
 A round contains two two-probe wired runs and two one-probe mesh runs.
 Slot order identifies the streams. The logs alone cannot authenticate
 the boards or establish the time elapsed between rounds.
+An interim macOS timeout is counted only when both replies arrive and
+their timestamps, RTTs and final statistics corroborate recovery.
 """
 import argparse
 from datetime import datetime, time, timedelta, timezone
@@ -34,14 +36,16 @@ def read(stream, pattern):
 def check_stamp(stamp, completed):
     # ping6 prints local wall time without the date. Either endpoint's
     # date and UTC offset may apply across local midnight or a DST change.
+    clock = time.fromisoformat(stamp)
+    if completed is None:
+        return datetime.combine(datetime.min.date(), clock)
     zone = ZoneInfo("America/Los_Angeles")
     start = completed - timedelta(seconds=30)
-    clock = time.fromisoformat(stamp)
     for bound in (start, completed):
         local = bound.astimezone(zone)
         candidate = datetime.combine(local.date(), clock, timezone.utc) - local.utcoffset()
         if start <= candidate <= completed and candidate.astimezone(zone).time() == clock:
-            return
+            return candidate
     raise ValueError("reply outside probe round")
 
 
@@ -49,12 +53,38 @@ def wired_pair(stream, size, seen, completed):
     source, target = read(stream, rf"PING6\({size+48}=40\+8\+{size} bytes\) {IP} --> {IP}")
     target = IPv6Address(target)
     times, stamps = [], []
-    for seq in range(2):
-        stamp, sender, hlim, ms = read(stream, rf"{STAMP} {size+8} bytes from {IP}, "
-                                            rf"icmp_seq={seq} hlim=([0-9]{{1,3}}) time={MS} ms")
+    timeout = None
+    # With -c 2, macOS can print a timeout for seq 0 as it sends seq 1.
+    # Both replies must still follow. Either may arrive first in this case.
+    replies = set()
+    elapsed = 0
+    for i in range(2):
+        stamp, line = read(stream, rf"{STAMP} (.+)")
+        if not i and line == "Request timeout for seq 0":
+            timeout = check_stamp(stamp, completed)
+            stamp, line = read(stream, rf"{STAMP} (.+)")
+        match = re.fullmatch(rf"{size+8} bytes from {IP}, icmp_seq=([01]) hlim=([0-9]{{1,3}}) time={MS} ms", line)
+        require(match)
+        sender, seq, hlim, ms = match.groups()
+        seq = int(seq)
+        require(seq not in replies and (timeout is not None or seq == i))
         require(IPv6Address(sender) == target and 1 <= int(hlim) <= 255)
-        if completed is not None:
-            check_stamp(stamp, completed)
+        received = check_stamp(stamp, completed)
+        if timeout is not None:
+            delay = received - timeout
+            if completed is None:
+                delay %= timedelta(days=1)  # time-of-day only, including midnight
+            delay_ms = delay.total_seconds() * 1000
+            require(elapsed <= delay_ms < 17000)  # collector's ping6 process timeout
+            elapsed = delay_ms
+            # Seq 0 was sent one interval before the notice, seq 1 at
+            # the notice. Allow timer scheduling and output timestamp skew.
+            age = float(ms) - delay_ms
+            if seq == 0:
+                require(1000 <= float(ms) < 17000 and 999 <= age <= 1100)
+            else:
+                require(abs(age) <= 5)
+        replies.add(seq)
         times.append(float(ms))
         stamps.append(stamp)
     # A time of day can recur on later days. Check both timestamps together.
@@ -69,7 +99,7 @@ def wired_pair(stream, size, seen, completed):
     expected = (min(times), sum(times) / 2, max(times), abs(times[0] - times[1]) / 2)
     # Each printed RTT and its aggregate were independently rounded to 0.001 ms.
     require(all(abs(float(actual) - wanted) <= 0.00101 for actual, wanted in zip(stats, expected)))
-    return IPv6Address(source), target
+    return IPv6Address(source), target, int(timeout is not None)
 
 
 def mesh_echo(stream, previous):
@@ -105,6 +135,7 @@ def verify_probes(directory: Path, rounds: int, *, round_times=None, prefix_only
     previous = [None, None]
     endpoints = None
     seen = set()
+    timeouts = 0
     try:
         if routes is not None:
             lan, omr = map(IPv6Network, routes)
@@ -115,7 +146,8 @@ def verify_probes(directory: Path, rounds: int, *, round_times=None, prefix_only
             for index in range(rounds):
                 sizes = (8, 1232) if index % 2 else (1232, 8)
                 completed = None if round_times is None else round_times[index]
-                (host, a), (other, b) = [wired_pair(wired, size, seen, completed) for size in sizes]
+                (host, a, first), (other, b, second) = [wired_pair(wired, size, seen, completed) for size in sizes]
+                timeouts += first + second
                 c, previous[0] = mesh_echo(mesh, previous[0])
                 d, previous[1] = mesh_echo(mesh, previous[1])
                 current = (host, a, b, c, d)
@@ -130,7 +162,8 @@ def verify_probes(directory: Path, rounds: int, *, round_times=None, prefix_only
     except (OSError, ValueError, OverflowError, ZoneInfoNotFoundError):
         raise ValueError("missing, incomplete or inconsistent soak probe evidence") from None
     return dict(rounds=rounds, wired_replies=4 * rounds, mesh_replies=2 * rounds,
-                wired_8_replies=2 * rounds, wired_1232_replies=2 * rounds)
+                wired_8_replies=2 * rounds, wired_1232_replies=2 * rounds,
+                wired_interim_timeouts=timeouts)
 
 
 def main():

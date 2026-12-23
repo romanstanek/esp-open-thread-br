@@ -368,6 +368,12 @@ The checker compares Mac reply times in America/Los_Angeles with UTC
 round completion, checks both payload streams and matches the wired
 endpoints to the announced prefixes. It sums forwarding deltas across
 the two gateways because requests and replies can use different paths.
+The `wired_interim_timeouts` count flags a macOS timeout notice for the
+first sequence followed by both replies. A recovered pair must have
+consistent send and receive timing, both sequence numbers, matching
+round-trip statistics and a final 2/2 summary. Such a pair counts toward
+delivery and still indicates a delay of at least one second. Missing
+replies or a loss summary invalidate the capture.
 Each five-minute interval must show 40 requests, 40 replies and no
 new denials. Extra traffic can invalidate this comparison. Console
 echoes lack independent wall timestamps. Their command order, sequence

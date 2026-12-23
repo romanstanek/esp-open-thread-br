@@ -34,7 +34,8 @@ with tempfile.TemporaryDirectory() as tmp:
     (root / "wired.txt").write_text(W)
     (root / "mesh.txt").write_text(M)
     assert verify_probes(root, 2) == dict(rounds=2, wired_replies=8, mesh_replies=4,
-                                          wired_8_replies=4, wired_1232_replies=4)
+                                          wired_8_replies=4, wired_1232_replies=4,
+                                          wired_interim_timeouts=0)
     routes = ("fd11::/64", "fd22::/64")
     assert verify_probes(root, 2, routes=routes)["wired_replies"] == 8
     try:
@@ -47,6 +48,38 @@ with tempfile.TemporaryDirectory() as tmp:
     valid = [start + timedelta(seconds=i) for i in (4, 34)]
     assert verify_probes(root, 2, round_times=valid)["rounds"] == 2
     assert verify_probes(root, 1, round_times=valid[:1], prefix_only=True)["wired_replies"] == 4
+    notice = "12:00:01.005000 Request timeout for seq 0\n"
+    late = "12:00:01.024000 1240 bytes from fd22::1, icmp_seq=0 hlim=254 time=1024.000 ms\n"
+    second = "12:00:01.037000 1240 bytes from fd22::1, icmp_seq=1 hlim=254 time=32.000 ms\n"
+    original = "".join(W.splitlines(keepends=True)[1:3])
+    recovered = W.replace(original, notice + late + second, 1).replace(
+        "30.000/31.000/32.000/1.000", "32.000/528.000/1024.000/496.000", 1)
+    (root / "wired.txt").write_text(recovered)
+    counts = verify_probes(root, 2, round_times=valid)
+    assert counts["wired_interim_timeouts"] == 1 and counts["wired_replies"] == 8
+    assert verify_probes(root, 1, prefix_only=True)["wired_interim_timeouts"] == 1
+    reordered = recovered.replace(late + second, second + late.replace(".024000", ".064000"))
+    reordered = reordered.replace("1024.000", "1064.000").replace("528.000", "548.000").replace("496.000", "516.000")
+    (root / "wired.txt").write_text(reordered)
+    assert verify_probes(root, 2, round_times=valid)["wired_interim_timeouts"] == 1
+    rollover = recovered.replace("12:00:01.005000", "23:59:59.995000")
+    rollover = rollover.replace("12:00:01.024000", "00:00:00.014000").replace("12:00:01.037000", "00:00:00.027000")
+    (root / "wired.txt").write_text(rollover.replace("12:00:", "00:00:"))
+    assert verify_probes(root, 2)["wired_interim_timeouts"] == 1
+    assert verify_probes(root, 2, round_times=[t - timedelta(hours=12) for t in valid])["wired_interim_timeouts"] == 1
+    for bad in (
+        recovered.replace("for seq 0", "for seq 1"), recovered.replace(notice, notice * 2),
+        recovered.replace(notice, notice.split(" ", 1)[1]), recovered.replace(late, ""),
+        recovered.replace(second, ""), recovered.replace(second, late), recovered.replace(late, second),
+        recovered.replace(notice + late, late + notice), recovered.replace(late + second, second + late),
+        recovered.replace("01.005000", "01.025000"), recovered.replace("01.005000", "00.005000"),
+        recovered.replace("01.005000", "01.065000"), recovered.replace("01.037000", "01.537000"),
+        recovered.replace("01.024000", "01.035000"), recovered.replace("528.000", "529.000"),
+        recovered.replace("2 packets received", "1 packets received"), W.replace(original, notice + original),
+    ):
+        reject(w=bad, times=valid)
+    reject(w=recovered.replace("01.005000", "01.025000"))
+    print("PASS  recovered macOS timeouts require both timed replies and a consistent summary")
     reject(w=W[:-1], prefix_only=True)
     reject(m=M[:-1], prefix_only=True)
     reject(rounds=1, m=M.replace("Done", "Error", 1), prefix_only=True)
