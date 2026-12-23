@@ -7,8 +7,11 @@ every probe returned. Timely also requires every RTT below 1000 ms at
 historical observations only and cannot authorize a shutdown.
 
 With --preflight use one stable-address session. Assume the independent
-peer is the first board outside each gateway pair in swmp order. Address
-consistency alone cannot prove which physical board owned the address.
+peer is the first board outside each gateway pair in swmp order unless
+--peer-map FILE supplies a private JSON object mapping s, w, m and p to
+four distinct Thread addresses on one /64. With the map, observed triples
+(e.g. s->w@m) and per-peer totals show coverage of both spare boards.
+Address consistency alone cannot prove physical board identity.
 
 Counter ranges and one-way count histograms use trials with both increments.
 Positive request_minus_reply_s means replies advanced first. The bounds
@@ -17,6 +20,7 @@ span all adjacent-poll estimates and do not account for console latency.
 import argparse
 from collections import Counter
 from hashlib import sha256
+from ipaddress import IPv6Address
 from itertools import permutations
 import json
 from pathlib import Path
@@ -87,7 +91,54 @@ def totals(trials, *, preflight=False):
     return summary
 
 
-def matrix(paths, *, preflight=False):
+def _peer_roles(path):
+    def unique(pairs):
+        obj = dict(pairs)
+        if len(obj) != len(pairs):
+            raise ValueError
+        return obj
+
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique)
+        if not isinstance(data, dict) or set(data) != set("swmp"):
+            raise ValueError
+        roles = {}
+        for role, value in data.items():
+            if not isinstance(value, str):
+                raise ValueError
+            addr = IPv6Address(value)
+            first = addr.packed[0]
+            if (addr.scope_id is not None or not any(addr.packed[8:]) or
+                    not (first & 0xfe == 0xfc or first & 0xe0 == 0x20)):
+                raise ValueError
+            roles[addr] = role
+        if len(roles) != 4 or len({addr.packed[:8] for addr in roles}) != 1:
+            raise ValueError
+        return roles
+    except (OSError, ValueError, RecursionError):
+        raise ValueError("invalid or unreadable peer map") from None
+
+
+def _coverage(trials):
+    observed = {}
+    missing = []
+    for a, b, peer in permutations("swmp", 3):
+        direction = f"{a}->{b}"
+        key = f"{direction}@{peer}"
+        matching = [t for t in trials if t["direction"] == direction and t["peer"] == peer]
+        if matching:
+            observed[key] = totals(matching, preflight=True)
+        else:
+            missing.append(key)
+    by_peer = {peer: totals([t for t in trials if t["peer"] == peer], preflight=True)
+               for peer in "swmp"}
+    return dict(observed=observed, missing=missing, by_peer=by_peer)
+
+
+def matrix(paths, *, preflight=False, peer_map=None):
+    if peer_map is not None and not preflight:
+        raise ValueError("--peer-map requires --preflight")
+    roles = _peer_roles(peer_map) if peer_map is not None else None
     seen = set()
     fingerprints = set()
     endpoints_by_role = {}
@@ -111,7 +162,13 @@ def matrix(paths, *, preflight=False):
                 full = large.read_text()
                 trial["preflight"] = verify(full, small)
                 host, peer = endpoints(full)
-                role = next(b for b in "swmp" if b not in trial["direction"])
+                if roles is None:
+                    role = next(b for b in "swmp" if b not in trial["direction"])
+                else:
+                    role = roles.get(peer)
+                    if role is None or role in trial["direction"]:
+                        raise ValueError("expected a mapped peer outside the gateway pair")
+                    trial["peer"] = role
                 for name, address in (("host", host), (role, peer)):
                     if endpoints_by_role.setdefault(name, address) != address:
                         raise ValueError("endpoint changed during rotation")
@@ -138,6 +195,8 @@ def matrix(paths, *, preflight=False):
                 pairs[direction] = totals(matching, preflight=preflight)
         report[mode] = dict(totals=totals(trials, preflight=preflight), pairs=pairs,
                             missing=[d for d in DIRECTIONS if d not in pairs])
+        if roles is not None:
+            report[mode]["peer_coverage"] = _coverage(trials)
     return report
 
 
@@ -145,10 +204,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--preflight", action="store_true",
                         help="require a matching three-reply 1232-byte .large file per trial")
+    parser.add_argument("--peer-map", type=Path, metavar="FILE",
+                        help="map all four board labels to Thread IPv6 addresses (requires --preflight)")
     parser.add_argument("logs", nargs="+", type=Path)
     args = parser.parse_args()
     try:
-        result = matrix(args.logs, preflight=args.preflight)
+        result = matrix(args.logs, preflight=args.preflight, peer_map=args.peer_map)
     except ValueError as error:
         parser.error(str(error))
     print(json.dumps(result, indent=2))

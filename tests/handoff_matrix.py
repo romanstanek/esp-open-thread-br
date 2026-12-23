@@ -1,12 +1,15 @@
 """Exercise directed pair coverage and evidence reuse with synthetic trials."""
 from itertools import permutations
+import json
 import os
+import subprocess
 import runpy
 from pathlib import Path
 import sys
 import tempfile
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+TOOLS = Path(__file__).resolve().parents[1] / "tools"
+sys.path.insert(0, str(TOOLS))
 from handoff_matrix import matrix
 
 
@@ -26,9 +29,9 @@ def capture(root, name, a, b, *, immediate=False, loss=False, late=False):
     return log
 
 
-def reject(*paths, preflight=False):
+def reject(*paths, preflight=False, peer_map=None):
     try:
-        matrix(paths, preflight=preflight)
+        matrix(paths, preflight=preflight, peer_map=peer_map)
     except ValueError:
         return
     raise AssertionError("invalid or reused evidence accepted")
@@ -93,8 +96,8 @@ with tempfile.TemporaryDirectory() as tmp:
 
     probes = runpy.run_path(str(Path(__file__).with_name("handoff_preflight.py")))["capture"]
 
-    def trial(name, a, b, start, peer):
-        log = capture(root, name, a, b)
+    def trial(name, a, b, start, peer, *, immediate=False):
+        log = capture(root, name, a, b, immediate=immediate)
         for suffix, size, offset, rtts in ((".large", 1232, 0, [410, 420, 430]),
                                            (".ping", 8, 3, [40] * 5)):
             log.with_suffix(suffix).write_text(probes(size, start + offset, rtts).replace("fd02::2", peer))
@@ -112,7 +115,50 @@ with tempfile.TemporaryDirectory() as tmp:
     reject(first, trial("copy", "s", "w", 0, "fd02::3"), preflight=True)
     reject(first, trial("changed", "w", "s", 90, "fd02::5"), preflight=True)
     reject(first, trial("shared", "p", "m", 120, "fd02::3"), preflight=True)
+    assert "peer_coverage" not in paired["staged"]
+    addresses = dict(s="fd02::4", w="fd02::5", m="fd02::3", p="fd02::6")
+    mapping = root / "peers.json"
+    mapping.write_text(json.dumps(addresses))
+    reject(first, peer_map=mapping)
+    for invalid in ("fd02::4", "fd02::5", "fd02::7"):
+        reject(trial("invalid", "s", "w", 10, invalid), preflight=True, peer_map=mapping)
+
+    trials = [trial(a+b+c, a, b, 200 + i * 10, addresses[c])
+              for i, (a, b, c) in enumerate(permutations("swmp", 3))]
+    other = trial("other", "s", "w", 500, "fd02::6", immediate=True)
+    mapped = matrix([*trials, first, other], preflight=True, peer_map=mapping)
+    coverage = mapped["staged"]["peer_coverage"]
+    assert not coverage["missing"] and len(coverage["observed"]) == 24
+    assert coverage["observed"]["s->w@m"]["trials"] == 2
+    assert coverage["observed"]["s->w@p"]["trials"] == 1
+    assert mapped["staged"]["pairs"]["s->w"]["trials"] == 3
+    assert {k: v["trials"] for k, v in coverage["by_peer"].items()} == dict(s=6, w=6, m=7, p=6)
+    control = mapped["immediate"]["peer_coverage"]
+    assert set(control["observed"]) == {"s->w@p"}
+    assert set(control["missing"]) == set(coverage["observed"]) - {"s->w@p"}
+    assert control["by_peer"]["p"]["preflight_1232"]["replies"] == 3
+    assert control["by_peer"]["m"]["trials"] == 0
+
+    cli = [sys.executable, str(TOOLS / "handoff_matrix.py"), "--preflight", "--peer-map",
+           str(mapping), str(first), str(other)]
+    result = subprocess.run(cli, capture_output=True, text=True, check=True)
+    assert "fd02" not in result.stdout
+    assert json.loads(result.stdout)["immediate"]["peer_coverage"] == control
+    for bad in ([], dict(s="fd02::4"), dict(addresses, extra="fd02::7"),
+                *(dict(addresses, p=val) for val in ("fd03::6", "fd02::", "fd02::6%en0",
+                                                     "fd02:0::3", "invalid", 6, None))):
+        mapping.write_text(json.dumps(bad))
+        reject(first, preflight=True, peer_map=mapping)
+    mapping.write_text(json.dumps({k: v.replace("fd02", "fe80") for k, v in addresses.items()}))
+    reject(preflight=True, peer_map=mapping)
+    mapping.write_text('{"s":"private-marker",' + json.dumps(addresses)[1:])
+    result = subprocess.run(cli, capture_output=True, text=True)
+    assert result.returncode == 2 and not result.stdout and "invalid or unreadable peer map" in result.stderr
+    assert "private-marker" not in result.stderr and "fd02" not in result.stderr
+    mapping.unlink()
+    reject(first, preflight=True, peer_map=mapping)
+
     third.with_suffix(".large").unlink()
     os.link(first.with_suffix(".large"), third.with_suffix(".large"))
     reject(first, third, preflight=True)
-print("PASS  separate staged and immediate handoff coverage, repeated trials and duplicate evidence")
+print("PASS  separate handoff modes, 24 directed peer triples, repeated trials and duplicate evidence")
