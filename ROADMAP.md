@@ -21,7 +21,7 @@ and [test procedure](README.md#automatic-route-test).
 | 5. Recovery and endurance | Startup, NVS recovery, OTA trial decisions and soak analysis host-tested | The same devices recover after faults and pass a sustained test |
 | 6. Hardware portability | S3, Waveshare, P4 and MP10 flashed and boot-verified. C3 build verified. Candidate recovery trials remain open | Each new hardware combination repeats the acceptance tests |
 
-## Progress estimate on 22 December 2026
+## Progress estimate on 23 December 2026
 
 For planning, give each milestone one point for implementation, one for
 automated testing, one for a representative physical demonstration and
@@ -1265,6 +1265,13 @@ a bootloader timestamp difference on S3, C3 and Waveshare. The exact
 hash check rejected those comparisons. Neither previous matrix proves
 compatibility with the new timestamp-free baseline.
 
+On December 23 the [paired preflight](FAILOVER-PLAN.md#check-both-router-identities)
+replayed all twelve board-pair and profile combinations with retained
+`e547315` application binaries and synthetic status. The checker now
+requires the router identity line when the verified application includes
+it. Omitting both lines could previously bypass the partition and
+locator checks. This UART matrix excludes MP10 and P4.
+
 At `42a04a8`, two separate clean builds of each OTA profile produced
 identical bootloaders, partition tables and initial OTA data within
 each pair. The table gives SHA-256 prefixes. The retained reports have
@@ -1375,9 +1382,17 @@ matched both retained `42a04a8` baselines. All 12 synthetic valid-slot
 cases selected the other slot and all 12 pending cases were rejected.
 No physical rollback or recovery was attempted.
 
-Through 6 hours 50 minutes the original physical soak recorded 3,280
-wired and 1,640 mesh replies with no health flags. These observations
-do not cover the new firmware or complete the required durations.
+Through 7 hours 5 minutes the original physical soak recorded 3,400
+wired and 1,700 mesh replies with no health flags. Eight wired replies
+took at least one second. All three interim timeout notices were
+followed by replies. These observations do not cover the new firmware
+or complete the required durations.
+
+The first progress read during sample 85 saw the board logs advance
+before the timeline marker. A second read after the marker passed.
+The [progress checker](docs/health.md) now supports `--wait-sample` to
+repeat validation once after a new complete sample. Final acceptance
+still requires all records from both completed runs.
 
 ## Evidence for every milestone
 

@@ -270,7 +270,9 @@ with tempfile.TemporaryDirectory() as tmp:
         (partial / name).write_text("app_elf_sha256=".join(blocks[:5]))
     cmd = [sys.executable, str(tool), "soak", str(soak), "--build-root", str(soak),
            "--followed-by", str(partial)]
-    early = subprocess.run(cmd + ["--progress"], capture_output=True, text=True)
+    refused = subprocess.run(cmd + ["--wait-sample"], capture_output=True, text=True)
+    assert refused.returncode == 2 and "--wait-sample requires --progress" in refused.stderr
+    early = subprocess.run(cmd + ["--progress", "--wait-sample"], capture_output=True, text=True)
     assert early.returncode == 1, early.stderr
     progress = json.loads(early.stdout)
     assert progress["diagnostic_only"] and not progress["passed"] and progress["soak"]["passed"]

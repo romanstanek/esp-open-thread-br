@@ -6,6 +6,7 @@ from itertools import chain
 from pathlib import Path
 import re
 import sys
+import time
 
 import endurance
 from fleet_endurance import PROFILES, fleet
@@ -270,6 +271,25 @@ def check_handoff(first, second, before, after, *, progress=False):
     return gap
 
 
+def diagnostic(directory, replay):
+    # Board files are appended sequentially before the timeline sample.
+    def samples():
+        with (directory / "timeline.jsonl").open("rb") as stream:
+            return sum(b'"sample"' in line and line.endswith(b"\n") for line in stream)
+
+    count = samples()
+    try:
+        return replay()
+    except ValueError:
+        for _ in range(31):
+            time.sleep(1)
+            if samples() > count:
+                break
+        else:
+            raise
+    return replay()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("mode", choices=MODES)
@@ -278,17 +298,24 @@ def main():
     parser.add_argument("--btmf", action="store_true", help="use the isolated BTMF firmware ELFs for all boards")
     parser.add_argument("--progress", action="store_true",
                         help="diagnostic only, through the most recent completed health sample")
+    parser.add_argument("--wait-sample", action="store_true",
+                        help="with --progress, retry once if another sample closes within 31 seconds of a read error")
     parser.add_argument("--followed-by", type=Path, metavar="ENDURANCE_DIR",
                         help="check a completed soak and subsequent endurance run together. --progress applies to endurance only")
     args = parser.parse_args()
     if args.followed_by and args.mode != "soak":
         parser.error("--followed-by requires a completed soak")
-    try:
+    if args.wait_sample and not args.progress:
+        parser.error("--wait-sample requires --progress")
+
+    def replay():
         if args.followed_by:
-            result = transition(args.directory, args.followed_by, args.build_root, btmf=args.btmf,
-                                progress=args.progress)
-        else:
-            result = report(args.directory, args.build_root, args.mode, progress=args.progress, btmf=args.btmf)
+            return transition(args.directory, args.followed_by, args.build_root, btmf=args.btmf,
+                              progress=args.progress)
+        return report(args.directory, args.build_root, args.mode, progress=args.progress, btmf=args.btmf)
+
+    try:
+        result = diagnostic(args.followed_by or args.directory, replay) if args.wait_sample else replay()
     except OSError:
         parser.error("unreadable run evidence")
     except (UnicodeError, OverflowError):

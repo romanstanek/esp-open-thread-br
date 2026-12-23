@@ -10,7 +10,7 @@ import os
 from pathlib import Path
 import time
 
-from soak_report import MODES, report, transition
+from soak_report import MODES, diagnostic, report, transition
 
 
 def save(directory, name, result):
@@ -48,22 +48,6 @@ def wait_for(directory, deadline, *, first_interval=False):
         if time.time() > deadline:
             raise ValueError("expected timeline event did not arrive")
         time.sleep(30)
-
-
-def diagnostic(directory, replay):
-    # Board files are appended sequentially before the timeline sample.
-    def samples():
-        with (directory / "timeline.jsonl").open("rb") as stream:
-            return sum(b'"sample"' in line and line.endswith(b"\n") for line in stream)
-
-    count = samples()
-    try:
-        return replay()
-    except ValueError:
-        time.sleep(31)
-        if samples() <= count:
-            raise
-    return replay()
 
 
 def observe(soak, followup, directory, root, *, btmf=False):

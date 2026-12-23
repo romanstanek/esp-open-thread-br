@@ -73,11 +73,23 @@ class Observer(unittest.TestCase):
         with patch.object(monitor.time, "sleep", side_effect=advance), \
              patch.object(monitor, "report", side_effect=[ValueError("partial"), 42]) as replay:
             self.assertEqual(monitor.diagnostic(self.one, replay), 42)
-        with patch.object(monitor.time, "sleep"), \
+        with patch.object(monitor.time, "sleep") as wait, \
              patch.object(monitor, "report", side_effect=ValueError("bad")) as replay:
             with self.assertRaisesRegex(ValueError, "bad"):
                 monitor.diagnostic(self.one, replay)
             replay.assert_called_once()
+            self.assertEqual(wait.call_count, 31)
+        # Partial timeline lines cannot trigger replay, and the second
+        # validation error must propagate without another wait.
+        def append(_):
+            with self.first.open("a") as stream:
+                stream.write('{"sample":3}' if pause.call_count == 1 else "\n")
+        with patch.object(monitor.time, "sleep", side_effect=append) as pause, \
+             patch.object(monitor, "report", side_effect=[ValueError("partial"), ValueError("invalid")]) as replay:
+            with self.assertRaisesRegex(ValueError, "invalid"):
+                monitor.diagnostic(self.one, replay)
+            self.assertEqual(pause.call_count, 2)
+            self.assertEqual(replay.call_count, 2)
 
     def test_incomplete_or_failed(self):
         with self.assertRaises(ValueError):

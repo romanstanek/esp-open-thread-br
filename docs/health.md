@@ -519,7 +519,7 @@ End with `completed` true and a `probe_anomalies` count. The synthetic
 [fixture](../tests/soak_report.py) shows the exact format.
 
 ```sh
-python3 tools/soak_report.py soak private/soak --progress
+python3 tools/soak_report.py soak private/soak --progress --wait-sample
 python3 tools/soak_report.py soak private/soak
 python3 tools/soak_report.py endurance private/endurance
 python3 tools/soak_report.py soak private/soak --followed-by private/endurance --progress
@@ -535,8 +535,11 @@ host timeline. Allow a few extra seconds within the final 30-second
 sample window and verify that all five clocks reach the target duration.
 
 The progress option reviews only closed health intervals. Wait until
-two samples have completed. Reading during a serial write may require
-retrying after the next sample marker. Both progress and 60-second
+two samples have completed. If a read overlaps serial writes, use
+`--wait-sample` with `--progress`. After a validation error it waits
+up to 31 seconds for a new complete sample marker, then retries once.
+With `--followed-by` it watches the endurance timeline. An unchanged
+sample count preserves the original error. Both progress and 60-second
 `smoke` runs are diagnostic and exit 1 even when clean. A finished
 `soak` requires 5,760 rounds and `endurance` requires 20,160. Exit 0
 requires clean fleet health and complete matching traffic evidence.
