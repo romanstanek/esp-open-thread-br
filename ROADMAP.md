@@ -2961,6 +2961,21 @@ The running boards stayed on `5c76c9d`. At 90 minutes all 720 wired
 and 360 mesh probes returned without health flags. MP10 handled all
 wired transit. Physical evaluation of the new socket behavior remains open.
 
+### Four-board factory comparison on December 23
+
+At `ac35a67`, [factory comparison](tools/factory_transition.py) checks
+both the installed and proposed build headers against the board definitions
+in the verifier's checkout. Six negative controls rejected swapped MP10 UART
+pins, a Waveshare Ethernet driver mismatch and the wrong P4 USB product ID,
+each on both sides of the comparison.
+
+Eight retained clean builds (`2ac5dbc`, `40ff6a9`, `52e2be3`, `75ac890`,
+`9d7f142`, `c1700a5`, `c297d03`, `dab72c1`) passed qualification report
+replay. All 32 comparisons with the four saved installation records passed
+the profile and partition checks. Bootloader differences were confined to
+timestamps and trailers. These checks used local artifacts. Fresh full-slot
+readbacks of the running `5c76c9d` boards remain outstanding.
+
 ## Evidence for every milestone
 
 - Run [host tests](tools/test.sh) and [firmware verification](tools/verify.py)
