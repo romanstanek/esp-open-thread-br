@@ -323,6 +323,11 @@ logs under `build-qualification-ota-*`. The build may use incremental
 objects. Use a trusted workspace and retain the report and artifacts
 before another build replaces them.
 
+P4 builds compile a separate copy of the project. The OTA runner checks
+the project path and compares the copied files with the checkout before
+and after the final SDK check. Rebuilding an old P4 directory with
+`cmake --build` alone can leave firmware changes out of the image.
+
 ```bash
 python3 tools/qualify_ota.py mp10
 python3 tools/qualify_ota.py p4

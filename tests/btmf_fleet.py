@@ -70,6 +70,54 @@ class Stage(unittest.TestCase):
         with self.assertRaises(ValueError):
             btmf_fleet.check_p4_stage(self.root)
 
+    def test_ota_project_inputs_and_isolation(self):
+        project = Path(__file__).resolve().parents[1]
+        ota_inputs = ("partitions-ota.csv", "sdkconfig.ota.defaults")
+        for name in ota_inputs:
+            shutil.copyfile(project / name, self.root / name)
+        for profile in ("ota", "ota-recovery"):
+            stage = self.root / f"build-p4-{profile}-project"
+            with self.assertRaises(ValueError):
+                btmf_fleet.check_p4_stage(self.root, profile)
+            shutil.copytree(self.stage, stage)
+            for path in (stage / "boards").glob("*.cmake"):
+                path.unlink()
+            for name in ota_inputs:
+                shutil.copyfile(self.root / name, stage / name)
+            btmf_fleet.check_p4_stage(self.root, profile)
+            for name in (*ota_inputs, "partitions.csv", "sdkconfig.defaults", "main/main.c",
+                         "main/usb_recovery.h", "boards/p4.defaults", "dependencies.esp32p4.lock"):
+                path = stage / name
+                data = path.read_bytes()
+                path.unlink()
+                with self.subTest(profile=profile, missing=name), self.assertRaises(ValueError):
+                    btmf_fleet.check_p4_stage(self.root, profile)
+                path.write_bytes(data + b"\n")
+                with self.subTest(profile=profile, stale=name), self.assertRaises(ValueError):
+                    btmf_fleet.check_p4_stage(self.root, profile)
+                path.write_bytes(data)
+            for extra in ("boards/split_browse.cmake", "boards/btmf.cmake", "boards/btmf_udp.cmake"):
+                shutil.copyfile(self.root / extra, stage / extra)
+                with self.subTest(profile=profile, extra=extra), self.assertRaises(ValueError):
+                    btmf_fleet.check_p4_stage(self.root, profile)
+                (stage / extra).unlink()
+            path = stage / "sdkconfig.ota.defaults"
+            path.unlink()
+            path.symlink_to(self.root / path.name)
+            with self.assertRaises(ValueError):
+                btmf_fleet.check_p4_stage(self.root, profile)
+        btmf_fleet.check_p4_stage(self.root, "btmf")
+        for name in ota_inputs:
+            shutil.copyfile(self.root / name, self.stage / name)
+            with self.subTest(extra=name), self.assertRaises(ValueError):
+                btmf_fleet.check_p4_stage(self.root)
+            (self.stage / name).unlink()
+
+    def test_unknown_profile(self):
+        for profile in ("", "router", "OTA", "recovery", "mdns", "../btmf", None):
+            with self.subTest(profile=profile), self.assertRaisesRegex(ValueError, "unsupported P4 stage profile"):
+                btmf_fleet.check_p4_stage(self.root, profile)
+
     def test_missing_extra_and_linked_inputs(self):
         for name in ("main/obsolete.h", "main/old.c", "boards/old.cmake", "sdkconfig"):
             extra = self.stage / name

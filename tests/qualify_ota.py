@@ -86,6 +86,19 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(row["sdkconfig_sha256"], runner.digest(self.build / "sdkconfig"))
         self.assertEqual(len(row["flash_files"]), 4)
 
+    def test_p4_stage_and_build_must_match_profile(self):
+        for profile in ("ota", "ota-recovery"):
+            with self.subTest(profile=profile):
+                with patch.object(runner, "check_p4_stage", side_effect=ValueError("stale stage")) as check:
+                    with self.assertRaisesRegex(ValueError, "stale stage"):
+                        runner.record(self.root, "p4", profile)
+                    check.assert_called_once_with(self.root, profile)
+                build = self.root / f"build-p4-{profile}"
+                build.mkdir()
+                (build / "project_description.json").write_text(json.dumps({"project_path": str(self.root)}))
+                with patch.object(runner, "check_p4_stage"), self.assertRaisesRegex(ValueError, "different staged"):
+                    runner.record(self.root, "p4", profile)
+
     def test_changed_config_during_final_sdk_check(self):
         with self.assertRaisesRegex(ValueError, "artifacts changed"):
             self.publish(change_config=True)

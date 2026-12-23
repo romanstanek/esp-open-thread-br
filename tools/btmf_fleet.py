@@ -10,18 +10,23 @@ from pair_preflight import capture
 from verify import read_flags, verify
 
 
-def check_p4_stage(root):
-    """Check the project copied by build-p4-usb.sh --btmf against this checkout."""
+def check_p4_stage(root, profile="btmf"):
+    """Check the exact staged project inputs copied by build-p4-usb.sh."""
+    if profile not in ("btmf", "ota", "ota-recovery"):
+        raise ValueError("unsupported P4 stage profile")
     root = Path(root).resolve()
-    stage = root / "build-p4-btmf-project"
+    stage = root / f"build-p4-{profile}-project"
     experiment = root / "experiments/p4-router"
     for directory in (stage, stage / "main", stage / "boards", root / "main",
                       root / "boards", root / "experiments", experiment):
         if directory.is_symlink() or not directory.is_dir():
             raise ValueError(f"missing or linked P4 directory {directory.name}")
 
+    # OTA recovery selects different build flags, but stages the same sources as OTA.
+    extras = (("boards/split_browse.cmake", "boards/btmf.cmake", "boards/btmf_udp.cmake")
+              if profile == "btmf" else ("partitions-ota.csv", "sdkconfig.ota.defaults"))
     sources = {name: root / name for name in ("CMakeLists.txt", "partitions.csv", "sdkconfig.defaults",
-               "main/CMakeLists.txt", "boards/split_browse.cmake", "boards/btmf.cmake", "boards/btmf_udp.cmake")}
+                                             "main/CMakeLists.txt", *extras)}
     sources.update({"main/idf_component.yml": experiment / "idf_component.yml",
                     "boards/p4.defaults": experiment / "p4.defaults",
                     "dependencies.esp32p4.lock": experiment / "dependencies.esp32p4.lock"})

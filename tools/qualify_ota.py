@@ -7,6 +7,7 @@ import re
 import subprocess
 import tempfile
 
+from btmf_fleet import check_p4_stage
 from ota_preflight import OTA_PROFILES, qualified
 from qualify import ROOT, check_application, check_build_log, checkout, digest, git, run
 from verify import verify
@@ -39,6 +40,11 @@ def check_cache(lines, board, profile):
 
 def record(directory, board, profile):
     build, lock, _ = build_spec(board, profile)
+    if board == "p4":
+        check_p4_stage(ROOT, profile)
+        project = json.loads((build / "project_description.json").read_text())
+        if Path(project["project_path"]).resolve() != ROOT / f"build-p4-{profile}-project":
+            raise ValueError("P4 build used a different staged project")
     check_cache((build / "CMakeCache.txt").read_text().splitlines(), board, profile)
     elf = verify(build)
     check_build_log(directory, board, profile, elf)
