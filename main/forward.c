@@ -132,7 +132,7 @@ struct lab_hold_stats lab_hold_stats(void)
     };
 }
 
-static unsigned handled, queued_token, queued_session, queued;
+static unsigned handled, queued_token, queued_session, queued_revision, queued;
 struct held_packet {
     struct pbuf *packet;
     uint32_t since;
@@ -144,7 +144,8 @@ static void prune_hold(unsigned token, uint32_t now)
 {
     unsigned removed = 0;
     while (removed < queued) {
-        bool stale = queued_token != token || queued_session != lab_generation();
+        bool stale = queued_token != token || queued_session != lab_generation() ||
+                     queued_revision != lab_prefix_revision();
         if (!stale && now - held[removed].since < HOLD_MS) break;
         atomic_fetch_add(stale ? &cancelled : &expired_count, 1);
         pbuf_free(held[removed++].packet);
@@ -179,7 +180,8 @@ void lab_finish_hold(unsigned token, bool deliver)
         struct pbuf *p = batch[i].packet;
         uint32_t age = sys_now() - batch[i].since;
         bool stale = !deliver || token != lab_hold_token() || token != queued_token ||
-                     queued_session != lab_generation() || !lab_enabled();
+                     queued_session != lab_generation() || queued_revision != lab_prefix_revision() ||
+                     !lab_enabled();
         if (!stale && age < HOLD_MS) {
             // Single writer on the TCP/IP thread.
             if (age > atomic_load(&max_wait_ms)) atomic_store(&max_wait_ms, age);
@@ -781,6 +783,7 @@ int lwip_hook_ip6_input(struct pbuf *p, struct netif *in)
         if (!queued) {
             queued_token = token;
             queued_session = session;
+            queued_revision = lab_prefix_revision();
         }
         if (queued_token != token || queued_session != session || session != lab_generation() ||
             p->tot_len > 1280) goto drop;

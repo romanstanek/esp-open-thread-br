@@ -1425,11 +1425,55 @@ static void test_promotion_fifo(void)
     inject_seq(&eth, 64, 75, host_text, peer_text);
     assert(fifo_count == 1 && fifo_log[0].seq == 75);
 
+    // 9. An entire batch for a superseded OMR must not crowd out
+    // requests eligible for the new prefix, even in the same session.
+    const uint8_t *lan64 = (const uint8_t *)host_addr.addr;
+    const uint8_t *omr = (const uint8_t *)peer_addr.addr;
+    const uint8_t *replacement = (const uint8_t *)other_omr.addr;
+    reset_fifo_log();
+    lab_hold_transit();
+    stats = lab_hold_stats();
+    for (uint16_t s = 80; s <= 83; s++) inject_seq(&eth, 64, s, host_text, peer_text);
+    lab_auto_routes(lab_generation(), lan64, replacement);
+    for (uint16_t s = 84; s <= 87; s++) inject_seq(&eth, 64, s, host_text, "fd42:99::cafe");
+    lab_finish_hold(lab_hold_token(), true);
+    printf("OMR swap delivered=%u full=%u cancelled=%u\n", fifo_count,
+           lab_hold_stats().full - stats.full, lab_hold_stats().cancelled - stats.cancelled);
+    assert(fifo_count == 4);
+    for (unsigned i = 0; i < 4; i++) assert(fifo_log[i].seq == 84 + i && fifo_log[i].ttl == 63);
+    assert(lab_hold_stats().cancelled == stats.cancelled + 4 && lab_hold_stats().full == stats.full);
+
+    // Returning to the original pair cannot revive a superseded batch.
+    lab_auto_routes(lab_generation(), lan64, omr);
+    reset_fifo_log();
+    lab_hold_transit();
+    inject_seq(&eth, 64, 88, host_text, peer_text);
+    lab_auto_routes(lab_generation(), lan64, replacement);
+    lab_auto_routes(lab_generation(), lan64, omr);
+    lab_finish_hold(lab_hold_token(), true);
+    assert(!fifo_count);
+    lab_hold_transit();
+    inject_seq(&eth, 64, 89, host_text, peer_text);
+    lab_auto_routes(lab_generation(), (const uint8_t *)other_lan.addr, omr);
+    lab_auto_routes(lab_generation(), lan64, omr);
+    lab_finish_hold(lab_hold_token(), true);
+    assert(!fifo_count);
+
+    // A temporary absence during election without an intervening
+    // replacement must still allow delivery within the original deadline.
+    lab_hold_transit();
+    inject_seq(&eth, 64, 90, host_text, peer_text);
+    lab_auto_routes(lab_generation(), NULL, NULL);
+    lab_auto_routes(lab_generation(), lan64, omr);
+    lab_auto_routes(lab_generation(), lan64, omr);
+    lab_finish_hold(lab_hold_token(), true);
+    assert(fifo_count == 1 && fifo_log[0].seq == 90);
+
     eth.output_ip6 = capture;
     ot.output_ip6 = capture;
     stats = lab_hold_stats();
     assert(stats.enqueued == stats.reinjected + stats.expired + stats.cancelled);
-    assert(stats.full == 3 && stats.expired == 2 && stats.cancelled == 7);
+    assert(stats.full == 3 && stats.expired == 2 && stats.cancelled == 15);
     puts("PASS  promotion FIFO order, capacity, expiry, cancellation, prefix changes and MTU");
 }
 

@@ -142,6 +142,15 @@ void lab_invalidate_if_current(unsigned session)
 }
 
 static uint8_t lan64[8], mesh64[8];
+// Only the TCP/IP thread installs routes or manages the promotion FIFO.
+// Keep the last pair across a temporary gap in Network Data. Installing
+// a different pair permanently retires requests for the previous pair.
+static unsigned prefix_revision;
+
+unsigned lab_prefix_revision(void)
+{
+    return prefix_revision;
+}
 
 unsigned lab_link_epoch(void)
 {
@@ -172,7 +181,9 @@ void lab_auto_routes(unsigned epoch, const uint8_t *lan, const uint8_t *mesh)
     have_routes = lan && mesh && memcmp(lan, mesh, 8) != 0;
     // Reinstalling cached prefixes starts a new authorization interval.
     // Reject requests queued while routes were withdrawn or invalidated.
-    if (!have_routes || !lab_auto_ready() || memcmp(lan64, lan, 8) || memcmp(mesh64, mesh, 8)) {
+    int changed = have_routes && (memcmp(lan64, lan, 8) || memcmp(mesh64, mesh, 8));
+    if (changed) prefix_revision++;
+    if (!have_routes || !lab_auto_ready() || changed) {
         atomic_store(&routes_session, 0);
         atomic_fetch_add(&discovery_epoch, 1);
         lab_reverse_off();
