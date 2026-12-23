@@ -39,7 +39,16 @@ def reject(edit):
     raise AssertionError("ambiguous maintenance evidence accepted")
 
 
+def traffic_before_probes(rows, requests, replies):
+    for row in rows[1:]:
+        row["requests"] += requests
+        row["replies"] += replies
+
+
 for edit in (
+    lambda d, s: traffic_before_probes(s, 15, 3),
+    lambda d, s: traffic_before_probes(s, 1, 1),
+    lambda d, s: traffic_before_probes(s, 0, 1),
     lambda d, s: d.update(survivor="s3"),
     lambda d, s: d.update(departing="unknown"),
     lambda d, s: d.update(deadline_ms=3000),

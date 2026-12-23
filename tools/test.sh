@@ -55,6 +55,7 @@ python3 tests/watch_failover.py
 python3 tests/handoff.py
 python3 tests/peer_retries.py
 python3 tests/maintenance.py
+python3 tests/planned_handoff.py
 python3 tests/election_delta.py
 python3 tests/route_expiry.py
 python3 tests/route_expiry_packets.py

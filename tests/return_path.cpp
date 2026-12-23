@@ -274,7 +274,66 @@ static void Run(Loss loss, uint32_t interval, uint32_t idleMs = 0)
             }
             VerifyOrQuit(reply == 0);
         }
-        VerifyOrQuit(reply != 0);
+        VerifyOrQuit(reply != 0 && mle.IsChild());
+        // Keep the 1 Hz stream running after the first reply. Sample the
+        // promotion at 1 ms resolution since the route can vanish between
+        // probes. Local role change alone is not proof of a usable route.
+        const uint16_t child = mle.GetRloc16();
+        const uint32_t childRecoveryMs = reply * interval;
+        const uint32_t prior = expiries();
+        uint16_t seq = reply;
+        uint32_t promoted = 0;
+        uint32_t ready = 0;
+        unsigned noRouteMs = 0;
+        for (elapsed = 0; elapsed < 180000; ++elapsed)
+        {
+            if (mle.IsRouter() && !promoted)
+            {
+                promoted = elapsed;
+                VerifyOrQuit(mle.GetRloc16() != child && next() == child);
+            }
+            if (promoted && !ready)
+            {
+                VerifyOrQuit(mle.IsRouter() && pmle.IsLeader());
+                uint16_t hop = 0;
+                Error error = peer.Get<NetworkData::Leader>().RouteLookup(dst, src, hop);
+                if (error == kErrorNoRoute)
+                {
+                    VerifyOrQuit(route(child) == Route::Absent && route(mle.GetRloc16()) == Route::Absent);
+                    ++noRouteMs;
+                }
+                else
+                {
+                    SuccessOrQuit(error);
+                    if (hop == child)
+                        VerifyOrQuit(noRouteMs == 0 && route(child) == Route::Medium);
+                    else
+                    {
+                        VerifyOrQuit(hop == mle.GetRloc16() && route(hop) == Route::Medium);
+                        VerifyOrQuit(route(child) == Route::Absent && route(failed) == Route::Absent);
+                        ready = elapsed;
+                    }
+                }
+            }
+            if (elapsed % interval == 0)
+            {
+                VerifyOrQuit(reply == seq);
+                live.SendEchoRequest(dst, ++seq, 0, 64, &src);
+                if (ready)
+                {
+                    sim.AdvanceTime(interval);
+                    VerifyOrQuit(reply == seq && next() == mle.GetRloc16() && mle.IsRouter() && pmle.IsLeader());
+                    VerifyOrQuit(expiries() == prior);
+                    printf("promotion_ms=%u route_update_ms=%u no_route_ms=%u child=%04x router=%04x "
+                           "post_promotion_reply=%u peer_expiry_delta=%u\n",
+                           childRecoveryMs + promoted, ready - promoted, noRouteMs, child, next(), reply,
+                           expiries() - prior);
+                    break;
+                }
+            }
+            sim.AdvanceTime(1);
+        }
+        VerifyOrQuit(elapsed < 180000 && noRouteMs > 0);
     }
     else if (loseReplacement)
     {
@@ -311,6 +370,7 @@ int main()
     Run(Loss::Preferred, 250);
     Run(Loss::Preferred, 1000, 10000);
     Run(Loss::Preferred, 250, 10000);
+    printf("PASS  router promotion briefly removes the child route before the next successful echo\n");
     printf("PASS  after ten idle seconds the peer still misses four replies at 1 Hz and 4 Hz\n");
     printf("PASS  leader loss delays rollback through stale route, partition split and renewed registration\n");
     printf("PASS  failed replacement blocks low route past four failures until equal preference is restored\n");

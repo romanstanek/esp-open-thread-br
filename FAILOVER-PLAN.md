@@ -537,6 +537,23 @@ common dataset or reachability. Check those before the fault and retain
 independent probes. The tool reads local files only and cannot establish
 capture freshness or radio responsiveness.
 
+## Review a planned withdrawal with continuous probes
+
+Run `python3 tools/planned_handoff.py private/trial.log` with a sibling
+`trial.ping` from macOS `ping6 --apple-time`. Record one poll per probe
+as `seconds gateway requests replies denied` using cumulative survivor
+counters. Insert `seconds steer departing` when lowering preferences
+and `seconds withdraw departing` when stopping the old gateway. Omit
+the steering event for immediate withdrawal. Use the same monotonic
+clock and gateway labels as the reset replay, without a reset marker.
+
+The two staged MP10/P4 trials each ended the pre-withdrawal window
+with ten consecutive intervals of one survivor request and one reply,
+without a new denial. Both immediate controls switched after withdrawal
+and missed sequence 12. Poll timestamps are completion times. The
+gateway observation and counters are not simultaneous. This replay
+cannot prove which peer route a particular packet took.
+
 ## Unattended development queue
 
 Work on `failover/return-path-recovery`. Keep simulation, retained bench
@@ -551,7 +568,12 @@ passing assertions for the existing cases.
    Probe 132 received the first reply after the survivor rejoined as a
    child with a new locator. This is a simulated 1 Hz run. It does not
    demonstrate recovery of the firmware's router-only forwarding policy.
-   Next test the time from child reattachment to a qualified router.
+   The survivor promoted to router 226.793 simulated seconds after loss.
+   At promotion the peer still selected the child locator. One millisecond
+   later the peer had no route. After another millisecond it selected
+   the router locator. Probe 228 succeeded without an additional retry
+   expiry. A 1 Hz ping alone would have missed that gap. Next compare
+   this timing with the firmware's router qualification and forwarding.
 2. Vary relative topology and traffic. Include a peer with an intermediate
    next hop, different probe rates and an idle period before resumption.
    Record destination border router separately from the actual MAC hop.
@@ -564,7 +586,8 @@ passing assertions for the existing cases.
    the sample schema. It checks observed peer choice, both route
    preferences, host gateway, stable identities and matched probe
    intervals. A pass cannot predict subsequent leader loss or authorize
-   live shutdown. Next compare raw captures with the synthetic fixtures.
+   live shutdown. It requires quiet counters between preflight and
+   steering confirmation. For continuous probes use the replay below.
 5. Compare against immediate stop and the unmodified equal-preference
    policy. Document safe and unsafe cases before proposing any firmware
    behavior change. Reserve bench evaluation for a supervised session.

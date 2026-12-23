@@ -2,7 +2,7 @@
 
 Input is a JSON object with departing and survivor board names, an absolute
 deadline_ms and samples on one monotonic millisecond clock. Sample zero is
-preflight, sample one confirms steering before probing, and at least two
+preflight, sample one confirms steering with unchanged counters, and at least two
 subsequent samples close one independent probe interval each. Every sample:
 
   at_ms, nodes (board names and "peer" -> [role, rloc16, partition]),
@@ -79,6 +79,8 @@ def check(trial):
         if i:
             req, rep, denied, retries = (x - y for x, y in zip(counters, last))
             require(req >= 0 and rep >= 0 and denied == retries == 0, "reset, denial or retry expiry")
+        if i == 1:
+            require(req == rep == 0, "unexpected survivor traffic before first probe")
         if i >= 2:
             require(req == rep == 1, "need one survivor request and reply")
             probe = row["probe"]
