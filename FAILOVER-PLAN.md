@@ -742,6 +742,55 @@ host log contains only time of day. Without this log, a missing reply
 means only that the tap did not see it. A request to the survivor without
 a reply still needs Thread evidence to locate the failure.
 
+### Correlate the independent Thread peer
+
+After the large preflight and before the first measured probe, run
+`lab trace HOST PEER` on the independent echo **peer**, with the wired
+source and the peer's own preferred Thread IPv6 address. Check for
+`peer_trace=armed`. This requires forwarding off. A former automatic
+gateway can participate after `lab stop`. Keep the peer attached with
+the same address and isolate a single stream of 1–64 probes starting at
+sequence zero. Do not include a preflight, another ping or a route change
+on this peer inside the trace window.
+
+After the final reply window, run `lab trace end` even if the trial failed.
+This restores the original Thread output callback. Save just its
+`peer_trace=end` line privately and add `--peer-trace private/rotation.peer`
+to the tap replay. The three hexadecimal masks use bit i for sequence i.
+The checker matches the identifier and payload size and rejects conflicting
+records, including repeated sequences. Retain the original commands,
+addresses and time window to establish trial identity separately. ICMP
+identifiers can repeat.
+
+| Missing reply stage | Evidence at the independent peer |
+| --- | --- |
+| `not_seen` | No matching input observed during the trace |
+| `arrived_no_output` | Request reached the local lwIP input hook before checksum validation, with no matching reply output |
+| `output_error` | The Thread netif rejected the reply locally |
+| `output_accepted_locally` | The Thread netif accepted the reply. Check the return path and tap coverage |
+
+A local success cannot prove over-the-air delivery or which gateway
+forwarded the reply. Compare `peer_trace.missing_by_stage` with each
+probe's Ethernet destination. If the tap missed an interior request,
+use `--diagnose-gaps --ping private/rotation.ping` separately. The gap
+must also lack a reply in both logs. Its ingress and time stay unknown.
+Diagnostic mode excludes those gaps from stage totals, reports them
+under `ambiguous_requests` with a peer trace, and never asserts a
+sustained switch. Strict replay still requires every request.
+
+### Check withdrawal output
+
+Save the departing automatic gateway's `lab stop` result. The command
+disables forwarding immediately. During a running manager's stop,
+`withdrawal_ra=sent cleanup=ok` records a locally accepted router
+advertisement with at least one zero-lifetime route option and no
+positive-lifetime route options, plus successful local cleanup.
+`none` supplies no withdrawal evidence. A missing, queued or failed
+advertisement or failed cleanup needs investigation before disconnecting.
+Check the actual OMR prefix and lifetime in the Ethernet capture and
+verify both host and peer routes. The local result cannot establish
+reception or convergence. Save it before rearming automatic routing.
+
 ### Compare counter timing
 
 Use `counter_timing` to compare the first increases after steering or

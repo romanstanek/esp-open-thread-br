@@ -24,8 +24,13 @@ def packets(stream, host, peer, macs):
         yield stamp, "request" if request else gateway, echo_id, seq, payload
 
 
-def switched_packets(stream, host, peer, macs):
-    """Yield (timestamp_ns, is_request, gateway 'B'/'A', id, seq, payload) for either ingress."""
+def switched_packets(stream, host, peer, macs, *, allow_gaps=False):
+    """Yield (timestamp_ns, is_request, gateway 'B'/'A', id, seq, payload) for either ingress.
+
+    Only the diagnostic handoff reader permits skipped request numbers.
+    That reader uses increasing sequences without wrap and checks both
+    boundaries, timing and the host log. Replies still require a request.
+    """
     require_routed_pair(host, peer)
     if not isinstance(macs, (tuple, list)) or len(macs) != 3:
         raise ValueError("expected host and two gateway MAC addresses")
@@ -77,10 +82,11 @@ def switched_packets(stream, host, peer, macs):
         identifier = echo_id
         payload = icmp[8:]
         if request:
-            if count >= 65536 or (next_seq is not None and seq != next_seq):
+            if count >= 65536 or (next_seq is not None and seq != next_seq and
+                                  (not allow_gaps or seq < next_seq)):
                 raise ValueError("missing or repeated echo request")
             count += 1
-            next_seq = (seq + 1) % 65536
+            next_seq = seq + 1 if allow_gaps else (seq + 1) % 65536
             outstanding[seq] = (stamp, payload)
         else:
             original = outstanding.pop(seq, None)

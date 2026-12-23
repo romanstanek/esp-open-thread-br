@@ -34,7 +34,49 @@ def check(rows, count=8, size=8):
     return analyze(BytesIO(pcap(rows)), HOST, PEER, MACS, count, size)
 
 
+def trace(rx, ok, err=0, *, size=8, ident=fixture["IDENT"]):
+    return (f"peer_trace=end id={ident} payload={size} rx={rx:016x} ok={ok:016x} "
+            f"err={err:016x} conflict=0\n")
+
+
 class Handoff(unittest.TestCase):
+    def test_peer_stages(self):
+        for size in (8, 1232):
+            rows = timeline("BBBAAAAA", "B----AAA", size=size)
+            text = trace(0xfd, 0xf1, 0x08, size=size)
+            for line in (text.rstrip(), text, text.replace("\n", "\r\n")):
+                report = analyze(BytesIO(pcap(rows)), HOST, PEER, MACS, 8, size, peer_trace=line)
+                stages = dict(not_seen=[1], arrived_no_output=[2], output_error=[3], output_accepted_locally=[4])
+                self.assertEqual(report["peer_trace"], dict(missing_by_stage=stages, ambiguous_requests=[]))
+                self.assertEqual([p["peer_stage"] for p in report["probes"][1:5]], list(stages))
+                self.assertEqual(report["probes"][0]["peer_stage"], "output_accepted_locally")
+                self.assertEqual((report["missing_old"], report["missing_new"]), ([1, 2], [3, 4]))
+                self.assertNotIn(str(fixture["IDENT"]), json.dumps(report))
+
+    def test_peer_trace_rejections(self):
+        rows = timeline()
+        valid = trace(0xff, 0xff)
+        for line in ("", valid * 2, valid + "\n", "> " + valid, valid.replace("conflict=0", "conflict=1"),
+                     valid.replace("ff", "FF"), valid.replace("rx=0", "rx="), valid.replace("id=", "id=0"),
+                     trace(0xff, 0xff, ident=123), trace(0xff, 0xff, size=1232), trace(0x1ff, 0xff),
+                     trace(0xff, 0xff, 2), trace(0xfd, 0xff), trace(0xfd, 0xfd, 2),
+                     trace(0xfe, 0xfe), trace(0xff, 0xfe), trace(0xff, 0xfe, 1)):
+            with self.subTest(line=line), self.assertRaises(ValueError):
+                analyze(BytesIO(pcap(rows)), HOST, PEER, MACS, 8, 8, peer_trace=line)
+        with self.assertRaises(ValueError):
+            analyze(BytesIO(pcap(timeline(replies="--------"))), HOST, PEER, MACS, 8, 8, peer_trace=trace(0, 0))
+
+    def test_peer_trace_mask_boundary(self):
+        full = (1 << 64) - 1
+        rows = timeline("B" * 32 + "A" * 32, "B" * 32 + "A" * 31 + "-")
+        result = analyze(BytesIO(pcap(rows)), HOST, PEER, MACS, 64, 8,
+                         peer_trace=trace(full, full >> 1, 1 << 63))
+        self.assertEqual(result["peer_trace"]["missing_by_stage"]["output_error"], [63])
+        rows = timeline("B" * 32 + "A" * 33, "B" * 32 + "A" * 32 + "-")
+        self.assertEqual(check(rows, count=65)["requests"], 65)
+        with self.assertRaises(ValueError):
+            analyze(BytesIO(pcap(rows)), HOST, PEER, MACS, 65, 8, peer_trace=trace(full, full))
+
     def test_cli_same_host_loss_two_possible_ingresses(self):
         # Identical host observations can be consistent with two wired paths.
         with tempfile.TemporaryDirectory() as tmp:
@@ -55,9 +97,92 @@ class Handoff(unittest.TestCase):
                 self.assertEqual(report["missing_old"], [9] if switch == 10 else [])
                 self.assertEqual(report["missing_new"], [9] if switch == 9 else [])
                 self.assertFalse(report["probes"][9]["sent_before_withdrawal"])
-            result = subprocess.run(cmd + ["--zone", "invalid/private-marker"], text=True, capture_output=True)
+            rows = timeline(paths, "B" * 9 + "-" + "A" * 14)
+            del rows[9, 0]
+            tap.write_bytes(pcap(rows))
+            self.assertEqual(subprocess.run(cmd, capture_output=True).returncode, 2)
+            result = subprocess.run(cmd + ["--diagnose-gaps"], text=True, capture_output=True, check=True)
+            self.assertFalse(any(s in result.stdout + result.stderr for s in (str(HOST), str(PEER), *MACS)))
+            report = json.loads(result.stdout)
+            self.assertTrue(report["diagnostic"])
+            self.assertFalse(report["sustained"])
+            self.assertEqual((report["requests"], report["host_transmitted"], report["replies"]), (23, 24, 23))
+            self.assertEqual(report["unobserved_requests"], [9])
+            self.assertEqual(report["first_new_request"], 10)
+            self.assertEqual(report["changes"], [])
+            self.assertEqual(report["missing_old"] + report["missing_new"], [])
+            self.assertEqual(report["probes"][9], dict(seq=9, request=None, reply=None, sent_ns=None,
+                                                       rtt_ns=None, sent_before_withdrawal=None, crossed_withdrawal=None))
+            path = Path(tmp) / "peer.txt"
+            traced = cmd + ["--peer-trace", str(path)]
+            full = (1 << 24) - 1
+            for mask, stage in ((full, "output_accepted_locally"), (full ^ (1 << 9), "not_seen")):
+                path.write_text(trace(mask, mask))
+                self.assertEqual(subprocess.run(traced, capture_output=True).returncode, 2)
+                result = subprocess.run(traced + ["--diagnose-gaps"], text=True, capture_output=True, check=True)
+                report = json.loads(result.stdout)
+                self.assertEqual(report["peer_trace"]["ambiguous_requests"], [9])
+                self.assertFalse(any(report["peer_trace"]["missing_by_stage"].values()))
+                self.assertEqual(report["probes"][9]["peer_stage"], stage)
+                self.assertIsNone(report["probes"][9]["request"])
+            path.write_text("private-marker\n")
+            result = subprocess.run(traced + ["--diagnose-gaps"], text=True, capture_output=True)
+            self.assertEqual(result.returncode, 2)
+            self.assertNotIn("private-marker", result.stderr + result.stdout)
+            result = subprocess.run(cmd + ["--diagnose-gaps", "--zone", "invalid/private-marker"],
+                                    text=True, capture_output=True)
             self.assertEqual(result.returncode, 2)
             self.assertNotIn("private-marker", result.stderr)
+
+    def test_gap_diagnostics(self):
+        def diagnose(rows, missing=(1, 2, 3, 5, 6), size=8):
+            log = None
+            if missing is not None:
+                log = capture(size, BASE // S % 86400 - 43200, [None if i in missing else 25 for i in range(8)])
+                log = log.replace("fd01::1", str(HOST)).replace("fd02::2", str(PEER))
+            return analyze(BytesIO(pcap(rows)), HOST, PEER, MACS, 8, size, ping=log, diagnose_gaps=True)
+
+        complete = timeline("BBBBAAAA", "BBBBAAAA")
+        self.assertTrue(check(complete)["sustained"])
+        self.assertFalse(diagnose(complete, ())["sustained"])
+        for size in (8, 1232):
+            rows = timeline("BBBBAAAA", "B---A--A", size=size)
+            self.assertFalse(diagnose(rows, size=size)["sustained"])
+            for i in (2, 3, 5):
+                del rows[i, 0]
+            report = diagnose(rows, size=size)
+            self.assertEqual(report["unobserved_requests"], [2, 3, 5])
+            self.assertEqual(report["missing_old"], [1])
+            self.assertEqual(report["missing_new"], [6])
+            self.assertEqual(report["paths"], {"old->old": 1, "new->new": 2})
+            self.assertEqual(report["probes"][4]["sent_ns"], 4 * S)
+            for missing in (None, (1, 3, 5, 6), (1, 2, 3, 4, 5, 6)):
+                with self.subTest(missing=missing), self.assertRaises(ValueError):
+                    diagnose(rows, missing, size)
+
+        rows = timeline("BBBBAAAA", "B---A--A")
+        del rows[2, 0]
+        self.assertEqual(diagnose(rows)["changes"], [4])
+        for seq in (0, 7):
+            incomplete = dict(rows)
+            del incomplete[seq, 0], incomplete[seq, 1]
+            with self.subTest(boundary=seq), self.assertRaises(ValueError):
+                diagnose(incomplete, (1, 2, 3, 5, 6, seq))
+        for packet in (echo(2, True, data=bytes(8)), rows[1, 0][1], rows[3, 0][1]):
+            with self.subTest(orphan_or_duplicate=packet[:6]), self.assertRaises(ValueError):
+                diagnose(dict(rows, extra=(BASE + 2 * S, packet)))
+        # Only the first and last probes have replies. Shift the middle
+        # request to test both edges of a three-second gap independently.
+        rows = timeline("BBBBAAAA", "B------A")
+        for i in (1, 2, 4, 5, 6):
+            del rows[i, 0]
+        for offset in (-300 * MS, 300 * MS, -300 * MS - 1, 300 * MS + 1):
+            rows[3, 0] = BASE + 3 * S + offset, rows[3, 0][1]
+            if abs(offset) <= 300 * MS:
+                self.assertEqual(diagnose(rows, range(1, 7))["requests"], 3)
+            else:
+                with self.subTest(offset=offset), self.assertRaises(ValueError):
+                    diagnose(rows, range(1, 7))
 
     def test_host_comparison(self):
         for size in (8, 1232):

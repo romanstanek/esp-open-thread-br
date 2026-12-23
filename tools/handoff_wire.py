@@ -4,16 +4,65 @@ Use a full Ethernet tap capture with MACs ordered host, departing, survivor.
 Supply an optional withdrawal timestamp in Unix nanoseconds on the tap clock.
 Missing means unobserved in this capture. No result certifies delivery to the
 application, the cause of loss, or that it is safe to turn off a router.
+
+Use --diagnose-gaps --ping LOG only to investigate missing interior
+requests. The host and tap must agree on all replies. A sequence absent
+from both may reflect host-side loss or tap drops. Its path and timing
+remain unknown. Diagnostic reports count observed requests separately
+from host_transmitted, show only adjacent observed changes and the first
+observed new request, and never claim sustained handoff.
+
+Use --peer-trace FILE for a single matching "peer_trace=end ..." line
+from the independent Thread peer (1–64 probes). Its identifier and payload
+length alone cannot prove trial identity. Keep the trace window isolated.
+Local output acceptance does not establish radio transmission or delivery.
 """
 from collections import Counter
 from datetime import datetime
 from ipaddress import IPv6Address
 import json
+import re
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from handoff_preflight import scan
 from leader_wire import switched_packets
 from matter_ports import PrivateParser
+
+
+def compare_peer(text, identifier, size, probes):
+    count = len(probes)
+    if count > 64 or not isinstance(text, str):
+        raise ValueError("expected a peer trace for at most 64 probes")
+    match = re.fullmatch(
+        rf"peer_trace=end id={identifier} payload={size} "
+        r"rx=([0-9a-f]{16}) ok=([0-9a-f]{16}) err=([0-9a-f]{16}) conflict=0(?:\r?\n)?", text)
+    if not match:
+        raise ValueError("invalid or mismatched peer trace")
+    rx, ok, err = (int(value, 16) for value in match.groups())
+    # With no received request the peer never learned the stream identity.
+    if not rx or rx >> count or ok & err or (ok | err) & ~rx:
+        raise ValueError("inconsistent peer observations")
+    missing = {stage: [] for stage in ("not_seen", "arrived_no_output", "output_error", "output_accepted_locally")}
+    ambiguous = []
+    for probe in probes:
+        seq = probe["seq"]
+        bit = 1 << seq
+        if probe["reply"] is not None and not ok & bit:
+            raise ValueError("observed reply lacks a matching peer output")
+        if ok & bit:
+            stage = "output_accepted_locally"
+        elif err & bit:
+            stage = "output_error"
+        elif rx & bit:
+            stage = "arrived_no_output"
+        else:
+            stage = "not_seen"
+        probe["peer_stage"] = stage
+        if probe["request"] is None:  # Only possible in explicit gap diagnostics.
+            ambiguous.append(seq)
+        elif probe["reply"] is None:
+            missing[stage].append(seq)
+    return dict(missing_by_stage=missing, ambiguous_requests=ambiguous)
 
 
 def compare_host(log, host, peer, sent, replies, size, zone):
@@ -37,21 +86,30 @@ def compare_host(log, host, peer, sent, replies, size, zone):
     return dict(max_arrival_difference_us=arrival_error, max_rtt_difference_us=rtt_error)
 
 
-def analyze(stream, host, peer, macs, count, size, *, withdraw_ns=None, ping=None, zone="UTC"):
+def analyze(stream, host, peer, macs, count, size, *, withdraw_ns=None, ping=None, zone="UTC",
+            diagnose_gaps=False, peer_trace=None):
     if type(count) is not int or not 1 <= count <= 65536 or type(size) is not int or size not in (8, 1232):
         raise ValueError("invalid probe specification")
     if withdraw_ns is not None and (type(withdraw_ns) is not int or withdraw_ns <= 0):
         raise ValueError("invalid withdrawal time")
-    sent, replies = [], {}
-    for stamp, request, gateway, _, seq, payload in switched_packets(stream, host, peer, macs):
+    if type(diagnose_gaps) is not bool or (diagnose_gaps and ping is None):
+        raise ValueError("gap diagnostics require a host log")
+    sent, replies, unobserved = [], {}, []
+    for stamp, request, gateway, identifier, seq, payload in switched_packets(stream, host, peer, macs,
+                                                                             allow_gaps=diagnose_gaps):
         if len(payload) != size or stamp == withdraw_ns:
             raise ValueError("unexpected payload size or ambiguous event timing")
         path = "old" if gateway == "B" else "new"
         if request:
-            if seq != len(sent) or seq >= count:
+            gap = seq - len(sent)
+            if seq >= count or gap < 0 or (gap and (not diagnose_gaps or not sent)):
                 raise ValueError("unexpected request sequence")
-            if sent and not 900_000_000 <= stamp - sent[-1][0] <= 1_100_000_000:
+            intervals = gap + 1
+            if sent and not 900_000_000 * intervals <= stamp - sent[-1][0] <= 1_100_000_000 * intervals:
                 raise ValueError("expected a continuous 1 Hz stream")
+            if gap:
+                unobserved.extend(range(len(sent), seq))
+                sent.extend([(None, None)] * gap)
             sent.append((stamp, path))
         else:
             replies[seq] = stamp, path
@@ -60,12 +118,18 @@ def analyze(stream, host, peer, macs, count, size, *, withdraw_ns=None, ping=Non
     if withdraw_ns is not None and not sent[0][0] < withdraw_ns < sent[-1][0]:
         raise ValueError("withdrawal must fall between requests")
 
-    changes = [i for i in range(1, count) if sent[i][1] != sent[i-1][1]]
+    changes = [i for i in range(1, count) if sent[i][1] and sent[i-1][1] and sent[i][1] != sent[i-1][1]]
     first = next((i for i, (_, ingress) in enumerate(sent) if ingress == "new"), None)
     paths = Counter()
     missing = {"old": [], "new": []}
     probes = []
     for seq, (stamp, ingress) in enumerate(sent):
+        if ingress is None:
+            probe = dict(seq=seq, request=None, reply=None, sent_ns=None, rtt_ns=None)
+            if withdraw_ns is not None:
+                probe.update(sent_before_withdrawal=None, crossed_withdrawal=None)
+            probes.append(probe)
+            continue
         arrival, egress = replies.get(seq, (None, None))
         if arrival is None:
             missing[ingress].append(seq)
@@ -77,12 +141,17 @@ def analyze(stream, host, peer, macs, count, size, *, withdraw_ns=None, ping=Non
             probe.update(sent_before_withdrawal=stamp < withdraw_ns,
                          crossed_withdrawal=arrival is not None and stamp < withdraw_ns < arrival)
         probes.append(probe)
-    sustained = (first is not None and 0 < first <= count - 2 and changes == [first]
+    sustained = (not diagnose_gaps and first is not None and 0 < first <= count - 2 and changes == [first]
                  and all(p["reply"] == "new" for p in probes[-2:]))
     comparison = None if ping is None else compare_host(ping, host, peer, sent, replies, size, zone)
-    return dict(first_new_request=first, changes=changes, missing_old=missing["old"], host_comparison=comparison,
-                missing_new=missing["new"], paths=dict(paths), sustained=sustained,
-                requests=count, replies=len(replies), payload_bytes=size, probes=probes)
+    result = dict(first_new_request=first, changes=changes, missing_old=missing["old"], host_comparison=comparison,
+                  missing_new=missing["new"], paths=dict(paths), sustained=sustained,
+                  requests=count - len(unobserved), replies=len(replies), payload_bytes=size, probes=probes)
+    if diagnose_gaps:
+        result.update(diagnostic=True, host_transmitted=count, unobserved_requests=unobserved)
+    if peer_trace is not None:
+        result["peer_trace"] = compare_peer(peer_trace, identifier, size, probes)
+    return result
 
 
 def main():
@@ -95,12 +164,18 @@ def main():
     parser.add_argument("--size", type=int, choices=(8, 1232), default=8)
     parser.add_argument("--withdraw-ns", type=int)
     parser.add_argument("--ping", help="optional numeric ping6 --apple-time host log")
+    parser.add_argument("--peer-trace", help="single peer_trace=end line from the independent Thread peer")
+    parser.add_argument("--diagnose-gaps", action="store_true",
+                        help="report unobserved interior requests without inferring their gateway (requires --ping)")
     parser.add_argument("--zone", default="UTC", help="host log time zone (default UTC)")
     args = vars(parser.parse_args())
     try:
         if args["ping"] is not None:
             with open(args["ping"]) as log:
                 args["ping"] = log.read()
+        if args["peer_trace"] is not None:
+            with open(args["peer_trace"], encoding="ascii", newline="") as trace:
+                args["peer_trace"] = trace.read()
         with open(args.pop("capture"), "rb") as stream:
             result = analyze(stream, **args)
     except (OSError, ValueError, ZoneInfoNotFoundError):
