@@ -1,6 +1,7 @@
 // Independent simulated nodes. Only the leader runs the firmware's
 // Ethernet worker. Peers register through the public Thread APIs.
 #include <openthread/backbone_router_ftd.h>
+#include <openthread/link.h>
 #include <openthread/udp.h>
 #include "platform/nexus_core.hpp"
 #include "platform/nexus_node.hpp"
@@ -108,7 +109,14 @@ static void FromThread(otMessage *message, void *)
 
 int main(int argc, char **argv)
 {
-    bool cut = argc == 2 && strcmp(argv[1], "--power-cut") == 0;
+    bool single = argc == 2 && !strcmp(argv[1], "--leader-probe");
+    bool healthy = argc == 2 && !strcmp(argv[1], "--healthy-probe");
+    bool asymmetric = argc == 2 && !strcmp(argv[1], "--asymmetric-probe");
+    bool early = argc == 2 && !strcmp(argv[1], "--periodic-30");
+    bool late = argc == 2 && !strcmp(argv[1], "--periodic-90");
+    bool periodic = early || late;
+    bool probe = periodic || single || healthy || asymmetric || (argc == 2 && !strcmp(argv[1], "--both-probe"));
+    bool cut = probe || (argc == 2 && !strcmp(argv[1], "--power-cut"));
     VerifyOrQuit(argc == 1 || cut);
     Core sim;
     Node &br = sim.CreateNode();
@@ -314,12 +322,102 @@ int main(int argc, char **argv)
     advance(10000);
     VerifyOrQuit(backup.IsPrimary() && !local.IsPrimary() && !mlr_active());
     mlr_standby(instance, host.mFields.m8);
-    constexpr unsigned reservationAge = 2000;
-    constexpr unsigned expires = 300000 - reservationAge;
-    advance(reservationAge);
+    const unsigned reservationAge = early ? 30000 : late ? 90000 : 2000;
+    const unsigned expires = 300000 - reservationAge;
+    if (!periodic) advance(reservationAge);
     VerifyOrQuit(!mlr_active() && !mlr_ready() && sleepyRx.received == 4);
     reports = mlr_reports();
     const auto partition = otThreadGetPartitionId(instance);
+    const auto target = alternate.Get<Mle::Mle>().GetMeshLocalRloc();
+    struct Replies {
+        unsigned base;
+        unsigned mask;
+    } leaderReplies{100, 0}, peerReplies{200, 0};
+    auto reply = [](void *context, otMessage *, const otMessageInfo *, const otIcmp6Header *header) {
+        const auto &icmp = *AsCoreTypePtr(header);
+        if (icmp.GetType() != Ip6::Icmp6Header::kTypeEchoReply) return;
+        auto &seen = *static_cast<Replies *>(context);
+        unsigned index = icmp.GetId() - seen.base;
+        VerifyOrQuit(index < 22 && !(seen.mask & (1u << index)));
+        seen.mask |= 1u << index;
+    };
+    Ip6::Icmp::Handler leaderHandler(reply, &leaderReplies), peerHandler(reply, &peerReplies);
+    if (probe) {
+        SuccessOrQuit(br.Get<Ip6::Icmp>().RegisterHandler(leaderHandler));
+        SuccessOrQuit(peer.Get<Ip6::Icmp>().RegisterHandler(peerHandler));
+    }
+    // Use a common probe clock from reservation, independent of the cut.
+    // Stop after four consecutive unanswered requests per sender.
+    unsigned ticks = 0, sequence = 0, misses = 0;
+    auto tick = [&]() {
+        if (ticks++ % 50 != 10 || misses == 4) return;
+        if (sequence) {
+            unsigned bit = 1u << (sequence - 1);
+            VerifyOrQuit((leaderReplies.mask & bit) == (peerReplies.mask & bit));
+            misses = (leaderReplies.mask & bit) ? 0 : misses + 1;
+            if (misses == 4) return;
+        }
+        VerifyOrQuit(sequence < 22);
+        br.SendEchoRequest(target, 100 + sequence, 0, 64);
+        peer.SendEchoRequest(target, 200 + sequence, 0, 64);
+        ++sequence;
+    };
+    if (periodic) {
+        for (unsigned elapsed = 0; elapsed < reservationAge; elapsed += 100) {
+            tick();
+            advance(100);
+            VerifyOrQuit(backup.IsPrimary() && !local.IsPrimary() && !mlr_joined());
+        }
+        VerifyOrQuit(sequence == reservationAge / 5000 && leaderReplies.mask == (1u << sequence) - 1 &&
+                     peerReplies.mask == leaderReplies.mask);
+    }
+    auto retries = [](Node &node) { return otLinkGetCounters(&node.GetInstance())->mTxDirectMaxRetryExpiry; };
+    unsigned leaderStart = retries(br), peerStart = retries(peer);
+    auto sendProbe = [&](unsigned elapsed) {
+        if (periodic) {
+            tick();
+            if (elapsed == 21000) {
+                VerifyOrQuit(misses == 4 && sequence == reservationAge / 5000 + 4);
+                printf("periodic age=%u sent=%u retry_expiries=%u,%u\n", reservationAge, sequence,
+                       retries(br) - leaderStart, retries(peer) - peerStart);
+            }
+            return;
+        }
+        if (probe && elapsed == 17000) {
+            printf("probe replies=%u,%u retry_expiries=%u,%u\n", leaderReplies.mask, peerReplies.mask,
+                   retries(br) - leaderStart, retries(peer) - peerStart);
+            VerifyOrQuit(leaderReplies.mask == (healthy ? 15u : 0u) && peerReplies.mask == leaderReplies.mask);
+        }
+        if (!probe || elapsed > 16000 || elapsed % 5000 != 1000) return;
+        br.SendEchoRequest(target, 100 + elapsed / 5000, 0, 64);
+        if (!single) peer.SendEchoRequest(target, 200 + elapsed / 5000, 0, 64);
+    };
+    if (healthy || asymmetric) {
+        if (asymmetric) {
+            alternate.SetPosition(10.0f, 0.0f);
+            alternate.SetRadioRange(5.0f);
+            br.SetRadioRange(100.0f);
+            peer.SetRadioRange(100.0f);
+        }
+        for (unsigned elapsed = 0; elapsed < 310000; elapsed += 100) {
+            sendProbe(elapsed);
+            if (asymmetric && elapsed == 17000) alternate.SetRadioRange(100.0f);
+            advance(100);
+            VerifyOrQuit(backup.IsPrimary() && !local.IsPrimary() && !mlr_joined() &&
+                         br.Get<Mle::Mle>().IsLeader() && otThreadGetPartitionId(instance) == partition);
+        }
+        VerifyOrQuit(!mlr_active() && Remaining(&alternate.GetInstance()));
+        leaderReplies.mask = peerReplies.mask = 0;
+        br.SendEchoRequest(target, 100, 0, 64);
+        peer.SendEchoRequest(target, 200, 0, 64);
+        advance(5000);
+        VerifyOrQuit(leaderReplies.mask == 1 && peerReplies.mask == 1 &&
+                     backup.IsPrimary() && !mlr_joined());
+        SuccessOrQuit(otUdpClose(&peer.GetInstance(), &routerRx.socket));
+        SuccessOrQuit(otUdpClose(&sleepy.GetInstance(), &sleepyRx.socket));
+        puts("PASS  live primary retained during probe control");
+        return 0;
+    }
     if (cut) {
         alternate.SetPowered(false);
         VerifyOrQuit(!alternate.IsPowered() && br.Get<BackboneRouter::Leader>().HasPrimary());
@@ -329,6 +427,7 @@ int main(int argc, char **argv)
     const unsigned limit = cut ? 420000 : 30000;
     unsigned primary = 0, registered = 0, ready = 0;
     for (; ready < limit; ready += 100) {
+        sendProbe(ready);
         VerifyOrQuit(br.Get<Mle::Mle>().IsLeader() && otThreadGetPartitionId(instance) == partition);
         if (!primary && local.IsPrimary()) primary = ready;
         if (!registered && Remaining(instance) && mlr_reports() > reports) registered = ready;
@@ -376,6 +475,50 @@ int main(int argc, char **argv)
             advance(expires + 1000 - ready - 20000);
         VerifyOrQuit(mlr_joined() == rearm && !alternate.IsPowered());
         VerifyOrQuit(sleepyRx.received == 5 && local.IsPrimary() && Remaining(instance));
+        // Restore power without provisioning a new dataset. Nexus replaces
+        // the OT instance on reset, so reacquire all component references.
+        alternate.SetPowered(true);
+        auto *restored = &alternate.GetInstance();
+        SuccessOrQuit(otIp6SetEnabled(restored, true));
+        SuccessOrQuit(otThreadSetEnabled(restored, true));
+        unsigned reboot = 0;
+        while (reboot < 200000 && !alternate.Get<Mle::Mle>().IsRouter()) {
+            advance(100);
+            reboot += 100;
+            VerifyOrQuit(local.IsPrimary() && br.Get<Mle::Mle>().IsLeader() &&
+                         otThreadGetPartitionId(instance) == partition && mlr_joined() == rearm);
+        }
+        VerifyOrQuit(alternate.Get<Mle::Mle>().IsRouter() && otThreadGetPartitionId(restored) == partition);
+        printf("restored router by %u ms\n", reboot);
+        alternate.Get<BorderRouter::InfraIf>().Init(1, true);
+        auto &returning = alternate.Get<BackboneRouter::Local>();
+        returning.SetRegistrationJitter(1);
+        returning.SetEnabled(true);
+        auto stable = [&]() {
+            VerifyOrQuit(local.IsPrimary() && br.Get<Mle::Mle>().IsLeader() &&
+                         otThreadGetPartitionId(instance) == partition && Remaining(instance));
+            VerifyOrQuit(otBackboneRouterGetState(restored) == OT_BACKBONE_ROUTER_STATE_SECONDARY &&
+                         !Remaining(restored) && otThreadGetPartitionId(restored) == partition);
+        };
+        for (unsigned i = 0; i < 300; ++i) {
+            advance(100);
+            stable();
+            VerifyOrQuit(mlr_joined() == rearm && mlr_active() == rearm);
+        }
+        // A consumed standby deadline stays closed across the reboot.
+        // Preserve a still-live direct grant instead of replacing it.
+        if (!rearm) mlr_auto_arm(host.mFields.m8);
+        sleepyRx.id = 10;
+        mlr_auto_send(instance, host.mFields.m8, 10, false);
+        unsigned received = 0;
+        for (unsigned elapsed = 100; elapsed <= 20000; elapsed += 100) {
+            advance(100);
+            stable();
+            if (!received && sleepyRx.received == 6) received = elapsed;
+        }
+        VerifyOrQuit(received && sleepyRx.received == 6 && routerRx.received == 1);
+        printf("restored delivery by %u ms\n", received);
+        puts("PASS  restored router stays secondary and sleepy delivery uses the survivor");
         SuccessOrQuit(otUdpClose(&peer.GetInstance(), &routerRx.socket));
         SuccessOrQuit(otUdpClose(&sleepy.GetInstance(), &sleepyRx.socket));
         puts("PASS  sleepy proxy recovers after abrupt primary power cut");

@@ -524,6 +524,52 @@ deadline. After expiry check the new primary, automatic routes and
 fresh listener table before granting access again. Do not renew the
 reservation on a timer.
 
+### Four-board power return comparison
+
+After the endurance run, use four boards and an isolated wired sender.
+This comparison uses a single subscribed child. The six-packet trial
+with three independent receivers still needs additional hardware.
+Assign the surviving secondary as Thread leader, the original primary
+as a different router, a third router as parent and a fourth board as
+the sleepy subscriber. Verify the actual topology with `ot state`,
+`ot neighbor table`, `ot parent` on the child and `ot leaderdata`.
+Both senders must have a direct link to the primary. Save its
+`ot ipaddr rloc` before each run. Treat leader or partition changes
+as separate trials. Record the negotiated listener lifetime and the
+poll interval. On the child use `ot udp open`, bind the example group
+on port 5540 with `ot udp bind` and subscribe with `ot ipmaddr add`.
+Keep the parent unsubscribed. Confirm the parent lists the child group
+and the primary has a live listener. Grant the wired sender on the
+primary and verify a numbered payload reaches the child before each
+trial. Reserve standby on the secondary using the same parameters.
+
+Compare no additional traffic, leader only, and leader plus parent.
+First run the probe cases with power connected. On each selected sender,
+start the following command one second after the event, replacing the
+placeholder with the saved IPv6 address.
+
+```text
+ot ping <original-primary-rloc> 8 4 5 64
+```
+
+For a fixed schedule beginning one second after reservation, use count
+10 for a 30-second cut or 22 for a 90-second cut. These are fixed
+traffic replays with eight payload bytes. They do not implement the
+simulator's missing-reply stop condition. Record send times and retry
+counter deltas on both neighbors. Avoid other diagnostic pings that
+could change the routes. Use the original five-minute deadline.
+
+Power off only the original primary, leaving the shared Ethernet and
+the other radios powered. Preserve the consoles and packet capture.
+Log first promotion, renewed listener, join and numbered delivery as
+in the standby trial. If permission expires, record that outcome before
+granting again. Restore power after measuring takeover. Check that the
+same dataset and partition return. Record any manual startup or role
+commands. Check both roles and listener tables for 30 seconds, send a
+new numbered payload via the survivor and watch another 20 seconds for
+duplicates. Confirm a spent reservation stays closed until a fresh
+grant. Record startup, regrant and application recovery separately.
+
 ## Peer registration and handoff in Nexus
 
 Run `tools/test-return-path.sh` with the pinned SDK. Its second executable
@@ -608,7 +654,56 @@ issues a fresh direct grant. Logs separate these deliveries from
 automatic standby. A sleepy child may receive an already transmitted
 datagram after permission expires. Both paths check the sender and
 watch for duplicate delivery for the remainder of a 20-second window.
-The failed node stays off. This case does not exercise its reboot.
+After observing the deadline or direct grant, Nexus restores power to
+the failed primary. The test explicitly starts IPv6 and Thread with
+the saved settings, waits up to 200 seconds for a router on the original
+partition, then starts the returning Backbone Router. The survivor must
+remain primary and keep its listener. The returning router must stay
+secondary with an empty listener table for 30 seconds and another 20
+seconds of delivery testing. A still-active direct grant stays in use.
+If the original standby expired, the test checks it stayed closed and
+issues a fresh direct grant for this second delivery. The sleepy child
+must receive the new payload once and the unsubscribed parent never.
+
+### Probe traffic during primary loss
+
+`python3 tests/mlr_recovery.py build-ot-return 200` runs seven scenarios
+per seed after the Nexus build. The normal return-path suite runs 100
+seeds. Each process writes `build-ot-return/<scenario>/<seed>.log`.
+
+| Scenario | Thread traffic sent to the original primary's RLOC |
+| --- | --- |
+| power-cut | No added traffic |
+| leader-probe | The surviving leader sends four ICMPv6 echoes |
+| both-probe | The surviving leader and the sleepy child's parent each send four echoes |
+| healthy-probe | Both senders, primary powered throughout |
+| asymmetric-probe | Both senders, primary transmitter out of range for 17 seconds |
+| periodic-30 | Both senders start at reservation, power cut 30 seconds later |
+| periodic-90 | Both senders start at reservation, power cut 90 seconds later |
+
+In the four event-triggered probe scenarios the echoes start at 1, 6,
+11 and 16 seconds after the simulated event.
+The test records echo reply bitmasks and changes in direct MAC retry
+expiries at 17 seconds. Probes do not force router removal, change
+OpenThread timers or renew a grant. Both live controls require the
+original primary to retain its role for 310 seconds, standby to remain
+closed and both senders to receive a new echo reply afterwards.
+
+The periodic scenarios start one second after reservation and repeat at
+five-second intervals. Each sender receives six or eighteen replies
+before the cut. The two senders stop after four consecutive missing
+replies. The simulated send schedule has no power-loss input. The two
+senders share a clock and the test requires matching reply histories.
+Both cuts fall at the same phase of the probe interval. Each hop must
+show four direct MAC retry expiries during the outage.
+
+These experiments assume two direct neighbors and a surviving leader
+on an unchanged partition. The application runs on
+the leader only. Its test adapter supplies ready routes and one-second
+listener snapshots. The simulated listener lease is 300 seconds.
+The standby deadline is independent of that lease. A real partition or
+route change can revoke the reservation. No periodic probing, automatic
+fault detector or reboot configuration was installed on the boards.
 
 ## Passive Ethernet observation
 

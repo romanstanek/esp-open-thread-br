@@ -51,36 +51,9 @@ awk '
     }
 ' "$build"/seed-runs/{1..100}.log
 
-# A sudden power cut leaves stale Network Data. Distinguish automatic
-# standby delivery from recovery that needs a new operator grant.
-mkdir -p "$build/power-cut"
-for seed in {1..100}; do
-    log="$build/power-cut/$seed.log"
-    if ! OT_NEXUS_SEED="$seed" "$build/openbr-mlr" --power-cut >"$log" 2>&1 ||
-       ! grep -Fxq 'PASS  sleepy proxy recovers after abrupt primary power cut' "$log"; then
-        echo "Nexus power cut failure with OT_NEXUS_SEED=$seed" >&2
-        cat "$log" >&2
-        exit 1
-    fi
-done
-awk '
-    /^standby primary by / { key = "primary" }
-    /^(standby|rearmed) delivered by / { key = $1 }
-    key {
-        n[key]++
-        if (n[key] == 1 || $4 < low[key]) low[key] = $4
-        if ($4 > high[key]) high[key] = $4
-        key = ""
-    }
-    END {
-        if (n["primary"] != 100 || n["standby"] + n["rearmed"] != 100 ||
-            !n["standby"] || !n["rearmed"]) exit 1
-        printf "PASS  100 Nexus power cuts, primary by %d-%d ms\n", low["primary"], high["primary"]
-        printf "PASS  %d automatic deliveries by %d-%d ms, %d after explicit rearm by %d-%d ms\n",
-               n["standby"], low["standby"], high["standby"], n["rearmed"], low["rearmed"], high["rearmed"]
-    }
-' "$build"/power-cut/{1..100}.log
-
+# Match the same power cuts with one and two probing neighbors. Require
+# expiry, power return and the healthy and one-way radio controls.
+python3 tests/mlr_recovery.py "$build"
 python3 tests/srp_handoff.py "$build"
 
 # Compare the same devices and traffic with the SDK responder and with

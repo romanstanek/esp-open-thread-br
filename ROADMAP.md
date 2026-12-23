@@ -605,6 +605,27 @@ before standby expired. Those children received the datagram after
 303.3–340.8 seconds. These trials retained the same leader and partition.
 The five-minute grant cannot guarantee automatic recovery on power loss.
 
+The [probe comparison](docs/multicast.md#probe-traffic-during-primary-loss)
+used the same 200 Nexus seeds per scenario. Times measure simulated
+seconds after power loss. Automatic means the original grant was still
+valid at the Ethernet join. The child can receive a packet later.
+
+| Traffic to primary | Grant age at cut | Median promotion | Automatic deliveries | Time to automatic delivery |
+| --- | ---: | ---: | ---: | ---: |
+| No added traffic | 2 s | 289.45 s | 118/200 | 269.1–301.9 s |
+| Leader probes after loss | 2 s | 287.35 s | 144/200 | 264.2–301.0 s |
+| Both neighbors probe after loss | 2 s | 213.8 s | 200/200 | 188.4–256.6 s |
+| Both probe from reservation | 30 s | 211.35 s | 200/200 | 184.3–251.3 s |
+| Both probe from reservation | 90 s | 211.7 s | 51/200 | 189.2–213.9 s |
+
+In each of 200 healthy and 200 temporary one-way controls the original
+primary retained its role. In all 1,000 power cuts the returning node
+rejoined the partition as a router from stored settings in 17.6–138.8
+seconds. It remained secondary during the 50-second check. The survivor
+delivered a fresh packet once to the sleepy child after an explicit grant
+if needed. Recovery still depends on role, topology and time left on
+the grant. The probing experiment runs in Nexus only.
+
 On 22 December the [host Matter test](docs/application.md#delayed-matter-reports)
 commissioned a virtual light through lwIP. The ordinary service filter
 dropped a report after 60 seconds of simulated inactivity. The opt-in
@@ -709,10 +730,10 @@ checks the timeline, raw echoes and counters alongside health. Synthetic
 fixtures cover both the 48-hour and seven-day durations.
 
 The physical 48-hour run started at 17:19 PST on December 22. Across
-the first 150 minutes all 1,200 wired and 600 mesh probes returned. P4
+the first 160 minutes all 1,280 wired and 640 mesh probes returned. P4
 counted all wired requests and MP10 counted all wired replies. No
-new denials or health issues appeared. Six wired replies took at least
-a second. Four were final echoes without a timeout notice.
+new denials or health issues appeared. Seven wired replies took at least
+a second. Five were final echoes without a timeout notice.
 
 | Zero-based round | Wired peer | Payload bytes | Sequence | RTT (ms) | Timeout notice |
 | ---: | --- | ---: | ---: | ---: | --- |
@@ -722,6 +743,7 @@ a second. Four were final echoes without a timeout notice.
 | 277 | Waveshare S3 | 1,232 | 1 | 1,350.819 | No |
 | 285 | Waveshare S3 | 1,232 | 1 | 1,326.239 | No |
 | 291 | Waveshare S3 | 1,232 | 1 | 1,384.996 | No |
+| 305 | Waveshare S3 | 1,232 | 1 | 1,321.014 | No |
 
 Each affected five-minute interval had 40 requests on P4 and 40 replies
 on MP10. The later mesh probes in those rounds took 33–46 ms. The logs
