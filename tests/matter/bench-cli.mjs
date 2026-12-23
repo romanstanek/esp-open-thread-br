@@ -23,7 +23,8 @@ process.on("unhandledRejection", fail);
 export async function main(interfacesOf = networkInterfaces, createNetwork, onLocalPublication, onWatchReady) {
     const [directory, role, action] = process.argv.slice(2);
     const moving = action === "renumber";
-    const group = ["enroll-group", "group-on", "group-off"].includes(action);
+    const sendingGroup = action === "group-on" || action === "group-off";
+    const group = sendingGroup || action === "enroll-group" || action === "group-status";
     const flags = process.argv.slice(5);
     const publish = flags.includes("--advertise");
     const requireCheckIn = flags.includes("--require-check-in");
@@ -80,13 +81,14 @@ export async function main(interfacesOf = networkInterfaces, createNetwork, onLo
     }
     const { Network } = await import("@matter/general");
     const { NodeJsNetwork } = await import("@matter/nodejs");
-    const { BenchNetwork, checkInWitness, commandTrace, groupTrace, openController, loadFabric, operate, operateGroup, renumber, closeLitSessions } = await import("./bench.mjs");
+    const { BenchNetwork, GroupReportTimeout, checkInWitness, commandTrace, groupTrace, openController, loadFabric, operate, operateGroup, renumber, closeLitSessions } = await import("./bench.mjs");
     const env = Environment.default;
     env.vars.set("storage.lock", true);
     // Derive provenance from the selected adapter, never from trial input.
     const transport = createNetwork ? "ipc" : "node-udp6";
-    const trace = moving || action === "watch" || enrolling ? undefined : group ? groupTrace(cfg) : commandTrace(cfg, role);
-    const Adapter = group && !enrolling && !createNetwork ?
+    const trace = sendingGroup ? groupTrace(cfg) :
+        moving || action === "watch" || group ? undefined : commandTrace(cfg, role);
+    const Adapter = sendingGroup && !createNetwork ?
         (await import("./bench-wired.mjs")).GroupNetwork : NodeJsNetwork;
     const witness = requireCheckIn ? checkInWitness() : undefined;
     const network = new BenchNetwork(createNetwork ? await createNetwork(cfg) : new Adapter(), cfg, role, trace, witness, checkPath);
@@ -117,6 +119,9 @@ export async function main(interfacesOf = networkInterfaces, createNetwork, onLo
                 if (enrolling) writeFileSync("group-started.json", JSON.stringify(saved), { flag: "wx" });
                 result = await operateGroup(node, cfg, action, identity, transport, network, receipt?.address);
             } else result = await operate(node, cfg, role, action, passcode, identity, transport, onWatchReady);
+        } catch (error) {
+            if (error instanceof GroupReportTimeout) stage = "group report timeout";
+            throw error;
         } finally {
             try {
                 await closeLitSessions(node, identity, role);

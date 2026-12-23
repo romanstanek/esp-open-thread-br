@@ -414,6 +414,33 @@ and checks that both subscriptions are still active. A timeout can
 follow successful actuation. Check both lights before deciding how to
 restore their states.
 
+### Inspect an uncertain group outcome
+
+A `group report timeout` means at least one expected state change was
+missing at the 30-second deadline. The command may have reached neither,
+one or both lights. Do not infer that a retry is safe. Preserve the failed
+attempt separately and verify both physical states.
+
+After the wired routes and both unicast grants recover, check the
+existing enrollment in a fresh process. If addresses changed, follow
+the [migration procedure](#move-both-commissioned-lights-to-a-new-thread-prefix)
+first. Keep this traffic outside the individual group command captures.
+
+```sh
+tools/matter-bench.sh both group-status
+```
+
+This opens both unicast subscriptions, checks the saved group address,
+membership, access lists and key metadata, and returns each role's endpoint
+and Boolean state. Mixed states are valid. Both must stay stable during
+the check. It does not enable a group send, issue an On/Off command or
+repair missing membership. A missing enrollment receipt or failed
+membership check stops the operation. This checks current state only.
+It cannot establish which command caused a change. The controller never
+resends a group command automatically.
+
+### Verify group commands on Ethernet
+
 Save each successful command's JSON privately. For each invocation,
 use one complete classic Ethernet pcap on the controller link, with
 the tap clock synchronized to the controller to millisecond precision.
@@ -519,6 +546,38 @@ runner adds `--group-switch-nexus` on seed 3 for both builds. It sends
 the accepted encrypted group payloads through simulated MPL and sleepy
 polling. The unicast bridge and Nexus have separate addresses and clocks.
 These timings describe the individual simulations only.
+
+The additional `--group-outage` trial uses an actual Matter.js Off
+datagram for the loss step instead of a synthetic probe. Nexus injects
+it at the survivor immediately after primary power loss. Neither
+simulated receiver may see it before takeover. The controller must
+time out with no success record and no state transition. The simulator
+signals takeover only after the listener and forwarding permission are
+active. A separate negative probe checks an expired standby reservation
+before the fixture renews it.
+
+After renumbering, the fixture runs `both group-status` on the original
+fabric and requires both virtual lights to remain on. Only then does it
+start a separate Off command. Reusing the dropped bytes fails the trial.
+This is a test harness decision for controlled virtual devices. An
+operator must assess any physical retry independently. The controller's
+real-time 30-second wait runs concurrently with the simulated clock.
+Their difference is not a measurement of physical downtime.
+
+To repeat the outage cases after preparation and the two Nexus builds,
+run from the repository root with the ESP-IDF environment active.
+
+```sh
+bash tests/matter_transit.sh
+bash tests/matter_group.sh
+for build in build-ot-radio build-ot-return; do
+  python3 tests/matter_outage.py "$build" || exit 1
+  for seed in 1 3 56; do
+    OT_NEXUS_SEED="$seed" OPENBR_MLR="$PWD/$build/openbr-mlr" \
+      node build-matter-bench/bench-test.mjs --group-outage || exit 1
+  done
+done
+```
 
 ## Match commands to the wired path
 

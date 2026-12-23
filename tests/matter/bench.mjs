@@ -527,15 +527,19 @@ export async function operate(node, config, role, action, passcode, identity, tr
         transitioned: actuating ? before !== on : undefined };
 }
 
+// No state report by the deadline leaves the remote outcome unknown.
+export class GroupReportTimeout extends Error {}
+
 // Use fresh unicast subscriptions as witnesses. A successful group send has
 // no command response and cannot establish that either light acted.
 export async function operateGroup(node, config, action, identity, transport, network, expectedAddress) {
-    requireState(["enroll-group", "group-on", "group-off"].includes(action));
+    requireState(["enroll-group", "group-on", "group-off", "group-status"].includes(action));
     const { groupId, enrollGroup, groupAddress, verifyGroupMembers } = await import("./bench-groups.mjs");
     const { Invoke, InvokeResult, PeerAddress } = await import("@matter/main/protocol");
     const { OnOff } = await import("@matter/main/clusters/on-off");
     const { fabric } = identity;
     const members = [], observers = [];
+    const inspecting = action === "group-status";
     const enrolling = action === "enroll-group", target = action === "group-on";
     let group, deadline;
     if (!enrolling) {
@@ -547,7 +551,7 @@ export async function operateGroup(node, config, action, identity, transport, ne
         for (const role of Object.keys(ids)) {
             const { peer, light } = await connect(node, config, role, "watch", undefined, identity);
             const before = light.state.onOff.onOff;
-            requireState(enrolling || before !== target);
+            requireState(enrolling || inspecting || before !== target);
             const member = { role, peer, light, before, changes: [], interrupted: false };
             member.checkSession = observeSession(node, peer, () => { member.interrupted = true; }, observers);
             const status = peer.events.network.subscriptionStatusChanged;
@@ -573,6 +577,10 @@ export async function operateGroup(node, config, action, identity, transport, ne
         let invoked_ms;
         if (enrolling) {
             group = await enrollGroup(node, fabric, members, network.checkPath);
+        } else if (inspecting) {
+            // Read the restored membership without enabling a group send.
+            await verifyGroupMembers(fabric, members);
+            requireState(network.groupSent === 0);
         } else {
             await verifyGroupMembers(fabric, members);
             const remote = await node.peers.forAddress(PeerAddress({
@@ -589,7 +597,8 @@ export async function operateGroup(node, config, action, identity, transport, ne
             requireState(response === undefined && performance.now() <= deadline);
             while (members.some(m => !m.changes.length)) {
                 network.checkPublication();
-                requireState(performance.now() < deadline && members.every(m => !m.interrupted));
+                requireState(members.every(m => !m.interrupted));
+                if (performance.now() >= deadline) throw new GroupReportTimeout();
                 await sleep(100);
             }
             requireState(network.groupSent === 1);
@@ -597,13 +606,13 @@ export async function operateGroup(node, config, action, identity, transport, ne
         await checkMembers();
         const states = members.map(({ role, light, before, changes }) => {
             const on = light.state.onOff.onOff;
-            requireState(enrolling ? !changes.length && before === on :
+            requireState(enrolling || inspecting ? !changes.length && before === on :
                 changes.length === 1 && changes[0].afterSend && changes[0].value === target && on === target);
             return { role, endpoint: config[role].endpoint, before, on };
         });
         return { transport, role: "both", action, group, states, subscribed: true,
             fabric: identity.fingerprint.slice(0, 16), binding: captureBinding(config),
-            started_ms, invoked_ms, changed_ms: enrolling ? undefined : members.map(m => m.changes[0].time),
+            started_ms, invoked_ms, changed_ms: enrolling || inspecting ? undefined : members.map(m => m.changes[0].time),
             completed_ms: Date.now() };
     } finally {
         for (const off of observers) off();

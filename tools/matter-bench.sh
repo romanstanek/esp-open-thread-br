@@ -78,6 +78,9 @@ case "${1-}" in
                 echo "Testing group control across a prefix change with $build"
                 OT_NEXUS_SEED=3 OPENBR_MLR="$PWD/$build/openbr-mlr" \
                     node build-matter-bench/bench-test.mjs --group-switch-nexus
+                echo "Testing a command during primary loss with $build"
+                OT_NEXUS_SEED=3 OPENBR_MLR="$PWD/$build/openbr-mlr" \
+                    node build-matter-bench/bench-test.mjs --group-outage
             done
             exit 0
         fi
@@ -119,7 +122,7 @@ case "${1-}" in
         exec node build-matter-bench/bench-cli.mjs private/matter-controller "$@"
         ;;
     *)
-        echo 'Usage: tools/matter-bench.sh prepare | finish-renumber | group-nexus | transit | lost-close | {always_on|sleepy} {pair|status|on|off|watch} | sleepy status --require-check-in [--advertise] | both {watch|renumber|enroll-group|group-on|group-off} [--advertise]' >&2
+        echo 'Usage: tools/matter-bench.sh prepare | finish-renumber | group-nexus | transit | lost-close | {always_on|sleepy} {pair|status|on|off|watch} | sleepy status --require-check-in [--advertise] | both {watch|renumber|enroll-group|group-on|group-off|group-status} [--advertise]' >&2
         exit 2
         ;;
 esac

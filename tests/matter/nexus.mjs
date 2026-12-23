@@ -7,12 +7,14 @@ import { createInterface } from "node:readline";
 const masks = [1, 3, 0, 3, 2];
 const success = "PASS  multicast payloads crossed MPL and sleepy polling";
 
-export async function nexus(address) {
+export async function nexus(address, { outage = false } = {}) {
     const executable = process.env.OPENBR_MLR;
     if (!executable || !isAbsolute(executable)) throw new Error("OPENBR_MLR must be an absolute path");
-    const child = spawn(executable, ["--matter", address], { stdio: ["pipe", "pipe", "ignore"] });
+    const child = spawn(executable, [outage ? "--matter-outage" : "--matter", address],
+        { stdio: ["pipe", "pipe", "ignore"] });
     const timings = [], rearmed = [];
     let takeover, restored;
+    let waiting, lost, waited = false;
     let step = 0, pending, failure, passed = false, closing = false, exited = false;
 
     function fail(reason) {
@@ -22,13 +24,18 @@ export async function nexus(address) {
             pending.reject(failure);
             pending = undefined;
         }
+        if (waiting) {
+            clearTimeout(waiting.timer);
+            waiting.reject(failure);
+            waiting = undefined;
+        }
         if (!exited) child.kill("SIGKILL");
         return failure;
     }
 
     const finished = new Promise(resolve => child.once("close", code => {
         exited = true;
-        if (code !== 0 || !passed || pending) fail("Nexus ended without a successful trial");
+        if (code !== 0 || !passed || pending || waiting) fail("Nexus ended without a successful trial");
         resolve();
     }));
     child.on("error", () => fail("Nexus process error"));
@@ -45,8 +52,14 @@ export async function nexus(address) {
         const timing = /^(takeover|restored) ms=(\d+)$/.exec(line);
         if (timing) {
             const ms = Number(timing[2]);
-            if (timing[1] === "takeover" && step === 3 && takeover === undefined && ms >= 20000 && ms <= 421000) takeover = ms;
-            else if (timing[1] === "restored" && step === 4 && restored === undefined && ms > 0 && ms <= 200000) restored = ms;
+            if (timing[1] === "takeover" && step === 3 && takeover === undefined && ms >= 20000 && ms <= 421000) {
+                takeover = ms;
+                if (waiting) {
+                    clearTimeout(waiting.timer);
+                    waiting.resolve();
+                    waiting = undefined;
+                }
+            } else if (timing[1] === "restored" && step === 4 && restored === undefined && ms > 0 && ms <= 200000) restored = ms;
             else fail("Invalid Nexus takeover or restoration time");
             return;
         }
@@ -70,10 +83,11 @@ export async function nexus(address) {
         const polls = Number(pollText), ms = Number(timeText);
         if (Number(received) !== mask || awake !== (mask & 1 ? hex : "-") ||
             sleepy !== (mask & 2 ? hex : "-") || !Number.isSafeInteger(polls) ||
-            ((mask & 2) && polls === 0) || (mask ? ms <= 0 || ms > 20000 : ms !== 0)) {
+            (((mask & 2) || (outage && step === 2)) && polls === 0) || (mask ? ms <= 0 || ms > 20000 : ms !== 0)) {
             return fail("Invalid Nexus delivery or polling evidence");
         }
         timings.push(ms);
+        if (outage && step === 2) lost = hex;
         clearTimeout(timer);
         pending = undefined;
         step++;
@@ -81,9 +95,24 @@ export async function nexus(address) {
     });
 
     return {
+        async waitForTakeover() {
+            if (failure) throw failure;
+            if (!outage || closing || exited || pending || step !== 3 || waited) {
+                throw fail("Unexpected Nexus takeover wait");
+            }
+            waited = true;
+            // Both lines can arrive in a single stdout read, before the
+            // caller resumes from the lost transmission.
+            if (takeover !== undefined) return;
+            return new Promise((resolve, reject) => {
+                const timer = setTimeout(() => fail("Nexus takeover timed out"), 30000);
+                waiting = { resolve, reject, timer };
+            });
+        },
         async transmit(mask, hex) {
             if (failure) throw failure;
-            if (closing || pending || step >= masks.length || mask !== masks[step] ||
+            if (closing || exited || pending || waiting || step >= masks.length || mask !== masks[step] ||
+                (outage && step === 3 && (!waited || takeover === undefined || lost === hex)) ||
                 typeof hex !== "string" || !/^(?:[0-9a-f]{2}){1,1232}$/.test(hex)) {
                 throw fail("Invalid Nexus request or trial order");
             }

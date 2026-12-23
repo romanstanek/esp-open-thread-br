@@ -2437,6 +2437,27 @@ the routers used separate address spaces, and the Ethernet captures
 were synthetic. Physical commissioning, independent observation of
 actuation, listener registration and failover remain open.
 
+### Group command at primary loss
+
+The [outage trial](docs/matter-controller.md#replay-with-virtual-lights)
+passed with seeds 1, 3 and 56 on radio alone and with TREL. Each run sent an encrypted Matter.js Off to the standby at the instant the primary
+lost power in Nexus. Unlike the earlier run that waited for takeover,
+this attempt reached neither simulated UDP receiver. The controller
+reported a timeout after 30 seconds with no success record. Neither
+virtual light changed state. After takeover and renumbering, a fresh
+[read of both lights and their group membership](docs/matter-controller.md#inspect-an-uncertain-group-outcome)
+found both still on. A separate Off on the same fabric reached both
+lights. This scenario uses independent simulator and controller clocks.
+
+The original 100-seed multicast sweep passed on each transport. With
+fixed synthetic packets, radio-only seed 56 required a new grant before
+takeover readiness at 299.8 simulated seconds. The fixture now verifies
+permission before signaling readiness to the controller. Both builds
+rejected an exact copy of the lost payload as retry evidence. The new
+`both group-status` command also preserved mixed On/Off states and
+refused a missing membership in virtual trials. A physical timeout
+alone leaves the outcome unknown.
+
 ### Clean Backbone TMF images at `9d7f142`
 
 The clean checkout passed the host suite and all four builds with

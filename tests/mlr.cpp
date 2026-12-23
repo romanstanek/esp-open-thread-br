@@ -112,7 +112,8 @@ static void FromThread(otMessage *message, void *)
 
 int main(int argc, char **argv)
 {
-    if (argc == 3 && !strcmp(argv[1], "--matter")) return MatterMlr(argv[2]);
+    if (argc == 3 && !strcmp(argv[1], "--matter")) return MatterMlr(argv[2], false);
+    if (argc == 3 && !strcmp(argv[1], "--matter-outage")) return MatterMlr(argv[2], true);
     bool single = argc == 2 && !strcmp(argv[1], "--leader-probe");
     bool healthy = argc == 2 && !strcmp(argv[1], "--healthy-probe");
     bool asymmetric = argc == 2 && !strcmp(argv[1], "--asymmetric-probe");

@@ -24,7 +24,8 @@ Logger.level = LogLevel.ERROR;
 
 const immediate = process.argv[2] === "--recover-close";
 const lostClose = immediate || process.argv[2] === "--lost-close";
-const switchNexus = process.argv[2] === "--group-switch-nexus";
+const groupOutage = process.argv[2] === "--group-outage";
+const switchNexus = groupOutage || process.argv[2] === "--group-switch-nexus";
 const groupNexus = switchNexus || process.argv[2] === "--group-nexus";
 const switchTransit = switchNexus || process.argv[2] === "--group-switch-transit";
 const groupTransit = switchTransit || groupNexus || process.argv[2] === "--group-transit";
@@ -117,7 +118,7 @@ async function command(role, action, expectFailure = false, pin) {
     child = fork(new URL("./bench-ipc.mjs", import.meta.url), args,
         { silent: true, serialization: "advanced" });
     const done = once(child, "close");
-    let delivery, deliveryError, messages = 0;
+    let delivery, deliveryError, messages = 0, lostAt;
     child.on("message", packet => {
         ++messages;
         if (packet === "group-listening") {
@@ -166,7 +167,16 @@ async function command(role, action, expectFailure = false, pin) {
                 // two independent UDP receipts and a new sleepy-child poll.
                 assert.deepEqual(roles, ["always_on", "sleepy"]);
                 assert.notEqual(members[0], members[1]);
-                delivery = groupRadio.transmit(3, Buffer.from(packet.payload).toString("hex")).then(receipts => {
+                const lost = groupOutage && expectFailure === "outage";
+                if (lost) {
+                    assert.equal(action, "group-off");
+                    lostAt = performance.now();
+                }
+                delivery = groupRadio.transmit(lost ? 0 : 3, Buffer.from(packet.payload).toString("hex")).then(receipts => {
+                    if (lost) {
+                        assert.deepEqual(receipts, ["-", "-"]);
+                        return;
+                    }
                     assert.ok(members.every(net => net.shouldReceive(groupAddress)));
                     for (const [i, net] of members.entries()) {
                         const payload = Uint8Array.from(Buffer.from(receipts[i], "hex"));
@@ -220,6 +230,10 @@ async function command(role, action, expectFailure = false, pin) {
         assert.equal(exit, 1);
         assert.equal(output.length, 0);
         assert.match(errors, /^Matter bench failed during /);
+        if (expectFailure === "outage") {
+            assert.match(errors, /^Matter bench failed during group report timeout\./);
+            assert.ok(delivery && performance.now() - lostAt >= 29000);
+        }
         if (expectFailure === "quarantine") {
             assert.match(errors, /^Matter bench failed during private workspace validation\./);
             assert.equal(messages, 0, "quarantined controller emitted traffic or opened sockets");
@@ -588,10 +602,11 @@ async function groupRestart() {
         assert.equal(result.on, false);
         assert.equal(lights[role].state.onOff.onOff, false);
     }
+    let localChange;
     const changes = roles.map(role => {
         const values = [];
         lights[role].events.onOff.onOff$Changed.on(value => {
-            assert.equal(groupFrames, 1, "light changed without a group datagram");
+            if (role !== localChange) assert.equal(groupFrames, 1, "light changed without a group datagram");
             values.push(value);
         });
         return values;
@@ -605,7 +620,22 @@ async function groupRestart() {
         assert.deepEqual(roles.map(role => lights[role].state.onOff.onOff), before);
         assert.deepEqual(changes, [[], []]);
     }
+    async function inspectGroup(values) {
+        groupFrames = 0;
+        for (const list of changes) list.length = 0;
+        const status = await command("both", "group-status");
+        assert.equal(status.action, "group-status");
+        assert.equal(status.fabric, fabric);
+        assert.equal(status.group, groupAddress);
+        assert.ok(status.subscribed);
+        assert.deepEqual(status.states, roles.map((role, i) => ({
+            role, endpoint: cfg[role].endpoint, before: values[i], on: values[i],
+        })));
+        assert.equal(groupFrames, 0);
+        assert.deepEqual(changes, [[], []]);
+    }
     await refuse("group-on");
+    await refuse("group-status");
     for (const action of ["enroll-group", "group-on", "group-off"]) {
         const before = action === "group-off", on = action === "group-on";
         groupFrames = 0;
@@ -658,8 +688,20 @@ async function groupRestart() {
             await refuse("group-on");
             writeFileSync(path, JSON.stringify(receipt));
         } else await refuse(action); // Already at target, no second multicast.
-        if (groupNexus && action === "group-on")
+        if (groupOutage && action === "group-on") {
+            // The first encrypted Off itself encounters the power cut.
+            // Do not deliver it locally, or use it again after takeover.
+            events.length = 0;
+            await command("both", "group-off", "outage");
+            assert.equal(groupFrames, 1);
+            assert.deepEqual(changes, [[], []]);
+            await groupRadio.waitForTakeover();
+            for (const role of roles) assert.equal(lights[role].state.onOff.onOff, true);
+            groupFrames = 0;
+            console.log("PASS one encrypted Off lost at primary failure, report timeout and no delayed actuation");
+        } else if (groupNexus && action === "group-on") {
             await groupRadio.transmit(0, Buffer.from("primary-lost").toString("hex"));
+        }
         if ((groupRenumber && action === "enroll-group") || (groupSwitch && action === "group-on")) {
             // Move the enrolled devices before On or between On and Off.
             // Keep the original fabric, multicast group and endpoint state.
@@ -694,13 +736,19 @@ async function groupRestart() {
             assert.deepEqual(JSON.parse(readFileSync(path, "utf8")), { ...receipt, binding: saved.binding });
             assert.deepEqual(JSON.parse(readFileSync(join(dir, "group-started.json"), "utf8")), saved);
             await refuse("enroll-group");
+            if (groupOutage) {
+                // Both virtual lights must still be On after a fresh
+                // subscription and membership read, before any new Off.
+                await inspectGroup([true, true]);
+                console.log("PASS fresh subscriptions and group membership with both lights still on");
+            }
         }
         if (groupNexus) {
             // Independent synthetic UDP controls for the fixed five-step
             // simulator. These bytes never enter either Matter device.
             if (action === "enroll-group") {
                 const { nexus } = await import("./nexus.mjs");
-                groupRadio = await nexus(groupAddress);
+                groupRadio = await nexus(groupAddress, { outage: groupOutage });
                 await groupRadio.transmit(1, Buffer.from("awake-only").toString("hex"));
             } else if (action === "group-off") {
                 await groupRadio.transmit(2, Buffer.from("sleepy-only").toString("hex"));
@@ -708,6 +756,19 @@ async function groupRestart() {
                 groupRadio = undefined;
             }
         }
+    }
+    await inspectGroup([false, false]);
+    if (process.argv[2] === "--groups") {
+        // Model one manual switch. A read must preserve divergent states.
+        for (const on of [true, false]) {
+            localChange = "always_on";
+            await lights.always_on.set({ onOff: { onOff: on } });
+            localChange = undefined;
+            await inspectGroup([on, false]);
+            assert.equal(lights.always_on.state.onOff.onOff, on);
+            assert.equal(lights.sleepy.state.onOff.onOff, false);
+        }
+        console.log("PASS group status preserved mixed states without multicast");
     }
     // Remove the remote membership locally, leaving the controller receipt
     // and the other endpoint intact. A stale receipt cannot authorize a send.
@@ -721,6 +782,7 @@ async function groupRestart() {
     assert.equal(dev.stateOf("groupKeyManagement").groupTable.length, 0);
     assert.equal(devices.always_on.stateOf("groupKeyManagement").groupTable.length, 1);
     await refuse("group-on");
+    await refuse("group-status");
     console.log("PASS fresh-process group enrollment, duplicate rejection and multicast On/Off on both lights");
     if (groupRecover) console.log("PASS interrupted promotion, quarantine, offline repair and two fresh subscriptions");
     if (groupRenumber) console.log("PASS retained group controlled both lights after a shared /64 change");

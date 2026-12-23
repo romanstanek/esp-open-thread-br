@@ -39,7 +39,7 @@ struct MatterReceiver {
     }
 };
 
-static int MatterMlr(const char *address)
+static int MatterMlr(const char *address, bool outage)
 {
     SuccessOrQuit(group.FromString(address));
     SuccessOrQuit(host.FromString("fd5a:33b4:1701:1::2"));
@@ -97,8 +97,51 @@ static int MatterMlr(const char *address)
     sleepyRx.Open(sleepy, 2);
     unsigned cutTime = 0;
     bool renewed = false;
+    uint8_t dropped[1232];
+    unsigned droppedLen = 0;
+    auto ensureGrant = [&](unsigned elapsed, const uint8_t *probe, unsigned len) {
+        // A consumed standby permission expires 300 s after reservation.
+        bool expired = !renewed && elapsed >= 298000;
+        VerifyOrQuit(mlr_active() == !expired && mlr_joined() == !expired);
+        if (expired) {
+            mlr_matter_send(instance, host.mFields.m8, probe, len, false);
+            mlr_auto_arm(host.mFields.m8);
+            renewed = true;
+        }
+        VerifyOrQuit(mlr_active() && mlr_joined());
+        return expired;
+    };
+    auto takeover = [&]() {
+        unsigned elapsed = 20000;
+        while (elapsed < 420000) {
+            VerifyOrQuit(!original.IsPowered());
+            if (Remaining(instance) && mlr_reports() && (elapsed >= 298000 || mlr_joined())) break;
+            advance(100);
+            elapsed += 100;
+        }
+        VerifyOrQuit(elapsed < 420000 && br.Get<BackboneRouter::Local>().IsPrimary());
+        // After expiry the lack of a join cannot tell us when the listener
+        // snapshot reached the worker. Allow one full snapshot period.
+        if (elapsed >= 298000) {
+            advance(1000);
+            elapsed += 1000;
+        }
+        VerifyOrQuit(sim.GetNow().GetValue() - cutTime == elapsed);
+        VerifyOrQuit(!awakeRx.length && !sleepyRx.length);
+        if (outage) {
+            // Only release the controller after the survivor has permission.
+            // Use a separate negative probe before any required regrant.
+            const uint8_t probe[] = {0x01};
+            ensureGrant(elapsed, probe, sizeof(probe));
+        }
+        printf("takeover ms=%u\n", elapsed);
+        if (outage) fflush(stdout);
+    };
     const unsigned masks[] = {1, 3, 0, 3, 2};
     for (unsigned step = 0; step < 5; ++step) {
+        // In outage mode the controller waits for the listener before
+        // creating the retry. Keep the original read-first protocol otherwise.
+        if (outage && step == 3) takeover();
         char line[2470];
         VerifyOrQuit(fgets(line, sizeof(line), stdin) && line[0] == '0' + masks[step] && line[1] == ' ');
         char *hex = line + 2;
@@ -118,6 +161,10 @@ static int MatterMlr(const char *address)
                          Remaining(&original.GetInstance()) && !Remaining(instance) && !mlr_active());
         }
         if (step == 2) {
+            if (outage) {
+                droppedLen = len;
+                memcpy(dropped, data, len);
+            }
             mlr_standby(instance, host.mFields.m8);
             advance(2000);
             cutTime = sim.GetNow().GetValue();
@@ -125,22 +172,11 @@ static int MatterMlr(const char *address)
             VerifyOrQuit(!mlr_joined() && !mlr_active());
         }
         if (step == 3) {
-            unsigned elapsed = 20000;
-            while (elapsed < 420000) {
-                VerifyOrQuit(!original.IsPowered());
-                if (Remaining(instance) && mlr_reports() && (elapsed >= 298000 || mlr_joined())) break;
-                advance(100);
-                elapsed += 100;
+            if (outage) {
+                VerifyOrQuit(droppedLen && (len != droppedLen || memcmp(data, dropped, len) != 0));
+            } else {
+                takeover();
             }
-            VerifyOrQuit(elapsed < 420000 && br.Get<BackboneRouter::Local>().IsPrimary());
-            // After expiry the lack of a join cannot tell us when the listener
-            // snapshot reached the worker. Allow one full snapshot period.
-            if (elapsed >= 298000) {
-                advance(1000);
-                elapsed += 1000;
-            }
-            VerifyOrQuit(sim.GetNow().GetValue() - cutTime == elapsed);
-            printf("takeover ms=%u\n", elapsed);
         }
         if (step == 4) {
             // Restore the original gateway with its retained network settings.
@@ -166,16 +202,8 @@ static int MatterMlr(const char *address)
             printf("restored ms=%u\n", reboot);
         }
         if (step >= 3) {
-            // A consumed standby permission still expires 300 s after reservation.
-            // Service the worker before comparing its MLD state with the deadline.
             unsigned elapsed = sim.GetNow().GetValue() - cutTime;
-            bool expired = !renewed && elapsed >= 298000;
-            VerifyOrQuit(mlr_active() == !expired && mlr_joined() == !expired);
-            if (expired) {
-                mlr_matter_send(instance, host.mFields.m8, data, len, false);
-                mlr_auto_arm(host.mFields.m8);
-                renewed = true;
-            }
+            bool expired = (outage && step == 3) ? renewed : ensureGrant(elapsed, data, len);
             printf("permission step=%u elapsed=%u rearm=%u\n", step, elapsed, expired);
         }
         VerifyOrQuit(sleepy.Get<Mle::Mle>().IsChild() && !otThreadGetLinkMode(&sleepy.GetInstance()).mRxOnWhenIdle);
