@@ -914,7 +914,7 @@ A failed socket can then remove local registrations. For planned
 maintenance, `lab srp off` withdraws the server and stops publishing.
 Stopping only mDNS leaves the Thread server available.
 The experimental responder [combines local and LAN instance names](docs/srp.md#browsing-when-registrations-are-split-across-routers)
-for a base service browse that matches local SRP records.
+for a base service browse, including when all instances are on Ethernet.
 Follow the
 [isolated discovery procedure](ROADMAP.md#3-make-services-discoverable)
 to test each direction. Physical discovery remains unverified.

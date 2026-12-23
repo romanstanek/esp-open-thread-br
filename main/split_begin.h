@@ -1,8 +1,8 @@
 // Server::ProcessQuery, before the first local SRP answer is appended.
-// Preserve the upstream paths for subtypes, non-PTR queries, pure LAN
-// lookups and user-provided query handlers.
+// Preserve the upstream paths for subtypes, non-PTR queries and
+// user-provided query handlers.
 if (response.mQuestions.IsFor(kRrTypePtr) && !mQuerySubscribe.IsSet() && mDiscoveryProxy.IsRunning() &&
-    response.mOffsets.mServiceName == Response::kQueryNameOffset && SplitBrowse::local(GetInstance(), response)) {
+    response.mOffsets.mServiceName == Response::kQueryNameOffset) {
     Name::Buffer type;
     response.ReadQueryName(type);
     if (StripDomainName(type) == kErrorNone && strlen(type) < sizeof(collectors[0].type)) {
@@ -10,6 +10,7 @@ if (response.mQuestions.IsFor(kRrTypePtr) && !mQuerySubscribe.IsSet() && mDiscov
             auto &slot = collectors[i];
             if (slot.query) continue;
             slot = {};
+            slot.startedLocal = SplitBrowse::local(GetInstance(), response);
             slot.owner = &GetInstance();
             slot.query = response.mMessage.Get();
             memcpy(slot.type, type, strlen(type) + 1);
@@ -22,7 +23,7 @@ if (response.mQuestions.IsFor(kRrTypePtr) && !mQuerySubscribe.IsSet() && mDiscov
             ProxyQueryInfo info;
             info.mQuestions = response.mQuestions;
             info.mMessageInfo = *aRequest.mMessageInfo;
-            info.mExpireTime = TimerMilli::GetNow() + 500;
+            info.mExpireTime = TimerMilli::GetNow() + SplitBrowse::kWindow;
             info.mOffsets = response.mOffsets;
             info.mAction = kNoAction;
             if (slot.query->Append(info) != kErrorNone) {

@@ -14,6 +14,7 @@ static const char fqdn[] = "_demo._udp.default.service.arpa.";
 static const char *labels[] = {"desk", "lamp"};
 static const char *hosts[] = {"left", "right"};
 static Ip6::Address addresses[2];
+static Ip6::Address wiredAddress;
 static unsigned lanMask;
 
 static unsigned Index(const char *label)
@@ -28,7 +29,16 @@ struct Browse {
     bool done = false;
     unsigned mask = 0;
     const char (*extras)[10] = nullptr;
+    bool checkAdditional = false;
 };
+
+static void CheckWired(const otDnsServiceInfo &info, unsigned index)
+{
+    VerifyOrQuit(info.mTtl && info.mTxtDataTtl && info.mHostAddressTtl);
+    VerifyOrQuit(info.mPort == 4321 + index && !strcmp(info.mHostNameBuffer, "wired.default.service.arpa."));
+    VerifyOrQuit(!info.mTxtDataTruncated && info.mTxtDataSize == 4 && !memcmp(info.mTxtData, "\003v=1", 4));
+    VerifyOrQuit(otIp6IsAddressEqual(&info.mHostAddress, &wiredAddress));
+}
 
 static void Results(otError error, const otDnsBrowseResponse *response, void *context)
 {
@@ -48,8 +58,99 @@ static void Results(otError error, const otDnsBrowseResponse *response, void *co
         if (!bit) bit = 1u << Index(label);
         VerifyOrQuit(!(b.mask & bit));
         b.mask |= bit;
+        if (b.checkAdditional) {
+            otDnsServiceInfo info{};
+            char host[128];
+            uint8_t txt[32];
+            info.mHostNameBuffer = host;
+            info.mHostNameBufferSize = sizeof(host);
+            info.mTxtData = txt;
+            info.mTxtDataSize = sizeof(txt);
+            SuccessOrQuit(otDnsBrowseResponseGetServiceInfo(response, label, &info));
+            CheckWired(info, 0);
+        }
     }
     b.done = true;
+}
+
+static void WiredOnly(Core &sim, otInstance *lan, otInstance *observer, otDnsQueryConfig config)
+{
+    // No SRP registry has this type. Both names must be discovered over
+    // Ethernet, including on the first browse with an empty proxy cache.
+    constexpr char service[] = "_wired._udp.default.service.arpa.";
+    otMdnsHost host{};
+    host.mHostName = "wired";
+    SuccessOrQuit(wiredAddress.FromString("fd31:42:2::15"));
+    host.mAddresses = &wiredAddress;
+    host.mAddressesLength = 1;
+    SuccessOrQuit(otMdnsRegisterHost(lan, &host, 0, nullptr));
+    otMdnsService entries[2]{};
+    uint8_t txt[] = {3, 'v', '=', '1'};
+    for (unsigned i = 0; i < 2; ++i) {
+        auto &entry = entries[i];
+        entry.mServiceType = "_wired._udp";
+        entry.mHostName = host.mHostName;
+        entry.mServiceInstance = labels[i];
+        entry.mPort = 4321 + i;
+        entry.mTxtData = txt;
+        entry.mTxtDataLength = sizeof(txt);
+        SuccessOrQuit(otMdnsRegisterService(lan, &entry, i + 1, nullptr));
+    }
+    sim.AdvanceTime(5000);
+    config.mResponseTimeout = 12000;
+    config.mMaxTxAttempts = 1;
+    Browse both;
+    SuccessOrQuit(otDnsClientBrowse(observer, service, Results, &both, &config));
+    sim.AdvanceTime(8000);
+    VerifyOrQuit(both.done);
+    printf("wired-only mask=%u\n", both.mask);
+#ifdef STOCK_DNSSD
+    VerifyOrQuit(both.mask == 1 || both.mask == 2);
+#else
+    VerifyOrQuit(both.mask == 3);
+#endif
+    // Both instances must resolve independently, including the label
+    // omitted by the original responder.
+    for (unsigned i = 0; i < 2; ++i) {
+        unsigned index = i;
+        auto resolve = [](otError error, const otDnsServiceResponse *answer, void *context) {
+            SuccessOrQuit(error);
+            auto &expected = *static_cast<unsigned *>(context);
+            otDnsServiceInfo info{};
+            char name[128];
+            uint8_t text[32];
+            info.mHostNameBuffer = name;
+            info.mHostNameBufferSize = sizeof(name);
+            info.mTxtData = text;
+            info.mTxtDataSize = sizeof(text);
+            SuccessOrQuit(otDnsServiceResponseGetServiceInfo(answer, &info));
+            CheckWired(info, expected);
+            expected = 2;
+        };
+        SuccessOrQuit(otDnsClientResolveServiceAndHostAddress(observer, labels[i], service, resolve, &index, &config));
+        sim.AdvanceTime(8000);
+        VerifyOrQuit(index == 2);
+    }
+    SuccessOrQuit(otMdnsUnregisterService(lan, &entries[1]));
+    sim.AdvanceTime(5000);
+    Browse singles[4];
+    for (auto &single : singles) {
+        single.checkAdditional = true;
+        SuccessOrQuit(otDnsClientBrowse(observer, service, Results, &single, &config));
+    }
+    sim.AdvanceTime(8000);
+    for (auto &single : singles) VerifyOrQuit(single.done && single.mask == 1);
+    SuccessOrQuit(otMdnsUnregisterService(lan, &entries[0]));
+    SuccessOrQuit(otMdnsUnregisterHost(lan, &host));
+    sim.AdvanceTime(5000);
+    Browse empty;
+    SuccessOrQuit(otDnsClientBrowse(observer, service, Results, &empty, &config));
+    // The collection window comes out of the six-second proxy timeout.
+    sim.AdvanceTime(5900);
+    VerifyOrQuit(!empty.done);
+    sim.AdvanceTime(300);
+    VerifyOrQuit(empty.done && !empty.mask);
+    puts("PASS  LAN-only browse retains single-answer details and clears both withdrawals");
 }
 
 struct Resolution {
@@ -140,6 +241,7 @@ int main()
     SuccessOrQuit(otMdnsStartBrowser(&lan.GetInstance(), &browser));
     sim.AdvanceTime(5000);
     VerifyOrQuit(lanMask == 3);
+    WiredOnly(sim, &lan.GetInstance(), observer, configs[0]);
     for (unsigned i = 0; i < 2; ++i) {
         const auto &counters = *otDnssdGetCounters(&routers[i]->GetInstance());
         const auto &other = *otDnssdGetCounters(&routers[1-i]->GetInstance());

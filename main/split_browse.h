@@ -2,6 +2,7 @@
 // run on the serialized OpenThread thread. No SRP record pointer is retained.
 namespace {
 struct SplitBrowse {
+    static constexpr uint32_t kWindow = 500;
     struct Entry {
         char label[64];
         uint32_t ttl;
@@ -14,6 +15,7 @@ struct SplitBrowse {
     char fullName[80];
     Entry remote[8];
     bool overflow;
+    bool startedLocal;
 
     void receive(otInstance *instance, const otMdnsBrowseResult &result)
     {

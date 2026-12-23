@@ -512,9 +512,10 @@ only the local name in a browse.
 The experimental native mDNS profiles build a project-local copy of
 the [DNS-SD responder](../boards/split_browse.cmake) from the pinned
 SDK. The build checks the source digest and leaves the SDK intact.
-While the discovery proxy is running, a base service PTR query with
-a local match opens a native browser for 500 ms of cached and newly
-received Ethernet results. This adds latency even with one instance.
+While the discovery proxy is running, a base service PTR query opens a
+native browser for 500 ms of cached and newly received Ethernet results.
+This also covers types for which every instance is on the LAN. The
+collection window adds latency even with one instance.
 The default, Thread-only SRP and OTA builds keep the original responder.
 
 - Each pending query owns a distinct callback. The existing OpenThread
@@ -524,19 +525,22 @@ The default, Thread-only SRP and OTA builds keep the original responder.
   removes a collected label. On completion the responder checks the
   infrastructure interface again and reads the current SRP records.
   Remote answers use the discovery proxy's ten-second TTL cap.
-- Only one total PTR answer from a local registration can carry the
-  local SRV, TXT and address records in the additional section. For
-  multiple answers resolve each instance explicitly. Equal instance
-  names with conflicting metadata require independent investigation.
+- With a single local answer, the SRP server can include SRV, TXT and
+  address records. With no local match at either end of the window and
+  zero or one remote name, the original discovery proxy uses the rest
+  of its six-second deadline to wait for a first result or resolve the
+  single instance and include those additional records. For multiple
+  answers resolve each instance explicitly. Equal instance names with
+  conflicting metadata require independent investigation.
 - The lab supports four concurrent merged queries, each holding up to
   eight distinct remote labels. A capacity failure returns DNS server
   failure. The client should retry later. A shutdown before the deadline
   discards pending LAN answers. A server shutdown can fail the query.
 - Subtypes, types of 48 bytes or longer after removing the domain,
-  direct resolution, custom query handlers and queries without a local
-  registration keep the pinned behavior. The original discovery proxy
-  can return just the first remote instance. Packet loss, late multicast
-  replies and still-valid cache entries can affect this bounded sample.
+  direct resolution and custom query handlers keep the pinned behavior.
+  A second remote name arriving after the collection window can still
+  be missed. Packet loss and still-valid cache entries can also affect
+  this bounded sample.
 
 ### Reproduce the comparison
 
@@ -549,6 +553,15 @@ Each registers a unique host, instance, port, TXT value and IPv6 address.
 An independent Thread leader browses via each server's mesh-local
 address on DNS port 53. A sixth node browses the simulated LAN.
 The result masks use bit 0 for `desk` and bit 1 for `lamp`.
+
+That LAN node also publishes two instances of a separate `_wired._udp`
+service with no local SRP registration. In seeds 1–100 the stock
+responder returned only `lamp` (`wired-only mask=2`), while the adapted
+responder returned both names (`wired-only mask=3`). Both names resolved
+individually. After withdrawing `lamp`, four concurrent browses each
+returned `desk` with its port, TXT and IPv6 address. After withdrawing
+`desk`, the empty browse was still pending at 5.9 seconds and complete
+by 6.2 seconds. These are simulated Ethernet and Thread observations.
 
 ### Four-board split registration trial
 
