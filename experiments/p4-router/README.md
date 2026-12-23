@@ -60,8 +60,8 @@ console starts.
 Run `tools/build-p4-usb.sh --usb-recovery` to stage
 `build-p4-recovery-project` and verify `build-p4-recovery`. This is a
 separate factory image. The default, mDNS and Backbone TMF images leave
-these hooks off. Only this profile can restart the host after a prolonged
-USB fault. Keep it off the running endurance bench.
+these hooks off. The [dual-slot recovery profile](#dual-slot-usb-recovery)
+also includes these hooks, with an additional boot selection check. Keep it off the running endurance bench.
 
 After the first CDC connection, the firmware starts `usb_watch` and
 registers both failure handlers before starting OpenThread. The initial
@@ -101,7 +101,9 @@ Two checks keep forwarding closed after reopening.
 Exhausted retries, a failed reset write or a failed power query also
 park the owner. The supervisor restarts the host after 900 seconds of
 persistent failure or unavailable samples. A busy lock counts as an
-unavailable sample. No Thread attachment is needed for healthy idle
+unavailable sample. An unknown first sample starts a fresh grace period
+so time spent waiting for the USB device cannot cause an immediate reset.
+No Thread attachment is needed for healthy idle
 operation. A power query cannot establish successful radio traffic.
 
 The additional `lab usb` lines show recovery episodes, scheduled restart
@@ -194,9 +196,9 @@ traffic still require testing on the board.
 **Experimental firmware.** The router image and standalone USB probe have
 different layouts. Neither should be written over an existing router
 without a separate attended backup and partition review. The host waits
-for the radio before starting OpenThread. Only the opt-in recovery profile enables CDC reconnect and supervisory
-restart hooks. Do not infer physical
-radio traffic, recovery, or network interoperability from a passing build.
+for the radio before starting OpenThread. Only the two opt-in recovery
+profiles enable CDC reconnect and supervisory restart hooks. A passing
+build cannot establish radio traffic, recovery or network interoperability.
 
 ## Bench setup
 
@@ -304,3 +306,36 @@ checkpoint and verify the previous image, dataset and connectivity after
 rollback. Do not remove the radio from a sole pending image. It can wait
 indefinitely for USB before console startup. No P4 migration, update
 transport or physical rollback has been verified.
+
+## Dual-slot USB recovery
+
+Run `tools/build-p4-usb.sh --ota-recovery` in the pinned SDK environment.
+This stages `build-p4-ota-recovery-project` and verifies the isolated
+`build-p4-ota-recovery` image. It combines the USB recovery workflow
+and dual-slot layout above. It excludes mDNS, Backbone TMF and fast NUD.
+The factory and plain OTA builds keep their existing feature sets.
+
+The combined image adds two fields to `lab usb`.
+
+| Field | Meaning |
+| --- | --- |
+| `usb_restart_allowed` | The selected running slot was read back as VALID on this boot. The USB watchdog may now schedule a host restart. |
+| `usb_trial_interrupted` | A USB recovery started during this boot. This stays set after a successful reopen. A pending image that observes this at its checkpoint fails the trial. |
+
+A verified, previously confirmed image enables supervision before
+OpenThread starts. This covers a parked owner during radio startup.
+For a pending candidate, the [OTA checkpoint](../../docs/ota-rollback.md#trial-health-and-recovery)
+controls the initial decision. The supervisor cannot initiate its own
+restart while validation is outstanding. Untracked or uncertain metadata
+keeps it disabled. A recovered link can resume normal routing on a
+confirmed image even when the historical interruption field is set.
+
+Use an isolated spare with a known-good alternate slot for physical tests.
+Record `lab ota`, `lab usb`, `lab health`, slot digests and private dataset
+identity. Interrupt CDC during the pending checkpoint and verify the
+previous image boots. Repeat with a healthy candidate and check that the
+supervisor becomes eligible only after validation. Then repeat the hotplug
+and sustained-outage checks above. Verify the same network, packet path
+and application reports after recovery. Do not infer that a confirmed
+slot has passed radio or end-to-end acceptance. No physical results are
+claimed for this combination.

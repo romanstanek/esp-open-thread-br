@@ -20,3 +20,10 @@ void trial_finish(bool healthy);
 
 // Console report: one key=value line.
 void trial_status(void);
+
+#if defined(LAB_USB_RECOVERY) && defined(LAB_OTA)
+// Only a selected image read back as VALID may use the USB restart supervisor.
+bool trial_usb_restart_allowed(void);
+// An interrupted Spinel session cannot qualify a pending image.
+bool lab_usb_trial_ready(void);
+#endif

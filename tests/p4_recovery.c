@@ -44,7 +44,52 @@ static otError otPlatRadioGetTransmitPower(otInstance *ot, int8_t *value)
     if (nested) lab_usb_on_failure();
     return query_error;
 }
+#ifdef LAB_OTA
+static bool validated;
+static bool trial_usb_restart_allowed(void) { return validated; }
+#endif
 #include "usb_watch.h"
+
+static void gated_watch(void)
+{
+    assert(usb_rcp_start() == ESP_OK && usb_rcp_wait_ready() == ESP_OK);
+    busy = true;
+    clock_us = 1800000000;
+#ifdef LAB_OTA
+    // Pending metadata must not start the USB timer, even when CDC is lost.
+    lab_usb_supervisor_step(true);
+    lab_usb_supervisor_step(false);
+    clock_us += 1000000000;
+    lab_usb_supervisor_step(true);
+    assert(!s_stats.restart_due_uptime_ms && !restarts);
+    assert(lab_usb_trial_ready());
+    validated = true;
+#endif
+    lab_usb_supervisor_step(true);
+    assert(!restarts && s_stats.restart_due_uptime_ms == (uint64_t)clock_us / 1000 + 900000);
+    busy = false;
+    lab_usb_supervisor_step(true);
+    assert(!s_stats.restart_due_uptime_ms && !restarts);
+    disconnect();
+    lab_usb_owner(&instance);
+    seen = true;
+    lab_usb_owner(&instance);
+    assert(lab_usb_available() && probes == 1);
+#ifdef LAB_OTA
+    assert(!lab_usb_trial_ready()); // Successful reopening cannot hide interruption.
+#endif
+    disconnect();
+    lab_usb_supervisor_step(true);
+    clock_us += 899999000;
+    lab_usb_supervisor_step(true);
+    assert(!restarts);
+    clock_us += 1000;
+    if (!setjmp(rebooted)) {
+        lab_usb_supervisor_step(true);
+        assert(false);
+    }
+    assert(restarts == 1);
+}
 
 static void radio_init(void)
 {
@@ -180,7 +225,8 @@ static void watchdog(const char *scenario)
 int main(int argc, char **argv)
 {
     if (argc == 2) {
-        if (!strcmp(argv[1], "radio")) radio_fault();
+        if (!strcmp(argv[1], "gate")) gated_watch();
+        else if (!strcmp(argv[1], "radio")) radio_fault();
         else if (!strcmp(argv[1], "silent") || !strcmp(argv[1], "query") || !strcmp(argv[1], "unplug"))
             radio_negative(argv[1]);
         else watchdog(argv[1]);

@@ -76,6 +76,15 @@ void esp_restart(void) { restarts++; }
 const char *esp_err_to_name(esp_err_t err);
 #include "../main/trial.c"
 
+#ifdef LAB_USB_RECOVERY
+static bool recover_during_probe, interrupted;
+usb_rcp_link_state_t usb_rcp_get_link_state(void)
+{
+    return (usb_rcp_link_state_t){.ready = true};
+}
+bool lab_usb_trial_ready(void) { return !interrupted; }
+#endif
+
 static struct fake_timer { void (*fire)(void *); bool active; } deadline_timer;
 static int64_t now = 1000;
 static const esp_app_desc_t app = {.version = "host"};
@@ -101,6 +110,10 @@ void esp_openthread_lock_release(void) {}
 otInstance *esp_openthread_get_instance(void) { return (otInstance *)&deadline_timer; }
 otError otPlatRadioGetTransmitPower(otInstance *instance, int8_t *power)
 {
+#ifdef LAB_USB_RECOVERY
+    assert(!trial_usb_restart_allowed());
+    if (recover_during_probe) interrupted = true;
+#endif
     if (corrupt_during_probe) {
         // Lose the candidate metadata after the last fallback check.
         metadata[candidate_sector * SPI_SEC_SIZE + offsetof(esp_ota_select_entry_t, crc)] ^= 1;
@@ -165,6 +178,9 @@ int main(int argc, char **argv)
     running = candidate;
     if (CASE("no-fallback")) bootable[baseline] = false;
     trial_begin();
+#ifdef LAB_USB_RECOVERY
+    assert(!trial_usb_restart_allowed());
+#endif
     int expected = baseline;
     if (CASE("double-erase")) {
         assert(atomic_load(&state) == FAILED && !restarts && !ota_fail_erase);
@@ -188,6 +204,14 @@ int main(int argc, char **argv)
     } else {
         assert(slot_state(candidate) == ESP_OTA_IMG_PENDING_VERIFY);
         assert(atomic_load(&state) == PENDING && deadline_timer.active && fallback);
+#ifdef LAB_USB_RECOVERY
+        if (CASE("usb-reopen")) {
+            recover_during_probe = true;
+            trial_checkpoint(true);
+            assert(interrupted && !deadline_timer.active && restarts == 1);
+            assert(atomic_load(&state) == FAILED && slot_state(candidate) == ESP_OTA_IMG_INVALID);
+        } else
+#endif
         if (CASE("timeout")) {
             now += TRIAL_DEADLINE_US;
             deadline_timer.active = false;
@@ -224,6 +248,9 @@ int main(int argc, char **argv)
             }
         }
     }
+#ifdef LAB_USB_RECOVERY
+    assert(trial_usb_restart_allowed() == CASE("confirm"));
+#endif
     assert(select_slot() == expected);
     if (CASE("abort-erase")) {
         assert(slot_state(candidate) == ESP_OTA_IMG_PENDING_VERIFY);

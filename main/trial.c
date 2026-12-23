@@ -35,6 +35,17 @@ static esp_timer_handle_t timer;
 static int64_t start_us;
 static bool fallback;
 
+#ifdef LAB_USB_RECOVERY
+// The USB task can run while startup holds the OT lock. Never read flash
+// from that task or infer safety from a missing or untracked trial.
+static atomic_bool usb_validated;
+
+bool trial_usb_restart_allowed(void)
+{
+    return atomic_load(&usb_validated);
+}
+#endif
+
 static bool deadline_passed(int64_t now)
 {
     return now < start_us || (uint64_t)now - (uint64_t)start_us >= (uint64_t)TRIAL_DEADLINE_US;
@@ -129,6 +140,10 @@ void trial_begin(void)
         else ESP_LOGE(TAG, "Missing pending marker and no fallback, staying up");
         return;
     }
+#ifdef LAB_USB_RECOVERY
+    // Cover a parked owner during startup on a previously confirmed slot.
+    if (s == ESP_OTA_IMG_VALID && selected_image(s)) atomic_store(&usb_validated, true);
+#endif
     if (s != ESP_OTA_IMG_PENDING_VERIFY) return;
     if (!selected_image(s)) {
         atomic_store(&state, FAILED);
@@ -168,6 +183,12 @@ static bool transport_ready(void)
 #if CONFIG_OPENTHREAD_RADIO_SPINEL_CUSTOM
     // The CDC callback can latch a fault even while the OT lock is held.
     usb_rcp_link_state_t link = usb_rcp_get_link_state();
+#ifdef LAB_USB_RECOVERY
+    if (!lab_usb_trial_ready()) {
+        ESP_LOGE(TAG, "USB recovery interrupted the trial");
+        return false;
+    }
+#endif
     if (!link.ready || link.fault) {
         ESP_LOGE(TAG, "Trial USB transport unavailable");
         return false;
@@ -232,6 +253,10 @@ void trial_finish(bool healthy)
         }
         return;
     }
+#ifdef LAB_USB_RECOVERY
+    // A disconnect or a full reopen can race the slot read or timer stop.
+    if (healthy && !transport_ready()) healthy = false;
+#endif
     if (healthy) {
         if (!matched) {
             atomic_store(&state, FAILED);
@@ -246,6 +271,9 @@ void trial_finish(bool healthy)
                 return;
             }
             atomic_store(&state, VALID);
+#ifdef LAB_USB_RECOVERY
+            atomic_store(&usb_validated, true);
+#endif
             ESP_LOGI(TAG, "Image confirmed valid");
             return;
         }

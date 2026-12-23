@@ -378,6 +378,31 @@ class VerifyBoardTests(unittest.TestCase):
         self.assert_fail("isolated P4", cache_overrides={"LAB_USB_RECOVERY": "ON"}, extra_symbols=hook)
         self.assert_fail("Invalid LAB_USB_RECOVERY", cache_overrides={"LAB_USB_RECOVERY": "maybe"})
 
+        combined = {**enabled, "LAB_OTA_RECOVERY": "ON", "LAB_OTA": "ON"}
+        trial = {"trial_usb_restart_allowed", "lab_usb_trial_ready"}
+        with contextlib.redirect_stdout(io.StringIO()):
+            verify_mod.verify_usb_recovery(combined, hook | trial)
+            verify_mod.verify_usb_recovery({**enabled, "LAB_OTA_RECOVERY": "OFF"}, hook)
+        for missing in hook | trial:
+            with self.subTest(combined_missing=missing), self.assertRaisesRegex(SystemExit, "Missing USB recovery"):
+                verify_mod.verify_usb_recovery(combined, (hook | trial) - {missing})
+        for option in ("LAB_OTA", "LAB_USB_RECOVERY"):
+            with self.subTest(disabled=option), self.assertRaisesRegex(SystemExit, "requires both"):
+                verify_mod.verify_usb_recovery({**combined, option: "OFF"}, hook | trial)
+        for option in ("LAB_FAST_NUD", "LAB_SRP", "LAB_SRP_MDNS", "LAB_BBR", "LAB_BTMF"):
+            with self.subTest(conflict=option), self.assertRaisesRegex(SystemExit, "isolated P4"):
+                verify_mod.verify_usb_recovery({**combined, option: "ON"}, hook | trial)
+        with self.assertRaisesRegex(SystemExit, "isolated P4"):
+            verify_mod.verify_usb_recovery({**combined, "LAB_BOARD": "s3"}, hook | trial)
+        for mode in ("1", "YES", "maybe"):
+            with self.subTest(combined=mode), self.assertRaisesRegex(SystemExit, "Invalid LAB_OTA_RECOVERY"):
+                verify_mod.verify_usb_recovery({**combined, "LAB_OTA_RECOVERY": mode}, hook | trial)
+        for symbol in trial:
+            for profile in (enabled, {"LAB_BOARD": "p4", "LAB_OTA": "ON"}, {"LAB_BOARD": "p4"}):
+                with self.subTest(leaked=symbol, profile=profile), self.assertRaisesRegex(SystemExit, "Unexpected OTA USB"):
+                    verify_mod.verify_usb_recovery(profile, {symbol})
+            self.assert_fail("Unexpected OTA USB", ota=True, extra_symbols=(symbol,))
+
     def test_p4_status_requires_matching_usb_transport(self):
         flags = dict(IDF_TARGET='"esp32p4"', P4_ZBT2_USB_VID="0x303a",
                      P4_ZBT2_USB_PID="0x831a", P4_ZBT2_BAUDRATE="460800")

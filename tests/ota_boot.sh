@@ -22,13 +22,19 @@ python3 tests/ota_sdk.py "$sdk/app_update/esp_ota_ops.c" \
     esp_ota_check_rollback_is_possible esp_ota_current_ota_is_workable \
     esp_ota_mark_app_valid_cancel_rollback esp_ota_mark_app_invalid_rollback \
     esp_ota_mark_app_invalid_rollback_and_reboot esp_ota_get_state_partition >"$tmp/ota_app.inc"
-cc -std=gnu11 -Wall -Wextra -Werror -Wno-unused-parameter -fsanitize=address,undefined \
-    -fno-sanitize-recover=all -I"$tmp" -Itests/trial -Itests/platform -I"$bs/include" \
-    -I"$sdk/openthread/openthread/include" tests/ota_boot.c -lz -o "$tmp/test"
-for slot in 0 1; do
-    for scenario in confirm reject timeout interrupted erase write reject-erase reject-write \
-                    boot-erase double-erase boot-write abort-erase corrupt lost-write persisted-error no-fallback; do
-        "$tmp/test" "$slot" "$scenario" 0
-        "$tmp/test" "$slot" "$scenario" 1
+run_selection_tests() {
+    local scenarios=(confirm reject timeout interrupted erase write reject-erase reject-write
+                     boot-erase double-erase boot-write abort-erase corrupt lost-write persisted-error no-fallback)
+    if [[ $# -gt 0 ]]; then scenarios+=(usb-reopen); fi
+    cc "$@" -std=gnu11 -Wall -Wextra -Werror -Wno-unused-parameter -fsanitize=address,undefined \
+        -fno-sanitize-recover=all -I"$tmp" -Itests/trial -Itests/platform -I"$bs/include" \
+        -I"$sdk/openthread/openthread/include" tests/ota_boot.c -lz -o "$tmp/test"
+    for slot in 0 1; do
+        for scenario in "${scenarios[@]}"; do
+            "$tmp/test" "$slot" "$scenario" 0
+            "$tmp/test" "$slot" "$scenario" 1
+        done
     done
-done
+}
+run_selection_tests
+run_selection_tests -DLAB_OTA=1 -DLAB_USB_RECOVERY=1 -DCONFIG_OPENTHREAD_RADIO_SPINEL_CUSTOM=1

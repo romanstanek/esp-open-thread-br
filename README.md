@@ -943,6 +943,10 @@ migration and recovery. Pending OTA images confirm after local startup
 checks. Use `lab ota` to inspect the slot and trial status. No update
 transport is included, and physical rollback still needs bench testing.
 
+The P4 has a separate [dual-slot USB recovery experiment](experiments/p4-router/README.md#dual-slot-usb-recovery).
+Run `tools/build-p4-usb.sh --ota-recovery` to build and verify it offline.
+Only a confirmed, selected slot can arm its USB restart supervisor.
+
 ## Runtime diagnostics
 
 Run [`lab health`](docs/health.md) to check uptime, reset cause, heap and

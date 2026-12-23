@@ -241,22 +241,35 @@ def verify_usb_recovery(cache, names):
     mode = cache.get("LAB_USB_RECOVERY", "OFF").upper()
     if mode not in ("ON", "OFF"):
         raise SystemExit("Invalid LAB_USB_RECOVERY setting")
+    combined = cache.get("LAB_OTA_RECOVERY", "OFF")
+    if combined not in ("ON", "OFF"):
+        raise SystemExit("Invalid LAB_OTA_RECOVERY setting")
+    ota = cache.get("LAB_OTA", "OFF").upper()
+    trial = {"trial_usb_restart_allowed", "lab_usb_trial_ready"}
+    if combined == "ON":
+        if mode != "ON" or ota != "ON":
+            raise SystemExit("LAB_OTA_RECOVERY requires both LAB_USB_RECOVERY and LAB_OTA")
+    elif trial & names:
+        raise SystemExit("Unexpected OTA USB recovery hook outside combined profile")
     hooks = {"lab_usb_on_failure", "lab_usb_reset_failed", "usb_watch", "lab_usb_available",
              "usb_update", "usb_process", "lab_usb_rx", "lab_usb_notice_begin", "lab_usb_notice_seen"}
     if mode == "OFF":
         if hooks & names:
             raise SystemExit("Unexpected USB recovery hook in standard image")
         return
-    other = ("LAB_OTA", "LAB_FAST_NUD", "LAB_SRP", "LAB_SRP_MDNS", "LAB_BBR", "LAB_BTMF")
-    if cache.get("LAB_BOARD") != "p4" or any(cache.get(key, "OFF").upper() != "OFF" for key in other):
-        raise SystemExit("LAB_USB_RECOVERY requires the isolated P4 factory profile")
+    other = ("LAB_FAST_NUD", "LAB_SRP", "LAB_SRP_MDNS", "LAB_BBR", "LAB_BTMF")
+    if (cache.get("LAB_BOARD") != "p4" or ota != combined or
+            any(cache.get(key, "OFF").upper() != "OFF" for key in other)):
+        raise SystemExit("LAB_USB_RECOVERY requires the isolated P4 factory or explicit OTA recovery profile")
+    if combined == "ON":
+        hooks.update(trial)
     required = hooks | {"usb_rcp_supervise", "usb_rcp_recover", "otPlatRadioGetTransmitPower",
                         "esp_openthread_platform_workflow_register",
                         "esp_openthread_register_rcp_failure_handler",
                         "esp_openthread_set_coprocessor_reset_failure_callback"}
     if required - names:
         raise SystemExit("Missing USB recovery symbols " + ", ".join(sorted(required - names)))
-    print("PASS  Experimental P4 USB recovery hook linked")
+    print("PASS  Experimental P4 USB recovery hook linked" + (" with OTA rollback" if combined == "ON" else ""))
 
 
 def verify_btmf(build, database, names, mode, bbr, *, p4=False):

@@ -38,6 +38,12 @@ cc -std=gnu11 "${sanitize[@]}" -Wall -Wextra -Werror -Wno-unused-parameter -I te
 for scenario in ok alone-ok expired late; do
     build-host/test-trial-usb "$scenario"
 done
+cc -std=gnu11 "${sanitize[@]}" -Wall -Wextra -Werror -Wno-unused-parameter -I tests/trial -I tests/platform -I "$ot/include" \
+    -DCONFIG_OPENTHREAD_RADIO_SPINEL_CUSTOM=1 -DLAB_USB_RECOVERY=1 -DLAB_OTA=1 \
+    tests/trial.c -o build-host/test-trial-usb-ota
+for scenario in valid unreadable ok bad rollback alone alone-ok expired late write create start lost; do
+    build-host/test-trial-usb-ota "$scenario"
+done
 bash tests/ota_boot.sh
 bash tests/health.sh
 bash tests/spinel_reset.sh

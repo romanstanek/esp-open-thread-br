@@ -11,6 +11,7 @@
 
 static const esp_partition_t slot = {"ota_1", 0x220000};
 static const esp_partition_t *running_part = &slot;
+static const esp_partition_t *boot_part = &slot;
 static const esp_app_desc_t desc = {.version = "fixture", .app_elf_sha256 = {[0 ... 31] = 0xaa}};
 static const esp_app_desc_t *running_desc = &desc;
 static esp_ota_img_states_t image = ESP_OTA_IMG_PENDING_VERIFY;
@@ -30,6 +31,18 @@ static enum probe_mode probe;
 static usb_rcp_link_state_t link_state = {.ready = true};
 static bool unplug_in_get;
 usb_rcp_link_state_t usb_rcp_get_link_state(void) { return link_state; }
+#endif
+#ifdef LAB_USB_RECOVERY
+static const esp_partition_t other = {"ota_0", 0x20000};
+static bool quarantine, quarantine_in_get, quarantine_at_stop;
+static bool caught_after_get;
+static bool fail_readback, change_boot_at_confirm, fail_second_read;
+
+bool lab_usb_trial_ready(void)
+{
+    if (quarantine_in_get && quarantine && atomic_load(&state) == PENDING) caught_after_get = true;
+    return !quarantine; // Keep the raw CDC link and the recovery latch independent.
+}
 #endif
 static bool locked;
 static int locks, queries;
@@ -52,6 +65,10 @@ otError otPlatRadioGetTransmitPower(otInstance *instance, int8_t *power)
 {
     assert(locked && instance == radio && clock_task.active && atomic_load(&state) == PENDING);
     queries++;
+#ifdef LAB_USB_RECOVERY
+    assert(!trial_usb_restart_allowed());
+    if (quarantine_in_get) quarantine = true;
+#endif
 #if CONFIG_OPENTHREAD_RADIO_SPINEL_CUSTOM
     if (unplug_in_get) link_state.fault = true;
 #endif
@@ -72,7 +89,7 @@ static void assert_status_full(const char *slot_name, const char *version, const
                                const char *elf, bool echo);
 
 const esp_app_desc_t *esp_app_get_description(void) { return running_desc; }
-const esp_partition_t *esp_ota_get_boot_partition(void) { return running_part; }
+const esp_partition_t *esp_ota_get_boot_partition(void) { return boot_part; }
 const esp_partition_t *esp_ota_get_running_partition(void) { return running_part; }
 const char *esp_err_to_name(esp_err_t err) { return "fixture"; }
 esp_err_t esp_ota_get_state_partition(const esp_partition_t *part, esp_ota_img_states_t *out)
@@ -80,6 +97,9 @@ esp_err_t esp_ota_get_state_partition(const esp_partition_t *part, esp_ota_img_s
     assert(!flash_stalled);
     state_reads++;
     assert(part != NULL && part == running_part);
+#ifdef LAB_USB_RECOVERY
+    if (fail_second_read && state_reads == 2) return ESP_FAIL;
+#endif
     if (unreadable) return ESP_FAIL;
     *out = image;
     return ESP_OK;
@@ -100,6 +120,11 @@ esp_err_t esp_ota_mark_app_valid_cancel_rollback(void)
     assert(atomic_load(&state) == BUSY);
     if (fail_confirm) return ESP_FAIL;
     image = ESP_OTA_IMG_VALID;
+#ifdef LAB_USB_RECOVERY
+    assert(!trial_usb_restart_allowed());
+    if (fail_readback) unreadable = true;
+    if (change_boot_at_confirm) boot_part = &other;
+#endif
     return ESP_OK;
 }
 esp_err_t esp_ota_mark_app_invalid_rollback_and_reboot(void)
@@ -158,6 +183,9 @@ esp_err_t esp_timer_start_once_at(esp_timer_handle_t t, uint64_t alarm_us)
 esp_err_t esp_timer_stop(esp_timer_handle_t t)
 {
     stops++;
+#ifdef LAB_USB_RECOVERY
+    if (quarantine_at_stop) quarantine = true;
+#endif
     assert(t == &clock_task);
     t->active = false;
     if (fire_on_stop) {
@@ -239,6 +267,9 @@ static void sub_radio(void)
     trial_checkpoint(true);
     assert(!locked && locks == 1 && !clock_task.active);
     assert(queries == (probe == LIVE || probe == NO_REPLY || probe == EXPIRE_IN_GET));
+#ifdef LAB_USB_RECOVERY
+    assert(trial_usb_restart_allowed() == (probe == LIVE));
+#endif
     if (probe == LIVE) {
         assert(confirms == 1 && !rejects && !restarts && atomic_load(&state) == VALID);
     } else if (probe == EXPIRE_IN_GET || probe == LATE_LOCK) {
@@ -256,6 +287,9 @@ static void sub_usb_fault(void)
     assert(!locked && !confirms && !clock_task.active && atomic_load(&state) == FAILED);
     assert(queries == (int)unplug_in_get);
     assert(locks == (int)available && rejects == (int)available && restarts == (int)available);
+#ifdef LAB_USB_RECOVERY
+    assert(!trial_usb_restart_allowed());
+#endif
 }
 
 static void usb_faults(void)
@@ -272,6 +306,67 @@ static void usb_faults(void)
     unplug_in_get = true;
     run_subboot(sub_usb_fault);
     unplug_in_get = false;
+}
+#endif
+
+#ifdef LAB_USB_RECOVERY
+static void sub_quarantine(void)
+{
+    assert(!trial_usb_restart_allowed());
+    trial_begin();
+    assert(atomic_load(&state) == PENDING && !trial_usb_restart_allowed());
+    trial_checkpoint(true);
+    assert(quarantine && link_state.ready && !link_state.fault);
+    assert(queries == (int)(quarantine_in_get || quarantine_at_stop));
+    assert(caught_after_get == quarantine_in_get);
+    assert(!confirms && !locked && !clock_task.active && atomic_load(&state) == FAILED);
+    assert(rejects == (int)available && restarts == (int)available);
+    assert(!trial_usb_restart_allowed());
+}
+
+static void sub_bad_metadata(void)
+{
+    assert(!trial_usb_restart_allowed());
+    trial_begin();
+    assert(!trial_usb_restart_allowed());
+    if (image == ESP_OTA_IMG_PENDING_VERIFY && !fail_readback && !change_boot_at_confirm)
+        boot_part = &other; // Selection changed after the trial started.
+    trial_checkpoint(true);
+    assert(confirms == (int)(fail_readback || change_boot_at_confirm));
+    if (image == ESP_OTA_IMG_PENDING_VERIFY || confirms) assert(atomic_load(&state) == FAILED);
+    assert(!rejects && !restarts && !trial_usb_restart_allowed());
+}
+
+static void recovery_trials(void)
+{
+    quarantine = true;
+    run_subboot(sub_quarantine);
+    available = false;
+    run_subboot(sub_quarantine);
+    available = true;
+    quarantine = false;
+    quarantine_in_get = true; // GET succeeds on a ready link after a recovery episode.
+    run_subboot(sub_quarantine);
+    quarantine_in_get = false;
+    quarantine_at_stop = true; // Fault after the post-GET check, before confirmation.
+    run_subboot(sub_quarantine);
+    quarantine_at_stop = false;
+
+    run_subboot(sub_bad_metadata);
+    fail_readback = true;
+    run_subboot(sub_bad_metadata);
+    fail_readback = false;
+    change_boot_at_confirm = true;
+    run_subboot(sub_bad_metadata);
+    change_boot_at_confirm = false;
+    image = ESP_OTA_IMG_VALID;
+    fail_second_read = true;
+    run_subboot(sub_bad_metadata);
+    fail_second_read = false;
+    boot_part = &other;
+    run_subboot(sub_bad_metadata);
+    boot_part = &slot;
+    image = ESP_OTA_IMG_PENDING_VERIFY;
 }
 #endif
 
@@ -313,6 +408,10 @@ static void sub_non_pending_state(esp_ota_img_states_t st, const char *name)
     trial_finish(false);
     assert(atomic_load(&state) == NONE);
     assert(!confirms && !rejects && !restarts);
+#ifdef LAB_USB_RECOVERY
+    trial_checkpoint(true);
+    assert(!trial_usb_restart_allowed());
+#endif
 }
 
 static void sub_state_new(void)
@@ -322,6 +421,9 @@ static void sub_state_new(void)
     trial_checkpoint(true);
     assert(atomic_load(&state) == FAILED && !confirms && !creates);
     assert(rejects == (int)available && !restarts);
+#ifdef LAB_USB_RECOVERY
+    assert(!trial_usb_restart_allowed());
+#endif
 }
 static void sub_state_invalid(void) { sub_non_pending_state(ESP_OTA_IMG_INVALID, "invalid"); }
 static void sub_state_aborted(void) { sub_non_pending_state(ESP_OTA_IMG_ABORTED, "aborted"); }
@@ -333,6 +435,9 @@ static void sub_null_partition(void)
     trial_begin();
     trial_begin();
     assert(state_reads == 0);
+#ifdef LAB_USB_RECOVERY
+    assert(!trial_usb_restart_allowed());
+#endif
     assert(atomic_load(&state) == NONE);
     assert(!creates && !starts && !stops && !clock_task.fire);
     assert_status("?", "untracked", "none", 1, -1, false);
@@ -589,6 +694,9 @@ int main(int argc, char **argv)
         run_subboot(sub_null_app_desc);
     }
     if (CASE("ok")) {
+#ifdef LAB_USB_RECOVERY
+        recovery_trials();
+#endif
         run_subboot(sub_ok_near_int64_max);
         for (probe = LIVE; probe <= LATE_LOCK; probe++) run_subboot(sub_radio);
         probe = LIVE;
@@ -639,7 +747,16 @@ int main(int argc, char **argv)
     }
 
     int64_t boot_now = now;
+#ifdef LAB_USB_RECOVERY
+    assert(!trial_usb_restart_allowed());
+#endif
     trial_begin();
+#ifdef LAB_USB_RECOVERY
+    // A verified prior boot must support recovery even if startup parks before checkpoint.
+    flash_stalled = true;
+    assert(trial_usb_restart_allowed() == CASE("valid"));
+    flash_stalled = false;
+#endif
     int creates_after_begin = creates, starts_after_begin = starts;
     int rejects_after_begin = rejects, restarts_after_begin = restarts;
     int state_after_begin = atomic_load(&state);
@@ -686,6 +803,11 @@ int main(int argc, char **argv)
     }
 
     trial_checkpoint(!rollback_ok && !CASE("bad") && !CASE("alone") && !lost);
+#ifdef LAB_USB_RECOVERY
+    flash_stalled = true;
+    assert(trial_usb_restart_allowed() == (CASE("valid") || CASE("ok") || CASE("alone-ok")));
+    flash_stalled = false;
+#endif
     if (!fallback || state_after_begin != PENDING || CASE("bad") || lost) assert(!locks && !queries);
     assert(!rollback_ok);
     trial_finish(true);

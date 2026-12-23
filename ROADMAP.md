@@ -940,6 +940,20 @@ Simulated trials rejected a missing or faulted CDC link and a disconnect
 during a successful query. The profile excludes the separate USB
 recovery supervisor. No physical migration or rollback took place.
 
+The [combined P4 recovery trial](experiments/p4-router/README.md#dual-slot-usb-recovery)
+passed offline build verification on December 22. ELF prefix
+`ceba275190f5a4be` identifies the 1,168,752-byte application in a
+2 MiB slot. The bootloader used 22,832 bytes. Inspection of the linked
+supervisor showed the restart permission check before the first health
+sample. Only a selected slot read back as VALID enables USB watchdog
+restarts. A recovery during the checkpoint's radio transaction leaves
+the trial ineligible for confirmation even if the link recovers.
+The combined replay passed 68 slot selection cases, including four
+reopens during successful queries. All four selected the prior image.
+A simulated busy lock after a long startup wait received a fresh
+900-second grace interval. Neither a board migration nor a physical
+rollback was performed.
+
 Protect the stored dataset across upgrades and restarts. Exercise cold
 power-up, delayed Ethernet, cable loss, RCP reset and interrupted UART
 communication. Capture [`lab health`](docs/health.md) before and after each

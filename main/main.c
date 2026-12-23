@@ -92,7 +92,7 @@ static void usb_watch(void *arg)
 {
     (void)arg;
     for (;;) {
-        usb_rcp_supervise(lab_usb_health(atomic_load(&usb_ot_started)));
+        lab_usb_supervisor_step(atomic_load(&usb_ot_started));
         vTaskDelay(pdMS_TO_TICKS(1000));
     }
 }
@@ -275,6 +275,10 @@ static int lab_command(int argc, char **argv)
         printf("usb_quarantined=%u idle_attempts=%u spinel_confirmations=%u\n",
                (unsigned)atomic_load(&usb_quarantined), atomic_load(&usb_idle_attempts),
                atomic_load(&usb_confirmations));
+#ifdef LAB_OTA
+        printf("usb_restart_allowed=%d usb_trial_interrupted=%d\n",
+               trial_usb_restart_allowed(), atomic_load(&usb_trial_interrupted));
+#endif
 #endif
         return 0;
     }

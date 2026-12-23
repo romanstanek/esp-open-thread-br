@@ -9,8 +9,17 @@ static atomic_uint usb_confirmations, usb_idle_attempts;
 static unsigned usb_attempt;
 static int64_t usb_deadline;
 
+#ifdef LAB_OTA
+static atomic_bool usb_trial_interrupted;
+#endif
+
 static void lab_usb_lost(void)
 {
+#ifdef LAB_OTA
+    // A successful reopen can clear quarantine before trial_checkpoint
+    // notices the interruption. Keep separate evidence for this boot.
+    atomic_store(&usb_trial_interrupted, true);
+#endif
     if (!atomic_exchange(&usb_quarantined, true)) infra_disconnect();
 }
 
@@ -19,6 +28,13 @@ bool lab_usb_available(void)
     usb_rcp_link_state_t link = usb_rcp_get_link_state();
     return link.ready && !link.fault && !atomic_load(&usb_quarantined);
 }
+
+#ifdef LAB_OTA
+bool lab_usb_trial_ready(void)
+{
+    return lab_usb_available() && !atomic_load(&usb_trial_interrupted);
+}
+#endif
 
 static void lab_usb_on_failure(void)
 {
@@ -75,4 +91,18 @@ static usb_rcp_health_t lab_usb_health(bool started)
     bool available = lab_usb_available();
     esp_openthread_lock_release();
     return available ? USB_RCP_HEALTHY : USB_RCP_UNHEALTHY;
+}
+
+static inline void lab_usb_supervisor_step(bool started)
+{
+#ifdef LAB_OTA
+    if (!trial_usb_restart_allowed()) return;
+#endif
+    usb_rcp_health_t health = lab_usb_health(started);
+    // The transport otherwise counts an initial unknown sample from boot.
+    // A long wait for CDC or OTA validation must not consume this grace.
+    static bool sampled;
+    if (!sampled && health == USB_RCP_HEALTH_UNKNOWN) health = USB_RCP_UNHEALTHY;
+    sampled = true;
+    usb_rcp_supervise(health);
 }
