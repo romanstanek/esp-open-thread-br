@@ -708,6 +708,68 @@ Inspect the losses even when replay succeeds.
   Reordered replies can arrive earlier. `max_reply_gap_ns` measures the
   largest arrival gap starting with the last reply before power loss.
 
+### Derive the promotion interval from the surviving console
+
+For an isolated direct takeover trial, the existing console owner can
+record both roles before the fault and continue polling the survivor.
+This option tests the guarded path with a shared OMR and uninterrupted
+automatic route readiness. Use the manual markers above for diagnostics
+when the partition ID stays the same, the hold never starts, forwarding
+disarms or the survivor must detach and rejoin.
+
+Add `tools` to the Python module path. Supply the actual board names
+in departing, surviving order. The bounded `exchange(board, command)`
+callback must return the complete reply without prompt or echo. Start
+the tap first. Allow enough lead time to capture a positive multicast
+/64 RIO from each identified gateway before starting the ping train.
+
+```python
+from power_survivor import collect
+
+collect("private/cut/polls.jsonl", ("mp10", "p4"), exchange, duration_s=420)
+```
+
+This read-only helper creates a private file and issues only `lab status`
+and `lab health`. Start the independent host probes after the first
+health reply. Complete the probes and reply window before the closing
+health poll. The helper does not initiate any power change. Keep the
+separate power edge measurement and original console recordings. Ensure
+that polling the leader before the cut does not introduce USB back-power.
+
+```sh
+python3 tools/power_cut.py "$RUN/tap.pcap" "$HOST_IP" "$PEER" \
+  --macs "$HOST_MAC" "$A_MAC" "$B_MAC" --routers "$A_LINK_LOCAL" "$B_LINK_LOCAL" \
+  --boards mp10 p4 --build-root "$BUILD_ROOT" --btmf --polls "$RUN/polls.jsonl" \
+  --count "$COUNT" --size "$SIZE" --cut-ns "$CUT_NS" --ping "$RUN/ping.log" --zone "$ZONE"
+```
+
+Use unscoped link-local addresses. Omit `--btmf` for standard factory
+builds. The `--routers` option can also accompany manual markers.
+It checks the observed /64 lifetimes through the power cut and the
+survivor's coverage through the final echo reply. A refresh cannot
+repair a gap. Conflicting MACs, VLANs, a third advertiser for the /64,
+a more specific route to the peer or an observed withdrawal invalidate
+this strict trial. Advertisements alone cannot establish Mac route use.
+
+With `--polls`, omit both manual promotion times. The replay requires
+the long probe windows, consistent host and tap reply hop limits,
+matching firmware and transport, stable router IDs, and a change from
+one shared initial partition to a new leader partition. It checks
+survivor uptime and Thread role counters across the traffic. Verify
+the peer's membership independently. The last post-cut router poll's
+start and the first leader poll's completion bound the election. The
+checker pads both ends by 100 ms and rejects an interval over five
+seconds, a clock offset change over 100 ms, or any individual exchange
+or inter-poll gap over three seconds. Verify synchronization separately.
+
+The survivor must record one hold promotion and drain its queue by the
+last poll. The role snapshot precedes the counter read, so the promotion
+increment may already appear in the last router reply. Compare admission
+deltas to tap counts with no unrelated echo traffic. A request can drop
+before admission and an admitted packet can fail to reach the wire.
+Review refusals, drops, IP errors and recovery time separately. A
+successful replay can include packet loss.
+
 ### Interpret the election counters
 
 The surviving router logs `election_event at_ms=3070 event=promotion` when

@@ -2486,6 +2486,22 @@ clocks. Separate fixtures covered explicit rearming between commands,
 a timed-out installation and failed cleanup. Real light commissioning,
 radio roles, physical actuation and wired packet evidence remain open.
 
+### Guarded leader loss and shared route lifetimes
+
+The [power-cut replay](FAILOVER-PLAN.md#derive-the-promotion-interval-from-the-surviving-console)
+rehearsed all twelve ordered gateway pairs at both 8 and 1,232 bytes
+with the four retained Backbone TMF images built from the firmware at
+`ff66ebe`. Run `python3 tests/power_survivor.py --fleet "$BUILD_ROOT"`
+in the pinned SDK environment to repeat the 24 cases. The firmware
+identities are from local builds. All cases use the same simulated
+power edge, role changes, counters and 233-probe traffic pattern.
+The 26 missing replies and final uninterrupted run from sequence 172
+are fixture inputs. No hardware recovery time follows from this test.
+
+The separate Matter transit suite passed both split and symmetric
+long-idle recovery, grant expiry and fresh wake, and rediscovery of the
+controller through simulated Thread DNS-SD. Physical acceptance remains open.
+
 ### Four-board Ethernet replay
 
 The [synchronized replay](FAILOVER-PLAN.md#replay-synchronized-captures-for-all-48-handoffs)

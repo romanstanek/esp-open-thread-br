@@ -1,17 +1,20 @@
 """Replay abrupt loss of selected gateway A through the promotion of B.
 
 Supply an independent Ethernet tap capture, synchronized power edge and
-promotion bounds in Unix ns. The output measures observed paths and times.
+promotion bounds in Unix ns or timed --polls with --boards and --routers.
+The output measures observed paths and times.
 Power, console identity, roles, clock accuracy and capture drops need
 independent evidence. Do not include restoration in the capture.
 """
 from ipaddress import IPv6Address
 import json
+from pathlib import Path
 from zoneinfo import ZoneInfoNotFoundError
 
 from handoff_wire import analyze
 from matter_ports import PrivateParser, _mac
 from mdns_pcap import _frames, ipv6_vlan
+from power_routes import verify_routes
 from withdrawal_wire import _lifetimes, direct_ra
 
 
@@ -34,15 +37,29 @@ def launch(stream, host, peer, old, cut):
     return first
 
 
-def verify(stream, host, peer, macs, count, size, cut_ns, promotion_start_ns, promotion_end_ns,
-           *, ping=None, zone="UTC", require_windows=False):
+def verify(stream, host, peer, macs, count, size, cut_ns, promotion_start_ns=None, promotion_end_ns=None,
+           *, ping=None, zone="UTC", require_windows=False, routers=None, polls=None,
+           boards=None, build_root=None, btmf=False):
+    if polls is not None:
+        from power_survivor import review
+        if (not boards or not routers or promotion_start_ns is not None or promotion_end_ns is not None):
+            raise ValueError("poll replay requires both boards and routers instead of manual markers")
+        root = build_root or Path(__file__).resolve().parents[1]
+        promotion_start_ns, promotion_end_ns, opened, closed, survivor = review(
+            polls, boards, root, btmf, host, peer, cut_ns)
+        require_windows = True
+    elif boards or build_root or btmf:
+        raise ValueError("board options require console polls")
     markers = cut_ns, promotion_start_ns, promotion_end_ns
     if not all(type(n) is int for n in markers) or not 0 < cut_ns < promotion_start_ns < promotion_end_ns:
         raise ValueError("invalid power or promotion markers")
     start = stream.tell()
-    result = analyze(stream, host, peer, macs, count, size, ping=ping, zone=zone)
+    result = analyze(stream, host, peer, macs, count, size, ping=ping, zone=zone, check_hops=True)
     stream.seek(start)
     origin = launch(stream, host, peer, _mac(macs[1]), cut_ns)
+    if routers is not None:
+        stream.seek(start)
+        result["route_coverage"] = verify_routes(stream, host, peer, macs, routers, cut_ns)
     probes = result.pop("probes")
     # The planned handoff's single-switch rule does not apply to a power cut.
     del result["sustained"]
@@ -112,6 +129,18 @@ def verify(stream, host, peer, macs, count, size, cut_ns, promotion_start_ns, pr
     # A slow return can bridge a long run of misses. Preserve the largest
     # observed gap separately from losses grouped by request sequence.
     receipts = sorted(origin + p["sent_ns"] + p["rtt_ns"] for p in probes if p["rtt_ns"] is not None)
+    if polls is not None:
+        if not opened < origin or receipts[-1] >= closed:
+            raise ValueError("survivor health does not bracket tap")
+        # A gateway counts admissions before output. Requests without
+        # replies can have been lost on either side of the forwarding hook.
+        forwarded = survivor["forwarding"]
+        sent_b = sum(p["request"] == "new" for p in probes)
+        received_b = sum(p["reply"] == "new" for p in probes)
+        answered_b = sum(p["request"] == "new" and p["reply"] is not None for p in probes)
+        if not (answered_b <= forwarded["requests"] <= sent_b and received_b <= forwarded["replies"] <= count):
+            raise ValueError("survivor counters contradict isolated tap")
+        result["survivor"] = survivor
     gap = max(b - a for a, b in zip(receipts, receipts[1:]) if a >= last_before)
     result.update(baseline_span_ns=baseline_span, recovered_span_ns=recovered_span,
                   max_reply_gap_ns=gap, late_pre_cut_replies=late, first_b_after_cut_ns=min(arrivals) - cut_ns,
@@ -129,7 +158,14 @@ def main():
     parser.add_argument("host", type=IPv6Address)
     parser.add_argument("peer", type=IPv6Address)
     parser.add_argument("--macs", nargs=3, required=True, metavar=("HOST", "A", "B"))
-    for name in ("count", "cut-ns", "promotion-start-ns", "promotion-end-ns"):
+    parser.add_argument("--routers", nargs=2, type=IPv6Address, metavar=("A_LINK_LOCAL", "B_LINK_LOCAL"))
+    parser.add_argument("--polls", type=Path, help="derive promotion bounds from timed console observations")
+    parser.add_argument("--boards", nargs=2, choices=("s3", "waveshare", "mp10", "p4"))
+    parser.add_argument("--build-root", type=Path)
+    parser.add_argument("--btmf", action="store_true")
+    parser.add_argument("--promotion-start-ns", type=int)
+    parser.add_argument("--promotion-end-ns", type=int)
+    for name in ("count", "cut-ns"):
         parser.add_argument("--" + name, required=True, type=int)
     parser.add_argument("--size", type=int, choices=(8, 1232), required=True)
     parser.add_argument("--require-windows", action="store_true",
@@ -138,12 +174,14 @@ def main():
     parser.add_argument("--zone", default="UTC")
     args = vars(parser.parse_args())
     try:
+        if args["polls"] is not None:
+            args["polls"] = args["polls"].read_text().splitlines()
         if args["ping"] is not None:
             with open(args["ping"]) as log:
                 args["ping"] = log.read()
         with open(args.pop("capture"), "rb") as stream:
             result = verify(stream, **args)
-    except (ValueError, OSError, ZoneInfoNotFoundError):
+    except (ValueError, OSError, RecursionError, ZoneInfoNotFoundError):
         parser.exit(2, "Cannot verify power-cut capture or arguments\n")
     print(json.dumps(result, sort_keys=True))
 

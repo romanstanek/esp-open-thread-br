@@ -40,7 +40,7 @@ def replay(rows, *, size=8, count=len(REQUESTS), cut=CUT, start=START, end=END, 
 
 def ping(size, delays):
     text = capture(size, BASE // S % 86400 - 43200, delays)
-    return text.replace("fd01::1", str(HOST)).replace("fd02::2", str(PEER))
+    return text.replace("fd01::1", str(HOST)).replace("fd02::2", str(PEER)).replace("hlim=254", "hlim=62")
 
 
 class PowerCut(unittest.TestCase):
@@ -89,6 +89,8 @@ class PowerCut(unittest.TestCase):
             delays = [25 if path != "-" else None for path in REPLIES]
             delays[6] = 625
             result = replay(trial(size), size=size, ping=ping(size, delays))
+            with self.assertRaisesRegex(ValueError, "hop limits"):
+                replay(trial(size), size=size, ping=ping(size, delays).replace("hlim=62", "hlim=63", 1))
             self.assertEqual(result["requests"], 25)
             self.assertEqual(result["replies"], 19)
             self.assertEqual(result["payload_bytes"], size)

@@ -26,8 +26,8 @@ CANDIDATE_RE = re.compile(
 )
 
 
-def parse_snapshots(lines):
-    """Extract exactly two election snapshots from a raw log without echoing noise."""
+def parse_snapshots(lines, *, count=2):
+    """Extract the requested number of election snapshots from a raw log without echoing noise."""
     snapshots = []
     for number, raw in enumerate(lines, 1):
         line = raw.strip()
@@ -43,9 +43,9 @@ def parse_snapshots(lines):
                 raise ValueError(f"Out-of-range uint32 value for {name} at line {number}")
             snapshot[name] = value
         snapshots.append(snapshot)
-    if len(snapshots) != 2:
-        raise ValueError(f"Expected exactly 2 election snapshots, found {len(snapshots)}")
-    return snapshots[0], snapshots[1]
+    if len(snapshots) != count:
+        raise ValueError(f"Expected exactly {count} election snapshots, found {len(snapshots)}")
+    return tuple(snapshots)
 
 
 def _validate_snapshot(snapshot, label):

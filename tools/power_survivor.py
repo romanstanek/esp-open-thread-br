@@ -1,0 +1,147 @@
+"""Read-only console evidence for one direct, guarded router-to-leader takeover."""
+import json
+import os
+from pathlib import Path
+from runpy import run_path
+import time
+
+from endurance import SECTIONS, snapshots, summarize
+from fleet_endurance import PROFILES
+from handoff_peers import peer_build
+from handoff_topology import parse_status
+from mdns_wire import require
+from soak_report import unique_fields
+from verify import parse_uart_status, parse_usb_status
+
+SECOND = 10**9
+CLOCK_ERROR = SECOND // 10
+ELECTION = run_path(str(Path(__file__).with_name("election-delta.py")))
+STATUS, HEALTH = "lab status", "lab health"
+
+
+def collect(path, boards, exchange, duration_s, *, clock=time):
+    """Poll B while another operator runs the probes and cuts A's power."""
+    old, new = boards
+    require(old != new and old in PROFILES and new in PROFILES, "invalid router pair")
+    require(type(duration_s) is int and duration_s > 0, "invalid poll duration")
+    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as out:
+        def read(board, command):
+            start = [clock.time_ns(), clock.monotonic_ns()]
+            reply = exchange(board, command)
+            end = [clock.time_ns(), clock.monotonic_ns()]
+            print(json.dumps(dict(board=board, command=command, start=start, end=end, reply=reply)),
+                  file=out, flush=True)
+
+        read(old, STATUS)
+        read(new, STATUS)
+        read(new, HEALTH)
+        until = clock.monotonic_ns() + duration_s * SECOND
+        while clock.monotonic_ns() < until:
+            next_poll = clock.monotonic_ns() + SECOND
+            read(new, STATUS)
+            clock.sleep(max(0, next_poll - clock.monotonic_ns()) / SECOND)
+        read(new, HEALTH)
+        read(new, STATUS)
+
+
+def ordered(rows, boards):
+    old, new = boards
+    require(len(rows) >= 9 and old != new, "missing survivor polls")
+    offset = previous = None
+    for i, row in enumerate(rows):
+        require(isinstance(row, dict) and row.keys() == {"board", "command", "start", "end", "reply"}
+                and row["board"] == (old if i == 0 else new) and isinstance(row["reply"], str)
+                and row["command"] == (HEALTH if i in (2, len(rows)-2) else STATUS), "unexpected poll")
+        for finish, pair in enumerate((row["start"], row["end"])):
+            require(type(pair) is list and len(pair) == 2 and all(type(n) is int and n > 0 for n in pair),
+                    "invalid poll clocks")
+            wall, mono = pair
+            if previous is None:
+                offset = wall - mono
+            else:
+                require(all(finish <= curr - prior <= 3 * SECOND for curr, prior in zip(pair, previous)),
+                        "overlap or gap in console observations")
+            require(abs(wall - mono - offset) <= CLOCK_ERROR, "poll clock changed")
+            previous = pair
+
+
+def health(first, last, board, elf):
+    lines = ["app_elf_sha256=" + elf]
+    for row in (first, last):
+        block = row["reply"].splitlines()
+        require(tuple(line.partition(" ")[0] for line in block) == SECTIONS, "incomplete health poll")
+        lines.extend(block)
+        lines.append(lines[0])
+    a, b = snapshots(lines, expected_elf=elf)
+    require(a.get("role") == "router" and b.get("role") == "leader", "health role mismatch")
+    elapsed = (b["t"] - a["t"]) * SECOND
+    require(last["start"][1] - first["end"][1] - SECOND < elapsed <
+            last["end"][1] - first["start"][1] + SECOND, "survivor uptime mismatch")
+    result = summarize(lines, 1, 86400, expected_elf=elf)
+    require(result["task_profile"] == PROFILES[board] and result["sample_uptime_checked"]
+            and len(result["segments"]) == 1 and not set(result["issues"]) - {"ip_errors_increased"},
+            "survivor health discontinuity")
+    delta = result["segments"][0]["counter_delta"]
+    require(delta["mle_part_chg"] == delta["mle_leader"] == 1 and
+            all(delta[k] == 0 for k in ("mle_router", "mle_detached", "mle_child", "mle_parent_chg")),
+            "unexpected Thread transitions")
+    return dict(uptime_span_s=b["t"] - a["t"], ip_tx_errors=delta["ip_tx_err"], ip_rx_errors=delta["ip_rx_err"],
+                rcp_intervals=result["rcp_intervals_observed"], usb_intervals=result["usb_intervals_observed"])
+
+
+def review(lines, boards, builds, btmf, host, peer, cut):
+    """Return private absolute poll bounds and an anonymous public summary."""
+    rows = [json.loads(line, object_pairs_hook=unique_fields) for line in lines]
+    ordered(rows, boards)
+    expected = {board: peer_build(builds, board, btmf) for board in boards}
+    states, polls, counters = [], [], []
+    departing = None
+    for row in rows:
+        if row["command"] != STATUS:
+            continue
+        text = row["reply"]
+        state = parse_status(text)
+        elf, flags = expected[row["board"]]
+        parse = parse_usb_status if row["board"] == "p4" else parse_uart_status
+        require(elf == state.elf and parse(f"{state.host} role={state.role} channel={state.channel} rcp={state.radio}",
+                                           flags) == (state.role, state.channel, state.radio), "wrong survivor build")
+        require(state.ready and host in state.routes[0] and peer in state.routes[1], "lost shared routes")
+        snapshot, = ELECTION["parse_snapshots"](text.splitlines(), count=1)
+        if departing is None:
+            require(state.role == "leader", "departing router is not leader")
+            departing = state
+            continue
+        if polls:
+            ELECTION["compare"](counters[-1], snapshot)
+            require(all(a <= b for a, b in zip(states[-1].counters, state.counters)), "forwarding counter reset")
+        polls.append(row)
+        counters.append(snapshot)
+        states.append(state)
+    initial = states[0]
+    require(initial.role == "router" and initial.partition == departing.partition and
+            initial.channel == departing.channel and initial.locator != departing.locator and
+            initial.elf != departing.elf and all(s.routes == departing.routes for s in states),
+            "invalid initial router pair")
+    change = next((i for i, state in enumerate(states) if state.role == "leader"), len(states))
+    require(2 <= change <= len(states) - 2 and polls[1]["end"][0] + CLOCK_ERROR < cut,
+            "missing baseline or stable promotion")
+    promoted = states[change]
+    require(promoted.partition != initial.partition and promoted.locator == initial.locator
+            and promoted.router[3:] == initial.router[3:]
+            and all(state.router == (initial if i < change else promoted).router for i, state in enumerate(states)),
+            "unstable router identity")
+    # The OT lock is released between reading the role and printing lab_stats.
+    # The last router response may already include the hold increment.
+    delta = ELECTION["compare"](counters[0], counters[-1])
+    require(delta["deltas"]["promotions"] == 1 and
+            counters[change-2]["promotions"] == counters[0]["promotions"] and
+            counters[change+1]["promotions"] == counters[-1]["promotions"] and
+            delta["before_pending"] == delta["after_pending"] == 0, "inconsistent takeover counters")
+    start = polls[change-1]["start"][0] - CLOCK_ERROR
+    end = polls[change]["end"][0] + CLOCK_ERROR
+    require(cut < start and end - start <= 5 * SECOND, "unbounded promotion")
+    transit = {name: last - first for name, first, last in
+               zip(("requests", "replies", "denied"), initial.counters, states[-1].counters)}
+    summary = dict(polls=len(polls), forwarding=transit, election=delta["deltas"], refused=delta["refused"],
+                   health=health(rows[2], rows[-2], boards[1], initial.elf))
+    return start, end, rows[2]["end"][0] + CLOCK_ERROR, rows[-2]["start"][0] - CLOCK_ERROR, summary
