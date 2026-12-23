@@ -619,6 +619,24 @@ a stale unicast reply when a neighbor advertisement arrived after
 shutdown. The mDNS adapter now retains unresolved replies until it can
 recheck the session and route. Physical discovery remains open.
 
+On December 23, all five host worker profiles passed. The discovery
+profiles now check a transient prefix reversal during installation and
+loss of the last eligible neighbor at the restart deadline. Each had
+previously allowed a stale restart. The pinned lwIP harness also
+verified that 16 out-of-scope packets leave room for 16 valid mDNS
+datagrams before a poll. In separate native OpenThread simulations,
+20 pending retries published only the updated service and 20 retries
+after renumbering advertised it on the replacement OMR. These native
+runs use the SRP and mDNS adapters with a simulated Ethernet backend.
+They do not exercise the worker or prove delivery on a physical LAN.
+
+Incremental Backbone TMF builds at `97b44a4` passed the fleet checks
+for S3, Waveshare, MP10 and P4. The [split discovery rehearsal](docs/srp.md#replay-all-five-discovery-phases)
+used those artifacts with synthetic registrations, 48 Thread DNS
+queries and four Ethernet captures. Repeat on hardware with a separate
+browser to verify silence while both proxies are off and fresh replies
+from both after restart.
+
 The [Ethernet capture checker](docs/discovery-trial.md#check-the-ethernet-capture)
 replayed 20 native OpenThread trials in synthetic Ethernet frames.
 Each run exercised a same-name port and TXT update, explicit removal,
