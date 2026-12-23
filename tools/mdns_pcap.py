@@ -4,6 +4,7 @@ Requires full classic pcap 2.4 frames (Ethernet II, optionally one or two
 802.1Q/802.1ad tags). Capture on the receiving side to avoid checksum offload.
 No pcapng, FCS trailers, fragments, jumbograms or extension-wrapped mDNS.
 Only IPv6 UDP 5353-to-5353 is evidence. Legacy queries and IPv4 are ignored.
+Require an individual sender and the mapped Ethernet group for multicast.
 Timestamps must be nondecreasing across the entire capture, including skipped
 traffic. Exhaust the iterator before accepting evidence. An empty result says
 nothing about whether the capture included the expected traffic.
@@ -66,13 +67,10 @@ def ipv6_vlan(frame):
 def packets(stream: BinaryIO) -> Iterator[Tuple[int, IPv6Address, IPv6Address, bytes]]:
     """Yield (timestamp_ns, source, destination, DNS bytes), or raise ValueError."""
     for stamp, frame in _frames(stream):
-        offset = 14
-        while frame[offset - 2:offset] in (b"\x81\x00", b"\x88\xa8"):
-            offset += 4
-            if offset > 22 or offset > len(frame):
-                raise ValueError("unsupported or incomplete VLAN header")
-        if frame[offset - 2:offset] != b"\x86\xdd":
+        tags = ipv6_vlan(frame)
+        if tags is None:
             continue
+        offset = 14 + 4 * len(tags)
         ip = frame[offset:]
         if len(ip) < 40 or ip[0] >> 4 != 6:
             raise ValueError("invalid IPv6 header")
@@ -111,6 +109,12 @@ def packets(stream: BinaryIO) -> Iterator[Tuple[int, IPv6Address, IPv6Address, b
             raise ValueError("invalid mDNS hop limit or source scope")
         if dst.is_unspecified or dst.is_loopback or (dst.is_multicast and dst != _GROUP):
             raise ValueError("invalid mDNS destination")
+        # Validate before discarding the Ethernet header. Every mDNS
+        # consumer must be able to trust a multicast update or goodbye.
+        if not any(frame[6:12]) or frame[6] & 1:
+            raise ValueError("invalid mDNS Ethernet source")
+        if dst == _GROUP and frame[:6] != b"\x33\x33" + _GROUP.packed[-4:]:
+            raise ValueError("wrong mDNS Ethernet multicast destination")
         pseudo = ip[8:40] + struct.pack("!II", size, 17)
         padded = udp + (b"\0" if size % 2 else b"")
         if not checksum or sum(word for word, in struct.iter_unpack("!H", pseudo + padded)) % 65535:

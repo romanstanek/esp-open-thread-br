@@ -73,6 +73,23 @@ class Capture(unittest.TestCase):
         stamp = 1700000000000002000
         self.assertEqual(read(raw), [(stamp, SRC, GROUP, odd), (stamp, SRC, unicast, even)])
 
+    def test_multicast_announcement_and_goodbye_paths(self):
+        service = b"\x05_demo\x04_udp\x05local\0"
+        instance = b"\x04desk" + service
+        for ttl in (60, 0):
+            dns = (pack("!6H", 0, 0x8400, 0, 1, 0, 0) + service +
+                   pack("!HHIH", 12, 1, ttl, len(instance)) + instance)
+            for tags in ((), (0x8100,), (0x88a8, 0x8100)):
+                with self.subTest(ttl=ttl, tags=tags):
+                    raw = frame(dns, tags=tags)
+                    self.assertEqual(read(header() + record(raw))[0][-1], dns)
+                    for dst, src in ((bytes.fromhex("333300000001"), ETH[6:]),
+                                     (ETH[6:], ETH[6:]), (ETH[:6], bytes(6)), (ETH[:6], ETH[:6])):
+                        self.reject(header() + record(dst + src + raw[12:]))
+        # A reserved VID must not pass via the packet iterator alone.
+        tagged = frame(tags=(0x8100,))
+        self.reject(header() + record(tagged[:14] + b"\x0f\xff" + tagged[16:]))
+
     def test_capture_errors(self):
         f = frame()
         self.reject(b"", header()[:-1], b"\x0a\x0d\x0d\x0a" + bytes(20), header(version=(2, 3)),
