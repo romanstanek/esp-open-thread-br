@@ -3078,6 +3078,34 @@ virtual Matter group trials covered both simulated transports, prefix
 changes, primary loss and single-listener delivery. The candidate was
 not installed. Physical commissioning awaits the two test devices.
 
+### Matter service moves and eleven-hour checkpoint on December 23
+
+The physical `5c76c9d` fleet completed eleven hours of the replacement
+run with all 5,280 wired replies and 2,640 mesh replies and no health
+flags. MP10 handled all observed transit. No gateway switch was seen.
+The 48-hour and seven-day gates remain open.
+
+The separate `b9561e6` candidate passed the clean host suite and
+four-board Backbone TMF qualification. Report SHA-256 was
+`7c1324ddcd74ff844400346d4ee3855d6ca6e5aca36adc10ecbed42417613881`.
+
+| Board | Application bytes | ELF SHA-256 |
+| --- | ---: | --- |
+| s3 | 1,117,840 | `f5cb00e20e4df7283032f586f75179a4c377c6f1bdd35aaa63615825fc4ee814` |
+| waveshare | 1,117,856 | `05b40ea6dfe32f8c307b9dbe3f2270a3ae98b35b74480df55be2cabea2b3043a` |
+| mp10 | 1,123,184 | `7316fed49ab673d1e1136690cbf06718b16470b820fab2876db1fe4317ea071a` |
+| p4 | 1,316,576 | `dbffbd600b5eda38978e7f018b15cd39ef8d26f41f8255962ffcd26c432f051b` |
+
+The [native discovery comparison](docs/srp.md#reproduce-the-comparison)
+reproduced a late address completing a lookup against the former Matter
+host. The adapted responder rejected incomplete direct operational
+answers and the optimized client retried successfully. The TXT-only
+update test covered four outstanding browses. The Ethernet capture
+checker used synthetic frames. After compiler cleanup the retained builds
+passed offline replay of 48 handoffs, four restorations, 24 guarded cuts,
+24 leader cuts with return and 48 DNS queries. The candidate has no
+physical installation, discovery or commissioning results.
+
 ## Evidence for every milestone
 
 - Run [host tests](tools/test.sh) and [firmware verification](tools/verify.py)
