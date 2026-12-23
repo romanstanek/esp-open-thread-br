@@ -19,6 +19,9 @@
 #include "openthread/message.h"
 #include "openthread/thread.h"
 #include "openthread/thread_ftd.h"
+#if CONFIG_OPENTHREAD_RADIO_SPINEL_CUSTOM
+#include "usb_rcp_transport.h"
+#endif
 
 #ifndef CONFIG_OPENTHREAD_TASK_NAME
 #define CONFIG_OPENTHREAD_TASK_NAME "ot_main"
@@ -264,6 +267,28 @@ static bool collect_ot(struct lab_health_ot *out)
     return true;
 }
 
+#if CONFIG_OPENTHREAD_RADIO_SPINEL_CUSTOM
+// Release the transport's large event ring from the console stack before
+// sampling OpenThread or formatting any output.
+static __attribute__((noinline)) void collect_usb(struct lab_health_usb *out)
+{
+    usb_rcp_stats_t stats;
+    usb_rcp_get_stats(&stats);
+    *out = (struct lab_health_usb){
+        .ready = stats.ready,
+        .fault = stats.fault,
+        .halted = stats.halted,
+        .disconnects = stats.disconnects,
+        .usb_errors = stats.usb_errors,
+        .rx_overflows = stats.rx_overflows,
+        .tx_failures = stats.tx_failures,
+        .recovery_attempts = stats.recovery_attempts,
+        .recoveries = stats.recoveries,
+        .rcp_restorations = stats.rcp_restorations,
+    };
+}
+#endif
+
 bool lab_health_collect(struct lab_health_snapshot *out)
 {
     if (!out) return false;
@@ -286,6 +311,9 @@ bool lab_health_collect(struct lab_health_snapshot *out)
     out->heap_allocated_blocks = heap.allocated_blocks;
 
     collect_tasks(out);
+#if CONFIG_OPENTHREAD_RADIO_SPINEL_CUSTOM
+    collect_usb(&out->usb);
+#endif
     return collect_ot(&out->ot);
 }
 
@@ -308,9 +336,21 @@ void lab_health_print(const struct lab_health_snapshot *snap)
            snap->uptime_s, uptime_str,
            snap->reset_name ? snap->reset_name : "unknown", snap->reset_code);
 
-    printf("heap_internal free=%zu min_free=%zu largest=%zu alloc=%zu free_blocks=%zu alloc_blocks=%zu\n",
+    printf("heap_internal free=%zu min_free=%zu largest=%zu alloc=%zu free_blocks=%zu alloc_blocks=%zu"
+#if CONFIG_OPENTHREAD_RADIO_SPINEL_CUSTOM
+           " usb_ready=%d usb_fault=%d usb_halted=%d usb_disconnects=%" PRIu32
+           " usb_errors=%" PRIu32 " usb_overflows=%" PRIu32 " usb_tx_failures=%" PRIu32
+           " usb_attempts=%" PRIu32 " usb_reopens=%" PRIu32 " usb_restore_requests=%" PRIu32
+#endif
+           "\n",
            snap->heap_free, snap->heap_min_free, snap->heap_largest_block,
-           snap->heap_allocated, snap->heap_free_blocks, snap->heap_allocated_blocks);
+           snap->heap_allocated, snap->heap_free_blocks, snap->heap_allocated_blocks
+#if CONFIG_OPENTHREAD_RADIO_SPINEL_CUSTOM
+           , snap->usb.ready, snap->usb.fault, snap->usb.halted, snap->usb.disconnects,
+           snap->usb.usb_errors, snap->usb.rx_overflows, snap->usb.tx_failures,
+           snap->usb.recovery_attempts, snap->usb.recoveries, snap->usb.rcp_restorations
+#endif
+    );
 
     printf("stack_min_bytes");
     for (size_t i = 0; i < snap->task_count && i < LAB_HEALTH_MAX_TASKS; i++) {

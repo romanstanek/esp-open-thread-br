@@ -2473,6 +2473,23 @@ rejected an exact copy of the lost payload as retry evidence. The new
 refused a missing membership in virtual trials. A physical timeout
 alone leaves the outcome unknown.
 
+### P4 USB transport monitoring
+
+The P4 factory and USB recovery builds include [USB transport readings
+in every health sample](docs/health.md#p4-usb-transport-during-endurance).
+Both passed link and partition checks. The ELF SHA-256 prefixes were
+`a46fd45176996897` and `9e5c618160bda724` respectively. The compiler
+reported a 1,008-byte stack frame for the USB sampling helper in each
+profile. Check actual console stack headroom on repeated physical polls.
+
+Host tests retained transport evidence during a simulated OpenThread
+lock timeout. Synthetic replay rejected a disconnect and reopen with
+unchanged Spinel counters, including a recovery between a clean 48-hour
+stage and a clean seven-day stage. Neither image was flashed. The
+running four-board trial on `5c76c9d` had 1,480 wired and 740 mesh
+replies in 185 minutes with no health flags. That firmware has no USB
+counter coverage in its health snapshots.
+
 ### Partial Matter group delivery
 
 With seeds 1, 3 and 56 on radio-only Nexus and TREL, an encrypted group On

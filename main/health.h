@@ -4,6 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <openthread/instance.h>
+#include "sdkconfig.h"
 #include "spinel_metrics.h"
 
 enum {
@@ -81,6 +82,14 @@ struct lab_health_ot {
     uint32_t echo_requests, echo_replies;
 };
 
+#if CONFIG_OPENTHREAD_RADIO_SPINEL_CUSTOM
+struct lab_health_usb {
+    bool ready, fault, halted;
+    uint32_t disconnects, usb_errors, rx_overflows, tx_failures;
+    uint32_t recovery_attempts, recoveries, rcp_restorations;
+};
+#endif
+
 struct lab_health_snapshot {
     uint64_t uptime_s;
     int reset_code;
@@ -91,6 +100,9 @@ struct lab_health_snapshot {
     size_t heap_allocated;
     size_t heap_free_blocks;
     size_t heap_allocated_blocks;
+#if CONFIG_OPENTHREAD_RADIO_SPINEL_CUSTOM
+    struct lab_health_usb usb;
+#endif
     size_t task_count;
     struct lab_health_task tasks[LAB_HEALTH_MAX_TASKS];
     struct lab_health_ot ot;

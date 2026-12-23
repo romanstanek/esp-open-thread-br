@@ -63,6 +63,20 @@ with tempfile.TemporaryDirectory() as tmp:
     radio = run(0)
     assert radio["rcp_coverage_complete"] and set(radio["rcp_intervals_observed"].values()) == {192}
     p4 = logs["p4"].read_text()
+    # A complete USB reopen can leave every link ready and Spinel
+    # counters unchanged. Only the transport counters reveal this event.
+    usb = (" usb_ready=1 usb_fault=0 usb_halted=0 usb_disconnects=0 usb_errors=0 usb_overflows=0"
+           " usb_tx_failures=0 usb_attempts=0 usb_reopens=0 usb_restore_requests=0")
+    left, right = p4.replace("alloc_blocks=20", "alloc_blocks=20" + usb).split("sample_s=86400")
+    for key in ("usb_disconnects", "usb_attempts", "usb_reopens"):
+        right = right.replace(key + "=0", key + "=1")
+    logs["p4"].write_text(left + "sample_s=86400" + right)
+    changed = run(1)
+    assert changed["boards_with_issues"] == ["p4"]
+    assert changed["boards"]["p4"]["first_issue_sample"] == {
+        "usb_disconnects_increased": 98, "usb_attempts_increased": 98, "usb_reopens_increased": 98}
+    assert changed["boards"]["p4"]["usb_intervals_observed"] == 192
+    print("PASS  P4 disconnect and reopen fail fleet health with steady Spinel and IP progress")
     logs["p4"].write_text(p4.replace(block, " mac_counters=unavailable", 1))
     run(2)
     logs["p4"].write_text(p4.replace("rcp_restore=0 spinel_parse=0 sample_s=172800",

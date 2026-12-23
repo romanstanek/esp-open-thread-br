@@ -11,7 +11,7 @@ import json
 from pathlib import Path
 import re
 
-from endurance import ip_delta, mac_delta, snapshots
+from endurance import USB_COUNTERS, USB_STATE, ip_delta, mac_delta, snapshots
 from fleet_endurance import PROFILES, build_directory
 from pair_preflight import capture
 from soak_probes import check_stamp, elapsed_ms, wired_pair
@@ -107,6 +107,9 @@ def snapshot(path, board, flags, elf, *, live_usb=False, post_boot=False):
                                 r"reopens=([0-9]+) restore_requests=([0-9]+)")
         health["usb"] = tuple(map(int, usb))
         require(max(health["usb"]) < 2**32, "invalid USB counters")
+        if "usb_transport" in health:
+            observed = tuple(health["usb_transport"][key] for key in USB_STATE + USB_COUNTERS)
+            require(observed == (1, 0, 0, *health["usb"]), "USB changed between status and health")
     routes = tuple(map(IPv6Network, one("routes ready", r"routes ready ethernet=(\S+) thread=(\S+)")))
     require(all(net.prefixlen == 64 for net in routes) and routes[0] != routes[1] and
             not any("automatic routes inactive" in line for line in lines), "invalid active routes")
@@ -190,6 +193,7 @@ def verify(directory, board, flags, elf, *, uart_restart=False):
     # The old boot may have had faults. On the new boot even identical
     # nonzero samples indicate a problem before the first ready snapshot.
     samples = (before[1], ready[1], after[1])
+    require(len({"usb_transport" in sample for sample in samples}) == 1, "mixed USB transport coverage")
     rcp_samples = sum("rcp" in sample for sample in samples)
     require(rcp_samples in (0, 3), "mixed Spinel counter coverage")
     delay = None

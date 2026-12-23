@@ -304,6 +304,9 @@ def report(directory, root, mode, *, progress=False, btmf=False, boundary=None,
                                            for board, rows in echo.items()},
                 mac_intervals_observed={board: sum(row is not None for row in rows)
                                         for board, rows in mac.items()},
+                p4_usb_intervals_observed=health["boards"]["p4"]["usb_intervals_observed"],
+                p4_usb_delta=(health["boards"]["p4"]["segments"][0]["usb_delta"]
+                              if len(health["boards"]["p4"]["segments"]) == 1 else None),
                 rcp_coverage_complete=health["rcp_coverage_complete"],
                 rcp_intervals_observed=health["rcp_intervals_observed"],
                 rcp_delta={board: row["segments"][0]["rcp_delta"] if len(row["segments"]) == 1 else None

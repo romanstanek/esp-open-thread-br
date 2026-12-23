@@ -53,6 +53,7 @@ def sample(path, flags, elf):
 def verify(directory, flags, elf, *, idle=False):
     samples = [sample(directory / (name + ".log"), flags, elf) for name in ("before", "ready", "after")]
     before, ready, after = samples
+    require(len({"usb_transport" in sample[2] for sample in samples}) == 1, "mixed USB transport coverage")
     require(before[0] == ready[0] == after[0] and ready[1] == after[1], "boot, routing or permissions changed")
     # A detach and rejoin during recovery is allowed, but the two
     # measured echoes must fall within a stable post-recovery interval.

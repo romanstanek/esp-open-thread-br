@@ -33,12 +33,18 @@ build "$tmp/test-health-san" "${san[@]}"
 # ESP32-P4 with internal EMAC, IP101 and USB CDC-ACM Spinel.
 build "$tmp/test-health-p4" -DLAB_HEALTH_TEST_P4
 "$tmp/test-health-p4"
-build "$tmp/test-health-p4-san" -DLAB_HEALTH_TEST_P4 "${san[@]}"
+p4=(-DLAB_HEALTH_TEST_P4)
+component="$repo/build-p4-router-project/managed_components/esp_thread_usb_rcp"
+if [[ -d "$component" ]]; then
+    (cd "$repo" && python3 tools/p4_transport.py "$component")
+    p4+=(-I "$component")
+fi
+build "$tmp/test-health-p4-san" "${p4[@]}" "${san[@]}"
 "$tmp/test-health-p4-san"
 "$tmp/test-health-p4-san" --emit-soak > "$tmp/p4.log"
 
 # The opt-in recovery image adds the independent USB supervisor.
-build "$tmp/test-health-recovery" -DLAB_HEALTH_TEST_P4 -DLAB_USB_RECOVERY=1 "${san[@]}"
+build "$tmp/test-health-recovery" "${p4[@]}" -DLAB_USB_RECOVERY=1 "${san[@]}"
 "$tmp/test-health-recovery"
 "$tmp/test-health-recovery" --emit-soak > "$tmp/recovery.log"
 "$tmp/test-health-san" --emit-echo > "$tmp/echo.log"

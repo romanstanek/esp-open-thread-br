@@ -250,6 +250,10 @@ def exercise_capture(root, mode, *, paired=False, offset=0):
             for n in range(span // interval + 1):
                 bracket = status(board, i, (n + prior) * 10).replace("0" * 64, digest)
                 health = record(board, n + prior + int(bool(prior)), 300)
+                if paired and board == "p4":
+                    health = health.replace("alloc_blocks=20", "alloc_blocks=20 usb_ready=1 usb_fault=0 usb_halted=0"
+                                            " usb_disconnects=0 usb_errors=0 usb_overflows=0 usb_tx_failures=0"
+                                            " usb_attempts=0 usb_reopens=0 usb_restore_requests=0")
                 if btmf and board in ("mp10", "s3"):
                     # One lost MP10 read makes both surrounding deltas unknown.
                     block = (f"mac_tx={n*60} mac_rx={n*70} mac_ack_req={n*51} mac_acked={n*49} "
@@ -295,6 +299,7 @@ def exercise_capture(root, mode, *, paired=False, offset=0):
         result = report(root, root, mode)
         assert result["build_profile"] == "baseline"
     probes = result["probes"]
+    assert result["p4_usb_intervals_observed"] == 0 and result["p4_usb_delta"] is None
     assert result["passed"] and probes["wired_replies"] == 4 * rounds
     assert result["forwarding"]["mp10"]["replies"] == 4 * rounds
     latency = probes["latency"]
@@ -463,6 +468,8 @@ with tempfile.TemporaryDirectory() as tmp:
     print("PASS  boot, panic or UART fault before the first follow-up poll disqualifies paired replay")
     for stage in ("soak", "endurance"):
         assert result[stage]["utc_span_margin_s"] == 3
+        assert result[stage]["p4_usb_intervals_observed"] == MODES[stage][0] // 300
+        assert result[stage]["p4_usb_delta"]["usb_reopens"] == 0
         for timing in result[stage]["clocks"].values():
             assert timing["uptime_span_s"] == MODES[stage][0] and timing["span_margin_s"] == 0
             assert timing["uptime_minus_utc_s"] == timing["min_offset_s"] == -3
@@ -515,6 +522,22 @@ with tempfile.TemporaryDirectory() as tmp:
     assert bad.returncode == 2 and not bad.stdout and "changed between runs" in bad.stderr
     print("PASS  early handoff diagnostics cannot qualify a partial follow-up")
     assert not any(value in output for value in ("fd11", "fd22", "fd33", "first_seq", "last_seq", "endpoints"))
+    # Both stages can look healthy individually even after a complete
+    # USB disconnect and recovery between the last and first samples.
+    path = follow / "p4.log"
+    unchanged = path.read_text()
+    recovered = unchanged
+    for key in ("usb_disconnects", "usb_attempts", "usb_reopens"):
+        recovered = recovered.replace(key + "=0", key + "=1")
+    path.write_text(recovered)
+    try:
+        transition(soak, follow, soak)
+    except ValueError as exc:
+        assert "p4: discontinuous health at handoff" in str(exc), exc
+    else:
+        raise AssertionError("USB recovery between stages accepted")
+    path.write_text(unchanged)
+    print("PASS  paired replay catches P4 USB recovery between two clean stages")
     # Each stage has a constant reading, with one recovery only in the gap.
     for directory, restores in ((soak, 0), (follow, 1)):
         path = directory / "s3.log"

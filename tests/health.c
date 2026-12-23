@@ -25,6 +25,9 @@
 // Expected watchlist per board profile, in output order. These names are the
 // literals passed to xTaskCreate*() in the pinned SDK and USB components.
 #if defined(LAB_HEALTH_TEST_P4)
+#include "usb_rcp_transport.h"
+#define TEST_USB_SUFFIX " usb_ready=1 usb_fault=0 usb_halted=0 usb_disconnects=0 usb_errors=0" \
+                        " usb_overflows=0 usb_tx_failures=0 usb_attempts=0 usb_reopens=0 usb_restore_requests=0"
 #ifdef LAB_USB_RECOVERY
 #define TEST_TASK_COUNT 9
 #define TEST_P4_SUFFIX " esp_timer=2704 usb_watch=1560\n"
@@ -36,6 +39,7 @@
     "stack_min_bytes caller=console_repl:1944 ot_main=4816 infra=2480 tcpip=1620 sys_evt=1412" \
     " emac_rx=3100 usb_events=2900 USB-CDC=2200" TEST_P4_SUFFIX
 #else
+#define TEST_USB_SUFFIX ""
 #define TEST_TASK_COUNT 6
 #define TEST_STACK_LINE \
     "stack_min_bytes caller=console_repl:1944 ot_main=4816 infra=2480 tcpip=1620 sys_evt=1412" \
@@ -53,6 +57,11 @@ static struct {
     esp_reset_reason_t reset;
     multi_heap_info_t heap;
     uint32_t last_heap_caps;
+#if defined(LAB_HEALTH_TEST_P4)
+    usb_rcp_stats_t usb;
+    unsigned usb_reads;
+    bool clear_usb_on_lock;
+#endif
 
     bool caller_null;
     const char *caller_name;
@@ -125,6 +134,9 @@ static int fake_task_handles[TEST_TASK_COUNT];
 static void reset_mocks(void)
 {
     memset(&m, 0, sizeof(m));
+#if defined(LAB_HEALTH_TEST_P4)
+    m.usb.ready = true;
+#endif
     m.time_us = 3661LL * 1000000LL;
     m.reset = ESP_RST_POWERON;
     m.heap = (multi_heap_info_t){
@@ -255,10 +267,22 @@ UBaseType_t uxTaskGetStackHighWaterMark(TaskHandle_t handle)
     return 0;
 }
 
+#if defined(LAB_HEALTH_TEST_P4)
+void usb_rcp_get_stats(usb_rcp_stats_t *out)
+{
+    assert(!m.ot_locked);
+    m.usb_reads++;
+    *out = m.usb;
+}
+#endif
+
 // OpenThread lock and instance mocks assert strict lock discipline.
 bool esp_openthread_lock_acquire(TickType_t block_ticks)
 {
     assert(!m.ot_locked);
+#if defined(LAB_HEALTH_TEST_P4)
+    if (m.clear_usb_on_lock) m.usb = (usb_rcp_stats_t){.ready = true};
+#endif
     m.last_lock_timeout = block_ticks;
     m.ot_lock_acquires++;
     if (m.ot_lock_fail) return false;
@@ -512,7 +536,8 @@ static void test_nominal_and_non_secret_output(void)
 
     assert_key_value_grammar(out);
     assert(strstr(out, "health uptime_s=3661 uptime=0d01h01m01s reset=poweron reset_code=1\n") != NULL);
-    assert(strstr(out, "heap_internal free=184320 min_free=162400 largest=131072 alloc=98304 free_blocks=12 alloc_blocks=245\n") != NULL);
+    assert(strstr(out, "heap_internal free=184320 min_free=162400 largest=131072 alloc=98304 free_blocks=12 alloc_blocks=245"
+                       TEST_USB_SUFFIX "\n") != NULL);
     assert(strstr(out, TEST_STACK_LINE) != NULL);
     assert(strstr(out, "ot_buffers total=65 free=60 used=5 max_used=19 ip6_mb=1/2 6lo_tx_mb=2/3 6lo_rx_mb=0/0 mpl_mb=1/1 mle_mb=0/0 coap_mb=1/1 coap_sec_mb=0/0 app_coap_mb=0/0\n") != NULL);
     assert(strstr(out, "ot_children role=leader active=2 restoring=1 total=3 max=10 free=7 sleepy=2 queued_msgs=5\n") != NULL);
@@ -526,6 +551,38 @@ static void test_nominal_and_non_secret_output(void)
     assert(strstr(out, "cafebabe") == NULL);
     assert(strstr(out, "4321") == NULL);
 }
+
+#if defined(LAB_HEALTH_TEST_P4)
+static void test_usb_snapshot(void)
+{
+    char out[4096];
+    for (unsigned timeout = 0; timeout <= 1; timeout++) {
+        reset_mocks();
+        m.ot_lock_fail = timeout;
+        m.usb = (usb_rcp_stats_t){
+            .fault = true, .halted = true, .disconnects = 1, .usb_errors = 2, .rx_overflows = 3,
+            .tx_failures = UINT32_MAX, .recovery_attempts = 5, .recoveries = 4, .rcp_restorations = 6,
+        };
+        // A concurrent recovery while waiting for OT must not alter the sample.
+        m.clear_usb_on_lock = true;
+        assert(capture_lab_health(out, sizeof(out)) == (int)timeout);
+        assert(m.usb_reads == 1 && m.usb.ready && !m.usb.fault && m.ot_lock_acquires == 1);
+        assert(strstr(out, "alloc_blocks=245 usb_ready=0 usb_fault=1 usb_halted=1 usb_disconnects=1"
+                           " usb_errors=2 usb_overflows=3 usb_tx_failures=4294967295 usb_attempts=5"
+                           " usb_reopens=4 usb_restore_requests=6\n"));
+        assert((strstr(out, "reason=lock_timeout") != NULL) == !!timeout);
+        assert(capture_lab_health(out, sizeof(out)) == (int)timeout);
+        assert(m.usb_reads == 2 && strstr(out, "alloc_blocks=245" TEST_USB_SUFFIX "\n"));
+    }
+    // A disconnected channel can still be retrying before the hard halt.
+    reset_mocks();
+    m.ot_instance_null = true;
+    m.usb = (usb_rcp_stats_t){.fault = true, .disconnects = 1};
+    assert(capture_lab_health(out, sizeof(out)) == 1);
+    assert(m.usb_reads == 1 && strstr(out, " usb_ready=0 usb_fault=1 usb_halted=0 usb_disconnects=1 "));
+    assert(strstr(out, "reason=no_instance"));
+}
+#endif
 
 static void test_mac_snapshot(void)
 {
@@ -781,6 +838,9 @@ int main(int argc, char **argv)
     test_reset_reasons();
     test_uptime_formatting();
     test_nominal_and_non_secret_output();
+#if defined(LAB_HEALTH_TEST_P4)
+    test_usb_snapshot();
+#endif
     test_mac_snapshot();
     test_task_edge_cases();
     test_board_watchlist();

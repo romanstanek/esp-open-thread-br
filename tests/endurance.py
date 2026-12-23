@@ -119,6 +119,32 @@ p4 = Path(sys.argv[2]).read_text()
 usb = cli(p4, 0, "--min-span-s", "1200")
 assert usb["task_profile"] == "p4-usb" and usb["samples"] == 3
 p4_first, p4_mid, p4_last = ("health uptime_s=" + part for part in p4.split("health uptime_s=")[1:])
+usb_counters = ("usb_disconnects usb_errors usb_overflows usb_tx_failures usb_attempts "
+                "usb_reopens usb_restore_requests").split()
+usb_block = " usb_ready=1 usb_fault=0 usb_halted=0" + "".join(" " + key + "=0" for key in usb_counters)
+assert p4.count(usb_block) == usb["usb_samples"] == 3 and usb["usb_intervals_observed"] == 2
+assert usb["segments"][0]["usb_delta"] == dict.fromkeys(usb_counters, 0)
+legacy_p4 = scan(p4.replace(usb_block, ""))
+assert not legacy_p4["issues"] and not legacy_p4["usb_samples"] and not legacy_p4["usb_intervals_observed"]
+assert legacy_p4["segments"][0]["usb_delta"] is None
+for key in usb_counters:
+    changed = (p4_mid + p4_last).replace(key + "=0", key + "=1")
+    detected = scan(p4_first + changed)
+    assert detected["first_issue_sample"] == {key + "_increased": 2}
+    assert detected["segments"][0]["usb_delta"][key] == 1
+    decreased = scan(p4_first.replace(key + "=0", key + "=1") + p4_mid + p4_last)
+    assert decreased["issues"] == {"usb_counter_decrease": 1}
+    assert decreased["usb_intervals_observed"] == 1 and decreased["segments"][0]["usb_delta"] is None
+for key, expected, issue in (("usb_ready", 1, "usb_not_ready"), ("usb_fault", 0, "usb_fault"),
+                             ("usb_halted", 0, "usb_halted")):
+    sample = p4_mid.replace(f"{key}={expected}", f"{key}={1-expected}")
+    assert scan(p4_first + sample + p4_last)["first_issue_sample"] == {issue: 2}
+for bad in ("", usb_block * 2, usb_block.replace("usb_ready=1", "usb_ready=2"),
+            usb_block.replace("usb_errors=0", "usb_errors=4294967296"), usb_block.replace(" usb_fault=0", "")):
+    cli(p4.replace(usb_block, bad, 1), 2)
+cli(raw.replace("alloc_blocks=245", "alloc_blocks=245" + usb_block), 2)
+assert scan(p4_first + p4_last)["segments"][0]["usb_delta"] is None
+print("PASS  P4 USB faults, inactive link, silent recovery, counter resets and legacy coverage")
 for task, value in (("emac_rx", 3100), ("usb_events", 2900), ("USB-CDC", 2200)):
     assert usb["minima"]["stack_" + task] == value
     item = f"{task}={value}"
@@ -308,7 +334,7 @@ for capture in (raw, p4, recovery):
     assert scan(capture)["sample_uptime_checked"]
     untagged = re.sub(r" sample_s=[0-9]+", "", capture)
     cli(untagged, 2)
-    legacy = untagged.replace(radio_block, "")
+    legacy = untagged.replace(radio_block, "").replace(usb_block, "")
     assert not scan(legacy)["sample_uptime_checked"]
     cli(legacy, 2, "--require-sample-uptime")
     cli(capture, 0, "--require-sample-uptime", "--min-span-s", "1200")

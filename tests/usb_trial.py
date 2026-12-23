@@ -76,6 +76,24 @@ class UsbTrial(unittest.TestCase):
             with self.assertRaises(ValueError):
                 verify(self.root, FLAGS, ELF, idle=idle)
 
+    def test_usb_health_agrees_with_status(self):
+        fixture(self.root)
+        flags = FLAGS
+        for phase in ("before", "ready", "after"):
+            path = self.root / (phase + ".log")
+            text = path.read_text()
+            row = next(line for line in text.splitlines() if line.startswith("usb ready="))
+            block = "".join(" usb_" + field for field in row.split()[1:])
+            path.write_text(text.replace("alloc_blocks=20", "alloc_blocks=20" + block))
+        verify(self.root, flags, ELF)
+        saved = path.read_text()
+        path.write_text(saved.replace("usb_disconnects=", "usb_disconnects=9"))
+        with self.assertRaisesRegex(ValueError, "USB changed"):
+            verify(self.root, flags, ELF)
+        path.write_text(saved.replace(block, ""))
+        with self.assertRaisesRegex(ValueError, "mixed USB"):
+            verify(self.root, flags, ELF)
+
     def test_recovery(self):
         for idle in (False, True):
             for automatic in (False, True):

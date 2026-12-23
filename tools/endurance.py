@@ -21,6 +21,9 @@ MLE = "mle_attach mle_part_chg mle_parent_chg mle_detached mle_child mle_router 
 TOPOLOGY = {"mle_part_chg", "mle_detached", "mle_child", "mle_router", "mle_leader"}
 MAC = ("mac_tx mac_rx mac_ack_req mac_acked mac_direct_exp mac_indirect_exp mac_cca "
        "mac_abort mac_busy mac_dup mac_fcs").split()
+USB_STATE = ["usb_ready", "usb_fault", "usb_halted"]
+USB_COUNTERS = ("usb_disconnects usb_errors usb_overflows usb_tx_failures usb_attempts "
+                "usb_reopens usb_restore_requests").split()
 ECHO = ["echo32_req", "echo32_reply"]
 RCP = "rcp_timeout rcp_reset rcp_restore spinel_parse".split()
 RESETS = ("unknown poweron ext sw panic int_wdt task_wdt wdt deepsleep brownout sdio usb jtag "
@@ -55,7 +58,9 @@ def decode(parts):
     tagged = bool(parts[-1] and parts[-1][-1].startswith("sample_s="))
     if tagged:
         require(parts[-1].pop() == "sample_s=" + header["uptime_s"])
-    heap = fields(parts[1], "free min_free largest alloc free_blocks alloc_blocks".split())
+    heap_keys = "free min_free largest alloc free_blocks alloc_blocks".split()
+    heap = fields(parts[1][:len(heap_keys)], heap_keys)
+    transport = parts[1][len(heap_keys):]
     heap = {k: number(v) for k, v in heap.items()}
     require(max(heap["min_free"], heap["largest"]) <= heap["free"])
     names = [token.partition("=")[0] for token in parts[2]]
@@ -69,6 +74,10 @@ def decode(parts):
              for k, v in stack.items()}
     sample = dict(t=t, reset=header["reset"], code=code, heap=heap, stack=stack, caller_task=caller,
                   counters={}, task_profile=profile, tagged=tagged)
+    if transport:
+        require(tagged and profile in ("p4-usb", "p4-recovery"))
+        usb = fields(transport, USB_STATE + USB_COUNTERS)
+        sample["usb_transport"] = {k: number(v, 1 if k in USB_STATE else 32) for k, v in usb.items()}
     if len(parts) == 4:
         status = fields(parts[3], ["state", "reason"])
         require(status["state"] == "unavailable" and status["reason"] in ("lock_timeout", "no_instance"))
@@ -120,7 +129,7 @@ def snapshots(lines, expected_elf=None):
     parts = []
     digest = None
     mac_format = None
-    rcp_format = echo_format = None
+    rcp_format = echo_format = usb_format = None
     for line_no, line in enumerate(lines, 1):
         # A prefixed snapshot cannot be safely ignored among raw samples.
         if any(marker in line and not line.lstrip().startswith(marker)
@@ -153,6 +162,10 @@ def snapshots(lines, expected_elf=None):
                 sample = decode(parts)
             except ValueError:
                 raise ValueError(f"invalid snapshot ending at line {line_no}") from None
+            has_usb = "usb_transport" in sample
+            if usb_format is not None and usb_format != has_usb:
+                raise ValueError(f"mixed USB transport formats at line {line_no}")
+            usb_format = has_usb
             if "unavailable" not in sample:
                 has_mac = "mac" in sample
                 if mac_format is not None and mac_format != has_mac:
@@ -204,6 +217,7 @@ def summarize(lines, min_span, max_gap, max_heap_drop=None, expected_elf=None, r
               require_stable_topology=False):
     active_intervals = 0
     rcp_samples = rcp_observed = 0
+    usb_samples = usb_observed = 0
     issues, roles, inactive = Counter(), Counter(), Counter()
     minima, peaks, queue_peaks, boots = {}, {}, {}, []
     previous = None
@@ -245,6 +259,7 @@ def summarize(lines, min_span, max_gap, max_heap_drop=None, expected_elf=None, r
                         worst_free_drop=0, worst_largest_drop=0,
                         worst_free_drop_sample=None, worst_largest_drop_sample=None,
                         counter_delta={k: 0 for k in IP + MLE}, mac_delta=None,
+                        usb_start=s.get("usb_transport"), usb_delta=None,
                         rcp_start=s.get("rcp"), rcp_delta=None)
             last_rcp = None
             last_max_used = None
@@ -285,6 +300,30 @@ def summarize(lines, min_span, max_gap, max_heap_drop=None, expected_elf=None, r
                     flag("ip_progress_unknown")
             if heap["min_free"] > previous["heap"]["min_free"]:
                 flag("heap_watermark_reset")
+
+        # USB host counters are independent of the OT lock and can reveal
+        # a complete disconnect/reopen between two apparently healthy polls.
+        if "usb_transport" in s:
+            usb_samples += 1
+            usb = s["usb_transport"]
+            for key, wanted in zip(USB_STATE, (1, 0, 0)):
+                if usb[key] != wanted:
+                    flag("usb_not_ready" if key == "usb_ready" else key)
+            if previous:
+                prior = previous["usb_transport"]
+                for key in USB_COUNTERS:
+                    if usb[key] > prior[key]:
+                        flag(key + "_increased")
+                if any(usb[key] < prior[key] for key in USB_COUNTERS):
+                    flag("usb_counter_decrease")
+                delta = interval_delta(previous, s, max_gap, "usb_transport", USB_COUNTERS)
+                if delta is not None:
+                    usb_observed += 1
+                if boot["samples"] == 1 or delta is None:
+                    boot["usb_delta"] = delta
+                elif boot["usb_delta"] is not None:
+                    for key in USB_COUNTERS:
+                        boot["usb_delta"][key] += delta[key]
 
         # RCP restoration counts attempts. Check any growth since the last
         # reading, but only give interval credit for adjacent valid readings.
@@ -404,6 +443,7 @@ def summarize(lines, min_span, max_gap, max_heap_drop=None, expected_elf=None, r
     return dict(sample_uptime_checked=tagged, expected_elf=expected_elf, require_ip_progress=require_ip_progress,
                 require_stable_topology=require_stable_topology,
                 bidirectional_intervals=active_intervals, samples=count, task_profile=profile,
+                usb_samples=usb_samples, usb_intervals_observed=usb_observed,
                 rcp_samples=rcp_samples, rcp_intervals_observed=rcp_observed,
                 required_span_s=min_span, allowed_gap_s=max_gap, largest_gap_s=largest_gap,
                 longest_run_s=longest_run, first_issue_sample=first_issue,

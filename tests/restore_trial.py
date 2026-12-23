@@ -74,6 +74,23 @@ class RestoreTrial(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
 
+    def test_usb_health_agrees_with_status(self):
+        flags = fixture(self.root, "p4")
+        for phase in ("before", "ready", "after"):
+            path = self.root / (phase + ".log")
+            text = path.read_text()
+            row = next(line for line in text.splitlines() if line.startswith("usb ready="))
+            block = "".join(" usb_" + field for field in row.split()[1:])
+            path.write_text(text.replace("alloc_blocks=20", "alloc_blocks=20" + block))
+        verify(self.root, "p4", flags, ELF)
+        saved = path.read_text()
+        path.write_text(saved.replace("usb_disconnects=", "usb_disconnects=9"))
+        with self.assertRaisesRegex(ValueError, "USB changed"):
+            verify(self.root, "p4", flags, ELF)
+        path.write_text(saved.replace(block, ""))
+        with self.assertRaisesRegex(ValueError, "mixed USB"):
+            verify(self.root, "p4", flags, ELF)
+
     def test_all_boards(self):
         for board in ("s3", "waveshare", "mp10", "p4"):
             for counters in ("", MAC, MAC + SPINEL):

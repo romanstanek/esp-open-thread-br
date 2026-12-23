@@ -256,6 +256,36 @@ These counts include unrelated unicast echoes of the same size.
 Processing errors can prevent callbacks and late packets can cross
 sample boundaries. Use a packet capture to locate an individual loss.
 
+### P4 USB transport during endurance
+
+On P4, the `heap_internal` line also carries a host-side USB snapshot.
+This keeps the system diagnostics available when the OpenThread lock
+times out. The firmware reads the driver's cached statistics before
+trying that lock. It sends no command to the radio.
+
+```text
+usb_ready=1 usb_fault=0 usb_halted=0 usb_disconnects=0 usb_errors=0 usb_overflows=0 usb_tx_failures=0 usb_attempts=0 usb_reopens=0 usb_restore_requests=0
+```
+
+For steady operation, require a ready link with neither a fault nor a
+halt. The seven counters cover disconnects, USB errors, receive overflows,
+transmit failures, recovery attempts, successful reopens and radio
+restoration requests. An increase or decrease during a run fails the
+health check, including across the gap between the soak and the week.
+The initial readings can reflect earlier activity on the same boot.
+The driver reads link state and counters separately, so a transition
+can straddle a poll. A successful reopen alone cannot prove attachment
+or forwarded traffic.
+
+`endurance.py` records `usb_start` and `usb_delta` per boot.
+`soak_report.py` reports `p4_usb_intervals_observed` and `p4_usb_delta`.
+Older images have zero observed intervals and a null delta. Gaps and
+counter resets invalidate the total. Mixing old and new formats within
+one run fails replay. In separate cold-start and reconnect trials,
+`lab usb` and the subsequent health snapshot must agree when both
+are present. Check the console stack watermark again on the next
+sample because task sampling precedes the USB statistics call.
+
 ### Spinel faults and restoration
 
 The firmware copies four 32-bit counters from the host's RadioSpinel
