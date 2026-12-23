@@ -21,23 +21,31 @@ const { NodeJsCrypto } = await import("@matter/nodejs");
 Logger.level = LogLevel.ERROR;
 
 const watchdog = setTimeout(() => process.exit(2), 60000);
-const cfg = { interface: "fake0", controller: "fd11::2", port: 5550,
-    always_on: { address: "fd22::3", endpoint: 1 }, sleepy: { address: "fd22::4", endpoint: 1 } };
+const transit = process.argv[2] === "--transit" ? (await import("./bench-handoff.mjs")).handoff() : undefined;
+const cfg = { interface: "fake0", controller: "fd5a:33b4:1701:1::2", port: 5550,
+    always_on: { address: "fd5a:33b4:1701:2::3", endpoint: 1 }, sleepy: { address: "fd5a:33b4:1701:2::4", endpoint: 1 } };
 const sim = new NetworkSimulator();
 const env = Environment.default;
 const devices = {};
 writeFileSync(join(dir, "network.json"), JSON.stringify(cfg));
 let child;
 const drops = new Map();
-sim.router.add(packet => {
-    if (packet.destAddress !== cfg.controller || !child?.connected) return;
+function shouldDrop(packet) {
     const entry = drops.get(packet.sourceAddress);
     if (entry && !entry.lost) {
         entry.lost = Buffer.from(packet.payload);
-        return;
+        return true;
     }
     if (entry?.lost.equals(packet.payload)) entry.retried = true;
-    child.send(packet);
+    return false;
+}
+sim.router.add(packet => {
+    if (packet.destAddress !== cfg.controller || !child?.connected) return;
+    const receiver = child;
+    if (transit) transit.route(packet, false, shouldDrop, result => {
+        if (receiver.connected) receiver.send(result);
+    });
+    else if (!shouldDrop(packet)) receiver.send(packet);
 });
 
 async function command(role, action, expectFailure = false, pin) {
@@ -51,7 +59,8 @@ async function command(role, action, expectFailure = false, pin) {
         assert.ok(roles.some(key => cfg[key].address === packet.destAddress));
         assert.equal(packet.destPort, 5540);
         assert.ok(packet.payload.byteLength <= 1232);
-        sim.router(packet);
+        if (transit) transit.route(packet, true, undefined, result => sim.router(result));
+        else sim.router(packet);
     });
     let errors = "";
     child.stderr.on("data", data => errors += data);
@@ -125,6 +134,16 @@ try {
     for (const entry of drops.values()) assert.ok(entry.retried);
     drops.clear();
     console.log("PASS simultaneous subscriptions, two local changes and two identical datagram retries");
+    if (transit) {
+        await transit.restore();
+        for (const role of Object.keys(devices)) {
+            const restored = await command(role, "off");
+            assert.equal(restored.fabric, identity);
+            assert.ok(restored.before && !restored.on && restored.subscribed);
+            assert.equal([...devices[role].parts][0].state.onOff.onOff, false);
+        }
+        await transit.check();
+    }
     const networkFile = join(dir, "network.json");
     writeFileSync(networkFile, JSON.stringify({ ...cfg, port: 5551 }));
     await command("always_on", "on", true);
@@ -145,6 +164,7 @@ try {
     if (child?.connected) child.kill();
     for (const dev of Object.values(devices)) await dev.close();
     await env.runtime.close();
+    await transit?.close();
     rmSync(dir, { recursive: true, force: true });
     clearTimeout(watchdog);
 }

@@ -103,3 +103,59 @@ Inspect both devices and the saved state before taking further action.
 Restore the lights to their initial states. End with `lab service off`
 and check both live grant fields on each router. Retain the fabric for
 the planned recovery tests.
+
+## Firmware handoff replay
+
+After `tools/matter-bench.sh prepare`, source the pinned ESP-IDF
+environment and run `tools/matter-bench.sh transit`. This rebuilds
+the host bridge against the SDK lwIP core and runs two independent
+instances of the firmware forwarding and policy code. It uses the
+temporary controller store and virtual lights. No board or persistent
+bench store is accessed.
+
+The harness sends controller traffic through A and replies through B.
+Once both subscriptions are active, it changes both virtual lights,
+records the first inbound datagram from each at a simulated tap and
+withholds them from the controller. It then takes B's Ethernet link
+down, invalidates B's routing session and sends subsequent replies
+through A. Both lost datagrams must recur byte for byte on A. The
+controller must observe both changes without an SDK subscription loss.
+
+B rejects the original packets while disconnected. Reinstalling the
+same prefixes must reject the stale grant request and leave both
+datagrams blocked. After an explicit new two-peer grant on B, the
+test restores the split path and switches each light off through a
+fresh controller process on the retained fabric. The Ethernet capture
+is reconstructed in memory from the forwarded datagrams with synthetic
+MACs. The test controls the path change directly. Both lights are
+awake and no router election, physical link or Thread radio is timed.
+
+## Single-capture handoff check
+
+On a physical bench, use the [tap setup](application.md#automatic-matter-pair)
+and record one unbroken Ethernet pcap. Identify the actual wired MACs
+and record the cut and return times independently in Unix nanoseconds
+on the capture clock. Keep these inputs private. For this particular
+test A must carry all requests. B must carry replies before the cut
+and after restoration, with A carrying replies during the outage.
+Exercise both peers in both directions in every phase.
+
+```sh
+python3 tools/matter_handoff.py "$PCAP" "$HOST" "$ALWAYS_ON" "$SLEEPY" \
+    --macs "$HOST_MAC" "$A_MAC" "$B_MAC" \
+    --cut-ns "$CUT_NS" --restore-ns "$RESTORE_NS"
+```
+
+The checker requires a single VLAN stack and controller port. A packet
+at exactly a marker time is ambiguous. Record a failure if the actual
+paths differ from this scenario. Preserve the original event timestamps.
+The report gives inbound gaps and event-to-first-inbound times per peer.
+Both include idle time. They cannot measure election or command latency
+on their own.
+
+Use `--require-retries` for a controlled loss trial. Each peer must repeat
+an inbound UDP payload from B through A within 30 seconds of its original
+transmission. Each original can match once. A repeat is compatible with
+retransmission. The capture alone cannot prove loss, Matter identity,
+actuation or uninterrupted subscriptions. Keep the controller observations
+and physical results alongside it.

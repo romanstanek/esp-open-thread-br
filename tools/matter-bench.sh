@@ -19,18 +19,27 @@ case "${1-}" in
         node bench-test.mjs
         touch .ready
         ;;
-    always_on|sleepy|both)
-        [[ $# == 2 && -f build-matter-bench/.ready ]] || exit 2
+    transit|always_on|sleepy|both)
+        [[ -f build-matter-bench/.ready ]] || {
+            echo 'Run tools/matter-bench.sh prepare first.' >&2
+            exit 2
+        }
         for path in tests/matter/{package.json,package-lock.json,bench*.mjs}; do
             cmp "$path" "build-matter-bench/${path##*/}" >/dev/null || {
                 echo 'Controller changed. Run tools/matter-bench.sh prepare first.' >&2
                 exit 2
             }
         done
+        if [[ $1 == transit ]]; then
+            [[ $# == 1 ]] || exit 2
+            bash tests/matter_transit.sh
+            exec node build-matter-bench/bench-test.mjs --transit
+        fi
+        [[ $# == 2 ]] || exit 2
         exec node build-matter-bench/bench-cli.mjs private/matter-controller "$@"
         ;;
     *)
-        echo 'Usage: tools/matter-bench.sh prepare | {always_on|sleepy} {pair|status|on|off|watch} | both watch' >&2
+        echo 'Usage: tools/matter-bench.sh prepare | transit | {always_on|sleepy} {pair|status|on|off|watch} | both watch' >&2
         exit 2
         ;;
 esac

@@ -155,6 +155,23 @@ int main(int argc, char **argv)
             int c;
             do c = getchar(); while (c != EOF && c != '\n');
             puts("DROP");
+        } else if (dual && !strcmp(line, "DOWN\n")) {
+            if (!netif_is_link_up(&eth)) return 2;
+            netif_set_link_down(&eth);
+            lab_link_down();
+            if (lab_auto_ready()) return 1;
+            puts("DOWN");
+        } else if (dual && !strcmp(line, "UP\n")) {
+            if (netif_is_link_up(&eth)) return 2;
+            netif_set_link_up(&eth);
+            lab_auto_routes(lab_generation(), ethernet_host, thread_prefix);
+            if (!lab_auto_ready()) return 1;
+            // A pending request from the prior session must not reopen the grant.
+            lab_matter_control(&pin);
+            if (pin.accepted) return 1;
+            pin.session = lab_generation();
+            pin.discovery = lab_discovery_epoch();
+            puts("UP");
         } else if (dual && !strncmp(line, "GRANT ", 6)) {
             // Host harness only. Keep both the routing session and policy clock.
             unsigned now, client = pin.client_port;

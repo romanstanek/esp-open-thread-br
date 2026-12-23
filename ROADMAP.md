@@ -823,6 +823,15 @@ mismatched fabric. Both virtual lights were awake. A separate UDP6
 loopback check verified the selected source port. Physical commissioning,
 discovery and sleepy-device control remain open.
 
+The [firmware handoff replay](docs/matter-controller.md#firmware-handoff-replay)
+on December 22 passed two-light commissioning through split lwIP
+paths. After simulated Ethernet loss on the return router, both
+withheld datagrams recurred on the survivor and both state changes
+arrived on the original subscriptions. The returning router refused
+the stale grant. An explicit replacement restored control of both
+lights on the same fabric. A synthetic capture passed all three
+path checks. Path selection was scripted and both lights were awake.
+
 Next validate the physical Backbone TMF UDP binding, primary election, real MLR
 registration, MLD report visibility and task timing on an isolated
 bench. Test actual forwarding on both links before enabling Matter
