@@ -205,6 +205,19 @@ def transition(soak, followup, root, *, btmf=False):
     before, after = {}, {}
     first = report(soak, root, "soak", btmf=btmf, boundary=before)
     second = report(followup, root, "endurance", btmf=btmf, boundary=after)
+    gap = check_handoff(first, second, before, after)
+    for board in PROFILES:
+        # Reuse reset, watermark and counter checks across the boundary.
+        # The idle gap itself has no scheduled traffic.
+        with (soak / (board + ".log")).open() as left, (followup / (board + ".log")).open() as right:
+            combined = endurance.summarize(chain(left, right), 1, MODES["soak"][1] + 30,
+                                           expected_elf=before["boards"][board]["expected_elf"])
+        require(not combined["issues"], f"{board}: discontinuous health at handoff")
+    return dict(passed=True, build_profile=first["build_profile"], unobserved_gap_s=gap,
+                soak=first, endurance=second)
+
+
+def check_handoff(first, second, before, after):
     require(first["passed"] and second["passed"], "both completed runs must qualify")
     require(datetime.fromisoformat(first["end"]) <= datetime.fromisoformat(second["start"]),
             "overlapping runs")
@@ -219,14 +232,7 @@ def transition(soak, followup, root, *, btmf=False):
         prior = a["segments"][-1]
         elapsed = b["segments"][0]["start_s"] - prior["start_s"] - prior["sampled_s"]
         require(abs(elapsed - gap) <= 10, f"{board}: handoff clock mismatch")
-        # Reuse reset, watermark and counter checks across the boundary.
-        # The idle gap itself has no scheduled traffic.
-        with (soak / (board + ".log")).open() as left, (followup / (board + ".log")).open() as right:
-            combined = endurance.summarize(chain(left, right), 1, MODES["soak"][1] + 30,
-                                           expected_elf=a["expected_elf"])
-        require(not combined["issues"], f"{board}: discontinuous health at handoff")
-    return dict(passed=True, build_profile=first["build_profile"], unobserved_gap_s=gap,
-                soak=first, endurance=second)
+    return gap
 
 
 def main():

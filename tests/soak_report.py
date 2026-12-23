@@ -10,7 +10,7 @@ import tempfile
 from soak_fixtures import TASKS, mesh, record, wired
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-from soak_report import MODES, board_trace, forwarding, report, timeline, transition
+from soak_report import MODES, board_trace, check_handoff, forwarding, report, timeline, transition
 
 
 def reject(fn, *args):
@@ -207,6 +207,24 @@ with tempfile.TemporaryDirectory() as tmp:
         exercise_capture(directory, mode, paired=True)
     result = transition(soak, follow, soak)
     assert result["passed"] and result["unobserved_gap_s"] == 297
+    # Exercise the boundary independently of the expensive packet replays.
+    first, second = result["soak"], result["endurance"]
+    end = datetime.fromisoformat(first["end"])
+    before = dict(last=end - timedelta(seconds=1))
+    after = dict(first=end + timedelta(seconds=296))
+    for invalid in (dict(second, passed=False), dict(second, start=before["last"].isoformat())):
+        reject(check_handoff, first, invalid, before, after)
+    reject(check_handoff, first, second, before, dict(after, first=end + timedelta(seconds=330)))
+    for edge, start, sampled in ((before, 0, 172800), (after, 173100, 604800)):
+        edge["traces"] = {board: (123, [[0, 0, 0]]) for board in TASKS}
+        edge["boards"] = {board: dict(expected_elf="a" * 64, segments=[dict(start_s=start, sampled_s=sampled)])
+                          for board in TASKS}
+    assert check_handoff(first, second, before, after) == 297
+    after["boards"]["s3"]["expected_elf"] = "b" * 64
+    reject(check_handoff, first, second, before, after)
+    after["boards"]["s3"]["expected_elf"] = "a" * 64
+    after["boards"]["s3"]["segments"][0]["start_s"] = 0
+    reject(check_handoff, first, second, before, after)
     # A different partition can be steady in each stage separately.
     for board in TASKS:
         path = follow / (board + ".log")
