@@ -89,7 +89,7 @@ read-only action opens both subscriptions on one socket. Wait for
 locally within the same 90-second window. Both must end in the opposite
 state. The check fails if the SDK signals an inactive subscription
 during observation. Loss of a packet alone may not cause this event.
-Use separate captures to verify the timing and path. A longer outage
+Use the continuous capture below to verify timing and path. A longer outage
 can exceed the watch window and needs a separate recovery trial.
 
 After the authorized path change and again after recovery, repeat the
@@ -127,7 +127,10 @@ datagrams blocked. After an explicit new two-peer grant on B, the
 test restores the split path and switches each light off through a
 fresh controller process on the retained fabric. The Ethernet capture
 is reconstructed in memory from the forwarded datagrams with synthetic
-MACs. The test controls the path change directly. Both lights are
+MACs and packet headers. The replay delays the cut and inbound survivor
+deliveries by 5 ms to separate events at millisecond resolution. It checks
+that each specific withheld payload returns through A before the matching
+state change. The test controls the path change directly. Both lights are
 awake and no router election, physical link or Thread radio is timed.
 
 ## Single-capture handoff check
@@ -138,13 +141,44 @@ and record the cut and return times independently in Unix nanoseconds
 on the capture clock. Keep these inputs private. For this particular
 test A must carry all requests. B must carry replies before the cut
 and after restoration, with A carrying replies during the outage.
-Exercise both peers in both directions in every phase.
+Exercise both peers in both directions in every phase. Keep the capture
+running through restoration and repeat status checks then. An `on` or
+`off` result with `transitioned: false` confirms only an already matching
+state. Choose the opposite command to demonstrate a transition and verify
+the physical light separately.
+
+For a timed subscription trial, use the same clock for the controller,
+tap and markers. Use a new private file for each trial. Start the capture
+before running this command and confirm both subscriptions are ready in
+the first JSON line before the cut. Wait for the second line and successful
+exit before restoring the path. Preserve the file unchanged.
+
+```bash
+umask 077
+WATCH=$(mktemp private/watch.XXXXXX) || exit 1
+set -o pipefail
+tools/matter-bench.sh both watch | tee "$WATCH"
+```
+
+After restoration and the final checks, stop the capture and replay it.
 
 ```sh
 python3 tools/matter_handoff.py "$PCAP" "$HOST" "$ALWAYS_ON" "$SLEEPY" \
     --macs "$HOST_MAC" "$A_MAC" "$B_MAC" \
-    --cut-ns "$CUT_NS" --restore-ns "$RESTORE_NS"
+    --cut-ns "$CUT_NS" --restore-ns "$RESTORE_NS" --watch-log "$WATCH"
 ```
+
+With `--watch-log`, the checker matches the ordered peer and controller
+addresses and controller port to the log. Both records must agree on
+fabric and starting states. Each peer needs an inbound packet through A
+after the cut and before its first observed state change. The final states
+must be opposite the starting states with no reported subscription
+interruptions. The controller records Unix milliseconds. The checker uses
+the start of the change millisecond for `change_after_cut_ns` and rejects
+ambiguous ordering at the cut, first inbound packet and restoration.
+Clock skew can invalidate this comparison. Correlation alone cannot tell
+which encrypted packet carried an update. Omit `--watch-log` only for a
+path-only replay.
 
 The checker requires a single VLAN stack and controller port. A packet
 at exactly a marker time is ambiguous. Record a failure if the actual
@@ -155,7 +189,8 @@ on their own.
 
 Use `--require-retries` for a controlled loss trial. Each peer must repeat
 an inbound UDP payload from B through A within 30 seconds of its original
-transmission. Each original can match once. A repeat is compatible with
+transmission. Each original can match once. The retry check is independent
+of the watch window and the original packet can predate readiness. A repeat is compatible with
 retransmission. The capture alone cannot prove loss, Matter identity,
 actuation or uninterrupted subscriptions. Keep the controller observations
 and physical results alongside it.

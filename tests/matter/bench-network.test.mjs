@@ -7,7 +7,41 @@ Object.assign(config, {
     installNetwork: false, initializeStorage: false, loadConfigFile: false,
     loadProcessArgv: false, loadProcessEnv: false, trapUnhandledErrors: false,
 });
-const { BenchNetwork } = await import("./bench.mjs");
+const { BenchNetwork, watchClock } = await import("./bench.mjs");
+
+test("a bad observer timestamp permanently invalidates later watch samples", () => {
+    for (const [fault, tick] of [[1099, 101], [1302, 201], [1201, 99], [NaN, 201], [null, 201]]) {
+        let wall = 1000, mono = 0;
+        const clock = watchClock(() => {
+            if (wall === null) throw new Error("clock failure");
+            return wall;
+        }, () => mono);
+        assert.equal(clock.ready_ms, 1000);
+        wall = 1100;
+        mono = 100;
+        assert.equal(clock.stamp(), 1100);
+        wall = fault;
+        mono = tick;
+        assert.equal(clock.stamp(), null);
+        wall = 1500;
+        mono = 500;
+        assert.equal(clock.stamp(), null);
+        assert.equal(clock.stamp(), null);
+    }
+});
+
+test("watch accepts simultaneous changes and enforces both 90-second deadlines", () => {
+    for (const [wall, tick] of [[90001, 90000], [90000, 90001]]) {
+        let now = 0, mono = 0;
+        const clock = watchClock(() => 1000 + now, () => mono);
+        now = mono = 90000;
+        assert.equal(clock.stamp(), 91000);
+        assert.equal(clock.stamp(), 91000);
+        now = wall;
+        mono = tick;
+        assert.equal(clock.stamp(), null);
+    }
+});
 
 const cfg = {
     interface: "fake0", controller: "fd11::2", port: 5550,

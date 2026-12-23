@@ -1,4 +1,5 @@
 """Synthetic, single-timeline Ethernet evidence for a two-peer Matter handoff."""
+from hashlib import sha256
 from io import BytesIO
 from ipaddress import IPv6Address
 import json
@@ -43,8 +44,25 @@ def pcap(rows):
     return header(nano=True) + b"".join(record(data, stamp % S, stamp // S) for stamp, data in rows)
 
 
-def check(rows, *, strict=False, cut=CUT, restore=RESTORE, macs=MACS, second=SECOND):
-    return verify(BytesIO(pcap(rows)), HOST, FIRST, second, macs, cut, restore, require_retries=strict)
+MS = 1_000_000
+
+
+def observations():
+    binding = sha256(HOST.packed + FIRST.packed + SECOND.packed + PORT.to_bytes(2, "big")).hexdigest()
+    common = dict(role="both", fabric="abcdef0123456789", port=PORT, binding=binding, ready_ms=CUT // MS - 1)
+    states = [dict(role=name, before=bool(i), interruptions=0) for i, name in enumerate(("always_on", "sleepy"))]
+    end = [dict(state, on=not state["before"], changed_ms=CUT // MS + delay)
+           for state, delay in zip(states, (3001, 4001))]
+    return (dict(common, waitingForChange=True, states=states),
+            dict(common, action="watch", subscribed=True, states=end, completed_ms=RESTORE // MS - 1))
+
+
+def serialize(*records):
+    return "".join(json.dumps(record) + "\n" for record in records)
+
+
+def check(rows, *, watch=None, strict=False, cut=CUT, restore=RESTORE, macs=MACS, second=SECOND):
+    return verify(BytesIO(pcap(rows)), HOST, FIRST, second, macs, cut, restore, require_retries=strict, watch_log=watch)
 
 
 class MatterHandoff(unittest.TestCase):
@@ -137,6 +155,39 @@ class MatterHandoff(unittest.TestCase):
             with self.assertRaises(ValueError):
                 verify(BytesIO(malformed), HOST, FIRST, SECOND, MACS, CUT, RESTORE)
 
+    def test_subscription_timing(self):
+        ready, done = observations()
+        result = check(timeline(), strict=True, watch=serialize(ready, done))
+        self.assertEqual(result["watch"], {"always_on": {"change_after_cut_ns": 3001 * MS},
+                                           "sleepy": {"change_after_cut_ns": 4001 * MS}})
+        self.assertNotIn("watch", check(timeline()))
+        for i in range(2):
+            for key, value in (("changed_ms", CUT // MS - 1), ("changed_ms", CUT // MS + (3+i)*1000),
+                               ("changed_ms", RESTORE // MS), ("changed_ms", 1.0), ("on", bool(i)),
+                               ("on", 1-i), ("before", not i), ("interruptions", 1), ("interruptions", False)):
+                a, b = observations()
+                b["states"][i][key] = value
+                with self.subTest(peer=i, key=key, value=value), self.assertRaises(ValueError):
+                    check(timeline(), watch=serialize(a, b))
+        for delta in (0, -100_000):
+            a, b = observations()
+            a["ready_ms"] = b["ready_ms"] = CUT // MS + delta
+            with self.assertRaises(ValueError):
+                check(timeline(), watch=serialize(a, b))
+
+    def test_subscription_identity_and_completeness(self):
+        a, b = observations()
+        valid = serialize(a, b)
+        for log in ("", serialize(a), serialize(b, a), valid + valid, valid + "\n",
+                    valid.replace('"role": "both"', '"role":"both","role":"both"', 1),
+                    valid.replace(a["binding"], "0"*64), valid.replace(str(PORT), str(PORT+1)),
+                    serialize(dict(a, waitingForChange=1), b), serialize(a, dict(b, subscribed=False)),
+                    serialize(a, dict(b, completed_ms=RESTORE // MS)), serialize(a, dict(b, completed_ms=CUT // MS)),
+                    serialize(a, dict(b, fabric="1"*16)), serialize(a, dict(b, states=b["states"][::-1])),
+                    serialize(a, dict(b, states=b["states"][:1])), serialize(a, dict(b, extra=1))):
+            with self.subTest(log=log), self.assertRaises(ValueError):
+                check(timeline(), watch=log)
+
     def test_cli_privacy(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "private-marker.pcap"
@@ -148,7 +199,10 @@ class MatterHandoff(unittest.TestCase):
             rows[7] = (rows[7][0], packet(SECOND, True, A, b"private-marker-new"))
             partial = Path(tmp) / "private-marker-partial.pcap"
             partial.write_bytes(pcap(rows))
-            for args, passed in ((cmd, True), (cmd + ["--require-retries"], True),
+            watch = Path(tmp) / "private-marker.jsonl"
+            watch.write_text(serialize(*observations()))
+            for args, passed in ((cmd, True), (cmd + ["--watch-log", str(watch)], True),
+                                 (cmd + ["--watch-log", str(partial)], False), (cmd + ["--require-retries"], True),
                                  (cmd[:2] + [str(partial)] + cmd[3:] + ["--require-retries"], False),
                                  (cmd + ["private-marker"], False), (cmd[:-1] + ["private-marker"], False),
                                  (cmd[:4] + ["private-marker"] + cmd[5:], False),
@@ -159,7 +213,7 @@ class MatterHandoff(unittest.TestCase):
                 self.assertEqual(result.returncode == 0, passed)
                 if passed:
                     self.assertEqual(json.loads(result.stdout)["retries"], dict(always_on=1, sleepy=1))
-                for secret in ("private-marker", "Traceback", str(HOST), str(FIRST), str(SECOND), *MACS):
+                for secret in (observations()[0]["fabric"], observations()[0]["binding"], "private-marker", "Traceback", str(HOST), str(FIRST), str(SECOND), *MACS):
                     self.assertNotIn(secret.lower(), (result.stdout + result.stderr).lower())
 
 

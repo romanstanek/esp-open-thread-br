@@ -13,7 +13,11 @@ controller, a, b = (bytes.fromhex(m.replace(":", "")) for m in macs)
 stream = BytesIO()
 stream.write(header(nano=True))
 markers = {}
-for stamp, event, *fields in json.load(sys.stdin):
+trial = json.load(sys.stdin)
+watch = "".join(json.dumps(row) + "\n" for row in trial["watch"])
+for stamp, event, *fields in trial["events"]:
+    # Add the wall-clock origin here to preserve nanoseconds outside JS Number range.
+    stamp += trial["epochMs"] * 1_000_000
     if event in ("cut", "restore"):
         assert event not in markers and not fields
         markers[event] = stamp
@@ -27,6 +31,8 @@ for stamp, event, *fields in json.load(sys.stdin):
     sec, fraction = divmod(stamp, 10**9)
     stream.write(record(ethernet + data[12:], fraction, sec))
 stream.seek(0)
-result = verify(stream, host, first, second, macs, markers["cut"], markers["restore"], require_retries=True)
+result = verify(stream, host, first, second, macs, markers["cut"], markers["restore"],
+                require_retries=True, watch_log=watch)
 assert result["controller_port"] == 5550 and min(result["retries"].values()) >= 1
-print("PASS  synthetic split, survivor and restored paths with both inbound retries", result["retries"])
+assert set(result["watch"]) == {"always_on", "sleepy"}
+print("PASS  timed subscriptions matched synthetic split, survivor and restored paths with both inbound retries", result["retries"])

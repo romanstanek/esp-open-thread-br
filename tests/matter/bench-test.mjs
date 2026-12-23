@@ -30,6 +30,7 @@ const devices = {};
 writeFileSync(join(dir, "network.json"), JSON.stringify(cfg));
 let child;
 const drops = new Map();
+let watch;
 function shouldDrop(packet) {
     const entry = drops.get(packet.sourceAddress);
     if (entry && !entry.lost) {
@@ -64,11 +65,14 @@ async function command(role, action, expectFailure = false, pin) {
     });
     let errors = "";
     child.stderr.on("data", data => errors += data);
+    let ready;
     const output = [];
     createInterface({ input: child.stdout }).on("line", line => {
         const event = JSON.parse(line);
         if (event.waitingForChange) {
             assert.equal(action, "watch");
+            assert.equal(ready, undefined);
+            ready = event;
             for (const { role: key, before } of event.states) {
                 if (role === "both") drops.set(cfg[key].address, {});
                 void [...devices[key].parts][0].set({ onOff: { onOff: !before } });
@@ -87,6 +91,25 @@ async function command(role, action, expectFailure = false, pin) {
     }
     assert.equal(exit, 0, errors);
     assert.equal(output.length, 1);
+    if (action === "watch") {
+        const result = output[0];
+        if (role === "both") watch = [ready, result];
+        assert.equal(ready.role, role);
+        assert.equal(ready.port, cfg.port);
+        // Independent packed IPv6 and big-endian port fixture shared with the pcap verifier.
+        assert.equal(ready.binding, "27985d8f3d0b83ce634666c03b5256836a7eb2b8c462146d75204fe6c0741068");
+        for (const field of ["fabric", "port", "binding", "ready_ms"])
+            assert.equal(result[field], ready[field]);
+        assert.ok(Number.isSafeInteger(ready.ready_ms) && ready.ready_ms > 0);
+        assert.ok(Number.isSafeInteger(result.completed_ms) && result.completed_ms - ready.ready_ms <= 90000);
+        assert.deepEqual(ready.states, result.states.map(({ role, before }) => ({ role, before, interruptions: 0 })));
+        for (const state of result.states) {
+            assert.ok(Number.isSafeInteger(state.changed_ms));
+            assert.ok(ready.ready_ms <= state.changed_ms && state.changed_ms <= result.completed_ms);
+            assert.equal(state.on, !state.before);
+            assert.equal(state.interruptions, 0);
+        }
+    }
     return output[0];
 }
 try {
@@ -117,6 +140,10 @@ try {
         assert.equal(state.on, action === "on" || action === "status");
         if (action === "watch" || action === "off") assert.equal(state.before, true);
         if (action === "on" && role === "always_on") assert.equal(result.before, false);
+        if (action === "on" || action === "off") {
+            assert.equal(result.transitioned, true);
+            assert.equal((await command(role, action)).transitioned, false);
+        }
         if (action === "pair" && role === "always_on") {
             await command("sleepy", "on", true);
         }
@@ -128,8 +155,8 @@ try {
     await command("both", "on", true);
     const joint = await command("both", "watch");
     assert.equal(joint.fabric, identity);
-    assert.deepEqual(joint.states, Object.keys(devices).map(role =>
-        ({ role, before: false, interruptions: 0, on: true })));
+    assert.deepEqual(joint.states.map(state => state.role), Object.keys(devices));
+    assert.ok(joint.states.every(state => state.on));
     assert.equal(drops.size, 2);
     for (const entry of drops.values()) assert.ok(entry.retried);
     drops.clear();
@@ -142,7 +169,7 @@ try {
             assert.ok(restored.before && !restored.on && restored.subscribed);
             assert.equal([...devices[role].parts][0].state.onOff.onOff, false);
         }
-        await transit.check();
+        await transit.check(watch, cfg);
     }
     const networkFile = join(dir, "network.json");
     writeFileSync(networkFile, JSON.stringify({ ...cfg, port: 5551 }));

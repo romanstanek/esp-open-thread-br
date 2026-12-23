@@ -847,6 +847,10 @@ arrived on the original subscriptions. The returning router refused
 the stale grant. An explicit replacement restored control of both
 lights on the same fabric. A synthetic capture passed all three
 path checks. Path selection was scripted and both lights were awake.
+The timed controller replay also rejects synthetic pre-cut changes,
+interrupted subscriptions, mismatched peers and changes without prior
+survivor traffic. A physical capture with the matching two-device
+watch log is still required.
 
 Next validate the physical Backbone TMF UDP binding, primary election, real MLR
 registration, MLD report visibility and task timing on an isolated

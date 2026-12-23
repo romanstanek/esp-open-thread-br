@@ -3,12 +3,22 @@ import { createHash } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { ServerNode, ControllerBehavior, NodeId, Seconds } from "@matter/main";
 import { FabricAuthority, PeerSet } from "@matter/main/protocol";
-import { Network } from "@matter/general";
+import { Network, ipv6ToBytes } from "@matter/general";
 
 const ids = { always_on: NodeId(11n), sleepy: NodeId(12n) };
 const normalized = ip => new URL("http://[" + ip + "]/").hostname;
 function requireState(condition) {
     if (!condition) throw new Error("Unexpected bench state");
+}
+
+// Bind a private capture to the same controller, ordered peers and UDP port.
+function captureBinding(config) {
+    const hash = createHash("sha256");
+    for (const ip of [config.controller, config.always_on.address, config.sleepy.address])
+        hash.update(ipv6ToBytes(normalized(ip).slice(1, -1)));
+    const port = Buffer.alloc(2);
+    port.writeUInt16BE(config.port);
+    return hash.update(port).digest("hex");
 }
 
 // The SDK initializes mDNS even with scans disabled. Terminate that transport
@@ -124,6 +134,33 @@ async function connect(node, config, role, action, passcode, { fabric }) {
     return { peer, light };
 }
 
+// The pcap uses wall time. A failed sample invalidates the entire watch,
+// even when the SDK catches observer errors or the clock later recovers.
+export function watchClock(wall = Date.now, monotonic = () => performance.now()) {
+    const started = monotonic();
+    const ready_ms = wall();
+    requireState(Number.isFinite(started) && Number.isSafeInteger(ready_ms) && ready_ms > 0);
+    let last = ready_ms, previous = started, failed = false;
+    function stamp() {
+        if (failed) return null;
+        try {
+            const now = wall(), tick = monotonic();
+            const elapsed = tick - started;
+            if (Number.isSafeInteger(now) && now >= last && tick >= previous &&
+                Math.abs(now - ready_ms - elapsed) <= 100 && elapsed <= 90000 && now - ready_ms <= 90000) {
+                last = now;
+                previous = tick;
+                return now;
+            }
+        } catch {
+            // Keep clock exceptions out of Matter event handlers.
+        }
+        failed = true;
+        return null;
+    }
+    return { ready_ms, stamp };
+}
+
 export async function operate(node, config, role, action, passcode, identity) {
     const fabric = identity.fingerprint.slice(0, 16);
     if (action === "watch") {
@@ -132,26 +169,44 @@ export async function operate(node, config, role, action, passcode, identity) {
         for (const key of roles) sessions.push(await connect(node, config, key, action, passcode, identity));
         const observers = [];
         try {
+            const binding = captureBinding(config);
+            const { port } = config;
+            let clock;
             const states = sessions.map(({ peer, light }, i) => {
                 const state = { role: roles[i], before: light.state.onOff.onOff, interruptions: 0 };
                 const status = peer.events.network.subscriptionStatusChanged;
                 const observe = active => { if (!active) state.interruptions++; };
                 status.on(observe);
                 observers.push(() => status.off(observe));
+                // Record the first observed transition, even if the second
+                // light changes much later. Polling both together loses this.
+                const event = light.events.onOff.onOff$Changed;
+                const record = value => {
+                    if (value === !state.before && state.changed_ms === undefined)
+                        state.changed_ms = clock ? clock.stamp() : null;
+                };
+                event.on(record);
+                observers.push(() => event.off(record));
                 return state;
             });
             for (const { peer } of sessions) requireState(await peer.act(a => a.network.subscriptionActive));
-            console.log(JSON.stringify({ role, waitingForChange: true, states }));
-            const started = performance.now();
-            const changed = () => sessions.every(({ light }, i) => light.state.onOff.onOff === !states[i].before);
-            while (!changed() && performance.now() - started < 90000) await sleep(100);
-            requireState(changed());
+            requireState(states.every(state => state.interruptions === 0 && state.changed_ms === undefined));
+            clock = watchClock();
+            const evidence = { role, states, fabric, port, binding, ready_ms: clock.ready_ms };
+            console.log(JSON.stringify({ ...evidence, waitingForChange: true }));
+            const changed = () => states.every(state => state.changed_ms !== undefined);
+            while (!changed()) {
+                await sleep(100);
+                requireState(clock.stamp() !== null);
+            }
             for (const { peer } of sessions) requireState(await peer.act(a => a.network.subscriptionActive));
             for (const [i, state] of states.entries()) {
                 state.on = sessions[i].light.state.onOff.onOff;
                 requireState(state.on === !state.before && state.interruptions === 0);
             }
-            return { role, action, subscribed: true, states, fabric };
+            const completed_ms = clock.stamp();
+            requireState(completed_ms !== null);
+            return { ...evidence, action, subscribed: true, completed_ms };
         } finally {
             for (const stop of observers) stop();
         }
@@ -164,6 +219,7 @@ export async function operate(node, config, role, action, passcode, identity) {
         requireState(light.state.onOff.onOff === (action === "on"));
     }
     requireState(await peer.act(a => a.network.subscriptionActive));
-    return { role, action, subscribed: true,
-        before, on: light.state.onOff.onOff, fabric };
+    const on = light.state.onOff.onOff;
+    return { role, action, subscribed: true, before, on, fabric,
+        transitioned: action === "on" || action === "off" ? before !== on : undefined };
 }

@@ -3,7 +3,7 @@
 
 python3 tools/matter_handoff.py CAPTURE CONTROLLER ALWAYS_ON SLEEPY
     --macs CONTROLLER_MAC A_MAC B_MAC --cut-ns CUT --restore-ns RESTORE
-    [--require-retries]
+    [--require-retries] [--watch-log WATCH_LOG]
 
 Use a continuous, full classic Ethernet pcap after checksum offload. Supply
 independently verified MACs in colon notation and event times in Unix
@@ -18,20 +18,83 @@ Retries count one-to-one exact UDP payload repeats across the cut within
 30 seconds per peer. --require-retries needs one or more for each peer.
 Opaque bytes cannot establish encryption, application delivery, the reason
 for a repeat, or whether any device re-paired.
+
+For --watch-log, save both JSON lines from a single "both watch" on the
+same clock as the tap. Require uninterrupted subscriptions across the cut,
+with survivor traffic preceding each observed change and completion before
+restoration. change_after_cut_ns uses the start of the reported millisecond.
+Timing correlates observations without identifying which datagram carried
+an application report. Keep the original log and capture private.
 """
 from argparse import RawDescriptionHelpFormatter
 from collections import defaultdict, deque
+from hashlib import sha256
 from ipaddress import IPv6Address
 import json
+import re
 
 from matter_ports import PrivateParser, verify as verify_ports
 
 
 RETRY_NS = 30 * 10**9
 PHASES = ("before", "survivor", "restored")
+PEERS = ("always_on", "sleepy")
+MS = 1_000_000
 
 
-def verify(stream, controller, always_on, sleepy, macs, cut_ns, restore_ns, *, require_retries=False):
+def _watch(text, endpoints, port, cut_ns, restore_ns, first):
+    def require(condition):
+        if not condition:
+            raise ValueError("invalid or inconsistent watch evidence")
+
+    def unique(pairs):
+        obj = dict(pairs)
+        require(len(obj) == len(pairs))
+        return obj
+
+    require(isinstance(text, str))
+    try:
+        lines = text.removesuffix("\n").split("\n")
+        ready, done = (json.loads(line, object_pairs_hook=unique) for line in lines)
+    except (ValueError, RecursionError):
+        raise ValueError("expected two watch JSON records") from None
+
+    common = {"role", "states", "fabric", "port", "binding", "ready_ms"}
+    # Match the direct-address controller's admissible interfaces and socket.
+    require(all(ip.packed[0] == 0xfd for ip in endpoints) and port >= 1024 and port not in (5353, 5540))
+    binding = sha256(b"".join(ip.packed for ip in endpoints) + port.to_bytes(2, "big")).hexdigest()
+    for row, extra in ((ready, {"waitingForChange"}), (done, {"action", "subscribed", "completed_ms"})):
+        require(isinstance(row, dict) and row.keys() == common | extra)
+        require(row["role"] == "both" and isinstance(row["states"], list) and len(row["states"]) == 2)
+        require(type(row["port"]) is int and row["port"] == port and row["binding"] == binding)
+        require(isinstance(row["fabric"], str) and re.fullmatch("[0-9a-f]{16}", row["fabric"]))
+        require(type(row["ready_ms"]) is int and row["ready_ms"] > 0)
+    require(ready["waitingForChange"] is True and done["action"] == "watch" and done["subscribed"] is True)
+    require(ready["fabric"] == done["fabric"] and ready["ready_ms"] == done["ready_ms"])
+    # Each controller timestamp denotes a whole millisecond. Reject a marker
+    # or packet inside that interval, where ordering cannot be established.
+    require((ready["ready_ms"] + 1) * MS <= cut_ns)
+    require(type(done["completed_ms"]) is int and (done["completed_ms"] + 1) * MS <= restore_ns)
+    require(0 < done["completed_ms"] - ready["ready_ms"] <= 90_000)
+
+    changes = {}
+    for role, initial, final in zip(PEERS, ready["states"], done["states"]):
+        fields = {"role", "before", "interruptions"}
+        require(isinstance(initial, dict) and initial.keys() == fields)
+        require(isinstance(final, dict) and final.keys() == fields | {"on", "changed_ms"})
+        for state in (initial, final):
+            require(state["role"] == role and type(state["before"]) is bool)
+            require(type(state["interruptions"]) is int and state["interruptions"] == 0)
+        require(initial["before"] is final["before"] and final["on"] is (not initial["before"]))
+        changed = final["changed_ms"]
+        require(type(changed) is int and changed <= done["completed_ms"])
+        require(first["survivor", role] < changed * MS)
+        changes[role] = {"change_after_cut_ns": changed * MS - cut_ns}
+    return changes
+
+
+def verify(stream, controller, always_on, sleepy, macs, cut_ns, restore_ns, *, require_retries=False,
+           watch_log=None):
     """Check a single capture and return counts and relative timing without addresses."""
     if type(cut_ns) is not int or type(restore_ns) is not int or not 0 < cut_ns < restore_ns:
         raise ValueError("expected increasing cut and restoration timestamps")
@@ -40,10 +103,9 @@ def verify(stream, controller, always_on, sleepy, macs, cut_ns, restore_ns, *, r
     if not all(isinstance(ip, IPv6Address) for ip in (controller, always_on, sleepy)):
         raise ValueError("expected IPv6 endpoints")
 
-    peers = ("always_on", "sleepy")
-    counts = {phase: {peer: dict(inbound=0, outbound=0) for peer in peers} for phase in PHASES}
+    counts = {phase: {peer: dict(inbound=0, outbound=0) for peer in PEERS} for phase in PHASES}
     first, last = {}, {}
-    retries = dict.fromkeys(peers, 0)
+    retries = dict.fromkeys(PEERS, 0)
     pending = defaultdict(deque)
 
     def observe(stamp, peer, direction, gateway, data):
@@ -86,10 +148,14 @@ def verify(stream, controller, always_on, sleepy, macs, cut_ns, restore_ns, *, r
     delays, gaps = {}, {}
     for event, stamp, previous, current in (("cut", cut_ns, "before", "survivor"),
                                              ("restore", restore_ns, "survivor", "restored")):
-        delays[event] = {peer: first[current, peer] - stamp for peer in peers}
-        gaps[event] = {peer: first[current, peer] - last[previous, peer] for peer in peers}
-    return dict(controller_port=summary["controller_port"], peer_port=summary["peer_port"],
-                phases=counts, retries=retries, first_inbound_ns=delays, inbound_gap_ns=gaps)
+        delays[event] = {peer: first[current, peer] - stamp for peer in PEERS}
+        gaps[event] = {peer: first[current, peer] - last[previous, peer] for peer in PEERS}
+    result = dict(controller_port=summary["controller_port"], peer_port=summary["peer_port"],
+                  phases=counts, retries=retries, first_inbound_ns=delays, inbound_gap_ns=gaps)
+    if watch_log is not None:
+        result["watch"] = _watch(watch_log, (controller, always_on, sleepy), summary["controller_port"],
+                                 cut_ns, restore_ns, first)
+    return result
 
 
 def main():
@@ -101,12 +167,16 @@ def main():
     parser.add_argument("--cut-ns", type=int, required=True)
     parser.add_argument("--restore-ns", type=int, required=True)
     parser.add_argument("--require-retries", action="store_true")
+    parser.add_argument("--watch-log")
     args = vars(parser.parse_args())
     try:
+        if args["watch_log"] is not None:
+            with open(args["watch_log"], encoding="utf-8") as watch:
+                args["watch_log"] = watch.read()
         with open(args.pop("capture"), "rb") as stream:
             result = verify(stream, **args)
-    except OSError:
-        parser.exit(2, "Cannot read capture\n")
+    except (OSError, UnicodeError):
+        parser.exit(2, "Cannot read capture or watch log\n")
     except ValueError as error:
         parser.exit(2, f"Handoff check failed: {error}\n")
     print(json.dumps(result, sort_keys=True))
