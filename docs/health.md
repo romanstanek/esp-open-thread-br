@@ -258,6 +258,25 @@ older image can pass the original checks with zero Spinel coverage.
 An incomplete or changing counter format in a single stream is rejected.
 Use a separate fault trial for expected increases.
 
+### Interruption during an outstanding query
+
+Run `bash tests/spinel_live.sh` in the pinned SDK environment. The
+scripted RCP drops a transmit-power response or replaces it with an
+unsolicited reset while the radio is receiving. In each case the
+driver restores channel 20 and raw receive and issues the GET again.
+The caller receives the second value and a success code. A subsequent
+read succeeds without another reset. The timeout and reset cases each
+increment their own counter once and `rcp_restore` once.
+
+A timeout while idle also produced a successful retry. The pinned
+driver enabled the simulated PHY as part of restoration but left raw
+receive off and reported the host radio as disabled. An unsolicited
+reset received while idle between requests behaved differently and
+left the PHY disabled. These host observations do not measure RF
+activity. For physical recovery, preserve the transport trace and
+compare the counter deltas with both directions of traffic after the
+interruption. Never infer an uninterrupted exchange from GET success.
+
 ### Silent UART radio
 
 If the pinned driver receives no reset notification after both waits,

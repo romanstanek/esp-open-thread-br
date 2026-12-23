@@ -53,7 +53,7 @@ public:
         unsigned cmd, key;
         int offset = spinel_datatype_unpack(frame, length, "Cii", &header, &cmd, &key);
         assert(offset >= 3 && offset <= length && SPINEL_HEADER_GET_TID(header));
-        assert(resets == 1 + unsigned(reopened && !disabled));
+        assert(resets == 1 + unsigned(reopened && (!disabled || interrupt)));
         memcpy(reply, frame, length);
         reply[1] = SPINEL_CMD_PROP_VALUE_IS;
         if (cmd == SPINEL_CMD_PROP_VALUE_SET) {
@@ -104,7 +104,9 @@ public:
             n = spinel_datatype_pack(value, size, SPINEL_DATATYPE_UINT64_S, uint64_t(1234));
             break;
         case SPINEL_PROP_PHY_TX_POWER:
-            assert((reopened || interrupt) && (disabled ? (!phy && !channel && !raw) : (phy && channel == 20 && raw)));
+            assert(reopened || interrupt);
+            if (disabled) assert(phy == (reopened && interrupt) && !channel && !raw);
+            else assert(phy && channel == 20 && raw);
             powerReads++;
             // A lost reply must not become the result of the retry.
             n = spinel_datatype_pack(value, size, "c", reopened ? -7 : -12);
@@ -120,7 +122,7 @@ public:
     {
         assert(timeout && pending);
         if (interrupt && powerReads == 1 && !reopened) {
-            assert(raw && phy && channel == 20);
+            assert(disabled ? (!phy && !channel && !raw) : (raw && phy && channel == 20));
             pending = 0;
             reopened = true;
             if (!reset_in_get) return OT_ERROR_RESPONSE_TIMEOUT;
@@ -180,9 +182,10 @@ int main(int argc, char **argv)
     LiveRcp rcp;
     assert(argc == 1 || argc == 2);
     if (argc == 2) {
-        rcp.disabled = !strcmp(argv[1], "--disabled");
+        bool idle_timeout = !strcmp(argv[1], "--idle-timeout");
+        rcp.disabled = idle_timeout || !strcmp(argv[1], "--disabled");
         rcp.reset_in_get = !strcmp(argv[1], "--reset-in-get");
-        rcp.interrupt = rcp.reset_in_get || !strcmp(argv[1], "--timeout-in-get");
+        rcp.interrupt = idle_timeout || rcp.reset_in_get || !strcmp(argv[1], "--timeout-in-get");
         assert(rcp.disabled || rcp.interrupt);
     }
     SpinelDriver driver;
@@ -190,6 +193,19 @@ int main(int argc, char **argv)
     const spinel_iid_t iid = 0;
     assert(driver.Init(rcp, true, &iid, 1) == OT_COPROCESSOR_RCP);
     radio.Init(false, true, &driver, OT_RADIO_CAPS_ACK_TIMEOUT, true);
+    if (rcp.disabled && rcp.interrupt) {
+        int8_t power = 0;
+        assert(radio.GetState() == OT_RADIO_STATE_DISABLED && !rcp.phy);
+        assert(radio.GetTransmitPower(power) == OT_ERROR_NONE && power == -7);
+        const auto &metrics = radio.GetRadioSpinelMetrics();
+        assert(rcp.resets == 2 && rcp.powerReads == 2);
+        assert(metrics.mRcpTimeoutCount == 1 && metrics.mRcpRestorationCount == 1);
+        // The pinned driver's recovery explicitly enables the PHY before
+        // restoring the host-side disabled state. Raw receive stays off.
+        assert(radio.GetState() == OT_RADIO_STATE_DISABLED && rcp.phy && !rcp.raw && !rcp.channel);
+        puts("PASS  idle Spinel timeout retries the GET with PHY enabled but raw receive off");
+        return 0;
+    }
     if (rcp.disabled) {
         // On a disabled radio LAST_STATUS only marks the RCP ready.
         // A live GET must not bring up the PHY or change receive state.

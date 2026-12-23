@@ -101,8 +101,14 @@ preservation. Compare the private dataset before and after every trial.
 The version string is cached. Before confirming a healthy pending
 image with a fallback, the checkpoint verifies the fallback again and
 waits up to two seconds for the OpenThread lock. It then issues a live
-Spinel transmit-power GET without enabling an idle radio. A missing
-instance, lock timeout or failed query fails the checkpoint. Look for
+Spinel transmit-power GET. A clean read leaves an idle PHY disabled.
+The [driver can retry](health.md#interruption-during-an-outstanding-query)
+after a timeout and enable the PHY during recovery. Under the same lock,
+the checkpoint samples the cached timeout, unexpected reset, restoration
+and parse error counters before and after the read. A change in any
+counter, including wrap, fails the checkpoint even if the SDK returned
+success. Stable preexisting counts are allowed. A missing instance,
+lock timeout or failed query also fails the checkpoint. Look for
 `Trial radio query passed` before `Image confirmed valid`. The trial
 timer remains armed through the query. A timeout inside Spinel can also
 trigger SDK recovery or reset. This checks one transaction only. Test
@@ -280,12 +286,12 @@ a physical brownout or prove that the selected image can start.
 
 Each run starts with erased metadata. The harness models either slot as
 the first successful load, so the first record in sector zero can refer
-to either image. It establishes a confirmed baseline, runs 19 scenarios
+to either image. It establishes a confirmed baseline, runs 20 scenarios
 in both directions with both sector orders and checks all 4 KiB of the
-baseline sector in each of the 76 cases. Both USB profiles repeat these
+baseline sector in each of the 80 cases. Both USB profiles repeat these
 cases and inject a CDC fault at timer stop after a successful query in
 all four slot and sector combinations. The combined USB profile also
-models four reopens during the query. Across 240 cases, the application
+models four reopens during the query. Across 252 cases, the application
 never changed the baseline sector. In 36 cases the harness injected a
 NEW or PENDING_VERIFY alternate before startup or a pending alternate
 before the checkpoint. Failed trials left both sectors untouched and
@@ -296,6 +302,7 @@ these failures. The following outcomes were observed in both directions.
 
 | Injected event | Result in the host replay |
 | --- | --- |
+| Successful power read with a restoration during the query | All 12 combinations recorded INVALID and returned to the baseline |
 | Healthy checkpoint | The new slot remained selected across two further selections |
 | Rejection, timeout or interrupted trial | The previous slot was selected. Rejection recorded INVALID and an interrupted pending trial became ABORTED |
 | Bootloader failed to erase the NEW record | The firmware rejected the unprotected candidate and the next selection returned to the baseline |
@@ -411,7 +418,7 @@ both expected application images. An unchanged prior failure record
 cannot establish another attempt. Erase failures, untracked images
 and incomplete transitions need separate diagnosis.
 
-The SDK host replay exercises 48 combinations of outcome, slot, sector
+The SDK host replay exercises 60 combinations of event, slot, sector
 order and transport profile with simulated flash and console input.
 The checker cannot establish when or how the fault was injected, who
 collected the files, whether a radio attached or whether Matter devices

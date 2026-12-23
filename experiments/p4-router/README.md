@@ -91,7 +91,11 @@ Two checks keep forwarding closed after reopening.
 1. A passive HDLC decoder checks for a complete reset notification on
    interface and transaction zero. It starts fresh for each attempt and
    passes the original bytes through unchanged. A missing notification
-   parks the owner on the first check after two seconds.
+   parks the owner on the first check after two seconds if the link
+   still has no fault. The owner rechecks for a disconnect just before
+   parking. A fault latched since the first snapshot starts another
+   bounded reopen attempt without extending the supervisor deadline.
+   A disconnect after that final check can still coincide with timeout.
 2. After the SDK processes the notice, the owner reads transmit power
    through `otPlatRadioGetTransmitPower`. This performs a fresh Spinel
    exchange on the pinned SDK. A new fault or recovery during that call

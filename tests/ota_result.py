@@ -111,8 +111,9 @@ if __name__ == "__main__":
     for prior in (0, 1):
         for first in (0, 1):
             for event, expected in (("confirm", "confirmed"), ("reject", "rejected"),
+                                    ("spinel-restore", "rejected"),
                                     ("timeout", "aborted"), ("interrupted", "aborted")):
                 with tempfile.TemporaryDirectory() as work:
                     trial(Path(work), board, profile, prior, int(first != prior), expected,
                           *snapshot(binary, prior, event, first))
-    print(f"PASS  {variant} SDK metadata replay, both slots and sector orders, 16 outcomes")
+    print(f"PASS  {variant} SDK metadata replay, both slots and sector orders, 20 outcomes")

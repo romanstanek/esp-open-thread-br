@@ -18,3 +18,4 @@ c++ -std=c++17 -UNDEBUG "${flags[@]}" tests/spinel_live.cpp \
 "$build/test" --disabled
 "$build/test" --timeout-in-get
 "$build/test" --reset-in-get
+"$build/test" --idle-timeout
