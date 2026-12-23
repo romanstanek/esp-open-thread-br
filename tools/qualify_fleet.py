@@ -27,9 +27,9 @@ def require(ok, message):
         raise ValueError(message)
 
 
-def regular(root, name):
+def regular(root, name, *, allow_empty=False):
     path = root / name
-    require(path.is_file() and path.resolve() == path and path.stat().st_size,
+    require(path.is_file() and path.resolve() == path and (allow_empty or path.stat().st_size),
             f"missing, empty or linked file: {name}")
     return path
 
@@ -82,7 +82,12 @@ def recheck(idf, report, status_dir=None):
             identities == {row["board"]: row["app_elf_sha256"] for row in rows}, "candidate artifacts changed")
     if status_dir is not None:
         btmf_fleet.check_attachment(ROOT, status_dir, identities)
-    hashes = {name + ".log": digest(regular(EVIDENCE, name + ".log")) for name in LOGS}
+    # check-sdk.sh is silent on success. Both files must still exist, and
+    # their digests must match the successful invocations in this report.
+    hashes = {}
+    for name in LOGS:
+        path = regular(EVIDENCE, name + ".log", allow_empty=name in ("sdk", "sdk-final"))
+        hashes[path.name] = digest(path)
     require(hashes == report.get("logs") and set(hashes) == {p.name for p in EVIDENCE.glob("*.log")},
             "qualification logs changed")
     require(environment(idf) == initial, "checkout changed during verification")
@@ -139,6 +144,7 @@ def main():
         else:
             qualify(idf)
     except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as error:
+        sys.stdout.flush()
         parser.error(str(error))
     scope = " and saved attachment logs" if args.status_dir else " (builds only)"
     print(f"PASS  clean fleet{scope}: {EVIDENCE / 'report.json'}")

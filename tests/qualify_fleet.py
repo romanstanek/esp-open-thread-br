@@ -25,7 +25,7 @@ class FleetQualification(unittest.TestCase):
         self.report = dict(scope=fleet.SCOPE, logs={}, builds=[], **self.initial)
         self.identities = {}
         for name in fleet.LOGS:
-            (self.directory / (name + ".log")).write_text(name)
+            (self.directory / (name + ".log")).write_text("" if name in ("sdk", "sdk-final") else name)
         for board in fleet.PROFILES:
             build = self.root / fleet.build_directory(board, btmf=True)
             project = self.root / "build-p4-btmf-project" if board == "p4" else self.root
@@ -79,6 +79,18 @@ class FleetQualification(unittest.TestCase):
                 self.replay()
             path.write_bytes(data)
         (self.root / "dependencies.mp10.lock").write_bytes(b"changed")
+        with self.assertRaises(ValueError):
+            self.replay()
+
+    def test_silent_sdk_checks(self):
+        self.replay()
+        sdk = self.directory / "sdk-final.log"
+        sdk.unlink()
+        with self.assertRaises(ValueError):
+            self.replay()
+        sdk.touch()
+        (self.directory / "host.log").write_text("")
+        self.report["logs"]["host.log"] = sha256(b"").hexdigest()
         with self.assertRaises(ValueError):
             self.replay()
 
