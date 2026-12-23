@@ -11,7 +11,7 @@ import socket
 from test_mdns_pcap import frame, header, record
 from discovery_trial import GROUP, PHASES, SECOND, QUERY, browse, markers, verify, verify_leases
 from mdns_pcap import packets
-from mdns_wire import AAAA, KEY, TXT, records
+from mdns_wire import AAAA, KEY, SRV, TXT, records
 
 ROUTER = IPv6Address("fe80::1")
 BROWSER = IPv6Address("fe80::2")
@@ -59,6 +59,17 @@ class Trial(unittest.TestCase):
         # A deregistration immediately after clear can otherwise look like expiry.
         with self.assertRaisesRegex(ValueError, "goodbye outside"):
             verify_leases(leases, times, times[5] + 1)
+
+    def test_early_partial_goodbye(self):
+        studio = b"\x06studio\x05_demo\x04_udp\x05local\0"
+        host = b"\x08lab-node\x05local\0"
+        for owner, kind, value in ((studio, TXT, b"\x03v=3"), (host, AAAA, peer.packed),
+                                   (studio, SRV, pack("!3H", 0, 0, 12347) + host)):
+            packet = (pack("!6H", 0, 0x8400, 0, 1, 0, 0) + owner
+                      + pack("!HHIH", kind, 0x8001, 0, len(value)) + value)
+            extra = (times[5] + SECOND, ROUTER, GROUP, packet)
+            with self.subTest(kind=kind), self.assertRaisesRegex(ValueError, "withdrawal outside"):
+                verify(sorted(frames + [extra]), times, ROUTER, BROWSER, peer, leases=leases)
 
     def test_lease_evidence(self):
         first_deleted = next(i for i, line in enumerate(leases) if line.endswith("deleted"))

@@ -78,6 +78,19 @@ class Gap(unittest.TestCase):
                 check(BASE, RETURN, change, updated_txt="v=2")
         self.assertEqual(check(BASE, RETURN, RETURN)["first_complete_replacement_ns"], 20 * SECOND)
 
+    def test_replacement_needs_distinct_stable_publishers(self):
+        def alter(item, offset, value):
+            frame = bytearray(item)
+            frame[16 + offset] = value  # classic pcap record header
+            return bytes(frame)
+
+        for items in ((alter(BASE, 5, 1), RETURN), (BASE, alter(RETURN, 5, 1)),
+                      (BASE, alter(RETURN, 11, 1)), (BASE, alter(RETURN, 6, 3)),
+                      (BASE, alter(publication(OLD, second=105), 11, 3), RETURN),
+                      (BASE, alter(publication(NEW, (1,), second=120), 11, 3), RETURN)):
+            with self.assertRaises(ValueError):
+                check(*items)
+
     def test_inputs(self):
         for kwargs in (dict(fault=0), dict(fault=130 * SECOND), dict(port=0),
                        dict(port=2000), dict(updated_txt=OLD[4])):

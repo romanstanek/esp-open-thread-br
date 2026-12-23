@@ -55,7 +55,7 @@ def expected(version, address):
             (instance, TXT): (f"v={version}".encode(),), (host, AAAA): address}
 
 
-def verify_leases(lines, times, goodbye):
+def verify_leases(lines, times, goodbye, *, first_withdrawal=None):
     """Correlate timestamped studio service observations with its first PTR goodbye."""
     rename, clear, control = times[4:7]
     first = deadline = previous = last_live = deleted = remaining = None
@@ -109,6 +109,11 @@ def verify_leases(lines, times, goodbye):
     require(deadline - tolerance <= deleted <= earliest + 12 * SECOND, "deletion outside lease window")
     require(last_live < goodbye and deadline - tolerance <= goodbye <= earliest + 3 * SECOND,
             "PTR goodbye outside lease window")
+    if first_withdrawal is not None:
+        # An on-time PTR cannot excuse an earlier removal of a required
+        # studio SRV, TXT or host address. The host can withdraw first.
+        require(last_live < first_withdrawal and deadline - tolerance <= first_withdrawal <= goodbye,
+                "studio withdrawal outside lease window")
     return {"renewals": renewals, "renewals_observed_after_clear": late,
             "deletion_bracket_ms": (deleted - last_live) / 10**6,
             "goodbye_minus_estimated_expiry_ms": (goodbye - deadline) / 10**6}
@@ -122,6 +127,7 @@ def verify(frames, times, router, browser, address, *, native_startup=False, lea
     entries = {v: expected(v, address) for v in range(1, 5)}
     watched = set().union(*entries.values())
     goodbyes = {}
+    first_withdrawal = None
     answers = {phase: {} for phase in LIVE}
     probes = {}
     # Only the native runner marks the actual start call and guarantees a
@@ -158,6 +164,8 @@ def verify(frames, times, router, browser, address, *, native_startup=False, lea
             require(version, "publication before mDNS startup")
             wanted = entries[version]
             if not ttl:
+                if phase == "clear" and wanted.get(key) == value and first_withdrawal is None:
+                    first_withdrawal = stamp
                 if phase in WITHDRAW and kind == PTR:
                     require(value == wanted[key], f"{phase}: wrong goodbye")
                     goodbyes.setdefault(phase, stamp)
@@ -205,7 +213,7 @@ def verify(frames, times, router, browser, address, *, native_startup=False, lea
               "first_goodbye_ms": {p: (t - times[PHASES.index(p)]) / 10**6 for p, t in goodbyes.items()},
               "post_ttl_browse_ms": (probes["clear"] - expires) / 10**6}
     if leases is not None:
-        report["studio"] = verify_leases(leases, times, goodbyes["clear"])
+        report["studio"] = verify_leases(leases, times, goodbyes["clear"], first_withdrawal=first_withdrawal)
         report["scope"] = "Ethernet mDNS records and sampled studio server lease"
     if native_startup:
         require(advertised is not None and advertised < first_browse,

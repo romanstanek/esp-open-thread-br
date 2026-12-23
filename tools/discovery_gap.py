@@ -7,7 +7,8 @@ python3 tools/discovery_gap.py CAPTURE FAULT_NS OLD_ROUTER NEW_ROUTER INSTANCE H
 Supply Unix nanoseconds on the tap's clock, two link-local publisher
 addresses, single instance and host labels, one initial TXT string and
 the unchanged OMR AAAA. Use a continuous, single-VLAN classic Ethernet
-capture, ending before the old publisher returns. Only multicast answers
+capture, ending before the old publisher returns. Require distinct, stable
+publisher MACs and the mDNS multicast destination. Only multicast answers
 count. Each initial record must be live when the fault occurs.
 
 All reported times are signed nanoseconds relative to the fault. Null
@@ -20,11 +21,11 @@ from ipaddress import IPv6Address
 import json
 
 from matter_ports import PrivateParser
-from mdns_pcap import _frames, ipv6_vlan, packets
+from discovery_trial import GROUP, SECOND, check_link
+from mdns_pcap import packets
 from mdns_wire import AAAA, PTR, SRV, TXT, records, require
-from split_wire import GROUP, label
+from split_wire import label
 
-SECOND = 10**9
 KINDS = {PTR: "PTR", SRV: "SRV", TXT: "TXT", AAAA: "AAAA"}
 
 
@@ -45,15 +46,8 @@ def report(stream, fault_ns, old_router, new_router, instance, host, txt, peer, 
     wanted = {(service, PTR): name, (name, SRV): (port, target),
               (name, TXT): (txt.encode(),), (target, AAAA): address}
 
-    vlan = None
-    end = 0
-    for end, frame in _frames(stream):
-        tags = ipv6_vlan(frame)
-        if tags is not None:
-            require(vlan is None or tags == vlan, "mixed IPv6 VLANs")
-            vlan = tags
+    end = check_link(stream, (old, new))
     require(end > fault_ns, "missing post-fault capture")
-    stream.seek(0)
 
     initial = {}
     replacement = {}
