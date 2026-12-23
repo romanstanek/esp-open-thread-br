@@ -25,8 +25,25 @@ if [[ $status != 1 || "$output" != "reset failure callback" ]]; then
     exit 1
 fi
 echo "PASS  silent Spinel RCP invokes the failure callback once and exits with OT_EXIT_FAILURE"
+# Confirm the unhooked driver exit codes and the post-startup boundary.
+check_exit() {
+    local expected=$1 status=0 output
+    shift
+    output=$("$build/test" "$@") || status=$?
+    [[ $status == "$expected" && -z $output ]]
+}
+check_exit 1 protocol-silent --stock
+check_exit 3 protocol-mismatch --stock
+check_exit 2 invalid-iid
+check_exit 1 post-init
+echo "PASS  unhandled protocol failures, invalid startup arguments and post-init exit retain driver status"
 check_restart() {
     local scenario output
+    output=$("$build/test" protocol-silent)
+    [[ $output == $'UART OpenThread startup failed. Forwarding disabled. Waiting 30 seconds.\r\nuart_restart start_us=2000000 elapsed_us=30000000\r\nPASS  silent UART restarted' ]]
+    output=$("$build/test" protocol-mismatch)
+    [[ $output == $'UART RCP incompatible. Forwarding disabled. Waiting 30 seconds.\r\nuart_restart start_us=0 elapsed_us=30000000\r\nPASS  incompatible UART restarted' ]]
+    echo "PASS  Spinel protocol timeout and early mismatch trigger distinct startup diagnostics and delayed restart"
     output=$("$build/test" incompatible)
     [[ $output == $'UART RCP incompatible. Forwarding disabled. Waiting 30 seconds.\r\nuart_restart start_us=4000000 elapsed_us=30000000\r\nPASS  incompatible UART restarted' ]]
     echo "PASS  incompatible UART restarts with distinct diagnostic after a successful reset"
@@ -43,6 +60,11 @@ check_restart() {
 check_restart
 build_reset -DLAB_OTA=1
 check_restart
+output=$("$build/test" protocol-silent-park)
+[[ $output == $'UART OpenThread startup failed. Forwarding disabled. Waiting 30 seconds.\r\nUART restart withheld. No confirmed running slot.\r\nPASS  silent UART parked' ]]
+output=$("$build/test" protocol-mismatch-park)
+[[ $output == $'UART RCP incompatible. Forwarding disabled. Waiting 30 seconds.\r\nUART restart withheld. No confirmed running slot.\r\nPASS  incompatible UART parked' ]]
+echo "PASS  protocol timeout and early mismatch park during pending OTA"
 output=$("$build/test" incompatible-park)
 [[ $output == $'UART RCP incompatible. Forwarding disabled. Waiting 30 seconds.\r\nUART restart withheld. No confirmed running slot.\r\nPASS  incompatible UART parked' ]]
 echo "PASS  incompatible UART respects pending OTA restart guard"
