@@ -103,7 +103,10 @@ continued responsiveness separately during endurance.
 
 On the P4 the CDC link must be ready and free of latched faults before
 the query and after the reply. A fault racing an otherwise successful
-GET fails the checkpoint. If no fallback existed at startup, only the
+GET fails the checkpoint. Both P4 profiles check the link once more
+after the selected-slot read and any trial timer stop, before writing
+confirmation. A disconnect during the write can still go undetected.
+If no fallback existed at startup, only the
 cached link state is checked in addition to local health. The plain
 `--ota` profile leaves the USB recovery supervisor disabled. Without a fallback, an absent
 radio can leave startup waiting for CDC before the console is available.
@@ -254,12 +257,13 @@ Each run starts with erased metadata. The harness models either slot as
 the first successful load, so the first record in sector zero can refer
 to either image. It establishes a confirmed baseline, runs 16 scenarios
 in both directions with both sector orders and checks all 4 KiB of the
-baseline sector in each of the 64 cases. The combined USB profile repeats
-these cases and adds a recovery during a successful radio query in all
-four slot and sector combinations. All 132 cases preserved the baseline
-sector. The four interrupted USB trials selected the baseline and kept
-the USB restart gate closed. The following outcomes were observed in
-both directions.
+baseline sector in each of the 64 cases. Both USB profiles repeat these
+cases and inject a CDC fault at timer stop after a successful query in
+all four slot and sector combinations. The combined USB profile also
+models four reopens during the query. All 204 cases preserved the
+baseline sector. All eight late faults and four reopens selected the
+baseline. The combined profile kept its USB restart gate closed on
+these failures. The following outcomes were observed in both directions.
 
 | Injected event | Result in the host replay |
 | --- | --- |

@@ -1070,6 +1070,15 @@ A simulated busy lock after a long startup wait received a fresh
 900-second grace interval. Neither a board migration nor a physical
 rollback was performed.
 
+A subsequent host regression reproduced a P4 fault during timer stop
+after a successful USB radio query. The plain OTA profile could still
+confirm the candidate. Both P4 profiles now check transport health
+after the slot read and timer stop. The [SDK selection replay](docs/ota-rollback.md)
+passed 204 cases including eight late USB disconnects. Each disconnect
+invalidated the trial image and selected the earlier valid slot.
+Rebuilt P4 OTA images passed artifact checks at 1,165,344 bytes
+without the supervisor and 1,169,136 bytes with it. Neither was flashed.
+
 Protect the stored dataset across upgrades and restarts. Exercise cold
 power-up, delayed Ethernet, cable loss, RCP reset and interrupted UART
 communication. Capture [`lab health`](docs/health.md) before and after each

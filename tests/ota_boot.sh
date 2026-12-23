@@ -25,7 +25,10 @@ python3 tests/ota_sdk.py "$sdk/app_update/esp_ota_ops.c" \
 run_selection_tests() {
     local scenarios=(confirm reject timeout interrupted erase write reject-erase reject-write
                      boot-erase double-erase boot-write abort-erase corrupt lost-write persisted-error no-fallback)
-    if [[ $# -gt 0 ]]; then scenarios+=(usb-reopen); fi
+    local profile=$1
+    shift
+    if [[ $profile != uart ]]; then scenarios+=(usb-late-fault); fi
+    if [[ $profile == recovery ]]; then scenarios+=(usb-reopen); fi
     cc "$@" -std=gnu11 -Wall -Wextra -Werror -Wno-unused-parameter -fsanitize=address,undefined \
         -fno-sanitize-recover=all -I"$tmp" -Itests/trial -Itests/platform -I"$bs/include" \
         -I"$sdk/openthread/openthread/include" tests/ota_boot.c -lz -o "$tmp/test"
@@ -36,5 +39,6 @@ run_selection_tests() {
         done
     done
 }
-run_selection_tests
-run_selection_tests -DLAB_OTA=1 -DLAB_USB_RECOVERY=1 -DCONFIG_OPENTHREAD_RADIO_SPINEL_CUSTOM=1
+run_selection_tests uart
+run_selection_tests usb -DLAB_OTA=1 -DCONFIG_OPENTHREAD_RADIO_SPINEL_CUSTOM=1
+run_selection_tests recovery -DLAB_OTA=1 -DLAB_USB_RECOVERY=1 -DCONFIG_OPENTHREAD_RADIO_SPINEL_CUSTOM=1

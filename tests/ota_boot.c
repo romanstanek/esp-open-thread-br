@@ -76,12 +76,15 @@ void esp_restart(void) { restarts++; }
 const char *esp_err_to_name(esp_err_t err);
 #include "../main/trial.c"
 
-#ifdef LAB_USB_RECOVERY
-static bool recover_during_probe, interrupted;
+#if CONFIG_OPENTHREAD_RADIO_SPINEL_CUSTOM
+static bool disconnect_at_stop, queried, disconnected;
 usb_rcp_link_state_t usb_rcp_get_link_state(void)
 {
-    return (usb_rcp_link_state_t){.ready = true};
+    return (usb_rcp_link_state_t){.ready = true, .fault = disconnected};
 }
+#endif
+#ifdef LAB_USB_RECOVERY
+static bool recover_during_probe, interrupted;
 bool lab_usb_trial_ready(void) { return !interrupted; }
 #endif
 
@@ -104,12 +107,25 @@ esp_err_t esp_timer_start_once_at(esp_timer_handle_t t, uint64_t us)
     return ESP_OK;
 }
 bool esp_timer_is_active(esp_timer_handle_t t) { return t->active; }
-esp_err_t esp_timer_stop(esp_timer_handle_t t) { t->active = false; return ESP_OK; }
+esp_err_t esp_timer_stop(esp_timer_handle_t t)
+{
+#if CONFIG_OPENTHREAD_RADIO_SPINEL_CUSTOM
+    if (disconnect_at_stop) {
+        assert(queried && !disconnected && t->active);
+        disconnected = true;
+    }
+#endif
+    t->active = false;
+    return ESP_OK;
+}
 bool esp_openthread_lock_acquire(unsigned timeout) { return true; }
 void esp_openthread_lock_release(void) {}
 otInstance *esp_openthread_get_instance(void) { return (otInstance *)&deadline_timer; }
 otError otPlatRadioGetTransmitPower(otInstance *instance, int8_t *power)
 {
+#if CONFIG_OPENTHREAD_RADIO_SPINEL_CUSTOM
+    queried = true;
+#endif
 #ifdef LAB_USB_RECOVERY
     assert(!trial_usb_restart_allowed());
     if (recover_during_probe) interrupted = true;
@@ -204,6 +220,14 @@ int main(int argc, char **argv)
     } else {
         assert(slot_state(candidate) == ESP_OTA_IMG_PENDING_VERIFY);
         assert(atomic_load(&state) == PENDING && deadline_timer.active && fallback);
+#if CONFIG_OPENTHREAD_RADIO_SPINEL_CUSTOM
+        if (CASE("usb-late-fault")) {
+            disconnect_at_stop = true;
+            trial_checkpoint(true);
+            assert(disconnected && !deadline_timer.active && restarts == 1);
+            assert(atomic_load(&state) == FAILED && slot_state(candidate) == ESP_OTA_IMG_INVALID);
+        } else
+#endif
 #ifdef LAB_USB_RECOVERY
         if (CASE("usb-reopen")) {
             recover_during_probe = true;
