@@ -168,6 +168,17 @@ int main(int argc, char **argv)
             int c;
             do c = getchar(); while (c != EOF && c != '\n');
             puts("DROP");
+        } else if (!strcmp(line, "RENUMBER\n")) {
+            // Same Ethernet source, primary and listener, new Thread /64.
+            // The old grant must become unusable before the next poll.
+            uint8_t replacement[8];
+            memcpy(replacement, thread_prefix, sizeof(replacement));
+            assert(replacement[7] == 2 && lab_group_token());
+            replacement[7] = 3;
+            unsigned epoch = lab_discovery_epoch();
+            lab_auto_routes(lab_generation(), ethernet_host, replacement);
+            assert(lab_auto_ready() && lab_discovery_epoch() == epoch + 1 && !lab_group_token());
+            puts("RENUMBER");
         } else if (!strcmp(line, "OFF\n")) {
             struct lab_group_request stop = {.action = GROUP_OFF};
             lab_group_control(&stop);

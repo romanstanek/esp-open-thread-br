@@ -2409,6 +2409,34 @@ controller unit tests and 24 handoff replay tests passed. These trials
 used IPC and synthetic Ethernet frames. Physical commissioning, radio
 role confirmation and independently observed actuation remain open.
 
+### Matter group control across a prefix change on December 23
+
+Two virtual lights accepted group On at their original addresses and
+group Off after both moved to another Thread /64. They stayed on during
+the move. The controller retained its fabric, group and endpoints 2 and 1
+without pairing or enrolling again. The [paired capture replay](docs/matter-controller.md#keep-the-group-across-an-omr-change)
+rejected stale addresses, endpoint changes and copied return traffic
+even with recomputed transcript digests.
+
+The host lwIP unicast bridges switched from A/B to B/B. On a separate
+multicast bridge, replacing the OMR invalidated the live grant before
+the next poll. The encrypted Off command passed after explicit renewal
+and an immediate duplicate dropped.
+
+All six combined runs passed with Nexus seeds 1, 3 and 56. Times below
+come from the simulator. Off was held until takeover and its delivery
+time starts at injection. It includes a new sleepy-child poll.
+
+| Nexus transport | Primary takeover | Off delivered to both | Router return |
+| --- | ---: | ---: | ---: |
+| Radio only | 193.5–296.5 s | 1.7–4.8 s | 25.1–123.5 s |
+| TREL enabled | 186.5–277.5 s | 0.8–3.8 s | 31.9–95.9 s |
+
+The encrypted group payloads crossed Nexus. The Matter.js devices and
+the routers used separate address spaces, and the Ethernet captures
+were synthetic. Physical commissioning, independent observation of
+actuation, listener registration and failover remain open.
+
 ### Clean Backbone TMF images at `9d7f142`
 
 The clean checkout passed the host suite and all four builds with

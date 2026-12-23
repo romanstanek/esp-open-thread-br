@@ -599,7 +599,7 @@ export async function operateGroup(node, config, action, identity, transport, ne
             const on = light.state.onOff.onOff;
             requireState(enrolling ? !changes.length && before === on :
                 changes.length === 1 && changes[0].afterSend && changes[0].value === target && on === target);
-            return { role, before, on };
+            return { role, endpoint: config[role].endpoint, before, on };
         });
         return { transport, role: "both", action, group, states, subscribed: true,
             fabric: identity.fingerprint.slice(0, 16), binding: captureBinding(config),

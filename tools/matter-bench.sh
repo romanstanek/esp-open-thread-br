@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # Isolate Matter.js dependencies from the private controller store.
+# Read the complete command list before the long controller trials begin.
+{
 set -euo pipefail
 cd "$(dirname "$0")/.."
 umask 077
@@ -31,6 +33,7 @@ case "${1-}" in
         node bench-test.mjs --lit-renumber
         node bench-test.mjs --groups
         node bench-test.mjs --group-renumber
+        node bench-test.mjs --group-switch
         node bench-test.mjs --group-recover
         touch .ready
         ;;
@@ -52,6 +55,7 @@ case "${1-}" in
         if [[ $1 == group-nexus ]]; then
             [[ $# == 1 ]] || exit 2
             bash tests/matter_group.sh
+            bash tests/matter_transit.sh
             for build in build-ot-radio build-ot-return; do
                 cmake --build "$build" --target openbr-mlr
                 radio=OFF
@@ -71,6 +75,9 @@ case "${1-}" in
                     OT_NEXUS_SEED="$seed" OPENBR_MLR="$PWD/$build/openbr-mlr" \
                         node build-matter-bench/bench-test.mjs --group-nexus
                 done
+                echo "Testing group control across a prefix change with $build"
+                OT_NEXUS_SEED=3 OPENBR_MLR="$PWD/$build/openbr-mlr" \
+                    node build-matter-bench/bench-test.mjs --group-switch-nexus
             done
             exit 0
         fi
@@ -79,6 +86,7 @@ case "${1-}" in
             bash tests/matter_transit.sh
             bash tests/matter_group.sh
             node build-matter-bench/bench-test.mjs --group-transit
+            node build-matter-bench/bench-test.mjs --group-switch-transit
             node build-matter-bench/bench-test.mjs --transit
             node build-matter-bench/bench-test.mjs --paired-transit
             node build-matter-bench/bench-test.mjs --renumber-transit
@@ -115,3 +123,5 @@ case "${1-}" in
         exit 2
         ;;
 esac
+exit
+}

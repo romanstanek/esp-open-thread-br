@@ -5,14 +5,15 @@ the wired, always-on and sleepy IPv6 addresses and the MACs of the host and
 two routers. The tap and controller must use synchronized clocks. Packet
 matches cannot prove physical actuation, membership or Thread delivery.
 With --after CAPTURE COMMAND --survivor {a,b}, compare a second invocation
-after gateway removal using the same addresses and gateway labels.
+after gateway removal. Keep gateway labels fixed. If both lights changed
+Thread /64, supply their new addresses in role order with --after-peers.
 """
 from hashlib import sha256
 from ipaddress import IPv6Address
 import json
 import re
 
-from matter_commands import ROLES, DIRECTIONS, _unique, require
+from matter_commands import ROLES, DIRECTIONS, _header, _unique, require
 from matter_ports import PrivateParser, _mac, _udp, verify as verify_ports
 from mdns_pcap import ipv6_vlan
 
@@ -22,7 +23,10 @@ def verify(stream, host, always, sleepy, macs, text, *, expected_transport="node
     return _verify_row(stream, host, always, sleepy, macs, row, expected_transport)
 
 
-def _verify_row(stream, host, always, sleepy, macs, row, expected_transport):
+def _verify_row(stream, host, always, sleepy, macs, row, expected_transport, *, excluded=(), seen=None):
+    if seen is None:
+        seen = set()
+    other = {ip.packed: role for ip, role in zip(excluded, ROLES)}
     require(macs is not None)
     require(isinstance(row, dict) and row.keys() == {
         "transport", "role", "action", "group", "states", "subscribed", "fabric", "binding",
@@ -45,7 +49,8 @@ def _verify_row(stream, host, always, sleepy, macs, row, expected_transport):
     require(0 < start <= invoked <= end <= start + 180000)
     target = row["action"] == "group-on"
     for state, role, changed in zip(row["states"], ROLES, row["changed_ms"]):
-        require(isinstance(state, dict) and state.keys() == {"role", "before", "on"} and
+        require(isinstance(state, dict) and state.keys() == {"role", "endpoint", "before", "on"} and
+                type(state["endpoint"]) is int and 1 <= state["endpoint"] <= 65534 and
                 state["role"] == role and state["before"] is (not target) and state["on"] is target)
         require(invoked <= changed <= min(end, invoked + 30000))
 
@@ -61,6 +66,8 @@ def _verify_row(stream, host, always, sleepy, macs, row, expected_transport):
         ip = frame[14 + len(tags) * 4:]
         ms = stamp // 1000000
         if unicast is None:
+            if other:
+                require(_udp(frame, host.packed, other) is None)
             if ip[8:24] != host.packed or ip[24] != 0xff:
                 return
             # Link-local MLD uses a Hop-by-Hop header followed by ICMPv6.
@@ -84,10 +91,17 @@ def _verify_row(stream, host, always, sleepy, macs, row, expected_transport):
             require(start <= ms <= end and payload)
             digests[peer, direction].update(len(payload).to_bytes(2, "big"))
             digests[peer, direction].update(payload)
-            if group_ms is None:
-                before.add((peer, direction))
-            elif direction == "inbound" and ms <= row["changed_ms"][ROLES.index(peer)]:
-                returns.add(peer)
+            encrypted, pairing = _header(payload, direction)
+            require(pairing is None)
+            # Count retransmissions in the transcript but never let them
+            # stand in for a new exchange or a post-multicast report.
+            fingerprint = sha256(payload).digest()
+            if encrypted and fingerprint not in seen:
+                seen.add(fingerprint)
+                if group_ms is None:
+                    before.add((peer, direction))
+                elif direction == "inbound" and ms <= row["changed_ms"][ROLES.index(peer)]:
+                    returns.add(peer)
         require(vlan is None or tags == vlan)
         vlan = tags
 
@@ -104,12 +118,16 @@ def _verify_row(stream, host, always, sleepy, macs, row, expected_transport):
                 change_after_multicast_ms=[t - group_ms for t in row["changed_ms"]])
 
 
-def verify_handoff(before, after, survivor):
-    """Compare two previously verified trials using the same host, peers and gateway labels."""
+def verify_handoff(before, after, survivor, *, moved=False):
+    """Compare two previously verified trials using the same controller and gateway labels."""
     require(survivor in ("a", "b"))
     first, last = before["row"], after["row"]
-    for key in ("fabric", "binding", "group", "port", "transport"):
+    for key in ("fabric", "group", "port", "transport"):
         require(first[key] == last[key])
+    require((first["binding"] != last["binding"]) == moved)
+    if moved:
+        require(first["action"] == "group-on" and last["action"] == "group-off")
+    require([s["endpoint"] for s in first["states"]] == [s["endpoint"] for s in last["states"]])
     require(first["completed_ms"] < last["started_ms"])
     require(first["action"] != last["action"] and first["group_sha256"] != last["group_sha256"])
     require(before["result"]["vlan_sha256"] == after["result"]["vlan_sha256"])
@@ -122,15 +140,28 @@ def verify_handoff(before, after, survivor):
             require(paths[departed][role][direction] == 0 and paths[survivor][role][direction] > 0)
 
 
-def trial(capture, command, args):
-    with open(capture, "rb") as stream, open(command) as log:
-        row = json.load(log, object_pairs_hook=_unique)
-        result = _verify_row(stream, args.host, args.always, args.sleepy, args.macs, row, "node-udp6")
+def compare(before_stream, before_text, after_stream, after_text, host, peers, macs, survivor,
+            *, after_peers=None, expected_transport="node-udp6"):
+    """Validate both address bindings and packet histories before comparing gateway use."""
+    moved = after_peers is not None
+    if moved:
+        require(len(after_peers) == 2 and all(ip.packed[0] == 0xfd for ip in (host, *peers, *after_peers)))
+        require(peers[0].packed[:8] != after_peers[0].packed[:8])
+    seen = set()
+
+    def trial(stream, text, current, excluded):
+        row = json.loads(text, object_pairs_hook=_unique)
+        result = _verify_row(stream, host, *current, macs, row, expected_transport, excluded=excluded, seen=seen)
         return dict(row=row, result=result)
 
+    before = trial(before_stream, before_text, peers, after_peers or ())
+    after = trial(after_stream, after_text, after_peers if moved else peers, peers if moved else ())
+    verify_handoff(before, after, survivor, moved=moved)
+    return dict(before=public(before["result"]), after=public(after["result"]), survivor=survivor, renumbered=moved)
 
-def public(trial):
-    return {k: v for k, v in trial["result"].items() if k != "vlan_sha256"}
+
+def public(result):
+    return {k: v for k, v in result.items() if k != "vlan_sha256"}
 
 
 if __name__ == "__main__":
@@ -142,15 +173,19 @@ if __name__ == "__main__":
     parser.add_argument("--command", required=True)
     parser.add_argument("--after", nargs=2, metavar=("CAPTURE", "COMMAND"))
     parser.add_argument("--survivor", choices=("a", "b"))
+    parser.add_argument("--after-peers", type=IPv6Address, nargs=2, metavar=("ALWAYS_ON", "SLEEPY"))
     args = parser.parse_args()
     try:
         require(bool(args.after) == bool(args.survivor))
-        before = trial(args.capture, args.command, args)
-        result = public(before)
-        if args.after:
-            after = trial(*args.after, args)
-            verify_handoff(before, after, args.survivor)
-            result = dict(before=result, after=public(after), survivor=args.survivor)
+        require(not args.after_peers or args.after)
+        with open(args.capture, "rb") as stream, open(args.command) as log:
+            if args.after:
+                with open(args.after[0], "rb") as later, open(args.after[1]) as second:
+                    result = compare(stream, log.read(), later, second.read(), args.host,
+                                     (args.always, args.sleepy), args.macs, args.survivor,
+                                     after_peers=args.after_peers)
+            else:
+                result = public(verify(stream, args.host, args.always, args.sleepy, args.macs, log.read()))
     except (OSError, ValueError, RecursionError):
         parser.exit(2, "Cannot verify group evidence\n")
     print(json.dumps(result, sort_keys=True))

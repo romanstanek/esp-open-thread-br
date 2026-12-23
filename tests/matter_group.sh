@@ -22,11 +22,13 @@ group = "ff35:40:fd00::100:1234"
 frame = f"fd5a:33b4:1701:1::2 5550 {group} 5540 1234"
 checks = [("0 " + frame, "PASS " + frame), ("1 " + frame, "DROP"),
           ("OFF", "OFF"), ("3000 " + frame, "DROP"),
-          ("ON", "ON"), ("6000 " + frame, "PASS " + frame)]
+          ("ON", "ON"), ("6000 " + frame, "PASS " + frame),
+          ("RENUMBER", "RENUMBER"), ("9000 " + frame, "DROP"), ("ON", "ON"),
+          ("12000 " + frame, "PASS " + frame)]
 for wrong in (frame.replace("::2 ", "::3 "), frame.replace("5550", "5551"),
               frame.replace("5540", "5541"), frame.replace("ff35:", "ff02:"),
               frame.replace("100:1234", "100:1235"), frame + "1", frame + "00" * 1231):
-    checks.append(("9000 " + wrong, "DROP"))
+    checks.append(("15000 " + wrong, "DROP"))
 result = subprocess.run(["build-host/matter-group", group], text=True, check=True,
                         input="".join(line + "\n" for line, _ in checks), stdout=subprocess.PIPE)
 if result.stdout.splitlines() != [expected for _, expected in checks]:

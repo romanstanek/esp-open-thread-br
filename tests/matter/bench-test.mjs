@@ -24,11 +24,14 @@ Logger.level = LogLevel.ERROR;
 
 const immediate = process.argv[2] === "--recover-close";
 const lostClose = immediate || process.argv[2] === "--lost-close";
-const groupNexus = process.argv[2] === "--group-nexus";
-const groupTransit = groupNexus || process.argv[2] === "--group-transit";
+const switchNexus = process.argv[2] === "--group-switch-nexus";
+const groupNexus = switchNexus || process.argv[2] === "--group-nexus";
+const switchTransit = switchNexus || process.argv[2] === "--group-switch-transit";
+const groupTransit = switchTransit || groupNexus || process.argv[2] === "--group-transit";
 const groupRecover = process.argv[2] === "--group-recover";
 const groupRenumber = groupRecover || process.argv[2] === "--group-renumber";
-const groups = groupRenumber || groupTransit || process.argv[2] === "--groups";
+const groupSwitch = switchTransit || process.argv[2] === "--group-switch";
+const groups = groupSwitch || groupRenumber || groupTransit || process.argv[2] === "--groups";
 const commands = process.argv[2] === "--commands";
 const pairedTransit = process.argv[2] === "--paired-transit";
 const litRenumber = process.argv[2] === "--lit-renumber";
@@ -45,7 +48,7 @@ const lit = litRenumber || lostClose || litTransit || expiry || cold || process.
 const nested = !lit && !commands;
 const cfg = { interface: "fake0", controller: "fd5a:33b4:1701:1::2", port: 5550,
     always_on: { address: "fd5a:33b4:1701:2::3", endpoint: nested ? 2 : 1 }, sleepy: { address: "fd5a:33b4:1701:2::4", endpoint: 1 } };
-const transit = renumberTransit ? (await import("./bench-handoff.mjs")).renumberTransit(cfg)
+const transit = (renumberTransit || switchTransit) ? (await import("./bench-handoff.mjs")).renumberTransit(cfg)
     : expiry ? (await import("./bench-handoff.mjs")).litExpiry(cfg)
     : (litTransit || pairedTransit || resolveProxy || process.argv[2] === "--transit") ? (await import("./bench-handoff.mjs")).handoff({ symmetric }) : undefined;
 const sim = new NetworkSimulator();
@@ -91,10 +94,10 @@ sim.router.add(packet => {
         return;
     }
     // Measure renumbered transit on the controller side of the simulated gateways.
-    if (!renumberTransit) observe(packet);
+    if (!renumberTransit && !switchTransit) observe(packet);
     const receiver = child;
     if (transit) transit.route(packet, false, shouldDrop, result => {
-        if (renumberTransit) observe(result);
+        if (renumberTransit || switchTransit) observe(result);
         if (receiver.connected) receiver.send(result);
     });
     else if (!shouldDrop(packet)) receiver.send(packet);
@@ -151,10 +154,11 @@ async function command(role, action, expectFailure = false, pin) {
             if (groupTransit) {
                 const frame = [packet.sourceAddress, packet.sourcePort, groupAddress, 5540,
                     Buffer.from(packet.payload).toString("hex")].join(" ");
+                const revoke = switchTransit && action === "group-off" ? "RENUMBER" : "OFF";
                 const lines = execFileSync(fileURLToPath(new URL("../build-host/matter-group", import.meta.url)),
                     [groupAddress, "--hops-8"], { encoding: "utf8", timeout: 5000,
-                        input: "OFF\n0 " + frame + "\nON\n3000 " + frame + "\n3001 " + frame + "\n" });
-                assert.ok(lines === "OFF\nDROP\nON\nPASS " + frame + "\nDROP\n", "unexpected lwIP group result");
+                        input: revoke + "\n0 " + frame + "\nON\n3000 " + frame + "\n3001 " + frame + "\n" });
+                assert.ok(lines === revoke + "\nDROP\nON\nPASS " + frame + "\nDROP\n", "unexpected lwIP group result");
                 packet.payload = Uint8Array.from(Buffer.from(lines.split("\n")[3].split(" ")[5], "hex"));
             }
             if (groupNexus) {
@@ -574,7 +578,8 @@ async function renumberPeers() {
 async function groupRestart() {
     const evidence = [];
     const roles = Object.keys(devices);
-    let fabric;
+    const path = join(dir, "group-ready.json");
+    let fabric, receipt;
     for (const role of roles) {
         const result = await command(role, "pair");
         fabric ??= result.fabric;
@@ -611,13 +616,18 @@ async function groupRestart() {
         if (action !== "enroll-group") {
             const fixture = name => fileURLToPath(new URL("../tests/" + name, import.meta.url));
             const args = [fixture("bench_group_wire.py")];
-            if (groupRenumber) args.push("--renumber");
+            if (groupRenumber || (groupSwitch && action === "group-off")) args.push("--renumber");
             const verified = execFileSync("python3", args,
                 { input: JSON.stringify({ row: result, events }), encoding: "utf8" });
-            evidence.push({ row: result, result: JSON.parse(verified) });
+            const entry = { row: result, result: JSON.parse(verified) };
+            if (groupSwitch) entry.events = [...events];
+            evidence.push(entry);
             if (action === "group-off") {
-                execFileSync("python3", [fixture("bench_group_pair.py")],
-                    { input: JSON.stringify(evidence), stdio: ["pipe", "inherit", "inherit"] });
+                const options = { input: JSON.stringify(evidence), stdio: ["pipe", "inherit", "inherit"] };
+                const pair = [fixture("bench_group_pair.py")];
+                if (groupSwitch) pair.push("--switch");
+                execFileSync("python3", pair, options);
+                if (groupSwitch) execFileSync("python3", [fixture("bench_group_switch.py")], options);
             }
         }
         assert.equal(result.role, "both");
@@ -629,7 +639,7 @@ async function groupRestart() {
             groupAddress = result.group;
         }
         assert.equal(result.group, groupAddress);
-        assert.deepEqual(result.states, roles.map(role => ({ role, before, on })));
+        assert.deepEqual(result.states, roles.map(role => ({ role, endpoint: cfg[role].endpoint, before, on })));
         assert.equal(groupFrames, action === "enroll-group" ? 0 : 1);
         for (const [i, role] of roles.entries()) {
             assert.equal(lights[role].state.onOff.onOff, on);
@@ -637,8 +647,7 @@ async function groupRestart() {
         }
         if (action === "enroll-group") {
             await refuse(action);
-            const path = join(dir, "group-ready.json");
-            const receipt = JSON.parse(readFileSync(path, "utf8"));
+            receipt = JSON.parse(readFileSync(path, "utf8"));
             assert.equal(receipt.address, groupAddress);
             rmSync(path);
             await refuse("group-on");
@@ -648,34 +657,44 @@ async function groupRestart() {
             writeFileSync(path, JSON.stringify({ ...receipt, address }));
             await refuse("group-on");
             writeFileSync(path, JSON.stringify(receipt));
-            if (groupRenumber) {
-                // Both multicast commands run after moving the enrolled
-                // devices. Keep the original group, keys and endpoints.
-                movePeers(nextNetwork());
-                const moved = await command("both", "renumber");
-                if (groupRecover) {
-                    await refuse("group-on", "quarantine");
-                    const recovery = fileURLToPath(new URL("./bench-recover.mjs", import.meta.url));
-                    execFileSync(process.execPath, [recovery, dir], { stdio: "pipe" });
-                    for (const role of roles) {
-                        const restored = await command(role, "status");
-                        assert.equal(restored.fabric, fabric);
-                        assert.ok(restored.subscribed && !restored.on);
-                    }
-                } else {
-                    assert.equal(moved.fabric, fabric);
-                    assert.equal(moved.binding, "6c6fe50acc5b9e88930a964e6cf80e7a6778e61f87c7fe5f1dbace425a86cae4");
-                    assert.equal(moved.subscribed, true);
-                }
-                assert.equal(groupFrames, 0);
-                const saved = JSON.parse(readFileSync(join(dir, "binding.json"), "utf8"));
-                assert.notEqual(saved.binding, receipt.binding);
-                assert.equal(saved.fingerprint, receipt.fingerprint);
-                assert.deepEqual(JSON.parse(readFileSync(path, "utf8")), { ...receipt, binding: saved.binding });
-                assert.deepEqual(JSON.parse(readFileSync(join(dir, "group-started.json"), "utf8")), saved);
-                await refuse("enroll-group");
-            }
         } else await refuse(action); // Already at target, no second multicast.
+        if (groupNexus && action === "group-on")
+            await groupRadio.transmit(0, Buffer.from("primary-lost").toString("hex"));
+        if ((groupRenumber && action === "enroll-group") || (groupSwitch && action === "group-on")) {
+            // Move the enrolled devices before On or between On and Off.
+            // Keep the original fabric, multicast group and endpoint state.
+            assert.deepEqual(JSON.parse(readFileSync(path, "utf8")), receipt);
+            assert.equal(result.binding, "27985d8f3d0b83ce634666c03b5256836a7eb2b8c462146d75204fe6c0741068");
+            const next = nextNetwork();
+            if (switchTransit) await transit.renumber(next);
+            movePeers(next);
+            const moved = await command("both", "renumber");
+            if (groupRecover) {
+                await refuse("group-on", "quarantine");
+                const recovery = fileURLToPath(new URL("./bench-recover.mjs", import.meta.url));
+                execFileSync(process.execPath, [recovery, dir], { stdio: "pipe" });
+                for (const role of roles) {
+                    const restored = await command(role, "status");
+                    assert.equal(restored.fabric, fabric);
+                    assert.ok(restored.subscribed && !restored.on);
+                }
+            } else {
+                assert.equal(moved.fabric, fabric);
+                assert.equal(moved.binding, "6c6fe50acc5b9e88930a964e6cf80e7a6778e61f87c7fe5f1dbace425a86cae4");
+                assert.equal(moved.subscribed, true);
+            }
+            assert.equal(groupFrames, 0);
+            for (const role of roles) {
+                assert.ok(devices[role].lifecycle.isCommissioned);
+                assert.equal(lights[role].state.onOff.onOff, on);
+            }
+            const saved = JSON.parse(readFileSync(join(dir, "binding.json"), "utf8"));
+            assert.notEqual(saved.binding, receipt.binding);
+            assert.equal(saved.fingerprint, receipt.fingerprint);
+            assert.deepEqual(JSON.parse(readFileSync(path, "utf8")), { ...receipt, binding: saved.binding });
+            assert.deepEqual(JSON.parse(readFileSync(join(dir, "group-started.json"), "utf8")), saved);
+            await refuse("enroll-group");
+        }
         if (groupNexus) {
             // Independent synthetic UDP controls for the fixed five-step
             // simulator. These bytes never enter either Matter device.
@@ -683,9 +702,7 @@ async function groupRestart() {
                 const { nexus } = await import("./nexus.mjs");
                 groupRadio = await nexus(groupAddress);
                 await groupRadio.transmit(1, Buffer.from("awake-only").toString("hex"));
-            } else if (action === "group-on") {
-                await groupRadio.transmit(0, Buffer.from("primary-lost").toString("hex"));
-            } else {
+            } else if (action === "group-off") {
                 await groupRadio.transmit(2, Buffer.from("sleepy-only").toString("hex"));
                 await groupRadio.close();
                 groupRadio = undefined;
@@ -707,6 +724,8 @@ async function groupRestart() {
     console.log("PASS fresh-process group enrollment, duplicate rejection and multicast On/Off on both lights");
     if (groupRecover) console.log("PASS interrupted promotion, quarantine, offline repair and two fresh subscriptions");
     if (groupRenumber) console.log("PASS retained group controlled both lights after a shared /64 change");
+    if (switchTransit) await transit.check();
+    if (groupSwitch) console.log("PASS both lights stayed on across a /64 change and accepted group Off without reenrollment");
     console.log("PASS missing or changed receipt, already-at-target and removed member blocked before multicast");
     if (groupTransit) console.log("PASS encrypted group commands through lwIP, disabled grant and duplicate rejected");
     if (groupNexus) console.log("PASS both Nexus peers received encrypted On before primary loss and Off after takeover");

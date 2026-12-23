@@ -109,6 +109,21 @@ for index, peer in enumerate((always, sleepy)):
     reject(corrupt=inbound[0])
     reject(corrupt=outbound[-1])
 
+
+def with_endpoint(index, value):
+    states = [dict(state) for state in row["states"]]
+    if value is None:
+        del states[index]["endpoint"]
+    else:
+        states[index]["endpoint"] = value
+    return dict(row, states=states)
+
+
+for index in range(2):
+    for valid in (1, 65534):
+        replay(with_endpoint(index, valid))
+    for invalid in (None, True, False, 0, -1, 65535, 1.0, "1"):
+        reject(with_endpoint(index, invalid))
 changed_states = [dict(state) for state in row["states"]]
 changed_states[0]["on"] = changed_states[0]["before"]
 for patch in (dict(group=str(IPv6Address(int(group) ^ 1))),

@@ -25,12 +25,14 @@ the light. A separate replay enables long idle time (LIT) mode for one light.
 A fresh controller process performs each operation using temporary
 storage. No controller credentials are required for preparation.
 
-Preparation also moves both virtual lights to a new /64 in three
+Preparation also moves both virtual lights to a new /64 in four
 separate trials. The first replays the original six commands and four
 retained controls using their IPC payloads and synthetic Ethernet
 paths. The second checks a registered long-idle light through two
 Check-Ins. The third verifies multicast On/Off with the original group
-after the move. These trials use separate temporary fabrics.
+after the move. A fourth trial moves the lights between group On and
+Off and checks that both keep their state. Each trial starts with its own
+temporary fabric.
 
 Every controller result includes a `transport` field. The direct controller
 reports `node-udp6`. Virtual lights report `ipc`, including when the harness
@@ -430,7 +432,13 @@ each light and an inbound datagram after multicast by the time each
 subscription changes. The controller requires each change after the
 socket send completes and within 30 seconds of invocation. The output
 lists gateway counts for unicast and elapsed milliseconds in always-on,
-sleepy order. An encrypted inbound packet could be an acknowledgment.
+sleepy order. Keep the endpoint in each state record. Older results
+without endpoint numbers cannot establish continuity and are rejected.
+Each light needs fresh encrypted unicast traffic in both directions
+before the group command and a fresh encrypted return afterward by the
+recorded change time. Retransmissions count toward digests but cannot
+supply those observations again, even across the two captures. An
+encrypted inbound packet could be an acknowledgment.
 The capture alone cannot identify a report or prove actuation.
 
 To compare On before removal of A with Off after B has taken over
@@ -457,6 +465,31 @@ the same fabric. Restore the initial states and revoke temporary grants
 on both gateways. The controller does not remove membership or erase
 the saved fabric.
 
+### Keep the group across an OMR change
+
+Capture group On on the original addresses, then stop that capture.
+After the gateway change, independently check that both lights are
+still on, identify both new preferred addresses and follow the
+[controller migration procedure](#move-both-commissioned-lights-to-a-new-thread-prefix).
+Keep migration traffic out of both command captures. Restore the
+two-peer and multicast grants on the surviving gateway, confirm fresh
+listener registrations and capture group Off. Do not repeat pairing
+or enrollment to complete this trial.
+
+```sh
+python3 tools/matter_group_wire.py ON_PCAP HOST OLD_ALWAYS_ON OLD_SLEEPY \
+  --macs HOST_MAC A_MAC B_MAC --command ON_JSON \
+  --after OFF_PCAP OFF_JSON --after-peers NEW_ALWAYS_ON NEW_SLEEPY --survivor b
+```
+
+Require `renumbered` to be true. Each pair must share its own Thread /64.
+The replay checks each ordered address binding and rejects UDP 5540
+traffic between the controller and either address from the other phase.
+Keep the wired controller, source port, group, fabric, per-role endpoint
+numbers and VLAN stack unchanged. Verify physical state and device
+identity separately. A matching log cannot establish which router sent
+the multicast onto Thread.
+
 ### Replay with virtual lights
 
 `prepare` matches IPC traffic against synthetic Ethernet captures and
@@ -475,6 +508,17 @@ Only the encrypted command bytes cross both harnesses. Subscription
 reports stay on IPC. The harness holds Off until takeover, so this
 trial cannot measure real outage latency or prove delivery during an
 outage. Physical listener registration and radio delivery remain open.
+
+The `--group-switch` case in `prepare` checks two complete synthetic
+captures. In `transit`, `--group-switch-transit` also moves real Matter.js
+unicast datagrams from split A/B forwarding to B in both directions
+through two host-built lwIP instances. The multicast bridge runs separately
+per command. Before Off it replaces the Thread /64 under an active
+grant and requires rejection until explicit regrant. The `group-nexus`
+runner adds `--group-switch-nexus` on seed 3 for both builds. It sends
+the accepted encrypted group payloads through simulated MPL and sleepy
+polling. The unicast bridge and Nexus have separate addresses and clocks.
+These timings describe the individual simulations only.
 
 ## Match commands to the wired path
 
