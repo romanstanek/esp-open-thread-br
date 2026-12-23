@@ -58,7 +58,7 @@ function observe(packet) {
             replies.add(packet.sourceAddress);
         } else requests.add(packet.destAddress);
     }
-    if (commands || groups) events.push([Date.now(), packet.sourceAddress, packet.sourcePort, packet.destAddress,
+    if (commands || groups || (renumber && !litRenumber)) events.push([Date.now(), packet.sourceAddress, packet.sourcePort, packet.destAddress,
         packet.destPort, Buffer.from(packet.payload).toString("hex")]);
 }
 const drops = new Map();
@@ -491,8 +491,17 @@ async function renumberPeers() {
             if (action === "on" || action === "off") assert.equal(result.transitioned, true);
             assert.equal(lights[role].state.onOff.onOff, result.on);
         }
+        return result;
     }
-    for (const action of ["pair", "on"]) for (const role of roles) await exchange(role, action);
+    async function captureCommands(actions) {
+        const rows = [];
+        events.length = 0;
+        for (const action of actions) for (const role of roles) rows.push(await exchange(role, action));
+        return { rows, events: events.splice(0) };
+    }
+    const initial = await captureCommands(["pair", "on", "off"]);
+    // Leave both lights on for the stale-state check outside the capture windows.
+    for (const role of roles) await exchange(role, "on");
     const original = saved();
     const next = nextNetwork();
     // A file edit alone must fail before sending to either address.
@@ -519,7 +528,11 @@ async function renumberPeers() {
         // Contradict the last state saved by the controller before reading.
         await lights[role].set({ onOff: { onOff: false } });
     }
-    for (const action of ["status", "on", "off"]) for (const role of roles) await exchange(role, action);
+    for (const role of roles) await exchange(role, "status");
+    const later = await captureCommands(["on", "off"]);
+    execFileSync("python3", [fileURLToPath(new URL("../tests/bench_renumber.py", import.meta.url))], {
+        input: JSON.stringify([initial, later]), stdio: ["pipe", "inherit", "inherit"],
+    });
     console.log("PASS both lights moved to a new /64, fresh controllers read and toggled each on the original fabric");
 }
 
