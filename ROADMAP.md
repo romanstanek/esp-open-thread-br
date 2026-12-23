@@ -21,6 +21,27 @@ and [test procedure](README.md#automatic-route-test).
 | 5. Recovery and endurance | Startup, NVS recovery, OTA trial decisions and soak analysis host-tested | The same devices recover after faults and pass a sustained test |
 | 6. Hardware portability | S3, Waveshare, P4 and MP10 flashed and boot-verified. C3 build verified. Candidate recovery trials remain open | Each new hardware combination repeats the acceptance tests |
 
+## Progress estimate on 22 December 2026
+
+For planning, give each milestone one point for implementation, one for
+automated testing, one for a representative physical demonstration and
+one for completing the full acceptance procedure. Count a stage only
+after the preceding stages. This measures breadth of evidence. It does
+not predict remaining effort or readiness for production.
+
+| Milestone | Points | Next evidence needed |
+| --- | ---: | --- |
+| Packet path | 4/4 | Retain reference regression coverage |
+| Automatic routing | 3/4 | Repeat power loss, expiry and renumbering on the candidate |
+| Discovery | 2/4 | Publish, update and expire a real service across the two links |
+| Multicast and Matter | 2/4 | Verify forwarding on hardware and commission a real device |
+| Recovery and endurance | 2/4 | Verify physical recovery, rollback and sustained operation |
+| Hardware coverage | 3/4 | Complete the acceptance procedure for each board |
+
+The estimate is 16/24 points (67%). One of six milestones has completed
+all acceptance steps. The score is an engineering estimate, separate from
+the packet delivery rates and the count of tested hardware pairs.
+
 ## Four-board installation on 22 December 2026
 
 The factory applications built from the firmware at `5c76c9d` passed
@@ -51,8 +72,8 @@ remained idle throughout.
 
 The [failover queue](FAILOVER-PLAN.md#unattended-development-queue)
 tracks the simulated leader-loss regression and the offline handoff
-checker. All twelve directed board pairs have synthetic coverage. Physical trials
-below cover the MP10 and P4 pair. Endurance testing remains open.
+checker. All twelve directed board pairs now have both synthetic and physical
+coverage for planned withdrawal. Endurance testing remains open.
 
 ## Shared network and live handoffs on 22 December 2026
 
@@ -106,6 +127,24 @@ over the selected gateway. All next-boot settings remained idle.
 These are planned withdrawals. A power cut can leave stale routes behind.
 The Nexus idle control still lost the first four replies after a ten-second
 quiet period at both 1 Hz and 4 Hz.
+
+### Four-board rotation
+
+The [four-board procedure](FAILOVER-PLAN.md#check-all-four-boards-in-both-directions)
+ran once per direction with the same four installed applications.
+Each trial used two active gateways and a third board as an independent
+Thread echo peer. All 36 preflight probes with 1,232-byte payloads returned.
+After eight seconds of small probes at 1 Hz the selected router stopped
+forwarding while keeping Thread up. The Mac switched to the intended
+survivor in all twelve directions. Five trials delivered all 24 replies.
+The other seven missed one each (281/288 overall). No received reply
+took a second or longer. The longest gap between replies was 2.072 s.
+
+After restoration, the four hosts retained their dataset, distinct
+locators and one partition. MP10 and P4 published medium preferences
+and five more full-size probes returned. Three health samples on each
+host spanned 13 seconds. Only MP10 showed bidirectional IP progress in
+both intervals. This was a health check, not an endurance run.
 
 ## Offline qualification on 22 December 2026
 
@@ -364,8 +403,8 @@ The lwIP harness separately verifies that a full old receive queue cannot
 crowd out the first new reply after a socket restart. Both proxy simulations
 keep automatic routing disabled and use a fake LAN platform.
 
-Verify registration, advertisement and withdrawal on an isolated Ethernet
-link. For the reverse test, publish a uniquely named UDP service on the
+Follow the [physical discovery trial](docs/discovery-trial.md) for
+registration, advertisement and withdrawal on an isolated Ethernet link. For the reverse test, publish a uniquely named UDP service on the
 LAN with an IPv6 address reachable from Thread. Use a Thread client to
 browse the service type under `default.service.arpa.` against the router's
 Thread address. Resolve the instance and compare its port, TXT data and
@@ -440,7 +479,9 @@ at both ends of a capture and require successful IP traffic in both
 directions in each interval. Synthetic tests cover both durations with
 active and idle counters. For new captures, use `--require-sample-uptime`
 to check that each snapshot starts and ends with the same uptime.
-Physical soak and endurance evidence remains open.
+Use the [four-board report](docs/health.md#four-board-replay) to check
+all captures against the installed images. Physical soak and endurance
+evidence remains open.
 
 The [opt-in OTA trial](docs/ota-rollback.md) now checks local startup
 before confirmation. Host tests inject a deadline callback during timer

@@ -295,6 +295,36 @@ give exit 2, even across a reboot. An explicit `inactive` reading for an
 Ethernet or USB task counts as a missing stack reading. Task names alone
 cannot identify a firmware revision or distinguish the W5500 boards.
 
+## Four-board replay
+
+Collect a separate private log for each board. Bracket the complete
+`lab health` readings with `lab status` from that same device. Keep
+the verified ELF files used at installation under the corresponding
+`build-s3`, `build-waveshare`, `build-mp10` and `build-p4-router`
+directories. Use `--build-root` to select an archived directory tree.
+Record a common start and end time outside these logs. Board uptimes
+alone cannot prove the four recording periods overlap.
+
+After warmup, sample every five minutes. Keep both IP directions active
+on **each** device, including any standby router. Retain time-stamped
+end-to-end probe results separately. For a 30-second sampling allowance
+run the following from the repository root.
+
+```sh
+python3 tools/fleet_endurance.py --max-gap-s 330 \
+  --s3 private/soak/s3.log --waveshare private/soak/waveshare.log \
+  --mp10 private/soak/mp10.log --p4 private/soak/p4.log
+```
+
+The default minimum span is 172800 seconds. Use a fresh capture and
+`--min-span-s 604800` for the seven-day run. Exit 0 requires clean
+health reports for all four firmware identities with marked samples
+and bidirectional IP progress. Exit 1 indicates findings or a diagnostic
+run (short span requested, gap allowance above 900 seconds or
+`--allow-idle`). Exit 2 indicates invalid inputs. A passing report
+still requires a separate review of the workload, probe delivery,
+recovery and wall-clock overlap.
+
 ## Known limitations
 
 - **Stack high-water marks are canary-based**: `uxTaskGetStackHighWaterMark()`

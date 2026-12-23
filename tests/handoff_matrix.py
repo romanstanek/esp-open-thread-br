@@ -1,0 +1,75 @@
+"""Exercise directed pair coverage and evidence reuse with synthetic trials."""
+from itertools import permutations
+import os
+from pathlib import Path
+import sys
+import tempfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+from handoff_matrix import matrix
+
+
+def capture(root, name, a, b, *, immediate=False, loss=False, late=False):
+    log = root / f"{name}.log"
+    event = "withdraw" if immediate else "steer"
+    rows = [f"0.1 {a} 0 0 0", f"1 {event} {a}", f"1.1 {a} 0 0 0",
+            f"2.1 {b} 1 1 0", f"3.1 {b} 2 2 0"]
+    if not immediate:
+        rows.append(f"4 withdraw {a}")
+    rows.append(f"4.1 {b} 3 3 0")
+    log.write_text("\n".join(rows))
+    ping = [f"00:00:0{i}.20 16 bytes from fd00::1, icmp_seq={i} hlim=254 time={1000 if late and i==3 else 20} ms"
+            for i in range(5) if not (loss and i == 2)]
+    ping.append(f"5 packets transmitted, {len(ping)} packets received")
+    log.with_suffix(".ping").write_text("\n".join(ping))
+    return log
+
+
+def reject(*paths):
+    try:
+        matrix(paths)
+    except ValueError:
+        return
+    raise AssertionError("invalid or reused evidence accepted")
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    staged = [capture(root, a+b, a, b) for a, b in permutations("swmp", 2)]
+    immediate = capture(root, "control", "s", "w", immediate=True, loss=True)
+    slow = capture(root, "repeat", "s", "w", late=True)
+    report = matrix([*staged, immediate, slow])
+    assert not report["staged"]["missing"] and len(report["staged"]["pairs"]) == 12
+    assert report["staged"]["totals"]["timely_trials"] == 12
+    repeated = report["staged"]["pairs"]["s->w"]
+    assert repeated["trials"] == repeated["lossless_trials"] == 2
+    assert repeated["timely_trials"] == repeated["late_1hz"] == 1
+    assert repeated["gateway_vs_withdrawal"]["before"] == 2
+    assert report["staged"]["pairs"]["w->s"]["trials"] == 1
+    control = report["immediate"]
+    assert len(control["missing"]) == 11 and "w->s" in control["missing"]
+    assert control["totals"] == control["pairs"]["s->w"]
+    assert control["totals"]["lost"] == control["totals"]["trials_with_loss"] == 1
+    assert control["totals"]["received"] == 4 and control["totals"]["max_reply_gap_s"] == 2
+    assert control["totals"]["gateway_vs_withdrawal"]["after"] == 1
+    assert len(matrix([immediate])["staged"]["missing"]) == 12
+    delayed = capture(root, "delayed", "m", "p", immediate=True)
+    delayed.write_text(delayed.read_text().replace("1 withdraw m", "0.5 steer m\n1 withdraw m"))
+    classified = matrix([delayed])
+    assert classified["staged"]["totals"]["gateway_vs_withdrawal"]["after"] == 1
+    assert classified["immediate"]["totals"]["trials"] == 0
+    reject(immediate, immediate)
+    reject(immediate.with_suffix(".ping"))
+    alias = root / "alias.log"
+    alias.symlink_to(immediate)
+    alias.with_suffix(".ping").write_text(immediate.with_suffix(".ping").read_text())
+    reject(immediate, alias)
+    alias.with_suffix(".ping").unlink()
+    alias.unlink()
+    alias.write_text(immediate.read_text())
+    reject(alias)
+    os.link(immediate.with_suffix(".ping"), alias.with_suffix(".ping"))
+    reject(immediate, alias)
+    alias.write_text("malformed")
+    reject(alias)
+print("PASS  separate staged and immediate handoff coverage, repeated trials and duplicate evidence")

@@ -6,6 +6,7 @@
 #include "thread/network_data_local.hpp"
 #include "thread/network_data_notifier.hpp"
 #include "thread/neighbor_table.hpp"
+#include "thread/router_table.hpp"
 
 namespace ot {
 namespace Nexus {
@@ -354,12 +355,156 @@ static void Run(Loss loss, uint32_t interval, uint32_t idleMs = 0)
     }
     SuccessOrQuit(live.Get<Ip6::Icmp>().UnregisterHandler(handler));
 }
+// Capture peer transmissions as well as the routing table lookup. In the
+// allowlisted star every unicast from the peer must go to the relay.
+static void CaptureHop(const otRadioFrame *frame, bool tx, void *context)
+{
+    if (!tx)
+        return;
+    Mac::Frame::ParseInfo info;
+    SuccessOrQuit(info.ParseFrom(*static_cast<const Mac::Frame *>(frame), Mac::Frame::kParseAddrFields));
+    const auto &dest = info.mAddrs.mDestination;
+    if (dest.IsShort() && dest.GetShort() != Mac::kShortAddrBroadcast)
+    {
+        auto &observed = *static_cast<uint16_t *>(context);
+        VerifyOrQuit(observed == Mle::kInvalidRloc16 || observed == dest.GetShort());
+        observed = dest.GetShort();
+    }
+}
+
+enum class Restore { None, DataFirst, AckFirst, Both };
+static void RunRelay(Loss loss, uint32_t interval, Restore restore = Restore::None)
+{
+    Core sim;
+    Node &relay = sim.CreateNode();
+    Node &a = sim.CreateNode();
+    Node &b = sim.CreateNode();
+    Node &peer = sim.CreateNode();
+    sim.AdvanceTime(0);
+    AllowLinkBetween(relay, a);
+    AllowLinkBetween(relay, b);
+    AllowLinkBetween(relay, peer);
+    relay.Form();
+    sim.AdvanceTime(13000);
+    a.Join(relay);
+    b.Join(relay);
+    peer.Join(relay);
+    sim.AdvanceTime(200000);
+    VerifyOrQuit(relay.Get<Mle::Mle>().IsLeader() && peer.Get<Mle::Mle>().IsRouter());
+    VerifyOrQuit(a.Get<Mle::Mle>().IsRouter() && b.Get<Mle::Mle>().IsRouter());
+    Publish(a);
+    Publish(b);
+    sim.AdvanceTime(10000);
+    Ip6::Address src, dst;
+    Address(peer, "fd01::1234", dst);
+    SuccessOrQuit(src.FromString("fd02::5678"));
+    auto next = [&]() {
+        uint16_t dest;
+        SuccessOrQuit(peer.Get<NetworkData::Leader>().RouteLookup(dst, src, dest));
+        return dest;
+    };
+    uint16_t old = next();
+    bool preferred = loss == Loss::Preferred;
+    bool loseA = (old == a.Get<Mle::Mle>().GetRloc16()) == preferred;
+    Node &lost = loseA ? a : b;
+    Node &live = loseA ? b : a;
+    uint16_t failed = lost.Get<Mle::Mle>().GetRloc16();
+    uint16_t survivor = live.Get<Mle::Mle>().GetRloc16();
+    uint16_t mac = relay.Get<Mle::Mle>().GetRloc16();
+    VerifyOrQuit(old == (preferred ? failed : survivor));
+    VerifyOrQuit(peer.Get<RouterTable>().GetNextHop(failed) == mac);
+    VerifyOrQuit(peer.Get<RouterTable>().GetNextHop(survivor) == mac);
+    Address(live, "fd02::5678", src);
+    uint16_t reply = 0;
+    Ip6::Icmp::Handler handler(Reply, &reply);
+    SuccessOrQuit(live.Get<Ip6::Icmp>().RegisterHandler(handler));
+    auto expiries = [](Node &node) { return otLinkGetCounters(&node.GetInstance())->mTxDirectMaxRetryExpiry; };
+    uint32_t relayBase = expiries(relay);
+    uint32_t peerBase = expiries(peer);
+    uint16_t observed = Mle::kInvalidRloc16;
+    otLinkSetPcapCallback(&peer.GetInstance(), CaptureHop, &observed);
+    // A shared destination stands in for the wired host at either gateway.
+    // Record which router actually receives each reply, not just the route.
+    const char *mode = restore == Restore::DataFirst ? "data-first" :
+                       restore == Restore::AckFirst ? "ack-first" :
+                       restore == Restore::Both ? "both" : "power-off";
+    printf("relay interval_ms=%u lost=%04x survivor=%04x mode=%s\n", interval, failed, survivor, mode);
+    uint16_t originalReply = 0;
+    Ip6::Icmp::Handler otherHandler(Reply, &originalReply);
+    if (restore == Restore::None)
+        lost.SetPowered(false);
+    else
+    {
+        Address(lost, "fd02::5678", src);
+        SuccessOrQuit(lost.Get<Ip6::Icmp>().RegisterHandler(otherHandler));
+        // The relay, peer and alternate remain colocated. Only the preferred
+        // router is out of range, and all four radios stay powered.
+        lost.SetPosition(10.0f, 0.0f);
+        relay.SetRadioRange(5.0f);
+        lost.SetRadioRange(5.0f);
+    }
+    unsigned firstReply = !preferred ? 1 : (interval == 1000 ? 6 : 8);
+    unsigned count = restore == Restore::None ? firstReply + 1 : 10;
+    for (uint16_t i = 1; i <= count; ++i)
+    {
+        if (restore != Restore::None)
+        {
+            // Restore one transmitter at probe three and both at probe five.
+            if (i == 3 && restore != Restore::AckFirst)
+                relay.SetRadioRange(100.0f);
+            if (i == 3 && restore != Restore::DataFirst)
+                lost.SetRadioRange(100.0f);
+            if (i == 5)
+            {
+                relay.SetRadioRange(100.0f);
+                lost.SetRadioRange(100.0f);
+            }
+        }
+        reply = originalReply = 0;
+        uint16_t before = next();
+        VerifyOrQuit(peer.Get<RouterTable>().GetNextHop(before) == mac);
+        observed = Mle::kInvalidRloc16;
+        live.SendEchoRequest(dst, i, 0, 64, &src);
+        sim.AdvanceTime(interval);
+        printf("relay probe=%u dest=%04x mac=%04x after=%04x reply=%u original_reply=%u peer_delta=%u relay_delta=%u\n",
+               i, before, observed, next(), reply, originalReply, expiries(peer) - peerBase, expiries(relay) - relayBase);
+        VerifyOrQuit(observed == mac && expiries(peer) == peerBase);
+        if (restore != Restore::None)
+        {
+            // Data can arrive even when the ACK cannot return. Both one-way
+            // cases lose probe five while the route update propagates.
+            bool both = restore == Restore::Both;
+            bool alternate = !both && (i == 6 || i == 7);
+            bool original = (both && i >= 3) || (restore == Restore::DataFirst && (i == 3 || i == 4)) || i >= 8;
+            unsigned limit = both ? 2 : 4;
+            VerifyOrQuit(expiries(relay) - relayBase == (i < limit ? i : limit));
+            VerifyOrQuit(before == (alternate ? survivor : failed));
+            VerifyOrQuit(next() == (!both && (i == 5 || i == 6) ? survivor : failed));
+            VerifyOrQuit(reply == (alternate ? i : 0));
+            VerifyOrQuit(originalReply == (original ? i : 0));
+            continue;
+        }
+        VerifyOrQuit(expiries(relay) - relayBase == (preferred ? (i <= 4 ? i : 4u) : 0u));
+        VerifyOrQuit(before == (i < firstReply ? failed : survivor));
+        VerifyOrQuit(reply == (i < firstReply ? 0 : i));
+    }
+    if (restore != Restore::None)
+        SuccessOrQuit(lost.Get<Ip6::Icmp>().UnregisterHandler(otherHandler));
+    otLinkSetPcapCallback(&peer.GetInstance(), nullptr, nullptr);
+    SuccessOrQuit(live.Get<Ip6::Icmp>().UnregisterHandler(handler));
+}
 } // namespace Nexus
 } // namespace ot
 
 int main()
 {
     using namespace ot::Nexus;
+    RunRelay(Loss::Preferred, 1000, Restore::DataFirst);
+    RunRelay(Loss::Preferred, 1000, Restore::AckFirst);
+    RunRelay(Loss::Preferred, 1000, Restore::Both);
+    RunRelay(Loss::Alternate, 1000);
+    RunRelay(Loss::Preferred, 1000);
+    RunRelay(Loss::Preferred, 250);
     Run(Loss::Alternate, 1000);
     Run(Loss::WithdrawImmediate, 1000);
     Run(Loss::WithdrawConfirmed, 1000);
@@ -370,6 +515,8 @@ int main()
     Run(Loss::Preferred, 250);
     Run(Loss::Preferred, 1000, 10000);
     Run(Loss::Preferred, 250, 10000);
+    printf("PASS  asymmetric relay restoration separates data delivery from ACK loss and route recovery\n");
+    printf("PASS  relay absorbs four retry expiries while the peer switches border routers over the same MAC hop\n");
     printf("PASS  router promotion briefly removes the child route before the next successful echo\n");
     printf("PASS  after ten idle seconds the peer still misses four replies at 1 Hz and 4 Hz\n");
     printf("PASS  leader loss delays rollback through stale route, partition split and renewed registration\n");

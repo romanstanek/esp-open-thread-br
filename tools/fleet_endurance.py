@@ -1,0 +1,78 @@
+#!/usr/bin/env python3
+"""Replay four independent health logs against trusted local firmware ELFs.
+
+Each board needs a continuous 48-hour run with at most 900 seconds between
+samples and bidirectional IP progress in every interval. Weaker settings
+produce diagnostics only. Uptime clocks do not establish simultaneous
+coverage or independent end-to-end delivery. No device access.
+"""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import sys
+
+import endurance
+
+
+PROFILES = {"s3": "w5500", "waveshare": "w5500", "mp10": "ch390", "p4": "p4-usb"}
+SPAN = 48 * 3600
+GAP = 900
+
+
+def fleet(logs, root, min_span=SPAN, max_gap=GAP, require_ip_progress=True):
+    if set(logs) != set(PROFILES) or min_span <= 0 or max_gap <= 0:
+        raise ValueError("require all four boards and positive span and gap")
+    captures, digests, reports = set(), set(), {}
+    for board, profile in PROFILES.items():
+        build = "build-p4-router" if board == "p4" else "build-" + board
+        elf = root / build / "open_br_ping.elf"
+        log = logs[board]
+        try:
+            if not log.is_file() or not elf.is_file() or not elf.stat().st_size:
+                raise ValueError("expected a regular capture and nonempty firmware ELF")
+            info = log.stat()
+            key = (info.st_dev, info.st_ino)
+            if key in captures:
+                raise ValueError("reused capture")
+            captures.add(key)
+            digest = hashlib.sha256(elf.read_bytes()).hexdigest()
+            if digest in digests:
+                raise ValueError("reused firmware identity")
+            digests.add(digest)
+            with log.open(encoding="utf-8", errors="replace") as lines:
+                report = endurance.summarize(lines, min_span, max_gap, expected_elf=digest,
+                                             require_ip_progress=require_ip_progress)
+            if report["task_profile"] != profile or not report["sample_uptime_checked"]:
+                raise ValueError("wrong board task profile or missing sample uptime")
+            reports[board] = report
+        except OSError as error:
+            raise ValueError(f"{board}: cannot read capture or ELF") from error
+        except ValueError as error:
+            raise ValueError(f"{board}: {error}") from error
+    diagnostic = min_span < SPAN or max_gap > GAP or not require_ip_progress
+    failed = [board for board, report in reports.items() if report["issues"]]
+    return dict(health_checks_passed=not diagnostic and not failed, diagnostic_only=diagnostic,
+                boards_with_issues=failed, boards=reports)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    for board in PROFILES:
+        parser.add_argument("--" + board, required=True, type=Path, metavar="LOG")
+    parser.add_argument("--build-root", type=Path, default=Path(__file__).resolve().parents[1])
+    parser.add_argument("--min-span-s", type=int, default=SPAN)
+    parser.add_argument("--max-gap-s", type=int, default=GAP)
+    parser.add_argument("--allow-idle", action="store_true", help="diagnostic only, relax IP progress")
+    args = parser.parse_args()
+    try:
+        result = fleet({b: getattr(args, b) for b in PROFILES}, args.build_root,
+                       args.min_span_s, args.max_gap_s, not args.allow_idle)
+    except ValueError as error:
+        parser.error(str(error))
+    print(json.dumps(result, sort_keys=True, indent=2))
+    return int(not result["health_checks_passed"])
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -554,6 +554,35 @@ and missed sequence 12. Poll timestamps are completion times. The
 gateway observation and counters are not simultaneous. This replay
 cannot prove which peer route a particular packet took.
 
+### Check all four boards in both directions
+
+Use the directed sequence MP10 → P4 → Waveshare → S3 → MP10 →
+Waveshare → P4 → S3 → Waveshare → MP10 → S3 → P4 → MP10.
+Each survivor becomes the departing gateway of the next trial. This
+covers all twelve directions once. Keep all four on Thread throughout.
+Use the first board outside the current pair in the order S3, Waveshare,
+MP10, P4 as the independent echo peer. Resolve its current preferred
+OMR address again after each rotation. Leave Ethernet forwarding off
+on both boards outside the pair.
+
+Confirm all four roles, distinct locators, the common partition, both
+ready routes and exactly two medium-preference external publishers.
+Check the host's scoped gateway. If needed, raise the initial gateway's
+RIO preference temporarily and clear that override after the trial.
+Start with three full-size probes and require all three replies.
+For the immediate control send 24 probes at 1 Hz and request `lab stop`
+at the eight-second poll after checking the survivor. Preserve the
+actual event time and record post-withdrawal gateway and counters.
+Restore the initial routing pair after the rotation and verify fresh
+end-to-end traffic.
+
+Replay each mode separately in one report with
+`python3 tools/handoff_matrix.py private/trials/*.log`. Include only
+paired trial logs and sibling ping files. The report counts repeated
+trials, lists unobserved directions and separates late replies from loss.
+Check each survivor's counters with `tools/planned_handoff.py` since
+a host gateway change alone does not establish a working return path.
+
 ## Unattended development queue
 
 Work on `failover/return-path-recovery`. Keep simulation, retained bench
@@ -574,9 +603,19 @@ passing assertions for the existing cases.
    the router locator. Probe 228 succeeded without an additional retry
    expiry. A 1 Hz ping alone would have missed that gap. Next compare
    this timing with the firmware's router qualification and forwarding.
-2. Vary relative topology and traffic. Include a peer with an intermediate
-   next hop, different probe rates and an idle period before resumption.
-   Record destination border router separately from the actual MAC hop.
+2. In the four-node Nexus relay test, the peer used the same MAC hop
+   before and after switching border routers. All four direct retry
+   expiries occurred at the relay. The peer counted zero. Replies resumed
+   on probe six at 1 Hz and probe eight at 4 Hz. Losing the alternate
+   router cost no replies. In the direct topology ten idle seconds did
+   not prevent four lost probes. In the asymmetric simulation,
+   restore one direction at probe three and both directions at probe
+   five. Restoring relay-to-router data first delivered 7/10 replies,
+   including probes three and four despite missing acknowledgments.
+   Restoring the opposite direction first delivered 5/10. Both cases
+   lost probe five and switched to the alternate for probes six and
+   seven. Restoring both directions at probe three delivered 8/10.
+   Record relay counters alongside peer counters on indirect paths.
 3. Exercise delayed or missing Network Data updates and failures before
    demotion has propagated. Check that a maintenance timeout cannot
    authorize shutdown on stale evidence or leave a persistent preference.

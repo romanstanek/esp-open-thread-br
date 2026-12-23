@@ -28,6 +28,7 @@ for scenario in valid unreadable ok bad rollback alone alone-ok expired late wri
     build-host/test-trial "$scenario"
 done
 bash tests/health.sh
+python3 tests/fleet_endurance.py
 
 lwip="$IDF_PATH/components/lwip/lwip"
 core="$lwip/src/core"
@@ -56,6 +57,7 @@ python3 tests/handoff.py
 python3 tests/peer_retries.py
 python3 tests/maintenance.py
 python3 tests/planned_handoff.py
+python3 tests/handoff_matrix.py
 python3 tests/election_delta.py
 python3 tests/route_expiry.py
 python3 tests/route_expiry_packets.py
