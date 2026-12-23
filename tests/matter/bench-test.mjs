@@ -31,7 +31,8 @@ const commands = process.argv[2] === "--commands";
 const watchdog = setTimeout(() => process.exit(2), lostClose ? 210000 : commands || groups ? 120000 : 60000);
 const litTransit = process.argv[2] === "--lit-transit";
 const expiry = process.argv[2] === "--lit-expiry";
-const cold = process.argv[2] === "--lit-cold";
+const resolveLocal = process.argv[2] === "--lit-resolve";
+const cold = resolveLocal || process.argv[2] === "--lit-cold";
 const lit = lostClose || litTransit || expiry || cold || process.argv[2] === "--lit";
 const nested = !lit && !commands;
 const cfg = { interface: "fake0", controller: "fd5a:33b4:1701:1::2", port: 5550,
@@ -85,7 +86,7 @@ async function command(role, action, expectFailure = false, pin) {
     const lose = lostClose && !missedClose && role === "sleepy" && action === "status";
     if (lose) args.push("--lose-close");
     else if (expiry && action === "on") args.push("--lit-expiry");
-    else if (cold && action === "on") args.push("--lit-cold");
+    else if (cold && action === "on") args.push(resolveLocal ? "--lit-resolve" : "--lit-cold");
     else if (lit && role !== "always_on" && action !== "pair") args.push("--check-in");
     waitingForSocket = groups && ["group-on", "group-off"].includes(action);
     child = fork(new URL("./bench-ipc.mjs", import.meta.url), args,
@@ -275,7 +276,19 @@ async function litRestart(dev) {
             assert.equal(coldAccepted, 0);
             unchanged();
             const missed = icd().icdCounter;
-            peer.descriptor.operationalAddress = operationalAddress;
+            if (resolveLocal) {
+                // Use the light's registered client identity. Only the
+                // independent LocalOnly resolver supplies an address and port.
+                const { FabricManager, getOperationalDeviceQname } = await import("@matter/main/protocol");
+                const fabric = [...dev.env.get(FabricManager)].find(f => f.fabricIndex === fabricIndex);
+                const instance = getOperationalDeviceQname(fabric.globalId, nodeId).split(".")[0];
+                const resolved = JSON.parse(execFileSync("python3",
+                    [fileURLToPath(new URL("../tests/mac_matter_publisher.py", import.meta.url)), "--resolve"],
+                    { input: instance, encoding: "utf8", timeout: 8000 }));
+                assert.equal(resolved.ip, cfg.controller);
+                assert.equal(resolved.port, cfg.port);
+                peer.descriptor.operationalAddress = resolved;
+            } else peer.descriptor.operationalAddress = operationalAddress;
             await sleep(100);
             assert.equal(coldInbound, received);
             unchanged();
@@ -290,6 +303,7 @@ async function litRestart(dev) {
         assert.ok(result.subscribed && result.transitioned && !result.before && result.on);
         assert.equal(icd().registeredClients.length, 1);
         assert.deepEqual(changes, [true]);
+        if (resolveLocal) console.log("PASS macOS LocalOnly operational SRV and AAAA restored the virtual Check-In destination");
         console.log(cold ? "PASS missing controller address prevented LIT Check-In, restored address and fresh wake enabled one transition"
             : "PASS expired grants dropped LIT Check-In on both routers, fresh wake restored control once");
         return;

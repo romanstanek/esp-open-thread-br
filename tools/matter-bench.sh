@@ -19,6 +19,13 @@ case "${1-}" in
         node bench-test.mjs
         node bench-test.mjs --lit
         node bench-test.mjs --lit-cold
+        if [[ $(uname -s) == Darwin ]]; then
+            cc -std=c11 -Wall -Wextra -Werror ../tools/matter_publisher.c -framework SystemConfiguration \
+                -framework CoreFoundation -o matter-publisher
+            python3 ../tests/mac_matter_publisher.py ./matter-publisher
+            node bench-publisher.test.mjs
+            node bench-test.mjs --lit-resolve
+        fi
         node bench-test.mjs --commands
         node bench-test.mjs --groups
         touch .ready
@@ -73,11 +80,16 @@ case "${1-}" in
             node build-matter-bench/bench-test.mjs --lost-close
             exec node build-matter-bench/bench-test.mjs --recover-close
         fi
-        [[ $# == 2 ]] || exit 2
+        if [[ $# == 3 && $3 == --advertise && $2 != pair ]]; then
+            [[ $(uname -s) == Darwin ]] || exit 2
+            cc -std=c11 -Wall -Wextra -Werror tools/matter_publisher.c -framework SystemConfiguration \
+                -framework CoreFoundation -o build-matter-bench/matter-publisher
+        elif [[ $# != 2 ]]; then exit 2
+        fi
         exec node build-matter-bench/bench-cli.mjs private/matter-controller "$@"
         ;;
     *)
-        echo 'Usage: tools/matter-bench.sh prepare | group-nexus | transit | lost-close | {always_on|sleepy} {pair|status|on|off|watch} | both {watch|enroll-group|group-on|group-off}' >&2
+        echo 'Usage: tools/matter-bench.sh prepare | group-nexus | transit | lost-close | {always_on|sleepy} {pair|status|on|off|watch} | both {watch|enroll-group|group-on|group-off} [--advertise]' >&2
         exit 2
         ;;
 esac

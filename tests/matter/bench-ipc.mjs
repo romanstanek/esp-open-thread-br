@@ -5,7 +5,8 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import assert from "node:assert/strict";
 if (!process.send) throw new Error("Requires an isolated fixture");
 const loseClose = process.argv[5] === "--lose-close";
-const guardedWake = ["--lit-expiry", "--lit-cold"].includes(process.argv[5]);
+const resolveLocal = process.argv[5] === "--lit-resolve";
+const guardedWake = resolveLocal || ["--lit-expiry", "--lit-cold"].includes(process.argv[5]);
 const requireCheckIn = guardedWake || loseClose || process.argv[5] === "--check-in";
 const closing = new AsyncLocalStorage();
 let marked = 0, accepted = 0;
@@ -82,7 +83,7 @@ await main(() => ({ fake0: [{ family: "IPv6", address: "fd5a:33b4:1701:1::2" }] 
     });
     process.on("message", packet => net.router(packet));
     return net;
-});
+}, resolveLocal);
 assert.equal(marked, loseClose ? 1 : 0);
 if (requireCheckIn) assert.ok(accepted > 0, "No accepted Check-In for the registered light");
 if (guardedWake) {

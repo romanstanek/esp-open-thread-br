@@ -105,7 +105,14 @@ The offline `--lit-cold` test clears only the virtual light's cached
 controller address after session closure. A wake then fails to reach
 the controller despite retained registration. The fixture restores the
 address explicitly and triggers another wake. This test does not
-simulate a physical reboot or DNS resolution.
+simulate a physical reboot or DNS resolution. On macOS, preparation
+also runs `--lit-resolve` with a synthetic controller fabric, the
+macOS LocalOnly publisher and a test resolver. After the first failed
+wake the fixture derives the controller's operational name from the
+light's registration. It reads the SRV target and port and then the AAAA
+record, injects this result into the simulated light's cache and triggers
+a new wake. No advertisement leaves the Mac. This exercises the host
+resolver and the protocol separately from real Thread discovery.
 
 After a suspected missed close, use `sleepy status` to check recovery.
 For a restored LIT registration, the controller polls for a subscription
@@ -153,6 +160,37 @@ Inspect both devices and the saved state before taking further action.
 Restore the lights to their initial states. End with `lab service off`
 and check both live grant fields on each router. Retain the fabric for
 the planned recovery tests.
+
+## Publish a controller for a cold Check-In
+
+The direct controller normally suppresses mDNS. A registered light
+that lost its cached controller address may need operational DNS-SD
+to send its next Check-In. On an isolated macOS Ethernet bench, use
+the optional flag with an existing fabric. Start with a read.
+
+```sh
+tools/matter-bench.sh sleepy status --advertise
+```
+
+This publishes the controller's operational instance and fabric subtype
+under `_matter._tcp.local.`, with its bound UDP port and a host AAAA for
+the configured wired ULA. It exposes the compressed fabric ID, node ID,
+MAC-derived hostname and address on the selected link. Keep captures
+private. The publisher requires a running controller socket, rejects
+automatic renaming and checks wired address ownership throughout.
+It withdraws when the operation ends. The flag is unavailable for
+pairing. It does not enable peer scanning or change stored credentials.
+A publisher error can follow an already executed command. Check device
+state before deciding whether to retry.
+
+Enable the reverse discovery proxy on the test routers. Use a separate
+Thread client to confirm that the operational name resolves to the
+intended host and port while the publisher is active. Confirm that its
+AAAA is the exact wired ULA in the grants. Record the light's wake and
+Check-In separately and verify that the service expires or is withdrawn
+after shutdown. A device may retain a cached address, skip discovery or
+miss the brief advertisement. A successful local registration alone
+does not prove that the light rediscovered the controller.
 
 ## Two-light group control
 

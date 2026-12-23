@@ -78,6 +78,8 @@ export class BenchNetwork extends Network {
     #group;
     #attempted = false;
     #sent = 0;
+    #bound = new Set();
+    get listening() { return this.#bound.size > 0; }
     constructor(base, config, role, trace) {
         super();
         this.trace = trace;
@@ -120,13 +122,18 @@ export class BenchNetwork extends Network {
         const options = { ...opts, reuseAddress: false };
         if (this.#both) options.netInterface = this.config.interface;
         const socket = await this.base.createUdpSocket(options);
+        if (socket.port === port) this.#bound.add(socket);
         const trace = this.trace;
         const allowed = (ip, service) => service === 5540 && typeof ip === "string" &&
             isIPv6(ip) && !ip.includes("%") && !/^ff/i.test(ip) && this.targets.has(normalized(ip));
         const network = this;
         return {
             port: socket.port, maxPayloadSize: socket.maxPayloadSize,
-            supports: socket.supports.bind(socket), close: socket.close.bind(socket),
+            supports: socket.supports.bind(socket),
+            async close() {
+                network.#bound.delete(socket);
+                await socket.close();
+            },
             addMembership() {}, dropMembership() {},
             onData: listener => socket.onData((iface, ip, service, data) => {
                 if (!allowed(ip, service)) return;

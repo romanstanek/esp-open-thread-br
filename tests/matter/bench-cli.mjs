@@ -35,10 +35,11 @@ function checkWiredRoute(cfg, role) {
     check(/^\s*interface:\s+(\S+)\s*$/m.exec(route)?.[1] === cfg.interface);
 }
 
-export async function main(interfacesOf = networkInterfaces, createNetwork) {
+export async function main(interfacesOf = networkInterfaces, createNetwork, localPublication = false) {
     const [directory, role, action] = process.argv.slice(2);
     const group = ["enroll-group", "group-on", "group-off"].includes(action);
-    check(process.argv.length === 5 && (role === "both" ? group || action === "watch" :
+    const publish = !createNetwork && process.argv.length === 6 && process.argv[5] === "--advertise";
+    check((process.argv.length === 5 || (publish && action !== "pair")) && (role === "both" ? group || action === "watch" :
         ["always_on", "sleepy"].includes(role) && ["pair", "status", "on", "off", "watch"].includes(action)));
     stage = "private workspace validation";
     const dir = resolve(directory);
@@ -110,6 +111,12 @@ export async function main(interfacesOf = networkInterfaces, createNetwork) {
         if (bound) check(identity.fingerprint === saved.fingerprint);
         else writeFileSync("binding.json", JSON.stringify({ binding, fingerprint: identity.fingerprint }),
             { flag: "wx" });
+        let withdraw;
+        if (publish || (createNetwork && localPublication)) {
+            stage = "operational registration";
+            const { advertise } = await import("./bench-publisher.mjs");
+            withdraw = await advertise(identity.fabric, network, cfg, { localOnly: !!createNetwork });
+        }
         stage = action;
         try {
             if (group) {
@@ -118,7 +125,15 @@ export async function main(interfacesOf = networkInterfaces, createNetwork) {
                 result = await operateGroup(node, cfg, action, identity, transport, network, receipt?.address);
             } else result = await operate(node, cfg, role, action, passcode, identity, transport);
         } finally {
-            await closeLitSessions(node, identity, role);
+            try {
+                await closeLitSessions(node, identity, role);
+            } finally {
+                if (withdraw) {
+                    stage = "operational withdrawal";
+                    await withdraw();
+                    stage = action;
+                }
+            }
         }
         stage = "storage shutdown";
     } finally {
