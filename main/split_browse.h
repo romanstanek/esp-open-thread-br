@@ -23,10 +23,34 @@ struct SplitBrowse : SplitLookup {
     bool overflow;
     bool startedLocal;
 
+    static const char *baseType(const char *name, bool subtype)
+    {
+        if (!subtype) return name;
+        // The pinned proxy accepts a single subtype label before _sub.
+        // Leave other shapes on the upstream path.
+        const char *separator = StringFind(name, "._sub.", kStringCaseInsensitiveMatch);
+        if (!separator || separator == name || separator != strchr(name, '.')) return nullptr;
+        const char *base = separator + sizeof("._sub.") - 1;
+        if (!*base || StringFind(base, "._sub.", kStringCaseInsensitiveMatch)) return nullptr;
+        return base;
+    }
+
+    bool matches(const Srp::Server::Service &service) const
+    {
+        if (!browser.mSubTypeLabel)
+            return StringMatch(fullName, service.GetServiceName(), kStringCaseInsensitiveMatch);
+        for (uint16_t i = 0; i < service.GetNumberOfSubTypes(); ++i)
+            if (StringMatch(fullName, service.GetSubTypeServiceNameAt(i), kStringCaseInsensitiveMatch)) return true;
+        return false;
+    }
+
     void receive(otInstance *instance, const otMdnsBrowseResult &result)
     {
         if (!query || owner != instance || result.mInfraIfIndex != browser.mInfraIfIndex ||
-            result.mSubTypeLabel || !StringMatch(type, result.mServiceType, kStringCaseInsensitiveMatch)) return;
+            !StringMatch(browser.mServiceType, result.mServiceType, kStringCaseInsensitiveMatch) ||
+            (result.mSubTypeLabel == nullptr) != (browser.mSubTypeLabel == nullptr) ||
+            (result.mSubTypeLabel && !StringMatch(browser.mSubTypeLabel, result.mSubTypeLabel,
+                                                  kStringCaseInsensitiveMatch))) return;
         // A goodbye invalidates an earlier result even if the same name
         // has since appeared in the local registry.
         if (!result.mTtl) {
@@ -41,7 +65,7 @@ struct SplitBrowse : SplitLookup {
         for (auto *h = server.GetNextHost(nullptr); h; h = server.GetNextHost(h)) {
             if (h->IsDeleted()) continue;
             for (const auto &service : h->GetServices()) {
-                if (!service.IsDeleted() && StringMatch(fullName, service.GetServiceName(), kStringCaseInsensitiveMatch) &&
+                if (!service.IsDeleted() && matches(service) &&
                     StringMatch(service.GetInstanceLabel(), result.mServiceInstance, kStringCaseInsensitiveMatch))
                     return;
             }

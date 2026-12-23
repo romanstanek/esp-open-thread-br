@@ -412,7 +412,12 @@ the records once from the current cache, outside the receive callback.
 The original six-second deadline and four-slot limit remain. A service
 that is still current can return without AAAA. Recheck the address
 before connecting. An update missed by the router cannot be recovered
-from the cache. Subtype queries still follow the upstream implementation.
+from the cache. The merged responder also handles a single subtype label
+within the [collector size limit](srp.md#browsing-when-registrations-are-split-across-routers).
+For a physical fabric browse, use the operational subtype for the test
+fabric. Check each router against an independent LAN observation, then
+repeat with an unused fabric ID and after the service is withdrawn.
+The wrong fabric must never return the cached operational instance.
 
 ### Direct Matter resolution
 

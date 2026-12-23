@@ -44,6 +44,9 @@ grep -Fx 'PASS  cold direct Matter resolution rechecks updates and withdrawal be
 controller='PASS  cold direct controller lookup verifies port 5550, empty TXT, fabric subtype and withdrawal'
 grep -Fx "$controller" "$build/reverse.log"
 grep -Fxq "$controller" "$build/reverse-split.log"
+fabric='PASS  Thread DNS browse finds only the matching Matter fabric and clears on withdrawal'
+grep -Fx "$fabric" "$build/reverse.log"
+grep -Fxq "$fabric" "$build/reverse-split.log"
 echo "$marker (split responder)"
 python3 tests/mdns_wire.py
 python3 tests/test_mdns_pcap.py

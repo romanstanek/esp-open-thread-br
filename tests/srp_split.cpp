@@ -13,9 +13,13 @@ static const char type[] = "_demo._udp";
 static const char fqdn[] = "_demo._udp.default.service.arpa.";
 static const char *labels[] = {"desk", "lamp"};
 static const char *hosts[] = {"left", "right"};
+static const char *const subtypes[][3] = {{"_both", "_desk", nullptr}, {"_both", nullptr, nullptr}};
+static const char *const subtypeNames[] = {"_both._sub._demo._udp.default.service.arpa.",
+                                           "_desk._sub._demo._udp.default.service.arpa."};
 static Ip6::Address addresses[2];
 static Ip6::Address wiredAddress;
 static unsigned lanMask;
+static unsigned subtypeMasks[2];
 
 static unsigned Index(const char *label)
 {
@@ -30,6 +34,7 @@ struct Browse {
     unsigned mask = 0;
     const char (*extras)[10] = nullptr;
     bool checkAdditional = false;
+    const char *expectedName = nullptr;
 };
 
 static void CheckWired(const otDnsServiceInfo &info, unsigned index)
@@ -45,6 +50,11 @@ static void Results(otError error, const otDnsBrowseResponse *response, void *co
     Browse &b = *static_cast<Browse *>(context);
     VerifyOrQuit(!b.done);
     SuccessOrQuit(error);
+    if (b.expectedName) {
+        char name[OT_DNS_MAX_NAME_SIZE];
+        SuccessOrQuit(otDnsBrowseResponseGetServiceName(response, name, sizeof(name)));
+        VerifyOrQuit(!strcmp(name, b.expectedName));
+    }
     for (unsigned i = 0; ; ++i) {
         char label[64];
         error = otDnsBrowseResponseGetServiceInstance(response, i, label, sizeof(label));
@@ -277,6 +287,7 @@ int main()
         SuccessOrQuit(client.SetHostAddresses(&addresses[i], 1));
         auto &s = services[i];
         s.mName = type;
+        s.mSubTypeLabels = subtypes[i];
         s.mInstanceName = labels[i];
         s.mPort = 12345 + i;
         s.mTxtEntries = &entries[i];
@@ -292,8 +303,21 @@ int main()
         else lanMask &= ~bit;
     }};
     SuccessOrQuit(otMdnsStartBrowser(&lan.GetInstance(), &browser));
+    // Observe subtype membership independently of the base-type browser.
+    otMdnsBrowser subtypeBrowsers[2]{};
+    for (unsigned j = 0; j < 2; ++j) {
+        subtypeBrowsers[j] = {type, subtypes[0][j], 1, [](otInstance *, const otMdnsBrowseResult *r) {
+            VerifyOrQuit(r->mSubTypeLabel && !strcmp(r->mServiceType, type));
+            unsigned index = !strcmp(r->mSubTypeLabel, subtypes[0][0]) ? 0 : 1;
+            VerifyOrQuit(!strcmp(r->mSubTypeLabel, subtypes[0][index]));
+            unsigned bit = 1u << Index(r->mServiceInstance);
+            if (r->mTtl) subtypeMasks[index] |= bit;
+            else subtypeMasks[index] &= ~bit;
+        }};
+        SuccessOrQuit(otMdnsStartBrowser(&lan.GetInstance(), &subtypeBrowsers[j]));
+    }
     sim.AdvanceTime(5000);
-    VerifyOrQuit(lanMask == 3);
+    VerifyOrQuit(lanMask == 3 && subtypeMasks[0] == 3 && subtypeMasks[1] == 1);
     WiredOnly(sim, &lan.GetInstance(), observer, &routers[0]->GetInstance(), configs[0]);
     for (unsigned i = 0; i < 2; ++i) {
         const auto &counters = *otDnssdGetCounters(&routers[i]->GetInstance());
@@ -318,6 +342,25 @@ int main()
 #else
         VerifyOrQuit(lanMask == 3 && b.mask == 3);
 #endif
+        // Both SRP registries contain the shared subtype. The desk-only
+        // control must never leak lamp, even through lamp's own server.
+        for (unsigned j = 0; j < 2; ++j) {
+            Browse sub;
+            sub.expectedName = subtypeNames[j];
+            before = counters;
+            SuccessOrQuit(otDnsClientBrowse(observer, sub.expectedName, Results, &sub, &configs[i]));
+            sim.AdvanceTime(10000);
+            printf("subtype server=%u name=%s thread=%u lan=%u\n", i, subtypes[0][j], sub.mask, subtypeMasks[j]);
+            VerifyOrQuit(sub.done && counters.mSuccessResponse == before.mSuccessResponse + 1);
+            VerifyOrQuit(counters.mResolvedBySrp == before.mResolvedBySrp + (j == 0 || i == 0));
+            checkCounters();
+            VerifyOrQuit(subtypeMasks[j] == (j ? 1u : 3u));
+#ifdef STOCK_DNSSD
+            VerifyOrQuit(sub.mask == (j ? 1u : 1u << i));
+#else
+            VerifyOrQuit(sub.mask == subtypeMasks[j]);
+#endif
+        }
         for (unsigned j = 0; j < 2; ++j) {
             Resolution result{j, false};
             before = counters;
@@ -331,6 +374,8 @@ int main()
             checkCounters();
         }
     }
+    for (auto &sub : subtypeBrowsers)
+        SuccessOrQuit(otMdnsStopBrowser(&lan.GetInstance(), &sub));
 #ifdef STOCK_DNSSD
     puts("PASS  pinned Thread browsers see only their local registration");
 #else
@@ -340,7 +385,7 @@ int main()
         for (auto *q = otDnssdGetNextQuery(server, nullptr); q; q = otDnssdGetNextQuery(server, q)) {
             char name[OT_DNS_MAX_NAME_SIZE];
             VerifyOrQuit(otDnssdGetQueryTypeAndName(q, &name) == OT_DNSSD_QUERY_TYPE_BROWSE);
-            VerifyOrQuit(!strcmp(name, fqdn));
+            VerifyOrQuit(!strcmp(name, fqdn) || !strcmp(name, subtypeNames[0]));
             ++count;
         }
         VerifyOrQuit(count == expected);
@@ -364,6 +409,18 @@ int main()
     checkQueue(0);
     VerifyOrQuit(busy && stats->mServerFailureResponse == failures + 1);
     for (auto &b : overlap) VerifyOrQuit(b.done && b.mask == 3);
+    // A base browse, two matching subtype browses and a filtered browse
+    // share the same collector pool. Never mix their membership sets.
+    Browse concurrent[4];
+    const char *queries[] = {fqdn, subtypeNames[0], "_BoTh._SuB._demo._udp.default.service.arpa.", subtypeNames[1]};
+    for (unsigned j = 0; j < 4; ++j) {
+        concurrent[j].expectedName = queries[j];
+        SuccessOrQuit(otDnsClientBrowse(observer, queries[j], Results, &concurrent[j], &configs[0]));
+    }
+    sim.AdvanceTime(2000);
+    checkQueue(0);
+    for (unsigned j = 0; j < 4; ++j)
+        VerifyOrQuit(concurrent[j].done && concurrent[j].mask == (j == 3 ? 1u : 3u));
     // A custom handler installed after submission did not subscribe to
     // this request and must never get a spurious unsubscribe.
     Browse pending;
@@ -455,17 +512,19 @@ int main()
     // Withdraw the last local registration while DNS-SD is still
     // collecting. Its earlier looped-back LAN advertisement must not
     // resurrect the withdrawn service when the response is finalized.
-    Browse withdrawn;
+    Browse withdrawn, withdrawnSubtype;
     SuccessOrQuit(otDnsClientBrowse(observer, fqdn, Results, &withdrawn, &configs[0]));
+    SuccessOrQuit(otDnsClientBrowse(observer, subtypeNames[0], Results, &withdrawnSubtype, &configs[0]));
     sim.AdvanceTime(100);
-    checkQueue(1);
-    VerifyOrQuit(!withdrawn.done && otSrpServerGetNextHost(server, nullptr));
+    checkQueue(2);
+    VerifyOrQuit(!withdrawn.done && !withdrawnSubtype.done && otSrpServerGetNextHost(server, nullptr));
     routers[0]->Get<Srp::Server>().SetEnabled(false);
     VerifyOrQuit(!otSrpServerGetNextHost(server, nullptr) && otMdnsIsEnabled(server));
-    checkQueue(1);
+    checkQueue(2);
     sim.AdvanceTime(2000);
     checkQueue(0);
     VerifyOrQuit(withdrawn.done && !withdrawn.mask);
+    VerifyOrQuit(withdrawnSubtype.done && !withdrawnSubtype.mask);
     puts("PASS  split registrations merge on both routers and withdrawals clear remote answers");
 #endif
 }

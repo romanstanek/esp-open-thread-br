@@ -1,11 +1,15 @@
 // Server::ProcessQuery, before the first local SRP answer is appended.
-// Preserve the upstream paths for subtypes, non-PTR queries and
-// user-provided query handlers.
-if (response.mQuestions.IsFor(kRrTypePtr) && !mQuerySubscribe.IsSet() && mDiscoveryProxy.IsRunning() &&
-    response.mOffsets.mServiceName == Response::kQueryNameOffset) {
+// Keep the pinned service-name offset for PTR targets. A subtype is
+// part of the question and PTR owner only, never the instance name.
+if (response.mQuestions.IsFor(kRrTypePtr) && !mQuerySubscribe.IsSet() && mDiscoveryProxy.IsRunning()) {
     Name::Buffer type;
     response.ReadQueryName(type);
-    if (StripDomainName(type) == kErrorNone && strlen(type) < sizeof(collectors[0].type)) {
+    const bool subtype = response.mOffsets.mServiceName != Response::kQueryNameOffset;
+    const char *base = nullptr;
+    if ((!subtype || response.QueryNameMatches(type)) && StripDomainName(type) == kErrorNone &&
+        strlen(type) < sizeof(collectors[0].type))
+        base = SplitBrowse::baseType(type, subtype);
+    if (base) {
         for (unsigned i = 0; i < OT_ARRAY_LENGTH(collectors); ++i) {
             auto &slot = collectors[i];
             if (slot.query) continue;
@@ -15,7 +19,12 @@ if (response.mQuestions.IsFor(kRrTypePtr) && !mQuerySubscribe.IsSet() && mDiscov
             slot.query = response.mMessage.Get();
             memcpy(slot.type, type, strlen(type) + 1);
             StringWriter(slot.fullName, sizeof(slot.fullName)).Append("%s.%s", type, kDefaultDomainName);
-            slot.browser = {slot.type, nullptr, Get<BorderRouter::InfraIf>().GetIfIndex(), callbacks[i]};
+            // Both browser strings must survive this call. Use the same
+            // fixed storage for the optional subtype and base type.
+            char *service = slot.type + (base - type);
+            if (subtype) *strchr(slot.type, '.') = '\0';
+            slot.browser = {service, subtype ? slot.type : nullptr,
+                            Get<BorderRouter::InfraIf>().GetIfIndex(), callbacks[i]};
             if (otMdnsStartBrowser(slot.owner, &slot.browser) != OT_ERROR_NONE) {
                 slot.query = nullptr;
                 ExitNow(rcode = Header::kResponseServerFailure);

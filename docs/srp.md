@@ -728,8 +728,15 @@ The default, Thread-only SRP and OTA builds keep the original responder.
   TXT question from the same socket for the same instance can also wait.
   TXT arriving first, queries from different sockets and nonoverlapping
   lookups have no such coordination.
-- Subtype browses, browse types of 48 bytes or longer after removing the
-  domain, unmatched TXT queries and custom query handlers keep the pinned behavior.
+- A subtype browse such as `_I0123456789ABCDEF._sub._matter._tcp`
+  collects only the requested subtype from SRP and the LAN. The PTR
+  owner includes the subtype. Its target uses the base service name.
+  The same four collectors handle base and subtype queries, with no
+  additional persistent storage. Both the subtype and the service type
+  must match a callback, including a withdrawal.
+- Queries with multiple subtype labels, browse names of 48 bytes or
+  longer after removing the domain, unmatched TXT queries and custom
+  query handlers keep the pinned behavior.
   A second remote name arriving after the collection window can still
   be missed. Packet loss and still-valid cache entries can also affect
   this bounded sample.

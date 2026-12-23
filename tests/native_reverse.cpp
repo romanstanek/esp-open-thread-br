@@ -368,6 +368,34 @@ static void CheckMatter(const NativeBrowseResult &result, const char *address, u
     }
 }
 
+static void BrowseController(const char *address)
+{
+    static constexpr char fabric[] = "_I0123456789ABCDEF._sub._matter._tcp.default.service.arpa.";
+    static constexpr char other[] = "_I0123456789ABCDE0._sub._matter._tcp.default.service.arpa.";
+    NativeBrowseResult match{}, wrong{};
+    const unsigned queries = sentQueries, answers = receivedAnswers;
+    if (!publisher) BeginBrowse(match, fabric);
+    Tick(8000);
+    if (!publisher) {
+        VerifyOrQuit(!otDnssdGetNextQuery(sInstance, nullptr));
+        if (!address) {
+            CheckBrowse(nullptr, nullptr, 0, nullptr, nullptr, 0, match);
+        } else {
+            VerifyOrQuit(sentQueries > queries && receivedAnswers > answers);
+            CheckBrowse(kNode, "02112233445A", 5550, address, "", 10, match);
+            // The correct service is now cached. A browse for a different
+            // fabric must not fall back to the base operational service.
+            BeginBrowse(wrong, other);
+        }
+    }
+    if (!address) return;
+    Tick(8000);
+    if (!publisher) {
+        CheckBrowse(nullptr, nullptr, 0, nullptr, nullptr, 0, wrong);
+        VerifyOrQuit(!otDnssdGetNextQuery(sInstance, nullptr));
+    }
+}
+
 static void BenchController(const char *address)
 {
     // Match tools/matter_publisher.c. Resolve the operational instance
@@ -389,6 +417,12 @@ static void BenchController(const char *address)
     if (!publisher) {
         VerifyOrQuit(sentQueries > queries && receivedAnswers > answers && !otDnssdGetNextQuery(sInstance, nullptr));
         CheckBrowse(kNode, "02112233445A", 5550, address, "", 10, cold);
+        // Clear the direct resolution before the Thread DNS subtype browse.
+        lab_srp_mdns_stop(sInstance);
+        Start();
+    }
+    BrowseController(address);
+    if (!publisher) {
         browser.mServiceType = "_matter._tcp";
         browser.mSubTypeLabel = subtype;
         browser.mInfraIfIndex = kLan;
@@ -417,6 +451,7 @@ static void BenchController(const char *address)
         CheckMatter(withdrawn, address, 0);
         VerifyOrQuit(!otDnssdGetNextQuery(sInstance, nullptr));
     }
+    BrowseController(nullptr);
 }
 
 static void PendingMatter(bool goodbye, const char *address)
@@ -681,6 +716,7 @@ int main(void)
     int status;
     VerifyOrQuit(waitpid(child, &status, 0) == child && WIFEXITED(status) && !WEXITSTATUS(status));
     puts("PASS  cold direct controller lookup verifies port 5550, empty TXT, fabric subtype and withdrawal");
+    puts("PASS  Thread DNS browse finds only the matching Matter fabric and clears on withdrawal");
 #ifdef OPENBR_SPLIT
     puts("PASS  paired Matter fallback rechecked changed TXT and target, shutdown and ambiguous lookups");
     puts("PASS  moved Matter service resolved before deadline and partial SRV and SRV/TXT required fresh lookups");
