@@ -19,6 +19,7 @@ struct Trial
     Ip6::Address host, dst;
     Ip6::Prefix omr;
     unsigned stopped = 0, withdrawal = 0, seq = 0, lowRio = 0;
+    uint64_t stoppedUs = 0;
     uint16_t bytes = 56;
     unsigned sentAt = 0, peerAt = 0, replyAt = 0;
     bool reached = false, delivered = false;
@@ -105,6 +106,11 @@ struct Trial
             t.returned = otThreadGetRloc16(&path.node.GetInstance());
             t.delivered = path.api.forward(false, in, t.bytes, Now(), out) == t.bytes;
             if (t.delivered) t.Tap(path.node.GetId(), t.lan.GetId(), out, t.bytes);
+            else
+            {
+                VerifyOrQuit(t.stopped && &path.node == &t.old);
+                printf("rejected after_us=%llu\n", static_cast<unsigned long long>(Core::Get().GetNowMicro64() - t.stoppedUs));
+            }
         }
         otMessageFree(message);
     }
@@ -148,13 +154,24 @@ int main(int argc, char **argv)
 {
     bool mtu = argc >= 3 && !strcmp(argv[argc - 1], "--mtu");
     if (mtu) --argc;
+    bool after = argc == 4 && !strcmp(argv[2], "--after");
+    unsigned delay = 0;
+    if (after)
+    {
+        char *end = nullptr;
+        long ms = std::strtol(argv[3], &end, 10);
+        VerifyOrQuit(mtu && end != argv[3] && *end == 0 && ms >= 0 && ms < 100);
+        delay = static_cast<unsigned>(ms);
+        argc -= 2;
+    }
     bool inFlight = argc == 3 && !strcmp(argv[2], "--in-flight");
     if (inFlight) --argc;
     VerifyOrQuit((argc == 2 || argc == 3) && !OPENTHREAD_CONFIG_RADIO_LINK_TREL_ENABLE);
-    bool late = !strcmp(argv[1], "ingress");
+    bool oldIngress = !strcmp(argv[1], "ingress");
+    bool late = oldIngress && !after;
     bool staged = !strcmp(argv[1], "staged");
     bool settled = !strcmp(argv[1], "settled");
-    VerifyOrQuit(late || staged || settled || !strcmp(argv[1], "return"));
+    VerifyOrQuit(oldIngress || staged || (settled && !after) || !strcmp(argv[1], "return"));
     VerifyOrQuit(!inFlight || (mtu && !late && !settled));
     unsigned lead = settled ? 100 : 0;
     if (argc == 3)
@@ -215,6 +232,7 @@ int main(int argc, char **argv)
         // No pause between disabling the policy and withdrawing the route.
         VerifyOrQuit(t.Hop() == (staged ? next : prior));
         t.stopped = Now();
+        t.stoppedUs = sim.GetNowMicro64();
         departing.api.stop();
         SuccessOrQuit(otBorderRoutingSetEnabled(old, false));
         SuccessOrQuit(otPlatInfraIfStateChanged(old, 1, false));
@@ -230,15 +248,29 @@ int main(int argc, char **argv)
             otBorderRoutingSetRoutePreference(old, OT_ROUTE_PREFERENCE_LOW);
             otBorderRoutingSetRouteInfoOptionPreference(old, OT_ROUTE_PREFERENCE_LOW);
         }
-        if (t.seq == 9 && !inFlight)
+        if (t.seq == 9 && !inFlight && !after)
         {
             stop();
             if (lead) sim.AdvanceTime(lead);
         }
         VerifyOrQuit(Now() == start + 1000 * t.seq);
-        bool viaOld = t.seq < (staged ? 6u : late ? 10u : 9u);
+        bool viaOld = t.seq < (staged ? 6u : oldIngress ? 10u : 9u);
         if (staged && t.seq == 6) VerifyOrQuit(t.lowRio && t.Hop() == next);
         bool forwarded = t.Send(viaOld ? departing : survivor);
+        bool completed = false, replying = false;
+        if (t.seq == 9 && after)
+        {
+            // The chosen gateway has already accepted the entire IPv6
+            // packet. Sample the phase before changing either route.
+            VerifyOrQuit(forwarded && !t.stopped);
+            if (delay) sim.AdvanceTime(delay);
+            VerifyOrQuit(Now() - t.sentAt == delay);
+            completed = t.returned != 0xffff;
+            replying = t.reached && !completed;
+            if (completed) VerifyOrQuit(t.delivered && t.returned == (staged ? next : prior));
+            printf("stop9 after_ms=%u phase=%s\n", delay, completed ? "complete" : replying ? "reply" : "request");
+            stop();
+        }
         if (t.seq == 9 && inFlight)
         {
             // Trigger the same stop after request reassembly but before
@@ -251,7 +283,7 @@ int main(int argc, char **argv)
         printf("seq=%u ingress=%s accepted=%d peer=%d selected=%04x return=%04x delivered=%d\n",
                t.seq, viaOld ? "old" : "new", forwarded, t.reached, t.selected, t.returned, t.delivered);
         VerifyOrQuit(forwarded == !(late && t.seq == 9) && t.reached == forwarded);
-        VerifyOrQuit(t.delivered == (t.returned == next || (t.returned == prior && !t.stopped)));
+        VerifyOrQuit(t.delivered == (t.returned == next || (t.returned == prior && (!t.stopped || completed))));
         replies += t.delivered;
         if (t.seq == 9)
         {
@@ -268,7 +300,9 @@ int main(int argc, char **argv)
                 VerifyOrQuit(t.selected == next || t.selected == prior);
                 if (staged || settled || t.selected == next)
                     VerifyOrQuit(t.delivered && t.selected == next);
-                outcome = !t.delivered ? "stale-return" : t.selected == prior ? "old-lookup" : "new-lookup";
+                if (after && !t.delivered) VerifyOrQuit(replying && t.returned == prior);
+                outcome = completed ? "completed" : !t.delivered ? "stale-return" :
+                          t.selected == prior ? "old-lookup" : "new-lookup";
             }
         }
         else
