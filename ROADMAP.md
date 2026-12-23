@@ -1649,6 +1649,18 @@ CDC still open can still trigger the SDK fatal timeout. Incompatible
 UART radio and missing-reset records are distinguished before accepting
 recovery evidence. Physical fault injection and rollback remain open.
 
+The incremental Backbone TMF images below include the stop and trace
+hooks from `499348d`. All four passed local verification. Replay used
+synthetic registration records, 48 DNS queries and two simulated LAN
+captures. The physical boards continue to run `5c76c9d`.
+
+| Board | ELF SHA-256 prefix | Application bytes |
+| --- | --- | ---: |
+| S3 | `3ba51e8b9ace47e4` | 1,111,776 |
+| Waveshare S3 | `da1cf6325d457a98` | 1,111,792 |
+| MP10 | `e5af8cb52ef07b09` | 1,117,088 |
+| P4 | `0e22d93643d99b46` | 1,309,552 |
+
 ## Evidence for every milestone
 
 - Run [host tests](tools/test.sh) and [firmware verification](tools/verify.py)
