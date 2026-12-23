@@ -741,10 +741,19 @@ static void test_echo(void)
     assert(strstr(out, " spinel_parse=0 echo32_req=2 echo32_reply=1 sample_s=3661"));
 }
 
-static int emit_soak_fixture(void)
+static int emit_soak_fixture(bool watch)
 {
     reset_mocks();
     for (unsigned i = 0; i < 3; i++) {
+        if (watch) {
+            assert(esp_openthread_lock_acquire(1));
+            if (!i) lab_health_watch_echo(esp_openthread_get_instance());
+            else for (unsigned n = 0; n < 20; n++) {
+                observe(128, 0, 32, false);
+                if (i != 1 || n) observe(129, 0, 32, false);
+            }
+            esp_openthread_lock_release();
+        }
         m.time_us = (3600LL + (int64_t)i * 600LL) * 1000000LL;
         if (i > 0) {
             m.ip_counters.mTxSuccess += 10u;
@@ -761,8 +770,8 @@ static int emit_soak_fixture(void)
 
 int main(int argc, char **argv)
 {
-    if (argc == 2 && strcmp(argv[1], "--emit-soak") == 0) {
-        return emit_soak_fixture();
+    if (argc == 2 && (!strcmp(argv[1], "--emit-soak") || !strcmp(argv[1], "--emit-echo"))) {
+        return emit_soak_fixture(!strcmp(argv[1], "--emit-echo"));
     }
     if (argc != 1) {
         fprintf(stderr, "usage: %s [--emit-soak]\n", argv[0]);

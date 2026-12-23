@@ -64,6 +64,8 @@ def echo_changes(text):
 
 
 one, two, three = with_echo(first, 0, 0), with_echo(middle, 10, 9), with_echo(last, 20, 19)
+assert echo_changes(Path(sys.argv[4]).read_text()) == [
+    dict(echo32_req=20, echo32_reply=19), dict(echo32_req=20, echo32_reply=20)]
 assert echo_changes(one + two + three) == [dict(echo32_req=10, echo32_reply=9), dict(echo32_req=10, echo32_reply=10)]
 assert echo_changes(raw) == [None, None]
 assert echo_changes(one + three) == [None]
