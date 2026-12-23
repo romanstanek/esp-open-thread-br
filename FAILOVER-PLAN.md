@@ -102,6 +102,21 @@ repeat with a packet capture and measure worker latency under ND load.
 Reading the dataset accesses NVS under the OpenThread lock. An A → B → A
 transition entirely between observations can still escape detection.
 
+For the post-install failure tests at `445af36`, inject loss of the
+OpenThread lock or instance after lwIP applies a route. Cover both first
+installation and refresh. The failed observation must invalidate the
+sample's forwarding policy without changing the Ethernet link epoch.
+The next locked pass must withdraw the manager and release its election
+weight. Require three fresh seconds with a neighbor before forwarding.
+Measure the interval from lwIP installation to invalidation on hardware.
+Traffic during that interval is outside the host assertion.
+
+At `96fac20`, inject a single failed active dataset read on leader
+promotion. Confirm routing stays cancelled even when the next read would
+succeed. In manual mode repeat during Backbone TMF polling and check that
+the backbone service stops. Record timestamps and counters only, keeping
+the dataset private.
+
 ## 3. Qualify two copies of the firmware
 
 Keep a separate raw `lab status` log per board and build. After saving

@@ -452,17 +452,28 @@ favored Thread OMR /64 and retains the ICMPv6 echo restriction.
 
 At `49bea10` all five sanitizer-enabled host worker profiles passed the
 [silent dataset change tests](FAILOVER-PLAN.md#2-bind-automatic-routing-to-the-current-thread-network).
-Incremental Backbone TMF builds passed fleet verification. Simulated
-consoles exercised 48 discovery queries, 48 handoffs and four restorations.
-These images were not flashed. The four-board endurance run on `5c76c9d`
-cannot qualify this change.
+
+At `445af36` the automatic worker invalidates an installed route if
+it cannot reacquire the OpenThread lock or recover the same instance.
+At `96fac20` a failed dataset read can no longer be hidden by a second
+read during the same leader promotion or manual Backbone TMF poll.
+Both failures reproduced against the previous code. The five sanitized
+worker profiles passed first-install and refresh fault injection and
+three-second requalification. The Backbone TMF profile also confirmed
+one dataset read per ready manual poll with the service idle or active.
+Hardware latency and recovery after these faults remain unmeasured.
+
+Incremental Backbone TMF builds at `96fac20` passed fleet verification.
+Simulated consoles exercised 48 discovery queries, 48 handoffs and four
+restorations. These images were not flashed. The four-board endurance
+run on `5c76c9d` cannot qualify these changes.
 
 | Board | Application bytes | ELF SHA-256 |
 | --- | ---: | --- |
-| s3 | 1115296 | `acc5eb1713e7e8ae4ad2f60d804758ed3fc8a7b2f57700611dcdb1aacbf6a07b` |
-| waveshare | 1115312 | `9bef37feef3df889222d2755903e879762d282d0edff066f6742d3bd153ac4e6` |
-| mp10 | 1120624 | `43cdddea532032fa22083d5554b05ca313dc968cfadb70546dee9ec8221b19f9` |
-| p4 | 1313296 | `22b49235ee24e2ba85f4af740225ad792570f5bcc5342dd38f86a178e754be80` |
+| s3 | 1115360 | `e253b261ab0437e8f0304793fcd732b548f9a4142c1a5b2e737c941c169204ed` |
+| waveshare | 1115376 | `44bf15f1a6c2d316512c3e475e11ecf0755451ae3664d2cce7c640d1019f0392` |
+| mp10 | 1120704 | `27682ff99d301851cbf4753186e7249badbd55e72956b4e162d5d48e8cb97e34` |
+| p4 | 1313344 | `6e342defdc99b7b05402d4548d480ec35c23a92a815a502fdc1573a692509579` |
 
 The [C6 interface test](README.md#c6-interface-recovery) reproduced the
 failure twice over Thread alone. Restoring the missing lwIP address on
@@ -2201,6 +2212,13 @@ At 30 minutes, the new attempt had 240 of 240 wired replies, 120 of
 120 mesh replies and no health flags. MP10 forwarded both directions
 with no denials. The first 1,709 route snapshots showed one gateway
 with no observed change. These samples measure steady operation only.
+
+At 115 minutes, the physical attempt had 920 of 920 wired replies and
+460 of 460 mesh replies. MP10 forwarded all wired requests and replies
+with no denials. P4 recorded no transit. The first 6,698 route samples
+showed one gateway throughout. The passive event observer started later
+and its first 36 route lookups matched both adjacent samples. This
+does not exercise gateway takeover.
 
 [Per-interval replay](FAILOVER-PLAN.md#gateway-path-evidence) found the
 same split in every one of the earlier 116 complete five-minute intervals.
