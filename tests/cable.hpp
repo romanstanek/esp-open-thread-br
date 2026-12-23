@@ -308,10 +308,10 @@ static void Cable(Core &sim, Node &leader, Node &a, Node &b, Node &child,
             VerifyOrQuit(Favored(b, replacement));
             probes.Send(leader, 1);
         } else if (elapsed == 40000) {
-            VerifyOrQuit(probes.delay[1]);
+            VerifyOrQuit(probes.received[1]);
             probes.Send(leader, 2);
         } else if (elapsed == 60000) {
-            VerifyOrQuit(probes.delay[2] && old == Deprecated && fresh == Preferred);
+            VerifyOrQuit(probes.received[2] && old == Deprecated && fresh == Preferred);
             VerifyOrQuit(Published(a, replacement, bid) && !Published(a, original, aid));
             trace.down = false;
             SuccessOrQuit(otPlatInfraIfStateChanged(&a.GetInstance(), 1, true));
@@ -330,7 +330,7 @@ static void Cable(Core &sim, Node &leader, Node &a, Node &b, Node &child,
     VerifyOrQuit(trace.blocked && trace.takeover && trace.takeover < 30000 && trace.low && trace.low < 30000);
     VerifyOrQuit(trace.returned && trace.returned <= 90000 && restored && restored <= 90000);
     VerifyOrQuit(!custom || (trace.reverse && trace.resumed && reverse && reverse <= 90000));
-    VerifyOrQuit(oldLow && newLive && probes.delay[4] && trace.zero);
+    VerifyOrQuit(oldLow && newLive && probes.received[4] && trace.zero);
     const unsigned lifetime = expired - (custom ? reverse : oldLow);
     VerifyOrQuit(lifetime >= 299900 && lifetime <= 300100);
     sim.SetInfraIfImpairmentHook(nullptr);

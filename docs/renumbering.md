@@ -340,6 +340,40 @@ deadline. The old address must stay silent for ten seconds. Both NEW
 addresses must answer. This uses distinct configured OMRs and a
 simulated network. It supplies no Darwin route samples.
 
+### Simulate power return after expiry
+
+Use the same Nexus builds for a cut followed by a fresh instance of A.
+
+```bash
+python3 tests/renumber_restore.py build-ot-return/openbr-renumber --trel --seeds 100
+python3 tests/renumber_restore.py build-ot-radio/openbr-renumber --seeds 100
+```
+
+The trial first replays the silent interval through A’s last advertised
+deadline, including B’s withdrawal of OLD. After power returns, the
+fixture compares A’s retained active dataset byte for byte with the
+pre-cut dataset and starts Thread without joining again. B, the independent
+leader and the sleepy child must retain their roles and partition. The
+fixture enables border routing after A has been a router with a working
+link to B for three seconds.
+
+* With automatic OMRs, A retains its own local prefix but adopts B’s
+  advertised NEW. The child keeps its exact NEW address. Neither router
+  may advertise OLD after power returns.
+* With a configured preference, the fixture reapplies high preference to
+  A’s OLD. Both routers advertise OLD. B advertises NEW with low preference
+  and a decreasing lifetime, then withdraws it. The child regains its
+  exact pre-cut OLD address, answers on both addresses during overlap
+  and removes NEW 300 seconds after deprecation.
+
+After the overlap, the leader probes the retired address for ten seconds
+without a reply, then requires replies from the preferred child address
+and A’s preferred address. A matching reply counts even when the simulation
+clock reads the same millisecond at send and receive. The simulator records
+Thread echoes and Ethernet advertisements independently. This exercise
+does not test ESP flash persistence, firmware startup, Darwin route selection
+or end-to-end wired delivery.
+
 ### Compare bounded probes
 
 Collect a passive run first. For each subsequent trial recover the same

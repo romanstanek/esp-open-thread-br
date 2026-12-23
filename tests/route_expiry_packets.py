@@ -383,6 +383,8 @@ class PacketParserTests(unittest.TestCase):
                 )
                 with self.subTest(prf=prf, lifetime=lifetime):
                     self.assertEqual(list(routes(frame, PREFIX)), [(BR_B, lifetime)])
+                    self.assertEqual(list(routes(frame, PREFIX, with_preference=True)),
+                                     [(BR_B, lifetime, {0: 0, 1: 1, 3: -1}[prf])])
 
     def test_vlan_qinq_and_multiple_matching_rios_in_wire_order(self):
         options = [

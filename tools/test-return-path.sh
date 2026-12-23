@@ -27,9 +27,12 @@ if [[ $radio == ON ]]; then
     cmake --build "$build" --target openbr-stop-path
     python3 tests/stop_path.py "$build"
     python3 tests/stop_wire.py "$build"
+    python3 tests/renumber_restore_packets.py
     python3 tests/renumber_cut_nexus.py "$build/openbr-renumber"
+    python3 tests/renumber_restore.py "$build/openbr-renumber"
 else
     python3 tests/renumber_cut_nexus.py "$build/openbr-renumber" --trel
+    python3 tests/renumber_restore.py "$build/openbr-renumber" --trel
 fi
 
 python3 tests/renumber.py "$build" "$@"

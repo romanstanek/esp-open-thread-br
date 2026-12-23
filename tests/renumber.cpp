@@ -3,6 +3,7 @@
 #include <cstdlib>
 #include <openthread/border_routing.h>
 #include <openthread/netdata.h>
+#include <openthread/dataset.h>
 #include <openthread/trel.h>
 #include <openthread/thread_ftd.h>
 #include "platform/nexus_core.hpp"
@@ -124,12 +125,14 @@ static AddressState Address(Node &child, const Ip6::Prefix &prefix, Ip6::Address
 // the child's mutable unicast list. Anchor all probes to one mesh-local EID.
 struct Probes {
     Ip6::Address oldAddr, newAddr, source, target;
-    unsigned sent = 0, delay[8]{};
+    static constexpr unsigned kCount = 13;
+    unsigned sent = 0, delay[kCount]{};
+    bool received[kCount]{}; // A valid echo can return in the same simulated millisecond.
     uint16_t id = 0;
 
     void Send(Node &leader, uint16_t next, const Ip6::Address *other = nullptr)
     {
-        VerifyOrQuit(next < sizeof(delay) / sizeof(delay[0]));
+        VerifyOrQuit(next < kCount && !received[next]);
         id = next;
         sent = Core::Get().GetNow().GetValue();
         target = other ? *other : (id % 2 ? oldAddr : newAddr);
@@ -142,21 +145,25 @@ static void Reply(void *context, otMessage *, const otMessageInfo *info, const o
     const auto &icmp = *AsCoreTypePtr(header);
     if (icmp.GetType() != Ip6::Icmp6Header::kTypeEchoReply) return;
     auto &p = *static_cast<Probes *>(context);
-    VerifyOrQuit(icmp.GetId() == p.id && p.id != 3 && p.id != 5 && !p.delay[p.id]);
+    VerifyOrQuit(icmp.GetId() == p.id && p.id != 3 && p.id != 5 && p.id != 10 && !p.received[p.id]);
     VerifyOrQuit(AsCoreType(&info->mPeerAddr) == p.target);
     VerifyOrQuit(AsCoreType(&info->mSockAddr) == p.source);
+    p.received[p.id] = true;
     p.delay[p.id] = Core::Get().GetNow().GetValue() - p.sent;
 }
 
 #include "cable.hpp"
 #include "rio_loss.hpp"
+#include "renumber_restore.hpp"
 
 int main(int argc, char **argv)
 {
     bool radioOnly = argc >= 2 && !strcmp(argv[1], "--radio-only");
     if (radioOnly) { --argc; ++argv; }
-    const bool throughDeadline = argc == 3 && !strcmp(argv[1], "--power-cut") &&
-                                 !strcmp(argv[2], "--through-deadline");
+    const bool powerTrial = argc == 3 && !strcmp(argv[1], "--power-cut");
+    const bool restoreAuto = powerTrial && !strcmp(argv[2], "--restore-auto");
+    const bool restore = restoreAuto || (powerTrial && !strcmp(argv[2], "--restore-high"));
+    const bool throughDeadline = restore || (powerTrial && !strcmp(argv[2], "--through-deadline"));
     if (throughDeadline) --argc;
     bool sweep = argc == 4 && !strcmp(argv[2], "--offset-ms");
     int offsetMs = 0;
@@ -218,20 +225,26 @@ int main(int argc, char **argv)
     const auto aRloc = otThreadGetRloc16(&a.GetInstance());
     const auto bRloc = otThreadGetRloc16(&b.GetInstance());
     sim.SetInfraIfImpairmentHook(Observe, &trace);
-    if (cable && !custom) {
+    if ((cable && !custom) || restoreAuto) {
         SuccessOrQuit(otBorderRoutingInit(&a.GetInstance(), 1, true));
         SuccessOrQuit(otBorderRoutingGetOmrPrefix(&a.GetInstance(), &original));
         SuccessOrQuit(otBorderRoutingSetEnabled(&a.GetInstance(), true));
     } else Start(a, original, OT_ROUTE_PREFERENCE_HIGH);
     sim.AdvanceTime(60000);
     VerifyOrQuit(trace.initialA && Address(child, original) == Preferred);
-    if (cable && !custom) {
+    if ((cable && !custom) || restoreAuto) {
         SuccessOrQuit(otBorderRoutingInit(&b.GetInstance(), 1, true));
         SuccessOrQuit(otBorderRoutingGetOmrPrefix(&b.GetInstance(), &replacement));
         VerifyOrQuit(original != replacement);
         SuccessOrQuit(otBorderRoutingSetEnabled(&b.GetInstance(), true));
     } else Start(b, replacement, OT_ROUTE_PREFERENCE_LOW);
     sim.AdvanceTime(30000);
+
+    otOperationalDatasetTlvs saved{};
+    if (restore) {
+        SuccessOrQuit(otDatasetGetActiveTlvs(&a.GetInstance(), &saved));
+        printf("prefix old=%s new=%s\n", original.ToString().AsCString(), replacement.ToString().AsCString());
+    }
 
     // Match the proposed CLI trial. The senders need no indication of the fault.
     struct Echoes {
@@ -405,18 +418,18 @@ int main(int argc, char **argv)
             VerifyOrQuit(old == Deprecated && Address(child, replacement, &probes.newAddr) == Preferred);
             probes.Send(leader, 1);
         } else if (since == 70000) {
-            VerifyOrQuit(probes.delay[1] && old == Deprecated && current == Preferred);
+            VerifyOrQuit(probes.received[1] && old == Deprecated && current == Preferred);
             probes.Send(leader, 2);
         } else if (since == 80000) {
-            VerifyOrQuit(probes.delay[2] && old == Deprecated && current == Preferred);
+            VerifyOrQuit(probes.received[2] && old == Deprecated && current == Preferred);
         } else if (since == 330000) {
             VerifyOrQuit(trace.expired && old == Absent && current == Preferred);
             probes.Send(leader, 3);
         } else if (since == 340000) {
-            VerifyOrQuit(!probes.delay[3]);
+            VerifyOrQuit(!probes.received[3]);
             probes.Send(leader, 4);
         } else if (since == 350000) {
-            VerifyOrQuit(probes.delay[4]);
+            VerifyOrQuit(probes.received[4]);
         }
     }
     if (throughDeadline) {
@@ -443,24 +456,24 @@ int main(int argc, char **argv)
         check();
         probes.Send(leader, 5);
         sim.AdvanceTime(10000);
-        VerifyOrQuit(!probes.delay[5]);
+        VerifyOrQuit(!probes.received[5]);
         probes.Send(leader, 6);
         sim.AdvanceTime(10000);
-        VerifyOrQuit(probes.delay[6]);
+        VerifyOrQuit(probes.received[6]);
         check();
         Ip6::Address survivor;
         VerifyOrQuit(Address(b, replacement, &survivor) == Preferred && survivor != probes.newAddr);
         probes.Send(leader, 7, &survivor);
         sim.AdvanceTime(10000);
-        VerifyOrQuit(probes.delay[7]);
+        VerifyOrQuit(probes.received[7]);
         check();
         printf("tap last_new_ms=%u child_reply_ms=%u router_reply_ms=%u\n",
                trace.lastNew, probes.delay[6], probes.delay[7]);
         puts("PASS  survivor advertises NEW and sleepy child answers only NEW beyond A deadline");
     }
-    SuccessOrQuit(leader.Get<Ip6::Icmp>().UnregisterHandler(handler));
+    if (!restore) SuccessOrQuit(leader.Get<Ip6::Icmp>().UnregisterHandler(handler));
     if (healthy) {
-        VerifyOrQuit(probes.delay[1] && Favored(b, original) && trace.initialA && trace.initialB);
+        VerifyOrQuit(probes.received[1] && Favored(b, original) && trace.initialA && trace.initialB);
         if (asymmetric) {
             VerifyOrQuit(leaderZero && survivorZero);
             printf("one-way quality leader_zero=%u survivor_zero=%u\n", leaderZero, survivorZero);
@@ -484,6 +497,10 @@ int main(int argc, char **argv)
                trace.advertised - trace.start, trace.deprecated - trace.start,
                trace.expired - trace.start, preferred, deprecated, removed);
         puts("PASS  silent power cut replaces the OMR and restores sleepy peer reachability without withdrawal");
+        if (restore) {
+            Restore(sim, leader, a, b, child, probes, saved, restoreAuto, radioOnly);
+            SuccessOrQuit(leader.Get<Ip6::Icmp>().UnregisterHandler(handler));
+        }
         return 0;
     }
     printf("renumber ms withdrawal=%u new_rio=%u old_rio_low=%u old_rio_zero=%u new_slaac=%u old_slaac_low=%u old_slaac_gone=%u\n",

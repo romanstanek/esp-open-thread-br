@@ -148,7 +148,7 @@ def frames(stream):
         yield sec + frac / scale, data
 
 
-def routes(frame, prefix, *, check_source=False):
+def routes(frame, prefix, *, check_source=False, with_preference=False):
     """Extract matching /64 RIOs from direct ICMPv6 RAs on the bench."""
     if prefix.prefixlen != 64:
         raise ValueError("expected an OMR /64")
@@ -189,7 +189,10 @@ def routes(frame, prefix, *, check_source=False):
                 raise ValueError("invalid /64 route option")
             # Reserved preference (binary 10) invalidates only this RIO.
             if (opt[3] & 0x18) != 0x10 and opt[8:16] == prefix.network_address.packed[:8]:
-                matches.append((str(src), int.from_bytes(opt[4:8], "big")))
+                item = (str(src), int.from_bytes(opt[4:8], "big"))
+                if with_preference:
+                    item += ({0: 0, 8: 1, 24: -1}[opt[3] & 0x18],)
+                matches.append(item)
         pos += length
     yield from matches
 

@@ -566,6 +566,25 @@ OLD probe window. A [separate replay](docs/renumbering.md#optional-strict-replay
 can now compare both advertisers with paired Mac route samples. That
 physical test remains open.
 
+The [Nexus power-return trials](docs/renumbering.md#simulate-power-return-after-expiry)
+passed 100 seeds per row. Times start when A powers up. Convergence
+requires both routers to favor the same OMR, the leader to publish the
+winning route in Network Data and the sleepy child to prefer that prefix.
+
+| Transport | Prefix policy | Convergence | A’s first winning RIO |
+| --- | --- | ---: | ---: |
+| Radio only | Automatic | 22.6–142.4 s | 31.935–152.109 s |
+| TREL enabled | Automatic | 22.9–140.7 s | 32.502–149.816 s |
+| Radio only | A high | 25.2–146.3 s | 30.885–151.259 s |
+| TREL enabled | A high | 25.2–145.2 s | 34.055–151.161 s |
+
+Automatic selection preserved the child's NEW address on every return.
+Reapplying high preference to A triggered a second renumbering and
+restored the child’s exact pre-cut OLD address. The leader reached both
+A and the child after the retired address stopped answering. The fixture
+starts Thread and routing explicitly.
+Physical recovery and host route selection remain open.
+
 The [bounded probe comparison](docs/renumbering.md#compare-bounded-probes)
 used the same simulated topology with six successful eight-byte echoes
 to the original router's mesh-local RLOC before failure. Senders continued
@@ -2274,6 +2293,14 @@ in all 116 complete intervals of the interrupted attempt, where all
 4,640 wired pairs were split under the isolated workload assumption.
 These observations cannot establish the cause of the earlier failure
 or P4's ability to take over during the new attempt.
+
+At 155 minutes, all 1,240 wired and 620 mesh probes had replies and
+the four boards reported no health flags. MP10 forwarded all wired
+traffic in both directions with no denials. The first 9,039 passive
+route samples showed one gateway. The event observer covered a shorter
+2,925-second interval. All 196 lookups matched both adjacent gateway
+samples. The table collector started before interface indices were
+recorded, so this comparison cannot verify the interface index.
 
 The synthetic 48-hour and seven-day replay passed with checks for boot
 banners before follow-up polling, control counter resets across the gap

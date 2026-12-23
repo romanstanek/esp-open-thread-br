@@ -53,14 +53,18 @@ def run(binary, seed, trel):
                                 text=True, capture_output=True, check=True, timeout=30,
                                 env=dict(os.environ, OT_NEXUS_SEED=str(seed), OT_NEXUS_PCAP_FILE=str(capture)))
         frames = list(ethernet(capture.read_bytes()))
-    assert "PASS  silent power cut" in result.stdout
-    assert "PASS  survivor advertises NEW and sleepy child answers only NEW beyond A deadline" in result.stdout
+    return verify_cut(frames, result.stdout, OLD, NEW)
+
+
+def verify_cut(frames, output, old, new):
+    assert "PASS  silent power cut" in output
+    assert "PASS  survivor advertises NEW and sleepy child answers only NEW beyond A deadline" in output
     raw = BytesIO(header(nano=True) + b"".join(record(frame, ns % SECOND, ns // SECOND)
                                               for ns, frame in frames))
-    measurements = dict(re.findall(r"\b([a-z_]+)=([0-9]+)", result.stdout))
+    measurements = dict(re.findall(r"\b([a-z_]+)=([0-9]+)", output))
     cut = int(measurements["cut_ms"]) * MS
     start, end = frames[0][0], frames[-1][0]
-    trace = advertisements(raw, OLD, NEW, MACS, ROUTERS, start, cut, cut, end)
+    trace = advertisements(raw, old, new, MACS, ROUTERS, start, cut, cut, end)
     assert trace["last_frame_ns"] == end
     final_a, lifetime = trace["A"][-1]
     deadline = final_a + lifetime * SECOND
@@ -75,7 +79,7 @@ def run(binary, seed, trel):
     assert cut < low < zero < deadline and deadline + 10 * SECOND <= last_new <= end
     assert all(not lifetime for stamp, lifetime in trace["B"] if stamp >= zero)
     assert last_new == int(measurements["last_new_ms"]) * MS
-    assert all(0 < int(measurements[name]) <= 10000 for name in ("child_reply_ms", "router_reply_ms"))
+    assert all(0 <= int(measurements[name]) <= 10000 for name in ("child_reply_ms", "router_reply_ms"))
     return dict(a_remaining=(deadline-cut)//MS, b_zero=(zero-cut)//MS,
                 b_new_past_deadline=(last_new-deadline)//MS,
                 child_reply=int(measurements["child_reply_ms"]), router_reply=int(measurements["router_reply_ms"]))
