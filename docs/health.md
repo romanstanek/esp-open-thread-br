@@ -504,7 +504,9 @@ MP10 and P4 are the only gateways.
 
 Every 30 seconds the Mac sends two echoes each to the reference S3 and
 Waveshare S3. Begin with 1,232 and 8 payload bytes respectively and
-swap sizes every round. Save unmodified numeric `ping6 --apple-time`
+swap sizes every round. The wired source and Thread destination must
+belong to different /64s and have nonzero interface identifiers.
+Save unmodified numeric `ping6 --apple-time`
 output on en0. Then MP10 and P4 each send a single 32-byte Thread echo
 to the other's mesh-local address, in that order. Preserve the command,
 reply, summary, completion and prompt. Collect health every 300 seconds

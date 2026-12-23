@@ -11,6 +11,7 @@ caller. The observed MACs identify wired paths, not radio acknowledgments.
 from ipaddress import IPv6Address
 import struct
 
+from echo_endpoints import require_routed_pair
 from matter_ports import _mac
 from mdns_pcap import _frames, ipv6_vlan
 
@@ -25,14 +26,7 @@ def packets(stream, host, peer, macs):
 
 def switched_packets(stream, host, peer, macs):
     """Yield (timestamp_ns, is_request, gateway 'B'/'A', id, seq, payload) for either ingress."""
-    for address in (host, peer):
-        if not isinstance(address, IPv6Address) or address.scope_id is not None:
-            raise ValueError("expected unscoped IPv6 endpoints")
-        data = address.packed
-        if not any(data[8:]) or not (data[0] & 0xfe == 0xfc or data[0] & 0xe0 == 0x20):
-            raise ValueError("expected unicast IPv6 endpoints")
-    if host.packed[:8] == peer.packed[:8]:
-        raise ValueError("expected separate wired and Thread prefixes")
+    require_routed_pair(host, peer)
     if not isinstance(macs, (tuple, list)) or len(macs) != 3:
         raise ValueError("expected host and two gateway MAC addresses")
     client, b, a = map(_mac, macs)

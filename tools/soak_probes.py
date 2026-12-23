@@ -15,6 +15,8 @@ from pathlib import Path
 import re
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from echo_endpoints import require_routed_pair
+
 
 ULA = IPv6Network("fc00::/7")
 IP = r"([0-9a-fA-F:]+)"
@@ -59,7 +61,8 @@ def elapsed_ms(start, end, completed):
 
 def wired_pair(stream, size, seen, completed, earliest):
     source, target = read(stream, rf"PING6\({size+48}=40\+8\+{size} bytes\) {IP} --> {IP}")
-    target = IPv6Address(target)
+    source, target = IPv6Address(source), IPv6Address(target)
+    require_routed_pair(source, target)
     times, stamps = [], []
     timeout = None
     # With -c 2, macOS can print a timeout for seq 0 as it sends seq 1.
@@ -119,7 +122,7 @@ def wired_pair(stream, size, seen, completed, earliest):
     expected = (min(times), sum(times) / 2, max(times), abs(times[0] - times[1]) / 2)
     # Each printed RTT and its aggregate were independently rounded to 0.001 ms.
     require(all(abs(float(actual) - wanted) <= 0.00101 for actual, wanted in zip(stats, expected)))
-    return IPv6Address(source), target, timeout is not None, (replies[0], replies[1]), arrivals[-1]
+    return source, target, timeout is not None, (replies[0], replies[1]), arrivals[-1]
 
 
 def mesh_echo(stream, previous):

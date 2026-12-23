@@ -38,6 +38,11 @@ with tempfile.TemporaryDirectory() as tmp:
                                           wired_interim_timeouts=0)
     routes = ("fd11::/64", "fd22::/64")
     assert verify_probes(root, 2, routes=routes)["wired_replies"] == 8
+    # Preserve the address pair in every occurrence across both rounds.
+    reject(W.replace("fd22::1", "fd22::"))
+    reject(W.replace("fd11::1", "fd11::"))
+    reject(W.replace("fd11::1", "fd22::3"))
+    (root / "wired.txt").write_text(W)
     try:
         verify_probes(root, 2, routes=routes[::-1])
     except ValueError:
