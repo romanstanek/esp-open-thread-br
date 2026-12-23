@@ -2486,6 +2486,26 @@ clocks. Separate fixtures covered explicit rearming between commands,
 a timed-out installation and failed cleanup. Real light commissioning,
 radio roles, physical actuation and wired packet evidence remain open.
 
+### Correlating recovery evidence on December 23
+
+The [Matter controller replay](docs/matter-controller.md#record-both-gateway-grants-during-commissioning)
+matched six commissioning and control operations on A/B and four
+retained controls on B/B after both virtual lights changed Thread
+prefixes. The same fabric remained in use. Each capture's original
+IPC datagrams passed through per-gateway host builds of the forwarding
+code. Firmware admission counters matched both synthetic Ethernet
+captures. Console timing and routing-manager status were simulated.
+This exercises offline accounting across two phases and leaves real
+commissioning, actuation and recovery between captures open.
+
+All 24 simulated power cuts passed with the four `15613d3` builds.
+In this fixture, unanswered probe 158 reaches B during promotion.
+The checker rejected a second queue attempt before another request
+reached B, and a competing advertisement placing the peer on-link.
+Discovery replay now rejects simultaneous indistinguishable browse
+probes and contradictory record lifetimes. Fleet replay rejected a
+simulated panic after the final health sample.
+
 ### Election and discovery recovery on December 23
 
 Host tests reproduced a premature queue release when a router briefly
