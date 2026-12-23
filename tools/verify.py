@@ -339,7 +339,7 @@ def verify_btmf(build, database, names, mode, bbr, *, p4=False, fleet_root=None)
     print("PASS  Isolated Backbone TMF transport linked")
 
 
-def verify(build, status_log=None, *, fleet_root=None):
+def verify(build, status_log=None, *, fleet_root=None, require_follow=False):
     cache = dict(re.findall(r"^(\w+):\w+=(.*)$", (build / "CMakeCache.txt").read_text(), re.M))
     board = cache.get("LAB_BOARD")
     if not re.fullmatch(r"[a-z0-9_-]+", board or ""):
@@ -494,6 +494,17 @@ def verify(build, status_log=None, *, fleet_root=None):
         raise SystemExit("Unexpected SRP server in standard build")
     fast_nud = cache.get("LAB_FAST_NUD", "OFF")
     elf_digest = verify_app_image(build, flags, fast_nud)
+    if require_follow:
+        # Older retained mDNS builds remain usable for the explicit-start
+        # controls. A follow trial needs the added CLI and socket safeguards.
+        required = {"infra_mdns_follow", "infra_mdns_follow_status", "lab_mdns_lwip_can_follow",
+                    "lab_srp_idle", "lab_srp_mdns_idle"}
+        if mdns_mode != "ON" or not required <= names:
+            raise SystemExit(f"Expected mDNS follow support, missing {sorted(required - names)}")
+        app = (build / "open_br_ping.bin").read_bytes()
+        if b"srp mdns on/require/follow/off" not in app or b"mdns_follow=1 pending=%d" not in app:
+            raise SystemExit("Missing mDNS follow command help or status in application")
+        print("PASS  mDNS follow command, status and socket checks linked")
     if fast_nud == "ON":
         print("Experimental RA reachable time enabled. Use an isolated LAN only.")
     if status_log is not None:
@@ -623,8 +634,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("build", type=Path, nargs="?", default=Path("build-s3"))
     parser.add_argument("--status-log", type=Path, help="check saved raw lab status output offline")
+    parser.add_argument("--require-follow", action="store_true",
+                        help="require the opt-in SRP and mDNS recovery command and socket checks")
     args = parser.parse_args()
     try:
-        verify(args.build, args.status_log)
+        verify(args.build, args.status_log, require_follow=args.require_follow)
     except (OSError, subprocess.CalledProcessError, ValueError, KeyError) as error:
         parser.error(str(error))

@@ -252,12 +252,12 @@ class VerifyBoardTests(unittest.TestCase):
         (build / "flash_args").write_text(" ".join(options) + "\n" + "".join(f"{k} {v}\n" for k, v in ordered))
         return build, profile_root
 
-    def _run(self, build, profile_root=None):
+    def _run(self, build, profile_root=None, *, require_follow=False):
         buf = io.StringIO()
         cm = (patch.object(verify_mod, "__file__", str(profile_root / "tools/verify.py"))
               if profile_root is not None else contextlib.nullcontext())
         with cm, contextlib.redirect_stdout(buf):
-            verify_mod.verify(build)
+            verify_mod.verify(build, require_follow=require_follow)
         return buf.getvalue()
 
     def assert_pass(self, **kwargs):
@@ -859,6 +859,24 @@ class VerifyBoardTests(unittest.TestCase):
                          drop_flags=("LWIP_NETIF_LOOPBACK",))
         self.assertIn("Native mDNS", self.assert_pass(cache_overrides=mdns, extra_symbols=bound,
                                                      flag_overrides={"LWIP_NETIF_LOOPBACK": "1"}))
+        follow = ("infra_mdns_follow", "infra_mdns_follow_status", "lab_mdns_lwip_can_follow",
+                  "lab_srp_idle", "lab_srp_mdns_idle")
+        for symbols in ((), follow[:-1], follow):
+            with tempfile.TemporaryDirectory() as tmp:
+                build, root = self.build_fixture(tmp, cache_overrides=mdns, extra_symbols=bound + symbols,
+                                                flag_overrides={"LWIP_NETIF_LOOPBACK": "1"})
+                if symbols != follow:
+                    with self.assertRaisesRegex(SystemExit, "Expected mDNS follow"):
+                        self._run(build, root, require_follow=True)
+                    continue
+                image = build / "open_br_ping.bin"
+                body = image.read_bytes()[:-32]
+                for marker in (b"srp mdns on/require/follow/off", b"mdns_follow=1 pending=%d"):
+                    with self.assertRaisesRegex(SystemExit, "Missing mDNS follow command"):
+                        self._run(build, root, require_follow=True)
+                    body += marker + b"\x00"
+                    image.write_bytes(body + hashlib.sha256(body).digest())
+                self.assertIn("mDNS follow command", self._run(build, root, require_follow=True))
         with tempfile.TemporaryDirectory() as tmp:
             build, root = self.build_fixture(tmp, cache_overrides=mdns, extra_symbols=bound,
                                              flag_overrides={"LWIP_NETIF_LOOPBACK": "1"})
