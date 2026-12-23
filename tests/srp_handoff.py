@@ -17,6 +17,8 @@ def run(build, mode, seeds):
               if mode == "mdns-only" else "PASS  automatic SRP handoff and cold Ethernet resolution")
     if mode == "warm":
         marker = "PASS  warm LAN observer follows SRP failover and updated Thread UDP endpoint"
+    if mode == "wired":
+        marker = "PASS  discovered LAN UDP round trips across SRP failover and enforces grants"
     results = []
     for seed in range(1, seeds + 1):
         log = directory / f"{seed}.log"
@@ -37,7 +39,21 @@ def run(build, mode, seeds):
             raise SystemExit(f"Unexpected SRP transition order in {log}")
         row = dict(removed=removed, selected=selected, committed=committed, resolved=resolved,
                    registration_after_selection=committed-selected)
-        if mode == "warm":
+        if mode == "wired":
+            packets = [re.fullmatch(r"wired token=(\d+) via=(\d+) attempts=1 forwarded=(\d+) delivered=(\d+) returned=(\d+) received=(\d+) reply_via=(\d+)", line)
+                       for line in lines if line.startswith("wired token=")]
+            if len(packets) != 7 or not all(packets):
+                raise SystemExit(f"Missing UDP trials in {log}")
+            first, survivor = packets[0][2], packets[1][2]
+            for seq, packet in enumerate(packets, 1):
+                token, via, forwarded, delivered, returned, received, reply = packet.groups()
+                expected = "1" if seq in (1, 2, 5, 7) else "0"
+                if (first == survivor or int(token) != seq or via != (first if seq == 1 else survivor)
+                        or (forwarded, delivered, returned, received) != (expected,) * 4
+                        or (seq == 1 and reply not in (first, survivor))
+                        or (seq > 1 and reply != (survivor if expected == "1" else "0"))):
+                    raise SystemExit(f"Unexpected UDP path in {log}")
+        if mode in ("warm", "wired"):
             samples = [re.fullmatch(r"incomplete_ms=(\d+) first_update=(\d+)", line)
                        for line in lines if line.startswith("incomplete_ms=")]
             if len(samples) != 1 or not samples[0]:
@@ -62,5 +78,5 @@ def run(build, mode, seeds):
 
 
 if __name__ == "__main__":
-    for scenario in ("power-cut", "withdraw", "mdns-only", "warm"):
+    for scenario in ("power-cut", "withdraw", "mdns-only", "warm", "wired"):
         run(Path(sys.argv[1]).resolve(), scenario, 100)

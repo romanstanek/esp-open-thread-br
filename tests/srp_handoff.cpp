@@ -10,12 +10,16 @@
 using namespace ot;
 using namespace ot::Nexus;
 
-static Ip6::Address address;
+#include "discovered_path.hpp"
+
+static bool wired;
+static Ip6::Address address, resolvedAddress;
+static unsigned Port(unsigned version) { return wired ? 5540 : 12344 + version; }
 static bool ptr, aaaa;
 static unsigned srv, txt;
 static bool Complete(unsigned version)
 {
-    return ptr && srv == version && txt == version && aaaa;
+    return ptr && srv == Port(version) && txt == version && aaaa;
 }
 static const char type[] = "_demo._udp";
 static const char label[] = "bench";
@@ -32,8 +36,8 @@ static void Observe(Node &node)
         ptr = r->mTtl != 0;
     }};
     otMdnsSrvResolver service{label, type, 1, [](otInstance *, const otMdnsSrvResult *r) {
-        if (r->mTtl) VerifyOrQuit((r->mPort == 12345 || r->mPort == 12346) && !strcmp(r->mHostName, host));
-        srv = r->mTtl ? r->mPort - 12344 : 0;
+        if (r->mTtl) VerifyOrQuit((r->mPort == Port(1) || r->mPort == Port(2)) && !strcmp(r->mHostName, host));
+        srv = r->mTtl ? r->mPort : 0;
     }};
     otMdnsTxtResolver text{label, type, 1, [](otInstance *, const otMdnsTxtResult *r) {
         if (r->mTtl) VerifyOrQuit(r->mTxtDataLength == 4 && !memcmp(r->mTxtData, "\003v=", 3) &&
@@ -42,6 +46,7 @@ static void Observe(Node &node)
     }};
     otMdnsAddressResolver ip{host, 1, [](otInstance *, const otMdnsAddressResult *r) {
         aaaa = r->mAddressesLength != 0;
+        if (aaaa) resolvedAddress = AsCoreType(&r->mAddresses[0].mAddress);
         if (aaaa) VerifyOrQuit(r->mAddressesLength == 1 && r->mAddresses[0].mTtl &&
                                otIp6IsAddressEqual(&r->mAddresses[0].mAddress, &address));
     }};
@@ -73,7 +78,7 @@ static bool Live(Node &node, unsigned version = 1)
     VerifyOrQuit(!otSrpServerGetNextHost(ot, h) && !otSrpServerHostGetNextService(h, s));
     VerifyOrQuit(!strcmp(otSrpServerHostGetFullName(h), "lab-node.default.service.arpa.") &&
                  !strcmp(otSrpServerServiceGetInstanceName(s), "bench._demo._udp.default.service.arpa.") &&
-                 otSrpServerServiceGetPort(s) == 12344 + version);
+                 otSrpServerServiceGetPort(s) == Port(version));
     return true;
 }
 
@@ -92,7 +97,7 @@ static void Deliver(Core &sim, Node &server, Node &peer, unsigned version)
     VerifyOrQuit(Complete(version));
     otUdpSocket sender{}, listener{};
     otSockAddr local{};
-    local.mPort = 12344 + srv;
+    local.mPort = srv;
     unsigned received = 0;
     auto receive = [](void *context, otMessage *message, const otMessageInfo *info) {
         auto offset = otMessageGetOffset(message);
@@ -126,7 +131,9 @@ static void Deliver(Core &sim, Node &server, Node &peer, unsigned version)
 
 int main(int argc, char **argv)
 {
-    bool warm = argc == 2 && !strcmp(argv[1], "--warm");
+    wired = argc == 2 && !strcmp(argv[1], "--wired");
+    WiredTrial trial;
+    bool warm = wired || (argc == 2 && !strcmp(argv[1], "--warm"));
     bool cut = warm || (argc == 2 && !strcmp(argv[1], "--power-cut"));
     bool mdnsOnly = argc == 2 && !strcmp(argv[1], "--mdns-only");
     VerifyOrQuit(argc == 1 || cut || mdnsOnly);
@@ -184,7 +191,7 @@ int main(int argc, char **argv)
     otDnsTxtEntry entry{"v", &value, 1};
     service.mInstanceName = label;
     service.mName = type;
-    service.mPort = 12345;
+    service.mPort = Port(1);
     service.mTxtEntries = &entry;
     service.mNumTxtEntries = 1;
     SuccessOrQuit(client.AddService(service));
@@ -203,7 +210,10 @@ int main(int argc, char **argv)
     Observe(lan);
     sim.AdvanceTime(5000);
     VerifyOrQuit(Complete(1));
-    if (warm) {
+    if (wired) {
+        trial.Start(lan, peer, first, second, resolvedAddress);
+        trial.Probe(sim, lan, first, srv, true);
+    } else if (warm) {
         Deliver(sim, second, peer, 1);
     } else {
         SuccessOrQuit(otMdnsSetEnabled(&lan.GetInstance(), false, 1));
@@ -245,11 +255,11 @@ int main(int argc, char **argv)
             VerifyOrQuit(switched && selected(second));
             committed = ms;
             if (warm) {
-                // Change both port and TXT before accepting recovery. The old
-                // cached answer cannot satisfy the new version.
+                // A new TXT value distinguishes the update from cached data.
+                // Only the Thread-local variant also changes the service port.
                 SuccessOrQuit(client.ClearService(service));
                 value = '2';
-                service.mPort = 12346;
+                service.mPort = Port(2);
                 SuccessOrQuit(client.AddService(service));
                 continue;
             }
@@ -269,12 +279,32 @@ int main(int argc, char **argv)
     VerifyOrQuit(removed && resolved && selected(second));
     if (warm) {
         VerifyOrQuit(Live(second, 2) && service.GetState() == Srp::Client::kRegistered);
-        Deliver(sim, second, peer, 2);
+        if (wired) {
+            VerifyOrQuit(resolvedAddress == trial.endpoint);
+            trial.Probe(sim, lan, second, srv, true);
+            trial.Probe(sim, lan, second, 12345, false);
+            // The replacement registration must not renew the original grant.
+            uint32_t age = WiredTrial::Now() - trial.armed;
+            VerifyOrQuit(age < 300000);
+            sim.AdvanceTime(300000 - age);
+            VerifyOrQuit(Complete(2) && Live(second, 2) && resolvedAddress == trial.endpoint);
+            trial.Probe(sim, lan, second, srv, false);
+            discovered_arm(WiredTrial::Now());
+            trial.Probe(sim, lan, second, srv, true);
+            discovered_off();
+            trial.Probe(sim, lan, second, srv, false);
+            discovered_arm(WiredTrial::Now());
+            trial.Probe(sim, lan, second, srv, true);
+            SuccessOrQuit(otUdpClose(trial.publisher, &trial.listener));
+        } else {
+            Deliver(sim, second, peer, 2);
+        }
         printf("incomplete_ms=%u first_update=%u\n", incompleteMs, firstUpdate);
         SuccessOrQuit(client.RemoveHostAndServices(true));
         sim.AdvanceTime(15000);
         VerifyOrQuit(!Live(second) && !ptr && !srv && !txt && !aaaa);
-        puts("PASS  warm LAN observer follows SRP failover and updated Thread UDP endpoint");
+        if (wired) puts("PASS  discovered LAN UDP round trips across SRP failover and enforces grants");
+        else puts("PASS  warm LAN observer follows SRP failover and updated Thread UDP endpoint");
         return 0;
     }
     VerifyOrQuit(Live(second));
@@ -306,7 +336,7 @@ int main(int argc, char **argv)
     // hide behind the unchanged service. Replace it and then withdraw it.
     SuccessOrQuit(client.ClearService(service));
     value = '2';
-    service.mPort = 12346;
+    service.mPort = Port(2);
     SuccessOrQuit(client.AddService(service));
     sim.AdvanceTime(15000);
     VerifyOrQuit(selected(second) && Live(second, 2) && Complete(2));
