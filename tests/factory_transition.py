@@ -1,4 +1,5 @@
 """Exercise offline app-slot comparison using synthetic factory readbacks."""
+from copy import deepcopy
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -12,6 +13,36 @@ import factory_transition as transition
 from ota_layout import LAYOUTS, MB, LayoutError, build as layout
 from qualify_targets import image
 from qualify_fleet import INPUTS
+
+
+LINKS = {
+    "s3": "esp32s3 uart=1 rx=17 tx=18 baud=460800",
+    "waveshare": "esp32s3 uart=1 rx=17 tx=18 baud=460800",
+    "mp10": "esp32s3 uart=1 rx=18 tx=17 baud=460800",
+    "p4": "esp32p4 usb_cdc=303a:831a baud=460800",
+}
+
+
+def header(board):
+    profile = "experiments/p4-router/p4.defaults" if board == "p4" else f"boards/{board}.defaults"
+    flags = {}
+    for line in (transition.ROOT / profile).read_text().splitlines():
+        if line.startswith("CONFIG_"):
+            key, value = line[7:].split("=", 1)
+            if value != "n":
+                flags[key] = "1" if value == "y" else value
+    flags["ESPTOOLPY_FLASHSIZE"] = '"8MB"' if board == "s3" else '"16MB"'
+    if board == "p4":
+        flags.update(P4_ZBT2_USB_VID="0x303a", P4_ZBT2_USB_PID="0x831a",
+                     P4_ZBT2_CDC_INTERFACE=0, P4_ZBT2_BAUDRATE=460800)
+    else:
+        flags.update(SOC_UART_HP_NUM=3, SOC_GPIO_PIN_COUNT=49, ESP_CONSOLE_USB_SERIAL_JTAG=1,
+                     OPENTHREAD_RADIO_SPINEL_UART=1, ETHERNET_SPI_DEV1_NONE=1)
+        if board == "mp10":
+            flags.update(ETHERNET_SPI_USE_CH390=1)
+        else:
+            flags.update(ETHERNET_SPI_USE_W5500=1, OPENTHREAD_RX_ON_WHEN_IDLE=1)
+    return "".join(f"#define CONFIG_{key} {value}\n" for key, value in flags.items())
 
 
 def boot(stamp=0, version=1):
@@ -42,13 +73,11 @@ class Transition(unittest.TestCase):
         self.table = layout(LAYOUTS["factory"])
         (self.build / "open_br_ping.elf").write_bytes(self.board.encode())
         (self.build / "config").mkdir()
-        (self.build / "config/sdkconfig.h").write_text(
-            '#define CONFIG_IDF_TARGET "esp32s3"\n#define CONFIG_LAB_RCP_UART 1\n'
-            '#define CONFIG_LAB_RCP_RX 2\n#define CONFIG_LAB_RCP_TX 3\n#define CONFIG_LAB_RCP_BAUD 460800\n')
+        (self.build / "config/sdkconfig.h").write_text(header(self.board))
         (self.build / "CMakeCache.txt").write_text(
             "LAB_BOARD:STRING=mp10\nLAB_OTA:BOOL=OFF\nLAB_SRP:BOOL=OFF\nLAB_SRP_MDNS:BOOL=OFF\n")
         identity = "app_elf_sha256=" + sha256(self.board.encode()).hexdigest()
-        self.status = identity + "\nhost=esp32s3 uart=1 rx=2 tx=3 baud=460800 role=router channel=20 rcp=test\n"
+        self.status = identity + f"\nhost={LINKS[self.board]} role=router channel=20 rcp=test\n"
         log = ["board=mp10 " + identity]
         for name, data in zip(transition.FLASH, (b"boot", self.table, self.app)):
             path = self.build / name
@@ -81,7 +110,7 @@ class Transition(unittest.TestCase):
 
     def test_board_binding(self):
         status = self.evidence / "mp10.status"
-        for bad in (self.status * 2, self.status.replace("rx=2", "rx=4"), self.status.replace("sha256=", "sha256=0")):
+        for bad in (self.status * 2, self.status.replace("rx=18", "rx=4"), self.status.replace("sha256=", "sha256=0")):
             status.write_text(bad)
             with self.assertRaises((SystemExit, ValueError)):
                 self.installed()
@@ -151,22 +180,16 @@ class Transition(unittest.TestCase):
                     path.parent.mkdir(exist_ok=True)
                     path.write_bytes(data)
                     log.append(f"{sha256(data).hexdigest()} {len(data)} {name}")
+                (build / "config/sdkconfig.h").write_text(header(board))
                 if new:
                     (logs / f"btmf-{board}.log").write_text("\n".join(log))
                     report["builds"].append(transition.record(candidate, logs, self.root, board))
                     continue
-                if board == "p4":
-                    flags = dict(IDF_TARGET='"esp32p4"', P4_ZBT2_USB_VID=1, P4_ZBT2_USB_PID=2, P4_ZBT2_BAUDRATE=460800)
-                    link = "esp32p4 usb_cdc=0001:0002 baud=460800"
-                else:
-                    flags = dict(IDF_TARGET='"esp32s3"', LAB_RCP_UART=1, LAB_RCP_RX=2, LAB_RCP_TX=3, LAB_RCP_BAUD=460800)
-                    link = "esp32s3 uart=1 rx=2 tx=3 baud=460800"
-                (build / "config/sdkconfig.h").write_text("".join(f"#define CONFIG_{k} {v}\n" for k,v in flags.items()))
                 (self.evidence / (board + ".candidate")).write_text("\n".join(log))
                 (self.evidence / (board + ".freshpt")).write_bytes(self.table)
                 for folder in (self.evidence, readback):
                     (folder / (board + ".pt")).write_bytes(self.table)
-                    (folder / (board + ".status")).write_text(identity + f"\nhost={link} role=router channel=20 rcp=test\n")
+                    (folder / (board + ".status")).write_text(identity + f"\nhost={LINKS[board]} role=router channel=20 rcp=test\n")
                     data = (app if folder == readback else b"prior").ljust(2 * MB, b"x")
                     (folder / (board + ".before.bin")).write_bytes(data)
                     (folder / (board + ".before.sha256")).write_text(sha256(data).hexdigest())
@@ -181,6 +204,37 @@ class Transition(unittest.TestCase):
         rows = compare(readback)
         self.assertEqual(set(rows), set(transition.PROFILES))
         self.assertTrue(all(r["readback_checked"] and not r["historical_slot_matches_installed"] for r in rows.values()))
+        # Keep each altered installation internally consistent. The board
+        # defaults must still rule out another host's wiring or driver.
+        wrong_uart = header("mp10").replace("LAB_RCP_RX 18", "LAB_RCP_RX 17").replace("LAB_RCP_TX 17", "LAB_RCP_TX 18")
+        for board, bad, link in (
+            ("mp10", wrong_uart, LINKS["waveshare"]),
+            ("waveshare", header("waveshare").replace("W5500", "CH390"), LINKS["waveshare"]),
+            ("p4", header("p4").replace("0x831a", "0x831b"), LINKS["p4"].replace("831a", "831b")),
+        ):
+            self.assertNotEqual(bad, header(board))
+            config = self.root / transition.build_directory(board) / "config/sdkconfig.h"
+            status = self.evidence / (board + ".status")
+            original = status.read_text()
+            config.write_text(bad)
+            status.write_text(original.replace(LINKS[board], link))
+            with self.subTest(board=board, source="installed"), self.assertRaises((ValueError, SystemExit)):
+                compare()
+            config.write_text(header(board))
+            status.write_text(original)
+
+            # Rebind the qualification digest so a stale report cannot
+            # accidentally make the candidate rejection test pass.
+            config = candidate / transition.build_directory(board, btmf=True) / "config/sdkconfig.h"
+            altered = deepcopy(report)
+            row = next(row for row in altered["builds"] if row["board"] == board)
+            config.write_text(bad)
+            row["inputs"]["config/sdkconfig.h"] = transition.digest(config)
+            (logs / "report.json").write_text(json.dumps(altered))
+            with self.subTest(board=board, source="candidate"), self.assertRaises((ValueError, SystemExit)):
+                compare()
+            config.write_text(header(board))
+            (logs / "report.json").write_text(json.dumps(report))
         with self.assertRaisesRegex(ValueError, "reused"):
             compare(self.evidence)
         for suffix in (".before.bin", ".before.sha256"):

@@ -347,10 +347,8 @@ def verify_btmf(build, database, names, mode, bbr, *, p4=False, fleet_root=None)
     print("PASS  Isolated Backbone TMF transport linked")
 
 
-def verify(build, status_log=None, *, fleet_root=None, require_follow=False, require_srp_interpose=False,
-           require_mdns_interpose=False):
-    cache = dict(re.findall(r"^(\w+):\w+=(.*)$", (build / "CMakeCache.txt").read_text(), re.M))
-    board = cache.get("LAB_BOARD")
+def verify_board_flags(board, flags):
+    """Check the resolved radio and Ethernet settings against this checkout's board definition."""
     if not re.fullmatch(r"[a-z0-9_-]+", board or ""):
         raise SystemExit("Missing or unknown LAB_BOARD. Rebuild with tools/build.sh")
     profile = Path(__file__).resolve().parents[1] / "boards" / f"{board}.defaults"
@@ -359,14 +357,8 @@ def verify(build, status_log=None, *, fleet_root=None, require_follow=False, req
         profile = profile.parents[1] / "experiments/p4-router/p4.defaults"
     if not profile.is_file():
         raise SystemExit("Missing or unknown LAB_BOARD. Rebuild with tools/build.sh")
-    flags = read_flags(build)
-    required = {
-        "OPENTHREAD_FTD": 1, "OPENTHREAD_PLATFORM_NETIF": 1,
-        "OPENTHREAD_CLI": 1,
-        "LWIP_IPV6_NUM_ADDRESSES": 12, "LWIP_IPV6_FORWARD": 1, "LWIP_HOOK_IP6_ROUTE_CUSTOM": 1,
-        "LWIP_HOOK_IP6_INPUT_CUSTOM": 1,
-        "LWIP_FORCE_ROUTER_FORWARDING": 1,
-    }
+    required = {}
+    driver = None
     if p4:
         required.update(IDF_TARGET='"esp32p4"', ESPTOOLPY_FLASHSIZE='"16MB"',
                         P4_ZBT2_USB_VID="0x303a", P4_ZBT2_USB_PID="0x831a",
@@ -393,6 +385,26 @@ def verify(build, status_log=None, *, fleet_root=None, require_follow=False, req
                and v != "0" and k not in allowed for k, v in flags.items()):
             raise SystemExit("Conflicting Ethernet driver")
         verify_uart_profile(profile, flags, required)
+    for name, value in required.items():
+        if flags.get(name) != str(value):
+            raise SystemExit(f"Unexpected {name} = {flags.get(name)} (expected {value})")
+    return driver
+
+
+def verify(build, status_log=None, *, fleet_root=None, require_follow=False, require_srp_interpose=False,
+           require_mdns_interpose=False):
+    cache = dict(re.findall(r"^(\w+):\w+=(.*)$", (build / "CMakeCache.txt").read_text(), re.M))
+    board = cache.get("LAB_BOARD")
+    p4 = board == "p4"
+    flags = read_flags(build)
+    driver = verify_board_flags(board, flags)
+    required = {
+        "OPENTHREAD_FTD": 1, "OPENTHREAD_PLATFORM_NETIF": 1,
+        "OPENTHREAD_CLI": 1,
+        "LWIP_IPV6_NUM_ADDRESSES": 12, "LWIP_IPV6_FORWARD": 1, "LWIP_HOOK_IP6_ROUTE_CUSTOM": 1,
+        "LWIP_HOOK_IP6_INPUT_CUSTOM": 1,
+        "LWIP_FORCE_ROUTER_FORWARDING": 1,
+    }
     for name, value in required.items():
         if flags.get(name) != str(value):
             raise SystemExit(f"Unexpected {name} = {flags.get(name)} (expected {value})")

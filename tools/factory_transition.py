@@ -15,7 +15,7 @@ from fleet_endurance import PROFILES, build_directory
 from ota_layout import MB, LayoutError, check, parse
 from qualify import ROOT, check_application, check_profile, digest, git
 from qualify_fleet import FLASH, LOGS, SCOPE, record, regular, require
-from verify import read_flags, verify_status
+from verify import read_flags, verify_board_flags, verify_status
 
 
 def boot_difference(before, after):
@@ -36,6 +36,11 @@ def boot_difference(before, after):
 
 def artifact(root, board, candidate):
     build = root / build_directory(board, btmf=candidate)
+    # Two S3 hosts share chip and flash geometry but use different RCP
+    # pins and Ethernet chips. A matching status and header alone can be
+    # self-consistent for the wrong board.
+    regular(build, "config/sdkconfig.h")
+    verify_board_flags(board, read_flags(build))
     image = regular(build, FLASH[2]).read_bytes()
     elf = digest(regular(build, "open_br_ping.elf"))
     table = regular(build, FLASH[1]).read_bytes()

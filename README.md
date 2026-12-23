@@ -1064,6 +1064,11 @@ table reads at 0x8000. The earlier 2 MiB factory slot at 0x20000 goes
 in `.before.bin` with its bare SHA-256 hex digest in `.before.sha256`.
 An intact backup can predate the installed application. The field
 `historical_slot_matches_installed` distinguishes those cases.
+The comparison checks both generated `config/sdkconfig.h` files against
+the board definitions in the checkout running the comparison. Keep the
+original headers with the builds. Waveshare S3 and MP10 share chip and
+flash geometry but use opposite UART pins and different Ethernet chips.
+A status capture matching the wrong header cannot qualify that pairing.
 The `generated_bootloader` field compares the two build artifacts.
 `timestamp_and_trailer_only` confines differences to the build time,
 checksum and digest fields. Review `other_changes` separately. Neither
