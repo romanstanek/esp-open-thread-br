@@ -10,7 +10,7 @@ import sys
 import tempfile
 
 from fast_nud import check_fast_nud
-from verify import matches_board
+from verify import matches_board, matches_uart_flash
 
 ROOT = Path(__file__).resolve().parents[1]
 BOARDS = ("s3", "c3", "waveshare")
@@ -89,7 +89,7 @@ def ethernet_evidence(deps):
 
 def check_application(image, elf_sha256, board):
     # app_elf_sha256 is the evidence digest. The flashed image has to embed it
-    # and carry this board's chip id and flash size, or the label is unverified.
+    # and carry this board's chip id and flash settings, or the label is unverified.
     desc = image[32:288]
     if (len(image) < 320 or image[0] != 0xe9 or image[23] != 1 or
             int.from_bytes(image[28:32], "little") < 256 or
@@ -103,7 +103,8 @@ def check_application(image, elf_sha256, board):
         # The P4 chip ID alone cannot distinguish pre-v3 silicon.
         matches = matches_board(image, P4_IMAGE_FLAGS)
     else:
-        matches = OTA_IMAGE.get(board) == (int.from_bytes(image[12:14], "little"), image[3] >> 4)
+        matches = matches_uart_flash(image) and OTA_IMAGE.get(board) == (
+            int.from_bytes(image[12:14], "little"), image[3] >> 4)
     if not matches:
         raise SystemExit(f"Application image target mismatch for {board}")
 

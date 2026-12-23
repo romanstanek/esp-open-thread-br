@@ -90,10 +90,12 @@ def format_header(flags):
     return "".join(f"#define CONFIG_{k} {v}\n" for k, v in flags.items())
 
 
-def make_app_image(elf_bytes, *, chip=9, flash="8MB", magic=0xe9, hash_appended=1, seg_len=256, desc_magic=0xabcd5432, elf_digest=None):
+def make_app_image(elf_bytes, *, chip=9, flash="8MB", mode=2, speed=15, magic=0xe9,
+                   hash_appended=1, seg_len=256, desc_magic=0xabcd5432, elf_digest=None):
     header = bytearray(24)
     header[0] = magic
-    header[3] = 0x4f if flash == "16MB" else 0x3f
+    header[2] = mode
+    header[3] = (0x40 if flash == "16MB" else 0x30) | speed
     header[12:14] = chip.to_bytes(2, "little")
     header[23] = hash_appended
     seg_header = (0).to_bytes(4, "little") + seg_len.to_bytes(4, "little")
@@ -1024,15 +1026,16 @@ class VerifyBoardTests(unittest.TestCase):
             build, root = self.build_fixture(tmp)
             for bad in (b"", make_app_image(b"wrong binary"), make_boot_image(seg_len=79),
                         make_boot_image(seg_len=257), make_boot_image(chip=5), make_boot_image(flash="16MB"),
-                        make_boot_image()[:-1]):
+                        make_boot_image(mode=0), make_boot_image(speed=0), make_boot_image()[:-1]):
                 (build / "bootloader/bootloader.bin").write_bytes(bad)
                 with self.assertRaisesRegex(SystemExit, "Invalid bootloader"):
                     self._run(build, root)
             (build / "bootloader/bootloader.bin").write_bytes(make_boot_image())
             elf = (build / "open_br_ping.elf").read_bytes()
-            (build / "open_br_ping.bin").write_bytes(make_app_image(elf, chip=5))
-            with self.assertRaisesRegex(SystemExit, "Application image target"):
-                self._run(build, root)
+            for bad in (make_app_image(elf, chip=5), make_app_image(elf, mode=0), make_app_image(elf, speed=0)):
+                (build / "open_br_ping.bin").write_bytes(bad)
+                with self.assertRaisesRegex(SystemExit, "Application image target"):
+                    self._run(build, root)
 
     def test_app_image_and_elf_binding_safeguards(self):
         bad_descriptors = [

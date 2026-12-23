@@ -41,7 +41,8 @@ class ExtraTargets(unittest.TestCase):
 
     def test_rehashed_incompatible_images(self):
         for board, changes in (
-                ("mp10", ({"chip": 5}, {"flash": 0x3f})),
+                ("mp10", ({"chip": 5}, {"flash": 0x3f}, {"flash": 0x40}, {"mode": 0})),
+                ("c3", ({"chip": 5, "flash": 0x30}, {"chip": 5, "flash": 0x3f, "mode": 0})),
                 ("p4", ({"chip": 9}, {"flash": 0x30}, {"flash": 0x4f}, {"mode": 0},
                         {"minimum": 300}, {"maximum": 399}, {"maximum": 0}))):
             for change in changes:

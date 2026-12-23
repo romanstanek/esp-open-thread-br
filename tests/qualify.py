@@ -178,6 +178,7 @@ print("PASS  qualification rejects incorrect boards, profiles and incomplete cac
 def app_image(elf, chip, flash_nibble, *, elf_digest=None, checksum=True, magic=0xe9):
     header = bytearray(24)
     header[0] = magic
+    header[2] = 2
     header[3] = (flash_nibble << 4) | 0x0f
     header[12:14] = chip.to_bytes(2, "little")
     header[23] = 1

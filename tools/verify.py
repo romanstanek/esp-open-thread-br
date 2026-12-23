@@ -15,6 +15,12 @@ def read_flags(build):
     return dict(re.findall(r'^#define CONFIG_(\w+) (.+)$', header, re.M))
 
 
+def matches_uart_flash(image):
+    # Match the pinned UART hosts' DIO/80 MHz write_flash arguments.
+    # The high nibble of byte 3 is the board-specific flash size.
+    return image[2] == 2 and (image[3] & 0x0f) == 0x0f
+
+
 def matches_board(image, flags):
     # ESP-IDF esp_app_format.h encodes log2(flash size in MB) in byte 3.
     chip = {'"esp32c3"': 5, '"esp32s3"': 9, '"esp32p4"': 18}[flags["IDF_TARGET"]]
@@ -25,6 +31,8 @@ def matches_board(image, flags):
         if (image[2:4] != b"\x02\x40" or int.from_bytes(image[15:17], "little") != 0 or
                 int.from_bytes(image[17:19], "little") != 199):
             return False
+    elif not matches_uart_flash(image):
+        return False
     return (image[3] >> 4 == flash and int.from_bytes(image[12:14], "little") == chip and
             re.fullmatch(f"0x0*{chip:x}", flags["IDF_FIRMWARE_CHIP_ID"].lower()) is not None)
 

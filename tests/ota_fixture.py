@@ -7,9 +7,9 @@ from operator import xor
 def fixture(tag, board="s3", profile="ota"):
     body = bytearray(304)
     body[1] = 2
-    body[0], body[3], body[12], body[23] = 0xe9, 0x30, 9, 1  # S3, 8 MB, appended SHA
+    body[0], body[2], body[3], body[12], body[23] = 0xe9, 2, 0x3f, 9, 1  # S3, DIO 80 MHz, 8 MB
     if board == "mp10":
-        body[3] = 0x40  # S3, 16 MB
+        body[3] = 0x4f  # S3, 16 MB
     elif board == "p4":
         body[2:4] = bytes([2, 0x40])  # DIO, 16 MB
         body[12] = 18

@@ -14,7 +14,7 @@ from qualify import BOARD_IMAGE, BOARDS, PROFILES, command_logs
 def install_image(directory, row, *, modern=False, unknown=False, other_elf=False):
     body = bytearray(288)
     chip, flash = BOARD_IMAGE[row["board"]]
-    body[0], body[3], body[12], body[23] = 0xe9, flash << 4, chip, 1
+    body[0], body[2], body[3], body[12], body[23] = 0xe9, 2, (flash << 4) | 15, chip, 1
     body[28:32] = (256).to_bytes(4, "little")
     body[32:36] = (0xabcd5432).to_bytes(4, "little")
     body[176:208] = bytes.fromhex("0" * 64 if other_elf else row["app_elf_sha256"])
