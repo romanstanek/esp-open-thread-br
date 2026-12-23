@@ -1,0 +1,133 @@
+"""Bind four board labels to stable Thread OMR addresses from private CLI excerpts."""
+import argparse
+from ipaddress import IPv6Address, IPv6Network
+import json
+import os
+from pathlib import Path
+import re
+import tempfile
+
+from fleet_endurance import build_directory
+from pair_preflight import MISSING_RADIO, router_identity
+from qualify import ROOT, digest
+from qualify_fleet import regular
+from verify import parse_uart_status, parse_usb_status, read_flags
+
+BOARDS = dict(s="s3", w="waveshare", m="mp10", p="p4")
+ROW = re.compile(r"([0-9a-fA-F:]+) origin:(thread|slaac|dhcp6|manual) "
+                 r"plen:([0-9]{1,3}) preferred:([01]) valid:([01])")
+
+
+def require(value):
+    if not value:
+        raise ValueError("invalid or inconsistent peer evidence")
+
+
+def snapshot(text, elf, flags, network):
+    lines = iter(line.strip() for line in text.splitlines() if line.strip())
+
+    def command(name):
+        require(next(lines, None) in (name, "open-br> " + name))
+
+    def status():
+        command("lab status")
+        require(next(lines, None) == "app_elf_sha256=" + elf)
+        parse = parse_usb_status if flags["IDF_TARGET"] == '"esp32p4"' else parse_uart_status
+        role, channel, radio = parse(next(lines, ""), flags)
+        require(role in ("router", "leader") and 11 <= channel <= 26 and radio.isprintable()
+                and radio.lower() not in MISSING_RADIO and 0 < len(radio.encode()) < 127)
+        locator, partition = router_identity(next(lines, ""))
+        return role, channel, radio, locator, partition
+
+    identity = status()
+    command("ot ipaddr -v")
+    seen = set()
+    hosts, mesh = [], []
+    while (line := next(lines, "")) != "Done":
+        match = ROW.fullmatch(line)
+        require(match and int(match[3]) <= 128)
+        address = IPv6Address(match[1])
+        require(address not in seen and not address.is_multicast and not address.is_unspecified)
+        seen.add(address)
+        if address in network:
+            require(match.groups()[1:] == ("slaac", "64", "1", "1") and any(address.packed[8:]))
+            hosts.append(str(address))
+        # Bind the table itself to the router in both status excerpts. ALOCs
+        # also have the short-address IID but their final 16 bits differ.
+        if (match[2] == "thread" and match[3] == "64" and match[5] == "1"
+                and address.packed[8:] == b"\x00\x00\x00\xff\xfe\x00" + identity[3].to_bytes(2, "big")):
+            mesh.append(address.packed[:8])
+    require(len(hosts) == len(mesh) == 1 and mesh[0][0] == 0xfd)
+    require(status() == identity and next(lines, None) is None)
+    return identity, hosts[0], mesh[0]
+
+
+def stable_peers(before, after, omr, root=ROOT, *, btmf=False):
+    """Return a private map suitable for handoff_matrix --peer-map."""
+    try:
+        network = IPv6Network(omr)
+        addr = network.network_address
+        require(network.prefixlen == 64 and addr.scope_id is None and "%" not in str(omr)
+                and (addr.packed[0] & 0xfe == 0xfc or addr.packed[0] & 0xe0 == 0x20))
+        captures, builds, routers, networks = set(), set(), set(), set()
+        leaders = 0
+        result = {}
+        for label, board in BOARDS.items():
+            build = Path(root).resolve() / build_directory(board, btmf)
+            cache = regular(build, "CMakeCache.txt").read_text().splitlines()
+            require([line for line in cache if line.startswith("LAB_BOARD:")] == ["LAB_BOARD:STRING=" + board])
+            regular(build, "config/sdkconfig.h")
+            flags = read_flags(build)
+            require(flags["IDF_TARGET"] == ('"esp32p4"' if board == "p4" else '"esp32s3"'))
+            elf = digest(regular(build, "open_br_ping.elf"))
+            require(elf not in builds)
+            builds.add(elf)
+            pair = []
+            for directory in (before, after):
+                log = regular(Path(directory).resolve(), label + ".log")
+                info = log.stat()
+                key = (info.st_dev, info.st_ino)
+                require(key not in captures)
+                captures.add(key)
+                pair.append(snapshot(log.read_text(), elf, flags, network))
+            require(pair[0] == pair[1])
+            (role, channel, _, locator, partition), host, mesh = pair[0]
+            leaders += role == "leader"
+            routers.add(locator)
+            networks.add((channel, partition, mesh))
+            result[label] = host
+        require(leaders <= 1 and len(networks) == 1 and len(routers) == len(set(result.values())) == 4)
+        return result
+    except (OSError, KeyError, ValueError):
+        raise ValueError("invalid or inconsistent peer evidence or build inputs") from None
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        super().error("check arguments, private evidence, build inputs and unused output path")
+
+
+def main():
+    parser = Parser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("before", type=Path)
+    parser.add_argument("after", type=Path)
+    parser.add_argument("--omr", required=True)
+    parser.add_argument("--build-root", type=Path, default=ROOT)
+    parser.add_argument("--btmf", action="store_true")
+    parser.add_argument("--output", type=Path, required=True)
+    args = parser.parse_args()
+    try:
+        peers = stable_peers(args.before, args.after, args.omr, args.build_root, btmf=args.btmf)
+        # Publish a complete file exclusively. Never follow or replace an existing destination.
+        with tempfile.NamedTemporaryFile(mode="w", dir=args.output.parent) as tmp:
+            os.fchmod(tmp.fileno(), 0o600)
+            json.dump(peers, tmp)
+            tmp.write("\n")
+            tmp.flush()
+            os.link(tmp.name, args.output)
+    except (OSError, ValueError):
+        parser.error("invalid evidence")
+
+
+if __name__ == "__main__":
+    main()

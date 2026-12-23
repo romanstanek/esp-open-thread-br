@@ -1,0 +1,145 @@
+"""Synthetic firmware and Thread CLI captures only."""
+import json
+import os
+from pathlib import Path
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+
+TOOLS = Path(__file__).resolve().parents[1] / "tools"
+sys.path.insert(0, str(TOOLS))
+from handoff_matrix import _peer_roles
+from handoff_peers import BOARDS, build_directory, digest, stable_peers
+
+OMR = "fd23:4567::/64"
+
+
+class Peers(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.before, self.after = (self.root / name for name in ("before", "after"))
+        self.before.mkdir()
+        self.after.mkdir()
+        self.expected = {}
+        for index, (label, board) in enumerate(BOARDS.items()):
+            build = self.root / build_directory(board)
+            (build / "config").mkdir(parents=True)
+            (build / "CMakeCache.txt").write_text("LAB_BOARD:STRING=" + board + "\n")
+            elf = build / "open_br_ping.elf"
+            elf.write_bytes(board.encode())
+            if board == "p4":
+                flags = dict(IDF_TARGET='"esp32p4"', P4_ZBT2_USB_VID="0x1234",
+                             P4_ZBT2_USB_PID="0xabcd", P4_ZBT2_BAUDRATE="460800")
+                host = "host=esp32p4 usb_cdc=1234:abcd"
+            else:
+                rx, tx = (18, 17) if board == "mp10" else (17, 18)
+                flags = dict(IDF_TARGET='"esp32s3"', LAB_RCP_UART="1", LAB_RCP_RX=rx,
+                             LAB_RCP_TX=tx, LAB_RCP_BAUD="460800")
+                host = f"host=esp32s3 uart=1 rx={rx} tx={tx}"
+            (build / "config/sdkconfig.h").write_text("".join(f"#define CONFIG_{k} {v}\n" for k, v in flags.items()))
+            role = "router" if index else "leader"
+            rloc = index << 10
+            status = (f"open-br> lab status\napp_elf_sha256={digest(elf)}\n"
+                      f"{host} baud=460800 role={role} channel=20 rcp=test radio\n"
+                      f"thread_router rloc16={rloc:04x} partition=17\n")
+            log = (status + "ot ipaddr -v\n"
+                   f"fd10::ff:fe00:{rloc:x} origin:thread plen:64 preferred:0 valid:1\n"
+                   "fe80::a origin:thread plen:64 preferred:1 valid:1\n"
+                   "fd99::b origin:slaac plen:64 preferred:1 valid:1\n"
+                   f"fd23:4567:0:0:0:0:0:{index+1} origin:slaac plen:64 preferred:1 valid:1\nDone\n" + status)
+            self.expected[label] = f"fd23:4567::{index+1}"
+            for directory in (self.before, self.after):
+                (directory / (label + ".log")).write_text(log)
+        self.output = self.root / "private.json"
+
+    def read(self, prefix=OMR, **kwargs):
+        return stable_peers(self.before, self.after, prefix, self.root, **kwargs)
+
+    def test_stable(self):
+        self.assertEqual(self.read(), self.expected)
+        for board in BOARDS.values():
+            (self.root / build_directory(board)).rename(self.root / build_directory(board, True))
+        self.assertEqual(self.read(btmf=True), self.expected)
+
+    def test_malformed_or_changed(self):
+        log = self.after / "p.log"
+        good = log.read_text()
+        host = "fd23:4567:0:0:0:0:0:4 origin:slaac plen:64 preferred:1 valid:1"
+        for old, new in [
+            ("Done", ""), ("Done", "Done\nDone"), ("ipaddr -v", "ipaddr"),
+            ("test radio", "unknown"), ("1234:abcd", "1234:abce"),
+            ("app_elf_sha256=", "app_elf_sha256=1"), ("partition=17", "partition=80"),
+            ("role=router", "role=leader"), ("channel=20", "channel=21"),
+            ("fe00:c00", "fe00:400"), ("fd10::", "fd11::"),
+            (host, ""), (host, host.replace(":4 ", ":5 ")), (host, host.replace(":4 ", ":4%en0 ")),
+            (host, host.replace("slaac", "manual")), (host, host.replace("64", "63")),
+            (host, host.replace("valid:1", "valid:0")), (host, host.replace("preferred:1", "preferred:0")),
+            (host, host + "\n" + host), (host, host + "\n" + host.replace(":4 ", ":5 ")),
+        ]:
+            with self.subTest(old=old, new=new):
+                self.assertIn(old, good)
+                log.write_text(good.replace(old, new, 1))
+                with self.assertRaises(ValueError):
+                    self.read()
+
+    def test_inconsistent_fleet(self):
+        good = (self.after / "p.log").read_text()
+        for old, new in [("partition=17", "partition=18"), ("channel=20", "channel=21"),
+                         ("role=router", "role=leader"), ("fd10::", "fd11::"),
+                         (":0:4 origin", ":0:1 origin"), ("0c00 partition", "0400 partition")]:
+            with self.subTest(old=old):
+                self.assertIn(old, good)
+                for directory in (self.before, self.after):
+                    changed = good.replace(old, new)
+                    if old == "0c00 partition":
+                        changed = changed.replace("fe00:c00", "fe00:400")
+                    (directory / "p.log").write_text(changed)
+                with self.assertRaises(ValueError):
+                    self.read()
+
+    def test_wrong_build_or_reused_capture(self):
+        cache = self.root / build_directory("s3") / "CMakeCache.txt"
+        cache.write_text("LAB_BOARD:STRING=waveshare\n")
+        with self.assertRaises(ValueError):
+            self.read()
+        cache.write_text("LAB_BOARD:STRING=s3\n")
+        log = self.after / "s.log"
+        log.unlink()
+        os.link(self.before / "s.log", log)
+        with self.assertRaises(ValueError):
+            self.read()
+
+    def cli(self, *extra):
+        return subprocess.run([sys.executable, TOOLS / "handoff_peers.py", self.before, self.after,
+                               "--build-root", self.root, "--omr", OMR, "--output", self.output, *extra],
+                              capture_output=True, text=True)
+
+    def test_private_cli(self):
+        result = self.cli()
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
+        self.assertEqual(stat.S_IMODE(self.output.stat().st_mode), 0o600)
+        self.assertEqual(json.loads(self.output.read_text()), self.expected)
+        self.assertEqual(set(_peer_roles(self.output).values()), set(BOARDS))
+        self.output.write_text("keep")
+        self.assertEqual(self.cli().returncode, 2)
+        self.assertEqual(self.output.read_text(), "keep")
+        self.output.unlink()
+        self.output.symlink_to(self.root / "missing")
+        self.assertEqual(self.cli().returncode, 2)
+        self.assertFalse(self.output.exists())
+
+    def test_invalid_cli(self):
+        for arg in (OMR, "fd23:4567::%en0/64", "fd23:4567::1/64", "fd23:4567::/48", "fd12::/64"):
+            result = self.cli(arg) if arg == OMR else self.cli("--omr", arg)
+            self.assertEqual(result.returncode, 2)
+            self.assertEqual(result.stdout, "")
+            self.assertNotIn("fd", result.stderr)
+            self.assertFalse(self.output.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()
