@@ -856,9 +856,9 @@ int main(void)
     lab_invalidate();
     assert(snapshot != lab_generation() && withdrawal == lab_link_epoch());
     unsigned current = lab_generation();
-    lab_invalidate_if_current(snapshot);
+    assert(!lab_invalidate_if_current(snapshot));
     assert(lab_generation() == current);
-    lab_invalidate_if_current(current);
+    assert(lab_invalidate_if_current(current));
     assert(lab_generation() != current && withdrawal == lab_link_epoch());
     lab_link_down();
     assert(withdrawal != lab_link_epoch());

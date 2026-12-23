@@ -89,7 +89,11 @@ diagnosis or a return to the previous firmware. Ethernet carrier,
 attachment, neighbors and forwarding
 are deliberately outside this check. Routing workers start on demand.
 The pinned SDK can report an active dataset read failure as
-uncommissioned. An idle checkpoint alone cannot verify dataset
+uncommissioned. When restoring a saved profile, the firmware repeats a
+negative commissioning check once under the same OpenThread lock.
+A positive second reading fails the checkpoint. Two negative readings
+still cannot distinguish persistent read errors from a genuinely
+uncommissioned device. An idle checkpoint alone cannot verify dataset
 preservation. Compare the private dataset before and after every trial.
 The version string is cached. Before confirming a healthy pending
 image with a fallback, the checkpoint verifies the fallback again and

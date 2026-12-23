@@ -864,6 +864,13 @@ loss of the local binding. Packet loss downstream, a filtered multicast
 group or a silent Ethernet peer can leave the socket open. No standby
 health check or automatic synchronization of server databases occurs.
 
+If the lab SRP server was disabled outside the lab command handler,
+a fresh `lab srp on` first retires the orphaned lab mDNS publisher,
+even if the worker has yet to observe the disable. Recheck ownership
+and explicitly request the desired Ethernet publication mode again.
+A healthy, already-owned SRP server keeps its existing registration
+when the start command is repeated.
+
 ### Follow a replacement Thread prefix
 
 Use this experiment on an isolated automatic router with the mDNS

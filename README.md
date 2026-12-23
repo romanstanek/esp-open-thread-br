@@ -903,6 +903,23 @@ Resolve the Ethernet identity conflict before reconnecting. The ten-second
 retry applies only to the automatic address under the Ethernet /64.
 Polling cannot restore a stopped driver or a cancelled routing session.
 
+### Recovery after a missed OpenThread sample
+
+If the automatic worker cannot acquire the OpenThread lock or obtain
+an instance for its routing sample, the current routing session becomes
+invalid. The worker discards that sample and retries after a queued
+event or a 500 ms wait. On regaining access it must qualify the
+partition again before admitting transit. Check the route update
+failure count and require fresh forwarding evidence.
+
+In manual mode, a duplicate gateway address normally cancels the
+publication. If the lock or instance is unavailable, the worker
+revokes the optional traffic grants and defers withdrawal until it
+can safely access OpenThread. Ordinary echo forwarding may remain
+enabled while withdrawal is pending. Verify the publication actually
+stopped before resolving the address conflict and publishing again.
+A duplicate result from an older session cannot cancel a new one.
+
 ## Optional Thread-local SRP server
 
 Build with `tools/build.sh --srp s3` and follow the
