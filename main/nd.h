@@ -20,6 +20,7 @@ struct nd_address {
     int owned; // -1 if borrowing an existing address or inactive
     ip6_addr_t assigned;
     bool duplicated; // latest DAD result, including a borrowed address
+    bool tentative; // DAD in progress on an address we installed
     unsigned link_epoch; // last automatic address reconciliation
 };
 bool nd_static_address(struct netif *lan, struct nd_address *state, const ip6_addr_t *desired);

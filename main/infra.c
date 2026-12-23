@@ -308,9 +308,11 @@ static void apply(void *arg)
         }
         if (installed.valid) lab_auto_routes(r->session, NULL, NULL);
         installed.valid = false;
-        // Transit stays closed. Retain only a bounded election batch while
-        // Network Data is rebuilt, never across link loss or a DAD failure.
-        if (!(keep && !r->valid && r->waiting && !installed.dad_retry_ms))
+        // Transit stays closed. A new Ethernet address can still be
+        // tentative after OMR returns. Keep the existing deadline until
+        // DAD completes so the replacement pair can use the same hold.
+        bool rebuilding = !r->valid || (onlink.tentative && memcmp(link, mesh, 8) != 0);
+        if (!(keep && rebuilding && r->waiting && !installed.dad_retry_ms))
             lab_finish_hold(r->hold_token, false);
         return;
     }

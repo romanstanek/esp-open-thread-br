@@ -989,13 +989,14 @@ static void test_onlink(void)
     netif_ip6_addr_set_state(&eth, 0, IP6_ADDR_TENTATIVE);
     assert(!nd_onlink(&eth, &address, prefix) && address.owned == -1);
     netif_ip6_addr_set_state(&eth, 0, IP6_ADDR_PREFERRED);
-    assert(!nd_onlink(&eth, &address, prefix)); // waiting for DAD
+    assert(!nd_onlink(&eth, &address, prefix) && address.tentative);
     int slot = address.owned;
     assert(slot > 0 && ip6_addr_cmp(netif_ip6_addr(&eth, slot), &existing));
     netif_ip6_addr_set_state(&eth, slot, IP6_ADDR_PREFERRED);
     uint8_t omr[8] = {0xfd, 0x42};
     netif_ip6_addr_set_state(&eth, slot, IP6_ADDR_DUPLICATED);
     assert(!nd_routes_ready(&eth, &address, prefix, omr, 0) && address.duplicated);
+    assert(!address.tentative);
     assert(!nd_onlink(&eth, &address, NULL) && address.owned == -1);
     assert(ip6_addr_isinvalid(netif_ip6_addr_state(&eth, slot)));
     assert(!nd_onlink(&eth, &address, prefix) && !address.duplicated);
@@ -1004,6 +1005,7 @@ static void test_onlink(void)
     netif_ip6_addr_set_state(&eth, slot, IP6_ADDR_PREFERRED);
     puts("PASS  automatic duplicate removal permits a fresh tentative address");
     assert(nd_routes_ready(&eth, &address, prefix, omr, 0));
+    assert(!address.tentative);
     assert(!nd_routes_ready(&eth, &address, prefix, NULL, 0));
     assert(address.owned == slot && netif_ip6_addr_state(&eth, slot) == IP6_ADDR_PREFERRED);
     assert(nd_routes_ready(&eth, &address, prefix, omr, 0));

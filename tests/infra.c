@@ -243,16 +243,19 @@ void lab_finish_hold(unsigned t, bool deliver)
 }
 void lab_set_nd_receiver(void (*fn)(struct pbuf *)) {}
 bool nd_onlink(struct netif *n, struct nd_address *a, const uint8_t *p) {
-    if (!p && a->owned >= 0) {
+    if (a->owned >= 0 && (!p || memcmp(a->assigned.addr, p, 8))) {
         auto_removes++;
+        a->owned = -1;
         auto_tentative = false;
     }
     if (p && a->owned < 0) {
         auto_adds++;
+        memcpy(a->assigned.addr, p, 8);
         auto_tentative = delay_auto_dad;
     }
     a->owned = p ? 1 : -1;
     a->duplicated = p && auto_duplicate;
+    a->tentative = p && auto_tentative && !fail_address && !a->duplicated;
     return p && !auto_tentative && !fail_address && !a->duplicated;
 }
 bool nd_static_address(struct netif *n, struct nd_address *a, const ip6_addr_t *desired)
@@ -1783,6 +1786,58 @@ static void missed_thread_tests(void)
     puts("PASS  automatic worker fences stale routes and requalifies after missing lock or instance");
 }
 
+static void election_dad_tests(void)
+{
+    role = OT_DEVICE_ROLE_ROUTER;
+    neighbor = true;
+    assert(infra_start(start) == OT_ERROR_NONE);
+    step(65000);
+    step(68000);
+    assert(partition.qualified_router && installed.valid && onlink.owned >= 0);
+    unsigned releases = delivered;
+    // Drive the TCP/IP callback with the worker's waiting flag. The OMR
+    // is already known, but a replacement Ethernet prefix needs fresh DAD.
+    struct routes next = installed;
+    assert(next.link_valid && next.valid);
+    for (int duplicate = 0; duplicate < 2; duplicate++) {
+        lab_hold_transit();
+        next.hold_token = token;
+        next.waiting = true;
+        next.link.mPrefix.mFields.m8[7]++;
+        unsigned adds = auto_adds, removes = auto_removes, revision = lab_prefix_revision();
+        delay_auto_dad = true;
+        apply(&next);
+        now += 500;
+        apply(&next);
+        assert(onlink.tentative && !installed.valid && !lab_auto_ready());
+        assert(token != handled && delivered == releases && lab_prefix_revision() == revision);
+        assert(auto_adds == adds + 1 && auto_removes == removes + 1);
+        delay_auto_dad = auto_tentative = false;
+        auto_duplicate = duplicate;
+        now += 500;
+        apply(&next);
+        assert(!onlink.tentative && delivered == releases && token == next.hold_token);
+        if (!duplicate) {
+            assert(token != handled && installed.valid && lab_auto_ready());
+            assert(lab_prefix_revision() == revision + 1 && lab_route(next.link.mPrefix.mFields.m8) == ETHERNET);
+            next.waiting = false;
+            apply(&next);
+            apply(&next);
+            releases++;
+            assert(handled == token && delivered == releases);
+        } else {
+            assert(handled == token && !lab_auto_ready() && onlink.owned < 0);
+            assert(installed.dad_retry_ms == now + 10000);
+            auto_duplicate = next.waiting = false;
+            now += 10000;
+            apply(&next);
+            assert(installed.valid && lab_auto_ready() && delivered == releases);
+        }
+    }
+    infra_stop();
+    puts("PASS  election hold survives tentative Ethernet renumbering and ends on duplicate");
+}
+
 // Advance the worker's deterministic clock over seven days, straddling
 // UINT32_MAX milliseconds. No wall-clock waits, devices or radio traffic.
 static void recovery_cycles(void)
@@ -2235,6 +2290,7 @@ int main(void)
     auto_tests();
     router_link_tests();
     missed_thread_tests();
+    election_dad_tests();
     recovery_cycles();
     withdrawal_tests();
     dataset_tx_tests();

@@ -530,6 +530,18 @@ alone cannot establish either. A successful comparison only means
 the counters could be read. Check refusals, expirations, cancellations
 and outstanding packets before drawing conclusions.
 
+When a different Ethernet or Thread /64 is installed during a hold,
+the next enqueue or release cancels any packets buffered for the old
+prefix pair. The new requests can use all four slots. Returning to
+the original pair does not revive the old batch. During a temporary
+gap in Network Data, the same pair can still recover within the
+original three-second deadline if no other pair was installed and
+the session stayed valid. A route callback failure or Ethernet
+disconnect invalidates the session separately. If an Ethernet
+replacement is still tentative, transit stays closed during duplicate
+address detection. A successful check preserves any remaining election
+window. A duplicate cancels the hold before the ten-second retry.
+
 `reinjected` counts packets returned to lwIP for fresh checks. A prefix
 or link change can still prevent delivery. `max_wait_ms` is the largest
 queue residence time among reinjected packets since boot. It excludes
