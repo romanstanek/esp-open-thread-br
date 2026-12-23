@@ -1,4 +1,5 @@
 #include "forward.h"
+#include "nd.h"
 #include "policy.h"
 #ifdef LAB_BTMF
 #include "group.h"
@@ -501,7 +502,7 @@ static void observe_report(struct pbuf *p)
 static bool local_destination(struct netif *in, const uint8_t *dst)
 {
     // lwIP does not forward multicast or link-local destinations. Leave
-    // neighbor discovery, local unicast and duplicate detection to lwIP.
+    // most neighbor discovery and all tentative addresses to lwIP.
     if (dst[0] == 0xff || (dst[0] == 0xfe && (dst[1] & 0xc0) == 0x80))
         return true;
     for (int i = 0; i < LWIP_IPV6_NUM_ADDRESSES; i++) {
@@ -728,6 +729,11 @@ int lwip_hook_ip6_input(struct pbuf *p, struct netif *in)
         }
 #endif
 #endif
+        if (in == lan && n == sizeof(header) && header[6] == 58 && header[40] == 135 &&
+            lab_enabled() && lab_auto_ready() && nd_router_dad(in, p, header)) {
+            pbuf_free(p);
+            return 1;
+        }
         if (in == lan && receive_nd && header[6] == 58 && header[7] == 255)
             receive_nd(p);
         return 0;

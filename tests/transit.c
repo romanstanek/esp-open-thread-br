@@ -6,6 +6,8 @@
 #include "lwip/init.h"
 #include "lwip/ip6.h"
 #include "lwip/inet_chksum.h"
+#include "lwip/mld6.h"
+#include "lwip/prot/nd6.h"
 #include "forward.h"
 #include "nd.h"
 #include "policy.h"
@@ -995,6 +997,103 @@ static void test_dispatch(void)
     puts("PASS  lwIP dispatches valid solicitations and advertisements during startup");
 }
 
+static unsigned na_flags;
+
+static err_t capture_na(struct netif *out, struct pbuf *p, const ip6_addr_t *dst)
+{
+    assert(out == &eth);
+    if (pbuf_get_at(p, 6) == 0) return ERR_OK; // MLD join/leave
+    uint8_t packet[72];
+    assert(!na_flags && p->tot_len == sizeof(packet));
+    assert(pbuf_copy_partial(p, packet, sizeof(packet), 0) == sizeof(packet));
+    const ip6_addr_t *src = netif_ip6_addr(out, 0);
+    assert(packet[6] == 58 && packet[7] == 255 && packet[40] == 136 && !packet[41]);
+    assert(!memcmp(packet + 8, src->addr, 16) && !memcmp(packet + 24, dst->addr, 16));
+    assert(!memcmp(packet + 48, src->addr, 16) && packet[64] == 2 && packet[65] == 1);
+    assert(!memcmp(packet + 66, out->hwaddr, 6));
+    struct pbuf body = {.payload = packet + 40, .len = 32, .tot_len = 32};
+    assert(ip6_chksum_pseudo(&body, 58, 32, src, dst) == 0);
+    na_flags = packet[44];
+    ip6_addr_t expected;
+    assert(ip6addr_aton(na_flags & ND6_FLAG_SOLICITED ? "fe80::42" : "ff02::1", &expected));
+    assert(!memcmp(expected.addr, dst->addr, 16));
+    return ERR_OK;
+}
+
+static void test_dad_router_flag(bool routing)
+{
+    // Exercise the pinned lwIP responder for an already preferred gateway,
+    // first with a regular solicitation and then a duplicate-address probe.
+    const ip6_addr_t *target = netif_ip6_addr(&eth, 0);
+    ip6_addr_t group;
+    ip6_addr_set_solicitednode(&group, target->addr[3]);
+    ip6_addr_assign_zone(&group, IP6_MULTICAST, &eth);
+    eth.output_ip6 = capture_na;
+    eth.hwaddr_len = 6;
+    memcpy(eth.hwaddr, (uint8_t[]){2, 0, 0, 0, 0, 10}, 6);
+    assert(mld6_joingroup_netif(&eth, &group) == ERR_OK);
+    unsigned flags[2];
+    assert((lab_enabled() && lab_auto_ready()) == routing);
+    enum { REGULAR, DAD, NONCE, BAD_SOURCE_OPT, ZERO_LENGTH, TRUNCATED, BAD_HOP, BAD_CHECKSUM, WRONG_GROUP };
+    for (int mode = REGULAR; mode <= (routing ? WRONG_GROUP : DAD); ++mode) {
+        bool dad = mode != REGULAR;
+        ip6_addr_t src;
+        assert(ip6addr_aton(dad ? "::" : "fe80::42", &src));
+        uint8_t len = mode == DAD ? 24 : 32;
+        uint8_t data[72] = {0x60, [5] = len, [6] = 58, [7] = 255, [40] = 135,
+                            [64] = 1, 1, 2, 0, 0, 0, 0, 42};
+        memcpy(data + 8, src.addr, 16);
+        memcpy(data + 24, group.addr, 16);
+        memcpy(data + 48, target->addr, 16);
+        if (dad && mode != BAD_SOURCE_OPT) data[64] = 14; // DAD nonce
+        if (mode == ZERO_LENGTH) data[65] = 0;
+        if (mode == TRUNCATED) data[65] = 2;
+        if (mode == BAD_HOP) data[7] = 254;
+        if (mode == WRONG_GROUP) {
+            assert(ip6addr_aton("ff02::1", &group));
+            memcpy(data + 24, group.addr, 16);
+        }
+        struct pbuf body = {.payload = data + 40, .len = len, .tot_len = len};
+        uint16_t sum = ip6_chksum_pseudo(&body, 58, len, &src, &group);
+        memcpy(data + 42, &sum, 2);
+        if (mode == BAD_CHECKSUM) data[42] ^= 1;
+        unsigned first = mode == NONCE ? 53 : 40u + len;
+        struct pbuf *p = pbuf_alloc(PBUF_LINK, first, PBUF_RAM);
+        assert(p);
+        if (mode == NONCE) {
+            struct pbuf *tail = pbuf_alloc(PBUF_RAW, 40 + len - first, PBUF_RAM);
+            assert(tail);
+            pbuf_cat(p, tail);
+        }
+        assert(pbuf_take(p, data, 40 + len) == ERR_OK);
+        if (routing && mode == DAD) {
+            // The router hook must not intercept lwIP's own collision detection.
+            netif_ip6_addr_set_state(&eth, 0, IP6_ADDR_TENTATIVE);
+            assert(!lwip_hook_ip6_input(p, &eth));
+            netif_ip6_addr_set_state(&eth, 0, IP6_ADDR_PREFERRED);
+        }
+        na_flags = 0;
+        assert(ip6_input(p, &eth) == ERR_OK);
+        if (mode <= DAD) flags[mode] = na_flags;
+        else if (mode == NONCE) assert(na_flags == (ND6_FLAG_ROUTER | ND6_FLAG_OVERRIDE));
+        else assert(!na_flags);
+        assert(netif_ip6_addr_state(&eth, 0) == IP6_ADDR_PREFERRED);
+    }
+    ip6_addr_set_solicitednode(&group, target->addr[3]);
+    ip6_addr_assign_zone(&group, IP6_MULTICAST, &eth);
+    assert(mld6_leavegroup_netif(&eth, &group) == ERR_OK);
+    eth.hwaddr_len = 0;
+    memset(eth.hwaddr, 0, sizeof(eth.hwaddr));
+    eth.output_ip6 = capture;
+#if ESP_LWIP && LWIP_FORCE_ROUTER_FORWARDING
+    assert(flags[0] == (ND6_FLAG_ROUTER | ND6_FLAG_SOLICITED | ND6_FLAG_OVERRIDE));
+#else
+    assert(flags[0] == (ND6_FLAG_SOLICITED | ND6_FLAG_OVERRIDE));
+#endif
+    assert(flags[1] == (ND6_FLAG_OVERRIDE | (routing ? ND6_FLAG_ROUTER : 0)));
+    printf("PASS  NA flags routing=%d solicited=0x%02x dad=0x%02x\n", routing, flags[0], flags[1]);
+}
+
 static void test_onlink(void)
 {
     struct nd_address address = { .owned = -1 };
@@ -1964,6 +2063,7 @@ int main(void)
     inject(&eth, 64, NULL);
     test_nd();
     test_dispatch();
+    test_dad_router_flag(false);
     test_onlink();
     lab_begin_auto();
     lab_auto_routes(lab_generation(), NULL, NULL);
@@ -1974,6 +2074,7 @@ int main(void)
     assert(ip6addr_aton(host_text, &host_addr));
     assert(ip6addr_aton(peer_text, &peer_addr));
     lab_auto_routes(lab_generation(), (const uint8_t *)host_addr.addr, (const uint8_t *)peer_addr.addr);
+    test_dad_router_flag(true);
     round_trip(false);
     test_mtu();
     test_auto_matter(&host_addr, &peer_addr);

@@ -17,6 +17,8 @@ struct nd_message {
 
 struct nd_message *nd_receive(struct netif *lan, struct pbuf *packet);
 err_t nd_send(struct netif *lan, const struct nd_message *msg);
+// True if the caller must consume a DAD probe for the active router.
+bool nd_router_dad(struct netif *lan, struct pbuf *packet, const uint8_t header[48]);
 
 // Only the TCP/IP thread may update or withdraw an on-link address.
 struct nd_address {

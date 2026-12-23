@@ -72,7 +72,9 @@ lwip="$IDF_PATH/components/lwip/lwip"
 core="$lwip/src/core"
 includes=(-I tests/lwip -I main -I "$lwip/src/include" -I "$lwip/contrib/ports/unix/port/include")
 cc -std=gnu11 -Wall -Wextra -Werror "${includes[@]}" -fsyntax-only main/forward.c
-for suffix in "" -fast-nud -bbr -usb-recovery; do
+for suffix in "" -fast-nud -bbr -usb-recovery -esp-router; do
+    stack_flags=()
+    if [[ $suffix == -esp-router ]]; then stack_flags=(-DESP_LWIP=1 -DLWIP_FORCE_ROUTER_FORWARDING=1); fi
     flags=(-DLAB_MLD=1)
     sources=(main/listeners.c main/mld.c main/forward.c main/nd.c main/policy.c tests/transit.c)
     if [[ $suffix == -fast-nud ]]; then flags+=(-DLAB_FAST_NUD=1); else flags+=(-DLAB_FAST_NUD=0); fi
@@ -84,15 +86,16 @@ for suffix in "" -fast-nud -bbr -usb-recovery; do
     objects=()
     for src in "${sources[@]}"; do
         obj="build-host/${src##*/}.o"
-        cc -std=gnu11 "${flags[@]}" -Wall -Wextra -Werror "${includes[@]}" -c "$src" -o "$obj"
+        cc -std=gnu11 "${flags[@]}" "${stack_flags[@]}" -Wall -Wextra -Werror "${includes[@]}" -c "$src" -o "$obj"
         objects+=("$obj")
     done
-    cc -std=gnu11 "${includes[@]}" "${objects[@]}" "$lwip/src/netif/ethernet.c" \
+    cc -std=gnu11 "${stack_flags[@]}" "${includes[@]}" "${objects[@]}" "$lwip/src/netif/ethernet.c" \
         "$core"/{init,def,ip,inet_chksum,mem,memp,netif,pbuf,stats,udp}.c \
         "$core"/ipv6/{ip6,ip6_addr,nd6,icmp6,mld6}.c -o build-host/transit
     build-host/transit | tee "build-host/transit$suffix.log"
     python3 tests/udp_errors.py build-host/transit
 done
+grep -Fxq 'PASS  NA flags routing=1 solicited=0xe0 dad=0xa0' build-host/transit-esp-router.log
 grep -Fxq 'manual_reverse_echo=0 reverse_requests=1 reverse_replies=1' build-host/transit.log
 # lwIP also drops expired ICMP errors. Verify only the ten valid replies
 # passed the hook, even when a later drop would hide an incorrect admission.
