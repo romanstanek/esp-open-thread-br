@@ -7,7 +7,9 @@ python3 tools/split_wire.py lan.pcap _demo._udp \
 Each router supplies its link-local source, instance label, host label (omit
 .local), port, one literal TXT string and IPv6 address. Use a steady capture
 with distinct instances and hosts. Only multicast responses count. Both sets
-of records must still be live at the last mDNS packet. This checks LAN
+of records must still be live at the last mDNS packet. With --withdrawn
+instead check a goodbye from router two and a fresh post-TTL browse
+answered by router one in the same continuous capture. This checks LAN
 evidence only and cannot establish Thread browse results or SRP ownership.
 """
 import argparse
@@ -15,10 +17,10 @@ from ipaddress import IPv6Address
 from pathlib import Path
 import re
 
+from discovery_trial import GROUP, SECOND, check_link
 from mdns_pcap import packets
 from mdns_wire import AAAA, PTR, SRV, TXT, records, require
 
-GROUP = IPv6Address("ff02::fb")
 
 
 def label(value):
@@ -27,18 +29,18 @@ def label(value):
     return data.lower()
 
 
-def verify(stream, service, routers):
+def verify(stream, service, routers, *, withdrawn=None):
     """Check the two --router argument groups and return the publication count."""
     require(re.fullmatch(r"_[a-zA-Z0-9-]{1,15}\._(?:tcp|udp)", service), "invalid service type")
     shared = tuple(label(part) for part in service.split(".")) + (b"local",)
     expected = {}
-    sources = set()
+    sources = []
     for source, instance, host, port, txt, address in routers:
         src, addr = IPv6Address(source), IPv6Address(address)
         require(src.is_link_local and src.scope_id is None and src not in sources, "invalid router source")
         require(addr.scope_id is None and (addr.packed[0] & 0xfe == 0xfc or addr.packed[0] & 0xe0 == 0x20),
                 "expected ULA or global address")
-        sources.add(src)
+        sources.append(src)
         name = (label(instance),) + shared
         target = (label(host), b"local")
         require("." not in host and name not in expected and target not in expected, "ambiguous names")
@@ -48,40 +50,90 @@ def verify(stream, service, routers):
         expected[target] = (src, {AAAA: addr})
     require(len(sources) == 2, "need two routers")
 
+    if withdrawn is not None:
+        browser = IPv6Address(withdrawn)
+        require(browser.is_link_local and browser.scope_id is None and browser not in sources,
+                "expected a separate link-local browser")
+        departing = sources[1]
+        sources.append(browser)
+        query = (bytes.fromhex("000000000001000000000000") +
+                 b"".join(bytes([len(part)]) + part for part in shared) + b"\0\0\x0c\0\x01")
+    end = check_link(stream, sources)
+    fields = {(key, kind) for key, (_, wanted) in expected.items() for kind in wanted}
     expires = {}
+    both = complete = False
+    goodbye = probe = None
+    last_expiry = 0
+    fresh = {}
     now = 0
     for now, src, dst, packet in packets(stream):
-        if dst != GROUP:
+        if dst != GROUP and withdrawn is None:
+            continue
+        if (withdrawn is not None and dst == GROUP and src == browser and packet.lower() == query and
+                goodbye is not None and now > max(goodbye, last_expiry) and now + 2 * SECOND <= end):
+            probe = now
+            fresh.clear()
             continue
         for owner, kind, ttl, value in records(packet):
             if kind == PTR and owner != shared:
                 continue
             key = value if kind == PTR else owner
+            if withdrawn is not None and kind == PTR:
+                require(key in expected, "unexpected instance in isolated browse")
             if key not in expected:
                 continue
             router, wanted = expected[key]
             if kind not in wanted:
                 continue
             require(src == router and value == wanted[kind], "conflicting LAN publication")
-            expires[key, kind] = now + ttl * 1_000_000_000
-    require(all(expires.get((key, kind), 0) > now for key, (_, wanted) in expected.items() for kind in wanted),
-            "missing or expired LAN publication")
-    return len(sources)
+            if dst != GROUP:
+                # A unicast answer can refresh a browser's cache but cannot
+                # prove the multicast browse worked or the service withdrew.
+                if src == departing and ttl:
+                    require(goodbye is None, "withdrawn registration reappeared")
+                    last_expiry = max(last_expiry, now + ttl * SECOND)
+                continue
+            expires[key, kind] = now + ttl * SECOND
+            if withdrawn is None:
+                continue
+            if src == departing:
+                if ttl:
+                    require(goodbye is None, "withdrawn registration reappeared")
+                    last_expiry = max(last_expiry, expires[key, kind])
+                elif kind == PTR:
+                    require(both, "missing simultaneous publications before withdrawal")
+                    if goodbye is None:
+                        goodbye = now
+            else:
+                require(ttl, "surviving registration withdrawn")
+                if probe is not None and 0 < now - probe <= 2 * SECOND:
+                    fresh[key, kind] = expires[key, kind]
+                    if len(fresh) == 4 and min(fresh.values()) > now:
+                        complete = True
+        if expires.keys() == fields and min(expires.values()) > now:
+            both = True
+    if withdrawn is not None:
+        require(complete, "missing complete post-expiry browse with two seconds of observation")
+        return 1
+    require(expires.keys() == fields and min(expires.values()) > now, "missing or expired LAN publication")
+    return 2
 
 
 def main():
     parser = argparse.ArgumentParser(description="Verify two LAN mDNS publications in a saved Ethernet pcap.")
     parser.add_argument("capture", type=Path)
     parser.add_argument("service")
+    parser.add_argument("--withdrawn", metavar="BROWSER", help="second router withdrawn, first still publishing")
     parser.add_argument("--router", action="append", nargs=6, required=True,
                         metavar=("SRC", "INSTANCE", "HOST", "PORT", "TXT", "AAAA"))
     args = parser.parse_args()
     try:
         with args.capture.open("rb") as stream:
-            verify(stream, args.service, args.router)
+            verify(stream, args.service, args.router, withdrawn=args.withdrawn)
     except (OSError, ValueError):
         parser.error("check LAN capture and two router specifications")
-    print("PASS  two simultaneous LAN mDNS publications")
+    print("PASS  withdrawal and fresh post-TTL LAN browse" if args.withdrawn else
+          "PASS  two simultaneous LAN mDNS publications")
 
 
 if __name__ == "__main__":

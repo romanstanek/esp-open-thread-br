@@ -13,6 +13,7 @@ from test_mdns_pcap import frame, header, record
 TOOLS = Path(__file__).resolve().parents[1] / "tools"
 sys.path.insert(0, str(TOOLS))
 from split_wire import verify
+from discovery_trial import QUERY
 from mdns_wire import AAAA, PTR, SRV, TXT
 
 TYPE = "_demo._udp"
@@ -37,7 +38,9 @@ def publication(router, indices=(0, 1, 2, 3), ttl=60, flags=0x8400, src=None, ds
     for i in indices:
         owner, kind, value = answers[i]
         dns += owner + pack("!HHIH", kind, 1, ttl, len(value)) + value
-    return record(frame(dns, IPv6Address(src or source), IPv6Address(dst)), sec=second)
+    data = bytearray(frame(dns, IPv6Address(src or source), IPv6Address(dst)))
+    data[11] = IPv6Address(src or source).packed[-1]
+    return record(data, sec=second)
 
 
 def capture(*items):
@@ -45,6 +48,45 @@ def capture(*items):
 
 
 class Split(unittest.TestCase):
+    def test_link(self):
+        def tagged(router, vlan, mac):
+            raw = bytearray(publication(router)[16:])
+            raw[11] = mac
+            raw[12:12] = pack("!HH", 0x8100, vlan)
+            return record(raw)
+
+        left, right = tagged(LEFT, 7, 1), tagged(RIGHT, 0xe007, 2)
+        self.assertEqual(verify(capture(left, right), TYPE, ROUTERS), 2)
+        for pair in [(left, tagged(RIGHT, 8, 2)), (left, tagged(RIGHT, 7, 1)),
+                     (left, right, tagged(LEFT, 7, 3)), (publication(LEFT), right)]:
+            with self.assertRaises(ValueError):
+                verify(capture(*pair), TYPE, ROUTERS)
+
+    def test_withdrawn(self):
+        browser = "fe80::3"
+
+        def query(second):
+            raw = bytearray(frame(QUERY, IPv6Address(browser)))
+            raw[11] = 3
+            return record(raw, sec=second)
+
+        left, right = publication(LEFT), publication(RIGHT)
+        goodbye = publication(RIGHT, (0,), ttl=0, second=102)
+        fresh, answer, end = query(161), publication(LEFT, second=162), query(163)
+        good = (left, right, goodbye, fresh, answer, end)
+        self.assertEqual(verify(capture(*good), TYPE, ROUTERS, withdrawn=browser), 1)
+        for bad in (good[1:], good[:-1], (left, right, fresh, answer, end),
+                    (left, right, goodbye, query(160), answer, end),
+                    (left, right, goodbye, fresh, publication(LEFT, (0, 1, 2), second=162), end),
+                    (left, right, goodbye, fresh, publication(LEFT, second=161), end),
+                    (left, right, goodbye, publication(RIGHT, second=110), fresh, answer, end),
+                    (*good, publication(RIGHT, second=165)),
+                    (*good, publication(RIGHT, second=165, dst=browser)),
+                    (*good, publication((*RIGHT[:1], "other", *RIGHT[2:]), (0,), second=165)),
+                    (left, right, publication(RIGHT, (3,), ttl=95, second=101), goodbye, fresh, answer, end)):
+            with self.assertRaises(ValueError):
+                verify(capture(*bad), TYPE, ROUTERS, withdrawn=browser)
+
     def test_complete(self):
         raw = capture(publication(LEFT, (0, 1)), publication(RIGHT), publication(LEFT, (2, 3)), publication(RIGHT))
         self.assertEqual(verify(raw, TYPE, ROUTERS), 2)

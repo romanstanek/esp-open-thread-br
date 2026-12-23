@@ -701,7 +701,9 @@ done
 ```
 
 The LAN check requires simultaneous unexpired multicast records from the
-assigned link-local sources. The Thread check requires exactly two labels
+assigned link-local sources. Capture a single IPv6 VLAN stack or untagged
+Ethernet throughout. Each gateway and the separate probe host must have
+a distinct, stable Ethernet source address. The Thread check requires exactly two labels
 in each browse, the expected SRV, TXT and AAAA values and positive TTLs.
 It assumes a PTR-only browse response. Verify server counter changes
 separately because the command alone cannot prove the reply source.
@@ -714,12 +716,42 @@ expects `desk` on MP10 and `lamp` on P4, the withdrawal control expects
 
 Run `lab srp mdns off` on both servers, wait for `open=0 socket=0`,
 then repeat the local-only check with both registrations intact. Restore
-mDNS on both and repeat the two-name check. On Waveshare run
+mDNS on both and repeat the two-name check. Start a new continuous
+Ethernet capture before removal. Capture a fresh complete set of records
+from each gateway while both registrations are live. On Waveshare run
 `ot srp client host remove 1` while P4 is reachable. Verify P4 has no
 live records and MP10 still has `desk`. Measure how long `lamp` remains
 visible on each link. After expiry require fresh browses through both
 servers and on the LAN to return only `desk`. A timeout cannot establish
 withdrawal.
+
+For the LAN withdrawal replay, keep the capture running through the P4
+`lamp` PTR goodbye. Wait past the longest observed positive TTL for
+`lamp` and `right`, including any refreshes, even if the browser already
+removed the entry. From a separate browser host send a fresh multicast
+query with no known answers. Send another at least three seconds later
+to bound the observation interval in the capture.
+
+```sh
+python3 tools/discovery_trial.py browse "$IFACE" "$BROWSER_LINK_LOCAL"
+sleep 3
+python3 tools/discovery_trial.py browse "$IFACE" "$BROWSER_LINK_LOCAL"
+```
+
+Stop the capture before removing `desk`. Use a full classic Ethernet pcap
+with valid IPv6 UDP checksums and no capture drops. Keep the surviving
+gateway first and the withdrawn gateway second.
+
+```sh
+python3 tools/split_wire.py withdrawal.pcap _demo._udp --withdrawn "$BROWSER_LINK_LOCAL" \
+  --router "$MP10_LINK_LOCAL" desk left 12345 v=1 "$S3_OMR" \
+  --router "$P4_LINK_LOCAL" lamp right 12346 v=2 "$WAVESHARE_OMR"
+```
+
+This requires a complete multicast `desk` answer within two seconds
+after a post-expiry probe, with overlapping PTR, SRV, TXT and AAAA
+lifetimes. A positive `lamp` or `right` record after the goodbye fails
+the replay. Inspect the actual browser and Thread responses separately.
 
 Remove the S3 host the same way. Verify both server counts reach zero,
 stop both clients, then run `lab srp off` on each server. Verify the

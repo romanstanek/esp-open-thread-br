@@ -59,7 +59,7 @@ def verify_leases(lines, times, goodbye):
     """Correlate timestamped studio service observations with its first PTR goodbye."""
     rename, clear, control = times[4:7]
     first = deadline = previous = last_live = deleted = remaining = None
-    renewals = late = 0
+    renewals = late = after_clear = 0
     # Samples are command completion times with up to one second of
     # serial latency. Allow another 250 ms for clock skew and rounding.
     tolerance = 1250 * 10**6
@@ -92,6 +92,13 @@ def verify_leases(lines, times, goodbye):
                     "renewal inconsistent with a new 180-second grant")
             renewals += 1
             late += int(stamp > clear)
+            # ClearHostAndServices cancels retries and drops the client state.
+            # Allow one outstanding update. A sample completed after clear
+            # may instead describe a pre-clear grant, so use the inferred
+            # grant time with the same observation uncertainty as above.
+            if expiry - 180 * SECOND > clear + tolerance:
+                after_clear += 1
+                require(after_clear == 1, "repeated grants after clear")
             earliest = deadline = expiry
         else:
             earliest, deadline = min(earliest, expiry), max(deadline, expiry)
@@ -206,15 +213,17 @@ def verify(frames, times, router, browser, address, *, native_startup=False, lea
     return report
 
 
-def verify_capture(stream, times, router, browser, address, *, leases=None):
-    """Bind link-local evidence to one captured Ethernet segment."""
-    from mdns_pcap import _frames, ipv6_vlan, packets
+def check_link(stream, endpoints):
+    """Require one Ethernet segment and distinct, stable multicast senders."""
+    from mdns_pcap import _frames, ipv6_vlan
 
     # The decoded packet iterator discards the VLAN and Ethernet header.
     # On a trunk, identical link-local addresses can exist on different links.
     vlan = None
     sources = {}
-    for _, frame in _frames(stream):
+    addresses = {endpoint.packed for endpoint in endpoints}
+    end = 0
+    for end, frame in _frames(stream):
         tags = ipv6_vlan(frame)
         if tags is None:
             continue
@@ -222,13 +231,21 @@ def verify_capture(stream, times, router, browser, address, *, leases=None):
         vlan = tags
         ip = 14 + 4 * len(tags)
         src = frame[ip + 8:ip + 24]
-        if src not in (router.packed, browser.packed) or frame[ip + 24:ip + 40] != GROUP.packed:
+        if src not in addresses or frame[ip + 24:ip + 40] != GROUP.packed:
             continue
         require(frame[:6] == b"\x33\x33" + GROUP.packed[-4:], "wrong Ethernet multicast destination")
         mac = frame[6:12]
         require(any(mac) and not mac[0] & 1 and sources.setdefault(src, mac) == mac,
                 "invalid or conflicting Ethernet source")
+    require(len(set(sources.values())) == len(sources), "shared Ethernet source")
     stream.seek(0)
+    return end
+
+
+def verify_capture(stream, times, router, browser, address, *, leases=None):
+    """Bind link-local evidence to one captured Ethernet segment."""
+    from mdns_pcap import packets
+    check_link(stream, (router, browser))
     return verify(packets(stream), times, router, browser, address, leases=leases)
 
 

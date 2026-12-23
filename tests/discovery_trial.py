@@ -57,6 +57,28 @@ class Trial(unittest.TestCase):
 
         self.assertEqual(self.check(prioritize)["answers"]["rename"]["complete_browses"], 2)
 
+    def test_late_grants(self):
+        times = [s * trial.SECOND for s in (1, 2, 3, 4, 10, 205, 710, 720)]
+
+        def replay(grants):
+            expiry = grants[-1] + 180
+            samples = []
+            for stamp in range(11, expiry, 10):
+                grant = max(t for t in grants if t <= stamp)
+                samples.append(f"{stamp * trial.SECOND} {(grant + 180 - stamp) * 1000}")
+            samples.append(f"{expiry * trial.SECOND} deleted")
+            return trial.verify_leases(samples, times, expiry * trial.SECOND)
+
+        # The sample at 211 s first sees a grant made before clear. Do not
+        # charge that against the one update still in flight at clear.
+        self.assertEqual(replay([10, 100, 204, 215])["renewals_observed_after_clear"], 2)
+        with self.assertRaisesRegex(ValueError, "repeated grants"):
+            replay([10, 100, 190, 280, 370, 460])
+
+    def test_two_addresses_one_mac(self):
+        with self.assertRaisesRegex(ValueError, "shared Ethernet source"):
+            self.check(lambda raw, t, src: raw.__setitem__(11, 1))
+
     def test_queries_and_replies_on_separate_links(self):
         def different_vlan(raw, t, source):
             if source == BROWSER:

@@ -245,8 +245,8 @@ frames, on a passive observer that sees both directions. Use the same
 host clock for the capture and the markers. Confirm zero capture drops.
 Sender-side checksum offload can produce an unusable local trace.
 Capture one IPv6 VLAN stack throughout, or use untagged Ethernet.
-For each link-local endpoint, the checker requires a consistent source
-MAC and the correct destination MAC for multicast mDNS.
+The router and browser must use distinct, stable source MAC addresses
+and the correct destination MAC for multicast mDNS.
 The reader checks IPv6 UDP checksums, link-local sources, hop limit 255
 and both ports 5353. It rejects fragments, mDNS with IPv6 extension
 headers, pcapng and truncated frames. Keep all captures private.
@@ -327,7 +327,15 @@ until deletion. Keep each command under one second. The checker allows
 of timing uncertainty. It requires renewal before clear, a live record
 after clear, deletion near the last estimated expiry and a first PTR
 goodbye from 1.25 seconds before to three seconds after that estimate.
-A later observed renewal moves the deadline. These are trial tolerances.
+A later observed renewal moves the deadline. The pinned client clears
+its host, services and retry state on `host clear`. Allow one in-flight
+update. The checker subtracts 180 seconds from each new projected
+expiry to estimate when the server granted it. It rejects two or more
+grants clearly after the marker, allowing the same 1.25 seconds of
+observation uncertainty. A sample taken after clear may describe an
+earlier grant. Inspect the original logs for any late update since
+timing alone cannot establish when the client transmitted it.
+These are trial tolerances.
 If the goodbye precedes completion of the last live command, the
 checker rejects the run as inconclusive. Preserve both timestamps.
 Retain the deletion interval and goodbye offset with the raw evidence.
