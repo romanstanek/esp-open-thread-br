@@ -73,23 +73,44 @@ property restoration. The transport specifically allows three recovery
 episodes in a rolling 24-hour window per boot. Each has up to five open
 attempts with delays of 1, 2, 4, 8 and 12 seconds plus device open time.
 
-A lost link immediately blocks new transit at the lwIP input and route
-hooks. The owner hook and independent one-second monitor invalidate
-the route generation on a fault. A reopened link stays blocked until
-the monitor can acquire the OT lock and recheck the USB state. This
-allows normal routing qualification to proceed. Lock availability
-alone cannot establish that a peer is reachable.
+A lost link blocks new transit at both lwIP hooks. An idle unplug or a
+send failure may never trigger the Spinel response timeout. To handle
+this case, the candidate registers a workflow after the SDK radio
+workflow under the OpenThread lock. It uses the pinned IDF private
+workflow API. CDC normally wakes the loop immediately. The workflow
+also caps the select timeout at one second while preserving shorter
+deadlines. A blocked owner may take longer to respond.
 
-An idle unplug or a failed send may never reach the Spinel timeout
-path. The monitor also samples the USB fault directly. Exhausted
-retries, a failed reset write or a missing reset notification park the
-owner. The supervisor restarts the host after 900 seconds of persistent
-failure or unavailable samples. A busy lock counts as an unavailable
-sample. A healthy idle link needs no Thread attachment. The extra
-`lab usb` line reports recovery episodes and the scheduled restart time
-in milliseconds since boot, with zero meaning no deadline. The
-`restore_requests` counter counts explicit transport calls, so native
-OpenThread property restoration need not increment it.
+When the radio workflow leaves a latched USB fault, the new workflow
+starts the same recovery procedure as hardware reset fallback. Only the
+OpenThread owner reopens CDC. It invalidates grants before reopening.
+The independent watchdog never issues a Spinel command or opens USB.
+
+Two checks keep forwarding closed after reopening.
+
+1. A passive HDLC decoder checks for a complete reset notification on
+   interface and transaction zero. It starts fresh for each attempt and
+   passes the original bytes through unchanged. A missing notification
+   parks the owner on the first check after two seconds.
+2. After the SDK processes the notice, the owner reads transmit power
+   through `otPlatRadioGetTransmitPower`. This performs a fresh Spinel
+   exchange on the pinned SDK. A new fault or recovery during that call
+   invalidates its result. A successful response on the same attempt
+   releases the USB guard. Normal routing qualification still applies.
+
+Exhausted retries, a failed reset write or a failed power query also
+park the owner. The supervisor restarts the host after 900 seconds of
+persistent failure or unavailable samples. A busy lock counts as an
+unavailable sample. No Thread attachment is needed for healthy idle
+operation. A power query cannot establish successful radio traffic.
+
+The additional `lab usb` lines show recovery episodes, scheduled restart
+uptime in milliseconds (zero means no deadline), `usb_quarantined`,
+`idle_attempts` and `spinel_confirmations`. The idle counter records
+attempts started by the new workflow, including failures during active
+traffic. The confirmation counter records successful post-reset power
+queries. Native property restoration need not increment the transport's
+`restore_requests` counter.
 
 For physical qualification on an isolated bench, save the running
 digest, `lab usb`, `lab health`, Thread partition and wired routing
@@ -102,9 +123,11 @@ Keep the other gateway active and log numbered wired and peer probes.
    Confirm that old traffic permissions stay revoked. Check for a
    second reset if the physical device also emits a startup notification
    independently of the explicit reset request.
-2. Repeat during idle operation. Record whether the timeout hook ran or
-   only the supervisor detected the outage. An uninterrupted route
-   through the alternate cannot prove that the P4 recovered.
+2. Repeat during idle operation. Compare `idle_attempts` and
+   `spinel_confirmations` before and after the fault. Require an
+   increment in both for an idle workflow recovery, and verify the
+   P4 forwards new traffic. Check both counters again after a second
+   disconnect during the first recovery.
 3. Leave the radio disconnected through retry exhaustion. Check that
    the supervisor remains runnable and the restart respects the full
    grace interval. Reconnect, verify the dataset identity and startup
@@ -121,6 +144,15 @@ hardware fallback after two simulated seconds without a reply and
 failure after two more seconds without a reset notification. The
 failure runs in its own process with a test callback enabled. The
 driver calls the callback once and exits with status 1.
+
+The host suite also runs `bash tests/spinel_live.sh`. This links the
+pinned Spinel driver and radio implementation to a scripted co-processor.
+An unsolicited reset while receiving triggers a second stack reset
+from OpenThread. The test checks that the PHY, channel 20, raw receive
+stream and clock synchronization recover before the power query. With
+the radio disabled, the same notice allows a power read without
+enabling the PHY. The fixture bypasses USB and does not transmit over
+the air or exercise secured frames.
 
 With the full SDK environment active and the verified P4 component
 cached in the build project, also run these tests from the repo root.
@@ -149,7 +181,10 @@ OpenThread's HDLC encoder. With a fresh notification the driver exchanges
 version and capability messages with a scripted RCP. Without it,
 startup fails even though CDC reports ready. The dispatch fixture uses
 a returning failure callback to observe the driver exit. A separate
-test checks the firmware callback that parks the owner instead. The old queued frame
+test checks the firmware callback that parks the owner instead. The
+observer tests also split frames byte by byte, reject stale fragments,
+invalid checksums and other interfaces, and compare every byte returned
+to Spinel with the original input. The old queued frame
 cannot satisfy the new handshake.
 
 These tests exercise startup and explicitly invoked recovery hooks.

@@ -2,10 +2,12 @@
 #include <cstring>
 #include <initializer_list>
 #include <chrono>
+#include <vector>
 #include <openthread/logging.h>
 #include "lib/spinel/spinel_driver.hpp"
 #include "esp_radio_spinel_custom.hpp"
 #include "usb_recovery.h"
+#include "usb_notice.h"
 
 extern "C" void dispatch_test(void (*reset)(), void (*bind_handler)(), void (*send_frame)());
 extern "C" uint64_t otPlatTimeGet(void)
@@ -25,21 +27,81 @@ int wake_writer = -1;
 static unsigned queries, resets;
 static bool respond;
 
-static void hdlc(std::initializer_list<uint8_t> bytes, const void *expected = nullptr, size_t size = 0)
+static std::vector<uint8_t> encode(const std::vector<uint8_t> &bytes)
 {
-    ot::Spinel::FrameBuffer<128> buffer;
+    ot::Spinel::FrameBuffer<4096> buffer;
     buffer.Clear();
     ot::Hdlc::Encoder encoder(buffer);
     assert(encoder.BeginFrame() == OT_ERROR_NONE);
-    assert(encoder.Encode(bytes.begin(), bytes.size()) == OT_ERROR_NONE);
+    assert(encoder.Encode(bytes.data(), bytes.size()) == OT_ERROR_NONE);
     assert(encoder.EndFrame() == OT_ERROR_NONE);
+    return {buffer.GetFrame(), buffer.GetFrame() + buffer.GetLength()};
+}
+
+static void hdlc(std::initializer_list<uint8_t> bytes, const void *expected = nullptr, size_t size = 0)
+{
+    auto frame = encode(bytes);
     if (expected) {
-        assert(size == buffer.GetLength() && !memcmp(expected, buffer.GetFrame(), size));
+        assert(size == frame.size() && !memcmp(expected, frame.data(), size));
         return;
     }
-    dispatch_input(buffer.GetFrame(), buffer.GetLength());
+    dispatch_input(frame.data(), frame.size());
     uint64_t one = 1;
     assert(write(wake_writer, &one, sizeof(one)) == sizeof(one));
+}
+
+static void recover()
+{
+    lab_usb_notice_begin();
+    lab_usb_recover();
+}
+
+// Read through the same observer as the SDK. Every byte, including invalid
+// HDLC, must reach the consumer unchanged.
+static void observe(const uint8_t *data, size_t size, bool seen)
+{
+    dispatch_input(data, size);
+    std::vector<uint8_t> out(size);
+    size_t received = 0;
+    assert(lab_usb_rx(out.data(), size, &received) == ESP_OK);
+    assert(received == size && !memcmp(data, out.data(), size));
+    assert(lab_usb_notice_seen() == seen);
+}
+
+static void notice_test()
+{
+    auto valid = encode({0x80, SPINEL_CMD_PROP_VALUE_IS, SPINEL_PROP_LAST_STATUS, SPINEL_STATUS_RESET_SOFTWARE});
+    observe(valid.data(), valid.size(), false); // no recovery pending
+    lab_usb_notice_begin();
+    auto bad = valid;
+    bad[4] ^= 1; // another valid reset status with the wrong CRC
+    observe(bad.data(), bad.size(), false);
+    auto reject = [](std::vector<uint8_t> payload) {
+        auto frame = encode(payload);
+        observe(frame.data(), frame.size(), false);
+    };
+    reject({0x81, 6, 0, 114}); // nonzero transaction ID
+    reject({0x90, 6, 0, 114}); // other interface
+    reject({0x80, 7, 0, 114}); // different command
+    reject({0x80, 6, 1, 114}); // unrelated property
+    reject({0x80, 6, 0, 111}); // outside reset range
+    reject({0x80, 6, 0, 0x80, 1});
+    reject({0x80, 6, 0, 114, 0});
+    std::vector<uint8_t> oversized = {0x80, 6, 0, 114};
+    oversized.resize(2500);
+    reject(oversized);
+    observe(valid.data(), valid.size() - 1, false);
+    lab_usb_notice_begin();
+    observe(&valid.back(), 1, false); // old frame's terminating flag
+    for (unsigned status = 112; status <= 127; ++status) {
+        lab_usb_notice_begin();
+        assert(!lab_usb_notice_seen());
+        auto frame = encode({0x80, 6, 0, static_cast<uint8_t>(status)});
+        for (size_t i = 0; i < frame.size(); ++i)
+            observe(&frame[i], 1, i + 1 == frame.size());
+        observe(bad.data(), bad.size(), true); // latch until the next recovery
+    }
+    puts("PASS  USB observer preserves HDLC and accepts only fresh complete reset notices");
 }
 
 static void reset_notice()
@@ -70,7 +132,7 @@ static esp_err_t transmit(const void *frame, size_t size)
     }
     constexpr uint8_t tid = SPINEL_HEADER_FLAG | 1, reply = SPINEL_CMD_PROP_VALUE_IS;
     const uint8_t keys[] = {SPINEL_PROP_PROTOCOL_VERSION, SPINEL_PROP_NCP_VERSION, SPINEL_PROP_CAPS};
-    assert(respond && resets == 1 && queries < 3);
+    assert(respond && resets == 1 && queries < 3 && lab_usb_notice_seen());
     hdlc({tid, SPINEL_CMD_PROP_VALUE_GET, keys[queries]}, frame, size);
     switch (++queries) {
     case 1: hdlc({tid, reply, SPINEL_PROP_PROTOCOL_VERSION, SPINEL_PROTOCOL_VERSION_THREAD_MAJOR,
@@ -88,6 +150,7 @@ static void failed(void *)
     usb_rcp_get_stats(&stats);
     assert(stats.ready && stats.recoveries == 1 && !queries && resets == 1 && !respond);
     assert(stats.tx_bytes == 7 && !stats.tx_failures);
+    assert(!lab_usb_notice_seen());
     puts("reopened but no fresh reset notification");
 }
 
@@ -95,14 +158,20 @@ int main(int argc, char **argv)
 {
     static esp::radio_spinel::CustomSpinelInterface radio;
     const esp_openthread_transport_config_t transport = {
-        argc == 1 ? usb_rcp_transport_tx : transmit, usb_rcp_transport_rx, CONFIG_P4_ZBT2_BAUDRATE
+        argc == 1 ? usb_rcp_transport_tx : transmit, lab_usb_rx, CONFIG_P4_ZBT2_BAUDRATE
     };
     assert(radio.Enable(transport) == ESP_OK);
     if (argc == 2) {
         assert(usb_rcp_start() == ESP_OK && usb_rcp_wait_ready() == ESP_OK);
+        if (!strcmp(argv[1], "notice")) {
+            notice_test();
+            assert(radio.Disable() == ESP_OK);
+            close(wake_writer);
+            return 0;
+        }
         reset_notice(); // a complete but stale HDLC frame must be purged
         dispatch_disconnect();
-        radio.RegisterRcpFailureHandler(lab_usb_recover);
+        radio.RegisterRcpFailureHandler(recover);
         dispatch_expect_reset(check_reset);
         if (!strcmp(argv[1], "tx-failure")) {
             dispatch_tx_failure([] { assert(radio.HardwareReset() == OT_ERROR_NONE); });
@@ -123,7 +192,7 @@ int main(int argc, char **argv)
     } else {
         dispatch_test(
             [] { assert(radio.HardwareReset() == OT_ERROR_NONE); },
-            [] { radio.RegisterRcpFailureHandler(lab_usb_recover); },
+            [] { radio.RegisterRcpFailureHandler(recover); },
             [] {
                 const uint8_t frame[] = {0x81, 0x02, 0x01};
                 assert(radio.SendFrame(frame, sizeof(frame)) == OT_ERROR_NONE);

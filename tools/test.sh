@@ -33,6 +33,7 @@ for scenario in valid unreadable ok bad rollback alone alone-ok expired late wri
 done
 bash tests/health.sh
 bash tests/spinel_reset.sh
+bash tests/spinel_live.sh
 python3 tests/fleet_endurance.py
 python3 tests/soak_probes.py
 python3 tests/soak_report.py

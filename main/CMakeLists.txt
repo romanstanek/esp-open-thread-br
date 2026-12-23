@@ -7,6 +7,10 @@ endif()
 
 if(LAB_USB_RECOVERY)
     target_compile_definitions(${COMPONENT_LIB} PRIVATE LAB_USB_RECOVERY=1)
+    target_sources(${COMPONENT_LIB} PRIVATE "usb_notice.cpp")
+    idf_component_get_property(ot_dir openthread COMPONENT_DIR)
+    target_include_directories(${COMPONENT_LIB} PRIVATE "${ot_dir}/private_include"
+        "${ot_dir}/openthread/src" "${ot_dir}/openthread/src/core" "${ot_dir}/openthread/src/include")
 endif()
 
 if(LAB_OTA)

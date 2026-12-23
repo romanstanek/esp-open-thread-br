@@ -63,11 +63,30 @@
 #include "usb_status.h"
 #ifdef LAB_USB_RECOVERY
 #include "esp_openthread_spinel.h"
+#include "esp_openthread_platform.h"
+#include "esp_timer.h"
+#include "usb_notice.h"
 #include "freertos/task.h"
 #include "usb_recovery.h"
 #include "usb_watch.h"
 
 static atomic_bool usb_ot_started;
+
+static void usb_update(esp_openthread_mainloop_context_t *loop)
+{
+    // Preserve shorter OT deadlines. CDC normally wakes select directly.
+    if (loop->timeout.tv_sec >= 1) {
+        loop->timeout.tv_sec = 1;
+        loop->timeout.tv_usec = 0;
+    }
+}
+
+static esp_err_t usb_process(otInstance *instance, const esp_openthread_mainloop_context_t *loop)
+{
+    (void)loop;
+    lab_usb_owner(instance);
+    return ESP_OK;
+}
 
 static void usb_watch(void *arg)
 {
@@ -249,6 +268,11 @@ static int lab_command(int argc, char **argv)
 #if CONFIG_OPENTHREAD_RADIO_SPINEL_CUSTOM
     if (argc == 2 && !strcmp(argv[1], "usb")) {
         lab_usb_status();
+#ifdef LAB_USB_RECOVERY
+        printf("usb_quarantined=%u idle_attempts=%u spinel_confirmations=%u\n",
+               (unsigned)atomic_load(&usb_quarantined), atomic_load(&usb_idle_attempts),
+               atomic_load(&usb_confirmations));
+#endif
         return 0;
     }
 #endif
@@ -447,7 +471,11 @@ void app_main(void)
                 .radio_mode = RADIO_MODE_TRANSPORT,
                 .radio_transport_config = {
                     .transport_tx = usb_rcp_transport_tx,
+#ifdef LAB_USB_RECOVERY
+                    .transport_rx = lab_usb_rx,
+#else
                     .transport_rx = usb_rcp_transport_rx,
+#endif
                     .bus_speed = CONFIG_P4_ZBT2_BAUDRATE,
                 },
 #else
@@ -479,9 +507,6 @@ void app_main(void)
 #endif
 #endif
     ESP_ERROR_CHECK(esp_openthread_start(&ot));
-#ifdef LAB_USB_RECOVERY
-    atomic_store(&usb_ot_started, true);
-#endif
     struct netif *lan = esp_netif_get_netif_impl(ethernet);
     struct netif *mesh = esp_netif_get_netif_impl(esp_netif_get_handle_from_ifkey("OT_DEF"));
     ESP_ERROR_CHECK(lan && mesh && lan != mesh ? ESP_OK : ESP_ERR_INVALID_STATE);
@@ -495,6 +520,10 @@ void app_main(void)
     bool radio_ready = version && version[0];
 #endif
     ESP_ERROR_CHECK(instance ? ESP_OK : ESP_ERR_INVALID_STATE);
+#ifdef LAB_USB_RECOVERY
+    ESP_ERROR_CHECK(esp_openthread_platform_workflow_register(usb_update, usb_process, "openbr_usb"));
+    atomic_store(&usb_ot_started, true);
+#endif
     otError err = otSetStateChangedCallback(instance, infra_thread_changed, instance);
     esp_openthread_lock_release();
     ESP_ERROR_CHECK(err == OT_ERROR_NONE ? ESP_OK : ESP_FAIL);

@@ -199,7 +199,8 @@ def verify_usb_recovery(cache, names):
     mode = cache.get("LAB_USB_RECOVERY", "OFF").upper()
     if mode not in ("ON", "OFF"):
         raise SystemExit("Invalid LAB_USB_RECOVERY setting")
-    hooks = {"lab_usb_on_failure", "lab_usb_reset_failed", "usb_watch", "lab_usb_available"}
+    hooks = {"lab_usb_on_failure", "lab_usb_reset_failed", "usb_watch", "lab_usb_available",
+             "usb_update", "usb_process", "lab_usb_rx", "lab_usb_notice_begin", "lab_usb_notice_seen"}
     if mode == "OFF":
         if hooks & names:
             raise SystemExit("Unexpected USB recovery hook in standard image")
@@ -207,7 +208,8 @@ def verify_usb_recovery(cache, names):
     other = ("LAB_OTA", "LAB_FAST_NUD", "LAB_SRP", "LAB_SRP_MDNS", "LAB_BBR", "LAB_BTMF")
     if cache.get("LAB_BOARD") != "p4" or any(cache.get(key, "OFF").upper() != "OFF" for key in other):
         raise SystemExit("LAB_USB_RECOVERY requires the isolated P4 factory profile")
-    required = hooks | {"usb_rcp_supervise", "usb_rcp_recover",
+    required = hooks | {"usb_rcp_supervise", "usb_rcp_recover", "otPlatRadioGetTransmitPower",
+                        "esp_openthread_platform_workflow_register",
                         "esp_openthread_register_rcp_failure_handler",
                         "esp_openthread_set_coprocessor_reset_failure_callback"}
     if required - names:

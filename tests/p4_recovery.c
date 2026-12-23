@@ -25,9 +25,28 @@ static void esp_openthread_lock_release(void)
     assert(locked);
     locked = false;
 }
+typedef int otInstance;
+typedef int otError;
+enum { OT_ERROR_NONE = 0 };
+static otInstance instance;
+static bool seen, lose_query, nested;
+static unsigned probes;
+static int query_error;
+static void lab_usb_notice_begin(void) { seen = false; }
+static bool lab_usb_notice_seen(void) { return seen; }
+static void lab_usb_on_failure(void);
+static otError otPlatRadioGetTransmitPower(otInstance *ot, int8_t *value)
+{
+    assert(ot == &instance && seen && !locked);
+    probes++;
+    *value = 10;
+    if (lose_query || nested) disconnect();
+    if (nested) lab_usb_on_failure();
+    return query_error;
+}
 #include "usb_watch.h"
 
-static void radio_fault(void)
+static void radio_init(void)
 {
     assert(usb_rcp_start() == ESP_OK && usb_rcp_wait_ready() == ESP_OK);
     // Connecting the radio after a long boot wait must not immediately restart the host.
@@ -37,30 +56,77 @@ static void radio_fault(void)
     usb_rcp_supervise(lab_usb_health(true));
     assert(!s_stats.restart_due_uptime_ms);
     assert(lab_usb_health(true) == USB_RCP_HEALTHY && lab_usb_available());
-    disconnect();
-    assert(!lab_usb_available());
-    assert(lab_usb_health(true) == USB_RCP_UNHEALTHY && lost == 1);
-    lab_usb_on_failure();
+    lab_usb_owner(&instance);
+    assert(!lost && !probes && !s_stats.recoveries);
+}
+
+static void radio_fault(void)
+{
+    radio_init();
     busy = true;
-    assert(lost == 1 && usb_rcp_get_link_state().ready && !lab_usb_available());
-    assert(lab_usb_health(true) == USB_RCP_HEALTH_UNKNOWN && !lab_usb_available());
+    assert(lab_usb_health(true) == USB_RCP_HEALTH_UNKNOWN);
     busy = false;
-    assert(lab_usb_health(true) == USB_RCP_HEALTHY && lab_usb_available() && !locked);
-    // A full recovery between supervisor ticks still requires requalification.
+    disconnect();
+    assert(!lab_usb_available() && lab_usb_health(true) == USB_RCP_UNHEALTHY);
+    // The supervisor must never touch the CDC handle, even while idle.
+    assert(!closes && !probes);
+    lab_usb_owner(&instance);
+    assert(lost == 1 && usb_rcp_get_link_state().ready && !lab_usb_available());
+    assert(lab_usb_health(true) == USB_RCP_UNHEALTHY && !locked);
+    lab_usb_owner(&instance);
+    assert(!probes && !lab_usb_available() && !usb_confirmations);
+    seen = true;
+    lab_usb_owner(&instance);
+    assert(lab_usb_health(true) == USB_RCP_HEALTHY && lab_usb_available());
+    lab_usb_owner(&instance);
+    assert(probes == 1 && usb_confirmations == 1);
+
+    // Native reset fallback can run between two supervisor samples.
     disconnect();
     lab_usb_on_failure();
-    assert(lost == 2 && !lab_usb_available());
-    assert(lab_usb_health(true) == USB_RCP_HEALTHY && lab_usb_available());
+    assert(lost == 2 && !seen && !lab_usb_available());
+    seen = true;
+    nested = true;
+    lab_usb_owner(&instance);
+    assert(!lab_usb_available() && !seen && probes == 2 && usb_confirmations == 1);
+    nested = false;
+    seen = true;
+    lab_usb_owner(&instance);
+    assert(probes == 3 && usb_confirmations == 2 && lab_usb_available());
+    assert(usb_idle_attempts == 1 && s_stats.recoveries == 3);
     disconnect_on_lock = true;
-    assert(lab_usb_health(true) == USB_RCP_UNHEALTHY && !locked && lost == 3);
-    lab_usb_on_failure();
+    assert(lab_usb_health(true) == USB_RCP_UNHEALTHY && !locked && !lab_usb_available());
+    puts("PASS  idle USB loss and nested recovery require fresh notification and power query");
+}
+
+static void radio_negative(const char *scenario)
+{
+    radio_init();
+    disconnect();
+    lab_usb_owner(&instance);
+    if (!strcmp(scenario, "unplug")) {
+        seen = lose_query = true;
+        lab_usb_owner(&instance);
+        assert(!lab_usb_available() && !usb_confirmations && probes == 1);
+        return;
+    }
+    if (!strcmp(scenario, "silent")) {
+        clock_us = usb_deadline - 200;
+        lab_usb_owner(&instance);
+        assert(!s_stats.halted && !probes && !lab_usb_available());
+        clock_us = usb_deadline;
+    } else {
+        assert(!strcmp(scenario, "query"));
+        seen = true;
+        query_error = 1;
+    }
     if (!setjmp(parked)) {
-        lab_usb_reset_failed();
+        lab_usb_owner(&instance);
         assert(false);
     }
-    assert(s_stats.halted && !restarts && lost == 3 && !lab_usb_available());
+    assert(s_stats.halted && !restarts && lost == 1 && !usb_confirmations && !lab_usb_available());
+    assert(!strcmp(s_stats.halt_reason.reason, seen ? "Spinel power query failed" : "No Spinel reset notification"));
     assert(lab_usb_health(true) == USB_RCP_UNHEALTHY);
-    puts("PASS  USB fault quarantine survives quick reopen, busy owner and lost reset notification");
 }
 
 // A simulated restart exits via longjmp. Run each case in its own process
@@ -115,6 +181,8 @@ int main(int argc, char **argv)
 {
     if (argc == 2) {
         if (!strcmp(argv[1], "radio")) radio_fault();
+        else if (!strcmp(argv[1], "silent") || !strcmp(argv[1], "query") || !strcmp(argv[1], "unplug"))
+            radio_negative(argv[1]);
         else watchdog(argv[1]);
         return 0;
     }

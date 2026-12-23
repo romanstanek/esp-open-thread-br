@@ -33,8 +33,9 @@ c++ -std=c++17 -Wall -Wextra -Werror "${flags[@]}" -include tests/p4_dispatch/st
     -I"$ot/src/lib" -I"$ot/src/lib/hdlc" -I"$ot/src/lib/spinel" \
     "$idf/src/spinel/esp_radio_spinel_custom.cpp" "$ot/src/lib/hdlc/hdlc.cpp" \
     "$ot/src/lib/spinel/"{spinel_driver,logger}.cpp "$tmp/spinel.o" "$tmp/exit.o" \
-    tests/p4_dispatch.cpp "$tmp/fixture.o" -o "$tmp/dispatch"
+    main/usb_notice.cpp tests/p4_dispatch.cpp "$tmp/fixture.o" -o "$tmp/dispatch"
 "$tmp/dispatch"
+"$tmp/dispatch" notice
 "$tmp/dispatch" fresh
 "$tmp/dispatch" tx-failure
 status=0

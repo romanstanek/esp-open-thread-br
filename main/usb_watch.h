@@ -2,9 +2,12 @@
 #include <stdatomic.h>
 #include "usb_rcp_transport.h"
 
-// A fast reopen can finish between supervisor samples. Invalidate old
-// grants in the owner hook too, before the transport can become ready.
+// Only the OT owner changes quarantine. The watchdog and lwIP can both
+// observe it without waiting on a blocked Spinel operation.
 static atomic_bool usb_quarantined;
+static atomic_uint usb_confirmations, usb_idle_attempts;
+static unsigned usb_attempt;
+static int64_t usb_deadline;
 
 static void lab_usb_lost(void)
 {
@@ -20,27 +23,10 @@ bool lab_usb_available(void)
 static void lab_usb_on_failure(void)
 {
     lab_usb_lost();
+    usb_attempt++;
+    lab_usb_notice_begin();
     lab_usb_recover();
-}
-
-// Don't wait on a parked OT owner. Reopen alone cannot clear quarantine.
-// The owner must return from Spinel restoration and release the OT lock.
-static usb_rcp_health_t lab_usb_health(bool started)
-{
-    usb_rcp_link_state_t link = usb_rcp_get_link_state();
-    if (!link.ready || link.fault) {
-        lab_usb_lost();
-        return USB_RCP_UNHEALTHY;
-    }
-    // Start a full grace interval at first CDC connection. An unknown
-    // sample here would count an arbitrarily long pre-connection wait.
-    if (!started) return USB_RCP_UNHEALTHY;
-    if (!esp_openthread_lock_acquire(0)) return USB_RCP_HEALTH_UNKNOWN;
-    link = usb_rcp_get_link_state();
-    if (link.ready && !link.fault) atomic_store(&usb_quarantined, false);
-    else lab_usb_lost();
-    esp_openthread_lock_release();
-    return link.ready && !link.fault ? USB_RCP_HEALTHY : USB_RCP_UNHEALTHY;
+    usb_deadline = esp_timer_get_time() + 2000000;
 }
 
 static void lab_usb_reset_failed(void)
@@ -49,4 +35,44 @@ static void lab_usb_reset_failed(void)
     // so the independent supervisor can enforce the restart grace period.
     lab_usb_lost();
     usb_rcp_halt("No Spinel reset notification", ESP_FAIL);
+}
+
+// Run after the SDK's radio workflow under the OT lock. An unplug before
+// a command is sent can bypass RadioSpinel's response timeout entirely.
+static void lab_usb_owner(otInstance *instance)
+{
+    usb_rcp_link_state_t link = usb_rcp_get_link_state();
+    if (link.fault) {
+        atomic_fetch_add(&usb_idle_attempts, 1);
+        lab_usb_on_failure();
+        return;
+    }
+    if (!atomic_load(&usb_quarantined) || !link.ready) return;
+    if (!lab_usb_notice_seen()) {
+        if (esp_timer_get_time() >= usb_deadline) lab_usb_reset_failed();
+        return;
+    }
+
+    // GetTransmitPower performs an uncached Spinel transaction. It can
+    // itself trigger recovery, so a reply from another attempt cannot
+    // authorize this one. Never run this call from the supervisor.
+    unsigned before = usb_attempt;
+    int8_t power;
+    otError err = otPlatRadioGetTransmitPower(instance, &power);
+    link = usb_rcp_get_link_state();
+    if (before != usb_attempt || !link.ready || link.fault) return;
+    if (err != OT_ERROR_NONE) usb_rcp_halt("Spinel power query failed", err);
+    atomic_fetch_add(&usb_confirmations, 1);
+    atomic_store(&usb_quarantined, false);
+}
+
+static usb_rcp_health_t lab_usb_health(bool started)
+{
+    // Start the grace interval after initial CDC connection, even if the
+    // device was absent for a long time at boot.
+    if (!started || !lab_usb_available()) return USB_RCP_UNHEALTHY;
+    if (!esp_openthread_lock_acquire(0)) return USB_RCP_HEALTH_UNKNOWN;
+    bool available = lab_usb_available();
+    esp_openthread_lock_release();
+    return available ? USB_RCP_HEALTHY : USB_RCP_UNHEALTHY;
 }
