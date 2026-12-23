@@ -35,14 +35,26 @@ static esp_timer_handle_t timer;
 static int64_t start_us;
 static bool fallback;
 
-#ifdef LAB_USB_RECOVERY
-// The USB task can run while startup holds the OT lock. Never read flash
-// from that task or infer safety from a missing or untracked trial.
-static atomic_bool usb_validated;
+#if defined(LAB_USB_RECOVERY) || !CONFIG_OPENTHREAD_RADIO_SPINEL_CUSTOM
+// Do not read flash from a transport failure callback or supervisor.
+static atomic_bool radio_validated;
 
+#ifdef LAB_USB_RECOVERY
 bool trial_usb_restart_allowed(void)
+#else
+bool trial_uart_restart_allowed(void)
+#endif
 {
-    return atomic_load(&usb_validated);
+    return atomic_load(&radio_validated);
+}
+#endif
+
+#if !CONFIG_OPENTHREAD_RADIO_SPINEL_CUSTOM
+static atomic_bool uart_failed;
+
+void trial_uart_fault(void)
+{
+    atomic_store(&uart_failed, true);
 }
 #endif
 
@@ -140,9 +152,9 @@ void trial_begin(void)
         else ESP_LOGE(TAG, "Missing pending marker and no fallback, staying up");
         return;
     }
-#ifdef LAB_USB_RECOVERY
+#if defined(LAB_USB_RECOVERY) || !CONFIG_OPENTHREAD_RADIO_SPINEL_CUSTOM
     // Cover a parked owner during startup on a previously confirmed slot.
-    if (s == ESP_OTA_IMG_VALID && selected_image(s)) atomic_store(&usb_validated, true);
+    if (s == ESP_OTA_IMG_VALID && selected_image(s)) atomic_store(&radio_validated, true);
 #endif
     if (s != ESP_OTA_IMG_PENDING_VERIFY) return;
     if (!selected_image(s)) {
@@ -191,6 +203,11 @@ static bool transport_ready(void)
 #endif
     if (!link.ready || link.fault) {
         ESP_LOGE(TAG, "Trial USB transport unavailable");
+        return false;
+    }
+#else
+    if (atomic_load(&uart_failed)) {
+        ESP_LOGE(TAG, "Trial UART reset failed");
         return false;
     }
 #endif
@@ -253,7 +270,7 @@ void trial_finish(bool healthy)
         }
         return;
     }
-    // CDC can disconnect during the slot read or timer stop even without recovery.
+    // A radio fault can arrive during the slot read or timer stop.
     if (healthy && !transport_ready()) healthy = false;
     if (healthy) {
         if (!matched) {
@@ -269,8 +286,8 @@ void trial_finish(bool healthy)
                 return;
             }
             atomic_store(&state, VALID);
-#ifdef LAB_USB_RECOVERY
-            atomic_store(&usb_validated, true);
+#if defined(LAB_USB_RECOVERY) || !CONFIG_OPENTHREAD_RADIO_SPINEL_CUSTOM
+            atomic_store(&radio_validated, true);
 #endif
             ESP_LOGI(TAG, "Image confirmed valid");
             return;

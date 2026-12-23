@@ -3,15 +3,18 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 if [[ -z ${IDF_PATH:-} ]]; then source tools/lab-env.sh; fi
 ot="$IDF_PATH/components/openthread/openthread"
-build=build-host/spinel-reset
+build=${LAB_SPINEL_RESET_BUILD:-build-host/spinel-reset}
 mkdir -p "$build"
 flags=(-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer
        -I "$ot/include" -I "$ot/src" -I "$ot/src/core" -I "$ot/src/include"
        -DOPENTHREAD_SPINEL_CONFIG_COPROCESSOR_RESET_FAILURE_CALLBACK_ENABLE=1)
 cc -std=gnu11 "${flags[@]}" -c "$ot/src/lib/spinel/spinel.c" -o "$build/spinel.o"
 cc -std=gnu11 "${flags[@]}" -c "$ot/src/lib/platform/exit_code.c" -o "$build/exit_code.o"
-c++ -std=c++17 -UNDEBUG "${flags[@]}" tests/spinel_reset.cpp "$ot/src/lib/spinel/"{spinel_driver,logger}.cpp \
-    "$build/spinel.o" "$build/exit_code.o" -o "$build/test"
+build_reset() {
+    c++ -std=c++17 -UNDEBUG "${flags[@]}" "$@" tests/spinel_reset.cpp "$ot/src/lib/spinel/"{spinel_driver,logger}.cpp \
+        "$build/spinel.o" "$build/exit_code.o" -o "$build/test"
+}
+build_reset
 "$build/test" software
 "$build/test" hardware
 # The pinned driver exits the process on a missing hardware reset notification.
@@ -22,3 +25,7 @@ if [[ $status != 1 || "$output" != "reset failure callback" ]]; then
     exit 1
 fi
 echo "PASS  silent Spinel RCP invokes the failure callback once and exits with OT_EXIT_FAILURE"
+"$build/test" restart | grep -Fx 'PASS  silent UART restarted'
+build_reset -DLAB_OTA=1
+"$build/test" restart | grep -Fx 'PASS  silent UART restarted'
+"$build/test" park | grep -Fx 'PASS  silent UART parked'

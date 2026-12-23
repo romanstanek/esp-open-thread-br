@@ -18,6 +18,9 @@ static esp_ota_img_states_t image = ESP_OTA_IMG_PENDING_VERIFY;
 static bool available = true, unreadable, fail_create, null_create, fail_start, fail_confirm, lost;
 static int64_t jump_on_start_us;
 static bool fire_on_stop, expire_before_start_returns;
+#if !CONFIG_OPENTHREAD_RADIO_SPINEL_CUSTOM
+static bool uart_failure_at_stop;
+#endif
 static bool flash_stalled;
 static jmp_buf reboot_env;
 static bool rollback_ok, lose_during_reject;
@@ -188,6 +191,8 @@ esp_err_t esp_timer_stop(esp_timer_handle_t t)
     stops++;
 #if CONFIG_OPENTHREAD_RADIO_SPINEL_CUSTOM
     if (unplug_at_stop) link_state.fault = true;
+#else
+    if (uart_failure_at_stop) trial_uart_fault();
 #endif
 #ifdef LAB_USB_RECOVERY
     if (quarantine_at_stop) quarantine = true;
@@ -690,6 +695,18 @@ static void sub_lost_before_rollback(void)
     assert(!confirms && !rejects && !restarts);
 }
 
+#if !CONFIG_OPENTHREAD_RADIO_SPINEL_CUSTOM
+static void sub_uart_fault(void)
+{
+    trial_begin();
+    if (available) uart_failure_at_stop = true;
+    else trial_uart_fault();
+    trial_checkpoint(true);
+    assert(!trial_uart_restart_allowed() && !confirms && atomic_load(&state) == FAILED);
+    assert(queries == (int)available && rejects == (int)available && restarts == (int)available);
+}
+#endif
+
 #define CASE(s) (!strcmp(argv[1], s))
 int main(int argc, char **argv)
 {
@@ -710,6 +727,12 @@ int main(int argc, char **argv)
         run_subboot(sub_null_app_desc);
     }
     if (CASE("ok")) {
+#if !CONFIG_OPENTHREAD_RADIO_SPINEL_CUSTOM
+        run_subboot(sub_uart_fault);
+        available = false;
+        run_subboot(sub_uart_fault);
+        available = true;
+#endif
 #ifdef LAB_USB_RECOVERY
         recovery_trials();
 #endif
@@ -767,6 +790,11 @@ int main(int argc, char **argv)
     assert(!trial_usb_restart_allowed());
 #endif
     trial_begin();
+#if !CONFIG_OPENTHREAD_RADIO_SPINEL_CUSTOM
+    flash_stalled = true;
+    assert(trial_uart_restart_allowed() == CASE("valid"));
+    flash_stalled = false;
+#endif
 #ifdef LAB_USB_RECOVERY
     // A verified prior boot must support recovery even if startup parks before checkpoint.
     flash_stalled = true;
@@ -819,6 +847,11 @@ int main(int argc, char **argv)
     }
 
     trial_checkpoint(!rollback_ok && !CASE("bad") && !CASE("alone") && !lost);
+#if !CONFIG_OPENTHREAD_RADIO_SPINEL_CUSTOM
+    flash_stalled = true;
+    assert(trial_uart_restart_allowed() == (CASE("valid") || CASE("ok") || CASE("alone-ok")));
+    flash_stalled = false;
+#endif
 #ifdef LAB_USB_RECOVERY
     flash_stalled = true;
     assert(trial_usb_restart_allowed() == (CASE("valid") || CASE("ok") || CASE("alone-ok")));

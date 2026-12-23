@@ -15,6 +15,7 @@ project(adapter NONE)
 set(CONFIG_ETHERNET_SPI_DEV0_CH390 ON)
 set(CONFIG_OPENTHREAD_FTD ON)
 set(ot_lib ot)
+set(spinel_metrics "// cached Spinel metrics accessor")
 add_library(ot OBJECT stub.cpp ${ports})
 include("${profile}")
 get_target_property(result ot SOURCES)
@@ -50,5 +51,7 @@ with tempfile.TemporaryDirectory() as tmp:
         output = (build / "mp10_radio_spinel.cpp").read_text()
         assert output.startswith(SOURCE.replace("OT_RADIO_CAPS_RECEIVE_TIMING    |", ""))
         assert "#if OPENTHREAD_CONFIG_MAC_CSL_RECEIVER_ENABLE" in output
+        assert output.count("// cached Spinel metrics accessor") == 1
+        assert output.rstrip().endswith("#endif\n// cached Spinel metrics accessor")
         assert port.read_text() == SOURCE
 print("PASS  MP10 replaces exactly one SDK adapter and preserves TX timing and literal source")

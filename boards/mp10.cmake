@@ -23,6 +23,7 @@ file(CONFIGURE OUTPUT "${output}" CONTENT "@adapted@
 #if OPENTHREAD_CONFIG_MAC_CSL_RECEIVER_ENABLE
 #error MP10 cannot schedule CSL receive windows
 #endif
+@spinel_metrics@
 " @ONLY)
 get_target_property(sources ${ot_lib} SOURCES)
 set(port_pattern "(^|/)esp_openthread_radio_spinel[.]cpp$")

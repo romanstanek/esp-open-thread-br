@@ -193,15 +193,12 @@ def compilation_sources(database, filenames):
         yield source
 
 
-def verify_uart_adapter(build, database, board):
+def verify_spinel_adapter(build, database, board):
     adapters = list(compilation_sources(database, {"mp10_radio_spinel.cpp", "esp_openthread_radio_spinel.cpp"}))
-    if board == "mp10":
-        expected = build.resolve() / "mp10_radio_spinel.cpp"
-        if (len(adapters) != 1 or adapters[0].resolve() != expected or
-                expected.is_symlink() or not expected.is_file()):
-            raise SystemExit("Expected MP10 Spinel adapter exactly once in this build")
-    elif len(adapters) != 1 or adapters[0].name != "esp_openthread_radio_spinel.cpp":
-        raise SystemExit("Expected stock UART Spinel adapter exactly once")
+    expected = build.resolve() / ("mp10_radio_spinel.cpp" if board == "mp10" else "esp_openthread_radio_spinel.cpp")
+    if (len(adapters) != 1 or adapters[0].is_symlink() or adapters[0].resolve() != expected or
+            expected.is_symlink() or not expected.is_file()):
+        raise SystemExit(f"Expected {board} Spinel adapter exactly once in this build")
 
 
 def verify_split_browse(build, database, *, p4=False):
@@ -370,7 +367,7 @@ def verify(build, status_log=None):
         [cache["CMAKE_NM"], "--defined-only", "--demangle", build / "open_br_ping.elf"], text=True)
     names = {line.split()[-1] for line in nm.splitlines() if line.strip()}
     verify_usb_recovery(cache, names)
-    required_funcs = {"lab_restart_queries", "otBorderRouterRemoveOnMeshPrefix", "otBorderRouterRemoveRoute",
+    required_funcs = {"lab_spinel_metrics", "lab_restart_queries", "otBorderRouterRemoveOnMeshPrefix", "otBorderRouterRemoveRoute",
                       "otBorderRouterAddRoute", "otBorderRouterAddOnMeshPrefix",
                       "otBorderRouterRegister", "lwip_hook_ip6_route",
                       "lwip_hook_ip6_input", "echo_route", "otIp6Send",
@@ -385,10 +382,11 @@ def verify(build, status_log=None):
     commands = (build / "compile_commands.json").read_text()
     if "esp_openthread_ncp.cpp" in commands:
         raise SystemExit("Unexpected radio-only NCP implementation in host build")
+    verify_spinel_adapter(build, commands, board)
     if not p4:
+        required_funcs.update({"lab_uart_reset_failed", "esp_openthread_set_coprocessor_reset_failure_callback"})
         if any(symbol.startswith("usb_rcp_") for symbol in names):
             raise SystemExit("Unexpected USB RCP implementation in UART image")
-        verify_uart_adapter(build, commands, board)
         other = "w5500" if driver == "CH390" else "ch390"
         for prefix in ("esp_eth_mac_new_", "esp_eth_phy_new_"):
             required_funcs.add(prefix + driver.lower())
@@ -403,6 +401,10 @@ def verify(build, status_log=None):
     if "esp_openthread_border_router_init" in names:
         raise SystemExit("Unexpected ESP BR entry point")
     layout, usage = verify_layout(build, cache, flags, names)
+    if not p4 and layout == "ota":
+        missing = {"trial_uart_restart_allowed", "trial_uart_fault"} - names
+        if missing:
+            raise SystemExit(f"Missing UART trial restart gate: {sorted(missing)}")
     mode = cache.get("LAB_SRP", "OFF").upper()
     srp = mode in ("ON", "1", "TRUE", "YES", "Y")
     if not srp and mode not in ("OFF", "0", "FALSE", "NO", "N"):

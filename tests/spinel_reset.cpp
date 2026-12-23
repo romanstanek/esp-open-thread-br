@@ -1,6 +1,7 @@
 // Real OpenThread Spinel startup with a virtual clock and a scripted RCP.
 #include <cassert>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <openthread/logging.h>
 #include <openthread/platform/time.h>
@@ -100,16 +101,88 @@ private:
     RxFrameBuffer *rx = nullptr;
 };
 
+// Trap the production handler's terminal actions in this scenario's process.
+// Use a non-millisecond tick so a raw delay in ticks also fails the test.
+#define pdMS_TO_TICKS(ms) ((ms) / 10u)
+#define portMAX_DELAY UINT32_MAX
+enum Action { ReturnToDriver, Restart, Park };
+enum Step { Initial, Disabled, Down, Delayed, Checked };
+static Action action;
+static Step step;
+#ifdef LAB_OTA
+static bool faulted;
+static void trial_uart_fault()
+{
+    assert(!faulted && step == Initial);
+    faulted = true;
+}
+#endif
+static void lab_disable()
+{
+#ifdef LAB_OTA
+    assert(faulted);
+#endif
+    assert(step == Initial && now == 4000000);
+    step = Disabled;
+}
+static void lab_link_down()
+{
+    assert(step == Disabled);
+    step = Down;
+}
+static void vTaskDelay(uint32_t ticks)
+{
+    if (ticks == portMAX_DELAY) {
+        assert(action == Park && step == Checked && now == 34000000);
+        static bool woke;
+        if (!woke) {
+            woke = true;
+            return; // Even if the first delay returns, the owner must park again.
+        }
+        puts("PASS  silent UART parked");
+        std::exit(0);
+    }
+    assert(step == Down && ticks == pdMS_TO_TICKS(30000));
+    now += ticks * 10000ULL;
+    step = Delayed;
+}
+#ifdef LAB_OTA
+static bool trial_uart_restart_allowed()
+{
+    assert(step == Delayed && now == 34000000);
+    step = Checked;
+    return action == Restart;
+}
+#endif
+[[noreturn]] static void esp_restart()
+{
+    assert(action == Restart && now == 34000000);
+#ifdef LAB_OTA
+    assert(step == Checked);
+#else
+    assert(step == Delayed);
+#endif
+    puts("PASS  silent UART restarted");
+    std::exit(0);
+}
+#include "../main/uart_fault.h"
+
 static void reset_failed(void *context)
 {
     auto &rcp = *static_cast<FakeRcp *>(context);
     assert(rcp.mode == Silent && rcp.hardware && rcp.commands == 1 && !rcp.pending && now == 4000000);
-    puts("reset failure callback");
+    if (action == ReturnToDriver) puts("reset failure callback");
+    else lab_uart_reset_failed();
 }
 
 int main(int argc, char **argv)
 {
-    assert(argc == 2 && (!strcmp(argv[1], "software") || !strcmp(argv[1], "hardware") || !strcmp(argv[1], "silent")));
+    assert(argc == 2);
+    if (!strcmp(argv[1], "restart")) action = Restart;
+#ifdef LAB_OTA
+    else if (!strcmp(argv[1], "park")) action = Park;
+#endif
+    else assert(!strcmp(argv[1], "software") || !strcmp(argv[1], "hardware") || !strcmp(argv[1], "silent"));
     Scenario mode = !strcmp(argv[1], "software") ? Software : !strcmp(argv[1], "hardware") ? Hardware : Silent;
     FakeRcp rcp(mode);
     SpinelDriver driver;

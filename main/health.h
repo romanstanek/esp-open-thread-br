@@ -3,6 +3,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "spinel_metrics.h"
 
 enum {
     LAB_HEALTH_OT_LOCK_TIMEOUT_MS = 500,
@@ -74,6 +75,7 @@ struct lab_health_ot {
     uint32_t mac_busy;
     uint32_t mac_dup;
     uint32_t mac_fcs;
+    struct lab_spinel_metrics spinel;
 };
 
 struct lab_health_snapshot {

@@ -211,6 +211,8 @@ static bool collect_ot(struct lab_health_ot *out)
         out->mac_dup = mac->mRxDuplicated;
         out->mac_fcs = mac->mRxErrFcs;
     }
+    // Cached host counters only. Never initiate a transaction on a sick RCP.
+    lab_spinel_metrics(&out->spinel);
 
     esp_openthread_lock_release();
 
@@ -392,6 +394,9 @@ void lab_health_print(const struct lab_health_snapshot *snap)
     } else {
         printf(" mac_counters=unavailable");
     }
+    const struct lab_spinel_metrics *radio = &snap->ot.spinel;
+    printf(" rcp_timeout=%" PRIu32 " rcp_reset=%" PRIu32 " rcp_restore=%" PRIu32 " spinel_parse=%" PRIu32,
+           radio->timeout, radio->reset, radio->restore, radio->parse);
     printf(" sample_s=%" PRIu64 "\n", snap->uptime_s);
 }
 

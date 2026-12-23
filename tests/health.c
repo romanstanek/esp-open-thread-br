@@ -78,6 +78,8 @@ static struct {
     otMleCounters mle_counters;
     bool mac_counters_null;
     otMacCounters mac_counters;
+    struct lab_spinel_metrics spinel;
+    unsigned spinel_reads;
     unsigned mac_reads;
     bool clear_mac_on_unlock;
 } m;
@@ -318,6 +320,13 @@ const otMacCounters *otLinkGetCounters(otInstance *ot)
     return m.mac_counters_null ? NULL : &m.mac_counters;
 }
 
+void lab_spinel_metrics(struct lab_spinel_metrics *out)
+{
+    assert(m.ot_locked && !m.ot_instance_null);
+    m.spinel_reads++;
+    *out = m.spinel;
+}
+
 static int capture_lab_health(char *buf, size_t buf_size)
 {
     fflush(stdout);
@@ -476,7 +485,7 @@ static void test_nominal_and_non_secret_output(void)
     assert(strstr(out, "ot_counters ip_tx_ok=120 ip_tx_err=2 ip_rx_ok=118 ip_rx_err=1"
                        " mle_attach=3 mle_part_chg=2 mle_parent_chg=1 mle_detached=1 mle_child=0 mle_router=1 mle_leader=2"
                        " mac_tx=220 mac_rx=210 mac_ack_req=180 mac_acked=170 mac_direct_exp=1 mac_indirect_exp=2"
-                       " mac_cca=3 mac_abort=4 mac_busy=5 mac_dup=6 mac_fcs=7 sample_s=3661\n") != NULL);
+                       " mac_cca=3 mac_abort=4 mac_busy=5 mac_dup=6 mac_fcs=7 rcp_timeout=0 rcp_reset=0 rcp_restore=0 spinel_parse=0 sample_s=3661\n") != NULL);
 
     // Ensure no child addresses or RLOCs leak into diagnostics.
     assert(strstr(out, "deadbeef") == NULL);
@@ -491,7 +500,7 @@ static void test_mac_snapshot(void)
     m.clear_mac_on_unlock = true;
     struct lab_health_snapshot snap;
     assert(lab_health_collect(&snap));
-    assert(!m.ot_locked && m.mac_reads == 1 && m.mac_counters.mTxTotal == 0);
+    assert(!m.ot_locked && m.mac_reads == 1 && m.spinel_reads == 1 && m.mac_counters.mTxTotal == 0);
     assert(snap.ot.mac_counters_valid && snap.ot.mac_tx == 220 && snap.ot.mac_rx == 210);
     assert(snap.ot.mac_ack_req == 180 && snap.ot.mac_acked == 170);
     assert(snap.ot.mac_direct_exp == 1 && snap.ot.mac_indirect_exp == 2);
@@ -504,16 +513,18 @@ static void test_mac_snapshot(void)
     assert(!snap.ot.mac_counters_valid && snap.ot.ip_counters_valid && snap.ot.mle_counters_valid);
     char out[4096];
     assert(capture_lab_health(out, sizeof(out)) == 0);
-    assert(strstr(out, " mle_leader=2 mac_counters=unavailable sample_s=3661\n") != NULL);
+    assert(strstr(out, " mle_leader=2 mac_counters=unavailable rcp_timeout=0 rcp_reset=0 rcp_restore=0 spinel_parse=0 sample_s=3661\n") != NULL);
     assert(strstr(out, " mac_tx=") == NULL);
 
     reset_mocks();
+    m.spinel = (struct lab_spinel_metrics){.timeout = 1, .reset = 2, .restore = 3, .parse = UINT32_MAX};
     memset(&m.mac_counters, 0xff, sizeof(m.mac_counters));
     assert(capture_lab_health(out, sizeof(out)) == 0);
     assert(strstr(out, " mle_leader=2 mac_tx=4294967295 mac_rx=4294967295 mac_ack_req=4294967295"
                        " mac_acked=4294967295 mac_direct_exp=4294967295 mac_indirect_exp=4294967295"
                        " mac_cca=4294967295 mac_abort=4294967295 mac_busy=4294967295"
-                       " mac_dup=4294967295 mac_fcs=4294967295 sample_s=3661\n") != NULL);
+                       " mac_dup=4294967295 mac_fcs=4294967295"
+                       " rcp_timeout=1 rcp_reset=2 rcp_restore=3 spinel_parse=4294967295 sample_s=3661\n") != NULL);
 }
 
 static void test_task_edge_cases(void)
@@ -616,7 +627,7 @@ static void test_ot_unavailable_paths(void)
     assert(!m.ot_locked);
     assert(m.ot_lock_acquires == 1);
     assert(m.ot_lock_releases == 0);
-    assert(m.ot_api_calls == 0);
+    assert(m.ot_api_calls == 0 && m.spinel_reads == 0);
     assert_key_value_grammar(out);
     assert(strstr(out, "reset=task_wdt reset_code=6") != NULL);
     assert(strstr(out, "heap_internal free=184320") != NULL);
@@ -630,7 +641,7 @@ static void test_ot_unavailable_paths(void)
     assert(!m.ot_locked);
     assert(m.ot_lock_acquires == 1);
     assert(m.ot_lock_releases == 1);
-    assert(m.ot_api_calls == 0);
+    assert(m.ot_api_calls == 0 && m.spinel_reads == 0);
     assert_key_value_grammar(out);
     assert(strstr(out, "ot_status state=unavailable reason=no_instance sample_s=3661\n") != NULL);
 }
@@ -657,7 +668,7 @@ static void test_buffer_and_child_boundaries(void)
     assert_key_value_grammar(out);
     assert(strstr(out, "ot_buffers total=unknown free=unknown used=unknown max_used=42") != NULL);
     assert(strstr(out, "ot_children role=leader active=2 restoring=0 total=2 max=2 free=0 sleepy=1 queued_msgs=0\n") != NULL);
-    assert(strstr(out, "ot_counters ip_counters=unavailable mle_counters=unavailable mac_counters=unavailable sample_s=3661\n") != NULL);
+    assert(strstr(out, "ot_counters ip_counters=unavailable mle_counters=unavailable mac_counters=unavailable rcp_timeout=0 rcp_reset=0 rcp_restore=0 spinel_parse=0 sample_s=3661\n") != NULL);
 
     // Defensive clamp if free > total (no unsigned underflow).
     reset_mocks();

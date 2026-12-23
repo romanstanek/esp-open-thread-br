@@ -59,6 +59,13 @@
 
 #define TAG "open_br"
 
+#if CONFIG_OPENTHREAD_RADIO_SPINEL_UART
+#include "esp_openthread_spinel.h"
+#include "esp_system.h"
+#include "freertos/task.h"
+#include "uart_fault.h"
+#endif
+
 #if CONFIG_OPENTHREAD_RADIO_SPINEL_CUSTOM
 #include "usb_status.h"
 #ifdef LAB_USB_RECOVERY
@@ -507,6 +514,9 @@ void app_main(void)
     esp_openthread_register_rcp_failure_handler(lab_usb_on_failure);
     esp_openthread_set_coprocessor_reset_failure_callback(lab_usb_reset_failed);
 #endif
+#endif
+#if CONFIG_OPENTHREAD_RADIO_SPINEL_UART
+    esp_openthread_set_coprocessor_reset_failure_callback(lab_uart_reset_failed);
 #endif
     ESP_ERROR_CHECK(esp_openthread_start(&ot));
     struct netif *lan = esp_netif_get_netif_impl(ethernet);

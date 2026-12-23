@@ -23,7 +23,7 @@ BASE_REQUIRED_FLAGS = {
     "LWIP_FORCE_ROUTER_FORWARDING": "1",
 }
 REQUIRED_FUNCS = (
-    "lab_restart_queries", "otBorderRouterRemoveOnMeshPrefix", "otBorderRouterRemoveRoute",
+    "lab_spinel_metrics", "lab_restart_queries", "otBorderRouterRemoveOnMeshPrefix", "otBorderRouterRemoveRoute",
     "otBorderRouterAddRoute", "otBorderRouterAddOnMeshPrefix", "otBorderRouterRegister",
     "lwip_hook_ip6_route", "lwip_hook_ip6_input", "echo_route", "otIp6Send",
     "otBorderRoutingInit", "otBorderRoutingSetEnabled", "mld6_joingroup_netif", "mld6_leavegroup_netif",
@@ -213,6 +213,9 @@ class VerifyBoardTests(unittest.TestCase):
         (build / "compile_commands.json").write_text(compile_commands)
 
         symbols = [*REQUIRED_FUNCS, *CXX_SYMBOLS, *(OTA_HOOKS if ota else ())]
+        symbols.extend(["lab_uart_reset_failed", "esp_openthread_set_coprocessor_reset_failure_callback"])
+        if ota:
+            symbols.extend(["trial_uart_restart_allowed", "trial_uart_fault"])
         symbols.extend(["esp_eth_mac_new_" + driver, "esp_eth_phy_new_" + driver])
         symbols = [s for s in symbols if s not in set(drop_symbols)] + list(extra_symbols)
         elf_bytes = "".join(f"{0x42000000 + i * 4:08x} T {sym}\n" for i, sym in enumerate(symbols)).encode()
@@ -545,7 +548,7 @@ class VerifyBoardTests(unittest.TestCase):
             build, _ = self.build_fixture(tmp, board="mp10")
             adapter = {"directory": str(build), "file": "mp10_radio_spinel.cpp"}
             def check(directory, database):
-                verify_mod.verify_uart_adapter(directory, database, "mp10")
+                verify_mod.verify_spinel_adapter(directory, database, "mp10")
 
             check(build, json.dumps([adapter]))
             alias = build.parent / "alias"
@@ -569,6 +572,18 @@ class VerifyBoardTests(unittest.TestCase):
                     check(build, json.dumps(rows))
             with self.assertRaises(SystemExit):
                 check(build, "mp10_radio_spinel.cpp")
+
+    def test_standard_spinel_adapter_is_build_local(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            build, _ = self.build_fixture(tmp)
+            name = "esp_openthread_radio_spinel.cpp"
+            row = {"file": str(build / name)}
+            sdk = {"file": "/sdk/" + name}
+            for board in ("c3", "s3", "waveshare", "p4"):
+                verify_mod.verify_spinel_adapter(build, json.dumps([row]), board)
+                for rows in ([sdk], [row, sdk], [row, row], []):
+                    with self.subTest(board=board, rows=rows), self.assertRaises(SystemExit):
+                        verify_mod.verify_spinel_adapter(build, json.dumps(rows), board)
 
     def test_uart_board_isolation(self):
         for board in ("mp10", "s3", "waveshare", "c3"):
@@ -772,10 +787,15 @@ class VerifyBoardTests(unittest.TestCase):
                          drop_flags=("LWIP_NETIF_LOOPBACK",))
         self.assertIn("Native mDNS", self.assert_pass(cache_overrides=mdns, extra_symbols=bound,
                                                      flag_overrides={"LWIP_NETIF_LOOPBACK": "1"}))
-        self.assert_fail("split DNS-SD responder", cache_overrides=mdns, extra_symbols=bound,
-                         flag_overrides={"LWIP_NETIF_LOOPBACK": "1"},
-                         compile_commands=json.dumps([{"file": "/sdk/esp_openthread_radio_spinel.cpp"},
-                                                      {"file": "/sdk/dnssd_server.cpp"}]))
+        with tempfile.TemporaryDirectory() as tmp:
+            build, root = self.build_fixture(tmp, cache_overrides=mdns, extra_symbols=bound,
+                                             flag_overrides={"LWIP_NETIF_LOOPBACK": "1"})
+            db = build / "compile_commands.json"
+            rows = json.loads(db.read_text())
+            rows[-1] = {"file": "/sdk/dnssd_server.cpp"}
+            db.write_text(json.dumps(rows))
+            with self.assertRaisesRegex(SystemExit, "split DNS-SD responder"):
+                self._run(build, root)
         monitor = ("lab_mld_session", "lab_mld_post", "lab_mld_service", "bbr_capture",
                    "listener_exchange_post", "listener_exchange_take", "listener_snapshot_service",
                    "otBackboneRouterMulticastListenerGetNext", "otBackboneRouterGetState")
@@ -822,6 +842,13 @@ class VerifyBoardTests(unittest.TestCase):
         self.assert_fail("ota layout mismatch", ota=True, table_blob=build_table(LAYOUTS["factory"]))
         self.assert_fail("Unexpected eFuse anti-rollback in bootloader",
                          boot_flag_overrides={"BOOTLOADER_APP_ANTI_ROLLBACK": "1"})
+
+    def test_uart_recovery(self):
+        for hook in ("lab_uart_reset_failed", "esp_openthread_set_coprocessor_reset_failure_callback",
+                     "lab_spinel_metrics"):
+            self.assert_fail(hook, drop_symbols=(hook,))
+        for hook in ("trial_uart_restart_allowed", "trial_uart_fault"):
+            self.assert_fail("Missing UART trial restart gate", ota=True, drop_symbols=(hook,))
 
     def test_uart_excludes_usb_transport(self):
         for board in ("s3", "c3", "waveshare", "mp10"):

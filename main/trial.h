@@ -21,6 +21,10 @@ void trial_finish(bool healthy);
 // Console report: one key=value line.
 void trial_status(void);
 
+// Cached permission only. The radio owner may be holding the OT lock.
+bool trial_uart_restart_allowed(void);
+void trial_uart_fault(void);
+
 #if defined(LAB_USB_RECOVERY) && defined(LAB_OTA)
 // Only a selected image read back as VALID may use the USB restart supervisor.
 bool trial_usb_restart_allowed(void);

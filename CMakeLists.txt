@@ -87,8 +87,37 @@ endif()
 # Compile the upstream routing manager directly. IDF's BR switch also pulls
 # in a vendor archive, so leave it off and supply the platform hooks here.
 idf_component_get_property(ot_lib openthread COMPONENT_LIB)
+# The pinned port owns a private RadioSpinel. Append a read-only accessor
+# in its translation unit without modifying the ESP-IDF checkout.
+set(spinel_metrics "
+#include \"${CMAKE_CURRENT_SOURCE_DIR}/main/spinel_metrics.h\"
+extern \"C\" void lab_spinel_metrics(struct lab_spinel_metrics *out)
+{
+    const auto &metrics = s_radio.GetRadioSpinelMetrics();
+    out->timeout = metrics.mRcpTimeoutCount;
+    out->reset = metrics.mRcpUnexpectedResetCount;
+    out->restore = metrics.mRcpRestorationCount;
+    out->parse = metrics.mSpinelParseErrorCount;
+}
+")
 if(LAB_BOARD STREQUAL "mp10")
     include(boards/mp10.cmake)
+else()
+    set(port "$ENV{IDF_PATH}/components/openthread/src/port/esp_openthread_radio_spinel.cpp")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${port}")
+    file(READ "${port}" adapter)
+    set(output "${CMAKE_BINARY_DIR}/esp_openthread_radio_spinel.cpp")
+    file(CONFIGURE OUTPUT "${output}" CONTENT "@adapter@\n@spinel_metrics@" @ONLY)
+    get_target_property(sources ${ot_lib} SOURCES)
+    set(port_sources "${sources}")
+    list(FILTER port_sources INCLUDE REGEX "(^|/)esp_openthread_radio_spinel[.]cpp$")
+    list(LENGTH port_sources port_count)
+    if(NOT port_count EQUAL 1)
+        message(FATAL_ERROR "Expected exactly one ESP-IDF Spinel adapter source")
+    endif()
+    list(REMOVE_ITEM sources "${port_sources}")
+    set_property(TARGET ${ot_lib} PROPERTY SOURCES "${sources}")
+    target_sources(${ot_lib} PRIVATE "${output}")
 endif()
 set(br_dir "$ENV{IDF_PATH}/components/openthread/openthread/src/core/border_router")
 file(GLOB br_sources CONFIGURE_DEPENDS "${br_dir}/*.cpp")
