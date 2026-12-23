@@ -1168,7 +1168,42 @@ candidate revision, then test cold startup and physical link loss.
 Evaluate the native-radio ESP32-S31 independently. Keep NAT64, Wi-Fi backbone support and
 a management UI separate from the initial Ethernet milestones.
 
-## Recovery checks on 22 December 2026
+## Further checks on 22 December 2026
+
+The four endurance boards completed the first five hours of the 48-hour
+run with 2,400 wired and 1,200 mesh replies. P4 forwarded all observed
+wired requests and MP10 all replies. Seven wired replies took at least
+one second. The replay reported no health issues at that checkpoint.
+The soak remains provisional and the installed images predate Spinel
+counter coverage. Neither endurance duration has qualified yet.
+
+[Cancellation replay](FAILOVER-PLAN.md#replay-a-cancelled-demotion)
+now checks all twelve directed board pairs using synthetic evidence.
+It requires the stale peer to catch up after both preference overrides
+clear and verifies two fresh survivor probes. Physical cancellation
+and silent loss remain separate bench trials.
+
+With both services on Ethernet and no local match, the stock DNS-SD
+responder returned one name across 100 simulated seeds. The revised
+responder found both names in all 100. A subsequent application query
+of the same type no longer takes over a pending native browse. The
+500 ms collection window can still miss late announcements.
+The physical discovery and router advertisement checkers now reject
+observations that combine traffic across VLANs.
+
+The virtual sleepy light missed a Check-In at the simulated five-minute
+grant expiry on both gateways. It stayed off after renewal until a new
+Check-In and then switched on once. Only firmware clocks advanced to
+the expiry boundary. Physical wake timing remains unmeasured.
+
+A [command replay](docs/matter-controller.md#match-commands-to-the-wired-path)
+matched ten virtual Matter operations on two lights to synthetic Ethernet
+frames. Six covered pairing and On/Off transitions. Four more exercised
+the retained fabric. The simulated capture passed only in IPC test mode.
+The physical checker requires the UDP adapter and a separate wired trace.
+Physical commissioning and actuation remain open.
+
+### Recovery checks
 
 The four Backbone TMF images passed the build-only fleet check. A live
 preflight now requires a fresh transmit-power read on every radio and
