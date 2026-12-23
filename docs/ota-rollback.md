@@ -145,9 +145,14 @@ and reads the running slot back after a successful confirmation. It
 reports a local failure if the record is missing or the wrong slot is
 selected. These checks cannot make separate flash operations atomic.
 
-The timer callback relies on the fallback verified at startup. It
-restarts without reading flash so it can still act if startup stalls
-on a flash operation. Keep the fallback intact throughout the trial.
+The timer callback relies on the fallback verified at startup.
+The application arms the timer before its first trial status message.
+The callback requests restart without logging or reading flash, so
+a startup task holding the console lock cannot block it there. A trial
+can reset without printing a final diagnostic. Check the selected slot
+and candidate state after restart. The host regression holds the stdout
+lock during startup, timer expiry and failed checkpoint handling. It
+does not test SDK shutdown handlers or physical reset behavior. Keep the fallback intact throughout the trial.
 Resets and panics before confirmation also leave recovery to the
 bootloader. The software timer requires a schedulable timer task.
 OTA builds also enable panic and reboot if CPU starvation prevents a

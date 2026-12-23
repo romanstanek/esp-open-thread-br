@@ -28,17 +28,17 @@ for test in boot restore; do
 done
 grep -Fxq 'boot_restore=armed started_ms=234 finished_ms=2234 role_waits=1 link_waits=0 role_retries=1 link_retries=0' build-host/restore.log
 grep -Fxq 'boot_restore=unarmed started_ms=234 finished_ms=234 role_waits=0 link_waits=0 role_retries=0 link_retries=0' build-host/restore.log
-cc -std=gnu11 "${sanitize[@]}" -Wall -Wextra -Werror -Wno-unused-parameter -I tests/trial -I tests/platform -I "$ot/include" \
+cc -std=gnu11 "${sanitize[@]}" -Wall -Wextra -Werror -Wno-unused-parameter -pthread -I tests/trial -I tests/platform -I "$ot/include" \
     tests/trial.c -o build-host/test-trial
 for scenario in valid unreadable ok bad rollback alone alone-ok expired late write create start lost; do
     build-host/test-trial "$scenario"
 done
-cc -std=gnu11 "${sanitize[@]}" -Wall -Wextra -Werror -Wno-unused-parameter -I tests/trial -I tests/platform -I "$ot/include" \
+cc -std=gnu11 "${sanitize[@]}" -Wall -Wextra -Werror -Wno-unused-parameter -pthread -I tests/trial -I tests/platform -I "$ot/include" \
     -DCONFIG_OPENTHREAD_RADIO_SPINEL_CUSTOM=1 tests/trial.c -o build-host/test-trial-usb
 for scenario in ok alone-ok expired late; do
     build-host/test-trial-usb "$scenario"
 done
-cc -std=gnu11 "${sanitize[@]}" -Wall -Wextra -Werror -Wno-unused-parameter -I tests/trial -I tests/platform -I "$ot/include" \
+cc -std=gnu11 "${sanitize[@]}" -Wall -Wextra -Werror -Wno-unused-parameter -pthread -I tests/trial -I tests/platform -I "$ot/include" \
     -DCONFIG_OPENTHREAD_RADIO_SPINEL_CUSTOM=1 -DLAB_USB_RECOVERY=1 -DLAB_OTA=1 \
     tests/trial.c -o build-host/test-trial-usb-ota
 for scenario in valid unreadable ok bad rollback alone alone-ok expired late write create start lost; do

@@ -67,8 +67,8 @@ static void expired(void *arg)
 {
     int expect = PENDING;
     if (!atomic_compare_exchange_strong(&state, &expect, EXPIRED)) return;
-    ESP_LOGE(TAG, "Unconfirmed after %ds, restarting so the bootloader aborts this image",
-             TRIAL_DEADLINE_S);
+    // Startup may be stuck holding stdout or the log lock. The timer
+    // must reach restart without a console write or another flash read.
     esp_restart();
 }
 
@@ -93,7 +93,8 @@ static void rollback(const char *reason, esp_ota_img_states_t expected)
         ESP_LOGE(TAG, "%s, active slot changed: leaving metadata untouched", reason);
         return;
     }
-    ESP_LOGE(TAG, "%s, rolling back", reason);
+    // There may be no live alarm at this point. Do not wait on logging
+    // before the SDK can invalidate the trial and reset.
     esp_err_t err = esp_ota_mark_app_invalid_rollback_and_reboot();
     // IDF verifies the alternative again immediately before invalidation.
     if (err == ESP_ERR_OTA_ROLLBACK_FAILED) {
@@ -108,7 +109,6 @@ static void rollback(const char *reason, esp_ota_img_states_t expected)
     }
     // A failed metadata write may also have changed fallback availability.
     if (esp_ota_check_rollback_is_possible()) {
-        ESP_LOGE(TAG, "Mark invalid failed (%s), restarting", esp_err_to_name(err));
         esp_restart();
     } else {
         ESP_LOGE(TAG, "Mark invalid failed (%s), no fallback slot: staying up", esp_err_to_name(err));
@@ -131,17 +131,8 @@ static const char *image_state(const esp_partition_t *run, esp_ota_img_states_t 
     }
 }
 
-void trial_begin(void)
+static void arm_trial(esp_ota_img_states_t s)
 {
-    static atomic_flag once = ATOMIC_FLAG_INIT;
-    if (atomic_flag_test_and_set(&once)) return;
-    const esp_partition_t *run = esp_ota_get_running_partition();
-    esp_ota_img_states_t s;
-    const char *name = image_state(run, &s);
-    const esp_app_desc_t *app = esp_app_get_description();
-    ESP_LOGI(TAG, "slot=%.*s version=%.*s ota_state=%s",
-             (int)sizeof(run->label), run ? run->label : "?",
-             (int)sizeof(app->version), app ? app->version : "?", name);
     // The bootloader may still select NEW after failing to persist
     // PENDING_VERIFY. Without a durable pending record a reset alone
     // would select this same untested image again.
@@ -172,7 +163,6 @@ void trial_begin(void)
     const esp_timer_create_args_t args = {.callback = expired, .name = "ota_trial"};
     esp_timer_handle_t handle = NULL;
     if (esp_timer_create(&args, &handle) != ESP_OK || !handle) {
-        ESP_LOGE(TAG, "Cannot enforce the trial deadline");
         atomic_store(&state, FAILED);
         rollback("Deadline timer failed", ESP_OTA_IMG_PENDING_VERIFY);
         return;
@@ -182,7 +172,6 @@ void trial_begin(void)
     atomic_store(&state, PENDING);
     // Preemption before arming must not extend the checkpoint deadline.
     if (esp_timer_start_once_at(timer, (uint64_t)start_us + TRIAL_DEADLINE_US) != ESP_OK) {
-        ESP_LOGE(TAG, "Cannot enforce the trial deadline");
         int expect = PENDING;
         if (atomic_compare_exchange_strong(&state, &expect, FAILED))
             rollback("Deadline timer failed", ESP_OTA_IMG_PENDING_VERIFY);
@@ -190,24 +179,39 @@ void trial_begin(void)
         ESP_LOGW(TAG, "Trial started, confirm within %ds", TRIAL_DEADLINE_S);
 }
 
-static bool transport_ready(void)
+void trial_begin(void)
+{
+    static atomic_flag once = ATOMIC_FLAG_INIT;
+    if (atomic_flag_test_and_set(&once)) return;
+    const esp_partition_t *run = esp_ota_get_running_partition();
+    esp_ota_img_states_t s;
+    const char *name = image_state(run, &s);
+    // A blocked first status line must not prevent arming the deadline.
+    arm_trial(s);
+    const esp_app_desc_t *app = esp_app_get_description();
+    ESP_LOGI(TAG, "slot=%.*s version=%.*s ota_state=%s",
+             (int)sizeof(run->label), run ? run->label : "?",
+             (int)sizeof(app->version), app ? app->version : "?", name);
+}
+
+static bool transport_ready(bool report)
 {
 #if CONFIG_OPENTHREAD_RADIO_SPINEL_CUSTOM
     // The CDC callback can latch a fault even while the OT lock is held.
     usb_rcp_link_state_t link = usb_rcp_get_link_state();
 #ifdef LAB_USB_RECOVERY
     if (!lab_usb_trial_ready()) {
-        ESP_LOGE(TAG, "USB recovery interrupted the trial");
+        if (report) ESP_LOGE(TAG, "USB recovery interrupted the trial");
         return false;
     }
 #endif
     if (!link.ready || link.fault) {
-        ESP_LOGE(TAG, "Trial USB transport unavailable");
+        if (report) ESP_LOGE(TAG, "Trial USB transport unavailable");
         return false;
     }
 #else
     if (atomic_load(&uart_failed)) {
-        ESP_LOGE(TAG, "Trial UART reset failed");
+        if (report) ESP_LOGE(TAG, "Trial UART reset failed");
         return false;
     }
 #endif
@@ -220,7 +224,7 @@ static bool trial_radio_ready(void)
         ESP_LOGE(TAG, "Trial radio lock timed out");
         return false;
     }
-    if (atomic_load(&state) != PENDING || deadline_passed(esp_timer_get_time()) || !transport_ready()) {
+    if (atomic_load(&state) != PENDING || deadline_passed(esp_timer_get_time()) || !transport_ready(true)) {
         esp_openthread_lock_release();
         return false;
     }
@@ -246,7 +250,7 @@ void trial_checkpoint(bool healthy)
     }
     // Check after the GET, including a disconnect racing a valid reply.
     // With no fallback, inspect only cached link state without any I/O.
-    trial_finish(healthy && transport_ready());
+    trial_finish(healthy && transport_ready(true));
 }
 
 void trial_finish(bool healthy)
@@ -262,8 +266,6 @@ void trial_finish(bool healthy)
     if (fallback && deadline_passed(esp_timer_get_time())) {
         atomic_store(&state, EXPIRED);
         if (esp_ota_check_rollback_is_possible()) {
-            ESP_LOGE(TAG, "Unconfirmed after %ds, restarting so the bootloader aborts this image",
-                     TRIAL_DEADLINE_S);
             esp_restart();
         } else {
             ESP_LOGE(TAG, "Deadline passed, no fallback slot: staying up, data untouched");
@@ -271,7 +273,7 @@ void trial_finish(bool healthy)
         return;
     }
     // A radio fault can arrive during the slot read or timer stop.
-    if (healthy && !transport_ready()) healthy = false;
+    if (healthy && !transport_ready(false)) healthy = false;
     if (healthy) {
         if (!matched) {
             atomic_store(&state, FAILED);
@@ -296,7 +298,6 @@ void trial_finish(bool healthy)
         // bootloader re-read it rather than attempting a second write.
         atomic_store(&state, FAILED);
         if (fallback && esp_ota_check_rollback_is_possible()) {
-            ESP_LOGE(TAG, "Confirm failed (%s), restarting", esp_err_to_name(err));
             esp_restart();
         } else {
             ESP_LOGE(TAG, "Confirm failed (%s), no fallback slot: staying up", esp_err_to_name(err));

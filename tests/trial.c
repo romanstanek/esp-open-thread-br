@@ -2,6 +2,8 @@
 // with a controllable timer task and no real partition writes or resets.
 #include <assert.h>
 #include <fcntl.h>
+#include <pthread.h>
+#include <sched.h>
 #include <setjmp.h>
 #include <stdlib.h>
 #include <string.h>
@@ -22,6 +24,7 @@ static bool fire_on_stop, expire_before_start_returns;
 static bool uart_failure_at_stop;
 #endif
 static bool flash_stalled;
+static atomic_bool armed;
 static jmp_buf reboot_env;
 static bool rollback_ok, lose_during_reject;
 static int confirms, rejects, restarts, creates, starts, stops, state_reads;
@@ -173,6 +176,7 @@ esp_err_t esp_timer_start_once_at(esp_timer_handle_t t, uint64_t alarm_us)
     assert(alarm_us == (uint64_t)start_us + 120000000);
     if (alarm_us < (uint64_t)now) return ESP_FAIL;
     t->active = !fail_start;
+    atomic_store(&armed, t->active);
     if (expire_before_start_returns) {
         // The startup task was preempted after arming the one-shot. The
         // timer task must still restart without inspecting flash.
@@ -506,6 +510,62 @@ static void sub_alone_confirm_fail(void)
     assert(confirms == 1 && !rejects && !restarts);
 }
 
+// ESP_LOG uses stdout in this harness. Hold that lock across the
+// decision and fail the child if a mandatory action waits for output.
+static void *start_trial(void *unused)
+{
+    trial_begin();
+    return NULL;
+}
+
+static void *fire_deadline(void *unused)
+{
+    clock_task.active = false;
+    now = start_us + TRIAL_DEADLINE_US;
+    flash_stalled = true;
+    clock_task.fire(NULL);
+    return NULL;
+}
+
+static void sub_console_stalled(void)
+{
+    pthread_t startup;
+    flockfile(stdout);
+    alarm(3);
+    assert(pthread_create(&startup, NULL, start_trial, NULL) == 0);
+    while (!atomic_load(&armed)) sched_yield();
+    // The timer callback runs in a different task from the stalled
+    // startup. Use a third thread so it cannot take our recursive lock.
+    pthread_t timer_task;
+    assert(pthread_create(&timer_task, NULL, fire_deadline, NULL) == 0);
+    assert(pthread_join(timer_task, NULL) == 0);
+    assert(atomic_load(&state) == EXPIRED && restarts == 1 && !confirms && !rejects);
+    funlockfile(stdout);
+    assert(pthread_join(startup, NULL) == 0);
+    alarm(0);
+}
+
+static void *finish_unhealthy(void *unused)
+{
+    trial_finish(false);
+    return NULL;
+}
+
+static void sub_console_stalled_at_stop(void)
+{
+    trial_begin();
+    pthread_t worker;
+    flockfile(stdout);
+    alarm(3);
+    assert(pthread_create(&worker, NULL, finish_unhealthy, NULL) == 0);
+    assert(pthread_join(worker, NULL) == 0);
+    alarm(0);
+    funlockfile(stdout);
+    assert(!confirms && restarts == 1 && stops == 1);
+    assert(rejects == !fire_on_stop);
+    assert(atomic_load(&state) == (fire_on_stop ? EXPIRED : FAILED));
+}
+
 static void sub_expire_during_start(void)
 {
     expire_before_start_returns = true;
@@ -746,7 +806,14 @@ int main(int argc, char **argv)
 #endif
     }
     if (CASE("alone-ok")) run_subboot(sub_alone_confirm_fail);
-    if (CASE("expired")) run_subboot(sub_expire_during_start);
+    if (CASE("expired")) {
+        run_subboot(sub_expire_during_start);
+        run_subboot(sub_console_stalled);
+        run_subboot(sub_console_stalled_at_stop);
+        fire_on_stop = true;
+        run_subboot(sub_console_stalled_at_stop);
+        fire_on_stop = false;
+    }
     if (CASE("late")) {
         run_subboot(sub_stop_crosses_deadline);
         run_subboot(sub_late_exact_boundary);
