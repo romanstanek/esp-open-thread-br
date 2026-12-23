@@ -12,6 +12,7 @@ from soak_fixtures import TASKS, mesh, record, wired
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from soak_probes import verify_probes
 from endurance import ip_delta
+from fleet_endurance import fleet
 from soak_report import (MODES, board_trace, check_handoff, forwarding, mesh_sequences_continuous,
                          report, timeline, transition)
 
@@ -105,6 +106,53 @@ for key in range(3):
     reject(forwarding, traces, 30)
     traces["p4"][1][1][key] -= 1
 print("PASS  mixed-traffic UTC windows, status brackets and split gateway counter reconciliation")
+
+
+def mark_mesh_losses(updated, commands, losses):
+    for n, direction in losses:
+        index = 2 + n + n // 10
+        row = json.loads(updated[index])
+        assert row["probes"] == n
+        row["results"][direction] = False
+        updated[index] = json.dumps(row) + "\n"
+        slot = 2 * n + (direction == "p")
+        commands[slot] = (commands[slot].splitlines()[0] + "\n"
+                          "1 packets transmitted, 0 packets received. Packet loss = 100.0%.\nDone\n")
+
+
+def exercise_completed_loss(root):
+    # Reuse the complete 48 h run. Test the offline inputs to a retry
+    # decision independently of any live queue, lock or wall-clock checks.
+    timeline_path, radio = root / "timeline.jsonl", root / "mesh.txt"
+    lines = timeline_path.read_text().splitlines(keepends=True)
+    prompt = "open-br> "
+    commands = radio.read_text().split(prompt)
+    mark_mesh_losses(lines, commands, [(981, "m")])
+    lines[-1] = json.dumps(dict(json.loads(lines[-1]), probe_anomalies=1)) + "\n"
+    timeline_path.write_text("".join(lines))
+    radio.write_text(prompt.join(commands))
+
+    final = json.loads(lines[-1])
+    assert final["completed"] is True and final["probe_anomalies"] == 1
+    health = fleet({board: root / (board + ".log") for board in TASKS}, root, 172800, 330)
+    assert health["health_checks_passed"] is True
+    tool = Path(__file__).resolve().parents[1] / "tools/soak_report.py"
+    cli = [sys.executable, str(tool), "soak", str(root), "--build-root", str(root)]
+    for options in ([], ["--progress"]):
+        failed = subprocess.run(cli + options, capture_output=True, text=True)
+        assert failed.returncode == 2 and not failed.stdout
+        assert "unexpected timeline event or unsuccessful probe" in failed.stderr
+    result = subprocess.run(cli + ["--progress", "--diagnose-loss"], capture_output=True, text=True)
+    assert result.returncode == 1 and not result.stderr
+    diag = json.loads(result.stdout)
+    assert diag["diagnostic_only"] is True and diag["passed"] is False and not diag["health_issues"]
+    assert diag["samples"] == 577 and diag["observed_span_s"] >= 172800
+    probes = diag["probes"]
+    assert [(e["round"], e["direction"]) for e in probes["mesh_losses"]] == [(981, "m")]
+    assert probes["mesh_losses"][0]["sample_bounds"] == [98, 99]
+    assert probes["mesh_replies"] == 11519 and probes["wired_replies"] == 23040
+    assert not (root / "validated.json").exists()
+    print("PASS  single mesh loss at round 981 of 5760 is diagnostic only, strict replay rejected")
 
 
 # Exercise both full durations across local midnights. In the seven-day
@@ -217,9 +265,13 @@ def exercise_capture(root, mode, *, paired=False):
     path.write_text(raw)
     assert not report(root, root, "soak", progress=True)["passed"]
     reject(report, root, root, "endurance")
-    with (root / "mesh.txt").open("a") as radio:
+    mesh_path = root / "mesh.txt"
+    original = mesh_path.read_text()
+    with mesh_path.open("a") as radio:
         radio.write("unexpected extra traffic")
     reject(report, root, root, "soak")
+    mesh_path.write_text(original)
+    exercise_completed_loss(root)
 
 
 for mode in ("soak", "endurance"):
@@ -262,15 +314,7 @@ def exercise_mesh_loss(root, follow):
 
     def capture(losses, *, timeline_only=False):
         updated, commands = lines.copy(), raw.copy()
-        for n, direction in losses:
-            index = 2 + n + n // 10
-            row = json.loads(updated[index])
-            assert row["probes"] == n
-            row["results"][direction] = False
-            updated[index] = json.dumps(row) + "\n"
-            slot = 2 * n + (direction == "p")
-            commands[slot] = (commands[slot].splitlines()[0] + "\n"
-                              "1 packets transmitted, 0 packets received. Packet loss = 100.0%.\nDone\n")
+        mark_mesh_losses(updated, commands, losses)
         timeline_path.write_text("".join(updated))
         if not timeline_only:
             radio.write_text("".join(command + prompt for command in commands))
