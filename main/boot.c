@@ -29,9 +29,14 @@ static bool valid(const struct profile *p)
            (!p->custom || p->prefix[0] == 0xfd || (p->prefix[0] & 0xe0) == 0x20);
 }
 
+static bool lab_name(otInstance *ot)
+{
+    return !strcmp(otThreadGetNetworkName(ot), LAB_NAME);
+}
+
 static bool lab_dataset(otInstance *ot)
 {
-    return otDatasetIsCommissioned(ot) && !strcmp(otThreadGetNetworkName(ot), LAB_NAME);
+    return otDatasetIsCommissioned(ot) && lab_name(ot);
 }
 
 // Bind to the entire commissioned dataset, without copying credentials to NVS.
@@ -155,7 +160,12 @@ static enum boot_result join_saved(otInstance *ot)
 {
     uint8_t hash[32];
     if (!ot) return BOOT_FAILED;
-    if (!lab_dataset(ot)) return BOOT_IDLE;
+    // The pinned stack also reports an uncommissioned dataset on a
+    // settings read error. Recheck a negative while still holding the OT
+    // lock. Contradictory reads cannot certify an intentional idle boot.
+    if (!otDatasetIsCommissioned(ot))
+        return otDatasetIsCommissioned(ot) ? BOOT_FAILED : BOOT_IDLE;
+    if (!lab_name(ot)) return BOOT_IDLE;
     if (!fingerprint(ot, hash, false)) return BOOT_FAILED;
     if (memcmp(hash, saved.dataset_hash, sizeof(hash))) return BOOT_IDLE;
     if (otIp6SetEnabled(ot, true) != OT_ERROR_NONE) return BOOT_FAILED;

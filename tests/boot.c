@@ -8,7 +8,8 @@ static bool missing_instance;
 static size_t bytes;
 static bool locked, ipv6, fail_start, custom, running, wrong_name;
 static bool fail_ip, fail_hash, fail_read, fail_crypto, fail_lock;
-static unsigned thread_starts;
+static unsigned thread_starts, commission_reads;
+static bool miss_next_read;
 static uint8_t identity = 1;
 static int rio = 99, applied;
 
@@ -63,7 +64,16 @@ int psa_hash_compute(int alg, const uint8_t *in, size_t len, uint8_t *out, size_
     *written = size;
     return PSA_SUCCESS;
 }
-bool otDatasetIsCommissioned(otInstance *ot) { assert(ot == &instance); return identity != 0; }
+bool otDatasetIsCommissioned(otInstance *ot)
+{
+    assert(locked && ot == &instance);
+    commission_reads++;
+    if (miss_next_read) {
+        miss_next_read = false;
+        return false; // Pinned settings reads can report a transient miss.
+    }
+    return identity != 0;
+}
 const char *otThreadGetNetworkName(otInstance *ot) { return wrong_name ? "other" : LAB_NAME; }
 otError otDatasetGetActiveTlvs(otInstance *ot, otOperationalDatasetTlvs *tlvs)
 {
@@ -124,7 +134,7 @@ int main(void)
     puts("PASS  OTA boot checkpoint requires radio and requested restore task");
     char *save[] = {"lab", "boot", "save", "high"};
     char *off[] = {"lab", "boot", "off"};
-    assert(boot_join() == BOOT_IDLE && !ipv6);
+    assert(boot_join() == BOOT_IDLE && !ipv6 && !commission_reads);
     assert(boot_command(4, save, false) && !bytes);
     assert(boot_command(4, save, true) && !bytes);
     running = custom = true;
@@ -152,10 +162,20 @@ int main(void)
     assert(boot_join() == BOOT_FAILED);
     disk.version--;
     identity = 0;
-    assert(boot_join() == BOOT_IDLE);
+    commission_reads = 0;
+    result = boot_join();
+    assert(result == BOOT_IDLE && boot_checkpoint(result, true, false) && commission_reads == 2);
     identity = 2;
-    assert(boot_join() == BOOT_IDLE);
+    commission_reads = 0;
+    result = boot_join();
+    assert(result == BOOT_IDLE && boot_checkpoint(result, true, false) && commission_reads == 1);
     identity = 1;
+    commission_reads = 0;
+    miss_next_read = true;
+    result = boot_join();
+    assert(result == BOOT_FAILED && !boot_checkpoint(result, true, false) && commission_reads == 2);
+    assert(!locked && !ipv6 && !thread_starts && !memcmp(&disk, &original, sizeof(disk)));
+    puts("PASS  contradictory commissioning reads reject OTA confirmation and preserve the profile");
     wrong_name = true;
     assert(boot_join() == BOOT_IDLE && !ipv6);
     wrong_name = false;
