@@ -244,6 +244,9 @@ Capture the whole trial in classic Ethernet pcap 2.4 format, with full
 frames, on a passive observer that sees both directions. Use the same
 host clock for the capture and the markers. Confirm zero capture drops.
 Sender-side checksum offload can produce an unusable local trace.
+Capture one IPv6 VLAN stack throughout, or use untagged Ethernet.
+For each link-local endpoint, the checker requires a consistent source
+MAC and the correct destination MAC for multicast mDNS.
 The reader checks IPv6 UDP checksums, link-local sources, hop limit 255
 and both ports 5353. It rejects fragments, mDNS with IPv6 extension
 headers, pcapng and truncated frames. Keep all captures private.

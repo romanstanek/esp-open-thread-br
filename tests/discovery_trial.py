@@ -1,0 +1,87 @@
+"""Offline physical discovery trial using a synthetic Ethernet capture."""
+from io import BytesIO
+from ipaddress import IPv6Address
+from struct import pack
+import unittest
+
+from test_mdns_pcap import frame, header, record
+import discovery_trial as trial
+from mdns_wire import AAAA, PTR, SRV, TXT
+
+ROUTER = IPv6Address("fe80::1")
+BROWSER = IPv6Address("fe80::2")
+PEER = IPv6Address("fd00:1::42")
+TIMES = [s * trial.SECOND for s in (1, 13, 18, 23, 27, 220, 230, 236)]
+
+
+def name(labels):
+    return b"".join(bytes([len(label)]) + label for label in labels) + b"\0"
+
+
+def response(version, goodbye=False):
+    instance = (trial.INSTANCES[version - 1],) + trial.SERVICE
+    host = trial.CHECK if version == 4 else trial.HOST
+    records = [(trial.SERVICE, PTR, name(instance))]
+    if not goodbye:
+        records.extend([(instance, SRV, pack("!3H", 0, 0, 12344 + version) + name(host)),
+                        (instance, TXT, b"\x03v=" + str(version).encode()),
+                        (host, AAAA, PEER.packed)])
+    return pack("!6H", 0, 0x8400, 0, len(records), 0, 0) + b"".join(
+        name(owner) + pack("!HHIH", kind, 1, 0 if goodbye else 3, len(data)) + data
+        for owner, kind, data in records)
+
+
+def capture(change):
+    data = bytearray(header())
+    events = [(2, trial.QUERY), (24, response(2, True)), (221, response(3, True)),
+              (224, trial.QUERY), (237, response(4, True))]
+    for t, version in ((14, 1), (19, 2), (28, 3), (214, 3), (231, 4)):
+        events.extend([(t, trial.QUERY), (t + 1, response(version))])
+    for t, packet in sorted(events):
+        source = BROWSER if packet == trial.QUERY else ROUTER
+        raw = bytearray(frame(packet, source, trial.GROUP, tags=(0x8100,)))
+        raw[11] = source.packed[-1]
+        change(raw, t, source)
+        data.extend(record(raw, sec=t))
+    return BytesIO(data)
+
+
+class Trial(unittest.TestCase):
+    def check(self, change):
+        return trial.verify_capture(capture(change), TIMES, ROUTER, BROWSER, PEER)
+
+    def test_priority_does_not_change_the_vlan(self):
+        def prioritize(raw, t, source):
+            if source == BROWSER:
+                raw[14] |= 0xe0
+
+        self.assertEqual(self.check(prioritize)["answers"]["rename"]["complete_browses"], 2)
+
+    def test_queries_and_replies_on_separate_links(self):
+        def different_vlan(raw, t, source):
+            if source == BROWSER:
+                raw[15] += 1
+
+        with self.assertRaisesRegex(ValueError, "mixed IPv6 VLANs"):
+            self.check(different_vlan)
+
+    def test_same_link_local_address_from_two_macs(self):
+        for t in (19, 20):  # browser, router
+            def duplicate(raw, stamp, source):
+                if stamp == t:
+                    raw[11] = 3
+
+            with self.subTest(t=t), self.assertRaisesRegex(ValueError, "Ethernet source"):
+                self.check(duplicate)
+
+    def test_reply_sent_to_wrong_group_mac(self):
+        def wrong_destination(raw, t, source):
+            if t == 20:
+                raw[5] ^= 1
+
+        with self.assertRaisesRegex(ValueError, "multicast destination"):
+            self.check(wrong_destination)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -206,6 +206,32 @@ def verify(frames, times, router, browser, address, *, native_startup=False, lea
     return report
 
 
+def verify_capture(stream, times, router, browser, address, *, leases=None):
+    """Bind link-local evidence to one captured Ethernet segment."""
+    from mdns_pcap import _frames, ipv6_vlan, packets
+
+    # The decoded packet iterator discards the VLAN and Ethernet header.
+    # On a trunk, identical link-local addresses can exist on different links.
+    vlan = None
+    sources = {}
+    for _, frame in _frames(stream):
+        tags = ipv6_vlan(frame)
+        if tags is None:
+            continue
+        require(vlan is None or tags == vlan, "mixed IPv6 VLANs")
+        vlan = tags
+        ip = 14 + 4 * len(tags)
+        src = frame[ip + 8:ip + 24]
+        if src not in (router.packed, browser.packed) or frame[ip + 24:ip + 40] != GROUP.packed:
+            continue
+        require(frame[:6] == b"\x33\x33" + GROUP.packed[-4:], "wrong Ethernet multicast destination")
+        mac = frame[6:12]
+        require(any(mac) and not mac[0] & 1 and sources.setdefault(src, mac) == mac,
+                "invalid or conflicting Ethernet source")
+    stream.seek(0)
+    return verify(packets(stream), times, router, browser, address, leases=leases)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
@@ -233,11 +259,10 @@ def main():
                 require(len(times) < len(PHASES) and PHASES[len(times)] == args.phase, "out-of-order marker")
                 print(args.phase, time.time_ns(), file=stream)
             return
-        from mdns_pcap import packets
         with args.timeline.open(encoding="ascii") as stream, args.capture.open("rb") as capture:
             leases = args.leases.read_text(encoding="ascii").splitlines() if args.leases else None
-            print(json.dumps(verify(packets(capture), markers(stream), args.router, args.browser,
-                                    args.peer, leases=leases), indent=2))
+            print(json.dumps(verify_capture(capture, markers(stream), args.router, args.browser,
+                                            args.peer, leases=leases), indent=2))
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
 

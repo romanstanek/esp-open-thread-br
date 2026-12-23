@@ -166,6 +166,7 @@ python3 tests/reverse_thread.py
 python3 tests/split_wire.py
 python3 tests/discovered_udp.py
 python3 tests/discovered_wire.py
+python3 tests/discovery_trial.py
 python3 tests/discovery_gap.py
 tools/test-native-discovery.sh
 tools/test-srp.sh
