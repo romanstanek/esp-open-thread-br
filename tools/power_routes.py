@@ -1,11 +1,32 @@
 """Check the advertised OMR routes on the same tap as a power-cut echo trial."""
 from ipaddress import IPv6Address, IPv6Network
+import struct
 
 from echo_endpoints import require_routed_pair
 from leader_wire import decode_echo
 from matter_ports import _mac
 from mdns_pcap import _frames, ipv6_vlan
 from withdrawal_wire import ALL_NODES, ALL_NODES_MAC, _lifetimes, direct_ra
+
+
+def _check_neighbor(ip, mac, dest_mac, target):
+    # Positive RIOs can coexist with a neighbor advertisement that
+    # explicitly clears IsRouter. Check direct gateway replies on this tap.
+    body = ip[40:]
+    length = int.from_bytes(ip[4:6], "big")
+    multicast = ip[24] == 0xff
+    pseudo = ip[8:40] + struct.pack("!II", length, 58)
+    if (ip[8:24] != target or ip[7] != 255 or length != len(body) or length % 8 or body[1]
+            or not body[4] & 0x80 or (multicast and (body[4] & 0x40 or ip[24:40] != ALL_NODES
+                                                     or dest_mac != ALL_NODES_MAC))
+            or sum(word for word, in struct.iter_unpack("!H", pseudo + body)) % 65535):
+        raise ValueError("invalid gateway neighbor advertisement or missing Router flag")
+    pos = 24
+    while pos < length:
+        kind, units = body[pos:pos+2]
+        if not units or pos + units * 8 > length or (kind == 2 and (units != 1 or body[pos+2:pos+8] != mac)):
+            raise ValueError("invalid gateway neighbor advertisement option")
+        pos += units * 8
 
 
 def _check_on_link(ip, peer):
@@ -66,6 +87,7 @@ def verify_routes(stream, host, peer, macs, routers, cut_ns):
         raise ValueError("expected two distinct unscoped link-local gateway addresses")
     identities = {old: routers[0].packed, new: routers[1].packed}
     events = {old: [], new: []}
+    neighbors = {old: 0, new: 0}
     first = last = vlan = None
     for stamp, frame in _frames(stream):
         mac = frame[6:12]
@@ -101,6 +123,11 @@ def verify_routes(stream, host, peer, macs, routers, cut_ns):
             if lifetime in (0, 0xffffffff) or stamp == cut_ns:
                 raise ValueError("withdrawn, infinite or ambiguous OMR route")
             events[mac].append((stamp, stamp + lifetime * 1_000_000_000))
+        elif ip[6] == 58 and ip[40] == 136 and ip[48:64] in identities.values():
+            if identities.get(mac) != ip[48:64]:
+                raise ValueError("conflicting gateway neighbor advertisement")
+            _check_neighbor(ip, mac, frame[:6], identities[mac])
+            neighbors[mac] += 1
         else:
             continue
         if vlan is not None and vlan != tags:
@@ -109,4 +136,5 @@ def verify_routes(stream, host, peer, macs, routers, cut_ns):
     if first is None or last is None or not first < cut_ns < last:
         raise ValueError("missing echo bounds around power cut")
     return dict(old=_coverage(events[old], first, cut_ns, cut_ns),
-                new=_coverage(events[new], first, cut_ns, last))
+                new=_coverage(events[new], first, cut_ns, last),
+                neighbor_advertisements=dict(old=neighbors[old], new=neighbors[new]))

@@ -5,7 +5,8 @@ from pathlib import Path
 from runpy import run_path
 import unittest
 
-from route_expiry_packets import pio_option, ra_frame, rio_option, sllao_option
+from route_expiry_packets import (eth_frame, icmpv6_checksum, ipv6_packet, pio_option, ra_frame,
+                                  rio_option, sllao_option)
 
 fixture = run_path(str(Path(__file__).with_name("power_cut.py")))
 HOST, PEER, A, B, MACS, BASE, S, MS, CUT, trial, pcap = (
@@ -36,6 +37,25 @@ def check(rows, *, macs=MACS, routers=(RA, RB), cut=CUT):
 
 
 class PowerRoutes(unittest.TestCase):
+    def test_gateway_neighbor_advertisements(self):
+        def reply(flags, target=RB, mac=B, option=B, dst=IPv6Address("ff02::1")):
+            body = bytearray([136, 0, 0, 0, flags, 0, 0, 0]) + target.packed + bytes([2, 1]) + option
+            body[2:4] = icmpv6_checksum(target.packed, dst.packed, body).to_bytes(2, "big")
+            return eth_frame(ipv6_packet(target, dst, 58, body), src_mac=mac,
+                             dst_mac=bytes.fromhex("333300000001") if dst.is_multicast else
+                             bytes.fromhex(MACS[0].replace(":", "")))
+
+        rows = capture()
+        rows["regular"] = CUT - MS, reply(0xe0, RA, A, A, HOST)
+        rows["defense"] = CUT + MS, reply(0xa0)
+        rows["other"] = CUT + 2*MS, reply(0x20, IPv6Address("fe80::c"))
+        self.assertEqual(check(rows)["neighbor_advertisements"], dict(old=1, new=1))
+        for frame in (reply(0x20), reply(0x60, dst=HOST), reply(0xe0), reply(0xa0, option=A),
+                      reply(0xa0, RA), reply(0xa0)[:-1] + b"\x00"):
+            rows["defense"] = CUT + MS, frame
+            with self.subTest(flags=frame[58]), self.assertRaisesRegex(ValueError, "neighbor advertisement"):
+                check(rows)
+
     def test_peer_must_not_be_on_link(self):
         other = bytes.fromhex("0200000000cc")
         rows = capture()

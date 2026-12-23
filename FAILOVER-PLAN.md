@@ -759,6 +759,18 @@ a more specific route to the peer, an unexpired on-link prefix
 advertised for the peer or an observed withdrawal invalidate
 this strict trial. Advertisements alone cannot establish Mac route use.
 
+Keep Neighbor Solicitations and Neighbor Advertisements in the capture.
+`route_coverage.neighbor_advertisements` counts direct ICMPv6 type 136
+frames targeting each gateway's link-local address. A zero count gives
+no evidence about the Router flag. Replay rejects conflicting identities,
+bad checksums, a cleared Router flag and solicited multicast replies.
+When investigating a change, inspect the preceding NS for an unspecified
+source, the gateway address as target and the corresponding solicited-node
+destination. For that duplicate-address probe, an active gateway should
+answer all nodes with Router and Override set and Solicited clear.
+Correlate the tap with the Mac's route and lookup history. The presence
+of a reply alone cannot establish what changed the Mac's routing table.
+
 With `--polls`, omit both manual promotion times. The replay requires
 the long probe windows, consistent host and tap reply hop limits,
 matching firmware and transport, stable router IDs, and a change from
