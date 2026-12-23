@@ -71,6 +71,7 @@
 #ifdef LAB_USB_RECOVERY
 #include "esp_openthread_spinel.h"
 #include "esp_openthread_platform.h"
+#include "esp_random.h"
 #include "esp_timer.h"
 #include "usb_notice.h"
 #include "freertos/task.h"
@@ -78,6 +79,7 @@
 #include "usb_watch.h"
 
 static _Atomic(enum lab_usb_stage) usb_stage = LAB_USB_WAIT_CDC;
+static uint64_t usb_boot_id;
 
 static void usb_update(esp_openthread_mainloop_context_t *loop)
 {
@@ -263,6 +265,7 @@ static int lab_command(int argc, char **argv)
     if (argc == 2 && !strcmp(argv[1], "usb")) {
         lab_usb_status();
 #ifdef LAB_USB_RECOVERY
+        printf("usb_boot_id=%016" PRIx64 "\n", usb_boot_id);
         printf("usb_quarantined=%u idle_attempts=%u spinel_confirmations=%u\n",
                (unsigned)atomic_load(&usb_quarantined), atomic_load(&usb_idle_attempts),
                atomic_load(&usb_confirmations));
@@ -505,6 +508,8 @@ void app_main(void)
 #if CONFIG_OPENTHREAD_RADIO_SPINEL_CUSTOM
     ESP_ERROR_CHECK(usb_rcp_start());
 #ifdef LAB_USB_RECOVERY
+    // Diagnostic correlation only. A CDC reconnect keeps the current boot ID.
+    esp_fill_random(&usb_boot_id, sizeof(usb_boot_id));
     ESP_ERROR_CHECK(xTaskCreate(usb_watch, "usb_watch", 4096, NULL, 3, NULL) == pdPASS
                         ? ESP_OK : ESP_ERR_NO_MEM);
 #endif

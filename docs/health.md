@@ -292,6 +292,13 @@ handoff separately.
    the precise first usable route or prove that no console commands
    were omitted. Review the continuous records as well.
 
+For a clean cold start, the two post-boot P4 samples must show zero USB
+events. When Spinel counters are present they must also stay zero after
+boot. Keep the same counter format throughout a trial. Legacy captures
+without Spinel counters report `rcp_coverage_complete=false`. Use the
+[separate USB trial](../experiments/p4-router/README.md#verify-a-single-live-usb-recovery)
+to measure recovery while the P4 host remains running.
+
 Repeat with delayed carrier. Separately test cancellation during the
 wait, opt-out on the next boot and an isolated leader without neighbors.
 Expect no transit in those negative controls. An isolated leader can

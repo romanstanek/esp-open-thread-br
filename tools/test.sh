@@ -54,6 +54,7 @@ python3 tests/soak_report.py
 python3 tests/matter_ports.py
 python3 tests/matter_handoff.py
 python3 tests/restore_trial.py
+python3 tests/usb_trial.py
 
 lwip="$IDF_PATH/components/lwip/lwip"
 core="$lwip/src/core"

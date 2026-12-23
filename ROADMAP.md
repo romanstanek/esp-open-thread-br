@@ -1168,6 +1168,16 @@ candidate revision, then test cold startup and physical link loss.
 Evaluate the native-radio ESP32-S31 independently. Keep NAT64, Wi-Fi backbone support and
 a management UI separate from the initial Ethernet milestones.
 
+## Recovery checks on 22 December 2026
+
+The four Backbone TMF images passed the build-only fleet check. A live
+preflight now requires a fresh transmit-power read on every radio and
+clean USB counters on the P4. Both P4 recovery layouts built successfully.
+Nine synthetic [USB recovery tests](tests/usb_trial.py) exercised boot
+continuity, retry timing and post-recovery transit. The [physical replay
+procedure](experiments/p4-router/README.md#verify-a-single-live-usb-recovery)
+still needs a real disconnect and fresh peer traffic after the soak.
+
 ## Evidence for every milestone
 
 - Run [host tests](tools/test.sh) and [firmware verification](tools/verify.py)

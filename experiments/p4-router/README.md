@@ -63,9 +63,9 @@ separate factory image. The default, mDNS and Backbone TMF images leave
 these hooks off. The [dual-slot recovery profile](#dual-slot-usb-recovery)
 also includes these hooks, with an additional boot selection check. Keep it off the running endurance bench.
 
-After the first CDC connection, the firmware starts `usb_watch` and
-registers both failure handlers before starting OpenThread. The initial
-wait for the device is unchanged. On Spinel hardware reset fallback,
+The firmware starts `usb_watch` before waiting for the first CDC
+connection. Once connected, it registers both failure handlers before
+starting OpenThread. On Spinel hardware reset fallback,
 the owner invalidates forwarding grants, calls the pinned CDC recovery
 routine and sends one HDLC stack reset for IID zero. OpenThread still
 requires a reset notification and completes its own initialization or
@@ -146,6 +146,37 @@ Keep the other gateway active and log numbered wired and peer probes.
    cause, downtime and `usb_watch` stack minimum. Use
    `tools/endurance.py` for this profile's separate health log.
    The four-board soak checker remains bound to the stock P4 image.
+
+### Verify a single live USB recovery
+
+Use the dedicated factory recovery image on an isolated bench with
+the P4 as the only path in both directions. Preserve continuous console
+logs, host timestamps and the dataset comparison privately. Keep other
+forwarding permissions off. Use a separate trial for permission revocation,
+nested disconnects, retry exhaustion or an OTA reboot.
+
+1. Record unprefixed output of `lab status`, `lab boot`, `lab usb` and
+   `lab health` in order as `before.log`, starting at `boot_restore=`.
+   Confirm active routes. Disconnect and reconnect only the USB radio.
+2. Once routing returns and quarantine clears, record the same commands
+   as `ready.log`. Stop background probes. Run
+   `ping6 --apple-time -n -B "$INTERFACE" -c 2 -s 1232 "$THREAD_PEER"`
+   on the Mac, saving stdout as `wired.txt`. Record `after.log` using
+   the same command sequence. Allow uptime to advance between snapshots.
+3. Run `python3 tools/usb_trial.py "$DIRECTORY"` from the repository root.
+   Add `--idle` for a trial without forwarded echo traffic during the
+   disconnect. This also requires the idle workflow to initiate recovery.
+
+The checker compares the running ELF with `build-p4-recovery` and requires
+the same per-boot diagnostic ID, partition, routes and startup settings.
+It checks a single disconnect, recovery episode, reopen and successful
+Spinel confirmation, followed by exactly two forwarded echo pairs.
+A reconnect may change the router ID or role before the ready snapshot.
+The report separates native Spinel counters from USB events. Its time
+window spans the first two samples and includes any polling delay.
+Review the original records for event order and outage duration. A boot
+ID correlates samples but cannot authenticate a capture. An idle workflow
+observation cannot establish complete radio silence.
 
 ### Offline radio recovery
 

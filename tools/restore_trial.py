@@ -23,7 +23,8 @@ def require(condition, reason):
         raise ValueError(reason)
 
 
-def snapshot(path, board, flags, elf):
+def snapshot(path, board, flags, elf, *, live_usb=False):
+    require(not live_usb or board == "p4", "USB recovery requires P4")
     lines = [line.strip() for line in path.read_text().splitlines() if line.strip()]
 
     def one(marker, pattern):
@@ -35,7 +36,8 @@ def snapshot(path, board, flags, elf):
     require(len(lines) > 2 and lines[0].startswith("boot_restore=") and
             lines[1] == "app_elf_sha256=" + elf, "expected a complete status after the boot record")
     info = capture(path, flags, elf)
-    require(info["identity"] and info["next_boot"]["mode"] == "automatic", "missing automatic boot profile")
+    require(info["identity"] and (live_usb or info["next_boot"]["mode"] == "automatic"),
+            "missing router identity or automatic boot profile")
     require(not any(re.search(r"\blab (auto|stop|publish|boot (save|off))\b", line) for line in lines),
             "unexpected routing or profile command")
     phase, *fields = one("boot_restore=", r"boot_restore=(armed|unarmed|not_started)"
@@ -43,7 +45,8 @@ def snapshot(path, board, flags, elf):
                          r" role_retries=(\d+) link_retries=(\d+))?")
     require((phase == "not_started") == (fields[0] is None), "incomplete boot record")
     records = list(snapshots(lines))
-    require(len(records) == 1 and records[0]["tagged"] and records[0]["task_profile"] == PROFILES[board]
+    profile = "p4-recovery" if live_usb else PROFILES[board]
+    require(len(records) == 1 and records[0]["tagged"] and records[0]["task_profile"] == profile
             and records[0].get("role") == info["role"], "inconsistent health sample")
     health = records[0]
     require(health["stack"]["infra"] is not None and "ip_tx_ok" in health["counters"]
