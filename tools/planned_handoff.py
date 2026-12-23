@@ -11,6 +11,11 @@ means replies advanced first. Bounds use adjacent poll completions as sample
 times, so they exclude console latency uncertainty. Only count one-way growth
 through the poll before the opposite counter advances. Missing observations
 leave the separation and one-way counts unknown.
+
+survivor_windows splits the total at the first poll showing the new gateway.
+The withdrawal interval is counted separately and can cover multiple probes.
+First traffic is the first request or reply increase over the same baseline
+as counter_timing, ignoring denials. Poll indices start at zero.
 """
 import argparse
 from decimal import Decimal
@@ -27,6 +32,17 @@ EVENT = re.compile(TIME + r" (steer|withdraw) ([swpm])")
 
 def deltas(first, last):
     return {name: b - a for name, a, b in zip(("requests", "replies", "denied"), first[2:], last[2:])}
+
+
+def survivor_windows(polls, start, switch, cut, withdraw):
+    base = polls[start - 1]
+    active = next((i for i in range(start, len(polls)) if polls[i][2:4] != base[2:4]), None)
+    return dict(through_first_new_poll=deltas(polls[0], polls[switch]),
+                after_first_new_poll=deltas(polls[switch], polls[-1]),
+                across_withdrawal=deltas(polls[cut-1], polls[cut]),
+                withdrawal_poll_span_s=float(polls[cut][0] - polls[cut-1][0]),
+                first_traffic_poll_index=active,
+                first_traffic_minus_withdrawal_s=None if active is None else float(polls[active][0] - withdraw))
 
 
 def counter_timing(polls, start, switch):
@@ -80,6 +96,7 @@ def analyze(lines, ping):
     if "withdraw" not in events or switch is None or switch + 1 >= len(polls):
         raise ValueError("need a withdrawal and a sustained gateway change")
     withdraw, cut = events["withdraw"]
+    start = events.get("steer", events["withdraw"])[1]
     if cut == len(polls):
         raise ValueError("missing post-withdrawal poll")
     if switch < cut:
@@ -113,7 +130,8 @@ def analyze(lines, ping):
                 withdraw_s=float(withdraw), gateway_vs_withdrawal=phase,
                 first_new_poll_index=switch,
                 last_old_poll_s=float(polls[switch-1][0]), first_new_poll_s=float(polls[switch][0]),
-                counter_timing=counter_timing(polls, events.get("steer", events["withdraw"])[1], switch),
+                counter_timing=counter_timing(polls, start, switch),
+                survivor_windows=survivor_windows(polls, start, switch, cut, withdraw),
                 survivor_total=deltas(polls[0], polls[-1]),
                 survivor_to_last_prewithdraw_poll=deltas(polls[0], polls[cut-1]),
                 prewithdraw_paired_tail=paired, sent=count, received=len(received),

@@ -26,6 +26,15 @@ def ping(lost=()):
 result = analyze(STAGED.splitlines(), ping())
 assert result["gateway_vs_withdrawal"] == "before" and result["prewithdraw_paired_tail"] == 2
 assert result["survivor_total"] == dict(requests=3, replies=5, denied=0)
+assert result["survivor_windows"] == dict(
+    through_first_new_poll=dict(requests=0, replies=2, denied=0),
+    after_first_new_poll=dict(requests=3, replies=3, denied=0),
+    across_withdrawal=dict(requests=1, replies=1, denied=0),
+    withdrawal_poll_span_s=1, first_traffic_poll_index=1, first_traffic_minus_withdrawal_s=-3.8)
+batched = STAGED.replace("5.2 p 11 14 1", "7.7 p 14 17 1")
+windows = analyze(batched.splitlines(), ping())["survivor_windows"]
+assert windows["withdrawal_poll_span_s"] == 3.5
+assert windows["across_withdrawal"] == dict(requests=4, replies=4, denied=0)
 assert result["survivor_to_last_prewithdraw_poll"] == dict(requests=2, replies=4, denied=0)
 assert result["sent"] == result["received"] == 6 and result["max_reply_gap_s"] == 1
 assert result["last_old_poll_s"] == 1.2 and result["first_new_poll_s"] == 2.2
@@ -61,6 +70,24 @@ result = analyze(IMMEDIATE.splitlines(), ping((1,)))
 assert result["steer_s"] is None and result["gateway_vs_withdrawal"] == "after"
 assert result["missing_ranges"] == [(1, 1)] and result["max_reply_gap_s"] == 2
 assert result["prewithdraw_paired_tail"] == 0
+# A gateway poll can precede all survivor traffic. A denial alone does not
+# establish that the survivor handled a request or reply.
+quiet = """0.2 m 8 9 1
+1 withdraw m
+1.8 m 8 9 2
+2.2 p 8 9 2
+3.2 p 9 10 2
+4.2 p 10 11 2
+5.2 p 11 12 2"""
+windows = analyze(quiet.splitlines(), ping((1,)))["survivor_windows"]
+assert windows == dict(through_first_new_poll=dict(requests=0, replies=0, denied=1),
+                       after_first_new_poll=dict(requests=3, replies=3, denied=0),
+                       across_withdrawal=dict(requests=0, replies=0, denied=1),
+                       withdrawal_poll_span_s=1.6, first_traffic_poll_index=3,
+                       first_traffic_minus_withdrawal_s=2.2)
+no_traffic = quiet.splitlines()[:4] + ["3.2 p 8 9 2", "4.2 p 8 9 2", "5.2 p 8 9 2"]
+windows = analyze(no_traffic, ping())["survivor_windows"]
+assert windows["first_traffic_poll_index"] is windows["first_traffic_minus_withdrawal_s"] is None
 assert analyze(STAGED.splitlines(), ping().replace("25 ms", "1000 ms", 1))["late_1hz"] == 1
 assert analyze(STAGED.replace("10 13", "10 12").splitlines(), ping())["prewithdraw_paired_tail"] == 0
 
