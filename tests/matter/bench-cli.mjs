@@ -149,7 +149,7 @@ export async function main(interfacesOf = networkInterfaces, createNetwork, onLo
     if (candidate) {
         stage = "promoting verified controller copy";
         check(result?.subscribed === true && result.fabric === saved.fingerprint.slice(0, 16));
-        candidate.promote();
+        candidate.promote(verifyLock);
     }
     if (trace) Object.assign(result, trace.finish());
     if (witness) Object.assign(result, witness.finish());

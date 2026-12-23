@@ -15,7 +15,7 @@ case "${1-}" in
         cp tests/matter/{package.json,package-lock.json,bench*.mjs,nexus.mjs} build-matter-bench/
         cd build-matter-bench
         npm ci --ignore-scripts --no-fund --no-audit --prefer-offline
-        node --test bench-deadline.test.mjs bench-ethernet.test.mjs bench-publisher-lifecycle.test.mjs bench-config.test.mjs bench-store.test.mjs bench-renumber.test.mjs bench-network.test.mjs bench-groups.test.mjs
+        node --test bench-deadline.test.mjs bench-ethernet.test.mjs bench-publisher-lifecycle.test.mjs bench-config.test.mjs bench-store.test.mjs bench-tree.test.mjs bench-recovery.test.mjs bench-renumber.test.mjs bench-network.test.mjs bench-groups.test.mjs
         node bench-test.mjs
         node bench-test.mjs --lit
         node bench-test.mjs --lit-cold
@@ -31,7 +31,12 @@ case "${1-}" in
         node bench-test.mjs --lit-renumber
         node bench-test.mjs --groups
         node bench-test.mjs --group-renumber
+        node bench-test.mjs --group-recover
         touch .ready
+        ;;
+    finish-renumber)
+        [[ $# == 1 ]] || exit 2
+        exec node tests/matter/bench-recover.mjs private/matter-controller
         ;;
     group-nexus|transit|lost-close|always_on|sleepy|both)
         [[ -f build-matter-bench/.ready ]] || {
@@ -105,7 +110,7 @@ case "${1-}" in
         exec node build-matter-bench/bench-cli.mjs private/matter-controller "$@"
         ;;
     *)
-        echo 'Usage: tools/matter-bench.sh prepare | group-nexus | transit | lost-close | {always_on|sleepy} {pair|status|on|off|watch} | sleepy status --require-check-in [--advertise] | both {watch|renumber|enroll-group|group-on|group-off} [--advertise]' >&2
+        echo 'Usage: tools/matter-bench.sh prepare | finish-renumber | group-nexus | transit | lost-close | {always_on|sleepy} {pair|status|on|off|watch} | sleepy status --require-check-in [--advertise] | both {watch|renumber|enroll-group|group-on|group-off} [--advertise]' >&2
         exit 2
         ;;
 esac

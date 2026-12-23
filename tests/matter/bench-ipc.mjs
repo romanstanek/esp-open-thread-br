@@ -4,6 +4,21 @@ import { checkInGuard } from "./bench-bridge.mjs";
 import { AsyncLocalStorage } from "node:async_hooks";
 import assert from "node:assert/strict";
 if (!process.send) throw new Error("Requires an isolated fixture");
+if (process.argv[5] === "--interrupt-promotion") {
+    assert.deepEqual(process.argv.slice(3), ["both", "renumber", "--interrupt-promotion"]);
+    process.argv.pop();
+    const { default: fs } = await import("node:fs");
+    const { join } = await import("node:path");
+    const { syncBuiltinESMExports } = await import("node:module");
+    const root = fs.realpathSync(process.argv[2]);
+    const rename = fs.renameSync;
+    fs.renameSync = (source, destination) => {
+        rename(source, destination);
+        if (source === join(root, ".renumber-pending", "openbr-controller") &&
+            destination === join(root, "openbr-controller")) process.exit(73);
+    };
+    syncBuiltinESMExports();
+}
 const loseClose = process.argv[5] === "--lose-close";
 const resolveLocal = process.argv[5] === "--lit-resolve";
 const restoredWake = process.argv[5] === "--lit-restored";

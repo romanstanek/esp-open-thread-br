@@ -1953,6 +1953,18 @@ using the actual IPC datagrams with synthetic Ethernet paths. Interrupting
 each of the eleven promotion renames left the workspace blocked and the
 original files recoverable in the test fixture.
 
+The [offline repair](docs/matter-controller.md#finish-an-interrupted-promotion)
+then completed all eleven grouped and seven ungrouped interruption
+points in separate processes. It also completed both journaled cases
+before the first move and a second interruption during repair. An isolated Matter.js trial interrupted promotion after
+installing the new SDK store. The controller rejected a group command
+while the files were mixed. After repair both virtual lights subscribed
+on the original fabric and accepted multicast On and Off without new
+enrollment. These controlled exits released the workspace lock. After
+SIGKILL of a separate test child the repair command refused to bypass
+the surviving lock and left the mixed workspace unchanged. Recovery
+from a hard power cut and physical light recovery remain unverified.
+
 The [host forwarding test](docs/matter-controller.md#firmware-handoff-replay)
 then routed the virtual exchanges through two lwIP processes. With A
 disconnected, B rejected the old addresses and blocked the new ones

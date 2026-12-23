@@ -1,8 +1,9 @@
 // Controller workspace operations only. Never change the source SDK
 // directory while a candidate is proving its two CASE sessions.
-import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync,
+import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync,
     rmdirSync, writeFileSync } from "node:fs";
-import { randomUUID } from "node:crypto";
+import { preparePromotion, resumePromotion } from "./bench-promotion.mjs";
+import { treeDigest } from "./bench-tree.mjs";
 import { basename, join } from "node:path";
 import { parseConfig, validateRenumber } from "./bench-config.mjs";
 
@@ -32,7 +33,7 @@ export function bindingOf(cfg) {
 
 // SDK locking covers one storage path. This additional exclusion covers
 // both the original and the staged path during copy and promotion.
-export function lockWorkspace(root) {
+function acquire(root) {
     check(privateStat(root).isDirectory());
     check(!/^\.renumber-(pending$|previous-)/.test(basename(realpathSync(root))));
     const lock = join(root, ".bench-running");
@@ -42,9 +43,34 @@ export function lockWorkspace(root) {
         const current = privateStat(lock);
         check(current.isDirectory() && current.dev === owner.dev && current.ino === owner.ino);
     }
-    process.once("exit", () => { try { verifyLock(); rmdirSync(lock); } catch {} });
+    function onExit() {
+        try { release(); } catch {}
+    }
+    function release() {
+        verifyLock();
+        rmdirSync(lock);
+        process.removeListener("exit", onExit);
+    }
+    process.once("exit", onExit);
+    return { verifyLock, release };
+}
+
+export function lockWorkspace(root) {
+    const { verifyLock } = acquire(root);
     check(!existsSync(join(root, ".renumber-pending")));
     return verifyLock;
+}
+
+// Offline and explicit. Never open a CASE session or retry commissioning.
+export function finishRenumber(root) {
+    const { verifyLock, release } = acquire(root);
+    try {
+        privateStore(root);
+        check(!existsSync(join(root, "config.json")));
+        resumePromotion(root, verifyLock);
+    } finally {
+        release();
+    }
 }
 
 export function stageRenumber(root, previous, next, saved) {
@@ -57,7 +83,7 @@ export function stageRenumber(root, previous, next, saved) {
     check(lstatSync(original(store)).isDirectory() &&
         !["matter.lock", "matter.pid"].some(name => existsSync(join(original(store), name))));
     const binding = bindingOf(next);
-    const files = [store, "network.json", "binding.json"];
+    const sourceDigest = treeDigest(original(store));
     const updates = { "network.json": next, "binding.json": { ...saved, binding } };
     const snapshot = new Map();
     function remember(name) {
@@ -75,7 +101,6 @@ export function stageRenumber(root, previous, next, saved) {
             const receipt = JSON.parse(remember(name));
             check(receipt.fingerprint === saved.fingerprint && receipt.binding === saved.binding);
             updates[name] = { ...receipt, binding };
-            files.push(name);
         }
     }
     const expected = Object.entries(updates).map(([name, value]) => [name, JSON.stringify(value)]);
@@ -88,23 +113,19 @@ export function stageRenumber(root, previous, next, saved) {
         path: pending,
         // Leave the pending directory in place on any error, including
         // interruption between renames. A mixed store must never run.
-        promote() {
+        promote(verifyLock = () => {}) {
             privateStore(root);
-            check(readdirSync(pending).length === files.length && lstatSync(staged(store)).isDirectory());
+            check(readdirSync(pending).length === expected.length + 1 && lstatSync(staged(store)).isDirectory());
             for (const [name, value] of expected) check(readFileSync(staged(name), "utf8") === value);
             for (const [name, value] of snapshot) check(readFileSync(original(name), "utf8") === value);
             for (const name of ["group-started.json", "group-ready.json"])
                 check(existsSync(original(name)) === started);
             for (const path of [original(store), staged(store)])
                 check(!["matter.lock", "matter.pid"].some(name => existsSync(join(path, name))));
-            const archive = original(".renumber-previous-" + randomUUID());
-            mkdirSync(archive, { mode: 0o700 });
-            for (const name of files) {
-                renameSync(original(name), join(archive, name === "network.json" ? "network-previous.json" : name));
-                renameSync(staged(name), original(name));
-            }
-            renameSync(original("network-next.json"), join(archive, "network-next.json"));
-            rmdirSync(pending);
+            check(treeDigest(original(store)) === sourceDigest);
+            verifyLock();
+            preparePromotion(root, started);
+            resumePromotion(root, verifyLock);
         },
     };
 }

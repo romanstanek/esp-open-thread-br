@@ -61,7 +61,7 @@ test("promotion keeps a separate original and updates both group receipts", t =>
     assert.ok(!existsSync(path("network-next.json")) && !existsSync(candidate.path));
 });
 
-test("interruption after every promotion rename quarantines the workspace and preserves originals", t => {
+test("every interrupted promotion stays quarantined until explicit forward recovery", t => {
     const moduleUrl = JSON.stringify(new URL("./bench-store.mjs", import.meta.url).href);
     const child = (root, script, ...args) => {
         const result = spawnSync(process.execPath, ["--input-type=module", "-e", script, ...args],
@@ -72,7 +72,7 @@ test("interruption after every promotion rename quarantines the workspace and pr
     };
     // Fault only the child, after preflight, using the real filesystem for
     // every rename. Normal exit releases the transient workspace lock so a
-    // fresh process must observe the pending marker itself, even when empty.
+    // fresh process must observe the pending marker itself, even when only the proof remains.
     const interrupt = `
         import fs from "node:fs";
         import { syncBuiltinESMExports } from "node:module";
@@ -85,6 +85,7 @@ test("interruption after every promotion rename quarantines the workspace and pr
         const move = fs.renameSync;
         let remaining = Number(process.argv[1]);
         fs.renameSync = (...args) => {
+            if (remaining === 0) process.exit(73);
             move(...args);
             if (--remaining === 0) process.exit(73);
         };
@@ -98,40 +99,75 @@ test("interruption after every promotion rename quarantines the workspace and pr
         try { lockWorkspace(process.cwd()); }
         catch (error) { if (error.message === "Invalid controller workspace") process.exit(74); throw error; }
     `;
-    const files = ["openbr-controller/state", "network.json", "binding.json", "group-started.json",
-        "group-ready.json", "network-next.json"];
-    // Five archive/install pairs, followed by archiving the proposal.
-    for (let step = 1; step <= 11; ++step) {
-        const { root, path } = workspace(t);
-        put(path("group-started.json"), saved);
-        put(path("group-ready.json"), { ...saved, address: "group" });
-        const credentials = "openbr-controller/credentials";
-        put(path(credentials), "synthetic-credential-marker");
-        const originalBytes = readFileSync(path(credentials));
-        const originals = files.map(name => readFileSync(path(name)));
-        assert.equal(child(root, interrupt, String(step)), 73);
-        const archives = readdirSync(root).filter(name => name.startsWith(".renumber-previous-"));
-        assert.equal(archives.length, 1);
-        const archive = path(archives[0]), pending = path(".renumber-pending");
-        assert.ok(existsSync(pending) && !existsSync(path(".bench-running")));
-        if (step === 2) {
+    const repair = `
+        import { finishRenumber } from ${moduleUrl};
+        try { await finishRenumber(process.cwd()); }
+        catch { process.exit(75); }
+    `;
+    // Each archive/install pair and then archiving the proposal can be
+    // interrupted. The final rename of pending to proof commits the result.
+    for (const grouped of [true, false]) {
+        const groups = grouped ? ["group-started.json", "group-ready.json"] : [];
+        const files = ["openbr-controller/state", "network.json", "binding.json", ...groups, "network-next.json"];
+        const steps = grouped ? 11 : 7;
+        for (let step = 0; step <= steps; ++step) {
+            const { root, path } = workspace(t);
+            if (grouped) {
+                put(path("group-started.json"), saved);
+                put(path("group-ready.json"), { ...saved, address: "group" });
+            }
+            const credentials = "openbr-controller/credentials";
+            put(path(credentials), "synthetic-credential-marker");
+            const originalBytes = readFileSync(path(credentials));
+            const originals = files.map(name => readFileSync(path(name)));
+            assert.equal(child(root, interrupt, String(step)), 73);
+            const archives = readdirSync(root).filter(name => name.startsWith(".renumber-previous-"));
+            assert.equal(archives.length, 1);
+            const archive = path(archives[0]), pending = path(".renumber-pending");
+            assert.ok(existsSync(pending) && !existsSync(path(".bench-running")));
+            if (step === 2) {
+                assert.equal(read(path("openbr-controller/state")), "verified");
+                assert.deepEqual(read(path("network.json")), old); // genuinely mixed
+            }
+            const journal = readFileSync(join(pending, "promotion.json"));
+            if (step === steps) assert.deepEqual(readdirSync(pending), ["promotion.json"]);
+            for (const dir of [root, pending, archive]) assert.equal(child(dir, restart), 74);
+            assert.ok(!existsSync(path(".bench-running")));
+            privateStore(root); // includes candidate, archive, receipts and both SDK copies
+            for (const dir of [step === 0 ? root : archive, step < 2 ? pending : root]) {
+                const copy = join(dir, credentials);
+                const stat = lstatSync(copy);
+                assert.ok(stat.isFile() && stat.nlink === 1 && !(stat.mode & 0o077));
+                assert.ok(readFileSync(copy).equals(originalBytes), "credential copy changed");
+            }
+            for (const [i, name] of files.entries()) {
+                const original = step > 2 * i ?
+                    join(archive, name === "network.json" ? "network-previous.json" : name) : path(name);
+                assert.ok(readFileSync(original).equals(originals[i]), "original file changed during interruption");
+            }
+            assert.equal(child(root, repair), 0, `recovery after rename ${step} of ${steps}`);
+            assert.ok(!existsSync(pending) && !existsSync(path("network-next.json")));
+            assert.ok(!existsSync(path(".bench-running")));
+            assert.equal(child(root, restart), 0);
+            assert.equal(child(root, repair), 75); // A committed promotion cannot be replayed.
+            privateStore(root);
+            assert.deepEqual(readdirSync(root).filter(name => name.startsWith(".renumber-previous-")), archives);
+            assert.deepEqual(readdirSync(join(archive, "proof")), ["promotion.json"]);
+            assert.ok(readFileSync(join(archive, "proof/promotion.json")).equals(journal));
+            for (const [i, name] of files.entries()) {
+                const original = join(archive, name === "network.json" ? "network-previous.json" : name);
+                assert.ok(readFileSync(original).equals(originals[i]), "recovery changed the archived original");
+            }
+            for (const dir of [root, archive])
+                assert.ok(readFileSync(join(dir, credentials)).equals(originalBytes), "recovery changed credentials");
             assert.equal(read(path("openbr-controller/state")), "verified");
-            assert.deepEqual(read(path("network.json")), old); // genuinely mixed
-        }
-        if (step === 11) assert.deepEqual(readdirSync(pending), []);
-        for (const dir of [root, pending, archive]) assert.equal(child(dir, restart), 74);
-        assert.ok(!existsSync(path(".bench-running")));
-        privateStore(root); // includes candidate, archive, receipts and both SDK copies
-        for (const dir of [archive, step === 1 ? pending : root]) {
-            const copy = join(dir, credentials);
-            const stat = lstatSync(copy);
-            assert.ok(stat.isFile() && stat.nlink === 1 && !(stat.mode & 0o077));
-            assert.ok(readFileSync(copy).equals(originalBytes), "credential copy changed");
-        }
-        for (const [i, name] of files.entries()) {
-            const original = step > 2 * i ?
-                join(archive, name === "network.json" ? "network-previous.json" : name) : path(name);
-            assert.ok(readFileSync(original).equals(originals[i]), "original file changed during interruption");
+            assert.deepEqual(read(path("network.json")), next);
+            assert.deepEqual(read(path("binding.json")), { ...saved, binding: bindingOf(next) });
+            for (const file of ["group-started.json", "group-ready.json"]) {
+                assert.equal(existsSync(path(file)), grouped);
+                if (grouped)
+                    assert.deepEqual(read(path(file)), { ...read(join(archive, file)), binding: bindingOf(next) });
+            }
         }
     }
 });
@@ -171,4 +207,13 @@ test("excludes concurrent users and linked files", t => {
         assert.throws(() => privateStore(root));
         rmSync(path("alias"));
     }
+});
+
+test("a change to the original SDK while staging prevents creating a journal", t => {
+    const { path, stage } = workspace(t);
+    const candidate = stage();
+    put(path("openbr-controller/state"), "advanced");
+    assert.throws(() => candidate.promote());
+    assert.equal(read(path("openbr-controller/state")), "advanced");
+    assert.ok(!existsSync(join(candidate.path, "promotion.json")));
 });

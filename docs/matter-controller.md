@@ -239,14 +239,43 @@ store. The previous store and both configuration files remain in a
 private `.renumber-previous-*` archive. A complete pair of group receipts
 moves with the binding. Verify multicast delivery separately.
 
-Only one runner may use this workspace. An interruption can leave
-`.bench-running` or `.renumber-pending` behind. Stop if either remains
-after the process exits. Preserve the full directory for inspection.
-Promotion uses multiple renames, so the active files may be from
-different generations. A failed attempt can also advance a light's
-Check-In state. Never run the archive or candidate independently,
-clear the markers to force a retry, or restore an older controller
-alongside a live one.
+Only one runner may use this workspace. A failed attempt can advance
+a light's Check-In state. Never run the archive or candidate independently,
+remove markers to force a retry, or restore an older controller alongside
+a live one.
+
+### Finish an interrupted promotion
+
+The runner writes a private `.renumber-pending/promotion.json` only
+after both subscriptions succeed, the SDK closes, the final interface
+check passes and the original store still matches its initial digest.
+If interrupted during promotion, the active store may contain files
+from different generations. Normal commands refuse to open it.
+
+1. Confirm the original controller has exited. Preserve the entire
+   workspace, including hidden directories. Leave the original in place.
+   Recovery requires the original filesystem identities. If
+   `.bench-running` remains, or there is no complete journal in the
+   pending directory, stop and inspect the workspace. A forced kill
+   or power failure can leave this state.
+2. For an interrupted journaled promotion with the lock released,
+   run `tools/matter-bench.sh finish-renumber` on the original machine.
+   This command opens no network or controller sessions. It validates
+   the original and staged file identities and contents, the archive
+   and the exact sequence of completed moves. It only finishes the
+   remaining moves forward. The last move preserves the journal in
+   the archive's `proof/` directory and removes the pending marker.
+   If verification fails, preserve the files for inspection. The
+   journal detects inconsistent files in a trusted private workspace.
+   It does not authenticate independently supplied files.
+3. Recheck Ethernet paths and grants. Run both individual status
+   commands above and check the fabric prefix, subscriptions and
+   observed device states before issuing any further commands.
+
+The offline test `node build-matter-bench/bench-test.mjs --group-recover`
+interrupts promotion just after installing the verified SDK store.
+It checks that group control is refused until recovery, then reconnects
+both virtual lights and exercises their existing group on the new /64.
 
 Finally, [capture the four retained controls](#replay-controls-after-a-thread-prefix-change)
 and observe both physical lights.

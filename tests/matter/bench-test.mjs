@@ -26,7 +26,8 @@ const immediate = process.argv[2] === "--recover-close";
 const lostClose = immediate || process.argv[2] === "--lost-close";
 const groupNexus = process.argv[2] === "--group-nexus";
 const groupTransit = groupNexus || process.argv[2] === "--group-transit";
-const groupRenumber = process.argv[2] === "--group-renumber";
+const groupRecover = process.argv[2] === "--group-recover";
+const groupRenumber = groupRecover || process.argv[2] === "--group-renumber";
 const groups = groupRenumber || groupTransit || process.argv[2] === "--groups";
 const commands = process.argv[2] === "--commands";
 const litRenumber = process.argv[2] === "--lit-renumber";
@@ -101,7 +102,9 @@ sim.router.add(packet => {
 async function command(role, action, expectFailure = false, pin) {
     const args = [dir, role, action];
     const lose = lostClose && !missedClose && role === "sleepy" && action === "status";
-    if (lose) args.push("--lose-close");
+    const interrupt = groupRecover && action === "renumber";
+    if (interrupt) args.push("--interrupt-promotion");
+    else if (lose) args.push("--lose-close");
     else if (expiry && action === "on") args.push("--lit-expiry");
     else if (resolveProxy && action === "off") args.push("--lit-restored");
     else if (cold && action === "on") args.push(resolveLocal ? "--lit-resolve" : "--lit-cold");
@@ -110,8 +113,9 @@ async function command(role, action, expectFailure = false, pin) {
     child = fork(new URL("./bench-ipc.mjs", import.meta.url), args,
         { silent: true, serialization: "advanced" });
     const done = once(child, "close");
-    let delivery, deliveryError;
+    let delivery, deliveryError, messages = 0;
     child.on("message", packet => {
+        ++messages;
         if (packet === "group-listening") {
             assert.ok(waitingForSocket);
             waitingForSocket = false;
@@ -202,10 +206,19 @@ async function command(role, action, expectFailure = false, pin) {
     await delivery;
     if (deliveryError) throw deliveryError;
     if (input) assert.ok(!errors.includes(input) && !JSON.stringify(output).includes(input));
+    if (interrupt) {
+        assert.equal(exit, 73, errors);
+        assert.equal(output.length, 0);
+        return;
+    }
     if (expectFailure) {
         assert.equal(exit, 1);
         assert.equal(output.length, 0);
         assert.match(errors, /^Matter bench failed during /);
+        if (expectFailure === "quarantine") {
+            assert.match(errors, /^Matter bench failed during private workspace validation\./);
+            assert.equal(messages, 0, "quarantined controller emitted traffic or opened sockets");
+        }
         return;
     }
     assert.equal(exit, 0, errors);
@@ -575,11 +588,11 @@ async function groupRestart() {
         });
         return values;
     });
-    async function refuse(action) {
+    async function refuse(action, reason = true) {
         const before = roles.map(role => lights[role].state.onOff.onOff);
         groupFrames = 0;
         for (const values of changes) values.length = 0;
-        await command("both", action, true);
+        await command("both", action, reason);
         assert.equal(groupFrames, 0);
         assert.deepEqual(roles.map(role => lights[role].state.onOff.onOff), before);
         assert.deepEqual(changes, [[], []]);
@@ -637,9 +650,20 @@ async function groupRestart() {
                 // devices. Keep the original group, keys and endpoints.
                 movePeers(nextNetwork());
                 const moved = await command("both", "renumber");
-                assert.equal(moved.fabric, fabric);
-                assert.equal(moved.binding, "6c6fe50acc5b9e88930a964e6cf80e7a6778e61f87c7fe5f1dbace425a86cae4");
-                assert.equal(moved.subscribed, true);
+                if (groupRecover) {
+                    await refuse("group-on", "quarantine");
+                    const recovery = fileURLToPath(new URL("./bench-recover.mjs", import.meta.url));
+                    execFileSync(process.execPath, [recovery, dir], { stdio: "pipe" });
+                    for (const role of roles) {
+                        const restored = await command(role, "status");
+                        assert.equal(restored.fabric, fabric);
+                        assert.ok(restored.subscribed && !restored.on);
+                    }
+                } else {
+                    assert.equal(moved.fabric, fabric);
+                    assert.equal(moved.binding, "6c6fe50acc5b9e88930a964e6cf80e7a6778e61f87c7fe5f1dbace425a86cae4");
+                    assert.equal(moved.subscribed, true);
+                }
                 assert.equal(groupFrames, 0);
                 const saved = JSON.parse(readFileSync(join(dir, "binding.json"), "utf8"));
                 assert.notEqual(saved.binding, receipt.binding);
@@ -678,6 +702,7 @@ async function groupRestart() {
     assert.equal(devices.always_on.stateOf("groupKeyManagement").groupTable.length, 1);
     await refuse("group-on");
     console.log("PASS fresh-process group enrollment, duplicate rejection and multicast On/Off on both lights");
+    if (groupRecover) console.log("PASS interrupted promotion, quarantine, offline repair and two fresh subscriptions");
     if (groupRenumber) console.log("PASS retained group controlled both lights after a shared /64 change");
     console.log("PASS missing or changed receipt, already-at-target and removed member blocked before multicast");
     if (groupTransit) console.log("PASS encrypted group commands through lwIP, disabled grant and duplicate rejected");
