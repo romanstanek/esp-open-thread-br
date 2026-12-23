@@ -419,6 +419,13 @@ were added to the firmware. The simulated senders knew the target and
 used a fixed schedule. Verify radio load, asymmetric loss and real wired
 recovery before enabling automatic probes.
 
+An [automatic leader-loss replay](FAILOVER-PLAN.md#automatic-routing-during-simulated-leader-loss)
+measured a 42.649 s gap between leader promotion and route publication
+with the stock OpenThread notifier. With simulated wired traffic and
+the firmware lwIP queue, the first reply reached Ethernet at 173.002 s
+after the cut. An isolated notifier experiment reduced that to 131.230 s.
+The change is confined to Nexus. Verify the scenario on hardware.
+
 Physical expiry remains open. Run a single-router outage longer than the
 advertised lifetime, then repeat with both routers on a shared OMR. The [dual-router bench](README.md#dual-border-router-failover)
 verified both directions of controlled handoff and sudden loss of the

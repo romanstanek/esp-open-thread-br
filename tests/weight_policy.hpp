@@ -106,6 +106,8 @@ struct WeightPolicy
 #ifdef OPENBR_PREFIX_DELAY
         VerifyOrQuit(prefixReady - promotion == OPENBR_PREFIX_DELAY);
         VerifyOrQuit(attempts == (OPENBR_PREFIX_DELAY < LAB_ELECTION_MS ? 1u : 0u));
+#elif defined(OPENBR_WEIGHT_WIRE)
+        VerifyOrQuit(!attempts && prefixReady <= released);
 #elif defined(OPENBR_WEIGHT_RECOVERY)
         VerifyOrQuit(attempts == 1 && restarted == released);
 #else

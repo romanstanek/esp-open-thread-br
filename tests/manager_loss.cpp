@@ -1,0 +1,329 @@
+// Radio-only Thread return path. RoutingManager generates all prefixes
+// and routes. Inject echoes at B and observe replies at its host boundary.
+// The LAN remains up. Optional lwIP ingress and egress exercise packet
+// forwarding and the hold queue. There is no RTOS or physical Ethernet.
+#include <openthread/border_router.h>
+#include <openthread/border_routing.h>
+#include <openthread/link.h>
+#include <openthread/netdata.h>
+#include <openthread/platform/infra_if.h>
+#include "platform/nexus_core.hpp"
+#include "platform/nexus_node.hpp"
+#ifdef OPENBR_WEIGHT_RECOVERY
+#include "thread/network_data_notifier.hpp"
+extern "C" void WeightTrialGateway(ot::NetworkData::Notifier *owner, uint16_t leader);
+#endif
+#include "../main/election_neighbor.h"
+
+using namespace ot;
+using namespace ot::Nexus;
+
+#ifdef OPENBR_WEIGHT_WIRE
+#include "weight_wire.h"
+#include "weight_ingress.hpp"
+#endif
+
+static unsigned Now() { return Core::Get().GetNow().GetValue(); }
+
+struct Gateway
+{
+    otInstance *ot;
+    otOperationalDatasetTlvs dataset{};
+    otExtendedPanId xpan;
+    lab_partition partition{};
+    uint32_t retained[32]{};
+    Ip6::Prefix link, omr;
+    unsigned next = 0, promotion = 0, neighbor = 0, datasetEvents = 0, favored = 0;
+    bool valid = false;
+    unsigned restarted = 0;
+
+    explicit Gateway(Node &node) : ot(&node.GetInstance()), xpan(*otThreadGetExtendedPanId(ot))
+    {
+        SuccessOrQuit(otDatasetGetActiveTlvs(ot, &dataset));
+        SuccessOrQuit(otBorderRoutingInit(ot, 1, false));
+        SuccessOrQuit(otBorderRoutingGetOnLinkPrefix(ot, &link));
+        VerifyOrQuit(link.GetLength() == 64 && lab_local_prefix_matches(link.mPrefix.mFields.m8, xpan.m8));
+        CheckIdentity();
+        SuccessOrQuit(otSetStateChangedCallback(ot, Changed, this));
+        VerifyOrQuit(otThreadGetLocalLeaderWeight(ot) == 65);
+    }
+
+    void CheckIdentity()
+    {
+        otOperationalDatasetTlvs current{};
+        SuccessOrQuit(otDatasetGetActiveTlvs(ot, &current));
+        VerifyOrQuit(lab_same_dataset(&current, &dataset) && !strcmp(otThreadGetNetworkName(ot), LAB_NAME) &&
+                     !memcmp(&xpan, otThreadGetExtendedPanId(ot), sizeof(xpan)));
+    }
+
+    static void Changed(otChangedFlags flags, void *context)
+    {
+        auto &g = *static_cast<Gateway *>(context);
+        if (!(flags & (OT_CHANGED_THREAD_ROLE | OT_CHANGED_THREAD_PARTITION_ID | OT_CHANGED_ACTIVE_DATASET |
+                       OT_CHANGED_THREAD_NETWORK_NAME | OT_CHANGED_THREAD_EXT_PANID))) return;
+        g.CheckIdentity();
+        if (flags & OT_CHANGED_ACTIVE_DATASET)
+        {
+            ++g.datasetEvents;
+            flags &= ~OT_CHANGED_ACTIVE_DATASET;
+        }
+        auto role = otThreadGetDeviceRole(g.ot);
+        auto action = lab_transition(flags, role, true);
+        VerifyOrQuit(action == LAB_KEEP || action == LAB_RESUME);
+        if (!(flags & OT_CHANGED_THREAD_PARTITION_ID)) return;
+        VerifyOrQuit(action == LAB_RESUME && role == OT_DEVICE_ROLE_LEADER && !g.promotion &&
+                     otBorderRoutingGetState(g.ot) == OT_BORDER_ROUTING_STATE_RUNNING);
+        g.next = g.promotion = Now();
+        VerifyOrQuit(lab_takeover(&g.partition, otThreadGetPartitionId(g.ot), g.promotion));
+        lab_neighbor_ready(g.ot, true, 0, g.retained, &g.partition);
+    }
+
+    void Poll()
+    {
+        unsigned now = Now();
+        if (now < next) return;
+        auto role = otThreadGetDeviceRole(ot);
+        VerifyOrQuit(lab_role_allowed(role, true));
+        bool adjacent = lab_neighbor_ready(ot, false, now, retained, &partition);
+        bool ready = lab_partition_ready(&partition, otThreadGetPartitionId(ot), adjacent, now);
+        next = now + 500;
+        if (!ready)
+        {
+            VerifyOrQuit(otBorderRoutingGetState(ot) == OT_BORDER_ROUTING_STATE_DISABLED);
+            return;
+        }
+        if (otBorderRoutingGetState(ot) == OT_BORDER_ROUTING_STATE_DISABLED)
+        {
+            SuccessOrQuit(otBorderRoutingSetEnabled(ot, true));
+            SuccessOrQuit(otPlatInfraIfStateChanged(ot, 1, true));
+        }
+        VerifyOrQuit(otBorderRoutingGetState(ot) == OT_BORDER_ROUTING_STATE_RUNNING);
+        partition.qualified_router = role == OT_DEVICE_ROLE_ROUTER;
+        if (promotion && !partition.election_until_ms && !neighbor) neighbor = now;
+        Ip6::Prefix prefix;
+        otRoutePreference preference;
+        SuccessOrQuit(otBorderRoutingGetFavoredOnLinkPrefix(ot, &prefix));
+        SuccessOrQuit(otBorderRoutingGetFavoredOmrPrefix(ot, &omr, &preference));
+        valid = prefix.GetLength() == 64 && omr.GetLength() == 64;
+        if (valid)
+        {
+            VerifyOrQuit(prefix == link && preference == OT_ROUTE_PREFERENCE_LOW);
+            if (promotion && !favored) favored = now;
+            if (partition.retry_until_ms && lab_retry_queries(ot, &omr, now, retained, &partition))
+            {
+                VerifyOrQuit(neighbor && now < promotion + LAB_ELECTION_MS);
+                if (!restarted) restarted = now;
+            }
+        }
+        // Both gateways start at 65, with no operator overrides.
+        uint8_t weight = partition.qualified_router && valid ? 66 : 65;
+        if (otThreadGetLocalLeaderWeight(ot) != weight) otThreadSetLocalLeaderWeight(ot, weight);
+        if (lab_retry_due(&partition, now)) next = now + 100;
+    }
+};
+
+static bool Route(Node &node, uint16_t rloc, otRoutePreference pref)
+{
+    otNetworkDataIterator it = OT_NETWORK_DATA_ITERATOR_INIT;
+    otExternalRouteConfig route;
+    Ip6::Prefix ula;
+    SuccessOrQuit(ula.FromString("fc00::/7"));
+    otError err;
+    while ((err = otNetDataGetNextRoute(&node.GetInstance(), &it, &route)) == OT_ERROR_NONE)
+    {
+        VerifyOrQuit(AsCoreType(&route.mPrefix) == ula && route.mStable);
+        if (route.mRloc16 == rloc && route.mPreference == pref) return true;
+    }
+    VerifyOrQuit(err == OT_ERROR_NOT_FOUND);
+    return false;
+}
+
+static bool Published(Node &node, uint16_t owner, const Ip6::Prefix &omr)
+{
+    otNetworkDataIterator it = OT_NETWORK_DATA_ITERATOR_INIT;
+    otBorderRouterConfig entry;
+    otError err;
+    while ((err = otNetDataGetNextOnMeshPrefix(&node.GetInstance(), &it, &entry)) == OT_ERROR_NONE)
+    {
+        if (entry.mRloc16 == owner && AsCoreType(&entry.mPrefix) == omr)
+            return entry.mStable && entry.mPreferred && entry.mOnMesh && entry.mSlaac;
+    }
+    VerifyOrQuit(err == OT_ERROR_NOT_FOUND);
+    return false;
+}
+
+struct Echo
+{
+    Ip6::Address src, dst;
+    unsigned sent = 0, first = 0, count = 0;
+    unsigned arrived[201]{};
+
+    static void Receive(otMessage *msg, void *ctx)
+    {
+        auto &echo = *static_cast<Echo *>(ctx);
+        uint8_t buf[48];
+        if (otMessageGetLength(msg) == sizeof(buf) && otMessageRead(msg, 0, buf, sizeof(buf)) == sizeof(buf) &&
+            buf[6] == Ip6::kProtoIcmp6 && buf[40] == Ip6::Icmp6Header::kTypeEchoReply)
+        {
+            unsigned id = (buf[44] << 8) | buf[45];
+            VerifyOrQuit(otMessageGetOrigin(msg) == OT_MESSAGE_ORIGIN_THREAD_NETIF &&
+                         !memcmp(buf + 8, echo.dst.mFields.m8, 16) && !memcmp(buf + 24, echo.src.mFields.m8, 16) &&
+                         id && id <= echo.sent && !echo.arrived[id]);
+#ifdef OPENBR_WEIGHT_WIRE
+            weight_wire_reply(buf);
+#endif
+            echo.arrived[id] = Now();
+            if (!echo.count++) echo.first = id;
+        }
+        otMessageFree(msg);
+    }
+};
+
+int main()
+{
+    VerifyOrQuit(!OPENTHREAD_CONFIG_RADIO_LINK_TREL_ENABLE);
+    Core sim;
+    Node &a = sim.CreateNode(), &b = sim.CreateNode(), &peer = sim.CreateNode(), &lan = sim.CreateNode();
+    sim.AdvanceTime(0);
+    MeshCoP::Dataset::Info data;
+    SuccessOrQuit(data.GenerateRandom(a));
+    SuccessOrQuit(data.Update<MeshCoP::Dataset::kNetworkName>().Set(LAB_NAME));
+    a.Get<MeshCoP::ActiveDatasetManager>().SaveLocal(data);
+    a.Get<ThreadNetif>().Up();
+    SuccessOrQuit(a.Get<Mle::Mle>().Start());
+    sim.AdvanceTime(13000);
+    b.Join(a);
+    peer.Join(a);
+    sim.AdvanceTime(200000);
+    VerifyOrQuit(a.Get<Mle::Mle>().IsLeader() && b.Get<Mle::Mle>().IsRouter() && peer.Get<Mle::Mle>().IsRouter());
+    const auto failed = a.Get<Mle::Mle>().GetRloc16();
+    const auto survivor = b.Get<Mle::Mle>().GetRloc16();
+    Gateway live(b);
+    auto step = [&]() { live.Poll(); sim.AdvanceTime(1); };
+    for (unsigned i = 0; i < 60000; ++i) step();
+    Ip6::Prefix omr;
+    SuccessOrQuit(otBorderRoutingGetOmrPrefix(live.ot, &omr));
+    VerifyOrQuit(live.valid && live.omr == omr && Published(peer, survivor, omr));
+    Gateway leader(a);
+    for (unsigned i = 0; i < 30000; ++i) { leader.Poll(); step(); }
+    VerifyOrQuit(leader.valid && leader.omr == omr && leader.link == live.link && live.valid && live.omr == omr);
+    VerifyOrQuit(otThreadGetLocalLeaderWeight(leader.ot) == 65 && otThreadGetLocalLeaderWeight(live.ot) == 66 &&
+                 otThreadGetLocalLeaderWeight(&peer.GetInstance()) == 65 && otThreadGetLeaderWeight(live.ot) == 65);
+    Echo echo;
+    const auto *host = lan.mInfraIf.FindAddress(live.link);
+    VerifyOrQuit(host);
+    echo.src = *host;
+    unsigned addresses = 0;
+    for (auto *addr = otIp6GetUnicastAddresses(&peer.GetInstance()); addr; addr = addr->mNext)
+    {
+        if (!AsCoreType(&addr->mAddress).MatchesPrefix(omr)) continue;
+        VerifyOrQuit(addr->mAddressOrigin == OT_ADDRESS_ORIGIN_SLAAC && addr->mPreferred && addr->mValid);
+        echo.dst = AsCoreType(&addr->mAddress);
+        ++addresses;
+    }
+    VerifyOrQuit(addresses == 1);
+    auto hop = [&]() {
+        uint16_t next;
+        return peer.Get<NetworkData::Leader>().RouteLookup(echo.dst, echo.src, next) == kErrorNone ? next : 0xffff;
+    };
+    VerifyOrQuit(Route(peer, survivor, OT_ROUTE_PREFERENCE_MED) && Route(peer, failed, OT_ROUTE_PREFERENCE_MED));
+    printf("manager initial survivor=%04x failed=%04x selected=%04x\n", survivor, failed, hop());
+    VerifyOrQuit(hop() == survivor);
+    otIp6SetReceiveCallback(live.ot, Echo::Receive, &echo);
+#ifdef OPENBR_WEIGHT_RECOVERY
+    WeightTrialGateway(&b.Get<NetworkData::Notifier>(), failed);
+#endif
+    const unsigned demote = Now();
+    otBorderRoutingSetRoutePreference(live.ot, OT_ROUTE_PREFERENCE_LOW);
+    while (Now() - demote < 15000 && (hop() != failed || !Route(peer, survivor, OT_ROUTE_PREFERENCE_LOW))) step();
+    VerifyOrQuit(hop() == failed && Route(peer, survivor, OT_ROUTE_PREFERENCE_LOW) && Route(peer, failed, OT_ROUTE_PREFERENCE_MED));
+    auto failures = [&]() { return otLinkGetCounters(&peer.GetInstance())->mTxDirectMaxRetryExpiry; };
+    const unsigned initialFailures = failures();
+    const unsigned cut = Now();
+#ifdef OPENBR_WEIGHT_WIRE
+    WeightIngress ingress;
+    weight_wire_init(echo.src.mFields.m8, echo.dst.mFields.m8);
+#endif
+    a.SetPowered(false);
+    unsigned published = 0, route = 0, selected = 0, joined = 0, local = 0;
+    for (unsigned id = 1; id <= 200; ++id)
+    {
+        if (id == 6)
+        {
+            VerifyOrQuit(!echo.first && hop() == failed && failures() - initialFailures == 4);
+            VerifyOrQuit(Route(peer, survivor, OT_ROUTE_PREFERENCE_LOW) && Route(peer, failed, OT_ROUTE_PREFERENCE_MED));
+            otBorderRoutingClearRoutePreference(live.ot);
+            VerifyOrQuit(otBorderRoutingGetRoutePreference(live.ot) == OT_ROUTE_PREFERENCE_MED);
+        }
+        echo.sent = id;
+#ifdef OPENBR_WEIGHT_WIRE
+        ingress.Ping(b, echo.dst, echo.src, id, Now() - cut);
+#else
+        b.SendEchoRequest(echo.dst, id, 0, 64, &echo.src);
+#endif
+        for (unsigned i = 0; i < 1000; ++i)
+        {
+            live.Poll();
+#ifdef OPENBR_WEIGHT_WIRE
+            if (ingress.holding && live.neighbor && live.valid)
+                ingress.Release(b, echo.dst, echo.src, Now() - cut);
+#endif
+            sim.AdvanceTime(1);
+            if (id >= 6 && !local)
+            {
+                otNetworkDataIterator it = OT_NETWORK_DATA_ITERATOR_INIT;
+                otExternalRouteConfig entry;
+                SuccessOrQuit(otBorderRouterGetNextRoute(live.ot, &it, &entry));
+                if (entry.mPreference == OT_ROUTE_PREFERENCE_MED) local = Now();
+            }
+            if (!live.promotion) continue;
+            if (live.favored) VerifyOrQuit(live.valid && live.omr == omr);
+#ifdef OPENBR_WEIGHT_WIRE
+            if (!ingress.holding && !ingress.queued)
+                ingress.Hold(live.promotion - cut);
+#endif
+            if (!joined && peer.Get<Mle::Mle>().IsAttached() &&
+                otThreadGetPartitionId(&peer.GetInstance()) == otThreadGetPartitionId(live.ot))
+                joined = Now();
+            auto owner = otThreadGetRloc16(live.ot);
+            if (!published && Published(b, owner, omr)) published = Now();
+            if (!route && Route(b, owner, OT_ROUTE_PREFERENCE_MED)) route = Now();
+            if (!selected && Route(peer, owner, OT_ROUTE_PREFERENCE_MED) && hop() == owner) selected = Now();
+        }
+        if (echo.count >= 6) break;
+    }
+    auto elapsed = [&](unsigned time) { return time ? time - cut : 0; };
+    printf("manager demote_ms=%u promotion_ms=%u neighbor_ms=%u favored_ms=%u published_ms=%u route_ms=%u selected_ms=%u "
+           "dataset_events=%u restarts=%u first_reply=%u arrival_ms=%u\n", cut - demote, elapsed(live.promotion),
+           elapsed(live.neighbor), elapsed(live.favored), elapsed(published), elapsed(route), elapsed(selected),
+           live.datasetEvents, live.partition.restarts, echo.first, elapsed(echo.arrived[echo.first]));
+    printf("manager local_ms=%u joined_ms=%u restart_ms=%u\n", elapsed(local), elapsed(joined), elapsed(live.restarted));
+    live.CheckIdentity();
+    VerifyOrQuit(local && local < live.promotion && joined && live.datasetEvents);
+    VerifyOrQuit(live.favored <= live.neighbor && live.neighbor < live.promotion + LAB_ELECTION_MS);
+    VerifyOrQuit(published >= live.promotion && route >= live.promotion && route <= selected && joined <= selected);
+    VerifyOrQuit(live.promotion && live.neighbor && live.favored && published && route && selected && echo.first);
+    VerifyOrQuit(live.valid && live.omr == omr && otThreadGetLocalLeaderWeight(live.ot) == 65 &&
+                 otThreadGetDeviceRole(live.ot) == OT_DEVICE_ROLE_LEADER && hop() == otThreadGetRloc16(live.ot));
+    // A resolver restart may release several queued requests in one poll.
+    // Match each reply to its original request, even across probe intervals.
+    VerifyOrQuit(echo.count == 6 && echo.first + 5 == echo.sent);
+    for (unsigned i = echo.first; i <= echo.sent; ++i)
+    {
+        VerifyOrQuit(echo.arrived[i] >= selected && elapsed(echo.arrived[i]) >= (i - 1) * 1000);
+        printf("manager reply=%u sent_ms=%u arrival_ms=%u\n", i, (i - 1) * 1000, elapsed(echo.arrived[i]));
+    }
+#ifdef OPENBR_WEIGHT_WIRE
+    VerifyOrQuit(ingress.submitted == echo.sent && !ingress.holding && ingress.queued == 2);
+    VerifyOrQuit(ingress.waited == 1228 && !live.partition.restarts);
+    weight_wire_check(ingress.queued, ingress.waited);
+    printf("PASS  automatic manager wired ingress and six Ethernet replies\n");
+#endif
+#ifdef OPENBR_WEIGHT_RECOVERY
+    VerifyOrQuit(route == live.promotion && published == live.promotion && selected <= live.neighbor);
+    VerifyOrQuit(elapsed(echo.arrived[echo.first]) < 132000);
+#else
+    VerifyOrQuit(route > live.neighbor && published == route && echo.first == 174);
+#endif
+    printf("PASS  automatic manager leader loss\n");
+}

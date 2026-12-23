@@ -10,6 +10,9 @@
 #include "thread/neighbor_table.hpp"
 #include "thread/router_table.hpp"
 
+#ifdef OPENBR_WEIGHT_WIRE
+#include "weight_wire.h"
+#endif
 #ifdef OPENBR_WEIGHT_POLICY
 #include <openthread/netdata.h>
 #include "../main/election_neighbor.h"
@@ -19,6 +22,9 @@ namespace ot {
 namespace Nexus {
 
 #include "weight_queries.hpp"
+#ifdef OPENBR_WEIGHT_WIRE
+#include "weight_ingress.hpp"
+#endif
 #ifdef OPENBR_WEIGHT_POLICY
 #include "weight_policy.hpp"
 #endif
@@ -253,6 +259,20 @@ static void Run(Loss loss, uint32_t interval, uint32_t idleMs = 0)
         SuccessOrQuit(live.Get<Ip6::Icmp>().RegisterHandler(extra));
         replies.start = sim.GetNow().GetValue();
     }
+#ifdef OPENBR_WEIGHT_WIRE
+    WeightIngress ingress;
+    if (weighted) weight_wire_start();
+#endif
+    auto sendProbe = [&](uint16_t id) {
+#ifdef OPENBR_WEIGHT_WIRE
+        if (weighted)
+        {
+            ingress.Ping(live, dst, src, id, sim.GetNow().GetValue() - replies.start);
+            return;
+        }
+#endif
+        live.SendEchoRequest(dst, id, 0, 64, &src);
+    };
     lost.SetPowered(false);
     if (idleMs)
     {
@@ -269,7 +289,7 @@ static void Run(Loss loss, uint32_t interval, uint32_t idleMs = 0)
     {
         uint16_t before = next();
         uint32_t previous = expiries();
-        live.SendEchoRequest(dst, i, 0, 64, &src);
+        sendProbe(i);
 #ifdef OPENBR_WEIGHT_POLICY
         if (weighted)
         {
@@ -344,6 +364,9 @@ static void Run(Loss loss, uint32_t interval, uint32_t idleMs = 0)
                 if (!elected && mle.IsLeader())
                 {
                     elected = elapsed;
+#ifdef OPENBR_WEIGHT_WIRE
+                    ingress.Hold(elapsed);
+#endif
                     VerifyOrQuit(otThreadGetLeaderWeight(gateway) == 66);
 #ifdef OPENBR_WEIGHT_REGISTER
                     SuccessOrQuit(otBorderRouterRegister(gateway));
@@ -391,6 +414,10 @@ static void Run(Loss loss, uint32_t interval, uint32_t idleMs = 0)
                     RestartWeightedQuery(live, dst);
                 }
 #endif
+#ifdef OPENBR_WEIGHT_WIRE
+                if (ingress.holding && policy.released && policy.prefixReady)
+                    ingress.Release(live, dst, src, elapsed);
+#endif
                 if (elapsed % interval == 0)
                 {
                     const uint16_t seq = elapsed / interval + 1;
@@ -418,13 +445,17 @@ static void Run(Loss loss, uint32_t interval, uint32_t idleMs = 0)
                     {
                         VerifyOrQuit(selected && error == kErrorNone && hop == survivor);
                     }
-                    live.SendEchoRequest(dst, seq, 0, 64, &src);
+                    sendProbe(seq);
                 }
                 sim.AdvanceTime(1);
             }
 #ifdef OPENBR_WEIGHT_POLICY
             VerifyOrQuit(policy.ot == gateway && policy.promotion - replies.start == elected);
             policy.Finish(replies.start);
+#ifdef OPENBR_WEIGHT_WIRE
+            VerifyOrQuit(!ingress.holding && ingress.submitted == replies.last);
+            weight_wire_finish();
+#endif
 #endif
             SuccessOrQuit(live.Get<Ip6::Icmp>().UnregisterHandler(extra));
             VerifyOrQuit(elapsed < 200000 && first && stale && absent && !replies.duplicates);

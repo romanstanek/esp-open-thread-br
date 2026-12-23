@@ -606,6 +606,56 @@ trials, lists unobserved directions and separates late replies from loss.
 Check each survivor's counters with `tools/planned_handoff.py` since
 a host gateway change alone does not establish a working return path.
 
+## Automatic routing during simulated leader loss
+
+Run `tools/test-weight-recovery.sh` and repeat with `--board-timers`.
+Both commands include the [automatic routing manager trial](tests/manager_loss.cpp).
+The following results use the same deterministic Nexus seed with TREL
+disabled. Both timer settings produced the same results in this topology.
+
+The leader A and router B both run the pinned routing manager. B starts
+first and supplies the automatic OMR. A wired host takes an address from
+the advertised on-link prefix. A separate FTD obtains its OMR address
+via SLAAC. At baseline the peer returns traffic through B. Lower B's
+route preference and power off A as soon as the peer selects it, 4 ms
+later. Continue injecting one request per second through B. Clear B's
+preference override after five misses, including four direct MAC retry
+expiries. This deliberately stresses a cut during a route update.
+The host always uses B, so host gateway selection cannot explain a miss.
+
+B restored medium preference locally at 5.001 s. It became leader at
+129.428 s and immediately reported the original OMR as favored. Its
+active dataset stayed byte-identical. The first worker poll that saw
+the new child ran at 131.228 s. The timing below is seconds from loss.
+
+| Input and notifier | Route published | Peer selected B | Query restarts | First reply ID | Arrival |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Direct Thread, stock | 172.077 | 172.078 | 1 | 174 | 173.000 |
+| Direct Thread, experimental | 129.428 | 131.138 | 1 | 132 | 131.232 |
+| lwIP, stock | 172.077 | 172.079 | 0 | 174 | 173.002 |
+| lwIP, experimental | 129.428 | 131.138 | 0 | 131 | 131.230 |
+
+The opt-in experiment cancels a pending Server Data notification when
+B becomes leader of another partition. It modifies a generated copy of
+the notifier in the build directory. No board image uses it. The stock
+manager demonstrates why a favored prefix alone cannot prove that the
+peer learned a return route.
+
+The [lwIP test](tests/weight_wire.c) passes the complete IPv6 request
+through the firmware input path and sends the resulting datagram into
+OpenThread. The election queue holds probes 131 and 132 for 1,228 and
+228 ms. Both runs release them in order. Only the experimental run has
+a return route in time for these two probes. The queue prevents those
+requests from starting address resolution during reattachment. The
+test validates six consecutive replies through the reverse lwIP path,
+including checksums, addresses, identifiers and the hop decrement.
+
+The simulated Ethernet link stays up. The test supplies ready interfaces,
+calls the worker checks synchronously and captures packets at the output
+interface. It excludes driver scheduling, physical radio interference,
+host route caching and real cable loss. Repeat on an idle bench before
+using the timings to set any hardware acceptance threshold.
+
 ## Unattended development queue
 
 Work on `failover/return-path-recovery`. Keep simulation, retained bench
@@ -701,7 +751,10 @@ passing assertions for the existing cases.
    probe 135 was the first to return. These probes enter OpenThread
    directly. Withholding permission to retry does not model a lost cable
    or establish wired packet retention. The bench still needs a wired
-   trial of the actual eligibility window.
+   trial of the actual eligibility window. A separate lwIP run held probes
+   130 and 131 for 1,154 and 154 ms and received both replies at 130.156 s
+   without a query restart. See the [automatic routing trial](#automatic-routing-during-simulated-leader-loss)
+   for a comparison without direct prefix publication.
 
 2. In the four-node Nexus relay test, the peer used the same MAC hop
    before and after switching border routers. All four direct retry

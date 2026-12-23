@@ -21,8 +21,11 @@ cmake -S "$ot" -B "$build" -G Ninja -DOT_PLATFORM=nexus -DOT_THREAD_VERSION=1.4 
     -DOPENBR_WEIGHT_BOARD_TIMERS="$timers" -DOPENBR_RADIO_ONLY=ON -DOT_PROJECT_CONFIG="$build/$config" \
     -DCMAKE_PROJECT_openthread_INCLUDE="$PWD/tools/weight-recovery.cmake" -DOT_COMPILE_WARNING_AS_ERROR=OFF
 targets=(openbr-return-path openbr-weight-register openbr-weight-recovery openbr-weight-restart
-         openbr-weight-policy-stock openbr-weight-policy openbr-weight-policy-last openbr-weight-policy-expired)
-cmake --build "$build" --target "${targets[@]}"
+         openbr-weight-policy-stock openbr-weight-policy openbr-weight-policy-last openbr-weight-policy-expired
+         openbr-weight-policy-wire)
+managers=(openbr-manager-loss openbr-manager-recovery openbr-manager-wire openbr-manager-wire-recovery)
+cmake --build "$build" --target openbr-wire-checks "${targets[@]}" "${managers[@]}"
+"$build/openbr-wire-checks"
 
 # The existing return-path controls use Nexus's deterministic default seed.
 unset OT_NEXUS_SEED
@@ -42,6 +45,7 @@ for target in "${targets[@]}"; do
         [[ $(grep -c '^notifier aborted ' "$log") == 1 ]]
     fi
 done
+grep -q '^weighted lwip release_ms=130154 first_id=130 last_id=131 wait_ms=1154$' "$build/openbr-weight-policy-wire.log"
 grep -q '^weighted query_restart ' "$build/openbr-weight-restart.log"
 grep -q '^weighted register_requested_ms=' "$build/openbr-weight-register.log"
 # Compare the first, second and sixth reply times and the routing
@@ -75,3 +79,26 @@ awk -v expected="$expected" '
     }
 ' "$build/openbr-return-path.log" "$build/openbr-weight-recovery.log" "$build/openbr-weight-restart.log"
 echo "PASS  matched registration and query recovery with unchanged equal-weight control"
+
+# Use the real routing managers to distinguish favored prefixes from the
+# publication visible to the peer. The wire targets also check both lwIP paths.
+for target in "${managers[@]}"; do
+    log="$build/$target.log"
+    if ! "$build/$target" > "$log" 2>&1; then
+        tail -30 "$log" >&2
+        exit 1
+    fi
+    echo "$target"
+    grep '^manager demote_ms=' "$log"
+    grep '^manager local_ms=' "$log"
+    grep -Fxq 'PASS  automatic manager leader loss' "$log"
+    [[ $(grep -c '^manager reply=' "$log") == 6 ]]
+    if [[ "$target" == *-wire* ]]; then
+        grep -Fxq 'PASS  automatic manager wired ingress and six Ethernet replies' "$log"
+        grep '^weighted lwip ' "$log"
+    fi
+    if [[ "$target" == *-recovery ]]; then
+        [[ $(grep -c '^notifier aborted ' "$log") == 1 ]]
+    fi
+done
+echo "PASS  automatic OMR selection, registration and leader recovery with both lwIP directions"
