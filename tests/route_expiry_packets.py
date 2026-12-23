@@ -9,6 +9,7 @@ import unittest
 from pathlib import Path
 
 TOOL_PATH = Path(__file__).resolve().parents[1] / "tools/route-expiry.py"
+sys.path.insert(0, str(TOOL_PATH.parent))
 tool = runpy.run_path(str(TOOL_PATH))
 gateways = tool["gateways"]
 frames = tool["frames"]
@@ -546,6 +547,21 @@ class PacketParserTests(unittest.TestCase):
 
 
 class EndToEndPcapReportTests(unittest.TestCase):
+    def test_both_prefix_reports_require_one_link(self):
+        # Each /64 on its own would look like a clean expiry. Bind both
+        # reports to the same VLAN even when no individual RA has both RIOs.
+        original = [(0x88A8, 200), (0x8100, 100)]
+        old = ra_frame(BR_A, [rio_option(PREFIX, 10)], vlans=original)
+        for tags in ([], [(0x8100, 100)], [(0x88A8, 201), (0x8100, 100)],
+                     [(0x88A8, 200), (0x8100, 101)], [(0x8100, 200), (0x8100, 100)]):
+            new = ra_frame(BR_B, [rio_option(OTHER_PREFIX, 10)], vlans=tags)
+            raw = build_pcap([(1, 0, old), (2, 0, new)])
+            for prefix, gateway, expires in ((PREFIX, BR_A, 11), (OTHER_PREFIX, BR_B, 12)):
+                rows = [dict(at=i, prefix=str(prefix), interface="en0",
+                             gateways=[gateway] if i < expires else []) for i in range(16)]
+                with self.subTest(tags=tags, prefix=prefix), self.assertRaisesRegex(ValueError, "mixed IPv6 VLANs"):
+                    report(rows, frames(io.BytesIO(raw)), 2)
+
     def test_realistic_bench_capture_with_noise_and_expiry(self):
         # Big-endian nanosecond pcap with realistic OTBR RAs (24-byte RIO,
         # QinQ VLAN, trailing FCS, mixed options) interleaved with noise.
@@ -554,17 +570,20 @@ class EndToEndPcapReportTests(unittest.TestCase):
             options=[sllao_option(MAC_BR_A), pio_option(AIL_PREFIX), rdnss_option(),
                      rio_option(PREFIX, 4, length=2)],
             router_lifetime=0,
+            vlans=[(0x88A8, 200), (0x8100, 100)],
         )
         ra2 = ra_frame(
             BR_A,
             options=[sllao_option(MAC_BR_A), mtu_option(), pref64_option(),
                      rio_option(OTHER_PREFIX, 600, length=2),
                      rio_option(PREFIX, 10, length=3, prf=1)],
-            vlans=[(0x88A8, 200), (0x8100, 100)],
+            # PCP/DEI changes leave the VLAN IDs unchanged.
+            vlans=[(0x88A8, 0xE000 | 200), (0x8100, 0x1000 | 100)],
             fcs=b"\xca\xfe\xba\xbe",
         )
         noise_arp = eth_frame(b"\x00" * 46, ethertype=0x0806)
-        noise_pio = ra_frame(BR_B, options=[sllao_option(MAC_BR_B), pio_option(PREFIX, 600)])
+        noise_pio = ra_frame(BR_B, options=[sllao_option(MAC_BR_B), pio_option(PREFIX, 600)],
+                             vlans=[(0x88A8, 200), (0x8100, 100)])
         raw = build_pcap([
             (1, 100_000_000, noise_arp),
             (1, 200_000_000, ra1),

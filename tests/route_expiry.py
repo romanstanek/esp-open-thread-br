@@ -5,11 +5,14 @@ import ipaddress
 import json
 import runpy
 import struct
+import sys
 import tempfile
 from pathlib import Path
 from unittest.mock import patch
 
-tool = runpy.run_path(str(Path(__file__).resolve().parents[1] / "tools/route-expiry.py"))
+tools = Path(__file__).resolve().parents[1] / "tools"
+sys.path.insert(0, str(tools))
+tool = runpy.run_path(str(tools / "route-expiry.py"))
 prefix = ipaddress.IPv6Network("fd12:3456::/64")
 a, b = "fe80::1", "fe80::2"
 table = """Internet6:
@@ -60,8 +63,17 @@ def trial(records, end=16, gone=12, switch=None, skip=()):
         return tool["report"](samples, capture(records), 2)
 
 
-normal = [(1, packet(a, 4)), (2, packet(a, 10, vlan=True))]
+normal = [(1, packet(a, 4)), (2, packet(a, 10))]
 assert trial(normal) == 0
+# The untagged gateway is stale. A refresh on VLAN 1 with the same
+# link-local address cannot extend its deadline on the sampled interface.
+assert trial(normal[:1]) == 1
+try:
+    trial(normal[:1] + [(2, packet(a, 10, vlan=True))])
+except ValueError as error:
+    assert "mixed IPv6 VLANs" in str(error)
+else:
+    raise AssertionError("accepted a refresh from another VLAN")
 for options in (dict(minor=3), dict(snaplen=32)):
     try:
         list(capture(normal, **options))

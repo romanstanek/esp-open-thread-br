@@ -10,6 +10,8 @@ import subprocess
 import sys
 import time
 
+from mdns_pcap import ipv6_vlan
+
 Address = ipaddress.IPv6Address
 Network = ipaddress.IPv6Network
 
@@ -236,12 +238,21 @@ def report(samples, packets, tolerance):
                         stale.setdefault(gateway, (sample["at"], received + lifetime))
             sample = next(pending, None)
 
-    previous = None
+    previous = vlan = None
     for at, frame in packets:
         if previous is not None and at < previous:
             raise ValueError("capture timestamps out of order")
         previous = at
         if first["at"] <= at <= samples[-1]["at"]:
+            # OLD and NEW reports read the same capture independently.
+            # Check the link before filtering by prefix so each report
+            # rejects a different VLAN even if it carries only the other RIO.
+            tags = ipv6_vlan(frame)
+            if tags is None:
+                continue
+            if vlan is not None and tags != vlan:
+                raise ValueError("mixed IPv6 VLANs in route observation window")
+            vlan = tags
             for hop, lifetime in routes(frame, prefix):
                 check_before(at)
                 if lifetime == 0:
