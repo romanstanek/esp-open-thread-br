@@ -76,8 +76,12 @@ def _mac(value):
     return data
 
 
-def verify(stream, controller, always_on, sleepy, *, require_return=False, macs=None, expect_path=None):
-    """Return anonymous counts for three IPv6Address inputs, or raise ValueError."""
+def verify(stream, controller, always_on, sleepy, *, require_return=False, macs=None, expect_path=None, observe=None):
+    """Return anonymous counts for three IPv6Address inputs, or raise ValueError.
+
+    An optional observer receives each validated datagram in capture order.
+    Discard its observations if any later check fails.
+    """
     for addr in (controller, always_on, sleepy):
         data = addr.packed
         if (addr.scope_id is not None or not any(data[8:]) or
@@ -102,13 +106,14 @@ def verify(stream, controller, always_on, sleepy, *, require_return=False, macs=
         paths = {g: {name: dict(outbound=0, inbound=0) for name in peers.values()} for g in gateways.values()}
         vlan = None
     port = None
-    for _, frame in _frames(stream):
+    for stamp, frame in _frames(stream):
         observed = _udp(frame, controller.packed, peers)
         if observed is None:
             continue
-        peer, direction, client, _ = observed
+        peer, direction, client, data = observed
         if port is not None and client != port:
             raise ValueError("controller UDP port changed")
+        gateway = None
         if macs is not None:
             tags = ipv6_vlan(frame)
             if vlan is not None and tags != vlan:
@@ -125,6 +130,8 @@ def verify(stream, controller, always_on, sleepy, *, require_return=False, macs=
             paths[gateway][peer][direction] += 1
         port = client
         counts[peer][direction] += 1
+        if observe is not None:
+            observe(stamp, peer, direction, gateway, data)
     for values in counts.values():
         if not values["outbound"] or (require_return and not values["inbound"]):
             raise ValueError("missing required traffic for a peer")

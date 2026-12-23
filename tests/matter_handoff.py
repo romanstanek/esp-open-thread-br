@@ -1,0 +1,167 @@
+"""Synthetic, single-timeline Ethernet evidence for a two-peer Matter handoff."""
+from io import BytesIO
+from ipaddress import IPv6Address
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+from test_mdns_pcap import ARP, frame, header, record
+
+TOOLS = Path(__file__).resolve().parents[1] / "tools"
+sys.path.insert(0, str(TOOLS))
+from matter_handoff import verify
+
+HOST, FIRST, SECOND = map(IPv6Address, ("fd00:1::2", "fd00:2::3", "fd00:2::4"))
+MACS = ("02:00:00:00:00:01", "02:00:00:00:00:02", "02:00:00:00:00:AB")
+LOCAL, A, B = (bytes.fromhex(value.replace(":", "")) for value in MACS)
+PORT = 5550
+S = 1_000_000_000
+BASE = 1_700_000_000 * S
+CUT, RESTORE = BASE + 10*S, BASE + 40*S
+LEFT, RIGHT = b"private-marker-left", b"private-marker-right"
+
+
+def packet(peer, inbound=False, gateway=A, payload=b"request", port=PORT, **opts):
+    src, dst, ports = (peer, HOST, (5540, port)) if inbound else (HOST, peer, (port, 5540))
+    raw = frame(payload, src, dst, ports, **opts)
+    return (LOCAL + gateway if inbound else gateway + LOCAL) + raw[12:]
+
+
+def timeline():
+    rows = []
+    for start, gateway, times in ((0, B, (3, 4)), (10, A, (13, 14)), (40, B, (45, 47))):
+        rows.extend([(start + 1, packet(FIRST)), (start + 2, packet(SECOND)),
+                     (times[0], packet(FIRST, True, gateway, LEFT)),
+                     (times[1], packet(SECOND, True, gateway, RIGHT))])
+    return [(BASE + seconds*S, data) for seconds, data in rows]
+
+
+def pcap(rows):
+    return header(nano=True) + b"".join(record(data, stamp % S, stamp // S) for stamp, data in rows)
+
+
+def check(rows, *, strict=False, cut=CUT, restore=RESTORE, macs=MACS, second=SECOND):
+    return verify(BytesIO(pcap(rows)), HOST, FIRST, second, macs, cut, restore, require_retries=strict)
+
+
+class MatterHandoff(unittest.TestCase):
+    def test_paths_and_measurements(self):
+        rows = timeline()
+        rows.insert(4, (CUT - 1, ARP))
+        rows.insert(5, (CUT + 1, packet(IPv6Address("fd00:2::5"), True, B, LEFT, PORT + 1)))
+        result = check(rows, strict=True)
+        self.assertEqual((result["controller_port"], result["peer_port"]), (PORT, 5540))
+        self.assertEqual(result["phases"], {
+            phase: {role: dict(inbound=1, outbound=1) for role in ("always_on", "sleepy")}
+            for phase in ("before", "survivor", "restored")})
+        self.assertEqual(result["retries"], dict(always_on=1, sleepy=1))
+        self.assertEqual(result["first_inbound_ns"], {
+            "cut": dict(always_on=3*S, sleepy=4*S), "restore": dict(always_on=5*S, sleepy=7*S)})
+        self.assertEqual(result["inbound_gap_ns"], {
+            "cut": dict(always_on=10*S, sleepy=10*S), "restore": dict(always_on=32*S, sleepy=33*S)})
+
+    def test_each_direction_and_peer_required_in_each_phase(self):
+        rows = timeline()
+        for i, (stamp, data) in enumerate(rows):
+            with self.subTest(index=i), self.assertRaises(ValueError):
+                check(rows[:i] + rows[i+1:])
+            # Even a single stray path or port alongside a complete run invalidates it.
+            inbound = i % 4 >= 2
+            peer = (FIRST, SECOND)[i % 2]
+            other = B if A in (data[:6], data[6:12]) else A
+            for bad in (packet(peer, inbound, other),
+                        packet(peer, inbound, B if other == A else A, port=PORT+1)):
+                with self.subTest(index=i, frame=bad[:12]), self.assertRaises(ValueError):
+                    check(rows[:i] + [(stamp - 1, bad)] + rows[i:])
+
+    def test_port_must_match_across_phases(self):
+        rows = timeline()
+        for i in range(4, 8):
+            rows[i] = (rows[i][0], packet((FIRST, SECOND)[i % 2], i >= 6, port=PORT + 1))
+        with self.assertRaises(ValueError):
+            check(rows)
+
+    def test_retry_identity_and_phase(self):
+        # Same-length different bytes, a match from the wrong peer, a matching
+        # outbound request and the restored return must not satisfy the cut.
+        for i, peer, role, payload in ((6, FIRST, "always_on", RIGHT), (7, SECOND, "sleepy", LEFT)):
+            for body in (payload, b"request", (LEFT if i == 6 else RIGHT)[:-1] + b"!"):
+                rows = timeline()
+                rows[i] = (rows[i][0], packet(peer, True, A, body))
+                counts = check(rows)["retries"]
+                self.assertEqual(counts[role], 0)
+                self.assertEqual(sum(counts.values()), 1)
+                with self.assertRaises(ValueError):
+                    check(rows, strict=True)
+
+    def test_retry_window_and_one_to_one_matching(self):
+        rows = timeline()
+        rows.insert(8, (BASE + 33*S, packet(FIRST, True, A, LEFT)))
+        rows.insert(9, (BASE + 36*S, packet(FIRST, True, A, LEFT)))
+        del rows[6]  # first matching return now exactly 30 seconds after original
+        self.assertEqual(check(rows, strict=True)["retries"]["always_on"], 1)
+        rows.insert(4, (BASE + 8*S, packet(FIRST, True, B, LEFT)))
+        self.assertEqual(check(rows, strict=True)["retries"]["always_on"], 2)
+        self.assertEqual(check(rows)["inbound_gap_ns"]["restore"]["always_on"], 9*S)
+        del rows[4]
+        rows[7] = (BASE + 33*S + 1, rows[7][1])
+        self.assertEqual(check(rows)["retries"]["always_on"], 0)
+        with self.assertRaises(ValueError):
+            check(rows, strict=True)
+
+    def test_marker_validation(self):
+        rows = timeline()
+        for cut, restore in ((CUT, CUT), (RESTORE, CUT), (-1, RESTORE), (CUT, RESTORE / 1.0),
+                             (rows[3][0], RESTORE), (CUT, rows[8][0]), (CUT, rows[-1][0]+1)):
+            with self.subTest(cut=cut, restore=restore), self.assertRaises(ValueError):
+                check(rows, cut=cut, restore=restore)
+
+    def test_invalid_evidence(self):
+        rows = timeline()
+        for macs in (MACS[:2], (*MACS[:2], MACS[0]), (*MACS[:2], "33:33:00:00:00:01")):
+            with self.assertRaises(ValueError):
+                check(rows, macs=macs)
+        for addr in (FIRST, IPv6Address("fd00:3::4"), IPv6Address("fd00:2::4%en0")):
+            with self.assertRaises(ValueError):
+                check(rows, second=addr)
+        data = rows[6][1]
+        for bad in (packet(FIRST, True, A, b""), packet(FIRST, True, A, LEFT, tags=(0x8100,)),
+                    data[6:12] + data[:6] + data[12:], bytes(6) + data[6:], data[:-1],
+                    data[:-1] + b"!", data[:20] + b"\x2c" + data[21:]):
+            with self.assertRaises(ValueError):
+                check(rows[:6] + [(CUT + 1, bad)] + rows[6:])
+        for malformed in (pcap(rows)[:-1], pcap(rows) + b"x", pcap(rows + [(BASE, ARP)])):
+            with self.assertRaises(ValueError):
+                verify(BytesIO(malformed), HOST, FIRST, SECOND, MACS, CUT, RESTORE)
+
+    def test_cli_privacy(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "private-marker.pcap"
+            path.write_bytes(pcap(timeline()))
+            cmd = [sys.executable, str(TOOLS / "matter_handoff.py"), str(path),
+                   str(HOST), str(FIRST), str(SECOND), "--macs", *MACS,
+                   "--cut-ns", str(CUT), "--restore-ns", str(RESTORE)]
+            rows = timeline()
+            rows[7] = (rows[7][0], packet(SECOND, True, A, b"private-marker-new"))
+            partial = Path(tmp) / "private-marker-partial.pcap"
+            partial.write_bytes(pcap(rows))
+            for args, passed in ((cmd, True), (cmd + ["--require-retries"], True),
+                                 (cmd[:2] + [str(partial)] + cmd[3:] + ["--require-retries"], False),
+                                 (cmd + ["private-marker"], False), (cmd[:-1] + ["private-marker"], False),
+                                 (cmd[:4] + ["private-marker"] + cmd[5:], False),
+                                 (cmd[:9] + ["private-marker"] + cmd[10:], False),
+                                 (cmd[:2] + [str(path) + ".missing"] + cmd[3:], False),
+                                 (cmd[:-1] + [str(CUT)], False)):
+                result = subprocess.run(args, capture_output=True, text=True)
+                self.assertEqual(result.returncode == 0, passed)
+                if passed:
+                    self.assertEqual(json.loads(result.stdout)["retries"], dict(always_on=1, sleepy=1))
+                for secret in ("private-marker", "Traceback", str(HOST), str(FIRST), str(SECOND), *MACS):
+                    self.assertNotIn(secret.lower(), (result.stdout + result.stderr).lower())
+
+
+if __name__ == "__main__":
+    unittest.main()
