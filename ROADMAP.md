@@ -3028,6 +3028,23 @@ It passed 48 handoffs and four restorations, 24 guarded power cuts, 24
 leader cuts with automatic return, and 48 DNS queries across two observers.
 No board was flashed or powered off during qualification.
 
+### Wired controller check on December 23
+
+At 07:50:46 PST the prepared Matter controller's
+[`wiredPath` check](tests/matter/bench-ethernet.mjs) accepted the Mac's
+wired address and both existing Thread peer routes. The destinations
+were the reference S3 and Waveshare S3 from the physical soak. The
+passive routing socket recorded one successful cached host lookup per
+peer, in order, at +310 and +327 ms. Both next hops matched the same
+gateway in the surrounding route table samples. The check ran the
+native Ethernet helper and read the Mac's routes without sending peer
+traffic or opening a Matter session.
+
+The [two-light preflight](docs/matter-controller.md#prepare-and-verify)
+stopped at the missing private network configuration. The router
+addresses cannot substitute for the authorized lights. Verify the real
+devices' Thread roles, addresses and OnOff endpoints before commissioning.
+
 ## Evidence for every milestone
 
 - Run [host tests](tools/test.sh) and [firmware verification](tools/verify.py)
