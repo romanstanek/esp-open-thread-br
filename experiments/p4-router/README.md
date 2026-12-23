@@ -205,6 +205,10 @@ The checker compares the running ELF with `build-p4-recovery` and requires
 the same per-boot diagnostic ID, partition, routes and startup settings.
 It checks a single disconnect, recovery episode, reopen and successful
 Spinel confirmation, followed by exactly two forwarded echo pairs.
+Reverse echo and service traffic counters and the Matter grant count
+must remain unchanged across all three snapshots. Activity before the
+trial may leave nonzero totals. An unused reverse grant opened and
+closed between polls can escape detection.
 A reconnect may change the router ID or role before the ready snapshot.
 From ready through the final snapshot, role and partition counters
 must stay stable. Both wired replies must fit the observed uptime window.

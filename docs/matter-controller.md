@@ -51,7 +51,9 @@ Thread /64 and a separate wired /64.
 
 Before every physical action, including pairing, the Mac checks the
 interface type, carrier, MAC, address ownership and route to each
-selected peer. It repeats these checks before reporting success. The
+selected peer. The route must name the wired interface and include
+`UP`. A route flagged `REJECT` or `BLACKHOLE` fails the check even if
+it names that interface. It repeats these checks before reporting success. The
 checks do not advertise a service. They cannot detect a temporary path
 change between observations. Confirm the physical path independently
 with a tap. If a final check fails, inspect the device and fabric before
@@ -442,7 +444,8 @@ python3 tools/matter_commands.py private/recovery.pcap "$CONTROLLER" "$AWAKE" "$
 The second invocation checks continuity with the earlier results.
 It replays the original six commands on path A/B before checking the
 four recovery commands on path B/B. Keep both captures on the same tap
-with the same three MAC identities. Check for `paired_capture_verified`
+with the same three MAC identities and VLAN stack. Priority may change,
+but the tag types, nesting and VLAN IDs must match. Check for `paired_capture_verified`
 in the report. Keep the original capture and its separate replay result.
 By default the checker requires one endpoint per role, the same address binding, port and fabric,
 a subscription, and reported state changes. Each command requires an

@@ -16,7 +16,14 @@ export function checkEthernet(cfg, role, addresses, run = execFileSync) {
     for (const key of role === "both" ? ["always_on", "sleepy"] : [role]) {
         const route = run("/sbin/route", ["-n", "get", "-inet6", cfg[key].address],
             { encoding: "utf8", timeout: 3000, stdio: ["ignore", "pipe", "ignore"] });
-        if (/^\s*interface:\s+(\S+)\s*$/m.exec(route)?.[1] !== cfg.interface)
+        // A successful Darwin route lookup can name the wired interface
+        // even when packets would be discarded or rejected. Catch this
+        // before opening a controller or staging a renumbering attempt.
+        const interfaces = [...route.matchAll(/^[ \t]*interface:[ \t]+(\S+)[ \t]*$/gm)];
+        const routes = [...route.matchAll(/^[ \t]*flags:[ \t]+<([^<>\r\n]+)>[ \t]*$/gm)];
+        const flags = routes[0]?.[1].split(",").map(flag => flag.trim()) ?? [];
+        if (interfaces.length !== 1 || interfaces[0][1] !== cfg.interface || routes.length !== 1 ||
+            !flags.includes("UP") || flags.includes("REJECT") || flags.includes("BLACKHOLE"))
             throw new Error("Unexpected controller route");
     }
 }
