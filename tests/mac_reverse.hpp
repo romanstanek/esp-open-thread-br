@@ -136,6 +136,10 @@ void MacReverse(Dns::Client &client, const char *token)
     for (unsigned phase = 0; phase < 3; ++phase) {
         const unsigned i = phase == 2 ? 1 : 0;
         if (phase == 1) {
+            // A LocalOnly query started before UpdateRecord can return
+            // only the old value. Wait for the publisher's acknowledgment.
+            pollfd ack = {STDIN_FILENO, POLLIN, 0};
+            VerifyOrQuit(poll(&ack, 1, 5000) == 1 && ack.revents == POLLIN && getchar() == 'U');
             DNSServiceRef txt;
             char name[96];
             snprintf(name, sizeof(name), "%s._obrbench._udp.local.", lan.labels[0]);

@@ -52,7 +52,7 @@ def check(build):
         if conflict.returncode != 1 or conflict.stdout or b"-65548" not in conflict.stderr:
             raise RuntimeError("conflicting host registration did not fail closed")
         with Popen([build / "openbr-reverse-discovery", "--mac-local", token],
-                   stdout=PIPE, text=True) as proxy:
+                   stdin=PIPE, stdout=PIPE, text=True) as proxy:
             for marker, command, ready in (("desk", "update", "UPDATED desk"),
                                            ("updated", "rename", "READY lamp"),
                                            ("lamp", "remove", "REMOVED"),
@@ -68,6 +68,9 @@ def check(build):
                 publisher.stdin.flush()
                 if ready and publisher.stdout.readline().strip() != ready:
                     raise RuntimeError("publisher transition failed")
+                if command == "update":
+                    proxy.stdin.write("U")
+                    proxy.stdin.flush()
             if proxy.communicate(timeout=5)[0].count("BENCH ") or proxy.returncode:
                 raise RuntimeError("proxy shutdown failed")
         if publisher.wait(timeout=5):
