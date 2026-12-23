@@ -21,6 +21,7 @@ MAC = (" mac_tx=10 mac_rx=8 mac_ack_req=6 mac_acked=5 mac_direct_exp=0 mac_indir
        " mac_cca=0 mac_abort=0 mac_busy=0 mac_dup=0 mac_fcs=0")
 SPINEL = " rcp_timeout=0 rcp_reset=0 rcp_restore=0 spinel_parse=0"
 UART_FAULT = "UART RCP reset failed. Forwarding disabled. Waiting 30 seconds.\n"
+INCOMPATIBLE = "UART RCP incompatible. Forwarding disabled. Waiting 30 seconds.\r\n"
 UART_RESTART = "uart_restart start_us=905000000 elapsed_us=30000000\n"
 WITHHELD = "UART restart withheld. No confirmed running slot.\n"
 POWER_ON = "reset=poweron reset_code=1"
@@ -124,6 +125,21 @@ class RestoreTrial(unittest.TestCase):
         path.unlink()
         with self.assertRaises((OSError, ValueError)):
             verify(self.root, "s3", flags, ELF, uart_restart=True)
+
+    def test_uart_incompatible_is_not_a_missing_radio(self):
+        flags = self.uart_fixture()
+        valid = UART_FAULT + UART_RESTART
+        for text in (INCOMPATIBLE + UART_RESTART, "open-br> " + INCOMPATIBLE + valid,
+                     UART_FAULT + INCOMPATIBLE + UART_RESTART, valid + INCOMPATIBLE):
+            (self.root / "fault.log").write_text(text)
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                verify(self.root, "s3", flags, ELF, uart_restart=True)
+        for stage in ("before", "ready", "after"):
+            flags = self.uart_fixture()
+            path = self.root / (stage + ".log")
+            path.write_text(path.read_text() + INCOMPATIBLE)
+            with self.subTest(stage=stage), self.assertRaises(ValueError):
+                verify(self.root, "s3", flags, ELF, uart_restart=True)
 
     def test_uart_restart_context(self):
         for counters in ("", MAC, " mac_counters=unavailable" + SPINEL):

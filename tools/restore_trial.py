@@ -18,6 +18,9 @@ from soak_probes import check_stamp, elapsed_ms, wired_pair
 from verify import read_flags
 
 
+UART_MARKERS = ("UART RCP reset failed", "UART RCP incompatible", "uart_restart", "UART restart withheld")
+
+
 def require(condition, reason):
     if not condition:
         raise ValueError(reason)
@@ -44,6 +47,9 @@ def snapshot(path, board, flags, elf, *, live_usb=False, post_boot=False):
     require(info["identity"] and (live_usb or info["next_boot"]["mode"] == "automatic"),
             "missing router identity or automatic boot profile")
     check_commands(lines)
+    if board != "p4":
+        require(not any(marker in line for line in lines for marker in UART_MARKERS),
+                "unexpected UART fault in status snapshot")
     if post_boot:
         # Older captures may predate individual grants. Explicit permission
         # or its recorded use contradicts an unattended, echo-only reboot.
@@ -102,10 +108,11 @@ def snapshot(path, board, flags, elf, *, live_usb=False, post_boot=False):
 
 
 def uart_delay(path, uptime):
-    markers = ("UART RCP reset failed", "uart_restart", "UART restart withheld")
     lines = path.read_text().splitlines()
     check_commands(lines)
-    rows = [line.strip() for line in lines if any(m in line for m in markers)]
+    # Incompatibility and a missing radio share the restart timestamp.
+    # Only a single reset-failed warning can establish this trial's cause.
+    rows = [line.strip() for line in lines if any(m in line for m in UART_MARKERS)]
     # An idle REPL prints its prompt without a newline before this asynchronous fault.
     require(len(rows) == 2 and rows[0].removeprefix("open-br> ") ==
             "UART RCP reset failed. Forwarding disabled. Waiting 30 seconds.",
