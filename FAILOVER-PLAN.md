@@ -775,7 +775,8 @@ successful replay can include packet loss.
 The surviving router logs `election_event at_ms=3070 event=promotion` when
 it enters the hold and wakes the routing worker. A router or a new child ID
 can qualify on the first worker pass. Previously attached children
-alone qualify after 1.5 seconds. The `neighbor_seen` event records
+alone qualify after 1.5 seconds from promotion, even if a router
+briefly reappears during that interval. The `neighbor_seen` event records
 that qualification even if the favored OMR is still missing and `grace_ended` means it left the grace
 period without qualifying. A link or session reset can interrupt the
 pair. These timestamps are milliseconds since router boot. Use their
@@ -812,6 +813,13 @@ disconnect invalidates the session separately. If an Ethernet
 replacement is still tentative, transit stays closed during duplicate
 address detection. A successful check preserves any remaining election
 window. A duplicate cancels the hold before the ten-second retry.
+
+The worker must observe a usable neighbor and both prefixes together.
+If the neighbor disappears while Network Data returns, the 1.5-second
+debounce can keep routes installed while the queue stays closed. The
+TCP/IP callback cancels the hold at or after five seconds from promotion,
+even if the worker sampled recovery just before that deadline. Each
+packet still expires independently after three seconds in the queue.
 
 `reinjected` counts packets returned to lwIP for fresh checks. A prefix
 or link change can still prevent delivery. `max_wait_ms` is the largest

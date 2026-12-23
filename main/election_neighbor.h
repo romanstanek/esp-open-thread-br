@@ -23,11 +23,13 @@ static inline bool lab_neighbor_ready(otInstance *ot, bool snapshot, int64_t now
         }
         unsigned child = info.mRloc16 & 0x3ff;
         uint32_t bit = UINT32_C(1) << (child % 32);
+        // The first router sighting clears election_until_ms, even if
+        // that router disappears again before the prefixes recover.
         if (snapshot) {
             retained_children[child / 32] |= bit;
-        } else if (!partition->election_until_ms ||
+        } else if (!partition->retry_until_ms ||
                    !(retained_children[child / 32] & bit) ||
-                   now >= partition->election_until_ms - LAB_ELECTION_MS + 1500) {
+                   now >= partition->retry_until_ms - LAB_ELECTION_MS + 1500) {
             return true;
         }
     }

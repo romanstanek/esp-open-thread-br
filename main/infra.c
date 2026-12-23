@@ -332,7 +332,7 @@ struct routes {
     bool omr_swap; // apply() output, only for a direct replacement on a healthy socket
 #endif
     unsigned hold_token;
-    int64_t dad_retry_ms;
+    int64_t dad_retry_ms, hold_until_ms;
 };
 static struct routes installed; // TCP/IP thread only
 
@@ -376,7 +376,7 @@ static void apply(void *arg)
         // tentative after OMR returns. Keep the existing deadline until
         // DAD completes so the replacement pair can use the same hold.
         bool rebuilding = !r->valid || (onlink.tentative && memcmp(link, mesh, 8) != 0);
-        if (!(keep && rebuilding && r->waiting && !installed.dad_retry_ms))
+        if (!(keep && rebuilding && r->hold_until_ms > now && !installed.dad_retry_ms))
             lab_finish_hold(r->hold_token, false);
         return;
     }
@@ -390,7 +390,12 @@ static void apply(void *arg)
         lab_auto_routes(r->session, link, mesh);
         installed = *r;
     }
-    if (!r->waiting) lab_finish_hold(r->hold_token, true);
+    // The TCP/IP callback can run after the OT sample's deadline. A
+    // late route may be usable for new traffic, but cannot revive a hold.
+    if (r->hold_until_ms && esp_timer_get_time() / 1000 >= r->hold_until_ms)
+        lab_finish_hold(r->hold_token, false);
+    else if (!r->waiting)
+        lab_finish_hold(r->hold_token, true);
 }
 
 static void prepare(void *arg)
@@ -1217,7 +1222,11 @@ static void worker_step(struct pending_nd item, unsigned *poll_ms)
         }
     } else if (otBorderRoutingGetState(ot) != OT_BORDER_ROUTING_STATE_DISABLED ||
                (!atomic_load(&link_lost) && otBorderRoutingSetEnabled(ot, true) == OT_ERROR_NONE)) {
-        routes.waiting = partition.election_until_ms != 0;
+        routes.hold_until_ms = partition.retry_until_ms;
+        // Route debounce tolerates a brief loss after the first sighting.
+        // Buffered probes still need a usable neighbor on this sample.
+        routes.waiting = partition.election_until_ms != 0 ||
+                         (partition.missing_until_ms && now_ms < routes.hold_until_ms);
         current = next;
         if (!lost && otPlatInfraIfStateChanged(ot, index_lan, next.up) != OT_ERROR_NONE) {
             if (!next.up) atomic_store(&link_lost, true);

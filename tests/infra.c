@@ -1558,11 +1558,28 @@ static void auto_tests(void)
     child = false;
     step(3175);
     assert(!partition.election_until_ms && token != handled && !retries);
+    // The first usable neighbor disappears while Network Data is
+    // returning. Keep routing through the debounce but do not inject
+    // into a one-way link, even with both prefixes installed again.
     no_omr = false;
-    assert(token != handled && !delivered);
-    neighbor = foreign = true;
+    neighbor = false;
+    step(3180);
+    assert(lab_auto_ready() && partition.missing_until_ms && token != handled && !delivered);
+    neighbor = true;
+    // A transient router must not shorten the retained-child guard.
+    child = true;
+    step(3185);
+    assert(partition.missing_until_ms && token != handled && !delivered && !retries);
+    assert(!neighbor_ready(NULL, false, 4569) && neighbor_ready(NULL, false, 4570));
+    child = false;
+    router_status = ROUTER_NO_OUTBOUND;
+    step(3190);
+    assert(token != handled && !delivered && !retries && partition.retry_until_ms == deadline);
+    router_status = ROUTER_OK;
+    foreign = true;
     step(3200);
     assert(token == handled && delivered == 1 && retries == 0);
+    puts("PASS  election release requires simultaneous neighbor and route recovery");
     foreign = false;
     assert(step(3300) == 500);
 #ifdef LAB_BTMF
@@ -2055,6 +2072,7 @@ static void election_dad_tests(void)
     for (int duplicate = 0; duplicate < 2; duplicate++) {
         lab_hold_transit();
         next.hold_token = token;
+        next.hold_until_ms = now + LAB_ELECTION_MS;
         next.waiting = true;
         next.link.mPrefix.mFields.m8[7]++;
         unsigned adds = auto_adds, removes = auto_removes, revision = lab_prefix_revision();
@@ -2087,8 +2105,28 @@ static void election_dad_tests(void)
             assert(installed.valid && lab_auto_ready() && delivered == releases);
         }
     }
+    // A qualified neighbor can return before DAD finishes. The TCP/IP
+    // callback must still enforce the original deadline on completion.
+    for (int offset = -1; offset <= 1; ++offset) {
+        lab_hold_transit();
+        next.hold_token = token;
+        next.hold_until_ms = now + LAB_ELECTION_MS;
+        next.waiting = false;
+        next.link.mPrefix.mFields.m8[7]++;
+        delay_auto_dad = true;
+        apply(&next);
+        assert(token != handled && onlink.tentative && !lab_auto_ready());
+        delay_auto_dad = auto_tentative = false;
+        now = next.hold_until_ms + offset;
+        apply(&next);
+        if (offset < 0) releases++;
+        assert(handled == token && delivered == releases && lab_auto_ready());
+        apply(&next);
+        assert(delivered == releases);
+    }
     infra_stop();
     puts("PASS  election hold survives tentative Ethernet renumbering and ends on duplicate");
+    puts("PASS  election DAD releases only before the original deadline");
 }
 
 // Advance the worker's deterministic clock over seven days, straddling
