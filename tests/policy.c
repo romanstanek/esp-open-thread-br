@@ -506,6 +506,49 @@ static void test_auto_reverse_policy(void)
     puts("PASS  automatic reverse echo requires a pair and never enables service forwarding");
 }
 
+static void test_auto_matter_policy(void)
+{
+    uint8_t host[16], peer[16], pkt[48];
+    address(host, "2001:db8:1::2");
+    address(peer, "fd00:42::1234");
+    unsigned session = lab_generation();
+    uint64_t start = UINT32_MAX - 10u;
+    assert(!lab_matter_arm(session, host, 5550, peer, start)); // routes withdrawn
+    lab_auto_routes(session, host, peer);
+    assert(!lab_matter_arm(session, host, 0, peer, start));
+    assert(!lab_matter_arm(session, peer, 5550, host, start));
+    assert(lab_matter_arm(session, host, 5550, peer, start));
+    assert(!lab_service_enabled(NULL, NULL) && !lab_pair_enabled());
+    build_port(pkt, SERVICE_UDP, "2001:db8:1::2", "fd00:42::1234", 5550, 5540);
+    set_service_length(pkt, 1280);
+    assert(matter_route(ETHERNET, pkt, 1280, start + 299999) == THREAD);
+    assert(matter_route(ETHERNET, pkt, 1280, start + 300000) == OTHER);
+    assert(matter_route(THREAD, pkt, 1280, start) == OTHER);
+    assert(matter_route(ETHERNET, pkt, 1279, start) == OTHER);
+    set_service_length(pkt, 1281);
+    assert(matter_route(ETHERNET, pkt, 1281, start) == OTHER);
+    set_service_length(pkt, 1280);
+    pkt[6] = 44;
+    assert(matter_route(ETHERNET, pkt, 1280, start) == OTHER);
+    pkt[6] = SERVICE_UDP;
+    pkt[47] = 0;
+    assert(matter_route(ETHERNET, pkt, 1280, start) == OTHER);
+    lab_link_down();
+    assert(!lab_matter_enabled(start));
+    session = lab_generation();
+    lab_auto_routes(session, host, peer);
+    assert(!lab_matter_enabled(start));
+
+    const char *invalid[] = {"fd00:1::", "fe80::1", "ff35::1", "::1"};
+    for (unsigned i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i) {
+        address(host, invalid[i]);
+        lab_auto_routes(session, host, peer);
+        assert(!lab_matter_arm(session, host, 5550, peer, start));
+    }
+    lab_auto_routes(session, NULL, NULL);
+    puts("PASS  Matter scope, packet limits, long uptime, absolute expiry and link revocation");
+}
+
 int main(void)
 {
     assert(lab_role_allowed(OT_DEVICE_ROLE_LEADER, false));
@@ -760,6 +803,8 @@ int main(void)
     assert(lab_route(p + 24) == OTHER);
     assert(echo_route(THREAD, p, 48) == OTHER);
     test_manual_reverse();
+    address(p + 8, "fd5a:33b4:1701:2::3");
+    assert(!lab_matter_arm(lab_generation(), ethernet_host, 5550, p + 8, 0));
     test_manual_service();
     address(p + 8, "fd00:42::1234");
     address(p + 24, "fd00:55::abcd");
@@ -773,6 +818,7 @@ int main(void)
     lab_auto_routes(lab_generation(), NULL, NULL);
     assert(lab_route(p + 24) == OTHER);
     test_auto_reverse_policy();
+    test_auto_matter_policy();
     puts("PASS  automatic prefix replacement, overlap and withdrawal");
     puts("PASS  lab prefixes, echo directions, malformed and out-of-scope traffic");
 }

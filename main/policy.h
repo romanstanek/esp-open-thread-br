@@ -28,6 +28,13 @@ unsigned lab_service_epoch(void); // changes even on a same-port regrant
 // Fills proto and port when the current manual session allows a service.
 int lab_service_enabled(uint8_t *proto, uint16_t *port);
 
+// Automatic routes only. Install and match on the TCP/IP thread.
+// Absolute monotonic milliseconds. No packet extends this authorization.
+int lab_matter_arm(unsigned session, const uint8_t host[16], uint16_t client_port,
+                   const uint8_t peer[16], uint64_t now);
+int lab_matter_enabled(uint64_t now);
+enum link matter_route(enum link ingress, const uint8_t header[48], size_t total, uint64_t now);
+
 // Once, while forwarding and the automatic worker are both disabled.
 void lab_begin_auto(void);
 // Queued withdrawals survive role changes, never Ethernet disconnects.

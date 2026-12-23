@@ -55,6 +55,10 @@ count assertion on line 2989 of the pinned unit test. The client drew
 23.140 s was 140 ms beyond the 23 s check. The trace ended before a
 registration was observed. This establishes a timing conflict in the
 simulation and supplies no physical discovery result.
+A December 22 Matter regression run also reached the `DelayedCallback`
+key-count assertion with a logged 1,203 ms draw against the 1,000 ms wait.
+The trace contains no first key registration. The 203 ms overrun is the
+difference between the scheduled delay and the wait.
 The SDK sources, assertions and simulated waits are unchanged.
 
 ## Build and test locally

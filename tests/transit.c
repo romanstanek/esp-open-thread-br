@@ -186,6 +186,7 @@ static err_t capture_service(struct netif *out, struct pbuf *p, const ip6_addr_t
 // UDP with eight data bytes or a bare 20-byte TCP SYN. lwIP forwards
 // without verifying transport checksums, so compare the bytes exactly.
 static uint8_t udp_variant;
+static bool corrupt_udp_payload;
 static uint8_t tcp_offset = 0x50, tcp_reply = 0x12;
 static void inject_service(struct netif *in, uint8_t proto, unsigned sport, unsigned dport,
                            unsigned ttl, struct netif *expected)
@@ -213,6 +214,7 @@ static void inject_service(struct netif *in, uint8_t proto, unsigned sport, unsi
                                      in == &eth ? &peer : &host);
     if (proto == SERVICE_UDP && !sum) sum = 0xffff;
     memcpy(packet + (proto == SERVICE_TCP ? 56 : 46), &sum, 2);
+    if (proto == SERVICE_UDP && corrupt_udp_payload) packet[48] ^= 1;
     struct pbuf *p = pbuf_alloc(PBUF_LINK, len, PBUF_RAM);
     assert(p && pbuf_take(p, packet, len) == ERR_OK);
     sent = NULL;
@@ -547,6 +549,87 @@ static void test_service_reports(void)
     eth.output_ip6 = capture;
     ot.output_ip6 = capture;
     puts("PASS  explicit UDP 5540 reports expire after five minutes and ICMP quotes after 30 seconds");
+}
+
+static void test_auto_matter(const ip6_addr_t *host, const ip6_addr_t *peer)
+{
+    struct lab_matter pin = {.session = lab_generation(), .client_port = 49152};
+    memcpy(pin.host, host->addr, 16);
+    memcpy(pin.peer, peer->addr, 16);
+    eth.output_ip6 = capture_service;
+    ot.output_ip6 = capture_service;
+
+    inject_service(&ot, SERVICE_UDP, 5540, 49152, 64, NULL);
+    inject_service(&eth, SERVICE_UDP, 49152, 5540, 64, NULL);
+    pin.session++;
+    lab_matter_control(&pin);
+    assert(!pin.accepted);
+    pin.session = lab_generation();
+    netif_ip6_addr_set(&eth, 1, host);
+    netif_ip6_addr_set_state(&eth, 1, IP6_ADDR_PREFERRED);
+    lab_matter_control(&pin);
+    assert(!pin.accepted);
+    netif_ip6_addr_set_state(&eth, 1, IP6_ADDR_INVALID);
+    netif_ip6_addr_set(&ot, 1, peer);
+    netif_ip6_addr_set_state(&ot, 1, IP6_ADDR_PREFERRED);
+    lab_matter_control(&pin);
+    assert(!pin.accepted);
+    netif_ip6_addr_set_state(&ot, 1, IP6_ADDR_INVALID);
+
+    // A subscription report can be the first packet seen by a replacement router.
+    lab_matter_control(&pin);
+    assert(pin.accepted);
+    inject_service(&ot, SERVICE_UDP, 5540, 49152, 64, &eth);
+    inject_service(&eth, SERVICE_UDP, 49152, 5540, 64, &ot);
+    corrupt_udp_payload = true;
+    inject_service(&ot, SERVICE_UDP, 5540, 49152, 64, NULL);
+    inject_service(&eth, SERVICE_UDP, 49152, 5540, 64, NULL);
+    corrupt_udp_payload = false;
+    inject_service(&eth, SERVICE_TCP, 49152, 5540, 64, NULL);
+    inject_service(&ot, SERVICE_TCP, 5540, 49152, 64, NULL);
+    inject_service(&eth, SERVICE_UDP, 49153, 5540, 64, NULL);
+    inject_service(&ot, SERVICE_UDP, 5540, 49153, 64, NULL);
+    inject_service(&eth, SERVICE_UDP, 49152, 5541, 64, NULL);
+    inject_service(&ot, SERVICE_UDP, 5541, 49152, 64, NULL);
+    const char *saved_host = host_text, *saved_peer = peer_text;
+    host_text = "fd13:11::982";
+    inject_service(&eth, SERVICE_UDP, 49152, 5540, 64, NULL);
+    inject_service(&ot, SERVICE_UDP, 5540, 49152, 64, NULL);
+    host_text = saved_host;
+    peer_text = "fd41:22::caff";
+    inject_service(&eth, SERVICE_UDP, 49152, 5540, 64, NULL);
+    inject_service(&ot, SERVICE_UDP, 5540, 49152, 64, NULL);
+    peer_text = saved_peer;
+
+    // Neither traffic nor a periodic refresh of identical routes renews the grant.
+    clock_ms += 299999;
+    lab_auto_routes(pin.session, pin.host, pin.peer);
+    inject_service(&eth, SERVICE_UDP, 49152, 5540, 64, &ot);
+    inject_service(&ot, SERVICE_UDP, 5540, 49152, 64, &eth);
+    clock_ms++;
+    inject_service(&eth, SERVICE_UDP, 49152, 5540, 64, NULL);
+    inject_service(&ot, SERVICE_UDP, 5540, 49152, 64, NULL);
+
+    // Restoring the original prefixes cannot resurrect a revoked grant.
+    ip6_addr_t replacement;
+    assert(ip6addr_aton("fd42:23::cafe", &replacement));
+    for (unsigned i = 0; i < 4; i++) {
+        lab_matter_control(&pin);
+        assert(pin.accepted);
+        inject_service(&ot, SERVICE_UDP, 5540, 49152, 64, &eth);
+        switch (i) {
+        case 0: lab_service_off(); break;
+        case 1: lab_auto_routes(pin.session, NULL, NULL); break;
+        case 2: lab_auto_routes(pin.session, (const uint8_t *)replacement.addr, pin.peer); break;
+        case 3: lab_auto_routes(pin.session, pin.host, (const uint8_t *)replacement.addr); break;
+        }
+        lab_auto_routes(pin.session, pin.host, pin.peer);
+        inject_service(&ot, SERVICE_UDP, 5540, 49152, 64, NULL);
+        inject_service(&eth, SERVICE_UDP, 49152, 5540, 64, NULL);
+    }
+    eth.output_ip6 = capture;
+    ot.output_ip6 = capture;
+    puts("PASS  automatic Matter permits one checksummed UDP pair until expiry, revocation or route change");
 }
 
 static void test_service(void)
@@ -1475,6 +1558,7 @@ int main(void)
     lab_auto_routes(lab_generation(), (const uint8_t *)host_addr.addr, (const uint8_t *)peer_addr.addr);
     round_trip(false);
     test_mtu();
+    test_auto_matter(&host_addr, &peer_addr);
     lab_stats(); // baseline for the offline election counter parser
     struct lab_pair pair = { .session = lab_generation() };
     memcpy(pair.host, host_addr.addr, 16);

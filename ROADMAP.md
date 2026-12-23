@@ -509,6 +509,18 @@ to a second router process blocked the reply. The controller retried
 successfully once both paths used that router.
 Discovery was synthetic and both routers were manually configured.
 
+With an explicit [automatic Matter pair](docs/application.md#automatic-matter-pair)
+on each simulated router, commissioning and delayed reports worked over
+different outbound and return paths. Swapping directions caused no drops.
+Three subsequent runs each recovered from one injected command loss and
+one injected report loss by retrying through the other router. The
+harness selected the paths. These results do not measure physical failover.
+
+The automatic pair built and passed artifact verification for the S3,
+Waveshare S3 and MP10 with the Backbone TMF profile and for the P4 with
+its USB profile. The four boards remained on the original endurance
+images. Verify the temporary grant on hardware after the soak.
+
 Next validate the physical Backbone TMF UDP binding, primary election, real MLR
 registration, MLD report visibility and task timing on an isolated
 bench. Test actual forwarding on both links before enabling Matter

@@ -1,4 +1,9 @@
-# Application traffic in the manual lab
+# Application traffic in the lab
+
+The [automatic Matter test](#automatic-matter-pair) uses a separate,
+short-lived grant for a single endpoint pair.
+
+## Manual mode
 
 By default the router forwards only ICMPv6 echo between the fixed wired
 host `fd5a:33b4:1701:1::2` and the Thread lab /64 `fd5a:33b4:1701:2::/64`.
@@ -30,9 +35,10 @@ manual_service_reports=0
 counter tracks packets handed to lwIP for hop-limit or MTU rejection.
 Actual error delivery depends on source selection and output success.
 `service_unreachable` counts admitted UDP Port Unreachable messages from Thread.
-All four counters are cumulative since boot. `manual_service=off` disables application
-traffic. Echo policy is independent. `lab service off` works at any time, even while boot restore
-is pending.
+All four counters are cumulative since boot and include automatic pair traffic.
+`manual_service=off` refers only to the manual grant. Check `auto_matter`
+separately. Echo policy is independent. `lab service off` works at any
+time, even while boot restore is pending.
 
 ## What is forwarded
 
@@ -103,14 +109,60 @@ as well, the test requires an identical controller datagram to traverse
 the new router before Off completes. On and a new local update then
 succeed without recommissioning.
 
-Persistent asymmetric routing remains a limitation. A longer reply window
-cannot create state on a router that never saw a request. For a physical
+Persistent asymmetric routing remains a limitation of the manual grant.
+A longer reply window cannot create state on a router that never saw a request. For a physical
 trial, record the request and reply counters on **both** routers and
 whether the controller retries before the paths converge.
 This test has no radios, physical discovery, automatic router election,
 sleepy devices or group commands.
 
-## Reset and isolation
+## Automatic Matter pair
+
+Use only on an isolated lab network. In automatic mode, a command and its
+reply can take different routers. After `lab auto` has installed distinct
+Ethernet and Thread routes, run this on **each participating router**.
+Replace HOST with the wired controller IPv6 address, CLIENT_PORT with its
+actual UDP source port and PEER with the Thread device's routable OMR
+address. Neither endpoint may be a local router address.
+
+```
+lab service matter HOST CLIENT_PORT PEER
+lab stats
+```
+
+Expect `auto_matter=1`. This authorizes only HOST:CLIENT_PORT and PEER:5540
+over UDP in either direction, including a report arriving first. Both
+endpoints must be global or unique-local unicast addresses on their
+respective installed /64s. Packets must pass IPv6 and UDP length checks
+and UDP checksum validation, with no extension headers or fragments and
+a maximum IPv6 length of 1,280 bytes. Forwarding cannot authenticate
+the sender or distinguish Matter from other UDP on the same tuple.
+
+Each grant expires five minutes after installation regardless of traffic.
+Route withdrawal, prefix changes, invalidation, a replacement attempt in
+automatic mode or `lab service off` revoke it. Reboot does not restore it.
+A changed controller address or port requires a new grant. This experiment
+assumes a known device address and controller socket. Discovery, network
+provisioning and controller port selection are separate requirements.
+
+For a hardware trial, record the initial `service_requests` and
+`service_replies` on both routers. Verify the light changes on command,
+then change it locally after one minute and verify the controller updates
+without a read. Capture the counter deltas and the active routes in each
+direction. Repeat after switching routers. Confirm a mismatched client
+port fails and that the original pair stops working at expiry. Finish
+with `lab service off` on both routers. Never record setup codes or keys.
+
+The third case in `tools/test-matter.sh` uses independent lwIP processes
+for the two directions from commissioning onwards. It checks that each
+router initially sees only one direction, swaps the paths, and verifies
+On commands and spontaneous Off reports across two simulated 60-second
+gaps. It then discards one command and one report after lwIP output in
+separate trials. Each time the harness moves both directions to the
+survivor and requires a byte-identical retry there. The path change is
+scripted. It does not measure route convergence or simulate radio loss.
+
+## Manual reset and isolation
 
 The grant is held in RAM only and is never saved. It is tied to the current
 routing generation. These events clear it.
@@ -176,7 +228,7 @@ permits Time Exceeded back to the peer. The harness checks the ICMPv6
 checksum, quoted endpoints and ports, and confirms the error does not
 extend the client window. Both interfaces are simulated.
 
-## Limitations
+## Manual mode limitations
 
 - The router forwards one protocol and port, and the service must be on
   the Thread side. A service on the wired host cannot be reached from
@@ -187,5 +239,5 @@ extend the client window. Both interfaces are simulated.
   Thread-to-wired packets over 1,280 bytes are dropped without an error.
 - Endpoints remain responsible for transport checksum validation. lwIP forwards the bytes as
   received.
-- Automatic mode does not forward UDP or TCP. No physical bench run has
-  been recorded.
+- The manual grant is unavailable in automatic mode. Physical application
+  traffic still needs verification in both modes.

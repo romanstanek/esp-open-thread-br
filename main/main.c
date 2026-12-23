@@ -118,6 +118,14 @@ static void ethernet_up(void *arg, esp_event_base_t base, int32_t event, void *d
     ESP_LOGI(TAG, "Ethernet up, IPv6 link-local configured");
 }
 
+static uint16_t service_port(const char *text)
+{
+    if (*text < '1' || *text > '9') return 0;
+    char *end;
+    unsigned long port = strtoul(text, &end, 10);
+    return *end || port > 65535 ? 0 : (uint16_t)port;
+}
+
 static int lab_command(int argc, char **argv)
 {
 #ifdef LAB_OTA
@@ -236,7 +244,7 @@ static int lab_command(int argc, char **argv)
     }
     if (argc == 3 && !strcmp(argv[1], "service") && !strcmp(argv[2], "off")) {
         lab_service_off();
-        puts("manual_service=off");
+        puts("manual_service=off\nauto_matter=0");
         return 0;
     }
     if (atomic_load(&mode) >= WAITING &&
@@ -270,17 +278,29 @@ static int lab_command(int argc, char **argv)
         return ok ? 0 : 1;
     }
     if (argc >= 2 && !strcmp(argv[1], "service")) {
+        if (argc >= 3 && !strcmp(argv[2], "matter") && mode == AUTO) {
+            struct lab_matter pin = { .session = lab_generation() };
+            lab_service_off();
+            if (argc != 6 || !(pin.client_port = service_port(argv[4])) ||
+                inet_pton(AF_INET6, argv[3], pin.host) != 1 ||
+                inet_pton(AF_INET6, argv[5], pin.peer) != 1 ||
+                tcpip_callback_wait(lab_matter_control, &pin) != ERR_OK || !pin.accepted) {
+                puts("Use lab service matter HOST CLIENT_PORT PEER with ready automatic routes, non-router IPv6 addresses and a client port of 1-65535.");
+                return 1;
+            }
+            puts("auto_matter=1");
+            return 0;
+        }
         bool reports = argc == 3 && !strcmp(argv[2], "reports");
         uint8_t proto = 0;
-        unsigned long port = 0;
+        uint16_t port = 0;
         if (argc == 4) {
             proto = !strcmp(argv[2], "udp") ? SERVICE_UDP : !strcmp(argv[2], "tcp") ? SERVICE_TCP : 0;
-            char *end;
-            port = strtoul(argv[3], &end, 10);
-            if (argv[3][0] < '1' || argv[3][0] > '9' || *end || port > 65535) proto = 0;
+            port = service_port(argv[3]);
         }
-        if (mode != MANUAL || (!reports && !proto)) {
+        if (mode != MANUAL || (!reports && (!proto || !port))) {
             puts("Use lab service udp|tcp PORT (1-65535) or lab service reports (UDP 5540) after lab publish, or lab service off.");
+            puts("In automatic mode use lab service matter HOST CLIENT_PORT PEER.");
             return 1;
         }
         if (!esp_openthread_lock_acquire(pdMS_TO_TICKS(2000))) {
@@ -288,7 +308,7 @@ static int lab_command(int argc, char **argv)
             return 1;
         }
         otInstance *ot = esp_openthread_get_instance();
-        bool ok = reports ? infra_service_reports_on(ot) : infra_service_on(ot, proto, (uint16_t)port);
+        bool ok = reports ? infra_service_reports_on(ot) : infra_service_on(ot, proto, port);
         esp_openthread_lock_release();
         if (!ok) puts("Service forwarding requires lab publish and a ready Ethernet gateway.");
         lab_stats();
@@ -347,7 +367,7 @@ static int lab_command(int argc, char **argv)
         if (role == OT_DEVICE_ROLE_ROUTER || role == OT_DEVICE_ROLE_LEADER)
             printf("thread_router rloc16=%04x partition=%u\n", rloc, partition);
     } else if (argc != 2 || strcmp(argv[1], "stats") != 0) {
-        puts("Usage: lab publish | reverse on/off | reverse HOST PEER | service udp|tcp PORT/reports/off | auto | stop | stats | status | health | boot" SRP_HELP BTMF_HELP OTA_HELP USB_HELP ". Reboot to switch modes.");
+        puts("Usage: lab publish | reverse on/off | reverse HOST PEER | service udp|tcp PORT/reports/off | service matter HOST CLIENT_PORT PEER | auto | stop | stats | status | health | boot" SRP_HELP BTMF_HELP OTA_HELP USB_HELP ". Reboot to switch modes.");
         return 1;
     }
     if (mode == AUTO) infra_status();
@@ -443,7 +463,7 @@ void app_main(void)
     ESP_ERROR_CHECK(err == OT_ERROR_NONE ? ESP_OK : ESP_FAIL);
     restore_bind(drivers[0], ethernet);
 
-    const esp_console_cmd_t cmd = { .command = "lab", .help = "publish | reverse on/off | reverse HOST PEER | service udp|tcp PORT/reports/off | auto | stop | stats | status | health | boot" SRP_HELP BTMF_HELP OTA_HELP USB_HELP, .func = lab_command };
+    const esp_console_cmd_t cmd = { .command = "lab", .help = "publish | reverse on/off | reverse HOST PEER | service udp|tcp PORT/reports/off | service matter HOST CLIENT_PORT PEER | auto | stop | stats | status | health | boot" SRP_HELP BTMF_HELP OTA_HELP USB_HELP, .func = lab_command };
     ESP_ERROR_CHECK(esp_console_cmd_register(&cmd));
     enum boot_result boot = boot_join();
     bool restore_created = false;

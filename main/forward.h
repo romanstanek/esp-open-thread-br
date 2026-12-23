@@ -8,6 +8,13 @@ struct lab_pair {
     bool accepted;
 };
 void lab_pair_control(void *arg);
+struct lab_matter {
+    uint8_t host[16], peer[16];
+    unsigned session;
+    uint16_t client_port;
+    bool accepted;
+};
+void lab_matter_control(void *arg);
 struct netif;
 struct pbuf;
 void lab_set_nd_receiver(void (*receiver)(struct pbuf *));

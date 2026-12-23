@@ -20,6 +20,12 @@ static uint8_t pair_host[16], pair_peer[16];
 enum { SERVICE_REPORTS = 1u << 24 };
 static atomic_ullong service_grant;
 static atomic_uint service_epoch;
+// Only the TCP/IP thread touches the endpoints. Console stats read the
+// session and deadline, and any task can revoke the session.
+static atomic_uint matter_session;
+static atomic_ullong matter_deadline;
+static uint8_t matter_host[16], matter_peer[16];
+static uint16_t matter_client;
 
 unsigned lab_service_epoch(void)
 {
@@ -46,6 +52,7 @@ void lab_service_arm_reports(unsigned session)
 
 void lab_service_off(void)
 {
+    atomic_store(&matter_session, 0);
     atomic_store(&service_grant, 0);
     atomic_fetch_add(&service_epoch, 1);
 }
@@ -145,8 +152,10 @@ void lab_auto_routes(unsigned epoch, const uint8_t *lan, const uint8_t *mesh)
     if (epoch != lab_generation()) return;
     installed_generation = epoch;
     have_routes = lan && mesh && memcmp(lan, mesh, 8) != 0;
-    if (!have_routes || memcmp(lan64, lan, 8) || memcmp(mesh64, mesh, 8))
+    if (!have_routes || memcmp(lan64, lan, 8) || memcmp(mesh64, mesh, 8)) {
         lab_reverse_off();
+        lab_service_off();
+    }
     if (have_routes) {
         memcpy(lan64, lan, 8);
         memcpy(mesh64, mesh, 8);
@@ -192,11 +201,9 @@ enum link echo_route(enum link ingress, const uint8_t h[48], size_t total)
     return OTHER;
 }
 
-enum link service_route(enum link ingress, const uint8_t h[48], size_t total, unsigned mtu)
+static enum link port_route(enum link ingress, const uint8_t h[48], size_t total, unsigned mtu,
+                            uint8_t proto, uint16_t port)
 {
-    uint8_t proto;
-    uint16_t port;
-    if (automatic || !lab_service_enabled(&proto, &port)) return OTHER;
     // No extension headers, so fragments and routing headers are refused.
     if (total < 48 || h[0] >> 4 != 6 || h[6] != proto) return OTHER;
     size_t payload = ((unsigned)h[4] << 8) + h[5];
@@ -216,4 +223,54 @@ enum link service_route(enum link ingress, const uint8_t h[48], size_t total, un
     if (ingress == THREAD && src == port && lab_route(h + 8) == THREAD && allowed_host(h + 24))
         return ETHERNET;
     return OTHER;
+}
+
+enum link service_route(enum link ingress, const uint8_t h[48], size_t total, unsigned mtu)
+{
+    uint8_t proto;
+    uint16_t port;
+    if (!lab_service_enabled(&proto, &port)) return OTHER;
+    return port_route(ingress, h, total, mtu, proto, port);
+}
+
+int lab_matter_enabled(uint64_t now)
+{
+    unsigned tag = atomic_load(&matter_session);
+    return tag && tag == lab_generation() + 1 && now < atomic_load(&matter_deadline);
+}
+
+static int unicast_endpoint(const uint8_t addr[16])
+{
+    // Unique-local or global unicast, excluding subnet-router anycast.
+    return ((addr[0] & 0xfe) == 0xfc || (addr[0] & 0xe0) == 0x20) &&
+           memcmp(addr + 8, (const uint8_t[8]){0}, 8);
+}
+
+int lab_matter_arm(unsigned session, const uint8_t host[16], uint16_t client_port,
+                   const uint8_t peer[16], uint64_t now)
+{
+    lab_service_off();
+    unsigned epoch = lab_service_epoch();
+    if (!automatic || !client_port || session != lab_generation() ||
+        !unicast_endpoint(host) || !unicast_endpoint(peer) ||
+        lab_route(host) != ETHERNET || lab_route(peer) != THREAD) return 0;
+    memcpy(matter_host, host, 16);
+    memcpy(matter_peer, peer, 16);
+    matter_client = client_port;
+    atomic_store(&matter_deadline, now + 300000);
+    atomic_store(&matter_session, session + 1);
+    if (epoch != lab_service_epoch()) atomic_store(&matter_session, 0);
+    return lab_matter_enabled(now);
+}
+
+enum link matter_route(enum link ingress, const uint8_t h[48], size_t total, uint64_t now)
+{
+    if (!lab_matter_enabled(now) || total > 1280) return OTHER;
+    enum link to = port_route(ingress, h, total, 0, SERVICE_UDP, 5540);
+    if (to == OTHER) return OTHER;
+    const uint8_t *client = h + (to == THREAD ? 40 : 42);
+    if (((unsigned)client[0] << 8 | client[1]) != matter_client ||
+        memcmp(matter_host, h + (to == THREAD ? 8 : 24), 16) ||
+        memcmp(matter_peer, h + (to == THREAD ? 24 : 8), 16)) return OTHER;
+    return to;
 }

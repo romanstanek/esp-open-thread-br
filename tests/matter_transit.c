@@ -111,7 +111,9 @@ int main(int argc, char **argv)
 {
     unsigned port = 5540;
     bool reports = argc == 2 && !strcmp(argv[1], "reports");
-    if (argc > 2 || (argc == 2 && !reports && (!number(argv[1], UINT16_MAX, &port) || !port))) return 2;
+    bool matter = argc == 2 && !strcmp(argv[1], "matter");
+    if (argc > 2 || (argc == 2 && !reports && !matter &&
+                     (!number(argv[1], UINT16_MAX, &port) || !port))) return 2;
     lwip_init();
     struct netif *nets[] = {&eth, &ot};
     for (unsigned i = 0; i < 2; ++i) {
@@ -126,8 +128,19 @@ int main(int argc, char **argv)
         netif_set_up(n);
     }
     lab_bind(&eth, &ot);
+    if (matter) {
+        lab_begin_auto();
+        lab_auto_routes(lab_generation(), ethernet_host, thread_prefix);
+    }
     lab_enable();
-    if (reports) lab_service_arm_reports(lab_generation());
+    if (matter) {
+        struct lab_matter pin = {.session = lab_generation(), .client_port = 5550};
+        memcpy(pin.host, ethernet_host, sizeof(pin.host));
+        memcpy(pin.peer, thread_prefix, sizeof(thread_prefix));
+        pin.peer[15] = 3;
+        lab_matter_control(&pin);
+        if (!pin.accepted) return 1;
+    } else if (reports) lab_service_arm_reports(lab_generation());
     else lab_service_arm(lab_generation(), SERVICE_UDP, port);
     char line[2700];
     while (fgets(line, sizeof(line), stdin)) {
