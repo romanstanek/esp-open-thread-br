@@ -175,8 +175,10 @@ int main(int argc, char **argv)
     if (argc == 5 && !strcmp(argv[4], "--gap-rio")) retry = GapRetry::Advertisement;
     if (argc == 5 && !strcmp(argv[4], "--gap-rio-wait")) retry = GapRetry::AfterPoll;
     if (latePoll && argc == 5 && !strcmp(argv[4], "--gap-rio-period")) retry = GapRetry::Configured;
+    if (latePoll && argc == 5 && !strcmp(argv[4], "--rio-ten")) retry = GapRetry::Ten;
+    if (latePoll && argc == 5 && !strcmp(argv[4], "--rio-bounded")) retry = GapRetry::Bounded;
     if (latePoll && retry != GapRetry::Advertisement && retry != GapRetry::AfterPoll &&
-        retry != GapRetry::Configured) return 2;
+        retry != GapRetry::Configured && retry != GapRetry::Ten && retry != GapRetry::Bounded) return 2;
     const bool probeGap = retry != GapRetry::None;
     const bool secondCut = probeGap || (argc == 5 && !strcmp(argv[4], "--second-cut"));
     if (secondCut) --argc;

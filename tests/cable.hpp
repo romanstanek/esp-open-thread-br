@@ -37,6 +37,7 @@ struct CableEcho {
     Ip6::Address host, dst;
     unsigned id = 0, sent = 0, replyAt = 0, received = 0;
     bool attempted = false, accepted = false, emitted = false;
+    bool traceTx = false, txDone = false;
 
     CableEcho(Node *client, Node &first, Node &second) :
         lan(client), a{*this, first, discovered_a}, b{*this, second, discovered_b} {}
@@ -91,6 +92,15 @@ struct CableEcho {
         otMessageSetOrigin(message, OT_MESSAGE_ORIGIN_HOST_UNTRUSTED);
         otMessageSetLoopbackToHostAllowed(message, false);
         SuccessOrQuit(otMessageAppend(message, out, 56));
+        if (traceTx) {
+            txDone = false;
+            otMessageRegisterTxCallback(message, [](const otMessage *, otError error, void *context) {
+                auto &t = *static_cast<CableEcho *>(context);
+                VerifyOrQuit(!t.txDone);
+                t.txDone = true;
+                printf("resolver id=%u tx=%s delay_ms=%u\n", t.id, otThreadErrorToString(error), Now() - t.sent);
+            }, this);
+        }
         SuccessOrQuit(otIp6Send(ot, message));
     }
 

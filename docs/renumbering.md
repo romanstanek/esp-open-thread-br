@@ -900,6 +900,63 @@ time difference was zero in each group, but the longer wait cost up to
 the device's address and polling behavior to apply this timing. The
 experiment does not justify a universal five-second timeout.
 
+#### Compare a delayed first send with retries after a second cut
+
+Can a wired client recover without knowing the child's poll interval?
+Keep the same seeds, steering choices and three polling settings. Each
+run starts with the first restored OLD route and a known child address.
+One client sends at the first 100 ms sample after the advertisement.
+It sends again after ten seconds without a reply and once more after
+another ten seconds of silence. The control sends only once, ten seconds
+after that first sample. Each request gets a ten-second reply window.
+Neither client uses the parent's registration table to decide when to send.
+
+```bash
+python3 tests/renumber_bounded.py build-ot-radio/openbr-renumber --seeds 100
+python3 tests/renumber_bounded.py build-ot-return/openbr-renumber --trel --seeds 100
+tools/test-cable-query.sh
+python3 tests/renumber_bounded.py build-ot-weight-recovery-board/openbr-renumber \
+    --board-timers --stock build-ot-radio/openbr-renumber --seeds 100
+```
+
+The board timer script checks all four retained Backbone TMF configurations.
+The ESP settings use a three-second address query timeout and a fifteen-second
+initial retry delay. Stock Nexus uses six and four seconds. The radio-only
+configuration headers differed only in these two settings. Replay checks
+matching Ethernet history through the first request across those builds.
+It also checks the first request bytes, earlier frames and restored route
+for each immediate versus delayed comparison. A passive cache lookup at A
+before each send and a per-message OpenThread transmit callback distinguish
+query failure from a dropped retry. The child callback and captured Ethernet
+echo establish end-to-end delivery separately.
+
+On 23 December 2026 every strategy returned a reply within its budget in
+all 600 pairs per profile. The three numbered columns count which request
+got the reply in the immediate strategy. Times run from the advertisement
+to the first wired reply and include all waits.
+
+| Nexus profile | First | Second | Third | Total requests | Immediate with retries | Delayed single send |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Radio only, stock | 292 | 307 | 1 | 909 | 0.048–21.785 s | 10.045–18.018 s |
+| TREL, stock | 267 | 332 | 1 | 934 | 0.022–25.616 s | 10.040–18.062 s |
+| Radio only, ESP timers | 292 | 0 | 308 | 1,216 | 0.048–28.092 s | 10.045–18.018 s |
+
+Both radio-only builds reported `AddressQuery` on the same 308 initial
+requests. At ten seconds the parent had registered OLD in all 308 cases.
+With ESP timers A's resolver was still waiting in every case. OpenThread
+reported `Drop` in the send millisecond and no child received that retry.
+With stock timers 307 retries succeeded. The remaining retry also
+showed a waiting entry and a `Drop` callback.
+At twenty seconds every remaining lookup was eligible and succeeded.
+In the ESP control, A had no entry for OLD immediately before the
+ten-second send. All 600 requests succeeded on their first attempt.
+
+The immediate strategy can save a round of waiting when the child is
+ready, but cost up to 16.006 seconds relative to the delayed control
+with ESP timers. These results cover simulated echoes with fixed ingress
+and a cached address. They do not establish a Matter command retry policy
+or measure physical gateway recovery.
+
 ### Compare bounded probes
 
 Collect a passive run first. For each subsequent trial recover the same

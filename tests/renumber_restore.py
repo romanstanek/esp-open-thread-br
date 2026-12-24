@@ -189,8 +189,9 @@ def run(binary, seed, trel, mode, early=False, lan=False, *, arm=None, second=Fa
         else:
             assert mode == "auto" and not gap
             period, hold = poll
-            assert period in (1000, 5000, 8000) and hold in (0, 5000, period)
-            flag = {0: "--gap-rio", 5000: "--gap-rio-wait"}.get(hold, "--gap-rio-period")
+            assert period in (1000, 5000, 8000) and hold in (0, 5000, 10000, period, "bounded")
+            flag = {0: "--gap-rio", 5000: "--gap-rio-wait", 10000: "--rio-ten",
+                    "bounded": "--rio-bounded"}.get(hold, "--gap-rio-period")
             options.extend(["--late-poll-ms", str(period), flag])
     trial = "wired" if lan else "overlap" if early else "restore"
     early = early or lan

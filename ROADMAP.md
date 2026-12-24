@@ -669,8 +669,12 @@ retry. In an [all-seed polling sweep](docs/renumbering.md#vary-the-sleepy-pollin
 without diagnostic probes, the same five-second wait missed 65 of 400
 requests at eight-second polling. Matching the wait to the configured
 interval delivered 1,200 of 1,200 replies across one-, five- and
-eight-second settings. Verify host address discovery, device polling
-and delivery on hardware.
+eight-second settings. With [simulated ESP query timers](docs/renumbering.md#compare-a-delayed-first-send-with-retries-after-a-second-cut),
+an early failed lookup left all 308 ten-second retries blocked despite
+parent registration. All recovered at twenty seconds. Waiting ten seconds
+before the first send worked in all 600 controls without knowing the
+polling interval. Verify address discovery, resolver state and delivery
+on hardware.
 
 The [bounded probe comparison](docs/renumbering.md#compare-bounded-probes)
 used the same simulated topology with six successful eight-byte echoes

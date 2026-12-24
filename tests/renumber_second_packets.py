@@ -2,8 +2,9 @@
 from ipaddress import IPv6Address
 import unittest
 
+from renumber_bounded import resolver
 from renumber_poll import trigger_time
-from renumber_second import verify, verify_final, verify_gap, verify_poll, verify_retry, verify_trigger
+from renumber_second import verify, verify_bounded, verify_final, verify_gap, verify_poll, verify_retry, verify_trigger
 from renumber_wired_packets import A, B, MS, NEW, NEXT, OLD, PRIOR, advertisement, packet, trial
 
 START = 420000 * MS
@@ -192,13 +193,18 @@ class AdvertisementTrigger(unittest.TestCase):
 def poll(*, sent=305000, rio=304950, child=100, delay=250):
     frames, output = second(ingress="A")
     _, raw = advertisement(0, A, OLD)
-    frames.extend([(START + rio * MS, raw), (START + sent * MS, packet(11, PRIOR))])
+    frames.append((START + rio * MS, raw))
+    return attempt(frames, output, rio, 11, sent, child, delay)
+
+
+def attempt(frames, output, rio, ident, sent, child, delay):
+    frames.append((START + sent * MS, packet(ident, PRIOR)))
     ready = int(sent >= 310000)
     output += (f"trigger advertised_ms={rio} sent_ms={sent} preferred={ready} "
                f"registered={ready} installed=1\n")
     if delay is not None:
-        frames.append((START + (sent + delay) * MS, packet(11, PRIOR, A)))
-        output += f"wired id=11 via=A attempted=1 accepted=1 return=A emitted=1 delay={delay}\n"
+        frames.append((START + (sent + delay) * MS, packet(ident, PRIOR, A)))
+        output += f"wired id={ident} via=A attempted=1 accepted=1 return=A emitted=1 delay={delay}\n"
     reached = -1 if child is None else sent + child
     reply = -1 if delay is None else sent + delay
     output += f"trigger accepted=1 child_ms={reached} reply_ms={reply}\n"
@@ -223,7 +229,7 @@ class SinglePoll(unittest.TestCase):
             verify_poll(frames, START, PRIOR, output, rio, hold)
 
     def test_direct_and_held_probes(self):
-        for hold in (0, 1000, 5000, 8000):
+        for hold in (0, 1000, 5000, 8000, 10000):
             sent = 305000 + hold
             ready = int(sent >= 310000)
             for tick, child, delay in ((0, 0, 0), (100, 9999, 9999), (50, 100, None), (50, None, None)):
@@ -262,6 +268,114 @@ class SinglePoll(unittest.TestCase):
             self.reject(changed, output, rio)
         self.reject(frames[:-2] + [(frames[-2][0], packet(11, NEXT))] + frames[-2:], output, rio)
         self.reject(frames + [(frames[-1][0] + MS, packet(12, PRIOR))], output, rio)
+
+
+def bounded(*, rio=304950, sent=315000, first_child=None, first_delay=None, child=100, delay=250):
+    frames, output, _ = poll(rio=rio, child=first_child, delay=first_delay)
+    return attempt(frames, output, rio, 12, sent, child, delay)
+
+
+class ResolverEvidence(unittest.TestCase):
+    def test_timers_and_callback_identity(self):
+        log = ("resolver timeout=3 initial=15 maximum=120\n"
+               "resolver id=11 state=none\nresolver id=11 tx=AddressQuery delay_ms=2123\n"
+               "resolver id=12 state=waiting\nresolver id=12 tx=Drop delay_ms=0\n"
+               "resolver id=13 state=eligible\nresolver id=13 tx=OK delay_ms=4\n")
+        rows = [dict(child_ms=t) for t in (-1, -1, 326000)]
+        resolver(log, rows, True)
+        self.assertEqual([(r["state"], r["tx"], r["delay"]) for r in rows],
+                         [("none", "AddressQuery", 2123), ("waiting", "Drop", 0), ("eligible", "OK", 4)])
+        with self.assertRaises(AssertionError):
+            resolver(log, rows, False)
+        for bad in ("", log + log, log.replace("tx=OK", "tx=Drop"), log.replace("id=12", "id=13"),
+                    log.replace("2123", "10000"), log.replace("initial=15", "initial=4"),
+                    log.replace("state=none", "state=unknown"), log.replace("tx=Drop", "tx=unknown")):
+            with self.assertRaises(AssertionError):
+                resolver(bad, rows, True)
+
+
+class BoundedPoll(unittest.TestCase):
+    def reject(self, frames, output, rio, *, third=False):
+        with self.assertRaises((AssertionError, ValueError)):
+            verify_bounded(frames, START, PRIOR, output, rio, third=third)
+
+    def test_third_attempt_only_after_two_timeouts(self):
+        for count, (frames, output, rio) in enumerate((poll(), bounded()), 1):
+            rows = verify_bounded(frames, START, PRIOR, output, rio, third=True)
+            self.assertEqual(len(rows), count)
+            self.assertEqual(rows[-1]["reply_ms"], 305250 + (count - 1) * 10000)
+            self.reject(*attempt(frames, output, rio, 13, 325000, 100, 250), third=True)
+        self.reject(*bounded(first_child=100, first_delay=250), third=True)
+        self.reject(*bounded(delay=None), third=True)
+        for child, delay in ((None, None), (100, None), (0, 0), (100, 9999)):
+            with self.subTest(child=child, delay=delay):
+                frames, output, rio = attempt(*bounded(delay=None), 13, 325000, child, delay)
+                self.reject(frames, output, rio)
+                rows = verify_bounded(frames, START, PRIOR, output, rio, third=True)
+                self.assertEqual([r["sent_ms"] for r in rows], [305000, 315000, 325000])
+                self.assertEqual([r["reply_ms"] for r in rows[:2]], [-1, -1])
+                self.assertEqual(rows[-1], dict(sent_ms=325000, preferred=1, registered=1,
+                                                child_ms=-1 if child is None else 325000 + child,
+                                                reply_ms=-1 if delay is None else 325000 + delay))
+
+    def test_third_attempt_timing_and_identity(self):
+        for rio, sent in ((304900, 324900), (305000, 325100)):
+            self.reject(*attempt(*bounded(delay=None, rio=rio), 13, sent, 100, 250), third=True)
+        self.reject(*attempt(*bounded(delay=None), 13, 325000, 100, 10000), third=True)
+        self.reject(*attempt(*bounded(delay=None), 12, 325000, 100, 250), third=True)
+        frames, output, rio = attempt(*bounded(delay=None), 13, 325000, 100, 250)
+        self.reject(frames, output.replace("id=13 via=A", "id=12 via=A"), rio, third=True)
+        self.reject(frames[:-1], output, rio, third=True)
+        self.reject(frames[:-1] + [(frames[-1][0], packet(13, NEXT, A))], output, rio, third=True)
+        misses = attempt(*bounded(delay=None), 13, 325000, None, None)
+        self.reject(*attempt(*misses, 14, 335000, 100, 250), third=True)
+
+    def test_retry_only_on_missing_reply(self):
+        frames, output, rio = poll(child=100, delay=9999)
+        self.assertEqual(verify_bounded(frames, START, PRIOR, output, rio),
+                         [dict(sent_ms=305000, preferred=0, registered=0, child_ms=305100, reply_ms=314999)])
+        self.reject(*bounded(first_child=100, first_delay=9999))
+        for first_child in (None, 100):
+            self.reject(*poll(child=first_child, delay=None))
+            for child, delay in ((None, None), (100, None), (0, 0), (100, 9999)):
+                with self.subTest(first_child=first_child, child=child, delay=delay):
+                    frames, output, rio = bounded(first_child=first_child, child=child, delay=delay)
+                    self.assertEqual(verify_bounded(frames, START, PRIOR, output, rio), [
+                        dict(sent_ms=305000, preferred=0, registered=0,
+                             child_ms=-1 if first_child is None else 305100, reply_ms=-1),
+                        dict(sent_ms=315000, preferred=1, registered=1,
+                             child_ms=-1 if child is None else 315000 + child,
+                             reply_ms=-1 if delay is None else 315000 + delay)])
+
+    def test_exact_spacing_and_timeout(self):
+        # Both sends fit their individual 100 ms RIO windows, but the retry
+        # must be exactly ten seconds after the actual first request.
+        self.reject(*bounded(rio=305000, sent=315100))
+        self.reject(*bounded(rio=304900, sent=314900))
+        self.reject(*bounded(first_child=100, first_delay=10000))
+        self.reject(*bounded(delay=10000))
+        self.reject(*bounded(delay=None, child=10000))
+        self.reject(*bounded(child=None))
+
+    def test_packet_and_console_pairing(self):
+        frames, output, rio = bounded()
+        self.reject(frames, output, rio + 1)
+        self.reject(frames[:-2], output, rio)
+        self.reject(frames + [(frames[-1][0] + MS, packet(13, PRIOR))], output, rio)
+        self.reject(frames[:-2] + [(frames[-2][0], packet(11, PRIOR, A))] + frames[-2:], output, rio)
+        for index, raw in ((-3, packet(11, NEXT)), (-2, packet(12, NEXT)), (-2, packet(11, PRIOR)),
+                           (-1, packet(12, PRIOR, B)), (-1, packet(12, PRIOR, A, data=b"mismatch"))):
+            changed = frames.copy()
+            changed[index] = frames[index][0], raw
+            self.reject(changed, output, rio)
+        for old, new in (("id=12 via=A", "id=11 via=A"), ("id=12 via=A", "id=12 via=B"),
+                         ("reply_ms=315250", "reply_ms=315251"), ("child_ms=-1", "child_ms=315100"),
+                         ("advertised_ms=304950 sent_ms=315000", "advertised_ms=305000 sent_ms=315000")):
+            with self.subTest(field=old):
+                self.reject(frames, output.replace(old, new), rio)
+        for line in output.splitlines(True)[-5:]:
+            self.reject(frames, output.replace(line, ""), rio)
+            self.reject(frames, output + line, rio)
 
 
 class SecondCut(unittest.TestCase):

@@ -161,6 +161,7 @@ def _retry_rtt(request, reply, stamp, old_peer, output, ident=12):
 
 def verify_trigger(frames, control, start, deprecated, new_peer, old_peer, output, rio, hold=0):
     """Check one OLD retry triggered by the first positive OLD advertisement from A."""
+    assert hold in (0, 5000)
     assert old_peer.packed[:8] != new_peer.packed[:8]
     # Both requests may be sent on the same tick. Preserve capture order.
     gap, request, *replies = [row for row in _echoes(frames, start) if row[0] >= start + 60 * SECOND]
@@ -175,10 +176,37 @@ def verify_trigger(frames, control, start, deprecated, new_peer, old_peer, outpu
 
 def verify_poll(frames, start, old_peer, output, rio, hold):
     """Check the independent OLD probe without a preceding gap request."""
+    assert hold in (0, 1000, 5000, 8000, 10000)
     request, *replies = [row for row in _echoes(frames, start) if row[0] >= start + 60 * SECOND]
     assert request[2].packed[:8] != old_peer.packed[:8]
     assert not any(line.startswith(("gap ", "wired id=12 ")) for line in output.splitlines())
     return _trigger(request, replies, start, old_peer, output, rio, hold, 11)
+
+
+def verify_bounded(frames, start, old_peer, output, rio, third=False):
+    """Retry OLD every ten seconds until a reply or the two- or three-probe limit."""
+    packets = [row for row in _echoes(frames, start) if row[0] >= start + 60 * SECOND]
+    assert packets and packets[0][2].packed[:8] != old_peer.packed[:8]
+    lines = [line for line in output.splitlines() if line.startswith(("gap ", "trigger ", "wired id="))]
+    while lines and re.match(r"wired id=[1-4] ", lines[0]):
+        lines.pop(0)  # The initial return probes are checked separately.
+    results = []
+    for attempt in range(3 if third else 2):
+        ident, hold = 11 + attempt, 10000 * attempt
+        assert packets and len(lines) >= 2
+        request = packets.pop(0)
+        replies = [packets.pop(0)] if packets and not packets[0][4] else []
+        count = 2 + len(replies)
+        block, lines = lines[:count], lines[count:]
+        assert block[0].startswith("trigger advertised_ms=") and block[-1].startswith("trigger accepted=")
+        row = _trigger(request, replies, start, old_peer, "\n".join(block), rio, hold, ident)
+        if results:
+            assert row["sent_ms"] == results[-1]["sent_ms"] + 10000
+        results.append(row)
+        if row["reply_ms"] >= 0:
+            break
+    assert not packets and not lines
+    return results
 
 
 def _trigger(request, replies, start, old_peer, output, rio, hold, ident):
@@ -187,7 +215,6 @@ def _trigger(request, replies, start, old_peer, output, rio, hold, ident):
                          r"registered=([01]) installed=1", trigger)
     assert match
     sent, preferred, registered = map(int, match.groups())
-    assert hold in ((0, 1000, 5000, 8000) if ident == 11 else (0, 5000))
     assert sent % 100 == 0 and 0 <= sent - rio - hold <= 100
     match = re.fullmatch(r"trigger accepted=1 child_ms=(-1|\d+) reply_ms=(-1|\d+)", result)
     assert match

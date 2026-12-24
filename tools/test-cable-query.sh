@@ -20,6 +20,7 @@ cmake -S "$ot" -B "$build" -G Ninja -DOT_PLATFORM=nexus -DOT_THREAD_VERSION=1.4 
     -DOPENBR_WEIGHT_BOARD_TIMERS=ON -DOPENBR_RADIO_ONLY=ON -DOT_PROJECT_CONFIG="$build/board-timers.h" \
     -DCMAKE_PROJECT_openthread_INCLUDE="$PWD/tools/weight-recovery.cmake" -DOT_COMPILE_WARNING_AS_ERROR=OFF
 cmake --build "$build" --target openbr-renumber --parallel 4
+python3 tests/renumber_bounded.py "$build/openbr-renumber" --board-timers --seeds 2
 python3 tests/cable_takeover.py "$build" --board-timers "$@"
 exit
 }

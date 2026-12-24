@@ -6,7 +6,7 @@ struct RestoreDelivery {
     Node &child;
     unsigned polls = 0, received = 0, atChild = 0, pollsAtChild = 0;
 
-    unsigned finalId = 12;
+    unsigned finalId = 12, lastReceived = 0;
 
     unsigned Polls() const { return child.Get<Mac::Mac>().GetCounters().mTxDataPoll; }
 
@@ -16,11 +16,12 @@ struct RestoreDelivery {
         const auto &icmp = *AsCoreTypePtr(header);
         if (icmp.GetType() != Ip6::Icmp6Header::kTypeEchoRequest ||
             !otIp6IsAddressEqual(&info->mPeerAddr, &d.echo.host)) return;
-        const unsigned expected[] = {2, 4, 5, 6, 7, 8, 9, 10, d.finalId};
-        VerifyOrQuit(d.received < sizeof(expected) / sizeof(expected[0]));
+        static constexpr unsigned initial[] = {2, 4, 5, 6, 7, 8, 9, 10};
+        const unsigned expected = d.received < sizeof(initial) / sizeof(initial[0]) ? initial[d.received] : d.finalId;
         VerifyOrQuit(d.echo.accepted && icmp.GetId() == d.echo.id && !icmp.GetSequence() &&
-                     d.echo.id == expected[d.received] &&
+                     d.echo.id == expected && d.echo.id > d.lastReceived &&
                      otIp6IsAddressEqual(&info->mSockAddr, &d.echo.dst));
+        d.lastReceived = d.echo.id;
         ++d.received;
         d.atChild = CableEcho::Now();
         d.pollsAtChild = d.Polls();
@@ -30,7 +31,28 @@ struct RestoreDelivery {
     }
 };
 
-enum class GapRetry { None, Ready, Delayed, Advertisement, AfterPoll, Configured };
+enum class GapRetry { None, Ready, Delayed, Advertisement, AfterPoll, Configured, Ten, Bounded };
+
+// Passive inspection only. A failed first lookup can outlive the LAN
+// request window even after the parent learns the child's address.
+static const char *ResolverState(Node &router, const Ip6::Address &target)
+{
+    otCacheEntryIterator it{};
+    otCacheEntryInfo entry{};
+    otError error;
+    while ((error = otThreadGetNextCacheEntry(&router.GetInstance(), &entry, &it)) == OT_ERROR_NONE) {
+        if (AsCoreType(&entry.mTarget) != target) continue;
+        switch (entry.mState) {
+        case OT_CACHE_ENTRY_STATE_QUERY: return "query";
+        case OT_CACHE_ENTRY_STATE_RETRY_QUERY: return entry.mRampDown ? "eligible" : "waiting";
+        case OT_CACHE_ENTRY_STATE_CACHED: return "cached";
+        case OT_CACHE_ENTRY_STATE_SNOOPED: return "snooped";
+        }
+        VerifyOrQuit(false);
+    }
+    VerifyOrQuit(error == OT_ERROR_NOT_FOUND);
+    return "none";
+}
 
 // B's router ID, the child's SLAAC addresses and the two Ethernet route
 // lifetimes use independent clocks. Keep observing after the first minute.
@@ -44,7 +66,18 @@ static void SecondExpiry(Core &sim, Node &leader, Node &a, Node &b, Node &child,
     unsigned released = 0, preferred = 0, deprecated = 0, removed = 0;
     unsigned installed = 0, registered = 0, sent = 0, pollsAtGap = 0;
     const bool delayed = retry == GapRetry::Delayed;
-    const unsigned hold = retry == GapRetry::Configured ? latePoll : (retry == GapRetry::AfterPoll ? 5000 : 0);
+    const unsigned hold = retry == GapRetry::Ten ? 10000 : retry == GapRetry::Configured ? latePoll
+                        : retry == GapRetry::AfterPoll ? 5000 : 0;
+    const bool bounded = retry == GapRetry::Bounded;
+    const bool compare = bounded || retry == GapRetry::Ten;
+    unsigned beforeSend = 0;
+    if (compare) {
+        echo.traceTx = true;
+        printf("resolver timeout=%u initial=%u maximum=%u\n",
+               unsigned(OPENTHREAD_CONFIG_TMF_ADDRESS_QUERY_TIMEOUT),
+               unsigned(OPENTHREAD_CONFIG_TMF_ADDRESS_QUERY_INITIAL_RETRY_DELAY),
+               unsigned(OPENTHREAD_CONFIG_TMF_ADDRESS_QUERY_MAX_RETRY_DELAY));
+    }
     // Keep the first ten LAN requests identical and skip the diagnostic
     // NEW probe for the polling experiment, even if an address gap occurs.
     const unsigned priorPolls = delivery.Polls();
@@ -54,6 +87,18 @@ static void SecondExpiry(Core &sim, Node &leader, Node &a, Node &b, Node &child,
         VerifyOrQuit(sender.GetExternalPollPeriod() == 5000);
         if (latePoll != 5000) SuccessOrQuit(sender.SetExternalPollPeriod(latePoll));
     }
+    auto transmit = [&](unsigned ms) {
+        if (tap.watchOld) {
+            if (!latePoll) VerifyOrQuit(tap.oldAdvertisement > failed + deprecated);
+            printf("trigger advertised_ms=%u sent_ms=%u preferred=%d registered=%d installed=%d\n",
+                   tap.oldAdvertisement - failed, ms, !!preferred, !!registered, !!installed);
+        }
+        if (compare) printf("resolver id=%u state=%s\n", echo.id + 1, ResolverState(a, probes.oldAddr));
+        sent = ms;
+        beforeSend = delivery.received;
+        delivery.polls = delivery.Polls();
+        echo.Send(echo.a, probes.oldAddr);
+    };
     for (unsigned ms = 60000; ms <= 2100000; ms += 100) {
         VerifyOrQuit(CableEcho::Now() == failed + ms && !b.IsPowered() && leader.Get<Mle::Mle>().IsLeader() &&
                      a.Get<Mle::Mle>().IsRouter() && child.Get<Mle::Mle>().IsChild() &&
@@ -115,14 +160,7 @@ static void SecondExpiry(Core &sim, Node &leader, Node &a, Node &b, Node &child,
             if (sendNow) {
                 if (!latePoll) echo.Check(nullptr);
                 VerifyOrQuit(delivery.received == 8);
-                if (tap.watchOld) {
-                    if (!latePoll) VerifyOrQuit(tap.oldAdvertisement > failed + deprecated);
-                    printf("trigger advertised_ms=%u sent_ms=%u preferred=%d registered=%d installed=%d\n",
-                           tap.oldAdvertisement - failed, ms, !!preferred, !!registered, !!installed);
-                }
-                sent = ms;
-                delivery.polls = delivery.Polls();
-                echo.Send(echo.a, probes.oldAddr);
+                transmit(ms);
             }
         }
         if (sent && ms == sent + 10000) {
@@ -131,9 +169,9 @@ static void SecondExpiry(Core &sim, Node &leader, Node &a, Node &b, Node &child,
                 printf("gap preferred_ms=%u thread_ms=%u\n", preferred, probes.delay[13]);
             }
             if (tap.watchOld) {
-                VerifyOrQuit(echo.accepted && (delivery.received == 8 || delivery.received == 9));
-                const bool reached = delivery.received == 9;
-                if (reached) VerifyOrQuit(delivery.atChild >= echo.sent);
+                VerifyOrQuit(echo.accepted && (!compare || echo.txDone) && delivery.received - beforeSend <= 1);
+                const bool reached = delivery.received != beforeSend;
+                if (reached) VerifyOrQuit(delivery.atChild >= echo.sent && delivery.atChild < echo.sent + 10000);
                 if (echo.received) {
                     VerifyOrQuit(reached && delivery.atChild <= echo.received);
                     echo.Check(&echo.a);
@@ -141,15 +179,23 @@ static void SecondExpiry(Core &sim, Node &leader, Node &a, Node &b, Node &child,
                 printf("trigger accepted=1 child_ms=%d reply_ms=%d\n",
                        reached ? int(delivery.atChild - failed) : -1,
                        echo.received ? int(echo.received - failed) : -1);
+                if (!bounded || echo.received || echo.id == 13) return;
+                // Only the LAN reply determines whether to retry.
+                VerifyOrQuit(echo.id == 11 || echo.id == 12);
+                echo.a.Sync(true);
+                VerifyOrQuit(echo.a.installed && echo.a.omr == original);
+                registered = Registered(leader, child, probes.oldAddr) ? ms : 0;
+                delivery.finalId = echo.id + 1;
+                transmit(ms);
+            } else {
+                echo.Check(&echo.a);
+                VerifyOrQuit(delivery.received == 9 && delivery.atChild >= echo.sent && delivery.atChild <= echo.received);
+                printf("retry installed_ms=%u registered_ms=%u sent_ms=%u child_ms=%u delayed=%d\n",
+                       installed, registered, sent, delivery.atChild - failed, delayed);
+                printf("retry_polls before_send=%u through_delivery=%u\n", delivery.polls - pollsAtGap,
+                       delivery.pollsAtChild - pollsAtGap);
                 return;
             }
-            echo.Check(&echo.a);
-            VerifyOrQuit(delivery.received == 9 && delivery.atChild >= echo.sent && delivery.atChild <= echo.received);
-            printf("retry installed_ms=%u registered_ms=%u sent_ms=%u child_ms=%u delayed=%d\n",
-                   installed, registered, sent, delivery.atChild - failed, delayed);
-            printf("retry_polls before_send=%u through_delivery=%u\n", delivery.polls - pollsAtGap,
-                   delivery.pollsAtChild - pollsAtGap);
-            return;
         }
         if (automatic && newState == Absent && !removed) {
             VerifyOrQuit(deprecated && ms - deprecated >= 299900 && ms - deprecated <= 300100);
