@@ -441,6 +441,14 @@ static void reconcile(void *arg)
     atomic_fetch_sub(&sync_outstanding, 1);
 }
 
+static bool has_deferred_reply(const struct tx *m)
+{
+    // During retry this array contains only earlier, still unresolved replies.
+    for (unsigned i = 0; i < deferred_count; ++i)
+        if (!memcmp(deferred[i]->dst, m->dst, sizeof(m->dst))) return true;
+    return false;
+}
+
 static void transmit(void *arg)
 {
     struct tx *m = arg;
@@ -463,7 +471,10 @@ static void transmit(void *arg)
     if (resolve) {
         // No packet reaches ND6 while its destination is unresolved.
         // Lookup and send share the TCP/IP thread, with no intervening wait.
-        err_t result = lab_mdns_resolve(pcb_lan, ip_2_ip6(&dst));
+        // An NA can arrive between callbacks, before the next retry poll.
+        // Keep newer answers behind this peer's pending replies until then.
+        err_t result = has_deferred_reply(m) ? ERR_INPROGRESS :
+                       lab_mdns_resolve(pcb_lan, ip_2_ip6(&dst));
         if (result == ERR_INPROGRESS && deferred_count < TX_PENDING) {
             deferred[deferred_count++] = m;
             atomic_store(&waiting, true);

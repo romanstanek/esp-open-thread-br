@@ -555,6 +555,11 @@ profile compiles it.
   Otherwise a late advertisement can release a reply after socket close.
   The TCP/IP thread retries resolution on request from the 100 ms poll,
   rechecks the session and epoch, and drops replies aged 2000 ms or more.
+  If a neighbor advertisement arrives before the retry, newer replies
+  to that IPv6 address wait behind the pending ones. Each keeps its own
+  deadline. The host test reproduced an older answer arriving last on
+  simulated Ethernet before this change. It now checks delivery order
+  and that a fresh answer survives when only the older one expires.
   Closing the socket frees pending replies. Host tests inject a late
   advertisement, fill the transmit slots and TCP/IP mailbox, and check
   delivery at 1999 ms and expiry at 2000 ms across a timer wrap.

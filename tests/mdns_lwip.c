@@ -1795,6 +1795,49 @@ static void test_pending_neighbor(void)
     puts("PASS  lwIP mDNS bounds unresolved replies and expires them across clock wrap");
 }
 
+static void test_neighbor_reply_order(void)
+{
+    otPlatMdnsAddressInfo to = {.mPort = 4000, .mInfraIfIndex = idx()};
+    memcpy(to.mAddress.mFields.m8, peer, 16);
+    nd6_cleanup_netif(&lan);
+    start();
+    settle();
+    unsigned sent = replies, ns = solicitations;
+    otPlatMdnsSendUnicast(ot, dns(100), &to);
+    run_tcpip();
+    assert(solicitations == ns + 1 && replies == sent);
+
+    // A newer answer arrives after the NA but before the next retry poll.
+    // The two lengths distinguish old and new answers on Ethernet.
+    advertise_browser();
+    otPlatMdnsSendUnicast(ot, dns(120), &to);
+    run_tcpip();
+    lab_mdns_lwip_poll(ot);
+    run_tcpip();
+    assert(replies == sent + 2 && solicitations == ns + 1);
+    assert(reply_size == 120);
+
+    // Queue the retry behind the new send. Only the original reply reaches
+    // the deadline while both callbacks are waiting in the mailbox.
+    nd6_cleanup_netif(&lan);
+    unsigned dropped = lab_mdns_lwip_stats().tx_dropped;
+    otPlatMdnsSendUnicast(ot, dns(101), &to);
+    run_tcpip();
+    assert(solicitations == ns + 2 && replies == sent + 2);
+    clock_ms += 1999;
+    advertise_browser();
+    otPlatMdnsSendUnicast(ot, dns(121), &to);
+    lab_mdns_lwip_poll(ot);
+    clock_ms++;
+    run_tcpip();
+    assert(replies == sent + 3 && reply_size == 121);
+    assert(lab_mdns_lwip_stats().tx_dropped == dropped + 1);
+    lab_srp_mdns_stop(ot);
+    settle();
+    assert(!enabled && !socket_open() && !live);
+    puts("PASS  lwIP mDNS preserves unicast reply order across neighbor resolution");
+}
+
 static void test_neighbor_outage(void)
 {
     enum { RECONNECT, CARRIER_DOWN, REPLACED, TENTATIVE };
@@ -1896,6 +1939,7 @@ int main(void)
     test_address_recovery();
     test_late_neighbor();
     test_pending_neighbor();
+    test_neighbor_reply_order();
     test_neighbor_outage();
     return 0;
 }
