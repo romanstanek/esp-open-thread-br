@@ -213,6 +213,18 @@ def trial(directory, board, builds, pin, host, peer, event, *, delayed=False, ri
             reply_ns=[replies[i][0] for i in range(2)], reply_order=tuple(replies),
             hops=[replies[i][1] for i in range(2)],
             link_up_ns=up if delayed else None)
+        if "routes" in wire or "events" in wire:
+            from cold_learning import analyze
+
+            # Use the interval constrained by both echoes and the RIO.
+            # The raw tap timestamp alone cannot order a nearby route add.
+            returned = power["return_ns"]
+            timing["learning"] = analyze(
+                wire["routes"], wire["events"], peer, wire["router"],
+                cut_ns=power["cut_ns"], return_ns=returned,
+                rio_lower_ns=returned + timing["wire"]["return_to_first_rio_lower_ns"],
+                rio_upper_ns=returned + timing["wire"]["return_to_first_rio_upper_ns"],
+                ping_start_ns=probe["start"][0], ping_end_ns=probe["end"][0])
     require(selected(builds, [board], pin) == candidate, "candidate changed during trial")
     return dict(result, candidate=candidate, channel=ready[0]["channel"], delayed=delayed, **timing,
                 power_off_ns=power["return_ns"] - power["cut_ns"],

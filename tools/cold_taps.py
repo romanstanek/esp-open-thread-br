@@ -17,11 +17,24 @@ from matter_ports import PrivateParser, _mac
 from power_survivor import CLOCK_ERROR
 from qualify_fleet import regular
 from restore_trial import require
+from soak_report import unique_fields
 
 RIO_FORMAT = b"rio epoch=%u installed_us=%lld advertised_us=%lld now_us=%lld\n\0"
 
 
-def review(paths, builds, pin, host, peer, taps, *, delayed=False):
+def route_records(directory, board, kind, files):
+    path = cold_fleet.transcript(Path(directory) / f"{board}.{kind}.jsonl")
+    info = path.stat()
+    identity = info.st_dev, info.st_ino
+    require(identity not in files, "reused host route evidence")
+    files.add(identity)
+    with path.open() as stream:
+        rows = [json.loads(line, object_pairs_hook=unique_fields) for line in stream]
+    require(len(rows) >= 2 and all(isinstance(row, dict) for row in rows), "invalid host route evidence")
+    return rows
+
+
+def review(paths, builds, pin, host, peer, taps, *, delayed=False, routes=None):
     require(isinstance(taps, dict) and taps.keys() == set(PROFILES), "expected four named taps")
     clients, gateways, routers, files = set(), set(), set(), set()
     wires = {}
@@ -47,6 +60,10 @@ def review(paths, builds, pin, host, peer, taps, *, delayed=False):
         require(len(files) == len(PROFILES), "duplicate tap captures")
         require(len(clients) == 1 and not clients & gateways and
                 len(gateways) == len(routers) == len(PROFILES), "inconsistent tap identities")
+        if routes is not None:
+            for board, wire in wires.items():
+                wire["routes"] = route_records(routes, board, "routes", files)
+                wire["events"] = route_records(routes, board, "events", files)
         report = cold_fleet._review(paths, builds, pin, host, peer, delayed=delayed, rio=True, wires=wires)
 
     # Older fleets can pass the boot checks but cannot produce lab rio.
@@ -69,6 +86,8 @@ def main():
     parser.add_argument("--uncertainty-ns", type=int, required=True,
                         help="measured bound on tap clock error relative to collector (maximum 100 ms)")
     parser.add_argument("--delayed", action="store_true")
+    parser.add_argument("--routes", type=Path, metavar="DIR",
+                        help="compare BOARD.routes.jsonl and BOARD.events.jsonl for every board")
     args = parser.parse_args()
     try:
         data = inventory(cold_fleet.transcript(args.inventory))
@@ -80,8 +99,8 @@ def main():
                                gateway_mac=router["mac"], router=router["link_local"],
                                uncertainty_ns=args.uncertainty_ns)
         report = review(paths, args.build_root, args.report_sha256, args.host, args.peer,
-                        taps, delayed=args.delayed)
-    except (OSError, ValueError, KeyError, TypeError, OverflowError):
+                        taps, delayed=args.delayed, routes=args.routes)
+    except (OSError, ValueError, KeyError, TypeError, OverflowError, RecursionError):
         parser.error("invalid cold-start evidence")
     print(json.dumps(report, sort_keys=True))
 

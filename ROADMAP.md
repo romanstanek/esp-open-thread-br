@@ -67,10 +67,10 @@ in total showing no service. The updated listing still took about 108 seconds to
 Physical discovery needs independent service and packet observations.
 
 The 48-hour physical soak started on 23 December cannot pass the
-zero-loss check. At 28 hours the four boards had 337 samples with
-no reported health issues. All 13,440 wired replies arrived through
-MP10, including three that took at least one second. Of 6,720 mesh
-probes, 6,719 returned. In round 2762 the P4 CLI
+zero-loss check. At 29 hours the four boards had 349 samples with
+no reported health issues. All 13,920 wired replies arrived through
+MP10, including three that took at least one second. Of 6,960 mesh
+probes, 6,959 returned. In round 2762 the P4 CLI
 reported one packet sent to MP10 and none received within one second.
 The opposite probe took 36 ms. The next round passed in both directions.
 The observer stopped and the collector continued for diagnosis.
@@ -84,7 +84,7 @@ ranged from 324 to 325. These samples cannot exclude brief pressure
 between polls.
 
 [Replay by mesh destination](docs/health.md#progress-and-paired-replay)
-found one loss in 3,360 attempts toward MP10 and none toward P4. In
+found one loss in 3,480 attempts toward MP10 and none toward P4. In
 the earlier 22 December capture, P4 carried wired requests and MP10
 carried replies. One of 1,160 attempts toward P4 failed in round 981
 and all 1,160 toward MP10 succeeded. Both losses targeted the gateway
@@ -119,6 +119,14 @@ replies matched. The synthetic host waited 47.47 seconds after the first
 advertisement to send its first request. These timings exercise the
 evidence checks only. An attended run still needs independently captured
 advertisements, host route changes and probes on the candidate.
+
+The [host route replay](docs/health.md#check-for-route-learning-after-a-cold-start)
+distinguished sampled retention, apparent relearning and inconclusive
+evidence in eight synthetic cold starts on the same retained fleet.
+Across 25 synthetic timing comparisons, a route addition received 2 ms
+after the nominal advertisement was distinguishable with a 1 ms tap
+clock bound and inconclusive at 5 ms. Use measured clock bounds on
+the physical bench. Route lookup success alone cannot establish learning.
 
 The clean Backbone TMF candidate `f4fee92` passed the host suite,
 four builds and the artifact recheck after cleanup. Its report SHA-256 is
@@ -172,6 +180,14 @@ remain unflashed. Physical multicast delivery requires independent
 observations on Ethernet and Thread.
 
 ### Physical soak diagnostics
+
+The first 101,473 table samples in the 23 December run showed one
+unchanged gateway. Of the first 6,502 routing socket lookups, 4,030
+were prefix lookups and 2,472 were host lookups. All matched the
+surrounding samples. There were no observed prefix additions, changes
+or deletions in this event window. The table lacked an interface index
+and the observer was still running. This interval supplies no cold-start
+learning result.
 
 The [passive replay](docs/health.md#inspect-route-observations-around-a-failed-mesh-probe)
 of the first 2,930 rounds of the 23 December run covered 2,717 mesh

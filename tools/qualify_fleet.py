@@ -156,7 +156,8 @@ def main():
             pin = sha256(raw).hexdigest()
             # The synthetic fixtures use assertions. Ignore inherited PYTHONOPTIMIZE.
             for test in ("power_matrix", "handoff_taps", "cable_console", "split_run",
-                         "cold_fleet", "cold_carrier", "cold_taps", "matter_gateways", "child_resolution"):
+                         "cold_fleet", "cold_carrier", "cold_taps", "cold_routes",
+                         "matter_gateways", "child_resolution"):
                 mode = "--trace-fleet" if test == "child_resolution" else "--fleet"
                 subprocess.run([sys.executable, "-E", f"tests/{test}.py", mode, str(ROOT),
                                 "--report-sha256", pin], cwd=ROOT, check=True)

@@ -802,6 +802,51 @@ cannot establish that a request sent one millisecond after the advertisement
 would work. A host may also have retained its route across the power cut.
 Record host route changes separately when assessing automatic route learning.
 
+#### Check for route learning after a cold start
+
+For each attended trial, run the [passive Mac observers](../FAILOVER-PLAN.md#gateway-path-evidence)
+on the collector's clock. Record the selected Thread OMR /64 on `en0`.
+Keep the Mac's own Ethernet link up. Use a new private directory per
+campaign. Replace `BOARD` with each of `s3`, `waveshare`, `mp10` and `p4`.
+Start the table sampler first, then the event observer in another terminal
+after the first table row. Both must begin before the cut and cover
+the last probe. Allow the event observer to finish and write its end marker.
+Choose observation durations long enough to include operator delays.
+
+```sh
+(umask 077; set -C
+ python3 tools/route-expiry.py observe "$OMR" --interface en0 --seconds 360 \
+   > "$ROUTES_DIR/$BOARD.routes.jsonl")
+```
+
+In the second terminal, use the same directory and board label.
+
+```sh
+python3 tools/route_events.py "$ROUTES_DIR/$BOARD.routes.jsonl" \
+  "$ROUTES_DIR/$BOARD.events.jsonl" --seconds 330
+```
+
+Add `--routes "$ROUTES_DIR"` to the `cold_taps.py` replay above. Keep
+both raw streams private. The replay requires continuous indexed samples,
+the same interface index in both streams and the expected gateway in
+the last pre-cut sample. It does not issue route lookups or modify routes.
+Inspect each board's `learning.state` even when replay succeeds.
+
+| State | Observations |
+| --- | --- |
+| `relearned` | The /64 disappeared after the cut and before the earliest possible advertisement. A single matching prefix addition arrived after the latest possible advertisement. The route appeared again before the probes and stayed present through the final bracket. |
+| `retained` | All sampled tables showed the same gateway and the event stream showed no relevant change. |
+| `inconclusive` | The observations cannot distinguish the two cases. Examples include overlapping timing bounds, a cached host entry for the peer, competing gateways, or static or redirected routes in the events. |
+
+`add_after_rio_lower_ns` and `add_after_rio_upper_ns` bound the delay
+to routing-socket receipt. `add_to_ping_ns` gives the minimum time from
+that receipt to the start of the probe command. A table timestamp marks
+completion of `netstat`. Neither stream records the exact instant the
+kernel applied a route. A successful GET only describes a lookup.
+Changes between polls or missing socket messages can escape observation.
+Keep this classification diagnostic. It cannot prove which input caused
+an addition or whether a cached host entry influenced forwarding.
+
 ### Delayed Ethernet carrier after a cold start
 
 Repeat on the isolated bench with the same console owner, a new transcript

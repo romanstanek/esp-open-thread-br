@@ -1027,9 +1027,10 @@ power cuts and returns, 48 handoffs with synchronized Ethernet captures,
 [four simulated cold starts](docs/health.md#cold-start-replay-on-one-gateway),
 four more with delayed Ethernet carrier,
 [eight paired console and Ethernet tap replays](docs/health.md#correlate-cold-starts-with-an-independent-ethernet-tap),
+[eight simulated route-learning checks](docs/health.md#check-for-route-learning-after-a-cold-start),
 [synthetic Matter commands on all 12 gateway pairs](docs/matter-controller.md#record-both-gateway-grants-during-commissioning)
 and [sleepy UDP recovery traces on all 12 gateway and parent pairs](docs/renumbering.md#check-for-early-reports-during-udp-timeouts).
-All nine fixtures use the same SHA-256 digest of the published report.
+All ten fixtures use the same SHA-256 digest of the published report.
 To rerun them without rebuilding or deleting anything, use
 `python3 tools/qualify_fleet.py --check --replay`. A fixture failure exits
 with an error and leaves the build report available for investigation.

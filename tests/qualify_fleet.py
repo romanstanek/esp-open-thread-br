@@ -73,7 +73,8 @@ class FleetQualification(unittest.TestCase):
                 check.assert_called_once_with(self.idf, self.report, None)
             calls = fleet.subprocess.run.call_args_list
             fixtures = ("power_matrix", "handoff_taps", "cable_console", "split_run",
-                        "cold_fleet", "cold_carrier", "cold_taps", "matter_gateways", "child_resolution")
+                        "cold_fleet", "cold_carrier", "cold_taps", "cold_routes",
+                        "matter_gateways", "child_resolution")
             self.assertEqual(len(calls), len(fixtures))
             for call, name in zip(calls, fixtures):
                 mode = "--trace-fleet" if name == "child_resolution" else "--fleet"
