@@ -33,7 +33,9 @@ different registrations. Run them in separate sessions.
    the retained `c1bf9e2` fleet passed all 48 queries with replies
    delivered in fragments of up to 17 bytes. A separate offline check
    replayed saved status bodies through four pseudo-terminals using
-   synthetic line endings. Live USB and LAN collection remain open.
+   synthetic line endings. The retained `a4313ea` fleet also passed all
+   48 simulated queries with synthetic preflight records matched to
+   all four initial registrations. Live USB and LAN collection remain open.
 
    Before changing hardware, finish and preserve the endurance evidence,
    release its console reservations and follow the [factory transition checks](../README.md#compare-factory-applications-before-a-fleet-change).
@@ -43,6 +45,11 @@ different registrations. Run them in separate sessions.
    and run `python3 tools/qualify_fleet.py --check --status-dir private/btmf-preflight`.
    Require one leader, four distinct router locators, one channel and
    one partition. Check the actual boot and forwarding state before setup.
+   Keep these logs unchanged and pass their directory as `preflight`
+   to the five-phase runner. It compares all four boot IDs and attachment
+   records with the initial registration before the first DNS query.
+   If a board restarts or changes role, locator, partition or channel,
+   repeat preflight and registration after the network stabilizes.
    Keep service, reverse echo and group forwarding off. Include
    `lab group status` and the complete `lab status` reply in the console
    adapter. A pending group standby or a change in grant or service

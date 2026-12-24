@@ -25,6 +25,21 @@ left, right = data["routers"]
 packet = data["wire"].publication
 
 
+def save_preflight(path, digests):
+    saved = {}
+    for board, digest in digests.items():
+        status = pub.sample(board).split("lab status\n")[1].split("lab enabled=")[0]
+        status = status.replace(pub.DIGESTS[board], digest)
+        text = ("open-br> lab status\n" + status + "open-br> lab boot\nNext boot: idle\n"
+                "open-br> ot txpower\n-4 dBm\nDone\n")
+        if board == "p4":
+            text += ("open-br> lab usb\nusb ready=1 fault=0 halted=0 disconnects=0 errors=0 "
+                     "overflows=0 tx_failures=0 attempts=0 reopens=0 restore_requests=0\n")
+        saved[board] = text
+        (path / (board + ".log")).write_text(text)
+    return saved
+
+
 class Bench:
     def __init__(self, fault=None):
         self.fault = fault
@@ -161,7 +176,7 @@ class Bench:
                 else:
                     self.out.write(packet(right, second=self.sec+1))
 
-    def execute(self, build=None, *, report_sha256=None):
+    def execute(self, build=None, *, report_sha256=None, preflight=None):
         with ExitStack() as stack:
             root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
             stack.enter_context(patch.object(split_trial.time, "time_ns", self.time_ns))
@@ -170,17 +185,28 @@ class Bench:
                 stack.enter_context(patch.object(pub.trial, "boot_capable", return_value=True))
                 stack.enter_context(patch.object(pub.trial, "read_flags", side_effect=reg.flags))
             else:
+                digests = {}
                 for board, old in pub.DIGESTS.items():
                     folder = pub.trial.build_directory(board, btmf=True)
                     digest = sha256((build / folder / "open_br_ping.elf").read_bytes()).hexdigest()
                     key = board, "lab status"
                     self.replies[key] = self.replies[key].replace(old, digest)
-                    if not pub.trial.boot_capable(build, board, True):
+                    if pub.trial.boot_capable(build, board, True):
+                        digests[board] = digest
+                    else:
                         self.replies[key] = self.replies[key].replace(pub.boot_line(board) + "\n", "")
+                # Older fleets without all four boot IDs cannot prove continuity.
+                if preflight is None and digests.keys() == pub.DIGESTS.keys():
+                    preflight = root / "preflight"
+                    preflight.mkdir()
+                    save_preflight(preflight, digests)
             result = split_run.run(root / "session", pub.SERVERS, pub.PEERS, build or root,
                                    data["links"], data["browser"], exchange=self.exchange,
                                    adds=self.adds, capture=self.capture, browse=self.browse,
-                                   owns_lamp=self.owner, clock=self, report_sha256=report_sha256)
+                                   owns_lamp=self.owner, clock=self, report_sha256=report_sha256,
+                                   preflight=preflight)
+            if preflight is not None:
+                assert result["preflight_checked"] == sorted(pub.DIGESTS)
             if report_sha256 is not None:
                 assert result["candidate"]["report_sha256"] == report_sha256
             return result
@@ -388,6 +414,32 @@ class Driver(unittest.TestCase):
                     self.assertEqual(lab.checks, 0)
                 elif stage == 1:
                     self.assertEqual(len(lab.queries), 7)
+
+    def test_preflight_continuity(self):
+        with tempfile.TemporaryDirectory() as folder, \
+                patch.object(split_run.btmf_fleet, "read_flags", side_effect=reg.flags), \
+                patch("handoff_peers.boot_capable", return_value=True):
+            path = Path(folder)
+            saved = save_preflight(path, pub.DIGESTS)
+            result = Bench().execute(preflight=path)
+            self.assertEqual(result["preflight_checked"], sorted(pub.DIGESTS))
+            # Whole-fleet partition/channel changes still pass attachment in isolation.
+            for boards, old, new in (
+                    (pub.DIGESTS, "partition=42", "partition=43"),
+                    (pub.DIGESTS, "channel=20", "channel=21"),
+                    (["mp10"], "rloc16=0400", "rloc16=1800"),
+                    (["p4"], pub.boot_line("p4"), "p4_boot_id=0123456789abcdef"),
+                    (["waveshare"], pub.boot_line("waveshare"), "uart_boot_id=0123456789abcdef"),
+                    (["s3"], pub.DIGESTS["s3"], "f" * 64),
+                    (["p4"], "usb ready=1", "usb ready=0")):
+                with self.subTest(old=old):
+                    for board, text in saved.items():
+                        (path / (board + ".log")).write_text(text.replace(old, new) if board in boards else text)
+                    lab = Bench()
+                    with self.assertRaises(ValueError):
+                        lab.execute(preflight=path)
+                    self.assertEqual(lab.console.phase, "local")
+                    self.assertFalse(lab.queries or lab.removals or lab.active)
 
     def test_rotation(self):
         lab = Bench()

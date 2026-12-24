@@ -1475,12 +1475,19 @@ with worker.stdout, worker.stdin:
     result = run(new_session, servers, peers, build_root, gateway_links, browser,
                  exchange=exchange, adds={"s3": desk_receipt, "waveshare": lamp_receipt},
                  capture=Tap(tap_interface), browse=send_remote_browse,
-                 owns_lamp=still_own_lamp, report_sha256=expected_report_sha256)
+                 owns_lamp=still_own_lamp, report_sha256=expected_report_sha256,
+                 preflight=attachment_log_directory)
 ```
 
 The owner must also reap the transport on every exit and check for a
 successful worker exit after a complete trial. Close the pipes on an
 abort so a waiting worker sees EOF. Keep failure logs private.
+
+Use the same four attachment logs as the fleet preflight. With
+`preflight` supplied, the runner checks firmware, radio, Thread role,
+channel, locator, partition and boot ID against the initial registration
+before querying DNS or enabling mDNS. The returned `preflight_checked`
+lists the boards compared. Omitting the directory skips this comparison.
 
 Use the same ordered IPv6 address lists and bounded `exchange` callback
 as for `collect`. Supply the MP10 and P4 link-local addresses in that

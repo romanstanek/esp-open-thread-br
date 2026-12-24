@@ -3,8 +3,10 @@ from ipaddress import IPv6Address
 from pathlib import Path
 import time
 
+import btmf_fleet
 from discovery_trial import SECOND
 from mdns_wire import require
+from restore_trial import status_boot_id
 import split_registration
 from split_session import mdns
 from split_removal import await_removal
@@ -12,12 +14,31 @@ import split_trial
 import split_wire
 
 
+def check_preflight(directory, root, expected):
+    """Match the saved radio checks to the verified first registration on this boot."""
+    # The first four rows identify the build, radio and Thread attachment,
+    # locator and partition, and boot. Routes can change during setup.
+    paths = {board: Path(directory) / (board + ".log") for board in expected}
+    saved = {board: path.read_text() for board, path in paths.items()}
+    digests = {board: rows[0].removeprefix("app_elf_sha256=") for board, rows in expected.items()}
+    btmf_fleet.check_attachment(root, Path(directory), digests)
+    for board, rows in expected.items():
+        key = "p4_boot_id" if board == "p4" else "uart_boot_id"
+        require(status_boot_id(rows, key), f"{board}: preflight continuity needs boot ID")
+        require(paths[board].read_text() == saved[board], f"{board}: preflight changed during check")
+        identity = [line.strip() for line in saved[board].splitlines()
+                    if line.strip().startswith(("app_elf_sha256=", "host=", "thread_router ", key + "="))]
+        require(identity == rows[:4], f"{board}: identity changed since preflight")
+
+
 def run(directory, servers, peers, root, links, browser, *, exchange, adds, capture, browse,
-        owns_lamp, clock=time, report_sha256=None):
+        owns_lamp, clock=time, report_sha256=None, preflight=None):
     """Use fresh add receipts. Only the owner of the disposable lamp may withdraw it.
 
     capture(path) yields a flush function and checks for drops on context
     exit. browse() sends one independent LAN query. All clocks use UTC.
+    Pass preflight as the directory of the four BTMF attachment logs
+    to require continuity before any DNS queries or mDNS state changes.
     The caller retains responsibility for client and server teardown.
     """
     def check_candidate():
@@ -35,6 +56,8 @@ def run(directory, servers, peers, root, links, browser, *, exchange, adds, capt
     forwarding = {}
     ports = split_registration.collect(initial, servers, peers, root, exchange, adds, forwarding=forwarding)
     expected = split_trial.identities(initial)
+    if preflight is not None:
+        check_preflight(preflight, root, expected)
     routers = split_trial.router_specs(links, peers)
 
     previous = None
@@ -189,4 +212,7 @@ def run(directory, servers, peers, root, links, browser, *, exchange, adds, capt
             probes()
         check(path, opened, withdrawn=browser)
         observe("withdrawn", last_poll=latest)
-    return split_trial.verify(directory, servers, peers, root, links, browser, report_sha256=report_sha256)
+    result = split_trial.verify(directory, servers, peers, root, links, browser, report_sha256=report_sha256)
+    if preflight is not None:
+        result["preflight_checked"] = sorted(expected)
+    return result
