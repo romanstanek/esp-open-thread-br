@@ -22,20 +22,26 @@ if (process.argv[5] === "--interrupt-promotion") {
 const loseClose = process.argv[5] === "--lose-close";
 const resolveLocal = process.argv[5] === "--lit-resolve";
 const restoredWake = process.argv[5] === "--lit-restored";
-const guardedWake = restoredWake || resolveLocal || ["--lit-expiry", "--lit-cold"].includes(process.argv[5]);
+const controlWake = process.argv[5] === "--lit-control";
+const guardedWake = controlWake || restoredWake || resolveLocal || ["--lit-expiry", "--lit-cold"].includes(process.argv[5]);
 const requireCheckIn = guardedWake || loseClose || process.argv[5] === "--check-in";
 const closing = new AsyncLocalStorage();
 let marked = 0, accepted = 0;
 const order = checkInGuard(() => accepted === 1);
 if (requireCheckIn) {
     if (loseClose) assert.deepEqual(process.argv.slice(3), ["sleepy", "status", "--lose-close"]);
-    if (guardedWake) assert.deepEqual(process.argv.slice(3, 5), ["sleepy", restoredWake ? "off" : "on"]);
+    if (controlWake) {
+        assert.equal(process.argv[3], "sleepy");
+        assert.ok(["on", "off"].includes(process.argv[4]));
+    } else if (guardedWake) assert.deepEqual(process.argv.slice(3, 5), ["sleepy", restoredWake ? "off" : "on"]);
     process.argv.pop(); // The production CLI accepts no fault flags.
     if (!loseClose && process.argv[3] === "sleepy" && process.argv[4] === "status")
         process.argv.push("--require-check-in");
 }
 const publication = Promise.withResolvers();
 const publish = resolveLocal || restoredWake;
+// Exercise a slow cold start beyond the fixture's former one-second wake timer.
+if (controlWake && process.argv[4] === "off") await new Promise(resolve => setTimeout(resolve, 1400));
 await main(() => ({ fake0: [{ family: "IPv6", address: "fd5a:33b4:1701:1::2" }] }), async cfg => {
     const { MockNetwork, NetworkSimulator } = await import("@matter/general");
     let registered = false, listening = false, notified = false;

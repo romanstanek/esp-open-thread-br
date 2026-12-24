@@ -875,8 +875,12 @@ requires distinct Check-In messages forwarded through B during initial
 setup, A during the outage and B after restoration. The first controller
 observes both lights switch on during handoff. Fresh processes switch
 the LIT and always-on lights Off through A. After restoration both lights
-switch On again. The simulator
-drives idle and wake transitions with the network still available.
+switch On again. The simulator drives idle and wake transitions with
+the network still available. For each direct LIT control, it waits for
+the UDP listener and Check-In registration, then triggers one wake.
+The Off trial delays controller startup by 1.4 seconds to exercise
+that ordering in both routing modes. The controller must accept exactly
+one Check-In before sending.
 
 The `--lit-symmetric-transit` case also moves controller requests.
 Both directions use B before the cut, A while B is down and B again

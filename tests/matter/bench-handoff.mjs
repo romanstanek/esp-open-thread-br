@@ -184,7 +184,12 @@ export function handoff({ symmetric = false } = {}) {
             const script = fileURLToPath(new URL("../tests/bench_capture.py", import.meta.url));
             assert.equal(controls.length, 2);
             const replay = spawnSync("python3", [script], { input: JSON.stringify({ epochMs, events, watch, commissioning, controls, pathMode: symmetric ? "symmetric" : "split" }), encoding: "utf8" });
-            if (replay.status !== 0) throw new Error("Synthetic handoff capture failed verification");
+            if (replay.status !== 0) {
+                // Locate the failing check without printing packet data or identifiers.
+                const frames = [...(replay.stderr ?? "").matchAll(/File "[^"]*\/(\w+\.py)", line (\d+)/g)];
+                const where = frames.map(([, file, line]) => `${file}:${line}`).join(" -> ");
+                throw new Error(`Synthetic handoff capture failed verification (${where || replay.signal || replay.status})`);
+            }
             console.log(replay.stdout.trim());
         },
         async close() {

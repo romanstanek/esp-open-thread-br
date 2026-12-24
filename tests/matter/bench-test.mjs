@@ -106,7 +106,7 @@ sim.router.add(packet => {
     else if (!shouldDrop(packet)) receiver.send(packet);
 });
 
-async function command(role, action, expectFailure = false, pin) {
+async function command(role, action, expectFailure = false, pin, controlReady) {
     const args = [dir, role, action];
     const lose = lostClose && !missedClose && role === "sleepy" && action === "status";
     const interrupt = groupRecover && action === "renumber";
@@ -115,6 +115,7 @@ async function command(role, action, expectFailure = false, pin) {
     else if (expiry && action === "on") args.push("--lit-expiry");
     else if (resolveProxy && action === "off") args.push("--lit-restored");
     else if (cold && action === "on") args.push(resolveLocal ? "--lit-resolve" : "--lit-cold");
+    else if (controlReady) args.push("--lit-control");
     else if (lit && role !== "always_on" && action !== "pair") args.push("--check-in");
     waitingForSocket = groups && ["group-on", "group-off"].includes(action);
     child = fork(new URL("./bench-ipc.mjs", import.meta.url), args,
@@ -126,6 +127,11 @@ async function command(role, action, expectFailure = false, pin) {
         if (packet === "group-listening") {
             assert.ok(waitingForSocket);
             waitingForSocket = false;
+            return;
+        }
+        if (controlReady && typeof packet === "string") {
+            if (packet === "listening") controlReady.resolve();
+            else assert.equal(packet, "accepted");
             return;
         }
         if (expiry && typeof packet === "string") return transit.signal(packet);
@@ -402,13 +408,22 @@ async function litRestart(dev) {
     const [{ checkInNodeId, fabricIndex }] = icd().registeredClients;
     async function wakeFor(role, action, expectStale = false) {
         const before = icd().icdCounter;
-        const pending = command(role, action);
-        // A wake can precede the fresh controller's socket and receive path.
-        // Repeat the physical-trigger simulation while waiting for Check-In.
-        let result;
-        while (!(result = await Promise.race([pending, sleep(1000, undefined, { ref: false })]))) {
+        const ready = litTransit && role === "sleepy" && ["on", "off"].includes(action)
+            ? Promise.withResolvers() : undefined;
+        const pending = command(role, action, false, undefined, ready);
+        async function wake() {
             await dev.act(a => a.icdManagement.enterIdleMode());
             await dev.act(a => a.icdManagement.triggerUserActiveMode());
+        }
+        let result;
+        if (ready) {
+            // One wake per captured command, after UDP and the Check-In handler are ready.
+            await Promise.race([ready.promise, pending.then(() => assert.fail("Control before wake"))]);
+            await wake();
+            result = await pending;
+        } else {
+            // A stale subscription may suppress Check-In until it expires.
+            while (!(result = await Promise.race([pending, sleep(1000, undefined, { ref: false })]))) await wake();
         }
         if (!expectStale) await checkClosed();
         assert.notEqual(icd().icdCounter, before);
