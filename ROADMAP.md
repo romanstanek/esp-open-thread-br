@@ -48,6 +48,14 @@ leaving both routes at medium lost 528 of 1,000 probes after waiting
 lost none at either delay. The test restored radio contact before the
 fifth probe. Physical handoff still requires route and traffic evidence.
 
+With [continuous simulated traffic](FAILOVER-PLAN.md#continuous-relay-traffic-through-rollback),
+demotion at second 8 and isolation at second 22 or 24 delivered all
+3,600 primary probes per timing. In 56 of 100 trials per timing, the
+first reply after demotion passed through the old gateway on its way
+to the survivor. After both preferences returned to medium, the
+survivor still received the separate probe at second 71 in every
+demoted trial.
+
 In [simulated leader loss](FAILOVER-PLAN.md#survivor-network-id-timeout),
 a 30-second timeout reduced median first reply from 129.773 to 47.001
 seconds with the update acknowledged. When the original leader returned

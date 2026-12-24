@@ -3071,8 +3071,9 @@ Both the relay trace and the receiving gateway confirmed that switch.
 ### Fixed-time relay cuts during planned handoff
 
 On 24 December, [the timing sweep](tests/relay_timing.py) compared the
-22 and 25 second endpoints of the planned handoff window against an
-immediate cut. At each endpoint the routing manager either kept both
+22 and 25 second waits after the preference change against an immediate
+cut. These waits exceed the physical plan's 14 to under 17 seconds
+between demotion and stop. At each endpoint the routing manager either kept both
 routes at medium or lowered the departing route at time zero. The test
 cut radio contact at the specified time regardless of convergence. It
 required all four views to show low and the peer to select the alternate
@@ -3103,6 +3104,53 @@ supports checking actual peer selection before a planned cut. It
 does not establish that either delay is sufficient on hardware. It
 omits Ethernet route choice, traffic during the wait and a physical
 power cycle.
+
+### Continuous relay traffic through rollback
+
+On 24 December, [the stream experiment](tests/relay_stream.py) used
+the primary send times in the planned physical handoff. It sent one
+numbered echo each second from 0 through 35. Just before the send at
+second 8, the routing manager either lowered the departing Thread
+route or kept both routes at medium. Both radio directions went out of
+range for four seconds starting at second 22 or 24. The test cleared
+the override at second 36, kept sending through second 40, checked
+preferences at second 41 and sent a separate probe at second 71.
+
+Each row covers 100 matched seeds per Nexus build. Each build ran
+stock and instrumented executables with TREL disabled. The initial
+eight probes and topology matched across all four cases within each
+seed. Both builds produced the same counts. The maximum observed
+round trip for a delivered reply was 79 ms.
+
+| Radio cut | Departing route | Misses in 3,600 primary probes | Relay retry expiries | Survivor receipts at second 71 |
+| --- | --- | ---: | ---: | ---: |
+| 22 s | Medium | 542 | 400 | 0/100 |
+| 22 s | Low | 0 | 0 | 100/100 |
+| 24 s | Medium | 536 | 400 | 0/100 |
+| 24 s | Low | 0 | 0 | 100/100 |
+
+At the second 8 send, the peer still selected the original gateway.
+For each cut time, six replies reached that gateway's host callback.
+Another 38 went straight to the survivor. In 56 cases the relay first
+transmitted to the old gateway, then saw the same ID from that gateway
+and forwarded it to the survivor. The checker requires both successful
+MAC completions for this path. By second 9 every demoted trial showed
+low on all four nodes and selected the survivor.
+
+All 500 probes at seconds 36–40 per row returned. By second 37 all four
+views showed medium again. The final selection and receipt at second 71
+still favored the survivor in every demoted trial. Verify preference
+restoration separately from which gateway carries the next reply.
+A survivor receipt during demotion alone cannot establish the peer's
+initial choice.
+
+Run `python3 tests/relay_stream.py build-ot-radio` or use
+`build-ot-return` after building the corresponding relay executables.
+The simulation injects small requests through the survivor throughout.
+It measures Thread return traffic to a gateway callback. It omits the
+wired host's RIO decisions, secondary probes, Ethernet transmission,
+firmware stop and physical power loss. The fixed cut does not replace
+the live survivor checks.
 
 ### Firmware retry after clearing route preference
 

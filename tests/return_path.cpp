@@ -644,10 +644,12 @@ static void RelayReply(void *context, otMessage *, const otMessageInfo *, const 
 #include "relay_neighbor.hpp"
 #include "relay_steer.hpp"
 #include "relay_manager.hpp"
+#include "relay_stream.hpp"
 
 enum class Restore { None, DataFirst, AckFirst, Both };
 static void RunRelay(Loss loss, uint32_t interval, Restore restore = Restore::None, unsigned reconnect = 0,
-                     Steer plan = Steer::Off, unsigned waitMs = 0, bool managed = false, RelayLoad load = RelayLoad::Off)
+                     Steer plan = Steer::Off, unsigned waitMs = 0, bool managed = false, RelayLoad load = RelayLoad::Off,
+                     unsigned streamCut = 0)
 {
     Core sim;
     Node &relay = sim.CreateNode();
@@ -699,6 +701,11 @@ static void RunRelay(Loss loss, uint32_t interval, Restore restore = Restore::No
     VerifyOrQuit(peer.Get<RouterTable>().GetNextHop(failed) == mac);
     VerifyOrQuit(peer.Get<RouterTable>().GetNextHop(survivor) == mac);
     RelaySteering steering(relay, lost, live, peer, managed);
+    if (streamCut)
+    {
+        RunRelayStream(sim, relay, lost, live, peer, src, dst, steering, next, streamCut, plan == Steer::Timed);
+        return;
+    }
     bool inRange = load == RelayLoad::Healthy || load == RelayLoad::Restart;
     steering.neighbor.scheduled = load == RelayLoad::Restart;
     if (load != RelayLoad::Off) steering.neighbor.Start(lost);
@@ -1100,6 +1107,15 @@ int main(int argc, char **argv)
             else if (!strcmp(argv[2], "restart")) load = RelayLoad::Restart;
             else return 2;
             RunRelay(Loss::Preferred, 1000, Restore::Both, 5, Steer::Qualified, 0, true, load);
+            return 0;
+        }
+        if (argc == 4 && !strcmp(argv[1], "--relay-stream"))
+        {
+            if ((strcmp(argv[2], "equal") && strcmp(argv[2], "low")) ||
+                (strcmp(argv[3], "22") && strcmp(argv[3], "24"))) return 2;
+            RunRelay(Loss::Preferred, 1000, Restore::Both, 0,
+                     !strcmp(argv[2], "low") ? Steer::Timed : Steer::Equal, 0, true, RelayLoad::Off,
+                     !strcmp(argv[3], "22") ? 22 : 24);
             return 0;
         }
         if (argc == 3 && (!strcmp(argv[1], "--relay-steer") || !strcmp(argv[1], "--relay-manager")))

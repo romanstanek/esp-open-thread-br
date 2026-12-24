@@ -39,6 +39,8 @@ struct RelayEgress
 {
     const Ip6::Address &host, &peer;
     uint16_t &reply;
+    Core *clock = nullptr;
+    uint32_t received = 0;
 
     static void Receive(otMessage *msg, void *ctx)
     {
@@ -51,6 +53,7 @@ struct RelayEgress
                          !memcmp(data + 8, path.peer.mFields.m8, 16) && !memcmp(data + 24, path.host.mFields.m8, 16));
             VerifyOrQuit(!path.reply && !data[44] && data[45]);
             path.reply = data[45];
+            if (path.clock) path.received = path.clock->GetNow().GetValue();
         }
         otMessageFree(msg);
     }
