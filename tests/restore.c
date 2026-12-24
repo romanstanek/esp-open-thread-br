@@ -210,6 +210,21 @@ static void test_link_confirmation(void)
     assert(active && starts == before + 2 && stops == stopped && applies == applied + 2);
     assert(polls == 2 && !delays && link_checks == 1 && !history.link_retries);
     started = active = lose_link = false;
+    // A cable returning on the final poll must still be confirmed.
+    // One worker read, 60 down reads, then up followed by down.
+    recover_at_poll = 60;
+    lose_link = reconnect_after_timeout = true;
+    drop_on_confirmation = 63;
+    run(AUTO);
+    assert(!drop_on_confirmation && polls == 60 && delays == 1 && history.link_retries == 1);
+    assert(link_checks == 2 && applies == applied + 3 && starts == before + 3 && stops == stopped);
+    // A stable edge at the same instant needs no extra sleep or retry.
+    started = active = reconnect_after_timeout = false;
+    lose_link = true;
+    run(AUTO);
+    assert(polls == 60 && !delays && !history.link_retries && link_checks == 1);
+    assert(applies == applied + 4 && starts == before + 4 && stops == stopped);
+    started = active = lose_link = false;
     recover_at_poll = 0;
     puts("PASS  carrier loss on link confirmation consumes the bounded wait before retry");
 }
