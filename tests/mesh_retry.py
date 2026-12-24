@@ -17,6 +17,7 @@ class Outcome:
     both_ms: int | None
     before_promotion: list
     check_pairs: int
+    lan: set
 
 
 def trial(build, seed, order, policy, mirror=False):
@@ -29,8 +30,9 @@ def trial(build, seed, order, policy, mirror=False):
         ("cut_", "monitor", "witness", "peer_fade", "peer_sent", "late ", "offline "))]
     if proc.returncode or not rows or rows[-1] != lines[-1].split():
         raise ValueError(f"{label} incomplete trial {proc.stdout[-400:]}")
-    adaptive = policy == "follow-small"
-    follow = policy in ("follow", "follow-quiet", "follow-extend") or adaptive
+    lan = policy.startswith("lan-")
+    adaptive = policy in ("follow-small", "lan-small")
+    follow = policy in ("follow", "follow-quiet", "follow-extend") or adaptive or lan
     slots = 36 if follow else 24
     end = rows.pop()
     if len(end) != 3 or end[:2] != ["cut_restored", str(slots + 8)] or not 0 < int(end[2]) <= 210000:
@@ -116,8 +118,29 @@ def trial(build, seed, order, policy, mirror=False):
         # promotion onward must return within its original wired slot.
         if decision is None or len(first) != 2 or timely != set(range(5 + decision // 500, 5 + slots)):
             raise ValueError(f"{label} incomplete full-size recovery {decision=} {timely=}")
+    receipts = set()
+    if lan:
+        results = [line.split() for line in lines if line.startswith("lan_result ")]
+        if len(results) != slots:
+            raise ValueError(f"{label} incomplete LAN observations")
+        for seq, row in enumerate(results, 5):
+            number, size, emitted, received = map(int, row[1:])
+            small = adaptive and 11 <= seq <= 28 and (decision is None or (seq - 5)*500 < decision)
+            if (number != seq or size != (56 if small else 1280)
+                    or (seq in timely) != (0 < emitted <= 500000)
+                    or not 0 <= emitted <= (41 - seq)*500000):
+                raise ValueError(f"{label} inconsistent gateway output {row}")
+            expected = emitted
+            if seq == 39 and policy in ("lan-drop", "lan-at", "lan-late"):
+                if seq not in timely:
+                    raise ValueError("missing control packet")
+                expected = {"lan-drop": 0, "lan-at": 500000, "lan-late": 500001}[policy]
+            if received != expected:
+                raise ValueError(f"{label} inconsistent LAN delivery {row}")
+            if 0 < received <= 500000:
+                receipts.add(seq)
     return Outcome(prefix, decision, timely, max(first.values()) if len(first) == 2 else None,
-                   trace[:boundary] if follow else [], pairs)
+                   trace[:boundary] if follow else [], pairs, receipts)
 
 
 def sweep(build, seeds, policies=POLICIES, mirror=False):
@@ -195,6 +218,36 @@ def followup(build, seeds, mirror):
     print(f"PASS  {len(normal)} matched promotion histories and restored pairs")
 
 
+def lan_sweep(build, seeds):
+    for policy in ("lan-drop", "lan-at", "lan-late"):
+        control = trial(build, 401, "x-first", policy)
+        if control.timely - control.lan != (set() if policy == "lan-at" else {39}):
+            raise ValueError("gateway output mistaken for a LAN receipt")
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        for mirror in (False, True):
+            baseline = None
+            for policy in ("lan-full", "lan-high", "lan-small"):
+                jobs = [pool.submit(trial, build, seed, order, policy, mirror)
+                        for seed in seeds for order in ("x-first", "y-first")]
+                runs = [job.result() for job in jobs]
+                if baseline is None:
+                    baseline = [r.prefix for r in runs]
+                if baseline != [r.prefix for r in runs]:
+                    raise ValueError("different initial outage")
+                # Alternating targets make even and odd sequences distinct peers.
+                recovered = [len({s % 2 for s in r.lan if s <= 28}) == 2 for r in runs]
+                if policy == "lan-full":
+                    reference = recovered
+                gains = sum(b and not a for a, b in zip(reference, recovered))
+                losses = sum(a and not b for a, b in zip(reference, recovered))
+                print("Y" if mirror else "X", policy, "promoted", sum(r.decision is not None for r in runs),
+                      "both", sum(recovered), "paired gains", gains, "losses", losses,
+                      "last four", sum(set(range(25, 29)) <= r.lan for r in runs),
+                      "complete tail", sum(set(range(29, 41)) <= r.lan for r in runs),
+                      "timely", sum(len(r.lan) for r in runs), flush=True)
+    print(f"PASS  {len(seeds)*4} cuts per LAN schedule and three receipt controls")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("build", type=Path)
@@ -203,8 +256,11 @@ if __name__ == "__main__":
     modes.add_argument("--spacing", action="store_true", help="compare dispatch and peer order, then fresh seeds")
     modes.add_argument("--followup", action="store_true", help="compare traffic after promotion")
     modes.add_argument("--confirm", action="store_true", help="check adaptive recovery on separate seeds")
+    modes.add_argument("--lan", action="store_true", help="measure receipt at the simulated wired host")
     args = parser.parse_args()
-    if args.confirm:
+    if args.lan:
+        lan_sweep(args.build, range(401, 501) if args.sweep else (401, 402))
+    elif args.confirm:
         seeds = range(301, 401) if args.sweep else (301, 302)
         with ThreadPoolExecutor(max_workers=4) as pool:
             jobs = [pool.submit(trial, args.build, seed, order, "follow-small", mirror)

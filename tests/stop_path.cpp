@@ -27,6 +27,7 @@ struct Trial
     uint64_t sentUs = 0, peerUs = 0, replyUs = 0;
     bool reached = false, delivered = false;
     bool sendToLan = false;
+    bool highChecks = false;
     uint16_t selected = 0xffff, returned = 0xffff;
     unsigned zeroRio = 0, mediumRio = 0;
 

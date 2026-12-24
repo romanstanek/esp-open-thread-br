@@ -2334,7 +2334,9 @@ within their slots. A separate confirmation on seeds 301–400 reached
 both peers by 6,686 ms in all 400 trials with all 9,714 post-promotion
 probes on time. Late replies cannot satisfy an earlier slot, and the
 replay checks each response against its original sequence and size.
-All runs checked restored forwarding through both gateways.
+All runs checked restored forwarding through both gateways. These
+measurements end at lwIP output. The separate receipt experiment
+below checks delivery at the simulated LAN host.
 
 In a separate control, the 12 quiet runs still unpromoted at second
 12 continued checking until promotion or second 18. Nine promoted,
@@ -2346,6 +2348,45 @@ reduce both airtime and queued traffic while the old return path is
 unavailable. The comparison does not isolate those effects or establish
 recovery under sustained full-size application traffic. Host ingress
 is fixed in simulation. No live policy changed.
+
+#### Sustained full-size traffic and LAN receipts
+
+Run `python3 tests/mesh_retry.py build-ot-radio --lan --sweep`.
+On 24 December the [radio simulation](tests/mesh_cut.hpp) used seeds
+401–500, both wired orders and separate X and Y impairments. It held
+the 500 ms wired schedule for 18 seconds. Each matched set had the
+same first six wired outcomes, radio fault and initial decisions.
+The survivor stopped peer checks on promotion in all three cases.
+
+The two full-size cases used 1,232-byte wired payloads throughout.
+The priority case changed only the survivor's mesh checks after the
+first incomplete pair. Received requests carried DSCP 32 and high
+OpenThread priority. Echo replies used DSCP 0 and normal priority.
+Both callbacks check the ICMP code and 1,232-byte payload length.
+An offline control substituting eight-byte checks failed that length
+check. The adaptive comparison used small wired probes only while
+waiting for promotion after second three.
+
+The fixture passed forwarded replies into the simulated Ethernet
+interface. It matched gateway emission and host receipt by sequence,
+echo ID, source and original request time. It checked frame size,
+gateway and destination at emission. The receiver counted a control
+reply at exactly 500,000 microseconds and excluded a dropped reply and
+one arriving at 500,001 microseconds. Wired ingress remained fixed.
+
+| Schedule | Promotions | Both peers by 12 s | Final four before 12 s | All 12 follow-up replies | Timely LAN replies |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Full size | 389/400 | 371/400 | 317/400 | 385/400 | 7,324/14,400 |
+| Full size with priority checks | 396/400 | 377/400 | 365/400 | 391/400 | 7,999/14,400 |
+| Adaptive | 400/400 | 400/400 | 400/400 | 400/400 | 9,699/14,400 |
+
+The last column includes the outage before promotion. The adaptive
+schedule delivered every full-size probe after promotion. With X
+impaired, priority checks gained 16 two-peer successes and lost ten.
+With Y impaired they gained nine and lost nine. That left 23
+full-load trials without timely replies from
+both peers by second 12. These results do not establish an automatic
+hardware policy or physical LAN delivery.
 
 ### Testing the recovering gateway before moving ordinary replies
 

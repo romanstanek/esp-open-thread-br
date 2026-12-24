@@ -10,10 +10,36 @@ struct PeerChecks
     Node *peers[2];
     unsigned sent = 0, received = 0;
 
-    void Send(unsigned round, unsigned peer)
+    static void VerifyEcho(otMessage *msg, const Ip6::Icmp6Header &icmp, bool high)
+    {
+        uint8_t header[2];
+        VerifyOrQuit(icmp.GetCode() == 0 && otMessageGetLength(msg) - otMessageGetOffset(msg) == 1232 &&
+                     otMessageRead(msg, 0, header, sizeof(header)) == sizeof(header));
+        const unsigned dscp = ((header[0] & 15) << 2) | (header[1] >> 6);
+        VerifyOrQuit(dscp == (high ? 32u : 0u) &&
+                     AsCoreType(msg).GetPriority() == (high ? Message::kPriorityHigh : Message::kPriorityNormal));
+    }
+
+    void Send(unsigned round, unsigned peer, bool priority = false)
     {
         const unsigned id = round * 2 + peer;
+        VerifyOrQuit(id < 24 && !(sent & (1u << id)));
         sent |= 1u << id;
+        if (priority)
+        {
+            // Same payload and addressing as Node::SendEchoRequest.
+            auto &icmp = sender.Get<Ip6::Icmp>();
+            auto *msg = icmp.NewMessage();
+            VerifyOrQuit(msg);
+            SuccessOrQuit(msg->SetLength(1232));
+            SuccessOrQuit(msg->SetPriority(Message::kPriorityHigh));
+            Ip6::MessageInfo info;
+            info.SetPeerAddr(peers[peer]->Get<Mle::Mle>().GetMeshLocalEid());
+            info.SetSockAddr(sender.Get<Mle::Mle>().GetMeshLocalEid());
+            info.SetHopLimit(64);
+            SuccessOrQuit(icmp.SendEchoRequest(*msg, info, 60000 + id));
+            return;
+        }
         sender.SendEchoRequest(peers[peer]->Get<Mle::Mle>().GetMeshLocalEid(), 60000 + id, 1232, 64,
                                &sender.Get<Mle::Mle>().GetMeshLocalEid());
     }
@@ -27,6 +53,7 @@ struct PeerChecks
             VerifyOrQuit(icmp.GetType() == Ip6::Icmp6Header::kTypeEchoRequest &&
                          icmp.GetId() >= 60000 && icmp.GetId() < 60024 &&
                          AsCoreType(&info->mSockAddr) == t.peer.Get<Mle::Mle>().GetMeshLocalEid());
+            VerifyEcho(msg, icmp, t.highChecks && icmp.GetId() >= 60004);
             return;
         }
         Trial::Request(ctx, msg, info, header);
@@ -44,7 +71,7 @@ struct PeerChecks
         else Trial::Reply(message, context);
     }
 
-    static void Reply(void *ctx, otMessage *, const otMessageInfo *info, const otIcmp6Header *header)
+    static void Reply(void *ctx, otMessage *msg, const otMessageInfo *info, const otIcmp6Header *header)
     {
         auto &checks = *static_cast<PeerChecks *>(ctx);
         const auto &icmp = *AsCoreTypePtr(header);
@@ -56,12 +83,42 @@ struct PeerChecks
             VerifyOrQuit(id < 24 && id % 2 == peer && (checks.sent & (1u << id)) &&
                          !(checks.received & (1u << id)) &&
                          AsCoreType(&info->mSockAddr) == checks.sender.Get<Mle::Mle>().GetMeshLocalEid());
+            VerifyEcho(msg, icmp, false);
             checks.received |= 1u << id;
         }
     }
 };
 
 #include "mesh_restore.hpp"
+
+// A late packet may arrive while a subsequent slot is being measured.
+// Resolve it against the original send, independent of the active Trial.
+struct CutWire
+{
+    ReturnWire wire;
+    Trial &path;
+    unsigned sizes[41]{};
+
+    static void Packet(const InfraIfPacketInfo &info, std::vector<uint8_t> &bytes, PacketAction &action, void *ctx)
+    {
+        if (bytes.size() < 48 || bytes[6] != 58 || bytes[40] != 129) return;
+        auto &cut = *static_cast<CutWire *>(ctx);
+        const unsigned seq = bytes[47];
+        VerifyOrQuit(seq >= 5 && seq <= 40 && cut.sizes[seq] == bytes.size() &&
+                     info.mSrcNodeId == cut.path.live.GetId() && info.mDstNodeId == cut.path.lan.GetId() &&
+                     bytes[44] == 0 && bytes[45] == 123 && bytes[46] == 0 &&
+                     !memcmp(bytes.data() + 24, &cut.path.host, 16));
+        auto &f = cut.wire.frames[seq];
+        VerifyOrQuit(f.sent && !f.emitted && !memcmp(bytes.data() + 8, &f.src, 16));
+        f.emitted = ReturnWire::Clock();
+        action.mDrop = f.drop;
+        if (f.targetUs)
+        {
+            VerifyOrQuit(f.sent + f.targetUs > f.emitted);
+            action.mDelayUs = f.sent + f.targetUs - f.emitted;
+        }
+    }
+};
 
 // Drop ACK-requested data from one peer to B during that peer's
 // full-size check. Keep the other peer and the reverse link intact.
@@ -89,6 +146,9 @@ struct PeerSchedule
 
     static PeerSchedule For(const char *name)
     {
+        if (!strcmp(name, "lan-full") || !strcmp(name, "lan-high") || !strcmp(name, "lan-small") ||
+            !strcmp(name, "lan-drop") || !strcmp(name, "lan-at") || !strcmp(name, "lan-late"))
+            return {true, true, 0, true, true};
         if (!strcmp(name, "follow")) return {true, true, 0, true, false};
         if (!strcmp(name, "follow-quiet") || !strcmp(name, "follow-extend") || !strcmp(name, "follow-small"))
             return {true, true, 0, true, true};
@@ -129,12 +189,27 @@ static int MeshCut(Core &sim, Trial &x, Trial &y, const char *mode, bool xFirst,
     // Freeze each measured outcome at 500 ms. In monitor runs retain
     // each slot for separate validation of delayed requests and replies.
     const unsigned phase = schedule.phase;
-    const bool adaptive = !strcmp(policy, "follow-small");
+    const bool lan = !strncmp(policy, "lan-", 4);
+    x.highChecks = y.highChecks = !strcmp(policy, "lan-high");
+    const bool adaptive = !strcmp(policy, "follow-small") || !strcmp(policy, "lan-small");
+    CutWire cut{{}, x};
     auto probe = [&](unsigned index, bool down, bool viaA, bool measuring = false, unsigned checkId = 0,
                      bool small = false) {
         Trial &t = left[index].trial;
         t.bytes = small ? 56 : 1280;
         t.seq = ++seq;
+        t.sendToLan = lan && measuring;
+        if (t.sendToLan)
+        {
+            VerifyOrQuit(seq <= 40);
+            auto &f = cut.wire.frames[seq];
+            cut.sizes[seq] = t.bytes;
+            f.sent = ReturnWire::Clock();
+            f.src = t.dst;
+            f.drop = seq == 39 && !strcmp(policy, "lan-drop");
+            if (seq == 39 && !strcmp(policy, "lan-at")) f.targetUs = 500000;
+            if (seq == 39 && !strcmp(policy, "lan-late")) f.targetUs = 500001;
+        }
         VerifyOrQuit(seq <= 255);
         if (!down) otIp6SetReceiveCallback(&a.GetInstance(), Trial::Reply, &left[index]);
         otIp6SetReceiveCallback(live, checks ? PeerChecks::HostReceive : Trial::Reply, &right[index]);
@@ -182,6 +257,11 @@ static int MeshCut(Core &sim, Trial &x, Trial &y, const char *mode, bool xFirst,
             for (unsigned i : {0u, 1u}) probe(i ^ !xFirst, false, viaA);
     };
     baseline();
+    if (lan)
+    {
+        x.lan.mInfraIf.SetEchoReplyHandler(ReturnWire::Receipt, &cut.wire);
+        sim.SetInfraIfImpairmentHook(CutWire::Packet, &cut);
+    }
     otOperationalDatasetTlvs saved{}, restored{};
     SuccessOrQuit(otDatasetGetActiveTlvs(&a.GetInstance(), &saved));
     const bool observe = !strcmp(mode, "observe");
@@ -248,7 +328,7 @@ static int MeshCut(Core &sim, Trial &x, Trial &y, const char *mode, bool xFirst,
                 // The first pair always checks the impaired endpoint first.
                 const unsigned regular = (i ? i - 1 : 0) ^ unsigned(mirror);
                 const unsigned targetPeer = !advance ? regular : schedule.opposite ? peer ^ 1u : i ^ unsigned(mirror);
-                if (check && !stagger) checks->Send(round, targetPeer);
+                if (check && !stagger) checks->Send(round, targetPeer, advance && !strcmp(policy, "lan-high"));
                 const bool missed = probe(peer, down, false, true, stagger ? 2 * round + targetPeer : 0,
                                           adaptive && round >= 2 && !high);
                 if (impair)
@@ -320,6 +400,19 @@ static int MeshCut(Core &sim, Trial &x, Trial &y, const char *mode, bool xFirst,
     }
 
     // Reject unmatched traffic during reboot.
+    if (lan)
+    {
+        for (unsigned i = 5; i <= 40; ++i)
+        {
+            const auto &f = cut.wire.frames[i];
+            VerifyOrQuit(f.sent && f.sent == history[i-1].sentUs && cut.sizes[i] == history[i-1].bytes);
+            printf("lan_result %u %u %llu %llu\n", i, cut.sizes[i],
+                   static_cast<unsigned long long>(f.emitted ? f.emitted - f.sent : 0),
+                   static_cast<unsigned long long>(f.received ? f.received - f.sent : 0));
+        }
+        x.lan.mInfraIf.SetEchoReplyHandler(nullptr, nullptr);
+        sim.SetInfraIfImpairmentHook(nullptr);
+    }
     x.seq = y.seq = 256;
     const unsigned power = Now();
     a.SetPowered(true);

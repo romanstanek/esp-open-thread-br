@@ -116,10 +116,10 @@ in total showing no service. The updated listing still took about 108 seconds to
 Physical discovery needs independent service and packet observations.
 
 The 48-hour physical soak started on 23 December cannot pass the
-zero-loss check. At 33 hours 20 minutes the four boards had 401 samples
-with no reported health issues. All 16,000 wired replies arrived through
-MP10, including three that took at least one second. Of 8,000 mesh
-probes, 7,999 returned. In round 2762 the P4 CLI
+zero-loss check. At 33 hours 25 minutes the four boards had 402 samples
+with no reported health issues. All 16,040 wired replies arrived through
+MP10, including three that took at least one second. Of 8,020 mesh
+probes, 8,019 returned. In round 2762 the P4 CLI
 reported one packet sent to MP10 and none received within one second.
 The opposite probe took 36 ms. The next round passed in both directions.
 The observer stopped and the collector continued for diagnosis.
@@ -186,9 +186,15 @@ In a [follow-up simulation](FAILOVER-PLAN.md#full-size-delivery-after-promotion)
 using eight-byte wired probes while waiting for promotion after
 second three restored both peers by 6,686 ms across 800 trials.
 Full-size mesh checks continued until promotion. All 19,440 full-size
-wired probes after promotion returned within 500 ms. The result
+wired probes after promotion reached lwIP output within 500 ms. The result
 depends on changing the diagnostic traffic during the outage.
-Sustained full-size load and physical failover remain open.
+
+In a [separate simulated LAN receipt test](FAILOVER-PLAN.md#sustained-full-size-traffic-and-lan-receipts),
+the adaptive schedule delivered all 9,699 post-promotion replies on
+time. With full-size traffic throughout, both peers replied within
+12 seconds in 371/400 trials, or 377/400 with priority mesh checks.
+The priority change gained 25 cases and lost 19. Full-load recovery
+and physical failover remain open.
 
 ### Independent discovery browser rehearsal
 
