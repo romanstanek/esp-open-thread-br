@@ -27,6 +27,8 @@ static struct {
     unsigned index;
     struct netif *lan;
     uint8_t group[16];
+    bool pinned;
+    uint8_t address[16];
 } binding;
 static atomic_uint wanted, prepared, failed, receiving;
 static atomic_bool pending;
@@ -147,6 +149,11 @@ static bool usable(unsigned session)
     return false;
 }
 
+void lab_btmf_check_socket(void)
+{
+    (void)usable(active);
+}
+
 static void receive(void *ctx, struct udp_pcb *from, struct pbuf *p, const ip_addr_t *addr, u16_t port)
 {
     (void)ctx;
@@ -201,6 +208,7 @@ static void reconcile(void *ctx)
     if (!active && current(session)) {
         if (!registered() || !link_ready()) goto fail;
         local = *netif_ip6_addr(binding.lan, 0);
+        if (binding.pinned && memcmp(binding.address, local.addr, 16)) goto fail;
         memset(&group, 0, sizeof(group));
         memcpy(group.addr, binding.group, 16);
         ip6_addr_assign_zone(&group, IP6_MULTICAST, binding.lan);
@@ -373,7 +381,7 @@ static bool attached(otInstance *ot)
     return role == OT_DEVICE_ROLE_ROUTER || role == OT_DEVICE_ROLE_LEADER;
 }
 
-bool lab_btmf_start(otInstance *ot, struct netif *lan)
+static bool start(otInstance *ot, struct netif *lan, const uint8_t *address)
 {
     unsigned discovery = lab_discovery_epoch();
     unsigned generation = lab_generation();
@@ -385,6 +393,8 @@ bool lab_btmf_start(otInstance *ot, struct netif *lan)
     if (!prefix) return false;
     binding.lan = lan;
     binding.index = netif_get_index(lan);
+    binding.pinned = address != NULL;
+    if (address) memcpy(binding.address, address, sizeof(binding.address));
     atomic_store(&binding.generation, generation);
     atomic_store(&binding.epoch, epoch);
     atomic_store(&binding.discovery, discovery);
@@ -399,6 +409,16 @@ bool lab_btmf_start(otInstance *ot, struct netif *lan)
     if (current(serial) && schedule()) return true;
     atomic_store(&wanted, 0);
     return false;
+}
+
+bool lab_btmf_start(otInstance *ot, struct netif *lan)
+{
+    return start(ot, lan, NULL);
+}
+
+bool lab_btmf_start_auto(otInstance *ot, struct netif *lan, const uint8_t address[16])
+{
+    return address && start(ot, lan, address);
 }
 
 void lab_btmf_stop(otInstance *ot)

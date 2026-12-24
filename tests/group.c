@@ -745,9 +745,8 @@ static void pump(otInstance *instance)
     }
 }
 
-void group_cycle(otInstance *instance, void (*add)(const uint8_t *), void (*inspect)(const uint8_t *))
+static void start_primary(otInstance *instance, void (*add)(const uint8_t *))
 {
-    initialize();
     assert(otThreadGetDeviceRole(instance) == OT_DEVICE_ROLE_LEADER);
     assert(lab_btmf_start(instance, &lan));
     pump(instance);
@@ -759,17 +758,23 @@ void group_cycle(otInstance *instance, void (*add)(const uint8_t *), void (*insp
     assert(lab_btmf_primary());
     lab_mld_service(NULL);
     add(group);
-    struct bbr_producer producer = {0};
+    static struct bbr_producer producer;
     uint8_t frame[LISTENER_SNAPSHOT_MAX_LEN];
     size_t len;
     assert(bbr_capture(&producer, instance, true, otBackboneRouterGetState(instance),
                        now, frame, sizeof(frame), &len) == LISTENER_SNAPSHOT_OK);
     assert(lab_mld_post(lab_mld_session(), frame, len));
     assert(command(GROUP_ON, 5540).joined);
+}
+
+void group_cycle(otInstance *instance, void (*add)(const uint8_t *), void (*inspect)(const uint8_t *, unsigned))
+{
+    initialize();
+    start_primary(instance, add);
     inject(&lan, 1, 64, 5540, false, false);
     lab_group_drain(instance);
     assert(lab_group_sent() == 1 && !lab_group_dropped());
-    inspect(expected);
+    inspect(expected, 1);
     report(131, 2);
     inject(&mesh, 2, 2, 5540, false, false);
     assert(wired == 1);
@@ -777,8 +782,68 @@ void group_cycle(otInstance *instance, void (*add)(const uint8_t *), void (*insp
     lab_btmf_stop(instance);
     lab_group_drain(instance);
     assert(lab_group_sent() == 1 && lab_group_dropped() == 1);
+    inspect(expected, 0);
     pump(instance);
     assert(!command(GROUP_STATUS, 0).joined);
+
+    start_primary(instance, add);
+    struct lab_group_request before = command(GROUP_STATUS, 0);
+    inject(&lan, 4, 64, 5540, false, false);
+    assert(command(GROUP_STATUS, 0).queued == before.queued + 1);
+    // Remove only the Backbone TMF subscription. The data group, link,
+    // OpenThread role and listener are still live at the worker sample.
+    ip6_addr_t backbone = {0};
+    uint8_t address[16] = {0xff, 0x32, 0, 64, [15] = 3};
+    memcpy(address + 4, otThreadGetMeshLocalPrefix(instance)->m8, 8);
+    memcpy(backbone.addr, address, 16);
+    ip6_addr_assign_zone(&backbone, IP6_MULTICAST, &lan);
+    assert(mld6_leavegroup_netif(&lan, &backbone) == ERR_OK);
+    assert(!mld6_lookfor_group(&lan, &backbone));
+    assert(lab_group_token() && command(GROUP_STATUS, 0).joined);
+    lab_btmf_check_socket();
+    // Another user restoring membership cannot restore the old grant.
+    assert(mld6_joingroup_netif(&lan, &backbone) == ERR_OK);
+    lab_btmf_poll(instance, true);
+    // The scheduled TCP/IP reconciliation has not run yet.
+    lab_group_drain(instance);
+    assert(lab_group_sent() == before.sent && lab_group_dropped() == before.dropped + 1);
+    inspect(expected, 0);
+    assert(!lab_group_token());
+    pump(instance);
+    assert(mld6_lookfor_group(&lan, &backbone));
+    assert(mld6_leavegroup_netif(&lan, &backbone) == ERR_OK);
+    assert(!command(GROUP_STATUS, 0).joined);
+    puts("PASS  Backbone TMF membership loss fences queued multicast before asynchronous cleanup");
+
+    // Keep the backbone subscription but lose the data group itself.
+    start_primary(instance, add);
+    before = command(GROUP_STATUS, 0);
+    inject(&lan, 5, 64, 5540, false, false);
+    assert(command(GROUP_STATUS, 0).queued == before.queued + 1);
+    ip6_addr_t data = {0};
+    memcpy(data.addr, group, 16);
+    ip6_addr_assign_zone(&data, IP6_MULTICAST, &lan);
+    assert(mld6_leavegroup_netif(&lan, &data) == ERR_OK);
+    assert(!mld6_lookfor_group(&lan, &data) && mld6_lookfor_group(&lan, &backbone));
+    lab_btmf_check_socket();
+    lab_group_check_membership(&lan);
+    assert(mld6_joingroup_netif(&lan, &data) == ERR_OK);
+    lab_btmf_poll(instance, true);
+    lab_group_drain(instance);
+    assert(lab_group_sent() == before.sent && lab_group_dropped() == before.dropped + 1);
+    inspect(expected, 0);
+    pump(instance);
+    assert(lab_btmf_primary() && !lab_group_token() && !command(GROUP_STATUS, 0).active);
+    assert(mld6_leavegroup_netif(&lan, &data) == ERR_OK && !mld6_lookfor_group(&lan, &data));
+    assert(command(GROUP_ON, 5540).joined);
+    inject(&lan, 6, 64, 5540, false, false);
+    lab_group_drain(instance);
+    assert(lab_group_sent() == before.sent + 1);
+    inspect(expected, 1);
+    lab_btmf_stop(instance);
+    pump(instance);
+    assert(!command(GROUP_STATUS, 0).joined);
+    puts("PASS  data membership loss drops queued multicast and preserves the primary for a fresh grant");
 }
 #endif
 #endif

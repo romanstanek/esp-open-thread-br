@@ -318,6 +318,24 @@ and released the packet buffer. A control copy and a fresh send after
 reopening both reached the simulated output. The check cannot recall
 a packet already handed to UDP.
 
+Automatic startup copies the routing worker's sampled Ethernet
+link-local address into the request. The TCP/IP callback checks that
+address against preferred slot zero before binding UDP or joining
+the backbone group. A replacement requires a new request. Manual
+startup still selects its address on the TCP/IP thread at setup.
+
+The automatic worker checks the bound socket during inspection and
+again when it applies routes. Manual mode checks during gateway
+maintenance. These checks run before the OpenThread worker drains
+queued packets. The lwIP host tests replace the link-local address
+or remove the backbone membership, sample that change, then restore
+the address or join independently before the next OpenThread poll.
+Across eight cases covering primary and secondary roles with normal
+and blocked cleanup, neither the queued unicast nor multicast reached
+the callback. The role tokens became unusable, UDP port 61631 was
+released after cleanup and independent joins survived. An outage
+entirely between checks can still escape observation.
+
 Host tests in `tests/btmf.sh` exercise
 real lwIP with simulated role callbacks. `tests/eth_membership.sh` shows
 that lwIP membership can survive a rejected Ethernet filter update.
@@ -378,6 +396,18 @@ snapshot, lwIP input hook, queue and OpenThread MPL output. It checks a
 separate synthetic Thread ingress against the Ethernet frame and drops
 queued traffic on shutdown. `bash tools/test-mpl.sh` checks that a
 1,280-byte packet reaches the pre-radio queue in a 1,328-byte tunnel.
+
+The integrated host test also queues a UDP packet and removes one
+Ethernet membership while leaving the other intact. Losing the
+`ff32` backbone group invalidates the primary token. Losing only
+the `ff35` data group revokes the forwarding grant while the primary
+remains available. In both cases the routing sample records the loss
+before a different user rejoins. The worker drops the queued packet
+before asynchronous cleanup, and the other user's join survives.
+Inspection of the OpenThread transmit queue found no matching MPL
+packet for either stale datagram. After data group loss, a fresh
+grant produced exactly one matching packet for the next datagram.
+These tests use simulated Ethernet and do not measure hardware filters.
 
 ## Multicast with automatic routing
 

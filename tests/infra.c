@@ -157,6 +157,18 @@ void lab_mdns_lwip_poll(otInstance *ot)
 // knows when the routes change. A close takes one extra poll to complete.
 static bool btmf_active, btmf_closing, invalidate_on_btmf_start;
 static unsigned btmf_starts, btmf_polls, group_drains;
+static unsigned btmf_checks, pinned_starts;
+static unsigned membership_checks;
+void lab_group_check_membership(struct netif *n)
+{
+    assert(!locked && n == &net);
+    ++membership_checks;
+}
+void lab_btmf_check_socket(void)
+{
+    assert(!locked);
+    ++btmf_checks;
+}
 bool lab_btmf_busy(void) { return btmf_active || btmf_closing; }
 bool lab_btmf_start(otInstance *ot, struct netif *n)
 {
@@ -165,6 +177,12 @@ bool lab_btmf_start(otInstance *ot, struct netif *n)
     btmf_starts++;
     if (invalidate_on_btmf_start) lab_invalidate_if_current(lab_generation());
     return btmf_active = true;
+}
+bool lab_btmf_start_auto(otInstance *ot, struct netif *n, const uint8_t address[16])
+{
+    assert(infra_configured() && current.count && !memcmp(address, current.addr[0].mFields.m8, 16));
+    ++pinned_starts;
+    return lab_btmf_start(ot, n);
 }
 void lab_btmf_role_changed(otInstance *ot) { assert(ot == (otInstance *)&net); }
 void lab_btmf_revoke(void) {} // Revoking a primary token alone does not close the socket.
@@ -985,7 +1003,10 @@ static void manual_tests(void)
     assert(!lab_srp_owned(instance) && start_btmf(instance));
     reads = dataset_reads;
     unsigned drains = group_drains;
+    unsigned manual_checks = btmf_checks;
     assert(step(3700) <= 100 && btmf_active && group_drains == drains + 1);
+    assert(btmf_checks == manual_checks + 1 && !pinned_starts);
+    assert(membership_checks == btmf_checks);
     assert(dataset_reads == reads + 1);
     fail_dataset_read = true;
     step(3710);
@@ -1466,9 +1487,13 @@ static void delayed_socket_failure_tests(otInstance *ot)
 static void auto_btmf_tests(otInstance *instance)
 {
     assert(!lab_srp_owned(instance) && !mdns_active && lab_auto_ready());
+    unsigned checks = btmf_checks, pinned = pinned_starts;
     assert(start_btmf(instance));
+    assert(pinned_starts == pinned + 1);
     unsigned starts = btmf_starts, drains = group_drains;
     assert(step(3009) <= 100 && btmf_active && group_drains == drains + 1);
+    assert(btmf_checks == checks + 2);
+    assert(membership_checks == btmf_checks);
     assert(!lab_srp_owned(instance) && !mdns_active);
 
     // A live OMR replacement keeps the manager, generation and link intact.

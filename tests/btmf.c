@@ -235,6 +235,93 @@ static void test_membership_loss(void)
     puts("PASS  Backbone TMF preserves replacement MLD joins across link and discovery changes");
 }
 
+static void sample_socket(void *arg)
+{
+    assert(!arg && in_tcpip);
+    lab_btmf_check_socket();
+}
+
+static void test_worker_sample(void)
+{
+    const unsigned delivered = rx, sent = tx;
+    ip6_addr_t g = backbone_group();
+    ip6_addr_t original = *netif_ip6_addr(&lan, 0), other = original;
+    ((uint8_t *)other.addr)[15] = 3;
+    for (unsigned i = 0; i < 8; ++i) {
+        bool membership = i & 1;
+        start();
+        if (i & 2) {
+            state = OT_BACKBONE_ROUTER_STATE_PRIMARY;
+            lab_btmf_poll(ot, true);
+            drain();
+            assert(lab_btmf_primary());
+        }
+        inject(local, 1);
+        inject(group.mFields.m8, 1);
+        if (membership)
+            assert(mld6_leavegroup_netif(&lan, &g) == ERR_OK && !member());
+        else
+            netif_ip6_addr_set(&lan, 0, &other);
+        // The routing worker samples the outage before another packet
+        // or the next scheduled socket callback can observe it.
+        assert(tcpip_try_callback(sample_socket, NULL) == ERR_OK);
+        drain();
+        assert(!lab_btmf_primary() && !lab_btmf_standby());
+        assert(send_group() != OT_ERROR_NONE && !live);
+        if (membership)
+            assert(mld6_joingroup_netif(&lan, &g) == ERR_OK);
+        else
+            netif_ip6_addr_set(&lan, 0, &original);
+        full = (i & 4) != 0;
+        lab_btmf_poll(ot, true);
+        assert(rx == delivered && tx == sent && !live);
+        assert(!lab_btmf_primary() && !lab_btmf_standby());
+        if (full) {
+            assert(lab_btmf_busy() && !queued);
+            full = false;
+            lab_btmf_poll(ot, true);
+        }
+        drain();
+        assert(member() == membership);
+        if (membership) assert(mld6_leavegroup_netif(&lan, &g) == ERR_OK);
+        closed();
+    }
+    start();
+    check_rx(local);
+    lab_btmf_stop(ot);
+    drain();
+    closed();
+    puts("PASS  Backbone TMF worker samples fence both roles and preserve independent rejoins");
+}
+
+static void test_delayed_open(void)
+{
+    ip6_addr_t original = *netif_ip6_addr(&lan, 0), other = original;
+    ((uint8_t *)other.addr)[15] = 3;
+    assert(!lab_btmf_start_auto(ot, &lan, NULL));
+    uint8_t expected[16];
+    memcpy(expected, local, 16);
+    assert(lab_btmf_start_auto(ot, &lan, expected));
+    netif_ip6_addr_set(&lan, 0, &other);
+    memcpy(expected, other.addr, 16); // source storage can change before setup
+    drain();
+    assert(!member());
+    lab_btmf_poll(ot, true);
+    closed();
+    assert(lab_btmf_start_auto(ot, &lan, expected));
+    drain();
+    assert(member());
+    lab_btmf_poll(ot, true);
+    drain();
+    assert(lab_btmf_standby());
+    check_rx(expected);
+    lab_btmf_stop(ot);
+    drain();
+    closed();
+    netif_ip6_addr_set(&lan, 0, &original);
+    puts("PASS  Backbone TMF rejects a replaced address before automatic setup and accepts a fresh request");
+}
+
 int main(void)
 {
     init_lan();
@@ -507,6 +594,8 @@ int main(void)
     drain();
     closed();
     test_tx_epoch_change();
+    test_delayed_open();
+    test_worker_sample();
     netif_remove(&lan);
     puts("PASS  Backbone TMF fences preflight, primary and queued traffic across same-link renumbering");
     return 0;

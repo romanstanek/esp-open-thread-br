@@ -2,6 +2,7 @@
 #include "election_neighbor.h"
 #ifdef LAB_BTMF
 #include "btmf.h"
+#include "group.h"
 #include "group_tx.h"
 #endif
 #ifdef LAB_SRP_MDNS
@@ -303,12 +304,21 @@ static void receive(struct pbuf *p)
 
 static bool joined_routers; // owned MLD membership, TCP/IP thread only
 
-static void inspect(void *arg)
+static void check_ethernet_sockets(void)
 {
 #ifdef LAB_SRP_MDNS
-    // Sample before link-local repair can conceal an address loss.
     lab_mdns_lwip_check_socket();
 #endif
+#ifdef LAB_BTMF
+    lab_btmf_check_socket();
+    lab_group_check_membership(lan);
+#endif
+}
+
+static void inspect(void *arg)
+{
+    // Sample before link-local repair can conceal an address loss.
+    check_ethernet_sockets();
     struct snapshot *s = arg;
     nd_rx_ready = false;
     ip6_addr_t routers;
@@ -365,10 +375,8 @@ static void read_routes(void *arg)
 // peers in the selected /64 directly via ND. Let lwIP perform DAD.
 static void apply(void *arg)
 {
-#ifdef LAB_SRP_MDNS
     // The interface can change while the routing worker waits for OT.
-    lab_mdns_lwip_check_socket();
-#endif
+    check_ethernet_sockets();
     struct routes *r = arg;
     // Sample before checking the session. A concurrent down event must
     // never stamp the old address as validated on the replacement link.
@@ -611,9 +619,7 @@ struct manual_sample {
 
 static void sync_manual(void *arg)
 {
-#ifdef LAB_SRP_MDNS
-    lab_mdns_lwip_check_socket();
-#endif
+    check_ethernet_sockets();
     struct manual_sample *sample = arg;
     // A replacement may have completed while this callback was queued.
     // Associate a consumed duplicate with the publication actually seen.
@@ -772,7 +778,8 @@ bool infra_btmf_on(otInstance *ot)
     if (!infra_configured())
         return manual_ready(ot, lab_generation()) && lab_btmf_start(ot, lan);
     unsigned epoch = lab_discovery_epoch();
-    if (!auto_discovery_ready(ot, epoch) || !lab_btmf_start(ot, lan)) return false;
+    if (!auto_discovery_ready(ot, epoch) || !current.count ||
+        !lab_btmf_start_auto(ot, lan, current.addr[0].mFields.m8)) return false;
     if (!auto_discovery_ready(ot, epoch)) {
         lab_btmf_stop(ot);
         return false;

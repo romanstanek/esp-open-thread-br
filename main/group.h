@@ -14,6 +14,8 @@ void lab_group_control(void *arg);
 unsigned lab_group_token(void);
 uint64_t lab_group_now(void);
 void lab_group_revoke(void);
+// TCP/IP thread only. Forget a lost join before queued traffic drains.
+void lab_group_check_membership(struct netif *lan);
 
 struct group_context {
     struct netif *lan, *mesh;

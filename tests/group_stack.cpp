@@ -7,7 +7,7 @@
 
 using namespace ot;
 
-extern "C" void group_cycle(otInstance *, void (*)(const uint8_t *), void (*)(const uint8_t *));
+extern "C" void group_cycle(otInstance *, void (*)(const uint8_t *), void (*)(const uint8_t *, unsigned));
 static Instance *instance;
 
 extern "C" otRadioFrame *otPlatRadioGetTransmitBuffer(otInstance *)
@@ -41,13 +41,14 @@ static bool Inspect(const Message &message)
     return false;
 }
 
-static void Check(const uint8_t *expected)
+static void Check(const uint8_t *expected, unsigned count)
 {
     inner = expected;
+    matched = 0;
     auto *slot = instance->Get<ChildTable>().GetChildAtIndex(0);
     VerifyOrQuit(slot);
     instance->Get<MeshForwarder>().RemoveMessagesForChild(*slot, Inspect);
-    VerifyOrQuit(matched == 1);
+    VerifyOrQuit(matched == count);
 }
 
 int main()

@@ -45,6 +45,16 @@ static bool ready(const struct netif *n)
     return n && netif_is_up(n) && netif_is_link_up(n) && n->output_ip6;
 }
 
+void lab_group_check_membership(struct netif *lan)
+{
+    if (state.joined && (!lan || !mld6_lookfor_group(lan, &destination))) {
+        // Rejoining before group_sync must neither revive queued traffic
+        // nor transfer another user's membership to our cleanup path.
+        state.joined = false;
+        lab_group_revoke();
+    }
+}
+
 void group_close(struct mcast_tracker *tracker, struct netif *lan)
 {
     lab_group_revoke();

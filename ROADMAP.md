@@ -114,6 +114,22 @@ ELF SHA-256 prefixes are `c8eef13fa007effc` (S3), `f93a0936925a997f`
 The earlier `f4fee92` qualification report excludes these changes.
 Physical cable recovery and discovery remain open.
 
+### Multicast recovery on 24 December
+
+The [integrated multicast test](docs/multicast.md#single-group-forwarding-on-the-isolated-bench)
+reproduced queued traffic crossing a loss of either the backbone
+or application multicast membership. After the worker fix, neither
+stale datagram reached the simulated OpenThread transmit queue.
+The primary remained available after application group loss and a
+fresh grant forwarded one new packet. Automatic Backbone TMF startup
+also rejected a changed Ethernet link-local address during setup.
+
+Incremental builds passed for all four targets. ELF SHA-256 prefixes
+are `11749169968c094d` (S3), `769ab49d84609d5b` (Waveshare),
+`877246bf6bf41870` (MP10) and `82a8d7c094735a03` (P4). These builds
+remain unflashed. Physical multicast delivery requires independent
+observations on Ethernet and Thread.
+
 ### Physical soak diagnostics
 
 The [passive replay](docs/health.md#inspect-route-observations-around-a-failed-mesh-probe)
