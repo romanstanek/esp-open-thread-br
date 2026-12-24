@@ -2959,9 +2959,9 @@ run. No packet is held. The manager constructs fresh options when ready.
 There is no timeout that bypasses the check. This can delay the first
 on-link prefix announcement and the policy loop's automatic SRP enable
 step. Switching SRP auto mode separately can still enable it earlier.
-OpenThread counts an attempt before platform output, so even a failed
-send consumes the check. Later policy advertisements and explicit
-shutdown withdrawals use the original paths.
+The check stays active until the platform accepts the first policy
+advertisement. Later policy advertisements and explicit shutdown
+withdrawals use the original paths.
 The build generates this change from a pinned source in the build
 directory and leaves the installed SDK unchanged.
 
@@ -2989,6 +2989,59 @@ with an independent capture of the first advertisement, host request and
 return path. Also measure time to first usable address and service
 publication. A later advertisement can improve the first probe while
 lengthening startup.
+
+### Failure to enqueue the first advertisement
+
+On 24 December three more cases in `tests/first_rio.py build-ot-radio`
+injected a synchronous no-buffer error at A's first permitted send.
+The Nexus executable alone substitutes the error at the platform call.
+In the two retry cases the simulated host sent its echo through A one
+millisecond after the first positive RIO on the wire. B remained available.
+
+With the policy from `6b9c1c4`, the failed attempt incremented the send
+count and bypassed the next readiness check. When A lost its installed
+routes for 25 seconds immediately after the error, all 100 seeds emitted
+an advertisement 14,118–17,896 ms after the refusal. None of the 100
+requests received a reply.
+
+The candidate keeps OpenThread's pre-send hash for loopback detection.
+If the first policy send fails synchronously it resets the count, which
+also excludes the failed hash from lookup. A zero count after construction
+or send schedules a fresh policy evaluation before the SRP enable step.
+
+| Simulated condition | Time from readiness to first advertisement | Replies |
+| --- | ---: | ---: |
+| Routes stayed installed, measured from refusal | 2,041–3,997 ms | 100/100 |
+| Routes absent for 25 seconds, measured from restoration | 29–3,834 ms | 100/100 |
+
+During the outage A deferred 6–9 evaluations and sent no advertisements.
+Replay verified one failed attempt, one accepted retry through the first
+advertisement, a fresh 1,800-second RIO and a matching reply via B.
+The platform returns success when it queues the packet. A subsequent
+lwIP output failure increments the local failure counters and remains
+invisible to this retry decision. Hardware queue pressure and host route
+selection remain unmeasured.
+
+The third case stopped A's manager 500 ms after refusal, while its
+retry was pending. In 100/100 seeds A sent a zero-lifetime withdrawal
+on shutdown and made no further readiness checks or advertisements
+in the following six seconds. All 100 echoes sent through B one second
+after shutdown received replies via B.
+
+The four incremental Backbone TMF builds passed `tools/btmf_fleet.py`
+with ESP-IDF `9675f1c40ed1`, OpenThread `66adc00a6b3e`, lwIP
+`1fca0d20768f` and ethernet_init 1.5.0. P4 used IP101 1.1.0 and
+the UART hosts used W5500 2.0.1. Each compiled the same generated
+manager with SHA-256 `3eb7633750627d6dd0774c88771c637b36db6f76130e6116b77b986110d1b2d3`.
+The verifier rejects the Nexus injection source and symbol in firmware.
+This was a build check only. No RCP was queried or flashed.
+
+| Board | Application ELF SHA-256 |
+| --- | --- |
+| S3 | `dab487aba79c33fe24b69f6866184b71fcbb7f2d15a4816cf679055d5e7a8dfa` |
+| Waveshare | `34654bfb83a5947512f41ea422b73c8c197b65bba62c3e3e6132d7356e974019` |
+| MP10 | `2ee1d88c9726c034e5fc62d7e3c7d8f54e6279dc5af39bda5a7fbf5e18182e17` |
+| P4 | `8c33ef2af672e03e6b383f6d8f7a286ebf41d3413c9641a3577a0491ee04438b` |
 
 ### Aborted staged handoffs
 

@@ -223,16 +223,29 @@ struct Trial
 static struct {
     otInstance *gateway;
     unsigned start, first, blocked, allowed;
-    bool installed;
+    bool installed, inject;
+    unsigned failed, skipped;
 } initialRa;
+
+extern "C" bool lab_test_ra_fail(otInstance *ot)
+{
+    if (ot != initialRa.gateway || !initialRa.inject || initialRa.failed) return false;
+    initialRa.failed = Now() - initialRa.start;
+    VerifyOrQuit(initialRa.installed && initialRa.allowed == initialRa.failed);
+    return true;
+}
 
 extern "C" bool lab_initial_ra_ready(otInstance *ot)
 {
     if (ot != initialRa.gateway) return true;
     const unsigned elapsed = Now() - initialRa.start;
     if (!initialRa.first) initialRa.first = elapsed;
-    if (!initialRa.installed) ++initialRa.blocked;
-    else if (!initialRa.allowed) initialRa.allowed = elapsed;
+    if (!initialRa.installed)
+    {
+        ++initialRa.blocked;
+        if (initialRa.failed) ++initialRa.skipped;
+    }
+    else initialRa.allowed = elapsed;
     return initialRa.installed;
 }
 

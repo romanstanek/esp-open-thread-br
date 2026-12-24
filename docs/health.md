@@ -726,7 +726,10 @@ On the experimental Backbone TMF build, expect `gap_us <= 0` for the
 first matching announcement after manager startup. Record elapsed time
 to advertisement as well. The [startup check](../FAILOVER-PLAN.md#first-advertisement-after-route-installation)
 can add several seconds while the manager waits to evaluate policy again.
-It does not gate later refreshes.
+The check repeats after a [synchronous enqueue failure](../FAILOVER-PLAN.md#failure-to-enqueue-the-first-advertisement).
+Once the platform accepts the packet, a later output failure can leave
+the timing pair unavailable until a refresh succeeds. The check does
+not gate later refreshes.
 
 Current images print a random diagnostic `uart_boot_id` on UART hosts
 or `p4_boot_id` on P4 in `lab status`. The cold-start and silent-radio restart checks require

@@ -1,4 +1,4 @@
-# Wait for lwIP before the first policy RA attempt and its SRP enable step.
+# Wait for lwIP through the first accepted policy RA and its SRP enable step.
 # Retry policy evaluation so OpenThread constructs fresh options. Explicit
 # shutdown and all subsequent advertisements retain their original paths.
 function(openbr_first_ra source output)
@@ -17,6 +17,20 @@ namespace ot {]=] code "${code}")
             ScheduleRoutingPolicyEvaluation(kAfterRandomDelay);
             return;
         }
-        SendRouterAdvertisement(kAdvPrefixesFromNetData);]=] code "${code}")
+        SendRouterAdvertisement(kAdvPrefixesFromNetData);
+        if (mTxRaInfo.mTxCount == 0)
+        {
+            ScheduleRoutingPolicyEvaluation(kAfterRandomDelay);
+            return;
+        }]=] code "${code}")
+    # Preserve pre-send hashing for loopback. A refused first send has
+    # no packet in flight, so exclude its hash from the lookup window.
+    string(REPLACE "    SuccessOrExit(error = Get<InfraIf>().Send(packet, Ip6::Address::GetLinkLocalAllNodesMulticast()));"
+                   [=[    error = Get<InfraIf>().Send(packet, Ip6::Address::GetLinkLocalAllNodesMulticast());
+    if (error != kErrorNone && aRaTxMode == kAdvPrefixesFromNetData && mTxRaInfo.mTxCount == 1)
+    {
+        mTxRaInfo.mTxCount = 0;
+    }
+    SuccessOrExit(error);]=] code "${code}")
     file(CONFIGURE OUTPUT "${output}" CONTENT "@code@" @ONLY)
 endfunction()

@@ -793,10 +793,21 @@ class VerifyBoardTests(unittest.TestCase):
             def check(rows, nm=hook, enabled=True):
                 verify_mod.verify_first_ra(build, json.dumps(rows), nm, enabled)
 
+            def reject_test_code(source, symbols, enabled):
+                for extra in ({"file": "/tests/stop_path.cpp"},
+                              {"file": "test_first_ra.cpp", "directory": str(build)}):
+                    with self.subTest(extra=extra, enabled=enabled), self.assertRaisesRegex(SystemExit, "Nexus RA"):
+                        check([source, extra], symbols, enabled)
+                for kind in ("T", "t", "D"):
+                    with self.subTest(kind=kind, enabled=enabled), self.assertRaisesRegex(SystemExit, "Nexus RA"):
+                        check([source], symbols + f"00234567 {kind} lab_test_ra_fail\n", enabled)
+
             module = project / "boards/btmf.cmake"
             module.write_text("# earlier release\n")
             check([stock], "")
             check([stock], "", False)
+            reject_test_code(stock, "", True)
+            reject_test_code(stock, "", False)
             with self.assertRaises(SystemExit):
                 check([stock])
             module.write_text('include("${CMAKE_CURRENT_LIST_DIR}/first_ra.cmake")\n')
@@ -806,6 +817,7 @@ class VerifyBoardTests(unittest.TestCase):
                 check([unit])
             generated.write_bytes(b"first policy gate")
             check([unit])
+            reject_test_code(unit, hook, True)
             for rows in ([], [unit, stock], [unit, unit], [{"file": "/other/first_ra.cpp"}],
                          [{"file": "/other.cpp", "command": "cc first_ra.cpp"}]):
                 with self.subTest(rows=rows), self.assertRaisesRegex(SystemExit, "initial RA source"):

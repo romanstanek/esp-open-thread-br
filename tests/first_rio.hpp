@@ -40,10 +40,13 @@ struct RioProbe
 static void FirstRio(Core &sim, Trial::Path &a, Trial::Path &b, const char *arm)
 {
     const bool wait = !strcmp(arm, "installed");
-    const bool alternate = !strcmp(arm, "survivor");
+    const bool cancel = !strcmp(arm, "gate-cancel");
+    const bool alternate = cancel || !strcmp(arm, "survivor");
     const bool wake = !strcmp(arm, "wake-early") || !strcmp(arm, "wake-delayed");
     const bool delayed = !strcmp(arm, "delayed") || !strcmp(arm, "wake-delayed");
-    const bool gated = !strcmp(arm, "gate") || !strcmp(arm, "gate-dad") || !strcmp(arm, "gate-slow");
+    const bool lose = !strcmp(arm, "gate-lost");
+    const bool inject = cancel || lose || !strcmp(arm, "gate-fail");
+    const bool gated = inject || !strcmp(arm, "gate") || !strcmp(arm, "gate-dad") || !strcmp(arm, "gate-slow");
     const unsigned extra = (!strcmp(arm, "dad") || !strcmp(arm, "gate-dad")) ? 1000 :
                            (!strcmp(arm, "slow") || !strcmp(arm, "gate-slow")) ? 12000 : 0;
     VerifyOrQuit(wait || alternate || delayed || wake || extra || gated || !strcmp(arm, "early"));
@@ -68,15 +71,62 @@ static void FirstRio(Core &sim, Trial::Path &a, Trial::Path &b, const char *arm)
     {
         initialRa.gateway = ot;
         initialRa.start = start;
+        initialRa.inject = inject;
     }
     SuccessOrQuit(otBorderRoutingSetEnabled(ot, true));
     SuccessOrQuit(otPlatInfraIfStateChanged(ot, 1, true));
-    unsigned installed = 0, advertised = 0, qualified = 0;
-    for (unsigned ms = 0; ms <= 16000 + extra; ++ms)
+    const auto *counters = otIp6GetBorderRoutingCounters(ot);
+    const unsigned failures = counters->mRaTxFailure, successes = counters->mRaTxSuccess;
+    unsigned installed = 0, advertised = 0, qualified = 0, restored = 0;
+    for (unsigned ms = 0; ms <= (inject ? 46000 : 16000 + extra); ++ms)
     {
+        if (cancel && initialRa.failed && ms == initialRa.failed + 500)
+        {
+            // Stop during the pending policy retry. The failed send prepared
+            // OMR options, so shutdown must still invalidate those options.
+            VerifyOrQuit(!t.mediumRio && counters->mRaTxFailure == failures + 1 &&
+                         counters->mRaTxSuccess == successes);
+            t.stopped = Now();
+            initialRa.installed = false;
+            a.api.routes(nullptr, nullptr);
+            SuccessOrQuit(otBorderRoutingSetEnabled(ot, false));
+            SuccessOrQuit(otPlatInfraIfStateChanged(ot, 1, false));
+            sim.AdvanceTime(1000);
+            VerifyOrQuit(t.lan.mInfraIf.HasAddress(t.host) && t.Send(b, true));
+            sim.AdvanceTime(5000);
+            VerifyOrQuit(otBorderRoutingGetState(ot) == OT_BORDER_ROUTING_STATE_DISABLED &&
+                         otBorderRoutingGetState(&b.node.GetInstance()) == OT_BORDER_ROUTING_STATE_RUNNING &&
+                         initialRa.allowed == initialRa.failed && !initialRa.skipped && !t.mediumRio &&
+                         t.zeroRio == 2 && t.withdrawal == t.stopped &&
+                         counters->mRaTxFailure == failures + 1 && counters->mRaTxSuccess == successes + 1);
+            printf("cancel failed=%u stopped=%u end=%u errors=%u success=%u skipped=%u\n",
+                   initialRa.failed, ms, Now() - start, counters->mRaTxFailure - failures,
+                   counters->mRaTxSuccess - successes, initialRa.skipped);
+            break;
+        }
+        if (lose && initialRa.failed && !restored)
+        {
+            if (ms == initialRa.failed)
+            {
+                a.api.routes(nullptr, nullptr);
+                initialRa.installed = false;
+            }
+            if (ms == initialRa.failed + 25000)
+            {
+                Ip6::Prefix link, omr;
+                otRoutePreference pref;
+                SuccessOrQuit(otBorderRoutingGetFavoredOnLinkPrefix(ot, &link));
+                SuccessOrQuit(otBorderRoutingGetFavoredOmrPrefix(ot, &omr, &pref));
+                VerifyOrQuit(link.GetLength() == 64 && t.host.MatchesPrefix(link) && t.omr == omr);
+                a.api.routes(link.mPrefix.mFields.m8, omr.mPrefix.mFields.m8);
+                initialRa.installed = true;
+                restored = ms;
+            }
+        }
         if (!advertised && t.mediumRio)
         {
             advertised = t.mediumRio - start;
+            VerifyOrQuit(counters->mRaTxFailure == failures + inject && counters->mRaTxSuccess == successes + 1);
             // Packet tap records emission. Confirm multicast reached B on
             // the same tick. The LAN node has no route-selection API.
             VerifyOrQuit(ms == advertised && otIp6GetBorderRoutingCounters(&b.node.GetInstance())->mRaRx
@@ -108,13 +158,23 @@ static void FirstRio(Core &sim, Trial::Path &a, Trial::Path &b, const char *arm)
             VerifyOrQuit(t.lan.mInfraIf.HasAddress(t.host) && t.Send(p.via, true));
         }
         sim.AdvanceTime(1);
+        if (inject && t.sentAt && Now() - t.sentAt >= 1500) break;
     }
     const unsigned first = gated ? initialRa.first : advertised;
     VerifyOrQuit(first >= 9000 && first < 10000 && qualified >= first && qualified - first < 500 &&
                  installed == qualified + extra && p.attempted);
     if (gated)
     {
-        VerifyOrQuit(initialRa.blocked && initialRa.allowed == advertised && advertised >= installed);
+        if (inject && !cancel)
+        {
+            printf("failure ms=%u restored=%u skipped=%u retry=%u allowed=%u\n",
+                   initialRa.failed, restored, initialRa.skipped, advertised, initialRa.allowed);
+            fflush(stdout);
+            VerifyOrQuit(initialRa.failed >= installed && initialRa.failed < advertised &&
+                         (lose ? restored == initialRa.failed + 25000 && initialRa.skipped : !initialRa.skipped));
+        }
+        VerifyOrQuit(initialRa.blocked && initialRa.allowed >= installed &&
+                     (cancel ? initialRa.failed && !advertised : initialRa.allowed == advertised));
         printf("gate first=%u blocked=%u allowed=%u\n", first, initialRa.blocked, initialRa.allowed);
         initialRa = {};
     }

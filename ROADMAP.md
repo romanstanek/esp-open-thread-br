@@ -47,6 +47,11 @@ until forwarding was ready delivered 300/300 simulated first probes
 against 1/300 in paired controls. The advertisement followed installation
 by up to 3.873 seconds. Physical startup timing remains open.
 
+In a separate [send failure experiment](FAILOVER-PLAN.md#failure-to-enqueue-the-first-advertisement),
+the platform refused the first advertisement and the returning gateway
+lost its routes for 25 seconds. Rechecking readiness before retry
+raised simulated delivery from 0/100 to 100/100.
+
 In [800 simulated discovery trials](docs/srp.md#shortening-the-cache-lifetime)
 on 24 December, reducing DNS TTL from 180 to 60 seconds with the same
 180-second SRP lease shortened the time a stale port remained visible
@@ -63,6 +68,14 @@ probes, 6,719 returned. In round 2762 the P4 CLI
 reported one packet sent to MP10 and none received within one second.
 The opposite probe took 36 ms. The next round passed in both directions.
 The observer stopped and the collector continued for diagnosis.
+
+At 28 hours 5 minutes, [heap replay](tools/soak_memory.py) covered 326
+post-warmup polls per board. Each board's largest free block remained
+constant. MP10's minimum free heap fell by 240 bytes after warmup,
+with the last decrease at sample 165, well before the missed probe
+between samples 276 and 277. Its hourly median allocated block count
+ranged from 324 to 325. These samples cannot exclude brief pressure
+between polls.
 
 [Replay by mesh destination](docs/health.md#progress-and-paired-replay)
 found one loss in 3,360 attempts toward MP10 and none toward P4. In
