@@ -12,7 +12,7 @@ import subprocess
 import sys
 
 import btmf_fleet
-from fleet_endurance import PROFILES, build_directory
+from fleet_endurance import PROFILES, build_directory, extended_mac
 from qualify import ROOT, check_build_log, checkout, digest, git, run
 
 EVIDENCE = ROOT / "build-fleet-qualification"
@@ -119,7 +119,7 @@ def qualify(idf):
         command = ("tools/build-p4-usb.sh", "--btmf") if board == "p4" else ("tools/build.sh", "--btmf", board)
         execute("btmf-" + board, *command)
         row = record(ROOT, EVIDENCE, idf, board)
-        # Only new candidates require timed histories. Retained reports
+        # Only new candidates require timed histories and MAC diagnostics. Retained reports
         # remain verifiable against their original artifacts in recheck().
         build = ROOT / build_directory(board, btmf=True)
         for name, expected in (("open_br_ping.elf", row["app_elf_sha256"]),
@@ -128,6 +128,8 @@ def qualify(idf):
             require(sha256(image).hexdigest() == expected, f"{board}: changed {name}")
             for key in HISTORY + ECHO_TIMES:
                 require(echo_marker(image, key), f"{board}: missing echo marker {key} in {name}")
+            require(extended_mac(image) and b" mac_unknown=%lu mac_sec=%lu\0" in image,
+                    f"{board}: missing paired MAC counters in {name}")
         rows.append(row)
     execute("sdk-final", "tools/check-sdk.sh")
     report = dict(scope=SCOPE, logs=logs, builds=rows, **initial)
@@ -143,7 +145,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--check", action="store_true", help="recheck the retained fleet without building")
     parser.add_argument("--replay", action="store_true",
-                        help="simulate power and cable recovery, handoffs, discovery, Matter and sleepy UDP on retained builds")
+                        help="simulate recovery, handoffs, discovery, Matter, sleepy UDP and a 48-hour soak on retained builds")
     parser.add_argument("--status-dir", type=Path, help="also verify saved attachment logs with --check")
     args = parser.parse_args()
     if args.status_dir and not args.check:
@@ -169,7 +171,7 @@ def main():
             # The synthetic fixtures use assertions. Ignore inherited PYTHONOPTIMIZE.
             for test in ("power_matrix", "handoff_taps", "cable_console", "split_run",
                          "cold_fleet", "cold_carrier", "cold_taps", "cold_routes",
-                         "matter_gateways", "child_resolution"):
+                         "matter_gateways", "child_resolution", "timed_fleet"):
                 mode = "--trace-fleet" if test == "child_resolution" else "--fleet"
                 subprocess.run([sys.executable, "-E", f"tests/{test}.py", mode, str(ROOT),
                                 "--report-sha256", pin], cwd=ROOT, check=True)

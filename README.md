@@ -1008,8 +1008,9 @@ For a single candidate, use a fresh checkout at the chosen commit.
 Activate the pinned SDK and run `python3 tools/qualify_fleet.py`.
 It runs the host tests, builds all four images and checks their logs
 and artifacts against one clean revision. New qualifications require
-both echo sequence and millisecond timestamp fields in each application
-binary and ELF. Historical report checks retain their original scope.
+echo sequence and millisecond timestamp fields plus the paired
+`mac_unknown` and `mac_sec` counters in each application binary and
+ELF. Historical report checks retain their original scope.
 The build rejects pre-existing
 Backbone TMF output directories. Keep the checkout in place because
 the generated project metadata includes absolute paths. Preserve
@@ -1031,9 +1032,10 @@ power cuts and returns, 48 handoffs with synchronized Ethernet captures,
 four more with delayed Ethernet carrier,
 [eight paired console and Ethernet tap replays](docs/health.md#correlate-cold-starts-with-an-independent-ethernet-tap),
 [eight simulated route-learning checks](docs/health.md#check-for-route-learning-after-a-cold-start),
-[synthetic Matter commands on all 12 gateway pairs](docs/matter-controller.md#record-both-gateway-grants-during-commissioning)
-and [sleepy UDP recovery traces on all 12 gateway and parent pairs](docs/renumbering.md#check-for-early-reports-during-udp-timeouts).
-All ten fixtures use the same SHA-256 digest of the published report.
+[synthetic Matter commands on all 12 gateway pairs](docs/matter-controller.md#record-both-gateway-grants-during-commissioning),
+[sleepy UDP recovery traces on all 12 gateway and parent pairs](docs/renumbering.md#check-for-early-reports-during-udp-timeouts)
+and [a synthetic 48-hour soak with a late-reply control](docs/health.md#check-retained-histories-across-recovery-and-endurance-polls).
+All eleven fixtures use the same SHA-256 digest of the published report.
 To rerun them without rebuilding or deleting anything, use
 `python3 tools/qualify_fleet.py --check --replay`. A fixture failure exits
 with an error and leaves the build report available for investigation.

@@ -62,9 +62,9 @@ class FleetQualification(unittest.TestCase):
     def replay(self, status=None):
         fleet.recheck(self.idf, self.report, status)
 
-    def test_timed_echo_markers_only_required_for_new_builds(self):
-        self.replay()  # The retained fixture predates all four markers.
-        markers = b"\0req_seq\0reply_seq\0req_ms\0reply_ms\0"
+    def test_health_markers_only_required_for_new_builds(self):
+        self.replay()  # The retained fixture predates these markers.
+        markers = b"\0req_seq\0reply_seq\0req_ms\0reply_ms\0 mac_unknown=%lu mac_sec=%lu\0"
         omitted = None
 
         def execute(directory, name, *command):
@@ -78,7 +78,10 @@ class FleetQualification(unittest.TestCase):
                 data = markers
                 if omitted and omitted[:2] == (board, filename):
                     key = omitted[2].encode()
-                    data = data.replace(key, b"other_" + key)
+                    if key == b"both":
+                        data = data.partition(b" mac_unknown=")[0]
+                    else:
+                        data = data.replace(key, b"other_" + key)
                 (build / filename).write_bytes(board.encode() + data)
             self.identities[board] = fleet.digest(build / "open_br_ping.elf")
             with log.open("w") as out:
@@ -97,6 +100,15 @@ class FleetQualification(unittest.TestCase):
                         with self.assertRaisesRegex(ValueError, f"{board}: missing echo marker {key} in {name}"):
                             fleet.qualify(self.idf)
                         self.assertFalse((directory / "report.json").exists())
+            for board in fleet.PROFILES:
+                for name in ("open_br_ping.elf", "open_br_ping.bin"):
+                    for key in ("mac_unknown", "mac_sec", "both"):
+                        omitted = board, name, key
+                        directory = self.root / f"missing-{board}-{name}-{key}"
+                        with self.subTest(omitted=omitted), patch.object(fleet, "EVIDENCE", directory):
+                            with self.assertRaisesRegex(ValueError, "MAC counter"):
+                                fleet.qualify(self.idf)
+                            self.assertFalse((directory / "report.json").exists())
             omitted = None
             directory = self.root / "complete"
             with patch.object(fleet, "EVIDENCE", directory):
@@ -115,7 +127,7 @@ class FleetQualification(unittest.TestCase):
             calls = fleet.subprocess.run.call_args_list
             fixtures = ("power_matrix", "handoff_taps", "cable_console", "split_run",
                         "cold_fleet", "cold_carrier", "cold_taps", "cold_routes",
-                        "matter_gateways", "child_resolution")
+                        "matter_gateways", "child_resolution", "timed_fleet")
             self.assertEqual(len(calls), len(fixtures))
             for call, name in zip(calls, fixtures):
                 mode = "--trace-fleet" if name == "child_resolution" else "--fleet"
