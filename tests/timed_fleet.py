@@ -25,22 +25,35 @@ START = (1 << 32) // 1000 - 430
 LOSS = 14
 
 
-def histories(n, board, start, *, late=False):
+def histories(n, board, start, *, late=False, missing=None):
     count = n * 10 if board in ("mp10", "p4") else 0
-    ids = range(max(0, count - 16), count)
-    seq = "".join(f"{i:04x}" for i in ids) or "-"
 
-    def ticks(reply):
+    def ring(reply):
+        # P4 sends the request. Losing it suppresses both callbacks.
+        # A lost reply leaves the MP10 request callback intact.
+        skip = count > LOSS and ((reply and board == "p4" and missing is not None)
+                                 or (not reply and board == "mp10" and missing == "request"))
+        ids = [i for i in range(max(0, count - 17), count) if not skip or i != LOSS][-16:]
+        seq = "".join(f"{i:04x}" for i in ids) or "-"
         # MP10 sends first, then P4. One delayed P4 reply crosses the CLI deadline.
         offset = 8200 if (board == "mp10") == reply else 9600
 
         def stamp(i):
             lag = 1200 if late and reply and board == "p4" and i == LOSS else 0
             return (start*1000 + 30000*i + offset + 16*reply + lag) % (1 << 32)
-        return "".join(f"{stamp(i):08x}" for i in ids) or "-"
+        ticks = "".join(f"{stamp(i):08x}" for i in ids) or "-"
+        return count - int(skip), seq, ticks
 
-    return (f" echo32_req={count} echo32_reply={count} req_seq={seq} reply_seq={seq}"
-            f" req_ms={ticks(False)} reply_ms={ticks(True)}")
+    req, req_seq, req_ms = ring(False)
+    rep, rep_seq, rep_ms = ring(True)
+    return (f" echo32_req={req} echo32_reply={rep} req_seq={req_seq} reply_seq={rep_seq}"
+            f" req_ms={req_ms} reply_ms={rep_ms}")
+
+
+def counters(n, extended, expired=0):
+    return (f" mac_tx={100*n} mac_rx={100*n} mac_ack_req={90*n} mac_acked={90*n-expired}"
+            f" mac_direct_exp={expired} mac_indirect_exp=0 mac_cca=0 mac_abort=0 mac_busy=0"
+            " mac_dup=0 mac_fcs=0" + (" mac_unknown=0 mac_sec=0" if extended else ""))
 
 
 def replay(root, builds, images):
@@ -69,11 +82,7 @@ def replay(root, builds, images):
                          " usb_tx_failures=0 usb_attempts=0 usb_reopens=0 usb_restore_requests=0")
             elif line.startswith("ot_counters "):
                 line = re.sub(r"ip_(tx|rx)_ok=\d+", lambda m: f"ip_{m[1]}_ok={n*80}", line)
-                mac = " mac_counters=unavailable"
-                if extended[board]:
-                    mac = (f" mac_tx={100*n} mac_rx={100*n} mac_ack_req={90*n} mac_acked={90*n}"
-                           " mac_direct_exp=0 mac_indirect_exp=0 mac_cca=0 mac_abort=0 mac_busy=0"
-                           " mac_dup=0 mac_fcs=0 mac_unknown=0 mac_sec=0")
+                mac = counters(n, True) if extended[board] else " mac_counters=unavailable"
                 line = line.partition(" sample_s=")[0] + mac + spinel + histories(n, board, start) + f" sample_s={t}"
                 n += 1
             lines.append(line)
@@ -159,16 +168,41 @@ def replay(root, builds, images):
         raise AssertionError("timeout credited as a successful soak")
     event, = analyze(root, builds, "soak", btmf=True)["timeouts"]
     assert event["direction"] == "p4_to_mp10" and event["timing"]["return_excess_ms"] == 1200
+    assert event["retry_pattern"] is None
+    assert event["direct_expirations"] == {k: 0 if extended[k] else None for k in ("mp10", "p4")}
     if extended["p4"]:
         result = report(root, builds, "soak", btmf=True, progress=True, diagnose_loss=True)
         loss, = result["probes"]["mesh_losses"]
         mac = loss["interval_mac"]["p4"]
         assert mac["mac_unknown"] == 1 and mac["mac_sec"] == 2
+    # Rebuild both rings from the clean stream for each loss, including
+    # the retained slots and cumulative totals long after the loss.
+    clean_logs = {"p4": original, "mp10": (root / "mp10.log").read_text()}
+    for missing, transmitter in (("request", "p4"), ("reply", "mp10")):
+        for board, text in clean_logs.items():
+            start = START + list(PROFILES).index(board) + 1
+            lines = text.splitlines()
+            n = 0
+            for i, line in enumerate(lines):
+                if line.startswith("ot_counters "):
+                    expired = int(board == transmitter and n*10 > LOSS)
+                    mac = counters(n, extended[board], expired)
+                    lines[i] = (line.partition(" mac_")[0] + mac + spinel
+                                + histories(n, board, start, missing=missing)
+                                + " sample_s=" + line.partition(" sample_s=")[2])
+                    n += 1
+            (root / (board + ".log")).write_text("\n".join(lines) + "\n")
+        event, = analyze(root, builds, "soak", btmf=True)["timeouts"]
+        assert event["round"] == LOSS and event["direction"] == "p4_to_mp10"
+        assert event["request"] == ("not_observed" if missing == "request" else "current")
+        assert event["reply"] == "not_observed" and event["timing"] is None
+        assert event["direct_expirations"] == {k: int(k == transmitter) for k in clean_logs}
+        assert event["retry_pattern"] == missing
     # Both clocks wrap inside the three-probe bracket.
     for board in ("p4", "mp10"):
         start = START + list(PROFILES).index(board) + 1
         assert start*1000 + 30000*(LOSS - 1) + 9600 < 2**32 < start*1000 + 30000*(LOSS + 1)
-    print("PASS  synthetic 48-hour fleet, alarm wrap, rejected altered ticks and detected delayed P4 reply")
+    print("PASS  synthetic 48-hour fleet, alarm wrap, altered tick rejection, delayed and missing echoes")
 
 
 if __name__ == "__main__":

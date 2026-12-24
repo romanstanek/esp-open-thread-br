@@ -358,6 +358,35 @@ totals unchanged but produced `not_observed`. Swapping the arrival
 order of 9 and 10 across the boundary produced `following`. Including
 9 in both intervals produced `ambiguous`.
 
+#### Compare retry exhaustion with the missing callback
+
+`direct_expirations` gives the change in `mac_direct_exp` on each
+gateway during `sample_bounds`. Zero means no direct retry budget
+expired. A null value means the interval lacks valid MAC counters or a
+confirmed boot identity. Multiple timeouts in one interval share these
+counts. Never add them together.
+
+`retry_pattern` requires one timeout across both directions, matching
+stream totals and the expected ordered sequences in the affected
+stream, including across 16-bit wrap. The next poll must be complete.
+
+| Pattern | Request at destination | Reply at sender | Single direct expiration |
+| --- | --- | --- | --- |
+| `request` | Absent | Absent | Sender |
+| `reply` | In the timeout interval | Absent | Destination |
+
+Other combinations leave the pattern null. Other traffic can exhaust
+retries and unrelated echoes can reuse sequence numbers. Even a match
+cannot identify the packet that exhausted its retries. A timeout still
+fails acceptance.
+
+On 24 December the [48-hour synthetic replay](../tests/timed_fleet.py)
+tested P4 sending to MP10 across a clock wrap with retained fleets
+`f9d7002` and `1ab817e`. The request-loss case matched P4's expiration.
+The reply-loss case matched MP10's. A reply delayed by 1,200 ms
+produced no pattern. Both physical timeouts remained unclassified
+because their captures lack MAC and callback histories.
+
 #### Check retained histories across recovery and endurance polls
 
 Fleet health, guarded power cuts, cold-start trials and handoff replay
@@ -596,8 +625,10 @@ interruptions respectively, tested separately on 24 December.
 All 4,200 simulated trials, including the no-drop controls, retained
 eight wired replies and the next reverse mesh reply. Each timeout
 coincided with one direct retry exhaustion across the four radios.
-No successful trial recorded one. The destination saw the request
-on a reply-side loss and missed it on a request-side loss.
+The 612 missed requests each exhausted retries on B, the sender.
+The 604 lost replies each exhausted retries on A, where the request
+callback fired. Neither gateway exhausted retries in the 2,984
+successful trials.
 
 The timing matters. Starting the interruption at dispatch can exhaust
 retries even after the wired reply has arrived. Starting 70 ms later

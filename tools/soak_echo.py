@@ -138,6 +138,42 @@ def anchors_in_rounds(rows, field, seq, index, per_sample):
     return True
 
 
+def retry_evidence(loss, boot, sender, receiver, incoming, outgoing):
+    """Compare interval-wide retry exhaustion with an isolated callback gap."""
+    retries = {}
+    for board in (sender, receiver):
+        delta = loss["interval_mac"][board]
+        retries[board] = delta["mac_direct_exp"] if boot[board] and delta is not None else None
+    streams = loss["interval_mesh"]
+    forward = streams[f"{sender}_to_{receiver}"]
+    reverse = streams[f"{receiver}_to_{sender}"]
+    count = forward["cli_sent"]
+    # A second timeout, a late callback or unrelated echo traffic can
+    # produce the same aggregate changes. Require matching totals too.
+    if (outgoing != "not_observed" or forward["cli_received"] != count - 1
+            or forward["replies_observed"] != count - 1
+            or any(v != count for v in reverse.values())):
+        return retries, None
+    for pattern, request, expired, requests in (
+            ("request", "not_observed", sender, count - 1),
+            ("reply", "current", receiver, count)):
+        if (incoming == request and forward["requests_observed"] == requests
+                and all(v == int(board == expired) for board, v in retries.items())):
+            return retries, pattern
+    return retries, None
+
+
+def matching_sequences(requests, replies, seq, position, count, pattern):
+    """Verify the entire affected stream, even when unrelated traffic preserves totals."""
+    expected = [(seq - position + j) % 65536 for j in range(count)]
+    successful = expected[:position] + expected[position+1:]
+    incoming = expected if pattern == "reply" else successful
+    # A single-probe interval may have no new callbacks. Its retained
+    # history still contains previous polls, so avoid a [-0:] slice.
+    return ((not incoming or list(requests[-len(incoming):]) == incoming)
+            and (not successful or list(replies[-len(successful):]) == successful))
+
+
 def analyze(directory, root, mode, *, btmf=False):
     paths = {name: directory / (name + ".log") for name in ("mp10", "p4")}
     logs = {name: path.read_bytes() for name, path in paths.items()}
@@ -165,14 +201,16 @@ def analyze(directory, root, mode, *, btmf=False):
         require(boot[name] == (marker in image), "boot ID disagrees with image")
         for field in HISTORY:
             require(echo_marker(image, field) == available[name], "history disagrees with image")
-    losses = [(event["round"], event["direction"]) for event in probes.get("mesh_losses", [])]
-    missed = set(losses)
+    losses = probes.get("mesh_losses", [])
+    missed = {(event["round"], event["direction"]) for event in losses}
     anchored = sequences(raw, probes["rounds"], missed)
     events = []
     interval = MODES[mode][1]
-    for i, key in losses:
+    for loss in losses:
+        i, key = loss["round"], loss["direction"]
         sender, receiver = DIRECTIONS[key]
-        index = i // (interval // 30)
+        count = interval // 30
+        index, position = divmod(i, count)
         seq = anchored.get((i, key))
         request, reply = [], []
 
@@ -194,7 +232,13 @@ def analyze(directory, root, mode, *, btmf=False):
                 and anchors_in_rounds(rows[receiver], "req_seq", seq, i, interval // 30)
                 and anchors_in_rounds(rows[sender], "reply_seq", seq, i, interval // 30)):
             timing = relative_delay(request, reply, seq, interval + 30)
+        retries, pattern = retry_evidence(loss, boot, sender, receiver, incoming, outgoing)
+        if pattern and not matching_sequences(rows[receiver][index+1]["echo_history"]["req_seq"],
+                                              rows[sender][index+1]["echo_history"]["reply_seq"],
+                                              seq, position, count, pattern):
+            pattern = None
         events.append(dict(round=i, direction=f"{sender}_to_{receiver}", sequence_inferred=seq is not None,
+                           direct_expirations=retries, retry_pattern=pattern,
                            sample_bounds=[index, index+1], request=incoming, reply=outgoing, timing=timing))
     return dict(diagnostic_only=True, rounds=probes["rounds"], history_available=available,
                 boot_id_observed=boot, timing_available=timed, timeouts=events)

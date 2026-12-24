@@ -11,7 +11,8 @@ from soak_fixtures import mesh
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from fleet_endurance import build_directory
 from restore_trial import P4_BOOT_FORMAT, UART_BOOT_FORMAT
-from soak_echo import analyze, observations, poll_ticks, relative_delay, sequences
+from soak_echo import (analyze, matching_sequences, observations, poll_ticks, relative_delay,
+                       retry_evidence, sequences)
 
 
 def timeout(peer):
@@ -25,6 +26,50 @@ def sample(i, seqs):
 
 
 class Echo(unittest.TestCase):
+    def test_retry_streams_across_wrap(self):
+        success = [65533, 65534, 65535, 1]
+        requests = [65533, 65534, 65535, 0, 1]
+        self.assertTrue(matching_sequences(success, success, 0, 2, 4, "request"))
+        self.assertTrue(matching_sequences(requests, success, 0, 2, 4, "reply"))
+        self.assertFalse(matching_sequences(requests, [65534, 42, 1], 0, 2, 4, "reply"))
+        self.assertFalse(matching_sequences([65534, 1, 65535], success, 0, 2, 4, "request"))
+        self.assertTrue(matching_sequences([2], [1], 2, 0, 1, "reply"))
+
+    def test_retry_evidence(self):
+        boot = {"mp10": True, "p4": True}
+        mac = {"mp10": {"mac_direct_exp": 1}, "p4": {"mac_direct_exp": 0}}
+        forward = dict(cli_sent=10, cli_received=9, requests_observed=9, replies_observed=9)
+        reverse = dict.fromkeys(forward, 10)
+        loss = dict(interval_mac=mac, interval_mesh={"mp10_to_p4": forward, "p4_to_mp10": reverse})
+
+        def check(request="not_observed", reply="not_observed"):
+            return retry_evidence(loss, boot, "mp10", "p4", request, reply)
+
+        counts = {"mp10": 1, "p4": 0}
+        self.assertEqual(check(), (counts, "request"))
+        for status in ("ambiguous", "current_pending", "following", "pending", "unanchored"):
+            self.assertEqual(check(status), (counts, None))
+            self.assertEqual(check(reply=status), (counts, None))
+        reverse["cli_received"] = 9
+        self.assertEqual(check(), (counts, None))
+        reverse["cli_received"] = 10
+        forward["cli_received"] = 8
+        self.assertEqual(check(), (counts, None))
+        forward["cli_received"] = 9
+        boot["p4"] = False
+        self.assertEqual(check(), ({"mp10": 1, "p4": None}, None))
+        boot["p4"] = True
+        mac["mp10"] = None
+        self.assertEqual(check(), ({"mp10": None, "p4": 0}, None))
+        mac["mp10"] = {"mac_direct_exp": 0}
+        mac["p4"]["mac_direct_exp"] = 1
+        self.assertIsNone(check()[1])
+        self.assertIsNone(check("current")[1])
+        forward["requests_observed"] = 10
+        self.assertEqual(check("current")[1], "reply")
+        mac["p4"]["mac_direct_exp"] = 2
+        self.assertIsNone(check("current")[1])
+
     def test_anchors(self):
         values = [None, 65535, None, None, 2, None]
         raw = "".join((timeout("fd33::1") if seq is None else mesh("fd33::1", seq))
@@ -158,6 +203,8 @@ class Echo(unittest.TestCase):
             result = analyze(logs, root, "soak")
             self.assertTrue(result["diagnostic_only"])
             event, = result["timeouts"]
+            self.assertEqual(event["direct_expirations"], {"mp10": None, "p4": None})
+            self.assertIsNone(event["retry_pattern"])
             self.assertEqual((event["request"], event["reply"]), ("current", "following"))
             self.assertNotIn("0123456789abcdef", json.dumps(result))
             self.assertIsNone(event["timing"])
