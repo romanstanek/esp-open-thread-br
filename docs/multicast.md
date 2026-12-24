@@ -910,6 +910,49 @@ and lost 18 others. No tested offset guaranteed recovery across both
 builds at age 60 or 90 seconds. A physical comparison still needs
 independent observations of both neighbors, promotion and delivery.
 
+### Faster retries after a missing echo
+
+In Nexus on 24 December, both neighbors started probing 0.5 seconds
+after reservation. We cut power to the simulated primary at age 90 s,
+leaving 210 s on the original grant. Each sender independently checked
+for a reply at the retry deadline, resumed its normal interval on
+success and stopped after four consecutive misses. Neither sender
+received a cut notification.
+
+| Normal / retry interval | Healthy requests per sender before cut | Last request after cut | Automatic joins per 100, default / radio-only |
+| --- | ---: | ---: | ---: |
+| 5 s / 5 s | 18 | 15.5 s | 22 / 29 |
+| 5 s / 1 s | 18 | 3.5 s | 64 / 69 |
+| 1 s / 1 s | 90 | 3.5 s | 67 / 67 |
+
+With one-second retries and five-second normal spacing, the median
+paired change in time to sleepy delivery was −15.1 s / −15.0 s,
+including runs requiring a fresh grant. Across builds, 93 trials
+gained automatic joins and 11 lost them. Of the 67 remaining expiries,
+59 were waiting for promotion, seven for listener registration and one
+for Ethernet join. Continuous one-second probing used five times as
+many healthy requests for one more automatic join in aggregate.
+The fixed five-second control matched the existing phase mode at
+0.5 / 0.5 s in all 200 timing traces.
+
+We also left the primary powered and exercised the 5 s / 1 s schedule
+for 20 more seconds. Dropping ACK-requested data from the parent
+toward the primary for two seconds cost the parent two extra requests.
+A five-second impairment stopped it after four misses. In both cases
+the leader received every reply. When the same five-second loss
+affected both senders, both stopped after four misses. Across these
+controls and a healthy baseline, the standby never joined the Ethernet
+multicast group through grant expiry and both neighbors reached the
+original primary afterward (800/800). These short, one-way impairments
+leave other frame types intact. No probe policy was installed on hardware.
+
+Repeat with the existing Nexus builds using the same seeds 1–100.
+
+```sh
+python3 tests/mlr_cadence.py build-ot-return --seeds 100
+python3 tests/mlr_cadence.py build-ot-radio --seeds 100
+```
+
 ## Passive Ethernet observation
 
 The experimental `--mdns` and `--bbr` profiles include this monitor. On an isolated lab link with routing active, use `lab mld on`,

@@ -1,5 +1,6 @@
 // Independent simulated nodes. Only the leader runs the firmware's
 // Ethernet worker. Peers register through the public Thread APIs.
+#include <bitset>
 #include <openthread/backbone_router_ftd.h>
 #include <openthread/link.h>
 #include <openthread/thread_ftd.h>
@@ -121,10 +122,30 @@ int main(int argc, char **argv)
     bool early = argc == 2 && !strcmp(argv[1], "--periodic-30");
     bool late = argc == 2 && !strcmp(argv[1], "--periodic-90");
     bool phase = argc == 5 && !strcmp(argv[1], "--periodic-phase");
-    bool periodic = early || late || phase;
+    bool cadence = argc == 4 && !strcmp(argv[1], "--cadence");
+    bool live = argc == 3 && !strcmp(argv[1], "--cadence-live");
+    bool periodic = early || late || phase || cadence || live;
+    bool bothFaded = live && !strcmp(argv[2], "both");
+    unsigned fadeMs = 0;
     unsigned reservationAge = early ? 30000 : late ? 90000 : 2000;
     unsigned leaderOffset = 1000, peerOffset = 1000;
-    if (phase) {
+    unsigned period = 5000, retry = 5000;
+    if (cadence) {
+        VerifyOrQuit(!strcmp(argv[2], "1000") || !strcmp(argv[2], "5000"));
+        VerifyOrQuit(!strcmp(argv[3], "1000") || !strcmp(argv[3], "5000"));
+        period = !strcmp(argv[2], "1000") ? 1000 : 5000;
+        retry = !strcmp(argv[3], "1000") ? 1000 : 5000;
+        VerifyOrQuit(retry <= period);
+        reservationAge = 90000;
+        leaderOffset = peerOffset = 500;
+    } else if (live) {
+        if (!strcmp(argv[2], "brief")) fadeMs = 2000;
+        else if (bothFaded || !strcmp(argv[2], "sustained")) fadeMs = 5000;
+        else VerifyOrQuit(!strcmp(argv[2], "healthy"));
+        reservationAge = 90000;
+        leaderOffset = peerOffset = 500;
+        retry = 1000;
+    } else if (phase) {
         auto milliseconds = [](const char *arg) {
             unsigned value = 0;
             VerifyOrQuit(*arg && strlen(arg) <= 5);
@@ -359,18 +380,20 @@ int main(int argc, char **argv)
     reports = mlr_reports();
     const auto partition = otThreadGetPartitionId(instance);
     const auto target = alternate.Get<Mle::Mle>().GetMeshLocalRloc();
+    using ReplyMask = std::bitset<94>; // 90 healthy 1 Hz probes and four unanswered
     struct Replies {
-        unsigned base;
-        unsigned mask;
-        unsigned sent, misses;
-    } leaderReplies{100, 0, 0, 0}, peerReplies{200, 0, 0, 0};
+        Replies(unsigned id, unsigned offset) : base(id), next(offset) {}
+        unsigned base, next;
+        ReplyMask mask{};
+        unsigned sent = 0, misses = 0, firstMiss = 0, lastSent = 0;
+    } leaderReplies{100, leaderOffset}, peerReplies{200, peerOffset};
     auto reply = [](void *context, otMessage *, const otMessageInfo *, const otIcmp6Header *header) {
         const auto &icmp = *AsCoreTypePtr(header);
         if (icmp.GetType() != Ip6::Icmp6Header::kTypeEchoReply) return;
         auto &seen = *static_cast<Replies *>(context);
         unsigned index = icmp.GetId() - seen.base;
-        VerifyOrQuit(index < 22 && !(seen.mask & (1u << index)));
-        seen.mask |= 1u << index;
+        VerifyOrQuit(index < (seen.sent ? seen.sent : 4) && !seen.mask[index]);
+        seen.mask[index] = true;
     };
     Ip6::Icmp::Handler leaderHandler(reply, &leaderReplies), peerHandler(reply, &peerReplies);
     if (probe) {
@@ -380,24 +403,34 @@ int main(int argc, char **argv)
     // Each sender uses only its phase and reply history from reservation.
     // Neither schedule is restarted or told about the power cut.
     unsigned clockMs = 0;
-    auto periodicSend = [&](Node &node, Replies &seen, unsigned offset) {
-        if (clockMs % 5000 != offset || seen.misses == 4) return;
-        if (seen.sent) {
-            unsigned bit = 1u << (seen.sent - 1);
-            seen.misses = (seen.mask & bit) ? 0 : seen.misses + 1;
-            if (seen.misses == 4) return;
+    auto periodicSend = [&](Node &node, Replies &seen) {
+        if (clockMs != seen.next || seen.misses == 4) return;
+        // Check once at the retry deadline. A success preserves the normal
+        // period measured from transmission, even with a shorter deadline.
+        if (seen.sent && clockMs == seen.lastSent + retry) {
+            if (seen.mask[seen.sent - 1]) {
+                seen.misses = 0;
+                seen.next = seen.lastSent + period;
+                if (seen.next > clockMs) return;
+            } else {
+                if (!seen.misses) seen.firstMiss = seen.lastSent;
+                if (++seen.misses == 4) return;
+            }
         }
-        VerifyOrQuit(seen.sent < 22);
+        VerifyOrQuit(seen.sent < seen.mask.size());
         node.SendEchoRequest(target, seen.base + seen.sent, 0, 64);
+        seen.lastSent = clockMs;
+        seen.next = clockMs + retry;
         ++seen.sent;
     };
     auto tick = [&]() {
-        periodicSend(br, leaderReplies, leaderOffset);
-        periodicSend(peer, peerReplies, peerOffset);
+        periodicSend(br, leaderReplies);
+        periodicSend(peer, peerReplies);
         clockMs += 100;
     };
-    const unsigned beforeCut = reservationAge / 5000;
-    const unsigned expectedMask = (1u << beforeCut) - 1;
+    const unsigned beforeCut = reservationAge / period;
+    ReplyMask expectedMask;
+    for (unsigned i = 0; i < beforeCut; ++i) expectedMask[i] = true;
     if (periodic) {
         for (unsigned elapsed = 0; elapsed < reservationAge; elapsed += 100) {
             tick();
@@ -412,11 +445,20 @@ int main(int argc, char **argv)
     auto sendProbe = [&](unsigned elapsed) {
         if (periodic) {
             tick();
-            if (elapsed == (phase ? 25000u : 21000u)) {
+            if (elapsed == (phase || cadence ? 25000u : 21000u)) {
                 VerifyOrQuit(leaderReplies.misses == 4 && peerReplies.misses == 4 &&
                              leaderReplies.sent == beforeCut + 4 && peerReplies.sent == beforeCut + 4 &&
                              leaderReplies.mask == expectedMask && peerReplies.mask == expectedMask);
-                if (phase) {
+                if (cadence) {
+                    VerifyOrQuit(leaderReplies.firstMiss == reservationAge + leaderOffset &&
+                                 peerReplies.firstMiss == reservationAge + peerOffset &&
+                                 leaderReplies.lastSent == leaderReplies.firstMiss + 3 * retry &&
+                                 peerReplies.lastSent == peerReplies.firstMiss + 3 * retry);
+                    printf("cadence period=%u retry=%u sent=%u,%u first_ms=%u,%u last_ms=%u,%u retry_expiries=%u,%u\n",
+                           period, retry, leaderReplies.sent, peerReplies.sent,
+                           leaderReplies.firstMiss, peerReplies.firstMiss, leaderReplies.lastSent,
+                           peerReplies.lastSent, retries(br) - leaderStart, retries(peer) - peerStart);
+                } else if (phase) {
                     printf("phase age=%u offsets=%u,%u sent=%u,%u retry_expiries=%u,%u\n", reservationAge,
                            leaderOffset, peerOffset, leaderReplies.sent, peerReplies.sent,
                            retries(br) - leaderStart, retries(peer) - peerStart);
@@ -428,7 +470,8 @@ int main(int argc, char **argv)
             return;
         }
         if (probe && elapsed == 17000) {
-            printf("probe replies=%u,%u retry_expiries=%u,%u\n", leaderReplies.mask, peerReplies.mask,
+            printf("probe replies=%lu,%lu retry_expiries=%u,%u\n",
+                   leaderReplies.mask.to_ulong(), peerReplies.mask.to_ulong(),
                    retries(br) - leaderStart, retries(peer) - peerStart);
             VerifyOrQuit(leaderReplies.mask == (healthy ? 15u : 0u) && peerReplies.mask == leaderReplies.mask);
         }
@@ -436,7 +479,24 @@ int main(int argc, char **argv)
         br.SendEchoRequest(target, 100 + elapsed / 5000, 0, 64);
         if (!single) peer.SendEchoRequest(target, 200 + elapsed / 5000, 0, 64);
     };
-    if (healthy || asymmetric) {
+    if (healthy || asymmetric || live) {
+        // Drop ACK-requested data toward the primary from selected neighbors.
+        struct Fade {
+            unsigned parent, leader, primary, hits;
+            bool both;
+        } fade{peer.GetId(), br.GetId(), alternate.GetId(), 0, bothFaded};
+        if (fadeMs) {
+            sim.SetRadioImpairmentHook([](const RadioPacketInfo &info, std::vector<uint8_t> &frame,
+                                          PacketAction &action, void *context) {
+                auto &f = *static_cast<Fade *>(context);
+                if ((info.mTxNodeId == f.parent || (f.both && info.mTxNodeId == f.leader)) &&
+                    info.mRxNodeId == f.primary && !info.mIsAck &&
+                    !frame.empty() && (frame[0] & 0x27) == 0x21) {
+                    ++f.hits;
+                    action.mDrop = true;
+                }
+            }, &fade);
+        }
         if (asymmetric) {
             alternate.SetPosition(10.0f, 0.0f);
             alternate.SetRadioRange(5.0f);
@@ -444,13 +504,22 @@ int main(int argc, char **argv)
             peer.SetRadioRange(100.0f);
         }
         for (unsigned elapsed = 0; elapsed < 310000; elapsed += 100) {
-            sendProbe(elapsed);
+            if (live) {
+                if (fadeMs && elapsed == fadeMs) sim.SetRadioImpairmentHook(nullptr);
+                if (elapsed < 20000) tick();
+            } else sendProbe(elapsed);
             if (asymmetric && elapsed == 17000) alternate.SetRadioRange(100.0f);
             advance(100);
             VerifyOrQuit(backup.IsPrimary() && !local.IsPrimary() && !mlr_joined() &&
                          br.Get<Mle::Mle>().IsLeader() && otThreadGetPartitionId(instance) == partition);
         }
         VerifyOrQuit(!mlr_active() && Remaining(&alternate.GetInstance()));
+        if (live) {
+            printf("cadence_live mode=%s sent=%u,%u received=%zu,%zu\n", argv[2], leaderReplies.sent,
+                   peerReplies.sent, leaderReplies.mask.count(), peerReplies.mask.count());
+            VerifyOrQuit((fadeMs == 0 || fade.hits) && leaderReplies.misses == (bothFaded ? 4u : 0u) &&
+                         peerReplies.misses == (fadeMs == 5000 ? 4u : 0u));
+        }
         leaderReplies.mask = peerReplies.mask = 0;
         br.SendEchoRequest(target, 100, 0, 64);
         peer.SendEchoRequest(target, 200, 0, 64);

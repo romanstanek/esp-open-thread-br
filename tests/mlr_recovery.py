@@ -9,11 +9,14 @@ import sys
 from mlr_links import deadline_summary, link_summary, read_links
 
 
+CADENCES = ((5000, 5000), (5000, 1000), (1000, 1000))
+
+
 def reservation_age(mode):
-    return {"periodic-30": 30000, "periodic-90": 90000}.get(mode, 2000)
+    return {"periodic-30": 30000, "periodic-90": 90000, "cadence": 90000}.get(mode, 2000)
 
 
-def check(log, mode, *, phase=None):
+def check(log, mode, *, phase=None, cadence=None):
     lines = log.read_text().splitlines()
 
     def require(ok, reason):
@@ -27,15 +30,25 @@ def check(log, mode, *, phase=None):
 
     age = reservation_age(mode)
     require((phase is not None) == (mode == "periodic-phase"), "Missing or unexpected probe phase")
-    if phase is not None:
+    require((cadence is not None) == (mode == "cadence"), "Missing or unexpected probe cadence")
+    if cadence is not None:
+        require(cadence in CADENCES, "Invalid probe cadence")
+        period, retry = cadence
+        sent = age // period + 4
+        first = age + 500
+        last = first + 3 * retry
+        expected = (f"cadence period={period} retry={retry} sent={sent},{sent} "
+                    f"first_ms={first},{first} last_ms={last},{last} retry_expiries=4,4")
+    elif phase is not None:
         age, leader, parent = phase
         require(age in (30000, 60000, 90000) and all(500 <= t <= 4500 and t % 100 == 0
                                                     for t in (leader, parent)), "Invalid probe schedule")
         sent = age // 5000 + 4
         expected = (f"phase age={age} offsets={leader},{parent} sent={sent},{sent} "
                     "retry_expiries=4,4")
-        require([s for s in lines if s.startswith(("phase ", "periodic ", "probe replies="))] == [expected],
-                "Unexpected probe phase or counters")
+    if phase is not None or cadence is not None:
+        headers = ("phase ", "cadence ", "periodic ", "probe replies=")
+        require([s for s in lines if s.startswith(headers)] == [expected], "Unexpected probe schedule or counters")
     elif mode.startswith("periodic-"):
         expected = f"periodic age={age} sent={age // 5000 + 4} retry_expiries=4,4"
         require([s for s in lines if s.startswith("periodic ")] == [expected], "Unexpected periodic probes")
@@ -63,16 +76,19 @@ def check(log, mode, *, phase=None):
     require(0 < restored <= 200000 and 0 < receipt <= 20000, "Invalid power return timing")
     observed = ready if automatic else ready - 5000
     links = read_links(lines, primary, observed)
-    if phase is not None:
+    if phase is not None or cadence is not None:
         require(all(t % 100 == 0 for t in (primary, registered, ready, delivered, restored, receipt)),
                 "Invalid sampling tick")
+        # sendProbe prints the required header on the 25 s tick before
+        # checking for a join. The observation loop excludes the 420 s tick.
+        require(25000 <= observed < 420000, "Invalid scheduled observation time")
         # The loop observes the listener every 100 ms and the worker acts
         # within one second. An expired token gets a further 5 s hold-off.
-        require(registered <= observed <= registered + 1000 and observed < 420000 and
+        require(registered <= observed <= registered + 1000 and
                 (automatic or observed == max(registered, deadline)), "Invalid listener or rearm delay")
         window = lines[lines.index(expected)+1:-3]
         require(len(window) == 9 and window[0].startswith("zero_quality ") and window[1].startswith("links "),
-                "Missing phase link observations")
+                "Missing scheduled link observations")
         window = window[2:]
         joined = "standby joined" if automatic else "explicit rearm"
         delivery = "standby delivered" if automatic else "rearmed delivered"

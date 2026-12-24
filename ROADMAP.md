@@ -485,6 +485,12 @@ at 60 seconds and 193/800 at 90 seconds. Staggering the senders
 did not consistently improve recovery. The five-minute deadline and
 physical firmware are unchanged.
 
+At a fixed 0.5-second offset and grant age 90 seconds,
+[retrying missing echoes after one second](docs/multicast.md#faster-retries-after-a-missing-echo)
+increased automatic joins from 51/200 to 133/200 in Nexus while
+keeping healthy probes five seconds apart. The powered primary
+retained its role in all 800 controls. Physical validation remains open.
+
 The [integrated multicast test](docs/multicast.md#single-group-forwarding-on-the-isolated-bench)
 reproduced queued traffic crossing a loss of either the backbone
 or application multicast membership. After the worker fix, neither

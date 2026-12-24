@@ -7,8 +7,8 @@ from mlr_recovery import check
 from mlr_links import deadline_summary
 
 
-def recovery(registration, joined, delivered):
-    return f"""standby primary by 199000 ms
+def recovery(registration, joined, delivered, *, primary=199000):
+    return f"""standby primary by {primary} ms
 original registration observed by {registration} ms
 {joined} ms
 {delivered} ms
@@ -36,16 +36,66 @@ class Replay(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.log = Path(temp.name) / "phase.log"
 
-    def replay(self, text, phase=PHASE):
+    def replay(self, text, phase=PHASE, *, cadence=None):
         self.log.write_text(text)
+        if cadence is not None:
+            return check(self.log, "cadence", cadence=cadence)
         return check(self.log, "periodic-phase", phase=phase)
 
-    def reject(self, original, changes):
+    def reject(self, original, changes, *, cadence=None):
         for old, new in changes:
             altered = original.replace(old, new, 1)
             self.assertNotEqual(original, altered)
             with self.subTest(old=old, new=new), self.assertRaises(SystemExit):
-                self.replay(altered)
+                self.replay(altered, cadence=cadence)
+
+    def test_cadence(self):
+        # The period determines pre-cut traffic. Retry spacing determines
+        # when the fourth unanswered probe is sent after the 90 s cut.
+        for period, retry, sent, last in ((5000, 5000, 22, 105500),
+                                          (5000, 1000, 22, 93500),
+                                          (1000, 1000, 94, 93500)):
+            cadence = period, retry
+            header = (f"cadence period={period} retry={retry} sent={sent},{sent} "
+                      f"first_ms=90500,90500 last_ms={last},{last} retry_expiries=4,4\n")
+            zero = last - 90000 + 100
+            prefix = header + f"zero_quality leader_ms={zero} parent_ms={zero}\n" + LOSS
+            with self.subTest(cadence=cadence):
+                self.assertTrue(self.replay(prefix + AUTO, cadence=cadence)["automatic"])
+                self.assertFalse(self.replay(prefix + EXPIRED, cadence=cadence)["automatic"])
+                self.reject(prefix + AUTO, (
+                    (header, ""), (header, header * 2), (header, SCHEDULE + header),
+                    (f"sent={sent},{sent}", f"sent={sent},{sent-1}"),
+                    ("first_ms=90500,90500", "first_ms=90000,90500"),
+                    (f"last_ms={last},{last}", f"last_ms={last},{last+retry}"),
+                    ("retry_expiries=4,4", "retry_expiries=3,4"),
+                    (LOSS, ""), ("209900", "210000"),
+                ), cadence=cadence)
+                self.reject(prefix + EXPIRED, (("215500", "215400"),), cadence=cadence)
+                stale = (5000, 1000) if cadence != (5000, 1000) else (5000, 5000)
+                with self.assertRaises(SystemExit):
+                    self.replay(prefix + AUTO, cadence=stale)
+                if cadence == (5000, 1000):
+                    # An internally consistent but unsupported 2 s retry schedule.
+                    other = prefix.replace("retry=1000", "retry=2000").replace("93500", "96500")
+                    with self.assertRaises(SystemExit):
+                        self.replay(other + AUTO, cadence=(5000, 2000))
+
+    def test_observation_bounds(self):
+        header = ("cadence period=5000 retry=5000 sent=22,22 first_ms=90500,90500 "
+                  "last_ms=105500,105500 retry_expiries=4,4\n")
+        for schedule, cadence in ((SCHEDULE, None), (header, (5000, 5000))):
+            # sendProbe prints the schedule before checking for a join at 25 s.
+            early = (schedule + QUALITY + "links leader_ms=21000 parent_ms=22000 removed_ms=23000\n"
+                     + recovery(24500, "standby joined by 25000", "standby delivered by 25600", primary=23000))
+            self.assertTrue(self.replay(early, cadence=cadence)["automatic"])
+            self.reject(early, (("25000", "24900"),), cadence=cadence)
+            # The last observation is at 419.9 s. The rearm delay follows it.
+            late = schedule + LINKS + recovery(419900, "explicit rearm by 424900", "rearmed delivered by 425500")
+            self.assertFalse(self.replay(late, cadence=cadence)["automatic"])
+            invalid = late.replace("419900", "420000").replace("424900", "425000")
+            with self.subTest(cadence=cadence), self.assertRaises(SystemExit):
+                self.replay(invalid, cadence=cadence)
 
     def test_schedule(self):
         text = SCHEDULE + LINKS + AUTO
