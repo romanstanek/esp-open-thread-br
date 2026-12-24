@@ -26,6 +26,7 @@ grep '^PASS  ' "$build/echo-metrics.log"
 grep '^PASS  ' "$build/return.log"
 python3 tests/demotion_controls.py "$build"
 python3 tests/cancel_loss.py "$build"
+python3 tests/paired_return.py "$build"
 
 python3 tests/renumber_wired_packets.py
 python3 tests/renumber_second_packets.py

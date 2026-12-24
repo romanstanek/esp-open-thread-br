@@ -1984,6 +1984,45 @@ For the physical campaign retain the independent wired probes, router
 counters and all four route views before any planned stop. No firmware
 preference or bench timer changed.
 
+#### When a second peer reconnects late
+
+Run `python3 tests/paired_return.py build-ot-radio --sweep` and repeat
+with `build-ot-return`. The [four-node Nexus experiment](tests/paired_return.hpp)
+adds a second router peer to the cancellation and steering sequence.
+Both peers can talk directly to both gateways. The radio allowlists
+exclude a direct link between peers. Both peers initially select the
+alternate and miss the updates while isolated. Restore radio contact
+for both together or delay the second peer by eight seconds.
+
+In each matched seed, probe the first peer once per second or leave
+both quiet before the decision. Record both route lookups and Network
+Data versions, then either keep both gateways online or cut power to
+the alternate. Send 12 echoes per peer at 1 Hz, staggering the peers
+by 500 ms. Check the ID, endpoints, return gateway and timing for each
+reply. Both configurations produced these counts per 100 seeds on
+24 December. All controls with both gateways online delivered every
+post-decision reply.
+
+| Radio contact before decision, first / second | Peers with fresh routes, both quiet, first / second | Fresh routes while probing first, first / second | First peer fresh with four timely survivor replies | Of those, second peer stale |
+| --- | ---: | ---: | ---: | ---: |
+| 5 s / 5 s | 40 / 40 | 40 / 40 | 3 | 0 |
+| 12 s / 12 s | 88 / 87 | 84 / 84 | 59 | 0 |
+| 12 s / 4 s | 88 / 40 | 90 / 39 | 58 | 47 |
+
+In all 47 delayed cases with four timely survivor replies and a stale
+second peer, the first peer delivered 12/12 after the cut. The second
+peer lost 315 of 564 replies in aggregate, including three runs with
+no reply. Both peers delivered every reply in the other 11 qualifying
+cases. In seed 14 both peers recorded four direct retry expiries, yet
+one delivered 12/12 and the other 0/12. Use per-peer echo IDs for loss
+counts. The retry counters include other direct transmissions.
+
+These forced cuts test what can go wrong if a decision relies on one
+peer. The physical staged runner already checks all four route views.
+Keep that check even after sustained survivor traffic. The simulation
+uses a shared Thread echo destination and omits the wired host, RIO
+selection and firmware stop sequence.
+
 ### Full-size probes and shutdown during a reply
 
 The same sweep also sends 1,280-byte IPv6 datagrams with 1,232 bytes

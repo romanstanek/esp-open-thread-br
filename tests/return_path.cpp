@@ -974,6 +974,7 @@ static void DelayedDemotion(Timeout timeout, const char *comparison = nullptr, i
     if (rollback)
         SuccessOrQuit(leader.Get<Ip6::Icmp>().UnregisterHandler(oldHandler));
 }
+#include "paired_return.hpp"
 } // namespace Nexus
 } // namespace ot
 
@@ -982,6 +983,15 @@ int main(int argc, char **argv)
     using namespace ot::Nexus;
     if (argc != 1)
     {
+        if (argc == 5 && !strcmp(argv[1], "--paired-return"))
+        {
+            if (strcmp(argv[2], "active") && strcmp(argv[2], "quiet")) return 2;
+            if (strcmp(argv[3], "cut") && strcmp(argv[3], "keep")) return 2;
+            bool delayed = !strcmp(argv[4], "delayed");
+            if (strcmp(argv[4], "5") && strcmp(argv[4], "12") && !delayed) return 2;
+            PairedReturn(!strcmp(argv[2], "active"), !strcmp(argv[3], "cut"), delayed ? 12 : atoi(argv[4]), delayed);
+            return 0;
+        }
         if ((argc == 4 || (argc == 5 && !strcmp(argv[4], "--steer"))) && !strcmp(argv[1], "--cancel-loss"))
         {
             if (strcmp(argv[2], "keep") && strcmp(argv[2], "cut")) return 2;

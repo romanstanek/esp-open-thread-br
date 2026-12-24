@@ -71,6 +71,13 @@ four-board recovery runner also checks the Mac route to the retiring
 spare itself. In host tests, a stale destination-specific route kept
 that spare active even when probes to the other peer succeeded.
 
+In the [four-node Nexus follow-up](FAILOVER-PLAN.md#when-a-second-peer-reconnects-late),
+the second peer regained radio contact eight seconds later. In 47 of
+58 trials with a current first peer and four timely survivor replies,
+the second peer still selected the departing gateway. Forcing power
+loss then cost the second peer 315 of 564 replies. This supports
+retaining the all-board route check during physical handoffs.
+
 On 23 December the [native mDNS replay](docs/srp.md#replay-native-mdns-through-the-split-capture-checker)
 passed 100 radio-only and 100 TREL-enabled Nexus seeds. Both services
 returned after restart and only the survivor answered after expiry.
