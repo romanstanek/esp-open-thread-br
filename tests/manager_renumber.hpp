@@ -1,5 +1,9 @@
 #include "../main/route_repair.h"
 
+// Test-only delay in acting on Network Data. The radio and the passive
+// route observer keep running throughout the blackout.
+static unsigned blackoutMs = 0, holdWindow = LAB_ELECTION_MS;
+
 // Sample B's favored prefix and the peer's address independently.
 // Installation models the selected worker interval from a fixed phase.
 struct AddressTimeline
@@ -8,7 +12,7 @@ struct AddressTimeline
     Echo first;
     WeightIngress ingress;
     unsigned available = 0, installedAt = 0;
-    bool installed = false, ready = false;
+    bool installed = false, ready = false, observed = false;
     otInstance *a = nullptr, *bOt = nullptr, *peerOt = nullptr;
     char selected[31]{};
 
@@ -95,13 +99,19 @@ struct AddressTimeline
             while ((error = otNetDataGetNextRoute(live.ot, &it, &route)) == OT_ERROR_NONE)
                 if (lab_repair_ula(&route)) learned = true;
             VerifyOrQuit(error == OT_ERROR_NOT_FOUND && learned == lookup);
-            if (learned)
+            const unsigned elapsed = Now() - installedAt;
+            if (learned && !observed)
+            {
+                observed = true;
+                printf("local_route delay_ms=%u wait=%d\n", elapsed, waitRoute);
+            }
+            if (ingress.holding && elapsed >= holdWindow) ingress.Cancel(Now());
+            if (learned && elapsed >= blackoutMs)
             {
                 ready = true;
-                printf("local_route delay_ms=%u wait=%d\n", Now() - installedAt, waitRoute);
                 if (ingress.holding) ingress.Release(b, first.dst, first.src, Now());
             }
-            else if (waitRoute && !ingress.holding) ingress.Hold(Now());
+            else if (waitRoute && !ingress.holding && !ingress.released) ingress.Hold(Now(), holdWindow);
         }
         if (installed && (Now() - installedAt) % 1000 == 0 && first.sent < 30)
         {
@@ -120,6 +130,11 @@ struct AddressTimeline
     void Finish(Gateway &leader, Gateway &live, Echo &wire)
     {
         if (!installed) return;
+        weight_wire_verify(ingress.queued, ingress.expired, ingress.cancelled, ingress.waited);
+        VerifyOrQuit(ingress.submitted + ingress.expired + ingress.cancelled == first.sent);
+        if (blackoutMs)
+            printf("blackout ms=%u window=%u queued=%u expired=%u cancelled=%u wait_ms=%u\n",
+                   blackoutMs, holdWindow, ingress.queued, ingress.expired, ingress.cancelled, ingress.waited);
         unsigned seen = 0;
         for (unsigned id = 1; id <= first.sent; ++id)
         {

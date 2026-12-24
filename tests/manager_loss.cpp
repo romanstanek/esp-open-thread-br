@@ -227,6 +227,24 @@ int main(int argc, char **argv)
     for (int i = 1; i < argc; ++i)
     {
 #ifdef OPENBR_WEIGHT_WIRE
+        if (!strcmp(argv[i], "--blackout-ms"))
+        {
+            VerifyOrQuit(!blackoutMs && i + 1 < argc);
+            for (const char *p = argv[++i]; *p; ++p)
+            {
+                VerifyOrQuit(*p >= '0' && *p <= '9');
+                blackoutMs = blackoutMs * 10 + (*p - '0');
+                VerifyOrQuit(blackoutMs <= 10000);
+            }
+            VerifyOrQuit(blackoutMs && blackoutMs % 100 == 0);
+            continue;
+        }
+        if (!strcmp(argv[i], "--short-hold"))
+        {
+            VerifyOrQuit(holdWindow == LAB_ELECTION_MS);
+            holdWindow = 3000;
+            continue;
+        }
         if (!strcmp(argv[i], "--wait-route"))
         {
             VerifyOrQuit(!waitRoute);
@@ -294,6 +312,10 @@ int main(int argc, char **argv)
             VerifyOrQuit(settle <= 60000);
         }
     }
+#ifdef OPENBR_WEIGHT_WIRE
+    VerifyOrQuit(!blackoutMs || waitRoute);
+    VerifyOrQuit(holdWindow == LAB_ELECTION_MS || blackoutMs);
+#endif
     VerifyOrQuit(!waitRoute || renumber);
     VerifyOrQuit(!renumber || gate);
     const bool stockGap = (isolation == 135 || isolation == 150) && timeout == 120 && gate;

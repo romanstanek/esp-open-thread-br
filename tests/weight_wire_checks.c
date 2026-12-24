@@ -58,4 +58,23 @@ int main(void)
         assert(stats.cancelled == 2 * i && stats.reinjected == 11 && stats.expired == 3);
     }
     puts("PASS  weighted ingress cancels young requests at the promotion deadline");
+
+    // Two packets from one burst age out together. The next arrival must
+    // reclaim both slots, preserving the younger pair in FIFO order.
+    const struct lab_hold_stats before = lab_hold_stats();
+    weight_wire_hold(35000, WINDOW_MS);
+    for (unsigned i = 0; i < 4; ++i) assert(!weight_wire_ping(11 + i, 35000 + i / 2));
+    assert(!weight_wire_ping(15, 37999)); // all four still live
+    assert(lab_hold_stats().full == before.full + 1 && lab_hold_stats().expired == before.expired);
+    assert(!weight_wire_ping(16, 38000));
+    assert(lab_hold_stats().expired == before.expired + 2);
+    assert(!weight_wire_ping(17, 38000));
+    assert(!weight_wire_ping(18, 38000)); // full again
+    assert(weight_wire_release(38000) == 4);
+    assert(id(0) == 13 && id(1) == 14 && id(2) == 16 && id(3) == 17);
+    stats = lab_hold_stats();
+    assert(stats.enqueued == before.enqueued + 6 && stats.reinjected == before.reinjected + 4);
+    assert(stats.full == before.full + 2 && stats.expired == before.expired + 2);
+    assert(stats.cancelled == before.cancelled && !stats.no_memory);
+    puts("PASS  simultaneous hold expiry frees both slots without dropping younger requests");
 }

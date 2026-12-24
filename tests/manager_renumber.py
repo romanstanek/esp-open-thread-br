@@ -11,6 +11,8 @@ from manager_isolation import check_gate, isolation_result
 PHASES = ("overlap", "expired")
 COUNTS = ("old_sent", "old_replies", "new_sent", "new_replies", "direct_old", "direct_new")
 ATTEMPTS = 6
+BLACKOUTS = (2900, 3000, 4900, 5000, 5100, 10000)
+WINDOWS = (3000, 5000)
 
 
 def timeline(lines, changed, interval, restore, require):
@@ -44,11 +46,11 @@ def timeline(lines, changed, interval, restore, require):
     return first
 
 
-def admission(lines, first, tick, wait, restore, require):
+def admission(lines, first, tick, wait, restore, require, blackout, window):
     records = [line for line in lines if line.startswith(
-        ("early ", "local_route ", "weighted lwip ", "admission "))]
+        ("early ", "local_route ", "weighted lwip ", "admission ", "blackout "))]
     if not first:
-        require(not records)
+        require(not records and not blackout)
         return None
     require(len(records) >= 32)
     route = re.fullmatch(fr"local_route delay_ms=(\d+) wait={int(wait)}", records[0])
@@ -56,36 +58,53 @@ def admission(lines, first, tick, wait, restore, require):
     delay = int(route[1])
     end = restore + 240000 - first["installed"]
     require(delay % 100 == 0 and delay <= end)
-    if wait and delay:
-        # Poll and release before issuing a request on the same millisecond.
-        held = (delay + 999) // 1000
-        require(delay < 3000 and records[1] == (
-            f"weighted lwip release_ms={tick + first['installed'] + delay} "
-            f"first_id=1 last_id={held} wait_ms={delay}"))
-        records.pop(1)
+    # At each 1 Hz send, prune packets aged at least three seconds.
+    # A release or absolute cancellation precedes a send on the same tick.
+    if blackout:
+        require(wait and delay < blackout)
+    release = min(max(delay, blackout), window) if wait else 0
+    held = (release + 999) // 1000
+    cancel = release == window
+    expired = max(0, held - 3) if cancel else max(0, release // 1000 - 2)
+    cancelled = held - expired if cancel else 0
+    skipped = expired + cancelled
+    waited = release - expired * 1000 if held > skipped else 0
+    if held > skipped:
+        require(records.pop(1) == (
+            f"weighted lwip release_ms={tick + first['installed'] + release} "
+            f"first_id={expired + 1} last_id={held} wait_ms={waited}"))
+    if blackout:
+        require(records.pop(1) == (
+            f"blackout ms={blackout} window={window} queued={held} expired={expired} "
+            f"cancelled={cancelled} wait_ms={waited}"))
     require(len(records) == 32)
     replies = {}
     no_route = 0
     for probe, line in enumerate(records[1:-1], 1):
+        if probe <= skipped:
+            require(line == f"early id={probe} peer_ms=-1 choice=- arrival_ms=-1 via=-")
+            continue
         match = re.fullmatch(fr"early id={probe} peer_ms=(\d+) choice=([AB-]) arrival_ms=(-1|\d+) via=([AB-])", line)
         require(match)
         peer, choice, arrival, via = int(match[1]), match[2], int(match[3]), match[4]
-        require((probe - 1) * 1000 <= peer <= end and (not wait or peer >= delay))
+        require((probe - 1) * 1000 <= peer <= end and peer >= release)
         no_route += choice == "-"
         require((arrival == -1) == (via == "-") and choice == via)
         if arrival >= 0:
             require(peer <= arrival <= end)
             replies[probe] = (arrival, via)
-    summary = re.fullmatch(fr"admission sent=30 seen=30 replies={len(replies)} first=(\d+) delay_ms=(\d+) via=([AB])",
+    summary = re.fullmatch(fr"admission sent=30 seen={30-skipped} replies={len(replies)} first=(\d+) delay_ms=(\d+) via=([AB])",
                            records[-1])
-    require(summary and replies and (not wait or len(replies) == 30))
+    require(summary and replies and (not wait or len(replies) == 30 - skipped))
     arrival = int(summary[2])
     require(replies.get(int(summary[1])) == (arrival, summary[3]) and arrival == min(at for at, _ in replies.values()))
     return dict(route_ms=delay, first_ms=arrival, no_route=no_route, replies=len(replies),
+                timely=sum(at - (i - 1) * 1000 < 1000 for i, (at, _) in replies.items()),
+                held=held, expired=expired, cancelled=cancelled, missing=set(range(1, 31)) - replies.keys(),
                 via_a=sum(via == "A" for _, via in replies.values()))
 
 
-def parse(lines, shared, log, *, gap, timeout, interval, wait):
+def parse(lines, shared, log, *, gap, timeout, interval, wait, blackout=0, window=5000):
     def require(ok):
         if not ok:
             raise RuntimeError(f"invalid renumbering trial: {log}")
@@ -116,7 +135,7 @@ def parse(lines, shared, log, *, gap, timeout, interval, wait):
     require(len(records) == len(PHASES) and end < lines.index(single("isolation ")) < lines.index(records[0]))
     require(not any(line.startswith("timeline ") for line in lines[end:]))
     first = timeline(lines[:end], changed, interval, gap * 1000, require)
-    early = admission(lines, first, int(timing[2]), wait, gap * 1000, require)
+    early = admission(lines, first, int(timing[2]), wait, gap * 1000, require, blackout, window)
     for phase, line in zip(PHASES, records):
         valid = not changed or phase == "overlap"
         header = (f"address phase={phase} changed={int(changed)} valid={int(valid)} "
@@ -137,13 +156,19 @@ def gate_trace(lines):
 
 
 def matched(build, seed, gap, timeout):
-    def run(mode, interval=500, wait=False):
+    def run(mode, interval=500, wait=False, blackout=0, window=5000):
         suffix = "" if interval == 500 and not wait else f"-{interval}-{'wait' if wait else 'immediate'}"
+        if blackout:
+            suffix += f"-{blackout}-{window}"
         log = build / f"manager-renumber-{gap}" / f"{seed}-{mode}{suffix}.log"
         command = [build / "openbr-manager-wire", "--settle-ms", "10", "--network-id-timeout", str(timeout),
                    "--isolate-s", str(gap), "--role-gate", "--renumber" if interval == 500 else "--renumber-fast"]
         if wait:
             command.append("--wait-route")
+        if blackout:
+            command.extend(["--blackout-ms", str(blackout)])
+            if window == 3000:
+                command.append("--short-hold")
         if mode == "shared":
             command.extend(["--leader-omr", "shared"])
         with log.open("w") as stream:
@@ -152,7 +177,8 @@ def matched(build, seed, gap, timeout):
         if proc.returncode:
             raise RuntimeError(f"failed renumbering trial: {log}")
         lines = log.read_text().splitlines()
-        cut, first, phases, early = parse(lines, mode == "shared", log, gap=gap, timeout=timeout, interval=interval, wait=wait)
+        cut, first, phases, early = parse(lines, mode == "shared", log, gap=gap, timeout=timeout,
+                                          interval=interval, wait=wait, blackout=blackout, window=window)
         return cut, first, phases, early, gate_trace(lines)
 
     trial = {"arms": {}}
@@ -177,6 +203,12 @@ def matched(build, seed, gap, timeout):
                 if wait and result["route_ms"] != trial["arms"][interval, False]["route_ms"]:
                     raise RuntimeError(f"route timing changed: seed={seed} interval={interval}")
                 trial["arms"][interval, wait] = result
+            for blackout in BLACKOUTS:
+                for window in WINDOWS:
+                    key, events, _, result, base = run(mode, 500, True, blackout, window)
+                    if key != cut or base != gates or events != first or result["route_ms"] != early["route_ms"]:
+                        raise RuntimeError(f"unmatched blackout: seed={seed} delay={blackout} window={window}")
+                    trial["arms"][blackout, window] = result
     return trial
 
 
@@ -203,16 +235,29 @@ def sweep(build, gap, timeout):
                 counts = " ".join(f"{key}={sum(run[phase][key] for run in group)}" for key in COUNTS)
                 print(f"mode={mode} changed={int(changed)} phase={phase} seeds={len(group)} "
                       f"attempts_per_cell={len(group) * ATTEMPTS} {counts}")
+    pairs = [t["arms"] for t in trials if t["arms"]]
     for interval in (500, 100):
         for wait in (False, True):
-            runs = [trial["arms"][interval, wait] for trial in trials if trial["arms"]]
+            runs = [pair[interval, wait] for pair in pairs]
             if not runs:
                 continue
             replies = sum(r["replies"] for r in runs)
             via_a = sum(r["via_a"] for r in runs)
             print(f"interval_ms={interval} wait={int(wait)} seeds={len(runs)} seen={30 * len(runs)} "
                   f"no_route={sum(r['no_route'] for r in runs)} replies={replies} via_a={via_a} via_b={replies-via_a} "
+                  f"timely={sum(r['timely'] for r in runs)} "
                   f"local_route_ms={[r['route_ms'] for r in runs]} first_reply_ms={[r['first_ms'] for r in runs]}")
+        if pairs:
+            lost = sum(len(p[interval, False]["missing"]) for p in pairs)
+            outside = sum(sum(i > p[interval, True]["held"] for i in p[interval, False]["missing"]) for p in pairs)
+            if not lost or not any(p[interval, True]["held"] for p in pairs):
+                raise RuntimeError("no immediate loss or no route hold exercised")
+            print(f"interval_ms={interval} immediate_losses={lost} outside_hold={outside}")
+    if pairs:
+        for key in [(b, w) for b in BLACKOUTS for w in WINDOWS]:
+            stats = " ".join(f"{name}={sum(pair[key][name] for pair in pairs)}"
+                             for name in ("held", "expired", "cancelled", "replies", "timely"))
+            print(f"blackout_ms={key[0]} window_ms={key[1]} probes={len(pairs)*30} {stats}")
     print("PASS  100 matched role-gated renumbering pairs, wire and direct mesh controls")
 
 

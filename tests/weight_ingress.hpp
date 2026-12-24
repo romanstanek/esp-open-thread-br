@@ -3,7 +3,7 @@
 struct WeightIngress
 {
     bool holding = false, released = false;
-    unsigned submitted = 0, sent = 0, firstId = 0, queued = 0, expired = 0, waited = 0;
+    unsigned submitted = 0, sent = 0, firstId = 0, queued = 0, expired = 0, cancelled = 0, waited = 0;
     unsigned times[4]{};
 
     // Independent prediction for a single promotion. The 1 Hz stream
@@ -32,7 +32,7 @@ struct WeightIngress
     void Submit(Node &gateway, const Ip6::Address &dst, const Ip6::Address &src, unsigned index, unsigned id)
     {
         const auto *frame = weight_wire_packet(index);
-        VerifyOrQuit(id == submitted + expired + 1);
+        VerifyOrQuit(id == submitted + expired + cancelled + 1);
         VerifyOrQuit(!memcmp(frame + 8, &src, 16) && !memcmp(frame + 24, &dst, 16));
         VerifyOrQuit(frame[7] == 63 && frame[40] == 128 && (frame[44] * 256u + frame[45]) == id);
         auto *instance = &gateway.GetInstance();
@@ -44,11 +44,22 @@ struct WeightIngress
         ++submitted;
     }
 
-    void Hold(unsigned now)
+    void Hold(unsigned now, unsigned window = LAB_ELECTION_MS)
     {
         VerifyOrQuit(!holding && !released && submitted == sent);
-        weight_wire_hold(now, LAB_ELECTION_MS);
+        weight_wire_hold(now, window);
         holding = true;
+    }
+
+    void Cancel(unsigned now)
+    {
+        VerifyOrQuit(holding && queued == sent - submitted);
+        // At the absolute deadline the entire remaining batch is stale,
+        // even a packet that also reaches its age limit on this tick.
+        cancelled = queued - expired;
+        VerifyOrQuit(weight_wire_release(now) == 0);
+        holding = false;
+        released = true;
     }
 
     void Release(Node &gateway, const Ip6::Address &dst, const Ip6::Address &src, unsigned now)

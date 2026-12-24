@@ -2859,6 +2859,49 @@ longer valid. Successful direct pings during overlap cannot establish
 Ethernet reachability. The [physical procedure](docs/renumbering.md)
 still requires host route and packet evidence on an idle bench.
 
+### Deadline costs during automatic prefix replacement
+
+On 24 December, [the paired sweep](tests/manager_renumber.py) counted
+a reply as timely only when it arrived **less than 1,000 ms after that
+request was issued**. For the five replacements above, all seven
+immediate losses at 500 ms sampling and all eight at 100 ms sampling
+were IDs that the wait experiment queued. Ordinary waiting delivered
+146 of 150 replies on time with either sampling interval. Four more
+arrived late. Immediate sending delivered 143 and 142 on time,
+respectively. Counting only eventual delivery overstates the benefit.
+
+The following simulation delayed acting on B's Network Data after
+installing the new prefix with 500 ms sampling. The observer continued
+checking every 100 ms. It saw the route before the imposed delay in
+every case. This isolates delayed recognition. The route was usable
+during much of the interval, so these results cannot predict delivery
+during an actual outage. Each cell covers 150 requests, 30 per seed,
+at one request per second. The two windows use the same packet lifetime
+of three seconds. Results are **eventual / timely** replies.
+
+| Earliest action after installation | 3 s hold limit | 5 s hold limit |
+| --- | ---: | ---: |
+| 2.9 s | 150 / 140 | 150 / 140 |
+| 3.0 s | 135 / 135 | 145 / 135 |
+| 4.9 s | 135 / 135 | 140 / 130 |
+| 5.0, 5.1 or 10 s, each | 135 / 135 | 125 / 125 |
+
+The [lwIP queue](main/forward.c) cancels its remaining batch at the
+absolute deadline before admitting the next probe. With the five-second
+limit and a five-second delay, ten packets aged out during admission
+and fifteen were cancelled at the deadline. All 125 subsequent requests
+reached the peer and received timely replies. With the three-second
+limit, fifteen packets were cancelled and none aged out earlier.
+A separate [burst check](tests/weight_wire_checks.c) filled all four
+slots and verified that two simultaneous expirations freed both slots
+without reordering younger requests.
+
+Repeat with `tools/test-weight-recovery.sh` and its `--board-timers`
+variant. Compare the matched cut, promotion, prefix selection, route
+observation and gateway role traces before comparing packet IDs. These
+are test-only queue policies for renumbering. Keep firmware settings
+unchanged pending physical timing and host route evidence.
+
 ## Restoring both directions of a relay link
 
 On 24 December, `tests/relay_restore.py` ran the same 100 Nexus seeds

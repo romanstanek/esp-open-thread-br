@@ -172,12 +172,18 @@ const uint8_t *weight_wire_packet(unsigned index)
     return frames[index];
 }
 
-void weight_wire_check_expiry(unsigned enqueued, unsigned expired, unsigned max_wait_ms)
+void weight_wire_verify(unsigned enqueued, unsigned expired, unsigned cancelled, unsigned max_wait_ms)
 {
     struct lab_hold_stats stats = lab_hold_stats();
     assert(expired <= enqueued && stats.enqueued == enqueued && stats.expired == expired);
-    assert(stats.reinjected == enqueued - expired && stats.max_wait_ms == max_wait_ms);
-    assert(!stats.cancelled && !stats.full && !stats.no_memory);
+    assert(stats.cancelled == cancelled && cancelled <= enqueued - expired);
+    assert(stats.reinjected == enqueued - expired - cancelled && stats.max_wait_ms == max_wait_ms);
+    assert(!stats.full && !stats.no_memory);
+}
+
+void weight_wire_check_expiry(unsigned enqueued, unsigned expired, unsigned max_wait_ms)
+{
+    weight_wire_verify(enqueued, expired, 0, max_wait_ms);
     lab_disable();
     netif_remove(&mesh);
     netif_remove(&eth);

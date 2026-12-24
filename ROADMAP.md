@@ -58,7 +58,10 @@ five of 100 runs deprecated the peer's original address.
 In [those five simulated replacements](FAILOVER-PLAN.md#traffic-across-automatic-omr-replacement),
 the old address still answered on Thread while Ethernet rejected it.
 Waiting for a learned return route raised new-address replies from
-143/150 to 150/150 with 500 ms sampling. The default 120-second timeout
+143/150 to 150/150 with 500 ms sampling. Only [146 arrived within
+one second](FAILOVER-PLAN.md#deadline-costs-during-automatic-prefix-replacement).
+Delaying action for five seconds reduced timely delivery to 125/150
+with a five-second queue deadline. The default 120-second timeout
 retained the original prefix in both longer outage tests. Physical
 renumbering and expiry remain open.
 
