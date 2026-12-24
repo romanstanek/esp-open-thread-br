@@ -366,6 +366,16 @@ expired. A null value means the interval lacks valid MAC counters or a
 confirmed boot identity. Multiple timeouts in one interval share these
 counts. Never add them together.
 
+`mac_context.current` and `mac_context.following` cover the same two
+intervals as the callback search. Each gateway reports direct retry
+expirations, unknown-neighbor errors and receive security errors when
+available. A null following window means the next poll has yet to
+close. A null board means missing counters or unconfirmed boot identity.
+Older MAC records can lack individual fields. The following interval
+does not contribute to `retry_pattern`. In a synthetic replay, one
+expiration, three unknown-neighbor errors and two security errors on
+P4 in that interval left the original timeout unclassified.
+
 `retry_pattern` requires one timeout across both directions, matching
 stream totals and the expected ordered sequences in the affected
 stream, including across 16-bit wrap. The next poll must be complete.
@@ -1671,6 +1681,12 @@ device-specific effects.
 
 #### Compare the elapsed time around mesh timeouts
 
+For collectors with two fixed 1.3-second console waits, pass
+`--fixed-waits` to `tools/soak_deadlines.py`. It rejects a window shorter
+than 2,595 ms in any selected round, allowing 5 ms of clock skew.
+This includes successful controls. Both physical captures passed this
+check over the 1,160 and 4,200 rounds in the IP activity comparison.
+
 Run `python3 tools/soak_deadlines.py soak private/soak --rounds 3600`
 to compare a fixed prefix of a validated capture. Omit `--rounds` for
 all closed intervals or add `--btmf` for retained Backbone TMF builds.
@@ -1707,6 +1723,35 @@ Only one matched sequence 1 reply took as long or longer. All four
 RTTs in round 2762 fell below their respective control medians.
 The two losses therefore lack a consistent preceding wired slowdown.
 This comparison cannot detect interference during the mesh probes.
+
+#### Compare IP activity across complete poll intervals
+
+Run `python3 tools/soak_activity.py soak private/soak --intervals 420`
+for the first 420 closed intervals. Omit the limit for all closed
+intervals. Add `--btmf` for retained Backbone TMF builds. Each failed
+interval appears once, including when several probes failed. Controls
+must have no mesh losses, the same starting payload order and identical
+request and reply counts on each gateway. A missing IP delta excludes
+that board from the comparison. The fleet comparison requires all four.
+
+On 24 December we compared the 22 December capture through round 1159
+and the 23 December capture through round 4199. Each failed interval
+had one of eight successful IP transmit or receive counts strictly
+above its own nearest-rank 95th percentile. Neither had an IP error.
+
+| Timeout round | Samples | High count | Observed | Control median | Control p95 | Controls at least as high on this counter | Controls above any of eight thresholds |
+| ---: | --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 981 | 98–99 | S3 transmit | 53 | 46 | 52 | 4/115 | 15/115 |
+| 2762 | 276–277 | MP10 receive | 123 | 119 | 122 | 16/419 | 31/419 |
+
+`fleet_counts_above_p95` compares the number of elevated counts with
+that in each complete control using the same eight cutoffs. The two
+elevations involve different boards and directions. Five-minute totals
+include other traffic and cannot locate a packet or establish a cause.
+Neither capture provided usable MAC counters in the affected or following
+interval. Both remain failed runs.
+
+#### Compare passive route observations
 
 When the Mac runs one `route get` before each two-ping command, compare
 the validated wired observations with the passive route table and routing

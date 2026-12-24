@@ -54,6 +54,10 @@ class Deadlines(unittest.TestCase):
         self.assertEqual(wired["waveshare_seq0"]["rtt_ms"], 100)
         self.assertEqual(wired["s3_seq1"]["controls"]["at_least_as_large"], 3)
         self.assertEqual(wired["waveshare_seq1"]["controls"]["at_least_as_large"], 4)
+        # A short matched control invalidates the comparison even if seq 1 arrived early.
+        pairs[1].received[0] = rounds[0] - timedelta(microseconds=2_594_999)
+        with self.assertRaisesRegex(ValueError, "round 0 too short"):
+            mesh_windows(losses, pairs, rounds, "soak", fixed_waits=True)
 
     def test_real_parser(self):
         with tempfile.TemporaryDirectory() as name:
@@ -76,6 +80,16 @@ class Deadlines(unittest.TestCase):
             self.assertEqual(event["lost"], ["p"])
             self.assertIsNone(event["controls"])
             self.assertIsNone(event["preceding_wired"]["peak"]["controls"])
+            lines[2] = lines[2].replace("10Z", "10.595Z")
+            lines[4] = lines[4].replace("40Z", "40.594999Z")
+            timeline.write_text("\n".join(lines) + "\n")
+            self.assertEqual(analyze(root, root, "smoke", fixed_waits=True, limit=1)["rounds"], 1)
+            with self.assertRaisesRegex(ValueError, "round 1 too short"):
+                analyze(root, root, "smoke", fixed_waits=True)
+            lines[4] = lines[4].replace("40.594999Z", "40.595Z")
+            timeline.write_text("\n".join(lines) + "\n")
+            event, = analyze(root, root, "smoke", fixed_waits=True)["mesh_timeout_windows"]
+            self.assertEqual(event["window_us"], 2_595_000)
             original = soak_routes.report
 
             def changed(*args, **kwargs):
@@ -95,6 +109,8 @@ class Deadlines(unittest.TestCase):
             self.assertEqual(summary["validated_rounds"], 2)
             self.assertEqual(set(summary["wired"]), {"wired_s3_1232", "wired_waveshare_8"})
             self.assertEqual(sum(row["replies"] for row in summary["wired"].values()), 4)
+            with self.assertRaisesRegex(ValueError, "round 0 too short"):
+                analyze(root, root, "smoke", fixed_waits=True)
             for limit in (0, 3):
                 with self.assertRaises(ValueError):
                     analyze(root, root, "smoke", limit=limit)

@@ -247,7 +247,7 @@ def mesh_observations(echo, index, per_sample, losses):
 
 
 def report(directory, root, mode, *, progress=False, btmf=False, boundary=None,
-           diagnose_loss=False, path_deltas=None):
+           diagnose_loss=False, path_deltas=None, interval_deltas=None):
     require(not diagnose_loss or (progress and boundary is None), "loss diagnostics require standalone progress")
     losses = {} if diagnose_loss else None
     span, interval = MODES[mode]
@@ -290,6 +290,8 @@ def report(directory, root, mode, *, progress=False, btmf=False, boundary=None,
             before, after = traces[board][1][i:i+2]
             event["interval_forwarding"][board] = dict(requests=after[0] - before[0],
                                                         replies=after[1] - before[1])
+    if interval_deltas is not None:
+        interval_deltas.update(ip=ip, mac=mac)
     if boundary is not None:
         # Keep network identities internal to the replay.
         boundary.update(first=start + timedelta(seconds=samples[0]),

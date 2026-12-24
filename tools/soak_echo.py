@@ -138,6 +138,21 @@ def anchors_in_rounds(rows, field, seq, index, per_sample):
     return True
 
 
+def mac_context(mac, boot, index, samples):
+    """Show both callback windows without attributing aggregate errors to the probe."""
+    def window(i):
+        if i + 1 >= samples:
+            return None
+        context = {"sample_bounds": [i, i + 1]}
+        for board in ("mp10", "p4"):
+            delta = mac[board][i] if boot[board] else None
+            context[board] = None if delta is None else {
+                key: delta.get(key) for key in ("mac_direct_exp", "mac_unknown", "mac_sec")}
+        return context
+
+    return dict(current=window(index), following=window(index + 1))
+
+
 def retry_evidence(loss, boot, sender, receiver, incoming, outgoing):
     """Compare interval-wide retry exhaustion with an isolated callback gap."""
     retries = {}
@@ -179,7 +194,9 @@ def analyze(directory, root, mode, *, btmf=False):
     logs = {name: path.read_bytes() for name, path in paths.items()}
     mesh = directory / "mesh.txt"
     raw = mesh.read_bytes()
-    result = report(directory, root, mode, progress=True, btmf=btmf, diagnose_loss=True)
+    deltas = {}
+    result = report(directory, root, mode, progress=True, btmf=btmf, diagnose_loss=True,
+                    interval_deltas=deltas)
     require(not result["health_issues"] and mesh.read_bytes().startswith(raw), "inconsistent capture")
     probes = result["probes"]
     rows, boot, available, timed = {}, {}, {}, {}
@@ -239,6 +256,7 @@ def analyze(directory, root, mode, *, btmf=False):
             pattern = None
         events.append(dict(round=i, direction=f"{sender}_to_{receiver}", sequence_inferred=seq is not None,
                            direct_expirations=retries, retry_pattern=pattern,
+                           mac_context=mac_context(deltas["mac"], boot, index, result["samples"]),
                            sample_bounds=[index, index+1], request=incoming, reply=outgoing, timing=timing))
     return dict(diagnostic_only=True, rounds=probes["rounds"], history_available=available,
                 boot_id_observed=boot, timing_available=timed, timeouts=events)

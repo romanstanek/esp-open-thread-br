@@ -9,9 +9,10 @@ import unittest
 
 from soak_fixtures import mesh
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+from endurance import MAC
 from fleet_endurance import build_directory
 from restore_trial import P4_BOOT_FORMAT, UART_BOOT_FORMAT
-from soak_echo import (analyze, matching_sequences, observations, poll_ticks, relative_delay,
+from soak_echo import (analyze, mac_context, matching_sequences, observations, poll_ticks, relative_delay,
                        retry_evidence, sequences)
 
 
@@ -26,6 +27,20 @@ def sample(i, seqs):
 
 
 class Echo(unittest.TestCase):
+    def test_mac_windows(self):
+        old = dict(mac_direct_exp=1)
+        extra = dict(mac_direct_exp=0, mac_unknown=3, mac_sec=2)
+        mac = {"mp10": [None, old, None], "p4": [None, None, extra]}
+        boot = {"mp10": True, "p4": True}
+        context = mac_context(mac, boot, 1, 4)
+        self.assertEqual(context["current"], dict(sample_bounds=[1, 2], p4=None,
+                         mp10=dict(mac_direct_exp=1, mac_unknown=None, mac_sec=None)))
+        self.assertEqual(context["following"], dict(sample_bounds=[2, 3], mp10=None, p4=extra))
+        boot["p4"] = False
+        last = mac_context(mac, boot, 2, 4)
+        self.assertEqual(last["current"], dict(sample_bounds=[2, 3], mp10=None, p4=None))
+        self.assertIsNone(last["following"])
+
     def test_retry_streams_across_wrap(self):
         success = [65533, 65534, 65535, 1]
         requests = [65533, 65534, 65535, 0, 1]
@@ -204,15 +219,35 @@ class Echo(unittest.TestCase):
             self.assertTrue(result["diagnostic_only"])
             event, = result["timeouts"]
             self.assertEqual(event["direct_expirations"], {"mp10": None, "p4": None})
+            self.assertEqual(event["mac_context"]["following"], dict(sample_bounds=[1, 2], mp10=None, p4=None))
             self.assertIsNone(event["retry_pattern"])
             self.assertEqual((event["request"], event["reply"]), ("current", "following"))
             self.assertNotIn("0123456789abcdef", json.dumps(result))
             self.assertIsNone(event["timing"])
+            # A late callback shares its following interval with unrelated
+            # receiver errors and an expiration. Keep these out of retry_pattern.
+            install("p4", P4_BOOT_FORMAT + history + b" mac_unknown=%u mac_sec=%u")
+            path = logs / "p4.log"
+            text = path.read_text()
+            for i in range(3):
+                values = dict.fromkeys(MAC, 0)
+                values.update(mac_tx=100*i, mac_rx=100*i, mac_direct_exp=int(i == 2),
+                              mac_unknown=i*i, mac_sec=2*i)
+                text = text.replace("mac_counters=unavailable",
+                                    " ".join(f"{k}={v}" for k, v in values.items()), 1)
+            path.write_text(text)
+            event, = analyze(logs, root, "soak")["timeouts"]
+            self.assertEqual(event["mac_context"]["current"]["p4"],
+                             dict(mac_direct_exp=0, mac_unknown=1, mac_sec=2))
+            self.assertEqual(event["mac_context"]["following"]["p4"],
+                             dict(mac_direct_exp=1, mac_unknown=3, mac_sec=2))
+            self.assertEqual(event["direct_expirations"]["p4"], 0)
+            self.assertIsNone(event["retry_pattern"])
             timed = history + b"req_ms\0reply_ms\0"
             install("mp10", UART_BOOT_FORMAT + timed)
             with self.assertRaisesRegex(ValueError, "history disagrees"):
                 analyze(logs, root, "soak")
-            install("p4", P4_BOOT_FORMAT + timed)
+            install("p4", P4_BOOT_FORMAT + timed + b" mac_unknown=%u mac_sec=%u")
             for board in ("mp10", "p4"):
                 path = logs / (board + ".log")
                 output = []

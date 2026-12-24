@@ -46,7 +46,7 @@ def compare_wired(observed, controls):
     return result
 
 
-def mesh_windows(losses, pairs, rounds, mode):
+def mesh_windows(losses, pairs, rounds, mode, *, fixed_waits=False):
     """Compare elapsed windows without subtracting RTTs from fixed console waits."""
     missing = defaultdict(list)
     for event in losses:
@@ -60,6 +60,11 @@ def mesh_windows(losses, pairs, rounds, mode):
         a, b = pairs[2*i:2*i+2]
         require(a.index == b.index == i and b.board == "waveshare", "unexpected wired order")
         elapsed = round((completed - max(b.received.values())).total_seconds() * 1000000)
+        if fixed_waits:
+            # Two sequential 1.3 s console waits, allowing 5 ms total timestamp skew.
+            require(elapsed >= 2_595_000, f"round {i} too short for fixed waits")
+            if not losses:
+                continue
         group = (i % cycle, bool(a.notice), bool(b.notice))
         rtts = {f"{board}_seq{seq}": ms for board, pair in (("s3", a), ("waveshare", b))
                 for seq, ms in enumerate(pair.rtts)}
@@ -84,7 +89,7 @@ def mesh_windows(losses, pairs, rounds, mode):
     return result
 
 
-def analyze(directory, root, mode, *, btmf=False, limit=None):
+def analyze(directory, root, mode, *, btmf=False, limit=None, fixed_waits=False):
     result, pairs, rounds = diagnostic_pairs(directory, root, mode, btmf)
     probes = result["probes"]
     if limit is None:
@@ -95,7 +100,9 @@ def analyze(directory, root, mode, *, btmf=False, limit=None):
         if pair.index < limit:
             selected[f"wired_{pair.board}_{pair.size}"].append(pair.rtts)
     losses = [e for e in probes.get("mesh_losses", []) if e["round"] < limit]
-    events = mesh_windows(losses, pairs, rounds[:limit], mode) if losses else []
+    events = []
+    if losses or fixed_waits:
+        events = mesh_windows(losses, pairs, rounds[:limit], mode, fixed_waits=fixed_waits)
     return dict(diagnostic_only=True, mesh_timeout_windows=events, rounds=limit, validated_rounds=len(rounds),
                 mesh_losses_in_validated_rounds=len(probes.get("mesh_losses", [])),
                 wired={k: paired_windows(v) for k, v in sorted(selected.items())})
@@ -107,10 +114,13 @@ if __name__ == "__main__":
     parser.add_argument("directory", type=Path)
     parser.add_argument("--build-root", type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument("--btmf", action="store_true")
+    parser.add_argument("--fixed-waits", action="store_true",
+                        help="require at least 2595 ms for both console waits in every selected round")
     parser.add_argument("--rounds", type=int, help="summarize only the first N validated rounds")
     args = parser.parse_args()
     try:
-        summary = analyze(args.directory, args.build_root, args.mode, btmf=args.btmf, limit=args.rounds)
+        summary = analyze(args.directory, args.build_root, args.mode, btmf=args.btmf, limit=args.rounds,
+                          fixed_waits=args.fixed_waits)
     except (OSError, ValueError, OverflowError, RecursionError):
-        parser.error("check the round limit, completed samples and build evidence")
+        parser.error("check the round limit, console waits, completed samples and build evidence")
     print(json.dumps(summary, indent=2))

@@ -116,10 +116,10 @@ in total showing no service. The updated listing still took about 108 seconds to
 Physical discovery needs independent service and packet observations.
 
 The 48-hour physical soak started on 23 December cannot pass the
-zero-loss check. At 34 hours 55 minutes the four boards had 420 samples
-with no reported health issues. All 16,760 wired replies arrived through
-MP10, including three that took at least one second. Of 8,380 mesh
-probes, 8,379 returned. In round 2762 the P4 CLI
+zero-loss check. At 35 hours the four boards had 421 samples
+with no reported health issues. All 16,800 wired replies arrived through
+MP10, including three that took at least one second. Of 8,400 mesh
+probes, 8,399 returned. In round 2762 the P4 CLI
 reported one packet sent to MP10 and none received within one second.
 The opposite probe took 36 ms. The next round passed in both directions.
 The observer stopped and the collector continued for diagnosis.
@@ -169,10 +169,17 @@ unexplained.
 were close to the median of successful rounds with matching health
 poll position, payload order and wired timeout notices. Across the
 first 1,160 rounds of the earlier run, round 981 took 2,832.311 ms
-versus 2,832.482 ms for 115 controls. Across 3,600 rounds of the
-later run, round 2762 took 2,831.263 ms versus 2,834.478 ms for
-359 controls. Neither window shows a prolonged collection cycle.
+versus 2,832.482 ms for 115 controls. Across 4,200 rounds of the
+later run, round 2762 took 2,831.263 ms versus 2,833.632 ms for
+419 controls. Neither window shows a prolonged collection cycle.
 The fixed console waits leave packet timing unresolved.
+
+[Five-minute IP activity](docs/health.md#compare-ip-activity-across-complete-poll-intervals)
+showed one elevated count in each timeout interval, S3 transmit in the
+first and MP10 receive in the second. At least one count exceeded its
+95th percentile in 15 of 115 and 31 of 419 successful intervals
+respectively. Neither capture shows a common board and direction
+with elevated activity. Both passed the minimum console wait check.
 
 Only the earlier timeout followed a wired RTT above the matched 95th
 percentile. In [4,200 simulated trials](docs/health.md#short-one-way-radio-interruptions-under-load),

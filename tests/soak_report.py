@@ -11,6 +11,7 @@ from soak_fixtures import TASKS, mesh, record, wired
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from soak_boot import inspect as inspect_boot
+from soak_activity import analyze as activity
 from soak_probes import verify_probes
 from endurance import ip_delta
 from fleet_endurance import fleet
@@ -245,6 +246,14 @@ def exercise_completed_loss(root):
     probes = diag["probes"]
     assert [(e["round"], e["direction"]) for e in probes["mesh_losses"]] == [(981, "m")]
     assert probes["mesh_losses"][0]["sample_bounds"] == [98, 99]
+    assert not activity(root, root, "soak", limit=98)["loss_intervals"]
+    comparison = activity(root, root, "soak")
+    event, = comparison["loss_intervals"]
+    assert comparison["diagnostic_only"] and comparison["intervals"] == 576
+    assert event["sample_bounds"] == [98, 99] and event["losses"] == 1
+    for board, row in probes["mesh_losses"][0]["interval_ip"].items():
+        if row is not None:
+            assert {k: v["value"] for k, v in event["boards"][board].items()} == row
     directions = probes["mesh_losses"][0]["interval_mesh"]
     assert directions["mp10_to_p4"] == dict(cli_sent=10, cli_received=9, requests_observed=None, replies_observed=None)
     assert directions["p4_to_mp10"]["cli_received"] == 10
