@@ -12,6 +12,7 @@ from tempfile import TemporaryDirectory
 from renumber_cut_nexus import MACS, MS, ROUTERS, SECOND, ethernet, verify_cut
 from renumber_cut import sampler
 from renumber_overlap import overlap
+import renumber_second
 from renumber_wired import remaining_at_requests, wired, request_signature
 from withdrawal_wire import ALL_NODES, ALL_NODES_MAC, direct_ra
 
@@ -62,9 +63,12 @@ def after_return(frames, old, new, enable, high):
     return first, low, zero
 
 
-def run(binary, seed, trel, mode, early=False, lan=False, *, arm=None):
+def run(binary, seed, trel, mode, early=False, lan=False, *, arm=None, second=False):
     lan = lan or arm is not None
     options = {None: [], "B": [], "A": ["--via-a"], "steer": ["--steer-a"]}[arm]
+    if second:
+        assert arm in ("A", "steer")
+        options.append("--second-cut")
     trial = "wired" if lan else "overlap" if early else "restore"
     early = early or lan
     with TemporaryDirectory() as tmp:
@@ -85,6 +89,13 @@ def run(binary, seed, trel, mode, early=False, lan=False, *, arm=None):
     cut = int(cut) * MS
     assert cut < power < router and enable - router == 3000 * MS
     assert enable - power <= 210 * SECOND and 100 * MS <= converge - enable <= 60 * SECOND
+    if second:
+        (event,) = re.findall(r"^second cut_ms=(\d+) steer=([01])$", result.stdout, re.M)
+        failure = int(event[0]) * MS
+        assert failure == enable + 390 * SECOND and int(event[1]) == (arm == "steer")
+        after = renumber_second.verify(frames, failure, result.stdout)
+        signature = request_signature(frames, 10)
+        frames = [(stamp, frame) for stamp, frame in frames if stamp < failure]
     assert all(a[0] <= b[0] for a, b in zip(frames, frames[1:]))
     if early:
         (ages,) = re.findall(r"^overlap old_slaac_low_ms=(\d+) new_slaac_ms=(\d+) old_rio_low_ms=(\d+)$",
@@ -153,6 +164,18 @@ def run(binary, seed, trel, mode, early=False, lan=False, *, arm=None):
             row["before_decision"] = [(t, f) for t, f in frames if t < start * MS]
             row["latencies"] = latencies
             row["switch_ms"] = switched - start if steer else None
+            if second:
+                selected = re.findall(r"^second id=\d+ via=A selected=([AB]) ", result.stdout, re.M)
+                retries = [int(n) for n in re.findall(r"^second id=.* retries=(\d+) ", result.stdout, re.M)]
+                assert len(selected) == len(retries) == 6
+                (switch,) = re.findall(r"^second parent_a_ms=(\d+)$", result.stdout, re.M)
+                switch = int(switch)
+                assert switch % 100 == 0 and selected == ["A" if i * 10000 >= switch else "B" for i in range(6)]
+                first_id = 5 + after.index(True)
+                (first_delay,) = re.findall(rf"^second id={first_id} .* reply_ms=(\d+)$", result.stdout, re.M)
+                row["first_reply_ms"] = (first_id - 5) * 10000 + int(first_delay)
+                row["parent_a_ms"] = switch
+                row["second"] = (signature, after, selected, retries)
     return row
 
 
@@ -175,6 +198,26 @@ def compare(binary, seed, trel, mode):
                 parent_switch=steered["switch_ms"])
 
 
+def second_cut(binary, seed, trel, mode):
+    baseline, steered = [run(binary, seed, trel, mode, arm=arm, second=True) for arm in ("A", "steer")]
+    assert baseline["pair"] == steered["pair"]
+    assert baseline["before_decision"] == steered["before_decision"]
+    assert baseline["child"][0] == steered["child"][0]
+    assert baseline["latencies"][0] == steered["latencies"][0]
+    packets, replies, hops, retries = baseline["second"]
+    other, delivered, selected, expiries = steered["second"]
+    assert packets == other
+    assert all(delivered) and selected == ["A"] * 6
+    assert hops[0] == "B" and replies[-1]
+    assert tuple(hop == "A" for hop in hops) == replies
+    assert retries == [int(not received) for received in replies] and not any(expiries)
+    return dict(default_replies=sum(replies), steered_replies=sum(delivered),
+                default_retries=sum(retries), steered_retries=sum(expiries),
+                default_parent_a_ms=baseline["parent_a_ms"], default_first_ms=baseline["first_reply_ms"],
+                steered_first_ms=steered["first_reply_ms"],
+                default_B_selections=hops.count("B"))
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary")
@@ -183,15 +226,18 @@ if __name__ == "__main__":
     trials.add_argument("--overlap", action="store_true", help="restore 80 s after NEW becomes preferred")
     trials.add_argument("--wired", action="store_true", help="compare wired and Thread echoes during overlap")
     trials.add_argument("--compare", action="store_true", help="pair survivor, restored and steered ingress trials")
+    trials.add_argument("--second-cut", action="store_true", help="power down B after A returns, with and without steering")
     parser.add_argument("--seeds", type=int, default=1)
     args = parser.parse_args()
     if not 1 <= args.seeds <= 100:
         parser.error("choose 1 to 100 seeds")
     transport = "TREL" if args.trel else "radio-only"
-    trial = next((name for name in ("compare", "wired", "overlap") if getattr(args, name)), "restore")
+    trial = next((name for name in ("second_cut", "compare", "wired", "overlap") if getattr(args, name)), "restore")
     for mode in ("auto", "high"):
         with ThreadPoolExecutor(max_workers=3) as pool:
             worker, options = (compare, ()) if args.compare else (run, (args.overlap, args.wired))
+            if args.second_cut:
+                worker, options = second_cut, ()
             runs = [pool.submit(worker, args.binary, seed, args.trel, mode, *options)
                     for seed in range(1, args.seeds + 1)]
             results = []
@@ -209,7 +255,9 @@ if __name__ == "__main__":
                   f"max thread echo={max(delay for _, _, delay in samples)} ms")
         for name in results[0]:
             times = [row[name] for row in results]
-            if args.compare:
+            if args.second_cut:
+                print(f"{trial}-{mode} {name} min={min(times)} median={median(times)} max={max(times)} total={sum(times)}")
+            elif args.compare:
                 print(f"{trial}-{mode} {name} min={min(times)} median={median(times)} max={max(times)} ms "
                       f"unchanged={times.count(0)}")
             else:

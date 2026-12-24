@@ -646,6 +646,13 @@ Thread external route preference moved the next preferred-address reply
 to A. The largest round-trip gains came before the sleepy child received
 the request. The return interval changed by at most 4 ms.
 
+In [400 paired second cuts](docs/renumbering.md#cut-power-to-the-survivor-after-the-original-gateway-returns),
+all six simulated requests through restored A reached the sleepy child
+in each run. At equal preference, the first four replies were lost
+after B went offline. Steering the Thread return route to A before
+the cut preserved all six replies. This covers the first minute of
+a planned shutdown with fixed ingress. Physical validation is open.
+
 The [bounded probe comparison](docs/renumbering.md#compare-bounded-probes)
 used the same simulated topology with six successful eight-byte echoes
 to the original router's mesh-local RLOC before failure. Senders continued

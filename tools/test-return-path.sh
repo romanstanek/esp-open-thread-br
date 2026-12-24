@@ -27,6 +27,7 @@ grep '^PASS  ' "$build/return.log"
 python3 tests/demotion_controls.py "$build"
 
 python3 tests/renumber_wired_packets.py
+python3 tests/renumber_second_packets.py
 if [[ $radio == ON ]]; then
     cmake --build "$build" --target openbr-stop-path
     python3 tests/cable_polls.py "$build"
@@ -42,12 +43,14 @@ if [[ $radio == ON ]]; then
     python3 tests/renumber_restore.py "$build/openbr-renumber" --overlap
     python3 tests/renumber_restore.py "$build/openbr-renumber" --wired
     python3 tests/renumber_restore.py "$build/openbr-renumber" --compare
+    python3 tests/renumber_restore.py "$build/openbr-renumber" --second-cut
 else
     python3 tests/renumber_cut_nexus.py "$build/openbr-renumber" --trel
     python3 tests/renumber_restore.py "$build/openbr-renumber" --trel
     python3 tests/renumber_restore.py "$build/openbr-renumber" --trel --overlap
     python3 tests/renumber_restore.py "$build/openbr-renumber" --trel --wired
     python3 tests/renumber_restore.py "$build/openbr-renumber" --trel --compare
+    python3 tests/renumber_restore.py "$build/openbr-renumber" --trel --second-cut
 fi
 
 python3 tests/renumber.py "$build" "$@"

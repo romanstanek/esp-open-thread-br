@@ -4,7 +4,7 @@
 struct RestoreDelivery {
     CableEcho &echo;
     Node &child;
-    unsigned polls = 0, received = 0;
+    unsigned polls = 0, received = 0, atChild = 0;
 
     unsigned Polls() const { return child.Get<Mac::Mac>().GetCounters().mTxDataPoll; }
 
@@ -16,7 +16,10 @@ struct RestoreDelivery {
             !otIp6IsAddressEqual(&info->mPeerAddr, &d.echo.host)) return;
         ++d.received;
         VerifyOrQuit(d.echo.accepted && icmp.GetId() == d.echo.id && !icmp.GetSequence() &&
-                     d.echo.id == 2 * d.received && otIp6IsAddressEqual(&info->mSockAddr, &d.echo.dst));
+                     d.echo.id == (d.received <= 2 ? 2 * d.received : d.received + 2) &&
+                     otIp6IsAddressEqual(&info->mSockAddr, &d.echo.dst));
+        d.atChild = CableEcho::Now();
+        if (d.echo.id > 4) return;
         printf("return child_id=%u delay_ms=%u polls=%u\n", d.echo.id, CableEcho::Now() - d.echo.sent,
                d.Polls() - d.polls);
     }
@@ -27,7 +30,7 @@ struct RestoreDelivery {
 // provisioning is permitted here, and the previous instance no longer exists.
 static void Restore(Core &sim, Node &leader, Node &a, Node &b, Node &child, Probes &probes,
                     const otOperationalDatasetTlvs &saved, bool automatic, bool radioOnly, unsigned oldLow = 0,
-                    Node *lan = nullptr, bool viaA = false, bool steer = false)
+                    Node *lan = nullptr, bool viaA = false, bool steer = false, bool secondCut = false)
 {
     sim.SetInfraIfImpairmentHook(nullptr);
     const auto partition = otThreadGetPartitionId(&leader.GetInstance());
@@ -225,15 +228,54 @@ static void Restore(Core &sim, Node &leader, Node &a, Node &b, Node &child, Prob
     VerifyOrQuit(probes.received[12]);
     if (lan) {
         VerifyOrQuit(echo.id == 4 && !echo.via && !checkpoint && delivery.received == 2);
-        SuccessOrQuit(child.Get<Ip6::Icmp>().UnregisterHandler(observe));
         printf("return decision_ms=%u steer=%d switched_ms=%u\n", decision, steer, switched);
-        if (steer) {
+        if (secondCut) {
+            VerifyOrQuit(viaA && viaReturning() == steer);
+            const auto failed = now();
+            unsigned selectedA = steer ? failed : 0;
+            printf("second cut_ms=%u steer=%d\n", failed, steer);
+            otIp6SetReceiveCallback(&b.GetInstance(), nullptr, nullptr);
+            b.SetPowered(false);
+            auto retries = [&]() { return leader.Get<Mac::Mac>().GetCounters().mTxDirectMaxRetryExpiry; };
+            for (unsigned id = 5; id <= 10; ++id) {
+                echo.a.Sync(true);
+                VerifyOrQuit(echo.a.installed && echo.a.omr == winner && Registered(leader, child, preferred));
+                const auto prior = retries();
+                const bool selected = viaReturning();
+                echo.Send(echo.a, preferred);
+                for (unsigned tick = 0; tick < 100; ++tick) {
+                    sim.AdvanceTime(100);
+                    const bool choseA = viaReturning();
+                    if (!selectedA && choseA) selectedA = now();
+                    if (selectedA) VerifyOrQuit(choseA);
+                    Ip6::Address peer;
+                    VerifyOrQuit(!b.IsPowered() && leader.Get<Mle::Mle>().IsLeader() && a.Get<Mle::Mle>().IsRouter() &&
+                                 child.Get<Mle::Mle>().IsChild() && Address(child, winner, &peer) == Preferred &&
+                                 peer == preferred && Favored(a, winner));
+                    for (Node *node : {&leader, &a, &child})
+                        VerifyOrQuit(otThreadGetPartitionId(&node->GetInstance()) == partition);
+                }
+                VerifyOrQuit(echo.id == id && delivery.received == id - 2 && delivery.atChild >= echo.sent);
+                printf("second id=%u via=A selected=%c child_ms=%u retries=%u reply_ms=%d\n",
+                       id, selected ? 'A' : 'B', delivery.atChild - echo.sent, retries() - prior,
+                       echo.received ? int(echo.received - echo.sent) : -1);
+                if (!echo.received) echo.CheckUnresolved();
+                else {
+                    VerifyOrQuit(echo.attempted && echo.accepted && echo.returned == &echo.a && echo.emitted);
+                    echo.via = nullptr;
+                }
+            }
+            VerifyOrQuit(selectedA);
+            printf("second parent_a_ms=%u\n", selectedA - failed);
+        } else if (steer) {
             VerifyOrQuit(switched && viaReturning());
             otBorderRoutingClearRoutePreference(&b.GetInstance());
             VerifyOrQuit(otBorderRoutingGetRoutePreference(&b.GetInstance()) == OT_ROUTE_PREFERENCE_MED);
         }
         sim.SetInfraIfImpairmentHook(nullptr);
-        for (Node *node : {&a, &b}) otIp6SetReceiveCallback(&node->GetInstance(), nullptr, nullptr);
+        SuccessOrQuit(child.Get<Ip6::Icmp>().UnregisterHandler(observe));
+        otIp6SetReceiveCallback(&a.GetInstance(), nullptr, nullptr);
+        if (!secondCut) otIp6SetReceiveCallback(&b.GetInstance(), nullptr, nullptr);
         lan->mInfraIf.SetEchoReplyHandler(nullptr, nullptr);
     }
     if (oldLow) {

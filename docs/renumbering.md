@@ -675,6 +675,53 @@ Compare the same probe across runs. During hardware trials capture
 the child's receipt time, both gateways' counters and the Ethernet
 reply source separately before attributing a delay to return routing.
 
+### Cut power to the survivor after the original gateway returns
+
+This Nexus experiment asks whether steering the Thread return route
+before planned maintenance protects the sleepy child's replies. Run the
+two restored-A ingress cases above with a second simulated power cut.
+Keep the first case at equal preference. In the second, leave B's
+external route at low preference after confirming a reply through A.
+Both cases cut B 390 seconds after A enables routing. The independent
+leader remains the child's parent. No physical consoles are used.
+
+```bash
+python3 tests/renumber_second_packets.py
+python3 tests/renumber_restore.py build-ot-radio/openbr-renumber --second-cut --seeds 100
+python3 tests/renumber_restore.py build-ot-return/openbr-renumber --trel --second-cut --seeds 100
+```
+
+Send through A immediately at B's power loss and every ten seconds
+through 50 seconds. Observe each probe for ten seconds. The checker
+matches the bytes and timestamps of all ten LAN requests across the
+pair, including the four before the second cut. It requires delivery
+at the same child address, Ethernet silence from B and a matching
+reply through A for each reported success. Sample the parent's next
+hop every 100 ms and record its direct MAC retry expiries per window.
+
+On 23 December 2026 all 400 pairs delivered every request to the child.
+At equal preference, the parent still selected B at the first four sends.
+Each of those windows had one direct retry expiry and no wired reply.
+The last two probes succeeded, giving **800 of 2,400 replies**. With
+prior steering the parent already selected A and all **2,400 of 2,400**
+replies arrived with no direct retry expiry.
+
+| Transport and prefix policy | Equal preference, parent first selected A | Equal preference, first wired reply | Prior steering, first wired reply |
+| --- | ---: | ---: | ---: |
+| Radio only, automatic | 30.2–35.1 s | 40.116–44.998 s | 0.014–4.998 s |
+| Radio only, A high | 30.2–35.1 s | 40.062–44.994 s | 0.177–4.993 s |
+| TREL, automatic | 30.2–35.1 s | 40.041–44.999 s | 0.040–5.001 s |
+| TREL, A high | 30.2–35.0 s | 40.056–44.879 s | 0.063–4.878 s |
+
+Each row covers 100 seeds. Times start at B's cut. The first successful
+equal-preference probe was sent at 40 seconds. The gap between that send
+and the parent's earlier route change depends on the probe schedule.
+The experiment fixes wired ingress at A and assumes B can cooperate
+before shutdown. It cannot predict a Mac's choice after an unexpected
+failure. The 60-second observation ends before B's router ID expires.
+In automatic mode B still owns NEW, so later renumbering remains a
+separate check. Do not infer that NEW will persist from these replies.
+
 ### Compare bounded probes
 
 Collect a passive run first. For each subsequent trial recover the same
