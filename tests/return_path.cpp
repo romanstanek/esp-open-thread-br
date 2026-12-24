@@ -3,6 +3,7 @@
 #include <openthread/border_routing.h>
 #include <openthread/link.h>
 #include <openthread/trel.h>
+#include <openthread/platform/infra_if.h>
 #include "../main/route_repair.h"
 #include <openthread/thread.h>
 #include <openthread/thread_ftd.h>
@@ -16,10 +17,7 @@
 #ifdef OPENBR_WEIGHT_WIRE
 #include "weight_wire.h"
 #endif
-#ifdef OPENBR_WEIGHT_POLICY
-#include <openthread/netdata.h>
 #include "../main/election_neighbor.h"
-#endif
 
 namespace ot {
 namespace Nexus {
@@ -643,12 +641,13 @@ static void RelayReply(void *context, otMessage *, const otMessageInfo *, const 
     id = icmp.GetId();
 }
 
+#include "relay_neighbor.hpp"
 #include "relay_steer.hpp"
 #include "relay_manager.hpp"
 
 enum class Restore { None, DataFirst, AckFirst, Both };
 static void RunRelay(Loss loss, uint32_t interval, Restore restore = Restore::None, unsigned reconnect = 0,
-                     Steer plan = Steer::Off, unsigned waitMs = 0, bool managed = false)
+                     Steer plan = Steer::Off, unsigned waitMs = 0, bool managed = false, RelayLoad load = RelayLoad::Off)
 {
     Core sim;
     Node &relay = sim.CreateNode();
@@ -700,6 +699,7 @@ static void RunRelay(Loss loss, uint32_t interval, Restore restore = Restore::No
     VerifyOrQuit(peer.Get<RouterTable>().GetNextHop(failed) == mac);
     VerifyOrQuit(peer.Get<RouterTable>().GetNextHop(survivor) == mac);
     RelaySteering steering(relay, lost, live, peer, managed);
+    if (load != RelayLoad::Off) steering.neighbor.Start(lost);
     unsigned elapsed = steering.Prepare(sim, plan, waitMs, next);
     if (!managed) Address(live, "fd02::5678", src);
     uint16_t reply = 0;
@@ -720,6 +720,9 @@ static void RunRelay(Loss loss, uint32_t interval, Restore restore = Restore::No
     printf("relay interval_ms=%u lost=%04x survivor=%04x mode=%s\n", interval, failed, survivor, mode);
     if (reconnect) printf("source peer=%04x\n", peer.Get<Mle::Mle>().GetRloc16());
     uint16_t originalReply = 0;
+    uint16_t outbound = 0;
+    Ip6::Icmp::Handler radioHandler(RelayReply, &outbound);
+    if (load != RelayLoad::Off) SuccessOrQuit(lost.Get<Ip6::Icmp>().RegisterHandler(radioHandler));
     Ip6::Icmp::Handler otherHandler(RelayReply, &originalReply);
     RelayEgress original{src, dst, originalReply};
     if (restore == Restore::None)
@@ -734,7 +737,7 @@ static void RunRelay(Loss loss, uint32_t interval, Restore restore = Restore::No
         }
         // The relay, peer and alternate remain colocated. Only the preferred
         // router is out of range, and all four radios stay powered.
-        lost.SetPosition(10.0f, 0.0f);
+        lost.SetPosition(load == RelayLoad::Healthy ? 0.0f : 10.0f, 0.0f);
         relay.SetRadioRange(5.0f);
         lost.SetRadioRange(5.0f);
     }
@@ -775,8 +778,21 @@ static void RunRelay(Loss loss, uint32_t interval, Restore restore = Restore::No
         observed = Mle::kInvalidRloc16;
         uint16_t via = relay.Get<RouterTable>().GetNextHop(before);
         live.SendEchoRequest(dst, i, 0, 64, &src);
-        sim.AdvanceTime(interval);
-        if (plan != Steer::Off) steering.Sample("probe", elapsed + i * interval, next());
+        if (load == RelayLoad::Off) sim.AdvanceTime(interval);
+        else
+        {
+            outbound = 0;
+            if (load != RelayLoad::Quiet && i <= 4)
+                lost.SendEchoRequest(relay.Get<Mle::Mle>().GetMeshLocalRloc(), 100 + i, 32, 64);
+            for (unsigned j = 0; j < 2; ++j)
+            {
+                sim.AdvanceTime(500);
+                VerifyOrQuit(!steering.neighbor.Poll(lost, (i - 1) * 1000 + (j + 1) * 500));
+            }
+            printf("outbound probe=%u reply=%u\n", i, outbound);
+            VerifyOrQuit(outbound == (load == RelayLoad::Healthy && i <= 4 ? 100 + i : 0));
+        }
+        if (plan != Steer::Off && plan != Steer::Qualified) steering.Sample("probe", elapsed + i * interval, next());
         printf("relay probe=%u dest=%04x mac=%04x after=%04x reply=%u original_reply=%u peer_delta=%u relay_delta=%u\n",
                i, before, observed, next(), reply, originalReply, expiries(peer) - peerBase, expiries(relay) - relayBase);
         VerifyOrQuit(observed == mac && expiries(peer) == peerBase);
@@ -824,6 +840,11 @@ static void RunRelay(Loss loss, uint32_t interval, Restore restore = Restore::No
     }
 #endif
     steering.Rollback(sim, plan, elapsed + count * interval, next);
+    if (load != RelayLoad::Off)
+    {
+        VerifyOrQuit(!outbound);
+        SuccessOrQuit(lost.Get<Ip6::Icmp>().UnregisterHandler(radioHandler));
+    }
     if (managed)
     {
         otIp6SetReceiveCallback(&lost.GetInstance(), nullptr, nullptr);
@@ -1066,6 +1087,16 @@ int main(int argc, char **argv)
     using namespace ot::Nexus;
     if (argc != 1)
     {
+        if (argc == 3 && !strcmp(argv[1], "--relay-neighbor"))
+        {
+            RelayLoad load;
+            if (!strcmp(argv[2], "quiet")) load = RelayLoad::Quiet;
+            else if (!strcmp(argv[2], "active")) load = RelayLoad::Active;
+            else if (!strcmp(argv[2], "healthy")) load = RelayLoad::Healthy;
+            else return 2;
+            RunRelay(Loss::Preferred, 1000, Restore::Both, 5, Steer::Qualified, 0, true, load);
+            return 0;
+        }
         if (argc == 3 && (!strcmp(argv[1], "--relay-steer") || !strcmp(argv[1], "--relay-manager")))
         {
             Steer plan = Steer::Equal;

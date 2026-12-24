@@ -15,6 +15,33 @@ def require(ok, message):
         raise ValueError(message)
 
 
+def check_delivery(stock, traced, original, alternate, cut, equal, managed):
+    lines = stock.splitlines()
+    rows = list(zip([line for line in lines if line.startswith("relay probe=")],
+                    [line for line in lines if line.startswith("hop ")]))
+    require(len(rows) == 10, "incomplete relay observations")
+    relay = relay_restore.PROBE.fullmatch(rows[0][0]).group(3)
+    routers = original, alternate, relay
+    if equal:
+        _, _, counts, *_ = relay_restore.parse(stock, 5, managed=managed)
+        misses = counts["lost"]
+    else:
+        misses = 0
+        # Peer adoption can occur between request injection and reply generation.
+        # Keep the pre-send lookup in the stock comparison. Validate the actual
+        # mesh destination independently with the relay trace below.
+        for i, (line, hop) in enumerate(rows, 1):
+            probe, before, mac, after, reply, other, delta = relay_restore.PROBE.fullmatch(line).groups()
+            require((int(probe), before, mac, after, int(reply), other) ==
+                    (i, cut["selected"] if i == 1 else alternate, relay, alternate, i, "0"), "gateway receipt")
+            require(hop == f"hop probe={i} relay_next=direct", "relay path")
+    _, outcomes = relay_frames.check(stock, traced, 5, routers, rows, steering_trial=True, steered=not equal, managed=managed)
+    expiry = int(rows[-1][0].split("relay_delta=")[1])
+    if not equal:
+        require(outcomes["OK"] == 10 and expiry <= 1, "steered transmission")
+    return routers, misses, outcomes, expiry
+
+
 def run(build, seed, arm, managed):
     def simulate(binary):
         return subprocess.check_output([build / binary, "--relay-manager" if managed else "--relay-steer", str(arm)],
@@ -49,30 +76,9 @@ def run(build, seed, arm, managed):
         if not equal:
             require(sample["low"] in ("13", "15") and sample["selected"] == alternate, "peer did not steer")
 
-    rows = list(zip([line for line in lines if line.startswith("relay probe=")],
-                    [line for line in lines if line.startswith("hop ")]))
-    require(len(rows) == 10, "incomplete relay observations")
-    relay = relay_restore.PROBE.fullmatch(rows[0][0]).group(3)
-    routers = original, alternate, relay
-    if equal:
-        _, _, counts, *_ = relay_restore.parse(stock, 5, managed=managed)
-        misses = counts["lost"]
-    else:
-        misses = 0
-        # Peer adoption can occur between request injection and reply generation.
-        # Keep the pre-send lookup in the stock comparison. Validate the actual
-        # mesh destination independently with the relay trace below.
-        for i, (line, hop) in enumerate(rows, 1):
-            probe, before, mac, after, reply, other, delta = relay_restore.PROBE.fullmatch(line).groups()
-            require((int(probe), before, mac, after, int(reply), other) ==
-                    (i, cut["selected"] if i == 1 else alternate, relay, alternate, i, "0"), "gateway receipt")
-            require(hop == f"hop probe={i} relay_next=direct", "relay path")
-    _, outcomes = relay_frames.check(stock, traced, 5, routers, rows, steering_trial=True, steered=not equal, managed=managed)
-    expiry = int(rows[-1][0].split("relay_delta=")[1])
-    if not equal:
-        require(outcomes["OK"] == 10 and expiry <= 1, "steered transmission")
-        if arm == "settled":
-            require(expiry == 0, "retry expiry after settling")
+    routers, misses, outcomes, expiry = check_delivery(stock, traced, original, alternate, cut, equal, managed)
+    if arm == "settled":
+        require(expiry == 0, "retry expiry after settling")
     rollback = int(end["ms"]) - delay - 10000
     stale = end["low"] != "0"
     if managed:

@@ -30,6 +30,7 @@ done
 grep '^PASS  ' "$build/return.log"
 python3 tests/relay_restore.py "$build"
 python3 tests/relay_steer.py "$build"
+python3 tests/relay_neighbor.py "$build"
 python3 tests/demotion_controls.py "$build"
 python3 tests/cancel_loss.py "$build"
 python3 tests/paired_return.py "$build"

@@ -2796,6 +2796,10 @@ medium at the 30-second recheck. Nexus bypasses ESP task scheduling and
 router qualification. Separate host worker tests cover missed locks,
 neighbor loss, role and locator changes, an Ethernet disconnect during
 the final route read, and the 1,000 ms and 30,000 ms boundaries.
+Installing the sample releases the OpenThread lock. The worker now
+rechecks adjacency and both favored /64 prefixes when it reacquires
+the lock. Host tests interrupt each separately after 500 or 1,000 ms
+and reverse the change before the next poll. Each cancels the retry.
 
 On the bench, a `Route preference rollback` line reports the local
 request result only. Check both route preferences on all four boards
@@ -2804,15 +2808,55 @@ between worker samples or a loss of qualification can leave recovery
 to OpenThread. Keep the extended observation below. Physical validation
 of this candidate remains open.
 
+### Neighbor loss during relay rollback
+
+On 24 December, `tests/relay_neighbor.py` paired three Nexus runs per
+seed with the same four routers and a passive LAN host. After the
+leader accepted low preference, the survivor sent ten one-second
+probes to the peer using the LAN source. The departing gateway was
+out of radio range for the first four seconds in two runs. The active
+run added four separately identified echoes from that gateway to the
+relay RLOC. A healthy control sent those same echoes in range.
+
+Both Nexus builds gave the following results per 100 seeds with TREL
+unused. Recovery time starts at preference clear after the tenth probe.
+The direct retry counter includes control traffic through that probe.
+
+| Condition | Gateway echo replies | Direct retry expiries | Manager stops | Registration retries | Recovery |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| In range | 400/400 | 0 | 0 | 0 | 0.5 s |
+| Isolated, quiet | None sent | 92 | 0 | 46 | 0.5–16 s |
+| Isolated, active | 0/400 | 400 | 93 | 0 | 0.5–9.5 s |
+
+The survivor received all 3,000 replies per build. Stock and traced
+runs agreed, and relay forwarding records confirmed each destination.
+Only the active isolation removed usable adjacency. Seven runs regained
+it within the 1.5-second grace period. The remaining 93 stopped the
+manager and required three seconds of continuous adjacency to restart.
+In those 93 runs, both routes appeared medium on all four nodes up
+to 8.5 seconds before the gateway met all recovery checks.
+
+The simulation polls every 500 ms. Recovery requires a running manager,
+usable adjacency, the original favored on-link and OMR prefixes,
+one stable medium local ULA route and both medium routes in all four
+views. These conditions held for another 30 seconds. Nexus exercises
+the firmware neighbor, partition and retry decisions with a fixed link
+epoch. It does not install ESP routes or measure physical Ethernet
+delivery. On the bench, check gateway readiness and independent probes
+even when all route preferences agree.
+
 ### Aborted staged handoffs
 
 If steering fails before the stop command, `tools/handoff_trial.py`
 attempts to clear both overrides. When both clears are acknowledged,
 it checks that both gateways in the interrupted trial appear at medium
-in all four Network Data views before another demotion. After the
-usual ten one-second waits, only a remaining low route on the departing
-gateway qualifies for up to twenty more read-only checks 15 seconds
-apart. Every other topology check must pass. A persistent mismatch or
+in all four Network Data views before another demotion. It waits
+30 seconds after the first clean check and reads all four again to
+catch a delayed low publication. Only a stale low route on the departing
+gateway qualifies for up to twenty extra checks 15 seconds apart.
+Initial convergence and the delayed recheck share that retry budget.
+The maximum scheduled wait is 340 seconds including ten one-second
+convergence waits, plus console time. Every other topology check must pass. A persistent mismatch or
 failed verification raises `unconfirmed staged rollback` and leaves the
 current gateways forwarding. If a clear remains unacknowledged the
 runner still attempts to re-enable MP10 and P4, but blocks further
@@ -2821,7 +2865,8 @@ may remain in place. Inspect the active pair before resuming recovery.
 Network Data cannot establish the Ethernet RIO preference.
 
 Injected console tests interrupted the Waveshare-to-S3 handoff and
-held the Waveshare route low in P4's view. A 299-second delay allowed
+held the Waveshare route low in P4's view, either immediately or after
+an initially clean snapshot. A 299-second delay allowed
 subsequent restoration of MP10 and P4. A persistent mismatch prevented
 further stops and demotions. Neither case involved physical consoles.
 

@@ -814,13 +814,15 @@ class Collector(unittest.TestCase):
     def test_failed_spare_steering_requires_clear_in_every_view(self):
         # The third edge demotes Waveshare. A later overlap check on MP10
         # and P4 alone can miss stale low preference on this extra publisher.
-        for persistent in (True, False):
-            with tempfile.TemporaryDirectory() as tmp, self.subTest(persistent=persistent):
+        for persistent, delayed in ((True, False), (False, False), (True, True), (False, True)):
+            with tempfile.TemporaryDirectory() as tmp, self.subTest(persistent=persistent, delayed=delayed):
                 lab = Lab("staged", False)
                 root = Path(tmp) / "session"
                 reads = []
 
                 def exchange(board, command):
+                    if reads and (command == "lab stop" or command.endswith("prf low")):
+                        self.assertGreaterEqual(lab.t - reads[0], 299)
                     answer = lab.exchange(board, command)
                     if board == "w" and command == "ot br rioprf low" and lab.start is not None:
                         raise TimeoutError("lost steering acknowledgement")
@@ -828,7 +830,12 @@ class Collector(unittest.TestCase):
                             ("w", "ot br rioprf clear") in lab.commands and "w" in lab.fleet.enabled
                             and "w" not in lab.fleet.low):
                         self.assertIn("fc00::/7 sa med 0800", answer)
+                        # The first snapshot takes half a second on the console.
+                        if not reads:
+                            lab.t += .5
                         reads.append(lab.t)
+                        if delayed and reads[-1] - reads[0] < 30:
+                            return answer
                         if persistent or reads[-1] - reads[0] < 299:
                             return answer.replace("fc00::/7 sa med 0800", "fc00::/7 sa low 0800")
                     return answer
@@ -841,8 +848,13 @@ class Collector(unittest.TestCase):
                 self.assertEqual(lab.departures, ["m", "p"])
                 self.assertFalse(lab.fleet.low)
                 self.assertGreaterEqual(len(reads), 2)
+                if delayed or not persistent:
+                    first = 0 if delayed else next(i for i, t in enumerate(reads) if t - reads[0] >= 299)
+                    self.assertEqual(reads[first+1] - reads[first], 30)
+                    self.assertEqual(sum(b - a >= 30 for a, b in zip(reads, reads[1:])), 1)
                 runner = (root / "runner.txt").read_text()
                 if persistent:
+                    self.assertEqual(len(reads), (2 if delayed else 11) + 20)
                     self.assertGreaterEqual(reads[-1] - reads[0], 300)
                     self.assertEqual(lab.fleet.enabled, set("ws"))
                     cleared = lab.commands.index(("w", "ot br rioprf clear"))

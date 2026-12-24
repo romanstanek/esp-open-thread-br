@@ -206,20 +206,29 @@ def run(directory, mode, *, alternate, exchange, preflight, host, clock=time, bu
         return check_pair(exchange, a, b, baseline, overlap=overlap, demoted=demoted)
 
     def confirm_rollback(a, b):
-        try:
-            converged(a, b)
-        except StaleDemotion:
-            # A missed update can take five minutes to synchronize. Only
-            # extend polling for this exact mismatch on an identified pair.
-            print("waiting for staged rollback", file=f, flush=True)
-            for _ in range(20):
-                clock.sleep(15)
-                try:
+        waited = False
+        for attempt in range(21):
+            try:
+                if attempt == 0:
+                    converged(a, b)
+                else:
+                    clock.sleep(15)
                     check_pair(exchange, a, b, baseline)
-                    return
-                except StaleDemotion:
-                    continue
-            raise
+                # The original medium route can still be visible while a
+                # low publication is in flight. Count the watch window once,
+                # from the completion of the first clean four-board check.
+                if not waited:
+                    clock.sleep(30)
+                    waited = True
+                    check_pair(exchange, a, b, baseline)
+                return
+            except StaleDemotion:
+                # Only extend polling for this mismatch on an identified
+                # pair. Share the retry budget with the delayed recheck.
+                if attempt == 20:
+                    raise
+                if attempt == 0:
+                    print("waiting for staged rollback", file=f, flush=True)
 
     def pair(a, b, *, recovering=False):
         with ExitStack() as actions:

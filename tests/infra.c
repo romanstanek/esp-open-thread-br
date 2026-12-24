@@ -92,7 +92,8 @@ otInstance *esp_openthread_get_instance(void)
 // binding have their own packet tests in tests/mdns_lwip.c.
 static bool mdns_active, lose_on_bind, discovery_up, fail_init, fail_socket, replace_omr;
 static unsigned discovery_starts;
-static bool external_mdns, change_omr_after_apply, lose_neighbor_after_apply, replace_lan;
+static bool external_mdns, change_omr_after_apply, lose_neighbor_after_apply;
+static bool change_lan_after_apply, replace_lan;
 static bool replace_slot_after_apply, setup_address_changed, rearm_follow_after_apply;
 bool lab_srp_mdns_idle(otInstance *ot) { return !external_mdns && !mdns_active; }
 bool lab_srp_mdns_active(otInstance *ot) { return mdns_active; }
@@ -279,6 +280,10 @@ static err_t tcpip_callback_wait(void (*fn)(void *), void *arg)
     if (fn == apply && change_omr_after_apply) {
         change_omr_after_apply = false;
         replace_omr = !replace_omr;
+    }
+    if (fn == apply && change_lan_after_apply) {
+        change_lan_after_apply = false;
+        replace_lan = !replace_lan;
     }
     if (fn == apply && lose_neighbor_after_apply) {
         lose_neighbor_after_apply = false;
@@ -2328,6 +2333,36 @@ static void route_repair_tests(void)
     step(now + 500);
     step(now + 1000);
     assert(registrations == expected);
+
+#ifdef LAB_SRP_MDNS
+    // The OT lock is released around apply(). A change halfway through
+    // the grace period or on the due sample can reverse by the next poll
+    // without ever changing the installed epoch.
+    enum change { LOSE_NEIGHBOR, CHANGE_OMR, CHANGE_LAN };
+    const struct { enum change fault; unsigned delay_ms; } changes[] = {
+        {LOSE_NEIGHBOR, 1000}, {CHANGE_OMR, 1000}, {CHANGE_LAN, 1000},
+        {LOSE_NEIGHBOR, 500}, {CHANGE_OMR, 500}, {CHANGE_LAN, 500},
+    };
+    for (unsigned i = 0; i < sizeof(changes) / sizeof(changes[0]); ++i) {
+        enum change fault = changes[i].fault;
+        sample_preference(OT_ROUTE_PREFERENCE_LOW);
+        sample_preference(OT_ROUTE_PREFERENCE_MED);
+        unsigned epoch = lab_discovery_epoch();
+        lose_neighbor_after_apply = fault == LOSE_NEIGHBOR;
+        change_omr_after_apply = fault == CHANGE_OMR;
+        change_lan_after_apply = fault == CHANGE_LAN;
+        step(now + changes[i].delay_ms);
+        assert(!lose_neighbor_after_apply && !change_omr_after_apply && !change_lan_after_apply);
+        assert(neighbor == (fault != LOSE_NEIGHBOR));
+        assert(replace_omr == (fault == CHANGE_OMR) && replace_lan == (fault == CHANGE_LAN));
+        assert(lab_auto_ready() && lab_discovery_epoch() == epoch);
+        assert(registrations == expected);
+        neighbor = true;
+        replace_omr = replace_lan = false;
+        step(now + 1000);
+        assert(lab_discovery_epoch() == epoch && registrations == expected);
+    }
+#endif
 
     // Even a promotion and demotion between worker samples must disarm.
     sample_preference(OT_ROUTE_PREFERENCE_LOW);

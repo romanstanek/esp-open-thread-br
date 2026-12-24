@@ -1066,6 +1066,18 @@ static void retry_after_election(otInstance *ot, const otIp6Prefix *omr)
         printf("Election: restarted %u OMR queries (attempt %u)\n", count, partition.restarts);
 }
 
+// Applying routes releases the OT lock. Recheck the current neighbor and
+// both favored prefixes before acting on the installed sample.
+static bool routes_still_current(otInstance *ot, const struct routes *r, int64_t now_ms)
+{
+    otIp6Prefix link, omr;
+    otRoutePreference pref;
+    return neighbor_ready(ot, false, now_ms) &&
+           otBorderRoutingGetFavoredOnLinkPrefix(ot, &link) == OT_ERROR_NONE && link.mLength == 64 &&
+           otBorderRoutingGetFavoredOmrPrefix(ot, &omr, &pref) == OT_ERROR_NONE && omr.mLength == 64 &&
+           !memcmp(&link.mPrefix, &r->link.mPrefix, 8) && !memcmp(&omr.mPrefix, &r->omr.mPrefix, 8);
+}
+
 #ifdef LAB_SRP_MDNS
 // inspect() puts the valid slot-zero address first. Keep it across the
 // withdrawal, when there is no live mDNS socket to detect replacement.
@@ -1096,16 +1108,8 @@ static void poll_follow(otInstance *ot, const struct routes *r)
                  current.count && !memcmp(&follow_link_local, &current.addr[0], sizeof(follow_link_local)) &&
                  r->session == lab_generation() && !partition.missing_until_ms && discovery_path_ready(ot, epoch);
     int64_t now_ms = esp_timer_get_time() / 1000;
-    // Applying routes releases the OT lock. Revalidate every qualification
-    // sample, including changes that may reverse before the next poll.
-    if (ready && (r->omr_swap || follow.state == FOLLOW_PENDING)) {
-        otIp6Prefix link, omr;
-        otRoutePreference pref;
-        ready = neighbor_ready(ot, false, now_ms) &&
-                otBorderRoutingGetFavoredOnLinkPrefix(ot, &link) == OT_ERROR_NONE && link.mLength == 64 &&
-                otBorderRoutingGetFavoredOmrPrefix(ot, &omr, &pref) == OT_ERROR_NONE && omr.mLength == 64 &&
-                !memcmp(&link.mPrefix, &r->link.mPrefix, 8) && !memcmp(&omr.mPrefix, &r->omr.mPrefix, 8);
-    }
+    if (ready && (r->omr_swap || follow.state == FOLLOW_PENDING))
+        ready = routes_still_current(ot, r, now_ms);
     bool owned = ready && follow.state == FOLLOW_ACTIVE && infra_mdns_required(ot) && lab_srp_mdns_active(ot);
     bool idle = ready && follow.state == FOLLOW_PENDING && lab_srp_follow_untouched(ot) &&
                 lab_srp_idle(ot) && lab_srp_mdns_idle(ot);
@@ -1369,7 +1373,10 @@ static void worker_step(struct pending_nd item, unsigned *poll_ms)
             otThreadGetDeviceRole(ot) == OT_DEVICE_ROLE_ROUTER &&
             otBorderRoutingGetState(ot) == OT_BORDER_ROUTING_STATE_RUNNING;
         qualify_gateway(ot, installed_here);
-        if (!installed_here || routes.waiting || partition.missing_until_ms || partition.election_until_ms) {
+        bool tracking = installed_here && (repair.low || repair.watching ||
+            otBorderRoutingGetRoutePreference(ot) == OT_ROUTE_PREFERENCE_LOW);
+        if (!tracking || routes.waiting || partition.missing_until_ms || partition.election_until_ms ||
+            !routes_still_current(ot, &routes, esp_timer_get_time() / 1000)) {
             repair = (struct lab_route_repair){0};
         } else {
             unsigned epoch = lab_discovery_epoch();

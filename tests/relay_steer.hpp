@@ -1,10 +1,11 @@
 // Sample Network Data independently on the relay leader, the departing
 // gateway, its replacement and the peer. A bit records low preference.
-enum class Steer { Off, Equal, Leader, Retry, Worker, All, Settled };
+enum class Steer { Off, Equal, Leader, Retry, Worker, Qualified, All, Settled };
 
 class RelaySteering
 {
 public:
+    RelayNeighbor neighbor;
     RelaySteering(Node &relay, Node &lost, Node &live, Node &peer, bool manager)
         : nodes{&relay, &lost, &live, &peer}, managed(manager)
     {
@@ -21,7 +22,7 @@ public:
             else PublishRoute(*nodes[1], NetworkData::kRoutePreferenceLow);
         }
         unsigned elapsed = 0;
-        unsigned required = (plan == Steer::Leader || plan == Steer::Retry || plan == Steer::Worker) ? kLeader : kAll;
+        unsigned required = (plan == Steer::Leader || plan == Steer::Retry || plan == Steer::Worker || plan == Steer::Qualified) ? kLeader : kAll;
         for (;;)
         {
             unsigned mask = Sample(nullptr, elapsed, next());
@@ -42,6 +43,11 @@ public:
     template <typename Lookup> void Rollback(Core &sim, Steer plan, unsigned start, Lookup next)
     {
         if (plan == Steer::Off) return;
+        if (plan == Steer::Qualified)
+        {
+            neighbor.Restore(sim, *nodes[1], nodes, prefix);
+            return;
+        }
         struct lab_route_repair repair{};
         auto due = [&](unsigned ms) {
             return lab_route_repair_due(&repair, &nodes[1]->GetInstance(), 1, ms);
