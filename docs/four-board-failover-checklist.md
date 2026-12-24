@@ -1,0 +1,103 @@
+# Four-board failover checklist
+
+Use this for one retained Backbone TMF candidate on Espressif S3 (`s`),
+Waveshare S3 (`w`), MP10 (`m`) and P4 (`p`). The commands below read
+local evidence or print a plan. Physical steps require an attended bench.
+
+## Before reserving the bench
+
+- [ ] Set `BUILD_ROOT` to the clean candidate checkout. Obtain
+  `EXPECTED_REPORT_SHA256` from the independent release record. In that
+  checkout with the pinned SDK active, run the [fleet rehearsal](../README.md#four-board-backbone-tmf-preflight).
+  Match its printed report digest to the selected release. Simulations
+  establish no physical result.
+
+  ```sh
+  python3 tools/qualify_fleet.py --check --replay
+  python3 tools/handoff_rotation.py plan
+  ```
+
+## Before any fault
+
+- [ ] Wait for the endurance owner to release all four consoles and confirm
+  no follow-up reservation. Opening USB can reset a host. If changing
+  firmware, complete the [factory comparison](../README.md#compare-factory-applications-before-a-fleet-change)
+  and [attended backup](../README.md#collect-current-factory-backups-during-attended-maintenance)
+  first. Keep installation and readback evidence for each board.
+- [ ] Lock all four consoles. Follow the [live preflight](../README.md#four-board-backbone-tmf-preflight)
+  for exact command order and filenames. Require one leader, four
+  distinct router locators on one isolated dataset, channel and partition,
+  matching images, live radio replies and clean P4 USB counters. From
+  the candidate checkout recheck the saved logs.
+
+  ```sh
+  python3 tools/qualify_fleet.py --check --status-dir "$STATUS_DIR"
+  ```
+
+- [ ] Map board labels to Ethernet MACs, link-local hops and consoles.
+  Use a shared OMR /64, a wired Mac with its own link kept up and no
+  static route, and an independent synchronized Ethernet tap after
+  checksum offload. Confirm the preferred peer address and actual path.
+  Record clock uncertainty, time zone and capture drops. Keep each run
+  in a fresh private directory. Separate cold starts from steady traffic.
+
+## Planned withdrawal · 48 handoffs
+
+- [ ] Start with MP10 automatic and P4 custom low on the shared OMR.
+  Keep S3 and Waveshare attached with routing idle. Follow the
+  [exclusive-owner runner](../FAILOVER-PLAN.md#repeat-each-direction-with-the-other-echo-peer)
+  using `handoff_trial.run_all`, `btmf=True` and the independent report
+  digest. Run both peer assignments for immediate and staged withdrawal.
+  Arrange [one tap file per trial](../FAILOVER-PLAN.md#replay-synchronized-captures-for-all-48-handoffs)
+  before starting. Verify MP10/P4 restoration and both peer probes after
+  each pass. On a failed guard preserve the surviving path and inspect
+  any active spare or uncleared preference before retrying.
+- [ ] Replay both the console campaign and independent taps. Check
+  [radio continuity](../FAILOVER-PLAN.md#radio-health-across-a-handoff-campaign)
+  and report late and missing replies separately by mode.
+
+  ```sh
+  python3 tools/handoff_rotation.py campaign "$CAMPAIGN" --build-root "$BUILD_ROOT" --btmf --report-sha256 "$EXPECTED_REPORT_SHA256"
+  python3 tools/handoff_taps.py "$CAMPAIGN" "$TAPS" --build-root "$BUILD_ROOT" --btmf --zone "$ZONE"
+  ```
+
+## Ethernet cable loss · both directions per selected pair
+
+- [ ] With only the selected pair forwarding, establish traffic through A.
+  Pull only A's Ethernet cable. Keep Thread and both radios running.
+  Record carrier edges, `lab status`, Thread Network Data, host routes
+  and wired 1 Hz probes. Require traffic through B **before** reconnect.
+  Reconnect A without a manager restart. Check fresh advertisements,
+  ready routes and stable delivery. Swap A and B and repeat.
+- [ ] Use the [route and probe recorder](../FAILOVER-PLAN.md#distinguish-loss-of-power-from-a-reboot)
+  and [gateway evidence](../FAILOVER-PLAN.md#gateway-path-evidence).
+  A cached route alone cannot prove transit. Keep brief pulls separate
+  from the [silent-expiry control](renumbering.md#separate-silent-expiry-control).
+  Do not issue `lab stop` during a cable trial.
+
+## Leader power loss and automatic return · 24 trials
+
+- [ ] Use one fixed, separate Thread echo peer and only the selected pair
+  of gateways. Run all 12 ordered pairs with 8-byte and 1,232-byte payloads
+  separately. A must be the selected leader. Confirm its saved profile
+  using the [candidate collector](../FAILOVER-PLAN.md#derive-the-promotion-interval-from-the-surviving-console)
+  with `lab boot check`. Start probes on its ready signal only.
+- [ ] Follow the [guarded cut](../FAILOVER-PLAN.md#replay-a-selected-leader-power-cut-through-election).
+  After at least 30 seconds of successful 1 Hz sends via A, remove power from A
+  and its radio, excluding USB back-power. Record the actual power edge
+  and B's promotion bracket. Keep at least 60 seconds of successful
+  post-promotion traffic. Finish the cut capture with A still off.
+- [ ] Start the [separate return capture](../FAILOVER-PLAN.md#verify-the-original-leaders-automatic-return)
+  with B's route visible and 30 seconds of successful probes via B.
+  Restore A without `lab auto`. Verify a fresh boot on A, continuity on B,
+  a round trip through A and 60 seconds of successful sends after A's
+  advertisement. Preserve the [six files per trial and matrix manifest](../FAILOVER-PLAN.md#replay-four-board-power-loss-and-return).
+
+  ```sh
+  python3 tools/power_matrix.py "$POWER_DIRECTORY" --build-root "$BUILD_ROOT" --report-sha256 "$EXPECTED_REPORT_SHA256"
+  ```
+
+Before releasing the bench, restore the agreed routing and boot policies,
+verify both wired targets and record any intervention. Report missing
+sequences, longest reply gap, first survivor delivery, denials and IP
+errors. A successful replay can include packet loss.

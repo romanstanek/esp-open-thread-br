@@ -10,15 +10,69 @@ manual publication and leadership requirements below. Use the SRP
 router's mesh-local EID for `<leader>` in either case. Leave any active
 failover bench or soak intact.
 
+## First four-board run after endurance
+
+Start with the [split registration trial](srp.md#four-board-split-registration-trial).
+It uses the four existing Thread radios and synthetic DNS-SD services.
+It needs no Matter lights, controller fabric or setup codes. Real devices
+are needed separately for [commissioning and control](matter-controller.md).
+The single-server lifecycle below and the reverse discovery trial use
+different registrations. Run them in separate sessions.
+
+1. While endurance is active, limit preparation to an offline rehearsal
+   in the retained candidate checkout with the pinned SDK. Use the
+   independently recorded SHA-256 of its fleet report.
+
+   ```sh
+   python3 tools/qualify_fleet.py --check
+   python3 tests/split_run.py --fleet "$PWD" --report-sha256 "$EXPECTED_REPORT_SHA256"
+   ```
+
+   The rehearsal uses simulated consoles and packets. Before changing
+   hardware, finish and preserve the endurance evidence, release its
+   console reservations and follow the [factory transition checks](../README.md#compare-factory-applications-before-a-fleet-change).
+   The four Backbone TMF builds already include SRP and mDNS.
+
+2. After attended installation, collect the [four preflight sessions](../README.md#four-board-backbone-tmf-preflight)
+   and run `python3 tools/qualify_fleet.py --check --status-dir private/btmf-preflight`.
+   Require one leader, four distinct router locators, one channel and
+   one partition. Check the actual boot and forwarding state before setup.
+   Keep service, reverse echo and group forwarding off.
+
+   | Board | Retained build | Split trial role |
+   | --- | --- | --- |
+   | MP10 | `build-btmf-mp10` | Automatic gateway and SRP server for S3 |
+   | P4 | `build-p4-btmf` | Automatic gateway and SRP server for Waveshare |
+   | S3 | `build-btmf-s3` | Attached with routing idle, publishes `desk` and queries both servers |
+   | Waveshare | `build-btmf-waveshare` | Attached with routing idle, publishes `lamp` and queries both servers |
+
+3. Arrange a receiving Ethernet tap with tcpdump access and a separate
+   wired browser. Verify the tap sees both gateways and the browser,
+   including unicast replies. Record all three unscoped link-local
+   addresses. The [five-phase runner](srp.md#run-all-five-phases-from-the-console-owner)
+   supplies the capture adapter. The console owner must supply bounded
+   exchanges on all four boards, remote browse and ownership callbacks,
+   and retain the raw replies. Use the tap clock for the recorder.
+4. Follow the split setup through both registrations with mDNS still off.
+   Reserve the exact `left`/`desk` and `right`/`lamp` names in an empty
+   `_demo._udp` namespace. Stop if they are occupied. Keep both original
+   service-add receipts. Run the five phases once, without interleaving
+   manual probes or removing `lamp` yourself. The runner removes that
+   disposable host. Retain all four pcaps and 48 Thread queries, check
+   `boot_id_checked` for all four profiles on current images, and finish
+   the linked cleanup even if collection fails.
+
 ## Prepare the bench
 
-The standard images have SRP and DNS clients. The border router needs
-the separate factory mDNS image. In the pinned ESP-IDF environment, build
-the actual spare's profile, for example `tools/build.sh --mdns waveshare`.
-Use the [manual bench setup](../README.md#physical-ping-test) with verified
-backups, matching flash layout and the mDNS build directory throughout.
+For the single-server trial, the standard images have SRP and DNS clients.
+The border router needs an mDNS-enabled build. For a dedicated spare,
+build the actual profile in the pinned ESP-IDF environment, for example
+`tools/build.sh --mdns waveshare` or `tools/build-p4-usb.sh --mdns`.
+The [manual bench setup](../README.md#physical-ping-test) covers the
+reference S3/H2 only. Use verified backups, the actual board's flash
+layout and the matching build directory throughout.
 After attended installation, save `lab status` privately and compare it with
-`python3 tools/verify.py build-mdns-waveshare --status-log private/discovery.status`.
+`python3 tools/verify.py build-mdns-waveshare --require-mdns-interpose --status-log private/discovery.status`.
 Substitute the actual profile throughout. A Thread-only SRP image cannot
 test Ethernet discovery.
 
@@ -37,8 +91,9 @@ test Ethernet discovery.
    so you can restore them. Never clear another registration.
 3. On the Mac confirm the isolated interface name and substitute it for
    `en0` below. Keep this browser open through the trial. Choose unused
-   instance and host names. If either name is already present, change
-   it consistently throughout. Use a fresh namespace on repeat trials.
+   instance and host names. The capture and lease checkers require the
+   exact names below. If any is occupied, defer the checked trial until
+   the namespace is clear. Different names work only for manual review.
 
    ```sh
    dns-sd -i en0 -B _demo._udp local.
@@ -183,7 +238,9 @@ expiry. Observe the remaining lease rise on renewal and keep checking
 through that expiry time. A registration that disappears and returns
 fails the continuity check.
 
-For silent loss run `ot srp client host clear` on the peer. This clears
+For the [timed replay](#record-the-server-replies-during-renewal), use
+`clear_peer` in place of the manual clear. For manual observation only,
+run `ot srp client host clear` on the peer. This clears
 the test host and services locally without deregistering them. Leave
 Thread, Ethernet and the server up. Confirm the client service list is
 empty **and** the server still has the live record immediately afterward.
@@ -234,6 +291,7 @@ clears those entries, so it cannot demonstrate natural key expiry.
 
 ## Check the Ethernet capture
 
+Plan the capture and markers **before** registering the first service.
 The optional [capture checker](../tools/discovery_trial.py) uses the
 names above, an otherwise unused `_demo._udp` namespace and one stable
 on-mesh address for the peer. Use it on an isolated link when the
@@ -262,7 +320,10 @@ python3 tools/discovery_trial.py mark private/trial.times off
 
 For each probe, run the following on a separate browser host, replacing
 the interface and unscoped link-local address. It sends one PTR query
-with no cached answers. Keep the browser and packet capture running.
+with no cached answers. Keep the interactive Mac browse and packet
+capture running. Prefer a distinct source address for the scripted probes.
+The checker counts every identical query from that source, including
+unscheduled queries from a system browser.
 
 ```sh
 python3 tools/discovery_trial.py browse en0 fe80::2
@@ -274,7 +335,7 @@ python3 tools/discovery_trial.py browse en0 fe80::2
 | `on` | Enable mDNS | Probe after the initial announcements |
 | `update` | Clear and re-add the same service with port 12346 | Probe after the new registration settles |
 | `remove` | Remove bench | Wait for the PTR goodbye and browser removal |
-| `rename` | Register studio | Probe after registration and again over 180 seconds after the first answer |
+| `rename` | Register studio and start server sampling | Probe after registration and again over 180 seconds after the first complete answer |
 | `clear` | Clear the client host locally | Wait for server expiry, goodbye and the last advertised TTL to elapse. Probe and wait at least two seconds |
 | `control` | Register the control below | Probe after registration settles |
 | `cleanup` | Remove the control host and key | Keep recording through the goodbye sequence |
@@ -323,9 +384,11 @@ leader console owner as soon as `studio` registers. Keep the independent
 browser, Ethernet capture and peer controller running concurrently.
 The sampler only sends `ot srp server service`. The peer controller
 still marks and performs the silent clear after the second positive
-browse. Preserve the peer log to distinguish a local clear from explicit
-deregistration. Leave enough time between server samples for four peer
-commands, each taking less than one second.
+browse. Complete the first server sample within 12 seconds of the first
+positive studio service record on the wire. Preserve the peer log to
+distinguish a local clear from explicit deregistration. Leave enough time
+between server samples for four peer commands, each taking less than
+one second.
 
 With `tools` on the Python module path, pass the leader owner's bounded
 `exchange(command)` callback. Return the complete echo-free response
@@ -346,8 +409,11 @@ or fails after 900 seconds by default. Bound the callback itself to
 under one second. Partial files are retained. Keep the console and
 tap clocks synchronized and avoid other users of the leader console.
 
-On the same Mac, use the isolated peer's exclusive console callback
-immediately after marking `clear`. For this fixed-name trial the following
+Run the sampler and peer callback on the same host as the markers so
+their monotonic timestamps share an origin. Mark `clear` just after a
+completed live server sample, while the sampler is on its nine-second
+cadence. Immediately use the isolated peer's exclusive console callback.
+For this fixed-name trial the following
 call **performs** the local clear. Do not issue it a second time manually.
 
 ```python

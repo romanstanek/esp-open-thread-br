@@ -42,6 +42,22 @@ The estimate is 16/24 points (67%). One of six milestones has completed
 all acceptance steps. The score is an engineering estimate, separate from
 the packet delivery rates and the count of tested hardware pairs.
 
+### Next physical evidence
+
+1. Preserve the current endurance run. Review all four clock margins,
+   traffic and health at the 48-hour boundary before any follow-up.
+   Keep the consoles reserved through any scheduled retry or seven-day run.
+2. After bench release and attended candidate installation, run the
+   [four-board discovery procedure](docs/discovery-trial.md#first-four-board-run-after-endurance).
+   It needs no Matter lights. The split trial checks both gateways.
+   Use the separate lifecycle trial to demonstrate updates and expiry.
+3. Capture [single-gateway cold starts](docs/health.md#cold-start-replay-on-one-gateway)
+   and follow the [four-board failover checklist](docs/four-board-failover-checklist.md).
+   Planned withdrawal, loss of Ethernet and loss of power need separate evidence.
+4. Use the [two-light readiness checklist](docs/matter-device-readiness.md)
+   before procurement. On arrival, preserve the original commissioning
+   capture and verify both physical lights again after recovery.
+
 ## Four-board installation on 22 December 2026
 
 The factory applications built from the firmware at `5c76c9d` passed
