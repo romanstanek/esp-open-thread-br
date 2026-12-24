@@ -49,6 +49,10 @@ def powered(build, mode, seed, setup):
 
 
 def summarize(cadence, rows, prior):
+    def bounds(group, field):
+        values = [row[field] for row in group]
+        return f"{field}={min(values)}/{median(values)}/{max(values)}"
+
     label = f"period={cadence[0]} retry={cadence[1]}"
     automatic = sum(row["automatic"] for row in rows)
     print(f"{label} automatic={automatic} rearmed={len(rows)-automatic} "
@@ -63,15 +67,14 @@ def summarize(cadence, rows, prior):
         print(f"{label} vs={period}/{retry} to_auto={gains} to_rearm={losses} "
               f"median_delivery_delta_ms={delta}")
     print(f"{label} median_ms {link_summary(rows)}")
+    print(f"{label} min/median/max_ms", bounds(rows, "via_until"), bounds(rows, "after_via"))
     for outcome in (True, False):
         matched = [row for row in rows if row["automatic"] == outcome]
         if not matched:
             continue
-        fields = []
-        for field in ("primary", "registration", "ready", "delivery", "router_return", "post_return_receipt"):
-            values = [row[field] for row in matched]
-            fields.append(f"{field}={min(values)}/{median(values)}/{max(values)}")
-        print(f"{label} automatic={outcome} min/median/max_ms", *fields, flush=True)
+        fields = ("primary", "registration", "ready", "delivery", "router_return", "post_return_receipt")
+        print(f"{label} automatic={outcome} min/median/max_ms",
+              *(bounds(matched, field) for field in fields), flush=True)
 
 
 def run(build, seeds):

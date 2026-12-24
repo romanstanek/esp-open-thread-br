@@ -87,6 +87,20 @@ def check(log, mode, *, phase=None, cadence=None):
         require(registered <= observed <= registered + 1000 and
                 (automatic or observed == max(registered, deadline)), "Invalid listener or rearm delay")
         window = lines[lines.index(expected)+1:-3]
+        if cadence is not None:
+            release = re.fullmatch(r"release via_until_ms=([0-9]+) finite_until_ms=([0-9]+) "
+                                   r"age_ms=([0-9]+) resets=2", window[0] if window else "")
+            require(release and sum(line.startswith("release ") for line in lines) == 1,
+                    "Missing or duplicate release observations")
+            via, finite, age_ms = map(int, release.groups())
+            after_via = links["removed"] - via
+            # via is one tick after the last sampled next hop. The actual
+            # transition can differ from that bound by less than one tick.
+            require(via % 100 == 0 and links["leader_zero"] == finite < via and
+                    90000 <= after_via <= 91000 and 0 <= after_via - age_ms <= 99,
+                    "Invalid release timing")
+            links.update(via_until=via, finite_until=finite, age_ms=age_ms, after_via=after_via)
+            window = window[1:]
         require(len(window) == 9 and window[0].startswith("zero_quality ") and window[1].startswith("links "),
                 "Missing scheduled link observations")
         window = window[2:]

@@ -953,6 +953,40 @@ python3 tests/mlr_cadence.py build-ot-return --seeds 100
 python3 tests/mlr_cadence.py build-ot-radio --seeds 100
 ```
 
+### Why promotion still misses the deadline
+
+We repeated the 600 simulated cuts above with read-only observations
+of the leader's router table every 100 ms. Every recovery trace matched
+the previous run after excluding the new observation line. The pinned
+OpenThread implementation checks three conditions before releasing a
+router ID in `mle_ftd.cpp`. The leader must have no next hop, the
+direct link cost must have reached the maximum and the router entry's
+age must be at least 90 seconds.
+
+In every trial the age reset twice. The first reset coincided with
+the direct link losing finite cost. The indirect route remained and
+its cost increased. The second reset coincided with loss of the final
+next hop, consistent with the update in `router_table.cpp` that clears
+the next hop and sets the last-heard time. Age here measures a router
+table timer. It does not imply a packet arrived from the powered-off
+primary.
+
+The trace records the first tick after the last finite direct cost
+(`finite_until_ms`) and the last available next hop (`via_until_ms`).
+`age_ms` comes from the last sample before removal, one tick earlier
+than the removal timestamp. Across all 600 cuts, removal followed the
+loss of the final next hop by 90.0–91.0 seconds. With five-second
+probes and one-second retries, both neighbors reported zero outgoing
+quality at 3.6 seconds, yet the leader lost its final next hop only
+85.2–145.4 seconds after the cut. A next hop lasting to second 120
+leaves no time for promotion before the remaining 210 seconds expire.
+That threshold accounted for 56 of the 59 late promotions (30 default,
+26 radio-only). Three more missed promotion during the final timer
+tick. Seven other trials missed listener registration and one missed
+the Ethernet join.
+Physical trials still need separate observations of route loss,
+promotion, listener registration and delivery.
+
 ## Passive Ethernet observation
 
 The experimental `--mdns` and `--bbr` profiles include this monitor. On an isolated lab link with routing active, use `lab mld on`,

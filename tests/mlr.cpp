@@ -535,6 +535,29 @@ int main(int argc, char **argv)
     // removing the original router ID. Neither observation drives probes.
     const uint16_t originalRloc = alternate.Get<Mle::Mle>().GetRloc16();
     unsigned lostLeader = 0, lostParent = 0, removed = 0, zeroLeader = 0, zeroParent = 0;
+    // Sample the leader's release conditions without altering the route.
+    unsigned lastVia = 0, lastFinite = 0, lastAge = 0, resets = 0;
+    unsigned previousCost = 0, increases = 0;
+    auto observeRelease = [&](unsigned elapsed) {
+        auto &table = br.Get<RouterTable>();
+        auto *router = table.FindRouterByRloc16(originalRloc);
+        if (!router) return;
+        unsigned age = TimerMilli::GetNow() - router->GetLastHeard();
+        bool via = table.FindNextHopTowards(*router) != nullptr;
+        bool finite = table.GetLinkCost(*router) < Mle::kMaxRouteCost;
+        if (via) {
+            if (previousCost && router->GetCost() > previousCost) ++increases;
+            previousCost = router->GetCost();
+            lastVia = elapsed + 100;
+        }
+        if (finite) lastFinite = elapsed + 100;
+        if (elapsed && age != lastAge + 100) {
+            // Distinguish direct quality loss from later indirect route loss.
+            VerifyOrQuit(age <= 100 && elapsed == (resets ? lastVia : lastFinite));
+            ++resets;
+        }
+        lastAge = age;
+    };
     auto observeLink = [&](Node &node, unsigned elapsed, unsigned &lost, unsigned &zero) {
         otRouterInfo info{};
         auto error = otThreadGetRouterInfo(&node.GetInstance(), originalRloc, &info);
@@ -559,6 +582,7 @@ int main(int argc, char **argv)
     unsigned primary = 0, registered = 0, ready = 0;
     for (; ready < limit; ready += 100) {
         if (cut) {
+            if (cadence && !removed) observeRelease(ready);
             observeLink(br, ready, lostLeader, zeroLeader);
             observeLink(peer, ready, lostParent, zeroParent);
         }
@@ -580,6 +604,9 @@ int main(int argc, char **argv)
     VerifyOrQuit(cut ? !alternate.IsPowered() : !backup.IsPrimary());
     if (cut) {
         VerifyOrQuit(lostLeader && lostParent && removed && removed <= primary);
+        if (cadence) VerifyOrQuit(increases > 0);
+        if (cadence) printf("release via_until_ms=%u finite_until_ms=%u age_ms=%u resets=%u\n",
+                            lastVia, lastFinite, lastAge, resets);
         printf("zero_quality leader_ms=%u parent_ms=%u\n", zeroLeader, zeroParent);
         printf("links leader_ms=%u parent_ms=%u removed_ms=%u\n", lostLeader, lostParent, removed);
     }

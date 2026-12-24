@@ -30,6 +30,10 @@ LOSS = "links leader_ms=121000 parent_ms=123400 removed_ms=199000\n"
 LINKS = QUALITY + LOSS
 
 
+def release(zero, via=108500, age=90450):
+    return f"release via_until_ms={via} finite_until_ms={zero} age_ms={age} resets=2\n"
+
+
 class Replay(unittest.TestCase):
     def setUp(self):
         temp = TemporaryDirectory()
@@ -59,9 +63,14 @@ class Replay(unittest.TestCase):
             header = (f"cadence period={period} retry={retry} sent={sent},{sent} "
                       f"first_ms=90500,90500 last_ms={last},{last} retry_expiries=4,4\n")
             zero = last - 90000 + 100
-            prefix = header + f"zero_quality leader_ms={zero} parent_ms={zero}\n" + LOSS
+            route = release(zero)
+            quality = f"zero_quality leader_ms={zero} parent_ms={zero}\n"
+            prefix = header + route + quality + LOSS
             with self.subTest(cadence=cadence):
-                self.assertTrue(self.replay(prefix + AUTO, cadence=cadence)["automatic"])
+                result = self.replay(prefix + AUTO, cadence=cadence)
+                self.assertTrue(result["automatic"])
+                self.assertEqual((result["finite_until"], result["via_until"], result["age_ms"],
+                                  result["after_via"]), (zero, 108500, 90450, 90500))
                 self.assertFalse(self.replay(prefix + EXPIRED, cadence=cadence)["automatic"])
                 self.reject(prefix + AUTO, (
                     (header, ""), (header, header * 2), (header, SCHEDULE + header),
@@ -69,8 +78,27 @@ class Replay(unittest.TestCase):
                     ("first_ms=90500,90500", "first_ms=90000,90500"),
                     (f"last_ms={last},{last}", f"last_ms={last},{last+retry}"),
                     ("retry_expiries=4,4", "retry_expiries=3,4"),
+                    (route, ""), (route, route * 2), (route + quality, quality + route),
+                    (route, release(zero + 100)), (route, release(zero - 100)),
+                    (route, release(zero, 108501)), (route, release(zero, 109100, 89900)),
+                    (route, release(zero, 107900, 91100)),
+                    (route, release(zero, age=90400)), (route, release(zero, age=90501)),
+                    ("resets=2", "resets=1"), ("resets=2", "resets=3"),
                     (LOSS, ""), ("209900", "210000"),
                 ), cadence=cadence)
+                # Removal follows the last via sample by 90–91 seconds.
+                # Its age reading precedes removal by up to one poll minus 1 ms.
+                for via, age in ((109000, 90000), (108000, 90901)):
+                    self.replay(prefix.replace(route, release(zero, via, age)) + AUTO, cadence=cadence)
+                # Keep the release interval valid while removing the
+                # required period with a next hop but no finite path.
+                removed = zero + 90500
+                tied = (header + release(zero, zero) + quality
+                        + f"links leader_ms={removed} parent_ms={removed} removed_ms={removed}\n"
+                        + recovery(209500, "standby joined by 209900", "standby delivered by 210500",
+                                   primary=removed))
+                with self.assertRaises(SystemExit):
+                    self.replay(tied, cadence=cadence)
                 self.reject(prefix + EXPIRED, (("215500", "215400"),), cadence=cadence)
                 stale = (5000, 1000) if cadence != (5000, 1000) else (5000, 5000)
                 with self.assertRaises(SystemExit):
@@ -84,12 +112,15 @@ class Replay(unittest.TestCase):
     def test_observation_bounds(self):
         header = ("cadence period=5000 retry=5000 sent=22,22 first_ms=90500,90500 "
                   "last_ms=105500,105500 retry_expiries=4,4\n")
-        for schedule, cadence in ((SCHEDULE, None), (header, (5000, 5000))):
-            # sendProbe prints the schedule before checking for a join at 25 s.
-            early = (schedule + QUALITY + "links leader_ms=21000 parent_ms=22000 removed_ms=23000\n"
-                     + recovery(24500, "standby joined by 25000", "standby delivered by 25600", primary=23000))
-            self.assertTrue(self.replay(early, cadence=cadence)["automatic"])
-            self.reject(early, (("25000", "24900"),), cadence=cadence)
+        # The phase-only fixture can reach the observation boundary at 25 s.
+        # Cadence additionally requires a full router ID release interval.
+        early = (SCHEDULE + QUALITY + "links leader_ms=21000 parent_ms=22000 removed_ms=23000\n"
+                 + recovery(24500, "standby joined by 25000", "standby delivered by 25600", primary=23000))
+        self.assertTrue(self.replay(early)["automatic"])
+        self.reject(early, (("25000", "24900"),))
+        with self.assertRaises(SystemExit):
+            self.replay(early.replace(SCHEDULE, header + release(15600)), cadence=(5000, 5000))
+        for schedule, cadence in ((SCHEDULE, None), (header + release(15600), (5000, 5000))):
             # The last observation is at 419.9 s. The rearm delay follows it.
             late = schedule + LINKS + recovery(419900, "explicit rearm by 424900", "rearmed delivered by 425500")
             self.assertFalse(self.replay(late, cadence=cadence)["automatic"])

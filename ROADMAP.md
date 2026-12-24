@@ -490,6 +490,10 @@ At a fixed 0.5-second offset and grant age 90 seconds,
 increased automatic joins from 51/200 to 133/200 in Nexus while
 keeping healthy probes five seconds apart. The powered primary
 retained its role in all 800 controls. Physical validation remains open.
+In [56 of 59 late promotions](docs/multicast.md#why-promotion-still-misses-the-deadline)
+with adaptive retries, the leader lost the last indirect route with
+90 seconds or less remaining on the grant. Router ID removal then
+took another 90–91 simulated seconds.
 
 The [integrated multicast test](docs/multicast.md#single-group-forwarding-on-the-isolated-bench)
 reproduced queued traffic crossing a loss of either the backbone
