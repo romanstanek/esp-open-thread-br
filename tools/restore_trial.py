@@ -22,6 +22,7 @@ UART_MARKERS = ("UART RCP reset failed", "UART RCP incompatible", "UART OpenThre
                 "uart_restart", "UART restart withheld")
 UART_BOOT_FORMAT = b"uart_boot_id=%016llx\n\x00"
 P4_BOOT_FORMAT = b"p4_boot_id=%016llx\n\x00"
+BOOT_CHECK_FORMAT = b"boot_check=match\x00"
 
 
 def require(condition, reason):
@@ -51,7 +52,7 @@ def check_commands(lines):
     require(not any(change.search(line.strip()) for line in lines), "unexpected recovery intervention")
 
 
-def snapshot(path, board, flags, elf, *, live_usb=False, post_boot=False):
+def snapshot(path, board, flags, elf, *, live_usb=False, post_boot=False, require_boot_check=False):
     require(not live_usb or board == "p4", "USB recovery requires P4")
     lines = [line.strip() for line in path.read_text().splitlines() if line.strip()]
 
@@ -90,6 +91,12 @@ def snapshot(path, board, flags, elf, *, live_usb=False, post_boot=False):
     require(len(records) == 1 and records[0]["tagged"] and records[0]["task_profile"] == profile
             and records[0].get("role") == info["role"], "inconsistent health sample")
     health = records[0]
+    checks = [i for i, line in enumerate(lines) if "boot_check" in line]
+    if checks or require_boot_check:
+        require(len(checks) == 1 and checks[0] > 0 and lines[checks[0]] == "boot_check=match"
+                and lines[checks[0]-1].startswith("Next boot: automatic,"),
+                "missing or invalid live boot check")
+    health["boot_check"] = bool(checks)
     key = "p4_boot_id" if board == "p4" else "uart_boot_id"
     boot_id = status_boot_id(lines, key)
     if boot_id is not None:
@@ -228,8 +235,10 @@ def check_wired(path, size, routes, ready, after):
     return timeout, rtts
 
 
-def verify(directory, board, flags, elf, *, uart_restart=False, require_uart_id=False, require_p4_id=False):
-    before, ready, after = [snapshot(directory / (name + ".log"), board, flags, elf, post_boot=name != "before")
+def verify(directory, board, flags, elf, *, uart_restart=False, require_uart_id=False, require_p4_id=False,
+           require_boot_check=False):
+    before, ready, after = [snapshot(directory / (name + ".log"), board, flags, elf, post_boot=name != "before",
+                                     require_boot_check=require_boot_check)
                             for name in ("before", "ready", "after")]
     for field in ("next_boot", "channel", "radio_version_sha256"):
         require(before[0][field] == ready[0][field] == after[0][field], "changed boot or radio settings")
@@ -242,6 +251,7 @@ def verify(directory, board, flags, elf, *, uart_restart=False, require_uart_id=
     # The old boot may have had faults. On the new boot even identical
     # nonzero samples indicate a problem before the first ready snapshot.
     samples = (before[1], ready[1], after[1])
+    require(len({sample["boot_check"] for sample in samples}) == 1, "mixed live boot checks")
     for key, required in (("uart_boot_id", require_uart_id), ("p4_boot_id", require_p4_id)):
         ids = [sample.get(key) for sample in samples]
         if required or any(ids):
@@ -264,6 +274,7 @@ def verify(directory, board, flags, elf, *, uart_restart=False, require_uart_id=
     timeout, rtts = check_wired(directory / "wired.txt", 8, ready[4], ready[1], after[1])
     start, end, roles, links, role_retries, link_retries = ready[3]
     return dict(board=board, probe_traffic=traffic, reset=reset, uart_delay_us=delay,
+                boot_check=samples[0]["boot_check"],
                 uart_boot_id_checked="uart_boot_id" in samples[0], p4_boot_id_checked="p4_boot_id" in samples[0],
                 worker_started_ms=start, armed_ms=end, worker_elapsed_ms=end-start,
                 rcp_samples=rcp_samples, rcp_coverage_complete=rcp_samples == 3,
@@ -283,7 +294,7 @@ if __name__ == "__main__":
         require(image, "empty ELF")
         report = verify(args.directory, args.board, read_flags(build), hashlib.sha256(image).hexdigest(),
                         uart_restart=args.uart_restart, require_uart_id=UART_BOOT_FORMAT in image,
-                        require_p4_id=P4_BOOT_FORMAT in image)
+                        require_p4_id=P4_BOOT_FORMAT in image, require_boot_check=BOOT_CHECK_FORMAT in image)
     except (OSError, ValueError, KeyError):
         parser.error("check private snapshots, matching Backbone TMF build and wired echo evidence")
     print(json.dumps(report, sort_keys=True))

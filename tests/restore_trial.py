@@ -36,7 +36,7 @@ manual_service_reports=0
 """
 
 
-def fixture(directory, board, *, counters=""):
+def fixture(directory, board, *, counters="", boot_check=False):
     if board == "p4":
         flags = dict(IDF_TARGET='"esp32p4"', P4_ZBT2_USB_VID="0x303a", P4_ZBT2_USB_PID="0x831a",
                      P4_ZBT2_BAUDRATE="460800")
@@ -60,6 +60,8 @@ lab enabled=1 requests={count} replies={count} denied=0
 """
         if board == "p4":
             status += USB
+        if boot_check:
+            status = status.replace(BOOT, BOOT + "\nboot_check=match")
         ip_count = 3 if phase == "after" else uptime // 60
         metrics = counters.replace(MAC, AFTER_MAC) if phase == "after" else counters
         health = record(board, ip_count, uptime // ip_count).replace(" sample_s=", metrics + " sample_s=")
@@ -73,6 +75,26 @@ class RestoreTrial(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
+
+    def test_live_boot_check(self):
+        for board in ("s3", "waveshare", "mp10", "p4"):
+            flags = fixture(self.root, board)
+            self.assertFalse(verify(self.root, board, flags, ELF)["boot_check"])
+            with self.assertRaisesRegex(ValueError, "live boot check"):
+                verify(self.root, board, flags, ELF, require_boot_check=True)
+            fixture(self.root, board, boot_check=True)
+            self.assertTrue(verify(self.root, board, flags, ELF, require_boot_check=True)["boot_check"])
+            for phase in ("before", "ready", "after"):
+                path = self.root / (phase + ".log")
+                original = path.read_text()
+                match = "boot_check=match\n"
+                for bad in ("", "boot_check=unverified\n", match * 2, "boot_check=match extra\n",
+                            "other\n" + match):
+                    path.write_text(original.replace(match, bad))
+                    with self.subTest(board=board, phase=phase, bad=bad), self.assertRaisesRegex(
+                            ValueError, "live boot check"):
+                        verify(self.root, board, flags, ELF)
+                path.write_text(original)
 
     def test_host_boot_change(self):
         for board, kind in (("s3", "uart"), ("p4", "p4")):

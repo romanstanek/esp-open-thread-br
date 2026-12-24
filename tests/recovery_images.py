@@ -41,11 +41,13 @@ def fleet(root):
         require((P4_BOOT_FORMAT if p4 else UART_BOOT_FORMAT) in image, f"{board}: missing boot marker")
         with TemporaryDirectory() as tmp:
             directory = Path(tmp)
-            cold["fixture"](directory, board, counters=cold["MAC"] + cold["SPINEL"])
+            check = restore_trial.BOOT_CHECK_FORMAT in image
+            cold["fixture"](directory, board, counters=cold["MAC"] + cold["SPINEL"], boot_check=check)
             key = "p4_boot_id" if p4 else "uart_boot_id"
             bind(directory, cold, digest, key, reboot=True)
             result = restore_trial.verify(directory, board, flags, digest,
-                                          require_uart_id=not p4, require_p4_id=p4)
+                                          require_uart_id=not p4, require_p4_id=p4, require_boot_check=check)
+            require(result["boot_check"] == check, "unexpected live boot check coverage")
             require(result[key + "_checked"], "missing cold boot evidence")
             if not p4:
                 uart_trial.check_btmf_profile(build, board)
