@@ -100,10 +100,22 @@ def _header(data, direction):
 
 
 def _commands(text, endpoints, transport, prior=None):
-    require(isinstance(text, str) and transport in ("node-udp6", "ipc"))
     actions = ACTIONS if prior is None else ACTIONS[1:]
+    return _validate_commands(text, endpoints, transport, dict.fromkeys(ROLES, actions), prior)
+
+
+def handoff_commands(text, endpoints, watch, initial=None):
+    """Toggle both lights on the survivor and return them to their watched states."""
+    plans = {s["role"]: ("off", "on") if s["on"] else ("on", "off") for s in watch["states"]}
+    rows = _validate_commands(text, endpoints, watch["transport"], plans, initial, watch)
+    require({row["role"] for row in rows[:2]} == set(ROLES))
+    return rows
+
+
+def _validate_commands(text, endpoints, transport, plans, prior, watch=None):
+    require(isinstance(text, str) and transport in ("node-udp6", "ipc"))
     lines = text.removesuffix("\n").split("\n")
-    require(len(lines) == len(ROLES) * len(actions))
+    require(len(lines) == sum(map(len, plans.values())))
     try:
         rows = [json.loads(line, object_pairs_hook=_unique) for line in lines]
     except (ValueError, RecursionError):
@@ -115,9 +127,14 @@ def _commands(text, endpoints, transport, prior=None):
     seen = {r[direction]["sha256"] for r in (prior or ()) for direction in DIRECTIONS}
     previous = 0 if prior is None else prior[-1]["completed_ms"]
     reference = rows[0] if prior is None else prior[0]
+    if watch is not None:
+        previous = watch["completed_ms"]
+        lights = {s["role"]: s["endpoint"] for s in watch["states"]}
+        reference = watch
     for row in rows:
         require(isinstance(row, dict) and row.get("role") in ROLES)
         role = row["role"]
+        actions = plans[role]
         require(progress[role] < len(actions))
         action = actions[progress[role]]
         progress[role] += 1
@@ -193,15 +210,61 @@ def verify(stream, controller, always_on, sleepy, macs, expect_path, records, *,
                 paired_capture_verified=paired_capture is not None, **summary)
 
 
-def _match(stream, endpoints, macs, expect_path, rows, encrypted_seen, *, excluded=()):
+def command_traffic(rows):
+    """Check ordered exchanges and exact payloads within validated command windows."""
     counts = [dict.fromkeys(DIRECTIONS, 0) for _ in rows]
     digests = [{direction: sha256() for direction in DIRECTIONS} for _ in rows]
     requests = [set() for _ in rows]
     setup_owner = {}
     paired, sent, ordered = set(), set(), set()
     index = 0
-    other = {ip.packed: role for ip, role in zip(excluded, ROLES)}
 
+    def observe(stamp, peer, direction, data, pairing, fresh):
+        nonlocal index
+        # The pcap is ordered. Both boundary milliseconds belong to the
+        # command, so even a packet in the last nanosecond must be counted.
+        ms = stamp // 1_000_000
+        while index < len(rows) and ms > rows[index]["completed_ms"]:
+            index += 1
+        if index == len(rows) or ms < rows[index]["started_ms"] or peer != rows[index]["role"] or not data:
+            raise ValueError("unexpected datagram outside the command or for the wrong peer")
+        if fresh and (rows[index]["action"] != "pair" or index in paired):
+            if direction == "outbound":
+                sent.add(index)
+            elif index in sent:
+                ordered.add(index)
+        if pairing is not None:
+            require(rows[index]["action"] == "pair")
+            # Retries can repeat either half of this public exchange.
+            # Reframing it for a different light cannot establish setup.
+            require(setup_owner.setdefault(sha256(data).digest(), index) == index)
+            request, key = pairing
+            if request:
+                requests[index].add(key)
+            else:
+                require(key in requests[index])
+                paired.add(index)
+        counts[index][direction] += 1
+        digests[index][direction].update(len(data).to_bytes(2, "big"))
+        digests[index][direction].update(data)
+
+    def finish():
+        commands = []
+        for i, (row, count, digest) in enumerate(zip(rows, counts, digests)):
+            require(i in ordered and (row["action"] != "pair" or i in paired))
+            for direction in DIRECTIONS:
+                if count[direction] != row[direction]["count"] or digest[direction].hexdigest() != row[direction]["sha256"]:
+                    raise ValueError("command datagram count or digest mismatch")
+            commands.append(dict(role=row["role"], action=row["action"],
+                                 duration_ms=row["completed_ms"] - row["started_ms"], **count))
+        return commands
+
+    return observe, finish
+
+
+def _match(stream, endpoints, macs, expect_path, rows, encrypted_seen, *, excluded=()):
+    add, finish = command_traffic(rows)
+    other = {ip.packed: role for ip, role in zip(excluded, ROLES)}
     vlan = None
 
     def check_frame(stamp, frame, observed):
@@ -217,56 +280,17 @@ def _match(stream, endpoints, macs, expect_path, rows, encrypted_seen, *, exclud
             require(_udp(frame, endpoints[0].packed, other) is None)
 
     def observe(stamp, peer, direction, gateway, data):
-        nonlocal index
-        # The pcap is ordered. Both boundary milliseconds belong to the
-        # command, so even a packet in the last nanosecond must be counted.
-        ms = stamp // 1_000_000
-        while index < len(rows) and ms > rows[index]["completed_ms"]:
-            index += 1
-        if index == len(rows) or ms < rows[index]["started_ms"] or peer != rows[index]["role"] or not data:
-            raise ValueError("unexpected datagram outside the command or for the wrong peer")
         encrypted, pairing = _header(data, direction)
-        # Retransmissions count toward the recorded totals. A payload
-        # already observed cannot establish a fresh exchange, even when
-        # the public setup traffic or the ordering changes.
-        # Reflecting a request as a reply or changing the peer address
-        # cannot turn identical encrypted bytes into fresh evidence.
         fingerprint = sha256(data).digest()
         fresh = encrypted and fingerprint not in encrypted_seen
         if fresh:
             encrypted_seen.add(fingerprint)
-        if fresh and (rows[index]["action"] != "pair" or index in paired):
-            if direction == "outbound":
-                sent.add(index)
-            elif index in sent:
-                ordered.add(index)
-        if pairing is not None:
-            require(rows[index]["action"] == "pair")
-            # Retries can repeat either half of this public exchange.
-            # Reframing it for a different light cannot establish setup.
-            require(setup_owner.setdefault(fingerprint, index) == index)
-            request, key = pairing
-            if request:
-                requests[index].add(key)
-            else:
-                require(key in requests[index])
-                paired.add(index)
-        counts[index][direction] += 1
-        digests[index][direction].update(len(data).to_bytes(2, "big"))
-        digests[index][direction].update(data)
+        add(stamp, peer, direction, data, pairing, fresh)
 
     summary = verify_ports(stream, *endpoints, macs=macs, expect_path=expect_path, observe=observe,
                            observe_frame=check_frame)
     require(summary["controller_port"] == rows[0]["port"])
-    commands = []
-    for i, (row, count, digest) in enumerate(zip(rows, counts, digests)):
-        require(i in ordered and (row["action"] != "pair" or i in paired))
-        for direction in DIRECTIONS:
-            if count[direction] != row[direction]["count"] or digest[direction].hexdigest() != row[direction]["sha256"]:
-                raise ValueError("command datagram count or digest mismatch")
-        commands.append(dict(role=row["role"], action=row["action"],
-                             duration_ms=row["completed_ms"] - row["started_ms"], **count))
-    return dict(commands=commands, **summary), vlan
+    return dict(commands=finish(), **summary), vlan
 
 
 def main():

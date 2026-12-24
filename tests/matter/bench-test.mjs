@@ -449,23 +449,22 @@ async function litRestart(dev) {
         assert.equal(drops.size, 2);
         for (const entry of drops.values()) assert.ok(entry.retried);
         drops.clear();
-        const survivor = await wakeFor("sleepy", "off");
-        assert.ok(survivor.transitioned && !survivor.on);
-        assert.equal(lights.sleepy.state.onOff.onOff, false);
-        if (symmetric) {
-            const awakeOff = await command("always_on", "off");
-            assert.ok(awakeOff.transitioned && !awakeOff.on && awakeOff.fabric === first.fabric);
-            assert.ok(!lights.always_on.state.onOff.onOff);
+        async function control(target) {
+            const action = target ? "on" : "off";
+            const sleepy = await wakeFor("sleepy", action);
+            assert.equal(lights.sleepy.state.onOff.onOff, target);
+            assert.equal(lights.always_on.state.onOff.onOff, !target);
+            const awake = await command("always_on", action);
+            for (const row of [sleepy, awake]) {
+                assert.ok(row.transitioned && row.on === target && row.fabric === first.fabric);
+                assert.equal(lights[row.role].state.onOff.onOff, target);
+            }
+            return [sleepy, awake];
         }
+        await transit.controlWindow(() => control(false));
+        await sleep(5);
         await transit.restore();
-        const restored = await wakeFor("sleepy", "on");
-        assert.ok(restored.transitioned && restored.on);
-        const awake = await command("always_on", symmetric ? "on" : "off");
-        assert.ok(awake.transitioned && awake.on === symmetric && awake.fabric === first.fabric);
-        assert.equal(restored.fabric, first.fabric);
-        assert.equal(survivor.fabric, first.fabric);
-        assert.equal(lights.sleepy.state.onOff.onOff, true);
-        assert.equal(lights.always_on.state.onOff.onOff, symmetric);
+        await transit.controlWindow(() => control(true));
         await transit.check(watch, cfg, { requireCheckIn: true });
         console.log("PASS LIT Check-In and control on survivor and restored paths");
         return;

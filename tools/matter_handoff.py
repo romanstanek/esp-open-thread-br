@@ -4,6 +4,7 @@
 python3 tools/matter_handoff.py CAPTURE CONTROLLER ALWAYS_ON SLEEPY
     --macs CONTROLLER_MAC A_MAC B_MAC --cut-ns CUT --restore-ns RESTORE
     [--path-mode split|symmetric] [--require-retries] [--watch-log WATCH_LOG]
+    [--control-log CONTROL_LOG]
     [--paired-commands INITIAL_LOG --paired-capture INITIAL_PCAP --paired-path a b]
 
 Use a continuous, full classic Ethernet pcap after checksum offload. Supply
@@ -40,6 +41,12 @@ start of the reported millisecond.
 Timing correlates observations without identifying which datagram carried
 an application report. Keep the original log and capture private.
 
+With --control-log, supply four direct command JSON lines after the
+watch. Change each light once through the survivor, then change each
+back after restoration. Either role can go first in each phase. The
+two commands in each phase must account for all matching traffic from
+the start of the first command through completion of the second.
+
 The three --paired options require a watch log. Recheck six earlier
 pair/on/off commands on their independent path, the fabric prefix, ordered
 address binding, per-light endpoints, controller port, time order and VLAN stack. Reject fresh
@@ -54,7 +61,7 @@ from ipaddress import IPv6Address
 import json
 import re
 
-from matter_commands import _commands, _header, _match
+from matter_commands import _commands, _header, _match, command_traffic, handoff_commands
 from mdns_pcap import ipv6_vlan
 from matter_ports import PrivateParser, verify as verify_ports
 
@@ -132,7 +139,7 @@ def _watch(records, endpoints, cut_ns, restore_ns):
 
 def verify(stream, controller, always_on, sleepy, macs, cut_ns, restore_ns, *, require_retries=False,
            watch_log=None, expected_transport="node-udp6", path_mode="split",
-           paired_commands=None, paired_capture=None, paired_path=None):
+           paired_commands=None, paired_capture=None, paired_path=None, control_log=None):
     """Check a single capture and return counts and relative timing without addresses."""
     if type(cut_ns) is not int or type(restore_ns) is not int or not 0 < cut_ns < restore_ns:
         raise ValueError("expected increasing cut and restoration timestamps")
@@ -151,10 +158,11 @@ def verify(stream, controller, always_on, sleepy, macs, cut_ns, restore_ns, *, r
         start, ready = records[0]["started_ms"] * MS, records[0]["ready_ms"] * MS
     # Keep the earlier capture separate. Command replay validates the
     # initial fabric, setup traffic, control transitions and both digests.
+    endpoints = controller, always_on, sleepy
     paired_payloads = set()
+    initial = None
     if any(value is not None for value in (paired_commands, paired_capture, paired_path)):
         require(records and paired_capture is not None and isinstance(paired_path, (list, tuple)))
-        endpoints = controller, always_on, sleepy
         initial = _commands(paired_commands, endpoints, expected_transport)
         require(initial[0]["fabric"] == records[0]["fabric"] and
                 initial[0]["binding"] == records[0]["binding"] and
@@ -162,6 +170,13 @@ def verify(stream, controller, always_on, sleepy, macs, cut_ns, restore_ns, *, r
         commissioned = {row["role"]: row["endpoint"] for row in initial}
         require(all(state["endpoint"] == commissioned[state["role"]] for state in records[0]["states"]))
         _, paired_vlan = _match(paired_capture, endpoints, macs, paired_path, initial, paired_payloads)
+
+    controls = None
+    if control_log is not None:
+        require(records is not None)
+        controls = handoff_commands(control_log, endpoints, records[1], initial)
+        require((controls[1]["completed_ms"] + 1) * MS <= restore_ns < controls[2]["started_ms"] * MS)
+        add_control, finish_controls = command_traffic(controls)
 
     def check_frame(stamp, frame, observed):
         if paired_capture is not None and observed is not None:
@@ -200,6 +215,13 @@ def verify(stream, controller, always_on, sleepy, macs, cut_ns, restore_ns, *, r
                 return  # Standalone watches may include earlier commissioning.
             encrypted, pairing = _header(data, direction)
             require(pairing is None)
+            # Watch teardown can continue past completed_ms. Keep those
+            # packets in freshness history, then check each pair in full.
+            if controls:
+                i = 0 if phase == "survivor" else 2
+                if controls[i]["started_ms"] <= stamp // MS <= controls[i+1]["completed_ms"]:
+                    add_control(stamp, peer, direction, data, pairing,
+                                encrypted and fresh and fingerprint not in paired_payloads)
             if not encrypted or stamp < start + MS or fingerprint in paired_payloads or owner != source:
                 return
             if (stamp < ready or phase == "restored") and not fresh:
@@ -269,6 +291,8 @@ def verify(stream, controller, always_on, sleepy, macs, cut_ns, restore_ns, *, r
         result["transport"] = records[0]["transport"]
         result["watch"] = changes
         result["paired_capture_verified"] = paired_capture is not None
+        if controls:
+            result["controls"] = finish_controls()
     return result
 
 
@@ -283,14 +307,16 @@ def main():
     parser.add_argument("--path-mode", choices=("split", "symmetric"), default="split")
     parser.add_argument("--require-retries", action="store_true")
     parser.add_argument("--watch-log")
+    parser.add_argument("--control-log")
     parser.add_argument("--paired-commands")
     parser.add_argument("--paired-capture")
     parser.add_argument("--paired-path", nargs=2, choices=("a", "b"))
     args = vars(parser.parse_args())
     try:
-        if args["watch_log"] is not None:
-            with open(args["watch_log"], encoding="utf-8") as watch:
-                args["watch_log"] = watch.read()
+        for name in ("watch_log", "control_log"):
+            if args[name] is not None:
+                with open(args[name], encoding="utf-8") as log:
+                    args[name] = log.read()
         with ExitStack() as stack:
             if args["paired_commands"] is not None:
                 with open(args["paired_commands"], encoding="utf-8") as log:

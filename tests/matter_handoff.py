@@ -74,6 +74,28 @@ def serialize(*records):
     return "".join(json.dumps(record) + "\n" for record in records)
 
 
+def controls(*, order=(0, 1, 1, 0), replacements=None):
+    ready, done = observations()
+    done["completed_ms"] = BASE // MS + 15000
+    rows = timeline()[:8]  # setup and watch, then only the four control commands
+    commands = []
+    for i, (seconds, index) in enumerate(zip((20, 24, 44, 48), order)):
+        state = done["states"][index]
+        peer = (FIRST, SECOND)[index]
+        before = state["on"] if i < 2 else not state["on"]
+        start = (BASE + seconds*S) // MS
+        command = {key: done[key] for key in ("fabric", "binding", "port", "transport", "subscribed")}
+        command.update(role=state["role"], endpoint=state["endpoint"], before=before, on=not before,
+                       action="off" if before else "on", transitioned=True, started_ms=start, completed_ms=start+100)
+        for j, direction in enumerate(("outbound", "inbound")):
+            data = (replacements or {}).get((i, j), secured(11 + index + j*2, i + 1))
+            gateway = B if j and i >= 2 else A
+            rows.append(((start + 10 + j*20)*MS, packet(peer, bool(j), gateway, data)))
+            command[direction] = dict(count=1, sha256=sha256(len(data).to_bytes(2, "big") + data).hexdigest())
+        commands.append(command)
+    return rows, serialize(ready, done), commands
+
+
 def paired(*, port=PORT, tags=(), end=BASE // MS - 1, transport="node-udp6", fabric="abcdef0123456789"):
     binding = sha256(HOST.packed + FIRST.packed + SECOND.packed + port.to_bytes(2, "big")).hexdigest()
     commands, frames = [], []
@@ -122,6 +144,97 @@ def check(rows, *, watch=None, strict=False, cut=CUT, restore=RESTORE, macs=MACS
 
 
 class MatterHandoff(unittest.TestCase):
+    def test_control_transitions(self):
+        for order in ((0, 1, 1, 0), (1, 0, 0, 1), (0, 1, 0, 1)):
+            rows, watch, commands = controls(order=order)
+            result = check(rows, watch=watch, control_log=serialize(*commands))
+            self.assertEqual([(row["role"], row["action"]) for row in result["controls"]],
+                             [(row["role"], row["action"]) for row in commands])
+            check(rows, watch=watch, control_log=serialize(*commands), **paired())
+            symmetric = [(stamp, B + data[6:] if data[:6] == A and not CUT < stamp < RESTORE else data)
+                         for stamp, data in rows]
+            check(symmetric, path_mode="symmetric", watch=watch, control_log=serialize(*commands))
+        rows, watch, commands = controls(order=(0, 0, 1, 1))
+        with self.assertRaises(ValueError):
+            check(rows, watch=watch, control_log=serialize(*commands))
+        rows, watch, commands = controls()
+        with self.assertRaises(ValueError):
+            check(rows, control_log=serialize(*commands))
+        for invalid in ([], commands[1:], commands + commands[-1:], commands[::-1]):
+            with self.assertRaises(ValueError):
+                check(rows, watch=watch, control_log=serialize(*invalid))
+        for i, row in enumerate(commands):
+            for patch in (dict(binding="0"*64), dict(port=PORT+1), dict(transport="ipc"),
+                          dict(fabric="a"*16), dict(endpoint=3), dict(transitioned=False),
+                          dict(subscribed=False), dict(extra=True), dict(action="pair"),
+                          dict(before=row["on"], on=row["before"], action="on" if row["before"] else "off"),
+                          dict(outbound=dict(row["outbound"], count=2)),
+                          dict(inbound=dict(row["inbound"], sha256="a"*64))):
+                changed = commands.copy()
+                changed[i] = dict(row, **patch)
+                with self.subTest(i=i, patch=patch), self.assertRaises(ValueError):
+                    check(rows, watch=watch, control_log=serialize(*changed))
+        # Keep actual packet times inside their windows. Only the claimed
+        # command span touches another operation or a handoff boundary.
+        for i, patch in ((0, dict(started_ms=BASE//MS+15000)), (1, dict(started_ms=commands[0]["completed_ms"])),
+                         (1, dict(completed_ms=RESTORE//MS)), (2, dict(started_ms=RESTORE//MS))):
+            changed = commands.copy()
+            changed[i] = dict(changed[i], **patch)
+            with self.subTest(i=i, patch=patch), self.assertRaises(ValueError):
+                check(rows, watch=watch, control_log=serialize(*changed))
+
+    def test_control_wire_evidence(self):
+        rows, watch, commands = controls()
+        # A retry within a command and a trailing packet outside the
+        # command both occur on the survivor. Only the former is counted.
+        sent, out = rows[8]
+        data = secured(11)
+        digest = sha256((len(data).to_bytes(2, "big") + data)*2).hexdigest()
+        repeated = [dict(commands[0], outbound=dict(count=2, sha256=digest)), *commands[1:]]
+        check(rows[:9] + [(sent+MS, out)] + rows[9:12] + [(sent+5*S, out)] + rows[12:],
+              watch=watch, control_log=serialize(*repeated))
+        # Both commands within one phase form a closed evidence window.
+        for i in (8, 12):
+            stamp, request = rows[i]
+            with self.subTest(gap=i), self.assertRaises(ValueError):
+                check(rows[:i+2] + [(stamp+S, request)] + rows[i+2:], watch=watch, control_log=serialize(*commands))
+        # A prior packet in the gap makes the first outbound a retry.
+        with self.assertRaises(ValueError):
+            check(rows[:8] + [(sent-S, out)] + rows[8:], watch=watch, control_log=serialize(*commands))
+        for i in range(8, len(rows), 2):
+            sent, out = rows[i]
+            received, incoming = rows[i+1]
+            for replacement in ([(sent, incoming), (received, out)], [(sent, out)], [(received, incoming)],
+                                [(sent, out), (received, incoming), (received+1, incoming)],
+                                [(sent, out), (received+S, incoming)]):
+                with self.subTest(index=i, count=len(replacement)), self.assertRaises(ValueError):
+                    check(rows[:i] + replacement + rows[i+2:], watch=watch, control_log=serialize(*commands))
+        # Match the digests to prior watch and commissioning ciphertext.
+        # The remaining fresh exchanges cannot satisfy the first command.
+        for j, session in enumerate((3, 1)):
+            for counter in (0, 1, 200):
+                rows, watch, commands = controls(replacements={(0, j): secured(session, counter)})
+                with self.subTest(direction=j, counter=counter), self.assertRaises(ValueError):
+                    check(rows, watch=watch, control_log=serialize(*commands), **paired())
+
+    def test_control_cli(self):
+        rows, watch, commands = controls()
+        with tempfile.TemporaryDirectory() as tmp:
+            capture, log, control = (Path(tmp) / name for name in ("wire.pcap", "watch.jsonl", "control.jsonl"))
+            capture.write_bytes(pcap(rows))
+            log.write_text(watch)
+            control.write_text(serialize(*commands))
+            cmd = [sys.executable, str(TOOLS / "matter_handoff.py"), str(capture),
+                   str(HOST), str(FIRST), str(SECOND), "--macs", *MACS, "--cut-ns", str(CUT),
+                   "--restore-ns", str(RESTORE), "--control-log", str(control)]
+            for args, code in ((cmd, 2), (cmd + ["--watch-log", str(log)], 0)):
+                result = subprocess.run(args, capture_output=True, text=True)
+                self.assertEqual(result.returncode, code, result.stderr)
+                if not code:
+                    self.assertEqual(len(json.loads(result.stdout)["controls"]), 4)
+                for secret in (commands[0]["fabric"], commands[0]["binding"], commands[0]["outbound"]["sha256"]):
+                    self.assertNotIn(secret, result.stdout + result.stderr)
+
     def test_paired_watch(self):
         watch = serialize(*observations())
         result = check(retry_timeline(), watch=watch, strict=True, **paired())

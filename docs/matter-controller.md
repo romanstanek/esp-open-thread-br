@@ -873,9 +873,9 @@ device. Each fresh controller handling that light after pairing must
 receive an accepted Check-In from the registered node. The harness also
 requires distinct Check-In messages forwarded through B during initial
 setup, A during the outage and B after restoration. The first controller
-observes both lights switch on during handoff. A fresh process switches
-the LIT light off through A. After restoration another switches it on,
-and a separate command switches the always-on light off. The simulator
+observes both lights switch on during handoff. Fresh processes switch
+the LIT and always-on lights Off through A. After restoration both lights
+switch On again. The simulator
 drives idle and wake transitions with the network still available.
 
 The `--lit-symmetric-transit` case also moves controller requests.
@@ -967,6 +967,31 @@ set -o pipefail
 tools/matter-bench.sh both watch | tee "$WATCH"
 ```
 
+To verify retained commands in the **same capture**, keep B down
+after the watch exits. Save four direct command results to a new
+private file. Each command must change its light. For example, if both
+finished the watch On, run these through A alone.
+
+```bash
+CONTROLS=$(mktemp private/controls.XXXXXX) || exit 1
+tools/matter-bench.sh always_on off >> "$CONTROLS" || exit 1
+tools/matter-bench.sh sleepy off >> "$CONTROLS" || exit 1
+```
+
+Record restoration after both commands have completed. Once B has
+returned and the required grants and paths are verified, return each
+light to its state at watch completion.
+
+```bash
+tools/matter-bench.sh sleepy on >> "$CONTROLS" || exit 1
+tools/matter-bench.sh always_on on >> "$CONTROLS" || exit 1
+```
+
+Reverse the commands for any light that finished the watch Off.
+Check the actual lights separately. A failure may follow actuation.
+Keep failed trials separate and inspect the devices before proceeding.
+Do not interleave status requests or other controls within either pair.
+
 After restoration and the final checks, stop the capture and replay it.
 
 ```sh
@@ -974,6 +999,19 @@ python3 tools/matter_handoff.py "$PCAP" "$HOST" "$ALWAYS_ON" "$SLEEPY" \
     --macs "$HOST_MAC" "$A_MAC" "$B_MAC" \
     --cut-ns "$CUT_NS" --restore-ns "$RESTORE_NS" --watch-log "$WATCH"
 ```
+
+Append `--control-log "$CONTROLS"` for the four-command trial. This
+option also works with the pairing options below. The verifier checks
+the fabric, ordered address binding, endpoints, command timing and
+transitions against the watch. It matches the count and digest of
+each direction to the continuous capture, including retries, and
+requires a fresh encrypted request followed by a fresh encrypted
+reply for each command. Watch shutdown packets may precede the first
+command. They cannot count as fresh traffic later. Each pair must fit
+entirely on its side of the restoration marker. In split mode the
+expected paths are A/A then A/B. In symmetric mode they are A/A then
+B/B. The `controls` output lists roles, actions, durations and packet
+counts. It cannot establish which encrypted message carried the read.
 
 With `--watch-log`, the command requires `transport` to be `node-udp6` on
 both lines and a numeric On/Off `endpoint` for each light in both state
