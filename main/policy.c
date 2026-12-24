@@ -284,6 +284,15 @@ enum link service_route(enum link ingress, const uint8_t h[48], size_t total, un
     return port_route(ingress, h, total, mtu, proto, port);
 }
 
+void lab_matter_local_address(const uint8_t address[16])
+{
+    // Both slots hold the first peer for a single-device grant.
+    if (atomic_load(&matter_session) &&
+        (!memcmp(address, matter_host, 16) || !memcmp(address, matter_peers[0], 16) ||
+         !memcmp(address, matter_peers[1], 16)))
+        lab_service_off();
+}
+
 int lab_matter_enabled(uint64_t now)
 {
     unsigned tag = atomic_load(&matter_session);

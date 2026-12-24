@@ -597,8 +597,27 @@ static bool remote_endpoint(const uint8_t address[16])
     return !local_destination(lan, address) && !local_destination(mesh, address);
 }
 
+static void matter_address_changed(struct netif *n, netif_nsc_reason_t reason,
+                                   const netif_ext_callback_args_t *args)
+{
+    if (n != lan && n != mesh) return;
+    int index;
+    if (reason == LWIP_NSC_IPV6_SET) index = args->ipv6_set.addr_index;
+    else if (reason == LWIP_NSC_IPV6_ADDR_STATE_CHANGED) index = args->ipv6_addr_state_changed.addr_index;
+    else return;
+    if (ip6_addr_isvalid(netif_ip6_addr_state(n, index)))
+        lab_matter_local_address((const uint8_t *)netif_ip6_addr(n, index)->addr);
+}
+
 void lab_matter_control(void *arg)
 {
+    // Register once on the TCP/IP thread. The bound netifs live until reboot.
+    static netif_ext_callback_t changes;
+    static bool watching;
+    if (!watching) {
+        netif_add_ext_callback(&changes, matter_address_changed);
+        watching = true;
+    }
     struct lab_matter *pin = arg;
     lab_service_off();
     pin->accepted = pin->discovery == lab_discovery_epoch() &&

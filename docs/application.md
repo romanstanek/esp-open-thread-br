@@ -197,7 +197,10 @@ the sender or distinguish Matter from other UDP on the same tuple.
 Both peers share a five-minute deadline from installation regardless of
 traffic. Each command replaces the complete list. Issuing the single-peer
 form removes the second peer. A duplicate, malformed, router-owned or
-off-prefix second address closes the entire grant.
+off-prefix second address closes the entire grant. If either interface
+acquires the controller address or a selected peer address during the
+window, the router closes the entire grant. Removing that address does
+not restore the grant.
 Route withdrawal, prefix changes, invalidation, a replacement attempt in
 automatic mode or `lab service off` revoke it. Reboot does not restore it.
 If the prefixes change while a command waits for the lwIP thread, the

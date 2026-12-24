@@ -642,6 +642,33 @@ static void test_auto_matter(const ip6_addr_t *host, const ip6_addr_t *peer)
         inject_service(&eth, SERVICE_UDP, 49152, 5540, 64, i < 2 ? &ot : NULL);
     }
 
+    // A local address can change without any change to the routed /64s.
+    // Exercise both a newly valid slot and replacement of a live address.
+    const ip6_addr_t *addresses[] = {host, peer, &second_addr};
+    ip6_addr_t other;
+    assert(ip6addr_aton("fd41:22::4444", &other));
+    for (int i = 0; i < 3; ++i) {
+        for (int j = 0; j < 2; ++j) {
+            struct netif *n = j ? &eth : &ot;
+            lab_matter_control(&pin);
+            assert(pin.accepted);
+            unsigned count = lab_matter_stats(clock_ms).grants;
+            netif_ip6_addr_set(n, 1, j ? &other : addresses[i]);
+            netif_ip6_addr_set_state(n, 1, IP6_ADDR_TENTATIVE);
+            assert(lab_matter_stats(clock_ms).peers == 2);
+            netif_ip6_addr_set_state(n, 1, IP6_ADDR_PREFERRED);
+            if (j) {
+                assert(lab_matter_stats(clock_ms).peers == 2);
+                netif_ip6_addr_set(n, 1, addresses[i]);
+            }
+            assert(!lab_matter_stats(clock_ms).peers);
+            netif_ip6_addr_set_state(n, 1, IP6_ADDR_INVALID);
+            struct lab_matter_stats closed = lab_matter_stats(clock_ms);
+            assert(closed.grants == count && !closed.peers && !closed.remaining_ms);
+        }
+    }
+    puts("PASS  automatic Matter closes both grants when either interface acquires a selected address");
+
     // Remove the router address before probing, so local delivery cannot hide a stale grant.
     netif_ip6_addr_set(&ot, 1, &second_addr);
     netif_ip6_addr_set_state(&ot, 1, IP6_ADDR_PREFERRED);
