@@ -1113,6 +1113,14 @@ after a post-expiry probe, with overlapping PTR, SRV, TXT and AAAA
 lifetimes. A positive `lamp` or `right` record after the goodbye fails
 the replay. Inspect the actual browser and Thread responses separately.
 
+For the bounded two-probe checks after restart and cache expiry,
+the multicast answer and its latest observed lifetime must both
+cover the repeat probe. A later multicast or browser-directed reply
+can shorten that lifetime. It cannot substitute for the timely
+multicast answer. In synthetic captures, a TXT update three seconds
+after the first probe with a one-second lifetime failed at the
+four-second repeat. A two-second lifetime passed in both phases.
+
 Remove the S3 host the same way. Verify both server counts reach zero,
 stop both clients, then run `lab srp off` on each server. Verify the
 sockets close and both SRP entries disappear from Network Data. Restore

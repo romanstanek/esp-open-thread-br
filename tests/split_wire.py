@@ -70,6 +70,33 @@ class Split(unittest.TestCase):
             verify(capture(publication(RIGHT, second=98, ttl=181), probe, left, right),
                    TYPE, ROUTERS, initial=browser, max_departing_ttl=180)
 
+    def test_late_ttl_change_before_repeat_probe(self):
+        browser = "fe80::3"
+        data = bytearray(frame(QUERY, IPv6Address(browser)))
+        data[11] = 3
+
+        def probe(second):
+            return record(data, sec=second)
+
+        prefix = (probe(99), publication(LEFT), publication(RIGHT), probe(101),
+                  publication(RIGHT, (0,), ttl=0, second=102))
+        for phase, frames in (
+                ("restored", (probe(280), publication(LEFT, second=281), publication(RIGHT, second=281))),
+                ("withdrawn", (*prefix, probe(280), publication(LEFT, second=281)))):
+            options = {phase: browser, "max_departing_ttl": 180}
+            for dst in ("ff02::fb", browser):
+                for ttl in (1, 2):
+                    # An update beyond the answer window can shorten the
+                    # lifetime of an already observed answer.
+                    change = publication(LEFT, (2,), second=283, ttl=ttl, dst=dst)
+                    with self.subTest(phase=phase, dst=dst, ttl=ttl):
+                        stream = capture(*frames, change, probe(284))
+                        if ttl == 1:
+                            with self.assertRaisesRegex(ValueError, "missing .*answer"):
+                                verify(stream, TYPE, ROUTERS, **options)
+                        else:
+                            verify(stream, TYPE, ROUTERS, **options)
+
     def test_subtypes(self):
         base = [publication(router) for router in ROUTERS]
         shared = [publication(router, (0,), subtype="_both") for router in ROUTERS]

@@ -49,6 +49,7 @@ def check_restart(frames, browser, query, shared, expected, fields, restored, de
     """Fresh multicast probes bracket silence or a complete post-restart answer."""
     probes = []
     live = {}
+    latest = {}
     last_answer = None
     routers = {src for src, _ in expected.values()}
     for now, src, dst, packet in frames:
@@ -71,19 +72,25 @@ def check_restart(frames, browser, query, shared, expected, fields, restored, de
                     "unexpected LAN publication during restart")
             if window is not None and src == departing:
                 window.observe(now, ttl)
+            # Later announcements and direct replies can shorten a cached
+            # lifetime, but cannot provide a missing timely multicast answer.
+            if dst in (GROUP, browser) and len(probes) == 1:
+                latest[key, kind] = now + ttl * SECOND
             if dst == GROUP and len(probes) == 1 and 0 < now - probes[0] <= 2 * SECOND:
                 live[key, kind] = now + ttl * SECOND
                 last_answer = now
     if initial:
         require(len(probes) == 1, "need one initial browser probe")
-        require(live.keys() == fields and now < min(live.values()), "missing fresh initial answers")
+        require(live.keys() == fields and now < min(live.values()) and now < min(latest.values()),
+                "missing fresh initial answers")
         return 2
     if len(probes) < 2:
         raise MissingProbes("need two fresh probes two to ten seconds apart")
     require(len(probes) == 2 and 2 * SECOND <= probes[1] - probes[0] <= 10 * SECOND,
             "need two fresh probes two to ten seconds apart")
     if restored:
-        require(live.keys() == fields and last_answer < probes[1] < min(live.values()),
+        require(live.keys() == fields and last_answer < probes[1] < min(live.values())
+                and probes[1] < min(latest.values()),
                 "missing fresh answers from both gateways")
     return 2 if restored else 0
 
@@ -178,6 +185,7 @@ def _verify(stream, service, routers, *, initial=None, withdrawn=None, disabled=
     final_probes = 0
     last_answer = None
     fresh = {}
+    latest = {}
     now = 0
     for now, src, dst, packet in packets(stream):
         if dst != GROUP and withdrawn is None and window is None:
@@ -197,7 +205,8 @@ def _verify(stream, service, routers, *, initial=None, withdrawn=None, disabled=
                 require(final_probes <= 2, "extra post-expiry probe")
                 if final_probes == 2:
                     require(2 * SECOND <= now - probe <= 10 * SECOND, "invalid post-expiry probe interval")
-                    require(answered_probe == probe and last_answer < now < min(fresh.values()),
+                    require(answered_probe == probe and last_answer < now < min(fresh.values())
+                            and now < min(latest.values()),
                             "missing live answer to first post-expiry probe")
             elif now <= max(goodbye, last_expiry):
                 continue
@@ -231,6 +240,8 @@ def _verify(stream, service, routers, *, initial=None, withdrawn=None, disabled=
                 require(ttl, "withdrawal during stable subtype capture")
             if window is not None and src == departing:
                 window.observe(now, ttl)
+            if probe is not None and src != departing and dst in (GROUP, browser):
+                latest[key, kind] = now + ttl * SECOND
             if dst != GROUP:
                 # A unicast answer can refresh a browser's cache but cannot
                 # prove the multicast browse worked or the service withdrew.
