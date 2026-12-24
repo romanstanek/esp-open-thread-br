@@ -10,11 +10,27 @@ import unittest
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "tools"))
-from handoff_taps import inspect_edge, inventory, review_taps
+from handoff_taps import inspect_edge, inventory, review_taps, withdrawal_counts
+from handoff_peers import BOARDS, build_directory, digest
+from qualify_fleet import SCOPE
 from handoff_rotation import MODES, schedule
 from handoff_tap_fixture import INVENTORY, make_tap
 
 all_passes = runpy.run_path(str(HERE / "handoff_trial.py"))["all_passes"]
+
+
+def write_taps(campaign, taps):
+    taps.mkdir()
+    (taps / "inventory.json").write_text(json.dumps(INVENTORY))
+    for mode in MODES:
+        for alternate in (False, True):
+            session = mode + ("-alternate" if alternate else "-first")
+            (taps / session).mkdir()
+            for a, b, _ in schedule(alternate):
+                stem = campaign / session / ("session-" + a + b)
+                data = make_tap(stem.with_suffix(".ping").read_text(), a, b, staged=mode == "staged",
+                                large=stem.with_suffix(".large").read_text())
+                (taps / session / (stem.name + ".pcap")).write_bytes(data)
 
 
 class CampaignTap(unittest.TestCase):
@@ -25,17 +41,7 @@ class CampaignTap(unittest.TestCase):
         cls.root = Path(tmp.name).resolve()
         all_passes(cls.root)
         cls.campaign, cls.taps = cls.root / "campaign", cls.root / "taps"
-        cls.taps.mkdir()
-        (cls.taps / "inventory.json").write_text(json.dumps(INVENTORY))
-        for mode in MODES:
-            for alternate in (False, True):
-                session = mode + ("-alternate" if alternate else "-first")
-                (cls.taps / session).mkdir()
-                for a, b, _ in schedule(alternate):
-                    stem = cls.campaign / session / ("session-" + a + b)
-                    data = make_tap(stem.with_suffix(".ping").read_text(), a, b, staged=mode == "staged",
-                                    large=stem.with_suffix(".large").read_text())
-                    (cls.taps / session / (stem.name + ".pcap")).write_bytes(data)
+        write_taps(cls.campaign, cls.taps)
         cls.stem = cls.campaign / "staged-first/session-mp"
         cls.large = cls.stem.with_suffix(".large").read_text()
         cls.ping = cls.stem.with_suffix(".ping").read_text()
@@ -51,6 +57,12 @@ class CampaignTap(unittest.TestCase):
                           result["staged_guard_on_survivor"]), (48, 48, 48, 24))
         self.assertEqual((result["preflight_replies"], result["small_requests"], result["small_replies"]),
                          (144, 1440, 1440))
+        for mode, counts in result["withdrawal_counts"].items():
+            self.assertEqual(counts["trials"], 24)
+            self.assertEqual(counts["old_requests_after"], 24 if mode == "immediate" else 0)
+            self.assertEqual(counts["old_replies_after"], counts["old_requests_after"])
+            self.assertEqual(counts["replies_crossing"], 0)
+            self.assertFalse(any(n for k, n in counts.items() if k.startswith("missing_")))
         output = subprocess.check_output([sys.executable, HERE.parent / "tools/handoff_taps.py",
                                           self.campaign, self.taps, "--build-root", self.root, "--zone", "UTC"])
         self.assertEqual(json.loads(output), result)
@@ -62,6 +74,37 @@ class CampaignTap(unittest.TestCase):
                              [] if key.startswith("staged") else [9])
         for private in ("fe80:", "fd11:", "fd22:", INVENTORY["host"], str(self.root), "17672688"):
             self.assertNotIn(private, json.dumps(result))
+
+    def test_pin_requires_selected_fleet(self):
+        fixtures = runpy.run_path(str(HERE / "handoff_peers.py"))
+        root = self.root / "qualified"
+        rows = []
+        for board in BOARDS.values():
+            elf, _ = fixtures["fixture_build"](root, board)
+            build = root / build_directory(board, True)
+            rows.append(dict(board=board, profile="btmf", layout="factory", app_elf_sha256=digest(elf)))
+            elf.parent.rename(build)
+            (build / "CMakeCache.txt").write_text(fixtures["profile"](board, True))
+        report = root / "build-fleet-qualification/report.json"
+        report.parent.mkdir()
+        report.write_text(json.dumps(dict(scope=SCOPE, checkout=dict(dirty=False, commit="1"*40), builds=rows)))
+        pin = digest(report)
+        result = review_taps(self.campaign, self.taps, root, zone="UTC", btmf=True, report_sha256=pin)
+        self.assertEqual(result["candidate"]["report_sha256"], pin)
+        for enabled, value in ((False, pin), (True, "0"*64)):
+            with self.subTest(btmf=enabled), self.assertRaises(ValueError):
+                review_taps(self.campaign, self.taps, root, zone="UTC", btmf=enabled, report_sha256=value)
+
+    def test_reply_in_flight_at_withdrawal(self):
+        # Request 23 leaves on the old path 20 ms before withdrawal.
+        row = self.edge(make_tap(self.ping, "m", "p", staged=True, large=self.large,
+                                 switch_seq=24, zero_ms=23020))
+        counts = withdrawal_counts([row])
+        self.assertEqual(counts["replies_crossing"], 1)
+        self.assertEqual(counts["old_replies_after"], 1)
+        self.assertEqual(counts["old_requests_after"], 0)
+        self.assertEqual(counts["missing_old_before"], 0)
+        self.assertFalse(row["guard_on_survivor"])
 
     def test_lost_reply_after_withdrawal(self):
         # Sequence 24 leaves through the survivor after the zero RIO.
@@ -75,6 +118,9 @@ class CampaignTap(unittest.TestCase):
         self.assertEqual(row["missing_old"], [])
         self.assertEqual(row["missing_new"], [24])
         self.assertEqual(row["withdrawal_ra"]["missing_new_after"], [24])
+        counts = withdrawal_counts([row])
+        self.assertEqual(counts["missing_new_after"], 1)
+        self.assertEqual(counts["missing_new_before"], 0)
         self.assertTrue(row["guard_on_survivor"])
         self.assertTrue(row["final_on_survivor"])
         with self.assertRaises(ValueError):
@@ -157,4 +203,25 @@ class CampaignTap(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    unittest.main()
+    if len(sys.argv) == 5 and sys.argv[1] == "--fleet" and sys.argv[3] == "--report-sha256":
+        builds, pin = Path(sys.argv[2]).resolve(), sys.argv[4]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            local = all_passes(root, builds=builds, report_sha256=pin)
+            campaign, taps = root / "campaign", root / "taps"
+            write_taps(campaign, taps)
+            command = [sys.executable, HERE.parent / "tools/handoff_taps.py", campaign, taps,
+                       "--build-root", builds, "--zone", "UTC", "--btmf", "--report-sha256"]
+            result = json.loads(subprocess.check_output(command + [pin]))
+            assert result["candidate"] == local["candidate"]
+            assert result["candidate"]["report_sha256"] == pin
+            assert result["radio_health"] == local["radio_health"]
+            assert result["sustained"] == result["final_on_survivor"] == 48
+            assert result["staged_guard_on_survivor"] == 24 and result["small_replies"] == 1440
+            assert result["withdrawal_counts"]["immediate"]["old_requests_after"] == 24
+            assert result["withdrawal_counts"]["staged"]["old_requests_after"] == 0
+            bad = subprocess.run(command + ["0" * 64], capture_output=True)
+            assert bad.returncode == 2 and not bad.stdout
+            print("PASS  pinned fleet, 48 simulated Ethernet taps, 1440 replies and wrong digest rejected")
+    else:
+        unittest.main()

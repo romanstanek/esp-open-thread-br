@@ -58,7 +58,7 @@ local evidence or print a plan. Physical steps require an attended bench.
 
   ```sh
   python3 tools/handoff_rotation.py campaign "$CAMPAIGN" --build-root "$BUILD_ROOT" --btmf --report-sha256 "$EXPECTED_REPORT_SHA256"
-  python3 tools/handoff_taps.py "$CAMPAIGN" "$TAPS" --build-root "$BUILD_ROOT" --btmf --zone "$ZONE"
+  python3 tools/handoff_taps.py "$CAMPAIGN" "$TAPS" --build-root "$BUILD_ROOT" --btmf --report-sha256 "$EXPECTED_REPORT_SHA256" --zone "$ZONE"
   ```
 
 ## Ethernet cable loss · both directions per selected pair

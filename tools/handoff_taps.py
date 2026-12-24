@@ -85,10 +85,21 @@ def inspect_edge(stem, capture, data, mode, old, new, zone):
                 ra_minus_ack_ns=ra["command_to_ra_ns"] - (ack - command)), pre["first"], window["last"]
 
 
-def review_taps(campaign, taps, builds, *, zone, btmf=False):
+def withdrawal_counts(rows):
+    """Count sequences relative to the wire advertisement, independent of the stop ACK."""
+    adverts = [row["withdrawal_ra"] for row in rows]
+    counts = {key: sum(len(ra[key]) for ra in adverts) for key in
+              ("old_requests_after", "old_replies_after", "replies_crossing",
+               "missing_old_after", "missing_new_after")}
+    for path in ("old", "new"):
+        counts[f"missing_{path}_before"] = sum(len(ra["unanswered_before"][path]) for ra in adverts)
+    return dict(trials=len(adverts), **counts)
+
+
+def review_taps(campaign, taps, builds, *, zone, btmf=False, report_sha256=None):
     campaign, taps = campaign.resolve(), taps.resolve()
     data = inventory(regular(taps, "inventory.json"))
-    local = review_campaign(campaign, builds, btmf=btmf)
+    local = review_campaign(campaign, builds, btmf=btmf, report_sha256=report_sha256)
     seen, events = set(), {}
     start = last = 0
     for mode in MODES:
@@ -112,11 +123,19 @@ def review_taps(campaign, taps, builds, *, zone, btmf=False):
     require(last - start <= (span + 2) * 10**9, "tap campaign exceeds board uptime")
     small = sum(MODES[key.split("/")[0]] for key in events)
     missed = sum(len(e["missing_old"]) + len(e["missing_new"]) for e in events.values())
-    return dict(trials=len(events), preflight_replies=sum(sum(e["preflight_paths"].values()) for e in events.values()),
-                small_requests=small, small_replies=small - missed, sustained=sum(e["sustained"] for e in events.values()),
-                final_on_survivor=sum(e["final_on_survivor"] for e in events.values()),
-                staged_guard_on_survivor=sum(e["guard_on_survivor"] is True for e in events.values()),
-                radio_health=local["radio_health"], events=events)
+    report = dict(
+        trials=len(events),
+        preflight_replies=sum(sum(e["preflight_paths"].values()) for e in events.values()),
+        small_requests=small, small_replies=small - missed,
+        sustained=sum(e["sustained"] for e in events.values()),
+        final_on_survivor=sum(e["final_on_survivor"] for e in events.values()),
+        staged_guard_on_survivor=sum(e["guard_on_survivor"] is True for e in events.values()),
+        withdrawal_counts={mode: withdrawal_counts(row for key, row in events.items() if key.startswith(mode + "/"))
+                           for mode in MODES},
+        radio_health=local["radio_health"], events=events)
+    if "candidate" in local:
+        report["candidate"] = local["candidate"]
+    return report
 
 
 if __name__ == "__main__":
@@ -125,10 +144,12 @@ if __name__ == "__main__":
     parser.add_argument("taps", type=Path)
     parser.add_argument("--build-root", type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument("--btmf", action="store_true")
+    parser.add_argument("--report-sha256", help="independent qualification report digest for --btmf")
     parser.add_argument("--zone", required=True)
     args = parser.parse_args()
     try:
-        result = review_taps(args.campaign, args.taps, args.build_root, zone=args.zone, btmf=args.btmf)
+        result = review_taps(args.campaign, args.taps, args.build_root, zone=args.zone,
+                             btmf=args.btmf, report_sha256=args.report_sha256)
     except (OSError, ValueError, RecursionError, OverflowError, ZoneInfoNotFoundError):
         parser.exit(2, "Cannot verify campaign and synchronized tap evidence\n")
     print(json.dumps(result, indent=2, sort_keys=True))

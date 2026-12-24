@@ -1529,7 +1529,19 @@ python3 tools/handoff_taps.py private/campaign private/taps \
   --build-root "$BUILD_ROOT" --zone America/Los_Angeles
 ```
 
-Use the controller's time zone and add `--btmf` for Backbone TMF builds.
+Use the controller's time zone. For a selected Backbone TMF candidate,
+add `--btmf --report-sha256 "$EXPECTED_REPORT_SHA256"` with the same
+independently retained digest as the console replay. Check the returned
+`candidate` against that selection. The digest binds the console records
+to the four local images. The tap still depends on the independent port
+inventory and synchronized clocks. Legacy unpinned replay omits `candidate`.
+
+To exercise both checks offline with synthetic captures and retained
+Backbone TMF images, run the following command.
+
+```sh
+python3 tests/handoff_taps.py --fleet "$BUILD_ROOT" --report-sha256 "$EXPECTED_REPORT_SHA256"
+```
 Each pass needs twelve ordered local acknowledgements in `withdrawals.txt`.
 The runner saves Unix nanoseconds in `session-xy.stop` at small ping
 launch, just before issuing the stop command and after handling the
@@ -1537,6 +1549,12 @@ acknowledgement (`launch_ns`, `command_ns`, `ack_ns`). Preserve these
 private files. Replay checks monotonic log timing, the absolute launch
 date, packet order and elapsed board uptime. Older campaigns without
 timestamps remain unsuitable for synchronized replay.
+
+Use `withdrawal_counts` for totals by mode. Missing replies are grouped
+by request path and send time relative to the zero-lifetime advertisement.
+`old_replies_after` counts replies leaving through the departing router
+after that advertisement. A reply crossing the advertisement can also
+appear in that count. Do not add the two counts together.
 
 Inspect `command_to_ra_ns` and signed `ra_minus_ack_ns` for each event.
 A negative offset means the tap saw withdrawal before the controller

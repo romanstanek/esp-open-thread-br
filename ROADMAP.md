@@ -3590,6 +3590,21 @@ earlier samples for clock calibration narrowed this to −2 to 0 seconds.
 At 500 ms the combined range was −3 to +1 second. No previous traffic
 counts toward the current run. Only the measured endpoint can qualify it.
 
+### Synchronized handoff and cold-start replay on 23 December
+
+Using the retained `0931535` fleet and the independent report digest
+above, [tap replay](tools/handoff_taps.py) matched 48 synthetic Ethernet
+captures to their console trials. All 1,440 small probes received replies.
+The final two exchanges used the survivor in all 48 trials and all 24
+staged guards used it before withdrawal. With the fixture switching at
+sequence 10, each immediate trial sent one more request via the old
+gateway after the zero-lifetime advertisement. The staged trials sent
+none after it. These timings were scripted. A wrong report digest failed.
+[Cold-start replay](tools/cold_fleet.py) also verified four separate
+simulated trial windows on the same candidate. These checks exercised
+the evidence collection format offline. Physical handoffs and power
+cycles remain open while the installed fleet runs its endurance test.
+
 ## Evidence for every milestone
 
 - Run [host tests](tools/test.sh) and [firmware verification](tools/verify.py)
