@@ -311,7 +311,8 @@ browser, Ethernet capture and peer controller running concurrently.
 The sampler only sends `ot srp server service`. The peer controller
 still marks and performs the silent clear after the second positive
 browse. Preserve the peer log to distinguish a local clear from explicit
-deregistration. Schedule the clear just before a server sample.
+deregistration. Leave enough time between server samples for four peer
+commands, each taking less than one second.
 
 With `tools` on the Python module path, pass the leader owner's bounded
 `exchange(command)` callback. Return the complete echo-free response
@@ -332,11 +333,27 @@ or fails after 900 seconds by default. Bound the callback itself to
 under one second. Partial files are retained. Keep the console and
 tap clocks synchronized and avoid other users of the leader console.
 
+On the same Mac, use the isolated peer's exclusive console callback
+immediately after marking `clear`. For this fixed-name trial the following
+call **performs** the local clear. Do not issue it a second time manually.
+
+```python
+from studio_samples import clear_peer
+
+clear_peer("private/peer.jsonl", peer_exchange)
+```
+
+The helper checks for the registered auto-address host `lab-node` and
+only the registered `studio` service at port 12347 before clearing.
+It then requires an empty service list. Keep the private log even if
+a command fails. On replay all four exchanges must fit between the clear
+marker and the next live server query, with no overlap on either clock.
 After the remaining phases and cleanup, run the combined replay.
 
 ```sh
 python3 tools/discovery_trial.py check private/trial.times private/trial.pcap \
-  "$ROUTER" "$BROWSER" "$PEER" --studio-log private/studio.jsonl
+  "$ROUTER" "$BROWSER" "$PEER" --studio-log private/studio.jsonl \
+  --peer-log private/peer.jsonl
 ```
 
 This profile expects a single peer address, 180/900-second grants,
@@ -345,7 +362,9 @@ original service identity, address, TXT and matching service and key
 ages. A natural deletion must preserve the projected key deadline
 within 1.25 seconds. A missing service or lost console connection
 cannot establish deletion. The reported `verified_server_exchanges`
-counts successful raw reply checks.
+counts successful raw reply checks. Require `verified_peer_exchanges`
+of four for the local clear. Older server-only replays omit this field
+and cannot demonstrate what the peer did.
 
 ### Correlate withdrawal with server expiry
 

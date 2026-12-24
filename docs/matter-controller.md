@@ -667,7 +667,9 @@ unicast packet in capture order. The checker requires nonzero session
 IDs and room for the exchange header and authentication tag. It cannot
 verify the tag or read the encrypted command. During pairing this
 exchange must follow a matching public Secure Channel parameter request
-and response. These parameter messages are rejected during control. Each direction has a count
+and response. Either datagram can repeat within its pairing command.
+Reusing either across lights fails the check, even when the subsequent
+encrypted traffic differs. These parameter messages are rejected during control. Each direction has a count
 and SHA-256 digest over the ordered UDP payloads, each prefixed with its
 two-byte big-endian length. Retransmissions contribute to counts and
 digests. They cannot supply either half of a fresh exchange if already

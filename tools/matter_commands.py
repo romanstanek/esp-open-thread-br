@@ -13,6 +13,7 @@ the same clock for the controller and tap. Each direction includes every
 UDP payload in order, including repeats. Every command needs fresh encrypted
 unicast traffic outbound then inbound in capture order. For pairing this
 must follow a PBKDF parameter exchange, matched by public Matter headers.
+Identical setup datagrams may repeat only within one pairing command.
 Matching bytes do not authenticate devices or establish which datagram
 caused an observed state change.
 
@@ -196,6 +197,7 @@ def _match(stream, endpoints, macs, expect_path, rows, encrypted_seen, *, exclud
     counts = [dict.fromkeys(DIRECTIONS, 0) for _ in rows]
     digests = [{direction: sha256() for direction in DIRECTIONS} for _ in rows]
     requests = [set() for _ in rows]
+    setup_owner = {}
     paired, sent, ordered = set(), set(), set()
     index = 0
     other = {ip.packed: role for ip, role in zip(excluded, ROLES)}
@@ -240,6 +242,9 @@ def _match(stream, endpoints, macs, expect_path, rows, encrypted_seen, *, exclud
                 ordered.add(index)
         if pairing is not None:
             require(rows[index]["action"] == "pair")
+            # Retries can repeat either half of this public exchange.
+            # Reframing it for a different light cannot establish setup.
+            require(setup_owner.setdefault(fingerprint, index) == index)
             request, key = pairing
             if request:
                 requests[index].add(key)

@@ -293,6 +293,7 @@ def main():
     check.add_argument("capture", type=Path)
     evidence = check.add_mutually_exclusive_group()
     evidence.add_argument("--studio-log", type=Path, help="timed raw server service exchanges")
+    check.add_argument("--peer-log", type=Path, help="timed peer clear and empty list alongside --studio-log")
     evidence.add_argument("--leases", type=Path, help="studio server sample times (ns) and remaining ms or deleted")
     for field in ("router", "browser", "peer"):
         check.add_argument(field, type=IPv6Address)
@@ -312,13 +313,18 @@ def main():
             leases = args.leases.read_text(encoding="ascii").splitlines() if args.leases else None
             times = markers(stream)
             require(len(times) == len(PHASES), "missing trial markers")
+            require(not args.peer_log or args.studio_log, "--peer-log requires --studio-log")
             if args.studio_log:
                 from studio_samples import replay
+                peer_lines = args.peer_log.read_text().splitlines() if args.peer_log else None
                 with args.studio_log.open() as raw:
-                    leases = replay(raw, args.peer, times)
+                    leases = replay(raw, args.peer, times, peer_lines=peer_lines)
             report = verify_capture(capture, times, args.router, args.browser, args.peer, leases=leases)
             if args.studio_log:
                 report["studio"]["verified_server_exchanges"] = len(leases)
+            if args.peer_log:
+                report["studio"]["verified_peer_exchanges"] = len(peer_lines)
+                report["scope"] += " with local peer clear and empty service list"
             print(json.dumps(report, indent=2))
     except (OSError, ValueError) as exc:
         parser.error(str(exc))

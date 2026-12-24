@@ -9,7 +9,7 @@ import tempfile
 from pathlib import Path
 
 from test_mdns_pcap import frame, header, record
-from matter_commands import verify
+from matter_commands import _header, verify
 from grant_fixture import Gateways, through_lwip
 
 
@@ -133,6 +133,28 @@ for index in (0, 2):
     check_exchange(index, lambda clear, encrypted: clear +
                     [[*p[:-1], (b"\0\1" + bytes(27)).hex()] for p in encrypted])
 check_exchange(0, lambda clear, encrypted: encrypted + clear)
+
+# Keep the second light's addresses and encrypted traffic, but give it
+# the first light's public setup exchange. Both direction hashes still
+# differ from the first command, even without the added retries.
+def setup_packets(clear):
+    return [p for p in clear if _header(bytes.fromhex(p[-1]),
+            "outbound" if p[1] == str(host) else "inbound")[1] is not None]
+
+
+def copied_setup(clear, encrypted):
+    first = setup_packets([e for e in initial if e[0] <= rows[0]["completed_ms"]])
+    second = setup_packets(clear)
+    assert first and second and rows[1]["action"] == "pair"
+    templates = {p[1] == str(host): p for p in second}
+    copied = [[*templates[p[1] == str(host)][:-1], p[-1]] for p in first]
+    return copied + encrypted
+
+
+check_exchange(1, copied_setup)
+for index in (0, 1):
+    check_exchange(index, lambda clear, encrypted: setup_packets(clear) + clear + encrypted, replay)
+print("PASS  setup retries stay within their original pairing command")
 
 # Relabel a valid control exchange as commissioning, then try the reverse.
 # Substitute the matching hashes as well so only the protocol check catches it.

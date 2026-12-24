@@ -3292,6 +3292,22 @@ after four hours at 447. Both declines reversed during observation.
 Keep checking for sustained growth through the full run. The counters
 cannot identify individual allocations or establish the absence of leaks.
 
+### Discovery and commissioning evidence on December 23
+
+The [studio replay](docs/discovery-trial.md#record-the-server-replies-during-renewal)
+now checks the peer's registered host and service, local clear and empty
+list between two live server samples. Synthetic captures rejected explicit
+removal, residual registrations and overlapping queries on either clock.
+Physical expiry and browser removal still need a bench run.
+
+The [Matter controller replay](docs/matter-controller.md) previously
+accepted one light's public setup packets under the other light's
+addresses when the encrypted traffic differed. The regression now
+rejects that substitution and accepts retries within one command.
+Six simulated commissioning and control commands and four retained
+commands passed with simulated gateway grants and firmware counters.
+Real commissioning, actuation and recovery remain open.
+
 ## Evidence for every milestone
 
 - Run [host tests](tools/test.sh) and [firmware verification](tools/verify.py)
