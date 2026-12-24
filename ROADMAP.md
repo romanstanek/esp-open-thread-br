@@ -116,10 +116,10 @@ in total showing no service. The updated listing still took about 108 seconds to
 Physical discovery needs independent service and packet observations.
 
 The 48-hour physical soak started on 23 December cannot pass the
-zero-loss check. At 33 hours 30 minutes the four boards had 403 samples
-with no reported health issues. All 16,080 wired replies arrived through
-MP10, including three that took at least one second. Of 8,040 mesh
-probes, 8,039 returned. In round 2762 the P4 CLI
+zero-loss check. At 34 hours 10 minutes the four boards had 411 samples
+with no reported health issues. All 16,400 wired replies arrived through
+MP10, including three that took at least one second. Of 8,200 mesh
+probes, 8,199 returned. In round 2762 the P4 CLI
 reported one packet sent to MP10 and none received within one second.
 The opposite probe took 36 ms. The next round passed in both directions.
 The observer stopped and the collector continued for diagnosis.
@@ -283,6 +283,30 @@ slots matched the installed application. Before an attended change,
 These saved artifacts cannot establish current device identity.
 
 ### Four-board qualification on 24 December
+
+Candidate `d9e16f9` passed the clean host suite and four Backbone TMF
+builds with survivor admission, peer output and departing gateway
+rejection traces. The report SHA-256 is
+`f14cfe98b44d18da511a6f5a4e2b1f3b68644f92bee9587d8b02629d2097d7d7`.
+ELF SHA-256 prefixes are `d4e927a1aa7f8924` (S3), `f50c32ab3b5c40ea`
+(Waveshare), `cfe57ed8fbafaf4d` (MP10) and `610602b6c6a83cf4` (P4).
+Automatic cleanup removed 8,663 compiler intermediates totaling
+4,450.3 MiB. All eleven synthetic fleet replays and the independent
+artifact recheck passed on the retained 919 MiB checkout.
+
+The updated checkers at `a3f43cb` replayed 48 simulated handoffs with
+960 primary and 96 secondary admissions, 1,536 peer outputs and four
+verified restorations. Discovery replay covered 48 synthetic queries
+and all four boot identities. The candidate remains unflashed.
+
+In [400 paired simulated cuts](FAILOVER-PLAN.md#one-missing-request-after-host-fallback),
+retaining the miss count across one missing request improved final
+pair delivery from 176 to 384 runs. In the
+[longer LAN loss control](FAILOVER-PLAN.md#can-a-forwarding-gateway-look-offline),
+retention also promoted B in all 50 runs with A still forwarding.
+Matching the same host receipts to a temporary forwarding outage
+required gateway observations to tell the failures apart. These
+experiments leave the firmware policy and physical score unchanged.
 
 Candidate `f9d7002` passed the clean host suite, all four Backbone
 TMF builds and the independent artifact recheck. Both MAC counters
