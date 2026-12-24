@@ -47,8 +47,14 @@ a 30-second timeout reduced median first reply from 129.773 to 47.001
 seconds with the update acknowledged. When the original leader returned
 after 45 seconds, five of 100 runs hit a Network Data notification
 limit while B repeatedly added and removed its prefix. All 100 merged
-when A selected B's prefix on return. Keep the 120-second default
-pending forwarding and withdrawal tests during a merge.
+when A selected B's prefix on return. Keep the 120-second default.
+
+In [simulated forwarding after reunion](FAILOVER-PLAN.md#forwarding-during-a-merge-and-publisher-withdrawal),
+requesting router status before withdrawal reduced missed probes from
+64 to 40 across 17,500 requests with board timers. A separate [role eligibility test](FAILOVER-PLAN.md#pausing-a-returning-gateway-in-the-child-role)
+avoided notification bursts with automatic prefix selection, but
+five of 100 runs deprecated the peer's original address. Traffic to
+both addresses during that change still needs testing.
 
 On 24 December, [deferring the first advertisement](FAILOVER-PLAN.md#first-advertisement-after-route-installation)
 until forwarding was ready delivered 300/300 simulated first probes

@@ -1,7 +1,11 @@
-// Keep both routing managers running. The cut-only harness assumes a
-// single promotion, so stop its callbacks and polling during remerges.
+#ifdef OPENBR_WEIGHT_WIRE
+#include "manager_transit.hpp"
+#endif
+
+// The permanent-loss harness assumes a single promotion. Stop its
+// callbacks and polling while both routing managers handle the merge.
 static void Isolation(Core &sim, Node &a, Node &b, Node &peer, Gateway &leader, Gateway &live,
-                      unsigned seconds, const char *custom)
+                      unsigned seconds, const char *custom, const char *transit, Echo &echo, bool gate)
 {
     otRemoveStateChangeCallback(leader.ot, Gateway::Changed, &leader);
     otRemoveStateChangeCallback(live.ot, Gateway::Changed, &live);
@@ -72,9 +76,40 @@ static void Isolation(Core &sim, Node &a, Node &b, Node &peer, Gateway &leader, 
     }
     printf("start gap_s=%u timeout_s=%u age_s=%u tick_ms=%u\n", seconds,
            unsigned(otThreadGetNetworkIdTimeout(live.ot)), unsigned(age), Now());
+#ifdef OPENBR_WEIGHT_WIRE
+    WeightIngress requests;
+    const unsigned cut = Now();
+    if (transit)
+    {
+        otIp6SetReceiveCallback(leader.ot, Echo::ReceiveA, &echo);
+        echo.handler.mReceiveCallback = Echo::Observe;
+        echo.handler.mContext = &echo;
+        SuccessOrQuit(otIcmp6RegisterHandler(p, &echo.handler));
+    }
+#endif
+    bool running = true;
     for (unsigned ms = 1; ms <= restore + 240000; ++ms)
     {
+#ifdef OPENBR_WEIGHT_WIRE
+        if (transit && (ms - 1) % 1000 == 0)
+        {
+            TransitProbe(a, b, peer, leader, live, echo, requests, transit, ms - 1, stable);
+        }
+#endif
+        const bool child = transit && a.Get<Mle::Mle>().IsChild();
+        const bool peerChild = transit && peer.Get<Mle::Mle>().IsChild();
         sim.AdvanceTime(1);
+        if (peerChild && peer.Get<Mle::Mle>().IsRouter()) printf("router_peer ms=%u\n", ms);
+        if (child && a.Get<Mle::Mle>().IsRouter()) printf("router_a ms=%u\n", ms);
+        // Model just the role eligibility rule, at 1 ms resolution. This
+        // omits the firmware worker's additional qualification delays.
+        if (gate && lab_role_allowed(otThreadGetDeviceRole(leader.ot), true) != running)
+        {
+            running = !running;
+            SuccessOrQuit(otBorderRoutingSetEnabled(leader.ot, running));
+            SuccessOrQuit(otPlatInfraIfStateChanged(leader.ot, 1, running));
+            printf("gate ms=%u running=%d role=%u\n", ms, running, unsigned(otThreadGetDeviceRole(leader.ot)));
+        }
         if (ms == 5000) otBorderRoutingClearRoutePreference(live.ot);
         if (ms == restore)
         {
@@ -115,9 +150,45 @@ static void Isolation(Core &sim, Node &a, Node &b, Node &peer, Gateway &leader, 
         else
             ++stable;
     }
+#ifdef OPENBR_WEIGHT_WIRE
+    if (transit)
+    {
+        VerifyOrQuit(requests.submitted == 285);
+        for (unsigned id = 1; id <= echo.sent; ++id)
+            printf("transit id=%u arrival_ms=%u via=%c peer_ms=%d\n", id, echo.arrived[id] ? echo.arrived[id] - cut : 0,
+                   echo.via[id] ? echo.via[id] : '-', echo.peerAt[id] ? int(echo.peerAt[id] - cut) : -1);
+    }
+#endif
     index = 0;
     for (auto *ot : {leader.ot, live.ot, p})
         otRemoveStateChangeCallback(ot, Guard::Changed, &guards[index++]);
+    if (gate)
+    {
+        VerifyOrQuit(running && otBorderRoutingGetState(leader.ot) == OT_BORDER_ROUTING_STATE_RUNNING);
+        Ip6::Prefix favored;
+        otRoutePreference pref;
+        SuccessOrQuit(otBorderRoutingGetFavoredOmrPrefix(leader.ot, &favored, &pref));
+        Ip6::Prefix other;
+        SuccessOrQuit(otBorderRoutingGetFavoredOmrPrefix(live.ot, &other, &pref));
+        VerifyOrQuit(other == favored);
+        bool valid = false, preferred = false, fresh = false;
+        for (auto *addr = otIp6GetUnicastAddresses(p); addr; addr = addr->mNext)
+        {
+            if (addr->mAddressOrigin != OT_ADDRESS_ORIGIN_SLAAC) continue;
+            if (otIp6IsAddressEqual(&addr->mAddress, &echo.dst))
+            {
+                valid = addr->mValid;
+                preferred = addr->mPreferred;
+            }
+            if (AsCoreType(&addr->mAddress).MatchesPrefix(favored) && addr->mValid && addr->mPreferred)
+                fresh = true;
+        }
+        VerifyOrQuit(fresh);
+        printf("gate_end original_omr=%d valid=%d preferred=%d owner_a=%d owner_b=%d\n",
+               favored == live.omr, valid, preferred,
+               Published(peer, otThreadGetRloc16(leader.ot), favored),
+               Published(peer, otThreadGetRloc16(live.ot), favored));
+    }
     leader.CheckIdentity();
     live.CheckIdentity();
     SuccessOrQuit(otDatasetGetActiveTlvs(p, &current));

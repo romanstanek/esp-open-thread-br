@@ -2724,6 +2724,89 @@ verify bidirectional forwarding and withdrawal across the merge and
 check what happens when the shared prefix's original publisher leaves.
 Both timer profiles reproduced the same results. No board settings changed.
 
+### Forwarding during a merge and publisher withdrawal
+
+On 24 December the [Nexus transit test](tests/manager_transit.py)
+repeated 100 seeds with 45 seconds of radio isolation and B's 30-second
+Network ID timeout. A selected B's OMR just before reunion. In all
+four variants a simulated Ethernet host sent one echo per second to
+the peer's original SLAAC address for 285 seconds. Ingress was fixed
+at B until 120 seconds, then A. Each request crossed the lwIP input
+hook. The peer's ICMP handler logged request IDs. A and B identified
+the actual return gateway before passing replies through the shared
+lwIP fixture, which checked the checksum, addresses, ID and hop decrement.
+
+With `--board-timers`, no replies arrived for the 4,500 probes sent
+during isolation in each variant. The peer handler observed 3,856 of those requests. After
+reconnection, the first reply to a new probe arrived in 3.004 to 18.007
+seconds (median 11.008). From 45 to 110 seconds, each variant missed
+1,162 of 6,500 probes. Six of those misses had a peer observation.
+
+| Preparation at 110 s | B at 120 s | Lost in preparation / 1,000 | Lost after switch / 16,500 | Lost after peer observation across both periods |
+| --- | --- | ---: | ---: | ---: |
+| None | Keep routing | 0 | 40 | 0 |
+| None | Stop routing | 0 | 64 | 23 |
+| Lower B's route preference | Stop routing | 3 | 53 | 23 |
+| Request router role on A if still a child | Stop routing | 0 | 40 | 0 |
+
+In the immediate withdrawal runs, all 23 missed replies with a peer
+observation followed requests sent within one second of A becoming a
+router. The early request applied to 43 seeds. It saved one probe in
+24 seeds and cost none relative to immediate withdrawal. The remaining
+40 losses matched the keep control in count for each seed. Of these,
+33 probes were sent within one second of the peer becoming a router.
+Timing alone cannot establish why a packet went missing.
+
+With both managers active, 94 seeds still returned traffic via B after
+the switch to A. With B disabled, no later reply used B. The last ten
+probes in every withdrawal run returned via A. At each of those sends
+all three nodes saw only A publishing the original OMR and external
+route. The original peer address remained valid and preferred. B stayed
+attached to Thread. Stopping its manager withdrew both publications,
+so this experiment cannot attribute the result to one of them.
+
+Without `--board-timers`, Nexus uses a 6 s address query timeout and
+4 s initial retry delay instead of 3 s and 15 s. In each variant
+17 probes sent during isolation received replies. After reunion the
+median first arrival for new probes was 4.007 s, with 445 losses from
+45 to 110 seconds. Across the 17,500 probes per variant from 110 seconds
+onward, losses were 43 with both gateways, 67 with immediate withdrawal,
+57 after lowering preference and 43 after requesting router status.
+The role request again saved a probe in 24 seeds with no regressions.
+The two timing parameters varied together.
+
+These runs use a fixed host path and a single simulated lwIP stack.
+They exclude the host route cache, Ethernet scheduling, the election
+queue and the firmware's pause while A is a child. Early router promotion
+is an experimental control. No timeout, role or OMR override was applied
+to the boards.
+
+### Pausing a returning gateway in the child role
+
+A separate no-traffic comparison applies
+[`lab_role_allowed`](main/eligibility.h) every simulated millisecond
+to A. When it becomes a child, the harness stops A's routing manager
+and reports its infrastructure interface down. On return to router
+role, it enables the manager and reports the interface up. This models
+eligibility only. It omits the worker's qualification delay, services
+and Ethernet driver. The radio outage, timeout and B's promotion time
+match the preceding no-traffic experiments.
+
+With automatic OMR selection all 100 trials finished without a
+notification burst. A paused for 2.655 to 119.723 s (median 56.803).
+Both managers agreed on the favored prefix at the end. B alone
+published the original OMR in 95 runs. In seeds 16, 23, 55, 57 and 85
+A alone published the new favored prefix. The peer had a preferred
+address on the new prefix. Its old address remained valid but was
+deprecated. These are different seeds from the five notification
+bursts with continuously running managers. With the shared prefix,
+all 100 retained the original preferred address with both publishers.
+
+A ping to the old address cannot establish which address a fresh
+connection would use. Repeat the traffic test with role eligibility,
+automatic OMR selection and separate probes to old and new addresses
+before changing firmware.
+
 ## Restoring both directions of a relay link
 
 On 24 December, `tests/relay_restore.py` ran the same 100 Nexus seeds

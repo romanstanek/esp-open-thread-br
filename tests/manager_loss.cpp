@@ -1,10 +1,11 @@
-// Radio-only Thread return path. RoutingManager generates all prefixes
-// and routes. Inject echoes at B and observe replies at its host boundary.
+// Radio-only Thread return path. RoutingManager generates the routes.
+// The optional merge trial pins A to B's OMR and records both egresses.
 // The LAN remains up. Optional lwIP ingress and egress exercise packet
 // forwarding and the hold queue. There is no RTOS or physical Ethernet.
 #include <openthread/border_router.h>
 #include <openthread/border_routing.h>
 #include <openthread/link.h>
+#include <openthread/icmp6.h>
 #include <openthread/netdata.h>
 #include <openthread/platform/infra_if.h>
 #include <openthread/thread_ftd.h>
@@ -161,8 +162,25 @@ struct Echo
     Ip6::Address src, dst;
     unsigned sent = 0, first = 0, count = 0;
     unsigned arrived[301]{};
+    char via[301]{};
+    unsigned peerAt[301]{};
+    otIcmp6Handler handler{};
 
-    static void Receive(otMessage *msg, void *ctx)
+    static void Observe(void *ctx, otMessage *, const otMessageInfo *info, const otIcmp6Header *header)
+    {
+        auto &echo = *static_cast<Echo *>(ctx);
+        if (header->mType != OT_ICMP6_TYPE_ECHO_REQUEST || !otIp6IsAddressEqual(&info->mPeerAddr, &echo.src)) return;
+        const auto *bytes = reinterpret_cast<const uint8_t *>(header);
+        const unsigned id = bytes[4] * 256u + bytes[5];
+        VerifyOrQuit(otIp6IsAddressEqual(&info->mSockAddr, &echo.dst) && !header->mCode && !bytes[6] && !bytes[7] &&
+                     id && id <= echo.sent && !echo.peerAt[id]);
+        echo.peerAt[id] = Now();
+    }
+
+    static void ReceiveA(otMessage *msg, void *ctx) { Record(msg, ctx, 'A'); }
+    static void Receive(otMessage *msg, void *ctx) { Record(msg, ctx, 'B'); }
+
+    static void Record(otMessage *msg, void *ctx, char gateway)
     {
         auto &echo = *static_cast<Echo *>(ctx);
         uint8_t buf[48];
@@ -176,6 +194,7 @@ struct Echo
 #ifdef OPENBR_WEIGHT_WIRE
             weight_wire_reply(buf);
 #endif
+            echo.via[id] = gateway;
             echo.arrived[id] = Now();
             if (!echo.count++) echo.first = id;
         }
@@ -187,13 +206,29 @@ struct Echo
 
 int main(int argc, char **argv)
 {
-    bool suppress = false, haveSettle = false;
+    bool suppress = false, haveSettle = false, gate = false;
     uint8_t timeout = 0;
     unsigned settle = 0;
     int isolation = -1;
-    const char *custom = nullptr;
+    const char *custom = nullptr, *transit = nullptr;
     for (int i = 1; i < argc; ++i)
     {
+#ifdef OPENBR_WEIGHT_WIRE
+        if (!strcmp(argv[i], "--transit"))
+        {
+            VerifyOrQuit(!transit && i + 1 < argc);
+            transit = argv[++i];
+            VerifyOrQuit(!strcmp(transit, "keep") || !strcmp(transit, "withdraw") ||
+                         !strcmp(transit, "staged") || !strcmp(transit, "promote"));
+            continue;
+        }
+#endif
+        if (!strcmp(argv[i], "--role-gate"))
+        {
+            VerifyOrQuit(!gate);
+            gate = true;
+            continue;
+        }
         if (!strcmp(argv[i], "--leader-omr"))
         {
             VerifyOrQuit(!custom && i + 1 < argc);
@@ -233,6 +268,8 @@ int main(int argc, char **argv)
             VerifyOrQuit(settle <= 60000);
         }
     }
+    VerifyOrQuit(!gate || (isolation == 45 && timeout == 30 && !transit));
+    VerifyOrQuit(!transit || (custom && !strcmp(custom, "shared")));
     VerifyOrQuit(!custom || (isolation == 45 && timeout == 30));
     VerifyOrQuit(!OPENTHREAD_CONFIG_RADIO_LINK_TREL_ENABLE);
     Core sim;
@@ -333,7 +370,7 @@ int main(int argc, char **argv)
     {
         VerifyOrQuit(timeout && observed && !suppress && settle == 10);
         commit.Stop();
-        Isolation(sim, a, b, peer, leader, live, isolation, custom);
+        Isolation(sim, a, b, peer, leader, live, isolation, custom, transit, echo, gate);
         return 0;
     }
     a.SetPowered(false);

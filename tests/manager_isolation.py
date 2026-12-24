@@ -32,15 +32,52 @@ def check_burst(lines, tick, log):
             raise RuntimeError(f"unexpected OMR publication sequence: {log}")
 
 
+def isolation_result(line, log):
+    tokens = line.split()[1:]
+    row = {k: int(v) for k, v in (token.split("=") for token in tokens)}
+    expected = {"gap_s", "timeout_s", "age_s", "attach_ms", "promoted_ms", "overlap_ms",
+                "last_overlap_ms", "stable_ms", "original"}
+    if len(tokens) != len(row) or row.keys() != expected:
+        raise RuntimeError(f"invalid isolation fields: {log}")
+    return row
+
+
+def check_gate(lines, row, shared, log):
+    events = [line for line in lines if line.startswith("gate ")]
+    if len(events) != 2:
+        raise RuntimeError(f"missing routing pause or resume: {log}")
+    pause = re.fullmatch(r"gate ms=(\d+) running=0 role=2", events[0])
+    resume = re.fullmatch(r"gate ms=(\d+) running=1 role=3", events[1])
+    if (not pause or not resume or not 45000 < int(pause[1]) < int(resume[1]) <= 285000
+            or row["stable_ms"] < 30000):
+        raise RuntimeError(f"invalid child to router transition: {log}")
+    end = [line for line in lines if line.startswith("gate_end ")]
+    if len(end) != 1:
+        raise RuntimeError(f"missing final address state: {log}")
+    changed = end[0].startswith("gate_end original_omr=0 ")
+    if shared and changed:
+        raise RuntimeError(f"lost shared prefix: {log}")
+    old = int(not changed)
+    if end[0] != (f"gate_end original_omr={old} valid=1 preferred={old} "
+                  f"owner_a={int(shared or changed)} owner_b={old}"):
+        raise RuntimeError(f"unexpected prefix ownership or address deprecation: {log}")
+    row.update(deprecated=changed, pause_ms=int(resume[1]) - int(pause[1]))
+
+
 def matched(build, seed):
     rows = {}
     control = None
     promotion = None
     scenarios = [(gap, timeout, None) for gap in GAPS for timeout in TIMEOUTS]
-    for gap, timeout, mode in scenarios + [(45, 30, "own"), (45, 30, "shared")]:
+    scenarios.extend((45, 30, mode) for mode in ("own", "shared", "gate-auto", "gate-shared"))
+    for gap, timeout, mode in scenarios:
         key = mode or (gap, timeout)
         suffix = f"-{mode}" if mode else ""
-        extra = ["--leader-omr", mode] if mode else []
+        gate = mode in ("gate-auto", "gate-shared")
+        custom = {None: None, "gate-auto": None, "gate-shared": "shared"}.get(mode, mode)
+        extra = ["--leader-omr", custom] if custom else []
+        if gate:
+            extra.append("--role-gate")
         log = build / "manager-isolation" / f"{seed}-{gap}-{timeout}{suffix}.log"
         with log.open("w") as stream:
             proc = subprocess.run([build / "openbr-manager-wire", "--settle-ms", "10",
@@ -64,9 +101,10 @@ def matched(build, seed):
             if mode is None:
                 promotion = observed
             if (len(observed) != 1 or observed != promotion
-                    or (mode and lines.count(f"leader_omr={mode}") != 1)):
+                    or [line for line in lines if line.startswith("leader_omr=")] !=
+                    ([f"leader_omr={custom}"] if custom else [])):
                 raise RuntimeError(f"unmatched pre-restoration promotion: {log}")
-        if proc.returncode == 3:
+        if proc.returncode == 3 and not gate:
             stall = re.fullmatch(r"stall node=B tick_ms=(\d+) netdata=1024", lines[-1])
             promotions = [int(m[1]) for line in lines
                           if (m := re.fullmatch(r"promotion ms=(\d+) original=1", line))]
@@ -78,9 +116,11 @@ def matched(build, seed):
             continue
         if proc.returncode or len(result) != 1:
             raise RuntimeError(f"incomplete isolation trial: {log}")
-        row = {k: int(v) for k, v in (token.split("=") for token in result[0].split()[1:])}
+        row = isolation_result(result[0], log)
         if row["age_s"] != int(timing["age_s"]) or row["gap_s"] != gap or row["timeout_s"] != timeout:
             raise RuntimeError(f"unmatched isolation trial: {log}")
+        if gate:
+            check_gate(lines, row, bool(custom), log)
         rows[key] = row
     return rows
 
@@ -123,6 +163,11 @@ def main(build):
               f"stable_after_ms_max={max(stable, default=None)}")
         if stalls != CUSTOM_STALLS[mode] or max(stable) > 210000:
             failed.append((sorted(stalls), mode))
+    for mode in ("gate-auto", "gate-shared"):
+        pauses = [trial[mode]["pause_ms"] for trial in trials]
+        changed = [seed for seed, trial in enumerate(trials, 1) if trial[mode]["deprecated"]]
+        print(f"{mode} completed={len(pauses)} deprecated={changed} "
+              f"pause_ms={min(pauses)}/{median(pauses)}/{max(pauses)}")
     if failed:
         raise RuntimeError(f"unexpected stall set, unstable partition or failed control (seed,gap,timeout): {failed}")
     print("PASS  reproduced failed recoveries (automatic 5, own 6, shared 0)")

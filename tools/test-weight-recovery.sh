@@ -105,3 +105,4 @@ echo "PASS  automatic OMR selection, registration and leader recovery with both 
 python3 tests/manager_sweep.py "$build"
 python3 tests/manager_timeout.py "$build"
 python3 tests/manager_isolation.py "$build"
+python3 tests/manager_transit.py "$build"
