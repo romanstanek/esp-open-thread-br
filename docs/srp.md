@@ -534,11 +534,24 @@ profile compiles it.
   when the Ethernet link stays up.
   The backend also checks carrier, bound netif index and link-local
   address validity and identity on input, output and periodic address
-  inspection. If it observes an outage, a new netif index or a direct
+  inspection. The automatic worker checks the socket during Ethernet
+  inspection and again when applying routes. Manual mode checks it
+  before updating the gateway address. These checks run on the TCP/IP
+  thread without posting another callback. If the backend observes
+  an outage, a new netif index or a direct
   switch between two preferred link-local addresses without a driver
   notification, it blocks queued traffic until the worker withdraws the
   addresses and stops mDNS. Restart requires an explicit command. An
   outage between observations can still go undetected.
+
+  In a pinned lwIP host test, one multicast and one unicast datagram
+  waited while the link-local address changed and returned before
+  the next OpenThread poll. Both reached OpenThread before the fix.
+  With a routing sample during the change, both now count as stale.
+  The same check drops both packets when the interface loses its
+  mDNS membership and a different user rejoins before the poll.
+  Teardown preserves that user's membership. In each case a fresh
+  multicast reaches OpenThread after explicit restart.
 - Received datagrams must arrive on the bound netif for `ff02::fb` or a
   unicast address, with IPv6 hop limit 255, 12..1452 bytes and a nonzero
   source port. Datagrams with any other hop limit are dropped and counted
@@ -582,6 +595,11 @@ profile compiles it.
   Closing the socket frees pending replies. Host tests inject a late
   advertisement, fill the transmit slots and TCP/IP mailbox, and check
   delivery at 1999 ms and expiry at 2000 ms across a timer wrap.
+  With a previously resolved neighbor, the host test brings the interface
+  administratively down and back up, then injects an old advertisement
+  before the next lookup. After explicit restart the first reply waits
+  for a new solicitation and goes to the replacement MAC. This test
+  depends on administrative down clearing the lwIP neighbor cache.
 - While the slot-zero link-local address stays the same, other address
   changes refresh the records in place. The list selects up to 8 distinct
   valid reportable IPv6 addresses from the netif. Link-local addresses come first. Within each
@@ -1524,6 +1542,16 @@ withdraws the required SRP service on its next poll. Changes entirely between ch
 can still escape observation. On success follow stays armed for later independent
 changes. Clients must register again. No old registration database,
 Matter grants, reverse forwarding or multicast permissions are restored.
+
+If the operator starts SRP and arms follow after the new routes are
+installed but before the worker regains the OpenThread lock, the grant
+belongs to the new prefix. The worker ignores the preceding swap for
+that grant. The host worker test issues both commands in this window,
+using separate lock acquisitions, then changes the OMR again.
+It forces this ordering without measuring its frequency on hardware.
+The second swap withdraws discovery and
+the three-second qualification runs before restart. A second swap
+while restart is pending still cancels it.
 
 During the wait, an external SRP enable or an SRP or mDNS automatic
 enable through the wrapped APIs cancels the pending restart, even if

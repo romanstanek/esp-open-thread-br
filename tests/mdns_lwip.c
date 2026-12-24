@@ -1280,6 +1280,46 @@ static void test_removed_interface(void)
     puts("PASS  lwIP mDNS ignores a removed interface and a replacement at its old index");
 }
 
+static void test_worker_sample(void)
+{
+    ip6_addr_t g = mdns_group();
+    const unsigned link = epoch, routes = discovery;
+    for (int lose_group = 0; lose_group < 2; ++lose_group) {
+        start();
+        settle();
+        const unsigned got = received;
+        struct lab_mdns_lwip_stats before = lab_mdns_lwip_stats();
+        inject(&lan, peer, group, LAB_MDNS_PORT, LAB_MDNS_PORT, 100);
+        inject(&lan, peer, lan_ll, 4000, LAB_MDNS_PORT, 100);
+        assert(lab_mdns_lwip_stats().rx == before.rx + 2);
+        if (lose_group)
+            assert(mld6_leavegroup_netif(&lan, &g) == ERR_OK && !member());
+        else
+            set_address(&lan, 0, replacement_ll, IP6_ADDR_PREFERRED);
+        // The routing worker sees the outage without intervening RX or TX.
+        // The address or another user's membership returns before OT polls.
+        lab_mdns_lwip_check_socket();
+        if (lose_group)
+            assert(mld6_joingroup_netif(&lan, &g) == ERR_OK);
+        else
+            set_address(&lan, 0, lan_ll, IP6_ADDR_PREFERRED);
+        lab_mdns_lwip_poll(ot);
+        assert(received == got && lab_mdns_lwip_stats().stale == before.stale + 2);
+        settle();
+        assert(!enabled && !socket_open() && !live && member() == !!lose_group);
+        if (lose_group) assert(mld6_leavegroup_netif(&lan, &g) == ERR_OK && !member());
+        start();
+        settle();
+        inject(&lan, peer, group, LAB_MDNS_PORT, LAB_MDNS_PORT, 100);
+        settle();
+        assert(received == got + 1 && epoch == link && discovery == routes);
+        lab_srp_mdns_stop(ot);
+        settle();
+        assert(!enabled && !member() && !socket_open() && !live);
+    }
+    puts("PASS  worker samples fence queued mDNS on transient address or membership loss");
+}
+
 static void test_link_local_replacement(void)
 {
     unsigned link = epoch, routes = discovery, index = idx(), sent = udp_out, got = received;
@@ -1707,7 +1747,7 @@ static void test_address_recovery(void)
 
 // Capture below ethip6_output so an unresolved destination exercises lwIP's
 // real ND6 queue, including its replay after the UDP PCB has been removed.
-static const uint8_t browser_mac[6] = {2, 0, 0, 0, 0, 0x99};
+static uint8_t browser_mac[6] = {2, 0, 0, 0, 0, 0x99};
 static unsigned solicitations, replies, reply_size;
 static err_t ethernet_capture(struct netif *n, struct pbuf *p)
 {
@@ -1934,6 +1974,53 @@ static void test_neighbor_outage(void)
     puts("PASS  lwIP mDNS drops unresolved replies across Ethernet and link-local outages");
 }
 
+static void test_warm_neighbor_reconnect(void)
+{
+    otPlatMdnsAddressInfo to = {.mPort = 4000, .mInfraIfIndex = idx()};
+    memcpy(to.mAddress.mFields.m8, peer, 16);
+    nd6_cleanup_netif(&lan);
+    start();
+    settle();
+    unsigned ns = solicitations, sent = replies;
+    otPlatMdnsSendUnicast(ot, dns(100), &to);
+    run_tcpip();
+    assert(solicitations == ns + 1 && replies == sent);
+    advertise_browser();
+    settle();
+    assert(replies == sent + 1 && reply_size == 100);
+    // A second reply uses the resolved neighbor without another solicitation.
+    otPlatMdnsSendUnicast(ot, dns(110), &to);
+    run_tcpip();
+    assert(solicitations == ns + 1 && replies == sent + 2 && reply_size == 110);
+
+    // Mirror ESP-IDF's administrative down and carrier loss. Do not flush
+    // ND6 by hand here. A late old NA has no outstanding lookup to answer.
+    epoch++;
+    netif_set_down(&lan);
+    netif_set_link_down(&lan);
+    netif_set_up(&lan);
+    netif_set_link_up(&lan);
+    advertise_browser();
+    settle();
+    assert(!enabled && !socket_open() && !member() && !live);
+    browser_mac[5] = 0xaa;
+    start();
+    settle();
+    assert(solicitations == ns + 1 && replies == sent + 2);
+    otPlatMdnsSendUnicast(ot, dns(120), &to);
+    run_tcpip();
+    assert(solicitations == ns + 2 && replies == sent + 2);
+    advertise_browser();
+    settle();
+    // ethernet_capture checks the destination MAC of every UDP frame.
+    assert(solicitations == ns + 2 && replies == sent + 3 && reply_size == 120);
+    lab_srp_mdns_stop(ot);
+    settle();
+    assert(!enabled && !socket_open() && !member() && !live);
+    browser_mac[5] = 0x99;
+    puts("PASS  lwIP mDNS resolves a replacement MAC after reconnect with a warm neighbor cache");
+}
+
 int main(void)
 {
     lwip_init();
@@ -1963,6 +2050,7 @@ int main(void)
     test_fenced_membership();
     test_removed_interface();
     test_silent_loss();
+    test_worker_sample();
     test_link_local_replacement();
     test_address_changes();
     test_stale_address_callbacks();
@@ -1971,5 +2059,6 @@ int main(void)
     test_pending_neighbor();
     test_neighbor_reply_order();
     test_neighbor_outage();
+    test_warm_neighbor_reconnect();
     return 0;
 }

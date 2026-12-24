@@ -96,6 +96,24 @@ matched eight synthetic echo history samples per board on this
 candidate and zero on the older `c1bf9e2` fleet. Both campaigns
 verified all 48 simulated handoffs. No candidate was flashed.
 
+### Discovery recovery after the clean build
+
+The [lwIP host test](docs/srp.md) reproduced two queued mDNS packets
+reaching OpenThread across a transient Ethernet address change.
+Both were discarded once the routing worker checked the socket
+during the change. Another test confirmed a fresh neighbor lookup
+and delivery to a replacement MAC after administrative link recovery.
+The worker tests also preserved a new discovery request placed
+between route installation and the worker regaining the OpenThread
+lock. The next OMR change withdrew discovery and restarted it after
+three seconds of stable samples.
+
+These changes passed incremental Backbone TMF build verification.
+ELF SHA-256 prefixes are `c8eef13fa007effc` (S3), `f93a0936925a997f`
+(Waveshare), `147eea9a69e71091` (MP10) and `d8bc2f17edc4c97d` (P4).
+The earlier `f4fee92` qualification report excludes these changes.
+Physical cable recovery and discovery remain open.
+
 ### Physical soak diagnostics
 
 The [passive replay](docs/health.md#inspect-route-observations-around-a-failed-mesh-probe)

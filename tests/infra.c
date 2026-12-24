@@ -93,7 +93,7 @@ otInstance *esp_openthread_get_instance(void)
 static bool mdns_active, lose_on_bind, discovery_up, fail_init, fail_socket, replace_omr;
 static unsigned discovery_starts;
 static bool external_mdns, change_omr_after_apply, lose_neighbor_after_apply, replace_lan;
-static bool replace_slot_after_apply, setup_address_changed;
+static bool replace_slot_after_apply, setup_address_changed, rearm_follow_after_apply;
 bool lab_srp_mdns_idle(otInstance *ot) { return !external_mdns && !mdns_active; }
 bool lab_srp_mdns_active(otInstance *ot) { return mdns_active; }
 static bool request_discovery(otInstance *ot, bool required)
@@ -105,6 +105,12 @@ static bool request_discovery(otInstance *ot, bool required)
 }
 static bool start_discovery(otInstance *ot) { return request_discovery(ot, false); }
 static unsigned mdns_polls;
+static unsigned socket_checks;
+void lab_mdns_lwip_check_socket(void)
+{
+    assert(!locked);
+    ++socket_checks;
+}
 static bool refuse_bind, close_pending;
 bool lab_mdns_lwip_released(void)
 {
@@ -263,6 +269,18 @@ static err_t tcpip_callback_wait(void (*fn)(void *), void *arg)
     if (fn == apply && replace_slot_after_apply) {
         replace_slot_after_apply = false;
         ((uint8_t *)ip_2_ip6(&net.ip6_addr[0])->addr)[15] = 2;
+    }
+    if (fn == apply && rearm_follow_after_apply) {
+        rearm_follow_after_apply = false;
+        assert(((struct routes *)arg)->omr_swap);
+        assert(esp_openthread_lock_acquire(portMAX_DELAY));
+        otInstance *ot = esp_openthread_get_instance();
+        assert(infra_srp_on(ot));
+        esp_openthread_lock_release();
+        assert(esp_openthread_lock_acquire(portMAX_DELAY));
+        assert(infra_mdns_follow(ot));
+        assert(follow.epoch == lab_discovery_epoch() && follow.state == FOLLOW_ACTIVE);
+        esp_openthread_lock_release();
     }
 #endif
     if (fn == prepare && detach_in_prepare) {
@@ -994,6 +1012,8 @@ static void manual_tests(void)
     assert(!start_discovery(instance) && !mdns_active && !discovery_index);
     fail_state = false;
     assert(start_discovery(instance) && mdns_active && discovery_up);
+    unsigned checks = socket_checks;
+    assert(step(4001) == 100 && socket_checks == checks + 1 && mdns_active);
     assert(start_discovery(instance) && discovery_starts == 1);
     assert(!request_discovery(instance, true) && mdns_active && lab_srp_owned(instance));
     fail_socket = true;
@@ -1291,6 +1311,26 @@ static void follow_tests(otInstance *ot)
     memcpy(slot, saved, sizeof(saved));
     step(74000);
     puts("PASS  pending discovery rejects Ethernet link-local replacement without a carrier edge");
+
+    // A console can start a new session on the installed replacement
+    // before the worker reacquires the OT lock to process that swap.
+    esp_openthread_lock_acquire(portMAX_DELAY);
+    assert(infra_srp_on(ot) && infra_mdns_follow(ot));
+    esp_openthread_lock_release();
+    rearm_follow_after_apply = true;
+    replace_omr = !replace_omr;
+    step(74500);
+    assert(!rearm_follow_after_apply && mdns_active && follow.state == FOLLOW_ACTIVE);
+    replace_omr = !replace_omr;
+    step(75000);
+    assert(follow.state == FOLLOW_PENDING && !mdns_active && !lab_srp_owned(ot));
+    for (int t = 75500; t <= 78000; t += 500) step(t);
+    assert(mdns_active && follow.state == FOLLOW_ACTIVE && infra_mdns_required(ot));
+    esp_openthread_lock_acquire(portMAX_DELAY);
+    infra_mdns_off(ot);
+    lab_srp_stop(ot);
+    esp_openthread_lock_release();
+    puts("PASS  fresh discovery follow survives the preceding OMR swap");
     puts("PASS  explicit discovery follow waits for stable OMR and cancels on loss or supersession");
 }
 
@@ -1300,7 +1340,9 @@ static void auto_discovery_tests(otInstance *instance)
     assert(state == OT_BORDER_ROUTING_STATE_RUNNING && installed.valid && current.up);
     assert(!start_discovery(instance));
     assert(infra_srp_on(instance) && start_discovery(instance) && mdns_active);
+    unsigned checks = socket_checks;
     assert(step(3004) == 100 && mdns_polls == polls + 1 && mdns_active);
+    assert(socket_checks == checks + 2);
     esp_openthread_lock_acquire(portMAX_DELAY);
     infra_mdns_off(instance);
     esp_openthread_lock_release();

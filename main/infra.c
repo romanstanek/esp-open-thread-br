@@ -305,6 +305,10 @@ static bool joined_routers; // owned MLD membership, TCP/IP thread only
 
 static void inspect(void *arg)
 {
+#ifdef LAB_SRP_MDNS
+    // Sample before link-local repair can conceal an address loss.
+    lab_mdns_lwip_check_socket();
+#endif
     struct snapshot *s = arg;
     nd_rx_ready = false;
     ip6_addr_t routers;
@@ -361,6 +365,10 @@ static void read_routes(void *arg)
 // peers in the selected /64 directly via ND. Let lwIP perform DAD.
 static void apply(void *arg)
 {
+#ifdef LAB_SRP_MDNS
+    // The interface can change while the routing worker waits for OT.
+    lab_mdns_lwip_check_socket();
+#endif
     struct routes *r = arg;
     // Sample before checking the session. A concurrent down event must
     // never stamp the old address as validated on the replacement link.
@@ -603,6 +611,9 @@ struct manual_sample {
 
 static void sync_manual(void *arg)
 {
+#ifdef LAB_SRP_MDNS
+    lab_mdns_lwip_check_socket();
+#endif
     struct manual_sample *sample = arg;
     // A replacement may have completed while this callback was queued.
     // Associate a consumed duplicate with the publication actually seen.
@@ -1085,8 +1096,12 @@ static void poll_follow(otInstance *ot, const struct routes *r)
     bool owned = ready && follow.state == FOLLOW_ACTIVE && infra_mdns_required(ot) && lab_srp_mdns_active(ot);
     bool idle = ready && follow.state == FOLLOW_PENDING && lab_srp_follow_untouched(ot) &&
                 lab_srp_idle(ot) && lab_srp_mdns_idle(ot);
+    // A console can arm follow on the new epoch after apply() installs
+    // it but before this worker regains the OT lock. That swap predates
+    // the new grant. A second swap while pending still cancels restart.
+    bool swap = r && r->omr_swap && !(follow.state == FOLLOW_ACTIVE && follow.epoch == epoch);
     enum lab_follow_action action = lab_follow_step(&follow, now_ms,
-        lab_generation(), lab_link_epoch(), epoch, ready, r && r->omr_swap, owned, idle);
+        lab_generation(), lab_link_epoch(), epoch, ready, swap, owned, idle);
     if (action == LAB_FOLLOW_WITHDRAW) {
         lab_srp_stop(ot);
         lab_srp_watch_follow(ot);

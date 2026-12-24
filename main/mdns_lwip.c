@@ -295,6 +295,11 @@ static bool socket_usable(void)
     return false;
 }
 
+void lab_mdns_lwip_check_socket(void)
+{
+    (void)socket_usable();
+}
+
 bool lab_mdns_lwip_can_follow(struct netif *lan)
 {
     return lan && lan == pcb_lan && pcb_session && pcb_session == atomic_load(&applied) &&

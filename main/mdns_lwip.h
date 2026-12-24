@@ -38,6 +38,10 @@ bool lab_mdns_lwip_bind_auto(struct netif *lan, uint32_t index, const uint8_t ad
 // fences this socket even if the interface recovers before the next poll.
 bool lab_mdns_lwip_can_follow(struct netif *lan);
 
+// TCP/IP thread only. Latch a lost address or membership on the worker's
+// existing routing samples before the OT side drains queued datagrams.
+void lab_mdns_lwip_check_socket(void);
+
 // Call every 100 ms. Delivers received datagrams and address changes to
 // OpenThread, retries pending socket work and stops lab mDNS when the
 // Ethernet link epoch changed, lwIP observed link or address loss,
