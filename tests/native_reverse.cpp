@@ -601,6 +601,43 @@ static void Retarget(unsigned delay, const char *first, const char *second, otDn
 
 #include "native_lifecycle.hpp"
 
+static void CachedBrowseTtl(const char *address)
+{
+    // Start with an empty proxy cache after the initial announcements.
+    if (publisher) Publish("office", "desk", 631, address, "id=1", 12);
+    else lab_srp_mdns_stop(sInstance);
+    Tick(10000);
+    if (publisher) CheckPublished();
+    else {
+        Start();
+        BeginBrowse();
+    }
+    Tick(1500);
+    if (!publisher) CheckBrowse("office", "desk", 631, address, "id=1", 10);
+
+    // All records arrived in the first 1.5 s of this query. At 11.5 s
+    // they have 0.5–2 s left and no refresh can reach the proxy.
+    isolated = true;
+    unsigned answers = receivedAnswers;
+    Tick(10000);
+    Browse("office", "desk", 631, address, "id=1");
+    if (!publisher) {
+        VerifyOrQuit(receivedAnswers == answers);
+        const auto &info = sNativeBrowse.info;
+        for (uint32_t ttl : {info.mTtl, info.mTxtDataTtl, info.mHostAddressTtl}) {
+#ifdef OPENBR_SPLIT
+            VerifyOrQuit(ttl >= 1 && ttl <= 2);
+#else
+            VerifyOrQuit(ttl == 10);
+#endif
+        }
+    }
+    Browse(); // The repeated query must not extend the proxy cache lifetime.
+    isolated = false;
+    if (publisher) Withdraw();
+    Tick(5000);
+}
+
 int main(void)
 {
     int ends[2];
@@ -707,6 +744,7 @@ int main(void)
 #endif
     ReverseLifecycle(first);
     ReverseLifecycle(first, true);
+    CachedBrowseTtl(first);
     lab_mdns_stats stats = lab_srp_mdns_stats();
     VerifyOrQuit(!stats.tx_dropped && !stats.rx_dropped && !stats.open_failed);
     lab_srp_stop(sInstance);

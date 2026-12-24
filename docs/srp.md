@@ -680,9 +680,10 @@ Ethernet discovery proxy. The LAN sees both services. A Thread client
 can resolve either instance by name through either server but discovers
 only the local name in a browse.
 
-The experimental native mDNS profiles build a project-local copy of
-the [DNS-SD responder](../boards/split_browse.cmake) from the pinned
-SDK. The build checks the source digest and leaves the SDK intact.
+The experimental native mDNS profiles build project-local copies of
+the [DNS-SD responder and mDNS cache](../boards/split_browse.cmake)
+from the pinned SDK. The build checks both source digests and leaves
+the SDK intact. Recheck older mDNS builds with their original checkout.
 While the discovery proxy is running, a base service PTR query opens a
 native browser for 500 ms of cached and newly received Ethernet results.
 This also covers types for which every instance is on the LAN. The
@@ -696,6 +697,21 @@ The default, Thread-only SRP and OTA builds keep the original responder.
   removes a collected label. On completion the responder checks the
   infrastructure interface again and reads the current SRP records.
   Remote answers use the discovery proxy's ten-second TTL cap.
+- The cache reports the remaining lifetime of each PTR, SRV, TXT and
+  address record when a new subscriber joins. An expired entry awaiting
+  timer processing is skipped. A live fraction of a second reports one
+  second because zero signals withdrawal. TTLs reflect callback time,
+  so the collection window and transit time can still delay expiry at
+  the client.
+
+  In a Nexus simulation two subtype PTRs arrived once with a ten-second
+  TTL. Before the change five radio seeds returned ten seconds again
+  on a query at eight seconds. With the change all 100 radio and 100
+  TREL seeds returned one or two seconds for each PTR and no answers
+  after expiry. A separate native simulation isolated the publisher
+  after a cold browse. Cached SRV, TXT and AAAA each returned ten seconds
+  with the stock proxy and one or two with the adapted cache. Neither
+  test measures physical Ethernet or Matter device recovery.
 - With a single local answer, the SRP server can include SRV, TXT and
   address records. With no local match at either end of the window and
   zero or one remote name, the original discovery proxy uses the rest

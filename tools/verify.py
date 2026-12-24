@@ -209,6 +209,19 @@ def verify_spinel_adapter(build, database, board):
         raise SystemExit(f"Expected {board} Spinel adapter exactly once in this build")
 
 
+SPLIT_MDNS_SHA256 = "9a8743b11a364c60a863024353205bb7f8d7833f617eb74771537738c8e0b507"
+
+
+def verify_split_mdns(build, database):
+    generated = build.resolve() / "split_mdns.cpp"
+    sources = list(compilation_sources(database, {generated.name, "mdns.cpp"}))
+    if (len(sources) != 1 or sources[0].is_symlink() or sources[0].resolve() != generated
+            or generated.is_symlink() or not generated.is_file()):
+        raise SystemExit("Expected only this build's split mDNS source exactly once")
+    if hashlib.sha256(generated.read_bytes()).hexdigest() != SPLIT_MDNS_SHA256:
+        raise SystemExit("Unexpected split mDNS source digest")
+
+
 def verify_split_browse(build, database, *, p4=False):
     generated = build.resolve() / "split_dnssd.cpp"
     sources = list(compilation_sources(database, {generated.name, "dnssd_server.cpp"}))
@@ -508,6 +521,7 @@ def verify(build, status_log=None, *, fleet_root=None, require_follow=False, req
         if flags.get("LWIP_NETIF_LOOPBACK") != "1":
             raise SystemExit("Native mDNS requires CONFIG_LWIP_NETIF_LOOPBACK")
         verify_split_browse(build, commands, p4=p4)
+        verify_split_mdns(build, commands)
         print("PASS  Native mDNS, SRP advertising proxy and DNS-SD discovery proxy linked")
     elif proxy or binding.intersection(names):
         raise SystemExit("Unexpected SRP advertising proxy")
@@ -674,7 +688,7 @@ def verify_layout(build, cache, flags, names):
     return layout, f"{app_size * 100 // slot}% of {slot >> 20}MB app slot, br_lab unchanged"
 
 
-if __name__ == "__main__":
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("build", type=Path, nargs="?", default=Path("build-s3"))
     parser.add_argument("--status-log", type=Path, help="check saved raw lab status output offline")
@@ -684,10 +698,14 @@ if __name__ == "__main__":
                         help="require both SRP control wrappers and their public OpenThread API functions")
     parser.add_argument("--require-mdns-interpose", action="store_true",
                         help="require native mDNS, the SRP and mDNS control wrappers and their public APIs")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     try:
         verify(args.build, args.status_log, require_follow=args.require_follow,
                require_srp_interpose=args.require_srp_interpose,
                require_mdns_interpose=args.require_mdns_interpose)
     except (OSError, subprocess.CalledProcessError, ValueError, KeyError) as error:
         parser.error(str(error))
+
+
+if __name__ == "__main__":
+    main()

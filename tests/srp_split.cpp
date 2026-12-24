@@ -3,6 +3,8 @@
 #include <openthread/mdns.h>
 #include <openthread/dnssd_server.h>
 #include <openthread/srp_server.h>
+#include <openthread/udp.h>
+#include "net/dns_types.hpp"
 #include "platform/nexus_core.hpp"
 #include "platform/nexus_node.hpp"
 
@@ -82,6 +84,101 @@ static void Results(otError error, const otDnsBrowseResponse *response, void *co
     }
     b.done = true;
 }
+
+#ifndef STOCK_DNSSD
+// The public BrowseResponse exposes labels but not their PTR lifetimes.
+// Observe the DNS answer before socket dispatch, leaving the packet intact.
+struct PtrTtls {
+    unsigned replies = 0, answers = 0;
+    uint32_t received = 0;
+    uint32_t ttl[2]{};
+
+    static bool Observe(void *context, const otMessage *message, const otMessageInfo *info)
+    {
+        if (info->mPeerPort != OPENTHREAD_CONFIG_DNSSD_SERVER_PORT) return false;
+        auto &wire = *static_cast<PtrTtls *>(context);
+        const auto &msg = AsCoreType(message);
+        uint16_t offset = msg.GetOffset();
+        Dns::Header header;
+        SuccessOrQuit(msg.Read(offset, header));
+        VerifyOrQuit(header.GetQuestionCount() == 1 && header.GetAnswerCount() <= 2);
+        wire.answers = header.GetAnswerCount();
+        wire.received = Core::Get().GetNow().GetValue();
+        offset += sizeof(header);
+        SuccessOrQuit(Dns::Name::ParseName(msg, offset));
+        offset += sizeof(Dns::Question);
+        for (unsigned i = 0; i < header.GetAnswerCount(); ++i) {
+            Dns::PtrRecord ptr;
+            SuccessOrQuit(Dns::Name::ParseName(msg, offset));
+            SuccessOrQuit(Dns::ResourceRecord::ReadRecord(msg, offset, ptr));
+            wire.ttl[i] = ptr.GetTtl();
+            offset += ptr.GetLength();
+        }
+        ++wire.replies;
+        return false;
+    }
+};
+
+static void AgedBrowse(Core &sim, otInstance *observer, otInstance *server, otDnsQueryConfig config)
+{
+    // Inject a single timestamped LAN answer into a warm native browser,
+    // then leave the publisher silent. Neither record receives a refresh.
+    otMdnsBrowser browser{"_aged._udp", "_both", 1, [](otInstance *, const otMdnsBrowseResult *) {}};
+    SuccessOrQuit(otMdnsStartBrowser(server, &browser));
+    auto *msg = AsCoreType(server).Get<MessagePool>().Allocate(Message::kTypeOther);
+    VerifyOrQuit(msg);
+    Dns::Header header;
+    header.Clear();
+    header.SetType(Dns::Header::kTypeResponse);
+    header.SetAnswerCount(2);
+    SuccessOrQuit(msg->Append(header));
+    for (const char *target : {"desk._aged._udp.local.", "lamp._aged._udp.local."}) {
+        SuccessOrQuit(Dns::Name::AppendName("_both._sub._aged._udp.local.", *msg));
+        Dns::PtrRecord ptr;
+        ptr.Init();
+        ptr.SetTtl(10);
+        ptr.SetLength(strlen(target) + 1);
+        SuccessOrQuit(msg->Append(ptr));
+        SuccessOrQuit(Dns::Name::AppendName(target, *msg));
+    }
+    otPlatMdnsAddressInfo source{};
+    SuccessOrQuit(AsCoreType(&source.mAddress).FromString("fe80::4567"));
+    source.mPort = 5353;
+    source.mInfraIfIndex = 1;
+    uint32_t start = sim.GetNow().GetValue();
+    otPlatMdnsHandleReceive(server, msg, false, &source);
+
+    config.mResponseTimeout = 12000;
+    config.mMaxTxAttempts = 1;
+    auto browse = [&](unsigned elapsed, bool live) {
+        PtrTtls wire;
+        otUdpReceiver tap{};
+        tap.mHandler = PtrTtls::Observe;
+        tap.mContext = &wire;
+        SuccessOrQuit(otUdpAddReceiver(observer, &tap));
+        Browse result;
+        result.expectedName = "_both._sub._aged._udp.default.service.arpa.";
+        SuccessOrQuit(otDnsClientBrowse(observer, result.expectedName, Results, &result, &config));
+        sim.AdvanceTime(elapsed);
+        SuccessOrQuit(otUdpRemoveReceiver(observer, &tap));
+        VerifyOrQuit(wire.replies == 1 && wire.answers == (live ? 2u : 0u));
+        VerifyOrQuit(result.done && result.mask == (live ? 3u : 0u));
+        VerifyOrQuit((wire.received - start < 10000) == live);
+        return wire;
+    };
+    auto fresh = browse(8000, true);
+    auto aged = browse(3000, true);
+    auto expired = browse(7000, false);
+    printf("aged PTR fresh=%u,%u replay=%u,%u expired=%u,%u\n", fresh.ttl[0], fresh.ttl[1],
+           aged.ttl[0], aged.ttl[1], expired.ttl[0], expired.ttl[1]);
+    for (unsigned i = 0; i < 2; ++i) {
+        VerifyOrQuit(fresh.ttl[i] && fresh.ttl[i] <= 10);
+        VerifyOrQuit(aged.ttl[i] && aged.ttl[i] <= 2);
+        VerifyOrQuit(!expired.ttl[i]);
+    }
+    SuccessOrQuit(otMdnsStopBrowser(server, &browser));
+}
+#endif
 
 static void WiredOnly(Core &sim, otInstance *lan, otInstance *observer, otInstance *server, otDnsQueryConfig config)
 {
@@ -319,6 +416,9 @@ int main()
     sim.AdvanceTime(5000);
     VerifyOrQuit(lanMask == 3 && subtypeMasks[0] == 3 && subtypeMasks[1] == 1);
     WiredOnly(sim, &lan.GetInstance(), observer, &routers[0]->GetInstance(), configs[0]);
+#ifndef STOCK_DNSSD
+    AgedBrowse(sim, observer, &routers[0]->GetInstance(), configs[0]);
+#endif
     for (unsigned i = 0; i < 2; ++i) {
         const auto &counters = *otDnssdGetCounters(&routers[i]->GetInstance());
         const auto &other = *otDnssdGetCounters(&routers[1-i]->GetInstance());

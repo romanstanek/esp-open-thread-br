@@ -42,6 +42,8 @@ CXX_SYMBOLS = (
 )
 GPIO_COUNT = {'"esp32c3"': "22", '"esp32s3"': "49"}
 UART_HP_NUM = {'"esp32c3"': "2", '"esp32s3"': "3"}
+MDNS_SOURCE = b'// synthetic split mDNS source\n'
+MDNS_SHA256 = hashlib.sha256(MDNS_SOURCE).hexdigest()
 SPLIT_SOURCE = """#include "net/dnssd_server.hpp"
 #include <openthread/mdns.h>
 RegisterLogModule("DnssdServer");
@@ -215,6 +217,9 @@ class VerifyBoardTests(unittest.TestCase):
         if compile_commands is None:
             rows = [{"file": str(adapter)}]
             if cache.get("LAB_SRP_MDNS") == "ON":
+                mdns = build / "split_mdns.cpp"
+                mdns.write_bytes(MDNS_SOURCE)
+                rows.append({"file": str(mdns)})
                 generated = build / "split_dnssd.cpp"
                 generated.write_text(SPLIT_SOURCE)
                 rows.append({"file": str(generated)})
@@ -773,6 +778,35 @@ class VerifyBoardTests(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 check(staged)
 
+    @patch.object(verify_mod, "SPLIT_MDNS_SHA256", MDNS_SHA256)
+    def test_split_mdns_source(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            build = Path(tmp).resolve()
+            generated = build / "split_mdns.cpp"
+            generated.write_bytes(MDNS_SOURCE)
+            split = {"file": generated.name, "directory": str(build)}
+            stock = {"file": "/sdk/src/core/net/mdns.cpp"}
+
+            def check(rows):
+                verify_mod.verify_split_mdns(build, json.dumps(rows))
+
+            check([split, {"file": "/sdk/src/cli/cli_mdns.cpp"}])
+            for rows in ([], [stock], [stock, split], [split, split], [{"file": "/other/split_mdns.cpp"}],
+                         [{"file": "/other.cpp", "command": "cc split_mdns.cpp"}]):
+                with self.subTest(rows=rows), self.assertRaisesRegex(SystemExit, "split mDNS source"):
+                    check(rows)
+            generated.write_bytes(MDNS_SOURCE + b" ")
+            with self.assertRaisesRegex(SystemExit, "split mDNS source digest"):
+                check([split])
+            generated.unlink()
+            with self.assertRaises(SystemExit):
+                check([split])
+            other = build / "copy.cpp"
+            other.write_bytes(MDNS_SOURCE)
+            generated.symlink_to(other)
+            with self.assertRaises(SystemExit):
+                check([split])
+
     def test_split_responder_sources(self):
         with tempfile.TemporaryDirectory() as tmp:
             build = Path(tmp).resolve()
@@ -877,6 +911,7 @@ class VerifyBoardTests(unittest.TestCase):
                         with contextlib.redirect_stdout(io.StringIO()), self.assertRaisesRegex(SystemExit, symbol):
                             verify_mod.verify(build, require_srp_interpose=True)
 
+    @patch.object(verify_mod, "SPLIT_MDNS_SHA256", MDNS_SHA256)
     def test_srp_opt_in(self):
         symbols = ("lab_srp_start", "lab_srp_stop", "lab_srp_status", "infra_srp_on",
                    "otSrpServerSetEnabled", "otSrpServerIsAutoEnableMode", "otSrpServerGetNextHost", "otDnssdGetCounters")
@@ -907,10 +942,13 @@ class VerifyBoardTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()):
             build, _ = self.build_fixture(tmp, cache_overrides=mdns, extra_symbols=bound + srp_hooks + mdns_hooks,
                                           flag_overrides={"LWIP_NETIF_LOOPBACK": "1"})
+            with contextlib.redirect_stdout(io.StringIO()) as output:
+                verify_mod.main([str(build), "--require-mdns-interpose"])
+            self.assertIn("mDNS auto-enable wrapper and public API linked", output.getvalue())
             proc = subprocess.run([sys.executable, str(ROOT / "tools/verify.py"), str(build),
                                    "--require-mdns-interpose"], capture_output=True, text=True)
-            self.assertEqual(proc.returncode, 0, proc.stderr)
-            self.assertIn("mDNS auto-enable wrapper and public API linked", proc.stdout)
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("split mDNS source digest", proc.stderr)
             elf = build / "open_br_ping.elf"
             original = elf.read_text()
             for symbol in srp_hooks + mdns_hooks:
