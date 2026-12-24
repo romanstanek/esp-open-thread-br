@@ -103,3 +103,5 @@ for target in "${managers[@]}"; do
 done
 echo "PASS  automatic OMR selection, registration and leader recovery with both lwIP directions"
 python3 tests/manager_sweep.py "$build"
+python3 tests/manager_timeout.py "$build"
+python3 tests/manager_isolation.py "$build"

@@ -42,6 +42,14 @@ The estimate is 16/24 points (67%). One of six milestones has completed
 all acceptance steps. The score is an engineering estimate, separate from
 the packet delivery rates and the count of tested hardware pairs.
 
+In [simulated leader loss](FAILOVER-PLAN.md#survivor-network-id-timeout),
+a 30-second timeout reduced median first reply from 129.773 to 47.001
+seconds with the update acknowledged. When the original leader returned
+after 45 seconds, five of 100 runs hit a Network Data notification
+limit while B repeatedly added and removed its prefix. All 100 merged
+when A selected B's prefix on return. Keep the 120-second default
+pending forwarding and withdrawal tests during a merge.
+
 On 24 December, [deferring the first advertisement](FAILOVER-PLAN.md#first-advertisement-after-route-installation)
 until forwarding was ready delivered 300/300 simulated first probes
 against 1/300 in paired controls. The advertisement followed installation

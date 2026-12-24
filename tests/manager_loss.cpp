@@ -7,6 +7,7 @@
 #include <openthread/link.h>
 #include <openthread/netdata.h>
 #include <openthread/platform/infra_if.h>
+#include <openthread/thread_ftd.h>
 #include "platform/nexus_core.hpp"
 #include "platform/nexus_node.hpp"
 #ifdef OPENBR_WEIGHT_RECOVERY
@@ -182,21 +183,57 @@ struct Echo
     }
 };
 
+#include "manager_isolation.hpp"
+
 int main(int argc, char **argv)
 {
-    const bool suppress = argc == 4 && !strcmp(argv[3], "--suppress-ack");
-    VerifyOrQuit(argc == 1 || ((argc == 3 || suppress) && !strcmp(argv[1], "--settle-ms")));
+    bool suppress = false, haveSettle = false;
+    uint8_t timeout = 0;
     unsigned settle = 0;
-    if (argc >= 3)
+    int isolation = -1;
+    const char *custom = nullptr;
+    for (int i = 1; i < argc; ++i)
     {
-        VerifyOrQuit(*argv[2]);
-        for (const char *p = argv[2]; *p; ++p)
+        if (!strcmp(argv[i], "--leader-omr"))
+        {
+            VerifyOrQuit(!custom && i + 1 < argc);
+            custom = argv[++i];
+            VerifyOrQuit(!strcmp(custom, "own") || !strcmp(custom, "shared"));
+            continue;
+        }
+        if (!strcmp(argv[i], "--isolate-s"))
+        {
+            VerifyOrQuit(isolation < 0 && i + 1 < argc);
+            const char *value = argv[++i];
+            isolation = !strcmp(value, "0") ? 0 : !strcmp(value, "15") ? 15 :
+                        !strcmp(value, "45") ? 45 : !strcmp(value, "75") ? 75 : -1;
+            VerifyOrQuit(isolation >= 0);
+            continue;
+        }
+        if (!strcmp(argv[i], "--network-id-timeout"))
+        {
+            VerifyOrQuit(!timeout && i + 1 < argc);
+            const char *value = argv[++i];
+            timeout = !strcmp(value, "30") ? 30 : !strcmp(value, "60") ? 60 : !strcmp(value, "120") ? 120 : 0;
+            VerifyOrQuit(timeout);
+            continue;
+        }
+        if (!strcmp(argv[i], "--suppress-ack"))
+        {
+            VerifyOrQuit(haveSettle && !suppress);
+            suppress = true;
+            continue;
+        }
+        VerifyOrQuit(!strcmp(argv[i], "--settle-ms") && !haveSettle && i + 1 < argc && *argv[i + 1]);
+        haveSettle = true;
+        for (const char *p = argv[++i]; *p; ++p)
         {
             VerifyOrQuit(*p >= '0' && *p <= '9');
             settle = settle * 10 + (*p - '0');
             VerifyOrQuit(settle <= 60000);
         }
     }
+    VerifyOrQuit(!custom || (isolation == 45 && timeout == 30));
     VerifyOrQuit(!OPENTHREAD_CONFIG_RADIO_LINK_TREL_ENABLE);
     Core sim;
     Node &a = sim.CreateNode(), &b = sim.CreateNode(), &peer = sim.CreateNode(), &lan = sim.CreateNode();
@@ -278,6 +315,27 @@ int main(int argc, char **argv)
     weight_wire_init(echo.src.mFields.m8, echo.dst.mFields.m8);
 #endif
     ManagerAttach attach(peer);
+    if (timeout)
+    {
+        // Change only B's local MLE timeout, after the complete demotion
+        // and ACK observation. No simulated time passes before the cut.
+        auto *peerOt = &peer.GetInstance();
+        VerifyOrQuit(otThreadGetNetworkIdTimeout(leader.ot) == 120 && otThreadGetNetworkIdTimeout(live.ot) == 120 &&
+                     otThreadGetNetworkIdTimeout(peerOt) == 120);
+        live.CheckIdentity();
+        otThreadSetNetworkIdTimeout(live.ot, timeout);
+        live.CheckIdentity();
+        VerifyOrQuit(otThreadGetNetworkIdTimeout(live.ot) == timeout && otThreadGetNetworkIdTimeout(leader.ot) == 120 &&
+                     otThreadGetNetworkIdTimeout(peerOt) == 120 && Now() == cut);
+        printf("timeout leader_s=120 survivor_s=%u peer_s=120 dataset_unchanged=1\n", unsigned(timeout));
+    }
+    if (isolation >= 0)
+    {
+        VerifyOrQuit(timeout && observed && !suppress && settle == 10);
+        commit.Stop();
+        Isolation(sim, a, b, peer, leader, live, isolation, custom);
+        return 0;
+    }
     a.SetPowered(false);
     unsigned published = 0, route = 0, selected = 0, joined = 0, local = 0;
     for (unsigned id = 1; id <= 300; ++id)
@@ -341,6 +399,8 @@ int main(int argc, char **argv)
            live.datasetEvents, live.partition.restarts, echo.first, elapsed(echo.arrived[echo.first]));
     printf("manager local_ms=%u joined_ms=%u restart_ms=%u\n", elapsed(local), elapsed(joined), elapsed(live.restarted));
     live.CheckIdentity();
+    if (timeout) VerifyOrQuit(otThreadGetNetworkIdTimeout(live.ot) == timeout &&
+                              otThreadGetNetworkIdTimeout(&peer.GetInstance()) == 120);
     VerifyOrQuit(local && local < live.promotion && joined && live.datasetEvents);
     VerifyOrQuit(live.favored <= live.neighbor && live.neighbor < live.promotion + LAB_ELECTION_MS);
     VerifyOrQuit(published >= live.promotion && route >= live.promotion && route <= selected && joined <= selected);

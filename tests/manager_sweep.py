@@ -7,12 +7,15 @@ import subprocess
 import sys
 
 
-def run(build, out, seed, delay, suppress, recovery):
+def run(build, out, seed, delay, suppress, recovery, *, network_id_timeout=None):
     binary = "openbr-manager-wire" + ("-recovery" if recovery else "")
     log = out / f"{seed}-{delay}-{'drop' if suppress else 'observe'}-{'trial' if recovery else 'stock'}.log"
     command = [build / binary, "--settle-ms", str(delay)]
     if suppress:
         command.append("--suppress-ack")
+    if network_id_timeout is not None:
+        command.extend(["--network-id-timeout", str(network_id_timeout)])
+        log = log.with_suffix(f".{network_id_timeout}s.log")
     with log.open("w") as stream:
         proc = subprocess.run(command, stdout=stream, stderr=subprocess.STDOUT,
                               env=dict(os.environ, OT_NEXUS_SEED=str(seed)), timeout=30)
@@ -28,6 +31,12 @@ def run(build, out, seed, delay, suppress, recovery):
     require(sum(line.startswith("manager reply=") for line in lines) == 6)
     data = {"replies": tuple(line for line in lines if line.startswith("manager reply=")),
             "release": tuple(line for line in lines if line.startswith("weighted lwip "))}
+    if network_id_timeout is not None:
+        require([line for line in lines if line.startswith("timeout ")] == [
+            f"timeout leader_s=120 survivor_s={network_id_timeout} peer_s=120 dataset_unchanged=1"])
+        initial = [line for line in lines if line.startswith("manager initial ")]
+        require(len(initial) == 1)
+        data["initial"] = initial[0]
     require(len(data["release"]) == 1)
     for prefix in ("cut ", "manager demote_ms=", "manager local_ms=", "attach "):
         records = [line for line in lines if line.startswith(prefix)]

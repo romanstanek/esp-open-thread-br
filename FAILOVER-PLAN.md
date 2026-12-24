@@ -2648,6 +2648,82 @@ to verify fixed ingress and actual return paths. A CLI completion or
 a change of gateway on Ethernet cannot establish CoAP acknowledgment
 timing.
 
+### Survivor Network ID timeout
+
+On 24 December, both forms of `tools/test-weight-recovery.sh` ran a
+Nexus comparison with the stock notifier. [The permanent loss
+test](tests/manager_timeout.py) changes only B's local Network ID
+timeout at the cut, 10 ms after the peer selects A. A and the peer
+keep 120 seconds. All six runs per seed match the initial routes,
+request, observed acknowledgment and demotion timing. The suppression
+arm consumes that acknowledgment before B's CoAP client receives it.
+
+| B timeout | Median first reply, ACK delivered | Median first reply, ACK suppressed |
+| ---: | ---: | ---: |
+| 120 s | 129.773 s | 154.001 s |
+| 60 s | 83.001 s | 81.004 s |
+| 30 s | 47.001 s | 45.001 s |
+
+Each cell covers 100 seeds with six consecutive replies per seed.
+Both shorter settings beat 120 seconds on every matched first arrival.
+At 30 seconds, 13 of 200 arrivals were later than at 60 seconds.
+In the largest reversal (seed 42, ACK delivered), both published at
+74.192 s. The 30-second run released probes 44 and 45 at 44.435 s,
+well before publication. The 60-second run released probes 74 and 75
+at 74.400 s and delivered the first reply 594 ms earlier.
+
+[The temporary isolation test](tests/manager_isolation.py) keeps A
+powered. Only A moves outside both other nodes' radio range. B and
+the peer remain neighbors. The simulated LAN stays up and both
+routing managers continue running. The harness stops its permanent-loss
+callbacks and polling, clears B's low preference at five seconds and
+samples Thread roles every millisecond. This measures partition behavior.
+It does not test forwarding during a merge or the firmware worker.
+The Network ID timeout uses the age of the last router ID sequence
+update, so its clock can already be running at isolation.
+
+| Radio gap | B timeout | B attempted attachment | Concurrent leaders | Completed with a single leader |
+| ---: | ---: | ---: | ---: | ---: |
+| 0 s | each | 0 | 0 | 100/100 |
+| 15 s | 30 s | 26 | 0 | 100/100 |
+| 45 s | 60 s | 19 | 0 | 100/100 |
+| 45 s | 30 s | ≥95 | 100 | 95/100 |
+| 75 s | 60 s | 100 | 100 | 100/100 |
+| 75 s | 30 s | 100 | 100 | 100/100 |
+
+Attachment counts exclude aborted runs. All omitted combinations retained A without observed attachment
+attempts. Completion requires unchanged final datasets and all three
+nodes attached with one leader, matching leader router IDs and matching
+partition IDs for at least the last 30 of 240 seconds after restoration.
+Overlapping leadership includes the isolated interval. At 75 seconds
+of isolation, median overlap was 11.986 s with the 60-second setting
+and 42.532 s with the 30-second setting.
+
+With 45 seconds of isolation and a 30-second timeout, seeds 50, 63, 79,
+84 and 91 promoted B while A still led its partition. After radio
+contact returned, B emitted 1,024 Network Data change notifications
+in one simulated millisecond. [The guard](tests/manager_isolation.hpp)
+ends those trials with exit 3. At notifications 16 through 23, the
+Network Data version advanced each time. B alternated between favoring
+and publishing its local OMR prefix and doing neither, without changing
+role or partition. The comparison checks the five failures explicitly
+and excludes them from completed-run timing statistics. Reproducing
+the burst establishes neither its root cause nor a physical device hang.
+
+Two more runs per seed held B's promotion time fixed. Immediately
+before radio restoration, A selected a custom low-preference prefix.
+Selecting A's own prefix reproduced all five bursts and added seed 67.
+Its first 1,024 notifications at the triggering tick occurred 3.650 s
+after restoration. Selecting B's prefix gave 100/100 completed merges,
+with the final stable interval beginning within 13.506 s of restoration.
+This points to competing OMR prefixes. The custom setting itself can
+change the outcome, as seed 67 shows.
+
+Keep the 120-second firmware default. Before considering a bench trial,
+verify bidirectional forwarding and withdrawal across the merge and
+check what happens when the shared prefix's original publisher leaves.
+Both timer profiles reproduced the same results. No board settings changed.
+
 ## Restoring both directions of a relay link
 
 On 24 December, `tests/relay_restore.py` ran the same 100 Nexus seeds
