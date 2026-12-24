@@ -16,12 +16,16 @@ elif [[ $# != 0 ]]; then
     exit 2
 fi
 cmake -S "$ot" -B "$build" -G Ninja -DOT_PLATFORM=nexus -DOT_THREAD_VERSION=1.4 \
-    -DOT_APP_CLI=OFF -DOT_APP_NCP=OFF -DOT_APP_RCP=OFF -DOT_NEXUS_BUILD_TESTS=OFF \
+    -DOT_APP_CLI=OFF -DOT_PING_SENDER=ON -DOT_APP_NCP=OFF -DOT_APP_RCP=OFF -DOT_NEXUS_BUILD_TESTS=OFF \
     -DOPENBR_RADIO_ONLY="$radio" -DOT_PROJECT_CONFIG="$config" \
     -DCMAKE_PROJECT_openthread_INCLUDE="$PWD/tests/return_path.cmake" -DOT_COMPILE_WARNING_AS_ERROR=OFF
 cmake --build "$build" --target openbr-echo-metrics openbr-return-path openbr-renumber openbr-mlr openbr-srp-handoff openbr-srp-stock openbr-srp-split
 "$build/openbr-echo-metrics" > "$build/echo-metrics.log"
 grep '^PASS  ' "$build/echo-metrics.log"
+for seed in 1 4 16; do
+    OT_NEXUS_SEED="$seed" "$build/openbr-echo-metrics" --loss >"$build/echo-loss-$seed.log"
+    grep -Fx 'PASS  both mesh directions distinguish dropped requests, dropped replies and late replies' "$build/echo-loss-$seed.log"
+done
 "$build/openbr-return-path" > "$build/return.log"
 grep '^PASS  ' "$build/return.log"
 python3 tests/demotion_controls.py "$build"

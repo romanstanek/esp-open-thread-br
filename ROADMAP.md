@@ -68,6 +68,13 @@ Neither interval reported IP errors. These two observations cannot
 establish a cause. The installed images lack the local echo counters
 needed to distinguish a missed request from a missed reply.
 
+The [24 December simulation](docs/health.md#distinguishing-a-timeout-from-a-missing-packet)
+reproduced nine successes out of ten with either radio direction
+interrupted or delayed. Across 100 seeds per build, the candidate
+callbacks separated missing requests from missing replies. Delays
+on either leg produced the same interval counts. Preserve the next
+health sample after a timeout to check for late delivery.
+
 In a separate [offline replay](FAILOVER-PLAN.md#replay-synchronized-captures-for-all-48-handoffs)
 using the retained `c1bf9e2` builds, 48 simulated handoffs delivered
 1,440 small replies. Four additional synthetic Ethernet captures matched

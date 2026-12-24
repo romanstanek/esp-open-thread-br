@@ -11,7 +11,7 @@ configure() {
     local build=$1
     shift
     cmake -S "$ot" -B "$build" -G Ninja -DOT_PLATFORM=nexus -DOT_THREAD_VERSION=1.4 \
-        -DOT_APP_CLI=OFF -DOT_APP_NCP=OFF -DOT_APP_RCP=OFF -DOT_NEXUS_BUILD_TESTS=OFF \
+        -DOT_APP_CLI=OFF -DOT_PING_SENDER=ON -DOT_APP_NCP=OFF -DOT_APP_RCP=OFF -DOT_NEXUS_BUILD_TESTS=OFF \
         -DOPENBR_RADIO_ONLY=ON -DOT_PROJECT_CONFIG="$PWD/$build/nexus-radio.h" \
         -DCMAKE_PROJECT_openthread_INCLUDE="$PWD/tests/return_path.cmake" -DOT_COMPILE_WARNING_AS_ERROR=OFF \
         "$@"

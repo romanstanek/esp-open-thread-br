@@ -275,6 +275,50 @@ These counts include unrelated unicast echoes of the same size.
 Processing errors can prevent callbacks and late packets can cross
 sample boundaries. Use a packet capture to locate an individual loss.
 
+#### Distinguishing a timeout from a missing packet
+
+On 24 December, the [Nexus echo test](../tests/echo_metrics.cpp) ran
+100 seeds per build with the pinned OpenThread ping sender. Both
+builds used only the simulated 802.15.4 link for fault injection.
+The test disables TREL at runtime when compiled in. Every five-minute
+interval contained ten 32-byte probes per direction, one pair every
+30 seconds. The hook dropped or delayed ACK-requested data frames
+in one direction for one probe, including retries. Each case ran with
+either endpoint as sender. All ten reverse probes and the subsequent
+healthy probes succeeded.
+
+| Condition in the affected direction | Ping sender successes | Destination request callbacks | Sender reply callbacks |
+| --- | ---: | ---: | ---: |
+| Drop request | 9 | 9 | 9 |
+| Drop reply | 9 | 10 | 9 |
+| Delay request by 1.2 s | 9 | 10 | 10 |
+| Delay reply by 1.2 s | 9 | 10 | 10 |
+
+The one-second timeout expired in all four cases. At 1.05 seconds
+the delayed request had reached neither callback and the delayed
+reply had reached only the request callback. By 1.5 seconds both
+callbacks had run in each delay case. A sample boundary between those
+times can make delay look like loss. Inspect the following interval
+as well. In a separate stress case a new ping started at 1.05 seconds
+with its own reply suppressed. The old reply incremented the local
+counter while the new ping was active. Neither ping received credit.
+
+Run `tools/test-return-path.sh` and `tools/test-return-path.sh --radio-only`
+in the pinned environment. Each includes three seeds. To repeat the
+full fault sweep after building, run the following in Bash.
+
+```sh
+for build in build-ot-return build-ot-radio; do
+    for seed in {1..100}; do
+        OT_NEXUS_SEED="$seed" "$build/openbr-echo-metrics" --loss >"$build/echo-loss.log" || exit 1
+    done
+done
+```
+
+The simulation has two nodes and no simultaneous wired traffic.
+The two physical soak timeouts occurred on older images without
+these callbacks. Their cause remains unknown.
+
 ### P4 USB transport during endurance
 
 On P4, the `heap_internal` line also carries a host-side USB snapshot.
