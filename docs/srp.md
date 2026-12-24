@@ -2253,7 +2253,7 @@ continuous capture across the fault to measure interruption.
 
 Record the cut time as Unix nanoseconds on the tap clock and document
 the uncertainty. End the continuous capture before restoring the old
-server. For a fixed peer, host and port, inspect the multicast timeline
+server. For a fixed host name, inspect the multicast timeline
 with the two link-local publisher addresses. Each publisher needs a distinct,
 stable Ethernet source MAC. Multicast frames must also use the
 corresponding multicast Ethernet destination.
@@ -2261,6 +2261,18 @@ corresponding multicast Ethernet destination.
 ```bash
 python3 tools/discovery_gap.py private/transition.pcap "$FAULT_NS" "$OLD_ROUTER" "$NEW_ROUTER" bench lab-node v=1 "$PEER" --updated-txt v=2
 ```
+
+For a two-publisher cut with a simultaneous port and TXT edit, use
+`--port 12345 --updated-port 12346 --updated-txt v=2` for the bench
+service. The diagnostic expects zero SRV priority and weight.
+`first_complete_replacement_ns` counts an intact original or updated
+version from the survivor. Use `first_complete_updated_ns` for the
+first live set with all requested edits. A new port paired with old
+TXT, or the reverse, sets `first_mixed_replacement_ns` when PTR and
+AAAA are also live. Such a set cannot establish recovery. A positive
+rollback of either edited field fails even after its withdrawal.
+An old-value goodbye can share a timestamp with the new value.
+Conflicting positive versions at the same timestamp are ambiguous.
 
 For renumbering, keep the original address in `PEER` and append
 `--new-peer "$NEW_PEER"` with the preferred address on a different /64.
@@ -2272,6 +2284,15 @@ the old TXT fails replay, even if the update expired or was withdrawn.
 
 The JSON uses signed nanoseconds relative to the fault. Check each
 record's last refresh, projected expiry, goodbye and first replacement.
+`old_service_records_expire_ns` projects when the last of the original
+PTR, SRV and TXT records expires. `old_host_only_tail_ns` is the
+additional duration for which just the original AAAA could remain.
+Both projections ignore subsequent refreshes and goodbyes. A synthetic
+replay of the [seed 46 timings](#missed-goodbyes-after-natural-expiry)
+projected service expiry at +35.453 seconds and an address-only tail
+of 144.460 seconds. The 100 ms simulation samples rounded the two
+expiry observations up to +35.5 and +180.0 seconds.
+
 A complete replacement requires overlapping live records from the new
 router. Replay applies all frames with the same capture timestamp before
 checking overlap. In a synthetic capture, the last missing AAAA arrived

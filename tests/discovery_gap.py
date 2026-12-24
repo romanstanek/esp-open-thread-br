@@ -1,5 +1,6 @@
 """Synthetic LAN mDNS timing evidence. No private capture or network needed."""
 import json
+from io import BytesIO
 from pathlib import Path
 from runpy import run_path
 import subprocess
@@ -10,10 +11,14 @@ import unittest
 fixtures = run_path(str(Path(__file__).with_name("discovered_wire.py")))
 capture, publication, tagged = (fixtures[key] for key in ("capture", "publication", "tagged"))
 from discovery_gap import SECOND, report
+from test_mdns_pcap import header, record
 
 OLD = ("fe80::1", "desk", "lab-node", "5540", "v=1", "fd00:2::3")
 NEW = ("fe80::2", *OLD[1:])
 UPDATE = (*NEW[:4], "v=2", NEW[-1])
+PORT = 12347
+EDIT = (*NEW[:3], str(PORT), *UPDATE[4:])
+CHANGES = dict(updated_port=PORT, updated_txt="v=2")
 RENUMBERED = (*NEW[:-1], "fd00:3::4")
 ARGS = (OLD[0], NEW[0], OLD[1], OLD[2], OLD[4], OLD[5])
 FAULT = 110 * SECOND
@@ -26,6 +31,106 @@ def check(*items, fault=FAULT, **kwargs):
 
 
 class Gap(unittest.TestCase):
+    def test_one_nanosecond_between_edits(self):
+        srv = record(publication(EDIT, (1,))[16:], sec=135, frac=1)
+        txt = record(publication(EDIT, (2,))[16:], sec=135, frac=2)
+        stream = BytesIO(header(nano=True) + BASE + RETURN + srv + txt)
+        result = report(stream, FAULT, *ARGS, **CHANGES)
+        self.assertEqual(result["first_mixed_replacement_ns"], 25 * SECOND + 1)
+        self.assertEqual(result["first_complete_updated_ns"], 25 * SECOND + 2)
+
+    def test_expiry_with_host_only_tail(self):
+        # Synthetic replay of Nexus seed 46. The service is 144.547 s
+        # old and the host is 87 ms old when the registration expires.
+        def at(indices, sec, usec):
+            packet = publication(OLD, indices, ttl=180)
+            return record(packet[16:], sec=sec, frac=usec)
+
+        service = at((0, 1, 2), 155, 453000)
+        address = at((3,), 299, 913000)
+        goodbye = publication(OLD, ttl=0, second=301)
+        result = check(service, address, goodbye, fault=300 * SECOND)
+        self.assertEqual(result["old_service_records_expire_ns"], 35453000000)
+        self.assertEqual(result["old_host_only_tail_ns"], 144460000000)
+        self.assertIsNone(result["first_complete_replacement_ns"])
+        # An earlier host expiry leaves no host-only interval.
+        result = check(at((3,), 155, 453000), at((0, 1, 2), 299, 913000), goodbye,
+                       fault=300 * SECOND)
+        self.assertEqual(result["first_natural_expiry_ns"], 35453000000)
+        self.assertEqual(result["old_host_only_tail_ns"], 0)
+
+    def test_tied_version_change(self):
+        retire = publication(NEW, (1, 2), ttl=0, second=135)
+        change = publication(EDIT, (1, 2), second=135)
+        for pair in ((retire, change), (change, retire)):
+            result = check(BASE, RETURN, *pair, **CHANGES)
+            self.assertEqual(result["first_complete_updated_ns"], 25 * SECOND)
+            self.assertIsNone(result["first_mixed_replacement_ns"])
+        for extra in (dict(priority=1), dict(weight=1)):
+            for ttl in (0, 60):
+                with self.assertRaises(ValueError):
+                    check(BASE, RETURN, publication(NEW, (1,), second=135, ttl=ttl, **extra))
+
+    def test_port_only(self):
+        srv = publication(EDIT, (1,), second=135)
+        result = check(BASE, RETURN, srv, updated_port=PORT)
+        self.assertEqual(result["first_complete_replacement_ns"], 20 * SECOND)
+        self.assertEqual(result["first_complete_updated_ns"], 25 * SECOND)
+        self.assertIsNone(result["first_mixed_replacement_ns"])
+        for invalid in (0, -1, 65536, True, str(PORT), int(OLD[3])):
+            with self.subTest(port=invalid), self.assertRaises(ValueError):
+                check(BASE, RETURN, updated_port=invalid)
+        for row in (NEW[:3] + ("12348",) + NEW[4:], (NEW[0], NEW[1], "other", *EDIT[3:])):
+            with self.assertRaises(ValueError):
+                check(BASE, publication(row, (1,), second=135), updated_port=PORT)
+
+    def test_mixed_service_is_not_recovery(self):
+        for first, second in ((1, 2), (2, 1)):
+            hybrid = (publication(NEW, (0, second, 3), second=120),
+                      publication(EDIT, (first,), second=125))
+            partial = check(BASE, *hybrid, **CHANGES)
+            self.assertEqual(partial["first_mixed_replacement_ns"], 15 * SECOND)
+            self.assertIsNone(partial["first_complete_replacement_ns"])
+            self.assertIsNone(partial["first_complete_updated_ns"])
+            fixed = publication(EDIT, (second,), second=135)
+            complete = check(BASE, *hybrid, fixed, **CHANGES)
+            self.assertEqual(complete["first_mixed_replacement_ns"], 15 * SECOND)
+            self.assertEqual(complete["first_complete_replacement_ns"], 25 * SECOND)
+            self.assertEqual(complete["first_complete_updated_ns"], 25 * SECOND)
+            # A coherent original publication still counts before the edit.
+            original = check(BASE, publication(NEW, second=115), *hybrid, fixed, **CHANGES)
+            self.assertEqual(original["first_complete_replacement_ns"], 5 * SECOND)
+            self.assertEqual(original["first_mixed_replacement_ns"], 15 * SECOND)
+            self.assertEqual(original["first_complete_updated_ns"], 25 * SECOND)
+
+    def test_mixed_requires_live_overlap(self):
+        address = publication(RENUMBERED, (3,), second=130)
+        for ttl, mixed in ((10, None), (11, 20 * SECOND)):
+            result = check(BASE, publication(NEW, (0, 2), second=120, ttl=ttl),
+                           publication(EDIT, (1,), second=125), address,
+                           new_peer=RENUMBERED[-1], **CHANGES)
+            self.assertEqual(result["first_mixed_replacement_ns"], mixed)
+            self.assertIsNone(result["first_complete_replacement_ns"])
+        # Two updates at the same tap timestamp cannot establish a hybrid.
+        srv, txt = (publication(EDIT, (k,), second=135) for k in (1, 2))
+        for pair in ((srv, txt), (txt, srv)):
+            result = check(BASE, RETURN, *pair, **CHANGES)
+            self.assertIsNone(result["first_mixed_replacement_ns"])
+            self.assertEqual(result["first_complete_updated_ns"], 25 * SECOND)
+
+    def test_rollback_is_per_field(self):
+        for kind in (1, 2):
+            update = publication(EDIT, (kind,), second=125)
+            stale = publication(NEW, (kind,), second=140)
+            for changes in ((update,), (publication(EDIT, (kind,), ttl=2, second=125),),
+                            (update, publication(EDIT, (kind,), ttl=0, second=130))):
+                with self.subTest(kind=kind), self.assertRaises(ValueError):
+                    check(BASE, *changes, stale, **CHANGES)
+            # Withdrawing the old value leaves the updated field live.
+            result = check(BASE, update, publication(NEW, (kind,), ttl=0, second=130),
+                           publication(EDIT, (0, 3-kind, 3), second=135), **CHANGES)
+            self.assertEqual(result["first_complete_updated_ns"], 25 * SECOND)
+
     def test_refresh_and_replacement(self):
         refresh = publication(OLD, (1, 3), ttl=10, second=107)
         result = check(BASE, refresh, publication(NEW, (0, 1), second=120),
@@ -174,6 +279,18 @@ class Gap(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertTrue(json.loads(result.stdout)["expect_prefix_change"])
             self.assertNotIn(RENUMBERED[-1], result.stdout + result.stderr)
+            changed = (*EDIT[:-1], RENUMBERED[-1])
+            path.write_bytes(capture(BASE, publication(changed, second=130)).getvalue())
+            for port, code in ((str(PORT), 0), ("12348", 2)):
+                result = subprocess.run(cmd + ["--new-peer", changed[-1], "--updated-txt", changed[4],
+                                               "--updated-port", port], text=True, capture_output=True)
+                self.assertEqual(result.returncode, code, result.stderr)
+                if code == 0:
+                    row = json.loads(result.stdout)
+                    self.assertEqual(row["first_complete_updated_ns"], 20 * SECOND)
+                    self.assertIsNone(row["first_mixed_replacement_ns"])
+                for marker in ("private-marker", *ARGS, *changed, port):
+                    self.assertNotIn(marker, result.stdout + result.stderr)
 
 
 if __name__ == "__main__":
