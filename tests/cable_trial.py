@@ -95,6 +95,23 @@ class Delivery(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "timely ordered"):
             check(probes)
 
+    def test_delayed_arrival_inside_or_after_tail(self):
+        for delay in (5500, 7500):
+            probes = train()
+            probes[-7]["rtt_ns"] = delay * MS
+            with self.subTest(delay=delay), self.assertRaisesRegex(ValueError, "timely ordered"):
+                check(probes)
+
+    def test_only_timely_returns_count(self):
+        probes = train()
+        for row in probes[-6:]:
+            row.update(request="new", reply="new")
+        report = check(probes)
+        self.assertEqual(report["restored_round_trips"], 1)
+        self.assertEqual(report["restored_in_final_six"], 0)
+        probes[-7]["rtt_ns"] = SECOND
+        self.assertEqual(check(probes)["restored_round_trips"], 0)
+
     def test_staying_on_survivor_is_distinct_from_return(self):
         probes = train()
         for row in probes[16:]:

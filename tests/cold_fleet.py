@@ -127,7 +127,11 @@ if __name__ == "__main__":
     if len(sys.argv) == 5 and sys.argv[1] == "--fleet" and sys.argv[3] == "--report-sha256":
         builds, pin = Path(sys.argv[2]).resolve(), sys.argv[4]
         with tempfile.TemporaryDirectory() as tmp:
-            paths = capture(Path(tmp), builds, pin)
+            root = Path(tmp)
+            cold["replay"](root, builds, pin)
+            paths = {board: root / (board + ".jsonl") for board in PROFILES}
+            for index, path in enumerate(paths.values()):
+                shift(path, index * DAY)
             result = review(paths, builds, pin, HOST, PEER)
             assert private(result) and set(result["boards"]) == set(PROFILES)
             print("PASS  four disjoint simulated cold starts on one pinned fleet")

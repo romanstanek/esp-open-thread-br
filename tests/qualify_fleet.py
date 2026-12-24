@@ -72,8 +72,8 @@ class FleetQualification(unittest.TestCase):
                 fleet.main()
                 check.assert_called_once_with(self.idf, self.report, None)
             calls = fleet.subprocess.run.call_args_list
-            self.assertEqual(len(calls), 5)
-            for call, name in zip(calls, ("power_matrix", "handoff_trial", "split_run", "cold_start", "matter_gateways")):
+            self.assertEqual(len(calls), 6)
+            for call, name in zip(calls, ("power_matrix", "handoff_taps", "cable_console", "split_run", "cold_fleet", "matter_gateways")):
                 self.assertEqual(call.args[0], [sys.executable, "-E", f"tests/{name}.py", "--fleet",
                                                str(self.root), "--report-sha256", pin])
                 self.assertTrue(call.kwargs["check"])

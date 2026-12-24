@@ -120,7 +120,7 @@ def route_observations(stream, host, peer, macs, routers, edge_ns, *, returning,
                 first = stamp
             if not request:
                 last = stamp
-        elif direct_ra(ip):
+        elif direct_ra(ip, neighbor_targets=identities.values()):
             if (mac in identities or src in identities.values()) and identities.get(mac) != src:
                 raise ValueError("conflicting gateway identity")
             lifetime, longer = _lifetimes(ip, mac, peer)

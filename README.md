@@ -1016,10 +1016,12 @@ candidate. Keep raw logs private. Build and replay never access boards.
 
 Use `python3 tools/qualify_fleet.py --replay` for unattended development.
 After compiler cleanup it rechecks retained artifacts and runs 24 simulated
-power cuts and returns, 48 simulated handoffs, 48 discovery queries,
+power cuts and returns, 48 handoffs with synchronized Ethernet captures,
+[48 cable outages with symmetric and asymmetric returns](FAILOVER-PLAN.md#replay-a-shared-prefix-ethernet-cable-pull),
+48 discovery queries,
 [four simulated cold starts](docs/health.md#cold-start-replay-on-one-gateway)
 and [synthetic Matter commands on all 12 gateway pairs](docs/matter-controller.md#record-both-gateway-grants-during-commissioning).
-All five fixtures use the same SHA-256 digest of the published report.
+All six fixtures use the same SHA-256 digest of the published report.
 To rerun them without rebuilding or deleting anything, use
 `python3 tools/qualify_fleet.py --check --replay`. A fixture failure exits
 with an error and leaves the build report available for investigation.

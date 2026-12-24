@@ -56,6 +56,14 @@ class PowerRoutes(unittest.TestCase):
             with self.subTest(flags=frame[58]), self.assertRaisesRegex(ValueError, "neighbor advertisement"):
                 check(rows)
 
+        wrapped = bytearray(reply(0x20))
+        wrapped[20] = 0
+        wrapped[18:20] = (len(wrapped) - 54 + 8).to_bytes(2, "big")
+        wrapped[54:54] = bytes([58]) + bytes(7)
+        rows["defense"] = CUT + MS, bytes(wrapped)
+        with self.assertRaisesRegex(ValueError, "extension-wrapped gateway"):
+            check(rows)
+
     def test_peer_must_not_be_on_link(self):
         other = bytes.fromhex("0200000000cc")
         rows = capture()

@@ -60,7 +60,7 @@ def _lifetimes(ip, mac, peer):
     return match, longer
 
 
-def direct_ra(ip):
+def direct_ra(ip, *, neighbor_targets=()):
     """Skip other traffic but reject fragments and extension-wrapped RAs."""
     require(len(ip) >= 40 and ip[0] >> 4 == 6)
     protocol, offset = ip[6], 40
@@ -74,6 +74,8 @@ def direct_ra(ip):
     if protocol != 58:
         return False
     require(offset < len(ip))
+    if ip[offset] == 136 and offset != 40 and ip[offset+8:offset+24] in neighbor_targets:
+        raise ValueError("extension-wrapped gateway neighbor advertisement")
     if ip[offset] != 134:
         return False
     require(offset == 40)

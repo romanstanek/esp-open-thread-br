@@ -13,7 +13,7 @@ sys.path.insert(0, str(HERE.parent / "tools"))
 from handoff_taps import inspect_edge, inventory, review_taps, withdrawal_counts
 from handoff_peers import BOARDS, build_directory, digest
 from qualify_fleet import SCOPE
-from handoff_rotation import MODES, schedule
+from handoff_rotation import MODES, review_campaign, schedule
 from handoff_tap_fixture import INVENTORY, make_tap
 
 all_passes = runpy.run_path(str(HERE / "handoff_trial.py"))["all_passes"]
@@ -209,6 +209,7 @@ if __name__ == "__main__":
             root = Path(tmp)
             local = all_passes(root, builds=builds, report_sha256=pin)
             campaign, taps = root / "campaign", root / "taps"
+            assert review_campaign(campaign, builds, btmf=True, report_sha256=pin) == local
             write_taps(campaign, taps)
             command = [sys.executable, HERE.parent / "tools/handoff_taps.py", campaign, taps,
                        "--build-root", builds, "--zone", "UTC", "--btmf", "--report-sha256"]

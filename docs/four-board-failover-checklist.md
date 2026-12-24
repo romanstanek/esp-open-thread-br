@@ -76,7 +76,9 @@ local evidence or print a plan. Physical steps require an attended bench.
   Do not issue `lab stop` during a cable trial.
 
 - [ ] For a shared OMR, [replay the synchronized tap and host log](../FAILOVER-PLAN.md#replay-a-shared-prefix-ethernet-cable-pull).
-  Record independent cable times, their error bounds and capture drops.
+  [Bracket the probes with both consoles](../FAILOVER-PLAN.md#correlate-cable-loss-with-both-consoles)
+  and require the selected report digest during replay. Record independent
+  cable times, their error bounds and capture drops.
   Check whether A actually carried a full round trip after reconnect.
   Six replies via B alone establish continued service only.
 

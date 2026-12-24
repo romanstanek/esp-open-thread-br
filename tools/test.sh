@@ -128,6 +128,7 @@ python3 tests/power_cut.py
 python3 tests/power_routes.py
 python3 tests/cable_routes.py
 python3 tests/cable_trial.py
+python3 tests/cable_console.py
 python3 tests/power_survivor.py
 python3 tests/return_routes.py
 python3 tests/return_routers.py

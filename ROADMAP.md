@@ -3647,6 +3647,22 @@ increased by one between the first and last twelve post-warmup polls.
 P4's free heap slope was +1.54 bytes per hour. Continue checking the
 full run before drawing conclusions about memory or clock stability.
 
+### Cable return through different gateways (offline)
+
+[Console and wire replay](FAILOVER-PLAN.md#correlate-cable-loss-with-both-consoles)
+passed 48 synthetic trials using the retained `0931535` image identities.
+Each of 12 ordered gateway pairs ran both 8 and 1,232 byte payloads with
+two scripted return paths. Both paths delivered 38 of 40 replies and
+ended with 13 consecutive timely replies after the fresh advertisement.
+In 24 trials A carried the final ten requests and replies. In the other
+24, A carried the same ten requests but B returned all ten replies.
+Only the first group established a round trip through A after reconnect.
+
+The checker rejected mismatched console histories, early forwarding
+counts even when totals matched, and changed boot or route settings.
+These fixtures test evidence interpretation. Physical cable loss,
+gateway selection and recovery timing remain open.
+
 ## Evidence for every milestone
 
 - Run [host tests](tools/test.sh) and [firmware verification](tools/verify.py)

@@ -419,13 +419,62 @@ Use 8 or 1,232 payload bytes. The following are minimum replay checks.
   The first survivor receipt may itself be late.
 - After A advertises again, finish with at least six consecutive replies
   in order, each under one second. The host can keep using B. Add
-  `--require-return` to require a separate round trip via A after that
-  advertisement. Report asymmetric paths and losses even on success.
+  `--require-return` to require a timely round trip via A among the final
+  six replies after that advertisement. All earlier replies must arrive
+  before that streak. Report asymmetric paths and losses even on success.
 
-This replay cannot prove that the Thread radios stayed attached, the
-manager stayed enabled or the original route settings were restored.
-Verify those facts separately on the consoles. A changing OMR requires
-the [renumbering trial](docs/renumbering.md).
+### Correlate cable loss with both consoles
+
+The command above checks the wire alone. For a candidate run, use the
+exclusive owner's bounded console exchange on both gateways. Preserve
+the four-board preflight and keep the echo stream isolated. Start the
+tap first. The example assumes `host` and `peer` are IPv6Address objects
+and `build_root` points at the verified Backbone TMF fleet.
+
+```python
+from cable_console import collect
+
+collect(new_private_path, ("mp10", "p4"), build_root, expected_report_sha256,
+        host, peer, duration_s, exchange=exchange, ready=signal_probe_owner)
+```
+
+Supply complete command replies without prompts or command echoes.
+Keep OpenThread's final `Done`. The collector uses only `lab status`,
+`ot br state`, `lab health`, `lab boot`, `ot br omrconfig`, `ot br routeprf`
+and `ot br rioprf`. It compares the displayed next-boot summary and live
+route preferences at opening and closing. These readings cannot rule
+out a temporary setting change between checks.
+
+The readiness callback runs after the
+opening checks and must return promptly. Arrange for the independent
+probe owner to start after that signal. Leave at least 100 ms between
+the opening health replies and the first request, and between the final
+reply and closing health reads. Include startup and tail time in
+`duration_s`. Console exchanges and gaps must each fit within three
+seconds. Leave the tap running until the end. Preserve incomplete files.
+
+Append all four options below to the wire replay command. Use board
+names in the same order as the gateway MACs, A first and B second.
+
+```sh
+--polls "$POLL_LOG" --boards mp10 p4 --build-root "$BUILD_ROOT" --report-sha256 "$EXPECTED_REPORT_SHA256"
+```
+
+The combined check requires uninterrupted boot IDs, consistent uptime,
+reset reason and boot restore records, stable router roles on channel 20,
+and the same partition and prefixes. It compares forwarding counters with
+tap paths and reports IP errors and denials. In this OpenThread build,
+`stopped` means the border routing manager remains enabled but is not
+running. A must report inactive routes and `stopped` on both sides of
+a timely round trip through B during the outage. Keep the cable out long
+enough to observe that interval. B must remain ready and running. A must
+return to ready and running. A disabled manager fails replay.
+
+Sampled console state cannot exclude a brief intervention between reads.
+Keep independent switch timestamps and full console logs. Check board
+identity, the shared dataset, capture drops, and final route and boot
+settings separately. A changing OMR requires the
+[renumbering trial](docs/renumbering.md).
 
 ### Distinguish loss of power from a reboot
 
