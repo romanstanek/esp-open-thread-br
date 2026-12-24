@@ -1751,6 +1751,71 @@ publisher's selection policy. Different renewal schedules, partitions
 and record lifetimes can change the result. No board firmware setting
 was changed.
 
+### Shorter renewal intervals during silent loss
+
+Run `tools/test-srp-retry.sh --leases` in the pinned SDK shell. This uses
+two radio-only Nexus builds with the stock registered-host policy and
+the experimental three-timeout policy above. Both use the same 900 s
+key lease and the same 60 s DNS TTL. The test checks the server grant
+and positive PTR, SRV, TXT and AAAA callback lifetimes. A 60 s lease
+normally renews every 30 s here, a 180 s lease every 90 s. The client
+remains Thread leader. Both gateways advertise before the selected one
+loses power. The observer keeps its existing cache.
+
+On 23 December 2026 we tested 100 matched seeds per row. Cut timing is
+seconds after the initial browse check. The two lease columns show median
+simulated seconds from loss to the first complete listing with the new
+port and TXT. Delta is the median of per-seed differences, short minus
+long. The last column counts pairs in which the short lease won.
+
+| Cut | Client policy | 60 s | 180 s | Delta (s) | Faster with 60 s |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 315 | Stock | 131.05 | 192.40 | −61.35 | 100/100 |
+| 330 | Stock | 115.55 | 174.70 | −58.50 | 100/100 |
+| 375 | Stock | 132.30 | 130.05 | +1.95 | 36/100 |
+| 315 | Three timeouts | 35.60 | 93.60 | −58.00 | 100/100 |
+| 330 | Three timeouts | 20.60 | 78.60 | −57.90 | 100/100 |
+| 375 | Three timeouts | 36.05 | 33.70 | +2.50 | 0/100 |
+
+The two earlier cuts occurred shortly after both leases renewed. At
+315 s the first post-cut SRP transmission took a median 23.5 s with
+the short lease and 81.6 s with the long one. At 375 s the corresponding
+medians were 24.1 s and 21.6 s, near the same renewal deadline.
+A fixed 60 s improvement would overstate the benefit. Different update
+schedules can also change simulated packet timing and random draws even with the same seed.
+
+For the 315 s cut, the stock client's leader first reported outbound
+link quality zero to the old router at 34.4 s and 92.3 s respectively
+(medians). From that sample to disappearance of the old SRP endpoint
+the paired intervals were 90.0–115.8 s for both leases. Each replacement
+selection coincided with disappearance at 100 ms resolution. The pinned
+OpenThread leader can release a router ID after 90 s of age with no next
+hop and an unusable direct route. The observed interval is consistent
+with that check. The probe reads `otThreadGetRouterInfo` and Network
+Data, so it cannot identify the specific MAC frame that caused the loss.
+The first zero outbound quality sample is distinct from the first
+invalid or absent neighbor entry (`link_lost`).
+
+All stock cases had a missing or incomplete listing in at least one
+100 ms sample. With the experimental policy the short lease avoided
+sampled gaps at 315 and 330 s, while the long lease had gaps in every
+run. At 375 s, 63 short and nine long runs had gaps. A complete old
+listing can mask an outage. Every trial also required delivery to the
+updated UDP endpoint and removal of the service. This checks Thread-local
+delivery from the survivor, not a physical Ethernet return path.
+
+The healthy windows cost 11 successful renewals (4,004 UDP payload bytes)
+at 315 and 330 s and 13 (4,732 bytes) at 375 s with the short lease,
+versus four (1,456 bytes) throughout with the long one. Each client
+transmission matched a server success with no timeout, address change
+or reselection. These counts exclude initial setup and link overhead.
+With both routers healthy and the short lease, dropping two replies
+produced zero switches in 100 trials. Dropping three triggered a false
+switch in all 100, a duplicate-name rejection and recovery on the
+original server without a sampled gap or simultaneous live ownership.
+Keep the physical acceptance profile at 180/900. Neither the lease
+change nor the experimental client switch is a gateway firmware fix.
+
 ### Physical discovery and UDP evidence
 
 Use an isolated bench outside endurance testing with a dedicated Thread

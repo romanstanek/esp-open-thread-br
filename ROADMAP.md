@@ -47,7 +47,10 @@ passed 100 radio-only and 100 TREL-enabled Nexus seeds. Both services
 returned after restart and only the survivor answered after expiry.
 The four-board runner also passed with simulated consoles and packets
 against retained builds `0931535` and `ee9880a` (48 DNS queries each).
-Physical discovery remains open.
+The [renewal experiments](docs/srp.md#shorter-renewal-intervals-during-silent-loss)
+showed that faster renewal can help at some cut times and cost more
+traffic throughout healthy operation. The shorter lease lost its median
+advantage when renewal deadlines aligned. Physical discovery remains open.
 
 ### Next physical evidence
 

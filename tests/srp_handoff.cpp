@@ -5,6 +5,7 @@
 #include <openthread/udp.h>
 #include <openthread/platform/infra_if.h>
 #include <openthread/trel.h>
+#include <openthread/thread_ftd.h>
 #include <openthread/srp_server.h>
 #include "platform/nexus_core.hpp"
 #include "platform/nexus_node.hpp"
@@ -15,7 +16,7 @@ using namespace ot::Nexus;
 #include "discovered_path.hpp"
 #include "srp_refresh.hpp"
 
-static bool wired, rejectOriginal;
+static bool wired, rejectOriginal, checkLeaseTtl;
 static Ip6::Address address, resolvedAddress;
 static unsigned Port(unsigned version) { return wired ? 5540 : 12344 + version; }
 static bool ptr, aaaa;
@@ -73,15 +74,18 @@ static void Observe(Node &node, bool independent = false)
         srv = txt = 0;
     }
     otMdnsBrowser browser{type, nullptr, 1, [](otInstance *observer, const otMdnsBrowseResult *r) {
+        if (checkLeaseTtl && r->mTtl) VerifyOrQuit(r->mTtl == 60);
         VerifyOrQuit(!strcmp(r->mServiceInstance, label));
         (observer == fresh.instance ? fresh.ptr : ptr) = r->mTtl != 0;
     }};
     otMdnsSrvResolver service{label, type, 1, [](otInstance *observer, const otMdnsSrvResult *r) {
+        if (checkLeaseTtl && r->mTtl) VerifyOrQuit(r->mTtl == 60);
         if (rejectOriginal && r->mTtl) VerifyOrQuit(r->mPort == Port(2));
         if (r->mTtl) VerifyOrQuit((r->mPort == Port(1) || r->mPort == Port(2)) && !strcmp(r->mHostName, host));
         (observer == fresh.instance ? fresh.srv : srv) = r->mTtl ? r->mPort : 0;
     }};
     otMdnsTxtResolver text{label, type, 1, [](otInstance *observer, const otMdnsTxtResult *r) {
+        if (checkLeaseTtl && r->mTtl) VerifyOrQuit(r->mTtl == 60);
         if (r->mTtl) VerifyOrQuit(r->mTxtDataLength == 4 && !memcmp(r->mTxtData, "\003v=", 3) &&
                                  (r->mTxtData[3] == '1' || r->mTxtData[3] == '2'));
         if (rejectOriginal && r->mTtl) VerifyOrQuit(r->mTxtData[3] == '2');
@@ -95,6 +99,7 @@ static void Observe(Node &node, bool independent = false)
             return;
         }
         aaaa = r->mAddressesLength != 0;
+        if (checkLeaseTtl && aaaa) VerifyOrQuit(r->mAddresses[0].mTtl == 60);
         if (aaaa) resolvedAddress = AsCoreType(&r->mAddresses[0].mAddress);
         if (rapidCache.start) return rapidCache.Update(*r);
         if (aaaa) VerifyOrQuit(r->mAddressesLength == 1 && r->mAddresses[0].mTtl &&
@@ -341,15 +346,31 @@ static void AgedReturn(Core &sim, Node &peer, Node &first, Node &second, Node &l
 
 int main(int argc, char **argv)
 {
+    // Compare renewal schedules with the same DNS cache lifetime.
+    unsigned lease = 0;
+    unsigned delay = 315000;
+    if ((argc == 3 || argc == 4) && !strcmp(argv[1], "--lease-60")) lease = 60;
+    if (argc == 3 && !strcmp(argv[1], "--lease-180")) lease = 180;
+    if (lease) {
+        VerifyOrQuit(!OPENTHREAD_CONFIG_RADIO_LINK_TREL_ENABLE);
+        if (!strcmp(argv[2], "330")) delay = 330000;
+        else if (!strcmp(argv[2], "375")) delay = 375000;
+        else VerifyOrQuit(!strcmp(argv[2], "315"));
+    }
+    const bool early = !OPENTHREAD_CONFIG_SRP_CLIENT_DISALLOW_SERVER_SWITCH_WITH_REGISTERED_HOST;
     unsigned drops = 0;
     for (unsigned n = 1; n <= 3; ++n) {
         char option[] = "--miss1";
         option[6] = '0' + n;
         if (argc == 2 && !strcmp(argv[1], option)) drops = n;
     }
+    if (lease && argc == 4) {
+        VerifyOrQuit(early && delay == 315000 && (!strcmp(argv[3], "--miss2") || !strcmp(argv[3], "--miss3")));
+        drops = argv[3][6] - '0';
+    }
     bool isolated = argc == 2 && !strcmp(argv[1], "--no-survivor");
     bool retry = isolated || drops || (argc == 2 && !strcmp(argv[1], "--retry"));
-    if (retry) {
+    if (retry || (lease && early)) {
         VerifyOrQuit(OPENTHREAD_CONFIG_SRP_CLIENT_SWITCH_SERVER_ON_FAILURE &&
                      !OPENTHREAD_CONFIG_SRP_CLIENT_DISALLOW_SERVER_SWITCH_WITH_REGISTERED_HOST &&
                      OPENTHREAD_CONFIG_SRP_CLIENT_MAX_TIMEOUT_FAILURES_TO_SWITCH_SERVER == 3);
@@ -363,7 +384,7 @@ int main(int argc, char **argv)
     bool rapid = argc == 2 && !strcmp(argv[1], "--cable-rapid");
     bool renumber = rapid || (argc == 2 && !strcmp(argv[1], "--cable-renumber"));
     bool cable = renumber || (argc == 2 && !strcmp(argv[1], "--cable-shared"));
-    bool warm = cable || retry || aged || returning || wired || (argc == 2 && !strcmp(argv[1], "--warm"));
+    bool warm = lease || cable || retry || aged || returning || wired || (argc == 2 && !strcmp(argv[1], "--warm"));
     bool cut = warm || (argc == 2 && !strcmp(argv[1], "--power-cut"));
     bool mdnsOnly = argc == 2 && !strcmp(argv[1], "--mdns-only");
     VerifyOrQuit(argc == 1 || cut || mdnsOnly);
@@ -424,7 +445,12 @@ int main(int argc, char **argv)
     } else {
         SuccessOrQuit(client.SetHostAddresses(&address, 1));
     }
-    client.SetLeaseInterval(180);
+    client.SetLeaseInterval(lease ? lease : 180);
+    if (lease) {
+        client.SetKeyLeaseInterval(900);
+        client.SetTtl(60);
+        checkLeaseTtl = true;
+    }
     Srp::Client::Service service{};
     uint8_t value = '1';
     otDnsTxtEntry entry{"v", &value, 1};
@@ -452,7 +478,39 @@ int main(int argc, char **argv)
     sim.AdvanceTime(5000);
     VerifyOrQuit(Complete(1));
     uint32_t ready = WiredTrial::Now();
-    if (wired) {
+    auto grant = [&](Node &node) {
+        VerifyOrQuit(Live(node));
+        auto *h = otSrpServerGetNextHost(&node.GetInstance(), nullptr);
+        auto *s = otSrpServerHostGetNextService(h, nullptr);
+        otSrpServerLeaseInfo info{};
+        otSrpServerServiceGetLeaseInfo(s, &info);
+        VerifyOrQuit(info.mLease == lease * 1000 && info.mKeyLease == 900000 && info.mRemainingLease &&
+                     otSrpServerServiceGetTtl(s) == 60);
+        return info.mRemainingLease;
+    };
+    if (lease) {
+        grant(first);
+        selection.standby = &replacement;
+        const auto before = client.GetCounters();
+        const auto responses = otSrpServerGetResponseCounters(&first.GetInstance())->mSuccess;
+        for (unsigned i = 0; i < delay / 100; ++i) {
+            sim.AdvanceTime(100);
+            VerifyOrQuit(Complete(1) && selected(first) && Live(first) && !Live(second) &&
+                         Advertised(peer, old) && Advertised(peer, replacement));
+        }
+        const auto &after = client.GetCounters();
+        unsigned renewals = after.mSuccess - before.mSuccess;
+        VerifyOrQuit(peer.Get<Mle::Mle>().IsLeader() && first.Get<Mle::Mle>().IsRouter() &&
+                     second.Get<Mle::Mle>().IsRouter() && !selection.starts && renewals && after.mTimeouts == before.mTimeouts &&
+                     after.mHostAddressChanges == before.mHostAddressChanges &&
+                     after.mServerChanges == before.mServerChanges &&
+                     after.mTxUpdates - before.mTxUpdates == renewals &&
+                     otSrpServerGetResponseCounters(&first.GetInstance())->mSuccess - responses == renewals &&
+                     service.GetState() == Srp::Client::kRegistered);
+        printf("lease_s=%u early=%u renewals=%u bytes=%u remaining_ms=%u\n", lease, unsigned(early),
+               renewals, after.mTxTotalBytes - before.mTxTotalBytes, grant(first));
+        selection.start = WiredTrial::Now();
+    } else if (wired) {
         trial.Start(lan, peer, first, second, resolvedAddress);
         if (split) {
             trial.Split(sim, lan, first, second, srv);
@@ -489,7 +547,7 @@ int main(int argc, char **argv)
         return 0;
     }
     struct Events { unsigned timeouts = 0, duplicates = 0, other = 0; } events;
-    if (retry) {
+    if (retry || lease) {
         client.SetCallback([](otError error, const otSrpClientHostInfo *, const otSrpClientService *,
                               const otSrpClientService *, void *context) {
             auto &counts = *static_cast<Events *>(context);
@@ -498,8 +556,8 @@ int main(int argc, char **argv)
             else if (error != OT_ERROR_NONE) ++counts.other;
         }, &events);
     }
-    if (aged || returning || split || retry) {
-        VerifyOrQuit(WiredTrial::Now() - ready == 315000);
+    if (aged || returning || split || retry || lease) {
+        VerifyOrQuit(WiredTrial::Now() - ready == delay);
         printf("cut_delay_ms=%u\n", WiredTrial::Now() - ready);
     }
     if (returning) {
@@ -562,6 +620,29 @@ int main(int argc, char **argv)
         puts("PASS  transient response loss recovers on the original server");
         return 0;
     }
+    // Observe the first attempted refresh and the leader's direct link
+    // independently of the old SRP entry disappearing from Network Data.
+    const auto originalRloc = first.Get<Mle::Mle>().GetRloc16();
+    unsigned txAtCut = lease ? client.GetCounters().mTxUpdates : 0;
+    unsigned firstTx = 0, zeroOut = 0, lost = 0;
+    auto sampleLink = [&](unsigned ms) {
+        if (!lease) return;
+        if (!firstTx && client.GetCounters().mTxUpdates > txAtCut) firstTx = ms;
+        otRouterInfo info{};
+        auto status = otThreadGetRouterInfo(&peer.GetInstance(), originalRloc, &info);
+        VerifyOrQuit(status == OT_ERROR_NONE || status == OT_ERROR_NOT_FOUND);
+        // Link quality can fall to zero while the neighbor is still
+        // considered valid. Do not count table deletion as a quality sample.
+        if (status == OT_ERROR_NONE && !info.mLinkQualityOut && !zeroOut) {
+            VerifyOrQuit(ms);
+            zeroOut = ms;
+        }
+        if (status == OT_ERROR_NOT_FOUND || !info.mLinkEstablished) {
+            VerifyOrQuit(ms);
+            if (!lost) lost = ms;
+        } else VerifyOrQuit(!lost);
+    };
+    sampleLink(0);
     if (aged) sim.SetInfraIfImpairmentHook(nullptr);
     if (cut) {
         first.SetPowered(false);
@@ -576,6 +657,7 @@ int main(int argc, char **argv)
     unsigned removed = 0, switched = 0, committed = 0, resolved = 0;
     for (unsigned ms = 100; ms <= 600000; ms += 100) {
         sim.AdvanceTime(100);
+        sampleLink(ms);
         if (aged) refresh.Sample(ms, ptr, srv, txt, aaaa);
         VerifyOrQuit(peer.Get<Mle::Mle>().IsLeader() && second.Get<Mle::Mle>().IsRouter());
         VerifyOrQuit(Advertised(peer, replacement));
@@ -594,11 +676,16 @@ int main(int argc, char **argv)
             }
         }
         if (!removed && !Advertised(peer, old)) removed = ms;
-        if (!switched && selected(second)) switched = ms;
+        if (!switched && selected(second)) {
+            switched = ms;
+            if (lease) printf("timeouts_before_selection=%u\n", events.timeouts);
+        }
+        if (lease && switched) VerifyOrQuit(selected(second));
         if (!committed && Live(second) && service.GetState() == Srp::Client::kRegistered &&
             client.GetHostInfo().GetState() == Srp::Client::kRegistered) {
             VerifyOrQuit(switched && selected(second));
             committed = ms;
+            if (lease) grant(second);
             if (warm) {
                 // A new TXT value distinguishes the update from cached data.
                 // Only the Thread-local variant also changes the service port.
@@ -620,19 +707,30 @@ int main(int argc, char **argv)
             break;
         }
     }
+    if (lease) {
+        VerifyOrQuit(selection.starts == 1 && selection.elapsed && !events.duplicates && !events.other &&
+                     resolved && (early ? (!removed && events.timeouts == 3) : switched == removed));
+    }
     if (retry) {
         printf("timeouts=%u\n", events.timeouts);
         VerifyOrQuit(resolved && !removed && Advertised(peer, old) && !incompleteMs &&
                      events.timeouts == 3 && !events.duplicates && !events.other);
+    }
+    if (retry || (lease && early)) {
         // Keep monitoring until the obsolete entry actually leaves Network Data.
         for (unsigned ms = resolved + 100; ms <= 600000; ms += 100) {
             sim.AdvanceTime(100);
+            sampleLink(ms);
             VerifyOrQuit(selected(second) && Live(second, 2) && Complete(2) && Advertised(peer, replacement));
             if (!Advertised(peer, old)) {
                 removed = ms;
                 break;
             }
         }
+    }
+    if (lease) {
+        VerifyOrQuit(selection.starts == 1 && firstTx && firstTx <= switched && lost && lost <= removed);
+        printf("first_tx=%u zero_out=%u link_lost=%u\n", firstTx, zeroOut, lost);
     }
     printf("removed=%u selected=%u committed=%u resolved=%u\n", removed, switched, committed, resolved);
     VerifyOrQuit(removed && resolved && selected(second));
@@ -674,7 +772,8 @@ int main(int argc, char **argv)
         SuccessOrQuit(client.RemoveHostAndServices(true));
         sim.AdvanceTime(15000);
         VerifyOrQuit(!Live(second) && !ptr && !srv && !txt && !aaaa);
-        if (retry) puts("PASS  timeout switch preserves discovery before old server removal");
+        if (lease) puts("PASS  measured SRP renewal traffic, takeover, UDP delivery and withdrawal");
+        else if (retry) puts("PASS  timeout switch preserves discovery before old server removal");
         else if (split) puts("PASS  independent router grants gate both directions through expiry, revocation and SRP failover");
         else if (wired) puts("PASS  discovered LAN UDP round trips across SRP failover and enforces grants");
         else puts("PASS  warm LAN observer follows SRP failover and updated Thread UDP endpoint");

@@ -2188,6 +2188,13 @@ passing assertions for the existing cases.
    client remained leader throughout. On the bench record old server
    removal, new selection, registration and fresh browse separately.
    A slow first browse alone cannot identify which stage stalled.
+   The [lease comparison](docs/srp.md#shorter-renewal-intervals-during-silent-loss)
+   repeated silent loss at three points in the renewal cycle. The stock
+   client recovered sooner with a 60 s lease in all 100 pairs at each of
+   two timings but only 36 of 100 at the third. At a 315 s cut, the old
+   endpoint remained for at least 90 s after outbound quality first
+   reached zero. Keep the standard grant on the bench. Record time since
+   the previous renewal when comparing trials with different cut times.
 6. Use the [matched simulations](#matched-stop-and-rollback-controls)
    to guide supervised bench comparisons of immediate stop, unchanged
    equal preference and rollback before proposing firmware changes.
