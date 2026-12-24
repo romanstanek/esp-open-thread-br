@@ -3439,6 +3439,37 @@ Physical acceptance still requires the candidate on the bench, independent
 path and discovery observations, and commissioning and control of the real
 always-on and sleepy lights. The simulation times are not hardware limits.
 
+### Automatic return preflight on December 23
+
+Firmware `02ecd1d` adds a read-only `lab boot check` for a selected
+leader before power loss. It compares the saved dataset, current routing
+session, OMR configuration and effective RIO preference. Host tests
+exercised stale settings and read failures without modifying the saved
+profile or starting Thread. The host suite and four clean Backbone TMF
+builds passed. Cleanup removed 4,432.7 MiB of compiler outputs.
+The retained artifacts passed a second verification. The qualification report
+SHA-256 is `a05776699b9ce9925549005e810f97d9452b1e60e9de84d1903a2a251b4b4d6e`.
+
+| Host | ELF SHA-256 prefix | Application bytes |
+| --- | --- | ---: |
+| Reference S3 | `1ca8a22cd8b8502d` | 1,119,488 |
+| Waveshare S3 | `1a361ebdb625bb24` | 1,119,520 |
+| MP10 | `cb87109109fa1393` | 1,124,816 |
+| P4 | `48cc0e57ff6f76a3` | 1,318,464 |
+
+The [power matrix replay](FAILOVER-PLAN.md#replay-four-board-power-loss-and-return)
+at `2015f46` checked all 24 synthetic cases against those builds.
+Each case deliberately lost 26 replies during leader loss and recovered
+with no missing replies in the return train. The fixture supplied
+console data, power edges, host logs and Ethernet frames. Offline
+checks also passed 48 simulated handoffs with four restorations and
+48 discovery queries with all four boot IDs.
+
+The offline installation comparison found matching factory layouts on
+all boards. Historical backups differ from the installed applications.
+Fresh readbacks remain necessary before changing firmware. The physical
+fleet continued its endurance run on `5c76c9d`.
+
 ## Evidence for every milestone
 
 - Run [host tests](tools/test.sh) and [firmware verification](tools/verify.py)
