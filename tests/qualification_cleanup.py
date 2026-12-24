@@ -75,33 +75,46 @@ class QualificationCleanup(unittest.TestCase):
         return path
 
     def test_cleanup_after_cli_success_only(self):
-        for runner, args, build, host in (
-            (qualify, [], "build-mdns-waveshare", True),
-            (qualify_fleet, [], "build-p4-btmf", True),
-            (qualify_ota, ["mp10"], "build-ota-mp10", False),
-            (qualify_ota, ["p4", "--profile", "ota-recovery"], "build-p4-ota-recovery", False),
+        matrix = [f"build-{prefix}{board}" for prefix in ("", "ota-", "srp-", "mdns-")
+                  for board in ("s3", "c3", "waveshare")]
+        fleet = ["build-btmf-s3", "build-btmf-waveshare", "build-btmf-mp10", "build-p4-btmf"]
+        for runner, args, builds, host in (
+            (qualify, [], matrix, True),
+            (qualify_fleet, [], fleet, True),
+            (qualify_ota, ["mp10"], ["build-ota-mp10"], False),
+            (qualify_ota, ["p4"], ["build-p4-ota"], False),
+            (qualify_ota, ["p4", "--profile", "ota-recovery"], ["build-p4-ota-recovery"], False),
         ):
-            obj = self.file(self.ninja(self.root / build), "app.obj", generated=True)
-            direct = self.file(self.root, "build-host/transit.c.o")
-            with self.subTest(build=build), patch.object(runner, "ROOT", self.root), \
-                    patch.object(qualify_fleet, "EVIDENCE", self.root), patch.object(runner, "qualify") as run, \
-                    patch.dict(os.environ, IDF_PATH=str(self.root)), patch.object(sys, "argv", ["cli", *args]), \
+            root = self.root / builds[0]
+            objects, artifacts = [], []
+            for name in builds:
+                for build in (root / name, root / name / "bootloader"):
+                    objects.append(self.file(self.ninja(build), "app.obj", generated=True))
+                    artifacts.append(self.file(build, "firmware.bin"))
+            unrelated = self.file(self.ninja(root / "build-unrelated"), "app.obj", generated=True)
+            direct = self.file(root, "build-host/transit.c.o")
+            with self.subTest(runner=runner.__name__, args=args), patch.object(runner, "ROOT", root), \
+                    patch.object(qualify_fleet, "EVIDENCE", root), patch.object(runner, "qualify") as run, \
+                    patch.dict(os.environ, IDF_PATH=str(root)), patch.object(sys, "argv", ["cli", *args]), \
                     contextlib.redirect_stderr(io.StringIO()):
                 run.side_effect = ValueError("failed build")
                 with self.assertRaises(SystemExit):
                     runner.main()
-                self.assertTrue(obj.exists() and direct.exists())
+                self.assertTrue(all(path.exists() for path in [*objects, direct]))
                 run.side_effect = None
                 with self.assertRaises(SystemExit):  # no published report
                     runner.main()
-                self.assertTrue(obj.exists() and direct.exists())
+                self.assertTrue(all(path.exists() for path in [*objects, direct]))
 
-                def publish(idf, directory=self.root, *args):
+                def publish(idf, directory=root, *args):
                     (directory / "report.json").write_text('{"builds": []}')
 
                 run.side_effect = publish
                 runner.main()
-                self.assertFalse(obj.exists())
+                for obj in objects:
+                    self.assertFalse(obj.exists(), obj)
+                for artifact in [*artifacts, unrelated]:
+                    self.assertEqual(artifact.read_bytes(), b"fixture")
                 self.assertEqual(direct.exists(), not host)
 
     def test_rechecks_leave_intermediates_alone(self):
