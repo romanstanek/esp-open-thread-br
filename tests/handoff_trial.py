@@ -15,6 +15,7 @@ from soak_fixtures import record
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from handoff_peers import BOARDS, boot_capable, build_directory, digest, qualified_candidate
 from handoff_guard import guard
+from handoff_health import echo_marker
 from handoff_preflight import scan
 from qualify_fleet import SCOPE
 from handoff_trial import run, run_all
@@ -36,7 +37,13 @@ class Lab:
                 key = "p4" if k == "p" else "uart"
                 elf.write_bytes(elf.read_bytes() + f"{key}_boot_id=%016llx\n\x00".encode())
             if k in self.histories:
-                elf.write_bytes(elf.read_bytes() + b"req_seq\0reply_seq\0")
+                markers = b"\0req_seq\0reply_seq\0"
+                if k in self.timed:
+                    markers += b"req_ms\0reply_ms\0"
+                else:
+                    markers += b"other_req_ms\0other_reply_ms\0"
+                elf.write_bytes(elf.read_bytes() + markers)
+                elf.with_suffix(".bin").write_bytes(markers)
             self.elfs[k] = digest(elf)
         if self.fault == "mismatch":
             self.elfs["p"] = "a" * 64
@@ -61,6 +68,7 @@ class Lab:
         self.usb_health = True
         self.boot_ids = set()
         self.histories = set()
+        self.timed = set()
 
     def health(self, k):
         self.health_reads[k] += 1
@@ -89,13 +97,24 @@ class Lab:
             radio = radio.replace("rcp_reset=0", "rcp_reset=1")
         if k in self.histories and not (k == "m" and self.fault == "no_history"):
             history = " echo32_req=2 echo32_reply=0 req_seq=ffff0000 reply_seq=-"
+            ticks = "0035000000360000"
             if k == "m" and n > 1:
                 if self.fault == "changed_history":
                     history = history.replace("ffff0000", "fffe0000")
                 elif self.fault == "reset_history":
                     history = history.replace("req=2", "req=1").replace("ffff0000", "0000")
+                    ticks = ticks[8:]
                 elif self.fault == "new_history":
                     history = history.replace("req=2", "req=3").replace("ffff0000", "ffff00000001")
+                    ticks += "00370000"
+                elif self.fault == "changed_time":
+                    ticks = "0035000100360000"
+            if k in self.timed and not (k == "m" and self.fault == "no_times"):
+                replies = "-"
+                if k == "m" and self.fault == "changed_reply_time":
+                    history = history.replace("reply=0", "reply=1").replace("reply_seq=-", "reply_seq=fffe")
+                    replies = "0035002a" if n == 1 else "0035002b"
+                history += f" req_ms={ticks} reply_ms={replies}"
             radio += history
         return text.replace(" sample_s=", radio + " sample_s=")
 
@@ -315,6 +334,7 @@ def all_passes(root, *, builds=None, fault=None, boot_ids=(), histories=(), repo
     lab = Lab("immediate", False)
     lab.boot_ids = set(boot_ids)
     lab.histories = set(histories)
+    lab.timed = set(histories)
     lab.edges = iter(edge for mode in MODES for alt in (False, True) for edge in schedule(alt))
     if builds is None:
         build_root = lab.builds(root)
@@ -324,8 +344,13 @@ def all_passes(root, *, builds=None, fault=None, boot_ids=(), histories=(), repo
         elfs = verify_fleet(build_root)
         # A retained fleet may predate USB health reporting.
         lab.usb_health = b"usb_restore_requests=" in (build_root / "build-p4-btmf/open_br_ping.bin").read_bytes()
-        lab.histories = {k for k, name in BOARDS.items()
-                         if b"req_seq\0" in (build_root / build_directory(name, True) / "open_br_ping.bin").read_bytes()}
+        lab.histories.clear()
+        lab.timed.clear()
+        for k, name in BOARDS.items():
+            image = (build_root / build_directory(name, True) / "open_br_ping.bin").read_bytes()
+            for group, fields in ((lab.histories, ("req_seq", "reply_seq")), (lab.timed, ("req_ms", "reply_ms"))):
+                if all(echo_marker(image, key) for key in fields):
+                    group.add(k)
         lab.elfs = {k: elfs[name] for k, name in BOARDS.items()}
         lab.boot_ids = {k for k, name in BOARDS.items() if boot_capable(build_root, name, True)}
 
@@ -424,7 +449,7 @@ class Collector(unittest.TestCase):
             files = list(campaign.glob("*/*/p.health"))
             self.assertEqual(len(files), 8)
             for path in files:
-                path.write_text(path.read_text().replace(" req_seq=ffff0000 reply_seq=-", ""))
+                path.write_text(path.read_text().replace(" req_seq=ffff0000 reply_seq=- req_ms=0035000000360000 reply_ms=-", ""))
             # Removing every suffix leaves the same format across all
             # polls, so only checking against the ELF detects the loss.
             last = campaign / "staged-alternate"
@@ -490,13 +515,14 @@ class Collector(unittest.TestCase):
                     all_passes(Path(tmp), fault=fault)
                 self.assertFalse((Path(tmp) / "campaign/matrix.json").exists())
 
-    def collect(self, mode="staged", alternate=True, fault=None, *, boot_ids=(), histories=()):
+    def collect(self, mode="staged", alternate=True, fault=None, *, boot_ids=(), histories=(), timed=True):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name) / "session"
         self.lab = Lab(mode, alternate, fault)
         self.lab.boot_ids = set(boot_ids)
         self.lab.histories = set(histories)
+        self.lab.timed = set(histories) if timed else set()
         return run(self.root, mode, alternate=alternate, exchange=self.lab.exchange,
                    host=self.lab, clock=self.lab, builds=self.lab.builds(self.root.parent),
                    preflight=lambda: fault != "unsafe")
@@ -563,6 +589,14 @@ class Collector(unittest.TestCase):
         for health in report["radio_health"].values():
             self.assertEqual(health["echo_history_samples"], 2)
         self.assertNotIn("ffff0000", json.dumps(report))
+        self.assertNotIn("00350000", json.dumps(report))
+        self.collect(boot_ids=BOARDS, histories=BOARDS, fault="new_history", timed=False)
+        for fault in ("changed_time", "changed_reply_time"):
+            with self.subTest(fault=fault), self.assertRaisesRegex(ValueError, "echo timestamps changed"):
+                self.collect(boot_ids=BOARDS, histories=BOARDS, fault=fault)
+        with self.assertRaisesRegex(ValueError, "echo history disagrees"):
+            self.collect(boot_ids=BOARDS, histories=BOARDS, fault="no_times")
+        self.assertFalse(self.lab.departures)
         for fault in ("changed_history", "reset_history"):
             with self.subTest(fault=fault), self.assertRaisesRegex(ValueError, "echo (history changed|counter decreased)"):
                 self.collect(boot_ids=BOARDS, histories=BOARDS, fault=fault)

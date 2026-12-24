@@ -1,6 +1,7 @@
 #pragma once
 
 #include <openthread/icmp6.h>
+#include <openthread/platform/alarm-milli.h>
 #include "echo_history.h"
 
 // Owned by the OT instance. Registration, callback and reads all run under
@@ -21,10 +22,16 @@ static inline void lab_echo_received(void *context, otMessage *msg, const otMess
     // The pinned OT dispatcher has advanced the offset past the ICMP header.
     if (otMessageGetLength(msg) - otMessageGetOffset(msg) != 32) return;
     const uint16_t seq = ((uint16_t)header->mData.m8[2] << 8) | header->mData.m8[3];
-    if (header->mType == OT_ICMP6_TYPE_ECHO_REQUEST)
-        counts->history.req[counts->requests++ % LAB_ECHO_DEPTH] = seq;
-    else
-        counts->history.reply[counts->replies++ % LAB_ECHO_DEPTH] = seq;
+    const uint32_t now = otPlatAlarmMilliGetNow();
+    if (header->mType == OT_ICMP6_TYPE_ECHO_REQUEST) {
+        unsigned slot = counts->requests++ % LAB_ECHO_DEPTH;
+        counts->history.req[slot] = seq;
+        counts->history.req_ms[slot] = now;
+    } else {
+        unsigned slot = counts->replies++ % LAB_ECHO_DEPTH;
+        counts->history.reply[slot] = seq;
+        counts->history.reply_ms[slot] = now;
+    }
 }
 
 // Call once with zero-initialized storage that outlives the OT instance.

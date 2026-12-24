@@ -34,6 +34,7 @@ USB_COUNTERS = ("usb_disconnects usb_errors usb_overflows usb_tx_failures usb_at
                 "usb_reopens usb_restore_requests").split()
 ECHO = ["echo32_req", "echo32_reply"]
 HISTORY = ["req_seq", "reply_seq"]
+ECHO_TIMES = ["req_ms", "reply_ms"]
 ECHO_DEPTH = 16
 RCP = "rcp_timeout rcp_reset rcp_restore spinel_parse".split()
 RESETS = ("unknown poweron ext sw panic int_wdt task_wdt wdt deepsleep brownout sdio usb jtag "
@@ -57,6 +58,22 @@ def fields(tokens, expected):
     pairs = [token.partition("=") for token in tokens]
     require([key for key, _, _ in pairs] == expected)
     return {key: value for key, _, value in pairs}
+
+
+def echo_marker(image, key):
+    # Require the entire C string, not an unrelated field ending in _req_ms.
+    marker = key.encode() + b"\0"
+    return image.startswith(marker) or b"\0" + marker in image
+
+
+def echo_ring(raw, keys, counts, width):
+    result = {}
+    for key, counter in zip(keys, ECHO):
+        count = min(counts[counter], ECHO_DEPTH)
+        text = raw[key]
+        require(re.fullmatch(r"[0-9a-f]{%d}" % (width * count), text) if count else text == "-")
+        result[key] = [int(text[i:i+width], 16) for i in range(0, width * count, width)]
+    return result
 
 
 def decode(parts):
@@ -132,13 +149,12 @@ def decode(parts):
             tokens = tokens[len(RCP):]
             sample["echo"] = {k: number(v) for k, v in fields(tokens[:len(ECHO)], ECHO).items()}
             if len(tokens) > len(ECHO):
-                raw = fields(tokens[len(ECHO):], HISTORY)
-                sample["echo_history"] = {}
-                for key, counter in zip(HISTORY, ECHO):
-                    count = min(sample["echo"][counter], ECHO_DEPTH)
-                    text = raw[key]
-                    require(re.fullmatch(r"[0-9a-f]{%d}" % (4 * count), text) if count else text == "-")
-                    sample["echo_history"][key] = [int(text[i:i+4], 16) for i in range(0, 4 * count, 4)]
+                tokens = tokens[len(ECHO):]
+                timed = len(tokens) > len(HISTORY)
+                raw = fields(tokens, HISTORY + ECHO_TIMES if timed else HISTORY)
+                sample["echo_history"] = echo_ring(raw, HISTORY, sample["echo"], 4)
+                if timed:
+                    sample["echo_times"] = echo_ring(raw, ECHO_TIMES, sample["echo"], 8)
     return dict(sample, role=role, free=free, used=used, queues=queues, max_used=maximum, total=total,
                 queued=c["queued_msgs"], children=c["total"])
 
@@ -194,7 +210,7 @@ def snapshots(lines, expected_elf=None):
                 if rcp_format is not None and rcp_format != has_rcp:
                     raise ValueError(f"mixed Spinel counter formats at line {line_no}")
                 rcp_format = has_rcp
-                has_echo = ("echo" in sample, "echo_history" in sample)
+                has_echo = ("echo" in sample, "echo_history" in sample, "echo_times" in sample)
                 if echo_format is not None and echo_format != has_echo:
                     raise ValueError(f"mixed echo counter formats at line {line_no}")
                 echo_format = has_echo

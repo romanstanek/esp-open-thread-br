@@ -11,7 +11,7 @@ from soak_fixtures import mesh
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from fleet_endurance import build_directory
 from restore_trial import P4_BOOT_FORMAT, UART_BOOT_FORMAT
-from soak_echo import analyze, observations, sequences
+from soak_echo import analyze, observations, poll_ticks, relative_delay, sequences
 
 
 def timeout(peer):
@@ -65,6 +65,32 @@ class Echo(unittest.TestCase):
         self.assertEqual(compare(42, later), "not_observed")
         self.assertEqual(compare(10, [9] + later[1:]), "following")
         self.assertEqual(compare(9, [9] + later[1:]), "ambiguous")
+
+    def test_poll_ticks(self):
+        start = 2**32 // 1000
+        self.assertTrue(poll_ticks([2**32-1, 0, 1000], start, start+300))
+        self.assertFalse(poll_ticks([1000, 0], start, start+300))
+        self.assertFalse(poll_ticks([299999], 300, 600))
+        self.assertFalse(poll_ticks([313000], 0, 300))
+
+    def test_opening_anchor(self):
+        rows = [sample(1, [8]), sample(2, [8, 9, 10]), sample(3, [8, 9, 10])]
+        for prior, expected in ((299000, 3), (313000, 0)):
+            for row in rows:
+                ticks = [prior, 329000, 359000][:len(row["echo_history"]["req_seq"])]
+                row["echo_times"] = dict(req_ms=ticks)
+            trace = []
+            self.assertEqual(observations(rows, "req_seq", 0, 9, 330, trace=trace), "current")
+            self.assertEqual(len(trace), expected)
+
+    def test_independent_clocks(self):
+        request = [(65535, 2**32 - 30000), (0, 0), (1, 30000)]
+        reply = [(65535, 42), (0, 31245), (1, 60048)]
+        self.assertEqual(relative_delay(request, reply, 0, 330)["return_excess_ms"], 1200)
+        for bad in (reply[:2], reply + reply[:1], reply[::-1], reply[:2] + [(1, 31245)],
+                    reply[:2] + [(1, 330043)]):
+            self.assertIsNone(relative_delay(request, bad, 0, 330))
+            self.assertIsNone(relative_delay(bad, request, 0, 330))
 
     def test_delayed_reply(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -125,7 +151,43 @@ class Echo(unittest.TestCase):
             event, = result["timeouts"]
             self.assertEqual((event["request"], event["reply"]), ("current", "following"))
             self.assertNotIn("0123456789abcdef", json.dumps(result))
+            self.assertIsNone(event["timing"])
+            timed = history + b"req_ms\0reply_ms\0"
+            install("mp10", UART_BOOT_FORMAT + timed)
+            with self.assertRaisesRegex(ValueError, "times disagree"):
+                analyze(logs, root, "soak")
+            install("p4", P4_BOOT_FORMAT + timed)
+            for board in ("mp10", "p4"):
+                path = logs / (board + ".log")
+                output = []
+                for line in path.read_text().splitlines():
+                    if line.startswith("ot_counters "):
+                        line = line.replace("0008000a0009", "00080009000a")
+                        fields = dict(part.split("=") for part in line.split()[1:])
+                        def ticks(field, base, lag):
+                            raw = fields[field]
+                            if raw == "-":
+                                return "-"
+                            values = [int(raw[j:j+4], 16) for j in range(0, len(raw), 4)]
+                            return "".join(f"{base + v*30000 + lag*(v == 9):08x}" for v in values)
+                        req = ticks("req_seq", 12000, 0)
+                        reply = ticks("reply_seq", 29000, 1200)
+                        line = line.replace(" sample_s=", f" req_ms={req} reply_ms={reply} sample_s=")
+                    output.append(line)
+                path.write_text("\n".join(output) + "\n")
+            event, = analyze(logs, root, "soak")["timeouts"]
+            self.assertEqual(event["timing"]["return_excess_ms"], 1200)
             p4 = logs / "p4.log"
+            original = p4.read_text()
+            # A new tick outside the preceding poll interval cannot support timing.
+            p4.write_text(original.replace(f"{282000:08x}", f"{313000:08x}"))
+            event, = analyze(logs, root, "soak")["timeouts"]
+            self.assertIsNone(event["timing"])
+            self.assertEqual(event["request"], "current")
+            p4.write_text(original.replace(f"req_ms={132000:08x}", f"req_ms={132001:08x}"))
+            with self.assertRaisesRegex(ValueError, "inconsistent retained echo times"):
+                analyze(logs, root, "soak")
+            p4.write_text(original)
             p4.write_text(p4.read_text().replace("0123456789abcdef", "1123456789abcdef", 1))
             with self.assertRaises(ValueError):
                 analyze(logs, root, "soak")

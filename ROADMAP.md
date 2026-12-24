@@ -236,6 +236,16 @@ callbacks separated missing requests from missing replies. Delays
 on either leg produced the same interval counts. Preserve the next
 health sample after a timeout to check for late delivery.
 
+[Callback timing replay](docs/health.md#estimate-extra-delay-after-request-reception)
+separated these simulated delays across 100 seeds per build. The
+estimated extra time after request reception was within 3.1 ms of
+the injected return delay, including clock offset, rate changes
+between replays and counter wrap. All four candidate images built
+and remain unflashed. Through 3,550 complete physical rounds there
+were 7,099 of 7,100 mesh replies and 14,200 of 14,200 wired replies.
+The installed images lack callback histories. Round 2762 remains
+unexplained and the run cannot meet zero-loss acceptance.
+
 The [four-node load experiment](docs/health.md#four-node-forwarding-load-and-mesh-latency)
 on 24 December returned all 44,000 simulated mesh probes and 74,400
 wired echoes. Simultaneous command starts raised the maximum mesh RTT

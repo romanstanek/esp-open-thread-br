@@ -4,7 +4,7 @@ from hashlib import sha256
 from pathlib import Path
 import re
 
-from endurance import ECHO, HISTORY, SECTIONS, snapshots, summarize
+from endurance import ECHO, ECHO_TIMES, HISTORY, SECTIONS, echo_marker, snapshots, summarize
 from fleet_endurance import PROFILES, build_directory
 from handoff_peers import BOARDS, bracket_id
 from qualify_fleet import regular
@@ -61,23 +61,28 @@ def read_sample(directory, label, seen):
 
 def echo_coverage(rows, board, builds, btmf):
     present = "echo_history" in rows[0].sample
+    timed = "echo_times" in rows[0].sample
     if builds is not None:
         build = Path(builds).resolve() / build_directory(board, btmf)
         image = regular(build, "open_br_ping.elf").read_bytes()
         require(sha256(image).hexdigest() == rows[0].elf, f"{board}: handoff health image mismatch")
-        for marker in (b"req_seq\0", b"reply_seq\0"):
-            require((marker in image) == present, f"{board}: echo history disagrees with image")
+        for keys, expected in ((HISTORY, present), (ECHO_TIMES, timed)):
+            for key in keys:
+                require(echo_marker(image, key) == expected, f"{board}: echo history disagrees with image")
     # The rotation sends 8 and 1232 payload bytes. Other 32-byte traffic
     # can advance either ring, but cannot alter retained entries.
     if present:
         for left, right in zip(rows, rows[1:]):
-            for counter, field in zip(ECHO, HISTORY):
+            for counter, field, tick in zip(ECHO, HISTORY, ECHO_TIMES):
                 delta = right.sample["echo"][counter] - left.sample["echo"][counter]
                 require(delta >= 0, f"{board}: echo counter decreased")
                 old = left.sample["echo_history"][field]
                 new = right.sample["echo_history"][field]
                 kept = len(new) - delta
                 require(kept <= 0 or old[-kept:] == new[:kept], f"{board}: echo history changed")
+                if timed and kept > 0:
+                    require(left.sample["echo_times"][tick][-kept:] == right.sample["echo_times"][tick][:kept],
+                            f"{board}: echo timestamps changed")
     return len(rows) if present else 0
 
 

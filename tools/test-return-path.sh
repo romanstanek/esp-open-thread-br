@@ -25,6 +25,7 @@ grep '^PASS  ' "$build/echo-metrics.log"
 for seed in 1 4 16; do
     OT_NEXUS_SEED="$seed" "$build/openbr-echo-metrics" --loss >"$build/echo-loss-$seed.log"
     grep -Fx 'PASS  both mesh directions distinguish dropped requests, dropped replies and late replies' "$build/echo-loss-$seed.log"
+    python3 tests/echo_timing.py "$build/echo-loss-$seed.log"
 done
 "$build/openbr-return-path" > "$build/return.log"
 grep '^PASS  ' "$build/return.log"

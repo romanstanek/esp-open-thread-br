@@ -19,6 +19,7 @@
 #include "openthread/link.h"
 #include "openthread/icmp6.h"
 #include "openthread/message.h"
+#include "openthread/platform/alarm-milli.h"
 #include "openthread/thread.h"
 #include "openthread/thread_ftd.h"
 
@@ -99,6 +100,14 @@ static otIcmp6Handler *observer;
 static int fake_message;
 static unsigned payload;
 static bool reject_registration;
+static uint32_t alarm_ms, alarm_reads;
+
+uint32_t otPlatAlarmMilliGetNow(void)
+{
+    assert(m.ot_locked);
+    ++alarm_reads;
+    return alarm_ms;
+}
 
 otError otIcmp6RegisterHandler(otInstance *ot, otIcmp6Handler *handler)
 {
@@ -790,21 +799,36 @@ static void test_echo(void)
     assert(esp_openthread_lock_acquire(1));
     lab_health_watch_echo(esp_openthread_get_instance());
     lab_health_watch_echo(esp_openthread_get_instance());
+    esp_openthread_lock_release();
+    assert(capture_lab_health(out, sizeof(out)) == 0);
+    assert(strstr(out, " req_seq=- reply_seq=- req_ms=- reply_ms=- sample_s=3661\n"));
+    assert(esp_openthread_lock_acquire(1));
+    alarm_ms = UINT32_MAX - 1;
     observe(128, 0, 32, false);
+    ++alarm_ms;
     observe(129, 0, 32, false);
+    ++alarm_ms;
     observe(128, 0, 32, false);
     observe(128, 0, 32, true);
     observe(129, 1, 32, false);
     observe(128, 0, 8, false);
     observe(133, 0, 32, false);
+    assert(alarm_reads == 3);
     esp_openthread_lock_release();
     assert(capture_lab_health(out, sizeof(out)) == 0);
-    assert(strstr(out, " spinel_parse=0 echo32_req=2 echo32_reply=1 req_seq=fffe0000 reply_seq=ffff sample_s=3661"));
+    assert(strstr(out, " spinel_parse=0 echo32_req=2 echo32_reply=1 req_seq=fffe0000 reply_seq=ffff"
+                       " req_ms=fffffffe00000000 reply_ms=ffffffff sample_s=3661\n"));
     assert(esp_openthread_lock_acquire(1));
-    for (unsigned i = 0; i < 17; i++) observe(128, 0, 32, false);
+    for (unsigned i = 0; i < 17; i++) {
+        ++alarm_ms;
+        observe(128, 0, 32, false);
+    }
     esp_openthread_lock_release();
     assert(capture_lab_health(out, sizeof(out)) == 0);
-    assert(strstr(out, " req_seq=0006000700080009000a000b000c000d000e000f001000110012001300140015 reply_seq=ffff "));
+    assert(strstr(out, " req_seq=0006000700080009000a000b000c000d000e000f001000110012001300140015 reply_seq=ffff"
+                       " req_ms=0000000200000003000000040000000500000006000000070000000800000009"
+                       "0000000a0000000b0000000c0000000d0000000e0000000f0000001000000011"
+                       " reply_ms=ffffffff sample_s=3661\n"));
     assert_key_value_grammar(out);
 }
 
@@ -816,7 +840,9 @@ static int emit_soak_fixture(bool watch)
             assert(esp_openthread_lock_acquire(1));
             if (!i) lab_health_watch_echo(esp_openthread_get_instance());
             else for (unsigned n = 0; n < 20; n++) {
+                alarm_ms = m.time_us / 1000 + n * 30000 + 1000;
                 observe(128, 0, 32, false);
+                alarm_ms += 50;
                 if (i != 1 || n) observe(129, 0, 32, false);
             }
             esp_openthread_lock_release();

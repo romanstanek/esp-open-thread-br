@@ -5,7 +5,7 @@ from io import BytesIO, TextIOWrapper
 import json
 from pathlib import Path
 
-from endurance import ECHO, ECHO_DEPTH, interval_delta, snapshots
+from endurance import ECHO, ECHO_DEPTH, ECHO_TIMES, HISTORY, echo_marker, interval_delta, snapshots
 from fleet_endurance import build_directory
 from restore_trial import P4_BOOT_FORMAT, UART_BOOT_FORMAT
 from soak_boot import boot_identity
@@ -35,13 +35,30 @@ def sequences(raw, rounds, missed):
     return confirmed
 
 
-def observations(rows, key, index, seq, max_gap):
+def poll_ticks(ticks, start_s, end_s):
+    # The ESP alarm and uptime share esp_timer. Allow a second for uptime
+    # truncation and another for snapshot collection (500 ms OT lock wait).
+    offsets = [(tick - start_s * 1000) % (1 << 32) for tick in ticks]
+    return offsets == sorted(offsets) and all(t < (end_s - start_s + 2) * 1000 for t in offsets)
+
+
+def observations(rows, key, index, seq, max_gap, *, trace=None):
     if seq is None:
         return "unanchored"
     if "echo_history" not in rows[index]:
         return "unavailable"
     counter = "echo32_req" if key == "req_seq" else "echo32_reply"
     hits = []
+    clock = key.replace("_seq", "_ms")
+    valid = True
+    if trace is not None:
+        initial = rows[index]
+        # The preceding success may be in the opening snapshot. Ignore
+        # older, unrelated entries when checking its possible clock range.
+        for number, tick in zip(initial["echo_history"][key], initial["echo_times"][clock]):
+            if number == (seq - 1) % 65536:
+                valid &= poll_ticks([tick], max(0, initial["t"] - max_gap), initial["t"])
+            trace.append((number, tick))
     for offset in (0, 1):
         i = index + offset
         if i + 1 == len(rows):
@@ -57,10 +74,49 @@ def observations(rows, key, index, seq, max_gap):
         retained = len(new) - n
         require(retained >= 0 and (not retained or old[-retained:] == new[:retained]),
                 "inconsistent retained echo history")
+        if trace is not None:
+            left, right = before["echo_times"][clock], after["echo_times"][clock]
+            require(not retained or left[-retained:] == right[:retained], "inconsistent retained echo times")
+            valid &= poll_ticks(right[retained:], before["t"], after["t"])
+            trace.extend(zip(new[retained:], right[retained:]))
         hits.extend([offset] * new[retained:].count(seq))
         if len(hits) > 1:
             return "ambiguous"
+    if trace is not None and not valid:
+        trace.clear()
     return ("following" if hits[0] else "current") if hits else "not_observed"
+
+
+def bracket(trace, seq, max_gap):
+    """Elapsed local ticks only. Reject duplicates and out-of-order anchors."""
+    indices = []
+    for wanted in ((seq - 1) % 65536, seq, (seq + 1) % 65536):
+        matches = [i for i, (number, _) in enumerate(trace) if number == wanted]
+        if len(matches) != 1:
+            return None
+        indices.append(matches[0])
+    a, b, c = indices
+    if not a < b < c:
+        return None
+    start, middle, end = (trace[i][1] for i in indices)
+    elapsed = (middle - start) % (1 << 32)
+    span = (end - start) % (1 << 32)
+    if 0 < elapsed < span <= max_gap * 1000:
+        return elapsed, span
+    return None
+
+
+def relative_delay(request, reply, seq, max_gap):
+    """Interpolate reply time between adjacent successes on independent clocks."""
+    remote = bracket(request, seq, max_gap)
+    local = bracket(reply, seq, max_gap)
+    if remote is None or local is None:
+        return None
+    elapsed, span = remote
+    received, duration = local
+    return dict(request_offset_ms=elapsed, request_span_ms=span,
+                reply_offset_ms=received, reply_span_ms=duration,
+                return_excess_ms=round(received - elapsed * duration / span, 1))
 
 
 def analyze(directory, root, mode, *, btmf=False):
@@ -71,7 +127,7 @@ def analyze(directory, root, mode, *, btmf=False):
     result = report(directory, root, mode, progress=True, btmf=btmf, diagnose_loss=True)
     require(not result["health_issues"] and mesh.read_bytes().startswith(raw), "inconsistent capture")
     probes = result["probes"]
-    rows, boot, available = {}, {}, {}
+    rows, boot, available, timed = {}, {}, {}, {}
     for name, path in paths.items():
         require(path.read_bytes() == logs[name], "sample changed during replay")
         lines = logs[name].decode().splitlines()
@@ -83,27 +139,44 @@ def analyze(directory, root, mode, *, btmf=False):
         require(len(rows[name]) == result["samples"], "incomplete health records")
         boot[name] = boot_identity(lines, name, result["samples"]) is not None
         available[name] = all("echo_history" in row for row in rows[name])
+        timed[name] = all("echo_times" in row for row in rows[name])
+        for stamp in ECHO_TIMES:
+            require(echo_marker(image, stamp) == timed[name], "echo times disagree with image")
         marker = P4_BOOT_FORMAT if name == "p4" else UART_BOOT_FORMAT
         require(boot[name] == (marker in image), "boot ID disagrees with image")
-        if available[name]:
-            require(b"req_seq\0" in image and b"reply_seq\0" in image, "history disagrees with image")
+        for field in HISTORY:
+            require(echo_marker(image, field) == available[name], "history disagrees with image")
     losses = [(event["round"], event["direction"]) for event in probes.get("mesh_losses", [])]
-    anchored = sequences(raw, probes["rounds"], set(losses))
+    missed = set(losses)
+    anchored = sequences(raw, probes["rounds"], missed)
     events = []
     interval = MODES[mode][1]
     for i, key in losses:
         sender, receiver = DIRECTIONS[key]
         index = i // (interval // 30)
         seq = anchored.get((i, key))
-        def match(board, field):
+        request, reply = [], []
+
+        def match(board, field, trace):
             if available[board] and not boot[board]:
                 return "boot_unconfirmed"
-            return observations(rows[board], field, index, seq, interval + 30)
+            return observations(rows[board], field, index, seq, interval + 30,
+                                trace=trace if timed[board] else None)
+
+        incoming = match(receiver, "req_seq", request)
+        outgoing = match(sender, "reply_seq", reply)
+        timing = None
+        observed = {"current", "following"}
+        # Polls are not simultaneous. A reply in an earlier poll than
+        # the request leaves their causal order uncertain.
+        if (incoming in observed and outgoing in observed and request and reply
+                and (incoming, outgoing) != ("following", "current")
+                and (i - 1, key) not in missed and (i + 1, key) not in missed):
+            timing = relative_delay(request, reply, seq, interval + 30)
         events.append(dict(round=i, direction=f"{sender}_to_{receiver}", sequence_inferred=seq is not None,
-                           sample_bounds=[index, index+1], request=match(receiver, "req_seq"),
-                           reply=match(sender, "reply_seq")))
+                           sample_bounds=[index, index+1], request=incoming, reply=outgoing, timing=timing))
     return dict(diagnostic_only=True, rounds=probes["rounds"], history_available=available,
-                boot_id_observed=boot, timeouts=events)
+                boot_id_observed=boot, timing_available=timed, timeouts=events)
 
 
 if __name__ == "__main__":

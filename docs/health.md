@@ -290,9 +290,16 @@ sample boundaries. Use a packet capture to locate an individual loss.
 The candidate appends `req_seq` and `reply_seq` to the same
 `ot_counters` line before `sample_s`. Each field lists the last 16
 local observations in arrival order, oldest first, with four lowercase
-hex digits per sequence and `-` for an empty history. The two rings use
-64 bytes together. Health copies them under the OpenThread lock and
-formats the copy after releasing it. Older logs can omit both fields.
+hex digits per sequence and `-` for an empty history. The corresponding
+`req_ms` and `reply_ms` fields store eight lowercase hex digits per
+callback from the local 32-bit OpenThread millisecond clock, in the
+same order. An empty clock history also reads `-`. Each history
+snapshot uses 64 bytes for sequences and 128 for timestamps. Health
+copies it under the OpenThread lock and formats it after releasing
+the lock. Older images may supply sequences alone or neither pair.
+Allow more than 1 KiB per counters line in external readers. Check
+the console stack watermark with full histories on the next attended
+hardware trial.
 
 Run `python3 tools/soak_echo.py soak private/soak --btmf` against the
 retained builds. Omit `--btmf` for baseline builds. The diagnostic uses
@@ -314,10 +321,38 @@ totals unchanged but produced `not_observed`. Swapping the arrival
 order of 9 and 10 across the boundary produced `following`. Including
 9 in both intervals produced `ambiguous`.
 
-The sequence alone cannot identify the packet. Unrelated echoes can
-reuse it, and the rings lack individual timestamps. A matching reply
-after a timeout can reflect delay in either direction. The replay
-does not change the zero-loss requirement.
+#### Estimate extra delay after request reception
+
+For a timeout with both callbacks, `timing.return_excess_ms` estimates
+how much later the sender received the reply than expected from the
+destination's request timestamp. The previous and next successful
+probes define the reference. On each clock, subtract the previous
+tick from the middle tick (offset) and the next tick (span), allowing
+32-bit wrap. Subtract the request offset scaled by the reply span
+divided by the request span from the reply offset. This cancels
+independent clock origins and constant clock rate differences.
+
+The diagnostic leaves `timing` null without unique ordered observations
+of all three sequences on both devices, including when a neighboring
+probe failed. It also skips an estimate if the reply appears in an
+earlier poll than the request. New ticks must fit their local uptime
+interval with two seconds of tolerance for whole-second timestamps
+and collection time. Retained records must keep their original ticks.
+A large positive residual points to extra time between the callbacks.
+A near-zero value can occur when a delayed request gets a prompt reply.
+Neither result measures absolute one-way latency. Unrelated echoes can
+reuse a sequence, and variation in the reference replies can bias the
+estimate. The zero-loss requirement still applies.
+
+On 24 December the [offline replay](../tests/echo_timing.py) used
+100 Nexus seeds per build in both directions. For each trace it
+shifted the clocks, crossed a millisecond counter wrap and applied
+0 or ±100 ppm to the reply clock. In each build, 600 estimates per
+case ranged from −2.2 to 3.1 ms with a 1,200 ms request delay and
+1,198.5 to 1,203.0 ms with a 1,200 ms reply delay. The clock variants
+reuse the same simulated packets. All four Backbone TMF builds
+contained the timing fields. The active lab images lack them, so this
+test cannot locate the delay or loss in round 2762.
 
 #### Distinguishing a timeout from a missing packet
 
@@ -357,6 +392,7 @@ full fault sweep after building, run the following in Bash.
 for build in build-ot-return build-ot-radio; do
     for seed in {1..100}; do
         OT_NEXUS_SEED="$seed" "$build/openbr-echo-metrics" --loss >"$build/echo-loss.log" || exit 1
+        python3 tests/echo_timing.py "$build/echo-loss.log" || exit 1
     done
 done
 ```

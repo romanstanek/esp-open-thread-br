@@ -67,12 +67,38 @@ one, two, three = with_echo(first, 0, 0), with_echo(middle, 10, 9), with_echo(la
 assert echo_changes(Path(sys.argv[4]).read_text()) == [
     dict(echo32_req=20, echo32_reply=19), dict(echo32_req=20, echo32_reply=20)]
 observed = Path(sys.argv[4]).read_text()
-records = list(runpy.run_path(str(SCRIPT))["snapshots"](observed.splitlines()))
+snapshots = runpy.run_path(str(SCRIPT))["snapshots"]
+records = list(snapshots(observed.splitlines()))
 assert records[0]["echo_history"] == {"req_seq": [], "reply_seq": []}
 assert records[1]["echo_history"]["req_seq"] == list(range(5, 37, 2))
 assert records[1]["echo_history"]["reply_seq"] == list(range(6, 38, 2))
+assert records[0]["echo_times"] == {"req_ms": [], "reply_ms": []}
+for sample, first_ms in zip(records[1:], (3721000, 4321000)):
+    times = [first_ms + i * 30000 for i in range(16)]
+    assert sample["echo_times"] == dict(req_ms=times, reply_ms=[t + 50 for t in times])
 for bad in ("", " req_seq=-", " req_seq=0000 reply_seq=-", " req_seq=- reply_seq=x", " reply_seq=- req_seq=-"):
     cli(observed.replace(" req_seq=- reply_seq=-", bad, 1), 2)
+
+# Exercise both the sequence-only image and timed rings at their capacity.
+legacy_history = re.sub(r" req_ms=\S+ reply_ms=\S+", "", observed)
+assert all("echo_times" not in s for s in snapshots(legacy_history.splitlines()))
+assert echo_changes(observed) == echo_changes(legacy_history)
+cli(observed.replace(" req_ms=- reply_ms=-", "", 1), 2)
+cli(observed.replace(" req_ms=- reply_ms=-", " req_ms=00000000 reply_ms=-", 1), 2)
+cli(re.sub(r"( req_ms=[0-9a-f]+)", r"\g<1>00000010", observed, count=1), 2)
+
+# Independent request/reply counts, including a uint32 millisecond wrap.
+seqs = " req_seq=fffe0000 reply_seq=ffff"
+times = " req_ms=ffffffff00000000 reply_ms=000000ab"
+partial = with_echo(first, 2, 1).replace(" sample_s=", seqs + times + " sample_s=")
+assert next(snapshots(partial.splitlines()))["echo_times"] == dict(req_ms=[0xffffffff, 0], reply_ms=[171])
+for value in (times, seqs + " req_ms=ffffffff00000000", seqs + times + times,
+              seqs + " reply_ms=000000ab req_ms=ffffffff00000000", times + seqs,
+              seqs + times.replace("ab", "AB"), seqs + times.replace("ab", "a"),
+              seqs + times.replace("ab", "ag"), seqs + times.replace("000000ab", "-"),
+              seqs + times.replace("ffffffff", ""), seqs + times.replace("000000ab", "000000ab000000cd")):
+    cli(partial.replace(seqs + times, value), 2)
+print("PASS  echo callback timestamps require matched sequences, widths, counts and stable format")
 assert echo_changes(one + two + three) == [dict(echo32_req=10, echo32_reply=9), dict(echo32_req=10, echo32_reply=10)]
 assert echo_changes(raw) == [None, None]
 assert echo_changes(one + three) == [None]

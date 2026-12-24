@@ -1,5 +1,6 @@
 // Exercise the firmware observer with the actual pinned ICMP dispatcher.
 #include <openthread/ping_sender.h>
+#include <openthread/platform/alarm-milli.h>
 #include <openthread/trel.h>
 #include "platform/nexus_core.hpp"
 #include "platform/nexus_node.hpp"
@@ -29,13 +30,14 @@ struct LinkFault
 };
 
 static void Probe(Core &sim, Node &from, Node &to, const lab_echo_metrics &source,
-                  const lab_echo_metrics &dest, Fault fault)
+                  const lab_echo_metrics &dest, Fault fault, char sender)
 {
     const auto requests = dest.requests, replies = source.replies;
+    const uint32_t start = otPlatAlarmMilliGetNow();
     const bool outbound = fault == Fault::Request || fault == Fault::LateRequest;
     LinkFault link{outbound ? from.GetId() : to.GetId(), outbound ? to.GetId() : from.GetId(),
                    fault == Fault::LateRequest || fault == Fault::LateReply || fault == Fault::Boundary, 0};
-    struct Result { unsigned callbacks, received, completed, seq; } result{};
+    struct Result { unsigned callbacks, received, completed, seq, rtt; } result{};
     otPingSenderConfig config{};
     config.mDestination = to.Get<Mle::Mle>().GetMeshLocalEid();
     config.mSize = 32;
@@ -46,6 +48,7 @@ static void Probe(Core &sim, Node &from, Node &to, const lab_echo_metrics &sourc
     config.mReplyCallback = [](const otPingSenderReply *reply, void *context) {
         VerifyOrQuit(reply->mSize == 32 && reply->mRoundTripTime < 1000);
         static_cast<Result *>(context)->seq = reply->mSequenceNumber;
+        static_cast<Result *>(context)->rtt = reply->mRoundTripTime;
         ++static_cast<Result *>(context)->callbacks;
     };
     config.mStatisticsCallback = [](const otPingSenderStatistics *stats, void *context) {
@@ -89,13 +92,39 @@ static void Probe(Core &sim, Node &from, Node &to, const lab_echo_metrics &sourc
         VerifyOrQuit(dest.requests - requests == unsigned(fault != Fault::Request));
     }
     VerifyOrQuit(source.replies - replies == unsigned(success || link.delay));
+    const auto req = requests % LAB_ECHO_DEPTH, rep = replies % LAB_ECHO_DEPTH;
+    const auto next = (requests + 1) % LAB_ECHO_DEPTH;
+    const auto reqMs = dest.history.req_ms[req], replyMs = source.history.reply_ms[rep];
+    const bool gotReq = dest.requests != requests, gotReply = source.replies != replies;
+    const bool boundary = fault == Fault::Boundary;
+    // Nexus shares a single millisecond clock across nodes. Compute elapsed
+    // times unsigned so a wrap between request and reply remains valid.
+    if (gotReq)
+    {
+        const uint32_t elapsed = reqMs - start;
+        VerifyOrQuit(fault == Fault::LateRequest ? elapsed >= 1200 && elapsed <= 1500 : elapsed < 1000);
+    }
     if (success || link.delay)
     {
         const uint16_t seq = source.history.reply[replies % LAB_ECHO_DEPTH];
         VerifyOrQuit(seq == dest.history.req[requests % LAB_ECHO_DEPTH]);
-        if (success) VerifyOrQuit(seq == result.seq);
+        VerifyOrQuit(replyMs - start >= reqMs - start && replyMs - start <= 1500);
+        if (success) VerifyOrQuit(seq == result.seq && replyMs - start == result.rtt);
+        if (fault == Fault::LateReply || boundary) VerifyOrQuit(replyMs - reqMs >= 1200);
+    }
+    if (boundary)
+    {
+        const uint32_t elapsed = dest.history.req_ms[next] - start;
+        VerifyOrQuit(elapsed >= 1050 && elapsed < replyMs - start);
     }
     VerifyOrQuit(result.completed == 1 && result.received == success && result.callbacks == success);
+    static const char *const names[] = {"ok", "request", "reply", "late_request", "late_reply", "boundary"};
+    printf("echo case=%s from=%c start_ms=%u req_seq=%d req_ms=%lld reply_seq=%d reply_ms=%lld "
+           "next_seq=%d next_ms=%lld\n",
+           names[static_cast<unsigned>(fault)], sender, unsigned(start),
+           gotReq ? dest.history.req[req] : -1, gotReq ? reqMs : -1LL,
+           gotReply ? source.history.reply[rep] : -1, gotReply ? replyMs : -1LL,
+           boundary ? dest.history.req[next] : -1, boundary ? dest.history.req_ms[next] : -1LL);
 }
 
 int main(int argc, char **argv)
@@ -127,8 +156,8 @@ int main(int argc, char **argv)
                 const auto aReq = left.requests, aRep = left.replies;
                 const auto bReq = right.requests, bRep = right.replies;
                 for (unsigned i = 0; i < 10; ++i) {
-                    Probe(sim, a, b, left, right, !reverse && i == 1 ? fault : Fault::None);
-                    Probe(sim, b, a, right, left, reverse && i == 2 ? fault : Fault::None);
+                    Probe(sim, a, b, left, right, !reverse && i == 1 ? fault : Fault::None, 'A');
+                    Probe(sim, b, a, right, left, reverse && i == 2 ? fault : Fault::None, 'B');
                     sim.AdvanceTime(27000);
                 }
                 unsigned requests = fault == Fault::Request ? 9 : 10;
@@ -139,10 +168,10 @@ int main(int argc, char **argv)
                              left.replies - aRep == (reverse ? 10 : replies));
             }
         }
-        Probe(sim, a, b, left, right, Fault::Boundary);
-        Probe(sim, a, b, left, right, Fault::None);
-        Probe(sim, b, a, right, left, Fault::Boundary);
-        Probe(sim, b, a, right, left, Fault::None);
+        Probe(sim, a, b, left, right, Fault::Boundary, 'A');
+        Probe(sim, a, b, left, right, Fault::None, 'A');
+        Probe(sim, b, a, right, left, Fault::Boundary, 'B');
+        Probe(sim, b, a, right, left, Fault::None, 'B');
         puts("PASS  both mesh directions distinguish dropped requests, dropped replies and late replies");
         return 0;
     }
