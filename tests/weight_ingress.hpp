@@ -47,7 +47,7 @@ struct WeightIngress
     void Hold(unsigned now)
     {
         VerifyOrQuit(!holding && !released && submitted == sent);
-        weight_wire_hold(now);
+        weight_wire_hold(now, LAB_ELECTION_MS);
         holding = true;
     }
 

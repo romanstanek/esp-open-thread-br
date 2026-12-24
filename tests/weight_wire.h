@@ -5,7 +5,7 @@ extern "C" {
 #endif
 void weight_wire_start(void);
 void weight_wire_init(const uint8_t host[16], const uint8_t peer[16]);
-void weight_wire_hold(uint32_t now);
+void weight_wire_hold(uint32_t now, uint32_t window_ms);
 unsigned weight_wire_ping(uint16_t id, uint32_t now);
 unsigned weight_wire_release(uint32_t now);
 const uint8_t *weight_wire_packet(unsigned index);

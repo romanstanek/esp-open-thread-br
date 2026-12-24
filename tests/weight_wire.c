@@ -11,6 +11,7 @@
 static struct netif eth, mesh;
 static ip6_addr_t host, peer;
 static uint32_t clock_ms;
+static uint64_t hold_until_ms;
 static unsigned count;
 static uint8_t frames[4][48];
 static const uint8_t *pending_reply;
@@ -138,16 +139,18 @@ void weight_wire_reply(const uint8_t packet[48])
     assert(!pending_reply);
 }
 
-void weight_wire_hold(uint32_t now)
+void weight_wire_hold(uint32_t now, uint32_t window_ms)
 {
     set_clock(now);
+    // Use the original promotion time, even if requests arrive much later.
+    hold_until_ms = (uint64_t)now + window_ms;
     lab_hold_transit();
 }
 
 unsigned weight_wire_release(uint32_t now)
 {
     set_clock(now);
-    lab_finish_hold(lab_hold_token(), UINT64_MAX);
+    lab_finish_hold(lab_hold_token(), hold_until_ms);
     return count;
 }
 
