@@ -643,6 +643,66 @@ static bool valid_checksum(struct pbuf *p, const uint8_t h[48])
     return ip6_chksum_pseudo(&view, h[6], len, &src, &dst) == 0;
 }
 
+// Observe one lab UDP flow before the service decision. A grant can
+// change during the trace. A change to either route invalidates it.
+static struct lab_report_trace reports;
+static unsigned report_epoch, report_session, report_discovery;
+static uint64_t report_start_us;
+enum { REPORT_WINDOW_US = 30000000 };
+
+static bool report_path(const struct lab_report_trace *t)
+{
+    return lab_enabled() && lab_auto_ready() && ready(lan) && ready(mesh) &&
+           lab_unicast_endpoint(t->host) && lab_unicast_endpoint(t->peer) &&
+           remote_endpoint(t->host) && remote_endpoint(t->peer) &&
+           lab_route(t->host) == ETHERNET && lab_route(t->peer) == THREAD &&
+           report_discovery == lab_discovery_epoch() && report_session == lab_generation() &&
+           report_epoch == atomic_load(&forwarding_epoch);
+}
+
+void lab_report_control(void *arg)
+{
+    struct lab_report_trace *request = arg;
+    request->ok = false;
+    if (request->start) {
+        if (reports.start) return;
+        report_epoch = atomic_load(&forwarding_epoch);
+        report_session = lab_generation();
+        // Also catches withdrawal and reinstallation of identical prefixes.
+        report_discovery = lab_discovery_epoch();
+        if (!report_path(request)) return;
+        reports = (struct lab_report_trace){.start = true};
+        memcpy(reports.host, request->host, 16);
+        memcpy(reports.peer, request->peer, 16);
+        report_start_us = trace_time_us();
+    } else {
+        if (!reports.start) return;
+        uint64_t elapsed = trace_time_us() - report_start_us;
+        reports.elapsed_us = elapsed > UINT_MAX ? UINT_MAX : (unsigned)elapsed;
+        if (elapsed > REPORT_WINDOW_US || !report_path(&reports)) reports.conflict = true;
+        *request = reports;
+        request->start = false;
+        memset(&reports, 0, sizeof(reports));
+    }
+    request->ok = true;
+}
+
+static bool observe_report_udp(struct pbuf *p, const uint8_t h[48])
+{
+    if (h[6] != SERVICE_UDP || memcmp(h + 8, reports.peer, 16) || memcmp(h + 24, reports.host, 16) ||
+        (h[40] << 8 | h[41]) != 5540 || (h[42] << 8 | h[43]) != 49153) return false;
+    uint64_t elapsed = trace_time_us() - report_start_us;
+    if (elapsed > REPORT_WINDOW_US || !report_path(&reports) || h[0] >> 4 != 6 || h[7] <= 1 ||
+        p->tot_len > 1280 || (h[44] << 8 | h[45]) != p->tot_len - 40 ||
+        !(h[46] | h[47]) || !valid_checksum(p, h) || reports.seen == UINT_MAX) {
+        reports.conflict = true;
+        return false;
+    }
+    if (!reports.seen) reports.first_us = (unsigned)elapsed;
+    reports.seen++;
+    return true;
+}
+
 // The console reaches these fields only through a TCP/IP callback. A
 // request may have entered the other gateway, so learn the stream from
 // the first rejected reply, independently of any Ethernet observations.
@@ -759,6 +819,7 @@ int lwip_hook_ip6_input(struct pbuf *p, struct netif *in)
         return 0;
     }
     if (n != sizeof(header)) goto drop;
+    bool observed = reports.start && in == mesh && observe_report_udp(p, header);
     if (!lab_enabled()) {
         if (drops.start && in == mesh) observe_drop(p, header);
         goto drop;
@@ -855,6 +916,7 @@ int lwip_hook_ip6_input(struct pbuf *p, struct netif *in)
     } else {
         atomic_fetch_add(to == THREAD ? &requests : &replies, 1);
     }
+    if (observed) reports.admitted++;
     // lwIP owns the packet, decrements hop limit and calls output_ip6.
     return 0;
 drop:

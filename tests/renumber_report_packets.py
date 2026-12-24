@@ -18,6 +18,8 @@ def trial(allowed, *, sent=314000, router=314005, host=None):
         host = router if allowed else -1
     if allowed:
         frames.insert(-2, (START + router * MS, datagram()))
+    output += (f"report_trace=end seen=1 admitted={int(allowed)} first_us={(router - sent) * 1000} "
+               "elapsed_us=1000000 conflict=0\n")
     output += f"report sent_ms={sent} router_ms={router} host_ms={host} allowed={int(allowed)}\n"
     return frames, output
 
@@ -58,6 +60,19 @@ class Report(unittest.TestCase):
         for skew in (-1, MS):
             frames[-3] = stamp + skew, raw
             self.reject(frames, output)
+
+    def test_trace_matches_router_observation(self):
+        for allowed in (False, True):
+            frames, output = trial(allowed)
+            trace, = [line for line in output.splitlines(True) if line.startswith("report_trace=")]
+            for invalid in ("", trace * 2, trace.replace("end", "start"),
+                            trace.replace("seen=1", "seen=2"),
+                            trace.replace(f"admitted={int(allowed)}", f"admitted={int(not allowed)}"),
+                            trace.replace("first_us=5000", "first_us=5001"),
+                            trace.replace("elapsed_us=1000000", "elapsed_us=999999"),
+                            trace.replace("conflict=0", "conflict=1")):
+                with self.subTest(allowed=allowed, invalid=invalid):
+                    self.reject(frames, output.replace(trace, invalid), allowed)
 
     def test_permission_and_packet_count(self):
         frames, granted = trial(True)

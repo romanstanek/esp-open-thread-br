@@ -20,6 +20,13 @@ struct lab_drop_trace {
     bool start, ok, conflict;
 };
 void lab_drop_control(void *arg);
+// TCP/IP thread only. Admission to lwIP is independent of LAN delivery.
+struct lab_report_trace {
+    uint8_t host[16], peer[16];
+    unsigned seen, admitted, first_us, elapsed_us;
+    bool start, ok, conflict;
+};
+void lab_report_control(void *arg);
 void lab_stop_forwarding(void);
 struct lab_pair {
     uint8_t host[16], peer[16];

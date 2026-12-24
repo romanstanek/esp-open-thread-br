@@ -1001,6 +1001,56 @@ incoming report that changed the resolver state. These simulated tokens
 exercise a known address and gateway. They do not establish when a real
 Matter device will send, or whether it can be commissioned or controlled.
 
+#### Observe a report on a physical gateway
+
+This check requires a candidate that includes `lab reporttrace`. Reserve
+a separate supervised trial after endurance. Use a known sleepy peer and
+an independent LAN host on the isolated lab. Both must be remote unicast
+addresses on the gateway's current automatic routes. Keep addresses and
+captures private.
+
+1. Record the gateway's boot identity, `lab status`, `ot eidcache` and
+   both host clocks. Start an independent Ethernet capture. A preliminary
+   ping can change the cache.
+2. On the gateway, run `lab reporttrace HOST PEER` before the expected
+   report. Require `report_trace=armed`. This command does not install
+   a service grant. Preserve the trial's intended grant state.
+3. Have the peer send one UDP datagram from port 5540 to HOST port 49153.
+   Keep the peer's send record. Check `ot eidcache` again before the
+   wired retry. Finish within 30 seconds of arming with
+   `lab reporttrace end`, even if no report arrived. End also clears an
+   expired trace. Repeat the status and boot checks.
+4. Require `conflict=0` and `seen=1`. Compare `admitted` with the intended
+   policy and the capture. A denied report should give zero admissions
+   and no LAN copy. For a permitted report require one admission, the
+   matching frame and independent host receipt. Compare the subsequent
+   wired retry with a separate silent control under the same conditions.
+
+`first_us` is time from arming to the first matching Thread ingress.
+It can be zero, so use `seen` to establish arrival. `elapsed_us` is the
+full trace duration. Bracket arm and end commands with the controller's
+clocks before comparing these relative times with other observations.
+Discard a trace with a conflict, including an overrun, invalid matching
+checksum, route withdrawal or forwarding restart.
+
+The hook observes direct IPv6 UDP packets up to 1,280 bytes before the
+service decision. It ignores other ports, extension headers and traffic
+that never reaches the hook. It stores no payload. Admission counts
+packets handed to lwIP for forwarding. Only capture and receipt establish
+delivery. A zero count cannot exclude other traffic that affected the
+cache. Do not use this trial as a silent control for the three-request
+UDP timeout procedure below.
+
+On 23 December 2026 the Nexus replay used the firmware hook for one
+second around each report. All 949 granted runs recorded one arrival
+and one admission. All 949 denied runs recorded one arrival and zero
+admissions. The first arrival time matched the simulated router callback
+at millisecond resolution. Counts, resolver outcomes and delay summaries
+matched the earlier uninstrumented sweeps. Five host configurations
+also exercised trace expiry, bad checksums, changed routes and withdrawn
+routes restored with identical prefixes. All four incremental Backbone
+TMF builds linked the command. Physical timing remains unmeasured.
+
 ### Compare bounded probes
 
 Collect a passive run first. For each subsequent trial recover the same

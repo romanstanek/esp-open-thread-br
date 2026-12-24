@@ -1,4 +1,5 @@
 #pragma once
+#include "../main/forward.h"
 
 // Separate the wait for a sleepy receiver from the trip back to Ethernet.
 struct RestoreDelivery {
@@ -69,6 +70,7 @@ static void SecondExpiry(Core &sim, Node &leader, Node &a, Node &b, Node &child,
     const unsigned hold = retry == GapRetry::Ten ? 10000 : retry == GapRetry::Configured ? latePoll
                         : retry == GapRetry::AfterPoll ? 5000 : 0;
     const bool report = retry == GapRetry::Report || retry == GapRetry::Denied;
+    lab_report_trace trace{};
     const bool allow = retry == GapRetry::Report;
     const bool bounded = retry == GapRetry::Bounded || report;
     const bool compare = bounded || retry == GapRetry::Ten;
@@ -170,6 +172,11 @@ static void SecondExpiry(Core &sim, Node &leader, Node &a, Node &b, Node &child,
         if (report && echo.id == 11 && ms == sent + 9000) {
             VerifyOrQuit(echo.txDone && !echo.received && preferred && Registered(leader, child, probes.oldAddr));
             printf("before_report state=%s\n", ResolverState(a, probes.oldAddr));
+            memcpy(trace.host, echo.host.mFields.m8, sizeof(trace.host));
+            memcpy(trace.peer, probes.oldAddr.mFields.m8, sizeof(trace.peer));
+            trace.start = true;
+            discovered_a.report_control(&trace, CableEcho::Now());
+            VerifyOrQuit(trace.ok && !trace.conflict);
             echo.service.Start(child, echo.lan, echo.host, probes.oldAddr, allow, discovered_a);
             echo.service.SendReport(child);
         }
@@ -182,6 +189,12 @@ static void SecondExpiry(Core &sim, Node &leader, Node &a, Node &b, Node &child,
                 printf("report sent_ms=%u router_ms=%u host_ms=%d allowed=%d\n",
                        service.started - failed, service.routerAt - failed,
                        allow ? int(service.started + service.received - failed) : -1, allow);
+                trace.start = trace.ok = false;
+                discovered_a.report_control(&trace, CableEcho::Now());
+                VerifyOrQuit(trace.ok && !trace.conflict && trace.seen == 1 && trace.admitted == unsigned(allow) &&
+                             trace.first_us == (service.routerAt - service.started) * 1000 && trace.elapsed_us == 1000000);
+                printf("report_trace=end seen=%u admitted=%u first_us=%u elapsed_us=%u conflict=0\n",
+                       trace.seen, trace.admitted, trace.first_us, trace.elapsed_us);
                 service.Close(child);
             }
             if (!latePoll) {

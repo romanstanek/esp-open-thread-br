@@ -24,6 +24,9 @@ def verify_report(frames, start, old_peer, output, allowed):
     assert start + sent * MS == first[0] + 9 * SECOND
     assert sent <= router < sent + 1000
     assert (router <= received < sent + 1000) if allowed else (received == -1)
+    assert [line for line in output.splitlines() if line.startswith("report_trace=")] == [
+        f"report_trace=end seen=1 admitted={int(allowed)} first_us={(router - sent) * 1000} "
+        "elapsed_us=1000000 conflict=0"]
 
     reports = []
     for stamp, frame in frames:

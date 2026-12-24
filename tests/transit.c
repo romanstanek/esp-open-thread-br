@@ -2014,6 +2014,99 @@ static void test_drop_trace(const ip6_addr_t *host, const ip6_addr_t *peer)
     puts("PASS  gateway drop trace binds checked Thread replies to a single intentional forwarding stop");
 }
 
+static void test_report_trace(const ip6_addr_t *host, const ip6_addr_t *peer)
+{
+    struct lab_report_trace start = {.start = true}, end = {0};
+    memcpy(start.host, host->addr, 16);
+    memcpy(start.peer, peer->addr, 16);
+    lab_auto_routes(lab_generation(), NULL, NULL);
+    lab_enable();
+    lab_report_control(&start);
+    assert(!start.ok);
+    lab_auto_routes(lab_generation(), start.host, start.peer);
+    eth.output_ip6 = capture_service;
+    ot.output_ip6 = capture_service;
+
+    struct lab_matter pin = {.session = lab_generation(), .discovery = lab_discovery_epoch(),
+                             .client_port = 49153};
+    memcpy(pin.host, start.host, 16);
+    memcpy(pin.peer, start.peer, 16);
+    for (unsigned allowed = 0; allowed <= 1; ++allowed) {
+        if (allowed) {
+            lab_matter_control(&pin);
+            assert(pin.accepted);
+        }
+        struct netif *expected = allowed ? &eth : NULL;
+        inject_service(&ot, SERVICE_UDP, 5540, 49153, 64, expected);
+        lab_report_control(&start);
+        assert(start.ok);
+        lab_report_control(&start);
+        assert(!start.ok);
+        // An authorized reverse-direction command is not a report.
+        inject_service(&eth, SERVICE_UDP, 49153, 5540, 64, allowed ? &ot : NULL);
+        inject_service(&ot, SERVICE_TCP, 5540, 49153, 64, NULL);
+        inject_service(&ot, SERVICE_UDP, 5541, 49153, 64, NULL);
+        inject_service(&ot, SERVICE_UDP, 5540, 49152, 64, NULL);
+        const char *saved_host = host_text, *saved_peer = peer_text;
+        host_text = "fd13:11::982";
+        inject_service(&ot, SERVICE_UDP, 5540, 49153, 64, NULL);
+        host_text = saved_host;
+        peer_text = "fd41:22::caff";
+        inject_service(&ot, SERVICE_UDP, 5540, 49153, 64, NULL);
+        peer_text = saved_peer;
+        clock_ms += 13;
+        inject_service(&ot, SERVICE_UDP, 5540, 49153, 64, expected);
+        clock_ms += 29986;
+        lab_auto_routes(lab_generation(), start.host, start.peer);
+        inject_service(&ot, SERVICE_UDP, 5540, 49153, 64, expected);
+        lab_report_control(&end);
+        assert(end.ok && !end.conflict && end.seen == 2 && end.admitted == 2 * allowed);
+        assert(end.first_us == 13000 && end.elapsed_us == 29999000);
+        lab_report_control(&end);
+        assert(!end.ok);
+        inject_service(&ot, SERVICE_UDP, 5540, 49153, 64, expected);
+    }
+    lab_service_off();
+
+    lab_report_control(&start);
+    assert(start.ok);
+    clock_ms += 30000;
+    lab_report_control(&end);
+    assert(end.ok && !end.conflict && !end.seen && !end.admitted && end.elapsed_us == 30000000);
+
+    for (unsigned fault = 0; fault < 7; ++fault) {
+        lab_report_control(&start);
+        assert(start.ok);
+        switch (fault) {
+        case 0:
+            corrupt_udp_payload = true;
+            inject_service(&ot, SERVICE_UDP, 5540, 49153, 64, NULL);
+            corrupt_udp_payload = false;
+            break;
+        case 1: clock_ms += 30001; break;
+        case 2: lab_disable(); lab_enable(); break;
+        case 3: lab_invalidate(); break;
+        case 4: {
+            uint8_t other[16];
+            memcpy(other, start.peer, sizeof(other));
+            other[7] ^= 1;
+            lab_auto_routes(lab_generation(), start.host, other);
+            break;
+        }
+        case 5: inject_service(&ot, SERVICE_UDP, 5540, 49153, 1, NULL); break;
+        case 6: lab_auto_routes(lab_generation(), NULL, NULL); break;
+        }
+        // Restoring the original routes must not hide the transition.
+        lab_auto_routes(lab_generation(), start.host, start.peer);
+        lab_report_control(&end);
+        assert(end.ok && end.conflict && !end.seen && !end.admitted);
+    }
+    lab_disable();
+    eth.output_ip6 = capture;
+    ot.output_ip6 = capture;
+    puts("PASS  report trace distinguishes Thread ingress from policy admission without changing transit");
+}
+
 int main(void)
 {
     lwip_init();
@@ -2050,6 +2143,11 @@ int main(void)
     lab_enable();
     inject(&eth, 64, &ot);
     inject(&ot, 63, &eth);
+    struct lab_report_trace manual = {.start = true};
+    memcpy(manual.host, host_addr.addr, 16);
+    memcpy(manual.peer, peer_addr.addr, 16);
+    lab_report_control(&manual);
+    assert(!manual.ok);
     inject(&eth, 1, NULL);
     lab_manual_conflict(1);
     assert(lab_enabled() && !lwip_hook_ip6_route(NULL, &peer_addr));
@@ -2231,6 +2329,7 @@ int main(void)
     lab_disable();
     lab_stats();
     test_drop_trace(&host_addr, &peer_addr);
+    test_report_trace(&host_addr, &peer_addr);
     puts("PASS  both links gate transit and router-owned targets are rejected");
     puts("PASS  lwIP forwards request and reply, decrements hop limit once, gates link loss");
 }

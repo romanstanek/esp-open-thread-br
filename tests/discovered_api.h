@@ -6,6 +6,8 @@
 extern "C" {
 #endif
 
+struct lab_report_trace;
+
 typedef struct DiscoveredApi {
     void (*init)(const uint8_t *host, const uint8_t *peer, uint32_t now);
     void (*arm)(uint32_t now);
@@ -17,6 +19,7 @@ typedef struct DiscoveredApi {
     unsigned (*discovery_epoch)(void);
     void (*arm_peer)(const uint8_t *peer, uint32_t now);
     int (*matter_enabled)(uint64_t now);
+    void (*report_control)(struct lab_report_trace *trace, uint32_t now);
 } DiscoveredApi;
 
 extern const DiscoveredApi discovered_a __attribute__((visibility("default")));
