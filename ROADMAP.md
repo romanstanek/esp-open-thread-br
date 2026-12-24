@@ -3470,6 +3470,17 @@ all boards. Historical backups differ from the installed applications.
 Fresh readbacks remain necessary before changing firmware. The physical
 fleet continued its endurance run on `5c76c9d`.
 
+### Factory backup rehearsal on December 23
+
+The [maintenance helper](README.md#collect-current-factory-backups-during-attended-maintenance)
+found four distinct chip identities in the original installation logs.
+A simulated loader supplied retained baseline images and generated slot
+padding for 24 reads across the four board profiles. The receipt check
+and comparison with the pinned `02ecd1d` report passed. Tests rejected
+swapped devices, differing reads, incomplete backups and changed radio
+versions. No console was opened. The current slot contents and physical
+bootloaders remain unverified.
+
 ## Evidence for every milestone
 
 - Run [host tests](tools/test.sh) and [firmware verification](tools/verify.py)

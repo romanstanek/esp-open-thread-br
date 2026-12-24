@@ -122,6 +122,31 @@ class Transition(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "ELF"):
             self.installed()
 
+    def test_current_radio_status(self):
+        original, current = self.root / "original.status", self.root / "current.status"
+        elf = sha256(self.board.encode()).hexdigest()
+        for board in ("mp10", "p4"):
+            (self.build / "config/sdkconfig.h").write_text(header(board))
+            flags = transition.read_flags(self.build)
+            status = self.status.replace(LINKS[self.board], LINKS[board])
+            for role in ("disabled", "detached", "child", "router", "leader"):
+                original.write_text(status)
+                current.write_bytes(status.replace("router channel=20", role + " channel=11").replace(
+                    "\n", "\r\n").encode())
+                transition.check_current_status(current, original, flags, elf)
+            for old, new in (("router", "invalid"), ("channel=20", "channel=999"),
+                             ("host=", "ESP-ROM: reset\nhost="), ("rcp=test", "rcp=other"),
+                             ("rcp=test", "rcp=Unknown"), ("rcp=test", "rcp=test\x00"),
+                             ("rcp=test", "rcp=" + "x" * 127), ("rcp=test", "rcp=" + "é" * 64)):
+                bad = status.replace(old, new)
+                for a, b in ((status, bad), (bad, status), (bad, bad)):
+                    if a == b and new == "rcp=other":
+                        continue  # Matching, valid versions are allowed.
+                    original.write_text(a)
+                    current.write_text(b)
+                    with self.subTest(board=board, replacement=new), self.assertRaises(ValueError):
+                        transition.check_current_status(current, original, flags, elf)
+
     def test_tables(self):
         (self.evidence / "mp10.freshpt").write_bytes(layout(LAYOUTS["ota"]))
         with self.assertRaisesRegex(ValueError, "readback"):
@@ -199,9 +224,15 @@ class Transition(unittest.TestCase):
         report["logs"] = {p.name: transition.digest(p) for p in logs.glob("*.log")}
         (logs / "report.json").write_text(json.dumps(report))
 
+        with self.assertRaisesRegex(ValueError, "qualification digest mismatch"):
+            transition.compare(self.root, candidate, self.evidence, readback, report_sha256="0"*64)
+        pin = transition.digest(logs / "report.json")
+
         def compare(directory=None):
             with patch.object(transition, "git", side_effect=["c"*40, ""]), patch.object(transition, "check_p4_stage"):
-                return transition.compare(self.root, candidate, self.evidence, directory)["boards"]
+                result = transition.compare(self.root, candidate, self.evidence, directory)
+                self.assertEqual(result["report_sha256"], pin)
+                return result["boards"]
 
         self.assertTrue(all(not r["readback_checked"] and r["readback_slot_sha256"] is None
                             for r in compare().values()))
@@ -211,6 +242,30 @@ class Transition(unittest.TestCase):
                 self.assertEqual(row[key], transition.digest(folder / (board + ".before.bin")))
         self.assertEqual(set(rows), set(transition.PROFILES))
         self.assertTrue(all(r["readback_checked"] and not r["historical_slot_matches_installed"] for r in rows.values()))
+        status = readback / "p4.status"
+        original = status.read_text()
+        status.write_text(original.replace("rcp=test", "rcp=changed"))
+        with self.assertRaisesRegex(ValueError, "radio version changed"):
+            compare(readback)
+        status.write_text(original)
+
+        # Recompute the full-slot checksum in both cases. Only bytes beyond
+        # the installed application's verified length may differ.
+        slot = readback / "mp10.before.bin"
+        length = (self.build / "open_br_ping.bin").stat().st_size
+        original = slot.read_bytes()
+        for offset in (length - 1, length):
+            changed = bytearray(original)
+            changed[offset] ^= 1
+            slot.write_bytes(changed)
+            checksum = sha256(changed).hexdigest()
+            (readback / "mp10.before.sha256").write_text(checksum)
+            if offset < length:
+                with self.assertRaisesRegex(ValueError, "not the installed"):
+                    compare(readback)
+            else:
+                self.assertNotEqual(checksum, rows["mp10"]["readback_slot_sha256"])
+                self.assertEqual(compare(readback)["mp10"]["readback_slot_sha256"], checksum)
         # Keep each altered installation internally consistent. The board
         # defaults must still rule out another host's wiring or driver.
         wrong_uart = header("mp10").replace("LAB_RCP_RX 18", "LAB_RCP_RX 17").replace("LAB_RCP_TX 17", "LAB_RCP_TX 18")

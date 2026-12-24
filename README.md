@@ -1072,8 +1072,13 @@ Run this offline comparison with the candidate directory as the first
 argument and the installation records as the second.
 
 ```bash
-python3 tools/factory_transition.py "$CANDIDATE" private/four-flash
+python3 tools/factory_transition.py "$CANDIDATE" private/four-flash \
+  --report-sha256 "$EXPECTED_REPORT_SHA256"
 ```
+
+Use the independently recorded qualification digest for the selected
+candidate. The [automatic return preflight](ROADMAP.md#automatic-return-preflight-on-december-23)
+lists the report digest for `02ecd1d`.
 
 For each of `s3`, `waveshare`, `mp10` and `p4`, the installation directory
 must contain seven files named with that board stem. Use `.candidate`
@@ -1108,6 +1113,71 @@ This comparison reads local files only. It cannot establish when a
 file was captured, confirm the connected USB device, verify the
 bootloader on flash or establish that an image will boot. It supplies
 no flash commands and does not qualify a partition layout change.
+
+### Collect current factory backups during attended maintenance
+
+**Entering ROM download mode interrupts routing.** Wait for the endurance
+owner to release the consoles and confirm no follow-up job has reserved
+them. Opening USB alone can reset a host. Work on one positively identified
+host at a time. Use the host's native USB Serial/JTAG port, including on
+P4. Leave the RCP and its USB connection alone.
+
+1. Use the pinned lab SDK with esptool 5.7.0. Keep each board's
+   `BOARD.ident.log` from the original successful base MAC read in
+   `private/four-flash`. The helper expects two matching MAC lines per
+   host, the expected chip family and four distinct identities.
+2. Create a new private directory with mode 0700. Before entering
+   download mode, record one fresh `lab status` from the exclusive
+   console owner in `BOARD.status` there. Keep the adjacent ELF and
+   host lines intact. The current radio version must match the original
+   installation. Changes of Thread role and channel are allowed.
+3. Release the runtime console and put that host into ROM download
+   mode under supervision. With `tools` on the Python path, pass the
+   selected port and board to the helper from the maintenance owner.
+   Do not choose ports by enumeration order.
+
+```python
+from pathlib import Path
+import esptool
+from factory_backup import collect
+
+def connect():
+    return esptool.detect_chip(port=selected_port, baud=115200,
+                               connect_mode="no-reset", connect_attempts=1)
+
+receipt = collect(board, Path("private/four-flash"), current_directory, connect)
+```
+
+The helper checks the chip, native USB transport and base MAC before
+loading a temporary RAM stub. It rejects secure download mode, secure
+boot and encrypted flash. It checks flash capacity and reads the table
+before the factory slot. It reads the table, boot region and entire
+2 MiB slot twice on one connection. The boot region starts at 0x2000
+on P4 and zero on S3 and ends immediately before the table at 0x8000.
+Neither NVS partition is read. No flash write or erase is issued.
+
+Keep the resulting `.boot.bin`, `.pt`, `.before.bin`,
+`.before.sha256` and final `.backup.json` receipt private. Existing
+files are never overwritten. Preserve interrupted attempts separately.
+The helper closes the loader without requesting an application restart.
+After each attempt, restore normal boot under supervision and check the
+running firmware, radio and intended routing state before continuing.
+
+After all four reads, run both offline checks in the baseline checkout.
+
+```bash
+python3 tools/factory_backup.py private/four-flash "$CURRENT"
+python3 tools/factory_transition.py "$CANDIDATE" private/four-flash \
+  --report-sha256 "$EXPECTED_REPORT_SHA256" --readback-dir "$CURRENT"
+```
+
+The first recomputes the backup receipts. `boot_matches_generated`
+compares the beginning of each boot region with the baseline build's
+bootloader. A false value requires separate review because earlier
+application-only installs left the existing bootloader in place. The
+second compares the installed and proposed application artifacts.
+Preserve separate records of board identity and collection time. Neither
+report can prove the files are fresh or authorize flashing.
 
 ## Optional dual-slot build
 
