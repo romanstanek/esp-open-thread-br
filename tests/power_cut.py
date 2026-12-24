@@ -114,6 +114,17 @@ class PowerCut(unittest.TestCase):
                 with self.subTest(size=size, seq=seq), self.assertRaises(ValueError):
                     replay(trial(size), size=size, ping=ping(size, altered))
 
+    def test_missing_pre_cut_is_distinct_from_late_arrival(self):
+        rows = trial()
+        del rows[6, 1]
+        report = replay(rows)
+        self.assertEqual(report["missing_pre_cut"], [6])
+        self.assertEqual(report["late_pre_cut_replies"], 0)
+        post = sum(p["missing_new"] + p["missing_old"] for p in report["by_send_phase"].values())
+        self.assertEqual(len(report["missing_pre_cut"]) + post, report["requests"] - report["replies"])
+        self.assertEqual(report["post_cut_loss_runs"][0]["first"], 7)
+        self.assertEqual(replay(trial())["missing_pre_cut"], [])
+
     def test_no_reselection_and_reordered_replies(self):
         rows = trial(requests="A" * 9 + "B" * 16)
         # Replies 11 and 20 arrive before 10 and 19, respectively.

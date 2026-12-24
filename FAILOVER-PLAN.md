@@ -723,6 +723,9 @@ Inspect the losses even when replay succeeds.
   any return to A. `old` means A and `new` means B. The promotion bracket
   includes both endpoints. Requests inside it have uncertain ordering
   relative to the role change.
+- `missing_pre_cut` lists unanswered requests sent before power loss.
+  `late_pre_cut_replies` counts replies to those earlier sends that arrived
+  after the cut. Add only the missing sequences to the post-cut loss total.
 - `post_cut_loss_runs` counts consecutive missing replies by request
   destination. A missing reply via B does not identify where it was lost.
   `by_send_phase` separates the three intervals by request time.

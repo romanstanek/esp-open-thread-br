@@ -63,7 +63,8 @@ def _summary(report):
                              ip_rx=console[ip]["ip_rx_err"])
     return dict(departing=cut["departing"], surviving=cut["surviving"], size=cut["payload_bytes"],
                 cut_requests=cut["requests"], cut_replies=cut["replies"],
-                cut_missing=cut["requests"] - cut["replies"],
+                cut_missing=cut["requests"] - cut["replies"], missing_pre_cut=cut["missing_pre_cut"],
+                late_pre_cut_replies=cut["late_pre_cut_replies"], first_b_after_cut_ns=cut["first_b_after_cut_ns"],
                 return_requests=recovery["requests"], return_replies=recovery["replies"],
                 return_missing=recovery["requests"] - recovery["replies"],
                 cut_max_reply_gap_ns=cut["max_reply_gap_ns"], return_max_reply_gap_ns=recovery["max_reply_gap_ns"],

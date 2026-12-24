@@ -75,6 +75,7 @@ def verify(stream, host, peer, macs, count, size, cut_ns, promotion_start_ns=Non
     del result["sustained"]
     transitions = set(result["changes"])
     before, late, runs, changes = 0, 0, [], []
+    missing_before = []
     last_before = None
     baseline_end = -1
     phases = {phase: dict(requests=0, missing_old=0, missing_new=0, max_rtt_ns=None)
@@ -97,7 +98,10 @@ def verify(stream, host, peer, macs, count, size, cut_ns, promotion_start_ns=Non
                 if seq == baseline_end + 1:
                     baseline_end = seq
             else:
-                late += int(arrival is not None)
+                if arrival is None:
+                    missing_before.append(seq)
+                else:
+                    late += 1
             if seq < 6 and before != seq + 1:
                 raise ValueError("missing baseline response")
             continue
@@ -163,7 +167,8 @@ def verify(stream, host, peer, macs, count, size, cut_ns, promotion_start_ns=Non
             result.update(candidate=candidate, departing=boards[0], surviving=boards[1], boot_profile_checked=True)
     gap = max(b - a for a, b in zip(receipts, receipts[1:]) if a >= last_before)
     result.update(baseline_span_ns=baseline_span, recovered_span_ns=recovered_span,
-                  max_reply_gap_ns=gap, late_pre_cut_replies=late, first_b_after_cut_ns=min(arrivals) - cut_ns,
+                  max_reply_gap_ns=gap, late_pre_cut_replies=late, missing_pre_cut=missing_before,
+                  first_b_after_cut_ns=min(arrivals) - cut_ns,
                   first_six_start=first_six, sustained_start=final,
                   sustained_after_cut_ns=arrivals[-streak] - cut_ns,
                   promotion_window_after_cut_ns=[n - cut_ns for n in markers[1:]],
