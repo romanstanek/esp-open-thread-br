@@ -53,7 +53,7 @@ def verify(stream, host, peer, macs, count, size, cut_ns, promotion_start_ns=Non
             candidate = selected(root, boards, report_sha256)
             polls = list(polls)
             check_opening([json.loads(line, object_pairs_hook=unique_fields) for line in polls[:5]],
-                          boards, candidate)
+                          boards, candidate, root)
             polls = polls[2:]
         promotion_start_ns, promotion_end_ns, opened, closed, survivor, deadlines = review(
             polls, boards, root, btmf, host, peer, cut_ns)

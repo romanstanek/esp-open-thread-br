@@ -928,6 +928,13 @@ and `candidate` entry. Neither the historical logs nor a saved status
 excerpt can substitute for the new check. Guarded cuts require Spinel
 counters on both survivor health polls and USB counters on P4.
 
+The candidate collector checks the survivor's echo history format
+against its ELF before calling `ready()`. During [offline replay](docs/health.md#check-retained-histories-across-recovery-and-endurance-polls)
+the survivor must retain the same unmodified entries through election
+and return. The rebooted host starts a separate history. The 8-byte and
+1,232-byte forwarding probes do not themselves advance these local
+32-byte echo counters.
+
 Use unscoped link-local addresses. Omit `--btmf` for standard factory
 builds. The `--routers` option can also accompany manual markers.
 It checks the observed /64 lifetimes through the power cut and the

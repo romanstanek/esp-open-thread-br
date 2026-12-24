@@ -5,6 +5,7 @@ from pathlib import Path
 from runpy import run_path
 import time
 
+from echo_coverage import check_echo_history
 from endurance import SECTIONS, snapshots, summarize
 from fleet_endurance import HOST_LINKS, PROFILES, build_directory
 from handoff_peers import boot_capable, peer_build, qualified_candidate
@@ -30,7 +31,7 @@ def selected(builds, boards, report_sha256):
     return candidate
 
 
-def check_opening(rows, boards, candidate):
+def check_opening(rows, boards, candidate, builds):
     """Bracket a fresh NVS check on the same leader before host probes start."""
     a, b = boards
     check_records(rows, [(a, STATUS), (a, CHECK), (a, STATUS), (b, STATUS), (b, HEALTH)])
@@ -48,7 +49,8 @@ def check_opening(rows, boards, candidate):
                 "power trial identity mismatch")
     # Apply the same single-sample transport and profile checks as cold return.
     from return_routers import health as router_health
-    router_health([rows[4]], b, survivor.elf, "router")
+    samples, _ = router_health([rows[4]], b, survivor.elf, "router")
+    check_echo_history(samples, b, survivor.elf, builds, True)
 
 
 def collect(path, boards, exchange, duration_s, *, clock=time, builds=None, report_sha256=None, ready=None):
@@ -75,7 +77,7 @@ def collect(path, boards, exchange, duration_s, *, clock=time, builds=None, repo
             opening.extend((read(old, STATUS), read(old, CHECK)))
         opening.extend((read(old, STATUS), read(new, STATUS), read(new, HEALTH)))
         if candidate:
-            check_opening(opening, boards, candidate)
+            check_opening(opening, boards, candidate, builds)
             ready()
         until = clock.monotonic_ns() + duration_s * SECOND
         while clock.monotonic_ns() < until:
@@ -113,7 +115,7 @@ def check_records(rows, commands, *, max_interval_ns=3 * SECOND):
             previous = pair
 
 
-def health(first, last, board, elf):
+def health(first, last, board, elf, builds, btmf):
     lines = ["app_elf_sha256=" + elf]
     for row in (first, last):
         block = row["reply"].splitlines()
@@ -121,6 +123,7 @@ def health(first, last, board, elf):
         lines.extend(block)
         lines.append(lines[0])
     a, b = snapshots(lines, expected_elf=elf)
+    check_echo_history([a, b], board, elf, builds, btmf)
     require(a.get("role") == "router" and b.get("role") == "leader", "health role mismatch")
     elapsed = (b["t"] - a["t"]) * SECOND
     require(last["start"][1] - first["end"][1] - SECOND < elapsed <
@@ -209,7 +212,7 @@ def review(lines, boards, builds, btmf, host, peer, cut):
                zip(("requests", "replies", "denied"), initial.counters, states[-1].counters)}
     summary = dict(polls=len(polls), forwarding=transit, election=delta["deltas"], refused=delta["refused"],
                    departing_boot_id_checked=capable[boards[0]], survivor_boot_id_checked=capable[boards[1]],
-                   health=health(rows[2], rows[-2], boards[1], initial.elf))
+                   health=health(rows[2], rows[-2], boards[1], initial.elf, builds, btmf))
     # A hold attempt (including a refusal) needs a distinct request at B
     # by the poll that reports it. Keep absolute bounds out of the report.
     deadlines = []

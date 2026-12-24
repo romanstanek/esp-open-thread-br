@@ -11,6 +11,7 @@ from tempfile import TemporaryDirectory
 import time
 
 import cold_wire
+from echo_coverage import check_echo_history
 from echo_endpoints import require_routed_pair
 from fleet_endurance import PROFILES
 from handoff_peers import peer_build
@@ -113,6 +114,7 @@ def trial(directory, board, builds, pin, host, peer, event, *, delayed=False, ri
         return data, rows[-2]
 
     before, _ = sample("before")
+    check_echo_history([before[1]], board, elf, builds, True)
     # Power edges are supplied by the attending operator's instrument.
     # The callback can wait for the board to enumerate and become ready.
     power = event("power")
@@ -145,6 +147,7 @@ def trial(directory, board, builds, pin, host, peer, event, *, delayed=False, ri
                 "missing carrier return after pending status")
         previous = edge["link_up_ns"], previous[1]
     ready, first = sample("ready")
+    check_echo_history([ready[1]], board, elf, builds, True)
     require(ready[1]["reset"] == "poweron" and
             ready[1][key] != before[1][key] and ready[1]["t"] < before[1]["t"] and
             not any(ready[1]["rcp"].values()) and not any(ready[1].get("usb", ())) and
@@ -176,6 +179,7 @@ def trial(directory, board, builds, pin, host, peer, event, *, delayed=False, ri
     require((source, target) == (host, peer), "unexpected probe endpoints")
     (directory / "wired.txt").write_text(probe["reply"])
     after, last = sample("after")
+    check_echo_history([ready[1], after[1]], board, elf, builds, True)
     if rio:
         start_pair, start_us, low, high, rio_end = observations[0]
         end_pair, end_us, low_end, high_end, _ = observations[1]

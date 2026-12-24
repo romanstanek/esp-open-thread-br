@@ -17,9 +17,10 @@ HOST, PEER, A, B, MACS, BASE, S, MS, pcap, ping, timeline = (
 ROUTERS = routes["RA"], routes["RB"]
 BOARDS = "mp10", "p4"
 Lab = run_path(str(HERE / "handoff_trial.py"))["Lab"]
-from handoff_peers import BOARDS as LABELS, boot_capable
+from handoff_peers import BOARDS as LABELS, boot_capable, build_directory
 from power_cut import verify
 from power_survivor import collect, review
+from soak_fixtures import add_echo_history
 
 
 def boot_line(board, returned=False):
@@ -38,6 +39,7 @@ class Console:
             self.lab.boot_ids = {k for k, name in LABELS.items() if name in tagged}
             self.lab.builds(root)
         self.capable = {b: boot_capable(root, b, bool(builds)) for b in pair}
+        self.builds = {b: root / build_directory(b, bool(builds)) for b in pair}
         self.lab.fleet.enabled = set(k for k, name in LABELS.items() if name in pair)
         self.pair = pair
         self.t = -3 * S
@@ -64,6 +66,9 @@ class Console:
             # Include Thread IP traffic for forwarded requests and replies.
             n = self.lab.health_reads[k]
             total = n + max(0, self.t // S)
+            text = add_echo_history(text, self.builds[board], count=16)
+            if " echo32_req=" in text:
+                total += 32  # Local requests and replies predate the first poll.
             return text.replace(f"ip_tx_ok={n} ", f"ip_tx_ok={total} ").replace(
                 f"ip_rx_ok={n} ", f"ip_rx_ok={total} ")
         assert command == "lab status"

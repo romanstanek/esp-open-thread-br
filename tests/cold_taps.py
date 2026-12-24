@@ -1,6 +1,7 @@
 """Synthetic console and Ethernet evidence for four independent cold starts."""
 import json
 from pathlib import Path
+import re
 from runpy import run_path
 import subprocess
 import sys
@@ -12,6 +13,7 @@ ROOT = HERE.parent
 sys.path.insert(0, str(ROOT / "tools"))
 from cold_start import collect, SECOND
 from cold_taps import review
+from endurance import snapshots
 from handoff_peers import BOARDS, build_directory, digest, qualified_candidate
 from handoff_tap_fixture import INVENTORY
 
@@ -29,10 +31,10 @@ def candidate(root, missing=None):
     report = json.loads(path.read_text())
     for row in report["builds"]:
         elf = root / build_directory(row["board"], True) / "open_br_ping.elf"
-        markers = b"rio epoch=%u installed_us=%lld advertised_us=%lld now_us=%lld\n\0rio unavailable\0"
+        image = elf.read_bytes() + b"rio epoch=%u installed_us=%lld advertised_us=%lld now_us=%lld\n\0rio unavailable\0"
         if missing and row["board"] == "mp10":
-            markers = markers.replace(missing, b"")
-        elf.write_bytes(elf.read_bytes() + markers)
+            image = image.replace(missing, b"")
+        elf.write_bytes(image)
         row["app_elf_sha256"] = digest(elf)
     path.write_text(json.dumps(report))
     return digest(path)
@@ -48,7 +50,7 @@ def fixture(root, builds, pin, *, delayed=False):
         images = qualified_candidate(builds, pin)["app_elf_sha256"]
         paths = {}
         for board in NOON:
-            bench = Delayed(root, board, images)
+            bench = Delayed(root, board, images, builds=builds)
             paths[board] = root / (board + ".jsonl")
             collect(paths[board], board, builds, pin, HOST, PEER, exchange=bench.exchange,
                     power=bench.power, ping=bench.ping, carrier=bench.carrier, clock=bench, rio=True)
@@ -100,6 +102,53 @@ class ColdTaps(unittest.TestCase):
 
     def test_delayed_carrier(self):
         rehearse(self.root, self.root, self.pin, delayed=True)
+
+    def test_retained_echo_formats(self):
+        # Keep the image checkout separate from the generated transcripts.
+        with TemporaryDirectory() as tmp:
+            builds = Path(tmp).resolve()
+            pin = candidate(builds, b"req_ms\0reply_ms\0")  # MP10 predates timing.
+            for delayed in (False, True):
+                root = self.root / str(delayed)
+                root.mkdir()
+                paths, taps = fixture(root, builds, pin, delayed=delayed)
+                review(paths, builds, pin, HOST, PEER, taps, delayed=delayed)
+                for board, path in paths.items():
+                    samples = [next(snapshots(row["reply"].splitlines()))
+                               for row in map(json.loads, path.read_text().splitlines())
+                               if row.get("command") == "lab health"]
+                    for key in ("req_seq", "reply_seq"):
+                        self.assertEqual([len(s["echo_history"][key]) for s in samples], [16, 0, 0])
+                    if board == "mp10":
+                        self.assertTrue(all("echo_times" not in s for s in samples))
+                    else:
+                        for key in ("req_ms", "reply_ms"):
+                            self.assertEqual([len(s["echo_times"][key]) for s in samples], [16, 0, 0])
+
+    def test_missing_echo_times(self):
+        paths, taps = fixture(self.root, self.root, self.pin)
+        path = paths["p4"]
+        original = path.read_text()
+        for omit in ((0,), (1,), (2,), (0, 1, 2)):
+            rows = list(map(json.loads, original.splitlines()))
+            health = [r for r in rows if r.get("command") == "lab health"]
+            for index in omit:
+                reply, count = re.subn(r" req_ms=\S+ reply_ms=\S+", "", health[index]["reply"])
+                self.assertEqual(count, 1)
+                # This remains a well-formed sequence-only snapshot.
+                self.assertIn("echo_history", next(snapshots(reply.splitlines())))
+                health[index]["reply"] = reply
+            path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+            with self.subTest(omit=omit), self.assertRaises(ValueError):
+                review(paths, self.root, self.pin, HOST, PEER, taps)
+
+    def test_legacy_without_history(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            pin = candidate(root, b"req_seq\0reply_seq\0req_ms\0reply_ms\0")
+            paths, taps = fixture(root, root, pin)
+            self.assertNotIn(" req_seq=", paths["mp10"].read_text())
+            review(paths, root, pin, HOST, PEER, taps)
 
     def test_missing_command_marker(self):
         for marker in (b"rio epoch=", b"advertised_us=", b"rio unavailable"):

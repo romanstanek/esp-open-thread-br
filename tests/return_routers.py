@@ -11,6 +11,7 @@ cut = run_path(str(Path(__file__).with_name("power_survivor.py")))
 Console, BOARDS, BASE, S, MS, HOST, PEER, LABELS = (
     cut[k] for k in ("Console", "BOARDS", "BASE", "S", "MS", "HOST", "PEER", "LABELS"))
 from return_routers import collect, review
+from soak_fixtures import add_echo_history
 
 RETURN = BASE + 300*S
 FIRST = BASE + 330500*MS
@@ -33,7 +34,9 @@ def fixture(root, boards, builds=None, *, tagged=(), report_sha256=None):
             console.lab.fleet.roles[key] = "router"
             console.lab.t = console.t // S - 300 - 3600
             console.t += 100*MS
-            return console.lab.health(key).replace("ip_tx_ok=1 ", "ip_tx_ok=70 ").replace(
+            # The returning router starts a fresh ring after power-on.
+            text = add_echo_history(console.lab.health(key), console.builds[board], count=0)
+            return text.replace("ip_tx_ok=1 ", "ip_tx_ok=70 ").replace(
                 "ip_rx_ok=1 ", "ip_rx_ok=60 ")
         assert command == "lab status"
         text = console.exchange(board, command).replace("role=leader", "role=router")

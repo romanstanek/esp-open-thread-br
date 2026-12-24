@@ -1,0 +1,173 @@
+"""Offline synthetic 48-hour traffic replay with current echo histories."""
+import argparse
+from hashlib import sha256
+from itertools import chain
+import json
+from pathlib import Path
+import re
+from runpy import run_path
+import sys
+import tempfile
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent / "tools"))
+from endurance import summarize
+from fleet_endurance import PROFILES, build_directory
+from handoff_peers import qualified_candidate
+from restore_trial import P4_BOOT_FORMAT, UART_BOOT_FORMAT
+from soak_boot import field
+from soak_echo import analyze
+from soak_fixtures import mesh
+from soak_report import report
+
+# Cross the alarm wrap in the second interval, independently on each board.
+START = (1 << 32) // 1000 - 430
+LOSS = 14
+
+
+def histories(n, board, start, *, late=False):
+    count = n * 10 if board in ("mp10", "p4") else 0
+    ids = range(max(0, count - 16), count)
+    seq = "".join(f"{i:04x}" for i in ids) or "-"
+
+    def ticks(reply):
+        # MP10 sends first, then P4. One delayed P4 reply crosses the CLI deadline.
+        offset = 8200 if (board == "mp10") == reply else 9600
+
+        def stamp(i):
+            lag = 1200 if late and reply and board == "p4" and i == LOSS else 0
+            return (start*1000 + 30000*i + offset + 16*reply + lag) % (1 << 32)
+        return "".join(f"{stamp(i):08x}" for i in ids) or "-"
+
+    return (f" echo32_req={count} echo32_reply={count} req_seq={seq} reply_seq={seq}"
+            f" req_ms={ticks(False)} reply_ms={ticks(True)}")
+
+
+def replay(root, builds, images):
+    fixture = run_path(str(HERE / "soak_shortfall.py"))
+    fixture["fixture"](root, root)
+    spinel = " mac_counters=unavailable rcp_timeout=0 rcp_reset=0 rcp_restore=0 spinel_parse=0"
+    for number, board in enumerate(PROFILES, 1):
+        path = root / (board + ".log")
+        start = START + number
+        lines = []
+        n = 0
+        for line in path.read_text().splitlines():
+            t = start + n * 300 + 4
+            if line.startswith("app_elf_sha256="):
+                line = "app_elf_sha256=" + images[board]
+            elif line.startswith("thread_router "):
+                line += f"\n{field(board)}={number:016x}"
+            elif line.startswith("health uptime_s="):
+                clock = f"{t//86400}d{t//3600%24:02}h{t//60%60:02}m{t%60:02}s"
+                line = f"health uptime_s={t} uptime={clock} reset=poweron reset_code=1"
+            elif line.startswith("heap_internal ") and board == "p4":
+                line += (" usb_ready=1 usb_fault=0 usb_halted=0 usb_disconnects=0 usb_errors=0 usb_overflows=0"
+                         " usb_tx_failures=0 usb_attempts=0 usb_reopens=0 usb_restore_requests=0")
+            elif line.startswith("ot_counters "):
+                line = re.sub(r"ip_(tx|rx)_ok=\d+", lambda m: f"ip_{m[1]}_ok={n*80}", line)
+                line = line.partition(" sample_s=")[0] + spinel + histories(n, board, start) + f" sample_s={t}"
+                n += 1
+            lines.append(line)
+        assert n == 577
+        path.write_text("\n".join(lines) + "\n")
+    # Allow the two fixed 1.3 s console waits after the last wired reply.
+    timeline = root / "timeline.jsonl"
+    events = list(map(json.loads, timeline.read_text().splitlines()))
+    for event in events:
+        if "probes" in event:
+            event["utc"] = fixture["stamp"](30 * event["probes"] + 11)
+    timeline.write_text("".join(json.dumps(e) + "\n" for e in events))
+    clean = report(root, builds, "soak", btmf=True)
+    assert clean["passed"] and clean["rcp_coverage_complete"] and clean["p4_usb_intervals_observed"] == 576
+    assert clean["echo32_intervals_observed"] == dict.fromkeys(PROFILES, 576)
+    assert clean["probes"]["mesh_replies"] == 11520 and clean["probes"]["wired_replies"] == 23040
+
+    path = root / "p4.log"
+    original = path.read_text()
+    start = START + list(PROFILES).index("p4") + 1
+    sample = histories(3, "p4", start)
+    broken = re.sub(r" req_ms=\S+ reply_ms=\S+", "", original)
+    # ID 14 is retained from the previous poll. Alter exactly one tick.
+    tick = sample.split("req_ms=")[1][:8]
+    altered = original.replace(sample, sample.replace(tick, f"{int(tick, 16) + 1:08x}", 1))
+    # Replay a file handoff. Each leg alone has a consistent history,
+    # but its first poll must preserve entries retained across the gap.
+    def boundary(text):
+        lines = text.splitlines(keepends=True)
+        opening = [i for i, line in enumerate(lines) if line.startswith("app_elf_sha256=")]
+        cut = opening[6]  # Two status headers per poll, through sample 2.
+        left, right = lines[:cut], lines[cut:]
+        for leg in (left, right):
+            assert not summarize(leg, 1, 330)["issues"]
+        return summarize(chain(left, right), 1, 330)
+
+    assert not boundary(original)["issues"]
+    try:
+        boundary(altered)
+    except ValueError as error:
+        assert "echo timestamps changed" in str(error)
+    else:
+        raise AssertionError("accepted altered tick across the stream boundary")
+    for bad, reason in ((broken, "echo history disagrees"), (altered, "echo timestamps changed")):
+        assert bad != original
+        path.write_text(bad)
+        try:
+            report(root, builds, "soak", btmf=True)
+        except ValueError as error:
+            assert reason in str(error), error
+            continue
+        raise AssertionError("accepted missing or inconsistent ticks")
+
+    # Modify every snapshot retaining the delayed echo, without changing totals.
+    late = original
+    for n in range(1, 578):
+        if not n*10 - 16 <= LOSS < n*10:
+            continue
+        late = late.replace(histories(n, "p4", start), histories(n, "p4", start, late=True))
+    assert late != original
+    path.write_text(late)
+    event, = [e for e in events if e.get("probes") == LOSS]
+    event["results"]["p"] = False
+    events[-1]["probe_anomalies"] = 1
+    timeline.write_text("".join(json.dumps(e) + "\n" for e in events))
+    radio = root / "mesh.txt"
+    timeout = ("ot ping fd33::2 32 1 1 64 1\n1 packets transmitted, 0 packets received. "
+               "Packet loss = 100.0%.\nDone\nopen-br> ")
+    radio.write_text(radio.read_text().replace(mesh("fd33::2", LOSS), timeout))
+    try:
+        report(root, builds, "soak", btmf=True)
+    except ValueError as error:
+        assert "unsuccessful probe" in str(error), error
+    else:
+        raise AssertionError("timeout credited as a successful soak")
+    event, = analyze(root, builds, "soak", btmf=True)["timeouts"]
+    assert event["direction"] == "p4_to_mp10" and event["timing"]["return_excess_ms"] == 1200
+    # Both clocks wrap inside the three-probe bracket.
+    for board in ("p4", "mp10"):
+        start = START + list(PROFILES).index(board) + 1
+        assert start*1000 + 30000*(LOSS - 1) + 9600 < 2**32 < start*1000 + 30000*(LOSS + 1)
+    print("PASS  synthetic 48-hour fleet, alarm wrap, rejected altered ticks and detected delayed P4 reply")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--fleet", type=Path)
+    parser.add_argument("--report-sha256")
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp).resolve()
+        if args.fleet:
+            builds = args.fleet.resolve()
+            images = qualified_candidate(builds, args.report_sha256)["app_elf_sha256"]
+        else:
+            builds = root
+            images = {}
+            for board in PROFILES:
+                folder = builds / build_directory(board, True)
+                folder.mkdir()
+                marker = P4_BOOT_FORMAT if board == "p4" else UART_BOOT_FORMAT
+                data = board.encode() + marker + b"req_seq\0reply_seq\0req_ms\0reply_ms\0"
+                (folder / "open_br_ping.elf").write_bytes(data)
+                images[board] = sha256(data).hexdigest()
+        replay(root, builds, images)

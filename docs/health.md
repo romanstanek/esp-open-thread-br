@@ -321,6 +321,35 @@ totals unchanged but produced `not_observed`. Swapping the arrival
 order of 9 and 10 across the boundary produced `following`. Including
 9 in both intervals produced `ambiguous`.
 
+#### Check retained histories across recovery and endurance polls
+
+Fleet health, guarded power cuts, cold-start trials and handoff replay
+check the history fields against the selected ELF. Keep the entire
+`ot_counters` line even when both rings are empty. A sequence-only
+capture can still match a sequence-only image. Dropping both timing
+fields from every poll of a timed image fails the check.
+
+Within a boot, each pair of samples must preserve the sequences and
+ticks still present after new arrivals. At ten arrivals per poll, six
+of the previous sixteen entries remain. Sixteen or more new arrivals
+leave no retained entries to compare. A cold start begins a new history.
+The surviving gateway keeps its history through promotion and the
+other gateway's return.
+
+Rehearse a timed candidate offline from the updated tools checkout.
+Use a previously verified fleet and its independently retained digest.
+
+```sh
+python3 tests/timed_fleet.py --fleet "$BUILD_ROOT" --report-sha256 "$EXPECTED_REPORT_SHA256"
+```
+
+The fixture generates 577 polls per board and 5,760 rounds in temporary
+files. It crosses the 32-bit millisecond wrap, removes all timestamps
+from one gateway, and independently alters a retained timestamp.
+A separate case injects a CLI timeout with a late reply. The test
+requires normal acceptance to fail before measuring the delay.
+This simulates 48 hours of evidence and gives no physical soak credit.
+
 #### Estimate extra delay after request reception
 
 For a timeout with both callbacks, `timing.return_excess_ms` estimates

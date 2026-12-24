@@ -33,3 +33,24 @@ def mesh(peer, seq):
 1 packets transmitted, 1 packets received. Packet loss = 0.0%. Round-trip min/avg/max = 32/32.000/32 ms.
 Done
 open-br> """
+
+
+def add_echo_history(text, build, *, count=0):
+    """Match the retained firmware's health format without accessing a board."""
+    from pathlib import Path
+    from endurance import ECHO_DEPTH, ECHO_TIMES, HISTORY, echo_marker
+
+    image = (Path(build) / "open_br_ping.elf").read_bytes()
+    if not echo_marker(image, HISTORY[0]):
+        return text
+    assert text.count(" sample_s=") == 1 and " echo32_req=" not in text
+    assert 0 <= count <= ECHO_DEPTH
+    fields = f" echo32_req={count} echo32_reply={count}"
+    for i, key in enumerate(HISTORY):
+        seq = "".join(f"{(65528 + j + i) % 65536:04x}" for j in range(count))
+        fields += f" {key}={seq or '-'}"
+    if echo_marker(image, ECHO_TIMES[0]):
+        for i, key in enumerate(ECHO_TIMES):
+            ticks = "".join(f"{100 * (j + 1) + i:08x}" for j in range(count))
+            fields += f" {key}={ticks or '-'}"
+    return text.replace(" sample_s=", fields + " sample_s=")

@@ -54,7 +54,8 @@ def fleet(logs, root, min_span=SPAN, max_gap=GAP, require_ip_progress=True, *, m
             if key in captures:
                 raise ValueError("reused capture")
             captures.add(key)
-            digest = hashlib.sha256(elf.read_bytes()).hexdigest()
+            image = elf.read_bytes()
+            digest = hashlib.sha256(image).hexdigest()
             if digest in digests:
                 raise ValueError("reused firmware identity")
             digests.add(digest)
@@ -66,7 +67,8 @@ def fleet(logs, root, min_span=SPAN, max_gap=GAP, require_ip_progress=True, *, m
                 report = endurance.summarize(lines, min_span, max_gap, expected_elf=digest,
                                              require_ip_progress=require_ip_progress, mac_intervals=intervals,
                                              rcp_intervals=radio, ip_intervals=ip, echo_intervals=echo,
-                                             require_stable_topology=require_ip_progress)
+                                             require_stable_topology=require_ip_progress,
+                                             expected_echo_layout=endurance.echo_layout(image))
             if report["task_profile"] != profile or not report["sample_uptime_checked"]:
                 raise ValueError("wrong board task profile or missing sample uptime")
             if mac_intervals is not None:

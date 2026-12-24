@@ -4,6 +4,7 @@ import os
 import re
 import time
 
+from echo_coverage import check_echo_history
 from endurance import IP, SECTIONS, USB_COUNTERS, ip_delta, snapshots, summarize
 from fleet_endurance import PROFILES
 from handoff_peers import boot_capable, peer_build
@@ -140,6 +141,7 @@ def review(lines, boards, builds, btmf, host, peer, return_ns, prior_lines, *, f
 
     polls = [prior[-2], rows[1], rows[2]]
     samples, report = health(polls, b, leader.elf, "leader")
+    check_echo_history(samples, b, leader.elf, builds, btmf)
     for i, j in ((0, 1), (1, 2), (0, 2)):
         elapsed = (samples[j]["t"] - samples[i]["t"]) * SECOND
         require(polls[j]["start"][1] - polls[i]["end"][1] - SECOND < elapsed <
@@ -150,6 +152,7 @@ def review(lines, boards, builds, btmf, host, peer, return_ns, prior_lines, *, f
                     ip_tx_errors=delta["ip_tx_err"], ip_rx_errors=delta["ip_rx_err"])
 
     (sample,), _ = health([rows[4]], a, returned.elf, "router")
+    check_echo_history([sample], a, returned.elf, builds, btmf)
     armed = restore_ms(rows[3]["reply"], sample, expected[a][1])
     # Uptime is floored to seconds. The inferred boot interval must overlap
     # the period from the measured power edge to the first A advertisement.

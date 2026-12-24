@@ -14,8 +14,9 @@ from unittest.mock import patch
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "tools"))
 from cold_start import collect, review, review_window, PROFILES, SECOND
-from handoff_peers import qualified_candidate
+from handoff_peers import build_directory, qualified_candidate
 from recovery_images import bind, fixture
+from soak_fixtures import add_echo_history
 
 cold = fixture("restore")
 HOST, PEER = "fd11::1", "fd22::ab"
@@ -23,7 +24,7 @@ NOON = int(datetime(2026, 12, 23, 20, tzinfo=timezone.utc).timestamp()) * SECOND
 
 
 class Bench:
-    def __init__(self, root, board, images):
+    def __init__(self, root, board, images, *, builds=None):
         self.board = board
         self.now = NOON - 65 * SECOND
         self.cuts = self.probes = 0
@@ -31,12 +32,16 @@ class Bench:
         self.replies = {}
         cold["fixture"](root, board, counters=cold["MAC"] + cold["SPINEL"], boot_check=True)
         bind(root, cold, images[board], "p4_boot_id" if board == "p4" else "uart_boot_id", reboot=True)
+        build = (builds if builds is not None else root) / build_directory(board, btmf=True)
         for phase in ("before", "ready", "after"):
             text = (root / (phase + ".log")).read_text()
             status, _, body = text.partition(cold["BOOT"])
             health = body[body.index("health uptime_s="):]
             if phase == "after":
                 health = health.replace("=120", "=62").replace("02m00s", "01m02s")
+            # Reboot clears the rings. The 8-byte forwarding probes do
+            # not contribute to the local 32-byte echo histories.
+            health = add_echo_history(health, build, count=16 if phase == "before" else 0)
             self.replies[phase] = {"lab status": status + cold["QUIET"], "lab health": health,
                                    "lab boot": cold["BOOT"], "lab boot check": "boot_check=match"}
             if board == "p4":
@@ -80,7 +85,7 @@ def replay(root, builds, pin):
     images = qualified_candidate(builds, pin)["app_elf_sha256"]
     for board in PROFILES:
         path = root / (board + ".jsonl")
-        bench = Bench(root, board, images)
+        bench = Bench(root, board, images, builds=builds)
         result = bench.run(path, builds, pin)
         assert result == review(path, board, builds, pin, HOST, PEER)
         assert result["boot_check"] and result["power_off_ns"] == 3 * SECOND

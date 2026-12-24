@@ -16,8 +16,8 @@ NOON = fleet["cold"]["NOON"]
 
 
 class Delayed(fleet["Bench"]):
-    def __init__(self, root, board, images):
-        super().__init__(root, board, images)
+    def __init__(self, root, board, images, *, builds=None):
+        super().__init__(root, board, images, builds=builds)
         self.links = 0
         self.offset = list(PROFILES).index(board) * DAY
         original = self.replies["ready"]["lab status"]
@@ -55,7 +55,7 @@ def rehearse(root, builds, pin):
     images = qualified_candidate(builds, pin)["app_elf_sha256"]
     files = {}
     for board in PROFILES:
-        bench = Delayed(root, board, images)
+        bench = Delayed(root, board, images, builds=builds)
         files[board] = root / (board + ".jsonl")
         report = bench.run(files[board], builds, pin)
         assert (bench.cuts, bench.links, bench.probes) == (1, 1, 1)

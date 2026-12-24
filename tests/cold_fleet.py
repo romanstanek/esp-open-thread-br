@@ -44,7 +44,7 @@ def capture(root, builds, pin, offsets=None, name="run", *, rio=False):
     paths = {}
     for board in PROFILES:
         path = directory / (board + ".jsonl")
-        Bench(root, board, images).run(path, builds, pin, rio=rio)
+        Bench(root, board, images, builds=builds).run(path, builds, pin, rio=rio)
         shift(path, offsets[board] * DAY)
         paths[board] = path
     return paths

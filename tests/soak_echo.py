@@ -138,14 +138,15 @@ class Echo(unittest.TestCase):
                                                          sha256(image).hexdigest()))
                 binary.write_bytes(image)
 
+            history = b"req_seq\0reply_seq\0"
+            install("mp10", history)
+            install("p4", P4_BOOT_FORMAT + history)
             with self.assertRaisesRegex(ValueError, "boot ID disagrees"):
                 analyze(logs, root, "soak")
             install("mp10", UART_BOOT_FORMAT)
             with self.assertRaisesRegex(ValueError, "history disagrees"):
                 analyze(logs, root, "soak")
-            history = b"req_seq\0reply_seq\0"
             install("mp10", UART_BOOT_FORMAT + history)
-            install("p4", P4_BOOT_FORMAT + history)
             result = analyze(logs, root, "soak")
             self.assertTrue(result["diagnostic_only"])
             event, = result["timeouts"]
@@ -154,7 +155,7 @@ class Echo(unittest.TestCase):
             self.assertIsNone(event["timing"])
             timed = history + b"req_ms\0reply_ms\0"
             install("mp10", UART_BOOT_FORMAT + timed)
-            with self.assertRaisesRegex(ValueError, "times disagree"):
+            with self.assertRaisesRegex(ValueError, "history disagrees"):
                 analyze(logs, root, "soak")
             install("p4", P4_BOOT_FORMAT + timed)
             for board in ("mp10", "p4"):
@@ -185,7 +186,7 @@ class Echo(unittest.TestCase):
             self.assertIsNone(event["timing"])
             self.assertEqual(event["request"], "current")
             p4.write_text(original.replace(f"req_ms={132000:08x}", f"req_ms={132001:08x}"))
-            with self.assertRaisesRegex(ValueError, "inconsistent retained echo times"):
+            with self.assertRaisesRegex(ValueError, "echo timestamps changed"):
                 analyze(logs, root, "soak")
             p4.write_text(original)
             p4.write_text(p4.read_text().replace("0123456789abcdef", "1123456789abcdef", 1))

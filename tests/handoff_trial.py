@@ -15,7 +15,7 @@ from soak_fixtures import record
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from handoff_peers import BOARDS, boot_capable, build_directory, digest, qualified_candidate
 from handoff_guard import guard
-from handoff_health import echo_marker
+from endurance import echo_marker
 from handoff_preflight import scan
 from qualify_fleet import SCOPE
 from handoff_trial import run, run_all

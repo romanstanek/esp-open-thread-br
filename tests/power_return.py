@@ -3,6 +3,7 @@ from io import BytesIO
 from itertools import permutations
 import json
 from pathlib import Path
+import re
 from runpy import run_path
 from struct import pack
 import subprocess
@@ -69,7 +70,8 @@ def candidate(root):
         (build / "CMakeCache.txt").write_text(fixtures["profile"](board, True))
         elf = build / "open_br_ping.elf"
         marker = "p4" if board == "p4" else "uart"
-        elf.write_bytes(elf.read_bytes() + f"{marker}_boot_id=%016llx\n\x00boot_check=match\x00".encode())
+        elf.write_bytes(elf.read_bytes() + f"{marker}_boot_id=%016llx\n\x00boot_check=match\x00".encode()
+                        + b"req_seq\0reply_seq\0req_ms\0reply_ms\0")
         builds[board] = digest(elf)
     report = root / "build-fleet-qualification/report.json"
     report.parent.mkdir()
@@ -96,6 +98,24 @@ class Return(unittest.TestCase):
             self.assertTrue(result["boot_profile_checked"])
             self.assertEqual((result["departing"], result["surviving"]), pair)
             self.assertEqual(result["candidate"]["app_elf_sha256"], builds)
+            for phase, records in enumerate(lines):
+                for index, line in enumerate(records):
+                    row = json.loads(line)
+                    if row["command"] != "lab health":
+                        continue
+                    fresh = row["board"] == pair[0]
+                    pattern = r" req_ms=- reply_ms=-" if fresh else r" req_ms=[0-9a-f]{128} reply_ms=[0-9a-f]{128}"
+                    reply, count = re.subn(pattern, "", row["reply"])
+                    self.assertEqual(count, 1)
+                    bad = [part.copy() for part in lines]
+                    bad[phase][index] = json.dumps(dict(row, reply=reply))
+                    with self.subTest(board=row["board"], phase=phase, index=index), self.assertRaises(ValueError):
+                        check(bad)
+                    if not fresh:
+                        bad[phase][index] = line.replace("req_ms=00000064", "req_ms=00000063")
+                        self.assertNotEqual(bad[phase][index], line)
+                        with self.subTest(tick=(phase, index)), self.assertRaisesRegex(ValueError, "echo timestamps changed"):
+                            check(bad)
             with self.assertRaises(ValueError):
                 check(lines, "0"*64)
             with self.assertRaises(ValueError):
@@ -119,6 +139,15 @@ class Return(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "unverified next boot"):
                 prior["collect"](self.root / pair[0], pair, stale, 240, clock=console, builds=self.root,
                                  report_sha256=pin, ready=self.fail)
+            console = prior["Console"](self.root, pair, builds)
+            def untimed(board, command):
+                if command == "lab boot check":
+                    console.t += 100*MS
+                    return "boot_check=match\n"
+                return re.sub(r" req_ms=\w+ reply_ms=\w+", "", console.exchange(board, command))
+            with self.assertRaisesRegex(ValueError, "echo history disagrees with image"):
+                prior["collect"](self.root / (pair[0] + "-untimed"), pair, untimed, 240, clock=console,
+                                 builds=self.root, report_sha256=pin, ready=self.fail)
 
     def test_both_paths(self):
         for size in (8, 1232):

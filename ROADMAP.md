@@ -133,6 +133,22 @@ later run, round 2762 took 2,831.263 ms versus 2,834.478 ms for
 359 controls. Neither window shows a prolonged collection cycle.
 The fixed console waits leave packet timing unresolved.
 
+### Recovery rehearsal with timed histories
+
+On 24 December the updated tools replayed synthetic observations
+against the retained `1ab817e` fleet. The [48-hour fixture](docs/health.md#check-retained-histories-across-recovery-and-endurance-polls)
+covered 576 intervals per board and 11,520 mesh replies. Removing the
+P4 timestamps or changing one retained tick failed verification.
+An injected late reply yielded 1,200 ms of excess delay and still
+failed the normal zero-loss check.
+
+The offline factory comparison matched all four saved partition tables
+and application headers to the candidate. The generated bootloaders
+differed only in timestamps and trailers. None of the historical full
+slots matched the installed application. Before an attended change,
+[collect current readbacks](README.md#compare-factory-applications-before-a-fleet-change).
+These saved artifacts cannot establish current device identity.
+
 ### Four-board qualification on 24 December
 
 Candidate `1ab817e` passed the clean host suite, four Backbone TMF builds

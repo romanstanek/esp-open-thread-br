@@ -66,6 +66,37 @@ def echo_marker(image, key):
     return image.startswith(marker) or b"\0" + marker in image
 
 
+def echo_layout(image):
+    """Read the two optional history capabilities once per retained image."""
+    seq = [echo_marker(image, k) for k in HISTORY]
+    ticks = [echo_marker(image, k) for k in ECHO_TIMES]
+    if seq[0] != seq[1] or ticks[0] != ticks[1] or (ticks[0] and not seq[0]):
+        raise ValueError("incomplete echo history markers")
+    return seq[0], ticks[0]
+
+
+def check_echo_sample(sample, previous, layout):
+    if "unavailable" in sample:
+        return
+    present, timed = layout
+    if ("echo_history" in sample) != present or ("echo_times" in sample) != timed:
+        raise ValueError("echo history disagrees with image")
+    if not present or not previous or "unavailable" in previous:
+        return
+    for counter, field, tick in zip(ECHO, HISTORY, ECHO_TIMES):
+        delta = sample["echo"][counter] - previous["echo"][counter]
+        if delta < 0:
+            raise ValueError("echo counter decreased")
+        old = previous["echo_history"][field]
+        new = sample["echo_history"][field]
+        kept = len(new) - delta
+        if kept > 0:
+            if old[-kept:] != new[:kept]:
+                raise ValueError("echo history changed")
+            if timed and previous["echo_times"][tick][-kept:] != sample["echo_times"][tick][:kept]:
+                raise ValueError("echo timestamps changed")
+
+
 def echo_ring(raw, keys, counts, width):
     result = {}
     for key, counter in zip(keys, ECHO):
@@ -249,7 +280,7 @@ def mac_delta(previous, current, max_gap):
 
 def summarize(lines, min_span, max_gap, max_heap_drop=None, expected_elf=None, require_ip_progress=False,
               max_largest_drop=None, *, mac_intervals=None, rcp_intervals=None, ip_intervals=None, echo_intervals=None,
-              require_stable_topology=False):
+              require_stable_topology=False, expected_echo_layout=None):
     active_intervals = 0
     rcp_samples = rcp_observed = 0
     usb_samples = usb_observed = 0
@@ -353,6 +384,13 @@ def summarize(lines, min_span, max_gap, max_heap_drop=None, expected_elf=None, r
                     flag("ip_progress_unknown")
             if heap["min_free"] > previous["heap"]["min_free"]:
                 flag("heap_watermark_reset")
+
+        # A combined stream spanning the soak/endurance handoff has
+        # already checked each image separately. Still compare retained
+        # slots across the gap, even without an explicit image layout.
+        if expected_echo_layout is not None or "echo_history" in s:
+            layout = expected_echo_layout or (True, "echo_times" in s)
+            check_echo_sample(s, previous, layout)
 
         # USB host counters are independent of the OT lock and can reveal
         # a complete disconnect/reopen between two apparently healthy polls.
