@@ -2050,6 +2050,58 @@ signal as a power failure. This simulation starts probing exactly at
 the cut and fixes wired ingress. It does not measure Ethernet gateway
 selection, change RIO preferences or enable a firmware failover policy.
 
+### Checking both peers before changing the return route
+
+Run `python3 tests/mesh_witness.py build-ot-radio --sweep` after the
+radio-only suite. These [Nexus controls](tests/mesh_cut.hpp) compare
+two decisions on the preceding 12-second wired probe schedule.
+In both, B must accept the wired request for Thread forwarding.
+A rejection at B or a timely reply resets that peer’s loss streak.
+A simulated observer sees validated lwIP egress through either gateway
+and scores each sequence at 500 ms. B alone cannot observe the replies
+that exit A.
+
+* **Host feedback** requires two consecutive misses from B to A and
+  three consecutive missed wired replies per peer. A fresh mesh reply
+  from A reverses the promotion.
+* **Host feedback plus peer checks** also requires B to receive a
+  full-size mesh-local echo from each peer. B probes X and Y at 2.0
+  and 2.5 seconds, then again at 5.0 and 5.5 seconds. Each decision
+  uses its own identifiers at 3 or 6 seconds. If A still replies,
+  require six consecutive wired misses per peer before promotion.
+  Hold a promotion through the experiment. Replies via B cannot
+  establish that A has recovered.
+
+Each cell below covers 200 trials on 24 December 2026, with 100 seeds
+and both wired peer orders. High preference applies only to B’s Thread
+external route. The final column counts timely replies with peer checks.
+
+| Fault | B high with host feedback | B high with peer checks | Timely replies with peer checks |
+| --- | --- | --- | ---: |
+| A loses power | From 3 s | From 3 s | 3,600/4,800 |
+| A suppresses first two local echoes | Never | Never | 4,800/4,800 |
+| Same, X also silent | Never | Never | 2,400/4,800 |
+| Same, X and Y silent | 3–4.5 s | Never | 0/4,800 |
+| A withdraws lwIP routes but answers mesh pings | Never | From 6 s | 2,400/4,800 |
+| A withdraws lwIP routes and suppresses all four echoes | From 3 s | From 3 s | 3,600/4,800 |
+| B rejects wired ingress, A suppresses first two echoes | Never | Never | 0/4,800 |
+
+After power loss, both peers replied by 3,648–3,678 ms with the extra
+checks and 3,649–3,672 ms without them. For the two lwIP outages,
+keep A powered and advertising a medium Thread route. Confirm each
+rejection at A before promotion. With peer checks, both peers replied
+by 6,648–6,676 ms when A answered mesh pings and 3,650–3,679 ms when
+it did not. Every probe after promotion succeeded in those outage
+cases. All 2,800 runs restored the original preferences and verified
+both peers through each ingress path.
+
+These results assume immediate host feedback and known B ingress.
+A mesh-local reply can traverse another router. It cannot identify
+a fault unique to the host, the OMR path or Ethernet after lwIP egress.
+The simulated adapter withdrawal leaves stale route advertisements by
+construction. The experiment neither measures host gateway selection
+nor establishes an automatic rollback rule. No live policy changed.
+
 ### Matched stop and rollback controls
 
 After the radio-only suite, run

@@ -2,7 +2,67 @@
 // independent of any Ethernet host's gateway detection time.
 #include <openthread/dataset.h>
 
-static int MeshCut(Core &sim, Trial &x, Trial &y, const char *mode, bool xFirst, bool quiet, bool monitor)
+// Full-size mesh probes use separate identifiers from the host and ping sender.
+// A fresh pair is required at each decision boundary.
+struct PeerChecks
+{
+    Node &sender;
+    Node *peers[2];
+    unsigned sent = 0, received = 0;
+
+    void Send(unsigned round, unsigned peer)
+    {
+        const unsigned id = round * 2 + peer;
+        sent |= 1u << id;
+        sender.SendEchoRequest(peers[peer]->Get<Mle::Mle>().GetMeshLocalEid(), 60000 + id, 1232, 64,
+                               &sender.Get<Mle::Mle>().GetMeshLocalEid());
+    }
+
+    static void Request(void *ctx, otMessage *msg, const otMessageInfo *info, const otIcmp6Header *header)
+    {
+        auto &t = *static_cast<Trial *>(ctx);
+        if (AsCoreType(&info->mPeerAddr) == t.live.Get<Mle::Mle>().GetMeshLocalEid())
+        {
+            const auto &icmp = *AsCoreTypePtr(header);
+            VerifyOrQuit(icmp.GetType() == Ip6::Icmp6Header::kTypeEchoRequest &&
+                         icmp.GetId() >= 60000 && icmp.GetId() < 60008 &&
+                         AsCoreType(&info->mSockAddr) == t.peer.Get<Mle::Mle>().GetMeshLocalEid());
+            return;
+        }
+        Trial::Request(ctx, msg, info, header);
+    }
+
+    static void HostReceive(otMessage *message, void *context)
+    {
+        // The host callback also sees a copy of local mesh traffic.
+        // Only the ICMP handler below scores replies addressed to B.
+        const auto &path = *static_cast<Trial::Path *>(context);
+        otIp6Address dst;
+        if (otMessageRead(message, 24, &dst, sizeof(dst)) == sizeof(dst) &&
+            otIp6IsAddressEqual(&dst, otThreadGetMeshLocalEid(&path.node.GetInstance())))
+            otMessageFree(message);
+        else Trial::Reply(message, context);
+    }
+
+    static void Reply(void *ctx, otMessage *, const otMessageInfo *info, const otIcmp6Header *header)
+    {
+        auto &checks = *static_cast<PeerChecks *>(ctx);
+        const auto &icmp = *AsCoreTypePtr(header);
+        if (icmp.GetType() != Ip6::Icmp6Header::kTypeEchoReply) return;
+        for (unsigned peer : {0u, 1u})
+        {
+            if (AsCoreType(&info->mPeerAddr) != checks.peers[peer]->Get<Mle::Mle>().GetMeshLocalEid()) continue;
+            const unsigned id = icmp.GetId() - 60000;
+            VerifyOrQuit(id < 8 && id % 2 == peer && (checks.sent & (1u << id)) &&
+                         !(checks.received & (1u << id)) &&
+                         AsCoreType(&info->mSockAddr) == checks.sender.Get<Mle::Mle>().GetMeshLocalEid());
+            checks.received |= 1u << id;
+        }
+    }
+};
+
+static int MeshCut(Core &sim, Trial &x, Trial &y, const char *mode, bool xFirst, bool quiet, bool monitor, bool witness,
+                   PeerChecks *checks)
 {
     Node &a = x.old, &b = x.live;
     auto *live = &b.GetInstance();
@@ -19,6 +79,10 @@ static int MeshCut(Core &sim, Trial &x, Trial &y, const char *mode, bool xFirst,
             VerifyOrQuit(otThreadGetPartitionId(&node->GetInstance()) == partition);
         VerifyOrQuit(x.peer.Get<Mle::Mle>().IsRouter() && y.peer.Get<Mle::Mle>().IsRouter());
     };
+    const bool withdrawn = !strcmp(mode, "forward") || !strcmp(mode, "combined");
+    const bool ingress = !strcmp(mode, "ingress");
+    const bool silent = !strcmp(mode, "silent");
+    const bool partial = !strcmp(mode, "partial");
     std::vector<Trial> history;
     if (monitor) x.history = y.history = &history;
     // Freeze each measured outcome at 500 ms. In monitor runs retain
@@ -29,9 +93,10 @@ static int MeshCut(Core &sim, Trial &x, Trial &y, const char *mode, bool xFirst,
         t.seq = ++seq;
         VerifyOrQuit(seq <= 255);
         if (!down) otIp6SetReceiveCallback(&a.GetInstance(), Trial::Reply, &left[index]);
-        otIp6SetReceiveCallback(live, Trial::Reply, &right[index]);
+        otIp6SetReceiveCallback(live, checks ? PeerChecks::HostReceive : Trial::Reply, &right[index]);
         const unsigned before = expired(t);
-        VerifyOrQuit(t.Send(viaA ? left[index] : right[index]));
+        const bool accepted = t.Send(viaA ? left[index] : right[index]);
+        VerifyOrQuit(accepted == !(ingress && measuring));
         sim.AdvanceTime(500);
         stable();
         if (monitor)
@@ -39,10 +104,15 @@ static int MeshCut(Core &sim, Trial &x, Trial &y, const char *mode, bool xFirst,
             history.push_back(t);
             t.seq = 256;
         }
-        VerifyOrQuit(down || t.reached);
+        VerifyOrQuit(!accepted || down || t.reached);
         if (measuring || down)
         {
-            if (down) VerifyOrQuit(!t.delivered || t.returned == rb);
+            if (!accepted) VerifyOrQuit(!t.reached && !t.delivered);
+            else if (down) VerifyOrQuit(!t.delivered || t.returned == rb);
+            else if ((silent || (partial && !index)) && measuring)
+                VerifyOrQuit(!t.delivered && t.returned == 0xffff);
+            else if (withdrawn && t.selected == ra)
+                VerifyOrQuit(!t.delivered && t.returned == ra);
             else VerifyOrQuit(t.delivered && t.returned == t.selected);
             VerifyOrQuit(!t.reached || t.selected == ra || t.selected == rb);
             printf("cut_probe %u %u %u %u %u\n", seq, index, t.reached ? unsigned(t.selected == rb) : 2u,
@@ -55,6 +125,7 @@ static int MeshCut(Core &sim, Trial &x, Trial &y, const char *mode, bool xFirst,
             t.CheckPreference(rb, OT_ROUTE_PREFERENCE_LOW);
             VerifyOrQuit(t.delivered && t.returned == t.selected && t.selected == otThreadGetRloc16(&a.GetInstance()));
         }
+        return accepted && !t.delivered;
     };
     auto baseline = [&]() {
         for (bool viaA : {true, false})
@@ -79,24 +150,51 @@ static int MeshCut(Core &sim, Trial &x, Trial &y, const char *mode, bool xFirst,
         discovered_a.routes(nullptr, nullptr);
         a.SetPowered(false);
     }
+    if (withdrawn)
+    {
+        discovered_a.routes(nullptr, nullptr);
+        x.stopped = y.stopped = Now();
+        x.stoppedUs = y.stoppedUs = sim.GetNowMicro64();
+    }
     if (monitor)
     {
+        if (ingress) discovered_b.routes(nullptr, nullptr);
+        const auto xEcho = otIcmp6GetEchoMode(&x.peer.GetInstance());
+        const auto yEcho = otIcmp6GetEchoMode(&y.peer.GetInstance());
+        if (silent || partial) otIcmp6SetEchoMode(&x.peer.GetInstance(), OT_ICMP6_ECHO_HANDLER_DISABLED);
+        if (silent) otIcmp6SetEchoMode(&y.peer.GetInstance(), OT_ICMP6_ECHO_HANDLER_DISABLED);
         // Four independent one-shot pings. Consume completed statistics
         // every 1.5 s while keeping wired probes on their 500 ms grid.
         unsigned misses = 0;
+        unsigned lost[2]{};
         bool high = false;
         for (unsigned round = 0; round < 4; ++round)
         {
             const bool suppress = (!strcmp(mode, "isolated") && round % 2 == 0) ||
-                                  (!strcmp(mode, "burst") && round < 2);
+                                  ((!strcmp(mode, "burst") || partial || silent || ingress) && round < 2) ||
+                                  !strcmp(mode, "combined");
             if (suppress) otIcmp6SetEchoMode(&a.GetInstance(), OT_ICMP6_ECHO_HANDLER_DISABLED);
             MeshPing ping;
             ping.Start(b, target);
-            for (unsigned i = 0; i < 3; ++i) probe(((round * 3 + i) % 2) ^ !xFirst, down, false, true);
+            for (unsigned i = 0; i < 3; ++i)
+            {
+                const unsigned peer = ((round * 3 + i) % 2) ^ !xFirst;
+                if (checks && i && round % 2) checks->Send(round, i - 1);
+                const bool missed = probe(peer, down, false, true);
+                lost[peer] = missed ? lost[peer] + 1 : 0;
+            }
             if (suppress) otIcmp6SetEchoMode(&a.GetInstance(), echo);
             VerifyOrQuit(ping.completed == 1 && ping.received == ping.callbacks && ping.received <= 1);
             misses = ping.received ? 0 : misses + 1;
-            const bool promote = !observe && misses >= 2;
+            // Count missing host receipts only after confirmed B ingress.
+            // Once promoted, successful B traffic cannot establish A's recovery.
+            const bool corroborated = lost[0] >= 3 && lost[1] >= 3;
+            const unsigned replies = checks ? (checks->received >> (round * 2)) & 3 : 0;
+            // Allow longer for wired-only loss while A still answers.
+            const bool sustained = lost[0] >= 6 && lost[1] >= 6;
+            const bool promote = checks ? high || (replies == 3 && corroborated && (misses >= 2 || sustained))
+                                        : !observe && misses >= 2 && (!witness || high || corroborated);
+            if (witness) printf("witness %u %u %u %u\n", round, lost[0], lost[1], replies);
             if (high != promote)
             {
                 high = promote;
@@ -107,7 +205,20 @@ static int MeshCut(Core &sim, Trial &x, Trial &y, const char *mode, bool xFirst,
         for (unsigned i = 0; i < 12; ++i) probe((i % 2) ^ !xFirst, down, false, true);
         if (!down)
         {
-            VerifyOrQuit(!high);
+            if (ingress) discovered_b.routes(x.host.mFields.m8, x.dst.mFields.m8);
+            if (silent || partial) otIcmp6SetEchoMode(&x.peer.GetInstance(), xEcho);
+            if (silent) otIcmp6SetEchoMode(&y.peer.GetInstance(), yEcho);
+            if (withdrawn)
+            {
+                discovered_a.routes(x.host.mFields.m8, x.dst.mFields.m8);
+                x.stopped = y.stopped = 0;
+            }
+            if (high)
+            {
+                VerifyOrQuit(withdrawn);
+                otBorderRoutingSetRoutePreference(live, OT_ROUTE_PREFERENCE_LOW);
+                sim.AdvanceTime(30000);
+            }
             baseline();
             printf("monitor_healthy %u\n", seq);
             return 0;

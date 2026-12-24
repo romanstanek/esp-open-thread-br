@@ -43,7 +43,9 @@ struct MeshPing
 static int MeshLoad(const char *path, const char *mode, const char *order)
 {
     const bool quiet = !strcmp(path, "cut-quiet");
-    const bool monitor = !strcmp(path, "monitor");
+    const bool checked = !strcmp(path, "checked");
+    const bool witness = checked || !strcmp(path, "witness");
+    const bool monitor = witness || !strcmp(path, "monitor");
     const bool cut = monitor || quiet || !strcmp(path, "cut");
     const bool aFirst = !strcmp(order, cut ? "x-first" : "a-first");
     VerifyOrQuit(aFirst || !strcmp(order, cut ? "y-first" : "b-first"));
@@ -51,7 +53,10 @@ static int MeshLoad(const char *path, const char *mode, const char *order)
     const bool split = !strcmp(path, "split");
     const bool idle = !strcmp(mode, "idle"), overlap = !strcmp(mode, "overlap");
     const bool after = !strcmp(mode, "after");
-    if (monitor) VerifyOrQuit(!strcmp(mode, "observe") || !strcmp(mode, "detect") || !strcmp(mode, "healthy") ||
+    if (witness) VerifyOrQuit(!strcmp(mode, "detect") || !strcmp(mode, "burst") || !strcmp(mode, "partial") ||
+                              !strcmp(mode, "silent") || !strcmp(mode, "forward") || !strcmp(mode, "combined") ||
+                              !strcmp(mode, "ingress"));
+    else if (monitor) VerifyOrQuit(!strcmp(mode, "observe") || !strcmp(mode, "detect") || !strcmp(mode, "healthy") ||
                               !strcmp(mode, "isolated") || !strcmp(mode, "burst"));
     else if (cut) VerifyOrQuit(!strcmp(mode, "passive") || !strcmp(mode, "medium") || !strcmp(mode, "promote"));
     else VerifyOrQuit((handoff || split || !strcmp(path, "same")) && (idle || overlap || after || !strcmp(mode, "serial")));
@@ -106,7 +111,11 @@ static int MeshLoad(const char *path, const char *mode, const char *order)
         VerifyOrQuit(count == 1 && t->Hop() == egress);
     }
     VerifyOrQuit(first.dst != second.dst);
-    Ip6::Icmp::Handler hx(Trial::Request, &first), hy(Trial::Request, &second);
+    PeerChecks checks{b, {&x, &y}};
+    Ip6::Icmp::Handler replies(PeerChecks::Reply, &checks);
+    if (checked) SuccessOrQuit(b.Get<Ip6::Icmp>().RegisterHandler(replies));
+    auto handler = checked ? PeerChecks::Request : Trial::Request;
+    Ip6::Icmp::Handler hx(handler, &first), hy(handler, &second);
     SuccessOrQuit(x.Get<Ip6::Icmp>().RegisterHandler(hx));
     SuccessOrQuit(y.Get<Ip6::Icmp>().RegisterHandler(hy));
     SuccessOrQuit(lab_echo_register(&a.GetInstance(), &aCounts));
@@ -116,7 +125,7 @@ static int MeshLoad(const char *path, const char *mode, const char *order)
         api->init(first.host.mFields.m8, first.dst.mFields.m8, Now());
         api->off();
     }
-    if (cut) return MeshCut(sim, first, second, mode, aFirst, quiet, monitor);
+    if (cut) return MeshCut(sim, first, second, mode, aFirst, quiet, monitor, witness, checked ? &checks : nullptr);
     auto counter = [&](uint32_t otMacCounters::*field) {
         unsigned total = 0;
         for (Node *node : {&a, &b, &x, &y}) total += otLinkGetCounters(&node->GetInstance())->*field;
