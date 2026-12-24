@@ -13,7 +13,8 @@
 static atomic_uint grant, primary, monitor, generation, discovery;
 static atomic_bool automatic;
 enum { STANDBY_MS = 300000 };
-static atomic_ullong deadline; // zero for direct grants
+static atomic_ullong valid_through; // inclusive, also checked by the OT queue
+static uint64_t grant_until; // exclusive standby deadline, zero for direct grants
 // Only the TCP/IP thread may arm or consume a standby request.
 static struct {
     unsigned primary, monitor, generation, discovery;
@@ -25,8 +26,7 @@ static ip6_addr_t destination;
 unsigned lab_group_token(void)
 {
     unsigned token = atomic_load(&grant);
-    uint64_t until = atomic_load(&deadline);
-    return (token & 1) && (!until || lab_group_now() < until) && lab_enabled() &&
+    return (token & 1) && lab_group_now() <= atomic_load(&valid_through) && lab_enabled() &&
            atomic_load(&generation) == lab_generation() &&
            atomic_load(&discovery) == lab_discovery_epoch() &&
            (atomic_load(&automatic) ? lab_auto_ready() : !lab_automatic()) &&
@@ -149,9 +149,18 @@ void group_sync(const struct group_context *c, struct lab_group_request *request
             state.port = request->port;
         }
     }
+    // Check the previous deadline above before publishing a replacement
+    // snapshot. A delayed service call cannot bridge a gap in monitoring.
+    if (activate) grant_until = until;
+    if (activate || state.active) {
+        uint64_t captured = c->receiver->captured_ms;
+        uint32_t age_limit = c->receiver->cfg.max_age_ms;
+        uint64_t last = captured > UINT64_MAX - age_limit ? UINT64_MAX : captured + age_limit;
+        if (grant_until && last >= grant_until) last = grant_until - 1;
+        atomic_store(&valid_through, last);
+    }
     if (activate) {
         mcast_leave_group(c->tracker, MCAST_LINK_ETHERNET, state.address, c->now);
-        atomic_store(&deadline, until);
         memset(&destination, 0, sizeof(destination));
         memcpy(destination.addr, state.address, 16);
         ip6_addr_assign_zone(&destination, IP6_MULTICAST, c->lan);

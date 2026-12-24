@@ -424,6 +424,23 @@ the next snapshot, a fresh packet produced exactly one match under
 the same primary. A departure and return entirely between observations
 can still go undetected.
 
+The queue also checks the age of the last listener snapshot serviced
+by TCP/IP. A snapshot remains valid through 5,000 ms from capture.
+Receiving it four seconds late leaves one second of validity. A timely
+refresh keeps the same grant, capped by the original five-minute
+deadline for promoted standby requests. Once the view expires, a new
+snapshot can restore the listener table but forwarding requires an
+explicit grant.
+
+In `bash tools/test-btmf-dispatch.sh`, the simulated primary queued a
+packet when its view was 4,950 ms old. The OpenThread worker drained
+the queue 51 ms later while a new capture awaited TCP/IP service.
+The worker dropped the packet despite its short queue time. The transmit
+queue contained zero matching MPL packets. Servicing the new capture
+left the old grant inactive. After explicit rearming, one fresh datagram
+produced exactly one match. `bash tests/group.sh` covers the inclusive
+boundary, delayed capture and renewal across consecutive snapshots.
+
 The integrated host test also assigned the automatic controller address
 to Ethernet and then, in a separate trial, to Thread. Each trial queued
 a datagram first and removed the address before the worker ran, without

@@ -496,6 +496,28 @@ int main(void)
     assert(!command(GROUP_STATUS, 0).active && queued == 1);
     view(true, true);
     assert(command(GROUP_ON, 5540).joined);
+    unsigned current = lab_group_token();
+    assert(current);
+    now += LISTENER_SNAPSHOT_DEFAULT_MAX_AGE_MS;
+    view(true, true);
+    assert(command(GROUP_STATUS, 0).joined && lab_group_token() == current);
+    now += LISTENER_SNAPSHOT_DEFAULT_MAX_AGE_MS;
+    assert(lab_group_token() == current);
+    now++;
+    assert(!lab_group_token()); // OT drain can run before the next TCP/IP poll.
+    view(true, true);
+    assert(!command(GROUP_STATUS, 0).active && !lab_group_token());
+    // A delayed capture must not restart the five-second clock at receipt.
+    view(true, true);
+    now += 4000;
+    assert(command(GROUP_ON, 5540).joined && lab_group_token() != current);
+    now += LISTENER_SNAPSHOT_DEFAULT_MAX_AGE_MS - 4000;
+    assert(lab_group_token());
+    now++;
+    assert(!lab_group_token());
+    view(true, true);
+    assert(command(GROUP_ON, 5540).joined);
+    puts("PASS  timely listener refresh preserves the grant and expired monitoring requires explicit rearm");
     lab_link_down();
     assert(!lab_group_token() && !command(GROUP_STATUS, 0).joined);
     puts("PASS  group grant revoked on superseded loss marker, primary change, silence and link loss");
@@ -932,6 +954,25 @@ void group_cycle(otInstance *instance, void (*add)(const uint8_t *), void (*remo
     assert(lab_group_sent() == before.sent + 1 && lab_group_dropped() == before.dropped + 1);
     inspect(expected, 1);
     puts("PASS  observed listener gap fences queued multicast before rapid re-registration and fresh MPL delivery");
+    // A new snapshot is waiting, but the OT worker runs before TCP/IP
+    // services it. The queued packet is only 51 ms old at drain time.
+    now += LISTENER_SNAPSHOT_DEFAULT_MAX_AGE_MS - 50;
+    before = command(GROUP_STATUS, 0);
+    assert(before.joined);
+    inject(&lan, 12, 64, 5540, false, false);
+    assert(command(GROUP_STATUS, 0).queued == before.queued + 1);
+    now += 51;
+    post_listeners(instance);
+    lab_group_drain(instance);
+    assert(lab_group_sent() == before.sent && lab_group_dropped() == before.dropped + 1);
+    inspect(expected, 0);
+    assert(!command(GROUP_STATUS, 0).active);
+    assert(command(GROUP_ON, 5540).joined);
+    inject(&lan, 13, 64, 5540, false, false);
+    lab_group_drain(instance);
+    assert(lab_group_sent() == before.sent + 1 && lab_group_dropped() == before.dropped + 1);
+    inspect(expected, 1);
+    puts("PASS  queued multicast expires with the snapshot and resumes after explicit rearm");
     lab_btmf_stop(instance);
     pump(instance);
     assert(!command(GROUP_STATUS, 0).joined);

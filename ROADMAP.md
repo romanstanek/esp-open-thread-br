@@ -495,6 +495,16 @@ with adaptive retries, the leader lost the last indirect route with
 90 seconds or less remaining on the grant. Router ID removal then
 took another 90–91 simulated seconds.
 
+On 24 December the multicast queue began checking the listener
+snapshot deadline independently of the TCP/IP service interval.
+The integrated host test dropped a 51 ms old packet after monitoring
+expired and delivered a fresh packet once after explicit rearming.
+Both Nexus builds repeated 600 cuts and 800 powered controls in total
+with unchanged timing summaries. The four Backbone TMF builds passed
+verification with ELF SHA-256 prefixes `cb86501d48c66edd` (S3),
+`3dcf5dbee234b357` (Waveshare), `0e1d95a1624ac8fa` (MP10) and
+`95cfd4ad071bf009` (P4). They remain unflashed.
+
 The [integrated multicast test](docs/multicast.md#single-group-forwarding-on-the-isolated-bench)
 reproduced queued traffic crossing a loss of either the backbone
 or application multicast membership. After the worker fix, neither
