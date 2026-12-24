@@ -82,7 +82,10 @@ static void Isolation(Core &sim, Node &a, Node &b, Node &peer, Gateway &leader, 
     WeightIngress requests;
     ManagerReturn handoff;
     handoff.peerControl = transit && !strcmp(transit, "peer-return");
-    handoff.checked = handoff.peerControl || (transit && !strcmp(transit, "checked-return"));
+    if (transit && !strncmp(transit, "retry-", 6)) handoff.delay = atoi(transit + 6);
+    handoff.survivor = transit && !strcmp(transit, "survivor-250");
+    if (handoff.survivor) handoff.delay = 250;
+    handoff.checked = handoff.delay || handoff.peerControl || (transit && !strcmp(transit, "checked-return"));
     const bool returning = handoff.checked || (transit && !strcmp(transit, "fixed-return"));
     const unsigned cut = Now();
     if (returning)
@@ -107,6 +110,8 @@ static void Isolation(Core &sim, Node &a, Node &b, Node &peer, Gateway &leader, 
             if (returning) handoff.Probe(a, b, peer, leader, live, echo, requests, ms - 1, stable);
             else TransitProbe(a, b, peer, leader, live, echo, requests, transit, ms - 1, stable);
         }
+        if (handoff.delay && (ms - 1) % 1000 == handoff.delay)
+            handoff.Retry(a, b, peer, echo, ms - 1);
 #endif
         const bool child = transit && a.Get<Mle::Mle>().IsChild();
         const bool peerChild = transit && peer.Get<Mle::Mle>().IsChild();

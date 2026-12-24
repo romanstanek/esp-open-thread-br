@@ -10,6 +10,31 @@ struct ManagerReturn
     unsigned trial = 0, committed = 0, denied = 0;
     unsigned baseline[3]{};
     char ingress[301]{};
+    unsigned delay = 0, parent[16]{};
+    bool survivor = false;
+
+    // The host can see a missing reply, but cannot inspect peer state.
+    // Keep a separate identifier space so late originals remain visible.
+    void Retry(Node &a, Node &b, Node &peer, Echo &echo, unsigned ms)
+    {
+        const unsigned original = echo.sent;
+        if (original <= 120 || ingress[original] != 'A' || echo.arrived[original]) return;
+        VerifyOrQuit(installed && qualified && echo.extra < 15 && ms == (original - 1) * 1000 + delay);
+        const unsigned id = Echo::kRegular + ++echo.extra;
+        parent[echo.extra] = original;
+        // Observe the route only after the host's decision to resend.
+        auto target = otThreadGetRloc16(&peer.GetInstance());
+        otRouterInfo info{};
+        auto status = otThreadGetRouterInfo(&a.GetInstance(), target, &info);
+        VerifyOrQuit(status == OT_ERROR_NONE || status == OT_ERROR_NOT_FOUND);
+        printf("retry_route id=%u peer=%u survivor=%u link=%d hop=%u\n", id, target,
+               otThreadGetRloc16(&b.GetInstance()), status == OT_ERROR_NONE ? int(info.mLinkEstablished) : -1,
+               a.Get<RouterTable>().GetNextHop(target));
+        printf("resend id=%u ms=%u ingress=%c a=%d b=%d\n", id, ms, survivor ? 'B' : 'A',
+               Locator(&a.GetInstance(), echo.dst), Locator(&b.GetInstance(), echo.dst));
+        VerifyOrQuit(weight_wire_ping(id, ms) == 1);
+        WeightIngress::SendFrame(survivor ? b : a, echo.dst, echo.src, 0, id);
+    }
 
     static unsigned Retries(Node &n)
     {
@@ -126,6 +151,14 @@ struct ManagerReturn
 
     void Finish(Node &a, Node &b, Node &peer, Echo &echo, unsigned cut)
     {
+        if (delay) printf("retry delay_ms=%u attempts=%u\n", delay, echo.extra);
+        for (unsigned i = 1; i <= echo.extra; ++i)
+        {
+            unsigned id = Echo::kRegular + i;
+            printf("repeat id=%u parent=%u arrival_ms=%u via=%c peer_ms=%d\n", id, parent[i],
+                   echo.arrived[id] ? echo.arrived[id] - cut : 0, echo.via[id] ? echo.via[id] : '-',
+                   echo.peerAt[id] ? int(echo.peerAt[id] - cut) : -1);
+        }
         VerifyOrQuit(router && qualified >= router + 3000 && ready >= qualified && published >= ready);
         VerifyOrQuit(!checked || (committed && !denied));
         unsigned missed = 0, first = 0, viaA = 0, viaB = 0;

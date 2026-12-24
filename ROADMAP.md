@@ -88,6 +88,12 @@ coincided with a cached child locator after the peer became a router.
 Using the survivor for one probe shifted each miss to the next send.
 The survivor still carried most replies. Physical withdrawal remains open.
 
+In a [matched host retry simulation](FAILOVER-PLAN.md#retrying-a-missed-probe-after-the-peer-becomes-a-router),
+a fresh echo after 250 ms recovered 23/23 misses through the survivor
+and 10/23 through the returning router with board timers. Waiting 750 ms
+recovered all 23 through the returning router. Every successful retry
+still used the survivor for the reply. Original losses remain counted.
+
 In [those five simulated replacements](FAILOVER-PLAN.md#traffic-across-automatic-omr-replacement),
 the old address still answered on Thread while Ethernet rejected it.
 Waiting for a learned return route raised new-address replies from

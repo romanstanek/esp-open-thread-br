@@ -123,19 +123,23 @@ def compare_peer(checked, control, seed):
         raise RuntimeError(f"unexpected change without diversion: seed {seed}")
 
 
+def run_mode(build, seed, mode):
+    log = build / "manager-return" / f"{seed}-{mode}.log"
+    with log.open("w") as out:
+        result = subprocess.run(
+            [build / "openbr-manager-wire", "--settle-ms", "10", "--network-id-timeout", "30",
+             "--isolate-s", "45", "--leader-omr", "shared", "--transit", mode],
+            stdout=out, stderr=subprocess.STDOUT, env=dict(os.environ, OT_NEXUS_SEED=str(seed)),
+            timeout=30)
+    if result.returncode:
+        raise RuntimeError(f"failed return trial: {log}")
+    return log
+
+
 def run(build, seed):
     results = []
     for mode in ("fixed-return", "checked-return", "peer-return"):
-        log = build / "manager-return" / f"{seed}-{mode}.log"
-        with log.open("w") as out:
-            result = subprocess.run(
-                [build / "openbr-manager-wire", "--settle-ms", "10", "--network-id-timeout", "30",
-                 "--isolate-s", "45", "--leader-omr", "shared", "--transit", mode],
-                stdout=out, stderr=subprocess.STDOUT, env=dict(os.environ, OT_NEXUS_SEED=str(seed)),
-                timeout=30)
-        if result.returncode:
-            raise RuntimeError(f"failed return trial: {log}")
-        results.append(parse(log, mode != "fixed-return"))
+        results.append(parse(run_mode(build, seed, mode), mode != "fixed-return"))
     if not results[0][0] == results[1][0] == results[2][0]:
         raise RuntimeError(f"unmatched history before switch: seed {seed}")
     compare_peer(results[1], results[2], seed)

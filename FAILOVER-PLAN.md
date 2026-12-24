@@ -3529,6 +3529,44 @@ timers and 19 with default timers in each arm. The experiment omits
 real Ethernet scheduling and host route selection. These results do
 not explain either physical soak timeout.
 
+### Retrying a missed probe after the peer becomes a router
+
+The [host retry test](tests/manager_retry.py) starts from the checked
+return above. A wired sender waits for an echo reply and, if none has
+arrived by the chosen deadline, sends one fresh echo with its own ID.
+Only requests entering A from 120 seconds onward are eligible. The
+sender uses neither the peer's role nor the cache to decide when to
+repeat. Both 250 ms arms start the repeat with matching cache entries,
+link state and next hop. The simulated host explicitly selects ingress.
+
+On 24 December, each timer profile ran the checked control and five
+variants across 100 seeds each. The same original probes missed in
+each variant. A recovery requires a separate reply at the simulated
+Ethernet output within one second of the original send. Times below
+include the wait before resending.
+
+| Repeat ingress | Wait | Board timers recovered | Board elapsed range | Default timers recovered | Default elapsed range |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Returning A | 50 ms | 5/23 | 63–124 ms | 6/19 | 61–104 ms |
+| Returning A | 100 ms | 7/23 | 113–174 ms | 9/19 | 111–169 ms |
+| Returning A | 250 ms | 10/23 | 265–317 ms | 11/19 | 261–319 ms |
+| Returning A | 750 ms | 23/23 | 751–817 ms | 19/19 | 752–823 ms |
+| Survivor B | 250 ms | 23/23 | 250–254 ms | 19/19 | 250–253 ms |
+
+At repeat time A no longer had an address cache entry for the peer
+and B knew its current locator. At 250 ms A selected B as its next hop
+for all 10 board-timer and 11 default-timer successes through A.
+For the other 13 and 8 attempts respectively, A had no next hop and
+the repeat failed. Sending those same repeats through B succeeded.
+The lookup is a snapshot. At other deadlines a few requests succeeded
+even when A had no next hop at send time.
+
+Every successful repeat returned through B.
+No late original or duplicate peer delivery occurred in these runs.
+Even the 750 ms results depend on B still forwarding replies. A retry
+does not qualify a zero-loss run. The experiment changes no firmware
+and does not establish that a physical host can select B on demand.
+
 ### Pausing a returning gateway in the child role
 
 A separate no-traffic comparison applies

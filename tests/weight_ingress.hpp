@@ -31,8 +31,14 @@ struct WeightIngress
 
     void Submit(Node &gateway, const Ip6::Address &dst, const Ip6::Address &src, unsigned index, unsigned id)
     {
-        const auto *frame = weight_wire_packet(index);
         VerifyOrQuit(id == submitted + expired + cancelled + 1);
+        SendFrame(gateway, dst, src, index, id);
+        ++submitted;
+    }
+
+    static void SendFrame(Node &gateway, const Ip6::Address &dst, const Ip6::Address &src, unsigned index, unsigned id)
+    {
+        const auto *frame = weight_wire_packet(index);
         VerifyOrQuit(!memcmp(frame + 8, &src, 16) && !memcmp(frame + 24, &dst, 16));
         VerifyOrQuit(frame[7] == 63 && frame[40] == 128 && (frame[44] * 256u + frame[45]) == id);
         auto *instance = &gateway.GetInstance();
@@ -41,7 +47,6 @@ struct WeightIngress
         VerifyOrQuit(message);
         SuccessOrQuit(otMessageAppend(message, frame, 48));
         SuccessOrQuit(otIp6Send(instance, message));
-        ++submitted;
     }
 
     void Hold(unsigned now, unsigned window = LAB_ELECTION_MS)

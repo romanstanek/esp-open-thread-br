@@ -21,6 +21,7 @@ using namespace ot;
 using namespace ot::Nexus;
 
 #ifdef OPENBR_WEIGHT_WIRE
+#include "thread/router_table.hpp"
 #include "weight_wire.h"
 #include "weight_ingress.hpp"
 #endif
@@ -168,6 +169,12 @@ struct Echo
     unsigned arrived[301]{};
     char via[301]{};
     unsigned peerAt[301]{};
+    static constexpr unsigned kRegular = 285;
+    unsigned extra = 0;
+    bool Expected(unsigned id) const
+    {
+        return id && (id <= sent || (id > kRegular && id <= kRegular + extra));
+    }
     otIcmp6Handler handler{};
 
     static void Observe(void *ctx, otMessage *, const otMessageInfo *info, const otIcmp6Header *header)
@@ -177,7 +184,7 @@ struct Echo
         const auto *bytes = reinterpret_cast<const uint8_t *>(header);
         const unsigned id = bytes[4] * 256u + bytes[5];
         VerifyOrQuit(otIp6IsAddressEqual(&info->mSockAddr, &echo.dst) && !header->mCode && !bytes[6] && !bytes[7] &&
-                     id && id <= echo.sent && !echo.peerAt[id]);
+                     echo.Expected(id) && !echo.peerAt[id]);
         echo.peerAt[id] = Now();
     }
 
@@ -201,7 +208,7 @@ struct Echo
             }
             VerifyOrQuit(otMessageGetOrigin(msg) == OT_MESSAGE_ORIGIN_THREAD_NETIF &&
                          !memcmp(buf + 8, echo.dst.mFields.m8, 16) && !memcmp(buf + 24, echo.src.mFields.m8, 16) &&
-                         id && id <= echo.sent && !echo.arrived[id]);
+                         echo.Expected(id) && !echo.arrived[id]);
 #ifdef OPENBR_WEIGHT_WIRE
             VerifyOrQuit(!echo.blocked[id]);
             // The single simulated lwIP stack belongs to B until A has
@@ -287,7 +294,9 @@ int main(int argc, char **argv)
             VerifyOrQuit(!strcmp(transit, "keep") || !strcmp(transit, "withdraw") ||
                          !strcmp(transit, "staged") || !strcmp(transit, "promote") ||
                          !strcmp(transit, "fixed-return") || !strcmp(transit, "checked-return") ||
-                         !strcmp(transit, "peer-return"));
+                         !strcmp(transit, "peer-return") || !strcmp(transit, "retry-50") ||
+                         !strcmp(transit, "retry-100") || !strcmp(transit, "retry-250") ||
+                         !strcmp(transit, "retry-750") || !strcmp(transit, "survivor-250"));
             continue;
         }
 #endif
