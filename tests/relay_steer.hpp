@@ -5,8 +5,8 @@ enum class Steer { Off, Equal, Leader, Retry, All, Settled };
 class RelaySteering
 {
 public:
-    RelaySteering(Node &relay, Node &lost, Node &live, Node &peer)
-        : nodes{&relay, &lost, &live, &peer}
+    RelaySteering(Node &relay, Node &lost, Node &live, Node &peer, bool manager)
+        : nodes{&relay, &lost, &live, &peer}, managed(manager)
     {
         SuccessOrQuit(prefix.FromString("fc00::/7"));
     }
@@ -15,7 +15,11 @@ public:
     {
         if (plan == Steer::Off) return 0;
         VerifyOrQuit(Sample("start", 0, next()) == 0);
-        if (plan != Steer::Equal) PublishRoute(*nodes[1], NetworkData::kRoutePreferenceLow);
+        if (plan != Steer::Equal)
+        {
+            if (managed) otBorderRoutingSetRoutePreference(&nodes[1]->GetInstance(), OT_ROUTE_PREFERENCE_LOW);
+            else PublishRoute(*nodes[1], NetworkData::kRoutePreferenceLow);
+        }
         unsigned elapsed = 0;
         unsigned required = (plan == Steer::Leader || plan == Steer::Retry) ? kLeader : kAll;
         for (;;)
@@ -38,12 +42,16 @@ public:
     template <typename Lookup> void Rollback(Core &sim, Steer plan, unsigned start, Lookup next)
     {
         if (plan == Steer::Off) return;
-        if (plan != Steer::Equal) PublishRoute(*nodes[1], NetworkData::kRoutePreferenceMedium);
+        if (plan != Steer::Equal)
+        {
+            if (managed) otBorderRoutingClearRoutePreference(&nodes[1]->GetInstance());
+            else PublishRoute(*nodes[1], NetworkData::kRoutePreferenceMedium);
+        }
         unsigned delay = 0;
         bool retried = false;
         while (unsigned mask = Sample(nullptr, start + delay, next()))
         {
-            if (delay == 180000) break;
+            if (delay == (managed ? 360000u : 180000u)) break;
             if (plan == Steer::Retry && delay >= 1000 && (mask & kDeparting) && !retried)
             {
                 // The local route is already medium. Re-register only on observed disagreement.
@@ -89,6 +97,7 @@ public:
 private:
     enum : unsigned { kLeader = 1, kDeparting = 2, kAll = 15 };
     Node *nodes[4];
+    bool managed;
     Ip6::Prefix prefix;
     unsigned previous = 0;
 };

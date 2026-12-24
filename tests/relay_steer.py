@@ -15,9 +15,9 @@ def require(ok, message):
         raise ValueError(message)
 
 
-def run(build, seed, arm):
+def run(build, seed, arm, managed):
     def simulate(binary):
-        return subprocess.check_output([build / binary, "--relay-steer", str(arm)],
+        return subprocess.check_output([build / binary, "--relay-manager" if managed else "--relay-steer", str(arm)],
                                        env=dict(os.environ, OT_NEXUS_SEED=str(seed)), text=True, timeout=30)
 
     stock = simulate("openbr-return-path")
@@ -55,7 +55,7 @@ def run(build, seed, arm):
     relay = relay_restore.PROBE.fullmatch(rows[0][0]).group(3)
     routers = original, alternate, relay
     if equal:
-        _, _, counts, *_ = relay_restore.parse(stock, 5)
+        _, _, counts, *_ = relay_restore.parse(stock, 5, managed=managed)
         misses = counts["lost"]
     else:
         misses = 0
@@ -67,7 +67,7 @@ def run(build, seed, arm):
             require((int(probe), before, mac, after, int(reply), other) ==
                     (i, cut["selected"] if i == 1 else alternate, relay, alternate, i, "0"), "gateway receipt")
             require(hop == f"hop probe={i} relay_next=direct", "relay path")
-    _, outcomes = relay_frames.check(stock, traced, 5, routers, rows, steering_trial=True, steered=not equal)
+    _, outcomes = relay_frames.check(stock, traced, 5, routers, rows, steering_trial=True, steered=not equal, managed=managed)
     expiry = int(rows[-1][0].split("relay_delta=")[1])
     if not equal:
         require(outcomes["OK"] == 10 and expiry <= 1, "steered transmission")
@@ -75,6 +75,8 @@ def run(build, seed, arm):
             require(expiry == 0, "retry expiry after settling")
     rollback = int(end["ms"]) - delay - 10000
     stale = end["low"] != "0"
+    if managed:
+        require(not stale, "manager failed to converge within six minutes")
     require(end["local"] == "0", "local rollback missing")
     if stale:
         require(arm == "leader" and rollback == 180000 and end["low"] == "15", "unexpected stale rollback")
@@ -88,30 +90,43 @@ def run(build, seed, arm):
         require(arm == "retry" and len(retries) == 1 and retries[0]["local"] == "0" and
                 int(retries[0]["low"]) & 2 and int(retries[0]["ms"]) >= delay + 11000, "unguarded retry")
     return dict(delay=delay, stale=stale, retry=bool(retries), expiry=expiry, misses=misses, rollback=rollback,
-                changed=outcomes["route_appeared"],
+                changed=outcomes["route_appeared"], switched=outcomes["in_flight_switch"],
                 partial=cut["low"] == "1", identity=(routers, start), prefix=traced.split("hop probe=10")[0])
 
 
 def paired(args):
-    build, seed = args
+    build, seed, managed = args
     try:
-        trials = {arm: run(build, seed, arm) for arm in ("leader", "retry", "all", "settled")}
-        trials["equal"] = run(build, seed, trials["settled"]["delay"])
+        trials = {arm: run(build, seed, arm, managed) for arm in ("leader", "retry", "all", "settled")}
+        trials["equal"] = run(build, seed, trials["settled"]["delay"], managed)
         early, retry = trials["leader"], trials["retry"]
         require(all(t["identity"] == early["identity"] for t in trials.values()), "topology mismatch")
-        require(early["prefix"] == retry["prefix"] and early["stale"] == retry["retry"], "retry pairing")
+        delayed = early["rollback"] > 180000 if managed else early["stale"]
+        require(early["prefix"] == retry["prefix"] and delayed == retry["retry"], "retry pairing")
+        if delayed:
+            require(retry["rollback"] < early["rollback"], "registration retry did not improve convergence")
         require(trials["settled"]["delay"] == trials["all"]["delay"] + 1000, "settling interval")
         return trials
     except Exception as error:
         raise ValueError(f"relay steering seed {seed}: {error}") from error
 
 
-if __name__ == "__main__":
+def sweep(build, managed):
     with ThreadPoolExecutor(max_workers=4) as pool:
-        runs = list(pool.map(paired, ((Path(sys.argv[1]), seed) for seed in range(1, 101))))
+        runs = list(pool.map(paired, ((build, seed, managed) for seed in range(1, 101))))
     for arm in runs[0]:
         group = [r[arm] for r in runs]
-        totals = {key: sum(t[key] for t in group) for key in ("partial", "misses", "expiry", "stale", "retry", "changed")}
-        print(arm, totals, "max_rollback_ms", max(t["rollback"] for t in group))
-    require(any(r["leader"]["stale"] for r in runs), "stale control not exercised")
+        totals = {key: sum(t[key] for t in group) for key in ("partial", "misses", "expiry", "stale", "retry", "changed", "switched")}
+        late = [t["rollback"] for t in group if t["rollback"] > 180000]
+        print(arm, totals, "max_rollback_ms", max(t["rollback"] for t in group),
+              "over_180s", len(late), "first_late_ms", min(late, default=None))
+    require(any(r["retry"]["retry"] for r in runs), "stale control not exercised")
+    if managed:
+        print("PASS  routing manager clears and host interface receipts across 100 relay seeds")
+        return
     print("PASS  paired relay steering and guarded registration retry across 100 seeds")
+
+
+if __name__ == "__main__":
+    sweep(Path(sys.argv[1]), False)
+    sweep(Path(sys.argv[1]), True)

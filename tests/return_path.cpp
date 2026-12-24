@@ -1,5 +1,6 @@
 // Exercise the peer's Thread return path independently of host gateway selection.
 #include <openthread/border_router.h>
+#include <openthread/border_routing.h>
 #include <openthread/link.h>
 #include <openthread/trel.h>
 #include <openthread/thread.h>
@@ -642,17 +643,23 @@ static void RelayReply(void *context, otMessage *, const otMessageInfo *, const 
 }
 
 #include "relay_steer.hpp"
+#include "relay_manager.hpp"
 
 enum class Restore { None, DataFirst, AckFirst, Both };
 static void RunRelay(Loss loss, uint32_t interval, Restore restore = Restore::None, unsigned reconnect = 0,
-                     Steer plan = Steer::Off, unsigned waitMs = 0)
+                     Steer plan = Steer::Off, unsigned waitMs = 0, bool managed = false)
 {
     Core sim;
     Node &relay = sim.CreateNode();
     Node &a = sim.CreateNode();
     Node &b = sim.CreateNode();
     Node &peer = sim.CreateNode();
+    Node *lan = managed ? &sim.CreateNode() : nullptr;
     sim.AdvanceTime(0);
+#if OPENTHREAD_CONFIG_RADIO_LINK_TREL_ENABLE
+    if (managed)
+        for (auto *node : {&relay, &a, &b, &peer}) otTrelSetEnabled(&node->GetInstance(), false);
+#endif
     AllowLinkBetween(relay, a);
     AllowLinkBetween(relay, b);
     AllowLinkBetween(relay, peer);
@@ -664,12 +671,17 @@ static void RunRelay(Loss loss, uint32_t interval, Restore restore = Restore::No
     sim.AdvanceTime(200000);
     VerifyOrQuit(relay.Get<Mle::Mle>().IsLeader() && peer.Get<Mle::Mle>().IsRouter());
     VerifyOrQuit(a.Get<Mle::Mle>().IsRouter() && b.Get<Mle::Mle>().IsRouter());
-    Publish(a);
-    Publish(b);
-    sim.AdvanceTime(10000);
     Ip6::Address src, dst;
-    Address(peer, "fd01::1234", dst);
-    SuccessOrQuit(src.FromString("fd02::5678"));
+    if (managed)
+        StartRelayManagers(sim, a, b, peer, *lan, src, dst);
+    else
+    {
+        Publish(a);
+        Publish(b);
+        sim.AdvanceTime(10000);
+        Address(peer, "fd01::1234", dst);
+        SuccessOrQuit(src.FromString("fd02::5678"));
+    }
     auto next = [&]() {
         uint16_t dest;
         SuccessOrQuit(peer.Get<NetworkData::Leader>().RouteLookup(dst, src, dest));
@@ -686,12 +698,14 @@ static void RunRelay(Loss loss, uint32_t interval, Restore restore = Restore::No
     VerifyOrQuit(old == (preferred ? failed : survivor));
     VerifyOrQuit(peer.Get<RouterTable>().GetNextHop(failed) == mac);
     VerifyOrQuit(peer.Get<RouterTable>().GetNextHop(survivor) == mac);
-    RelaySteering steering(relay, lost, live, peer);
+    RelaySteering steering(relay, lost, live, peer, managed);
     unsigned elapsed = steering.Prepare(sim, plan, waitMs, next);
-    Address(live, "fd02::5678", src);
+    if (!managed) Address(live, "fd02::5678", src);
     uint16_t reply = 0;
     Ip6::Icmp::Handler handler(RelayReply, &reply);
-    SuccessOrQuit(live.Get<Ip6::Icmp>().RegisterHandler(handler));
+    RelayEgress egress{src, dst, reply};
+    if (managed) otIp6SetReceiveCallback(&live.GetInstance(), RelayEgress::Receive, &egress);
+    else SuccessOrQuit(live.Get<Ip6::Icmp>().RegisterHandler(handler));
     auto expiries = [](Node &node) { return otLinkGetCounters(&node.GetInstance())->mTxDirectMaxRetryExpiry; };
     uint32_t relayBase = expiries(relay);
     uint32_t peerBase = expiries(peer);
@@ -706,12 +720,17 @@ static void RunRelay(Loss loss, uint32_t interval, Restore restore = Restore::No
     if (reconnect) printf("source peer=%04x\n", peer.Get<Mle::Mle>().GetRloc16());
     uint16_t originalReply = 0;
     Ip6::Icmp::Handler otherHandler(RelayReply, &originalReply);
+    RelayEgress original{src, dst, originalReply};
     if (restore == Restore::None)
         lost.SetPowered(false);
     else
     {
-        Address(lost, "fd02::5678", src);
-        SuccessOrQuit(lost.Get<Ip6::Icmp>().RegisterHandler(otherHandler));
+        if (managed) otIp6SetReceiveCallback(&lost.GetInstance(), RelayEgress::Receive, &original);
+        else
+        {
+            Address(lost, "fd02::5678", src);
+            SuccessOrQuit(lost.Get<Ip6::Icmp>().RegisterHandler(otherHandler));
+        }
         // The relay, peer and alternate remain colocated. Only the preferred
         // router is out of range, and all four radios stay powered.
         lost.SetPosition(10.0f, 0.0f);
@@ -804,10 +823,15 @@ static void RunRelay(Loss loss, uint32_t interval, Restore restore = Restore::No
     }
 #endif
     steering.Rollback(sim, plan, elapsed + count * interval, next);
-    if (restore != Restore::None)
+    if (managed)
+    {
+        otIp6SetReceiveCallback(&lost.GetInstance(), nullptr, nullptr);
+        otIp6SetReceiveCallback(&live.GetInstance(), nullptr, nullptr);
+    }
+    else if (restore != Restore::None)
         SuccessOrQuit(lost.Get<Ip6::Icmp>().UnregisterHandler(otherHandler));
     otLinkSetPcapCallback(&peer.GetInstance(), nullptr, nullptr);
-    SuccessOrQuit(live.Get<Ip6::Icmp>().UnregisterHandler(handler));
+    if (!managed) SuccessOrQuit(live.Get<Ip6::Icmp>().UnregisterHandler(handler));
 }
 // Contrast an explicit rollback on timeout with an unsafe shutdown using
 // the same stale peer view. Neither path runs the firmware stop sequence.
@@ -1041,7 +1065,7 @@ int main(int argc, char **argv)
     using namespace ot::Nexus;
     if (argc != 1)
     {
-        if (argc == 3 && !strcmp(argv[1], "--relay-steer"))
+        if (argc == 3 && (!strcmp(argv[1], "--relay-steer") || !strcmp(argv[1], "--relay-manager")))
         {
             Steer plan = Steer::Equal;
             unsigned wait = 0;
@@ -1056,7 +1080,7 @@ int main(int argc, char **argv)
                 if (end == argv[2] || *end || delay > 30000) return 2;
                 wait = static_cast<unsigned>(delay);
             }
-            RunRelay(Loss::Preferred, 1000, Restore::Both, 5, plan, wait);
+            RunRelay(Loss::Preferred, 1000, Restore::Both, 5, plan, wait, !strcmp(argv[1], "--relay-manager"));
             return 0;
         }
         if (argc == 3 && !strcmp(argv[1], "--relay-restore"))

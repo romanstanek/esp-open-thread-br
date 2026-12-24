@@ -151,6 +151,10 @@ def snapshot(exchange):
     return result
 
 
+class StaleDemotion(ValueError):
+    """Only the departing gateway's low route remains inconsistent."""
+
+
 def check_pair(exchange, a, b, baseline, steered=False, *, overlap=False, demoted=None):
     require(a in BOARDS and b in BOARDS and a != b and set(baseline) == set(BOARDS))
     current = snapshot(exchange)
@@ -162,6 +166,7 @@ def check_pair(exchange, a, b, baseline, steered=False, *, overlap=False, demote
     if demoted is not None:
         require(overlap and not steered and set(demoted) == active - {a, b})
         expected.update({current[k].locator: "low" for k in demoted})
+    stale = False
     for key, state in current.items():
         require(state.identity == baseline[key].identity)
         rows = ot(exchange, key, "ot netdata show")
@@ -186,5 +191,11 @@ def check_pair(exchange, a, b, baseline, steered=False, *, overlap=False, demote
             match = re.fullmatch(r"fc00::/7 sa? (low|med) ([0-9a-f]{4})", line)
             require(match)
             observed[int(match[2], 16)] = match[1]
-        require(len(observed) == len(routes) and observed.keys() <= allowed and expected.items() <= observed.items())
+        require(len(observed) == len(routes) and observed.keys() <= allowed)
+        if not overlap and not steered and observed == {current[a].locator: "low", current[b].locator: "med"}:
+            stale = True
+        else:
+            require(expected.items() <= observed.items())
+    if stale:
+        raise StaleDemotion("inconsistent handoff topology")
     return current

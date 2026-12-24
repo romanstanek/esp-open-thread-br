@@ -2743,6 +2743,59 @@ handoff checks in `tools/handoff_trial.py` at 22 to 25 seconds. Verify
 all four views after clearing preferences even when probes succeeded.
 The registration retry remains confined to simulation.
 
+### Routing manager rollback after relay isolation
+
+The `--relay-manager` comparison on 24 December replaced direct route
+publication with two OpenThread routing managers using a shared custom
+OMR. The peer acquired its address through SLAAC. A simulated LAN host
+provided the source address, and both gateways checked the returned
+ICMP IDs and addresses at the Thread-to-host receive callback. This
+measures delivery to that callback. Ethernet transmission, host route
+choice and the ESP forwarding worker remain outside the simulation.
+Both Nexus builds ran with TREL disabled for this comparison.
+
+The manager set and cleared the Thread route preference through the
+public API. Each row covers 100 seeds per build. Both builds produced
+the same counts, and the instrumented and stock runs agreed. The
+simulator polled rollback every 100 ms for up to six minutes and
+rechecked restored preferences 30 seconds later.
+
+| Isolation condition | Misses in 1,000 probes | Relay retry expiries | Longest rollback |
+| --- | ---: | ---: | ---: |
+| Leader sees low | 0 | 92 | 299 s |
+| Same cut with a conditional registration retry | 0 | 92 | 14.2 s |
+| All four see low | 0 | 66 | 100 ms |
+| All four see low plus one second | 0 | 0 | 100 ms |
+| Equal preferences at the preceding cut times | 531 | 400 | No reset requested |
+
+In 46 early cuts all four views took 296.1 to 299 seconds to return
+to medium. Only these 46 paired trials triggered a retry. A successful
+echo alone therefore cannot confirm rollback. In two equal-preference
+controls, the peer switched back to the original gateway during probe 7.
+Both the relay trace and the receiving gateway confirmed that switch.
+The retry remains simulation-only.
+
+### Aborted staged handoffs
+
+If steering fails before the stop command, `tools/handoff_trial.py`
+attempts to clear both overrides. When both clears are acknowledged,
+it checks that both gateways in the interrupted trial appear at medium
+in all four Network Data views before another demotion. After the
+usual ten one-second waits, only a remaining low route on the departing
+gateway qualifies for up to twenty more read-only checks 15 seconds
+apart. Every other topology check must pass. A persistent mismatch or
+failed verification raises `unconfirmed staged rollback` and leaves the
+current gateways forwarding. If a clear remains unacknowledged the
+runner still attempts to re-enable MP10 and P4, but blocks further
+demotions and spare stops. Temporary OMR settings on active spares
+may remain in place. Inspect the active pair before resuming recovery.
+Network Data cannot establish the Ethernet RIO preference.
+
+Injected console tests interrupted the Waveshare-to-S3 handoff and
+held the Waveshare route low in P4's view. A 299-second delay allowed
+subsequent restoration of MP10 and P4. A persistent mismatch prevented
+further stops and demotions. Neither case involved physical consoles.
+
 ## Unattended development queue
 
 Work on `failover/return-path-recovery`. Keep simulation, retained bench

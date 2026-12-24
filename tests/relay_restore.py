@@ -16,7 +16,7 @@ PROBE = re.compile(r"relay probe=(\d+) dest=([0-9a-f]{4}) mac=([0-9a-f]{4}) afte
                    r"reply=(\d+) original_reply=(\d+) peer_delta=0 relay_delta=(\d+)")
 
 
-def parse(output, restore):
+def parse(output, restore, *, managed=False):
     events = [line for line in output.splitlines() if line.startswith(("relay probe=", "restore both "))]
     if len(events) != 11 or events[restore - 1] != f"restore both probe={restore}":
         raise ValueError("missing or mistimed radio restoration")
@@ -42,8 +42,11 @@ def parse(output, restore):
             raise ValueError(f"invalid router or discontinuous path {line}")
         # Both gateway handlers must identify the current probe. A single
         # nonzero ID supplies the delivery evidence, independent of lookup.
+        # Managed controls can switch between request injection and reply.
+        # The caller verifies the receipt against the per-frame trace.
+        switched = managed and dest == survivor and after == lost and i >= restore
         if (int(probe) != i or (int(reply), int(original)) not in ((0, 0), (i, 0), (0, i))
-                or (int(reply) and dest != survivor) or (int(original) and (dest != lost or i < restore))):
+                or (int(reply) and dest != survivor) or (int(original) and ((dest != lost and not switched) or i < restore))):
             raise ValueError(f"invalid relay delivery {line}")
         delivered.append("survivor" if int(reply) else "original" if int(original) else "lost")
         path = re.fullmatch(rf"hop probe={i} relay_next=(direct|alternate|none|peer)", hops[i - 1])

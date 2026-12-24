@@ -16,7 +16,7 @@ from qualify import ROOT
 from handoff_preflight import endpoints, scan, verify
 from handoff_rotation import (MODES, RESTORE_FILES, check_timing, post_stop_probe, require,
                               restored_probe, review, schedule)
-from handoff_topology import check_pair, parse_status, snapshot
+from handoff_topology import StaleDemotion, check_pair, parse_status, snapshot
 from planned_handoff import PING, analyze
 
 
@@ -205,6 +205,22 @@ def run(directory, mode, *, alternate, exchange, preflight, host, clock=time, bu
                 clock.sleep(1)
         return check_pair(exchange, a, b, baseline, overlap=overlap, demoted=demoted)
 
+    def confirm_rollback(a, b):
+        try:
+            converged(a, b)
+        except StaleDemotion:
+            # A missed update can take five minutes to synchronize. Only
+            # extend polling for this exact mismatch on an identified pair.
+            print("waiting for staged rollback", file=f, flush=True)
+            for _ in range(20):
+                clock.sleep(15)
+                try:
+                    check_pair(exchange, a, b, baseline)
+                    return
+                except StaleDemotion:
+                    continue
+            raise
+
     def pair(a, b, *, recovering=False):
         with ExitStack() as actions:
             # Attempt both restorations even if one console fails.
@@ -282,7 +298,10 @@ def run(directory, mode, *, alternate, exchange, preflight, host, clock=time, bu
         stop(spare)
         require(not status(spare).enabled, "unexpected active gateway")
 
+    rollback_pair = None
+
     def trial(a, b, c, cleanup):
+        nonlocal rollback_pair
         target = pair(a, b)[c].address
         other_label = next(label for label in peers if label not in (a, b, c))
         other = peers[other_label]
@@ -317,9 +336,12 @@ def run(directory, mode, *, alternate, exchange, preflight, host, clock=time, bu
                 return stamp
 
             def withdraw():
+                nonlocal rollback_pair
                 record("withdraw", a)
                 if timing is not None:
                     timing["command_ns"] = unix()
+                # A lost stop reply may mean the gateway is already off.
+                rollback_pair = None
                 stop(a)
                 if timing is not None:
                     timing["ack_ns"] = unix()
@@ -338,6 +360,7 @@ def run(directory, mode, *, alternate, exchange, preflight, host, clock=time, bu
                                 override(cleanup, a, "rioprf")
                             override(cleanup, a, "routeprf")
                             record("steer", a)
+                            rollback_pair = (a, b)
                             ot(a, "routeprf low")
                             ot(a, "rioprf low")
                         else:
@@ -407,6 +430,13 @@ def run(directory, mode, *, alternate, exchange, preflight, host, clock=time, bu
                 print(f"{a}{b} final {b} {[result]!r}", file=f, flush=True)
             complete = True
         finally:
+            # With an unacknowledged clear, pair() can still re-enable
+            # the originals but already forbids demotion during overlap.
+            if rollback_pair is not None and not pending:
+                try:
+                    confirm_rollback(*rollback_pair)
+                except (ValueError, OSError, subprocess.TimeoutExpired) as error:
+                    raise ValueError("unconfirmed staged rollback") from error
             with ExitStack() as recovery:
                 for k in sorted(modified):
                     recovery.callback(restore_policy, k)

@@ -811,6 +811,48 @@ class Collector(unittest.TestCase):
         self.assertEqual(lab.restorations, ["fd22::1", "fd22::2"] * 2)
         self.assertEqual((root / "withdrawals.txt").read_text(), "")
 
+    def test_failed_spare_steering_requires_clear_in_every_view(self):
+        # The third edge demotes Waveshare. A later overlap check on MP10
+        # and P4 alone can miss stale low preference on this extra publisher.
+        for persistent in (True, False):
+            with tempfile.TemporaryDirectory() as tmp, self.subTest(persistent=persistent):
+                lab = Lab("staged", False)
+                root = Path(tmp) / "session"
+                reads = []
+
+                def exchange(board, command):
+                    answer = lab.exchange(board, command)
+                    if board == "w" and command == "ot br rioprf low" and lab.start is not None:
+                        raise TimeoutError("lost steering acknowledgement")
+                    if (board == "p" and command == "ot netdata show" and
+                            ("w", "ot br rioprf clear") in lab.commands and "w" in lab.fleet.enabled
+                            and "w" not in lab.fleet.low):
+                        self.assertIn("fc00::/7 sa med 0800", answer)
+                        reads.append(lab.t)
+                        if persistent or reads[-1] - reads[0] < 299:
+                            return answer.replace("fc00::/7 sa med 0800", "fc00::/7 sa low 0800")
+                    return answer
+
+                error = ValueError if persistent else TimeoutError
+                reason = "unconfirmed staged rollback" if persistent else "lost steering acknowledgement"
+                with self.assertRaisesRegex(error, reason):
+                    run(root, "staged", alternate=False, exchange=exchange, host=lab, clock=lab,
+                        builds=lab.builds(root.parent), preflight=lambda: True)
+                self.assertEqual(lab.departures, ["m", "p"])
+                self.assertFalse(lab.fleet.low)
+                self.assertGreaterEqual(len(reads), 2)
+                runner = (root / "runner.txt").read_text()
+                if persistent:
+                    self.assertGreaterEqual(reads[-1] - reads[0], 300)
+                    self.assertEqual(lab.fleet.enabled, set("ws"))
+                    cleared = lab.commands.index(("w", "ot br rioprf clear"))
+                    self.assertFalse(any(cmd == "lab stop" or cmd.endswith("prf low")
+                                         for _, cmd in lab.commands[cleared+1:]))
+                    self.assertNotIn("restored True", runner)
+                else:
+                    self.assertEqual(lab.fleet.enabled, set("mp"))
+                    self.assertIn("restored True", runner)
+
     def test_failed_local_cleanup(self):
         with self.assertRaisesRegex(ValueError, "incomplete local withdrawal"):
             self.collect(fault="withdrawal")

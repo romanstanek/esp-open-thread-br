@@ -3,7 +3,7 @@ from collections import Counter
 import re
 
 
-def check(stock, traced, restore, routers, rows, *, steering_trial=False, steered=False):
+def check(stock, traced, restore, routers, rows, *, steering_trial=False, steered=False, managed=False):
     original, alternate, relay = routers
     plain = [line for line in traced.splitlines() if not line.startswith(("forward ", "finish "))]
     if plain != stock.splitlines():
@@ -21,6 +21,9 @@ def check(stock, traced, restore, routers, rows, *, steering_trial=False, steere
             expected.append(f"restore both probe={i}")
         fields = dict(item.split("=") for item in probe.split()[1:])
         dest = alternate if steered else fields["dest"]
+        if managed and int(fields["original_reply"]) and dest == alternate and fields["after"] == original:
+            dest = original
+            outcomes["in_flight_switch"] += 1
         path = lookup.split("=")[-1]
         begin = len(expected)
         # On ingress OpenThread clears a route pointing back to the sender.

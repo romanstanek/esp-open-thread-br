@@ -4,7 +4,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-from handoff_topology import check_pair, parse_status, snapshot
+from handoff_topology import StaleDemotion, check_pair, parse_status, snapshot
 
 
 class Fleet:
@@ -78,6 +78,22 @@ class Topology(unittest.TestCase):
                        "ESP-ROM:esp32s3-20210327", "Guru Meditation Error: Core 0 panic"):
             with self.subTest(banner=banner), self.assertRaises(ValueError):
                 parse_status(status + banner + "\n")
+
+    def test_stale_demotion_requires_otherwise_complete_views(self):
+        self.lab.low = {"m"}
+        with self.assertRaises(StaleDemotion):
+            check_pair(self.lab.exchange, "m", "p", self.start)
+
+        def changed(board, command):
+            answer = self.lab.exchange(board, command)
+            if board == "p" and command == "ot netdata show":
+                return answer.replace("fc00::/7 sa med 1000", "fc00::/7 sa low 1000")
+            return answer
+
+        # The last board also shows a low survivor. Do not extend the wait.
+        with self.assertRaises(ValueError) as failure:
+            check_pair(changed, "m", "p", self.start)
+        self.assertNotIsInstance(failure.exception, StaleDemotion)
 
     def test_inactive(self):
         text = self.lab.exchange("m", "lab status").replace(
