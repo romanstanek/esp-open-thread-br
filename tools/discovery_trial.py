@@ -281,7 +281,7 @@ def verify(frames, times, router, browser, address, *, native_startup=False, lea
     return report
 
 
-def check_link(stream, endpoints):
+def link_senders(stream, endpoints):
     """Require one Ethernet segment and distinct, stable multicast senders."""
     from mdns_pcap import _frames, ipv6_vlan
 
@@ -307,7 +307,11 @@ def check_link(stream, endpoints):
                 "invalid or conflicting Ethernet source")
     require(len(set(sources.values())) == len(sources), "shared Ethernet source")
     stream.seek(0)
-    return end
+    return end, sources
+
+
+def check_link(stream, endpoints):
+    return link_senders(stream, endpoints)[0]
 
 
 def verify_capture(stream, times, router, browser, address, *, leases=None, studio_ttl=None):

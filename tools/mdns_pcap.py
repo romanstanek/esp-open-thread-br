@@ -66,6 +66,12 @@ def ipv6_vlan(frame):
 
 def packets(stream: BinaryIO) -> Iterator[Tuple[int, IPv6Address, IPv6Address, bytes]]:
     """Yield (timestamp_ns, source, destination, DNS bytes), or raise ValueError."""
+    for stamp, src, dst, payload, _ in packets_with_mac(stream):
+        yield stamp, src, dst, payload
+
+
+def packets_with_mac(stream: BinaryIO) -> Iterator[Tuple[int, IPv6Address, IPv6Address, bytes, bytes]]:
+    """Keep the Ethernet sender with each validated mDNS datagram."""
     for stamp, frame in _frames(stream):
         tags = ipv6_vlan(frame)
         if tags is None:
@@ -119,4 +125,4 @@ def packets(stream: BinaryIO) -> Iterator[Tuple[int, IPv6Address, IPv6Address, b
         padded = udp + (b"\0" if size % 2 else b"")
         if not checksum or sum(word for word, in struct.iter_unpack("!H", pseudo + padded)) % 65535:
             raise ValueError("invalid mDNS UDP checksum")
-        yield stamp, src, dst, udp[8:]
+        yield stamp, src, dst, udp[8:], frame[6:12]

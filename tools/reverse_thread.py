@@ -26,8 +26,8 @@ from ipaddress import IPv6Address
 from pathlib import Path
 import re
 
-from discovery_trial import GROUP, SECOND, check_link
-from mdns_pcap import packets
+from discovery_trial import GROUP, SECOND, check_link, link_senders
+from mdns_pcap import packets, packets_with_mac
 from mdns_wire import AAAA, PTR, SRV, TXT, records, require
 
 DOMAIN = "default.service.arpa."
@@ -173,7 +173,10 @@ def verify_lifecycle(stream, source, proxy, token, ipv6, markers, *, silent=Fals
     require(all(type(t) is int and t > 0 for t in times) and times == sorted(set(times)),
             "invalid trial times")
     desk, update, updated, rename, lamp, stop_lamp, empty, done = times[-8:]
-    require(check_link(stream, (source, proxy)) >= done, "capture ends before final browse")
+    # Learn both stable multicast senders over the whole capture. The
+    # first proxy query can occur after the disabled window.
+    end, senders = link_senders(stream, (source, proxy))
+    require(end >= done, "capture ends before final browse")
     service = (b"_obrbench", b"_udp", b"local")
     old, new = ((label + token.encode(), *service) for label in (b"desk-", b"lamp-"))
     host = (b"obr-" + token.encode(), b"local")
@@ -193,7 +196,7 @@ def verify_lifecycle(stream, source, proxy, token, ipv6, markers, *, silent=Fals
         return (all(live.get((instance, kind), 0) > stamp for kind in (PTR, SRV, TXT))
                 and live.get((host, AAAA), 0) > stamp)
 
-    for now, src, dst, payload in packets(stream):
+    for now, src, dst, payload, mac in packets_with_mac(stream):
         while checks and checks[0][0] <= now:
             stamp, instance = checks.popleft()
             require(active(instance, stamp), "missing live registration at marker")
@@ -201,9 +204,9 @@ def verify_lifecycle(stream, source, proxy, token, ipv6, markers, *, silent=Fals
         if times[0] < now < rename:
             require(active(old, now), "registration expired during desk phase")
         if silent and disabled <= now <= disabled_done:
-            require(src != proxy, "proxy traffic during disabled browse")
+            require(src != proxy and mac != senders.get(proxy.packed), "proxy traffic during disabled browse")
         if silent and stop_lamp <= now <= done:
-            require(src != source, "publisher still visible during isolation")
+            require(src != source and mac != senders.get(source.packed), "publisher still visible during isolation")
         if src == proxy and dst == GROUP:
             # Isolated fresh browse, one PTR question without known answers.
             if (payload[:12] == bytes.fromhex("000000000001000000000000")

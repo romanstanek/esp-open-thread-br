@@ -741,6 +741,12 @@ Run a separate trial with a fresh token. Keep the Thread DNS server
 running throughout. Use a dedicated wired publisher and a separate
 receiver on the router side of the link that will be isolated. Save a
 continuous capture and record markers on the same clock as above.
+Use distinct, stable Ethernet MAC addresses for the proxy and publisher.
+Replay learns each sender from its multicast traffic. During the disabled
+browse and publisher isolation windows it checks both the IPv6 source
+and Ethernet sender of captured IPv6 mDNS packets, including unicast.
+An additional link-local address on the same interface does not establish
+silence.
 
 1. Start with `lab srp mdns off`. Wait for `open=0 socket=0` and
    `released=1`. Publish desk and check all four live records on the LAN.

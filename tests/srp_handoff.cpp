@@ -184,6 +184,8 @@ static void Deliver(Core &sim, Node &server, Node &peer, unsigned version)
     SuccessOrQuit(otUdpClose(&peer.GetInstance(), &listener));
 }
 
+#include "srp_pending.hpp"
+
 static Ip6::Address PreferredAddress(Node &peer, const Ip6::Prefix &prefix)
 {
     Ip6::Address selected;
@@ -384,7 +386,9 @@ int main(int argc, char **argv)
     bool rapid = argc == 2 && !strcmp(argv[1], "--cable-rapid");
     bool renumber = rapid || (argc == 2 && !strcmp(argv[1], "--cable-renumber"));
     bool cable = renumber || (argc == 2 && !strcmp(argv[1], "--cable-shared"));
-    bool warm = lease || cable || retry || aged || returning || wired || (argc == 2 && !strcmp(argv[1], "--warm"));
+    bool pending = argc == 2 && !strcmp(argv[1], "--pending");
+    bool deferred = argc == 2 && !strcmp(argv[1], "--deferred");
+    bool warm = pending || deferred || lease || cable || retry || aged || returning || wired || (argc == 2 && !strcmp(argv[1], "--warm"));
     bool cut = warm || (argc == 2 && !strcmp(argv[1], "--power-cut"));
     bool mdnsOnly = argc == 2 && !strcmp(argv[1], "--mdns-only");
     VerifyOrQuit(argc == 1 || cut || mdnsOnly);
@@ -527,6 +531,10 @@ int main(int argc, char **argv)
         SuccessOrQuit(otMdnsSetEnabled(&lan.GetInstance(), false, 1));
     }
 
+    if (pending || deferred) {
+        PendingService(sim, peer, first, second, old, replacement, service, value, pending);
+        return 0;
+    }
     if (cable) {
         CableDiscovery(sim, first, second, peer, lan, old, replacement, service, renumber, rapid);
         return 0;

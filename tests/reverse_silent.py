@@ -1,5 +1,6 @@
 """Synthetic disabled-proxy control and silent LAN publisher loss."""
 from io import BytesIO
+from ipaddress import IPv6Address
 from pathlib import Path
 from runpy import run_path
 import subprocess
@@ -103,6 +104,30 @@ class SilentLoss(unittest.TestCase):
             self.check(enabled=question(16))
         with self.assertRaises(ValueError):
             self.check(final=question(246))
+
+    def test_silent_windows_follow_sender_mac_across_addresses(self):
+        alias = IPv6Address("fe80::abcd")
+        publisher, proxy, unrelated = (bytes.fromhex(f"02000000000{i}") for i in (1, 2, 3))
+
+        def probe(sec, mac, dst=fixture["GROUP"]):
+            dns = pack("!6H", 0, 0, 1, 0, 0, 0) + OTHER + pack("!HH", PTR, 1)
+            data = fixture["frame"](dns, alias, dst)
+            dest = data[:6] if dst == fixture["GROUP"] else unrelated
+            return fixture["record"](dest + mac + data[12:], sec=sec)
+
+        for dst in (fixture["GROUP"], IPv6Address("fe80::cd")):
+            with self.subTest(dst=dst):
+                for sec in (2, 7, 12):
+                    with self.assertRaisesRegex(ValueError, "proxy traffic"):
+                        self.check(disabled=probe(sec, proxy, dst))
+                for sec in (148, 150, 253):
+                    with self.assertRaisesRegex(ValueError, "publisher still visible"):
+                        self.check(final=question() + probe(sec, publisher, dst) if sec == 253
+                                   else probe(sec, publisher, dst) + question())
+                self.check(disabled=probe(7, unrelated, dst), after=probe(150, unrelated, dst))
+                # Other link-local addresses on these interfaces outside the
+                # respective quiet windows are legitimate.
+                self.check(disabled=probe(7, publisher, dst), after=probe(150, proxy, dst))
 
     def test_isolation_cannot_be_replaced_by_withdrawal(self):
         with self.assertRaises(ValueError):

@@ -1636,6 +1636,49 @@ application access or Ethernet-to-Thread forwarding. This scenario uses
 different routing and registration settings from the cold test, so timing
 differences cannot be attributed to caching alone.
 
+### Changing the service while the selected server is offline
+
+Run `python3 tests/srp_pending.py build-ot-return --sweep` and repeat
+with `build-ot-radio`. The [Nexus experiment](../tests/srp_pending.hpp)
+starts with a continuous LAN browser showing port 12345 and TXT
+`v=1`. Cut the selected gateway's power. Change the publisher to
+12346 and `v=2` immediately while its SRP client still selects the
+offline server. In the paired control, wait for the replacement to
+accept the original registration before making the edit. A second
+browser starts empty at the cut in both trials.
+
+At the cut, the surviving Thread router sends one datagram to the
+cached port and another to the other port at the same resolved address.
+The listener receives only the datagram sent to its active port.
+In the immediate-edit trials, the cached listing therefore looks
+complete while pointing at the wrong port. In the deferred control
+the cached port still works. These probes use Thread-local UDP.
+
+On 24 December both browsers first showed the full updated record set
+in the same 100 ms sample in every trial. Times below are simulated
+seconds from the cut, with 100 matched seeds per configuration.
+
+| Configuration | Immediate edit, min / median / max | Deferred edit, min / median / max | Immediate edit earlier |
+| --- | ---: | ---: | ---: |
+| TREL enabled | 102.1 / 108.7 / 160.3 | 135.2 / 141.5 / 168.0 | 95/100 |
+| Radio only | 102.3 / 108.05 / 136.6 | 134.9 / 140.25 / 168.5 | 100/100 |
+
+The continuous browser retained the complete old tuple until the new
+one appeared. No sample showed missing or mixed records. Shorter
+transitions remain possible. In both configurations replacement
+selection coincided with removal of the old SRP server in Network
+Data. Median selection times were 101.7 seconds for the immediate edit
+and 134 seconds for the deferred edit. An edit also changes traffic
+during the outage, so the paired difference cannot be attributed to
+cache behavior alone.
+
+The first observed registration at the replacement contained the new
+port and TXT in every immediate-edit trial. After confirmation, a
+datagram reached the updated service. Both browsers stayed current
+over a further 180 seconds of sampling and cleared after explicit
+removal. On hardware, check the actual service endpoint as well as
+the browse result and record when each changes.
+
 ### Ethernet UDP after discovery
 
 The `wired` scenario uses the same shared OMR and continuous observer.

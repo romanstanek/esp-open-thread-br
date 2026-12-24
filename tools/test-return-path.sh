@@ -115,6 +115,7 @@ python3 tests/mlr_recovery.py "$build"
 python3 tests/matter_mlr.py "$build"
 python3 tests/matter_outage.py "$build"
 python3 tests/srp_return_measurements.py
+python3 tests/srp_pending.py "$build"
 python3 tests/srp_handoff.py "$build"
 
 # Compare the same devices and traffic with the SDK responder and with

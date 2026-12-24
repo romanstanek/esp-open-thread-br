@@ -42,6 +42,14 @@ The estimate is 16/24 points (67%). One of six milestones has completed
 all acceptance steps. The score is an engineering estimate, separate from
 the packet delivery rates and the count of tested hardware pairs.
 
+In [400 simulated discovery trials](docs/srp.md#changing-the-service-while-the-selected-server-is-offline)
+on 24 December, a port change at gateway loss left the continuous
+browser showing a complete but obsolete service for a median of
+108.7 seconds with TREL and 108.05 seconds with radio only. At the cut,
+the new port received a Thread-local datagram while the cached port
+failed. The physical discovery trial still needs independent service
+and packet observations.
+
 On 24 December the physical endurance run reached 21 hours 15 minutes
 with 256 samples, 10,200 wired replies, 5,100 mesh replies and no reported
 health issues. MP10 carried all wired traffic. This interval provides
