@@ -320,7 +320,11 @@ def initial_jitter(events, register, wait_ms):
     wait = ADVANCE.match(events[end]["text"])
     if int(wait[1]) * 1000 + int(wait[2]) != wait_ms:
         return None
-    draws = [e["text"] for e in events[start:end] if "Use random tx jitter" in e["text"]]
+    return single_draw(events[start:end])
+
+
+def single_draw(events):
+    draws = [e["text"] for e in events if "Use random tx jitter" in e["text"]]
     if len(draws) != 1:
         return None
     match = re.fullmatch(r"\[I\] SrpClient-+: Use random tx jitter (\d+) from \[(\d+), (\d+)\]", draws[0])
@@ -328,6 +332,33 @@ def initial_jitter(events, register, wait_ms):
         return None
     delay, low, high = map(int, match.groups())
     return delay if low <= delay <= high else None
+
+
+def retry_jitter(events, callback, first_check, retry_wait):
+    """Bind a logged draw to the first timeout in the second simulated wait."""
+    end = events.index(callback)
+    stamp = callback["time_ms"]
+    if not first_check <= stamp <= first_check + retry_wait:
+        return None
+    advances = [i for i in range(end) if ADVANCE.match(events[i]["text"])]
+    if not advances:
+        return None
+    start = advances[-1]
+    wait = ADVANCE.match(events[start]["text"])
+    if events[start]["time_ms"] != first_check or int(wait[1]) * 1000 + int(wait[2]) != retry_wait:
+        return None
+    # The pinned client schedules the retry before reporting ResponseTimeout.
+    # Reject mixed draws, incomplete transitions and unrelated timer events.
+    window = events[start + 1:end]
+    if sum("Use random tx jitter" in e["text"] for e in window) != 1:
+        return None
+    if len(window) < 3 or any(e["time_ms"] != stamp for e in window[-3:]):
+        return None
+    messages = [e["text"] for e in window[-3:]]
+    if (not re.fullmatch(r"\[I\] SrpClient-+: Timed out, no response", messages[-3])
+            or not re.fullmatch(r"\[I\] SrpClient-+: State Updating -> ToUpdate", messages[-2])):
+        return None
+    return single_draw([events[end - 1]])
 
 
 def analyze_test(test, waits, client, assertions=()):
@@ -409,6 +440,11 @@ def analyze_test(test, waits, client, assertions=()):
             result["timeout_matches_min_retry"] = (
                 timeout - first_key["time_ms"] == client["min_retry_wait_ms"])
             result["remaining_after_timeout_ms"] = retry_check - timeout
+            if result["first_within_wait"] and result["timeout_matches_min_retry"]:
+                retry_draw = retry_jitter(test["events"], timeouts[0], result["first_check_ms"], retry_wait)
+                if retry_draw is not None:
+                    result["retry_jitter_ms"] = retry_draw
+                    result["retry_jitter_margin_ms"] = retry_check - timeout - retry_draw
             result["remaining_vs_default_jitter_max_ms"] = (
                 client["max_tx_jitter_default_ms"] - (retry_check - timeout))
         later_keys = [event["time_ms"] for event in _events(
@@ -465,6 +501,13 @@ def analyze_trace(text, source=None):
                 "kind": "initial_jitter_exceeds_wait",
                 "overrun_ms": -scenario["first_jitter_margin_ms"],
                 "check_ms": scenario["first_check_ms"],
+            })
+        if scenario.get("retry_jitter_margin_ms", 0) < 0:
+            findings.append({
+                "test": scenario["name"],
+                "kind": "retry_jitter_exceeds_wait",
+                "overrun_ms": -scenario["retry_jitter_margin_ms"],
+                "check_ms": scenario["retry_check_ms"],
             })
         remaining = scenario.get("remaining_after_timeout_ms")
         if remaining is not None and remaining < source["client"]["max_tx_jitter_default_ms"]:
@@ -541,7 +584,8 @@ def format_report(report, path=None):
             "first_delay_ms", "first_delay_lower_bound_ms", "first_margin_ms",
             "first_within_wait", "timeouts_ms", "timeout_after_first_ms",
             "timeout_matches_min_retry", "retry_check_ms",
-            "remaining_after_timeout_ms", "exceeds_default_jitter_max",
+            "remaining_after_timeout_ms", "retry_jitter_ms", "retry_jitter_margin_ms",
+            "exceeds_default_jitter_max",
             "exceeds_reboot_jitter_max", "ended", "last_ms", "jitter_evidence", "jitter_draws_ms",
         ):
             if key in scenario:

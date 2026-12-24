@@ -248,3 +248,26 @@ pending_trace = FIRST_MISS.replace("00:00:22.000 AdvanceTime", line + "00:00:22.
 assert analyze_trace(pending_trace)["scenarios"][0]["first_jitter_margin_ms"] == -157
 assert "first_jitter_margin_ms" not in analyze_trace(delayed_trace.replace("1.000\n", "2.000\n"))["scenarios"][0]
 print("PASS  initial SRP jitter compared only with its matching simulated wait")
+
+# The callback comes after the retry draw, at the same simulated timestamp.
+timeout_line = "00:00:24.987 HandleSrpClientCallback() called with error ResponseTimeout"
+transition = """00:00:24.987 [I] SrpClient-----: Timed out, no response
+00:00:24.987 [I] SrpClient-----: State Updating -> ToUpdate
+"""
+retry_draw = "00:00:24.987 [I] SrpClient-----: Use random tx jitter 263 from [10, 500]\n"
+retry_trace = RETRY_MISS.replace(timeout_line, transition + retry_draw + timeout_line)
+for delay in (212, 213, 263):
+    report = analyze_trace(retry_trace.replace("jitter 263", f"jitter {delay}"))
+    info = scenario(report, "TestSrpAdvProxyReplacedEntries")
+    assert info["retry_jitter_ms"] == delay and info["retry_jitter_margin_ms"] == 213 - delay
+    assert not report["passed"]
+    findings = [f for f in report["findings"] if f["kind"] == "retry_jitter_exceeds_wait"]
+    assert [f["overrun_ms"] for f in findings] == ([50] if delay > 213 else [])
+for changed in (retry_trace.replace(transition, ""), retry_trace.replace(retry_draw, retry_draw * 2),
+                retry_trace.replace(retry_draw, retry_draw.replace("24.987", "24.986")),
+                retry_trace.replace("jitter 263", "jitter 501"), retry_trace.replace("2.000\n", "2.001\n"),
+                retry_trace.replace("24.987", "24.988"), retry_trace.replace("Updating ->", "Pending ->"),
+                retry_trace.replace(retry_draw + timeout_line, timeout_line + "\n" + retry_draw)):
+    info = scenario(analyze_trace(changed), "TestSrpAdvProxyReplacedEntries")
+    assert "retry_jitter_ms" not in info
+print("PASS  only a matching logged timeout retry establishes the scheduled retry margin")

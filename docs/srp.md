@@ -39,6 +39,23 @@ a scheduled delay with a deadline. Only a logged key registration supplies
 the observed `first_margin_ms`. Missing or ambiguous draws leave the
 timer comparison unset. No timing finding changes the test exit status.
 
+For `ReplacedEntries` the report also gives `retry_jitter_ms` and
+`retry_jitter_margin_ms` when the first registration met its deadline,
+the response timeout matches the pinned minimum and a single in-range
+draw follows the timeout transition in the matching second wait. The
+margin compares the scheduled retry with the check. It cannot establish
+delivery of that retry. Missing or ambiguous evidence leaves it unset.
+
+During clean qualification of `3a9048f` on 23 December, the first
+`DelayedCallback` check failed after a 1,306 ms draw against a 1,000 ms
+wait. In 100 further invocations of that same upstream test executable,
+92 passed. Five failed at `DelayedCallback` and two at
+`PendingNameConflicts` with late initial draws. One failed at
+`ReplacedEntries`. Its first key arrived at 23.055 s, the timeout at
+24.855 s and the retry draw was 395 ms. The scheduled retry fell 50 ms
+after the 25.200 s check. All eight failures were retained as failures.
+The 100 invocations are a diagnostic sample, separate from qualification.
+
 The host simulation now enables INFO logging and line-buffers the
 upstream suites. A recorded `PendingNameConflicts` failure had 1,288 ms
 left in the server-start jitter window when registration began. The
