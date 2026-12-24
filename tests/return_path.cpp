@@ -1,6 +1,7 @@
 // Exercise the peer's Thread return path independently of host gateway selection.
 #include <openthread/border_router.h>
 #include <openthread/link.h>
+#include <openthread/trel.h>
 #include <openthread/thread.h>
 #include <openthread/thread_ftd.h>
 #include "platform/nexus_core.hpp"
@@ -630,8 +631,18 @@ static void CaptureHop(const otRadioFrame *frame, bool tx, void *context)
     }
 }
 
+// A nonzero ID belongs to exactly one reply in this probe interval.
+static void RelayReply(void *context, otMessage *, const otMessageInfo *, const otIcmp6Header *header)
+{
+    const auto &icmp = *AsCoreTypePtr(header);
+    if (icmp.GetType() != Ip6::Icmp6Header::kTypeEchoReply) return;
+    auto &id = *static_cast<uint16_t *>(context);
+    VerifyOrQuit(!id && icmp.GetId());
+    id = icmp.GetId();
+}
+
 enum class Restore { None, DataFirst, AckFirst, Both };
-static void RunRelay(Loss loss, uint32_t interval, Restore restore = Restore::None)
+static void RunRelay(Loss loss, uint32_t interval, Restore restore = Restore::None, unsigned reconnect = 0)
 {
     Core sim;
     Node &relay = sim.CreateNode();
@@ -674,7 +685,7 @@ static void RunRelay(Loss loss, uint32_t interval, Restore restore = Restore::No
     VerifyOrQuit(peer.Get<RouterTable>().GetNextHop(survivor) == mac);
     Address(live, "fd02::5678", src);
     uint16_t reply = 0;
-    Ip6::Icmp::Handler handler(Reply, &reply);
+    Ip6::Icmp::Handler handler(RelayReply, &reply);
     SuccessOrQuit(live.Get<Ip6::Icmp>().RegisterHandler(handler));
     auto expiries = [](Node &node) { return otLinkGetCounters(&node.GetInstance())->mTxDirectMaxRetryExpiry; };
     uint32_t relayBase = expiries(relay);
@@ -688,7 +699,7 @@ static void RunRelay(Loss loss, uint32_t interval, Restore restore = Restore::No
                        restore == Restore::Both ? "both" : "power-off";
     printf("relay interval_ms=%u lost=%04x survivor=%04x mode=%s\n", interval, failed, survivor, mode);
     uint16_t originalReply = 0;
-    Ip6::Icmp::Handler otherHandler(Reply, &originalReply);
+    Ip6::Icmp::Handler otherHandler(RelayReply, &originalReply);
     if (restore == Restore::None)
         lost.SetPowered(false);
     else
@@ -701,11 +712,25 @@ static void RunRelay(Loss loss, uint32_t interval, Restore restore = Restore::No
         relay.SetRadioRange(5.0f);
         lost.SetRadioRange(5.0f);
     }
+#if OPENTHREAD_CONFIG_RADIO_LINK_TREL_ENABLE
+    Node *nodes[] = {&relay, &peer, &a, &b};
+    if (reconnect)
+        for (Node *node : nodes) otTrelResetCounters(&node->GetInstance());
+#endif
     unsigned firstReply = !preferred ? 1 : (interval == 1000 ? 6 : 8);
     unsigned count = restore == Restore::None ? firstReply + 1 : 10;
     for (uint16_t i = 1; i <= count; ++i)
     {
-        if (restore != Restore::None)
+        if (reconnect)
+        {
+            if (i == reconnect)
+            {
+                relay.SetRadioRange(100.0f);
+                lost.SetRadioRange(100.0f);
+                printf("restore both probe=%u\n", i);
+            }
+        }
+        else if (restore != Restore::None)
         {
             // Restore one transmitter at probe three and both at probe five.
             if (i == 3 && restore != Restore::AckFirst)
@@ -722,11 +747,26 @@ static void RunRelay(Loss loss, uint32_t interval, Restore restore = Restore::No
         uint16_t before = next();
         VerifyOrQuit(peer.Get<RouterTable>().GetNextHop(before) == mac);
         observed = Mle::kInvalidRloc16;
+        uint16_t via = relay.Get<RouterTable>().GetNextHop(before);
         live.SendEchoRequest(dst, i, 0, 64, &src);
         sim.AdvanceTime(interval);
         printf("relay probe=%u dest=%04x mac=%04x after=%04x reply=%u original_reply=%u peer_delta=%u relay_delta=%u\n",
                i, before, observed, next(), reply, originalReply, expiries(peer) - peerBase, expiries(relay) - relayBase);
         VerifyOrQuit(observed == mac && expiries(peer) == peerBase);
+        if (reconnect)
+        {
+            // Snapshot before the request. This is a lookup, not a capture of forwarding.
+            VerifyOrQuit(via == before || via == survivor || via == peer.Get<Mle::Mle>().GetRloc16() ||
+                         via == Mle::kInvalidRloc16);
+            printf("hop probe=%u relay_next=%s\n", i, via == before ? "direct" :
+                   via == survivor ? "alternate" : via == Mle::kInvalidRloc16 ? "none" : "peer");
+            VerifyOrQuit(relay.Get<Mle::Mle>().IsLeader() && peer.Get<Mle::Mle>().IsRouter());
+            VerifyOrQuit(lost.Get<Mle::Mle>().IsRouter() && live.Get<Mle::Mle>().IsRouter());
+            VerifyOrQuit(lost.Get<Mle::Mle>().GetRloc16() == failed && live.Get<Mle::Mle>().GetRloc16() == survivor);
+            VerifyOrQuit((!reply || reply == i) && (!originalReply || originalReply == i));
+            VerifyOrQuit(!reply || !originalReply);
+            continue;
+        }
         if (restore != Restore::None)
         {
             // Data can arrive even when the ACK cannot return. Both one-way
@@ -746,6 +786,16 @@ static void RunRelay(Loss loss, uint32_t interval, Restore restore = Restore::No
         VerifyOrQuit(before == (i < firstReply ? failed : survivor));
         VerifyOrQuit(reply == (i < firstReply ? 0 : i));
     }
+#if OPENTHREAD_CONFIG_RADIO_LINK_TREL_ENABLE
+    if (reconnect)
+    {
+        for (Node *node : nodes)
+        {
+            const auto *counters = otTrelGetCounters(&node->GetInstance());
+            VerifyOrQuit(!counters->mTxPackets && !counters->mRxPackets);
+        }
+    }
+#endif
     if (restore != Restore::None)
         SuccessOrQuit(lost.Get<Ip6::Icmp>().UnregisterHandler(otherHandler));
     otLinkSetPcapCallback(&peer.GetInstance(), nullptr, nullptr);
@@ -983,6 +1033,12 @@ int main(int argc, char **argv)
     using namespace ot::Nexus;
     if (argc != 1)
     {
+        if (argc == 3 && !strcmp(argv[1], "--relay-restore"))
+        {
+            if (strlen(argv[2]) != 1 || !strchr("13456", argv[2][0])) return 2;
+            RunRelay(Loss::Preferred, 1000, Restore::Both, argv[2][0] - '0');
+            return 0;
+        }
         if (argc == 3 && !strcmp(argv[1], "--paired-retry"))
         {
             bool omit = !strcmp(argv[2], "omit");

@@ -2622,6 +2622,46 @@ to verify fixed ingress and actual return paths. A CLI completion or
 a change of gateway on Ethernet cannot establish CoAP acknowledgment
 timing.
 
+## Restoring both directions of a relay link
+
+On 24 December, `tests/relay_restore.py` ran the same 100 Nexus seeds
+with five restoration times in each of `build-ot-return` and
+`build-ot-radio`. The two builds gave identical totals. The TREL-enabled
+build recorded zero TREL packets during the probes. Each trial kept the
+relay as leader and both gateways and the peer as routers. Both gateways
+used the same simulated echo address. The alternate sent ten requests at
+1 Hz. Only the preferred gateway moved out of radio range. Both directions
+returned immediately before the indicated probe. Probe 1 is the control
+with no simulated time spent out of range.
+
+Each row covers 1,000 requests per build. A miss means neither gateway
+received the matching reply within that one-second observation interval.
+
+| Restore before probe | Replies at original | Replies at alternate | Misses | Relay retry expiries | First successful probe (trials) |
+| --- | ---: | ---: | ---: | ---: | --- |
+| 1 | 1,000 | 0 | 0 | 0 | 1 (100) |
+| 3 | 800 | 0 | 200 | 200 | 3 (100) |
+| 4 | 700 | 0 | 300 | 300 | 4 (100) |
+| 5 | 299 | 162 | 539 | 400 | 5 (5), 6 (51), 7 (44) |
+| 6 | 208 | 248 | 544 | 400 | 5 (5), 6 (46), 7 (49) |
+
+After four retry expiries, restoring the link one second earlier
+(probe 5 versus 6) advanced the first reply by one probe in only five
+paired seeds. In the other 95 the first reply came at the same time.
+In five trials the peer had already chosen the alternate before probe 5.
+In the remaining 95 the peer still selected the original gateway, but
+the relay's lookup toward it pointed to the alternate in 49 trials and
+back toward the peer in 46. All 95 missed probe 5 even with radio range
+restored. These are pre-request route lookups. They cannot establish
+where a particular frame was discarded.
+
+The peer kept the same MAC hop and recorded zero retry expiries. For a
+physical comparison record `lab health` and `ot counters mac` on the
+relay and peer, together with both route lookups and independent wired
+replies. Compare `mac_direct_exp` deltas on both nodes. Background traffic
+can also advance these counters. The simulated timing does not establish
+a physical recovery deadline or explain an isolated mesh probe timeout.
+
 ## Unattended development queue
 
 Work on `failover/return-path-recovery`. Keep simulation, retained bench
