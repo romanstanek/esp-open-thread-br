@@ -160,6 +160,7 @@ static bool Published(Node &node, uint16_t owner, const Ip6::Prefix &omr)
 struct Echo
 {
     Ip6::Address src, dst;
+    const Ip6::Address *native = nullptr;
     unsigned sent = 0, first = 0, count = 0;
     unsigned arrived[301]{};
     char via[301]{};
@@ -188,6 +189,13 @@ struct Echo
             buf[6] == Ip6::kProtoIcmp6 && buf[40] == Ip6::Icmp6Header::kTypeEchoReply)
         {
             unsigned id = (buf[44] << 8) | buf[45];
+            // OpenThread also offers a copy of mesh-local control replies
+            // to the host. Their ICMP handler verifies them separately.
+            if (echo.native && id > 1000 && id <= 1024 && !memcmp(buf + 24, echo.native, 16))
+            {
+                otMessageFree(msg);
+                return;
+            }
             VerifyOrQuit(otMessageGetOrigin(msg) == OT_MESSAGE_ORIGIN_THREAD_NETIF &&
                          !memcmp(buf + 8, echo.dst.mFields.m8, 16) && !memcmp(buf + 24, echo.src.mFields.m8, 16) &&
                          id && id <= echo.sent && !echo.arrived[id]);
@@ -202,6 +210,9 @@ struct Echo
     }
 };
 
+#ifdef OPENBR_WEIGHT_WIRE
+#include "manager_renumber.hpp"
+#endif
 #include "manager_isolation.hpp"
 
 int main(int argc, char **argv)
@@ -210,10 +221,24 @@ int main(int argc, char **argv)
     uint8_t timeout = 0;
     unsigned settle = 0;
     int isolation = -1;
+    unsigned renumber = 0;
+    bool waitRoute = false;
     const char *custom = nullptr, *transit = nullptr;
     for (int i = 1; i < argc; ++i)
     {
 #ifdef OPENBR_WEIGHT_WIRE
+        if (!strcmp(argv[i], "--wait-route"))
+        {
+            VerifyOrQuit(!waitRoute);
+            waitRoute = true;
+            continue;
+        }
+        if (!strcmp(argv[i], "--renumber") || !strcmp(argv[i], "--renumber-fast"))
+        {
+            VerifyOrQuit(!renumber);
+            renumber = !strcmp(argv[i], "--renumber") ? 500 : 100;
+            continue;
+        }
         if (!strcmp(argv[i], "--transit"))
         {
             VerifyOrQuit(!transit && i + 1 < argc);
@@ -241,7 +266,8 @@ int main(int argc, char **argv)
             VerifyOrQuit(isolation < 0 && i + 1 < argc);
             const char *value = argv[++i];
             isolation = !strcmp(value, "0") ? 0 : !strcmp(value, "15") ? 15 :
-                        !strcmp(value, "45") ? 45 : !strcmp(value, "75") ? 75 : -1;
+                        !strcmp(value, "45") ? 45 : !strcmp(value, "75") ? 75 :
+                        !strcmp(value, "135") ? 135 : !strcmp(value, "150") ? 150 : -1;
             VerifyOrQuit(isolation >= 0);
             continue;
         }
@@ -268,9 +294,13 @@ int main(int argc, char **argv)
             VerifyOrQuit(settle <= 60000);
         }
     }
-    VerifyOrQuit(!gate || (isolation == 45 && timeout == 30 && !transit));
+    VerifyOrQuit(!waitRoute || renumber);
+    VerifyOrQuit(!renumber || gate);
+    const bool stockGap = (isolation == 135 || isolation == 150) && timeout == 120 && gate;
+    VerifyOrQuit(isolation < 135 || stockGap);
+    VerifyOrQuit(!gate || (!transit && (stockGap || (isolation == 45 && timeout == 30))));
     VerifyOrQuit(!transit || (custom && !strcmp(custom, "shared")));
-    VerifyOrQuit(!custom || (isolation == 45 && timeout == 30));
+    VerifyOrQuit(!custom || stockGap || (isolation == 45 && timeout == 30));
     VerifyOrQuit(!OPENTHREAD_CONFIG_RADIO_LINK_TREL_ENABLE);
     Core sim;
     Node &a = sim.CreateNode(), &b = sim.CreateNode(), &peer = sim.CreateNode(), &lan = sim.CreateNode();
@@ -370,7 +400,11 @@ int main(int argc, char **argv)
     {
         VerifyOrQuit(timeout && observed && !suppress && settle == 10);
         commit.Stop();
-        Isolation(sim, a, b, peer, leader, live, isolation, custom, transit, echo, gate);
+        Isolation(sim, a, b, peer, leader, live, isolation, custom, transit, echo, gate, renumber, waitRoute);
+#ifdef OPENBR_WEIGHT_WIRE
+        AddressTrial addresses;
+        if (renumber) addresses.Run(sim, b, peer, leader, live, echo);
+#endif
         return 0;
     }
     a.SetPowered(false);

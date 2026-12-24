@@ -48,7 +48,8 @@ def check_gate(lines, row, shared, log):
         raise RuntimeError(f"missing routing pause or resume: {log}")
     pause = re.fullmatch(r"gate ms=(\d+) running=0 role=2", events[0])
     resume = re.fullmatch(r"gate ms=(\d+) running=1 role=3", events[1])
-    if (not pause or not resume or not 45000 < int(pause[1]) < int(resume[1]) <= 285000
+    restore = row["gap_s"] * 1000
+    if (not pause or not resume or not restore < int(pause[1]) < int(resume[1]) <= restore + 240000
             or row["stable_ms"] < 30000):
         raise RuntimeError(f"invalid child to router transition: {log}")
     end = [line for line in lines if line.startswith("gate_end ")]

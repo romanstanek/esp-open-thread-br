@@ -53,8 +53,14 @@ In [simulated forwarding after reunion](FAILOVER-PLAN.md#forwarding-during-a-mer
 requesting router status before withdrawal reduced missed probes from
 64 to 40 across 17,500 requests with board timers. A separate [role eligibility test](FAILOVER-PLAN.md#pausing-a-returning-gateway-in-the-child-role)
 avoided notification bursts with automatic prefix selection, but
-five of 100 runs deprecated the peer's original address. Traffic to
-both addresses during that change still needs testing.
+five of 100 runs deprecated the peer's original address.
+
+In [those five simulated replacements](FAILOVER-PLAN.md#traffic-across-automatic-omr-replacement),
+the old address still answered on Thread while Ethernet rejected it.
+Waiting for a learned return route raised new-address replies from
+143/150 to 150/150 with 500 ms sampling. The default 120-second timeout
+retained the original prefix in both longer outage tests. Physical
+renumbering and expiry remain open.
 
 On 24 December, [deferring the first advertisement](FAILOVER-PLAN.md#first-advertisement-after-route-installation)
 until forwarding was ready delivered 300/300 simulated first probes

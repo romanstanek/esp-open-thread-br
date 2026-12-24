@@ -5,7 +5,7 @@
 // The permanent-loss harness assumes a single promotion. Stop its
 // callbacks and polling while both routing managers handle the merge.
 static void Isolation(Core &sim, Node &a, Node &b, Node &peer, Gateway &leader, Gateway &live,
-                      unsigned seconds, const char *custom, const char *transit, Echo &echo, bool gate)
+                      unsigned seconds, const char *custom, const char *transit, Echo &echo, bool gate, unsigned renumber, bool waitRoute)
 {
     otRemoveStateChangeCallback(leader.ot, Gateway::Changed, &leader);
     otRemoveStateChangeCallback(live.ot, Gateway::Changed, &live);
@@ -77,6 +77,7 @@ static void Isolation(Core &sim, Node &a, Node &b, Node &peer, Gateway &leader, 
     printf("start gap_s=%u timeout_s=%u age_s=%u tick_ms=%u\n", seconds,
            unsigned(otThreadGetNetworkIdTimeout(live.ot)), unsigned(age), Now());
 #ifdef OPENBR_WEIGHT_WIRE
+    AddressTimeline timeline;
     WeightIngress requests;
     const unsigned cut = Now();
     if (transit)
@@ -126,6 +127,9 @@ static void Isolation(Core &sim, Node &a, Node &b, Node &peer, Gateway &leader, 
             a.SetPosition(0, 0);
             for (auto *node : {&a, &b, &peer}) node->SetRadioRange(0);
         }
+#ifdef OPENBR_WEIGHT_WIRE
+        if (renumber && ms >= restore) timeline.Poll(ms, renumber, waitRoute, b, leader, live, p, echo);
+#endif
         if (!attach && b.Get<Mle::Mle>().IsAttaching()) attach = ms;
         const bool la = a.Get<Mle::Mle>().IsLeader(), lb = b.Get<Mle::Mle>().IsLeader();
         const bool lp = peer.Get<Mle::Mle>().IsLeader();
@@ -151,6 +155,7 @@ static void Isolation(Core &sim, Node &a, Node &b, Node &peer, Gateway &leader, 
             ++stable;
     }
 #ifdef OPENBR_WEIGHT_WIRE
+    if (renumber) timeline.Finish(leader, live, echo);
     if (transit)
     {
         VerifyOrQuit(requests.submitted == 285);

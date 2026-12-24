@@ -98,6 +98,18 @@ void weight_wire_init(const uint8_t wired[16], const uint8_t thread[16])
     assert(lab_auto_ready());
 }
 
+void weight_wire_routes(const uint8_t omr[16])
+{
+    lab_auto_routes(lab_generation(), (const uint8_t *)host.addr, omr);
+}
+
+// Changing the probe endpoint must never install its prefix implicitly.
+void weight_wire_target(const uint8_t address[16])
+{
+    assert(address && !pending_reply);
+    memcpy(peer.addr, address, 16);
+}
+
 static void set_clock(uint32_t now)
 {
     assert(now >= clock_ms);

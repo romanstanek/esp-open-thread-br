@@ -2802,10 +2802,62 @@ deprecated. These are different seeds from the five notification
 bursts with continuously running managers. With the shared prefix,
 all 100 retained the original preferred address with both publishers.
 
-A ping to the old address cannot establish which address a fresh
-connection would use. Repeat the traffic test with role eligibility,
-automatic OMR selection and separate probes to old and new addresses
-before changing firmware.
+### Traffic across automatic OMR replacement
+
+On 24 December the [renumbering sweep](tests/manager_renumber.py)
+repeated the role eligibility trial with both forms of
+`tools/test-weight-recovery.sh`. Each combination used the same 100
+seeds for automatic and shared prefix selection. With the default
+120-second Network ID timeout, the original address was still preferred
+at the final sample in all runs after 135 and 150 seconds of isolation.
+The following results concern the **five automatic replacements** at
+the shorter 30-second timeout after 45 seconds of isolation. They do
+not establish a need for a firmware change at the default timeout.
+
+B's favored prefix changed 59.400 to 66.266 seconds after isolation
+began. The peer acquired a preferred address on that prefix within
+0 to 2 ms of the change. The test samples B's favored prefixes on a
+fixed schedule aligned with the cut. With 500 ms sampling, the new
+route was installed 100 to 234 ms after selection. The test captured
+lwIP output before installation, when only the old destination was
+admitted. After installation it checked that the old destination was
+rejected and sent 30 requests at 1 Hz to the new address through B.
+No old probe was sent into Thread during this initial admission check.
+
+| Sample interval | Treatment at B | Requests observed by peer | Peer had no return route | Wired replies |
+| --- | --- | ---: | ---: | ---: |
+| 500 ms | Send immediately | 150 | 7 | 143 |
+| 500 ms | Wait for route | 150 | 0 | 150 |
+| 100 ms | Send immediately | 150 | 8 | 142 |
+| 100 ms | Wait for route | 150 | 0 | 150 |
+
+The [experimental hold](tests/manager_renumber.hpp) uses the firmware
+echo queue and checks B's learned Network Data every 100 ms for a
+stable non-NAT64 `fc00::/7` route. B learned it within 1.8 seconds of
+installation. Its presence agreed with B's internal route lookup in
+these trials. The peer's independent lookup at ICMP receipt matched
+the actual return gateway for every delivered reply. The peer never
+controlled the queue. These results cover one or two queued requests
+at a time. They exclude prolonged route absence, production worker
+scheduling, physical Ethernet and host route selection.
+
+The second check starts 240 seconds after reunion and repeats 310
+seconds later. It compares six direct Thread probes from B's mesh-local
+address with six wired requests through B per destination in each
+phase. Concurrent probes can share address resolution. The deadline
+is one second per probe, followed by a final five-second observation
+window for late replies.
+
+| Peer address | Direct during overlap | Wired during overlap | Direct after expiry | Wired after expiry |
+| --- | ---: | ---: | ---: | ---: |
+| Original | 30/30 | 0/30 | 0/30 | 0/30 |
+| New preferred | 30/30 | 30/30 | 30/30 | 30/30 |
+
+While the old address was valid but deprecated, lwIP already rejected
+all wired requests to it. In the later sample the old address was no
+longer valid. Successful direct pings during overlap cannot establish
+Ethernet reachability. The [physical procedure](docs/renumbering.md)
+still requires host route and packet evidence on an idle bench.
 
 ## Restoring both directions of a relay link
 
