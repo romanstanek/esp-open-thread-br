@@ -1,6 +1,7 @@
 """Bind four board labels to stable Thread OMR addresses from private CLI excerpts."""
 import argparse
 from ipaddress import IPv6Address, IPv6Network
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -11,7 +12,7 @@ from btmf_fleet import check_btmf_profile
 from fleet_endurance import build_directory
 from pair_preflight import MISSING_RADIO, router_identity
 from qualify import ROOT, check_profile, digest
-from qualify_fleet import regular
+from qualify_fleet import SCOPE, regular
 from restore_trial import P4_BOOT_FORMAT, UART_BOOT_FORMAT, status_boot_id
 from verify import parse_uart_status, parse_usb_status, read_flags
 
@@ -23,6 +24,30 @@ ROW = re.compile(r"([0-9a-fA-F:]+) origin:(thread|slaac|dhcp6|manual) "
 def require(value):
     if not value:
         raise ValueError("invalid or inconsistent peer evidence")
+
+
+def qualified_candidate(root, report_sha256):
+    """Bind the selection to an independently supplied report after qualify_fleet --check."""
+    directory = Path(root).resolve() / "build-fleet-qualification"
+    raw = regular(directory, "report.json").read_bytes()
+    if sha256(raw).hexdigest() != report_sha256:
+        raise ValueError("fleet qualification digest mismatch")
+    report = json.loads(raw)
+    require(isinstance(report, dict) and report.get("scope") == SCOPE)
+    source, rows = report.get("checkout"), report.get("builds")
+    require(isinstance(source, dict) and source.get("dirty") is False and
+            isinstance(source.get("commit"), str) and re.fullmatch("[0-9a-f]{40}", source["commit"]))
+    require(isinstance(rows, list) and len(rows) == len(BOARDS))
+    images = {}
+    for row in rows:
+        require(isinstance(row, dict) and row.get("profile") == "btmf" and row.get("layout") == "factory")
+        board = row.get("board")
+        require(board in BOARDS.values() and board not in images)
+        elf, _ = peer_build(root, board, True)
+        if elf != row.get("app_elf_sha256") or elf in images.values():
+            raise ValueError(f"{board}: ELF differs from selected fleet or is duplicated")
+        images[board] = elf
+    return dict(report_sha256=report_sha256, commit=source["commit"], app_elf_sha256=images)
 
 
 def boot_capable(root, board, btmf):

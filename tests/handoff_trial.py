@@ -11,13 +11,15 @@ import unittest
 from soak_fixtures import record
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-from handoff_peers import BOARDS, boot_capable, digest
+from handoff_peers import BOARDS, boot_capable, build_directory, digest
+from qualify_fleet import SCOPE
 from handoff_trial import run, run_all
 from handoff_rotation import MODES, review, review_campaign, schedule
 
 capture = runpy.run_path(str(Path(__file__).with_name("handoff_preflight.py")))["capture"]
 Fleet = runpy.run_path(str(Path(__file__).with_name("handoff_topology.py")))["Fleet"]
-fixture_build = runpy.run_path(str(Path(__file__).with_name("handoff_peers.py")))["fixture_build"]
+fixtures = runpy.run_path(str(Path(__file__).with_name("handoff_peers.py")))
+fixture_build = fixtures["fixture_build"]
 HEALTH_FAULTS = ("usb_reconnect", "rcp_fault", "mixed_usb", "clock_jump")
 
 
@@ -230,7 +232,7 @@ class Lab:
             self.start = None
 
 
-def all_passes(root, *, builds=None, fault=None, boot_ids=()):
+def all_passes(root, *, builds=None, fault=None, boot_ids=(), report_sha256=None):
     lab = Lab("immediate", False)
     lab.boot_ids = set(boot_ids)
     lab.edges = iter(edge for mode in MODES for alt in (False, True) for edge in schedule(alt))
@@ -260,7 +262,7 @@ def all_passes(root, *, builds=None, fault=None, boot_ids=()):
 
     try:
         report = run_all(root / "campaign", exchange=lab.exchange, preflight=preflight,
-                         host=lab, clock=lab, builds=build_root, btmf=builds is not None)
+                         host=lab, clock=lab, builds=build_root, btmf=builds is not None, report_sha256=report_sha256)
     finally:
         assert lab.fleet.enabled == set("mp") and lab.custom == {"p"}
         if fault:
@@ -543,6 +545,45 @@ class Collector(unittest.TestCase):
                 if fault in ("ignored", "timeout"):
                     self.assertNotIn(("w", "lab auto"), self.lab.commands)
 
+    def test_candidate_required_before_mutation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            lab = Lab("staged", True)
+            lab.builds(root)
+            rows = []
+            for k, board in BOARDS.items():
+                build = root / build_directory(board, True)
+                (root / build_directory(board)).rename(build)
+                (build / "CMakeCache.txt").write_text(fixtures["profile"](board, True))
+                rows.append(dict(board=board, profile="btmf", layout="factory", app_elf_sha256=lab.elfs[k]))
+            report = root / "build-fleet-qualification/report.json"
+            report.parent.mkdir()
+            def publish():
+                report.write_text(json.dumps(dict(scope=SCOPE, checkout=dict(dirty=False, commit="1"*40), builds=rows)))
+                return digest(report)
+
+            def attempt(pin, btmf=True):
+                return run(root / "pass", "staged", alternate=True, exchange=lab.exchange,
+                           preflight=lambda: True, host=lab, clock=lab, builds=root, btmf=btmf, report_sha256=pin)
+
+            pin = publish()
+            for bad, enabled in ((None, True), (pin, False), ("0"*64, True)):
+                with self.assertRaises(ValueError):
+                    attempt(bad, enabled)
+            # Live boards and local files agree, but a different fleet was selected.
+            for k, row in zip(BOARDS, rows):
+                row["app_elf_sha256"] = "f"*64
+                with self.assertRaisesRegex(ValueError, "selected fleet"):
+                    attempt(publish())
+                row["app_elf_sha256"] = lab.elfs[k]
+            self.assertFalse(lab.commands)
+            self.assertEqual(publish(), pin)
+            lab.elfs["w"] = "b"*64
+            with self.assertRaisesRegex(ValueError, "running board differs"):
+                attempt(pin)
+            self.assertTrue(lab.commands)
+            self.assertFalse(any(cmd.startswith(("ot br ", "lab auto", "lab stop")) for _, cmd in lab.commands))
+
     def test_build_mismatch(self):
         with self.assertRaisesRegex(ValueError, "does not match build"):
             self.collect(fault="mismatch")
@@ -559,8 +600,10 @@ if __name__ == "__main__":
     if len(sys.argv) == 3 and sys.argv[1] == "--fleet":
         with tempfile.TemporaryDirectory() as tmp:
             builds = Path(sys.argv[2]).resolve()
-            report = all_passes(Path(tmp), builds=builds)
-            assert review_campaign(Path(tmp) / "campaign", builds, btmf=True) == report
+            pin = digest(builds / "build-fleet-qualification/report.json")
+            report = all_passes(Path(tmp), builds=builds, report_sha256=pin)
+            assert report["candidate"]["report_sha256"] == pin
+            assert review_campaign(Path(tmp) / "campaign", builds, btmf=True, report_sha256=pin) == report
             print("Simulated P4 USB intervals:", report["radio_health"]["p4"]["usb_intervals_observed"])
         print("PASS  retained BTMF fleet with 48 simulated handoffs and four verified restorations")
     else:

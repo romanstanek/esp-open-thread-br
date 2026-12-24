@@ -1148,12 +1148,24 @@ The exclusive console owner can run one pass with
 Import it with `tools` on the Python path. Never start a rotation during
 an endurance run or while another process owns a console.
 
+For a Backbone TMF candidate, first run `tools/qualify_fleet.py --check`
+in its clean checkout. Set `candidate_root` to that checkout. Take
+`expected_report_sha256` from the independently retained qualification
+record for the intended release. For example, the [December 23 report](ROADMAP.md#discovery-and-matter-qualification-on-december-23)
+identifies candidate `1c03f05`. Computing the expected digest from the
+directory being tested would also accept a different checkout. The
+collector matches the report, each local ELF and each running image
+before changing preferences. It repeats the check on each pass and
+rechecks the report and artifacts after restoration. The default factory
+mode omits both `btmf` and `report_sha256` and cannot qualify a candidate.
+
 ```python
 from handoff_trial import MacHost, run
 
 report = run(new_private_directory, "staged", alternate=True,
              exchange=exchange, preflight=verify_lab,
-             host=MacHost(interface, next_hops))
+             host=MacHost(interface, next_hops), builds=candidate_root,
+             btmf=True, report_sha256=expected_report_sha256)
 ```
 
 For an uninterrupted sequence of all 48 trials, call
@@ -1167,8 +1179,9 @@ capture files. A failure stops the sequence. On completion,
 replies. Coverage of all combinations alone does not imply lossless
 failover. For offline rehearsal use
 `python3 tests/handoff_trial.py --fleet "$BUILD_ROOT"` with the four
-Backbone TMF build directories. The test generates the console, clock,
-route and ping observations locally.
+Backbone TMF build directories and their qualification report. The
+test uses the local report digest for simulation only. It generates the
+console, clock, route and ping observations locally.
 
 #### Radio health across a handoff campaign
 
@@ -1196,10 +1209,15 @@ place. The public `radio_health` entry reports `boot_id_checked` for
 each board without publishing the ID.
 
 Replay the four passes independently of the saved matrix with the
-same local firmware artifacts. Add `--btmf` for Backbone TMF builds.
+same local firmware artifacts. For the candidate use the same independently
+recorded digest as the collector. Require the resulting `candidate` entry
+to match the selected commit, report digest and four application digests.
+Omitting the digest permits historical analysis without this attribution.
+Omit both options when replaying factory trials.
 
 ```sh
-python3 tools/handoff_rotation.py campaign private/campaign --build-root "$BUILD_ROOT"
+python3 tools/handoff_rotation.py campaign private/campaign --build-root "$BUILD_ROOT" \
+    --btmf --report-sha256 "$EXPECTED_REPORT_SHA256"
 ```
 
 The replay checks the pair of board states surrounding each pass and

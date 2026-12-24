@@ -194,12 +194,14 @@ def review(summary, stem, mode, *, alternate=False, peer_map=None, transit=False
                 runner_reported_restored=True, survivor_windows=windows, totals=report["totals"])
 
 
-def review_campaign(directory, builds, *, btmf=False):
+def review_campaign(directory, builds, *, btmf=False, report_sha256=None):
     """Reconstruct all 48 trials from raw files, ignoring any saved matrix."""
     from handoff_health import radio_health
-    from handoff_peers import stable_peers
+    from handoff_peers import qualified_candidate, stable_peers
     from handoff_preflight import endpoints
 
+    require(btmf or report_sha256 is None, "qualification digest requires --btmf")
+    candidate = qualified_candidate(builds, report_sha256) if report_sha256 is not None else None
     paths, health, restorations = [], [], {}
     source, mapping = None, None
     for mode in MODES:
@@ -226,6 +228,8 @@ def review_campaign(directory, builds, *, btmf=False):
     report = matrix(paths, preflight=True, peer_map=mapping)
     for mode in MODES:
         require(not report[mode]["peer_coverage"]["missing"], "incomplete peer coverage")
+    if candidate:
+        report["candidate"] = candidate
     report["radio_health"] = radio_health(health)
     report["restored_transit"] = restorations
     return report
@@ -239,6 +243,7 @@ def main():
     campaign.add_argument("directory", type=Path)
     campaign.add_argument("--build-root", type=Path, default=Path(__file__).resolve().parents[1])
     campaign.add_argument("--btmf", action="store_true")
+    campaign.add_argument("--report-sha256", help="independent qualification report digest for --btmf")
     check = commands.add_parser("review")
     check.add_argument("mode", choices=MODES)
     check.add_argument("summary", type=Path)
@@ -254,7 +259,7 @@ def main():
         return
     try:
         if args.command == "campaign":
-            result = review_campaign(args.directory, args.build_root, btmf=args.btmf)
+            result = review_campaign(args.directory, args.build_root, btmf=args.btmf, report_sha256=args.report_sha256)
         else:
             result = review(args.summary, args.stem, args.mode, alternate=args.alternate,
                             peer_map=args.peer_map, transit=args.transit)

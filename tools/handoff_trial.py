@@ -11,7 +11,7 @@ import time
 from endurance import BOOT_FAULT
 from handoff_health import radio_health
 from handoff_guard import guard, initial_guard, initial_polls
-from handoff_peers import BOARDS, boot_capable, peer_build, snapshot as peer_snapshot, stable_peers
+from handoff_peers import BOARDS, boot_capable, peer_build, qualified_candidate, snapshot as peer_snapshot, stable_peers
 from qualify import ROOT
 from handoff_preflight import endpoints, scan, verify
 from handoff_rotation import MODES, RESTORE_FILES, check_timing, require, restored_probe, review, schedule
@@ -91,17 +91,22 @@ def capture_peers(directory, exchange, baseline, prefix, builds, btmf, clock, *,
 
 
 def run(directory, mode, *, alternate, exchange, preflight, host, clock=time, builds=ROOT, btmf=False,
-        wired_source=None, prior_health=()):
+        wired_source=None, prior_health=(), report_sha256=None):
     """Require an exclusive owner, verified dataset, automatic preferences and known OMR policy.
 
     exchange(label, command) returns bounded, echo-free replies or raises.
     preflight() returns True only after checking these prerequisites on all four boards.
     """
     require(mode in MODES and type(alternate) is bool, "invalid rotation")
+    require(btmf == (report_sha256 is not None), "select both btmf and a qualification digest")
+    candidate = qualified_candidate(builds, report_sha256) if btmf else None
     root = Path(directory)
     root.mkdir(mode=0o700)
     require(preflight() is True, "owner preflight failed")
     baseline = snapshot(exchange)
+    if candidate:
+        require(all(baseline[k].elf == candidate["app_elf_sha256"][board] for k, board in BOARDS.items()),
+                "running board differs from selected fleet")
     check_pair(exchange, "m", "p", baseline)
     peers = {k: v.address for k, v in baseline.items()}
     prefix = IPv6Network(peers["m"] + "/64", strict=False)
@@ -399,10 +404,14 @@ def run(directory, mode, *, alternate, exchange, preflight, host, clock=time, bu
             print("transit sw radio swmp" if complete else "transit sw", file=f)
             print([(k, s.role, s.enabled) for k, s in restored.items()], file=f)
             print("restored", not pending, file=f)
-    return review(summary, root / "session", mode, alternate=alternate, peer_map=mapping, transit=True)
+    result = review(summary, root / "session", mode, alternate=alternate, peer_map=mapping, transit=True)
+    if candidate:
+        require(candidate == qualified_candidate(builds, report_sha256), "candidate changed during rotation")
+        result["candidate"] = candidate
+    return result
 
 
-def run_all(directory, *, exchange, preflight, host, clock=time, builds=ROOT, btmf=False):
+def run_all(directory, *, exchange, preflight, host, clock=time, builds=ROOT, btmf=False, report_sha256=None):
     """Keep one exclusive bench reservation across the four planned passes.
 
     Each pass restores the initial pair and checks the firmware before the
@@ -437,7 +446,7 @@ def run_all(directory, *, exchange, preflight, host, clock=time, builds=ROOT, bt
                 clock.sleep(1)
             result = run(session, mode, alternate=alternate, exchange=exchange, preflight=check_session,
                          host=host, clock=clock, builds=builds, btmf=btmf, wired_source=wired_source,
-                         prior_health=health)
+                         prior_health=health, report_sha256=report_sha256)
             health.extend((session / "before", session / "after"))
             if wired_source is None:
                 wired_source, _ = endpoints((session / RESTORE_FILES["s"]).read_text())
@@ -452,6 +461,8 @@ def run_all(directory, *, exchange, preflight, host, clock=time, builds=ROOT, bt
                 coverage = report[mode]["peer_coverage"]
                 require(not coverage["missing"] and len(coverage["observed"]) == 24,
                         "missing handoff and peer combination")
+    if btmf:
+        report["candidate"] = result["candidate"]
     report["radio_health"] = radio_health(health)
     report["restored_transit"] = restorations
     with private(root / "matrix.json") as out:
