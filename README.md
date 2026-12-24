@@ -1027,7 +1027,16 @@ Run `lab status`, then `lab boot`, then `ot txpower` with no argument.
 On P4 only, finish with `lab usb`. Keep the raw command echoes and
 responses without timestamps or other commands. The version in
 `lab status` is cached. Reading transmit power sends a fresh Spinel
-request without changing the setting. A valid P4 log can end like this.
+request without changing the setting.
+
+Keep the boot ID line immediately after `thread_router` in `lab status`.
+Current UART images print `uart_boot_id` and P4 prints `p4_boot_id`,
+each with 16 lowercase hexadecimal digits. The checker requires that
+line exactly once when the board's retained ELF supports it and rejects
+it for older images without the field. This single snapshot cannot
+establish boot continuity through the later radio check.
+
+A valid P4 log can end like this.
 
 ```text
 open-br> lab boot

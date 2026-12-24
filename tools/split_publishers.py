@@ -11,7 +11,7 @@ from btmf_fleet import verify_fleet
 from fleet_endurance import build_directory
 from handoff_peers import boot_capable
 from mdns_wire import require
-from pair_preflight import router_identity
+from pair_preflight import MISSING_RADIO, router_identity
 from restore_trial import status_boot_id
 from split_thread import address, DOMAIN, SERVICE, PUBLISHERS
 from verify import parse_uart_status, parse_usb_status, read_flags
@@ -37,8 +37,10 @@ class Excerpt:
     def status(self, board, digest, flags, gateway, capable):
         self.expect("lab status", "app_elf_sha256=" + digest)
         parse = parse_usb_status if board == "p4" else parse_uart_status
-        role, channel, _ = parse(self.take(), flags)
+        role, channel, radio = parse(self.take(), flags)
         require(role in ("router", "leader") and 11 <= channel <= 26, "router attachment required")
+        require(radio and radio.lower() not in MISSING_RADIO and radio.isprintable() and len(radio.encode()) < 127,
+                "missing or possibly truncated radio version")
         identity = self.take()
         rloc, partition = router_identity(identity)
         key = "p4_boot_id" if board == "p4" else "uart_boot_id"

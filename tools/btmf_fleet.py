@@ -7,6 +7,7 @@ import subprocess
 
 from fleet_endurance import PROFILES, build_directory
 from pair_preflight import capture
+from restore_trial import status_boot_id
 from verify import read_flags, verify
 
 
@@ -115,6 +116,9 @@ def check_radio_lines(board, rows):
 
 def check_attachment(root, status_dir, identities):
     """Require one coherent pre-fault snapshot per member of the four-router lab."""
+    # handoff_peers imports check_btmf_profile from this module.
+    from handoff_peers import boot_capable
+
     routers = []
     for board in PROFILES:
         path = status_dir / f"{board}.log"
@@ -122,8 +126,12 @@ def check_attachment(root, status_dir, identities):
         router = capture(path, flags, identities[board])
         if router["identity"] is None:
             raise ValueError(f"{board}: missing router identity")
+        lines = [line.strip() for line in path.read_text().splitlines()]
+        key = "p4_boot_id" if board == "p4" else "uart_boot_id"
+        if bool(status_boot_id(lines, key)) != boot_capable(root, board, True):
+            raise ValueError(f"{board}: boot ID inconsistent with firmware")
         routers.append(router)
-        check_radio(board, path)
+        check_radio_lines(board, lines)
     if (len({r["channel"] for r in routers}) != 1 or
             len({r["identity"][1] for r in routers}) != 1 or
             len({r["identity"][0] for r in routers}) != len(routers) or

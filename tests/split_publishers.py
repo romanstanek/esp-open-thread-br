@@ -97,6 +97,15 @@ class Placement(unittest.TestCase):
     def test_split(self):
         self.assertEqual(self.check(), {"mp10": 53531, "p4": 53532})
 
+    def test_radio_version(self):
+        for board in DIGESTS:
+            status = sample(board)
+            for version in ("Unknown", "N/A", "-", "rcp\x00test", "x" * 127, "é" * 64):
+                with self.subTest(board=board, version=version), self.assertRaisesRegex(ValueError, "radio version"):
+                    self.check(**{board: status.replace("rcp=test", "rcp=" + version)})
+            valid = status.replace("rcp=test", "rcp=" + "x" * 126)
+            self.assertEqual(self.check(**{board: valid}), {"mp10": 53531, "p4": 53532})
+
     def test_boot_identity_matches_each_build(self):
         for board in DIGESTS:
             line = boot_line(board) + "\n"

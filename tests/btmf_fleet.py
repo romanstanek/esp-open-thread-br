@@ -198,7 +198,7 @@ class Fleet(unittest.TestCase):
                             self.verify()
             self.cache(board, original)
 
-    def test_attachment(self):
+    def attachment_logs(self):
         for i, (board, build) in enumerate(self.builds.items(), 1):
             if board == "p4":
                 host = "esp32p4 usb_cdc=303a:831a baud=460800"
@@ -213,13 +213,38 @@ class Fleet(unittest.TestCase):
             (build / "config/sdkconfig.h").write_text("".join(
                 f"#define CONFIG_{k} {v}\n" for k, v in options.items()))
             role = "leader" if i == 1 else "router"
+            key = "p4_boot_id" if board == "p4" else "uart_boot_id"
+            (build / "open_br_ping.elf").write_bytes(f"{key}=%016llx\n\0".encode())
             data = (f"app_elf_sha256={self.digests[board]}\nhost={host} role={role} channel=20 rcp=test\n"
-                    f"thread_router rloc16={i*1024:04x} partition=12\nNext boot: idle\n"
+                    f"thread_router rloc16={i*1024:04x} partition=12\n{key}={i:016x}\nNext boot: idle\n"
                     "open-br> ot txpower\n-4 dBm\nDone\n")
             if board == "p4":
                 data += ("open-br> lab usb\nusb ready=1 fault=0 halted=0 disconnects=0 errors=0 overflows=0 "
                          "tx_failures=0 attempts=0 reopens=0 restore_requests=0\n")
             (self.root / f"{board}.log").write_text(data)
+
+    def test_attachment_boot_identity(self):
+        self.attachment_logs()
+        for board, build in self.builds.items():
+            path = self.root / f"{board}.log"
+            data = path.read_text()
+            line = next(row for row in data.splitlines(keepends=True) if "_boot_id=" in row)
+            other = "uart_boot_id" if board == "p4" else "p4_boot_id"
+            for replacement in ("", line * 2, line[:-2] + "A\n", line[:-2] + "\n",
+                                other + "=" + line.split("=")[1], "unexpected row\n" + line):
+                path.write_text(data.replace(line, replacement))
+                with self.subTest(board=board, replacement=replacement), self.assertRaises(ValueError):
+                    btmf_fleet.check_attachment(self.root, self.root, self.digests)
+            # Mixed generations must be checked against each individual ELF.
+            (build / "open_br_ping.elf").write_bytes(b"legacy")
+            path.write_text(data)
+            with self.subTest(board=board, legacy=True), self.assertRaises(ValueError):
+                btmf_fleet.check_attachment(self.root, self.root, self.digests)
+            path.write_text(data.replace(line, ""))
+            btmf_fleet.check_attachment(self.root, self.root, self.digests)
+
+    def test_attachment(self):
+        self.attachment_logs()
 
         def check():
             btmf_fleet.check_attachment(self.root, self.root, self.digests)

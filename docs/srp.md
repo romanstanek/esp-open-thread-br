@@ -921,8 +921,12 @@ one leader among them.
 2. On every board, run `lab status`. Retain the command and just the
    `app_elf_sha256=`, `host=`, `thread_router`, the immediately following
    `uart_boot_id=` or `p4_boot_id=` when supported by the verified ELF,
-   `routes ready` (servers only) and `lab enabled=` lines. Require disabled lab forwarding on
-   publishers and enabled forwarding on servers.
+   `routes ready` (servers only) and `lab enabled=` lines. Keep the complete
+   `rcp=` version on the host line. Replay rejects missing versions,
+   placeholders such as `unknown`, nonprintable text and versions of
+   127 UTF-8 bytes or more because the firmware may have truncated them.
+   Require disabled lab forwarding on publishers and enabled forwarding
+   on servers.
 3. On each publisher, run `ot ipaddr -v`, `ot srp client state`,
    `ot srp client server`, `ot srp client host` and `ot srp client service`.
    Use a preferred, valid SLAAC address from the shared OMR prefix.
@@ -939,7 +943,9 @@ python3 tools/split_publishers.py "$REGISTRATION_DIR" \
 
 The replay checks firmware identities, one partition, matching routes,
 selected server addresses and SRP ports, registered client records and
-live server records including TXT and remaining leases. The excerpts
+live server records including TXT and remaining leases. The host ELF
+digest identifies the application. The reported radio version alone
+cannot verify the RCP binary. The excerpts
 cannot establish simultaneous capture or continued registration during
 later queries. Compare the timestamps and counter changes in the originals.
 
