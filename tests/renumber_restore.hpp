@@ -14,10 +14,12 @@ struct RestoreDelivery {
         const auto &icmp = *AsCoreTypePtr(header);
         if (icmp.GetType() != Ip6::Icmp6Header::kTypeEchoRequest ||
             !otIp6IsAddressEqual(&info->mPeerAddr, &d.echo.host)) return;
-        ++d.received;
+        static constexpr unsigned expected[] = {2, 4, 5, 6, 7, 8, 9, 10, 12};
+        VerifyOrQuit(d.received < sizeof(expected) / sizeof(expected[0]));
         VerifyOrQuit(d.echo.accepted && icmp.GetId() == d.echo.id && !icmp.GetSequence() &&
-                     d.echo.id == (d.received <= 2 ? 2 * d.received : d.received + 2) &&
+                     d.echo.id == expected[d.received] &&
                      otIp6IsAddressEqual(&info->mSockAddr, &d.echo.dst));
+        ++d.received;
         d.atChild = CableEcho::Now();
         if (d.echo.id > 4) return;
         printf("return child_id=%u delay_ms=%u polls=%u\n", d.echo.id, CableEcho::Now() - d.echo.sent,
@@ -25,12 +27,89 @@ struct RestoreDelivery {
     }
 };
 
+// B's router ID, the child's SLAAC addresses and the two Ethernet route
+// lifetimes use independent clocks. Keep observing after the first minute.
+static void SecondExpiry(Core &sim, Node &leader, Node &a, Node &b, Node &child, Probes &probes,
+                         RestoreDelivery &delivery, bool automatic, unsigned failed, uint16_t bid, bool probeGap)
+{
+    auto &echo = delivery.echo;
+    const auto partition = otThreadGetPartitionId(&leader.GetInstance());
+    const auto aid = otThreadGetRloc16(&a.GetInstance());
+    unsigned released = 0, preferred = 0, deprecated = 0, removed = 0;
+    for (unsigned ms = 60000; ms <= 2100000; ms += 100) {
+        VerifyOrQuit(CableEcho::Now() == failed + ms && !b.IsPowered() && leader.Get<Mle::Mle>().IsLeader() &&
+                     a.Get<Mle::Mle>().IsRouter() && child.Get<Mle::Mle>().IsChild() &&
+                     !otThreadGetLinkMode(&child.GetInstance()).mRxOnWhenIdle);
+        for (Node *node : {&leader, &a, &child})
+            VerifyOrQuit(otThreadGetPartitionId(&node->GetInstance()) == partition);
+        otRouterInfo info{};
+        auto status = otThreadGetRouterInfo(&leader.GetInstance(), bid, &info);
+        if (status == OT_ERROR_NOT_FOUND) {
+            VerifyOrQuit(ms > 60000);
+            if (!released) released = ms;
+        } else VerifyOrQuit(status == OT_ERROR_NONE && !released);
+
+        Ip6::Address oldAddr, newAddr;
+        auto oldState = Address(child, original, &oldAddr);
+        auto newState = Address(child, replacement, &newAddr);
+        if (oldState == Preferred) {
+            VerifyOrQuit(oldAddr == probes.oldAddr);
+            if (!preferred && automatic) preferred = ms;
+        } else VerifyOrQuit(automatic && !preferred && oldState == Absent);
+        VerifyOrQuit(oldState == Preferred || newState != Absent);
+        if (newState != Absent) VerifyOrQuit(newAddr == probes.newAddr && automatic && !removed);
+        if (newState == Preferred) VerifyOrQuit(!deprecated);
+        if (newState == Deprecated && !deprecated) deprecated = ms;
+        if (probeGap && !preferred && ms == deprecated) {
+            VerifyOrQuit(Registered(leader, child, probes.newAddr));
+            // Isolate missing OMR selection from loss of the LAN prefix.
+            Ip6::Prefix link;
+            SuccessOrQuit(otBorderRoutingGetFavoredOnLinkPrefix(&a.GetInstance(), &link));
+            VerifyOrQuit(link.mLength == 64 && echo.host.MatchesPrefix(link));
+            echo.a.Sync(true);
+            printf("gap start_ms=%u installed=%d old=%d new=%d\n", ms, echo.a.installed,
+                   echo.a.installed && echo.a.omr == original, echo.a.installed && echo.a.omr == replacement);
+            echo.Send(echo.a, probes.newAddr);
+            probes.Send(leader, 13, &probes.newAddr);
+        }
+        if (probeGap && echo.id == 11 && ms == deprecated + 10000) {
+            echo.Check(nullptr);
+            VerifyOrQuit(delivery.received == 8 && preferred && probes.received[13] &&
+                         probes.delay[13] < preferred - deprecated);
+            printf("gap preferred_ms=%u thread_ms=%u\n", preferred, probes.delay[13]);
+            return;
+        }
+        if (automatic && newState == Absent && !removed) {
+            VerifyOrQuit(deprecated && ms - deprecated >= 299900 && ms - deprecated <= 300100);
+            removed = ms;
+        }
+        if (ms == 2100000) break;
+        sim.AdvanceTime(100);
+    }
+    VerifyOrQuit(released && (!automatic || (preferred && removed)) && Favored(a, original) &&
+                 Published(leader, original, aid) && !Published(leader, replacement, bid) &&
+                 !Published(leader, replacement, aid) && !Registered(leader, child, probes.newAddr) &&
+                 Registered(leader, child, probes.oldAddr));
+    printf("expiry release_ms=%u preferred_ms=%u deprecated_ms=%u removed_ms=%u\n",
+           released, preferred, deprecated, removed);
+    echo.a.Sync(true);
+    VerifyOrQuit(echo.a.installed && echo.a.omr == original);
+    echo.Send(echo.a, probes.newAddr);
+    sim.AdvanceTime(10000);
+    echo.Check(nullptr);
+    echo.Send(echo.a, probes.oldAddr);
+    sim.AdvanceTime(10000);
+    echo.Check(&echo.a);
+    VerifyOrQuit(delivery.received == 9 && delivery.atChild >= echo.sent && delivery.atChild <= echo.received);
+}
+
 // Restore after expiry or while both addresses still answer.
 // The fixture starts Thread and the routing manager explicitly. No join or
 // provisioning is permitted here, and the previous instance no longer exists.
 static void Restore(Core &sim, Node &leader, Node &a, Node &b, Node &child, Probes &probes,
                     const otOperationalDatasetTlvs &saved, bool automatic, bool radioOnly, unsigned oldLow = 0,
-                    Node *lan = nullptr, bool viaA = false, bool steer = false, bool secondCut = false)
+                    Node *lan = nullptr, bool viaA = false, bool steer = false, bool secondCut = false,
+                    bool probeGap = false)
 {
     sim.SetInfraIfImpairmentHook(nullptr);
     const auto partition = otThreadGetPartitionId(&leader.GetInstance());
@@ -267,6 +346,7 @@ static void Restore(Core &sim, Node &leader, Node &a, Node &b, Node &child, Prob
             }
             VerifyOrQuit(selectedA);
             printf("second parent_a_ms=%u\n", selectedA - failed);
+            SecondExpiry(sim, leader, a, b, child, probes, delivery, automatic, failed, bid, probeGap);
         } else if (steer) {
             VerifyOrQuit(switched && viaReturning());
             otBorderRoutingClearRoutePreference(&b.GetInstance());

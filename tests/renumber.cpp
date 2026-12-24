@@ -125,7 +125,7 @@ static AddressState Address(Node &child, const Ip6::Prefix &prefix, Ip6::Address
 // the child's mutable unicast list. Anchor all probes to one mesh-local EID.
 struct Probes {
     Ip6::Address oldAddr, newAddr, source, target;
-    static constexpr unsigned kCount = 13;
+    static constexpr unsigned kCount = 14;
     unsigned sent = 0, delay[kCount]{};
     bool received[kCount]{}; // A valid echo can return in the same simulated millisecond.
     uint16_t id = 0;
@@ -160,7 +160,8 @@ int main(int argc, char **argv)
 {
     bool radioOnly = argc >= 2 && !strcmp(argv[1], "--radio-only");
     if (radioOnly) { --argc; ++argv; }
-    const bool secondCut = argc == 5 && !strcmp(argv[4], "--second-cut");
+    const bool probeGap = argc == 5 && !strcmp(argv[4], "--probe-gap");
+    const bool secondCut = probeGap || (argc == 5 && !strcmp(argv[4], "--second-cut"));
     if (secondCut) --argc;
     const bool steer = argc == 4 && !strcmp(argv[3], "--steer-a");
     const bool viaA = steer || (argc == 4 && !strcmp(argv[3], "--via-a"));
@@ -173,6 +174,7 @@ int main(int argc, char **argv)
                                                         !strcmp(argv[2], "--overlap-high")));
     const bool restoreAuto = powerTrial && (!strcmp(argv[2], "--restore-auto") || !strcmp(argv[2], "--overlap-auto") ||
                                             !strcmp(argv[2], "--wired-auto"));
+    if (probeGap && !restoreAuto) return 2;
     const bool restore = overlap || restoreAuto || (powerTrial && !strcmp(argv[2], "--restore-high"));
     const bool throughDeadline = restore || (powerTrial && !strcmp(argv[2], "--through-deadline"));
     if (throughDeadline) --argc;
@@ -465,7 +467,7 @@ int main(int argc, char **argv)
                 printf("overlap old_slaac_low_ms=%u new_slaac_ms=%u old_rio_low_ms=%u\n",
                        trace.start + deprecated, trace.start + preferred, trace.deprecated);
                 Restore(sim, leader, a, b, child, probes, saved, restoreAuto, radioOnly,
-                        trace.start + deprecated, lan, viaA, steer, secondCut);
+                        trace.start + deprecated, lan, viaA, steer, secondCut, probeGap);
                 SuccessOrQuit(leader.Get<Ip6::Icmp>().UnregisterHandler(handler));
                 return 0;
             }

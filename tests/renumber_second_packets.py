@@ -2,7 +2,7 @@
 from ipaddress import IPv6Address
 import unittest
 
-from renumber_second import verify
+from renumber_second import verify, verify_final, verify_gap
 from renumber_wired_packets import A, B, MS, NEW, NEXT, PRIOR, advertisement, packet, trial
 
 START = 420000 * MS
@@ -26,6 +26,73 @@ def second(delivered=ALL, *, high=False, ingress="B"):
 
 
 class SecondCut(unittest.TestCase):
+    def test_gap_requires_matched_history_and_only_a_thread_reply(self):
+        control, _ = second()
+        sent = START + 300000 * MS
+        frames = control + [(sent, packet(11, NEXT))]
+        log = ("gap start_ms=300000 installed=0 old=0 new=0\n"
+               "wired id=11 via=A attempted=1 accepted=0 return=- emitted=0 delay=0\n"
+               "gap preferred_ms=305000 thread_ms=20\n")
+        for installed in (0, 1):
+            output = log.replace("installed=0 old=0", f"installed={installed} old={installed}")
+            self.assertEqual(verify_gap(frames, control, START, 300000, NEXT, output), (305000, 20, installed))
+        for bad in (frames[1:], frames + [(sent + MS, packet(11, NEXT, A))],
+                    control + [(sent + MS, packet(11, NEXT))], control + [(sent, packet(11, PRIOR))]):
+            with self.assertRaises((AssertionError, ValueError)):
+                verify_gap(bad, control, START, 300000, NEXT, log)
+        for bad in ("installed=1", "old=1", "new=1", "accepted=1", "thread_ms=5000", "start_ms=300100"):
+            with self.subTest(bad=bad), self.assertRaises((AssertionError, ValueError)):
+                key = bad.split("=")[0]
+                previous = {"start_ms": 300000, "thread_ms": 20}.get(key, 0)
+                verify_gap(frames, control, START, 300000, NEXT, log.replace(f"{key}={previous}", bad))
+
+    def test_final_replacement(self):
+        first, last = START + 2100000 * MS, START + 2110000 * MS
+        for high in (False, True):
+            frames, output = second(high=high)
+            self.assertEqual(verify(frames, START, output), ALL)
+            for delay in (0, 250, 9999):
+                tail = [(first, packet(11, NEXT)), (last, packet(12, PRIOR)),
+                        (last + delay * MS, packet(12, PRIOR, A))]
+                with self.subTest(high=high, delay=delay):
+                    self.assertEqual(verify_final(frames + tail, START, PRIOR, NEXT), delay)
+
+    def test_final_window_boundaries_and_identity(self):
+        frames, _ = second()
+        first, last = START + 2100000 * MS, START + 2110000 * MS
+        tail = [(first, packet(11, NEXT)), (last, packet(12, PRIOR)),
+                (last + MS, packet(12, PRIOR, A))]
+
+        def reject(items):
+            with self.assertRaises((AssertionError, ValueError)):
+                verify_final(items, START, PRIOR, NEXT)
+
+        for index in range(3):
+            with self.subTest(missing_or_duplicate=index):
+                reject(frames + tail[:index] + tail[index+1:])
+                reject(frames + tail[:index+1] + tail[index:])
+        for index, bad in (
+                (0, (first + MS, packet(11, NEXT))),
+                (0, (first, packet(11, PRIOR))),
+                (0, (first, packet(11, NEXT, host=IPv6Address("fd33::2")))),
+                (0, (first, packet(10, NEXT))),
+                (1, (last - MS, packet(12, PRIOR))),
+                (1, (last, packet(12, NEXT))),
+                (1, (last, packet(12, PRIOR, seq=1))),
+                (2, (last + 10000 * MS, packet(12, PRIOR, A))),
+                (2, (last + MS, packet(12, PRIOR, B))),
+                (2, (last + MS, packet(12, PRIOR, A, data=b"mismatch"))),
+                (2, (last + MS, packet(12, NEXT, A))),
+                (2, (last + MS, tail[2][1][:-1] + b"\xff"))):
+            with self.subTest(replace=index, stamp=bad[0]):
+                reject(frames + tail[:index] + [bad] + tail[index+1:])
+        reject(frames[:4] + frames[5:] + tail)
+        reject(frames + [(START + 60000 * MS, packet(10, NEXT, A))] + tail)
+        reject(frames + [(first - MS, packet(11, NEXT))] + tail)
+        reject(frames + tail[:1] + [(first + MS, packet(11, NEXT, A))] + tail[1:])
+        reject(frames + tail + [(last + 2 * MS, packet(13, PRIOR))])
+        reject(frames + [advertisement(500, B, NEW)] + tail)
+
     def reject(self, frames, output):
         with self.assertRaises((AssertionError, ValueError)):
             verify(frames, START, output)

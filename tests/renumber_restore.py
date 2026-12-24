@@ -13,6 +13,7 @@ from renumber_cut_nexus import MACS, MS, ROUTERS, SECOND, ethernet, verify_cut
 from renumber_cut import sampler
 from renumber_overlap import overlap
 import renumber_second
+from renumber_second_routes import verify_routes
 from renumber_wired import remaining_at_requests, wired, request_signature
 from withdrawal_wire import ALL_NODES, ALL_NODES_MAC, direct_ra
 
@@ -63,7 +64,33 @@ def after_return(frames, old, new, enable, high):
     return first, low, zero
 
 
-def run(binary, seed, trel, mode, early=False, lan=False, *, arm=None, second=False):
+def expiry(frames, failure, old, new, automatic, output):
+    (peers,) = re.findall(r"^wired old=(\S+) new=(\S+)$", output, re.M)
+    reply = renumber_second.verify_final(frames, failure, *map(IPv6Address, peers))
+    assert [line for line in output.partition("second cut_ms=")[2].splitlines() if line.startswith("wired id=")] == [
+        "wired id=11 via=A attempted=1 accepted=0 return=- emitted=0 delay=0",
+        f"wired id=12 via=A attempted=1 accepted=1 return=A emitted=1 delay={reply}"]
+    (times,) = re.findall(r"^expiry release_ms=(\d+) preferred_ms=(\d+) deprecated_ms=(\d+) removed_ms=(\d+)$",
+                          output, re.M)
+    release, preferred, deprecated, removed = map(int, times)
+    assert 60000 < release <= 2100000
+    metrics = dict(release_ms=release, final_reply_ms=reply)
+    if automatic:
+        assert 60000 < preferred <= removed <= 2100000 and 60000 < deprecated < removed
+        assert abs(removed - deprecated - 300000) <= 100
+        metrics.update(preferred_ms=preferred, deprecated_ms=deprecated, removed_ms=removed)
+    else:
+        assert preferred == deprecated == removed == 0
+    routes = verify_routes(frames, failure, old, new, automatic)
+    metrics.update({f"rio_{key}_ms": (t - failure) // MS for key, t in routes.items() if t is not None})
+    if automatic:
+        metrics["no_preferred_ms"] = max(0, preferred - deprecated)
+        metrics["zero_minus_removed_ms"] = metrics["rio_zero_ms"] - removed
+        metrics["preferred_minus_release_ms"] = preferred - release
+    return metrics
+
+
+def run(binary, seed, trel, mode, early=False, lan=False, *, arm=None, second=False, gap=False):
     lan = lan or arm is not None
     options = {None: [], "B": [], "A": ["--via-a"], "steer": ["--steer-a"]}[arm]
     if second:
@@ -93,8 +120,24 @@ def run(binary, seed, trel, mode, early=False, lan=False, *, arm=None, second=Fa
         (event,) = re.findall(r"^second cut_ms=(\d+) steer=([01])$", result.stdout, re.M)
         failure = int(event[0]) * MS
         assert failure == enable + 390 * SECOND and int(event[1]) == (arm == "steer")
-        after = renumber_second.verify(frames, failure, result.stdout)
-        signature = request_signature(frames, 10)
+        early_frames = [(t, f) for t, f in frames if t < failure + 60 * SECOND]
+        after = renumber_second.verify(early_frames, failure, result.stdout)
+        late = expiry(frames, failure, old, new, mode == "auto", result.stdout)
+        if gap and late["no_preferred_ms"]:
+            with TemporaryDirectory() as tmp:
+                capture = Path(tmp) / "gap.pcapng"
+                trial = subprocess.run([*result.args[:-1], "--probe-gap"], cwd=tmp, text=True, capture_output=True,
+                                       timeout=30, env=dict(os.environ, OT_NEXUS_SEED=str(seed),
+                                                           OT_NEXUS_PCAP_FILE=str(capture)))
+                if trial.returncode:
+                    raise RuntimeError((trial.stdout + trial.stderr)[-600:])
+                observed = list(ethernet(capture.read_bytes()))
+            (peer,) = re.findall(r"^wired old=\S+ new=(\S+)$", result.stdout, re.M)
+            observed_preferred, delay, installed = renumber_second.verify_gap(
+                observed, frames, failure, late["deprecated_ms"], IPv6Address(peer), trial.stdout)
+            late.update(thread_ms=delay, installed_old=installed,
+                        recovery_delta_ms=observed_preferred - late["preferred_ms"])
+        signature = request_signature(frames, 12)
         frames = [(stamp, frame) for stamp, frame in frames if stamp < failure]
     assert all(a[0] <= b[0] for a, b in zip(frames, frames[1:]))
     if early:
@@ -131,7 +174,7 @@ def run(binary, seed, trel, mode, early=False, lan=False, *, arm=None, second=Fa
     row = {name: (stamp - power) // MS for name, stamp in delays.items()}
     if lan:
         winner, loser = (new, old) if mode == "auto" else (old, new)
-        replies = wired(frames, winner, loser, removed, result.stdout,
+        replies = wired(frames, winner, loser, removed, result.stdout.partition("second cut_ms=")[0],
                         ingress="A" if arm in ("A", "steer") else "B")
         (delay,) = re.findall(r"^wired thread_loser_reply_ms=(\d+)$", result.stdout, re.M)
         assert int(delay) <= 10100
@@ -175,6 +218,7 @@ def run(binary, seed, trel, mode, early=False, lan=False, *, arm=None, second=Fa
                 (first_delay,) = re.findall(rf"^second id={first_id} .* reply_ms=(\d+)$", result.stdout, re.M)
                 row["first_reply_ms"] = (first_id - 5) * 10000 + int(first_delay)
                 row["parent_a_ms"] = switch
+                row["expiry"] = late
                 row["second"] = (signature, after, selected, retries)
     return row
 
@@ -211,11 +255,15 @@ def second_cut(binary, seed, trel, mode):
     assert hops[0] == "B" and replies[-1]
     assert tuple(hop == "A" for hop in hops) == replies
     assert retries == [int(not received) for received in replies] and not any(expiries)
-    return dict(default_replies=sum(replies), steered_replies=sum(delivered),
-                default_retries=sum(retries), steered_retries=sum(expiries),
-                default_parent_a_ms=baseline["parent_a_ms"], default_first_ms=baseline["first_reply_ms"],
-                steered_first_ms=steered["first_reply_ms"],
-                default_B_selections=hops.count("B"))
+    metrics = dict(
+        default_replies=sum(replies), steered_replies=sum(delivered),
+        default_retries=sum(retries), steered_retries=sum(expiries),
+        default_parent_a_ms=baseline["parent_a_ms"], default_first_ms=baseline["first_reply_ms"],
+        steered_first_ms=steered["first_reply_ms"],
+        default_B_selections=hops.count("B"))
+    for label, run_data in (("default", baseline), ("steered", steered)):
+        metrics.update({f"{label}_{k}": v for k, v in run_data["expiry"].items()})
+    return metrics
 
 
 if __name__ == "__main__":
@@ -227,11 +275,30 @@ if __name__ == "__main__":
     trials.add_argument("--wired", action="store_true", help="compare wired and Thread echoes during overlap")
     trials.add_argument("--compare", action="store_true", help="pair survivor, restored and steered ingress trials")
     trials.add_argument("--second-cut", action="store_true", help="power down B after A returns, with and without steering")
+    trials.add_argument("--probe-gap", action="store_true", help="probe deprecated NEW during automatic renumbering")
     parser.add_argument("--seeds", type=int, default=1)
     args = parser.parse_args()
     if not 1 <= args.seeds <= 100:
         parser.error("choose 1 to 100 seeds")
     transport = "TREL" if args.trel else "radio-only"
+    if args.probe_gap:
+        for arm in ("A", "steer"):
+            def probe(seed):
+                try:
+                    return run(args.binary, seed, args.trel, "auto", arm=arm, second=True, gap=True)["expiry"]
+                except Exception as error:
+                    raise RuntimeError(f"Nexus gap {arm} seed {seed}") from error
+
+            with ThreadPoolExecutor(max_workers=3) as pool:
+                samples = [row for row in pool.map(probe, range(1, args.seeds + 1)) if row["no_preferred_ms"]]
+            if not samples:
+                print(f"SKIP  Nexus gap {arm}, no sampled gap in {args.seeds} {transport} seeds")
+                continue
+            for key in ("thread_ms", "installed_old", "recovery_delta_ms"):
+                values = [row[key] for row in samples]
+                print(f"{arm} {key} min={min(values)} max={max(values)} total={sum(values)} zeros={values.count(0)}")
+            print(f"PASS  Nexus gap {arm}, {len(samples)} probes in {args.seeds} {transport} seeds")
+        raise SystemExit
     trial = next((name for name in ("second_cut", "compare", "wired", "overlap") if getattr(args, name)), "restore")
     for mode in ("auto", "high"):
         with ThreadPoolExecutor(max_workers=3) as pool:
@@ -256,7 +323,8 @@ if __name__ == "__main__":
         for name in results[0]:
             times = [row[name] for row in results]
             if args.second_cut:
-                print(f"{trial}-{mode} {name} min={min(times)} median={median(times)} max={max(times)} total={sum(times)}")
+                print(f"{trial}-{mode} {name} min={min(times)} median={median(times)} max={max(times)} "
+                      f"total={sum(times)} positive={sum(t > 0 for t in times)}")
             elif args.compare:
                 print(f"{trial}-{mode} {name} min={min(times)} median={median(times)} max={max(times)} ms "
                       f"unchanged={times.count(0)}")

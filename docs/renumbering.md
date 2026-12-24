@@ -687,19 +687,21 @@ leader remains the child's parent. No physical consoles are used.
 
 ```bash
 python3 tests/renumber_second_packets.py
+python3 tests/renumber_second_routes_packets.py
 python3 tests/renumber_restore.py build-ot-radio/openbr-renumber --second-cut --seeds 100
 python3 tests/renumber_restore.py build-ot-return/openbr-renumber --trel --second-cut --seeds 100
 ```
 
 Send through A immediately at B's power loss and every ten seconds
 through 50 seconds. Observe each probe for ten seconds. The checker
-matches the bytes and timestamps of all ten LAN requests across the
-pair, including the four before the second cut. It requires delivery
-at the same child address, Ethernet silence from B and a matching
+matches the bytes and timestamps of all twelve LAN requests across the
+pair, including four before the second cut and two late probes.
+For the first six after the cut it requires delivery at the same
+child address, Ethernet silence from B and a matching
 reply through A for each reported success. Sample the parent's next
 hop every 100 ms and record its direct MAC retry expiries per window.
 
-On 23 December 2026 all 400 pairs delivered every request to the child.
+On 23 December 2026 all 400 pairs delivered all six requests to the child.
 At equal preference, the parent still selected B at the first four sends.
 Each of those windows had one direct retry expiry and no wired reply.
 The last two probes succeeded, giving **800 of 2,400 replies**. With
@@ -718,9 +720,68 @@ equal-preference probe was sent at 40 seconds. The gap between that send
 and the parent's earlier route change depends on the probe schedule.
 The experiment fixes wired ingress at A and assumes B can cooperate
 before shutdown. It cannot predict a Mac's choice after an unexpected
-failure. The 60-second observation ends before B's router ID expires.
-In automatic mode B still owns NEW, so later renumbering remains a
-separate check. Do not infer that NEW will persist from these replies.
+failure.
+
+#### Follow the sleepy child beyond B's last route lifetime
+
+The same runs sample the leader's router table and the child's two
+addresses every 100 ms from 60 through 2,100 seconds after B loses
+power. In the 400 automatic runs, OLD returned with its original
+interface identifier 0.6–8.5 seconds after the leader released B's
+router ID. NEW remained on the child for 300 seconds after deprecation
+within one sample. In 158 runs NEW became deprecated before OLD was
+preferred. This interval lasted at most 5.2 seconds. The child retained
+at least one of the two addresses at every sample.
+
+| Automatic policy, 100 runs each | OLD preferred again | NEW removed | Runs with neither address preferred |
+| --- | ---: | ---: | ---: |
+| Radio only, equal | 265.1–324.1 s | 559.9–624.1 s | 29 |
+| Radio only, steered | 274.4–339.6 s | 571.9–634.4 s | 42 |
+| TREL, equal | 264.1–325.0 s | 564.1–625.0 s | 40 |
+| TREL, steered | 273.8–328.1 s | 572.4–628.1 s | 47 |
+
+Times start at B's cut. A's first zero-lifetime route for NEW arrived
+from 2.683 seconds before to 6.352 seconds after the child removed NEW.
+In the 400 A-high controls OLD stayed preferred and NEW stayed absent.
+
+In all 800 runs B's last advertised route expired 1,606.582–1,799.829
+seconds after the cut. A advertised OLD again after that deadline.
+Replay checks each renewal through the final reply window, starting
+at the first recovered OLD advertisement in automatic mode and at
+the last pre-cut OLD advertisement with A high. At 2,100 seconds A
+rejected the wired probe to NEW. At 2,110 seconds the child received
+the probe to OLD and replied through A in 8–5,003 ms. These are two
+late checks with fixed ingress. These controls send no traffic to the
+child during the interval without a preferred address.
+
+#### Probe the deprecated address during the transition
+
+```bash
+python3 tests/renumber_restore.py build-ot-radio/openbr-renumber --probe-gap --seeds 100
+python3 tests/renumber_restore.py build-ot-return/openbr-renumber --trel --probe-gap --seeds 100
+```
+
+Run the automatic controls first. Repeat each case with a measured gap
+using the same seed and steering choice. Require identical Ethernet
+frames and timestamps before the probe. At the first 100 ms sample
+where NEW is deprecated and OLD is absent, check that the parent still
+has NEW registered. Send one echo from the LAN through A and one from
+the Thread leader's mesh-local address to the same NEW address.
+
+On 23 December **all 158 Thread probes received replies in 6–115 ms**,
+before the first sample showing OLD preferred. **A rejected all 158
+wired requests** at ingress.
+The LAN prefix still matched. The fixture synchronizes its forwarding
+table to the routing manager at send time. In 154 trials the fixture
+had no installed prefix pair and in four it had already selected OLD.
+The registered NEW address therefore remained reachable from Thread
+even though A's forwarding table could no longer reach it from the LAN.
+
+OLD became preferred at the same sample as in 156 controls. The other
+two cases, both TREL at equal preference, were one sample later. This
+measures one send at the start of each gap. It does not bound the wired
+outage or model the board worker's refresh timing, host route selection
+or a real device's address cache.
 
 ### Compare bounded probes
 

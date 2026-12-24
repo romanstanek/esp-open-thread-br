@@ -650,8 +650,15 @@ In [400 paired second cuts](docs/renumbering.md#cut-power-to-the-survivor-after-
 all six simulated requests through restored A reached the sleepy child
 in each run. At equal preference, the first four replies were lost
 after B went offline. Steering the Thread return route to A before
-the cut preserved all six replies. This covers the first minute of
-a planned shutdown with fixed ingress. Physical validation is open.
+the cut preserved all six replies in the first minute. In the
+[extended simulation](docs/renumbering.md#follow-the-sleepy-child-beyond-bs-last-route-lifetime),
+158 of 400 automatic runs had up to 5.2 seconds with only a deprecated
+address from the two prefixes. All 800 runs answered at the original
+address through A after B's advertised route expired. In [158 matched
+repeats](docs/renumbering.md#probe-the-deprecated-address-during-the-transition)
+the Thread leader reached the deprecated address at the start of every
+gap while A rejected every wired request to it. The duration of the
+wired interruption and physical validation remain open.
 
 The [bounded probe comparison](docs/renumbering.md#compare-bounded-probes)
 used the same simulated topology with six successful eight-byte echoes
