@@ -9,19 +9,22 @@ import sys
 from relay_steer import require
 
 
-def check(stock, traced, mode, cut):
+def check(stock, traced, mode, cut, *, offset=0):
     low = mode == "low"
     records = [line for line in traced.splitlines() if line.startswith(
-        ("stream ", "steering ", "forward ", "finish ", "receipt "))]
+        ("stream ", "steering ", "radio ", "forward ", "finish ", "receipt "))]
     require([line for line in traced.splitlines() if not line.startswith(("forward ", "finish "))]
             == stock.splitlines(), "instrumentation changed delivery")
     header = re.fullmatch(r"stream original=(\w{4}) alternate=(\w{4}) relay=(\w{4}) peer=(\w{4}) "
-                          fr"cut={cut} low={int(low)}", records.pop(0))
-    require(header and len(set(header.groups())) == 4, "topology")
-    a, b, relay, peer = header.groups()
-    require(all(int(addr, 16) in range(0, 0xfc00, 1024) for addr in header.groups()), "router locator")
+                          fr"cut={cut} low={int(low)} start=(\d+)", records.pop(0))
+    require(header and len(set(header.groups()[:4])) == 4, "topology")
+    routers = header.groups()[:4]
+    start = int(header[5])
+    a, b, relay, peer = routers
+    require(all(int(addr, 16) in range(0, 0xfc00, 1024) for addr in routers), "router locator")
     base = int(records[0].split("versions=")[1].split(",")[0])
-    baseline = records[:8 * 4]
+    # Compare whole transmissions, including any redirected replies.
+    events = records.copy()
     losses, rtts, receivers = [], [], []
     redirected = False
 
@@ -38,11 +41,18 @@ def check(stock, traced, mode, cut):
             require(selected == (b if low and second >= 9 else a), "peer selection")
         return selected
 
-    for i in range(1, 43):
-        if i == 42:
+    for slot in range(1, 43):
+        if slot == 9:
+            baseline = events[:len(events) - len(records)]
+        if slot == 23:
+            before_cut = events[:len(events) - len(records)]
+        if slot == 42:
             sample("end", 41)
-        s = 71 if i == 42 else i - 1
-        selected = sample("recheck" if i == 42 else "send", s)
+        s = 71 if slot == 42 else slot - 1
+        if s in (cut, cut + 4):
+            require(records.pop(0) == f"radio ms={s * 1000} isolated={int(s == cut)}", "radio boundary")
+        selected = sample("recheck" if slot == 42 else "send", s)
+        i = slot + offset
         trace = []
         while records and records[0].startswith(("forward ", "finish ")):
             trace.append(records.pop(0))
@@ -87,7 +97,8 @@ def check(stock, traced, mode, cut):
     require(not records, "extra events")
     if not low:
         require(len(losses) >= 4 and losses == list(range(cut, cut + len(losses))), "loss window")
-    return (header.groups(), baseline), len(losses), receivers[8] == b, max(rtts), receivers[-1] == b, redirected
+    identity = (routers, start, base, baseline)
+    return identity, before_cut, (len(losses), receivers[8] == b, max(rtts), receivers[-1] == b, redirected)
 
 
 def negative_controls(stock, traced, mode, cut):
@@ -116,18 +127,58 @@ def negative_controls(stock, traced, mode, cut):
     raise ValueError("accepted missing relay leg")
 
 
-def paired(build, seed):
+def rotated(stock, traced, mode, cut):
+    def split(text):
+        boundary = text.rindex("\nstream ")
+        return text[:boundary], text[boundary + 1:]
+
+    first_stock, second_stock = split(stock)
+    first_trace, second_trace = split(traced)
+    initial, _, _ = check(first_stock, first_trace, "low", 22)
+    reverse, prefix, metrics = check(second_stock, second_trace, mode, cut, offset=42)
+    (a, b, relay, peer), start, version, _ = initial
+    require(reverse[:3] == ((b, a, relay, peer), start + 72000, (version + 2) % 256),
+            "rotation continuity")
+    return (first_trace, reverse), prefix, metrics
+
+
+def rotation_controls(stock, traced):
+    # Change both outputs to ensure these failures are caught by the
+    # cross-cycle and radio checks, independently of trace agreement.
+    start = re.findall(r"^stream .* start=(\d+)$", stock, re.M)[1]
+    for before, after, cut, reason in (
+        (f"start={start}", f"start={int(start) + 1}", 24, "rotation continuity"),
+        ("receipt id=43 ", "receipt id=1 ", 24, "receipt or retry count"),
+        ("radio ms=28000 isolated=0", "radio ms=29000 isolated=0", 24, "radio boundary"),
+        ("cut=24 low=1", "cut=22 low=1", 22, "radio boundary"),
+    ):
+        require(stock.count(before) == 1, "missing rotation control target")
+        try:
+            rotated(stock.replace(before, after), traced.replace(before, after), "low", cut)
+        except ValueError as error:
+            require(str(error) == reason, "wrong reason for rejecting rotation")
+            continue
+        raise ValueError("accepted inconsistent rotation")
+
+
+def paired(build, seed, rotate=False):
     results = {}
     baseline = None
+    option = "--relay-rotate" if rotate else "--relay-stream"
     for mode in ("equal", "low"):
+        common = None
         for cut in (22, 24):
             def simulate(binary):
-                return subprocess.check_output([build / binary, "--relay-stream", mode, str(cut)],
+                return subprocess.check_output([build / binary, option, mode, str(cut)],
                                                env=dict(os.environ, OT_NEXUS_SEED=str(seed)), text=True, timeout=30)
             try:
                 stock, traced = simulate("openbr-return-path"), simulate("openbr-relay-trace")
-                initial, *metrics = check(stock, traced, mode, cut)
-                if seed == 84 and mode == "low" and cut == 22:
+                initial, prefix, metrics = (rotated if rotate else check)(stock, traced, mode, cut)
+                common = common or prefix
+                require(prefix == common, "different traffic before first possible cut")
+                if rotate and seed == 84 and mode == "low" and cut == 24:
+                    rotation_controls(stock, traced)
+                if not rotate and seed == 84 and mode == "low" and cut == 22:
                     require(metrics[-1], "missing redirected reply control")
                     negative_controls(stock, traced, mode, cut)
                 baseline = baseline or initial
@@ -138,15 +189,22 @@ def paired(build, seed):
     return results
 
 
-def sweep(build):
+def sweep(build, rotate=False):
     with ThreadPoolExecutor(max_workers=4) as pool:
-        trials = list(pool.map(lambda seed: paired(build, seed), range(1, 101)))
+        trials = list(pool.map(lambda seed: paired(build, seed, rotate), range(1, 101)))
     for arm in trials[0]:
         lost, immediate, worst, final, redirected = zip(*(trial[arm] for trial in trials))
-        print(f"mode={arm[0]} cut={arm[1]} lost={sum(lost)} first_alternate={sum(immediate)} "
+        print(f"rotate={int(rotate)} mode={arm[0]} cut={arm[1]} lost={sum(lost)} first_alternate={sum(immediate)} "
               f"max_rtt_ms={max(worst)} recheck_alternate={sum(final)} redirected={sum(redirected)}")
-    print("PASS  continuous return path through demotion, isolation, restoration and rollback")
+    if rotate:
+        differences = [trial["equal", 24][0] - trial["equal", 22][0] for trial in trials]
+        print(f"second cut at 24 vs 22 s: fewer={sum(d < 0 for d in differences)} "
+              f"same={differences.count(0)} more={sum(d > 0 for d in differences)}")
+        print("PASS  reverse handoff in the same simulation after the first rollback")
+    else:
+        print("PASS  continuous return path through demotion, isolation, restoration and rollback")
 
 
 if __name__ == "__main__":
     sweep(Path(sys.argv[1]))
+    sweep(Path(sys.argv[1]), rotate=True)

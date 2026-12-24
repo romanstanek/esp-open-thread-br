@@ -56,6 +56,12 @@ to the survivor. After both preferences returned to medium, the
 survivor still received the separate probe at second 71 in every
 demoted trial.
 
+In a [second simulated handoff](FAILOVER-PLAN.md#reverse-handoff-after-preference-rollback)
+with the same running managers, lowering the survivor's preference
+returned traffic to the original gateway. Both cut timings delivered
+all 3,600 primary probes. Keeping preferences equal lost 529 at each
+timing. Physical recovery on the candidate remains open.
+
 In [simulated leader loss](FAILOVER-PLAN.md#survivor-network-id-timeout),
 a 30-second timeout reduced median first reply from 129.773 to 47.001
 seconds with the update acknowledged. When the original leader returned

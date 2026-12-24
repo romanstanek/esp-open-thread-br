@@ -779,6 +779,12 @@ class Collector(unittest.TestCase):
                 self.assertEqual(self.lab.restorations, ["fd22::1", "fd22::2"])
 
     def test_lagging_non_target_aborts_staged_withdrawal(self):
+        self.retry_after_rollback(reboot=False)
+
+    def test_retry_after_survivor_reboot_requires_a_fresh_baseline(self):
+        self.retry_after_rollback(reboot=True)
+
+    def retry_after_rollback(self, *, reboot):
         lab = Lab("staged", False)
         lab.boot_ids = set(BOARDS)
         # The first attempt consumes just the MP10 -> P4 edge. A new
@@ -786,9 +792,14 @@ class Collector(unittest.TestCase):
         edges = schedule(False)
         lab.edges = iter([edges[0], *edges])
         stale = []
+        restarted = False
 
         def exchange(board, command):
             answer = lab.exchange(board, command)
+            if restarted and board == "p" and command == "lab status":
+                # Change only the boot witness. Routes, uptime and nonzero
+                # counters still look continuous across the two attempts.
+                return answer.replace("p4_boot_id=0000000000000004", "p4_boot_id=0000000000000014")
             if not stale and board == "w" and command == "ot netdata show" and lab.fleet.low == {"m"}:
                 # Only Waveshare missed the demotion. Keep the current OMR
                 # publishers, identities and P4's medium route intact.
@@ -802,9 +813,9 @@ class Collector(unittest.TestCase):
         root = Path(tmp.name) / "session"
         builds = lab.builds(root.parent)
 
-        def attempt(path):
+        def attempt(path, *, prior_health=()):
             return run(path, "staged", alternate=False, exchange=exchange, host=lab, clock=lab,
-                       builds=builds, preflight=lambda: True)
+                       builds=builds, preflight=lambda: True, prior_health=prior_health)
 
         with self.subTest(attempt="cancel"):
             with self.assertRaisesRegex(ValueError, "inconsistent handoff topology"):
@@ -834,7 +845,19 @@ class Collector(unittest.TestCase):
         retry = root.parent / "retry"
         baseline = lab.fleet.counts["p"]
         self.assertGreater(min(baseline[:2]), 0)
-        result = attempt(retry)
+        # A cancelled pass preserves its opening health samples only.
+        prior = (root / "before",)
+        if reboot:
+            restarted = True
+            start = len(lab.commands)
+            with self.assertRaisesRegex(ValueError, "p4: handoff identity changed"):
+                attempt(root.parent / "continuity", prior_health=prior)
+            self.assertFalse(any(command == "lab stop" or command.endswith((" low", " high"))
+                                 for _, command in lab.commands[start:]))
+            self.assertEqual(lab.fleet.counts["p"], baseline)
+            # A separate attempt can establish its own post-reboot baseline.
+            prior = ()
+        result = attempt(retry, prior_health=prior)
         first = (retry / "session-mp.log").read_text().splitlines()[0].split()
         self.assertEqual(tuple(map(int, first[2:])), baseline)
         self.assertEqual(result["local_withdrawals"], 12)

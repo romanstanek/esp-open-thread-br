@@ -3152,6 +3152,54 @@ wired host's RIO decisions, secondary probes, Ethernet transmission,
 firmware stop and physical power loss. The fixed cut does not replace
 the live survivor checks.
 
+### Reverse handoff after preference rollback
+
+The same [stream sweep](tests/relay_stream.py) also runs
+`--relay-rotate`. The first pass lowers A at second 8, isolates A at
+second 22 and verifies the reply through B at second 71. At second
+72, the original gateway A returns to its initial position. The next
+pass injects traffic through A and isolates B. Both managers keep
+running. The fixture checks that A and the peer stay in range of the
+relay when its radio range shrinks again.
+
+Each second pass starts with eight replies through B. The test
+compares the complete first pass across cases, checks the swapped
+gateway identities, Network Data version and simulation clock, then
+uses IDs 43–84. Within each preference setting, transmissions match
+through second 21 of the second pass. The checker rejects reused IDs,
+a shifted start, mistimed restoration and relabeled cuts. These checks
+are separate from agreement between stock and traced executables.
+
+On 24 December both Nexus builds gave the same results. Times in the
+table start at the beginning of the second pass. Each row covers 100
+seeds per build. A is the restored gateway.
+
+| B isolated at | B preference | Misses in 3,600 primary probes | Relay retry expiries | A receipts at second 71 |
+| --- | --- | ---: | ---: | ---: |
+| 22 s | Medium | 529 | 400 | 0/100 |
+| 22 s | Low | 0 | 0 | 100/100 |
+| 24 s | Medium | 529 | 400 | 0/100 |
+| 24 s | Low | 0 | 0 | 100/100 |
+
+The equal totals hide timing differences. Moving the cut from 22 to
+24 seconds reduced losses in 15 seeds and increased them in 15 others.
+With B demoted, A received 93 of the 100 replies to the second 8
+probe at each timing. Of these, 51 went through B first. From second
+9 onward A received every reply, including the five after clearing
+B's override and the separate recheck. The longest delivered round
+trip in a demoted second pass was 21 ms. This demonstrates reuse of
+the original Thread return path under a second planned demotion.
+The hardware and Ethernet limits of the single pass still apply.
+
+For a physical trial retry following a cancelled staged withdrawal,
+`run(..., prior_health=(failed / "before",))` in
+[the handoff collector](tools/handoff_trial.py) compares the opening
+health samples across attempts. In a synthetic retry, changing only
+P4's boot ID stopped the comparison before steering or withdrawal.
+An independent pass with a new baseline completed all 12 withdrawals.
+That fresh pass makes no claim about continuity with the cancelled
+attempt. Require boot IDs for evidence of same-boot recovery.
+
 ### Firmware retry after clearing route preference
 
 The candidate automatic worker watches a low-to-medium transition on

@@ -649,7 +649,7 @@ static void RelayReply(void *context, otMessage *, const otMessageInfo *, const 
 enum class Restore { None, DataFirst, AckFirst, Both };
 static void RunRelay(Loss loss, uint32_t interval, Restore restore = Restore::None, unsigned reconnect = 0,
                      Steer plan = Steer::Off, unsigned waitMs = 0, bool managed = false, RelayLoad load = RelayLoad::Off,
-                     unsigned streamCut = 0)
+                     unsigned streamCut = 0, bool rotate = false)
 {
     Core sim;
     Node &relay = sim.CreateNode();
@@ -703,7 +703,18 @@ static void RunRelay(Loss loss, uint32_t interval, Restore restore = Restore::No
     RelaySteering steering(relay, lost, live, peer, managed);
     if (streamCut)
     {
-        RunRelayStream(sim, relay, lost, live, peer, src, dst, steering, next, streamCut, plan == Steer::Timed);
+        uint32_t start = sim.GetNow().GetValue();
+        RunRelayStream(sim, relay, lost, live, peer, src, dst, steering, next, rotate ? 22 : streamCut,
+                       rotate || plan == Steer::Timed);
+        if (rotate)
+        {
+            // Restore the original geometry before shrinking the relay's
+            // range again. Keep both managers and all routing state alive.
+            lost.SetPosition(0.0f, 0.0f);
+            VerifyOrQuit(sim.GetNow().GetValue() - start == 72000 && next() == survivor);
+            RelaySteering reverse(relay, live, lost, peer, true);
+            RunRelayStream(sim, relay, live, lost, peer, src, dst, reverse, next, streamCut, plan == Steer::Timed, 42);
+        }
         return;
     }
     bool inRange = load == RelayLoad::Healthy || load == RelayLoad::Restart;
@@ -1109,13 +1120,13 @@ int main(int argc, char **argv)
             RunRelay(Loss::Preferred, 1000, Restore::Both, 5, Steer::Qualified, 0, true, load);
             return 0;
         }
-        if (argc == 4 && !strcmp(argv[1], "--relay-stream"))
+        if (argc == 4 && (!strcmp(argv[1], "--relay-stream") || !strcmp(argv[1], "--relay-rotate")))
         {
             if ((strcmp(argv[2], "equal") && strcmp(argv[2], "low")) ||
                 (strcmp(argv[3], "22") && strcmp(argv[3], "24"))) return 2;
             RunRelay(Loss::Preferred, 1000, Restore::Both, 0,
                      !strcmp(argv[2], "low") ? Steer::Timed : Steer::Equal, 0, true, RelayLoad::Off,
-                     !strcmp(argv[3], "22") ? 22 : 24);
+                     !strcmp(argv[3], "22") ? 22 : 24, !strcmp(argv[1], "--relay-rotate"));
             return 0;
         }
         if (argc == 3 && (!strcmp(argv[1], "--relay-steer") || !strcmp(argv[1], "--relay-manager")))
