@@ -217,9 +217,21 @@ def review(lines, boards, builds, btmf, host, peer, cut):
     # by the poll that reports it. Keep absolute bounds out of the report.
     deadlines = []
     attempted = 0
+    maximum = counters[0]["max_wait_ms"]
+    reinjection_deadlines = []
     for row, snapshot in zip(polls, counters):
+        latest = row["end"][0] + CLOCK_ERROR
         total = sum(snapshot[k] - counters[0][k] for k in ("enqueued", "full", "no_memory"))
         if total > attempted:
-            deadlines.append((row["end"][0] + CLOCK_ERROR, total))
+            deadlines.append((latest, total))
             attempted = total
+        if snapshot["max_wait_ms"] > maximum:
+            maximum = snapshot["max_wait_ms"]
+            # Only reinjection raises the lifetime maximum. Allow one
+            # millisecond for the difference of two integer sys_now ticks.
+            reinjection_deadlines.append(latest - (maximum - 1) * 1_000_000)
+    # Each observed increase needs its own request. Larger ages can move
+    # the request deadline earlier even when the poll itself is later.
+    require(len(reinjection_deadlines) <= delta["deltas"]["reinjected"], "missing election reinjection")
+    deadlines.extend((deadline, i) for i, deadline in enumerate(sorted(reinjection_deadlines), 1))
     return start, end, rows[2]["end"][0] + CLOCK_ERROR, rows[-2]["start"][0] - CLOCK_ERROR, summary, deadlines

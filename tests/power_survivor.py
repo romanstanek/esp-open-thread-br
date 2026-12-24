@@ -253,6 +253,34 @@ class Survivor(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "queue residence"):
                     self.check(lines)
 
+    def test_reinjection_age_needs_an_early_enough_request(self):
+        def replay(lines):
+            return verify(BytesIO(self.tap(8)), HOST, PEER, MACS, 233, 8, self.cut,
+                          ping=ping(8, [None if r == "-" else 25 for r in self.replies]),
+                          boards=BOARDS, routers=ROUTERS, polls=lines, build_root=self.root)
+
+        # The only eligible request reached B at 158 s. The first poll
+        # showing reinjection ended at 158.4 s, plus 100 ms clock tolerance.
+        for age in (500, 501, 502, 2999):
+            lines = [line.replace("max_wait_ms=100", f"max_wait_ms={age}") for line in self.lines]
+            with self.subTest(age=age):
+                if age <= 501:  # One millisecond of tick rounding.
+                    replay(lines)
+                else:
+                    with self.assertRaisesRegex(ValueError, "queue attempts"):
+                        replay(lines)
+        # A lifetime maximum set before this election need not recur.
+        def previous(line):
+            line = re.sub(r"max_wait_ms=\d+", "max_wait_ms=2999", line)
+            return re.sub(r"(enqueued|reinjected)=(\d+)", lambda m: f"{m[1]}={int(m[2])+1}", line)
+
+        replay([previous(line) for line in self.lines])
+        # A second observed increase cannot reuse the same reinjection.
+        lines = self.lines.copy()
+        lines[-1] = lines[-1].replace("max_wait_ms=100", "max_wait_ms=200")
+        with self.assertRaisesRegex(ValueError, "missing election reinjection"):
+            replay(lines)
+
     def test_clock_and_window(self):
         rows = list(map(json.loads, self.lines))
         for row in rows[self.change:]:
