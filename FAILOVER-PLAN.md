@@ -2882,6 +2882,55 @@ longer valid. Successful direct pings during overlap cannot establish
 Ethernet reachability. The [physical procedure](docs/renumbering.md)
 still requires host route and packet evidence on an idle bench.
 
+### Returning leader configured with its own prefix
+
+On 24 December, 300 radio-only Nexus runs compared three choices on A
+just before radio contact resumed. Each used seeds 1–100, board address
+query timers, 45 seconds of isolation, B's shortened 30-second Network
+ID timeout and the child-role pause above. All 300 completed without
+the notification burst seen with continuously running managers. With
+A's own prefix explicitly selected at low preference, A paused for
+2.655–119.746 seconds (median 56.803). The same five seeds renumbered
+as under automatic selection. Sharing B's prefix avoided renumbering.
+
+For those five replacements, B sent 30 requests per seed immediately
+after installing the new route on a 500 ms polling schedule. Selecting
+A's own prefix yielded 140/150 wired replies versus 143/150 with
+automatic selection. The peer received every request and lacked a
+return route for each miss. In five additional runs with A's own
+prefix, waiting for a learned route delivered all 150 replies, 144
+within the strict one-second deadline. The shared arm issued no
+replacement probes. This comparison isolates the configured prefix
+choice in the simulator. It does not measure the full firmware
+qualification delay or physical delivery.
+
+After `tools/test-weight-recovery.sh --board-timers`, run in Bash from
+the repository root. Columns give mode, completed runs, replacements,
+requests, replies and timely replies.
+
+```bash
+set -euo pipefail
+bin=build-ot-weight-recovery-board/openbr-manager-wire
+run_prefix_trial() {
+  OT_NEXUS_SEED="$1" "$bin" --settle-ms 10 --network-id-timeout 30 \
+    --isolate-s 45 --role-gate --renumber "${@:2}"
+}
+for mode in auto own shared wait; do
+  case $mode in
+    auto) args=() ;;
+    own|shared) args=(--leader-omr "$mode") ;;
+    wait) args=(--leader-omr own --wait-route) ;;
+  esac
+  for seed in {1..100}; do
+    if [[ $mode == wait && ! $seed =~ ^(16|23|55|57|85)$ ]]; then continue; fi
+    run_prefix_trial "$seed" "${args[@]}"
+  done | awk -v mode="$mode" -F'[ =]' '
+    /^gate_end / {runs++; changed += ($3 == 0)}
+    /^early / {sent++; received += ($9 >= 0); timely += ($9 >= 0 && $9 < 1000 * $3)}
+    END {print mode, runs, changed+0, sent+0, received+0, timely+0}'
+done
+```
+
 ### Deadline costs during automatic prefix replacement
 
 On 24 December, [the paired sweep](tests/manager_renumber.py) counted
