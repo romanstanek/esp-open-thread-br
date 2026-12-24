@@ -690,7 +690,11 @@ with tempfile.TemporaryDirectory() as tmp:
             path = directory / (board + ".log")
             path.write_text(path.read_text().replace(old, hashlib.sha256(image).hexdigest()).replace(
                 "partition=123\n", f"partition=123\n{tag}={i:016x}\n"))
-    result = inspect_boot(soak, soak, "soak", followup=week)
+    strict = [sys.executable, str(tool.with_name("watch_soak.py")), str(soak), str(week),
+              "--build-root", str(soak), "--require-boot-ids"]
+    valid = Path(tmp) / "strict"
+    subprocess.run([*strict, str(valid)], check=True)
+    result = json.loads((valid / "final.json").read_text())
     assert all(result["boot_id_coverage"].values())
     assert "0000000000000004" not in json.dumps(result)
     assert result["passed"] and result["unobserved_gap_s"] == 288
@@ -705,10 +709,8 @@ with tempfile.TemporaryDirectory() as tmp:
     # detect a boot change exactly at the transition.
     path = week / "p4.log"
     path.write_text(path.read_text().replace("p4_boot_id=0000000000000004", "p4_boot_id=0000000000000005"))
-    try:
-        inspect_boot(soak, soak, "soak", followup=week)
-    except ValueError as exc:
-        assert "p4: boot ID changed at handoff" in str(exc), exc
-    else:
-        raise AssertionError("P4 reboot at the handoff accepted")
+    changed = Path(tmp) / "changed"
+    failed = subprocess.run([*strict, str(changed)], capture_output=True, text=True)
+    assert failed.returncode == 2 and "p4: boot ID changed at handoff" in failed.stderr, failed.stderr
+    assert (changed / "handoff.json").exists() and not (changed / "final.json").exists()
     print("PASS  paired boot evidence rejects a new P4 boot with continuous counters and clocks")

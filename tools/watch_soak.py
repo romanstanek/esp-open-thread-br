@@ -12,6 +12,7 @@ from pathlib import Path
 import time
 
 from fleet_endurance import PROFILES
+from soak_boot import inspect
 from soak_report import MODES, diagnostic, expected_probe_results, report, transition, unique_fields
 
 
@@ -176,7 +177,7 @@ def wait_for_retry(prior, soak, directory, root, *, btmf=False):
     return end
 
 
-def observe(soak, followup, directory, root, *, btmf=False, after_loss=None):
+def observe(soak, followup, directory, root, *, btmf=False, after_loss=None, require_boot_ids=False):
     captures = (soak, followup) if after_loss is None else (after_loss, soak, followup)
     if len({path.resolve() for path in captures}) != len(captures):
         raise ValueError("provide distinct capture directories")
@@ -222,7 +223,10 @@ def observe(soak, followup, directory, root, *, btmf=False, after_loss=None):
     wait_for(followup, next_start + MODES["endurance"][0] + 330)
     week.check(seal=True)
     baseline.check()
-    final = transition(soak, followup, root, btmf=btmf)
+    if require_boot_ids:
+        final = inspect(soak, root, "soak", followup=followup, btmf=btmf)
+    else:
+        final = transition(soak, followup, root, btmf=btmf)
     if not final["passed"] or final["diagnostic_only"]:
         raise ValueError("paired replay did not qualify")
     if final["soak"] != qualified or final["endurance"]["start"] != handoff["endurance"]["start"]:
@@ -239,12 +243,15 @@ if __name__ == "__main__":
     parser.add_argument("output", type=Path)
     parser.add_argument("--build-root", type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument("--btmf", action="store_true")
+    parser.add_argument("--require-boot-ids", action="store_true",
+                        help="require continuous boot IDs on all four boards at final paired replay")
     parser.add_argument("--after-loss", type=Path, metavar="PRIOR_SOAK",
                         help="first observe a separate 48-hour attempt with one confirmed mesh timeout")
     args = parser.parse_args()
     os.umask(0o077)
     try:
-        observe(args.soak, args.followup, args.output, args.build_root, btmf=args.btmf, after_loss=args.after_loss)
+        observe(args.soak, args.followup, args.output, args.build_root, btmf=args.btmf,
+                after_loss=args.after_loss, require_boot_ids=args.require_boot_ids)
     except OSError as error:
         parser.exit(2, f"Observer stopped: {type(error).__name__} (errno {error.errno})\n")
     except (ValueError, OverflowError) as error:

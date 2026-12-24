@@ -284,6 +284,34 @@ class Observer(unittest.TestCase):
         with patch.object(monitor.time, "sleep", side_effect=replace), self.assertRaisesRegex(ValueError, "replaced"):
             monitor.wait_for(self.one, time.time() + 30)
 
+    def test_require_boot_ids_on_final_replay(self):
+        self.first.write_text('{"utc":"2099-01-03T00:00:03Z","completed":true}\n')
+        self.capture(self.two)
+        self.second.write_text('{"utc":"2099-01-03T00:05:09Z","sample":1}\n'
+                               '{"utc":"2099-01-10T00:00:03Z","completed":true}\n')
+        snapshot = dict(start=self.start, health_issues=[])
+        qualified = dict(start=self.start, passed=True, diagnostic_only=False)
+        interim = dict(soak=qualified, endurance=dict(start="2099-01-03T00:00:08+00:00"),
+                       passed=False, diagnostic_only=True)
+        coverage = dict(s3=True, waveshare=True, mp10=True, p4=True)
+        final = dict(interim, passed=True, diagnostic_only=False, boot_id_coverage=coverage)
+        for name, outcome in (("ok", final), ("changed", ValueError("p4: boot ID changed at handoff")),
+                              ("missing", dict(interim, boot_id_coverage=dict(coverage, s3=False)))):
+            out = self.home / name
+            with self.subTest(name=name), patch.object(monitor, "report", side_effect=[snapshot, qualified]), \
+                 patch.object(monitor, "transition", return_value=interim) as handoff, \
+                 patch.object(monitor, "inspect", side_effect=[outcome]) as strict:
+                if name == "ok":
+                    monitor.observe(self.one, self.two, out, self.home, btmf=True, require_boot_ids=True)
+                    self.assertEqual(json.loads((out / "final.json").read_text()), final)
+                else:
+                    with self.assertRaises(ValueError):
+                        monitor.observe(self.one, self.two, out, self.home, btmf=True, require_boot_ids=True)
+                    self.assertFalse((out / "final.json").exists())
+                handoff.assert_called_once_with(self.one, self.two, self.home, btmf=True, progress=True)
+                strict.assert_called_once_with(self.one, self.home, "soak", followup=self.two, btmf=True)
+                self.assertEqual(json.loads((out / "handoff.json").read_text()), interim)
+
     def test_paired_identity(self):
         self.first.write_text('{"utc":"2099-01-03T00:00:03Z","completed":true}\n')
         self.capture(self.two)

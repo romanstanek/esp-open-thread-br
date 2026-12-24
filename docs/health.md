@@ -1594,6 +1594,14 @@ file observer can check both the first handoff interval and final result.
 python3 tools/watch_soak.py private/soak private/endurance private/paired-reports
 ```
 
+For firmware with boot IDs, add `--require-boot-ids` to that command.
+This applies the paired `soak_boot.py` check at final replay. It withholds
+`final.json` if any board lacks coverage, changes ID during a run or
+reboots between runs. Verify all four entries in `boot_id_coverage` are
+true. Earlier reports, including `handoff.json`, do not certify boot
+continuity. If the observer ran without the flag, run the separate
+paired boot replay above before accepting a boot-capable candidate.
+
 Use a new report directory outside both capture directories. The observer
 does not start either collector or contact the boards. It writes the
 initial `checkpoint.json`, the independently qualified `soak.json`,
