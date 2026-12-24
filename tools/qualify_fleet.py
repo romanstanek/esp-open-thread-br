@@ -155,7 +155,7 @@ def main():
         if args.replay:
             pin = sha256(raw).hexdigest()
             # The synthetic fixtures use assertions. Ignore inherited PYTHONOPTIMIZE.
-            for test in ("power_matrix", "handoff_trial", "split_run"):
+            for test in ("power_matrix", "handoff_trial", "split_run", "cold_start"):
                 subprocess.run([sys.executable, "-E", f"tests/{test}.py", "--fleet", str(ROOT),
                                 "--report-sha256", pin], cwd=ROOT, check=True)
             require(regular(EVIDENCE, "report.json").read_bytes() == raw, "report changed during replay")

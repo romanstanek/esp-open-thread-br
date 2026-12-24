@@ -69,6 +69,7 @@ bash tests/matter_transit.sh
 python3 tests/matter_prefix.py
 python3 tests/sleepy_child.py
 python3 tests/restore_trial.py
+python3 tests/cold_start.py
 python3 tests/usb_trial.py
 python3 tests/uart_trial.py
 

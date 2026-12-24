@@ -475,13 +475,17 @@ handoff separately.
 
 1. [Save automatic startup](../README.md#unattended-lab-startup).
    Wait for steady routing. Record one complete `lab status`, `lab boot`,
-   `lab usb` (P4 only) and `lab health` in that order in `before.log`.
+   `lab boot check`, `lab usb` (P4 only) and `lab health` in that order
+   in `before.log`. Require `boot_check=match` directly after `Next boot`
+   before cutting power and in both post-boot samples. For legacy images
+   without the command, omit it consistently. The report then records
+   `boot_check=false`.
    Use unprefixed output starting at `boot_restore=`. Preserve the
    original console and host timestamps privately. Allow more uptime
    here than the expected duration of the post-boot capture.
 2. Power-cycle only the gateway. Record power return on the host clock.
    Leave the dataset, preferences and routing controls untouched. Save
-   the same four or three command outputs in `ready.log` when automatic
+   the same command outputs in `ready.log` when automatic
    routing is armed and both prefixes are ready. Keep earlier polls
    separately. Require the power-on reset reason. Compare the dataset
    privately and check for any unexpected manual intervention.
@@ -497,6 +501,39 @@ handoff separately.
    supplied ready snapshot's uptime and both RTTs. It cannot identify
    the precise first usable route or prove that no console commands
    were omitted. Review the continuous records as well.
+
+For the attended collector, use the exclusive console owner on the
+isolated bench. Call `cold_start.collect(path, board, builds, pin, host,
+peer, exchange=exchange, power=power, ping=ping)` with a new private
+JSONL path, the qualified fleet checkout, its independently recorded
+report SHA-256 and the two expected unscoped IPv6 addresses. The
+collector requires boot IDs, profile checks, MAC and Spinel counters.
+It brackets each snapshot with two matching status replies and checks
+the live profile before handing control to the operator.
+
+- `exchange(board, command)` returns a complete reply without prompt or
+  echo. Use bounded reads. Only status, boot, boot check, USB and health
+  queries are issued.
+- `power(board)` coordinates the attended cycle. Return a dictionary
+  with `cut_ns` and `return_ns` from independent power observations in
+  Unix nanoseconds on the collector's clock. Wait for the console and
+  automatic routes before returning. Preserve initial polls separately.
+- `ping(host, peer)` returns the complete two-probe output from step 3
+  on the same Mac, using the Los Angeles time zone. The collector checks
+  the reset, boot ID, routes and profile before requesting these probes.
+
+Replay without device access from the tools checkout.
+
+```sh
+python3 tools/cold_start.py s3 "$TRANSCRIPT" --build-root "$BUILD_ROOT" \
+  --report-sha256 "$EXPECTED_REPORT_SHA256" --host "$HOST" --peer "$THREAD_PEER"
+```
+
+Repeat for Waveshare, MP10 and P4 with distinct transcripts. The
+`return_to_ready_health_ns` interval ends at completion of the supplied
+ready health command. Operator delay can inflate it. Check the power
+instrument and continuous console records separately. Keep partial
+transcripts on failure and use a fresh path for a new trial.
 
 Current images print a random diagnostic `uart_boot_id` on UART hosts
 or `p4_boot_id` on P4 in `lab status`. The cold-start and silent-radio restart checks require

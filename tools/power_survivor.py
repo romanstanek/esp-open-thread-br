@@ -93,7 +93,7 @@ def ordered(rows, boards):
                          for i in range(len(rows))])
 
 
-def check_records(rows, commands):
+def check_records(rows, commands, *, max_interval_ns=3 * SECOND):
     require(len(rows) == len(commands), "missing console observations")
     offset = previous = None
     for row, (board, command) in zip(rows, commands):
@@ -107,7 +107,7 @@ def check_records(rows, commands):
             if previous is None:
                 offset = wall - mono
             else:
-                require(all(finish <= curr - prior <= 3 * SECOND for curr, prior in zip(pair, previous)),
+                require(all(finish <= curr - prior <= max_interval_ns for curr, prior in zip(pair, previous)),
                         "overlap or gap in console observations")
             require(abs(wall - mono - offset) <= CLOCK_ERROR, "poll clock changed")
             previous = pair
