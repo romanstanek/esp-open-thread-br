@@ -97,6 +97,23 @@ class Placement(unittest.TestCase):
     def test_split(self):
         self.assertEqual(self.check(), {"mp10": 53531, "p4": 53532})
 
+    def test_active_lease_budget(self):
+        for board in ("mp10", "p4"):
+            original = sample(board)
+            for ttl in (30, 179, 180):
+                with self.subTest(board=board, ttl=ttl):
+                    self.check(**{board: original.replace("ttl: 180", f"ttl: {ttl}")})
+            # Keep the registration ages consistent even with a wrong grant.
+            for case, wrong in (
+                ("under", original.replace("ttl: 180", "ttl: 29")),
+                ("over", original.replace("ttl: 180", "ttl: 181")),
+                ("zero", original.replace("ttl: 180", "ttl: 0")),
+                ("lease", original.replace("lease: 180", "lease: 181").replace("171.567", "172.567")),
+                ("key", original.replace("key-lease: 900", "key-lease: 899").replace("891.567", "890.567")),
+            ):
+                with self.subTest(board=board, case=case), self.assertRaises(ValueError):
+                    self.check(**{board: wrong})
+
     def test_radio_version(self):
         for board in DIGESTS:
             status = sample(board)

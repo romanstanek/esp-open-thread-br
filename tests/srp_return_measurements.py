@@ -20,6 +20,22 @@ def row(owner="B", **changes):
 
 
 class ReturnMeasurements(unittest.TestCase):
+    def test_fault_stages_are_paired_before_subtraction(self):
+        def sample(selection, registration, browse):
+            return dict(selected=selection, registration_after_selection=registration, cold_browse=browse,
+                        resolved=selection + registration + browse)
+
+        cuts = [sample(1000, 200, 100), sample(1500, 100, 200), sample(1200, 400, 200)]
+        planned = [sample(100, 300, 200), sample(100, 100, 100), sample(100, 200, 100)]
+        report = StringIO()
+        with redirect_stdout(report):
+            runner["compare_cut"](cuts, planned)
+        self.assertIn("registration_after_selection min=-100 median=0 max=200 ms positive=1/3", report.getvalue())
+        self.assertIn("resolved min=700 median=1400 max=1500 ms positive=3/3", report.getvalue())
+        for incomplete in ([], cuts[:2], [*cuts[:2], dict(cuts[2], resolved=1801)]):
+            with self.assertRaises(SystemExit):
+                runner["compare_cut"](incomplete, planned)
+
     def test_pair_by_seed_before_summarizing(self):
         controls = [dict(removed=180000, committed=183000), dict(removed=170000, committed=180000)]
         now = [TIMES, dict(TIMES, committed=19000, fresh=22000)]

@@ -89,8 +89,10 @@ class Excerpt:
         self.deleted_services(seen)
         self.expect(f"{label}.{SERVICE}", "deleted: false",
                     "subtypes: (null)", f"port: {port}", "priority: 0", "weight: 0")
-        self.match(r"ttl: [1-9]\d*")
+        ttl = int(self.match(r"ttl: ([1-9][0-9]{0,9})")[1])
+        require(30 <= ttl <= 180, "registration TTL outside 30 to 180 seconds")
         lease, key_lease = self.lease_ms("lease"), self.lease_ms("key-lease")
+        require((lease, key_lease) == (180_000, 900_000), "expected 180 s lease and 900 s key lease")
         # LeaseTracker samples a single 'now' for both expiry calculations.
         require(self.age_ms("lease", lease) == self.age_ms("key-lease", key_lease),
                 "inconsistent registration ages")

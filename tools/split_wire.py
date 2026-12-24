@@ -22,6 +22,9 @@ from mdns_pcap import packets
 from mdns_wire import AAAA, PTR, SRV, TXT, records, require
 
 
+class MissingProbes(ValueError):
+    """A live tap may not yet have published both complete query frames."""
+
 
 def label(value):
     data = value.encode()
@@ -29,13 +32,13 @@ def label(value):
     return data.lower()
 
 
-def check_restart(stream, browser, query, shared, expected, fields, restored, ttl_limit=None):
+def check_restart(frames, browser, query, shared, expected, fields, restored, ttl_limit=None):
     """Fresh multicast probes bracket silence or a complete post-restart answer."""
     probes = []
     live = {}
     last_answer = None
     routers = {src for src, _ in expected.values()}
-    for now, src, dst, packet in packets(stream):
+    for now, src, dst, packet in frames:
         if src == browser and dst == GROUP and packet.lower() == query:
             probes.append(now)
             continue
@@ -57,6 +60,8 @@ def check_restart(stream, browser, query, shared, expected, fields, restored, tt
             if dst == GROUP and len(probes) == 1 and 0 < now - probes[0] <= 2 * SECOND:
                 live[key, kind] = now + ttl * SECOND
                 last_answer = now
+    if len(probes) < 2:
+        raise MissingProbes("need two fresh probes two to ten seconds apart")
     require(len(probes) == 2 and 2 * SECOND <= probes[1] - probes[0] <= 10 * SECOND,
             "need two fresh probes two to ten seconds apart")
     if restored:
@@ -72,14 +77,15 @@ def verify(stream, service, routers, *, withdrawn=None, disabled=None, restored=
                    subtypes=subtypes, max_departing_ttl=max_departing_ttl)
 
 
-def withdrawal_deadline(stream, service, routers, browser):
+def withdrawal_deadline(stream, service, routers, browser, *, max_departing_ttl=None):
     """Return the latest cache deadline in epoch ns once the goodbye is visible.
 
     This intermediate result only schedules fresh probes. Acceptance still
     requires verify() on the closed capture, including the probe replies.
     """
     require(browser is not None, "missing independent browser")
-    return _verify(stream, service, routers, withdrawn=browser, scheduling=True)
+    return _verify(stream, service, routers, withdrawn=browser, scheduling=True,
+                   max_departing_ttl=max_departing_ttl)
 
 
 def _verify(stream, service, routers, *, withdrawn=None, disabled=None, restored=None, scheduling=False,
@@ -125,11 +131,26 @@ def _verify(stream, service, routers, *, withdrawn=None, disabled=None, restored
         fields.update(memberships)
     limit = None
     if max_departing_ttl is not None:
-        require(restored is not None and type(max_departing_ttl) is int and max_departing_ttl > 0,
-                "TTL budget requires a restored capture")
+        require((restored is not None or withdrawn is not None) and
+                type(max_departing_ttl) is int and max_departing_ttl > 0,
+                "TTL budget requires a restored or withdrawal capture")
         limit = (departing, max_departing_ttl)
     if disabled is not None or restored is not None:
-        return check_restart(stream, browser, query, shared, expected, fields, restored is not None, limit)
+        return check_restart(packets(stream), browser, query, shared, expected, fields, restored is not None, limit)
+    if limit is not None and not scheduling:
+        # The full trial must retain the same pre-removal evidence that
+        # authorized removal live. The first goodbye can be a host AAAA.
+        def prefix():
+            for frame in packets(stream):
+                _, src, _, packet = frame
+                if src == departing and any(
+                        not ttl and ((value if kind == PTR else owner), kind) in fields
+                        for owner, kind, ttl, value in records(packet)):
+                    break
+                yield frame
+
+        check_restart(prefix(), browser, query, shared, expected, fields, True, limit)
+        stream.seek(0)
     expires = {}
     complete = False
     goodbye = probe = answered_probe = None
@@ -169,6 +190,8 @@ def _verify(stream, service, routers, *, withdrawn=None, disabled=None, restored
             require(src == router and value == wanted[kind], "conflicting LAN publication")
             if subtypes:
                 require(ttl, "withdrawal during stable subtype capture")
+            if limit is not None and src == departing:
+                require(ttl <= max_departing_ttl, "departing publication exceeds withdrawal TTL budget")
             if dst != GROUP:
                 # A unicast answer can refresh a browser's cache but cannot
                 # prove the multicast browse worked or the service withdrew.

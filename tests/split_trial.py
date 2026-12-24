@@ -116,7 +116,8 @@ def generate(root, console, build=None):
     (root / "disabled.pcap").write_bytes(header() + probe(27) + probe(31))
     (root / "restored.pcap").write_bytes(header() + probe(38) + packet(left, second=39)
         + packet(right, second=39) + probe(42))
-    (root / "withdrawal.pcap").write_bytes(header() + packet(left, second=50) + packet(right, second=50)
+    (root / "withdrawal.pcap").write_bytes(header() + probe(49) + packet(left, second=50)
+        + packet(right, second=50) + probe(51)
         + packet(right, (0,), ttl=0, second=52) + probe(111) + packet(left, second=112) + probe(114))
 
 
@@ -331,6 +332,24 @@ class Replay(unittest.TestCase):
                 with self.subTest(phase=phase, case=case), self.assertRaises(ValueError):
                     self.verify()
             path.write_bytes(original)
+
+    def test_saved_withdrawal_requires_live_preflight(self):
+        path = self.root / "withdrawal.pcap"
+        saved = path.read_bytes()
+        for missing in (probe(49), probe(51)):
+            path.write_bytes(saved.replace(missing, b""))
+            with self.assertRaisesRegex(ValueError, "two fresh probes"):
+                self.verify()
+        # Even a long enough post-expiry wait cannot authorize an
+        # over-budget removal retrospectively.
+        path.write_bytes(saved.replace(wire.publication(routers[1], second=50),
+                                       wire.publication(routers[1], second=50, ttl=181))
+                         .replace(probe(111), probe(232))
+                         .replace(wire.publication(routers[0], second=112),
+                                  wire.publication(routers[0], second=233))
+                         .replace(probe(114), probe(235)))
+        with self.assertRaisesRegex(ValueError, "TTL budget"):
+            self.verify()
 
     def test_capture_continuity(self):
         for second, mac in ((31, 1), (20, 9)):

@@ -2181,7 +2181,14 @@ passing assertions for the existing cases.
    intervals. A pass cannot predict subsequent leader loss or authorize
    live shutdown. It requires quiet counters between preflight and
    steering confirmation. For continuous probes use the replay below.
-5. Use the [matched simulations](#matched-stop-and-rollback-controls)
+5. In the [paired SRP measurements](docs/srp.md#nexus-measurements)
+   on 23 December, a silent cut added a median 136.9 simulated seconds
+   before replacement selection versus planned withdrawal. This held
+   for 100 paired seeds each with TREL enabled and radio only. The
+   client remained leader throughout. On the bench record old server
+   removal, new selection, registration and fresh browse separately.
+   A slow first browse alone cannot identify which stage stalled.
+6. Use the [matched simulations](#matched-stop-and-rollback-controls)
    to guide supervised bench comparisons of immediate stop, unchanged
    equal preference and rollback before proposing firmware changes.
 

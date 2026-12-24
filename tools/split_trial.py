@@ -53,6 +53,12 @@ class Snapshot(NamedTuple):
 
 def status(reply, port, enabled, live):
     """Require the five-line manual mDNS session used by the split trial."""
+    snapshot, _ = parse_status(reply, port, enabled, live, allow_pending=False)
+    return snapshot
+
+
+def parse_status(reply, port, enabled, live, *, allow_pending):
+    """Return the observed counters and whether TCP/IP has yet to open or release the PCB."""
     rows = [line.strip() for line in reply.splitlines() if line.strip()]
     require(not any(line.startswith("mdns_follow=") for line in rows),
             "unexpected automatic mDNS rearm in split trial")
@@ -75,13 +81,17 @@ def status(reply, port, enabled, live):
                                 "tx tx_dropped rx rx_dropped stale stops released")
     require(rows[2].startswith("mdns ") and rows[3].startswith("mdns_lwip "))
     require(mdns[:4] == (enabled, enabled, backend[0], enabled))
-    require(backend[0] in (0, 1) and (not enabled or backend[0]) and backend[1:3] == [enabled, enabled])
+    require(backend[0] in (0, 1) and (not enabled or backend[0]) and backend[1] == enabled)
+    socket = backend[2]
+    require(socket in (0, 1) and (enabled or not socket))
     # A close request clears socket before the TCP/IP thread releases the PCB.
-    require(released == int(not enabled), "unexpected mDNS socket release state")
-    require(not enabled or backend[3] > 0, "missing socket open")
+    require(released in (0, 1) and (not enabled or not released), "unexpected mDNS socket release state")
+    pending = not (socket if enabled else released)
+    require(allow_pending or not pending, "missing socket open" if enabled else "unexpected mDNS socket release state")
+    require(not socket or backend[3] > 0, "missing socket open")
     session = Session(backend[3], (mdns[-1], backend[4]), backend[-1])
     # OpenThread multicast TX, delivered RX, lwIP successful TX and accepted RX.
-    return Snapshot(counters, session, (mdns[4], mdns[7], backend[5], backend[7]))
+    return Snapshot(counters, session, (mdns[4], mdns[7], backend[5], backend[7])), pending
 
 
 def identities(registration_dir):
@@ -223,7 +233,8 @@ def record_phase(directory, name, servers, peers, ports, exchange, previous=None
 
 def lan(path, routers, lower, upper, **control):
     with path.open("rb") as stream:
-        split_wire.verify(stream, "_demo._udp", routers, **control)
+        budget = 180 if "withdrawn" in control else None
+        split_wire.verify(stream, "_demo._udp", routers, max_departing_ttl=budget, **control)
         stream.seek(0)
         sources = {IPv6Address(row[0]).packed for row in routers}
         if control:

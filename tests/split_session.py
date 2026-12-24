@@ -19,11 +19,16 @@ class Session(unittest.TestCase):
         self.closing = set()
         self.commands = []
         self.sleeps = 0
+        self.ns = 0
         self.success = 4
         self.fault = None
 
+    def monotonic_ns(self):
+        return self.ns
+
     def sleep(self, delay):
         self.assertGreater(delay, 0)
+        self.ns += round(delay * 10**9)
         self.sleeps += 1
         self.assertLess(self.sleeps, 100)
 
@@ -83,7 +88,74 @@ mdns_required=0"""
             self.live["p4"] = 0
         self.assertCountEqual([k for k, cmd in self.commands if cmd == OFF], PORTS)
         self.assertEqual(self.closing, {"p4"})
-        self.assertEqual(self.sleeps, 23)  # Two opens, one release, 20 stalled retries.
+        self.assertEqual(self.sleeps, 43)  # Two opens, one release, 40 stalled retries.
+
+    def test_last_moment_open_and_delayed_release(self):
+        self.opened["mp10"] = 0
+        def exchange(board, cmd):
+            reply = self.exchange(board, cmd)
+            if board == "mp10" and cmd == "lab srp status":
+                if board in self.active and self.ns < 2_999_000_000:
+                    return reply.replace("socket=1", "socket=0").replace("opened=1", "opened=0")
+                if board not in self.active and self.commands and self.ns < 6_700_000_000:
+                    return reply.replace("released=1", "released=0")
+            return reply
+        with mdns(exchange, PORTS, clock=self) as enable:
+            enable(True)
+            self.assertEqual(self.ns, 3_100_000_000)
+            enable(False)
+            self.assertEqual(self.ns, 6_800_000_000)
+        self.assertEqual(len(self.commands), 4)
+
+    def test_slow_poll_cannot_report_late_success(self):
+        for state in (True, False):
+            polls = 0
+            def exchange(board, cmd):
+                nonlocal polls
+                reply = self.exchange(board, cmd)
+                if (board == "mp10" and cmd == "lab srp status" and self.commands and
+                        (board in self.active) == state and polls < 2):
+                    polls += 1
+                    self.ns += 2_000_000_000
+                return reply
+            self.commands.clear()
+            with self.subTest(state=state), self.assertRaisesRegex(ValueError, "deadline missed"), \
+                    mdns(exchange, PORTS, clock=self) as enable:
+                enable(True)
+                enable(False)
+            self.assertEqual(polls, 2)
+            self.assertFalse(self.active)
+
+    def test_invalid_transient_status_is_fatal(self):
+        for field, changed in (("owned=1", "owned=0"), ("open_failed=0", "open_failed=1"),
+                               ("opened=3 ", "opened=4 "), ("stops=0", "stops=1"),
+                               ("dnssd_success=4", "dnssd_success=5"), ("services=1", "services=0"),
+                               ("mdns_required=0", "malformed")):
+            def exchange(board, cmd):
+                reply = self.exchange(board, cmd)
+                if board == "mp10" and cmd == "lab srp status" and "open=1 socket=0" in reply:
+                    return reply.replace(field, changed)
+                return reply
+            self.opened["mp10"] = 2
+            with self.subTest(field=field), self.assertRaises(ValueError), mdns(exchange, PORTS, clock=self) as enable:
+                enable(True)
+            self.assertFalse(self.active)
+
+    def test_pending_counter_rollback(self):
+        for field, changed in (("opened=3 ", "opened=2 "), ("tx=0 ", "tx=1 ")):
+            polls = 0
+            def exchange(board, cmd):
+                nonlocal polls
+                reply = self.exchange(board, cmd)
+                if board == "mp10" and cmd == "lab srp status" and board in self.active:
+                    polls += 1
+                    if polls == 2:
+                        return reply.replace("socket=1", "socket=0").replace(field, changed)
+                return reply
+            self.opened["mp10"] = 2
+            with self.subTest(field=field), self.assertRaises(ValueError), mdns(exchange, PORTS, clock=self) as enable:
+                enable(True)
+            self.assertFalse(self.active)
 
     def test_preexisting_ownership_or_wrong_registration(self):
         for board in PORTS:

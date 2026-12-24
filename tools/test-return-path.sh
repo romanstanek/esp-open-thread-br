@@ -127,5 +127,6 @@ for seed in {1..100}; do
 done
 echo "PASS  split renewal and sustained absence after explicit lamp removal (100 seeds)"
 python3 tests/split_expiry.py "$build"
+python3 tests/split_capture.py "$build"
 exit
 }

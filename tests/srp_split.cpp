@@ -357,12 +357,15 @@ static void CheckGrant(Node &router, uint32_t ttl = 180)
     VerifyOrQuit(otSrpServerServiceGetTtl(service) == ttl);
 }
 
+#include "split_capture.hpp"
+
 int main(int argc, char **argv)
 {
     const bool shortTtl = argc == 2 && !strcmp(argv[1], "--miss-goodbye-30");
     const bool missed = shortTtl || (argc == 2 && !strcmp(argv[1], "--miss-goodbye"));
     const uint32_t lampTtl = shortTtl ? 30 : 180;
-    const bool bounded = missed || (argc == 2 && !strcmp(argv[1], "--bounded-lease"));
+    const bool wire = argc == 2 && !strcmp(argv[1], "--split-wire");
+    const bool bounded = wire || missed || (argc == 2 && !strcmp(argv[1], "--bounded-lease"));
     VerifyOrQuit(argc == 1 || bounded);
 #ifdef STOCK_DNSSD
     VerifyOrQuit(!bounded);
@@ -385,7 +388,8 @@ int main(int argc, char **argv)
         auto &node = *routers[i];
         VerifyOrQuit(node.Get<Mle::Mle>().IsRouter());
         node.Get<BorderRouter::InfraIf>().Init(1, true);
-        SuccessOrQuit(otMdnsSetEnabled(&node.GetInstance(), true, 1));
+        if (wire) otMdnsSetAutoEnableMode(&node.GetInstance(), false);
+        SuccessOrQuit(otMdnsSetEnabled(&node.GetInstance(), !wire, 1));
         auto &server = node.Get<Srp::Server>();
         SuccessOrQuit(server.SetAddressMode(Srp::Server::kAddressModeUnicast));
         server.SetEnabled(true);
@@ -416,7 +420,7 @@ int main(int argc, char **argv)
         SuccessOrQuit(client.SetHostAddresses(&addresses[i], 1));
         auto &s = services[i];
         s.mName = type;
-        s.mSubTypeLabels = subtypes[i];
+        if (!wire) s.mSubTypeLabels = subtypes[i];
         s.mInstanceName = labels[i];
         s.mPort = 12345 + i;
         s.mTxtEntries = &entries[i];
@@ -425,6 +429,10 @@ int main(int argc, char **argv)
     }
     sim.AdvanceTime(20000);
     for (auto &s : services) VerifyOrQuit(s.GetState() == Srp::Client::kRegistered);
+    if (wire) {
+        SplitCapture{routers, lan}.Run(sim, *publishers[1]);
+        return 0;
+    }
     RefreshTrace trace{*routers[1], lan, "lamp._demo._udp.local.", "right.local."};
     if (missed) sim.SetInfraIfImpairmentHook(RefreshTrace::Observe, &trace);
     SuccessOrQuit(otMdnsSetEnabled(&lan.GetInstance(), true, 1));

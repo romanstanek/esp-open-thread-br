@@ -23,6 +23,15 @@ def transcript(server):
     return "\r\n".join(lines) + "\r\n"
 
 
+def singleton(server, label, details):
+    browse, desk, lamp, _ = transcript(server).split("Done")
+    resolution = desk if label == "desk" else lamp
+    browse = browse.split("lamp")[0] + label + "\n"
+    if details:
+        browse += "Port:" + resolution.split("Port:")[1]
+    return browse + "Done" + resolution + "Done\n"
+
+
 class Transcript(unittest.TestCase):
     def test_subtypes(self):
         def browse(server, subtype, labels):
@@ -47,14 +56,6 @@ class Transcript(unittest.TestCase):
             verify(trial, SERVERS, PEERS)
 
     def test_control_phases(self):
-        def singleton(server, label, details):
-            browse, desk, lamp, _ = transcript(server).split("Done")
-            resolution = desk if label == "desk" else lamp
-            browse = browse.split("lamp")[0] + label + "\n"
-            if details:
-                browse += "Port:" + resolution.split("Port:")[1]
-            return browse + "Done" + resolution + "Done\n"
-
         first = singleton(SERVERS[0], "desk", True)
         local = first + singleton(SERVERS[1], "lamp", True)
         withdrawn = first + singleton(SERVERS[1], "desk", False)
@@ -76,6 +77,31 @@ class Transcript(unittest.TestCase):
                 parts[part] = parts[part].replace(field, "TTL:11")
                 with self.subTest(field=field, part=part), self.assertRaises(ValueError):
                     verify(first + "Done".join(parts), SERVERS, PEERS, "withdrawn")
+
+    def test_incomplete_remote_browse(self):
+        first, remote = (singleton(server, "desk", True) for server in SERVERS)
+        browse, explicit = remote.split("Done", 1)
+        address = "HostAddress:fd10::1 TTL:8"
+        missing = "HostAddress:0:0:0:0:0:0:0:0 TTL:0"
+        txt = "TXT:[v=31] TTL:9"
+        partial = browse.replace(address, missing)
+        for addition in (partial, partial.replace(txt, "TXT:[] TTL:0")):
+            with self.subTest(addition=addition):
+                result = verify(first + addition + "Done" + explicit, SERVERS, PEERS, "withdrawn")
+                self.assertEqual(result, verify(first + remote, SERVERS, PEERS, "withdrawn"))
+        for bad in (browse.replace(txt, "TXT:[] TTL:0"), partial.replace(txt, "TXT:[] TTL:1"),
+                    partial.replace(txt, "TXT:[v=31] TTL:0"), partial.replace(txt, "TXT:[v=32] TTL:9"),
+                    partial.replace(txt, "TXT:[v=31] TTL:11"), partial.replace("TTL:10", "TTL:11"),
+                    partial.replace("left.", "right."), partial.replace("TTL:0", "TTL:8"),
+                    partial.replace(missing, "HostAddress::: TTL:0"), partial.replace(missing, ""),
+                    partial.replace(missing, "HostAddress:fd10::1 TTL:0")):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                verify(first + bad + "Done" + explicit, SERVERS, PEERS, "withdrawn")
+        for bad in (first.replace(address, missing, 1) + remote, first + partial + "Done",
+                    first + explicit + partial + "Done", first + partial + "Done" + explicit.replace(address, missing),
+                    first + partial + "Done" + explicit.replace(txt, "TXT:[] TTL:0")):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                verify(bad, SERVERS, PEERS, "withdrawn")
 
     def test_complete(self):
         report = verify("".join(map(transcript, SERVERS)), SERVERS, PEERS)

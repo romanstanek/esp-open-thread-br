@@ -33,6 +33,7 @@ class Bench:
         self.withdrawing = False
         self.queries = []
         self.checks = 0
+        self.preflight_flushes = 0
 
     def time_ns(self):
         self.now += 1
@@ -83,6 +84,8 @@ class Bench:
             self.removed = True
             self.removals += 1
             self.console.phase = "withdrawn"
+            if self.fault == "late-refresh":
+                self.out.write(packet(right, (3,), second=self.sec, ttl=181))
             if self.fault != "silent":
                 self.out.write(packet(right, (0,), ttl=0, second=self.sec))
             return "Done"
@@ -116,7 +119,13 @@ class Bench:
             self.out.write(data["header"]())
             self.withdrawing = path.stem == "withdrawal"
             try:
-                yield self.out.flush
+                def flush():
+                    if self.withdrawing and not self.removed:
+                        self.preflight_flushes += 1
+                        if self.fault == "buffered" and self.preflight_flushes == 1:
+                            return
+                    self.out.flush()
+                yield flush
             finally:
                 self.withdrawing = False
         self.sleep(1)
@@ -182,6 +191,16 @@ class Driver(unittest.TestCase):
         self.assertEqual(len(lab.queries), 9)
         self.assertGreater(lab.queries[-2] - lab.queries[-3], 116)
         self.assertEqual(lab.queries[-1] - lab.queries[-2], 3)
+        self.assertFalse(lab.active)
+
+    def test_buffered_tap_is_bounded(self):
+        lab = Bench("buffered")
+        lab.execute()
+        self.assertEqual((lab.preflight_flushes, lab.removals, len(lab.queries)), (2, 1, 9))
+        lab = Bench("blind")
+        with self.assertRaisesRegex(ValueError, "two fresh probes"):
+            lab.execute()
+        self.assertEqual((lab.preflight_flushes, lab.removals, len(lab.queries)), (21, 0, 7))
         self.assertFalse(lab.active)
 
     def test_stalled_socket_blocks_removal(self):
@@ -250,6 +269,14 @@ class Driver(unittest.TestCase):
                 self.assertEqual(lab.removals, int(fault == "after-remove"))
                 self.assertFalse(lab.active)
 
+    def test_late_refresh_cannot_extend_wait_over_budget(self):
+        lab = Bench("late-refresh")
+        with self.assertRaisesRegex(ValueError, "withdrawal TTL budget"):
+            lab.execute()
+        self.assertEqual((lab.removals, len(lab.queries)), (1, 7))
+        self.assertLess(lab.sec - lab.queries[-1], 10)
+        self.assertFalse(lab.active)
+
     def test_withdrawal_ttl_budget(self):
         for fault in ("over", "long"):
             lab = Bench(fault)
@@ -259,6 +286,26 @@ class Driver(unittest.TestCase):
         lab = Bench("limit")
         lab.execute()
         self.assertTrue(lab.removed)
+
+    def test_registration_ttl_before_enable_and_removal(self):
+        for initial in (True, False):
+            lab = Bench()
+            exchange = lab.exchange
+
+            def over_budget(board, command):
+                reply = exchange(board, command)
+                if board == "p4" and command == "ot srp server service" and (initial or lab.active):
+                    return reply.replace("ttl: 180", "ttl: 181")
+                return reply
+
+            with self.subTest(initial=initial), patch.object(lab, "exchange", side_effect=over_budget) as calls:
+                with self.assertRaisesRegex(ValueError, "registration TTL"):
+                    lab.execute()
+                if initial:
+                    self.assertFalse(any(cmd.startswith("lab srp mdns ") for (_, cmd), _ in calls.call_args_list))
+                else:
+                    self.assertEqual(len(lab.queries), 5)
+                self.assertFalse(lab.removed or lab.active)
 
     def test_failures(self):
         for fault in ("partition", "lost", "drops", "drift", "blind", "silent"):

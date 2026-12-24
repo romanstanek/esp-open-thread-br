@@ -77,7 +77,8 @@ def run(directory, servers, peers, root, links, browser, *, exchange, adds, capt
             if path.stat().st_size < 24:
                 continue
             with path.open("rb") as stream:
-                deadline = split_wire.withdrawal_deadline(stream, "_demo._udp", routers, browser)
+                deadline = split_wire.withdrawal_deadline(stream, "_demo._udp", routers, browser,
+                                                          max_departing_ttl=180)
             if deadline is not None:
                 break
         else:
@@ -119,12 +120,20 @@ def run(directory, servers, peers, root, links, browser, *, exchange, adds, capt
         with capture(path) as flush:
             recheck()
             probes()
-            flush()
-            # Confirm both answers came after a fresh query and were
-            # simultaneously live at the second probe.
-            # Check the actual advertised lifetime before withdrawing lamp.
-            # A longer lifetime would tie up the bounded tap during expiry.
-            check(path, restored=browser, max_departing_ttl=180)
+            # The reader publishes only complete frames. Allow up to two
+            # extra seconds for buffered probes, without sending more or
+            # retrying invalid answers, timing or TTLs.
+            for attempt in range(21):
+                flush()
+                try:
+                    if path.stat().st_size < 24:
+                        raise split_wire.MissingProbes("missing tap header")
+                    check(path, restored=browser, max_departing_ttl=180)
+                    break
+                except split_wire.MissingProbes:
+                    if attempt == 20:
+                        raise
+                    clock.sleep(.1)
             verify_sessions(removed=False)
             check_candidate()
             # The probes leave several seconds for a publisher to reboot

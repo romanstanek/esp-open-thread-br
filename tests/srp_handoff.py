@@ -219,6 +219,22 @@ def run(build, mode, seeds):
     return results
 
 
+def compare_cut(cuts, withdrawals):
+    """Pair by seed before comparing the three stages of cold discovery."""
+    if not cuts or len(cuts) != len(withdrawals):
+        raise SystemExit("Incomplete SRP fault comparison")
+    fields = ("selected", "registration_after_selection", "cold_browse", "resolved")
+    samples = {key: [] for key in fields}
+    for cut, planned in zip(cuts, withdrawals):
+        for key in fields:
+            samples[key].append(cut[key] - planned[key])
+        if sum(samples[key][-1] for key in fields[:-1]) != samples["resolved"][-1]:
+            raise SystemExit("Inconsistent SRP fault timing")
+    for key, values in samples.items():
+        print(f"paired power-cut minus withdraw {key} min={min(values)} median={statistics.median(values)} "
+              f"max={max(values)} ms positive={sum(v > 0 for v in values)}/{len(values)}")
+
+
 def compare_return(control, immediate, delayed):
     # run() appends one validated row per seed in ascending order.
     # Keep data in memory so stale logs cannot enter a paired comparison.
@@ -256,4 +272,6 @@ if __name__ == "__main__":
             "power-cut", "withdraw", "mdns-only", "warm", "aged", "wired", "split-grants",
             "cable-shared", "cable-renumber", "cable-rapid")
         results = {mode: run(build, mode, args.seeds) for mode in modes + RETURN_MODES}
+        if not args.power_return:
+            compare_cut(results["power-cut"], results["withdraw"])
         compare_return(results["aged"], *(results[mode] for mode in RETURN_MODES))

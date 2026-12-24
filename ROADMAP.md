@@ -42,6 +42,13 @@ The estimate is 16/24 points (67%). One of six milestones has completed
 all acceptance steps. The score is an engineering estimate, separate from
 the packet delivery rates and the count of tested hardware pairs.
 
+On 23 December the [native mDNS replay](docs/srp.md#replay-native-mdns-through-the-split-capture-checker)
+passed 100 radio-only and 100 TREL-enabled Nexus seeds. Both services
+returned after restart and only the survivor answered after expiry.
+The four-board runner also passed with simulated consoles and packets
+against retained builds `0931535` and `ee9880a` (48 DNS queries each).
+Physical discovery remains open.
+
 ### Next physical evidence
 
 1. Preserve the current endurance run. Review all four clock margins,

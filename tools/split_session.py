@@ -7,7 +7,7 @@ from contextlib import ExitStack, contextmanager
 import time
 
 from mdns_wire import require
-from split_trial import GATEWAYS, status
+from split_trial import GATEWAYS, parse_status, status
 
 
 @contextmanager
@@ -17,32 +17,55 @@ def mdns(exchange, ports, *, clock=time):
             and all(type(p) is int and 1 <= p <= 65535 for p in ports.values()), "invalid SRP ports")
     ports = ports.copy()
 
-    def read(board, enabled, cleanup=False):
+    now = clock.monotonic_ns if hasattr(clock, "monotonic_ns") else clock.time_ns
+
+    def read(board, enabled):
         text = exchange(board, "lab srp status")
         require(isinstance(text, str), "missing SRP status")
-        try:
-            return status(text, ports[board], enabled, True)
-        except ValueError:
-            if not cleanup or board != "p4":
-                raise
-            # Waveshare may have removed lamp before the context exited.
-            return status(text, ports[board], enabled, False)
+        return status(text, ports[board], enabled, True)
 
-    def settle(board, enabled, cleanup=False):
-        # Opening and closing the lwIP socket is asynchronous. Retry only
-        # unsettled status, never the command that requests a new socket.
-        for attempt in range(21):
+    def settle(board, enabled, old=None, cleanup=False):
+        # Firmware allows 3000 ms for setup. Give each gateway one more
+        # second to observe completion, including time spent in status calls.
+        previous = now()
+        deadline = previous + 4_000_000_000
+        last = old
+        timeout = "mDNS open deadline missed" if enabled else "mDNS release state deadline missed"
+        while True:
+            text = exchange(board, "lab srp status")
+            stamp = now()
+            require(previous <= stamp <= deadline, timeout)
+            require(isinstance(text, str), "missing SRP status")
             try:
-                return read(board, enabled, cleanup)
+                sample, pending = parse_status(text, ports[board], enabled, True, allow_pending=True)
             except ValueError:
-                if attempt == 20:
+                if not cleanup or board != "p4":
                     raise
-                clock.sleep(.1)
+                # Waveshare may have removed lamp before the context exited.
+                sample, pending = parse_status(text, ports[board], enabled, False, allow_pending=True)
+            if old is not None:
+                # Socket readiness and the open counter are sampled separately.
+                # The counter may advance once during setup, never backwards.
+                opens = sample.session.opened - old.session.opened
+                if enabled and pending:
+                    require(last.session.opened <= sample.session.opened <= old.session.opened + 1,
+                            "unexpected pending mDNS open count")
+                else:
+                    require(opens == int(enabled), "unexpected mDNS open count")
+                require(sample.follows(old, opens), "unexpected mDNS transition counters")
+                sample.check_traffic(last)
+                last = sample
+            elif not dirty:
+                require(sample.session == current[board].session, "unexpected mDNS cleanup counters")
+            if not pending:
+                return sample
+            require(stamp < deadline, timeout)
+            clock.sleep(min(.1, (deadline - stamp) / 1_000_000_000))
+            previous = now()
+            require(stamp < previous <= deadline, timeout)
 
     def check_off(board):
-        final = settle(board, False, cleanup=True)
-        if not dirty:
-            require(final.session == current[board].session, "unexpected mDNS cleanup counters")
+        settle(board, False, cleanup=True)
 
     current = {board: read(board, False) for board in GATEWAYS}
     active = False
@@ -60,10 +83,7 @@ def mdns(exchange, ports, *, clock=time):
         dirty = True
         for board in GATEWAYS:
             exchange(board, "lab srp mdns " + ("on" if enabled else "off"))
-        after = {board: settle(board, enabled) for board in GATEWAYS}
-        for board, old in before.items():
-            require(after[board].follows(old, int(enabled)),
-                    "unexpected mDNS transition counters")
+        after = {board: settle(board, enabled, before[board]) for board in GATEWAYS}
         current, active, dirty = after, enabled, False
 
     try:

@@ -921,8 +921,9 @@ ot srp client service add lamp _demo._udp 12346 0 0 03763d32
 Wait for `state:Registered` in `ot srp client service` on each publisher.
 Check `hosts=1 services=1` in each server's `lab srp status` and inspect
 `ot srp server service` to confirm the intended split. Check the 180-second lease,
-900-second key lease and a positive TTL at most 180 seconds on each
-service. The runner checks the actual departing records in the tap
+900-second key lease and a granted TTL of 30 to 180 seconds on each
+service. The pinned server defaults to a 30-second minimum. Both
+registration checks enforce these bounds. The runner checks the actual departing records in the tap
 before removing the host. A TTL above 180 seconds aborts removal.
 Always wait for the observed cache deadline, including later refreshes.
 Stop if a partition, prefix, registration or selected server changes
@@ -1025,7 +1026,11 @@ For separate control transcripts, use the same Thread command with
 `lamp` and waiting for expiry. Include one browse and one explicit
 servicehost query for each server's expected singleton. The local control
 expects `desk` on MP10 and `lamp` on P4, the withdrawal control expects
-`desk` on both. Neither snapshot measures the time to expiry.
+`desk` on both. For a remote singleton browse the pinned CLI can print
+an unspecified host address with zero TTL, sometimes with an empty TXT
+of zero TTL. The checker accepts these placeholders only when a later
+explicit servicehost lookup returns all the expected records with positive
+TTLs. Neither snapshot measures the time to expiry.
 
 Run `lab srp mdns off` on both servers, wait for `open=0 socket=0`
 and `released=1`,
@@ -1092,6 +1097,36 @@ and the left grant live. The maximum observed LAN browser PTR TTL must
 be positive and no greater than 180 seconds. This simulation checks the
 SDK's lease and discovery behavior. The physical trial separately needs
 timestamps, all four record types on the wire and the four console logs.
+
+### Replay native mDNS through the split capture checker
+
+Run `python3 tests/split_capture.py build-ot-radio --seeds 100` and
+repeat with `build-ot-return` for TREL. The return-path suite includes
+five seeds per selected build. In `--split-wire`, the two clients register
+with the proxies off. The LAN node sends nine fresh PTR queries across
+startup, disable, restart, pre-removal and post-expiry. The right client
+removes its host and releases its key. The final pair starts 182 simulated
+seconds later. The Ethernet verifier requires a goodbye, expiry of every
+observed departing record and a fresh complete answer for desk alone.
+A paired replay removes the departing gateway's packets after removal.
+Even with the same post-expiry answers, it must yield no scheduling
+deadline and fail the final withdrawal check.
+
+On 23 December 2026 all 100 seeds per build passed. Times below are
+simulated milliseconds from the first query in each window to the last
+required PTR, SRV, TXT or AAAA record. They exclude the five-second
+startup wait and the cache expiry wait.
+
+| Nexus build | Both after restart, min / median / max | Desk after expiry, min / median / max |
+| --- | ---: | ---: |
+| Radio only | 36 / 97 / 120 | 20 / 68.5 / 120 |
+| TREL enabled | 28 / 92 / 120 | 20 / 66 / 120 |
+
+The test retains the Nexus IPv6 addresses, UDP checksums and DNS payloads.
+It wraps packets in synthetic Ethernet headers and changes the simulator's
+generic UDP hop limit from 64 to 255 for replay. Only a physical tap can
+verify actual Ethernet headers and hop limits. This run does not exercise
+the ESP lwIP sockets, console commands or a physical service lifecycle.
 
 ### Missing the removal announcement
 
@@ -1193,7 +1228,10 @@ capture after the second query. Collect the phase's Thread results
 before moving to the next state. Keep captures ordered and disjoint.
 Each must start after the previous phase's console exchanges and end
 before the next phase's exchanges. Start the withdrawal capture after
-the restored console checks and capture finish.
+the restored console checks and capture finish. Send another pair of
+fresh probes three seconds apart before removing lamp. The combined
+replay checks both complete answers in this window and the 180-second
+departing TTL ceiling, including refreshes before the goodbye.
 
 The replay requires exactly two matching queries two to ten seconds
 apart. During the disabled window it rejects any observed gateway mDNS
@@ -1252,7 +1290,11 @@ excerpts, exercise both mDNS sessions, remove the disposable Waveshare
 `lamp` host and check the combined evidence. Use a new private session
 directory. Keep the original add receipts from this session, each as
 a tuple of the exact command and the corresponding `Done` response.
-The runner never resends the add commands.
+The runner never resends the add commands. Each gateway has four seconds
+to show that its socket opened or was released, including status calls.
+This covers the firmware's three-second opening window. Keep a separate
+timeout on each exchange. Before removal the runner allows two extra
+seconds for the tap to deliver buffered probes without resending them.
 
 ```python
 from split_run import run
@@ -1280,8 +1322,8 @@ A lost acknowledgement can leave the client retrying even after a
 server goodbye. The runner never repeats the removal. It checks the
 captured PTR goodbye and
 uses the latest positive record expiry, including unicast refreshes, to
-schedule the final probes. A long advertised TTL extends the capture.
-The runner rejects deadlines over 24 hours away.
+schedule the final probes. A departing TTL over 180 seconds also
+aborts the wait if the refresh arrives after the removal command.
 
 Run the recorder on the dedicated receiving tap. `send_remote_browse()`
 must issue one empty-known-answer query from the independent browser
@@ -1448,6 +1490,26 @@ It must receive PTR, SRV, TXT and AAAA with the expected values.
 | Registration confirmed | 1.0–10.7 | 137.3–170.4 |
 | Complete fresh LAN result | 2.0–11.7 | 138.3–171.4 |
 | Median time to complete LAN result | 6.35 | 143.7 |
+
+The table above uses TREL. On 23 December 2026 we also paired each
+power cut with a planned withdrawal using the same seed. Run
+`python3 tests/srp_handoff.py build-ot-return` and repeat with
+`build-ot-radio`. The script subtracts the withdrawal time from the
+power-cut time for each stage before taking medians across 100 seeds.
+
+| Paired median difference in simulated seconds | TREL | Radio only |
+| --- | ---: | ---: |
+| Fault to replacement selection | +136.90 | +136.90 |
+| Selection to confirmed registration | −0.45 | −0.90 |
+| Registration to cold browse result | 0 | 0 |
+| Fault to complete result | +136.55 | +136.80 |
+
+The selection delay increased in every pair. Registration after selection
+took longer in 45 of 100 pairs per build. Browse differences never exceeded
+100 ms in either direction. Each pair's three stages sum to its total.
+The separate medians need not add up. These measurements isolate the wait
+for a new SRP server in this topology. They do not measure loss of the
+Thread leader or hardware forwarding recovery.
 
 Times are sampled every 100 ms. Removal and selection occurred in the
 same sample in every run. A restarted node regained router status

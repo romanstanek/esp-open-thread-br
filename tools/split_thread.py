@@ -52,18 +52,31 @@ def verify(text, servers, peers, phase="both"):
         require(result, "missing or invalid service record")
         return result
 
-    def records(server, label):
+    def records(server, label, *, browse=False):
         host, port, txt = PUBLISHERS[label]
         srv = match(rf"Port:{port}, Priority:0, Weight:0, TTL:([1-9][0-9]*)")
         expect("Host:" + host + "." + DOMAIN)
-        aaaa = match(r"HostAddress:(\S+) TTL:([1-9][0-9]*)")
-        require(address(aaaa[1]) == hosts[label], "publisher AAAA mismatch")
-        data = match(rf"TXT:\[v={txt}\] TTL:([1-9][0-9]*)")
+        # The proxy follows PTR -> SRV -> TXT -> AAAA. After SRV, the
+        # pinned CLI prints zero placeholders for any missing final records.
+        partial = browse and owners[label] != server and lines and lines[0] == "HostAddress:0:0:0:0:0:0:0:0 TTL:0"
+        if partial:
+            require((server, SERVICE, label) in pending, "partial browse requires subsequent resolution")
+            take()
+            address_ttl = "0"
+        else:
+            aaaa = match(r"HostAddress:(\S+) TTL:([1-9][0-9]*)")
+            require(address(aaaa[1]) == hosts[label], "publisher AAAA mismatch")
+            address_ttl = aaaa[2]
+        if partial and lines and lines[0] == "TXT:[] TTL:0":
+            take()
+            txt_ttl = "0"
+        else:
+            txt_ttl = match(rf"TXT:\[v={txt}\] TTL:([1-9][0-9]*)")[1]
         # The pinned DiscoveryProxy caps SRV, TXT and AAAA independently.
         # A local SRP result can carry the full granted TTL.
         limit = 0xffffffff if owners[label] == server else 10
-        require(all(int(ttl) <= limit for ttl in (srv[1], data[1], aaaa[2])), "unexpected record TTL")
-        return f"TTLs SRV={srv[1]} TXT={data[1]} AAAA={aaaa[2]}"
+        require(all(int(ttl) <= limit for ttl in (srv[1], txt_ttl, address_ttl)), "unexpected record TTL")
+        return f"TTLs SRV={srv[1]} TXT={txt_ttl} AAAA={address_ttl}"
 
     results = []
     while lines:
@@ -86,7 +99,7 @@ def verify(text, servers, peers, phase="both"):
                 # ResolveBySrp appends service details for a single local
                 # PTR. A remote browse can finish before proxy resolution.
                 if owners[sole] == server or (lines and lines[0].startswith("Port:")):
-                    records(server, sole)
+                    records(server, sole, browse=True)
         else:
             expect(f"DNS service resolution response for {label} for service {SERVICE}")
             results.append(f"{server} {label} {records(server, label)}")
