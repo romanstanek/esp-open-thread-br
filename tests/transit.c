@@ -1922,12 +1922,12 @@ static void test_peer_trace(void)
 // The departing gateway sees a reply from Thread even after it stopped
 // forwarding. Split the ICMP header across pbufs, as on a real MTU frame.
 enum drop_fault { DROP_CLEAN, DROP_CORRUPT, DROP_TRUNCATED, DROP_BAD_LENGTH };
-static void drop_reply(struct netif *in, const struct lab_drop_trace *t, unsigned id,
-                       unsigned seq, unsigned payload, enum drop_fault fault)
+static void chained_reply(struct netif *in, const uint8_t src[16], const uint8_t dst[16],
+                          unsigned id, unsigned seq, unsigned payload, enum drop_fault fault)
 {
     ip6_addr_t peer = {0}, host = {0};
-    memcpy(peer.addr, t->peer, 16);
-    memcpy(host.addr, t->host, 16);
+    memcpy(peer.addr, src, 16);
+    memcpy(host.addr, dst, 16);
     unsigned len = payload + 8;
     uint8_t packet[1280] = {0x60, [4] = len >> 8, (uint8_t)len, 58, 63,
                             [40] = 129, [44] = id >> 8, (uint8_t)id, seq >> 8, (uint8_t)seq};
@@ -1945,7 +1945,14 @@ static void drop_reply(struct netif *in, const struct lab_drop_trace *t, unsigne
     pbuf_cat(p, tail);
     assert(pbuf_take(p, packet, p->tot_len) == ERR_OK);
     sent = NULL;
-    assert(ip6_input(p, in) == ERR_OK && !sent);
+    assert(ip6_input(p, in) == ERR_OK);
+}
+
+static void drop_reply(struct netif *in, const struct lab_drop_trace *t, unsigned id,
+                       unsigned seq, unsigned payload, enum drop_fault fault)
+{
+    chained_reply(in, t->peer, t->host, id, seq, payload, fault);
+    assert(!sent);
 }
 
 static void arm_drop(struct lab_drop_trace *t)
@@ -2042,6 +2049,145 @@ static void test_drop_trace(const ip6_addr_t *host, const ip6_addr_t *peer)
     lab_drop_control(&end);
     assert(end.ok && !end.conflict && !end.rejected);
     puts("PASS  gateway drop trace binds checked Thread replies to a single intentional forwarding stop");
+}
+
+static struct pbuf *deferred_reply;
+
+static err_t return_output(struct netif *out, struct pbuf *p, const ip6_addr_t *dst)
+{
+    uint8_t header[48];
+    assert(out == &eth && !sent && pbuf_copy_partial(p, header, sizeof(header), 0) == sizeof(header));
+    assert(!memcmp(dst->addr, header + 24, 16) && header[7] == 62 && header[40] == 129);
+    sent = out;
+    if (p == deferred_reply) return ERR_IF;
+    if (header[44] == 0xab && header[45] == 0xcd && !header[46] && !header[47]) {
+        assert(!deferred_reply);
+        deferred_reply = pbuf_clone(PBUF_LINK, PBUF_RAM, p);
+        assert(deferred_reply);
+    }
+    return header[47] == 9 ? ERR_IF : ERR_OK;
+}
+
+static void test_return_trace(const ip6_addr_t *host, const ip6_addr_t *peer)
+{
+    struct lab_return_trace start = {.start = true}, end = {0};
+    memcpy(start.host, host->addr, 16);
+    memcpy(start.peer, peer->addr, 16);
+    eth.output_ip6 = return_output;
+    lab_auto_routes(lab_generation(), start.host, start.peer);
+    lab_return_control(&start);
+    assert(!start.ok);
+    lab_enable();
+    lab_auto_routes(lab_generation(), NULL, NULL);
+    lab_return_control(&start);
+    assert(!start.ok);
+    lab_auto_routes(lab_generation(), start.host, start.peer);
+    netif_ip6_addr_set(&ot, 1, peer);
+    netif_ip6_addr_set_state(&ot, 1, IP6_ADDR_PREFERRED);
+    lab_return_control(&start);
+    assert(!start.ok && eth.output_ip6 == return_output);
+    netif_ip6_addr_set_state(&ot, 1, IP6_ADDR_INVALID);
+
+    for (unsigned large = 0; large < 2; ++large) {
+        unsigned payload = large ? 1232 : 8;
+        lab_return_control(&start);
+        assert(start.ok && eth.output_ip6 != return_output);
+        lab_return_control(&start);
+        assert(!start.ok);
+        // Unrelated replies still pass through the wrapped Ethernet output.
+        sent = NULL;
+        inject_seq(&ot, 63, 0, "fd41:22::caff", host_text);
+        assert(sent == &eth);
+        sent = NULL;
+        inject_seq(&ot, 63, 0, peer_text, "fd13:11::982");
+        assert(sent == &eth);
+        chained_reply(&ot, start.peer, start.host, 0xabcd, 0, payload, DROP_CLEAN);
+        assert(sent == &eth && deferred_reply);
+        // Model nd6_send_q after neighbor resolution, outside ip6_forward.
+        // The retry fails, but the original local handoff succeeded once.
+        sent = NULL;
+        assert(eth.output_ip6(&eth, deferred_reply, host) == ERR_IF && sent == &eth);
+        pbuf_free(deferred_reply);
+        deferred_reply = NULL;
+        chained_reply(&ot, start.peer, start.host, 0xabcd, 9, payload, DROP_CLEAN);
+        assert(sent == &eth);
+        lab_auto_routes(lab_generation(), NULL, NULL);
+        chained_reply(&ot, start.peer, start.host, 0xabcd, 32, payload, DROP_CLEAN);
+        assert(!sent);
+        lab_auto_routes(lab_generation(), start.host, start.peer);
+        clock_ms += 90000;
+        chained_reply(&ot, start.peer, start.host, 0xabcd, 63, payload, DROP_CLEAN);
+        assert(sent == &eth);
+        lab_return_control(&end);
+        assert(end.ok && !end.conflict && end.elapsed_us == 90000000);
+        assert(end.identifier == 0xabcd && end.payload == payload);
+        assert(end.accepted == ((UINT64_C(1) << 63) | 1) && end.failed == (1u << 9));
+        assert(end.admitted == (end.accepted | end.failed));
+        assert(end.seen == (end.admitted | (UINT64_C(1) << 32)));
+        assert(eth.output_ip6 == return_output);
+        lab_return_control(&end);
+        assert(!end.ok);
+    }
+
+    // Withdrawal alone is observable, even if the pair never returns.
+    lab_return_control(&start);
+    assert(start.ok);
+    lab_auto_routes(lab_generation(), NULL, NULL);
+    chained_reply(&ot, start.peer, start.host, 5, 1, 8, DROP_CLEAN);
+    lab_return_control(&end);
+    assert(end.ok && !end.conflict && end.seen == 2 && !end.admitted && !end.accepted && !end.failed);
+    lab_auto_routes(lab_generation(), start.host, start.peer);
+    lab_return_control(&start);
+    assert(start.ok);
+    lab_return_control(&end);
+    assert(end.ok && !end.conflict && !end.seen && !end.admitted && !end.accepted && !end.failed);
+
+    static const struct { unsigned id, seq, payload; enum drop_fault fault; } bad[] = {
+        {5, 1, 8, DROP_CLEAN}, {6, 2, 8, DROP_CLEAN}, {5, 2, 1232, DROP_CLEAN},
+        {5, 64, 8, DROP_CLEAN}, {5, 2, 8, DROP_CORRUPT},
+        {5, 2, 8, DROP_TRUNCATED}, {5, 2, 8, DROP_BAD_LENGTH},
+    };
+    for (unsigned i = 0; i < sizeof(bad) / sizeof(bad[0]); ++i) {
+        lab_return_control(&start);
+        assert(start.ok);
+        chained_reply(&ot, start.peer, start.host, 5, 1, 8, DROP_CLEAN);
+        chained_reply(&ot, start.peer, start.host, bad[i].id, bad[i].seq, bad[i].payload, bad[i].fault);
+        // Tracing must not add a checksum filter to ordinary forwarding.
+        assert(sent == (bad[i].fault == DROP_TRUNCATED || bad[i].fault == DROP_BAD_LENGTH ? NULL : &eth));
+        lab_return_control(&end);
+        assert(end.ok && end.conflict && eth.output_ip6 == return_output);
+    }
+
+    netif_ip6_addr_set(&eth, 1, host);
+    for (unsigned fault = 0; fault < 7; ++fault) {
+        lab_return_control(&start);
+        assert(start.ok);
+        switch (fault) {
+        case 0: clock_ms += 90001; break;
+        case 1: lab_disable(); lab_enable(); break;
+        case 2: lab_invalidate(); break;
+        case 3: lab_link_down(); break;
+        case 4: {
+            uint8_t replacement[16];
+            memcpy(replacement, start.peer, 16);
+            replacement[7] ^= 1;
+            lab_auto_routes(lab_generation(), start.host, replacement);
+            break;
+        }
+        case 5: case 6: {
+            struct netif *n = fault == 5 ? &ot : &eth;
+            netif_ip6_addr_set_state(n, 1, IP6_ADDR_PREFERRED);
+            netif_ip6_addr_set_state(n, 1, IP6_ADDR_INVALID);
+            break;
+        }
+        }
+        lab_auto_routes(lab_generation(), start.host, start.peer);
+        lab_return_control(&end);
+        assert(end.ok && end.conflict && eth.output_ip6 == return_output);
+    }
+    lab_disable();
+    eth.output_ip6 = capture;
+    puts("PASS  active gateway reply trace separates Thread ingress, admission and Ethernet output results");
 }
 
 static struct lab_admit_trace admission_pair(const ip6_addr_t *host, const ip6_addr_t *peer)
@@ -2360,6 +2506,11 @@ int main(void)
     struct lab_admit_trace manual_pair = admission_pair(&host_addr, &peer_addr);
     lab_admit_control(&manual_pair);
     assert(!manual_pair.ok);
+    struct lab_return_trace manual_return = {.start = true};
+    memcpy(manual_return.host, host_addr.addr, 16);
+    memcpy(manual_return.peer, peer_addr.addr, 16);
+    lab_return_control(&manual_return);
+    assert(!manual_return.ok);
     inject(&eth, 1, NULL);
     lab_manual_conflict(1);
     assert(lab_enabled() && !lwip_hook_ip6_route(NULL, &peer_addr));
@@ -2545,6 +2696,7 @@ int main(void)
     test_drop_trace(&host_addr, &peer_addr);
     test_report_trace(&host_addr, &peer_addr);
     test_admit_trace(&host_addr, &peer_addr);
+    test_return_trace(&host_addr, &peer_addr);
     puts("PASS  both links gate transit and router-owned targets are rejected");
     puts("PASS  lwIP forwards request and reply, decrements hop limit once, gates link loss");
 }

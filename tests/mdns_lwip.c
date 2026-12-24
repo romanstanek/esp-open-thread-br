@@ -1788,12 +1788,19 @@ static void advertise_browser(void)
     assert(ip6_input(p, &lan) == ERR_OK);
 }
 
-static void test_late_neighbor(void)
+static err_t wrapped_ethernet(struct netif *n, struct pbuf *p, const ip6_addr_t *dst)
 {
+    return ethip6_output(n, p, dst);
+}
+
+static void test_late_neighbor(netif_output_ip6_fn output)
+{
+    unsigned ns = solicitations, sent = replies;
+    nd6_cleanup_netif(&lan);
     lan.flags |= NETIF_FLAG_ETHERNET;
     lan.hwaddr_len = 6;
     memcpy(lan.hwaddr, (uint8_t[]){2, 0, 0, 0, 0, 1}, 6);
-    lan.output_ip6 = ethip6_output;
+    lan.output_ip6 = output;
     lan.linkoutput = ethernet_capture;
     start();
     settle();
@@ -1802,20 +1809,20 @@ static void test_late_neighbor(void)
     memcpy(to.mAddress.mFields.m8, peer, 16);
     otPlatMdnsSendUnicast(ot, dns(100), &to);
     run_tcpip();
-    assert(solicitations == 1 && replies == 0);
+    assert(solicitations == ns + 1 && replies == sent);
 
     discovery++;
     settle();
     assert(!enabled && !socket_open() && !member());
     advertise_browser();
-    assert(replies == 0);
+    assert(replies == sent);
 
     // The late NA must have resolved the peer. A fresh reply needs no NS.
     start();
     settle();
     otPlatMdnsSendUnicast(ot, dns(120), &to);
     run_tcpip();
-    assert(solicitations == 1 && replies == 1 && reply_size == 120);
+    assert(solicitations == ns + 1 && replies == sent + 1 && reply_size == 120);
     lab_srp_mdns_stop(ot);
     settle();
     assert(!enabled && !socket_open() && !member() && !live);
@@ -2055,7 +2062,8 @@ int main(void)
     test_address_changes();
     test_stale_address_callbacks();
     test_address_recovery();
-    test_late_neighbor();
+    test_late_neighbor(ethip6_output);
+    test_late_neighbor(wrapped_ethernet);
     test_pending_neighbor();
     test_neighbor_reply_order();
     test_neighbor_outage();

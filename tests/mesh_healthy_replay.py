@@ -97,7 +97,24 @@ def check(build):
     for delta in (1, 1000):
         reject(stopped.replace(f"first_us={first} ", f"first_us={first + delta} "),
                "incorrect first firmware rejection time", stop)
-    print("PASS  rejected incorrect no-cut paths, receipts, promotions, reboot, drop traces and swapped controls")
+    arm = "return_trace=armed\n"
+    full, = [line for line in keep.splitlines() if line.startswith("return_trace=end ")]
+    partial, = [line for line in refused.splitlines() if line.startswith("return_trace=end ")]
+    reject(keep.replace(arm, ""), "unexpected return trace count")
+    reject(keep.replace(arm, arm * 2), "unexpected return trace count")
+    reject(stopped.replace(armed, armed + arm + full + "\n"), "unexpected return trace count", stop)
+    reject(keep.replace(full + "\n", "").replace(arm, arm + full + "\n"), "wrong return trace window")
+    reject(keep.replace(full, partial), "firmware return trace disagrees with A")
+    reject(refused.replace(partial, full), "firmware return trace disagrees with A", outage)
+    for field, bad in (("id=123", "id=124"), ("payload=1232", "payload=8"), ("conflict=0", "conflict=1"),
+                       ("elapsed_us=9000000", "elapsed_us=9000001"),
+                       ("accepted=00000000000022a0", "accepted=0000000000000020"),
+                       ("failed=0000000000000000", "failed=0000000000000080"),
+                       # Move sequence 13 to the missing ingress at 11 in
+                       # all three masks, preserving counts and containment.
+                       ("00000000000022a0", "0000000000000aa0")):
+        reject(keep.replace(full, full.replace(field, bad)), "firmware return trace")
+    print("PASS  rejected incorrect no-cut paths, receipts, promotions, reboot, drop/return traces and swapped controls")
 
 
 if __name__ == "__main__":

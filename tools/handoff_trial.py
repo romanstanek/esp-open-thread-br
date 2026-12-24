@@ -12,7 +12,7 @@ from endurance import BOOT_FAULT
 from handoff_health import radio_health
 from handoff_guard import guard, initial_guard, initial_polls
 from handoff_peers import (BOARDS, admit_capable, boot_capable, path_capable, peer_build, qualified_candidate,
-                           snapshot as peer_snapshot, stable_peers)
+                           return_capable, snapshot as peer_snapshot, stable_peers)
 from handoff_wire import check_path_traces, parse_admissions
 from qualify import ROOT
 from handoff_preflight import endpoints, scan, verify
@@ -319,6 +319,7 @@ def run(directory, mode, *, alternate, exchange, preflight, host, clock=time, bu
 
     rollback_pair = None
     full_path = path_capable(builds, btmf)
+    return_boards = {k for k, board in BOARDS.items() if full_path and return_capable(builds, board, btmf)}
     pending_traces = set()
 
     @contextmanager
@@ -381,6 +382,8 @@ def run(directory, mode, *, alternate, exchange, preflight, host, clock=time, bu
         with ExitStack() as active:
             active.enter_context(trace(b, "admittrace", f"{wired} {target} {other}", "admit_trace", records, ".admit"))
             if full_path:
+                if b in return_boards:
+                    active.enter_context(trace(b, "returntrace", f"{wired} {target}", "return_trace", records, ".return"))
                 active.enter_context(trace(c, "trace", f"{wired} {target}", "peer_trace", records, ".peer"))
                 if staged:
                     active.enter_context(trace(other_label, "trace", f"{wired} {other}", "peer_trace", records, ".second"))
@@ -626,6 +629,7 @@ def run_all(directory, *, exchange, preflight, host, clock=time, builds=ROOT, bt
     post_stop_replies = 0
     admission_trials = 0
     path_trials = 0
+    return_trials = 0
     paths = []
     health = []
     mapping = None
@@ -658,6 +662,7 @@ def run_all(directory, *, exchange, preflight, host, clock=time, builds=ROOT, bt
             post_stop_replies += result["post_stop_replies"]
             admission_trials += result["admission_trials"]
             path_trials += result["path_trials"]
+            return_trials += result["return_trials"]
             peer_map = session / "peers.json"
             mapping = mapping or peer_map
             require(json.loads(mapping.read_text()) == json.loads(peer_map.read_text()),
@@ -676,6 +681,7 @@ def run_all(directory, *, exchange, preflight, host, clock=time, builds=ROOT, bt
     report["post_stop_replies"] = post_stop_replies
     report["admission_trials"] = admission_trials
     report["path_trials"] = path_trials
+    report["return_trials"] = return_trials
     with private(root / "matrix.json") as out:
         json.dump(report, out, sort_keys=True, indent=2)
     return report

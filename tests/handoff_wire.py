@@ -16,7 +16,7 @@ import unittest
 fixture = run_path(str(Path(__file__).with_name("leader_trial.py")))
 HOST, PEER, MACS, A, B, BASE, MS, S, echo, pcap = (
     fixture[k] for k in ("HOST", "PEER", "MACS", "A", "B", "BASE", "MS", "S", "echo", "pcap"))
-from handoff_wire import analyze
+from handoff_wire import analyze, parse_returns
 host_capture = run_path(str(Path(__file__).with_name("handoff_preflight.py")))["capture"]
 
 
@@ -58,7 +58,121 @@ def admissions(mask, size=8, elapsed=8000000):
             f"y=0000000000000000 elapsed_us={elapsed} conflict=0\n")
 
 
+def returns(seen, admitted, accepted, failed=0, *, ident=123, size=8, elapsed=9000000):
+    return (f"return_trace=armed\nreturn_trace=end id={ident} payload={size} seen={seen:016x} "
+            f"admitted={admitted:016x} accepted={accepted:016x} failed={failed:016x} "
+            f"elapsed_us={elapsed} conflict=0\n")
+
+
+class ReturnTrace(unittest.TestCase):
+    def test_partial_outputs(self):
+        for size in (8, 1232):
+            # Seq 0 accepted, 1 ERR_IF, 2 admitted without submission, 3 denied.
+            for masks in ((15, 7, 1, 2), (1, 1, 0, 1), (1, 1, 0, 0), (1, 0, 0, 0)):
+                text = returns(*masks, size=size, ident=0)
+                for line in (text, text.replace("\n", "\r\n")):
+                    self.assertEqual(parse_returns(line, 0, size, 4), (*masks, 9000000))
+            empty = returns(0, 0, 0, ident=0, size=0, elapsed=1)
+            self.assertEqual(parse_returns(empty, 123, size, 1), (0, 0, 0, 0, 1))
+            last = 1 << 63
+            full = returns(last, last, last, ident=65535, size=size, elapsed=90000000)
+            self.assertEqual(parse_returns(full, 65535, size, 64), (last, last, last, 0, 90000000))
+            for count in (0, 63, 65):
+                with self.assertRaises(ValueError):
+                    parse_returns(full, 65535, size, count)
+
+    def test_inconsistent_masks(self):
+        for masks in ((1, 2, 0, 0), (3, 1, 2, 0), (3, 1, 0, 2), (3, 3, 1, 1), (0, 1, 0, 0)):
+            with self.subTest(masks=masks), self.assertRaises(ValueError):
+                parse_returns(returns(*masks), 123, 8, 2)
+
+    def test_invalid_records(self):
+        text = returns(1, 1, 1)
+        arm, end = text.splitlines(keepends=True)
+        for bad in (returns(0, 0, 0, size=0), returns(0, 0, 0, ident=0),
+                    returns(1, 1, 1, ident=124), returns(1, 1, 1, size=1232),
+                    returns(1, 1, 1, elapsed=0), returns(1, 1, 1, elapsed=90000001),
+                    text.replace("conflict=0", "conflict=1"), text.replace("id=123", "id=0123"),
+                    text.replace("seen=0", "seen="), arm, end, arm + text, text + end, text + text):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                parse_returns(bad, 123, 8, 1)
+        with self.assertRaises(ValueError):
+            parse_returns(returns(1, 1, 1, ident=65536), 65536, 8, 1)
+        with self.assertRaises(ValueError):
+            parse_returns(returns(1, 1, 1, size=0), 123, 0, 1)
+
+
 class Handoff(unittest.TestCase):
+    def test_active_return_stages(self):
+        for size in (8, 1232):
+            text = returns(0xfc, 0xf8, 0xe0, 0x10, ident=fixture["IDENT"], size=size)
+            result = self.withdrawal(timeline(replies="B-----AA", size=size), 2010, size=size,
+                                     return_trace=text, return_router="new", peer_trace=trace(0xff, 0xff, size=size),
+                                     admit_trace=admissions(0xf8, size), drop_trace=drops(2, 1, 1000, size=size))
+            self.assertEqual(result["return_trace"], dict(
+                router="new", seen=[2, 3, 4, 5, 6, 7], admitted=[3, 4, 5, 6, 7], accepted=[5, 6, 7], failed=[4],
+                missing_by_stage=dict(not_seen=[1], rejected_before_admission=[2], admitted_no_output=[3],
+                                      output_error=[4], output_accepted_locally=[5])))
+            self.assertEqual(result["probes"][6]["return_stage"], "output_accepted_locally")
+            self.assertNotIn(str(fixture["IDENT"]), json.dumps(result))
+
+    def test_reverse_path_and_elapsed_limit(self):
+        # All requests entered the survivor. The old gateway returned every reply.
+        data = pcap(timeline("A"*8, "B"*8))
+        for elapsed in (7025000, 7024999):
+            text = returns(0xff, 0xff, 0xff, elapsed=elapsed, ident=fixture["IDENT"])
+            if elapsed == 7025000:
+                result = analyze(BytesIO(data), HOST, PEER, MACS, 8, 8, return_router="old",
+                                 return_trace=text, admit_trace=admissions(0xff))
+                self.assertEqual(result["paths"], {"new->old": 8})
+                self.assertEqual(result["return_trace"]["accepted"], list(range(8)))
+            else:
+                with self.assertRaisesRegex(ValueError, "shorter"):
+                    analyze(BytesIO(data), HOST, PEER, MACS, 8, 8, return_router="old", return_trace=text)
+        empty = returns(0, 0, 0, ident=0, size=0)
+        result = analyze(BytesIO(data), HOST, PEER, MACS, 8, 8, return_router="new", return_trace=empty)
+        self.assertEqual(result["return_trace"]["seen"], [])
+
+    def test_return_contradictions(self):
+        # New gateway emitted 2,5,6,7. Sequence 4 never reached the tap as a reply.
+        def log(seen, accepted=0xe4):
+            return returns(seen, seen, accepted, ident=fixture["IDENT"])
+
+        for text, extra in ((log(0xe4, 0xe0), {}), (log(0xe5), {}),
+                            (log(0xf4), dict(peer_trace=trace(0xff, 0xef, 0x10))),
+                            (log(0xf4), dict(admit_trace=admissions(0xe8))),
+                            (log(0xf4), dict(drop_trace=drops(0x10, 4, 1500)))):
+            with self.subTest(text=text, extra=extra), self.assertRaises(ValueError):
+                self.withdrawal(timeline(), 2010, return_router="new", return_trace=text, **extra)
+        old = log(9, 9)
+        with self.assertRaisesRegex(ValueError, "withdrawal"):
+            self.withdrawal(timeline(), 2010, return_router="old", return_trace=old,
+                            drop_trace=drops(0, ident=0, size=0))
+        for extra in (dict(withdraw_ns=BASE + 1900 * MS), dict(diagnose_gaps=True, ping="")):
+            with self.assertRaisesRegex(ValueError, "return trace"):
+                analyze(BytesIO(pcap(timeline())), HOST, PEER, MACS, 8, 8,
+                        return_router="old", return_trace=old, **extra)
+
+    def test_return_cli(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "tap.pcap"
+            path.write_bytes(pcap(timeline()))
+            log = Path(tmp) / "return.txt"
+            log.write_text(returns(0xe4, 0xe4, 0xe4, ident=fixture["IDENT"]))
+            cmd = [sys.executable, fixture["TOOLS"] / "handoff_wire.py", path, str(HOST), str(PEER),
+                   "--macs", *MACS, "--count", "8"]
+            trace_args, router_args = ["--return-trace", log], ["--return-router", "new"]
+            good = subprocess.run(cmd + trace_args + router_args, text=True, capture_output=True, check=True)
+            self.assertEqual(json.loads(good.stdout)["return_trace"]["accepted"], [2, 5, 6, 7])
+            for args in (trace_args, router_args, trace_args + ["--return-router", "old"], trace_args + router_args):
+                if args == trace_args + router_args:
+                    log.write_text(log.read_text() + "PRIVATE")
+                bad = subprocess.run(cmd + args, text=True, capture_output=True)
+                self.assertEqual(bad.returncode, 2)
+                self.assertFalse(bad.stdout)
+                for private in (*MACS, str(HOST), str(PEER), str(tmp), "PRIVATE", str(fixture["IDENT"])):
+                    self.assertNotIn(private, good.stdout + good.stderr + bad.stderr)
+
     def test_survivor_admissions(self):
         for size in (8, 1232):
             for mask in (0xf8, 0xe8):

@@ -307,6 +307,20 @@ static int lab_command(int argc, char **argv)
         return 0;
     }
 #endif
+    if ((argc == 4 || argc == 3) && !strcmp(argv[1], "returntrace")) {
+        struct lab_return_trace t = {.start = argc == 4};
+        if (t.start) {
+            if (atomic_load(&mode) != AUTO || inet_pton(AF_INET6, argv[2], t.host) != 1 ||
+                inet_pton(AF_INET6, argv[3], t.peer) != 1) return 1;
+        } else if (strcmp(argv[2], "end")) return 1;
+        if (tcpip_callback_wait(lab_return_control, &t) != ERR_OK || !t.ok) return 1;
+        if (t.start) puts("return_trace=armed");
+        else printf("return_trace=end id=%u payload=%u seen=%016" PRIx64 " admitted=%016" PRIx64
+                    " accepted=%016" PRIx64 " failed=%016" PRIx64 " elapsed_us=%u conflict=%u\n",
+                    t.identifier, t.payload, t.seen, t.admitted, t.accepted, t.failed, t.elapsed_us,
+                    (unsigned)t.conflict);
+        return t.conflict ? 1 : 0;
+    }
     if ((argc == 5 || argc == 3) && !strcmp(argv[1], "admittrace")) {
         struct lab_admit_trace t = {.start = argc == 5};
         if (t.start) {
@@ -519,7 +533,7 @@ static int lab_command(int argc, char **argv)
         printf("p4_boot_id=%016" PRIx64 "\n", usb_boot_id);
 #endif
     } else if (argc != 2 || strcmp(argv[1], "stats") != 0) {
-        puts("Usage: lab publish | reverse on/off | reverse HOST PEER | service udp|tcp PORT/reports/off | service matter HOST CLIENT_PORT PEER [SECOND] | trace HOST PEER | trace end | admittrace HOST X Y | admittrace end | droptrace HOST PEER | droptrace end | reporttrace HOST PEER | reporttrace end | auto | stop | stats | status | rio | health | boot" SRP_HELP BTMF_HELP OTA_HELP USB_HELP ". Reboot to switch modes.");
+        puts("Usage: lab publish | reverse on/off | reverse HOST PEER | service udp|tcp PORT/reports/off | service matter HOST CLIENT_PORT PEER [SECOND] | trace HOST PEER | trace end | admittrace HOST X Y | admittrace end | returntrace HOST PEER | returntrace end | droptrace HOST PEER | droptrace end | reporttrace HOST PEER | reporttrace end | auto | stop | stats | status | rio | health | boot" SRP_HELP BTMF_HELP OTA_HELP USB_HELP ". Reboot to switch modes.");
         return 1;
     }
     if (mode == AUTO) infra_status();
@@ -653,7 +667,7 @@ void app_main(void)
     // cleanup before a cancelled restore can expose IDLE to the console.
     ESP_ERROR_CHECK(esp_event_handler_register(ETH_EVENT, ETHERNET_EVENT_STOP, ethernet_stopped, NULL));
 
-    const esp_console_cmd_t cmd = { .command = "lab", .help = "publish | reverse on/off | reverse HOST PEER | service udp|tcp PORT/reports/off | service matter HOST CLIENT_PORT PEER [SECOND] | trace HOST PEER | trace end | admittrace HOST X Y | admittrace end | droptrace HOST PEER | droptrace end | reporttrace HOST PEER | reporttrace end | auto | stop | stats | status | rio | health | boot" SRP_HELP BTMF_HELP OTA_HELP USB_HELP, .func = lab_command };
+    const esp_console_cmd_t cmd = { .command = "lab", .help = "publish | reverse on/off | reverse HOST PEER | service udp|tcp PORT/reports/off | service matter HOST CLIENT_PORT PEER [SECOND] | trace HOST PEER | trace end | admittrace HOST X Y | admittrace end | returntrace HOST PEER | returntrace end | droptrace HOST PEER | droptrace end | reporttrace HOST PEER | reporttrace end | auto | stop | stats | status | rio | health | boot" SRP_HELP BTMF_HELP OTA_HELP USB_HELP, .func = lab_command };
     ESP_ERROR_CHECK(esp_console_cmd_register(&cmd));
     enum boot_result boot = boot_join();
     bool restore_created = false;

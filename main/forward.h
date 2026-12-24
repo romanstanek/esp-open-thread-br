@@ -20,6 +20,14 @@ struct lab_drop_trace {
     bool start, ok, conflict;
 };
 void lab_drop_control(void *arg);
+// Active gateway. Ethernet output acceptance does not imply delivery.
+struct lab_return_trace {
+    uint8_t host[16], peer[16];
+    uint64_t seen, admitted, accepted, failed;
+    unsigned identifier, payload, elapsed_us;
+    bool start, ok, conflict;
+};
+void lab_return_control(void *arg);
 // Survivor, TCP/IP thread only. Bit i records sequence i after the
 // promotion FIFO, before lwIP output. Independent streams per peer.
 struct lab_admit_trace {

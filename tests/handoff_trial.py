@@ -29,6 +29,7 @@ fixtures = runpy.run_path(str(Path(__file__).with_name("handoff_peers.py")))
 fixture_build = fixtures["fixture_build"]
 HEALTH_FAULTS = ("usb_reconnect", "rcp_fault", "mixed_usb", "clock_jump")
 ADMIT_MARKER = b"admit_trace=end x_id="
+RETURN_MARKER = b"return_trace=end id="
 EXTRA_MARKERS = (b"peer_trace=end id=", b"drop_trace=end id=")
 
 
@@ -57,6 +58,8 @@ class Lab:
                     markers = markers[:1]
                     self.combined = False
                 elf.write_bytes(elf.read_bytes() + b"\0".join((ADMIT_MARKER, *markers)))
+            if k in self.returns:
+                elf.write_bytes(elf.read_bytes() + b"\0" + RETURN_MARKER)
             self.elfs[k] = digest(elf)
         if self.fault == "mismatch":
             self.elfs["p"] = "a" * 64
@@ -84,6 +87,7 @@ class Lab:
         self.timed = set()
         self.extended = set()
         self.admissions = set()
+        self.returns = set()
         self.combined = False
         self.traces = {}
         self.armed = None
@@ -93,17 +97,23 @@ class Lab:
         assert self.combined
         _, name, *args = command.split()
         drop = name == "droptrace"
-        kind = "drop" if drop else "peer"
+        returning = name == "returntrace"
+        kind = "return" if returning else "drop" if drop else "peer"
         error = "Command returned non-zero error code: 0x1 (ERROR)"
         if args != ["end"]:
             assert self.start is None and k not in self.traces
-            assert (k in self.fleet.enabled) == drop
+            assert (k in self.fleet.enabled) == (drop or returning)
+            if returning:
+                assert k in self.returns and self.armed and self.armed[0] == k and not self.traces
+                self.return_at = self.t
             if self.fault == kind + "_refused":
                 return error
             self.traces[k] = command
             if self.fault == kind + "_timeout":
                 raise TimeoutError("trace arm ack lost")
             return f"{kind}_trace=armed\n"
+        if returning and self.fault == "return_end_lost":
+            raise TimeoutError("both return ends undelivered")
         if k == "s" and self.fault in ("second_end_lost", "second_end_and_restore_loss"):
             raise TimeoutError("both peer ends undelivered")
         if k == "s" and self.fault == "second_ack_lost":
@@ -117,7 +127,14 @@ class Lab:
             raise TimeoutError("trace end not delivered")
         del self.traces[k]
         conflict = self.fault == kind + "_conflict"
-        if drop:
+        if returning:
+            assert self.armed and self.armed[0] == k and k in self.fleet.enabled
+            mask = ((1 << self.admit_count) - 1) & ~0x3ff
+            ident = _wire["IDENT"] if mask else 0
+            elapsed = round((self.t - self.return_at) * 1_000_000)
+            row = (f"return_trace=end id={ident} payload={8 if mask else 0} seen={mask:016x} "
+                   f"admitted={mask:016x} accepted={mask:016x} failed=0000000000000000 elapsed_us={elapsed}")
+        elif drop:
             conflict |= k in self.fleet.enabled
             row = "drop_trace=end id=0 payload=0 rejected=0000000000000000 first_seq=0 first_us=0"
         else:
@@ -263,7 +280,7 @@ class Lab:
         self.commands.append((k, command))
         if command.startswith("lab admittrace "):
             return self.admit(k, command)
-        if command.startswith(("lab trace ", "lab droptrace ")):
+        if command.startswith(("lab trace ", "lab droptrace ", "lab returntrace ")):
             return self.extra_trace(k, command)
         if command == "lab health":
             return self.health(k)
@@ -451,6 +468,8 @@ class Lab:
             expected = {}
             if self.combined:
                 expected = {self.a: f"lab droptrace fd11::1 {target}", c: f"lab trace fd11::1 {target}"}
+                if self.b in self.returns:
+                    expected[self.b] = f"lab returntrace fd11::1 {target}"
                 if count == MODES["staged"]:
                     expected[d] = f"lab trace fd11::1 {self.expected_other}"
             assert self.traces == expected
@@ -472,13 +491,14 @@ class Lab:
 
 
 def all_passes(root, *, builds=None, fault=None, boot_ids=(), histories=(), extended=(), admissions=(),
-               report_sha256=None):
+               returns=(), report_sha256=None):
     lab = Lab("immediate", False)
     lab.boot_ids = set(boot_ids)
     lab.histories = set(histories)
     lab.timed = set(histories)
     lab.extended = set(extended)
     lab.admissions = set(admissions)
+    lab.returns = set(returns)
     lab.edges = iter(edge for mode in MODES for alt in (False, True) for edge in schedule(alt))
     if builds is None:
         build_root = lab.builds(root)
@@ -497,6 +517,8 @@ def all_passes(root, *, builds=None, fault=None, boot_ids=(), histories=(), exte
             lab.combined &= all(marker in elf for marker in (ADMIT_MARKER, *EXTRA_MARKERS))
             if ADMIT_MARKER in elf:
                 lab.admissions.add(k)
+            if RETURN_MARKER in elf:
+                lab.returns.add(k)
             image = (build / "open_br_ping.bin").read_bytes()
             if extended_mac(image):
                 lab.extended.add(k)
@@ -534,6 +556,7 @@ def all_passes(root, *, builds=None, fault=None, boot_ids=(), histories=(), exte
     assert len(lab.departures) == 48
     assert report["admission_trials"] == 12 * len(lab.admissions)
     assert report["path_trials"] == (48 if lab.combined else 0)
+    assert report["return_trials"] == (12 * len(lab.returns) if lab.combined else 0)
     assert report["secondary_replies"] == 96
     assert report["post_stop_replies"] == 72
     assert lab.health_reads == dict.fromkeys(BOARDS, 8)
@@ -702,7 +725,7 @@ class Collector(unittest.TestCase):
                 self.assertFalse((Path(tmp) / "campaign/matrix.json").exists())
 
     def collect(self, mode="staged", alternate=True, fault=None, *, boot_ids=(), histories=(), timed=True,
-                extended=(), admissions=()):
+                extended=(), admissions=(), returns=()):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name) / "session"
@@ -712,6 +735,7 @@ class Collector(unittest.TestCase):
         self.lab.timed = set(histories) if timed else set()
         self.lab.extended = set(extended)
         self.lab.admissions = set(admissions)
+        self.lab.returns = set(returns)
         return run(self.root, mode, alternate=alternate, exchange=self.lab.exchange,
                    host=self.lab, clock=self.lab, builds=self.lab.builds(self.root.parent),
                    preflight=lambda: fault != "unsafe")
@@ -778,10 +802,55 @@ class Collector(unittest.TestCase):
                             self.assertIn(f"id={ident} payload=8 rx={mask:016x} ok={mask:016x}", path.read_text())
 
     def test_combined_requires_all_markers(self):
-        result = self.collect(fault="legacy_drop", admissions=BOARDS)
+        result = self.collect(fault="legacy_drop", admissions=BOARDS, returns=BOARDS)
         self.assertEqual(result["admission_trials"], 12)
         self.assertEqual(result["path_trials"], 0)
-        self.assertFalse(any(cmd.startswith(("lab trace ", "lab droptrace ")) for _, cmd in self.lab.commands))
+        self.assertEqual(result["return_trials"], 0)
+        self.assertFalse(any(cmd.startswith(("lab trace ", "lab droptrace ", "lab returntrace "))
+                             for _, cmd in self.lab.commands))
+
+    def test_return_trace(self):
+        for mode, count in MODES.items():
+            with self.subTest(mode=mode):
+                result = self.collect(mode, admissions=BOARDS, returns="sp")
+                self.assertEqual(result["return_trials"], 6)
+                self.assertEqual(result["path_trials"], 12)
+                for a, b, c in schedule(True):
+                    path = self.root / f"session-{a}{b}.return"
+                    self.assertEqual(path.exists(), b in "sp")
+                    if b in "sp":
+                        self.assertEqual(path.stat().st_mode & 0o077, 0)
+                        rows = path.read_text().splitlines()
+                        self.assertEqual(len(rows), 2)
+                        self.assertEqual(rows[0], "return_trace=armed")
+                        mask = ((1 << count) - 1) & ~0x3ff
+                        self.assertIn(f"id={_wire['IDENT']} payload=8 seen={mask:016x} "
+                                      f"admitted={mask:016x} accepted={mask:016x}", rows[1])
+                self.assertFalse(self.lab.traces)
+                self.assertIsNone(self.lab.armed)
+
+    def test_return_cleanup(self):
+        for fault, error, ends, stopped in (
+                ("return_refused", ValueError, 0, False), ("return_timeout", TimeoutError, 1, False),
+                ("peer_timeout", TimeoutError, 1, False), ("return_end_timeout", TimeoutError, 2, True),
+                ("return_conflict", ValueError, 1, True), ("return_end_lost", TimeoutError, 2, True)):
+            with self.subTest(fault=fault):
+                with self.assertRaises(error):
+                    self.collect(fault=fault, admissions=BOARDS, returns=BOARDS)
+                commands = [cmd for k, cmd in self.lab.commands if k == "p" and
+                            cmd.startswith(("lab returntrace ", "lab admittrace "))]
+                self.assertEqual(commands, ["lab admittrace fd11::1 fd22::2 fd22::1",
+                                            "lab returntrace fd11::1 fd22::2"] +
+                                 ["lab returntrace end"] * ends + ["lab admittrace end"])
+                self.assertIsNone(self.lab.armed)
+                self.assertEqual(set(self.lab.traces), {"p"} if fault == "return_end_lost" else set())
+                self.assertFalse((self.root / "session-mp.return").exists())
+                self.assertEqual(self.lab.departures, ["m"] if stopped else [])
+                self.assertEqual(self.lab.fleet.enabled, set("mp"))
+                self.assertFalse(self.lab.fleet.low)
+                self.assertEqual(self.lab.custom, {"p"})
+                runner = (self.root / "runner.txt").read_text().splitlines()
+                self.assertEqual("trace cleanup unconfirmed p returntrace" in runner, fault == "return_end_lost")
 
     def test_combined_cleanup(self):
         for kind in ("peer", "drop"):

@@ -232,6 +232,17 @@ static int MeshCut(Core &sim, Trial &x, Trial &y, const char *mode, bool xFirst,
         t.bytes = small ? 56 : 1280;
         t.seq = ++seq;
         t.sendToLan = lan && measuring;
+        if (healthy && !stop && measuring && seq == 5)
+        {
+            lab_return_trace trace{};
+            trace.start = true;
+            memcpy(trace.host, t.host.mFields.m8, 16);
+            memcpy(trace.peer, t.dst.mFields.m8, 16);
+            discovered_a.set_time(Now());
+            discovered_a.return_control(&trace);
+            VerifyOrQuit(trace.ok && index == unsigned(!xFirst));
+            printf("return_trace=armed\n");
+        }
         // Match the post-egress losses with a real forwarding withdrawal
         // on A. Keep its radio, Thread publication and Ethernet link up.
         if (outage && measuring && seq == 7)
@@ -273,6 +284,24 @@ static int MeshCut(Core &sim, Trial &x, Trial &y, const char *mode, bool xFirst,
             else discovered_a.routes(x.host.mFields.m8, x.dst.mFields.m8);
             x.stopped = y.stopped = 0;
             x.stoppedUs = y.stoppedUs = 0;
+        }
+        if (healthy && !stop && measuring && seq == 14)
+        {
+            // End after route restoration and before the next request.
+            // Seq 11 never reached B. The other peer must remain invisible.
+            lab_return_trace trace{};
+            discovered_a.set_time(Now());
+            discovered_a.return_control(&trace);
+            const uint64_t seen = (1ULL << 5) | (1ULL << 7) | (1ULL << 9) | (1ULL << 13);
+            const uint64_t forwarded = outage ? (1ULL << 5) : seen;
+            VerifyOrQuit(trace.ok && !trace.conflict && trace.identifier == 123 && trace.payload == 1232 &&
+                         trace.seen == seen && trace.admitted == forwarded && trace.accepted == forwarded &&
+                         !trace.failed && trace.elapsed_us == 9000000);
+            printf("return_trace=end id=%u payload=%u seen=%016llx admitted=%016llx accepted=%016llx "
+                   "failed=%016llx elapsed_us=%u conflict=%u\n",
+                   trace.identifier, trace.payload, static_cast<unsigned long long>(trace.seen),
+                   static_cast<unsigned long long>(trace.admitted), static_cast<unsigned long long>(trace.accepted),
+                   static_cast<unsigned long long>(trace.failed), trace.elapsed_us, unsigned(trace.conflict));
         }
         const bool unavailable = outage && measuring && seq >= 7 && seq <= 13;
         if (t.sendToLan)

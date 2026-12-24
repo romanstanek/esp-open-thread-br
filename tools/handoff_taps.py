@@ -10,7 +10,8 @@ from zoneinfo import ZoneInfoNotFoundError
 
 from handoff_preflight import endpoints, scan
 from handoff_rotation import MODES, RESTORE_FILES, require, review_campaign, schedule
-from handoff_wire import analyze, check_path_traces, compare_admissions, compare_drops, compare_peer
+from handoff_wire import (analyze, check_path_traces, compare_admissions, compare_drops,
+                          compare_peer, compare_returns)
 from matter_ports import PrivateParser, _mac
 from planned_handoff import analyze as analyze_polls
 from qualify_fleet import regular
@@ -135,6 +136,13 @@ def inspect_edge(stem, capture, data, mode, old, new, zone, *, secondary=False):
     if trace is not None:
         admission["admit_trace"] = compare_admissions(
             trace, window["identifier"], 8, probes, rejected, secondary=other_stream)
+    returning = stem.with_suffix(".return")
+    if returning.exists() or returning.is_symlink():
+        require("peer_trace" in admission and not returning.is_symlink() and returning.is_file()
+                and returning.stat().st_nlink == 1, "unexpected or linked survivor return evidence")
+        admission["return_trace"] = compare_returns(
+            returning.read_bytes().decode("ascii"), "new", window["identifier"], 8,
+            dict(probes=probes, **admission))
     if "peer_trace" in admission:
         # The tap can show a survivor-bound request without that gateway
         # admitting it. Keep that distinct from an admitted request that
@@ -143,7 +151,8 @@ def inspect_edge(stem, capture, data, mode, old, new, zone, *, secondary=False):
         admission["missing_paths"] = [
             dict(seq=p["seq"], ingress=p["request"], peer=p["peer_stage"],
                  survivor_admitted=None if p["request"] == "old" else p["seq"] not in unconfirmed,
-                 departing_rejected=p["seq"] in rejected)
+                 departing_rejected=p["seq"] in rejected,
+                 **({"return_stage": p["return_stage"]} if "return_stage" in p else {}))
             for p in probes if p["reply"] is None]
     guard = None
     if mode == "staged":
@@ -239,10 +248,13 @@ def review_taps(campaign, taps, builds, *, zone, btmf=False, report_sha256=None)
     require(len(traced) == local["admission_trials"], "admission coverage changed during replay")
     paths = [e for e in events.values() if "peer_trace" in e]
     require(len(paths) == local["path_trials"], "path coverage changed during replay")
+    return_trials = sum("return_trace" in e for e in events.values())
+    require(return_trials == local["return_trials"], "return coverage changed during replay")
     report = dict(
         trials=len(events),
         admission_trials=len(traced),
         path_trials=len(paths),
+        return_trials=return_trials,
         peer_outputs=sum(e["peer_outputs"] for e in paths),
         rejected_replies=sum(len(e["drop_trace"]["rejected"]) for e in paths),
         admitted_primary=sum(len(e["admit_trace"]["admitted"]) for e in traced),

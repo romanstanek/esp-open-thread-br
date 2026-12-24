@@ -40,10 +40,15 @@ static void discovered_off(void)
     lab_service_off();
 }
 
-static void discovered_stop(uint32_t now)
+static void discovered_set_time(uint32_t now)
 {
     assert(now >= clock_ms);
     clock_ms = now;
+}
+
+static void discovered_stop(uint32_t now)
+{
+    discovered_set_time(now);
     lab_stop_forwarding();
     lab_invalidate();
     assert(!lab_enabled() && !lab_auto_ready());
@@ -155,4 +160,6 @@ __attribute__((visibility("default"))) const DiscoveredApi DISCOVERED_API = {
     .report_control = discovered_report_control,
     .admit_control = discovered_admit_control,
     .resume = discovered_resume,
+    .set_time = discovered_set_time,
+    .return_control = lab_return_control,
 };

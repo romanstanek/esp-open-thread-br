@@ -23,6 +23,8 @@ typedef struct DiscoveredApi {
     void (*report_control)(struct lab_report_trace *trace, uint32_t now);
     void (*admit_control)(struct lab_admit_trace *trace, uint32_t now);
     void (*resume)(const uint8_t *link, const uint8_t *omr, uint32_t now);
+    void (*set_time)(uint32_t now);
+    void (*return_control)(void *);
 } DiscoveredApi;
 
 extern const DiscoveredApi discovered_a __attribute__((visibility("default")));

@@ -12,6 +12,7 @@
 #include <string.h>
 #include <stdbool.h>
 #include "lwip/netif.h"
+#include "lwip/ip.h"
 #include "lwip/ip6.h"
 #include "lwip/inet_chksum.h"
 #include "lwip/sys.h"
@@ -601,6 +602,7 @@ void lab_pair_control(void *arg)
 }
 
 static struct lab_admit_trace admissions;
+static struct lab_return_trace returns;
 
 static void endpoint_address_changed(struct netif *n, netif_nsc_reason_t reason,
                                    const netif_ext_callback_args_t *args)
@@ -612,6 +614,8 @@ static void endpoint_address_changed(struct netif *n, netif_nsc_reason_t reason,
     else return;
     if (!ip6_addr_isvalid(netif_ip6_addr_state(n, index))) return;
     const uint8_t *address = (const uint8_t *)netif_ip6_addr(n, index)->addr;
+    if (returns.start && (!memcmp(address, returns.host, 16) || !memcmp(address, returns.peer, 16)))
+        returns.conflict = true;
     if (admissions.start && (!memcmp(address, admissions.host, 16) ||
         !memcmp(address, admissions.peer[0], 16) || !memcmp(address, admissions.peer[1], 16)))
         admissions.conflict = true;
@@ -802,7 +806,7 @@ void lab_drop_control(void *arg)
     if (request->start) {
         unsigned epoch = atomic_load(&forwarding_epoch);
         unsigned session = lab_generation();
-        if (drops.start || peer_output || !lab_enabled() || !ready(lan) || !ready(mesh) ||
+        if (drops.start || returns.start || peer_output || !lab_enabled() || !ready(lan) || !ready(mesh) ||
             !lab_unicast_endpoint(request->host) || !lab_unicast_endpoint(request->peer) ||
             !remote_endpoint(request->host) || !remote_endpoint(request->peer) ||
             lab_route(request->host) != ETHERNET || lab_route(request->peer) != THREAD ||
@@ -846,6 +850,97 @@ static void observe_drop(struct pbuf *p, const uint8_t h[48])
         drops.first_us = (unsigned)delay;
     }
     drops.rejected |= UINT64_C(1) << seq;
+}
+
+// The active return path may lose its routes without losing the link.
+// Keep observing that gap, but never combine different prefix pairs.
+// All access, including the temporary Ethernet hook, is on the TCP/IP thread.
+static netif_output_ip6_fn return_output;
+static unsigned return_session, return_epoch, return_link, return_revision;
+static uint64_t return_start_us;
+
+static bool return_current(void)
+{
+    return lab_enabled() && lab_automatic() && ready(lan) && ready(mesh) &&
+           return_session == lab_generation() && return_epoch == atomic_load(&forwarding_epoch) &&
+           return_link == lab_link_epoch() && return_revision == lab_prefix_revision() &&
+           remote_endpoint(returns.host) && remote_endpoint(returns.peer);
+}
+
+static uint64_t return_bit(struct pbuf *p, const uint8_t h[48], bool ingress)
+{
+    if (h[0] >> 4 != 6 || h[6] != 58 || h[40] != 129 || h[41] ||
+        memcmp(h + 8, returns.peer, 16) || memcmp(h + 24, returns.host, 16)) return 0;
+    unsigned id = (unsigned)h[44] << 8 | h[45];
+    unsigned seq = (unsigned)h[46] << 8 | h[47];
+    unsigned payload = p->tot_len - 48;
+    if (seq >= 64 || (payload != 8 && payload != 1232) || !valid_checksum(p, h) ||
+        (ingress && h[7] <= 1) || !return_current() ||
+        trace_time_us() - return_start_us > ADMIT_WINDOW_US ||
+        (returns.seen && (returns.identifier != id || returns.payload != payload))) {
+        returns.conflict = true;
+        return 0;
+    }
+    uint64_t bit = UINT64_C(1) << seq;
+    if (ingress) {
+        if (returns.seen & bit) returns.conflict = true;
+        returns.identifier = id;
+        returns.payload = payload;
+        returns.seen |= bit;
+    } else if (!(returns.admitted & bit) || ((returns.accepted | returns.failed) & bit)) {
+        returns.conflict = true;
+    }
+    return bit;
+}
+
+static err_t traced_return(struct netif *out, struct pbuf *p, const ip6_addr_t *dst)
+{
+    // Count only ip6_forward's submission. ND6 may invoke this callback
+    // again with its own destination when a queued packet is released.
+    if (ip_current_input_netif() != mesh || dst != ip6_current_dest_addr())
+        return return_output(out, p, dst);
+    uint8_t h[48];
+    uint64_t bit = pbuf_copy_partial(p, h, sizeof(h), 0) == sizeof(h) ? return_bit(p, h, false) : 0;
+    err_t result = return_output(out, p, dst);
+    if (result == ERR_OK) returns.accepted |= bit;
+    else returns.failed |= bit;
+    return result;
+}
+
+void lab_return_control(void *arg)
+{
+    struct lab_return_trace *request = arg;
+    request->ok = false;
+    if (request->start) {
+        if (return_output || drops.start || peer_output || !ready(lan) || !lan->output_ip6) return;
+        return_session = lab_generation();
+        return_epoch = atomic_load(&forwarding_epoch);
+        return_link = lab_link_epoch();
+        return_revision = lab_prefix_revision();
+        returns = (struct lab_return_trace){0};
+        memcpy(returns.host, request->host, 16);
+        memcpy(returns.peer, request->peer, 16);
+        if (!lab_unicast_endpoint(returns.host) || !lab_unicast_endpoint(returns.peer) ||
+            !lab_auto_ready() || lab_route(returns.host) != ETHERNET ||
+            lab_route(returns.peer) != THREAD || !return_current()) return;
+        watch_endpoints();
+        return_start_us = trace_time_us();
+        returns.start = true;
+        return_output = lan->output_ip6;
+        lan->output_ip6 = traced_return;
+    } else {
+        if (!return_output) return;
+        if (lan->output_ip6 == traced_return) lan->output_ip6 = return_output;
+        else returns.conflict = true;
+        return_output = NULL;
+        uint64_t elapsed = trace_time_us() - return_start_us;
+        returns.elapsed_us = elapsed > UINT_MAX ? UINT_MAX : (unsigned)elapsed;
+        if (elapsed > ADMIT_WINDOW_US || !return_current()) returns.conflict = true;
+        *request = returns;
+        request->start = false;
+        returns = (struct lab_return_trace){0};
+    }
+    request->ok = true;
 }
 
 // Only the selected UDP endpoint may report a closed port. The quote may
@@ -905,6 +1000,7 @@ int lwip_hook_ip6_input(struct pbuf *p, struct netif *in)
         return 0;
     }
     if (n != sizeof(header)) goto drop;
+    uint64_t returning = returns.start && in == mesh ? return_bit(p, header, true) : 0;
     bool observed = reports.start && in == mesh && observe_report_udp(p, header);
     if (!lab_enabled()) {
         if (drops.start && in == mesh) observe_drop(p, header);
@@ -1004,6 +1100,7 @@ int lwip_hook_ip6_input(struct pbuf *p, struct netif *in)
         if (to == THREAD && admissions.start) observe_admission(p, header);
     }
     if (observed) reports.admitted++;
+    if (returning) returns.admitted |= returning;
     // lwIP owns the packet, decrements hop limit and calls output_ip6.
     return 0;
 drop:

@@ -26,12 +26,14 @@ def check_trace_coverage(result, local):
     edges = local["admission_trials"]
     paths = local["path_trials"]
     assert result["admission_trials"] == edges and result["path_trials"] == paths
+    assert result["return_trials"] == local["return_trials"]
     # Every supported survivor appears equally often in 24- and 36-ping trains.
     assert result["admitted_primary"] == 20 * edges
     assert result["admitted_secondary"] == 2 * edges
     assert result["peer_outputs"] == 32 * paths and result["rejected_replies"] == 0
     assert len(result["events"]) == 48
     assert sum("admit_trace" in row for row in result["events"].values()) == edges
+    assert sum("return_trace" in row for row in result["events"].values()) == result["return_trials"]
     for key, row in result["events"].items():
         mode = key.split("/")[0]
         if "admit_trace" in row:
@@ -42,6 +44,11 @@ def check_trace_coverage(result, local):
             assert row["missing_paths"] == [] and row["peer_trace"]["ambiguous_requests"] == []
             assert not any(row["peer_trace"]["missing_by_stage"].values())
             assert row["drop_trace"] == dict(rejected=[], first_seq=0, first_us=0)
+        if "return_trace" in row:
+            trace = row["return_trace"]
+            assert paths and trace["router"] == "new"
+            assert trace["seen"] == trace["admitted"] == trace["accepted"] == list(range(10, MODES[mode]))
+            assert trace["failed"] == [] and not any(trace["missing_by_stage"].values())
 
 
 def write_taps(campaign, taps):
@@ -231,6 +238,30 @@ class CampaignTap(unittest.TestCase):
             with self.assertRaises(ValueError):
                 review()
 
+    def test_survivor_return_coverage(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            local = all_passes(root, admissions=BOARDS, returns=BOARDS)
+            campaign, taps = root / "campaign", root / "taps"
+            write_taps(campaign, taps)
+            result = review_taps(campaign, taps, root, zone="UTC")
+            check_trace_coverage(result, local)
+            self.assertEqual(result["return_trials"], 48)
+            path = campaign / "staged-first/session-mp.return"
+            text = path.read_text()
+            # A missing observation of a reply on B or a claim on A's
+            # reply can be locally consistent until compared with the tap.
+            mask = (1 << 36) - (1 << 10)
+            for bit in (9, 24):
+                changed = text.replace(f"{mask:016x}", f"{mask ^ (1 << bit):016x}")
+                self.assertNotEqual(text, changed)
+                path.write_text(changed)
+                with self.subTest(bit=bit), self.assertRaises(ValueError):
+                    review_taps(campaign, taps, root, zone="UTC")
+            path.unlink()
+            with self.assertRaises(ValueError):
+                review_taps(campaign, taps, root, zone="UTC")
+
     def test_same_wire_loss_different_peer_evidence(self):
         # Keep the host log and tap identical while changing only the
         # observations at the three boards handling the primary train.
@@ -252,11 +283,20 @@ class CampaignTap(unittest.TestCase):
             ident = _wire["IDENT"]
             bit, full = 1 << 24, (1 << 36) - 1
             bits = full & ~0x3ff
+            returning = stem.with_suffix(".return")
+
+            def observe_return(seen, admitted, accepted, failed):
+                returning.write_text(f"return_trace=armed\nreturn_trace=end id={ident} payload=8 "
+                                     f"seen={seen:016x} admitted={admitted:016x} accepted={accepted:016x} "
+                                     f"failed={failed:016x} elapsed_us=36000000 conflict=0\n")
+                return inspect_edge(stem, tap, INVENTORY, "staged", "m", "p", "UTC", secondary=True)[0]
+
             for stage, admitted, rejected in (
                     ("not_seen", False, False), ("not_seen", True, False),
                     ("arrived_no_output", True, False), ("output_error", True, False),
                     ("output_accepted_locally", True, False), ("output_accepted_locally", True, True)):
                 with self.subTest(stage=stage, admitted=admitted, rejected=rejected):
+                    returning.unlink(missing_ok=True)
                     admit.write_text(original if admitted else
                                      original.replace(f"x={bits:016x}", f"x={bits ^ bit:016x}"))
                     rx = full ^ bit if stage == "not_seen" else full
@@ -272,6 +312,23 @@ class CampaignTap(unittest.TestCase):
                         dict(seq=24, ingress="new", peer=stage, survivor_admitted=admitted,
                              departing_rejected=rejected)])
                     self.assertEqual(event["peer_outputs"], 39 + (stage == "output_accepted_locally"))
+                    if stage != "output_accepted_locally" or rejected:
+                        with self.assertRaises(ValueError):
+                            observe_return(bits, bits, bits, 0)
+                    else:
+                        absent = bits ^ bit
+                        for name, masks in (
+                                ("not_seen", (absent, absent, absent, 0)),
+                                ("rejected_before_admission", (bits, absent, absent, 0)),
+                                ("admitted_no_output", (bits, bits, absent, 0)),
+                                ("output_error", (bits, bits, absent, bit)),
+                                ("output_accepted_locally", (bits, bits, bits, 0))):
+                            with self.subTest(return_stage=name):
+                                observed = observe_return(*masks)
+                                self.assertEqual(observed["missing_paths"],
+                                                 [dict(event["missing_paths"][0], return_stage=name)])
+                                self.assertEqual(observed["return_trace"]["missing_by_stage"][name], [24])
+                    returning.unlink(missing_ok=True)
                     if rejected:
                         # Seq 24 was sent about two seconds after stop. A
                         # rejection cannot precede that request or occur
@@ -548,7 +605,8 @@ if __name__ == "__main__":
             bad = subprocess.run(command + ["0" * 64], capture_output=True)
             assert bad.returncode == 2 and not bad.stdout
             print(f"PASS  pinned fleet, 48 simulated handoffs, {result['admission_trials']} admission and "
-                  f"{result['path_trials']} full path trials, {result['peer_outputs']} peer outputs, "
+                  f"{result['path_trials']} full path and {result['return_trials']} return trials, "
+                  f"{result['peer_outputs']} peer outputs, "
                   "1440 primary, 96 secondary, 72 post-stop and 24 restored replies, wrong digest rejected")
     else:
         unittest.main()

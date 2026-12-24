@@ -1880,6 +1880,7 @@ the armed and end lines in the following private files for each edge.
 | Suffix | Board | Observation |
 | --- | --- | --- |
 | `.admit` | Survivor | Echo requests admitted after any queue hold |
+| `.return` | Survivor with active return tracing | Primary replies seen on Thread, admitted and submitted to Ethernet |
 | `.peer` | Primary independent peer | Requests seen and local reply output results |
 | `.second` | Other independent peer, staged only | The same observations for all four secondary probes |
 | `.drop` | Departing gateway | Primary replies rejected while forwarding was disabled |
@@ -1904,7 +1905,14 @@ those echo requests before they reach the lwIP peer trace.
 With a build root, replay checks coverage against the selected images.
 Mixed fleets can retain survivor-only evidence. Historical images
 without admission support have zero combined coverage. For a fully
-instrumented campaign expect 48 `path_trials`. Compare `peer_outputs`
+instrumented campaign expect 48 `path_trials` and 48 `return_trials`.
+When the fleet supports the combined traces, the collector checks
+each survivor ELF for the active return marker. On capable survivors
+it arms that trace inside the admission window and releases it first
+on that board. Replay requires the corresponding `.return` file only
+on those edges. A survivor can receive replies to requests sent via
+the departing gateway. Check the tap before assigning ingress.
+Compare `peer_outputs`
 with host receipts and inspect each event's `missing_paths`. A peer
 output means local acceptance only. A null `survivor_admitted` means
 the tap saw the request addressed to the departing gateway. A false
@@ -1987,6 +1995,36 @@ lwIP input hook. They compare the 18-second masks with the host send
 schedule and modeled gateway choice, independently of reply arrival.
 The synthetic Ethernet tests separately check tap, peer and rejected
 reply evidence. Neither test is a physical admission recording.
+
+### Trace replies on an active gateway
+
+Use `lab returntrace HOST PEER` on an automatic gateway that already
+has both routes. Isolate one wired host and one remote Thread echo
+target. Begin after preflight, confirm `return_trace=armed` and send
+a single 8 or 1,232-byte payload train with sequences 0–63. Finish
+within 90 seconds. Always run `lab returntrace end` before reusing
+the console, including on error. Keep both lines private. On a
+synchronized tap replay use `--return-trace FILE --return-router new`
+with `tools/handoff_wire.py`. Use `old` only when that gateway stays
+active and there is no withdrawal. Supply all requests on the tap.
+
+Each bit represents one sequence. For a missing reply, read these
+observations in order.
+
+| Evidence | Interpretation |
+| --- | --- |
+| Absent from `seen` | No matching reply observed at this gateway. It could have used the other path. |
+| Seen, absent from `admitted` | Arrived from Thread but did not pass local forwarding policy. |
+| Admitted, no output bit | No direct Ethernet submission observed after admission. |
+| `failed` | The first Ethernet IPv6 output call returned an error. |
+| `accepted` | That call succeeded. It may have queued the packet pending neighbor resolution. |
+
+Verify Ethernet emission and host receipt independently. Queued
+neighbor retries do not count as additional submissions. The trace
+continues through temporary route loss in the same session. A changed
+prefix pair, link epoch, stop, local takeover of either endpoint,
+conflicting stream or expired window invalidates it. An empty trace
+does not establish that the chosen gateway was on the return path.
 
 ### Trace replies rejected on the departing gateway
 
@@ -2720,6 +2758,17 @@ Host receipts and promotion decisions matched the route withdrawal
 controls. This validates single-peer rejection attribution during a
 planned stop. An active gateway cannot close this trace successfully,
 so this test supplies no automatic detector for an unexpected outage.
+
+In each of the other three arms, A also runs the
+[active return trace](#trace-replies-on-an-active-gateway) for the
+first peer from sequence 5 until just before 14. Across 300 simulated
+windows of nine seconds each, A saw sequences 5, 7, 9 and 13. In the
+100 route outages only sequence 5 passed policy and reached Ethernet
+output. In the 200 LAN loss controls all four were accepted locally.
+The reader matched these masks to the independent Nexus observations.
+No gateway had to stop to collect them. This distinguishes a local
+policy rejection from a missing reply after local acceptance in these
+controls. It does not establish why a physical host missed a reply.
 
 #### Changing peer check timing at 1 Hz
 

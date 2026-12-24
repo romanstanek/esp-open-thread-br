@@ -470,9 +470,12 @@ static void transmit(void *arg)
         finish_tx(m, false);
         return;
     }
-    // Never flush delayed probes and their announcements in a single burst.
-    bool resolve = m->dst[0] != 0xff && pcb_lan->output_ip6 == ethip6_output;
+    // A return trace can wrap ethip6_output. Keep unresolved unicast out
+    // of ND6's queue so a late NA cannot release a stale reply.
+    bool resolve = m->dst[0] != 0xff && ((pcb_lan->flags & NETIF_FLAG_ETHERNET) ||
+                                        pcb_lan->output_ip6 == ethip6_output);
     uint32_t limit = resolve ? RESOLVE_MS : 0;
+    // Never flush delayed probes and their announcements in a single burst.
     if (m->dst[0] == 0xff && lab_mdns_probe(m->data)) limit = PROBE_INTERVAL_MS;
     if (limit && (uint32_t)(sys_now() - m->created) >= limit) {
         finish_tx(m, false);

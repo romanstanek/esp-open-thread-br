@@ -8,7 +8,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-from handoff_wire import parse_drops
+from handoff_wire import parse_drops, parse_returns
 
 
 @dataclass
@@ -100,6 +100,7 @@ def trial(build, seed, order, mode, rule):
     outputs = []
     before = [routes]
     before_rtts = {}
+    seen_a = admitted_a = emitted_a = 0
     # The only round with two missing heartbeats ends at 9 s. Before
     # that decision compare arrivals at A even when its forwarding is off.
     for tick in range(36):
@@ -135,6 +136,14 @@ def trial(build, seed, order, mode, rule):
                     received[seq] = receipt
                 streak[peer] = 0 if receipt else streak[peer] + 1
             if tick < 18:
+                # A watches replies from the first peer. An accepted
+                # output may still disappear before the host receives it.
+                if i % 2 == 0 and returns[i][1] == "A":
+                    seen_a |= 1 << seq
+                    if seq not in rejected:
+                        admitted_a |= 1 << seq
+                    if emitted:
+                        emitted_a |= 1 << seq
                 before.append((probes[i][:-1], returns[i], rejected.get(seq, emitted)))
                 if seq not in rejected:
                     before_rtts[seq] = rtt
@@ -152,6 +161,19 @@ def trial(build, seed, order, mode, rule):
         require(monitors[index] == [str(index), str(heartbeat), str(int(high))], f"bad decision {index}")
     require(rows("host_admit", 1) == [[f"x={masks[0]:016x}", f"y={masks[1]:016x}", "elapsed_us=18000000"]],
             "survivor admission mask mismatch")
+    traces = [(i, line) for i, line in enumerate(lines) if line.startswith("return_trace")]
+    require(len(traces) == (0 if mode == "healthy-stop" else 2), "unexpected return trace count")
+    if traces:
+        (arm_at, arm), (end_at, end) = traces
+        send_at = [i for i, line in enumerate(lines) if line.startswith("host_send ")]
+        probe_at = [i for i, line in enumerate(lines) if line.startswith("cut_probe ")]
+        require(arm_at < send_at[0] < probe_at[8] < end_at < send_at[9], "wrong return trace window")
+        try:
+            observed = parse_returns(f"{arm}\n{end}\n", 123, 1232, 23)
+        except ValueError as error:
+            raise ValueError(f"{label} invalid firmware return trace") from error
+        require(observed == (seen_a, admitted_a, emitted_a, 0, 9000000),
+                "firmware return trace disagrees with A")
     return Outcome(before, before_rtts, high, outputs, received, list(zip(checks, witnesses, monitors)), rejected)
 
 

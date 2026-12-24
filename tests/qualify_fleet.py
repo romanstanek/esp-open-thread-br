@@ -66,6 +66,7 @@ class FleetQualification(unittest.TestCase):
         self.replay()  # The retained fixture predates these markers.
         markers = b"\0req_seq\0reply_seq\0req_ms\0reply_ms\0 mac_unknown=%lu mac_sec=%lu\0"
         markers += b"admit_trace=end x_id=\0peer_trace=end id=\0drop_trace=end id="
+        markers += b"\0return_trace=end id="
         omitted = None
 
         def execute(directory, name, *command):
@@ -83,7 +84,7 @@ class FleetQualification(unittest.TestCase):
                         data = data.partition(b" mac_unknown=")[0]
                     elif key == b"admission":
                         data = data.replace(fleet.ADMIT_MARKER, b"")
-                    elif key in (b"peer", b"drop"):
+                    elif key in (b"peer", b"drop", b"return"):
                         data = data.replace(key + b"_trace=", b"")
                     else:
                         data = data.replace(key, b"other_" + key)
@@ -107,11 +108,12 @@ class FleetQualification(unittest.TestCase):
                         self.assertFalse((directory / "report.json").exists())
             for board in fleet.PROFILES:
                 for name in ("open_br_ping.elf", "open_br_ping.bin"):
-                    for key in ("mac_unknown", "mac_sec", "both", "admission", "peer", "drop"):
+                    for key in ("mac_unknown", "mac_sec", "both", "admission", "peer", "drop", "return"):
                         omitted = board, name, key
                         directory = self.root / f"missing-{board}-{name}-{key}"
                         with self.subTest(omitted=omitted), patch.object(fleet, "EVIDENCE", directory):
-                            error = {"admission": "admission trace", "peer": "path trace", "drop": "path trace"}
+                            error = {"admission": "admission trace", "peer": "path trace",
+                                     "drop": "path trace", "return": "return trace"}
                             with self.assertRaisesRegex(ValueError, error.get(key, "MAC counter")):
                                 fleet.qualify(self.idf)
                             self.assertFalse((directory / "report.json").exists())

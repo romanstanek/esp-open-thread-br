@@ -8,7 +8,8 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-from handoff_rotation import MODES, review, schedule
+from handoff_rotation import BOARDS, MODES, review, review_campaign, schedule
+from handoff_wire import check_path_traces
 
 capture = runpy.run_path(str(Path(__file__).with_name("handoff_preflight.py")))["capture"]
 
@@ -54,6 +55,82 @@ class Rotation(unittest.TestCase):
         for alt in (False, True):
             edges = schedule(alt)
             self.assertEqual([a for a, _, _ in edges], [b for _, b, _ in edges[-1:] + edges[:-1]])
+
+    def test_return_coverage(self):
+        all_passes = runpy.run_path(str(Path(__file__).with_name("handoff_trial.py")))["all_passes"]
+        live = all_passes(self.root, admissions=BOARDS, returns="mp")
+        campaign = self.root / "campaign"
+        self.assertEqual(live["return_trials"], 24)
+        self.assertEqual(review_campaign(campaign, self.root), live)
+        session = campaign / "staged-first"
+
+        def replay(builds=None):
+            return review(session / "runner.txt", session / "session", "staged",
+                          peer_map=session / "peers.json", builds=builds)
+
+        path = session / "session-mp.return"
+        other = session / "session-pw.return"
+        self.assertEqual(replay()["return_trials"], 6)
+        path.rename(other)
+        with self.assertRaisesRegex(ValueError, "return evidence disagrees"):
+            replay(self.root)
+        other.rename(path)
+        other.write_bytes(path.read_bytes())
+        with self.assertRaisesRegex(ValueError, "return evidence disagrees"):
+            replay(self.root)
+        other.unlink()
+        other.symlink_to(path)
+        with self.assertRaisesRegex(ValueError, "linked return evidence"):
+            replay()
+        other.unlink()
+        for suffix in (".peer", ".second", ".drop"):
+            path.with_suffix(suffix).unlink()
+        with self.assertRaisesRegex(ValueError, "requires full path"):
+            replay()
+
+    def test_local_return_evidence(self):
+        stem = self.root / "session-mp"
+        stem.with_suffix(".ping").write_text(capture(8, 0, [40, None, 40, 40]))
+        stem.with_suffix(".admit").write_text(
+            "admit_trace=armed\nadmit_trace=end x_id=123 x_payload=8 x=000000000000000c "
+            "y_id=0 y_payload=0 y=0000000000000000 elapsed_us=4000000 conflict=0\n")
+        peer = ("peer_trace=armed\npeer_trace=end id=123 payload=8 rx=000000000000000f "
+                "ok=000000000000000f err=0000000000000000 conflict=0\n")
+        stem.with_suffix(".peer").write_text(peer)
+        drop = stem.with_suffix(".drop")
+        drop.write_text("drop_trace=armed\ndrop_trace=end id=0 payload=0 rejected=0000000000000000 "
+                        "first_seq=0 first_us=0 conflict=0\n")
+        # Sequence 1 entered elsewhere and was seen but rejected here.
+        text = ("return_trace=armed\nreturn_trace=end id=123 payload=8 seen=0000000000000006 "
+                "admitted=0000000000000004 accepted=0000000000000004 failed=0000000000000000 "
+                "elapsed_us=3040000 conflict=0\n")
+
+        def check(record):
+            stem.with_suffix(".return").write_text(record)
+            return check_path_traces(stem, 4, False)
+
+        self.assertEqual(len(check(text)), 5)
+        for bad in (text.replace("3040000", "3039999"), text.replace("3040000", "4000001"),
+                    text.replace("id=123", "id=124"), text.replace("accepted=0000000000000004",
+                                                                 "accepted=0000000000000000")):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                check(bad)
+        stem.with_suffix(".peer").write_text(peer.replace("ok=000000000000000f", "ok=000000000000000d"))
+        with self.assertRaisesRegex(ValueError, "survivor return"):
+            check(text)
+        stem.with_suffix(".peer").write_text(peer)
+        drop.write_text("drop_trace=armed\ndrop_trace=end id=123 payload=8 rejected=0000000000000002 "
+                        "first_seq=1 first_us=50000 conflict=0\n")
+        with self.assertRaisesRegex(ValueError, "survivor return"):
+            check(text)
+        # The drop still fits inside the outer admission window, but
+        # cannot be more than 100 ms beyond the nested return window.
+        disjoint = text.replace("seen=0000000000000006", "seen=0000000000000004")
+        drop.write_text(drop.read_text().replace("first_us=50000", "first_us=3140000"))
+        check(disjoint)
+        drop.write_text(drop.read_text().replace("first_us=3140000", "first_us=3140001"))
+        with self.assertRaisesRegex(ValueError, "return trace window"):
+            check(disjoint)
 
     def test_modes_and_labels(self):
         for mode, length in MODES.items():
