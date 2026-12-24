@@ -85,6 +85,32 @@ class ColdFleet(unittest.TestCase):
         report = json.loads(result.stdout)
         self.assertEqual(set(report["boards"]), set(PROFILES))
         self.assertTrue(private(report) and HOST not in result.stderr and PEER not in result.stderr)
+        result = subprocess.run([*command, "--delayed"], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("[--delayed]", result.stderr)
+        self.assertNotIn(HOST, result.stderr)
+        self.assertNotIn(PEER, result.stderr)
+        self.assertFalse(result.stdout)
+
+    def test_ordinary_trials_are_not_delayed(self):
+        paths = capture(self.root, self.root, self.pin)
+        with self.assertRaises(ValueError):
+            review(paths, self.root, self.pin, HOST, PEER, delayed=True)
+
+    def test_common_channel_but_independent_router_identities(self):
+        paths = capture(self.root, self.root, self.pin)
+        path = paths["p4"]
+        # Internally stable throughout this board's trial, but different
+        # from the other three runs on the same bench.
+        text = path.read_text().replace("channel=20", "channel=21")
+        path.write_text(text)
+        with self.assertRaisesRegex(ValueError, "Thread channel"):
+            review(paths, self.root, self.pin, HOST, PEER)
+        for other in paths.values():
+            other.write_text(other.read_text().replace("channel=20", "channel=21"))
+        path.write_text(text.replace("partition=12", "partition=13").replace("rloc16=0400", "rloc16=0800"))
+        report = review(paths, self.root, self.pin, HOST, PEER)
+        self.assertEqual({row["channel"] for row in report["boards"].values()}, {21})
 
     def test_reject_overlapping_or_shared_trials(self):
         paths = capture(self.root, self.root, self.pin, {board: 0 for board in PROFILES}, "overlap")

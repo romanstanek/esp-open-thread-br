@@ -80,6 +80,10 @@ class UartTrial(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         verify(self.root, board, flags, ELF, fault="timeout" if fault == "reset" else "reset")
 
+    def test_routing_intervention(self):
+        for command in ("open-br> ot br routeprf low", "ot br rioprf clear", "ot br disable\nDone\not br enable"):
+            self.reject("routes ready", command + "\nDone\nroutes ready")
+
     def test_fresh_power_reads(self):
         for bad in ("", POWER + POWER, "ot txpower -7\nDone\n", "ot txpower\nError 1: Failed\n",
                     POWER.replace("-7", "128"), POWER.replace("-7", "-8")):

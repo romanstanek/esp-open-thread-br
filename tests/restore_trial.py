@@ -430,14 +430,17 @@ class RestoreTrial(unittest.TestCase):
                         "mld off", "btmf on", "group standby ff35::1 5540 fd11::1"):
             self.reject("ready.log", BOOT, f"open-br> lab {command}\n{BOOT}")
         for command in ("ot thread start", "ot dataset commit active", "ot state router",
-                        "open-br> ot ifconfig up", "open-br> ot reset"):
+                        "open-br> ot ifconfig up", "open-br> ot reset", "ot br enable", "open-br>ot br disable",
+                        "open-br> ot br routeprf low", "ot br\trioprf  clear", "ot br omrconfig auto",
+                        "ot br omrconfig disable", "ot br omrconfig custom fd22::/64 med"):
             self.reject("ready.log", BOOT, f"{command}\n{BOOT}")
         for stage in ("before", "ready", "after"):
             for pending in (0, 1):
                 self.reject(stage + ".log", BOOT, f"mdns_follow=1 pending={pending}\n{BOOT}")
         flags = fixture(self.root, "s3")
         path = self.root / "ready.log"
-        path.write_text(path.read_text() + "open-br> ot state\nopen-br> lab group status\nopen-br> lab srp status\n")
+        path.write_text(path.read_text() + "open-br> ot state\nopen-br> lab group status\nopen-br> lab srp status\n"
+                        "ot br state\nopen-br> ot br routeprf\not br rioprf\nopen-br> ot br omrconfig\n")
         verify(self.root, "s3", flags, ELF)
         self.reject("before.log", BOOT, "Next boot: idle")
         self.reject("after.log", "RIO=med", "RIO=low")

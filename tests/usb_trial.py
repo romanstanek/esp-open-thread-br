@@ -76,6 +76,10 @@ class UsbTrial(unittest.TestCase):
             with self.assertRaises(ValueError):
                 verify(self.root, FLAGS, ELF, idle=idle)
 
+    def test_routing_intervention(self):
+        for command in ("open-br> ot br routeprf low", "ot br rioprf clear", "ot br disable\nDone\not br enable"):
+            self.reject(("ready",), "routes ready", command + "\nDone\nroutes ready")
+
     def test_usb_health_agrees_with_status(self):
         fixture(self.root)
         flags = FLAGS

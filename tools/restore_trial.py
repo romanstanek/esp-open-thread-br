@@ -48,6 +48,7 @@ def check_commands(lines):
         r"\blab\s+(?:auto|stop|publish|reverse|service|boot\s+(?:save|off)|"
         r"(?:btmf|mld|srp)\s+(?:on|off)|srp\s+mdns\s+(?:on|off|require|follow)|group\s+(?!status\b)\S+)"
         r"\b|\bmdns_follow\s*=|(?:^|open-br>\s*)ot\s+(?:thread\s+(?:start|stop)|ifconfig\s+(?:up|down)|"
+        r"br\s+(?:enable|disable|(?:routeprf|rioprf|omrconfig)\s+\w+)|"
         r"reset|factoryreset|state\s+\w+|dataset\s+(?:set|commit|init|clear))\b")
     require(not any(change.search(line.strip()) for line in lines), "unexpected recovery intervention")
 

@@ -117,6 +117,45 @@ class ColdStart(unittest.TestCase):
                 bench.run(self.root / str(i), self.root, self.pin)
             self.assertEqual((bench.cuts, bench.probes), (1, 0))
 
+    def test_restore_precedes_first_status(self):
+        # The two intervening commands take 2.04 s. A status claiming
+        # completion at the later health uptime cannot be genuine.
+        class SlowBootRead(Bench):
+            def exchange(self, board, command):
+                if self.phase == phase and command == "lab boot":
+                    self.now += 2 * SECOND
+                return super().exchange(board, command)
+
+        for phase, finished, expected in (("before", 900000, (0, 0)),
+                                          ("ready", 60000, (1, 0)),
+                                          ("after", 62000, (1, 1))):
+            bench = SlowBootRead(self.root, "s3", self.images)
+            if phase == "before":
+                bench.now -= 2 * SECOND
+            status = bench.replies[phase]["lab status"]
+            armed = cold["ARMED"].replace("finished_ms=10500", f"finished_ms={finished}")
+            bench.replies[phase]["lab status"] = armed + "\n" + status.partition("\n")[2]
+            with self.subTest(phase=phase), self.assertRaisesRegex(ValueError, "restore and health"):
+                bench.run(self.root / phase, self.root, self.pin)
+            self.assertEqual((bench.cuts, bench.probes), expected)
+
+    def test_restore_clock_allowance(self):
+        Bench(self.root, "s3", self.images).run(self.path, self.root, self.pin)
+        rows = [json.loads(line) for line in self.path.read_text().splitlines()]
+        # Move the first status two seconds earlier. At health uptime
+        # 900 s, completion must precede 901 s + 100 ms - 2.04 s.
+        for key in ("start", "end"):
+            rows[0][key] = [v - 2 * SECOND for v in rows[0][key]]
+        for index in (0, 4):
+            armed = cold["ARMED"].replace("finished_ms=10500", "finished_ms=899059")
+            rows[index]["reply"] = rows[index]["reply"].replace("boot_restore=not_started", armed)
+        raw = "".join(json.dumps(row)+"\n" for row in rows)
+        self.path.write_text(raw)
+        review(self.path, "s3", self.root, self.pin, HOST, PEER)
+        self.path.write_text(raw.replace("finished_ms=899059", "finished_ms=899060"))
+        with self.assertRaisesRegex(ValueError, "restore and health"):
+            review(self.path, "s3", self.root, self.pin, HOST, PEER)
+
     def test_close_brackets_and_recent_cut(self):
         Bench(self.root, "s3", self.images).run(self.path, self.root, self.pin)
         raw = self.path.read_text()

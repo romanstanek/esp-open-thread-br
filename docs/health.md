@@ -541,7 +541,9 @@ Once all four transcripts are available, replay them together using
 the same wired host and independent Thread peer. Use a common wall clock
 and separate trial windows from the first status through the final
 status on each board. The verifier rejects overlapping windows and
-reused files. Keep the raw console and instrument records private.
+reused files. All four trials must use a common Thread channel. Distinct
+boots may have different partitions or router locators. Keep the raw
+console and instrument records private.
 
 ```sh
 python3 tools/cold_fleet.py --build-root "$BUILD_ROOT" --report-sha256 "$EXPECTED_REPORT_SHA256" \
@@ -575,7 +577,43 @@ without Spinel counters report `rcp_coverage_complete=false`. Use the
 [separate USB trial](../experiments/p4-router/README.md#verify-a-single-live-usb-recovery)
 to measure recovery while the P4 host remains running.
 
-Repeat with delayed carrier. Separately test cancellation during the
+### Delayed Ethernet carrier after a cold start
+
+Repeat on the isolated bench with the same console owner, a new transcript
+and an independent link monitor. This is an attended procedure. Never
+interrupt a shared uplink or an endurance trial. Preserve the continuous
+instrument record to check for intervening link changes.
+
+1. Call `cold_start.collect` as above with an additional `carrier=carrier`
+   callback. Prepare the isolated cable or switch so it will stay down
+   through power return. In this mode `power(board)` also returns
+   `link_down_ns` measured at or after the cut and before power return.
+   Return control when the reattached Thread router or leader can answer
+   the console while Ethernet is still down.
+2. The collector reads `lab status` and requires a new boot ID,
+   `boot_restore=pending`, forwarding off, zero traffic and no grants.
+   It then calls `carrier(board)`. Restore the isolated link, record
+   the first independently measured up edge and wait for automatic
+   routes. Return `{"link_up_ns": timestamp}` in Unix nanoseconds.
+   Arrange independent cleanup if the collector aborts before this call.
+3. The same boot must reach `armed` with at least one link wait or link
+   retry. The collector checks the ready snapshot before calling the
+   two-probe callback. It rejects clock combinations that place the
+   pending observation before boot or completion before link return.
+   Health uptime has one-second granularity. Status-to-health checks
+   allow 100 ms for clock disagreement.
+4. Add `--delayed` to the single-board and fleet replay commands above.
+   Keep the four delayed transcripts separate from the four ordinary
+   ones. Inspect `return_to_link_ns` and `link_to_ready_health_ns`.
+   The second interval includes operator and console latency.
+
+The host regression drives the startup worker with simulated Ethernet.
+At the final six-second poll a stable up reading confirmed immediately
+allows activation. A falling edge at confirmation causes one retry after
+a one-second delay, keeping the driver open. Adjacent reads cannot
+guarantee continued carrier after activation.
+
+Separately test cancellation during the
 wait, opt-out on the next boot and an isolated leader without neighbors.
 Expect no transit in those negative controls. An isolated leader can
 reach `armed` without ready routes. The positive replay must reject
