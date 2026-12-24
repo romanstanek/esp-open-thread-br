@@ -41,7 +41,7 @@ def capture(change, extra=()):
     for t, version in ((14, 1), (19, 2), (28, 3), (214, 3), (231, 4)):
         events.extend([(t, trial.QUERY), (t + 1, response(version))])
     events.extend(extra)
-    for t, packet in sorted(events):
+    for t, packet in sorted(events, key=lambda event: event[0]):
         source = BROWSER if packet == trial.QUERY else ROUTER
         raw = bytearray(frame(packet, source, trial.GROUP, tags=(0x8100,)))
         raw[11] = source.packed[-1]
@@ -77,6 +77,32 @@ class Trial(unittest.TestCase):
                 self.check(lambda *_: None, [(18, response(1, kinds=(kind,), ttl=0))])
             with self.subTest(kind=kind), self.assertRaisesRegex(ValueError, "expired bench"):
                 self.check(lambda *_: None, [(18, response(2, kinds=(kind,), ttl=2))])
+
+    def test_continuity_through_update_browse(self):
+        # Both new values arrived at 18 s. They and the unchanged records
+        # must remain live until the first fresh answer completes at 20 s.
+        for kind in (PTR, SRV, TXT, AAAA):
+            others = tuple(k for k in (SRV, TXT) if k != kind)
+            for ttl in (1, 2):
+                with self.subTest(kind=kind, ttl=ttl), self.assertRaisesRegex(ValueError, "expired bench"):
+                    self.check(lambda *_: None, [(18, response(2, kinds=others)),
+                                                  (18, response(2, kinds=(kind,), ttl=ttl))])
+        self.check(lambda *_: None, [(18, response(2, ttl=2)), (19, response(2, ttl=3))])
+
+    def test_tied_first_replacements(self):
+        for kind in (SRV, TXT):
+            new = response(2, kinds=(kind,))
+            old = response(1, kinds=(kind,), ttl=0)
+            unflushed = response(2, kinds=(kind,), flush=False)
+            for conflict, reason in ((old, "withdrawal"), (unflushed, "cache flush")):
+                for packets in ((new, conflict), (conflict, new)):
+                    with self.subTest(kind=kind, reason=reason), self.assertRaisesRegex(ValueError, reason):
+                        self.check(lambda *_: None, [(18, packet) for packet in packets])
+            # A single response can retire and replace a value atomically.
+            for first, second in ((old, new), (new, old)):
+                both = pack("!6H", 0, 0x8400, 0, 2, 0, 0) + first[12:] + second[12:]
+                self.check(lambda *_: None, [(18, both)])
+            self.check(lambda *_: None, [(18, new), (18, new), (19, unflushed)])
 
     def test_each_live_probe_requires_its_own_answer(self):
         # The update already succeeded once. A second probe still needs

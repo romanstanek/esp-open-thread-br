@@ -300,8 +300,12 @@ overlapping lifetimes. For the in-place update, keep recording the
 unsolicited announcements before the next probe. The first SRV with
 port 12346 and the first TXT with `v=2` must each set cache-flush while
 the bench registration is still live. They may arrive separately.
-A withdrawal before replacement or a refresh exactly at expiry fails
-the check. A later complete browse cannot repair either gap.
+All four records must stay live through the first complete update
+browse. A refresh exactly at expiry is too late. If several copies
+of a changed record share its first timestamp, each must set cache-flush.
+The old value may be withdrawn in the replacement packet or strictly
+later. A separate goodbye at the same timestamp leaves ordering ambiguous
+and fails the check.
 
 Wait through the longest expiry of all prior
 `bench`, `studio` and `lab-node` records, including host refreshes between

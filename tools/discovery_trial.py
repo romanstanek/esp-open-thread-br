@@ -139,7 +139,8 @@ def verify(frames, times, router, browser, address, *, native_startup=False, lea
     last_record = {}
     bench_until = {}
     bench_live = False
-    pending_update = {SRV, TXT}
+    first_replacement = {}
+    update_answer = set()
     # Only the native runner marks the actual start call and guarantees a
     # query-free interval. Physical captures may begin browsing immediately.
     startup_until = {}
@@ -166,7 +167,7 @@ def verify(frames, times, router, browser, address, *, native_startup=False, lea
                 answers[phase][stamp] = []
                 probes[phase] = stamp
             continue
-        retired = set()
+        retired, replaced = set(), set()
         for owner, kind, ttl, value, flush in records(payload, with_flush=True):
             key = owner, kind
             if key not in watched:
@@ -202,15 +203,18 @@ def verify(frames, times, router, browser, address, *, native_startup=False, lea
             if phase == "remove" and key == (HOST, AAAA) and value == address:
                 continue
             require(key in wanted and value == wanted[key], f"{phase}: stale or unexpected record")
-            if phase in ("on", "update") and pending_update:
+            if phase == "update" and kind in (SRV, TXT):
+                # Any of the packets in the first capture tick could have
+                # arrived first. A later refresh need not repeat the flush.
+                if first_replacement.setdefault(kind, stamp) == stamp:
+                    require(flush, "update: missing cache flush on replacement")
+                replaced.add(kind)
+            if phase in ("on", "update") and len(update_answer) < 4:
                 # Check before refreshing even the unchanged PTR or AAAA.
-                # A split replacement must keep the whole service live.
+                # Unsolicited replacements must survive to the fresh browse.
                 if bench_live or phase == "update":
                     require(bench_live and min(bench_until.values()) > stamp,
                             "update: missing or expired bench registration")
-                if phase == "update" and kind in pending_update:
-                    require(flush, "update: missing cache flush on replacement")
-                    pending_update.remove(kind)
                 bench_until[kind] = stamp + ttl * SECOND
                 bench_live = len(bench_until) == 4 and min(bench_until.values()) > stamp
             if phase == "rename" and owner != HOST and first_positive is None:
@@ -224,7 +228,12 @@ def verify(frames, times, router, browser, address, *, native_startup=False, lea
                     advertised = stamp
             if phase in LIVE and phase in probes and 0 < stamp - probes[phase] <= 2 * SECOND:
                 answers[phase][probes[phase]].append((stamp, kind, ttl))
-        require(not retired.intersection(pending_update), "update: withdrawal before replacement")
+                if phase == "update" and len(answers[phase]) == 1:
+                    update_answer.add(kind)
+        # A single packet can retire and replace a value atomically. A
+        # separate goodbye must be strictly later than its replacement.
+        for kind in retired - replaced:
+            require(first_replacement.get(kind, stamp) < stamp, "update: withdrawal before replacement")
     require("off" in probes, "missing ten-second disabled browse window")
     require(set(goodbyes) == set(WITHDRAW), "missing PTR goodbye")
     require("clear" in probes, "missing post-TTL browse and quiet interval")
