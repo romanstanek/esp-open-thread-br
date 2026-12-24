@@ -99,7 +99,7 @@ def recovery(traffic, origin, return_ns, positive, console, require_round_trip):
 
 def verify(cut_capture, capture, host, peer, macs, boards, routers, size, cut_count, count,
            cut_ns, return_ns, cut_ping, ping, cut_polls, polls, *, build_root=None, btmf=False,
-           zone="UTC", require_round_trip=False):
+           zone="UTC", require_round_trip=False, report_sha256=None):
     from return_routers import review
     require(type(return_ns) is int and type(cut_ns) is int and 0 < cut_ns < return_ns,
             "invalid power edge order")
@@ -108,7 +108,10 @@ def verify(cut_capture, capture, host, peer, macs, boards, routers, size, cut_co
     cut_polls = list(cut_polls)
     cut_capture.seek(0)
     cut = verify_cut(cut_capture, host, peer, macs, cut_count, size, cut_ns, ping=cut_ping, zone=zone,
-                     routers=routers, polls=cut_polls, boards=boards, build_root=root, btmf=btmf)
+                     routers=routers, polls=cut_polls, boards=boards, build_root=root, btmf=btmf,
+                     report_sha256=report_sha256)
+    if report_sha256 is not None:
+        cut_polls = cut_polls[2:]  # The opening status and profile check were verified by verify_cut.
     _, end, original, _ = bounds(cut_capture, host, peer)
     capture.seek(0)
     traffic = analyze(capture, host, peer, macs, count, size, ping=ping, zone=zone, check_hops=True)
@@ -142,6 +145,7 @@ def main():
     parser.add_argument("--zone", default="UTC")
     parser.add_argument("--build-root", type=Path)
     parser.add_argument("--btmf", action="store_true")
+    parser.add_argument("--report-sha256", help="pin candidate and require the pre-cut boot check")
     parser.add_argument("--require-round-trip", action="store_true",
                         help="require a request and its reply to traverse A")
     args = vars(parser.parse_args())

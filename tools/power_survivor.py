@@ -6,35 +6,77 @@ from runpy import run_path
 import time
 
 from endurance import SECTIONS, snapshots, summarize
-from fleet_endurance import PROFILES
-from handoff_peers import boot_capable, peer_build
+from fleet_endurance import HOST_LINKS, PROFILES, build_directory
+from handoff_peers import boot_capable, peer_build, qualified_candidate
 from handoff_topology import parse_status
 from mdns_wire import require
+from restore_trial import check_commands
 from soak_report import unique_fields
 from verify import parse_uart_status, parse_usb_status
 
 SECOND = 10**9
 CLOCK_ERROR = SECOND // 10
 ELECTION = run_path(str(Path(__file__).with_name("election-delta.py")))
-STATUS, HEALTH = "lab status", "lab health"
+STATUS, HEALTH, CHECK = "lab status", "lab health", "lab boot check"
 
 
-def collect(path, boards, exchange, duration_s, *, clock=time):
+def selected(builds, boards, report_sha256):
+    builds = Path(builds).resolve()
+    candidate = qualified_candidate(builds, report_sha256)
+    for board in boards:
+        require(boot_capable(builds, board, True), "power trial requires boot IDs")
+    elf = builds / build_directory(boards[0], True) / "open_br_ping.elf"
+    require(b"boot_check=match\x00" in elf.read_bytes(), "leader lacks boot check")
+    return candidate
+
+
+def check_opening(rows, boards, candidate):
+    """Bracket a fresh NVS check on the same leader before host probes start."""
+    a, b = boards
+    check_records(rows, [(a, STATUS), (a, CHECK), (a, STATUS), (b, STATUS), (b, HEALTH)])
+    require(rows[1]["reply"].strip() == "boot_check=match", "unverified next boot profile")
+    for row in rows:
+        check_commands(row["reply"].splitlines())
+    before, leader, survivor = (parse_status(rows[i]["reply"]) for i in (0, 2, 3))
+    require(before == leader and leader.role == "leader" and survivor.role == "router"
+            and leader.ready and survivor.ready and leader.routes == survivor.routes
+            and leader.channel == survivor.channel and leader.partition == survivor.partition
+            and leader.locator != survivor.locator, "unstable power trial baseline")
+    for board, state in ((a, leader), (b, survivor)):
+        require(state.elf == candidate["app_elf_sha256"][board] and state.boot_id
+                and state.host == HOST_LINKS[board],
+                "power trial identity mismatch")
+    # Apply the same single-sample transport and profile checks as cold return.
+    from return_routers import health as router_health
+    router_health([rows[4]], b, survivor.elf, "router")
+
+
+def collect(path, boards, exchange, duration_s, *, clock=time, builds=None, report_sha256=None, ready=None):
     """Poll B while another operator runs the probes and cuts A's power."""
     old, new = boards
     require(old != new and old in PROFILES and new in PROFILES, "invalid router pair")
     require(type(duration_s) is int and duration_s > 0, "invalid poll duration")
+    candidate = None
+    if any(x is not None for x in (builds, report_sha256, ready)):
+        require(builds is not None and report_sha256 is not None and callable(ready),
+                "candidate collection requires builds, report digest and readiness callback")
+        candidate = selected(builds, boards, report_sha256)
     with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as out:
         def read(board, command):
             start = [clock.time_ns(), clock.monotonic_ns()]
             reply = exchange(board, command)
             end = [clock.time_ns(), clock.monotonic_ns()]
-            print(json.dumps(dict(board=board, command=command, start=start, end=end, reply=reply)),
-                  file=out, flush=True)
+            row = dict(board=board, command=command, start=start, end=end, reply=reply)
+            print(json.dumps(row), file=out, flush=True)
+            return row
 
-        read(old, STATUS)
-        read(new, STATUS)
-        read(new, HEALTH)
+        opening = []
+        if candidate:
+            opening.extend((read(old, STATUS), read(old, CHECK)))
+        opening.extend((read(old, STATUS), read(new, STATUS), read(new, HEALTH)))
+        if candidate:
+            check_opening(opening, boards, candidate)
+            ready()
         until = clock.monotonic_ns() + duration_s * SECOND
         while clock.monotonic_ns() < until:
             next_poll = clock.monotonic_ns() + SECOND
@@ -47,11 +89,17 @@ def collect(path, boards, exchange, duration_s, *, clock=time):
 def ordered(rows, boards):
     old, new = boards
     require(len(rows) >= 9 and old != new, "missing survivor polls")
+    check_records(rows, [(old if i == 0 else new, HEALTH if i in (2, len(rows)-2) else STATUS)
+                         for i in range(len(rows))])
+
+
+def check_records(rows, commands):
+    require(len(rows) == len(commands), "missing console observations")
     offset = previous = None
-    for i, row in enumerate(rows):
+    for row, (board, command) in zip(rows, commands):
         require(isinstance(row, dict) and row.keys() == {"board", "command", "start", "end", "reply"}
-                and row["board"] == (old if i == 0 else new) and isinstance(row["reply"], str)
-                and row["command"] == (HEALTH if i in (2, len(rows)-2) else STATUS), "unexpected poll")
+                and row["board"] == board and isinstance(row["reply"], str)
+                and row["command"] == command, "unexpected poll")
         for finish, pair in enumerate((row["start"], row["end"])):
             require(type(pair) is list and len(pair) == 2 and all(type(n) is int and n > 0 for n in pair),
                     "invalid poll clocks")

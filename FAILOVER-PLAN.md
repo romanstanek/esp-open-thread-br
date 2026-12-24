@@ -754,18 +754,46 @@ from power_survivor import collect
 collect("private/cut/polls.jsonl", ("mp10", "p4"), exchange, duration_s=420)
 ```
 
-This read-only helper creates a private file and issues only `lab status`
-and `lab health`. Start the independent host probes after the first
-health reply. Complete the probes and reply window before the closing
-health poll. The helper does not initiate any power change. Keep the
+This historical collection mode issues only `lab status` and `lab health`.
+It does not verify the departing router's saved profile. For a new
+candidate with `lab boot check`, use the following call instead. Pass
+the clean qualification checkout as a Path and the independently
+recorded report SHA-256 from the selected build. Run
+`python3 tools/qualify_fleet.py --check` there first.
+
+```python
+from power_survivor import collect
+
+collect("private/cut/polls.jsonl", ("mp10", "p4"), exchange, duration_s=420,
+        builds=candidate_root, report_sha256=expected_report_sha256,
+        ready=probes_ready.set)
+```
+
+Use a fresh unset event for `probes_ready` and a nonblocking callback.
+Start the independent host probes only on that signal. Stop if the
+collector exits early or stops polling. The callback never controls
+power. The collector checks all four ELF digests against the report
+and reads the two participating routers. It brackets A's read-only
+`lab boot check` with two identical status snapshots, then requires a
+ready leader and survivor sharing a partition, channel and routes.
+Both must have boot IDs and B must report transport health. Keep the
+bench quiet until the check finishes. A mismatch, incomplete reply or
+unsupported firmware must stop the trial before power is removed.
+The saved dynamic RIO preference is compared to its effective value
+for a leader. Record the intended dynamic or fixed policy separately
+with `lab boot`.
+
+The helper creates a private file. Complete the probes and reply window
+before the closing health poll. The helper does not initiate any power change. Keep the
 separate power edge measurement and original console recordings. Ensure
 that polling the leader before the cut does not introduce USB back-power.
 
 Keep the host boot ID in every raw status reply. The checker uses the
 retained ELF for each board to determine whether to expect a UART or P4
 boot ID. The survivor must retain its ID through promotion even as its
-role and partition change. The departing board has only one pre-cut
-observation. A new boot can be checked only on return.
+role and partition change. The candidate collector reads the departing
+board twice before the cut. Historical captures have one observation.
+A new boot can be checked only on return.
 
 ```sh
 python3 tools/power_cut.py "$RUN/tap.pcap" "$HOST_IP" "$PEER" \
@@ -773,6 +801,13 @@ python3 tools/power_cut.py "$RUN/tap.pcap" "$HOST_IP" "$PEER" \
   --boards mp10 p4 --build-root "$BUILD_ROOT" --btmf --polls "$RUN/polls.jsonl" \
   --count "$COUNT" --size "$SIZE" --cut-ns "$CUT_NS" --ping "$RUN/ping.log" --zone "$ZONE"
 ```
+
+For the candidate collector add `--report-sha256 "$EXPECTED_REPORT_SHA256"`
+to both the cut and paired return replay commands. Require the resulting
+`boot_profile_checked` flag in the cut result and verify the board order
+and `candidate` entry. Neither the historical logs nor a saved status
+excerpt can substitute for the new check. Guarded cuts require Spinel
+counters on both survivor health polls and USB counters on P4.
 
 Use unscoped link-local addresses. Omit `--btmf` for standard factory
 builds. The `--routers` option can also accompany manual markers.

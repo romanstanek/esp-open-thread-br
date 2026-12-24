@@ -16,7 +16,8 @@ HOST, PEER, MACS, ROUTERS, BOARDS, BASE, S, MS, A, B, pcap, ping = (
     prior[name] for name in ("HOST", "PEER", "MACS", "ROUTERS", "BOARDS", "BASE", "S", "MS",
                              "A", "B", "pcap", "ping"))
 from power_return import verify
-from handoff_peers import BOARDS as LABELS, boot_capable
+from handoff_peers import BOARDS as LABELS, boot_capable, build_directory, digest
+from qualify_fleet import SCOPE
 fixture = run_path(str(HERE / "return_routers.py"))["fixture"]
 capture = prior["cut"]["capture"]
 echo = prior["cut"]["fixture"]["echo"]
@@ -63,6 +64,56 @@ class Return(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.lines = evidence(self.root)
+
+    def test_selected_candidate(self):
+        fixtures = run_path(str(HERE / "handoff_peers.py"))
+        builds = {}
+        for board in LABELS.values():
+            # The ordinary setUp created the factory fixtures. Give each
+            # simulated BTMF board its own boot ID and check format.
+            build = self.root / build_directory(board, True)
+            (self.root / build_directory(board)).rename(build)
+            (build / "CMakeCache.txt").write_text(fixtures["profile"](board, True))
+            elf = build / "open_br_ping.elf"
+            marker = "p4" if board == "p4" else "uart"
+            elf.write_bytes(elf.read_bytes() + f"{marker}_boot_id=%016llx\n\x00boot_check=match\x00".encode())
+            builds[board] = digest(elf)
+        report = self.root / "build-fleet-qualification/report.json"
+        report.parent.mkdir()
+        report.write_text(json.dumps(dict(scope=SCOPE, checkout=dict(dirty=False, commit="a"*40),
+            builds=[dict(board=k, profile="btmf", layout="factory", app_elf_sha256=v) for k, v in builds.items()])))
+        pin = digest(report)
+        for pair in (BOARDS, BOARDS[::-1]):
+            lines = fixture(self.root, pair, builds, report_sha256=pin)
+            def check(data, selected=pin):
+                return replay(self.root, data, pair, btmf=True, require_round_trip=True, report_sha256=selected)
+            result = check(lines)["cut"]
+            self.assertTrue(result["boot_profile_checked"])
+            self.assertEqual((result["departing"], result["surviving"]), pair)
+            self.assertEqual(result["candidate"]["app_elf_sha256"], builds)
+            with self.assertRaises(ValueError):
+                check(lines, "0"*64)
+            with self.assertRaises(ValueError):
+                check((lines[0][2:], lines[1]))
+            for i, old, new in ((1, "boot_check=match", "boot_check=unverified"),
+                                (1, "lab boot check", "lab boot save auto"),
+                                (0, "role=leader", "role=router"), (0, "partition=17", "partition=18"),
+                                (0, "boot_id=", "boot_id=f"), (3, "role=router", "role=leader")):
+                changed = list(lines[0])
+                self.assertIn(old, changed[i])
+                changed[i] = changed[i].replace(old, new)
+                with self.subTest(board=pair[0], field=old), self.assertRaises(ValueError):
+                    check((changed, lines[1]))
+            # A failed opening must never signal the host probe launcher.
+            console = prior["Console"](self.root, pair, builds)
+            def stale(board, command):
+                if command == "lab boot check":
+                    console.t += 100*MS
+                    return "boot_check=unverified"
+                return console.exchange(board, command)
+            with self.assertRaisesRegex(ValueError, "unverified next boot"):
+                prior["collect"](self.root / pair[0], pair, stale, 240, clock=console, builds=self.root,
+                                 report_sha256=pin, ready=self.fail)
 
     def test_both_paths(self):
         for size in (8, 1232):
@@ -223,14 +274,21 @@ class Return(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 3 and sys.argv[1] == "--fleet":
+    if len(sys.argv) in (3, 5) and sys.argv[1] == "--fleet":
         from btmf_fleet import verify_fleet
         root = Path(sys.argv[2]).resolve()
         builds = verify_fleet(root)
+        selected = {}
+        if len(sys.argv) == 5:
+            assert sys.argv[3] == "--report-sha256"
+            selected["report_sha256"] = sys.argv[4]
         for pair in permutations(LABELS.values(), 2):
-            lines = evidence(root, pair, builds)
+            lines = fixture(root, pair, builds, **selected)
             for size in (8, 1232):
-                report = replay(root, lines, pair, size, True, require_round_trip=True)
+                report = replay(root, lines, pair, size, True, require_round_trip=True, **selected)
+                if selected:
+                    assert report["cut"]["candidate"]["app_elf_sha256"] == builds
+                    assert report["cut"]["boot_profile_checked"]
                 assert report["recovery"]["replies"] == COUNT
                 for key, board in zip(("returning", "survivor"), pair):
                     assert report["console"][key + "_boot_id_checked"] == boot_capable(root, board, True)

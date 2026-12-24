@@ -18,7 +18,7 @@ ARMED = ("boot_restore=armed started_ms=1000 finished_ms=13000 role_waits=10 lin
          "role_retries=0 link_retries=0\n")
 
 
-def fixture(root, boards, builds=None, *, tagged=()):
+def fixture(root, boards, builds=None, *, tagged=(), report_sha256=None):
     console = Console(root, boards, builds, tagged=tagged)
 
     def exchange(board, command):
@@ -44,7 +44,20 @@ def fixture(root, boards, builds=None, *, tagged=()):
 
     with tempfile.TemporaryDirectory() as tmp:
         prior, path = Path(tmp) / "prior", Path(tmp) / "polls"
-        cut["collect"](prior, boards, console.exchange, 240, clock=console)
+        options = {}
+        ready = []
+        def pre_cut(board, command):
+            if command == "lab boot check":
+                assert board == boards[0]
+                console.t += 100*MS
+                return "boot_check=match\n"
+            return console.exchange(board, command)
+
+        if report_sha256 is not None:
+            console.t -= 200*MS
+            options = dict(builds=root, report_sha256=report_sha256, ready=lambda: ready.append(console.t))
+        cut["collect"](prior, boards, pre_cut, 240, clock=console, **options)
+        assert ready == ([-2700*MS] if options else [])
         console.t = 250*S
         collect(path, boards, exchange, 180, clock=console)
         assert path.stat().st_mode & 0o777 == 0o600

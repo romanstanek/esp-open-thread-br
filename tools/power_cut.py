@@ -39,16 +39,26 @@ def launch(stream, host, peer, old, cut):
 
 def verify(stream, host, peer, macs, count, size, cut_ns, promotion_start_ns=None, promotion_end_ns=None,
            *, ping=None, zone="UTC", require_windows=False, routers=None, polls=None,
-           boards=None, build_root=None, btmf=False):
+           boards=None, build_root=None, btmf=False, report_sha256=None):
+    candidate = None
     if polls is not None:
         from power_survivor import review
         if (not boards or not routers or promotion_start_ns is not None or promotion_end_ns is not None):
             raise ValueError("poll replay requires both boards and routers instead of manual markers")
         root = build_root or Path(__file__).resolve().parents[1]
+        if report_sha256 is not None:
+            from power_survivor import check_opening, selected, unique_fields
+            if not btmf:
+                raise ValueError("qualification digest requires --btmf")
+            candidate = selected(root, boards, report_sha256)
+            polls = list(polls)
+            check_opening([json.loads(line, object_pairs_hook=unique_fields) for line in polls[:5]],
+                          boards, candidate)
+            polls = polls[2:]
         promotion_start_ns, promotion_end_ns, opened, closed, survivor, deadlines = review(
             polls, boards, root, btmf, host, peer, cut_ns)
         require_windows = True
-    elif boards or build_root or btmf:
+    elif boards or build_root or btmf or report_sha256 is not None:
         raise ValueError("board options require console polls")
     markers = cut_ns, promotion_start_ns, promotion_end_ns
     if not all(type(n) is int for n in markers) or not 0 < cut_ns < promotion_start_ns < promotion_end_ns:
@@ -149,6 +159,8 @@ def verify(stream, host, peer, macs, count, size, cut_ns, promotion_start_ns=Non
         if answered_b > health["ip_tx_ok"] + health["ip_tx_errors"] or received_b > health["ip_rx_ok"]:
             raise ValueError("insufficient survivor Thread traffic")
         result["survivor"] = survivor
+        if candidate:
+            result.update(candidate=candidate, departing=boards[0], surviving=boards[1], boot_profile_checked=True)
     gap = max(b - a for a, b in zip(receipts, receipts[1:]) if a >= last_before)
     result.update(baseline_span_ns=baseline_span, recovered_span_ns=recovered_span,
                   max_reply_gap_ns=gap, late_pre_cut_replies=late, first_b_after_cut_ns=min(arrivals) - cut_ns,
@@ -171,6 +183,7 @@ def main():
     parser.add_argument("--boards", nargs=2, choices=("s3", "waveshare", "mp10", "p4"))
     parser.add_argument("--build-root", type=Path)
     parser.add_argument("--btmf", action="store_true")
+    parser.add_argument("--report-sha256", help="pin candidate and require the pre-cut boot check")
     parser.add_argument("--promotion-start-ns", type=int)
     parser.add_argument("--promotion-end-ns", type=int)
     for name in ("count", "cut-ns"):
