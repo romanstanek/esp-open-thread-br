@@ -1956,6 +1956,51 @@ and 187 ms on restoration. Both routers remained online throughout.
 Keep both gateways forwarding until independent peer replies confirm
 the new path on hardware.
 
+### Silent loss with two wired return paths
+
+After the radio-only suite, run
+`python3 tests/mesh_cut.py build-ot-radio --sweep`. The
+[timed Nexus experiment](tests/mesh_cut.hpp) starts with A at medium
+and leader B at low external route preference. Both router peers
+return traffic through A, including requests entering through B.
+Power off A without withdrawal. Keep B low or change it immediately
+to medium or high. Start wired traffic through B immediately or
+after five seconds of silence. Alternate peers every 500 ms for
+60 seconds using 1,280-byte IPv6 echoes. Check sequence, addresses,
+payload, checksum and actual lwIP egress within each slot.
+
+Each row covers 100 seeds in both peer orders on 24 December 2026.
+Times start at the first wired request through B after the cut.
+The last column measures when both peers have replied at least once.
+
+| B preference | Silence | Requests reaching peers | Replies through B | Both replied (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Low | 0 s | 22,832 | 0 | Never in window |
+| Low | 5 s | 22,829 | 0 | Never in window |
+| Medium | 0 s | 24,000 | 22,400 | 4,649–4,672 |
+| Medium | 5 s | 24,000 | 22,400 | 4,646–4,670 |
+| High | 0 s | 24,000 | 24,000 | 646–690 |
+| High | 5 s | 24,000 | 24,000 | 648–677 |
+
+At low preference every request that reached a peer still selected
+A for the reply. At medium each peer selected A for four requests,
+then B for all 56 remaining requests. The five-second wait did not
+replace those four attempts. At high both peers selected B from the
+first request. The model assumes immediate fault knowledge, a fixed
+OMR and explicit wired ingress. It omits host route detection and
+false promotions while A is healthy. High preference is an experimental
+control. No firmware or boot preference changed.
+
+All 1,200 trials powered A back on with identical active dataset TLVs.
+The first sample of stable router attachment occurred 100–22,900 ms
+after power returned. Require three seconds of stability on B's
+partition with a bidirectional neighbor link. Restart A's border
+manager and wait 60 seconds. Verify the favored OMR and LAN address
+before restoring the retained lwIP adapter's routes. Return B to low,
+wait 30 seconds and verify both peers through both ingress paths
+with replies exiting A. The attachment range excludes those waits
+and does not measure time to restored forwarding on hardware.
+
 ### Matched stop and rollback controls
 
 After the radio-only suite, run

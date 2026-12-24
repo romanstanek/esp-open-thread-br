@@ -36,15 +36,20 @@ struct MeshPing
     void Check() const { VerifyOrQuit(completed == 1 && received == 1 && callbacks == 1 && rtt <= 1000); }
 };
 
+#include "mesh_cut.hpp"
+
 static int MeshLoad(const char *path, const char *mode, const char *order)
 {
-    const bool aFirst = !strcmp(order, "a-first");
-    VerifyOrQuit(aFirst || !strcmp(order, "b-first"));
+    const bool quiet = !strcmp(path, "cut-quiet");
+    const bool cut = quiet || !strcmp(path, "cut");
+    const bool aFirst = !strcmp(order, cut ? "x-first" : "a-first");
+    VerifyOrQuit(aFirst || !strcmp(order, cut ? "y-first" : "b-first"));
     const bool handoff = !strcmp(path, "handoff");
     const bool split = !strcmp(path, "split");
     const bool idle = !strcmp(mode, "idle"), overlap = !strcmp(mode, "overlap");
     const bool after = !strcmp(mode, "after");
-    VerifyOrQuit((handoff || split || !strcmp(path, "same")) && (idle || overlap || after || !strcmp(mode, "serial")));
+    if (cut) VerifyOrQuit(!strcmp(mode, "passive") || !strcmp(mode, "medium") || !strcmp(mode, "promote"));
+    else VerifyOrQuit((handoff || split || !strcmp(path, "same")) && (idle || overlap || after || !strcmp(mode, "serial")));
     VerifyOrQuit(!OPENTHREAD_CONFIG_RADIO_LINK_TREL_ENABLE);
     lab_echo_metrics aCounts{}, bCounts{};
     Core sim;
@@ -75,10 +80,10 @@ static int MeshLoad(const char *path, const char *mode, const char *order)
         SuccessOrQuit(otBorderRoutingSetEnabled(ot, true));
         sim.AdvanceTime(60000);
     }
-    otBorderRoutingSetRoutePreference(&a.GetInstance(), OT_ROUTE_PREFERENCE_LOW);
+    otBorderRoutingSetRoutePreference(&(cut ? b : a).GetInstance(), OT_ROUTE_PREFERENCE_LOW);
     sim.AdvanceTime(30000);
     const uint16_t ra = otThreadGetRloc16(&a.GetInstance()), rb = otThreadGetRloc16(&b.GetInstance());
-    uint16_t egress = rb;
+    uint16_t egress = cut ? ra : rb;
     Ip6::Prefix link;
     SuccessOrQuit(otBorderRoutingGetFavoredOnLinkPrefix(&b.GetInstance(), &link));
     auto *host = lan.mInfraIf.FindAddress(link);
@@ -106,6 +111,7 @@ static int MeshLoad(const char *path, const char *mode, const char *order)
         api->init(first.host.mFields.m8, first.dst.mFields.m8, Now());
         api->off();
     }
+    if (cut) return MeshCut(sim, first, second, mode, aFirst, quiet);
     auto counter = [&](uint32_t otMacCounters::*field) {
         unsigned total = 0;
         for (Node *node : {&a, &b, &x, &y}) total += otLinkGetCounters(&node->GetInstance())->*field;
