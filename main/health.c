@@ -222,6 +222,8 @@ static bool collect_ot(struct lab_health_ot *out)
         out->mac_busy = mac->mTxErrBusyChannel;
         out->mac_dup = mac->mRxDuplicated;
         out->mac_fcs = mac->mRxErrFcs;
+        out->mac_unknown = mac->mRxErrUnknownNeighbor;
+        out->mac_sec = mac->mRxErrSec;
     }
     // Cached host counters only. Never initiate a transaction on a sick RCP.
     lab_spinel_metrics(&out->spinel);
@@ -457,10 +459,12 @@ void lab_health_print(const struct lab_health_snapshot *snap)
     if (snap->ot.mac_counters_valid) {
         printf(" mac_tx=%" PRIu32 " mac_rx=%" PRIu32 " mac_ack_req=%" PRIu32 " mac_acked=%" PRIu32
                " mac_direct_exp=%" PRIu32 " mac_indirect_exp=%" PRIu32 " mac_cca=%" PRIu32
-               " mac_abort=%" PRIu32 " mac_busy=%" PRIu32 " mac_dup=%" PRIu32 " mac_fcs=%" PRIu32,
+               " mac_abort=%" PRIu32 " mac_busy=%" PRIu32 " mac_dup=%" PRIu32 " mac_fcs=%" PRIu32
+               " mac_unknown=%" PRIu32 " mac_sec=%" PRIu32,
                snap->ot.mac_tx, snap->ot.mac_rx, snap->ot.mac_ack_req, snap->ot.mac_acked,
                snap->ot.mac_direct_exp, snap->ot.mac_indirect_exp, snap->ot.mac_cca,
-               snap->ot.mac_abort, snap->ot.mac_busy, snap->ot.mac_dup, snap->ot.mac_fcs);
+               snap->ot.mac_abort, snap->ot.mac_busy, snap->ot.mac_dup, snap->ot.mac_fcs,
+               snap->ot.mac_unknown, snap->ot.mac_sec);
     } else {
         printf(" mac_counters=unavailable");
     }

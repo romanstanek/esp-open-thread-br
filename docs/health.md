@@ -19,7 +19,7 @@ heap_internal free=184320 min_free=162400 largest=131072 alloc=98304 free_blocks
 stack_min_bytes caller=console_repl:1944 ot_main=4816 infra=2480 tcpip=1620 sys_evt=1412 w5500_tsk=1180 esp_timer=2704
 ot_buffers total=65 free=60 used=5 max_used=19 ip6_mb=1/2 6lo_tx_mb=2/3 6lo_rx_mb=0/0 mpl_mb=1/1 mle_mb=0/0 coap_mb=1/1 coap_sec_mb=0/0 app_coap_mb=0/0
 ot_children role=leader active=2 restoring=1 total=3 max=10 free=7 sleepy=2 queued_msgs=5
-ot_counters ip_tx_ok=120 ip_tx_err=2 ip_rx_ok=118 ip_rx_err=1 mle_attach=3 mle_part_chg=2 mle_parent_chg=1 mle_detached=1 mle_child=0 mle_router=1 mle_leader=2 mac_tx=220 mac_rx=210 mac_ack_req=180 mac_acked=170 mac_direct_exp=1 mac_indirect_exp=2 mac_cca=3 mac_abort=4 mac_busy=5 mac_dup=6 mac_fcs=7 rcp_timeout=0 rcp_reset=0 rcp_restore=0 spinel_parse=0 sample_s=3661
+ot_counters ip_tx_ok=120 ip_tx_err=2 ip_rx_ok=118 ip_rx_err=1 mle_attach=3 mle_part_chg=2 mle_parent_chg=1 mle_detached=1 mle_child=0 mle_router=1 mle_leader=2 mac_tx=220 mac_rx=210 mac_ack_req=180 mac_acked=170 mac_direct_exp=1 mac_indirect_exp=2 mac_cca=3 mac_abort=4 mac_busy=5 mac_dup=6 mac_fcs=7 mac_unknown=8 mac_sec=9 rcp_timeout=0 rcp_reset=0 rcp_restore=0 spinel_parse=0 sample_s=3661
 ```
 
 If OpenThread cannot be sampled (for example, the OT task is wedged during an
@@ -217,6 +217,12 @@ block prints `mac_counters=unavailable`.
 - `mac_cca`, `mac_abort` and `mac_busy` track channel assessment failures,
   aborts and busy channels. These categories can overlap. `mac_dup` and
   `mac_fcs` count duplicates and frame check failures visible to the host.
+- `mac_unknown` counts received frames from unknown neighbors and
+  `mac_sec` counts receive security errors. Both are host MAC counters.
+  A change can involve unrelated frames during the interval. Neither
+  counter identifies a particular packet. Fleet replay checks the two
+  fields against the selected ELF and preserves older logs without them.
+  Allow at least 1,084 bytes including CRLF for a full counter line.
   A radio can discard corrupt frames before the host sees them.
 
 ### Local route advertisements
@@ -414,7 +420,7 @@ sequence while the destination recorded the new request sequence.
 Neither ping received credit.
 
 Run `tools/test-return-path.sh` and `tools/test-return-path.sh --radio-only`
-in the pinned environment. Each includes three seeds. To repeat the
+in the pinned environment. Each includes five echo seeds. To repeat the
 full fault sweep after building, run the following in Bash.
 
 ```sh
@@ -429,6 +435,44 @@ done
 The simulation has two nodes and no simultaneous wired traffic.
 The two physical soak timeouts occurred on older images without
 these callbacks. Their cause remains unknown.
+
+#### Echo delivery during router promotion
+
+On 24 December 2026, each Nexus build ran the same 100 seeds with
+TREL disabled. Each sweep used 57 probes in each direction, 1.5 seconds
+apart. The delay hook held ACK-requested data frames in the reply
+direction for 988–1,002 ms in 250 µs steps. The request reached the
+destination in every trial. Counts below are per build. The two builds
+produced identical results.
+
+| Mode | Reply callbacks before 1 s | At 1 s (credited) | After 1 s | Absent at 1.5 s | Destination promotions |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Immediate delivery | 11,400 | 0 (0) | 0 | 0 | 72 |
+| Delayed | 7,852 | 810 (3) | 2,685 | 53 | 72 |
+| Delayed after 120 s settling | 7,948 | 774 (1) | 2,678 | 0 | 0 |
+
+All 53 absent callbacks coincided with the destination changing from
+child to router and one new unknown-neighbor error at the sender.
+The controls separate the effects of delay and promotion. The counter
+alone cannot identify the rejected frame. The ping sender credited
+all early replies and no late ones. A 1,000 ms callback timestamp alone
+cannot establish which event ran first. Keep the actual CLI outcome
+and apply any strict subsecond deadline separately.
+
+Before each sweep, a 1.2-second delay affected one request or reply
+in each direction. The retry started at 1.05 seconds. All 400 retries
+per build per mode completed in under 100 ms with the correct sequence.
+No delayed original reached the affected ICMP callback by 2.15 seconds.
+The receiver recorded a MAC security error in 399 of the 400 trials.
+Seed 87 had one missing request without such an increment. This stress
+test uses a shorter interval than the lab's 30-second probe cadence.
+
+To repeat, run the previous seed loop with each of `--immediate`,
+`--deadline` and `--settled` in place of `--loss`. Inspect the
+`deadline`, `missing` and `reorder` lines directly instead of invoking
+`echo_timing.py`. These are two-node simulations. The active physical
+run has stable sampled router roles and lacks these receive counters.
+The experiment does not explain the timeout in round 2762.
 
 #### Four-node forwarding load and mesh latency
 

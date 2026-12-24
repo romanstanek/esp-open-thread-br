@@ -76,6 +76,17 @@ class UsbTrial(unittest.TestCase):
             with self.assertRaises(ValueError):
                 verify(self.root, FLAGS, ELF, idle=idle)
 
+    def test_mac_layout(self):
+        extended = "mac_fcs=0 mac_unknown=3 mac_sec=1"
+        for phases in (("before",), ("ready", "after"), ("ready",)):
+            self.reject(phases, "mac_fcs=0", extended)
+        fixture(self.root)
+        for phase in PHASES:
+            path = self.root / f"{phase}.log"
+            path.write_text(path.read_text().replace("mac_fcs=0", extended))
+        result = verify(self.root, FLAGS, ELF, idle=False)
+        self.assertEqual(result["probe_traffic"]["mac"]["mac_unknown"], 0)
+
     def test_routing_intervention(self):
         for command in ("open-br> ot br routeprf low", "ot br rioprf clear", "ot br disable\nDone\not br enable"):
             self.reject(("ready",), "routes ready", command + "\nDone\nroutes ready")

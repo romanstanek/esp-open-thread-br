@@ -48,7 +48,8 @@ assert clean["minima"]["stack_tcpip"] == 1620 and clean["roles"] == {"leader": 3
 assert clean["task_profile"] == "w5500"
 mac = clean["segments"][0]["mac_delta"]
 assert mac == dict(mac_tx=40, mac_rx=36, mac_ack_req=32, mac_acked=30, mac_direct_exp=0,
-                   mac_indirect_exp=0, mac_cca=0, mac_abort=0, mac_busy=0, mac_dup=0, mac_fcs=0)
+                   mac_indirect_exp=0, mac_cca=0, mac_abort=0, mac_busy=0, mac_dup=0, mac_fcs=0,
+                   mac_unknown=0, mac_sec=0)
 radio_block = " rcp_timeout=0 rcp_reset=0 rcp_restore=0 spinel_parse=0"
 zeros = dict(rcp_timeout=0, rcp_reset=0, rcp_restore=0, spinel_parse=0)
 assert clean["rcp_samples"] == 3 and clean["rcp_intervals_observed"] == 2
@@ -130,8 +131,47 @@ assert decreased["rcp_intervals_observed"] == 1 and decreased["segments"][0]["rc
 assert scan(high + raw)["issues"] == {"boot_discontinuity": 1}
 print("PASS  Spinel coverage, failure deltas, boot boundaries and legacy counter formats")
 mac_pattern = r" mac_tx=.*?(?= rcp_timeout=| sample_s=)"
+extra = " mac_unknown=8 mac_sec=9"
+assert raw.count(" mac_fcs=7" + extra) == 3
+classic = raw.replace(extra, "")
+classic_mac = {k: v for k, v in mac.items() if k not in ("mac_unknown", "mac_sec")}
+for text, extended, expected in ((raw, True, mac), (classic, False, classic_mac)):
+    changes = []
+    checked = summarize(text.splitlines(), 1200, 900, expected_mac_extra=extended, mac_intervals=changes)
+    assert checked["segments"][0]["mac_delta"] == expected
+    assert len(changes) == 2 and all(change.keys() == expected.keys() for change in changes)
+    try:
+        summarize(text.splitlines(), 1200, 900, expected_mac_extra=not extended)
+    except ValueError as error:
+        assert "MAC counters disagree with image" in str(error)
+    else:
+        raise AssertionError("accepted wrong MAC layout")
+changed = first + middle.replace(extra, " mac_unknown=10 mac_sec=10") + last.replace(
+    extra, " mac_unknown=11 mac_sec=15")
+changes = []
+checked = summarize(changed.splitlines(), 1200, 900, mac_intervals=changes)
+assert not checked["issues"] and checked["segments"][0]["mac_delta"] == dict(mac, mac_unknown=3, mac_sec=6)
+assert [(d["mac_unknown"], d["mac_sec"]) for d in changes] == [(2, 1), (1, 5)]
+for key in ("mac_unknown", "mac_sec"):
+    reset = re.sub(key + r"=\d+", key + "=0", middle)
+    changes = []
+    checked = summarize((first + reset + last).splitlines(), 1200, 900, mac_intervals=changes)
+    assert changes[0] is None and changes[1][key] > 0
+    assert not checked["issues"] and checked["segments"][0]["mac_delta"] is None
+for malformed in ("", " mac_unknown=8", " mac_sec=9", " mac_sec=9 mac_unknown=8", extra * 2,
+                  " mac_unknown=-1 mac_sec=9", " mac_unknown=8 mac_sec=4294967296"):
+    cli(raw.replace(extra, malformed, 1), 2)
+missing = re.sub(mac_pattern, " mac_counters=unavailable", middle)
+cli(first + missing + last.replace(extra, ""), 2)
+assert summarize((missing + last).splitlines(), 600, 900, expected_mac_extra=True)["segments"][0]["mac_delta"] is None
 legacy_mac = re.sub(mac_pattern, "", legacy)
 assert scan(legacy_mac)["segments"][0]["mac_delta"] is None
+try:
+    summarize(legacy_mac.splitlines(), 1200, 900, expected_mac_extra=True)
+except ValueError as error:
+    assert "MAC counters disagree with image" in str(error)
+else:
+    raise AssertionError("accepted omitted MAC section for extended image")
 assert scan(first + last)["segments"][0]["mac_delta"] is None
 for change in (re.sub(mac_pattern, " mac_counters=unavailable", middle),
                middle.replace("mac_tx=240", "mac_tx=12"),

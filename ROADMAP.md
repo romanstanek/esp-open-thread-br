@@ -116,13 +116,24 @@ in total showing no service. The updated listing still took about 108 seconds to
 Physical discovery needs independent service and packet observations.
 
 The 48-hour physical soak started on 23 December cannot pass the
-zero-loss check. At 30 hours 50 minutes the four boards had 371 samples
-with no reported health issues. All 14,800 wired replies arrived through
-MP10, including three that took at least one second. Of 7,400 mesh
-probes, 7,399 returned. In round 2762 the P4 CLI
+zero-loss check. At 32 hours 25 minutes the four boards had 390 samples
+with no reported health issues. All 15,560 wired replies arrived through
+MP10, including three that took at least one second. Of 7,780 mesh
+probes, 7,779 returned. In round 2762 the P4 CLI
 reported one packet sent to MP10 and none received within one second.
 The opposite probe took 36 ms. The next round passed in both directions.
 The observer stopped and the collector continued for diagnosis.
+
+The [router promotion experiment](docs/health.md#echo-delivery-during-router-promotion)
+on 24 December found 53 missing reply callbacks in 11,400 delayed
+probes per Nexus build. Each coincided with a child becoming a router.
+Neither immediate delivery nor delayed delivery after settling lost a
+callback. On all four physical boards, polls 276 and 277 showed zero
+change in every role-entry and partition-change counter. The simulated
+promotion therefore does not explain the physical miss. Four unflashed
+Backbone TMF builds now expose unknown-neighbor and receive security
+errors. A synthetic 48-hour replay verified both interval deltas while
+retaining the correct late-reply sequence and time.
 
 At 28 hours 5 minutes, [heap replay](tools/soak_memory.py) covered 326
 post-warmup polls per board. Each board's largest free block remained

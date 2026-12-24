@@ -78,6 +78,8 @@ struct lab_health_ot {
     uint32_t mac_busy;
     uint32_t mac_dup;
     uint32_t mac_fcs;
+    uint32_t mac_unknown;
+    uint32_t mac_sec;
     struct lab_spinel_metrics spinel;
     bool echo_observed;
     uint32_t echo_requests, echo_replies;

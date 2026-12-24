@@ -78,6 +78,19 @@ with tempfile.TemporaryDirectory() as tmp:
     radio = run(0)
     assert radio["rcp_coverage_complete"] and set(radio["rcp_intervals_observed"].values()) == {192}
     p4 = logs["p4"].read_text()
+    original = elfs["p4"].read_bytes()
+    base_mac = (" mac_tx=55 mac_rx=50 mac_ack_req=40 mac_acked=39 mac_direct_exp=0 mac_indirect_exp=0"
+                " mac_cca=0 mac_abort=0 mac_busy=0 mac_dup=0 mac_fcs=0")
+    extra = " mac_unknown=1 mac_sec=2"
+    for image, suffix, code in ((original, extra, 2), (original + b" mac_unknown=%lu", "", 2),
+                                (original + b" mac_unknown=%lu mac_sec=%lu", "", 2),
+                                (original + b" mac_unknown=%lu mac_sec=%lu", extra, 0)):
+        elfs["p4"].write_bytes(image)
+        current = p4.replace(hashlib.sha256(original).hexdigest(), hashlib.sha256(image).hexdigest())
+        logs["p4"].write_text(current.replace(" mac_counters=unavailable", base_mac + suffix))
+        run(code)
+    elfs["p4"].write_bytes(original)
+    logs["p4"].write_text(p4)
     # A complete USB reopen can leave every link ready and Spinel
     # counters unchanged. Only the transport counters reveal this event.
     usb = (" usb_ready=1 usb_fault=0 usb_halted=0 usb_disconnects=0 usb_errors=0 usb_overflows=0"

@@ -38,6 +38,13 @@ def build_directory(board, btmf=False):
     return ("build-btmf-" if btmf else "build-") + board
 
 
+def extended_mac(image):
+    markers = [b" " + key.encode() + b"=%" in image for key in endurance.MAC_EXTRA]
+    if any(markers) != all(markers):
+        raise ValueError("incomplete MAC counter markers")
+    return all(markers)
+
+
 def fleet(logs, root, min_span=SPAN, max_gap=GAP, require_ip_progress=True, *, mac_intervals=None,
           rcp_intervals=None, ip_intervals=None, echo_intervals=None, btmf=False):
     if set(logs) != set(PROFILES) or min_span <= 0 or max_gap <= 0:
@@ -68,7 +75,8 @@ def fleet(logs, root, min_span=SPAN, max_gap=GAP, require_ip_progress=True, *, m
                                              require_ip_progress=require_ip_progress, mac_intervals=intervals,
                                              rcp_intervals=radio, ip_intervals=ip, echo_intervals=echo,
                                              require_stable_topology=require_ip_progress,
-                                             expected_echo_layout=endurance.echo_layout(image))
+                                             expected_echo_layout=endurance.echo_layout(image),
+                                             expected_mac_extra=extended_mac(image))
             if report["task_profile"] != profile or not report["sample_uptime_checked"]:
                 raise ValueError("wrong board task profile or missing sample uptime")
             if mac_intervals is not None:

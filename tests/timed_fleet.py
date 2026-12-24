@@ -12,7 +12,7 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "tools"))
 from endurance import summarize
-from fleet_endurance import PROFILES, build_directory
+from fleet_endurance import PROFILES, build_directory, extended_mac
 from handoff_peers import qualified_candidate
 from restore_trial import P4_BOOT_FORMAT, UART_BOOT_FORMAT
 from soak_boot import field
@@ -46,8 +46,11 @@ def histories(n, board, start, *, late=False):
 def replay(root, builds, images):
     fixture = run_path(str(HERE / "soak_shortfall.py"))
     fixture["fixture"](root, root)
-    spinel = " mac_counters=unavailable rcp_timeout=0 rcp_reset=0 rcp_restore=0 spinel_parse=0"
+    spinel = " rcp_timeout=0 rcp_reset=0 rcp_restore=0 spinel_parse=0"
+    extended = {}
     for number, board in enumerate(PROFILES, 1):
+        image = builds / build_directory(board, True) / "open_br_ping.elf"
+        extended[board] = extended_mac(image.read_bytes())
         path = root / (board + ".log")
         start = START + number
         lines = []
@@ -66,7 +69,12 @@ def replay(root, builds, images):
                          " usb_tx_failures=0 usb_attempts=0 usb_reopens=0 usb_restore_requests=0")
             elif line.startswith("ot_counters "):
                 line = re.sub(r"ip_(tx|rx)_ok=\d+", lambda m: f"ip_{m[1]}_ok={n*80}", line)
-                line = line.partition(" sample_s=")[0] + spinel + histories(n, board, start) + f" sample_s={t}"
+                mac = " mac_counters=unavailable"
+                if extended[board]:
+                    mac = (f" mac_tx={100*n} mac_rx={100*n} mac_ack_req={90*n} mac_acked={90*n}"
+                           " mac_direct_exp=0 mac_indirect_exp=0 mac_cca=0 mac_abort=0 mac_busy=0"
+                           " mac_dup=0 mac_fcs=0 mac_unknown=0 mac_sec=0")
+                line = line.partition(" sample_s=")[0] + mac + spinel + histories(n, board, start) + f" sample_s={t}"
                 n += 1
             lines.append(line)
         assert n == 577
@@ -81,6 +89,7 @@ def replay(root, builds, images):
     clean = report(root, builds, "soak", btmf=True)
     assert clean["passed"] and clean["rcp_coverage_complete"] and clean["p4_usb_intervals_observed"] == 576
     assert clean["echo32_intervals_observed"] == dict.fromkeys(PROFILES, 576)
+    assert clean["mac_intervals_observed"] == {k: 576 if v else 0 for k, v in extended.items()}
     assert clean["probes"]["mesh_replies"] == 11520 and clean["probes"]["wired_replies"] == 23040
 
     path = root / "p4.log"
@@ -126,6 +135,13 @@ def replay(root, builds, images):
             continue
         late = late.replace(histories(n, "p4", start), histories(n, "p4", start, late=True))
     assert late != original
+    if extended["p4"]:
+        # The interval contains ten probes. An error elsewhere in it
+        # must not erase a positive callback match for the late reply.
+        key = " mac_unknown=0 mac_sec=0"
+        parts = late.split(key, LOSS // 10 + 2)
+        parts[-1] = parts[-1].replace(key, " mac_unknown=1 mac_sec=2")
+        late = key.join(parts[:-1]) + " mac_unknown=1 mac_sec=2" + parts[-1]
     path.write_text(late)
     event, = [e for e in events if e.get("probes") == LOSS]
     event["results"]["p"] = False
@@ -143,6 +159,11 @@ def replay(root, builds, images):
         raise AssertionError("timeout credited as a successful soak")
     event, = analyze(root, builds, "soak", btmf=True)["timeouts"]
     assert event["direction"] == "p4_to_mp10" and event["timing"]["return_excess_ms"] == 1200
+    if extended["p4"]:
+        result = report(root, builds, "soak", btmf=True, progress=True, diagnose_loss=True)
+        loss, = result["probes"]["mesh_losses"]
+        mac = loss["interval_mac"]["p4"]
+        assert mac["mac_unknown"] == 1 and mac["mac_sec"] == 2
     # Both clocks wrap inside the three-probe bracket.
     for board in ("p4", "mp10"):
         start = START + list(PROFILES).index(board) + 1
@@ -168,6 +189,7 @@ if __name__ == "__main__":
                 folder.mkdir()
                 marker = P4_BOOT_FORMAT if board == "p4" else UART_BOOT_FORMAT
                 data = board.encode() + marker + b"req_seq\0reply_seq\0req_ms\0reply_ms\0"
+                data += b" mac_unknown=%lu mac_sec=%lu"
                 (folder / "open_br_ping.elf").write_bytes(data)
                 images[board] = sha256(data).hexdigest()
         replay(root, builds, images)

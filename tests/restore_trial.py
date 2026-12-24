@@ -271,6 +271,20 @@ class RestoreTrial(unittest.TestCase):
                         .replace("mac_tx=10", "mac_tx=90").replace("disconnects=0", "disconnects=1"))
         self.assertTrue(verify(self.root, "p4", flags, ELF)["rcp_coverage_complete"])
 
+    def test_mac_layout_across_reboot(self):
+        extra = " mac_unknown=3 mac_sec=1"
+        for extended in (True, False):
+            flags = fixture(self.root, "mp10", counters=MAC + (extra if extended else "") + SPINEL)
+            mac = verify(self.root, "mp10", flags, ELF)["probe_traffic"]["mac"]
+            self.assertEqual("mac_unknown" in mac, extended)
+            for phase in ("before", "ready", "after"):
+                path = self.root / f"{phase}.log"
+                saved = path.read_text()
+                path.write_text(saved.replace(extra, "") if extended else saved.replace(SPINEL, extra + SPINEL))
+                with self.subTest(extended=extended, phase=phase), self.assertRaisesRegex(ValueError, "mixed MAC"):
+                    verify(self.root, "mp10", flags, ELF)
+                path.write_text(saved)
+
     def test_transport_continuity(self):
         for key in ("disconnects", "errors", "overflows", "tx_failures", "attempts", "reopens", "restore_requests"):
             for phase in ("ready", "after"):

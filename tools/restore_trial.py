@@ -201,6 +201,14 @@ def inactive_grants(lines):
     return tuple(other_traffic)
 
 
+def check_mac_format(samples):
+    # An unavailable reading does not identify the counter layout. All
+    # populated readings must still describe the same firmware format.
+    require(len({"mac" in sample for sample in samples}) == 1 and
+            len({frozenset(sample["mac"]) for sample in samples if sample.get("mac") is not None}) <= 1,
+            "mixed MAC counter formats")
+
+
 def check_continuity(samples):
     before, ready, after = samples
     require(before[0] == ready[0] == after[0] and ready[1] == after[1], "boot, routing or permissions changed")
@@ -208,6 +216,7 @@ def check_continuity(samples):
     # measured echoes must fall within a stable post-recovery interval.
     require(before[2]["t"] < ready[2]["t"], "expected increasing uptime")
     require(all(ready[2]["counters"][k] >= v for k, v in before[2]["counters"].items()), "counter decreased")
+    check_mac_format((before[2], ready[2], after[2]))
     traffic = check_probe_health(ready[2], after[2])
     for left, right in zip(samples, samples[1:]):
         require(all(right[2]["mac"][k] >= v for k, v in left[2]["mac"].items()), "MAC counter decreased")
@@ -248,10 +257,11 @@ def verify(directory, board, flags, elf, *, uart_restart=False, require_uart_id=
     reset = "sw" if uart_restart else "poweron"
     require(ready[1]["reset"] == after[1]["reset"] == reset and
             ready[1]["t"] < after[1]["t"] < before[1]["t"], "unexpected reset reason or uptime")
+    samples = (before[1], ready[1], after[1])
+    check_mac_format(samples)
     traffic = check_probe_health(ready[1], after[1])
     # The old boot may have had faults. On the new boot even identical
     # nonzero samples indicate a problem before the first ready snapshot.
-    samples = (before[1], ready[1], after[1])
     require(len({sample["boot_check"] for sample in samples}) == 1, "mixed live boot checks")
     for key, required in (("uart_boot_id", require_uart_id), ("p4_boot_id", require_p4_id)):
         ids = [sample.get(key) for sample in samples]
@@ -269,7 +279,6 @@ def verify(directory, board, flags, elf, *, uart_restart=False, require_uart_id=
     for sample in samples[1:]:
         require(not any(sample.get("rcp", {}).values()), "post-boot Spinel fault or recovery")
         require(not any(sample.get("usb", ())), "post-boot USB fault or recovery")
-    require(len({"mac" in sample for sample in samples}) == 1, "mixed MAC counter formats")
     require(before[4] == ready[4] == after[4], "routes changed across boot")
     require(tuple(b - a for a, b in zip(ready[5], after[5])) == (2, 2, 0), "expected two forwarded echo pairs")
     timeout, rtts = check_wired(directory / "wired.txt", 8, ready[4], ready[1], after[1])

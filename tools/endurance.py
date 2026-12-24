@@ -29,6 +29,7 @@ MLE = "mle_attach mle_part_chg mle_parent_chg mle_detached mle_child mle_router 
 TOPOLOGY = {"mle_part_chg", "mle_detached", "mle_child", "mle_router", "mle_leader"}
 MAC = ("mac_tx mac_rx mac_ack_req mac_acked mac_direct_exp mac_indirect_exp mac_cca "
        "mac_abort mac_busy mac_dup mac_fcs").split()
+MAC_EXTRA = ["mac_unknown", "mac_sec"]
 USB_STATE = ["usb_ready", "usb_fault", "usb_halted"]
 USB_COUNTERS = ("usb_disconnects usb_errors usb_overflows usb_tx_failures usb_attempts "
                 "usb_reopens usb_restore_requests").split()
@@ -173,6 +174,10 @@ def decode(parts):
     elif tokens:
         sample["mac"] = {k: number(v) for k, v in fields(tokens[:len(MAC)], MAC).items()}
         tokens = tokens[len(MAC):]
+        if tokens and tokens[0].startswith("mac_unknown="):
+            values = fields(tokens[:len(MAC_EXTRA)], MAC_EXTRA)
+            sample["mac"].update({k: number(v) for k, v in values.items()})
+            tokens = tokens[len(MAC_EXTRA):]
     if tokens:
         require(tagged)
         sample["rcp"] = {k: number(v) for k, v in fields(tokens[:len(RCP)], RCP).items()}
@@ -194,7 +199,7 @@ def snapshots(lines, expected_elf=None):
     bracket_open = False
     parts = []
     digest = None
-    mac_format = None
+    mac_format = mac_extra = None
     rcp_format = echo_format = usb_format = None
     for line_no, line in enumerate(lines, 1):
         # A prefixed snapshot cannot be safely ignored among raw samples.
@@ -237,6 +242,12 @@ def snapshots(lines, expected_elf=None):
                 if mac_format is not None and mac_format != has_mac:
                     raise ValueError(f"mixed MAC counter formats at line {line_no}")
                 mac_format = has_mac
+                # Unavailable readings say nothing about the image's MAC layout.
+                if sample.get("mac") is not None:
+                    extended = MAC_EXTRA[0] in sample["mac"]
+                    if mac_extra is not None and mac_extra != extended:
+                        raise ValueError(f"mixed MAC counter formats at line {line_no}")
+                    mac_extra = extended
                 has_rcp = "rcp" in sample
                 if rcp_format is not None and rcp_format != has_rcp:
                     raise ValueError(f"mixed Spinel counter formats at line {line_no}")
@@ -270,17 +281,18 @@ def ip_delta(previous, current, max_gap):
 def mac_delta(previous, current, max_gap):
     """Return diagnostic host MAC changes only across one intact interval."""
     if (previous.get("mac") is None or current.get("mac") is None or
-            previous["code"] != current["code"] or not 0 < current["t"] - previous["t"] <= max_gap):
+            previous["mac"].keys() != current["mac"].keys()):
         return None
-    changes = {key: current["mac"][key] - previous["mac"][key] for key in MAC}
-    if min(changes.values()) < 0 or not changes["mac_acked"] <= changes["mac_ack_req"] <= changes["mac_tx"]:
+    keys = MAC + MAC_EXTRA if MAC_EXTRA[0] in current["mac"] else MAC
+    changes = interval_delta(previous, current, max_gap, "mac", keys)
+    if changes is None or not changes["mac_acked"] <= changes["mac_ack_req"] <= changes["mac_tx"]:
         return None
     return changes
 
 
 def summarize(lines, min_span, max_gap, max_heap_drop=None, expected_elf=None, require_ip_progress=False,
               max_largest_drop=None, *, mac_intervals=None, rcp_intervals=None, ip_intervals=None, echo_intervals=None,
-              require_stable_topology=False, expected_echo_layout=None):
+              require_stable_topology=False, expected_echo_layout=None, expected_mac_extra=None):
     active_intervals = 0
     rcp_samples = rcp_observed = 0
     usb_samples = usb_observed = 0
@@ -319,6 +331,11 @@ def summarize(lines, min_span, max_gap, max_heap_drop=None, expected_elf=None, r
             raise ValueError("mixed health task profiles")
         if tagged is not None and tagged != s["tagged"]:
             raise ValueError("mixed health snapshot formats")
+        if expected_mac_extra and "unavailable" not in s and "mac" not in s:
+            raise ValueError("MAC counters disagree with image")
+        if expected_mac_extra is not None and s.get("mac") is not None:
+            if (MAC_EXTRA[0] in s["mac"]) is not expected_mac_extra:
+                raise ValueError("MAC counters disagree with image")
         tagged = s["tagged"]
         profile = s["task_profile"]
         count += 1
@@ -356,7 +373,7 @@ def summarize(lines, min_span, max_gap, max_heap_drop=None, expected_elf=None, r
             if boot["samples"] == 1 or changes is None:
                 boot["mac_delta"] = changes
             elif boot["mac_delta"] is not None:
-                boot["mac_delta"] = {k: boot["mac_delta"][k] + changes[k] for k in MAC}
+                boot["mac_delta"] = {k: boot["mac_delta"][k] + changes[k] for k in changes}
             gap = s["t"] - previous["t"]
             largest_gap = max(largest_gap, gap)
             if not gap:

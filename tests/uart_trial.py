@@ -80,6 +80,17 @@ class UartTrial(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         verify(self.root, board, flags, ELF, fault="timeout" if fault == "reset" else "reset")
 
+    def test_mac_layout(self):
+        extended = "mac_fcs=0 mac_unknown=3 mac_sec=1"
+        for phases in (("before",), ("ready", "after"), ("after",)):
+            self.reject("mac_fcs=0", extended, phases)
+        flags = fixture(self.root)
+        for phase in PHASES:
+            path = self.root / f"{phase}.log"
+            path.write_text(path.read_text().replace("mac_fcs=0", extended))
+        result = verify(self.root, "s3", flags, ELF, fault="reset")
+        self.assertEqual(result["probe_traffic"]["mac"]["mac_sec"], 0)
+
     def test_routing_intervention(self):
         for command in ("open-br> ot br routeprf low", "ot br rioprf clear", "ot br disable\nDone\not br enable"):
             self.reject("routes ready", command + "\nDone\nroutes ready")

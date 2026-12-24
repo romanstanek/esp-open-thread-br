@@ -271,8 +271,10 @@ def exercise_capture(root, mode, *, paired=False, offset=0, padded=False):
         else:
             build = root / ("build-p4-router" if board == "p4" else "build-" + board)
         build.mkdir()
-        (build / "open_br_ping.elf").write_bytes(board.encode())
-        digest = hashlib.sha256(board.encode()).hexdigest()
+        extended = btmf and board == "s3"
+        image = board.encode() + (b" mac_unknown=%lu mac_sec=%lu" if extended else b"")
+        (build / "open_br_ping.elf").write_bytes(image)
+        digest = hashlib.sha256(image).hexdigest()
         with (root / (board + ".log")).open("w") as log:
             for n in range(span // interval + 1):
                 bracket = status(board, i, (n + prior) * 10).replace("0" * 64, digest)
@@ -295,6 +297,8 @@ def exercise_capture(root, mode, *, paired=False, offset=0, padded=False):
                     block = (f"mac_tx={n*60} mac_rx={n*70} mac_ack_req={n*51} mac_acked={n*49} "
                              f"mac_direct_exp={n*2} mac_indirect_exp=0 mac_cca=0 mac_abort=0 "
                              f"mac_busy=0 mac_dup={n} mac_fcs=0")
+                    if extended:
+                        block += f" mac_unknown={int(n > 100)} mac_sec={2 * int(n > 100)}"
                     if board == "mp10" and n == 100:
                         block = "mac_counters=unavailable"
                     block += " rcp_timeout=0 rcp_reset=0 rcp_restore=0 spinel_parse=0"
@@ -361,6 +365,9 @@ def exercise_capture(root, mode, *, paired=False, offset=0, padded=False):
         assert event["interval_rcp"]["mp10"] == result["rcp_delta"]["mp10"] == dict(
             rcp_timeout=0, rcp_reset=0, rcp_restore=0, spinel_parse=0)
         assert event["interval_mac"]["s3"]["mac_direct_exp"] == 2
+        assert event["interval_mac"]["s3"]["mac_unknown"] == 1
+        assert event["interval_mac"]["s3"]["mac_sec"] == 2
+        assert "mac_sec" not in probes["slowest_wired_at_least_1s"][2]["interval_mac"]["mp10"]
         assert all(event["interval_mac"][k] is None for k in ("mp10", "p4", "waveshare"))
         assert probes["slowest_wired_at_least_1s"][2]["interval_mac"]["mp10"]["mac_dup"] == 1
         assert event["interval_forwarding"] == {"mp10": dict(requests=0, replies=40),

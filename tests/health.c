@@ -216,6 +216,7 @@ static void reset_mocks(void)
         .mTxDirectMaxRetryExpiry = 1, .mTxIndirectMaxRetryExpiry = 2,
         .mTxErrCca = 3, .mTxErrAbort = 4, .mTxErrBusyChannel = 5,
         .mRxDuplicated = 6, .mRxErrFcs = 7,
+        .mRxErrUnknownNeighbor = 8, .mRxErrSec = 9,
     };
 }
 
@@ -557,7 +558,8 @@ static void test_nominal_and_non_secret_output(void)
     assert(strstr(out, "ot_counters ip_tx_ok=120 ip_tx_err=2 ip_rx_ok=118 ip_rx_err=1"
                        " mle_attach=3 mle_part_chg=2 mle_parent_chg=1 mle_detached=1 mle_child=0 mle_router=1 mle_leader=2"
                        " mac_tx=220 mac_rx=210 mac_ack_req=180 mac_acked=170 mac_direct_exp=1 mac_indirect_exp=2"
-                       " mac_cca=3 mac_abort=4 mac_busy=5 mac_dup=6 mac_fcs=7 rcp_timeout=0 rcp_reset=0 rcp_restore=0 spinel_parse=0 sample_s=3661\n") != NULL);
+                       " mac_cca=3 mac_abort=4 mac_busy=5 mac_dup=6 mac_fcs=7 mac_unknown=8 mac_sec=9"
+                       " rcp_timeout=0 rcp_reset=0 rcp_restore=0 spinel_parse=0 sample_s=3661\n") != NULL);
 
     // Ensure no child addresses or RLOCs leak into diagnostics.
     assert(strstr(out, "deadbeef") == NULL);
@@ -610,6 +612,7 @@ static void test_mac_snapshot(void)
     assert(snap.ot.mac_direct_exp == 1 && snap.ot.mac_indirect_exp == 2);
     assert(snap.ot.mac_cca == 3 && snap.ot.mac_abort == 4 && snap.ot.mac_busy == 5);
     assert(snap.ot.mac_dup == 6 && snap.ot.mac_fcs == 7);
+    assert(snap.ot.mac_unknown == 8 && snap.ot.mac_sec == 9);
 
     // Losing MAC counters alone must not discard IP or MLE counters.
     m.mac_counters_null = true;
@@ -619,6 +622,7 @@ static void test_mac_snapshot(void)
     assert(capture_lab_health(out, sizeof(out)) == 0);
     assert(strstr(out, " mle_leader=2 mac_counters=unavailable rcp_timeout=0 rcp_reset=0 rcp_restore=0 spinel_parse=0 sample_s=3661\n") != NULL);
     assert(strstr(out, " mac_tx=") == NULL);
+    assert(!strstr(out, " mac_unknown=") && !strstr(out, " mac_sec="));
 
     reset_mocks();
     m.spinel = (struct lab_spinel_metrics){.timeout = 1, .reset = 2, .restore = 3, .parse = UINT32_MAX};
@@ -628,6 +632,7 @@ static void test_mac_snapshot(void)
                        " mac_acked=4294967295 mac_direct_exp=4294967295 mac_indirect_exp=4294967295"
                        " mac_cca=4294967295 mac_abort=4294967295 mac_busy=4294967295"
                        " mac_dup=4294967295 mac_fcs=4294967295"
+                       " mac_unknown=4294967295 mac_sec=4294967295"
                        " rcp_timeout=1 rcp_reset=2 rcp_restore=3 spinel_parse=4294967295 sample_s=3661\n") != NULL);
 }
 
