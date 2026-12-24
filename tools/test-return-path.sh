@@ -23,7 +23,8 @@ cmake --build "$build" --target openbr-echo-metrics openbr-return-path openbr-re
 "$build/openbr-echo-metrics" > "$build/echo-metrics.log"
 grep '^PASS  ' "$build/echo-metrics.log"
 python3 tests/echo_timing_replay.py
-for seed in 1 4 16 30 87; do
+echo_seeds=(1 4 16 30 87)
+for seed in "${echo_seeds[@]}"; do
     for mode in immediate deadline settled; do
         OT_NEXUS_SEED="$seed" "$build/openbr-echo-metrics" --"$mode" >"$build/echo-$mode-$seed.log"
         grep -Fx 'PASS  echo deadline sweep in both directions' "$build/echo-$mode-$seed.log"
@@ -41,6 +42,9 @@ for seed in 1 4 16 30 87; do
     grep -Fx 'PASS  both mesh directions distinguish dropped requests, dropped replies and late replies' "$build/echo-loss-$seed.log"
     python3 tests/echo_timing.py "$build/echo-loss-$seed.log"
 done
+python3 tests/echo_promotion.py "$build" --prefix echo- --require-promotion --seed-list "${echo_seeds[@]}"
+python3 tests/echo_promotion_replay.py "$build"
+python3 tests/echo_fixed.py "$build"
 "$build/openbr-return-path" > "$build/return.log"
 grep '^PASS  ' "$build/return.log"
 python3 tests/relay_restore.py "$build"

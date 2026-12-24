@@ -534,12 +534,55 @@ The receiver recorded a MAC security error in 399 of the 400 trials.
 Seed 87 had one missing request without such an increment. This stress
 test uses a shorter interval than the lab's 30-second probe cadence.
 
-To repeat, run the previous seed loop with each of `--immediate`,
-`--deadline` and `--settled` in place of `--loss`. Inspect the
-`deadline`, `missing` and `reorder` lines directly instead of invoking
-`echo_timing.py`. These are two-node simulations. The active physical
-run has stable sampled router roles and lacks these receive counters.
-The experiment does not explain the timeout in round 2762.
+We repeated all 600 runs with role and neighbor callbacks. The original
+output matched each baseline after excluding the two new observation
+lines. In all 72 delayed promotion intervals per build, the first
+matching frame entered the hook while the transmitter was a child.
+The sender removed the child and added the router at the same simulated
+timestamp. In the 53 missing cases the frame was due 6.73–982.25 ms
+after removal. In the other 19 it was due 15.28–442.32 ms before removal.
+The hook can also delay control traffic. It observes the first matching
+frame's scheduled delivery and cannot identify a particular rejected
+packet.
+
+We then held the delay constant for all 114 probes in each run. Each
+column below covers the same 100 seeds, 11,400 probes and 72 promotions
+per build. All received replies arrived before the one-second deadline.
+The builds agreed on outcomes. For seed 72 the role and neighbor events
+were 42.4 ms later in the radio-only build at 50, 100 and 250 ms.
+
+| Added delay (ms) | 0 | 10 | 25 | 50 | 100 | 250 | 500 | 750 | 900 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Absent callbacks | 0 | 1 | 2 | 4 | 5 | 14 | 29 | 39 | 45 |
+
+Seed 44 isolates why the scheduled arrival alone is insufficient.
+At 7 and 8 ms the first frame entered the hook **after** the transmitter
+became a router. Both replies arrived. At 9 and 10 ms it entered as a
+child and was due after replacement. Both callbacks were absent with
+one unknown-neighbor error each. At 6 ms the role callback occurred
+1,499.2 ms into the preceding 1,500 ms interval. Neither neighbor event
+was observed in that interval. Keep the transmitter role and the
+observation window alongside any timing comparison.
+
+To repeat after building, run the following in Bash. The regular
+`tools/test-return-path.sh` also runs a subset including seed 44 and
+checks altered logs for inconsistent evidence.
+
+```sh
+for build in build-ot-return build-ot-radio; do
+    for seed in {1..100}; do
+        for mode in immediate deadline settled; do
+            OT_NEXUS_SEED="$seed" "$build/openbr-echo-metrics" --"$mode" >"$build/echo-$mode-$seed.log" || exit 1
+        done
+    done
+    python3 tests/echo_promotion.py "$build" --prefix echo- --require-promotion || exit 1
+    python3 tests/echo_fixed.py "$build" --full || exit 1
+done
+```
+
+These are two-node simulations. The active physical run has stable
+sampled router roles and lacks these receive counters. The experiment
+does not explain the timeout in round 2762.
 
 #### Four-node forwarding load and mesh latency
 
