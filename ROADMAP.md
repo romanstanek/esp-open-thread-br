@@ -3425,6 +3425,16 @@ observed On after Check-In without actuating the light. An independent
 immediate status attempt after losing CloseSession recovered in 63,374 ms.
 The simulator drove wakes in the immediate trial.
 
+At `fae2551`, the controller and transit suites passed with four direct
+controls matched to a single simulated handoff capture and independently
+delimited command windows. Delaying the virtual controller by 1.4 seconds
+had reproduced an early wake outside the recorded Off command. Both split
+and symmetric trials passed with that delay after the fixture waited for
+UDP and Check-In registration before waking the sleepy light. The physical
+[replay procedure](docs/matter-controller.md#single-capture-handoff-check)
+also requires frames bracketing the watch and final command, plus separate
+review of tap drop counters.
+
 Physical acceptance still requires the candidate on the bench, independent
 path and discovery observations, and commissioning and control of the real
 always-on and sleepy lights. The simulation times are not hardware limits.
