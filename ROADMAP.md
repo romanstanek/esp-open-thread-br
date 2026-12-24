@@ -3258,6 +3258,33 @@ campaign. The [subtype capture procedure](docs/srp.md#separate-subtype-trial-on-
 has synthetic fixtures only. The physical fleet continued the `5c76c9d`
 endurance run throughout qualification.
 
+### Thirteen-hour physical memory checkpoint on December 23
+
+The `5c76c9d` fleet completed 157 polls over 46,800.158 host seconds
+with no health flags. All 6,240 wired and 3,120 mesh probes returned.
+MP10 remained the forwarding gateway. The P4 clock advanced 46,799
+seconds and the other clocks advanced 46,800 seconds. The modeled
+48-hour and seven-day timing ranges at 250 and 500 ms of assumed
+poll variation remained unchanged from the twelve-hour checkpoint.
+
+The [memory diagnostic](tools/soak_memory.py) excluded the first 12
+polls for warmup and used 145 readings per board. Slopes use actual
+uptime. Median changes compare polls 12–23 with 145–156, counting
+from zero. The largest free block stayed constant on all four boards.
+
+| Board | Free heap slope (B/h) | Median free change (B) | Median allocated block change |
+| --- | ---: | ---: | ---: |
+| S3 | +2.67 | +76 | 0 |
+| Waveshare | +6.46 | +76 | 0 |
+| MP10 | −4.45 | −156 | +1 |
+| P4 | −3.89 | 0 | 0 |
+
+MP10's hourly median allocated block count rose from 324 to 325,
+returned to 324 for two hours and ended at 325. P4 returned to 446
+after four hours at 447. Both declines reversed during observation.
+Keep checking for sustained growth through the full run. The counters
+cannot identify individual allocations or establish the absence of leaks.
+
 ## Evidence for every milestone
 
 - Run [host tests](tools/test.sh) and [firmware verification](tools/verify.py)
