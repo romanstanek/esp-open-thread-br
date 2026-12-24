@@ -842,6 +842,74 @@ The standby deadline is independent of that lease. A real partition or
 route change can revoke the reservation. No periodic probing, automatic
 fault detector or reboot configuration was installed on the boards.
 
+### Probe timing and the five-minute deadline
+
+On 24 December we sampled both neighbors' router tables every 100 ms
+in Nexus. The first zero outgoing link quality, loss of the established
+link and removal of the router ID are distinct observations. A zero time
+means the transition was unobserved and fails this regression. In these
+builds the leader first reported the old router ID missing on the same
+sample as local promotion. This does not resolve ordering within a tick.
+
+The table shows medians in seconds after the cut for the default build
+and the radio-only build, respectively. Each used seeds 1–100 with the
+reservation two seconds old. The second column uses the later of the
+two neighbors' first zero-quality samples in each run.
+
+| Echo senders after loss | Both have reported zero | Leader loses direct link | Survivor becomes primary | Automatic joins per 100 |
+| --- | ---: | ---: | ---: | ---: |
+| None | 98.10 / 97.60 | 97.90 / 97.45 | 289.45 / 290.40 | 63 / 60 |
+| Leader only | 97.95 / 97.60 | 121.60 / 121.60 | 288.25 / 287.20 | 71 / 72 |
+| Leader and parent | 16.10 / 16.10 | 122.00 / 121.95 | 213.30 / 213.10 | 100 / 100 |
+
+With both senders, promotion occurred a median 197.2 / 197.0 seconds
+after the later zero-quality observation. An early warning alone cannot
+authorize forwarding. In the passive runs, 61 of the 77 expired grants
+missed promotion and the remaining 16 missed listener registration.
+
+To separate probe timing from the age of the grant, run the following
+after building both Nexus variants.
+
+```sh
+python3 tests/mlr_phase_replay.py
+python3 tests/mlr_phase.py build-ot-return --seeds 100
+python3 tests/mlr_phase.py build-ot-radio --seeds 100
+```
+
+Each sender independently starts at its offset from reservation, repeats
+every five seconds and stops after four consecutive misses. The cut
+does not restart the schedules. Both senders must receive all pre-cut
+replies and show four additional direct retry expiries at 25 seconds
+after the cut. Each run checks the original partition, renewed listener,
+sleepy delivery, duplicate observation window and delivery after the
+old primary returns as secondary. The matrix reuses seeds across builds
+and schedules. The synchronized one-second runs at ages 30 and 90
+matched the original periodic controls on every measured outcome.
+
+| Grant age at cut | Automatic joins | Late promotion | Late listener | Late Ethernet join |
+| --- | ---: | ---: | ---: | ---: |
+| 30 s | 800/800 | 0 | 0 | 0 |
+| 60 s | 776/800 | 20 | 4 | 0 |
+| 90 s | 193/800 | 537 | 64 | 6 |
+
+Each expired grant appears once, at the first step still outstanding
+when the original 300 seconds elapsed. Automatic refers to joining
+Ethernet before expiry. The sleepy child may receive the packet later.
+Elapsed times in the logs use milliseconds.
+
+| Leader / parent offsets | Automatic at age 60 s, default / radio-only | At age 90 s |
+| --- | ---: | ---: |
+| 1 / 1 s | 97 / 97 | 24 / 23 |
+| 0.5 / 3 s | 97 / 100 | 21 / 25 |
+| 3 / 0.5 s | 96 / 97 | 20 / 26 |
+| 4.5 / 4.5 s | 94 / 98 | 29 / 25 |
+
+Changing offsets can exchange successes and failures. At age 90 s on
+radio-only, moving from 1 / 1 to 0.5 / 3 seconds recovered 20 seeds
+and lost 18 others. No tested offset guaranteed recovery across both
+builds at age 60 or 90 seconds. A physical comparison still needs
+independent observations of both neighbors, promotion and delivery.
+
 ## Passive Ethernet observation
 
 The experimental `--mdns` and `--bbr` profiles include this monitor. On an isolated lab link with routing active, use `lab mld on`,

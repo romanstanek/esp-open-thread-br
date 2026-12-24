@@ -116,10 +116,10 @@ in total showing no service. The updated listing still took about 108 seconds to
 Physical discovery needs independent service and packet observations.
 
 The 48-hour physical soak started on 23 December cannot pass the
-zero-loss check. At 35 hours 5 minutes the four boards had 422 samples
-with no reported health issues. All 16,840 wired replies arrived through
-MP10, including three that took at least one second. Of 8,420 mesh
-probes, 8,419 returned. In round 2762 the P4 CLI
+zero-loss check. At 35 hours 10 minutes the four boards had 423 samples
+with no reported health issues. All 16,880 wired replies arrived through
+MP10, including three that took at least one second. Of 8,440 mesh
+probes, 8,439 returned. In round 2762 the P4 CLI
 reported one packet sent to MP10 and none received within one second.
 The opposite probe took 36 ms. The next round passed in both directions.
 The observer stopped and the collector continued for diagnosis.
@@ -477,6 +477,13 @@ covered takeover in 63 of 100 default Nexus runs and 60 of 100 radio-only
 runs. The remaining 77 runs required a fresh grant. All 200 verified
 delivery through the survivor after the original primary returned as
 secondary. These simulations reuse the same seeds across builds.
+
+Of the 77 expired reservations, 61 missed promotion and 16 missed
+listener registration. In [2,400 matched periodic probe trials](docs/multicast.md#probe-timing-and-the-five-minute-deadline),
+automatic joins fell from 800/800 at grant age 30 seconds to 776/800
+at 60 seconds and 193/800 at 90 seconds. Staggering the senders
+did not consistently improve recovery. The five-minute deadline and
+physical firmware are unchanged.
 
 The [integrated multicast test](docs/multicast.md#single-group-forwarding-on-the-isolated-bench)
 reproduced queued traffic crossing a loss of either the backbone

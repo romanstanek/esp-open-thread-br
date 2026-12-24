@@ -6,8 +6,14 @@ import statistics
 import subprocess
 import sys
 
+from mlr_links import deadline_summary, link_summary, read_links
 
-def check(log, mode):
+
+def reservation_age(mode):
+    return {"periodic-30": 30000, "periodic-90": 90000}.get(mode, 2000)
+
+
+def check(log, mode, *, phase=None):
     lines = log.read_text().splitlines()
 
     def require(ok, reason):
@@ -19,8 +25,18 @@ def check(log, mode):
         require(len(values) == 1, f"Missing or duplicate {prefix}")
         return values[0]
 
-    age = {"periodic-30": 30000, "periodic-90": 90000}.get(mode, 2000)
-    if mode.startswith("periodic-"):
+    age = reservation_age(mode)
+    require((phase is not None) == (mode == "periodic-phase"), "Missing or unexpected probe phase")
+    if phase is not None:
+        age, leader, parent = phase
+        require(age in (30000, 60000, 90000) and all(500 <= t <= 4500 and t % 100 == 0
+                                                    for t in (leader, parent)), "Invalid probe schedule")
+        sent = age // 5000 + 4
+        expected = (f"phase age={age} offsets={leader},{parent} sent={sent},{sent} "
+                    "retry_expiries=4,4")
+        require([s for s in lines if s.startswith(("phase ", "periodic ", "probe replies="))] == [expected],
+                "Unexpected probe phase or counters")
+    elif mode.startswith("periodic-"):
         expected = f"periodic age={age} sent={age // 5000 + 4} retry_expiries=4,4"
         require([s for s in lines if s.startswith("periodic ")] == [expected], "Unexpected periodic probes")
     elif mode != "power-cut":
@@ -45,8 +61,29 @@ def check(log, mode):
     deadline = 300000 - age
     require(ready < deadline if automatic else ready >= deadline + 5000, "Invalid reservation deadline")
     require(0 < restored <= 200000 and 0 < receipt <= 20000, "Invalid power return timing")
-    return dict(automatic=automatic, primary=primary, registration=registered, delivery=delivered,
-                router_return=restored, post_return_receipt=receipt)
+    observed = ready if automatic else ready - 5000
+    links = read_links(lines, primary, observed)
+    if phase is not None:
+        require(all(t % 100 == 0 for t in (primary, registered, ready, delivered, restored, receipt)),
+                "Invalid sampling tick")
+        # The loop observes the listener every 100 ms and the worker acts
+        # within one second. An expired token gets a further 5 s hold-off.
+        require(registered <= observed <= registered + 1000 and observed < 420000 and
+                (automatic or observed == max(registered, deadline)), "Invalid listener or rearm delay")
+        window = lines[lines.index(expected)+1:-3]
+        require(len(window) == 9 and window[0].startswith("zero_quality ") and window[1].startswith("links "),
+                "Missing phase link observations")
+        window = window[2:]
+        joined = "standby joined" if automatic else "explicit rearm"
+        delivery = "standby delivered" if automatic else "rearmed delivered"
+        require(window == [f"standby primary by {primary} ms",
+                           f"original registration observed by {registered} ms",
+                           f"{joined} by {ready} ms", f"{delivery} by {delivered} ms",
+                           "PASS  sleepy proxy registers with alternate primary and returns after failback",
+                           f"restored router by {restored} ms", f"restored delivery by {receipt} ms"],
+                "Unexpected recovery sequence")
+    return dict(automatic=automatic, primary=primary, registration=registered, ready=ready, delivery=delivered,
+                router_return=restored, post_return_receipt=receipt, **links)
 
 
 def run(build, mode, seeds):
@@ -70,7 +107,9 @@ def run(build, mode, seeds):
             raise SystemExit(f"{mode} trial required rearming")
         if mode == "power-cut" and seeds >= 100 and automatic in (0, seeds):
             raise SystemExit("Passive trials must cover both grant outcomes")
-        print(f"{mode} automatic={automatic} rearmed={seeds - automatic}")
+        print(f"{mode} automatic={automatic} rearmed={seeds - automatic} "
+              f"{deadline_summary(results, reservation_age(mode))}")
+        print(f"{mode} median_ms {link_summary(results)}")
         for field in ("primary", "registration", "delivery", "router_return", "post_return_receipt"):
             for auto in (True, False):
                 values = [row[field] for row in results if row["automatic"] == auto]

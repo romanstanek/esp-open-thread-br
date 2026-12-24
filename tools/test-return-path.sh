@@ -162,6 +162,8 @@ awk '
 # Match the same power cuts with one and two probing neighbors. Require
 # expiry, power return and the healthy and one-way radio controls.
 python3 tests/mlr_recovery.py "$build"
+python3 tests/mlr_phase_replay.py
+python3 tests/mlr_phase.py "$build"
 python3 tests/matter_mlr.py "$build"
 python3 tests/matter_outage.py "$build"
 python3 tests/srp_return_measurements.py
