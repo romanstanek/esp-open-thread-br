@@ -185,7 +185,8 @@ static int MeshCut(Core &sim, Trial &x, Trial &y, const char *mode, bool xFirst,
     Trial::Path right[] = {{x, b, discovered_b}, {y, b, discovered_b}};
     unsigned seq = 0;
     const auto ra = otThreadGetRloc16(&a.GetInstance());
-    const bool outage = !strcmp(mode, "healthy-outage");
+    const bool stop = !strcmp(mode, "healthy-stop");
+    const bool outage = stop || !strcmp(mode, "healthy-outage");
     const bool loss = outage || !strcmp(mode, "healthy-loss");
     const bool healthy = loss || !strcmp(mode, "healthy-clear");
     auto expired = [](Trial &t) { return otLinkGetCounters(&t.peer.GetInstance())->mTxDirectMaxRetryExpiry; };
@@ -235,13 +236,41 @@ static int MeshCut(Core &sim, Trial &x, Trial &y, const char *mode, bool xFirst,
         // on A. Keep its radio, Thread publication and Ethernet link up.
         if (outage && measuring && seq == 7)
         {
-            discovered_a.routes(nullptr, nullptr);
+            if (stop)
+            {
+                // Pin only the first peer in this order. The other three
+                // refusals must not appear in the firmware trace.
+                lab_drop_trace drop{};
+                drop.start = true;
+                memcpy(drop.host, t.host.mFields.m8, 16);
+                memcpy(drop.peer, t.dst.mFields.m8, 16);
+                discovered_a.drop_control(&drop);
+                VerifyOrQuit(drop.ok && index == unsigned(!xFirst));
+                printf("drop_trace=armed\n");
+                discovered_a.stop(Now());
+            }
+            else discovered_a.routes(nullptr, nullptr);
             x.stopped = y.stopped = Now();
             x.stoppedUs = y.stoppedUs = ReturnWire::Clock();
         }
         if (outage && measuring && seq == 14)
         {
-            discovered_a.routes(x.host.mFields.m8, x.dst.mFields.m8);
+            if (stop)
+            {
+                lab_drop_trace drop{};
+                discovered_a.drop_control(&drop);
+                const auto &first = history.at(6);
+                // Host sys_now() is quantized to whole milliseconds.
+                VerifyOrQuit(first.seq == 7 && first.stoppedUs % 1000 == 0 &&
+                             drop.ok && !drop.conflict && drop.identifier == 123 && drop.payload == 1232 &&
+                             drop.rejected == ((1ULL << 7) | (1ULL << 9) | (1ULL << 13)) &&
+                             drop.first_seq == 7 && drop.first_us == (first.replyAt - first.stopped) * 1000u);
+                printf("drop_trace=end id=%u payload=%u rejected=%016llx first_seq=%u first_us=%u conflict=%u\n",
+                       drop.identifier, drop.payload, static_cast<unsigned long long>(drop.rejected),
+                       drop.first_seq, drop.first_us, unsigned(drop.conflict));
+                discovered_a.resume(x.host.mFields.m8, x.dst.mFields.m8, Now());
+            }
+            else discovered_a.routes(x.host.mFields.m8, x.dst.mFields.m8);
             x.stopped = y.stopped = 0;
             x.stoppedUs = y.stoppedUs = 0;
         }

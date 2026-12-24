@@ -97,6 +97,16 @@ static void discovered_routes(const uint8_t *link, const uint8_t *omr)
     lab_auto_routes(lab_generation(), link, omr);
 }
 
+static void discovered_resume(const uint8_t *link, const uint8_t *omr, uint32_t now)
+{
+    assert(now >= clock_ms && !lab_enabled() && !lab_auto_ready());
+    clock_ms = now;
+    lab_begin_auto();
+    discovered_routes(link, omr);
+    assert(lab_auto_ready());
+    lab_enable();
+}
+
 static void discovered_report_control(struct lab_report_trace *trace, uint32_t now)
 {
     assert(now >= clock_ms);
@@ -144,4 +154,5 @@ __attribute__((visibility("default"))) const DiscoveredApi DISCOVERED_API = {
     .discovery_epoch = lab_discovery_epoch,
     .report_control = discovered_report_control,
     .admit_control = discovered_admit_control,
+    .resume = discovered_resume,
 };

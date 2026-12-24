@@ -84,7 +84,7 @@ static int MeshLoad(const char *path, const char *mode, const char *order)
     const bool mirror = schedule.active && !strcmp(mode, "detect-y");
     if (mirror) mode = "detect";
     const bool healthy = !strcmp(mode, "healthy-loss") || !strcmp(mode, "healthy-clear") ||
-                         !strcmp(mode, "healthy-outage");
+                         !strcmp(mode, "healthy-outage") || !strcmp(mode, "healthy-stop");
     if (healthy) VerifyOrQuit(gapSeq == 11 && !latePhase);
     if (schedule.active) VerifyOrQuit(!strcmp(mode, "detect") || healthy);
     const bool checked = restore || schedule.active || !strcmp(path, "checked");

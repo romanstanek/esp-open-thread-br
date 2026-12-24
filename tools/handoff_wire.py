@@ -202,10 +202,14 @@ def check_path_traces(stem, count, staged):
         return end, ident, accepted
 
     admission = read(".admit")
-    primary, secondary, _ = parse_admissions(admission, count, staged)
+    primary, secondary, elapsed = parse_admissions(admission, count, staged)
     end, ident, accepted = peer(".peer", count)
     drop = read(".drop")
-    rejected, _, _ = parse_drops(drop, ident, 8, count)
+    rejected, _, first_us = parse_drops(drop, ident, 8, count)
+    # The admission trace encloses the entire drop trace. Compare only
+    # durations, with slack for the independent gateway clocks.
+    if first_us > elapsed + 100_000:
+        raise ValueError("rejection outside survivor trace")
     train = scan(read(".ping"), 8)
     replies = sum(1 << seq for seq in train.rtts_ms)
     if (train.sent != count or (primary[1] and primary[0] != ident) or
@@ -218,7 +222,7 @@ def check_path_traces(stem, count, staged):
             raise ValueError("secondary peer and admission evidence disagree")
     elif stem.with_suffix(".second").exists() or stem.with_suffix(".second").is_symlink():
         raise ValueError("unexpected secondary peer trace")
-    return end, other, drop, admission
+    return end, other, drop, admission, elapsed
 
 
 def compare_host(log, host, peer, sent, replies, size, zone, *, hop_limits=None):

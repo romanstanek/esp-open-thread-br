@@ -272,6 +272,16 @@ class CampaignTap(unittest.TestCase):
                         dict(seq=24, ingress="new", peer=stage, survivor_admitted=admitted,
                              departing_rejected=rejected)])
                     self.assertEqual(event["peer_outputs"], 39 + (stage == "output_accepted_locally"))
+                    if rejected:
+                        # Seq 24 was sent about two seconds after stop. A
+                        # rejection cannot precede that request or occur
+                        # after the enclosing survivor trace has closed.
+                        valid = drop.read_text()
+                        for delay in (1, 20_000_000, 4294967295):
+                            with self.subTest(first_us=delay):
+                                drop.write_text(valid.replace("first_us=2100000", f"first_us={delay}"))
+                                with self.assertRaises(ValueError):
+                                    inspect_edge(stem, tap, INVENTORY, "staged", "m", "p", "UTC", secondary=True)
 
     def test_pin_requires_selected_fleet(self):
         fixtures = runpy.run_path(str(HERE / "handoff_peers.py"))

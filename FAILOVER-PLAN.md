@@ -2012,6 +2012,13 @@ stream and cannot exclude loss elsewhere.
 `first_seq` names the first matching rejection, which may be out of
 order. `first_us` measures from the local stop timestamp just before
 disabling forwarding. Do not align it directly with the Ethernet clock.
+In the four-board runner the survivor trace opens before ping launch
+and closes after the departing trace. The stop lies between command
+and acknowledgement. Replay therefore rejects a first delay that
+would place the rejection before its request even with the latest stop,
+or past the enclosing trace even with the earliest stop. Allow 100 ms
+of clock uncertainty at each bound. A standalone trace lacks these
+cross-checks.
 The simulated lwIP clock advances in milliseconds. Nexus independently
 measures the same interval in microseconds.
 
@@ -2698,6 +2705,21 @@ the host. Across the 100 matched pairs, gateway arrival times through
 Only the gateway observations separated these two causes of loss.
 The physical P4 to MP10 timeout in round 2762 was a mesh probe,
 outside the scope of this wired-host comparison.
+
+The `healthy-stop` arm repeats that forwarding outage using the
+firmware's intentional stop and invalidation functions. It leaves
+the simulated Thread publication and radio in place. Open A's drop
+trace for the first peer, stop before sequence 7, read the trace
+while forwarding is disabled and restart local forwarding before 14.
+Both peer orders and both streak rules across the same 25 seeds
+produced 100 traces. The handoff reader decoded exactly sequences
+7, 9 and 13 in each. Sequence 11 never reached B. The other three
+rejections belonged to the unmonitored peer. Each first delay agreed
+with the independent Nexus timestamp to the simulated millisecond.
+Host receipts and promotion decisions matched the route withdrawal
+controls. This validates single-peer rejection attribution during a
+planned stop. An active gateway cannot close this trace successfully,
+so this test supplies no automatic detector for an unexpected outage.
 
 #### Changing peer check timing at 1 Hz
 

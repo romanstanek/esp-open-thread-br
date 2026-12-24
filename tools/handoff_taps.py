@@ -112,10 +112,20 @@ def inspect_edge(stem, capture, data, mode, old, new, zone, *, secondary=False):
     rejected = []
     trace = None
     if stem.with_suffix(".peer").exists():
-        primary, second, drops, trace = check_path_traces(stem, MODES[mode], secondary)
+        primary, second, drops, trace, elapsed_us = check_path_traces(stem, MODES[mode], secondary)
         admission["peer_trace"] = compare_peer(primary, window["identifier"], 8, probes)
         admission["drop_trace"] = compare_drops(drops, window["identifier"], 8, probes)
         rejected = admission["drop_trace"]["rejected"]
+        if rejected:
+            # The stop happens between command and ACK. A's first rejection
+            # follows its own request and precedes B closing the outer trace.
+            # Allow the campaign's 100 ms clock tolerance at each bound.
+            first = admission["drop_trace"]["first_seq"]
+            delay = admission["drop_trace"]["first_us"] * 1000
+            request = window["first"] + probes[first]["sent_ns"]
+            require(request <= ack + delay + 100_000_000 and
+                    command - launch + delay <= elapsed_us * 1000 + 100_000_000,
+                    "rejection outside request and trace window")
         if secondary:
             compare_peer(second, other_stream[0], 8, other_stream[1])
         admission["peer_outputs"] = secondary_replies + sum(

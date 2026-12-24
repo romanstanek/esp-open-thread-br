@@ -5,6 +5,10 @@ from dataclasses import dataclass
 import os
 from pathlib import Path
 import subprocess
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+from handoff_wire import parse_drops
 
 
 @dataclass
@@ -59,10 +63,11 @@ def trial(build, seed, order, mode, rule):
     masks = [0, 0]
     streak = [0, 0]
     drops = {7, 8, 9, 10}
-    if mode in ("healthy-loss", "healthy-outage"):
+    withdrawal = mode in ("healthy-outage", "healthy-stop")
+    if mode == "healthy-loss" or withdrawal:
         drops.update((12, 13))
     rejected = {}
-    refused = sorted(drops) if mode == "healthy-outage" else []
+    refused = sorted(drops) if withdrawal else []
     for seq, event, local in zip(refused, rows("host_reject", len(refused)),
                                  rows("rejected", len(refused)), strict=True):
         number, elapsed = map(int, event)
@@ -70,6 +75,26 @@ def trial(build, seed, order, mode, rule):
         require(number == seq and 0 < arrival <= 500000 and local == [f"after_us={elapsed}"],
                 f"bad gateway rejection {seq}")
         rejected[seq] = arrival
+    traces = [(i, line) for i, line in enumerate(lines) if line.startswith("drop_trace")]
+    require(len(traces) == (2 if mode == "healthy-stop" else 0), "unexpected drop trace count")
+    if traces:
+        (arm_at, arm), (end_at, end) = traces
+        arrivals = [i for i, line in enumerate(lines) if line.startswith("rejected ")]
+        require(arm == "drop_trace=armed" and arm_at < arrivals[0] <= arrivals[-1] < end_at,
+                "drop trace outside rejection window")
+        # The firmware observes only the first peer in the alternating
+        # schedule. Sequence 11 never reached B and cannot have a reply.
+        watched = [seq for seq in rejected if (seq - 5) % 2 == 0]
+        mask = sum(1 << seq for seq in watched)
+        first = watched[0]
+        try:
+            bits, seq, delay = parse_drops(f"{arm}\n{end}\n", 123, 1232, 23)
+        except ValueError as error:
+            raise ValueError(f"{label} incorrect firmware drop trace") from error
+        require(bits == mask and seq == first, "incorrect firmware drop trace")
+        # The stop is on an integral millisecond and sys_now() truncates.
+        require(delay == rejected[first] // 1000 * 1000,
+                "incorrect first firmware rejection time")
     high = False
     received = {}
     outputs = []
@@ -134,8 +159,9 @@ def sweep(build, seeds):
     cuts = [(seed, order) for seed in seeds for order in ("x-first", "y-first")]
     reference = None
     losses = {}
+    outages = {}
     with ThreadPoolExecutor(max_workers=4) as pool:
-        for mode in ("healthy-clear", "healthy-loss", "healthy-outage"):
+        for mode in ("healthy-clear", "healthy-loss", "healthy-outage", "healthy-stop"):
             for rule in ("reset", "keep"):
                 jobs = [pool.submit(trial, build, seed, order, mode, rule) for seed, order in cuts]
                 runs = [job.result() for job in jobs]
@@ -144,10 +170,15 @@ def sweep(build, seeds):
                 if mode == "healthy-loss":
                     losses[rule] = runs
                 if mode == "healthy-outage":
+                    outages[rule] = runs
                     for case, loss, outage in zip(cuts, losses[rule], runs, strict=True):
                         compare_outage((case, rule), loss, outage)
+                if mode == "healthy-stop":
+                    for case, outage, stop in zip(cuts, outages[rule], runs, strict=True):
+                        if stop != outage:
+                            raise ValueError(f"{case} {rule} stop differs from route withdrawal")
                 for case, base, run in zip(cuts, reference, runs, strict=True):
-                    if run.before != base.before or (mode != "healthy-outage" and run.before_rtts != base.before_rtts):
+                    if run.before != base.before or (not run.rejected and run.before_rtts != base.before_rtts):
                         raise ValueError(f"{case} {mode} {rule} unmatched evidence through 9 s")
                 print(mode, rule, "trials", len(runs), "promoted without cut", sum(r.promoted for r in runs),
                       "B admissions", 17 * len(runs), "A outputs", sum(r.outputs.count("A") for r in runs),

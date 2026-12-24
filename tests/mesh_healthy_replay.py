@@ -25,9 +25,14 @@ def check(build):
     reset = sample(loss, "reset")
     control = sample(clear, "keep")
     outage = "healthy-outage"
+    stop = "healthy-stop"
     refused = sample(outage, "keep")
+    stopped = sample(stop, "keep")
     for rule, baseline, observed in (("keep", keep, refused), ("reset", reset, sample(outage, "reset"))):
-        mesh_healthy.compare_outage(rule, replay(baseline, loss, rule), replay(observed, outage, rule))
+        disabled = replay(observed, outage, rule)
+        mesh_healthy.compare_outage(rule, replay(baseline, loss, rule), disabled)
+        if replay(stopped if rule == "keep" else sample(stop, rule), stop, rule) != disabled:
+            raise AssertionError("stop differs from route withdrawal")
 
     def reject(text, reason, mode=loss, rule="keep"):
         try:
@@ -75,7 +80,24 @@ def check(build):
             raise
     else:
         raise AssertionError("accepted mismatched gateway arrival")
-    print("PASS  rejected incorrect no-cut paths, receipts, promotions, reboot, rejections and swapped controls")
+    reject(stopped, "unexpected drop trace count", outage)
+    reject(refused, "unexpected drop trace count", stop)
+    armed = "drop_trace=armed\n"
+    reject(stopped.replace(armed, ""), "unexpected drop trace count", stop)
+    reject(stopped.replace(armed, armed * 2), "unexpected drop trace count", stop)
+    end, = [line for line in stopped.splitlines() if line.startswith("drop_trace=end ")]
+    reject(stopped.replace(end + "\n", "").replace(armed, armed + end + "\n"),
+           "drop trace outside rejection window", stop)
+    for field, bad in (("id=123", "id=124"), ("payload=1232", "payload=8"),
+                       ("first_seq=7", "first_seq=9"), ("conflict=0", "conflict=1"),
+                       ("rejected=0000000000002280", "rejected=0000000000000a80")):
+        # The shifted mask substitutes the unadmitted seq 11 for 13.
+        reject(stopped.replace(end, end.replace(field, bad)), "incorrect firmware drop trace", stop)
+    first = stamp // 1000 * 1000
+    for delta in (1, 1000):
+        reject(stopped.replace(f"first_us={first} ", f"first_us={first + delta} "),
+               "incorrect first firmware rejection time", stop)
+    print("PASS  rejected incorrect no-cut paths, receipts, promotions, reboot, drop traces and swapped controls")
 
 
 if __name__ == "__main__":
