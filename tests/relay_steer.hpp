@@ -1,6 +1,6 @@
 // Sample Network Data independently on the relay leader, the departing
 // gateway, its replacement and the peer. A bit records low preference.
-enum class Steer { Off, Equal, Leader, Retry, Worker, Qualified, All, Settled };
+enum class Steer { Off, Equal, Leader, Retry, Worker, Qualified, All, Settled, Timed };
 
 class RelaySteering
 {
@@ -26,7 +26,11 @@ public:
         for (;;)
         {
             unsigned mask = Sample(nullptr, elapsed, next());
-            if (plan == Steer::Equal ? elapsed == waitMs : (mask & required) == required) break;
+            if (plan == Steer::Equal || plan == Steer::Timed)
+            {
+                if (elapsed == waitMs) break;
+            }
+            else if ((mask & required) == required) break;
             VerifyOrQuit(elapsed < 30000);
             sim.AdvanceTime(1);
             ++elapsed;

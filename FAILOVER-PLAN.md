@@ -975,7 +975,12 @@ needs a distinct request sent to B between the padded election start
 and the padded end of the poll reporting it. This check assumes no
 unrelated echo traffic or old Ethernet backlog at promotion. It bounds
 possible queue activity without identifying individual buffered probes.
-Lifetime maximum reinjection waits must stay below 3,000 ms. A request can drop
+Lifetime maximum reinjection waits must stay below 3,000 ms. Each rise
+also needs a distinct request early enough to have waited that long by
+the poll deadline, allowing one millisecond for tick rounding. A
+synthetic replay with 500 ms available accepted a reported 501 ms and
+rejected 502 ms and 2,999 ms. An unchanged maximum from a prior
+election does not need a new request. A request can drop
 before admission and an admitted packet can fail to reach the wire.
 Review refusals, drops, IP errors and recovery time separately. A
 successful replay can include packet loss.
@@ -3062,6 +3067,42 @@ to medium. Only these 46 paired trials triggered a retry. A successful
 echo alone therefore cannot confirm rollback. In two equal-preference
 controls, the peer switched back to the original gateway during probe 7.
 Both the relay trace and the receiving gateway confirmed that switch.
+
+### Fixed-time relay cuts during planned handoff
+
+On 24 December, [the timing sweep](tests/relay_timing.py) compared the
+22 and 25 second endpoints of the planned handoff window against an
+immediate cut. At each endpoint the routing manager either kept both
+routes at medium or lowered the departing route at time zero. The test
+cut radio contact at the specified time regardless of convergence. It
+required all four views to show low and the peer to select the alternate
+at each demoted cut. Both radio directions returned before probe 5.
+Each row represents 100 seeds and ten one-second probes per seed, per
+build. Both Nexus builds produced the same totals. Each instrumented
+run matched its stock run.
+
+| Cut time | Departing preference | Misses | Relay retry expiries | Longest preference rollback |
+| --- | --- | ---: | ---: | ---: |
+| Immediate | Medium | 529 | 400 | Unchanged |
+| 22 s | Medium | 528 | 400 | Unchanged |
+| 22 s | Low | 0 | 0 | 100 ms |
+| 25 s | Medium | 541 | 400 | Unchanged |
+| 25 s | Low | 0 | 0 | 100 ms |
+
+Waiting at equal preference reduced misses in 12 seeds at 22 seconds
+and five seeds at 25 seconds. It increased misses in 11 and 14 seeds,
+respectively. At 25 seconds in seed 89 the alternate rejected probe
+5's reply after clearing a loop. The relay sent probe 6's reply there
+again, but the alternate already had no route. By probe 7 the relay
+itself had no route. Probe 8 first reached the original gateway.
+
+Repeat with `python3 tests/relay_timing.py build-ot-radio` or
+`build-ot-return` after building both relay executables with
+`tools/test-return-path.sh` for that configuration. The experiment
+supports checking actual peer selection before a planned cut. It
+does not establish that either delay is sufficient on hardware. It
+omits Ethernet route choice, traffic during the wait and a physical
+power cycle.
 
 ### Firmware retry after clearing route preference
 

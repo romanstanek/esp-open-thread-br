@@ -22,8 +22,9 @@ def check_delivery(stock, traced, original, alternate, cut, equal, managed):
     require(len(rows) == 10, "incomplete relay observations")
     relay = relay_restore.PROBE.fullmatch(rows[0][0]).group(3)
     routers = original, alternate, relay
+    timed = equal and managed and cut["ms"] == "25000"
     if equal:
-        _, _, counts, *_ = relay_restore.parse(stock, 5, managed=managed)
+        _, _, counts, *_ = relay_restore.parse(stock, 5, managed=managed, timed_control=timed)
         misses = counts["lost"]
     else:
         misses = 0
@@ -36,6 +37,19 @@ def check_delivery(stock, traced, original, alternate, cut, equal, managed):
                     (i, cut["selected"] if i == 1 else alternate, relay, alternate, i, "0"), "gateway receipt")
             require(hop == f"hop probe={i} relay_next=direct", "relay path")
     _, outcomes = relay_frames.check(stock, traced, 5, routers, rows, steering_trial=True, steered=not equal, managed=managed)
+    if outcomes["alternate_absent"]:
+        require(timed, "alternate route unexpectedly absent after loop")
+        # A drop at the alternate and one at the relay can produce
+        # identical gateway counters. Both traces must be present.
+        for probe in (6, 7):
+            line, = [line for line in traced.splitlines()
+                     if line.startswith(f"forward id={probe} ") and "result=NoRoute" in line]
+            altered = traced.replace(line + "\n", "")
+            try:
+                relay_frames.check(stock, altered, 5, routers, rows, steering_trial=True, managed=True)
+            except ValueError:
+                continue
+            raise ValueError("accepted missing no-route trace")
     expiry = int(rows[-1][0].split("relay_delta=")[1])
     if not equal:
         require(outcomes["OK"] == 10 and expiry <= 1, "steered transmission")
@@ -99,7 +113,8 @@ def run(build, seed, arm, managed):
             elapsed = int(retries[0]["ms"]) - delay - 10000
             require(elapsed % 500 == 0 and elapsed < 30000, "retry outside the worker window")
     return dict(delay=delay, stale=stale, retry=bool(retries), expiry=expiry, misses=misses, rollback=rollback,
-                changed=outcomes["route_appeared"], switched=outcomes["in_flight_switch"],
+                cleared=outcomes["alternate_absent"], changed=outcomes["route_appeared"],
+                switched=outcomes["in_flight_switch"],
                 partial=cut["low"] == "1", identity=(routers, start), prefix=traced.split("hop probe=10")[0])
 
 

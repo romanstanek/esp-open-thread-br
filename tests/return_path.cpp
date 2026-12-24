@@ -1111,6 +1111,12 @@ int main(int argc, char **argv)
             else if (!strcmp(argv[2], "worker") && !strcmp(argv[1], "--relay-manager")) plan = Steer::Worker;
             else if (!strcmp(argv[2], "all")) plan = Steer::All;
             else if (!strcmp(argv[2], "settled")) plan = Steer::Settled;
+            else if (!strcmp(argv[1], "--relay-manager") &&
+                     (!strcmp(argv[2], "low-22") || !strcmp(argv[2], "low-25")))
+            {
+                plan = Steer::Timed;
+                wait = !strcmp(argv[2], "low-22") ? 22000 : 25000;
+            }
             else
             {
                 char *end;

@@ -39,11 +39,16 @@ def check(stock, traced, restore, routers, rows, *, steering_trial=False, steere
                              f"{done} mac={dest} result={status}"])
             outcomes[status] += 1
         elif path == "alternate":
+            # After the alternate clears a loop, the relay can send
+            # another reply there before learning that route is gone.
+            rejection = f"forward id={i} node={alternate} from={relay} dest={dest}"
+            absent = f"{rejection} prior=fffe next=fffe result=NoRoute"
+            cleared = (managed and steering_trial and i == restore + 1 and outcomes["alternate_loop"]
+                       and absent in actual)
             expected.extend([f"{ingress} prior={alternate} next={alternate} result=OK",
-                             f"forward id={i} node={alternate} from={relay} dest={dest} "
-                             f"prior={relay} next=fffe result=NoRoute",
+                             absent if cleared else f"{rejection} prior={relay} next=fffe result=NoRoute",
                              f"{done} mac={alternate} result=OK"])
-            outcomes["alternate_loop"] += 1
+            outcomes["alternate_absent" if cleared else "alternate_loop"] += 1
         else:
             prior = peer if path == "peer" else "fffe"
             # A route can appear between the pre-request lookup and relay

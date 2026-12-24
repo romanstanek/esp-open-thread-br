@@ -42,6 +42,12 @@ The estimate is 16/24 points (67%). One of six milestones has completed
 all acceptance steps. The score is an engineering estimate, separate from
 the packet delivery rates and the count of tested hardware pairs.
 
+In [fixed-time simulated relay cuts](FAILOVER-PLAN.md#fixed-time-relay-cuts-during-planned-handoff),
+leaving both routes at medium lost 528 of 1,000 probes after waiting
+22 seconds and 541 after 25 seconds. Lowering the departing route first
+lost none at either delay. The test restored radio contact before the
+fifth probe. Physical handoff still requires route and traffic evidence.
+
 In [simulated leader loss](FAILOVER-PLAN.md#survivor-network-id-timeout),
 a 30-second timeout reduced median first reply from 129.773 to 47.001
 seconds with the update acknowledged. When the original leader returned

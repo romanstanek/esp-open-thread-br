@@ -16,7 +16,7 @@ PROBE = re.compile(r"relay probe=(\d+) dest=([0-9a-f]{4}) mac=([0-9a-f]{4}) afte
                    r"reply=(\d+) original_reply=(\d+) peer_delta=0 relay_delta=(\d+)")
 
 
-def parse(output, restore, *, managed=False):
+def parse(output, restore, *, managed=False, timed_control=False):
     events = [line for line in output.splitlines() if line.startswith(("relay probe=", "restore both "))]
     if len(events) != 11 or events[restore - 1] != f"restore both probe={restore}":
         raise ValueError("missing or mistimed radio restoration")
@@ -53,7 +53,9 @@ def parse(output, restore, *, managed=False):
         if not path:
             raise ValueError("missing relay lookup")
         if path[1] != "direct":
-            if i not in (5, 6) or dest != lost or delivered[-1] != "lost":
+            # The 25 s manager control also saw a missing route at probe 7.
+            late = timed_control and managed and restore == 5 and i == 7 and path[1] == "none"
+            if (i not in (5, 6) and not late) or dest != lost or delivered[-1] != "lost":
                 raise ValueError(f"unexpected indirect relay path {line}")
             indirect[i, path[1]] += 1
         elif i >= restore and delivered[-1] == "lost":
@@ -70,7 +72,7 @@ def parse(output, restore, *, managed=False):
     if restore <= 4:
         if first != restore or switches:
             raise ValueError("early restoration failed to retain the original gateway")
-    elif first not in (5, 6, 7) or len(switches) > 2 or any(i < 4 for i in switches):
+    elif first not in ((5, 6, 7, 8) if timed_control else (5, 6, 7)) or len(switches) > 2 or any(i < 4 for i in switches):
         raise ValueError("unexpected recovery after four relay expiries")
     if "lost" in delivered[first - 1:]:
         raise ValueError("delivery failed after first recovery")
