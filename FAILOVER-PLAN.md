@@ -3180,6 +3180,22 @@ observed after withdrawal on either gateway excludes the request.
 The [gateway trace](#trace-replies-rejected-on-the-departing-gateway)
 can test that explanation independently on a future physical run.
 
+Run `python3 tests/stop_wire.py build-ot-radio --sweep` for the 30 ms
+case. In each of 300 simulated runs, both firmware traces matched the
+captured output over all 24 full-size requests. The table follows
+sequence 9 alone. Each row uses the same seeds 1–100.
+
+| Sequence 9 request path | Reply via departing | Reply via survivor | Rejected at departing |
+| --- | ---: | ---: | ---: |
+| Departing | 36 | 41 | 23 |
+| Survivor without steering | 16 | 69 | 15 |
+| Survivor after staged demotion | 0 | 100 | 0 |
+
+In 16 runs a survivor-bound request still returned over the departing
+gateway. All 38 missing replies had a matching rejection on the
+departing gateway and no observation on the survivor. These observations
+require the two gateway traces and a complete simulated Ethernet tap.
+
 Run `python3 tests/stop_wire.py build-ot-radio` after the radio-only
 build. The test wraps the simulated IPv6 packets in synthetic Ethernet
 headers and passes them to the tap reader without adjusting timestamps.

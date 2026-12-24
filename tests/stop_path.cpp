@@ -366,6 +366,18 @@ int main(int argc, char **argv)
         SuccessOrQuit(peer.Get<Ip6::Icmp>().UnregisterHandler(handler));
         return 0;
     }
+    uint64_t survivorReplies = 0;
+    if (t.tap)
+    {
+        lab_return_trace active{};
+        active.start = true;
+        memcpy(active.host, t.host.mFields.m8, 16);
+        memcpy(active.peer, t.dst.mFields.m8, 16);
+        survivor.api.set_time(Now());
+        survivor.api.return_control(&active);
+        VerifyOrQuit(active.ok);
+        printf("return_trace=armed\n");
+    }
     lab_drop_trace trace{};
     trace.start = true;
     memcpy(trace.host, t.host.mFields.m8, 16);
@@ -448,6 +460,9 @@ int main(int argc, char **argv)
                t.seq, viaOld ? "old" : "new", forwarded, t.reached, t.selected, t.returned, t.delivered);
         VerifyOrQuit(forwarded == !(late && t.seq == 9) && t.reached == forwarded);
         VerifyOrQuit(t.delivered == (t.returned == next || (t.returned == prior && (!t.stopped || completed))));
+        // Compare the local observer to actual Thread arrivals, independently
+        // of the host's ingress choice and the peer's route lookup.
+        if (t.returned == next) survivorReplies |= 1ULL << t.seq;
         replies += t.delivered;
         if (t.seq == 9 && !late)
             printf("probe9 bytes=%u peer_ms=%u return_ms=%u\n", t.bytes, t.peerAt - t.sentAt, t.replyAt - t.peerAt);
@@ -494,6 +509,22 @@ int main(int argc, char **argv)
         }
     }
     VerifyOrQuit(a.Get<Mle::Mle>().IsRouter() && b.Get<Mle::Mle>().IsLeader() && peer.Get<Mle::Mle>().IsRouter());
+    if (t.tap)
+    {
+        lab_return_trace active{};
+        survivor.api.set_time(Now());
+        survivor.api.return_control(&active);
+        VerifyOrQuit(active.ok && !active.conflict && active.elapsed_us == 24000000 &&
+                     active.identifier == (survivorReplies ? 123u : 0u) &&
+                     active.payload == (survivorReplies ? t.bytes - 48u : 0u) &&
+                     active.seen == survivorReplies && active.admitted == survivorReplies &&
+                     active.accepted == survivorReplies && !active.failed);
+        printf("return_trace=end id=%u payload=%u seen=%016llx admitted=%016llx accepted=%016llx "
+               "failed=%016llx elapsed_us=%u conflict=%u\n",
+               active.identifier, active.payload, static_cast<unsigned long long>(active.seen),
+               static_cast<unsigned long long>(active.admitted), static_cast<unsigned long long>(active.accepted),
+               static_cast<unsigned long long>(active.failed), active.elapsed_us, unsigned(active.conflict));
+    }
     if (keep)
     {
         VerifyOrQuit(replies == 24 && !t.stopped && !t.zeroRio && expiries() == initialRetries);
