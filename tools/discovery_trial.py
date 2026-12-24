@@ -110,6 +110,10 @@ def verify_leases(lines, times, goodbye, *, withdrawals=None, first_positive=Non
             require(after_clear == 1, "repeated grants after clear")
         last_live, remaining = stamp, duration
     require(deleted is not None, "missing server deletion")
+    # With markers alone, allow at most one sample interval for an
+    # outstanding update. A peer transcript supplies a tighter cutoff.
+    require(deadline - 180 * SECOND <= clear + 12 * SECOND + tolerance,
+            "grant outside clear observation window")
     require(renewals > late and first < clear - tolerance, "missing renewal through original expiry")
     require(deadline - tolerance <= deleted <= earliest + 12 * SECOND, "deletion outside lease window")
     require(last_live < goodbye and deadline - tolerance <= goodbye <= earliest + 3 * SECOND,

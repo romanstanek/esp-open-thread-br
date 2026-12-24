@@ -29,7 +29,7 @@ def label(value):
     return data.lower()
 
 
-def check_restart(stream, browser, query, shared, expected, fields, restored):
+def check_restart(stream, browser, query, shared, expected, fields, restored, ttl_limit=None):
     """Fresh multicast probes bracket silence or a complete post-restart answer."""
     probes = []
     live = {}
@@ -52,6 +52,8 @@ def check_restart(stream, browser, query, shared, expected, fields, restored):
             router, wanted = expected[key]
             require(restored and src == router and ttl and value == wanted[kind],
                     "unexpected LAN publication during restart")
+            if ttl_limit is not None and src == ttl_limit[0]:
+                require(ttl <= ttl_limit[1], "departing publication exceeds withdrawal TTL budget")
             if dst == GROUP and len(probes) == 1 and 0 < now - probes[0] <= 2 * SECOND:
                 live[key, kind] = now + ttl * SECOND
                 last_answer = now
@@ -63,10 +65,11 @@ def check_restart(stream, browser, query, shared, expected, fields, restored):
     return 2 if restored else 0
 
 
-def verify(stream, service, routers, *, withdrawn=None, disabled=None, restored=None, subtypes=False):
+def verify(stream, service, routers, *, withdrawn=None, disabled=None, restored=None, subtypes=False,
+           max_departing_ttl=None):
     """Check the two --router argument groups and return the publication count."""
     return _verify(stream, service, routers, withdrawn=withdrawn, disabled=disabled, restored=restored,
-                   subtypes=subtypes)
+                   subtypes=subtypes, max_departing_ttl=max_departing_ttl)
 
 
 def withdrawal_deadline(stream, service, routers, browser):
@@ -80,7 +83,7 @@ def withdrawal_deadline(stream, service, routers, browser):
 
 
 def _verify(stream, service, routers, *, withdrawn=None, disabled=None, restored=None, scheduling=False,
-            subtypes=False):
+            subtypes=False, max_departing_ttl=None):
     require(re.fullmatch(r"_[a-zA-Z0-9-]{1,15}\._(?:tcp|udp)", service), "invalid service type")
     shared = tuple(label(part) for part in service.split(".")) + (b"local",)
     expected = {}
@@ -120,8 +123,13 @@ def _verify(stream, service, routers, *, withdrawn=None, disabled=None, restored
             require(name in expected, "need desk and lamp")
             memberships.add((name, (sub, b"_sub") + shared))
         fields.update(memberships)
+    limit = None
+    if max_departing_ttl is not None:
+        require(restored is not None and type(max_departing_ttl) is int and max_departing_ttl > 0,
+                "TTL budget requires a restored capture")
+        limit = (departing, max_departing_ttl)
     if disabled is not None or restored is not None:
-        return check_restart(stream, browser, query, shared, expected, fields, restored is not None)
+        return check_restart(stream, browser, query, shared, expected, fields, restored is not None, limit)
     expires = {}
     complete = False
     goodbye = probe = answered_probe = None

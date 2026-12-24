@@ -123,7 +123,8 @@ class Bench:
             if not self.removed:
                 self.out.write(packet(right, second=self.sec+1))
                 if self.console.phase == "restored" and len(self.queries) >= 6:
-                    self.out.write(packet(right, (3,), second=self.sec+1, ttl=115))
+                    ttl = {"long": 7200, "over": 181, "limit": 180}.get(self.fault, 115)
+                    self.out.write(packet(right, (3,), second=self.sec+1, ttl=ttl))
 
     def execute(self, build=None, *, report_sha256=None):
         with ExitStack() as stack:
@@ -195,6 +196,16 @@ class Driver(unittest.TestCase):
                     self.assertEqual(len(lab.queries), probes)
                 self.assertEqual(lab.removals, int(fault == "after-remove"))
                 self.assertFalse(lab.active)
+
+    def test_withdrawal_ttl_budget(self):
+        for fault in ("over", "long"):
+            lab = Bench(fault)
+            with self.assertRaisesRegex(ValueError, "withdrawal TTL budget"):
+                lab.execute()
+            self.assertFalse(lab.removed or lab.active)
+        lab = Bench("limit")
+        lab.execute()
+        self.assertTrue(lab.removed)
 
     def test_failures(self):
         for fault in ("partition", "lost", "drops", "drift", "blind", "silent"):

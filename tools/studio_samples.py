@@ -71,12 +71,14 @@ def verify_peer_clear(lines, first, previous, following, marker):
         peer_reply(row, expected)
         previous = row
     validate_exchange(following, COMMAND, first, previous)
+    return previous["end_ns"]
 
 
 def replay(lines, peer, times, *, peer_lines=None):
     """Extract only completed commands. The Ethernet verifier checks grant timing."""
     first = previous = None
     samples = []
+    empty_ns = None
     deleted = False
     for line in lines:
         require(not deleted, "extra queries after studio deletion")
@@ -85,8 +87,12 @@ def replay(lines, peer, times, *, peer_lines=None):
         require(times[4] < row["start_ns"] and row["end_ns"] < times[6], "query outside studio interval")
         if peer_lines is not None and row["end_ns"] > times[5]:
             require(remaining != "deleted", "server not live after clear")
-            verify_peer_clear(peer_lines, first, previous, row, times[5])
+            empty_ns = verify_peer_clear(peer_lines, first, previous, row, times[5])
             peer_lines = None
+        if empty_ns is not None and remaining != "deleted":
+            # Each sample can tighten the lower bound on the grant time.
+            grant_ns = row["end_ns"] + (remaining - 180000) * 10**6
+            require(grant_ns <= empty_ns + 1_250_000_000, "studio grant after verified peer clear")
         first = first or row
         previous = row
         deleted = remaining == "deleted"

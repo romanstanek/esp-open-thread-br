@@ -646,8 +646,9 @@ selection. The results describe this probe schedule only.
 After building the radio-only target, run
 `python3 tests/renumber.py build-ot-radio --radio-only --offsets`.
 Each offset uses a separate run per seed so one request cannot alter
-the next sleepy poll. The simulator processes pending replies, refreshes
-the routes on the 500 ms boundary, then submits new requests.
+the next sleepy poll. The simulator refreshes routes
+every 500 ms before submitting new requests. A pending reply can run on
+either side of a refresh within the same simulated millisecond.
 
 | NEW request relative to A reconnecting (ms) | Delivered | Reply rejected by B | Request rejected by B |
 | ---: | ---: | ---: | ---: |
@@ -672,3 +673,38 @@ The sharp change at +500 ms follows the
 scripted policy refresh. The earlier losses depend on how long the
 child takes to reply. These measurements do not establish a safe delay
 for returning a physical gateway.
+
+### Sleepy polling during cable return
+
+Run `python3 tests/cable_polls.py build-ot-radio --full` after building
+the radio-only target. The short version runs 96 simulations including
+the equal-timestamp case. Each full cell below uses seeds 1 through 100.
+The probe targets NEW via B. Each process sends one reconnect probe.
+The other seven wired checks and the 450-second simulated timeline
+remain in place. Times are relative to A regaining Ethernet.
+
+| External poll setting | Delivered at −1 s | At reconnect | At +400 ms | At +500 ms |
+| ---: | ---: | ---: | ---: | ---: |
+| 250 ms | 100 | 100 | 46 | 0 |
+| 1,000 ms | 100 | 38 | 32 | 0 |
+| 2,500 ms | 5 | 0 | 0 | 0 |
+| 5,000 ms | 6 | 0 | 0 | 0 |
+
+These are the forced-high results. A reclaimed OLD and B installed it
+at +500 ms in every run. B rejected all 400 requests sent at that
+boundary. Earlier probes all entered B, which rejected 773 replies
+after changing routes. With automatic preference A adopted NEW and all
+1,600 probes succeeded. The two policies also differ in prefix selection.
+
+At +400 ms with the 250 ms setting, NEW was already deprecated on the
+child in all 100 trials. It was still valid and 46 replies got through.
+At the 1,000 ms setting, seed 86 put the reply and refresh in the same
+millisecond. B had already refreshed when the callback ran and dropped
+the reply. The test records whether the callback had run when B installed
+the winning prefix, independently of the observed forwarding result.
+
+The external period is a client setting. Actual polling depends on
+Thread activity and phase. The 2,500 and 5,000 ms rows illustrate why
+a shorter setting alone cannot guarantee delivery. Preserve the automatic
+preference control in hardware experiments and measure both directions.
+The wired next hop here is scripted. No physical cable was removed.

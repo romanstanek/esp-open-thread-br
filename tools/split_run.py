@@ -119,7 +119,9 @@ def run(directory, servers, peers, root, links, browser, *, exchange, adds, capt
             flush()
             # Confirm both answers came after a fresh query and were
             # simultaneously live at the second probe.
-            check(path, restored=browser)
+            # Check the actual advertised lifetime before withdrawing lamp.
+            # A longer lifetime would tie up the bounded tap during expiry.
+            check(path, restored=browser, max_departing_ttl=180)
             verify_sessions()
             check_candidate()
             # The probes leave several seconds for a publisher to reboot

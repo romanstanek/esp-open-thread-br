@@ -54,6 +54,9 @@ different registrations. Run them in separate sessions.
    exchanges on all four boards, remote browse and ownership callbacks,
    and retain the raw replies. Use the tap clock for the recorder.
 4. Follow the split setup through both registrations with mDNS still off.
+   Save the publisher lease settings and apply the split trial's 180-second
+   lease and 900-second key lease before adding services. Check the granted
+   TTLs and restore the saved settings during cleanup.
    Reserve the exact `left`/`desk` and `right`/`lamp` names in an empty
    `_demo._udp` namespace. Stop if they are occupied. Keep both original
    service-add receipts. Run the five phases once, without interleaving
@@ -482,7 +485,12 @@ its host, services and retry state on `host clear`. Allow one in-flight
 update. The checker subtracts 180 seconds from each new projected
 expiry to estimate when the server granted it. It rejects two or more
 grants clearly after the marker, allowing the same 1.25 seconds of
-observation uncertainty. A sample taken after clear may describe an
+observation uncertainty. For acceptance the last inferred grant must
+fall within one 12-second observation interval after the clear marker,
+plus that uncertainty. With a verified peer log it must also fall no
+later than 1.25 seconds after the empty service list reply. A later
+grant makes silent expiry inconclusive, even if deletion and goodbye
+agree. A sample taken after clear may describe an
 earlier grant. Inspect the original logs for any late update since
 timing alone cannot establish when the client transmitted it.
 These are trial tolerances.

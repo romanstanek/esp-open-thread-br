@@ -862,7 +862,8 @@ if available. Leave group forwarding off.
 Before starting either server, check `ot srp client state`,
 `ot srp client host`, `ot srp client service` and `ot srp client autostart`
 on both publishers. Require idle clients without a host name or services.
-Save the autostart settings, then run `ot srp client autostart disable`
+Save each autostart setting and the values of `ot srp client leaseinterval`
+and `ot srp client keyleaseinterval`. Then run `ot srp client autostart disable`
 and `ot srp client stop`. Check for unexpected SRP servers in
 `ot netdata show`. Use fresh names if the examples below are occupied.
 Keep console logs and captures private.
@@ -884,6 +885,18 @@ before adding the corresponding records.
 | --- | --- | --- | --- | ---: | --- |
 | S3 | MP10 | left | desk | 12345 | v=1 |
 | Waveshare | P4 | right | lamp | 12346 | v=2 |
+
+On both stopped publishers set the lease intervals before registration.
+
+```text
+ot srp client leaseinterval 180
+ot srp client keyleaseinterval 900
+```
+
+The pinned client caps its requested TTL at the lease. Its default
+lease can be 7,200 seconds. A long advertisement would keep the
+withdrawal capture open through cache expiry. Leave the TTL override
+unchanged.
 
 On the S3 run
 
@@ -907,8 +920,13 @@ ot srp client service add lamp _demo._udp 12346 0 0 03763d32
 
 Wait for `state:Registered` in `ot srp client service` on each publisher.
 Check `hosts=1 services=1` in each server's `lab srp status` and inspect
-`ot srp server service` to confirm the intended split. Stop if a
-partition, prefix, registration or selected server changes unexpectedly.
+`ot srp server service` to confirm the intended split. Check the 180-second lease,
+900-second key lease and a positive TTL at most 180 seconds on each
+service. The runner checks the actual departing records in the tap
+before removing the host. A TTL above 180 seconds aborts removal.
+Always wait for the observed cache deadline, including later refreshes.
+Stop if a partition, prefix, registration or selected server changes
+unexpectedly.
 
 Before enabling mDNS, save a registration snapshot from all four boards.
 Use a separate private directory with `s3.log`, `waveshare.log`, `mp10.log`
@@ -1052,9 +1070,28 @@ the replay. Inspect the actual browser and Thread responses separately.
 Remove the S3 host the same way. Verify both server counts reach zero,
 stop both clients, then run `lab srp off` on each server. Verify the
 sockets close and both SRP entries disappear from Network Data. Restore
-the saved client autostart settings, stop the Mac tools and run
+each stopped client's saved lease and key lease intervals and verify
+both values before restoring autostart. Stop the Mac tools and run
 `lab stop` on the two gateways if they began idle. Use a separate
 autostart-enabled client trial for automatic server selection after loss.
+
+### Check short leases in Nexus
+
+Run `OT_NEXUS_SEED=1 build-ot-radio/openbr-srp-split --bounded-lease`
+after building the radio-only targets. The return-path suite repeats this
+test for seeds 1 through 100. The topology has a separate Thread reader,
+two routers, two publishers and a LAN browser. Both SRP clients request
+180-second leases and 900-second key leases. Check the server grants and
+service TTL at registration and again after the initial lease has elapsed.
+Both Thread browse endpoints and the LAN browser must still see both names.
+
+The right publisher then removes its host and releases the key. Both
+browse endpoints and the LAN browser must see only `desk` after removal
+and again more than 180 seconds later. The right server must be empty
+and the left grant live. The maximum observed LAN browser PTR TTL must
+be positive and no greater than 180 seconds. This simulation checks the
+SDK's lease and discovery behavior. The physical trial separately needs
+timestamps, all four record types on the wire and the four console logs.
 
 ### Replay all five discovery phases
 

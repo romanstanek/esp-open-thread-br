@@ -25,7 +25,8 @@ COMMANDS = ["ot srp client host", "ot srp client service", "ot srp client host c
 
 
 class Console:
-    def __init__(self):
+    def __init__(self, grants=(27000, 117000, 207000)):
+        self.grants = grants
         self.now = 28 * SECOND
 
     def monotonic_ns(self):
@@ -40,8 +41,8 @@ class Console:
     def exchange(self, command):
         assert command == "ot srp server service"
         self.sleep(0.1)
-        grant = max(t for t in (27, 117, 207) if t * SECOND <= self.now)
-        ms = (grant + 180) * 1000 - self.now // 10**6
+        grant = max(t for t in self.grants if t * 10**6 <= self.now)
+        ms = grant + 180000 - self.now // 10**6
         return reply(ms if ms > 0 else "deleted", PEER)
 
 
@@ -52,11 +53,11 @@ class PeerClock(Console):
         return super().monotonic_ns()
 
 
-def ethernet(expiry):
+def ethernet(expiry, shift=0):
     goodbye = response(3, ttl=0)
     events = [(2, QUERY), (24, response(2, True)), (expiry, goodbye),
-              (390, QUERY), (403, response(4, True))]
-    for t, version in ((14, 1), (19, 2), (28, 3), (214, 3), (397, 4)):
+              (390 + shift, QUERY), (403 + shift, response(4, True))]
+    for t, version in ((14, 1), (19, 2), (28, 3), (214, 3), (397 + shift, 4)):
         events.extend([(t, QUERY), (t + 1, response(version))])
     data = bytearray(header())
     for t, payload in sorted(events):
@@ -77,11 +78,12 @@ class Samples(unittest.TestCase):
         collect(self.log, PEER, console.exchange, clock=console)
         self.lines = self.log.read_text().splitlines()
 
-    def check(self, expiry, *options):
+    def check(self, expiry, *options, shift=0):
+        times = TIMES[:6] + [t + shift * SECOND for t in TIMES[6:]]
         stamps = self.root / "trial.times"
-        stamps.write_text("".join(f"{phase} {ns}\n" for phase, ns in zip(PHASES, TIMES)))
+        stamps.write_text("".join(f"{phase} {ns}\n" for phase, ns in zip(PHASES, times)))
         path = self.root / "trial.pcap"
-        path.write_bytes(ethernet(expiry))
+        path.write_bytes(ethernet(expiry, shift))
         return subprocess.run([sys.executable, HERE.parent / "tools/discovery_trial.py", "check",
                                stamps, path, *map(str, (ROUTER, BROWSER, PEER)), *options],
                               text=True, capture_output=True)
@@ -124,6 +126,26 @@ class Samples(unittest.TestCase):
         self.assertEqual(studio["verified_server_exchanges"], len(self.lines))
         self.assertNotIn(str(PEER), result.stdout)
         self.assertEqual(self.check(387, "--peer-log", path).returncode, 2)
+
+        # A grant projecting to 223.350 s is exactly at the upper bound
+        # for the empty list observed at 222.100 s. One ms later fails.
+        # Give every grant a consistent countdown, deletion and LAN goodbye.
+        for grant in (223350, 223351, 281000):
+            console = Console((27000, 117000, 207000, grant))
+            log = self.root / f"grant-{grant}.jsonl"
+            collect(log, PEER, console.exchange, clock=console)
+            expiry = 180 + (grant + 999) // 1000
+            for peer in (False, True):
+                options = ["--studio-log", log]
+                if peer:
+                    options.extend(["--peer-log", path])
+                result = self.check(expiry, *options, shift=expiry - 387)
+                accepted = grant == 223350 or (grant == 223351 and not peer)
+                with self.subTest(grant=grant, peer=peer):
+                    self.assertEqual(result.returncode, 0 if accepted else 2, result.stderr)
+                    if not accepted:
+                        message = "after verified peer clear" if peer else "outside clear observation window"
+                        self.assertIn(message, result.stderr)
 
         # The first live sample after clear starts at 226 s and ends at
         # 226.1 s. Its completion alone cannot prove the peer cleared first.

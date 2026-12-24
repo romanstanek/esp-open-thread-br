@@ -3663,6 +3663,28 @@ counts even when totals matched, and changed boot or route settings.
 These fixtures test evidence interpretation. Physical cable loss,
 gateway selection and recovery timing remain open.
 
+### Sleepy return and discovery timing on 23 December (simulation)
+
+Two runs of the [3,200-case radio-only Nexus comparison](docs/renumbering.md#sleepy-polling-during-cable-return)
+gave identical summaries. Automatic preference delivered 1,600 of 1,600
+NEW probes. With A reclaiming OLD at high preference, 427 arrived,
+773 replies were rejected and 400 requests were rejected at ingress.
+At reconnect, forced-high delivery ranged from 100/100 at a 250 ms
+external poll setting to 0/100 at both 2,500 and 5,000 ms. The timing
+of the child's poll relative to B's route change affects the result.
+Keep automatic preference as the control in physical recovery trials.
+
+The [short-lease split discovery trial](docs/srp.md#check-short-leases-in-nexus)
+passed 100 seeds each with radio only and with TREL enabled. Both
+gateways retained both services past
+the initial lease and reported only the surviving service after removal
+and cache expiry. The four-profile synthetic rehearsal also passed all
+48 queries against the retained `0931535` image identities. The live
+runner now checks the departing publication's TTL before removal.
+Separate offline replay rejected a renewal 61 seconds after silent clear
+even when the server deletion and LAN goodbye agreed with that renewal.
+Physical service publication, update, expiry and recovery remain open.
+
 ## Evidence for every milestone
 
 - Run [host tests](tools/test.sh) and [firmware verification](tools/verify.py)

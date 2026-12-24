@@ -158,6 +158,10 @@ class Trial(unittest.TestCase):
         # The sample at 211 s first sees a grant made before clear. Do not
         # charge that against the one update still in flight at clear.
         self.assertEqual(replay([10, 100, 204, 215])["renewals_observed_after_clear"], 2)
+        self.assertEqual(replay([10, 100, 218])["renewals_observed_after_clear"], 1)
+        for late in (219, 265):
+            with self.assertRaisesRegex(ValueError, "outside clear observation window"):
+                replay([10, 100, late])
         with self.assertRaisesRegex(ValueError, "repeated grants"):
             replay([10, 100, 190, 280, 370, 460])
 
@@ -179,7 +183,10 @@ class Trial(unittest.TestCase):
         # the 1.25 s allowance. A later reply for the very same grant
         # projects to +1.4 s. Even after subtracting all uncertainty,
         # both this grant and the one at 296.2 s occurred after clear.
-        self.assertEqual(replay(0)["renewals_observed_after_clear"], 2)
+        # The later grant is outside the allowed window even if the
+        # first grant cannot be distinguished from one before clear.
+        with self.assertRaisesRegex(ValueError, "outside clear observation window"):
+            replay(0)
         with self.assertRaisesRegex(ValueError, "repeated grants"):
             replay(200)
 

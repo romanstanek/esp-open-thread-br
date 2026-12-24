@@ -21,6 +21,7 @@ static const char *const subtypeNames[] = {"_both._sub._demo._udp.default.servic
 static Ip6::Address addresses[2];
 static Ip6::Address wiredAddress;
 static unsigned lanMask;
+static uint32_t maxLanTtl;
 static unsigned subtypeMasks[2];
 
 static unsigned Index(const char *label)
@@ -338,8 +339,25 @@ static void Resolved(otError error, const otDnsServiceResponse *response, void *
     r.done = true;
 }
 
-int main()
+static void CheckGrant(Node &router)
 {
+    auto *host = otSrpServerGetNextHost(&router.GetInstance(), nullptr);
+    VerifyOrQuit(host && !otSrpServerHostIsDeleted(host));
+    auto *service = otSrpServerHostGetNextService(host, nullptr);
+    VerifyOrQuit(service && !otSrpServerServiceIsDeleted(service));
+    otSrpServerLeaseInfo info{};
+    otSrpServerServiceGetLeaseInfo(service, &info);
+    VerifyOrQuit(info.mLease == 180000 && info.mKeyLease == 900000 && info.mRemainingLease > 0);
+    VerifyOrQuit(otSrpServerServiceGetTtl(service) == 180);
+}
+
+int main(int argc, char **argv)
+{
+    const bool bounded = argc == 2 && !strcmp(argv[1], "--bounded-lease");
+    VerifyOrQuit(argc == 1 || bounded);
+#ifdef STOCK_DNSSD
+    VerifyOrQuit(!bounded);
+#endif
     Core sim;
     Node &reader = sim.CreateNode();
     Node *routers[] = {&sim.CreateNode(), &sim.CreateNode()};
@@ -378,6 +396,10 @@ int main()
         target.SetAddress(routers[i]->Get<Mle::Mle>().GetMeshLocalEid());
         target.SetPort(server.GetPort());
         auto &client = publishers[i]->Get<Srp::Client>();
+        if (bounded) {
+            client.SetLeaseInterval(180);
+            client.SetKeyLeaseInterval(900);
+        }
         SuccessOrQuit(client.Start(target));
         SuccessOrQuit(addresses[i].FromString(i ? "fd31:42:1::2" : "fd31:42:1::1"));
         SuccessOrQuit(client.SetHostName(hosts[i]));
@@ -396,6 +418,7 @@ int main()
     SuccessOrQuit(otMdnsSetEnabled(&lan.GetInstance(), true, 1));
     otMdnsBrowser browser{type, nullptr, 1, [](otInstance *, const otMdnsBrowseResult *r) {
         unsigned bit = 1u << Index(r->mServiceInstance);
+        if (r->mTtl > maxLanTtl) maxLanTtl = r->mTtl;
         if (r->mTtl) lanMask |= bit;
         else lanMask &= ~bit;
     }};
@@ -415,6 +438,31 @@ int main()
     }
     sim.AdvanceTime(5000);
     VerifyOrQuit(lanMask == 3 && subtypeMasks[0] == 3 && subtypeMasks[1] == 1);
+    if (bounded) {
+        for (auto *router : routers) CheckGrant(*router);
+        auto checkBrowses = [&](unsigned mask) {
+            for (auto &config : configs) {
+                Browse result;
+                SuccessOrQuit(otDnsClientBrowse(observer, fqdn, Results, &result, &config));
+                sim.AdvanceTime(5000);
+                VerifyOrQuit(result.done && result.mask == mask && lanMask == mask);
+            }
+        };
+        checkBrowses(3);
+        sim.AdvanceTime(181000);
+        for (auto *router : routers) CheckGrant(*router);
+        checkBrowses(3);
+        SuccessOrQuit(publishers[1]->Get<Srp::Client>().RemoveHostAndServices(true));
+        sim.AdvanceTime(15000);
+        checkBrowses(1);
+        sim.AdvanceTime(181000);
+        CheckGrant(*routers[0]);
+        VerifyOrQuit(!otSrpServerGetNextHost(&routers[1]->GetInstance(), nullptr));
+        checkBrowses(1);
+        VerifyOrQuit(maxLanTtl > 0 && maxLanTtl <= 180);
+        puts("PASS  split 180 s lease renewal and post-expiry withdrawal on both gateways");
+        return 0;
+    }
     WiredOnly(sim, &lan.GetInstance(), observer, &routers[0]->GetInstance(), configs[0]);
 #ifndef STOCK_DNSSD
     AgedBrowse(sim, observer, &routers[0]->GetInstance(), configs[0]);
