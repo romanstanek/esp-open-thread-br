@@ -2693,6 +2693,56 @@ replies. Compare `mac_direct_exp` deltas on both nodes. Background traffic
 can also advance these counters. The simulated timing does not establish
 a physical recovery deadline or explain an isolated mesh probe timeout.
 
+### Steering before isolating the preferred gateway
+
+On 24 December, `tests/relay_steer.py` repeated the four-router Nexus
+experiment with a four-second radio outage. The relay remained leader.
+The departing gateway published low preference for the external route
+while the alternate stayed at medium. The simulator sampled each
+router's Network Data every millisecond until the requested condition,
+then isolated the departing gateway. It restored both radio directions
+before probe 5 and requested medium preference after probe 10.
+
+Each row covers 100 seeds and 1,000 probes in one configuration.
+Radio-only and TREL-enabled builds gave identical totals. The stock and
+instrumented runs agreed on the route observations and echo receipts.
+
+| Condition at isolation | Missed replies | Relay retry expiries | Rollbacks still low after 180 s |
+| --- | ---: | ---: | ---: |
+| Leader sees low | 0 | 96 | 50 |
+| Same cut, one conditional registration retry during rollback | 0 | 96 | 0 |
+| All four see low | 0 | 72 | 0 |
+| All four see low, then wait one second | 0 | 0 | 0 |
+| Equal preferences, same cut time as preceding row | 545 | 400 | No rollback requested |
+
+In 75 leader-triggered trials only the leader saw low at isolation.
+The peer's initial lookup still selected the departing gateway. By
+the time the relay received the first echo reply its mesh destination
+was the alternate. All ten replies reached the alternate in every
+steered trial. The aggregate retry expiries include other traffic.
+In one equal-preference control (seed 80, probe 6), the relay had no
+route before injection and a route back to the sender at ingress.
+The per-message trace confirmed loop rejection.
+
+In all 50 incomplete rollbacks the departing router's Network Data
+still showed medium when the local preference was reset to medium.
+Its copy subsequently caught up with the earlier demotion. All four
+views then showed low at the 180-second limit despite a medium local
+route. The paired retry trial called `otBorderRouterRegister` once
+when the departing router saw low with a medium local route, at least
+one second after the reset. Only the 50 affected trials retried.
+All four views returned to medium within 15.5 seconds of the reset
+and still showed medium at a recheck 30 seconds later. Waiting for
+all four views before isolation restored medium by the first 100 ms
+poll in every trial.
+
+This experiment uses direct Network Data publication and a simulated
+radio outage. It does not exercise the firmware routing manager, host
+RIO selection or hardware stop sequence. Keep the existing staged
+handoff checks in `tools/handoff_trial.py` at 22 to 25 seconds. Verify
+all four views after clearing preferences even when probes succeeded.
+The registration retry remains confined to simulation.
+
 ## Unattended development queue
 
 Work on `failover/return-path-recovery`. Keep simulation, retained bench

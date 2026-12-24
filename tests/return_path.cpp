@@ -641,8 +641,11 @@ static void RelayReply(void *context, otMessage *, const otMessageInfo *, const 
     id = icmp.GetId();
 }
 
+#include "relay_steer.hpp"
+
 enum class Restore { None, DataFirst, AckFirst, Both };
-static void RunRelay(Loss loss, uint32_t interval, Restore restore = Restore::None, unsigned reconnect = 0)
+static void RunRelay(Loss loss, uint32_t interval, Restore restore = Restore::None, unsigned reconnect = 0,
+                     Steer plan = Steer::Off, unsigned waitMs = 0)
 {
     Core sim;
     Node &relay = sim.CreateNode();
@@ -683,6 +686,8 @@ static void RunRelay(Loss loss, uint32_t interval, Restore restore = Restore::No
     VerifyOrQuit(old == (preferred ? failed : survivor));
     VerifyOrQuit(peer.Get<RouterTable>().GetNextHop(failed) == mac);
     VerifyOrQuit(peer.Get<RouterTable>().GetNextHop(survivor) == mac);
+    RelaySteering steering(relay, lost, live, peer);
+    unsigned elapsed = steering.Prepare(sim, plan, waitMs, next);
     Address(live, "fd02::5678", src);
     uint16_t reply = 0;
     Ip6::Icmp::Handler handler(RelayReply, &reply);
@@ -751,6 +756,7 @@ static void RunRelay(Loss loss, uint32_t interval, Restore restore = Restore::No
         uint16_t via = relay.Get<RouterTable>().GetNextHop(before);
         live.SendEchoRequest(dst, i, 0, 64, &src);
         sim.AdvanceTime(interval);
+        if (plan != Steer::Off) steering.Sample("probe", elapsed + i * interval, next());
         printf("relay probe=%u dest=%04x mac=%04x after=%04x reply=%u original_reply=%u peer_delta=%u relay_delta=%u\n",
                i, before, observed, next(), reply, originalReply, expiries(peer) - peerBase, expiries(relay) - relayBase);
         VerifyOrQuit(observed == mac && expiries(peer) == peerBase);
@@ -797,6 +803,7 @@ static void RunRelay(Loss loss, uint32_t interval, Restore restore = Restore::No
         }
     }
 #endif
+    steering.Rollback(sim, plan, elapsed + count * interval, next);
     if (restore != Restore::None)
         SuccessOrQuit(lost.Get<Ip6::Icmp>().UnregisterHandler(otherHandler));
     otLinkSetPcapCallback(&peer.GetInstance(), nullptr, nullptr);
@@ -1034,6 +1041,24 @@ int main(int argc, char **argv)
     using namespace ot::Nexus;
     if (argc != 1)
     {
+        if (argc == 3 && !strcmp(argv[1], "--relay-steer"))
+        {
+            Steer plan = Steer::Equal;
+            unsigned wait = 0;
+            if (!strcmp(argv[2], "leader")) plan = Steer::Leader;
+            else if (!strcmp(argv[2], "retry")) plan = Steer::Retry;
+            else if (!strcmp(argv[2], "all")) plan = Steer::All;
+            else if (!strcmp(argv[2], "settled")) plan = Steer::Settled;
+            else
+            {
+                char *end;
+                unsigned long delay = strtoul(argv[2], &end, 10);
+                if (end == argv[2] || *end || delay > 30000) return 2;
+                wait = static_cast<unsigned>(delay);
+            }
+            RunRelay(Loss::Preferred, 1000, Restore::Both, 5, plan, wait);
+            return 0;
+        }
         if (argc == 3 && !strcmp(argv[1], "--relay-restore"))
         {
             if (strlen(argv[2]) != 1 || !strchr("13456", argv[2][0])) return 2;

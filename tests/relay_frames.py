@@ -3,7 +3,7 @@ from collections import Counter
 import re
 
 
-def check(stock, traced, restore, routers, rows):
+def check(stock, traced, restore, routers, rows, *, steering_trial=False, steered=False):
     original, alternate, relay = routers
     plain = [line for line in traced.splitlines() if not line.startswith(("forward ", "finish "))]
     if plain != stock.splitlines():
@@ -20,7 +20,7 @@ def check(stock, traced, restore, routers, rows):
         if i == restore:
             expected.append(f"restore both probe={i}")
         fields = dict(item.split("=") for item in probe.split()[1:])
-        dest = fields["dest"]
+        dest = alternate if steered else fields["dest"]
         path = lookup.split("=")[-1]
         begin = len(expected)
         # On ingress OpenThread clears a route pointing back to the sender.
@@ -43,8 +43,14 @@ def check(stock, traced, restore, routers, rows):
             outcomes["alternate_loop"] += 1
         else:
             prior = peer if path == "peer" else "fffe"
+            # A route can appear between the pre-request lookup and relay
+            # ingress. Require the actual loop rejection for that transition.
+            if (steering_trial and path == "none" and
+                    f"{ingress} prior={peer} next=fffe result=NoRoute" in actual):
+                prior = peer
+                outcomes["route_appeared"] += 1
             expected.append(f"{ingress} prior={prior} next=fffe result=NoRoute")
-            outcomes["relay_loop" if path == "peer" else "no_route"] += 1
+            outcomes["relay_loop" if prior == peer else "no_route"] += 1
         expected.extend([probe, lookup])
         history.append(expected[begin:])
     if actual != expected:

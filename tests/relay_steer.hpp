@@ -1,0 +1,94 @@
+// Sample Network Data independently on the relay leader, the departing
+// gateway, its replacement and the peer. A bit records low preference.
+enum class Steer { Off, Equal, Leader, Retry, All, Settled };
+
+class RelaySteering
+{
+public:
+    RelaySteering(Node &relay, Node &lost, Node &live, Node &peer)
+        : nodes{&relay, &lost, &live, &peer}
+    {
+        SuccessOrQuit(prefix.FromString("fc00::/7"));
+    }
+
+    template <typename Lookup> unsigned Prepare(Core &sim, Steer plan, unsigned waitMs, Lookup next)
+    {
+        if (plan == Steer::Off) return 0;
+        VerifyOrQuit(Sample("start", 0, next()) == 0);
+        if (plan != Steer::Equal) PublishRoute(*nodes[1], NetworkData::kRoutePreferenceLow);
+        unsigned elapsed = 0;
+        unsigned required = (plan == Steer::Leader || plan == Steer::Retry) ? kLeader : kAll;
+        for (;;)
+        {
+            unsigned mask = Sample(nullptr, elapsed, next());
+            if (plan == Steer::Equal ? elapsed == waitMs : (mask & required) == required) break;
+            VerifyOrQuit(elapsed < 30000);
+            sim.AdvanceTime(1);
+            ++elapsed;
+        }
+        if (plan == Steer::Settled)
+        {
+            sim.AdvanceTime(1000);
+            elapsed += 1000;
+        }
+        Sample("cut", elapsed, next());
+        return elapsed;
+    }
+
+    template <typename Lookup> void Rollback(Core &sim, Steer plan, unsigned start, Lookup next)
+    {
+        if (plan == Steer::Off) return;
+        if (plan != Steer::Equal) PublishRoute(*nodes[1], NetworkData::kRoutePreferenceMedium);
+        unsigned delay = 0;
+        bool retried = false;
+        while (unsigned mask = Sample(nullptr, start + delay, next()))
+        {
+            if (delay == 180000) break;
+            if (plan == Steer::Retry && delay >= 1000 && (mask & kDeparting) && !retried)
+            {
+                // The local route is already medium. Re-register only on observed disagreement.
+                Sample("retry", start + delay, next());
+                SuccessOrQuit(otBorderRouterRegister(&nodes[1]->GetInstance()));
+                retried = true;
+            }
+            sim.AdvanceTime(100);
+            delay += 100;
+        }
+        unsigned finalMask = Sample("rollback", start + delay, next());
+        if (!finalMask)
+        {
+            sim.AdvanceTime(30000);
+            VerifyOrQuit(Sample("recheck", start + delay + 30000, next()) == 0);
+        }
+    }
+
+    unsigned Sample(const char *stage, unsigned elapsed, uint16_t selected)
+    {
+        NetworkData::Iterator it = NetworkData::kIteratorInit;
+        NetworkData::ExternalRouteConfig local;
+        SuccessOrQuit(nodes[1]->Get<NetworkData::Local>().GetNext(it, local));
+        VerifyOrQuit(local.GetPrefix() == prefix);
+        unsigned mask = 0;
+        unsigned versions[4];
+        for (unsigned i = 0; i < 4; ++i)
+        {
+            Node &node = *nodes[i];
+            versions[i] = node.Get<NetworkData::Leader>().GetVersion(NetworkData::kFullSet);
+            Route route = PeerRoute(node, nodes[1]->Get<Mle::Mle>().GetRloc16(), prefix);
+            VerifyOrQuit(route != Route::Absent);
+            VerifyOrQuit(PeerRoute(node, nodes[2]->Get<Mle::Mle>().GetRloc16(), prefix) == Route::Medium);
+            if (route == Route::Low) mask |= 1u << i;
+        }
+        if (stage || mask != previous)
+            printf("steering stage=%s ms=%u low=%u local=%d versions=%u,%u,%u,%u selected=%04x\n",
+                   stage ? stage : "change", elapsed, mask, local.mPreference, versions[0], versions[1], versions[2], versions[3], selected);
+        previous = mask;
+        return mask;
+    }
+
+private:
+    enum : unsigned { kLeader = 1, kDeparting = 2, kAll = 15 };
+    Node *nodes[4];
+    Ip6::Prefix prefix;
+    unsigned previous = 0;
+};
