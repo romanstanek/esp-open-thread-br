@@ -3512,6 +3512,40 @@ and 3,600 mesh replies with no reported health issues. MP10 was the
 only observed gateway. The soak was still running. Candidate power loss,
 return and discovery on hardware remain open.
 
+### Cold-start and discovery checks on December 23
+
+Candidate `ee9880a` fixes an Ethernet startup race. A loss of carrier
+between two link reads could record a six-second timeout without waiting.
+The host regression observed a retry after one second on the old code.
+The corrected worker stayed in the same attempt during a 200 ms bounce
+and exhausted all 60 polls on sustained loss.
+
+The clean host suite, all four Backbone TMF builds and the retained
+artifact recheck passed. Compiler cleanup removed 4,432.8 MiB. The
+report SHA-256 is `b22dfc638f8f8a2f3c013af5f3eee38046021957ccf7c292d5bf934ac2ff6fd6`.
+Pinned simulations covered 24 power cuts and returns, 48 handoffs,
+48 discovery queries and four cold starts. A separate replay covered
+six same-boot UART recoveries. No firmware was installed.
+
+The [cold-start collector](docs/health.md#cold-start-replay-on-one-gateway)
+checks the live boot profile before the attended power cut and again
+around the probes. The stricter replay at `14d482f` passed the four
+simulated starts and rejected stale checks, changed grants and inconsistent
+boot histories. The [discovery replay](docs/discovery-trial.md) at
+`915bf0a` requires an uninterrupted service through the first complete
+update browse. It rejects ambiguous replacement ordering and missing
+cache flushes. The candidate's native simulation took 797 ms to advertise
+and 76 ms to answer the first browse.
+
+The physical run on `5c76c9d` reached 15 hours 15 minutes with 7,320 wired
+and 3,660 mesh replies, no health issues and only MP10 forwarding.
+At the 15-hour 5-minute checkpoint, three large wired replies had taken
+at least one second. None of the four largest free heap blocks had
+shrunk since the first hour. MP10 free heap was down 192 bytes, with
+324–326 allocated blocks observed after warmup. The installed firmware
+provides no MAC or Spinel counter coverage. The run cannot establish
+physical cold-start recovery or service updates on the candidate.
+
 ## Evidence for every milestone
 
 - Run [host tests](tools/test.sh) and [firmware verification](tools/verify.py)
