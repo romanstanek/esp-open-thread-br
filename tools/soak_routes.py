@@ -2,7 +2,8 @@
 import argparse
 from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
-from datetime import timedelta
+from dataclasses import dataclass
+from datetime import datetime, timedelta
 from io import BytesIO, TextIOWrapper
 from ipaddress import IPv6Address
 import json
@@ -55,10 +56,12 @@ class PingClock:
         self.stream = stream
         self.completed = completed
         self.received = {}
+        self.hops = {}
 
     def readline(self, limit):
         line = self.stream.readline(limit)
-        if match := re.match(STAMP + r" .* icmp_seq=([01]) ", line):
+        if match := re.match(STAMP + r" .* icmp_seq=([01]) hlim=([0-9]+) ", line):
+            self.hops[int(match[2])] = int(match[3])
             self.received[int(match[2])] = check_stamp(match[1], self.completed)
         return line
 
@@ -68,24 +71,37 @@ class PingClock:
         return sent
 
 
-def analyze(directory, root, mode, table, events, *, progress=False, btmf=False):
+def validated_run(directory, root, mode, progress, btmf):
     # The active collector may append a partial round. Use only the validated prefix.
     wired = directory / "wired.txt"
     original = wired.read_bytes()
     with (directory / "timeline.jsonl").open() as stream:
         origin, _, polls, rounds = timeline(stream, mode, progress=progress)
-    result = report(directory, root, mode, progress=progress, btmf=btmf)
+    boundary, deltas = {}, {}
+    result = report(directory, root, mode, progress=progress, btmf=btmf, boundary=boundary, path_deltas=deltas)
     require(not result["health_issues"] and result["probes"]["rounds"] == len(rounds),
             "health issue or sample changed during replay")
     require(wired.read_bytes().startswith(original), "wired evidence changed during replay")
-    with table.open() as stream:
-        samples = ROUTES["read_samples"](stream)
-    with events.open() as stream:
-        rows = ROUTES["read_samples"](stream)
-    ROUTES["continuity"](samples)
-    prefix = ROUTES["omr"](samples[0]["prefix"])
-    observer = summarize(rows, samples)
-    groups, spacing, slow, seen = defaultdict(list), defaultdict(list), [], set()
+    pairs = host_pairs(original, origin, polls, rounds, mode)
+    return result, boundary["endpoints"][:3], deltas, pairs
+
+
+@dataclass(frozen=True)
+class HostPair:
+    index: int
+    board: str
+    size: int
+    peer: IPv6Address
+    notice: bool
+    rtts: tuple
+    earliest: datetime
+    sent: list
+    received: dict
+    hops: dict
+
+
+def host_pairs(original, origin, polls, rounds, mode):
+    seen = set()
     per_poll = MODES[mode][1] // 30
     with TextIOWrapper(BytesIO(original), encoding="ascii") as stream:
         for i, completed in enumerate(rounds):
@@ -95,17 +111,33 @@ def analyze(directory, root, mode, table, events, *, progress=False, btmf=False)
             for name, size in zip(("s3", "waveshare"), (8, 1232) if i % 2 else (1232, 8)):
                 clock = PingClock(stream, completed)
                 _, peer, notice, rtts, end = wired_pair(clock, size, seen, completed, earliest, nan_events=[])
-                require(peer in prefix, "peer outside observed prefix")
-                first, second = clock.sends(rtts)
-                kind = classify(samples, rows, peer, earliest.timestamp(), first.timestamp(), end.timestamp())
-                groups[name, size, kind].extend(rtts)
-                gap = round((second-first).total_seconds()*1000, 3)
-                spacing[max(rtts) >= 1000].append(gap)
-                for seq, ms in enumerate(rtts):
-                    if ms >= 1000:
-                        slow.append(dict(round=i, board=name, payload=size, seq=seq, rtt_ms=ms,
-                                         timeout_notice=notice, lookup=kind, send_spacing_ms=gap))
+                yield HostPair(i, name, size, peer, notice, rtts, earliest, clock.sends(rtts),
+                               clock.received, clock.hops)
                 earliest = end
+
+
+def analyze(directory, root, mode, table, events, *, progress=False, btmf=False):
+    result, _, _, pairs = validated_run(directory, root, mode, progress, btmf)
+    with table.open() as stream:
+        samples = ROUTES["read_samples"](stream)
+    with events.open() as stream:
+        rows = ROUTES["read_samples"](stream)
+    ROUTES["continuity"](samples)
+    prefix = ROUTES["omr"](samples[0]["prefix"])
+    observer = summarize(rows, samples)
+    groups, spacing, slow = defaultdict(list), defaultdict(list), []
+    for pair in pairs:
+        require(pair.peer in prefix, "peer outside observed prefix")
+        first, second = pair.sent
+        kind = classify(samples, rows, pair.peer, pair.earliest.timestamp(), first.timestamp(),
+                        max(pair.received.values()).timestamp())
+        groups[pair.board, pair.size, kind].extend(pair.rtts)
+        gap = round((second-first).total_seconds()*1000, 3)
+        spacing[max(pair.rtts) >= 1000].append(gap)
+        for seq, ms in enumerate(pair.rtts):
+            if ms >= 1000:
+                slow.append(dict(round=pair.index, board=pair.board, payload=pair.size, seq=seq, rtt_ms=ms,
+                                 timeout_notice=pair.notice, lookup=kind, send_spacing_ms=gap))
     counts = Counter()
     streams = []
     for (name, size, kind), values in sorted(groups.items()):
@@ -117,7 +149,7 @@ def analyze(directory, root, mode, table, events, *, progress=False, btmf=False)
         summary = latency_summary(values)
         del summary["at_least_1s"]
         gaps["slow_pairs" if delayed else "other_pairs"] = dict(min_ms=min(values), **summary)
-    return dict(diagnostic_only=True, rounds=len(rounds), lookup_pairs=counts, latency=streams, send_spacing=gaps,
+    return dict(diagnostic_only=True, rounds=result["probes"]["rounds"], lookup_pairs=counts, latency=streams, send_spacing=gaps,
                 slow_replies=slow, interface_index_verified=observer["interface_index_verified"])
 
 

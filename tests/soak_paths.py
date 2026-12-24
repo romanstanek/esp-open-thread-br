@@ -17,6 +17,39 @@ from fleet_endurance import HOST_LINKS, build_directory
 from soak_paths import summarize
 
 
+def smoke(root):
+    events = [(0, dict(mode="smoke", span=60, interval=30)), (4, dict(sample=0)),
+              (10, dict(probes=0, results=dict(m=True, p=True, s1232=True, w8=True))),
+              (34, dict(sample=1)),
+              (40, dict(probes=1, results=dict(m=True, p=True, s8=True, w1232=True))),
+              (64, dict(sample=2)), (65, dict(completed=True, probe_anomalies=0))]
+    timeline = root / "timeline.jsonl"
+    timeline.write_text("".join(json.dumps(dict(utc=f"2026-12-22T20:{s//60:02}:{s%60:02}Z", **row))
+                                + "\n" for s, row in events))
+    for i, board in enumerate(TASKS, 1):
+        build = root / build_directory(board)
+        build.mkdir()
+        (build / "open_br_ping.elf").write_bytes(board.encode())
+        digest = hashlib.sha256(board.encode()).hexdigest()
+        role = "leader" if board == "s3" else "router"
+        gateway = board in ("mp10", "p4")
+        routes = "routes ready ethernet=fd11::/64 thread=fd22::/64\n" if gateway else ""
+        with (root / (board + ".log")).open("w") as out:
+            for n in range(3):
+                requests = 4 if (board == "mp10" and n >= 1) or (board == "p4" and n == 2) else 0
+                replies = 4 * n if board == "mp10" else 0
+                status = (f"app_elf_sha256={digest}\n{HOST_LINKS[board]} role={role} channel=20 rcp=private-marker\n"
+                          f"thread_router rloc16={i << 10:04x} partition=17\n{routes}Route update failures=0\n"
+                          f"lab enabled={int(gateway)} requests={requests} replies={replies} denied=0\n")
+                health = record(board, n, 30).replace("role=router", "role=" + role)
+                out.write(status + health.replace("m00s", f"m{n % 2 * 30:02}s") + status)
+    (root / "wired.txt").write_text("".join(
+        wired(5 + 30 * i + 2 * j, f"fd22::{j+1}", 1232 if i == j else 8)
+        for i in range(2) for j in range(2)))
+    (root / "mesh.txt").write_text("".join(mesh(f"fd33::{j+1}", i) for i in range(2) for j in range(2)))
+    return timeline, digest
+
+
 class Paths(unittest.TestCase):
     def test_lossless_changes(self):
         # Requests move first, replies catch up, both return, then traffic
@@ -68,35 +101,7 @@ class Paths(unittest.TestCase):
     def test_replay(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            events = [(0, dict(mode="smoke", span=60, interval=30)), (4, dict(sample=0)),
-                      (10, dict(probes=0, results=dict(m=True, p=True, s1232=True, w8=True))),
-                      (34, dict(sample=1)),
-                      (40, dict(probes=1, results=dict(m=True, p=True, s8=True, w1232=True))),
-                      (64, dict(sample=2)), (65, dict(completed=True, probe_anomalies=0))]
-            timeline = root / "timeline.jsonl"
-            timeline.write_text("".join(json.dumps(dict(utc=f"2026-12-22T20:{s//60:02}:{s%60:02}Z", **row))
-                                        + "\n" for s, row in events))
-            for i, board in enumerate(TASKS, 1):
-                build = root / build_directory(board)
-                build.mkdir()
-                (build / "open_br_ping.elf").write_bytes(board.encode())
-                digest = hashlib.sha256(board.encode()).hexdigest()
-                role = "leader" if board == "s3" else "router"
-                gateway = board in ("mp10", "p4")
-                routes = "routes ready ethernet=fd11::/64 thread=fd22::/64\n" if gateway else ""
-                with (root / (board + ".log")).open("w") as out:
-                    for n in range(3):
-                        requests = 4 if (board == "mp10" and n >= 1) or (board == "p4" and n == 2) else 0
-                        replies = 4 * n if board == "mp10" else 0
-                        status = (f"app_elf_sha256={digest}\n{HOST_LINKS[board]} role={role} channel=20 rcp=private-marker\n"
-                                  f"thread_router rloc16={i << 10:04x} partition=17\n{routes}Route update failures=0\n"
-                                  f"lab enabled={int(gateway)} requests={requests} replies={replies} denied=0\n")
-                        health = record(board, n, 30).replace("role=router", "role=" + role)
-                        out.write(status + health.replace("m00s", f"m{n % 2 * 30:02}s") + status)
-            (root / "wired.txt").write_text("".join(
-                wired(5 + 30 * i + 2 * j, f"fd22::{j+1}", 1232 if i == j else 8)
-                for i in range(2) for j in range(2)))
-            (root / "mesh.txt").write_text("".join(mesh(f"fd33::{j+1}", i) for i in range(2) for j in range(2)))
+            timeline, digest = smoke(root)
             cmd = [sys.executable, "-B", TOOLS / "soak_paths.py", "smoke", root, "--build-root", root]
             output = subprocess.check_output(cmd, text=True)
             for hidden in ("private-marker", "fd22", "2026-", digest, tmp):

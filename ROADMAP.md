@@ -3377,6 +3377,20 @@ through each slow reply. Neither the lookup category nor delayed probe
 scheduling explains all three observations. Packet-level attribution
 requires a capture. This checkpoint does not establish failover.
 
+### Packet paths during mixed traffic
+
+The [independent tap replay](docs/health.md#match-mixed-traffic-to-an-independent-ethernet-tap)
+matched 23,040 synthetic wired requests and replies over 576 simulated
+five-minute intervals. P4 carried every request and MP10 every reply.
+Both local midnight crossings preserved the match to the host logs.
+Swapping ingress paths across two intervals failed even when aggregate
+gateway totals agreed. The replay also rejected a reversed arrival order
+inside the clock tolerances and accepted a matching delayed first reply.
+
+Local packet capture was unavailable on the endurance Mac. The three
+physical delays above remain unattributed. No packet evidence was
+inferred from the synthetic run.
+
 ## Evidence for every milestone
 
 - Run [host tests](tools/test.sh) and [firmware verification](tools/verify.py)

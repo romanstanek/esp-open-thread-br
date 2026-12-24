@@ -997,6 +997,41 @@ samples can escape detection. Inspect `interface_index_verified` before
 comparing logs across interface changes. Collect an independent Ethernet
 tap to determine the actual packet paths.
 
+### Match mixed traffic to an independent Ethernet tap
+
+Use a synchronized tap on the Mac's Ethernet segment after checksum
+offload. Capture full Ethernet frames in classic pcap format without
+FCS. Limit the observation to the lab Mac and the two Thread echo
+peers. Preserve both directions and any VLAN tags. Record capture drops
+and the three independently verified MAC addresses privately. Do not
+change the active collector or interrupt an existing run for this check.
+
+The tap may cover just part of a long run. Choose complete intervals
+bounded by health polls. For example, to cover the ten rounds after
+poll 12 and before poll 13 of a five-minute workload, provide a capture
+containing exactly those 40 wired requests and their replies.
+
+```sh
+python3 tools/soak_tap.py soak private/soak private/interval12.pcap \
+  --macs "$HOST_MAC" "$MP10_MAC" "$P4_MAC" --first 12 --stop 13 --progress
+```
+
+Poll numbers start at zero. Omit both bounds for the entire validated
+run and omit `--progress` after collection finishes. Use `--btmf` and
+`--build-root` as for the mixed replay. Extra echo pairs outside the
+selected range fail the check. Each pair must match the host transcript
+in peer, payload length, reply order and hop limits. The checker allows
+100 ms of arrival clock difference and 20 ms of RTT difference, as in
+the handoff replay. It compares the full request and reply payload,
+including for a delayed sequence 0 that follows sequence 1.
+
+`paths` counts requests by ingress and reply gateway. Each gateway's
+counts must agree with its firmware counters in **each** interval.
+`slow_replies` shows both RTTs and the Ethernet path if either RTT is
+at least a second. Inspect radio counters and peer observations separately.
+The tap cannot identify where time was spent inside the Thread mesh,
+and a successful diagnostic alone cannot qualify an endurance run.
+
 `slowest_wired_at_least_1s` shows up to ten such replies in descending
 RTT order, with earlier rounds first for ties. Each entry contains the
 other reply's RTT, the pair's timeout flag, both later mesh RTTs and
