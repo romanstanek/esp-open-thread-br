@@ -81,6 +81,13 @@ requesting router status before withdrawal reduced missed probes from
 avoided notification bursts with automatic prefix selection, but
 five of 100 runs deprecated the peer's original address.
 
+In [simulated return under traffic](FAILOVER-PLAN.md#qualifying-the-returning-router-under-traffic),
+waiting for the returning gateway to qualify reduced losses from
+1,358 to 23 of 16,500 probes with board timers. Each remaining miss
+coincided with a cached child locator after the peer became a router.
+Using the survivor for one probe shifted each miss to the next send.
+The survivor still carried most replies. Physical withdrawal remains open.
+
 In [those five simulated replacements](FAILOVER-PLAN.md#traffic-across-automatic-omr-replacement),
 the old address still answered on Thread while Ethernet rejected it.
 Waiting for a learned return route raised new-address replies from
@@ -141,10 +148,10 @@ seconds. Losing all three left at least one record cached for up to
 from a remaining host address.
 
 The 48-hour physical soak started on 23 December cannot pass the
-zero-loss check. At 36 hours 35 minutes the four boards had 440 samples
-with no reported health issues. All 17,560 wired replies arrived through
-MP10, including three that took at least one second. Of 8,780 mesh
-probes, 8,779 returned. In round 2762 the P4 CLI
+zero-loss check. At 36 hours 45 minutes the four boards had 442 samples
+with no reported health issues. All 17,640 wired replies arrived through
+MP10, including three that took at least one second. Of 8,820 mesh
+probes, 8,819 returned. In round 2762 the P4 CLI
 reported one packet sent to MP10 and none received within one second.
 The opposite probe took 36 ms. The next round passed in both directions.
 The observer stopped and the collector continued for diagnosis.

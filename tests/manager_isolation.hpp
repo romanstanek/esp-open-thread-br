@@ -1,5 +1,6 @@
 #ifdef OPENBR_WEIGHT_WIRE
 #include "manager_transit.hpp"
+#include "manager_return.hpp"
 #endif
 
 // The permanent-loss harness assumes a single promotion. Stop its
@@ -79,7 +80,16 @@ static void Isolation(Core &sim, Node &a, Node &b, Node &peer, Gateway &leader, 
 #ifdef OPENBR_WEIGHT_WIRE
     AddressTimeline timeline;
     WeightIngress requests;
+    ManagerReturn handoff;
+    handoff.peerControl = transit && !strcmp(transit, "peer-return");
+    handoff.checked = handoff.peerControl || (transit && !strcmp(transit, "checked-return"));
+    const bool returning = handoff.checked || (transit && !strcmp(transit, "fixed-return"));
     const unsigned cut = Now();
+    if (returning)
+    {
+        echo.readyA = &handoff.installed;
+        echo.cut = cut;
+    }
     if (transit)
     {
         otIp6SetReceiveCallback(leader.ot, Echo::ReceiveA, &echo);
@@ -94,14 +104,25 @@ static void Isolation(Core &sim, Node &a, Node &b, Node &peer, Gateway &leader, 
 #ifdef OPENBR_WEIGHT_WIRE
         if (transit && (ms - 1) % 1000 == 0)
         {
-            TransitProbe(a, b, peer, leader, live, echo, requests, transit, ms - 1, stable);
+            if (returning) handoff.Probe(a, b, peer, leader, live, echo, requests, ms - 1, stable);
+            else TransitProbe(a, b, peer, leader, live, echo, requests, transit, ms - 1, stable);
         }
 #endif
         const bool child = transit && a.Get<Mle::Mle>().IsChild();
         const bool peerChild = transit && peer.Get<Mle::Mle>().IsChild();
+#ifdef OPENBR_WEIGHT_WIRE
+        if (returning && peerChild) handoff.childLocator = otThreadGetRloc16(p);
+#endif
         sim.AdvanceTime(1);
         if (peerChild && peer.Get<Mle::Mle>().IsRouter()) printf("router_peer ms=%u\n", ms);
         if (child && a.Get<Mle::Mle>().IsRouter()) printf("router_a ms=%u\n", ms);
+#ifdef OPENBR_WEIGHT_WIRE
+        if (returning)
+        {
+            if (peerChild && peer.Get<Mle::Mle>().IsRouter()) handoff.peerUpgrade = ms;
+            handoff.Poll(leader, live, peer, ms, running);
+        }
+#endif
         // Model just the role eligibility rule, at 1 ms resolution. This
         // omits the firmware worker's additional qualification delays.
         if (gate && lab_role_allowed(otThreadGetDeviceRole(leader.ot), true) != running)
@@ -158,7 +179,9 @@ static void Isolation(Core &sim, Node &a, Node &b, Node &peer, Gateway &leader, 
     if (renumber) timeline.Finish(leader, live, echo);
     if (transit)
     {
-        VerifyOrQuit(requests.submitted == 285);
+        echo.readyA = nullptr;
+        if (returning) handoff.Finish(a, b, peer, echo, cut);
+        VerifyOrQuit(requests.submitted + handoff.denied == 285);
         for (unsigned id = 1; id <= echo.sent; ++id)
             printf("transit id=%u arrival_ms=%u via=%c peer_ms=%d\n", id, echo.arrived[id] ? echo.arrived[id] - cut : 0,
                    echo.via[id] ? echo.via[id] : '-', echo.peerAt[id] ? int(echo.peerAt[id] - cut) : -1);

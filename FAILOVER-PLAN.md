@@ -3480,6 +3480,55 @@ queue and the firmware's pause while A is a child. Early router promotion
 is an experimental control. No timeout, role or OMR override was applied
 to the boards.
 
+### Qualifying the returning router under traffic
+
+On 24 December the [Nexus return test](tests/manager_return.py) kept
+B active throughout the 45-second isolation and reunion. As above, A
+used B's prefix on return and only B used a 30-second Network ID timeout.
+The [harness](tests/manager_return.hpp) paused A in the child role and
+sampled the neighbor and partition checks every 500 ms after promotion.
+It required at least three seconds of qualification and matching
+favored on-link and OMR prefixes before admitting ingress through A.
+
+The fixed arm sent through A from 120 seconds. The checked arm kept B
+until the peer also showed A's current router locator publishing the
+OMR and external route. It used a regular one-second probe through A
+to confirm delivery before committing. Both arms used the same checks
+on A. The third arm changed just the first probe after the peer became
+a router if it would have entered A, sending it through B instead.
+Run `tools/test-weight-recovery.sh` with and without `--board-timers`.
+Each cell counts misses in 16,500 requests starting at 120 seconds
+across 100 matched seeds.
+
+| Timers | Fixed | Checked | Checked with one diversion |
+| --- | ---: | ---: | ---: |
+| Board | 1,358 | 23 | 23 |
+| Nexus default | 1,499 | 19 | 19 |
+
+Waiting avoided 1,335 premature lwIP ingress rejections with board
+timers and 1,480 with default timers. With board timers A qualified
+50.5–171.5 seconds after isolation began. Its first checked reply
+arrived at 120–182.003 seconds. Of the successful requests entering A,
+14,320 returned through B and 825 through A. This does not establish
+that B can safely withdraw.
+
+All 23 remaining board-timer misses and all 19 default-timer misses
+occurred on the first probe after the peer became a router. Before
+each send, B knew the new router locator and A still had the peer's
+previous child locator. The peer did not see the request. At the next
+send A had no entry and the probe succeeded. One second later A had
+the current locator. Diverting that first probe through B delivered it
+but left A's old mapping in place. The next probe through A missed
+and the following one succeeded. The test reads the cache without
+refreshing it. It does not establish where the packet was discarded.
+
+The simulator observes peer state unavailable to a normal LAN host.
+It models a single lwIP stack and rejects premature A egress at the
+Thread callback. Before 120 seconds this blocked 21 replies with board
+timers and 19 with default timers in each arm. The experiment omits
+real Ethernet scheduling and host route selection. These results do
+not explain either physical soak timeout.
+
 ### Pausing a returning gateway in the child role
 
 A separate no-traffic comparison applies

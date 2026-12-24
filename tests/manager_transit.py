@@ -66,6 +66,11 @@ def parse(lines, mode, log):
             medium = "0" if i < SWITCH and mode == "staged" else b
             require(state.groups() == ("1", b, "1", medium))
 
+    replies = parse_replies(lines, require, keep=mode == "keep")
+    return (initial, start, row["promoted_ms"], paths), replies, router
+
+
+def parse_replies(lines, require, *, keep):
     replies = []
     for line in lines:
         if not line.startswith("transit "):
@@ -76,11 +81,11 @@ def parse(lines, mode, log):
         require((arrival == 0) == (via == "-"))
         require(peer == -1 or len(replies) * 1000 <= peer <= END * 1000)
         require(not arrival or 0 <= peer <= arrival <= END * 1000)
-        require(mode == "keep" or via != "B" or arrival < SWITCH * 1000)
+        require(keep or via != "B" or arrival < SWITCH * 1000)
         replies.append(Probe(arrival, via, peer))
     require(len(replies) == END)
     require(all(p.arrival for p in replies[-10:]))
-    return (initial, start, row["promoted_ms"], paths), replies, router
+    return replies
 
 
 def before(trace, limit):

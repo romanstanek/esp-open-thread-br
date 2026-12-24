@@ -161,6 +161,9 @@ struct Echo
 {
     Ip6::Address src, dst;
     const Ip6::Address *native = nullptr;
+    const bool *readyA = nullptr;
+    unsigned cut = 0;
+    bool blocked[301]{};
     unsigned sent = 0, first = 0, count = 0;
     unsigned arrived[301]{};
     char via[301]{};
@@ -200,6 +203,18 @@ struct Echo
                          !memcmp(buf + 8, echo.dst.mFields.m8, 16) && !memcmp(buf + 24, echo.src.mFields.m8, 16) &&
                          id && id <= echo.sent && !echo.arrived[id]);
 #ifdef OPENBR_WEIGHT_WIRE
+            VerifyOrQuit(!echo.blocked[id]);
+            // The single simulated lwIP stack belongs to B until A has
+            // routes. Do not credit a Thread callback on unready A as
+            // Ethernet output through B's installed route.
+            if (gateway == 'A' && echo.readyA && !*echo.readyA)
+            {
+                VerifyOrQuit(echo.peerAt[id]);
+                echo.blocked[id] = true;
+                printf("return_blocked id=%u ms=%u\n", id, Now() - echo.cut);
+                otMessageFree(msg);
+                return;
+            }
             weight_wire_reply(buf);
 #endif
             echo.via[id] = gateway;
@@ -270,7 +285,9 @@ int main(int argc, char **argv)
             VerifyOrQuit(!transit && i + 1 < argc);
             transit = argv[++i];
             VerifyOrQuit(!strcmp(transit, "keep") || !strcmp(transit, "withdraw") ||
-                         !strcmp(transit, "staged") || !strcmp(transit, "promote"));
+                         !strcmp(transit, "staged") || !strcmp(transit, "promote") ||
+                         !strcmp(transit, "fixed-return") || !strcmp(transit, "checked-return") ||
+                         !strcmp(transit, "peer-return"));
             continue;
         }
 #endif
