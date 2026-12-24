@@ -455,7 +455,7 @@ collect(new_private_path, ("mp10", "p4"), build_root, expected_report_sha256,
 ```
 
 Supply complete command replies without prompts or command echoes.
-Keep OpenThread's final `Done`. The collector uses only `lab status`,
+Keep OpenThread's final `Done`. By default the collector uses only `lab status`,
 `ot br state`, `lab health`, `lab boot`, `ot br omrconfig`, `ot br routeprf`
 and `ot br rioprf`. It compares the displayed next-boot summary and live
 route preferences at opening and closing. These readings cannot rule
@@ -475,6 +475,43 @@ names in the same order as the gateway MACs, A first and B second.
 ```sh
 --polls "$POLL_LOG" --boards mp10 p4 --build-root "$BUILD_ROOT" --report-sha256 "$EXPECTED_REPORT_SHA256"
 ```
+
+For a short, shared-prefix test on a survivor with
+[active return tracing](#trace-replies-on-an-active-gateway), pass
+`trace_return=True` to `collect` and add `--require-return-trace` to
+the replay. Limit the uninterrupted ping train to 64 requests starting
+at sequence zero and set `duration_s` to at most 85 seconds including
+startup and tail. Allow time for the last poll and console exchanges
+within the firmware's 90-second trace limit. The survivor must have
+no existing trace. The collector arms `lab returntrace HOST PEER` on
+B before signaling readiness and ends it before the closing polls.
+Leave 100 ms of clearance on both sides of the train inside the trace.
+If cleanup is unconfirmed, check the survivor console before another
+trial. A missing acknowledgement invalidates the run even if cleanup
+succeeds on retry.
+
+Replay checks any recorded trace against the pinned survivor image,
+the tap's echo identifier and payload, the two console clocks and
+forwarding counters. Each entry in `missing_paths` records the request
+phase, ingress and whether that ingress was disconnected. A null
+`survivor_return_stage` means no trace was supplied. A traced
+`not_seen` means B did not observe that reply, including when the
+request went to an unplugged A. `output_accepted_locally` can include
+packets waiting on neighbor resolution. Only the independent tap and
+host log establish delivery. Use `--require-return` separately when
+the test also requires a restored round trip via A.
+
+On 24 December, `tests/cable_console.py --fleet` replayed 48 synthetic
+trials per pinned fleet, covering all 12 ordered pairs, both payload
+sizes and symmetric and asymmetric replies. With `ba5f243`, requests
+10 and 11 went to disconnected A. B saw neither reply. Request 12
+was the first to use B. B accepted 18 outputs on the symmetric path
+and 28 when the last ten requests entered A and returned through B.
+The same matrix passed on `d9e16f9` without active tracing. Separate
+fixtures in `tests/cable_trial.py` varied the return stage of missing
+sequence 15 for both payload sizes while holding the tap and ping
+records fixed. These checks exercise replay only. A physical trial
+still needs independent carrier, tap, console and host observations.
 
 The combined check requires uninterrupted boot IDs, consistent uptime,
 reset reason and boot restore records, stable router roles on channel 20,

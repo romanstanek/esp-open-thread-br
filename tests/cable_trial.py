@@ -2,6 +2,8 @@
 from io import BytesIO
 import json
 from pathlib import Path
+from runpy import run_path
+import re
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -147,6 +149,73 @@ class CableTrial(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "no restored round trip"):
             replay(data, require_return=True)
 
+    def test_trace_requires_console_evidence(self):
+        data = fixture(missing_survivor=True)
+        report = replay(data)
+        self.assertEqual(report["by_send_phase"]["disconnected"]["missing"], [10, 11, 15])
+        self.assertEqual([p["ingress_disconnected"] for p in report["missing_paths"]], [True, True, False])
+        self.assertTrue(all(p["survivor_return_stage"] is None for p in report["missing_paths"]))
+        self.assertNotIn("console", report)
+        with self.assertRaisesRegex(ValueError, "requires console review"):
+            replay(data, require_return_trace=True)
+
+    def test_same_missing_survivor_reply_at_five_stages(self):
+        # Hold the tap and ping log fixed. Only the independently recorded
+        # console observations differ for the missing sequence 15.
+        bench = run_path(str(Path(__file__).with_name("cable_console.py")))
+        boards = ("mp10", "p4")
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bench["candidate"](root)
+            pin = bench["enable_trace"](root, boards[1:])
+            for size in (8, 1232):
+                data = fixture(size, missing_survivor=True)
+                rows = bench["capture"](root / f"{size}.jsonl", root, pin, boards, data, trace_return=True)
+                for stage in ("not_seen", "rejected_before_admission", "admitted_no_output",
+                              "output_error", "output_accepted_locally"):
+                    with self.subTest(size=size, stage=stage):
+                        seen = stage != "not_seen"
+                        admitted = seen and stage != "rejected_before_admission"
+                        flags = dict(seen=seen, admitted=admitted, accepted=stage == "output_accepted_locally",
+                                     failed=stage == "output_error")
+                        evidence = []
+                        for line in rows:
+                            row = json.loads(line)
+                            if row["command"] == "lab returntrace end":
+                                for field, present in flags.items():
+                                    mask = ((1 << 15) if present else 0)
+                                    if field != "failed":
+                                        mask |= ((1 << 30) - (1 << 12)) ^ (1 << 15)
+                                    row["reply"] = re.sub(rf"{field}=[0-9a-f]{{16}}",
+                                                          f"{field}={mask:016x}", row["reply"])
+                            if row["command"] == "lab status" and row["board"] == boards[1] and not admitted:
+                                # The fourth reply on B is sequence 15.
+                                def adjust(match):
+                                    n = int(match[1])
+                                    return f"replies={n - (n >= 4)} denied={int(seen and n >= 4)}"
+                                row["reply"] = re.sub(r"replies=(\d+) denied=0", adjust, row["reply"])
+                            evidence.append(json.dumps(row))
+                        report = replay(data, polls=evidence, boards=boards, builds=root,
+                                        report_sha256=pin, require_return_trace=True)
+                        missing = report["console"]["return_trace"]["missing_by_stage"]
+                        self.assertEqual(missing["not_seen"], [10, 11] if seen else [10, 11, 15])
+                        self.assertIn(15, missing[stage])
+                        self.assertEqual(sum(map(len, missing.values())), 3)
+                        self.assertEqual(report["replies"], 37)
+                        self.assertEqual(report["missing_paths"][-1],
+                                         dict(seq=15, phase="disconnected", ingress="new",
+                                              ingress_disconnected=False, survivor_return_stage=stage))
+                        if stage == "rejected_before_admission":
+                            # An unrelated earlier denial cannot explain sequence 15.
+                            early = list(map(json.loads, evidence))
+                            for row in early:
+                                if (row["board"] == boards[1] and row["command"] == "lab status"
+                                        and row["start"][0] >= bench["BASE"] + 13 * SECOND):
+                                    row["reply"] = row["reply"].replace("denied=0", "denied=1")
+                            with self.assertRaisesRegex(ValueError, "denial predates request"):
+                                replay(data, polls=map(json.dumps, early), boards=boards, builds=root,
+                                       report_sha256=pin, require_return_trace=True)
+
     def test_mismatched_evidence(self):
         data = fixture()
         for changes in (dict(ping=""), dict(count=39), dict(uncertainty_ns=-1), dict(uncertainty_ns=500*MS),
@@ -167,6 +236,8 @@ class CableTrial(unittest.TestCase):
                     "--down-ns", str(data["down_ns"]), "--up-ns", str(data["up_ns"])]
             result = subprocess.run(args, capture_output=True, text=True, check=True)
             self.assertEqual(json.loads(result.stdout), replay(data))
+            missing = subprocess.run(args + ["--require-return-trace"], capture_output=True, text=True)
+            self.assertEqual((missing.returncode, missing.stdout), (2, ""))
             log.write_text("")
             rejected = subprocess.run(args, capture_output=True, text=True)
             self.assertEqual(rejected.returncode, 2)

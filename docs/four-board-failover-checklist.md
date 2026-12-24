@@ -92,6 +92,9 @@ local evidence or print a plan. Physical steps require an attended bench.
   [Bracket the probes with both consoles](../FAILOVER-PLAN.md#correlate-cable-loss-with-both-consoles)
   and require the selected report digest during replay. Record independent
   cable times, their error bounds and capture drops.
+  For a short traced run, arm only the survivor via `trace_return=True`
+  and replay with `--require-return-trace`. Distinguish requests sent
+  into a disconnected port from replies seen at the survivor.
   Check whether A actually carried a full round trip after reconnect.
   Six replies via B alone establish continued service only.
 

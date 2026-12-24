@@ -6,6 +6,8 @@ an upper bound on their uncertainty relative to the tap. MAC order is host,
 disconnected gateway, survivor. Router order is disconnected, survivor.
 Use --polls with both boards and the selected fleet to verify console
 continuity. Omitting these options checks wire evidence alone.
+Use --require-return-trace to require the survivor's active echo trace.
+This is separate from --require-return, which checks the reconnected path.
 """
 from ipaddress import IPv6Address
 import json
@@ -86,16 +88,19 @@ def delivery(probes, down, up, fresh, uncertainty):
 
 
 def verify(stream, host, peer, macs, routers, count, size, down_ns, up_ns, *, ping, zone, uncertainty_ns,
-           require_return=False, polls=None, boards=None, builds=None, report_sha256=None):
+           require_return=False, polls=None, boards=None, builds=None, report_sha256=None,
+           require_return_trace=False):
     options = polls, boards, builds, report_sha256
     require(all(opt is not None for opt in options) or all(opt is None for opt in options),
             "console review requires both boards and pinned builds")
+    require(not require_return_trace or polls is not None, "return trace requires console review")
     require(all(type(n) is int for n in (down_ns, up_ns, uncertainty_ns)) and
             0 <= uncertainty_ns < down_ns and down_ns + 2 * uncertainty_ns < up_ns,
             "invalid carrier windows")
     require(isinstance(ping, str) and ping.strip(), "missing host log")
     start = stream.tell()
-    train = analyze(stream, host, peer, macs, count, size, ping=ping, zone=zone)
+    window = {}
+    train = analyze(stream, host, peer, macs, count, size, ping=ping, zone=zone, campaign_window=window)
     stream.seek(start)
     origin, fresh, routes = verify_routes(stream, host, peer, macs, routers, down_ns, up_ns, uncertainty_ns)
     require(fresh > up_ns + uncertainty_ns, "ambiguous returning advertisement")
@@ -104,7 +109,17 @@ def verify(stream, host, peer, macs, routers, count, size, down_ns, up_ns, *, pi
     if polls is not None:
         from cable_console import review
         result["console"] = review(polls, boards, builds, report_sha256, host, peer, origin,
-                                   train["probes"], down_ns, up_ns, uncertainty_ns)
+                                   train["probes"], down_ns, up_ns, uncertainty_ns,
+                                   identifier=window["identifier"], size=size,
+                                   require_return_trace=require_return_trace)
+    # A survivor cannot observe a reply to a request sent into the
+    # disconnected port. Keep that ingress distinct from a later loss.
+    result["missing_paths"] = [
+        dict(seq=seq, phase=phase, ingress=train["probes"][seq]["request"],
+             ingress_disconnected=phase == "disconnected" and train["probes"][seq]["request"] == "old",
+             survivor_return_stage=train["probes"][seq].get("return_stage"))
+        for phase, events in result["by_send_phase"].items() for seq in events["missing"]
+    ]
     return dict(result, requests=count, replies=train["replies"], payload_bytes=size,
                 paths=train["paths"], ingress_changes=train["changes"], routes=routes,
                 outage_ns=up_ns-down_ns, uncertainty_ns=uncertainty_ns,
@@ -126,6 +141,8 @@ if __name__ == "__main__":
     parser.add_argument("--up-ns", type=int, required=True)
     parser.add_argument("--uncertainty-ns", type=int, required=True)
     parser.add_argument("--require-return", action="store_true")
+    parser.add_argument("--require-return-trace", action="store_true",
+                        help="require timed survivor return evidence in --polls")
     parser.add_argument("--polls", type=Path)
     parser.add_argument("--boards", nargs=2, metavar=("PULLED", "SURVIVOR"))
     parser.add_argument("--build-root", type=Path)
@@ -137,7 +154,8 @@ if __name__ == "__main__":
                             args.down_ns, args.up_ns, ping=args.ping.read_text(), zone=args.zone,
                             uncertainty_ns=args.uncertainty_ns, require_return=args.require_return,
                             polls=args.polls.read_text().splitlines() if args.polls else None,
-                            boards=args.boards, builds=args.build_root, report_sha256=args.report_sha256)
+                            boards=args.boards, builds=args.build_root, report_sha256=args.report_sha256,
+                            require_return_trace=args.require_return_trace)
     except (OSError, ValueError, OverflowError, RecursionError, KeyError, TypeError):
         parser.exit(2, "Cannot verify cable trial evidence\n")
     print(json.dumps(result, sort_keys=True))
