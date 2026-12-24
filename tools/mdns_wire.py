@@ -45,15 +45,17 @@ def name(packet, pos, *, offsets=None):
         pos += size
 
 
-def decode(packet, kind, pos, end, offsets):
+def decode(packet, kind, pos, end, offsets, *, full_srv=False):
     if kind in (PTR, SRV):
         if kind == SRV:
             require(pos + 6 < end)
-            port = struct.unpack_from("!H", packet, pos + 4)[0]
+            priority, weight, port = struct.unpack_from("!3H", packet, pos)
             pos += 6
         target, after = name(packet, pos, offsets=offsets)
         require(after == end)
-        return target if kind == PTR else (port, target)
+        if kind == PTR:
+            return target
+        return (priority, weight, port, target) if full_srv else (port, target)
     if kind == TXT:
         strings = []
         while pos < end:
@@ -68,8 +70,11 @@ def decode(packet, kind, pos, end, offsets):
         return IPv6Address(packet[pos:end])
 
 
-def records(packet, *, with_flush=False):
-    """Yield validated (owner, type, ttl, value), optionally appending the cache-flush flag."""
+def records(packet, *, with_flush=False, full_srv=False):
+    """Yield validated (owner, type, ttl, value), optionally appending the cache-flush flag.
+
+    full_srv prepends priority and weight to the usual (port, target) tuple.
+    """
     require(12 <= len(packet) <= 65535)
     _, flags, questions, answers, authority, additional = struct.unpack_from("!6H", packet)
     if not flags & 0x8000:
@@ -91,7 +96,7 @@ def records(packet, *, with_flush=False):
             end = pos + size
             require(end <= len(packet))
             if cls & 0x7fff == 1:
-                value = decode(packet, kind, pos, end, offsets)
+                value = decode(packet, kind, pos, end, offsets, full_srv=full_srv)
                 if section != 1:
                     record = (owner, kind, ttl, value)
                     result.append(record + (bool(cls & 0x8000),) if with_flush else record)

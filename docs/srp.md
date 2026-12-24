@@ -1129,7 +1129,10 @@ A paired replay removes the departing gateway's packets after removal.
 Even with the same post-expiry answers, it must yield no scheduling
 deadline and fail the final withdrawal check.
 
-On 23 December 2026 all 100 seeds per build passed. Times below are
+On 23 December 2026 all 100 seeds per build passed again with cache
+deadlines carried across captures and full SRV comparisons. The runner
+also passed 48 simulated Thread queries against the four retained
+`3a9048f` images. No physical DNS traffic was collected. Times below are
 simulated milliseconds from the first query in each window to the last
 required PTR, SRV, TXT or AAAA record. They exclude the five-second
 startup wait and the cache expiry wait.
@@ -1248,14 +1251,17 @@ before the next phase's exchanges. Start the withdrawal capture after
 the restored console checks and capture finish. Send another pair of
 fresh probes three seconds apart before removing lamp. The combined
 replay checks both complete answers in this window and the 180-second
-departing TTL ceiling, including refreshes before the goodbye.
+departing TTL ceiling in all three active captures. The LAN SRV records
+must match the registered port and target with zero priority and weight.
 
 The replay requires exactly two matching queries two to ten seconds
 apart. During the disabled window it rejects any observed gateway mDNS
 traffic and any matching publication. After restart it needs multicast
 PTR, SRV, TXT and AAAA records for both services within two seconds
 after the first query, strictly before the second query and still live
-then. Check for capture drops separately. Two quiet probes alone cannot
+then. The same timing applies to desk alone after expiry. A third probe
+cannot rescue a missed first answer. Check for capture drops separately.
+Two quiet probes alone cannot
 prove that the gateways received them. Earlier two-capture recordings
 lack these controls and cannot pass the combined check.
 
@@ -1312,6 +1318,10 @@ to show that its socket opened or was released, including status calls.
 This covers the firmware's three-second opening window. Keep a separate
 timeout on each exchange. Before removal the runner allows two extra
 seconds for the tap to deliver buffered probes without resending them.
+On live status reads the runner rejects pending boot restore, incomplete
+route withdrawal and failed cleanup before saving the identity excerpt.
+A completed automatic restore followed by a clean stop is valid. Keep
+the full console logs because replay cannot reconstruct the omitted rows.
 
 ```python
 from split_run import run
@@ -1337,10 +1347,12 @@ command. Within 30 seconds Waveshare must
 report a removed host, an empty service list and an enabled SRP client.
 A lost acknowledgement can leave the client retrying even after a
 server goodbye. The runner never repeats the removal. It checks the
-captured PTR goodbye and
-uses the latest positive record expiry, including unicast refreshes, to
-schedule the final probes. A departing TTL over 180 seconds also
-aborts the wait if the refresh arrives after the removal command.
+captured PTR goodbye and schedules the final probes after the latest
+positive lamp record expiry across `both.pcap`, `restored.pcap` and
+`withdrawal.pcap`, including unicast refreshes. A browser may have missed
+a later, shorter advertisement. A departing TTL over 180 seconds blocks
+removal if observed beforehand and aborts the wait if seen afterward.
+The captures cannot rule out refreshes between recording windows.
 
 Run the recorder on the dedicated receiving tap. `send_remote_browse()`
 must issue one empty-known-answer query from the independent browser

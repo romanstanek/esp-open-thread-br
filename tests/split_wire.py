@@ -28,13 +28,13 @@ def label(text):
 
 
 def publication(router, indices=(0, 1, 2, 3), ttl=60, flags=0x8400, src=None, dst="ff02::fb", second=100,
-                ptr_host=False, subtype=None):
+                ptr_host=False, subtype=None, priority=0, weight=0):
     source, instance, host, port, txt, address = router
     service = b"\x05_DEMO\x04_udp\x05local\0"
     name = label(instance) + service
     target = label(host) + b"\x05local\0"
     owner = label(subtype) + label("_sub") + service if subtype else service
-    answers = [(owner, PTR, target if ptr_host else name), (name, SRV, pack("!3H", 0, 0, int(port)) + target),
+    answers = [(owner, PTR, target if ptr_host else name), (name, SRV, pack("!3H", priority, weight, int(port)) + target),
                (name, TXT, label(txt)), (target, AAAA, IPv6Address(address).packed)]
     dns = pack("!6H", 0, flags, 0, 1, 0, len(indices) - 1)
     for i in indices:
@@ -69,6 +69,12 @@ class Split(unittest.TestCase):
         with self.assertRaises(ValueError):
             verify(capture(*all_records), TYPE, ROUTERS, subtypes=True, withdrawn="fe80::3")
 
+    def test_srv_selection_matches_registration(self):
+        for field in ("priority", "weight"):
+            changed = publication(RIGHT, **{field: 1})
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "conflicting LAN publication"):
+                verify(capture(publication(LEFT), changed), TYPE, ROUTERS)
+
     def test_link(self):
         def tagged(router, vlan, mac):
             raw = bytearray(publication(router)[16:])
@@ -98,6 +104,16 @@ class Split(unittest.TestCase):
         fresh, answer, end = query(161), publication(LEFT, second=162), query(163)
         good = (left, right, goodbye, fresh, answer, end)
         self.assertEqual(verify(capture(*good), TYPE, ROUTERS, withdrawn=browser), 1)
+        # The combined trial sends one pair after expiry. A late repeat or
+        # an extra attempt cannot rescue an unanswered first query.
+        prefix = (query(99), left, right, query(101), goodbye)
+        for case, tail in (
+                ("late repeat", (fresh, answer, query(199))),
+                ("simultaneous", (fresh, publication(LEFT, second=163), end)),
+                ("expired", (fresh, publication(LEFT, second=162, ttl=1), end)),
+                ("first unanswered", (fresh, query(165), publication(LEFT, second=166), query(168)))):
+            with self.subTest(case=case), self.assertRaises(ValueError):
+                verify(capture(*prefix, *tail), TYPE, ROUTERS, withdrawn=browser, max_departing_ttl=180)
         # Native OT prepares host entries before service entries. The AAAA
         # goodbye can precede the PTR/SRV/TXT in the same multicast response.
         native = publication(RIGHT, (3, 0, 1, 2), ttl=0, second=102)

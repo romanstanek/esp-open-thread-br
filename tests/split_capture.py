@@ -13,7 +13,7 @@ from test_mdns_pcap import header, record
 from discovery_trial import GROUP, QUERY
 from mdns_pcap import packets
 from mdns_wire import AAAA, PTR, SRV, TXT, records, require
-from split_wire import verify, withdrawal_deadline
+from split_wire import WithdrawalWindow, verify, withdrawal_deadline
 
 
 def replay(output):
@@ -60,21 +60,22 @@ def replay(output):
         return BytesIO(header() + b"".join(phases[name] for name in names))
 
     args = "_demo._udp", routers
-    verify(capture("both"), *args)
+    window = WithdrawalWindow()
+    verify(capture("both"), *args, window=window)
     verify(capture("disabled"), *args, disabled=browser)
-    verify(capture("restored"), *args, restored=browser)
-    verify(capture("pre"), *args, restored=browser, max_departing_ttl=180)
+    verify(capture("restored"), *args, restored=browser, window=window)
+    verify(capture("pre"), *args, restored=browser, window=window)
     departure = capture("pre", "withdrawn")
-    deadline = withdrawal_deadline(departure, *args, browser, max_departing_ttl=180)
+    deadline = withdrawal_deadline(departure, *args, browser, window=window)
     require(deadline is not None, "missing native lamp goodbye")
     departure.seek(0)
-    verify(departure, *args, withdrawn=browser, max_departing_ttl=180)
+    verify(departure, *args, withdrawn=browser, window=window)
 
     loss = BytesIO(header() + phases["pre"] + missed)
     require(withdrawal_deadline(loss, *args, browser) is None, "scheduled probes without a goodbye")
     loss.seek(0)
     try:
-        verify(loss, *args, withdrawn=browser, max_departing_ttl=180)
+        verify(loss, *args, withdrawn=browser, window=window)
     except ValueError:
         pass
     else:

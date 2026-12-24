@@ -122,6 +122,19 @@ def status_excerpt(reply):
     lines = [line.strip() for line in reply.splitlines() if line.strip()]
     require(lines and not any(line.startswith(("Error", "open-br>", "ot ", "lab status", "lab srp status"))
                               for line in lines), "incomplete or echoed command")
+    # A publisher waiting for carrier can still arm itself on this boot.
+    # Completed restore history survives a later intentional lab stop.
+    restore = [line for line in lines if line.startswith("boot_restore=")]
+    require(not restore or (len(restore) == 1 and restore[0].split()[0] in
+                            ("boot_restore=not_started", "boot_restore=armed", "boot_restore=unarmed")),
+            "pending or ambiguous boot restore")
+    # An idle boot has no infra_status row. A stopped AUTO gateway can
+    # publish only after cleanup and any required withdrawal have succeeded.
+    withdrawal = [line for line in lines if line.startswith("withdrawal_ra=")]
+    if withdrawal:
+        allowed = (("withdrawal_ra=none cleanup=none",) if any(line.startswith("routes ready") for line in lines)
+                   else ("withdrawal_ra=none cleanup=ok", "withdrawal_ra=sent cleanup=ok"))
+        require(len(withdrawal) == 1 and withdrawal[0] in allowed, "incomplete routing cleanup")
     require(not any(line.startswith("Route update failures=") and line != "Route update failures=0"
                     for line in lines), "route update failure")
     require(not (any(line.startswith("automatic routes inactive") for line in lines)
@@ -231,10 +244,9 @@ def record_phase(directory, name, servers, peers, ports, exchange, previous=None
         return phase(name, servers, peers, ports, ask, expected, previous, last_poll=last_poll)
 
 
-def lan(path, routers, lower, upper, **control):
+def lan(path, routers, lower, upper, *, window=None, **control):
     with path.open("rb") as stream:
-        budget = 180 if "withdrawn" in control else None
-        split_wire.verify(stream, "_demo._udp", routers, max_departing_ttl=budget, **control)
+        split_wire.verify(stream, "_demo._udp", routers, window=window, **control)
         stream.seek(0)
         sources = {IPv6Address(row[0]).packed for row in routers}
         if control:
@@ -292,13 +304,15 @@ def verify(directory, servers, peers, root, links, browser, *, report_sha256=Non
             windows[name] = first, last
 
     routers = router_specs(links, peers)
-    steady, end = lan(directory / "both.pcap", routers, windows["local"][1], windows["disabled"][0])
+    window = split_wire.WithdrawalWindow()
+    steady, end = lan(directory / "both.pcap", routers, windows["local"][1], windows["disabled"][0],
+                      window=window)
     quiet, end = lan(directory / "disabled.pcap", routers, max(end, windows["both"][1]),
                      windows["restored"][0], disabled=browser)
     active, end = lan(directory / "restored.pcap", routers, max(end, windows["disabled"][1]),
-                      windows["withdrawn"][0], restored=browser)
+                      windows["withdrawn"][0], restored=browser, window=window)
     departure, _ = lan(directory / "withdrawal.pcap", routers, max(end, windows["restored"][1]),
-                       windows["withdrawn"][0], withdrawn=browser)
+                       windows["withdrawn"][0], withdrawn=browser, window=window)
     require(active == departure and all(active[k] == v for k, v in (*steady.items(), *quiet.items())),
             "different Ethernet address or VLAN across captures")
     coverage = [board for board, rows in expected.items()

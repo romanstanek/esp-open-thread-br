@@ -287,6 +287,29 @@ class Driver(unittest.TestCase):
         lab.execute()
         self.assertTrue(lab.removed)
 
+    def test_earlier_lamp_refresh_survives_shorter_withdrawal_answers(self):
+        # The browser can miss both the later 115 s AAAA and the goodbye.
+        for phase, index in (("both", 0), ("restored", 4)):
+            for ttl in (180, 181):
+                lab = Bench()
+                browse = lab.browse
+
+                def refresh():
+                    browse()
+                    if len(lab.queries) == index + 1:
+                        lab.out.write(packet(right, (3,), ttl=ttl, second=lab.sec + 2))
+
+                with self.subTest(phase=phase, ttl=ttl), patch.object(lab, "browse", refresh):
+                    if ttl == 181:
+                        with self.assertRaisesRegex(ValueError, "TTL budget"):
+                            lab.execute()
+                        self.assertFalse(lab.removed)
+                    else:
+                        lab.execute()
+                        self.assertEqual((lab.removals, len(lab.queries)), (1, 9))
+                        self.assertGreater(lab.queries[-2], lab.queries[index] + 2 + ttl)
+                    self.assertFalse(lab.active)
+
     def test_registration_ttl_before_enable_and_removal(self):
         for initial in (True, False):
             lab = Bench()

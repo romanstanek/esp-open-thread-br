@@ -333,6 +333,31 @@ class Replay(unittest.TestCase):
                     self.verify()
             path.write_bytes(original)
 
+    def test_earlier_lamp_cache_deadline(self):
+        # Withdrawal alone would allow the 111 s probe (50 + 60).
+        # An earlier refresh still matters if the browser missed later packets.
+        for phase, stamp in (("both", 22), ("restored", 43)):
+            path = self.root / (phase + ".pcap")
+            original = path.read_bytes()
+            for dst in ("ff02::fb", browser):
+                for ttl in (110 - stamp, 111 - stamp, 180, 181):
+                    refresh = wire.publication(routers[1], (3,), ttl=ttl, second=stamp, dst=dst)
+                    if dst == browser:
+                        # The shared fixture defaults to multicast Ethernet.
+                        refresh = bytearray(refresh)
+                        refresh[16:22] = probe(stamp)[22:28]  # Use the browser's source MAC as destination.
+                    path.write_bytes(original + refresh)
+                    with self.subTest(phase=phase, dst=dst, ttl=ttl):
+                        if ttl > 180:
+                            with self.assertRaisesRegex(ValueError, "TTL budget"):
+                                self.verify()
+                        elif stamp + ttl >= 111:
+                            with self.assertRaises(ValueError):
+                                self.verify()
+                        else:
+                            self.verify()
+            path.write_bytes(original)
+
     def test_saved_withdrawal_requires_live_preflight(self):
         path = self.root / "withdrawal.pcap"
         saved = path.read_bytes()

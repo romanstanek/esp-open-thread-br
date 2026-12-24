@@ -51,9 +51,11 @@ def run(directory, servers, peers, root, links, browser, *, exchange, adds, capt
             current.check_traffic(latest[i], tx=int(not removed), rx=int(not removed))
             latest[i] = current
 
+    window = split_wire.WithdrawalWindow()
+
     def check(path, **control):
         with path.open("rb") as stream:
-            split_wire.verify(stream, "_demo._udp", routers, **control)
+            split_wire.verify(stream, "_demo._udp", routers, window=window, **control)
 
     def probes():
         browse()
@@ -78,7 +80,7 @@ def run(directory, servers, peers, root, links, browser, *, exchange, adds, capt
                 continue
             with path.open("rb") as stream:
                 deadline = split_wire.withdrawal_deadline(stream, "_demo._udp", routers, browser,
-                                                          max_departing_ttl=180)
+                                                          window=window)
             if deadline is not None:
                 break
         else:
@@ -128,7 +130,7 @@ def run(directory, servers, peers, root, links, browser, *, exchange, adds, capt
                 try:
                     if path.stat().st_size < 24:
                         raise split_wire.MissingProbes("missing tap header")
-                    check(path, restored=browser, max_departing_ttl=180)
+                    check(path, restored=browser)
                     break
                 except split_wire.MissingProbes:
                     if attempt == 20:

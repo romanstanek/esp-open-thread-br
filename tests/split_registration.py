@@ -103,9 +103,41 @@ class Registration(unittest.TestCase):
             self.assertFalse(self.path.exists())
             self.assertFalse(self.calls)
 
+    def test_restore_and_stop_history(self):
+        for i, withdrawal in enumerate(("none", "sent")):
+            self.path = self.root / str(i)
+            self.replies, self.adds = fixture()
+            key = ("s3", "lab status")
+            armed = ("boot_restore=armed started_ms=500 finished_ms=10500 role_waits=3 "
+                     "link_waits=0 role_retries=1 link_retries=0")
+            stopped = (f"withdrawal_ra={withdrawal} cleanup=ok\nautomatic routes inactive\n"
+                       "Route update failures=0\nlab enabled=0")
+            self.replies[key] = self.replies[key].replace("Next boot: off", armed).replace("lab enabled=0", stopped)
+            gateway = ("mp10", "lab status")
+            self.replies[gateway] = self.replies[gateway].replace(
+                "routes ready", "withdrawal_ra=none cleanup=none\nroutes ready")
+            self.assertEqual(self.capture(), {"mp10": 53531, "p4": 53532})
+
+    def test_reject_unsettled_publishers(self):
+        for i, history in enumerate(("boot_restore=pending", "withdrawal_ra=sent cleanup=failed",
+                                     "withdrawal_ra=missing cleanup=ok", "withdrawal_ra=queued cleanup=ok",
+                                     "withdrawal_ra=output_failed cleanup=ok", "withdrawal_ra=enqueue_failed cleanup=ok")):
+            self.path = self.root / str(i)
+            self.replies, self.adds = fixture(enabled=True)
+            key = ("waveshare", "lab status")
+            if history.startswith("boot_restore"):
+                self.replies[key] = self.replies[key].replace("Next boot: off", history)
+            else:
+                self.replies[key] = self.replies[key].replace(
+                    "lab enabled=0", history + "\nautomatic routes inactive\nRoute update failures=0\nlab enabled=0")
+            with self.subTest(history=history), self.assertRaises(ValueError):
+                self.capture(enabled=True)
+
     def test_reject_partial_and_inconsistent_replies(self):
         for index, (board, command, old, new) in enumerate([
             ("s3", "lab status", "lab enabled=0", "lab enabled=1"),
+            ("s3", "lab status", "Next boot: off", "boot_restore=pending"),
+            ("mp10", "lab status", "Next boot: off", "withdrawal_ra=none cleanup=failed"),
             ("mp10", "lab status", "failures=0", "failures=1"),
             ("p4", "lab status", "partition=42", "partition=43"),
             ("s3", "lab status", pub.boot_line("s3"), ""),
