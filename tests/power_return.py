@@ -126,6 +126,8 @@ class Return(unittest.TestCase):
             self.assertEqual(result["cut"]["sustained_start"], 172)
             self.assertEqual(result["recovery"]["paths"], {"survivor->survivor": 90,
                              "returning->survivor": 10, "returning->returning": 52})
+            self.assertEqual(result["recovery"]["first_returning_request_after_positive"],
+                             dict(seq=90, after_positive_ns=20*S, reply="survivor", rtt_ns=25*MS))
             self.assertEqual(result["recovery"]["first_returning_round_trip_sent_after_power_ns"], 60500*MS)
             self.assertEqual(result["recovery"]["final_success_span_ns"], 80*S)
             self.assertEqual(result["route_coverage"]["first_positive_after_return_ns"], 30500*MS)
@@ -191,6 +193,7 @@ class Return(unittest.TestCase):
         lines[5] = lines[5].replace("requests=272 replies=307", "requests=334 replies=359")
         opts = dict(rows=train(8, survivor_only=True), polls=lines)
         report = replay(self.root, self.lines, **opts)
+        self.assertIsNone(report["recovery"]["first_returning_request_after_positive"])
         self.assertIsNone(report["recovery"]["first_returning_round_trip_sent_after_power_ns"])
         with self.assertRaisesRegex(ValueError, "no complete round trip"):
             replay(self.root, self.lines, require_round_trip=True, **opts)
@@ -219,6 +222,18 @@ class Return(unittest.TestCase):
         self.assertEqual(result["returning_before_or_at_first_positive"],
                          dict(requests=[50, 70], replies=[55]))
         self.assertEqual(result["missing"], [50])
+        self.assertIsNone(result["first_returning_request_after_positive"])
+        # With loss on the first request after the RIO, a later success
+        # cannot erase the initial attempt or imply receipt at A.
+        lost = train(8, missing=(80,), survivor_only=True)
+        for index in ((55, 1), (80, 0), (85, 0), (85, 1)):
+            stamp, frame = lost[index]
+            lost[index] = stamp, frame.replace(B, A, 1)
+        diagnostic = replay(self.root, self.lines, rows=lost, polls=lines, ping=log(8, missing=(80,)),
+                            require_round_trip=True)["recovery"]
+        self.assertEqual(diagnostic["first_returning_request_after_positive"],
+                         dict(seq=80, after_positive_ns=10*S, reply=None, rtt_ns=None))
+        self.assertEqual(diagnostic["first_returning_round_trip_sent_after_power_ns"], 45500*MS)
         self.assertIsNone(result["first_returning_round_trip_sent_after_power_ns"])
         with self.assertRaisesRegex(ValueError, "no complete round trip"):
             replay(self.root, self.lines, require_round_trip=True, **opts)
@@ -232,6 +247,8 @@ class Return(unittest.TestCase):
         # same round trip. The earlier observations remain diagnostic.
         rows["a"] = positive - 1, advertisement
         result = replay(self.root, self.lines, require_round_trip=True, **opts)["recovery"]
+        self.assertEqual(result["first_returning_request_after_positive"],
+                         dict(seq=70, after_positive_ns=1, reply="returning", rtt_ns=25*MS))
         self.assertEqual(result["first_returning_round_trip_sent_after_power_ns"], 30500*MS)
         self.assertEqual(result["returning_before_or_at_first_positive"], dict(requests=[50], replies=[55]))
         lines[3] = lines[3].replace("replies=2", "replies=1")

@@ -703,6 +703,7 @@ static void RunRelay(Loss loss, uint32_t interval, Restore restore = Restore::No
     steering.neighbor.scheduled = load == RelayLoad::Restart;
     if (load != RelayLoad::Off) steering.neighbor.Start(lost);
     unsigned elapsed = steering.Prepare(sim, plan, waitMs, next);
+    if (load != RelayLoad::Off) steering.neighbor.Capture(sim, lost);
     if (!managed) Address(live, "fd02::5678", src);
     uint16_t reply = 0;
     Ip6::Icmp::Handler handler(RelayReply, &reply);
@@ -844,6 +845,7 @@ static void RunRelay(Loss loss, uint32_t interval, Restore restore = Restore::No
     steering.Rollback(sim, plan, elapsed + count * interval, next);
     if (load != RelayLoad::Off)
     {
+        sim.SetInfraIfImpairmentHook(nullptr);
         VerifyOrQuit(!outbound);
         SuccessOrQuit(lost.Get<Ip6::Icmp>().UnregisterHandler(radioHandler));
     }

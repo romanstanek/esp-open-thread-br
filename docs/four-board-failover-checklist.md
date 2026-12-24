@@ -111,7 +111,11 @@ local evidence or print a plan. Physical steps require an attended bench.
   with B's route visible and 30 seconds of successful probes via B.
   Restore A without `lab auto`. Verify a fresh boot on A, continuity on B,
   a round trip through A and 60 seconds of successful sends after A's
-  advertisement. Preserve the [six files per trial and matrix manifest](../FAILOVER-PLAN.md#replay-four-board-power-loss-and-return).
+  advertisement. Compare A's first positive OMR route on the tap with
+  its [address validation and forwarding readiness](../FAILOVER-PLAN.md#delayed-advertisements-during-recovery).
+  Record the first request via A and the first complete round trip via A
+  separately. Treat events within clock uncertainty as unordered.
+  Preserve the [six files per trial and matrix manifest](../FAILOVER-PLAN.md#replay-four-board-power-loss-and-return).
 
   ```sh
   python3 tools/power_matrix.py "$POWER_DIRECTORY" --build-root "$BUILD_ROOT" --report-sha256 "$EXPECTED_REPORT_SHA256"

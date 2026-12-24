@@ -81,6 +81,8 @@ class Matrix(unittest.TestCase):
             for result in report["trials"]:
                 self.assertEqual(result["cut_missing"], 26)
                 self.assertEqual(result["return_missing"], 0)
+                self.assertEqual(result["first_returning_request_after_positive"],
+                                 dict(seq=90, after_positive_ns=20*S, reply="survivor", rtt_ns=S//40))
                 self.assertEqual(result["cut_max_reply_gap_ns"], 17*S)
             for field in ("host", "peer", "host_mac"):
                 self.assertNotIn(manifest[field], json.dumps(report))

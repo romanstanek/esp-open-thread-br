@@ -13,6 +13,46 @@ struct RelayNeighbor
     bool running = true;
     bool scheduled = false;
 
+    Node *gateway;
+    uint64_t cutUs;
+
+    static void Observe(const InfraIfPacketInfo &info, std::vector<uint8_t> &bytes, PacketAction &, void *ctx)
+    {
+        auto &t = *static_cast<RelayNeighbor *>(ctx);
+        auto &node = *t.gateway;
+        if (info.mSrcNodeId != node.GetId() || bytes.size() < 48 || bytes[6] != 58) return;
+        auto us = static_cast<unsigned long long>(Core::Get().GetNowMicro64() - t.cutUs);
+        if (bytes[40] == Ip6::Icmp6Header::kTypeRouterSolicit)
+        {
+            printf("solicit us=%llu\n", us);
+            return;
+        }
+        if (bytes[40] != Ip6::Icmp6Header::kTypeRouterAdvert) return;
+        Ip6::Nd::Icmp6Packet packet;
+        packet.Init(bytes.data() + 40, bytes.size() - 40);
+        Ip6::Nd::RouterAdvert::RxMessage ra(packet);
+        VerifyOrQuit(ra.IsValid() && bytes[7] == 255);
+        for (const auto &option : ra)
+        {
+            if (option.GetType() != Ip6::Nd::Option::kTypeRouteInfo) continue;
+            const auto &rio = static_cast<const Ip6::Nd::RouteInfoOption &>(option);
+            VerifyOrQuit(rio.IsValid());
+            Ip6::Prefix prefix;
+            rio.GetPrefix(prefix);
+            if (prefix != t.omr) continue;
+            printf("rio us=%llu lifetime=%u discovery=%u link=%s\n", us, rio.GetRouteLifetime(),
+                   node.Get<BorderRouter::RxRaTracker>().IsInitialRouterDiscoveryFinished(),
+                   Name(t.LinkState(&node.GetInstance())));
+        }
+    }
+
+    void Capture(Core &sim, Node &node)
+    {
+        gateway = &node;
+        cutUs = sim.GetNowMicro64();
+        sim.SetInfraIfImpairmentHook(Observe, this);
+    }
+
     void Start(Node &node)
     {
         auto *ot = &node.GetInstance();

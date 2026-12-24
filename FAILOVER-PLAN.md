@@ -1049,8 +1049,19 @@ was observed. A cached route can direct requests to A earlier, and Thread
 can select A for replies independently. In `recovery`,
 `returning_before_or_at_first_positive` lists those request and reply
 sequence numbers separately using each frame's timestamp. These frames
-still count toward the traffic and console checks. Inspect
-`recovery.paths`, `missing`, `max_reply_gap_ns`, denials and IP errors.
+still count toward the traffic and console checks.
+
+In both the return report and each matrix trial,
+`first_returning_request_after_positive` records the first request sent
+to A strictly after its advertisement. It contains the sequence number,
+nanoseconds since the advertisement, reply path and round-trip time.
+A null entry means no such request. A null reply means no matching reply
+was captured. In the synthetic 24-trial matrix, the first request via A
+came 20 seconds after its advertisement and returned through B. The first
+complete A round trip began ten seconds later. A separate injected loss
+kept the initial missing reply visible even after a complete A round trip.
+These tap observations cannot establish when A admitted the request.
+Inspect `recovery.paths`, `missing`, `max_reply_gap_ns`, denials and IP errors.
 The checker permits measured losses between baseline and recovery.
 The time between captures has no tap coverage. The two console snapshots
 cannot establish continuous reachability or exclude unlogged commands.
@@ -1890,8 +1901,23 @@ route separately. A zero-only withdrawal for a previous prefix remains
 eligible for output even when it cannot prove the favored OMR was
 withdrawn.
 
-This guard does not suppress new advertisements generated while routes
-are absent. OpenThread can advertise before Ethernet address validation
+A second host regression queues a startup advertisement during
+Ethernet duplicate address detection (DAD), then installs a different
+OMR before dispatch. Previously both multicast and unicast packets
+could advertise the old prefix. The worker now distinguishes startup
+positives from ordinary ND. At dispatch, a positive can cross the first
+installation only if every live RIO is a valid /64 for the installed
+Thread prefix. A withdrawal and reinstall retires the packet even
+when the prefix returns unchanged. Tests also cover a matching live
+route alongside a zero lifetime for an old prefix. An unrelated live
+option drops the entire advertisement, including any withdrawals.
+A concurrent installation between the epoch and readiness reads can
+also conservatively discard a matching packet.
+
+This guard still allows immediate startup advertisements while
+forwarding is unavailable and the route epoch has not changed. It
+cannot detect two different candidate prefixes before either has
+been installed. OpenThread can advertise before Ethernet address validation
 finishes. The pinned manager advances its send count before platform
 output and may wait 165–195 seconds between steady-state attempts.
 On an isolated link capture the first advertisement, DAD completion,
@@ -2850,6 +2876,20 @@ restart, the 93 radio-loss cases took 9.5 seconds (40) or 10 seconds
 10 seconds (58). Preference clear occurred one second after the
 scheduled restart. Restarting the manager and interface together can
 therefore reproduce the gap with all radio echoes delivered.
+
+The Nexus Ethernet transmit hook recorded a zero lifetime for the
+shared OMR at every manager stop. After each restart the gateway sent
+three router solicitations four seconds apart. The first positive OMR
+RIO (1,800 seconds) followed the third solicitation by exactly one
+second. At transmission, initial discovery had finished and the original
+on-link prefix was back. The 93 radio-loss cases took 9.001–9.991 seconds
+from restart to first advertisement. The 100 in-range controls took
+9.000–9.991 seconds. The next simulated worker sample followed the
+advertisement by 0–499 ms. Both builds agreed. Altered lifetimes,
+missing solicitations and early positive advertisements failed replay.
+The transmit hook measures neither host route selection nor DAD.
+See [delayed advertisements](#delayed-advertisements-during-recovery)
+for the separate host dispatch tests.
 
 The simulation polls every 500 ms. Recovery requires a running manager,
 usable adjacency, the original favored on-link and OMR prefixes,

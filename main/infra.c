@@ -184,12 +184,37 @@ bool otPlatInfraIfHasAddress(otInstance *ot, uint32_t index, const otIp6Address 
            snapshot_has_address(&current, address->mFields.m8);
 }
 
-enum { ND_UNBOUND, ND_INSTALLED, ND_STOPPED };
+enum { ND_UNBOUND, ND_STARTUP, ND_INSTALLED, ND_STOPPED };
+
+// TCP/IP thread only. An initial advertisement can cross the first
+// installation, but every positive RIO must then describe its OMR.
+static bool startup_output_allowed(const struct nd_message *msg)
+{
+    unsigned changes = lab_discovery_epoch() - msg->route_epoch;
+    if (!lab_auto_ready()) return changes == 0;
+    // Zero is possible if enqueue sampled the epoch in the middle of
+    // installation, before the new routes were marked ready.
+    if (changes > 1) return false;
+    bool found = false;
+    for (unsigned pos = 16; pos < msg->length;) {
+        const uint8_t *opt = msg->data + pos;
+        unsigned size = msg->length - pos >= 2 ? 8u * opt[1] : 0;
+        if (!size || size > msg->length - pos) return false;
+        if (opt[0] == 24 && memcmp(opt + 4, (uint8_t[4]){0}, 4)) {
+            if ((size != 16 && size != 24) || opt[2] != 64 || (opt[3] & 0x18) == 0x10 ||
+                lab_route(opt + 8) != THREAD) return false;
+            found = true;
+        }
+        pos += size;
+    }
+    return found;
+}
 
 static bool route_output_allowed(const struct nd_message *msg)
 {
     switch (msg->route_guard) {
     case ND_UNBOUND: return true;
+    case ND_STARTUP: return startup_output_allowed(msg);
     case ND_INSTALLED: return lab_auto_ready() && msg->route_epoch == lab_discovery_epoch();
     case ND_STOPPED: return !lab_auto_ready();
     default: return false;
@@ -263,7 +288,7 @@ otError otPlatInfraIfSendIcmp6Nd(otInstance *ot, uint32_t index, const otIp6Addr
     // A delayed automatic stop shares a session with requalification.
     // Do not withdraw a route that is already back in service.
     msg->route_guard = stopping_manager && data[0] == 134 ? ND_STOPPED :
-                       route_bound ? ND_INSTALLED : ND_UNBOUND;
+                       route_bound ? ND_INSTALLED : positive ? ND_STARTUP : ND_UNBOUND;
     msg->route_epoch = route_epoch;
     // Still dispatch an unmatched final RA, but fence it across rearm.
     // RA_MISSING carries the attempt number without certifying output.

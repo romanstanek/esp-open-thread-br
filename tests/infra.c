@@ -2803,6 +2803,62 @@ static void withdrawal_tests(void)
     puts("PASS  explicit stop distinguishes RA enqueue, local output, stale completion and cleanup failure");
 }
 
+static void startup_rio_tests(void)
+{
+    otInstance *ot = esp_openthread_get_instance();
+    const otIp6Address all = {.mFields.m8 = {0xff, 2, [15] = 1}};
+    const otIp6Address peer = {.mFields.m8 = {0xfe, 0x80, [15] = 2}};
+    // Force dispatch after apply(), beyond normal FIFO ordering. A startup
+    // announcement can cross DAD, but must not revive a superseded OMR.
+    enum { SAME, WITHDRAW, STALE, UNICAST, REINSTALL, MIXED, RETIRING };
+    for (int test = SAME; test <= RETIRING; ++test) {
+        delay_auto_dad = true;
+        assert(infra_start(start) == OT_ERROR_NONE);
+        step(now + 1);
+        step(now + 3000);
+        assert(current.up && auto_tentative && !lab_auto_ready());
+        uint8_t ra[48] = {134, [16] = 24, 2, 64, [23] = test == WITHDRAW ? 0 : 60};
+        memcpy(ra + 24, thread_prefix, 8);
+        bool extra = test == MIXED || test == RETIRING;
+        if (extra) {
+            memcpy(ra + 32, ra + 16, 16);
+            ra[47]++; // Only a withdrawal may refer to an unrelated prefix.
+            if (test == RETIRING) ra[39] = 0;
+        }
+        unsigned outputs = atomic_load(&sent), drops = atomic_load(&dropped);
+        unsigned positive = atomic_load(&rio64_positive), zero = atomic_load(&rio64_zero);
+        unsigned failures = atomic_load(&rio64_failed);
+        defer_transmit = true;
+        assert(otPlatInfraIfSendIcmp6Nd(ot, index_lan, test == UNICAST ? &peer : &all,
+                                        ra, extra ? 48 : 32) == OT_ERROR_NONE);
+        defer_transmit = false;
+        bool renumber = test == WITHDRAW || test == STALE || test == UNICAST;
+        if (renumber) final_ra = FINAL_RENUMBER;
+        delay_auto_dad = auto_tentative = false;
+        step(now + 1);
+        assert(lab_auto_ready() && lab_route(thread_prefix) == (renumber ? OTHER : THREAD));
+        if (test == REINSTALL) {
+            no_omr = true;
+            step(now + 1);
+            assert(!lab_auto_ready() && lab_route(thread_prefix) == OTHER);
+            no_omr = false;
+            step(now + 1);
+            assert(lab_auto_ready() && lab_route(thread_prefix) == THREAD);
+        }
+        assert(delayed_tx && delayed_tx->session == lab_generation() && delayed_tx->link_epoch == lab_link_epoch());
+        transmit(delayed_tx);
+        delayed_tx = NULL;
+        bool reject = test != SAME && test != WITHDRAW && test != RETIRING;
+        assert(atomic_load(&sent) == outputs + !reject && atomic_load(&dropped) == drops + reject);
+        assert(atomic_load(&rio64_positive) == positive + (test == SAME || test == RETIRING));
+        assert(atomic_load(&rio64_zero) == zero + (test == WITHDRAW || test == RETIRING));
+        assert(atomic_load(&rio64_failed) == failures + (reject && test != UNICAST));
+        infra_stop();
+        final_ra = FINAL_NORMAL;
+    }
+    puts("PASS  delayed startup RIO preserves matching announcements and previous-prefix withdrawals");
+}
+
 static void delayed_rio_tests(void)
 {
     otInstance *ot = esp_openthread_get_instance();
@@ -3498,6 +3554,7 @@ int main(void)
     missed_link_and_thread_tests();
     recovery_cycles();
     withdrawal_tests();
+    startup_rio_tests();
     delayed_rio_tests();
     dataset_tx_tests();
     silent_identity_tests();

@@ -69,6 +69,7 @@ def _summary(report):
                 return_missing=recovery["requests"] - recovery["replies"],
                 cut_max_reply_gap_ns=cut["max_reply_gap_ns"], return_max_reply_gap_ns=recovery["max_reply_gap_ns"],
                 sustained_after_cut_ns=cut["sustained_after_cut_ns"], power_off_ns=report["power_off_ns"],
+                first_returning_request_after_positive=recovery["first_returning_request_after_positive"],
                 first_returning_round_trip_sent_after_power_ns=recovery["first_returning_round_trip_sent_after_power_ns"],
                 cut_routes=cut["route_coverage"], return_routes=report["route_coverage"], errors=errors)
 

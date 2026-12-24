@@ -44,7 +44,8 @@ def recovery(traffic, origin, return_ns, positive, console, require_round_trip):
     baseline = []
     receipts = []
     tail = None
-    first_a = None
+    first_a = first_request = None
+    labels = {"old": "returning", "new": "survivor"}
     early = dict(requests=[], replies=[])
     for p in probes:
         sent = origin + p["sent_ns"]
@@ -66,8 +67,12 @@ def recovery(traffic, origin, return_ns, positive, console, require_round_trip):
             early["requests"].append(p["seq"])
         if p["reply"] == "old" and received <= positive:
             early["replies"].append(p["seq"])
-        if sent > positive and p["request"] == p["reply"] == "old" and first_a is None:
-            first_a = sent - return_ns
+        if sent > positive and p["request"] == "old":
+            if first_request is None:
+                first_request = dict(seq=p["seq"], after_positive_ns=sent - positive,
+                                     reply=labels.get(p["reply"]), rtt_ns=p["rtt_ns"])
+            if p["reply"] == "old" and first_a is None:
+                first_a = sent - return_ns
     require(baseline and baseline[-1] - origin >= 30 * SECOND, "need 30 s baseline before return")
     require(tail is not None and sent - tail >= 60 * SECOND, "need 60 s recovered after advertisement")
     require(not require_round_trip or first_a is not None, "no complete round trip via returning gateway")
@@ -86,13 +91,13 @@ def recovery(traffic, origin, return_ns, positive, console, require_round_trip):
     require(a["replies"] + b["replies"] <= a["requests"] + b["requests"],
             "excess isolated replies")
     receipts.sort()
-    labels = {"old": "returning", "new": "survivor"}
     paths = {"->".join(labels[name] for name in key.split("->")): n for key, n in traffic["paths"].items()}
     return dict(requests=len(probes), replies=len(receipts), paths=paths,
                 missing=[p["seq"] for p in probes if p["reply"] is None],
                 baseline_span_ns=baseline[-1] - origin, final_success_span_ns=sent-tail,
                 max_reply_gap_ns=max(y-x for x, y in zip(receipts, receipts[1:])),
                 returning_before_or_at_first_positive=early,
+                first_returning_request_after_positive=first_request,
                 first_returning_round_trip_sent_after_power_ns=first_a,
                 host_comparison=traffic["host_comparison"])
 
