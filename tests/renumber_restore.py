@@ -11,6 +11,7 @@ from tempfile import TemporaryDirectory
 from renumber_cut_nexus import MACS, MS, ROUTERS, SECOND, ethernet, verify_cut
 from renumber_cut import sampler
 from renumber_overlap import overlap
+from renumber_wired import remaining_at_requests, wired
 from withdrawal_wire import ALL_NODES, ALL_NODES_MAC, direct_ra
 
 A, B = (bytes.fromhex(mac.replace(":", "")) for mac in MACS)
@@ -60,8 +61,9 @@ def after_return(frames, old, new, enable, high):
     return first, low, zero
 
 
-def run(binary, seed, trel, mode, early=False):
-    trial = "overlap" if early else "restore"
+def run(binary, seed, trel, mode, early=False, lan=False):
+    trial = "wired" if lan else "overlap" if early else "restore"
+    early = early or lan
     with TemporaryDirectory() as tmp:
         capture = Path(tmp) / "radio.pcapng"
         transport = [] if trel else ["--radio-only"]
@@ -112,33 +114,54 @@ def run(binary, seed, trel, mode, early=False):
         delays.update(old_deadline=old_low + 300 * SECOND, b_last_deadline=deadline)
         if revived:
             delays.update(revived=revived)
-    return {name: (stamp - power) // MS for name, stamp in delays.items()}
+    row = {name: (stamp - power) // MS for name, stamp in delays.items()}
+    if lan:
+        winner, loser = (new, old) if mode == "auto" else (old, new)
+        replies = wired(frames, winner, loser, removed, result.stdout)
+        (delay,) = re.findall(r"^wired thread_loser_reply_ms=(\d+)$", result.stdout, re.M)
+        assert int(delay) <= 10100
+        (before,) = re.findall(r"^wired checkpoint_ms=(\d+) absent=0$", result.stdout, re.M)
+        before = int(before) * MS
+        assert converge < before and before + int(delay) * MS < removed
+        remaining = remaining_at_requests(frames, loser, before, removed)
+        row["wired"] = (remaining[1], replies, int(delay))
+    return row
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary")
     parser.add_argument("--trel", action="store_true", help="use a TREL-enabled Nexus build")
-    parser.add_argument("--overlap", action="store_true", help="restore 80 s after NEW becomes preferred")
+    trials = parser.add_mutually_exclusive_group()
+    trials.add_argument("--overlap", action="store_true", help="restore 80 s after NEW becomes preferred")
+    trials.add_argument("--wired", action="store_true", help="compare wired and Thread echoes during overlap")
     parser.add_argument("--seeds", type=int, default=1)
     args = parser.parse_args()
     if not 1 <= args.seeds <= 100:
         parser.error("choose 1 to 100 seeds")
     transport = "TREL" if args.trel else "radio-only"
-    trial = "overlap" if args.overlap else "restore"
+    trial = "wired" if args.wired else "overlap" if args.overlap else "restore"
     for mode in ("auto", "high"):
         with ThreadPoolExecutor(max_workers=3) as pool:
-            runs = [pool.submit(run, args.binary, seed, args.trel, mode, args.overlap) for seed in range(1, args.seeds + 1)]
+            runs = [pool.submit(run, args.binary, seed, args.trel, mode, args.overlap, args.wired)
+                    for seed in range(1, args.seeds + 1)]
             results = []
             for seed, future in enumerate(runs, 1):
                 try:
                     results.append(future.result())
                 except Exception as error:
                     raise RuntimeError(f"Nexus {trial}-{mode} failed at seed {seed}") from error
+        if args.wired:
+            samples = [row.pop("wired") for row in results]
+            print(f"wired-{mode} B lifetime remaining at removal "
+                  f"positive={sum(t > 0 for t, _, _ in samples)}/{len(samples)} "
+                  f"max={max(t for t, _, _ in samples)} ms "
+                  f"winner via B={sum(pair.count(B) for _, pair, _ in samples)}/{2 * len(samples)} "
+                  f"max thread echo={max(delay for _, _, delay in samples)} ms")
         for name in results[0]:
             times = [row[name] for row in results]
             print(f"{trial}-{mode} {name} min={min(times)} max={max(times)} ms after power return")
-        if args.overlap:
+        if args.overlap or args.wired:
             withdrawal = "b_new_zero" if mode == "high" else "b_old_zero"
             for label, key in (("zero", withdrawal), ("last positive deadline", "b_last_deadline")):
                 gaps = [row[key] - row["removed"] for row in results]

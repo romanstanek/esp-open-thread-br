@@ -161,8 +161,11 @@ int main(int argc, char **argv)
     bool radioOnly = argc >= 2 && !strcmp(argv[1], "--radio-only");
     if (radioOnly) { --argc; ++argv; }
     const bool powerTrial = argc == 3 && !strcmp(argv[1], "--power-cut");
-    const bool overlap = powerTrial && (!strcmp(argv[2], "--overlap-auto") || !strcmp(argv[2], "--overlap-high"));
-    const bool restoreAuto = powerTrial && (!strcmp(argv[2], "--restore-auto") || !strcmp(argv[2], "--overlap-auto"));
+    const bool wiredReturn = powerTrial && (!strcmp(argv[2], "--wired-auto") || !strcmp(argv[2], "--wired-high"));
+    const bool overlap = wiredReturn || (powerTrial && (!strcmp(argv[2], "--overlap-auto") ||
+                                                        !strcmp(argv[2], "--overlap-high")));
+    const bool restoreAuto = powerTrial && (!strcmp(argv[2], "--restore-auto") || !strcmp(argv[2], "--overlap-auto") ||
+                                            !strcmp(argv[2], "--wired-auto"));
     const bool restore = overlap || restoreAuto || (powerTrial && !strcmp(argv[2], "--restore-high"));
     const bool throughDeadline = restore || (powerTrial && !strcmp(argv[2], "--through-deadline"));
     if (throughDeadline) --argc;
@@ -218,7 +221,7 @@ int main(int argc, char **argv)
     VerifyOrQuit((argc == 1 || cut || healthy || cable) && (!asymmetric || radioOnly));
     Core sim;
     Node &leader = sim.CreateNode(), &a = sim.CreateNode(), &b = sim.CreateNode(), &child = sim.CreateNode();
-    Node *lan = wired || rioLoss ? &sim.CreateNode() : nullptr;
+    Node *lan = wired || rioLoss || wiredReturn ? &sim.CreateNode() : nullptr;
     sim.AdvanceTime(0);
 #if OPENTHREAD_CONFIG_RADIO_LINK_TREL_ENABLE
     if (radioOnly) {
@@ -454,7 +457,7 @@ int main(int argc, char **argv)
                 VerifyOrQuit(!trace.withdrawn && !trace.expired && trace.deprecated && deprecated && !removed);
                 printf("overlap old_slaac_low_ms=%u new_slaac_ms=%u old_rio_low_ms=%u\n",
                        trace.start + deprecated, trace.start + preferred, trace.deprecated);
-                Restore(sim, leader, a, b, child, probes, saved, restoreAuto, radioOnly, trace.start + deprecated);
+                Restore(sim, leader, a, b, child, probes, saved, restoreAuto, radioOnly, trace.start + deprecated, lan);
                 SuccessOrQuit(leader.Get<Ip6::Icmp>().UnregisterHandler(handler));
                 return 0;
             }

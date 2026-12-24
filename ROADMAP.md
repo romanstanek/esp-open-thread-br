@@ -634,6 +634,12 @@ runs, B's last positive OLD advertisement had a deadline later than
 the observed address removal, by up to 5.528 seconds. Capture the host
 route and the child address independently during physical recovery.
 
+In a [separate wired simulation](docs/renumbering.md#compare-wired-and-thread-reachability-during-power-return),
+the survivor rejected the retiring address in all 400 trials while it
+still answered the Thread leader. All 800 preferred-address probes
+succeeded. Both simulated gateways had installed the winning prefix.
+Physical trials still need the actual host route and gateway counters.
+
 The [bounded probe comparison](docs/renumbering.md#compare-bounded-probes)
 used the same simulated topology with six successful eight-byte echoes
 to the original router's mesh-local RLOC before failure. Senders continued

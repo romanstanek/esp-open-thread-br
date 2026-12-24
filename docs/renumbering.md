@@ -574,6 +574,54 @@ selected route separately. Whole-second RIO lifetimes can round down.
 These simulation offsets do not measure host cache behavior or packet
 loss. A's own pre-cut advertisement also has an independent lifetime.
 
+### Compare wired and Thread reachability during power return
+
+The wired variant adds a Nexus LAN host to the early power-return trial.
+It uses two OpenBR lwIP forwarding instances. At each checkpoint the
+fixture samples both routing managers and installs the favored prefixes.
+It sends each Ethernet request through B, the survivor. With automatic
+selection OLD retires. With A high, NEW retires instead.
+
+```bash
+python3 tests/renumber_wired_packets.py
+python3 tests/renumber_restore.py build-ot-radio/openbr-renumber --wired --seeds 100
+python3 tests/renumber_restore.py build-ot-return/openbr-renumber --trel --wired --seeds 100
+```
+
+About 12 seconds before address removal, the independent leader and
+the LAN host probe the same deprecated child address at the same time.
+The LAN host probes it again at the first 100 ms sample showing absence.
+Each LAN request has a control to the preferred address 100 ms later.
+The replay matches addresses, echo IDs, payloads, checksums, times and
+reply MACs against the capture. Nexus records requests with a broadcast
+MAC before the fixture selects B. The ingress choice comes from the
+fixture log. Reply MACs identify the actual simulated return gateway.
+
+On 23 December 2026, all 400 Thread probes to the deprecated address
+received replies. B rejected all 800 wired requests to the retiring
+address at ingress, including the 400 sent while that address still
+answered the leader and B's low-preference route still had time left.
+All 800 preferred-address controls returned through B. The installed
+OMR had already changed in both gateways. The [forwarding policy](../main/policy.c)
+accepts a single Thread /64, so waiting for address removal or a zero
+route lifetime would miss the earlier change in wired reachability.
+
+| Transport and policy | B still advertised time left at removal | Maximum remaining | Slowest Thread reply before removal |
+| --- | ---: | ---: | ---: |
+| Radio only, automatic | 54/100 | 5.599 s | 2.341 s |
+| TREL, automatic | 66/100 | 5.317 s | 2.337 s |
+| Radio only, A high | 3/100 | 0.438 s | 2.229 s |
+| TREL, A high | 8/100 | 0.509 s | 2.227 s |
+
+Each lifetime uses the last B advertisement on the tap **before the
+request**, including any zero already seen. A later refresh can change
+the final deadline. Adding a LAN node and changing the probes changes
+simulator timing, so these counts belong to a separate run from the
+Thread-only table above. This test does not measure Mac route selection,
+the ESP routing worker's polling delay or physical loss. During a bench
+trial, compare the wired and Thread probes with the installed prefix
+on each gateway and record which gateway actually received the request.
+
 ### Compare bounded probes
 
 Collect a passive run first. For each subsequent trial recover the same

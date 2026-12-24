@@ -4,7 +4,8 @@
 // The fixture starts Thread and the routing manager explicitly. No join or
 // provisioning is permitted here, and the previous instance no longer exists.
 static void Restore(Core &sim, Node &leader, Node &a, Node &b, Node &child, Probes &probes,
-                    const otOperationalDatasetTlvs &saved, bool automatic, bool radioOnly, unsigned oldLow = 0)
+                    const otOperationalDatasetTlvs &saved, bool automatic, bool radioOnly, unsigned oldLow = 0,
+                    Node *lan = nullptr)
 {
     sim.SetInfraIfImpairmentHook(nullptr);
     const auto partition = otThreadGetPartitionId(&leader.GetInstance());
@@ -70,6 +71,10 @@ static void Restore(Core &sim, Node &leader, Node &a, Node &b, Node &child, Prob
     const auto &loser = automatic ? original : replacement;
     unsigned converged = 0, deprecated = 0, removed = 0, revived = 0;
     Ip6::Address preferred;
+    CableEcho echo(lan, a, b);
+    CableTrace tap{a.GetId(), b.GetId(), 0, false, echo};
+    tap.down = false; // Only intercept LAN echo requests. Both gateways remain attached.
+    unsigned checkpoint = 0;
     for (unsigned elapsed = 100; elapsed <= 390000; elapsed += 100) {
         sim.AdvanceTime(100);
         stable();
@@ -111,6 +116,40 @@ static void Restore(Core &sim, Node &leader, Node &a, Node &b, Node &child, Prob
             if (!automatic) VerifyOrQuit(preferred == probes.oldAddr);
         }
         if (converged) VerifyOrQuit(ready && current == preferred);
+        if (lan && elapsed == 60000) {
+            VerifyOrQuit(converged);
+            printf("wired old=%s new=%s\n", probes.oldAddr.ToString().AsCString(), probes.newAddr.ToString().AsCString());
+            echo.Start(preferred);
+            sim.SetInfraIfImpairmentHook(CablePacket, &tap);
+        }
+        if (lan && elapsed >= 60000) {
+            // Send through B before expiry and at the first absent sample.
+            // A denied request releases the single-flight harness on the next tick.
+            const unsigned low = automatic ? oldLow : deprecated;
+            if (now() == low + 288000 || now() == removed) {
+                VerifyOrQuit(retired == (removed ? Absent : Deprecated));
+                checkpoint = now();
+                echo.a.Sync(true);
+                echo.b.Sync(true);
+                VerifyOrQuit(echo.a.omr == winner && echo.b.omr == winner);
+                printf("wired checkpoint_ms=%u absent=%u\n", checkpoint, unsigned(removed != 0));
+                const auto &target = automatic ? probes.oldAddr : probes.newAddr;
+                echo.Send(echo.b, target);
+                if (!removed) probes.Send(leader, 7, &target);
+            } else if (checkpoint && now() == checkpoint + 100) {
+                echo.Check(nullptr);
+                echo.Send(echo.b, preferred);
+            } else if (checkpoint && now() == checkpoint + 10100) {
+                if (!removed) {
+                    VerifyOrQuit(probes.received[7] && retired == Deprecated);
+                    printf("wired thread_loser_reply_ms=%u\n", probes.delay[7]);
+                }
+                VerifyOrQuit(echo.returned == &echo.a || echo.returned == &echo.b);
+                echo.Check(echo.returned);
+                checkpoint = 0;
+            }
+        }
+        if (lan && elapsed < 350000) continue;
         if (oldLow && automatic && elapsed == 50000) {
             overlapAddress();
             probes.Send(leader, 7, &probes.oldAddr);
@@ -140,6 +179,12 @@ static void Restore(Core &sim, Node &leader, Node &a, Node &b, Node &child, Prob
         }
     }
     VerifyOrQuit(probes.received[12]);
+    if (lan) {
+        VerifyOrQuit(echo.id == 4 && !echo.via && !checkpoint);
+        sim.SetInfraIfImpairmentHook(nullptr);
+        for (Node *node : {&a, &b}) otIp6SetReceiveCallback(&node->GetInstance(), nullptr, nullptr);
+        lan->mInfraIf.SetEchoReplyHandler(nullptr, nullptr);
+    }
     if (oldLow) {
         VerifyOrQuit(automatic || (revived && revived < oldLow + 300000));
         printf("overlap revived_ms=%u\n", revived);

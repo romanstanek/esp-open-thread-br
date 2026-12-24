@@ -26,6 +26,7 @@ grep '^PASS  ' "$build/echo-metrics.log"
 grep '^PASS  ' "$build/return.log"
 python3 tests/demotion_controls.py "$build"
 
+python3 tests/renumber_wired_packets.py
 if [[ $radio == ON ]]; then
     cmake --build "$build" --target openbr-stop-path
     python3 tests/cable_polls.py "$build"
@@ -39,10 +40,12 @@ if [[ $radio == ON ]]; then
     # Seed 9 delivers a valid echo within the send millisecond.
     python3 tests/renumber_restore.py "$build/openbr-renumber" --seeds 9
     python3 tests/renumber_restore.py "$build/openbr-renumber" --overlap
+    python3 tests/renumber_restore.py "$build/openbr-renumber" --wired
 else
     python3 tests/renumber_cut_nexus.py "$build/openbr-renumber" --trel
     python3 tests/renumber_restore.py "$build/openbr-renumber" --trel
     python3 tests/renumber_restore.py "$build/openbr-renumber" --trel --overlap
+    python3 tests/renumber_restore.py "$build/openbr-renumber" --trel --wired
 fi
 
 python3 tests/renumber.py "$build" "$@"
