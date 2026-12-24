@@ -2654,11 +2654,38 @@ both sequences 21 and 22 at the LAN host within 500 ms each.
 After losing sequence 11, resetting leaves only two further visits
 to that peer before the final decision. Retaining the streak recovered
 the final pair in 208 additional runs across the four cases, with no
-paired regressions. Every trial included a real cut in the simulator.
+paired regressions. Every trial simulated a power cut.
 These results cannot establish how often a healthy gateway would be
 replaced. The simulator knows the send schedule and host receipts.
 The survivor alone cannot infer both from its admission bitmap.
 No firmware policy changed.
+
+#### Can a forwarding gateway look offline?
+
+Run `python3 tests/mesh_healthy.py build-ot-radio --sweep`. In this
+Nexus control both gateways stay powered. The simulated host chooses
+B from the start. B admits 17 of 18 full-size requests, with sequence
+11 lost before admission. A remains preferred and emits every admitted
+reply through sequence 13. Suppress two heartbeat replies at 6 and
+7.5 s, and drop A's replies 7–10 on the LAN after emission. In the
+longer burst also drop replies 12 and 13. Replay both rules on seeds
+801–825 in both peer orders. Mesh observations and gateway output match
+across the four arms through the 9 s decision.
+
+| LAN drops | Streak on missing ingress | B promoted at 9 s | Replies emitted by A / B | Host receipts |
+| --- | --- | ---: | ---: | ---: |
+| 7–10 | Reset | 0/50 | 850 / 0 | 650 |
+| 7–10 | Retain | 0/50 | 850 / 0 | 650 |
+| 7–10, 12–13 | Reset | 0/50 | 850 / 0 | 550 |
+| 7–10, 12–13 | Retain | 50/50 | 400 / 450 | 550 |
+
+When receipts resumed before the decision, each peer's success
+cleared its streak. With the longer burst, retention moved all nine
+remaining replies per run to B without improving host delivery.
+The two missing heartbeats and six missing host receipts were genuine
+losses in this simulation, yet A was still forwarding. This is a
+counterexample to inferring gateway failure from those observations.
+It gives no field failure rate or physical failover timing.
 
 #### Changing peer check timing at 1 Hz
 

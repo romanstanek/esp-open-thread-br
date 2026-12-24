@@ -99,7 +99,9 @@ struct CutWire
     ReturnWire wire;
     Trial &path;
     CutIngress *host;
+    bool healthy;
     unsigned sizes[41]{};
+    bool viaA[41]{};
 
     static void Packet(const InfraIfPacketInfo &info, std::vector<uint8_t> &bytes, PacketAction &action, void *ctx)
     {
@@ -107,12 +109,15 @@ struct CutWire
         if (cut.host) CutIngress::Observe(info, bytes, action, cut.host);
         if (bytes.size() < 48 || bytes[6] != 58 || bytes[40] != 129) return;
         const unsigned seq = bytes[47];
+        const bool viaA = info.mSrcNodeId == cut.path.old.GetId();
         VerifyOrQuit(seq >= 5 && seq <= 40 && cut.sizes[seq] == bytes.size() &&
-                     info.mSrcNodeId == cut.path.live.GetId() && info.mDstNodeId == cut.path.lan.GetId() &&
+                     ((cut.healthy && viaA) || info.mSrcNodeId == cut.path.live.GetId()) &&
+                     info.mDstNodeId == cut.path.lan.GetId() &&
                      bytes[44] == 0 && bytes[45] == 123 && bytes[46] == 0 &&
                      !memcmp(bytes.data() + 24, &cut.path.host, 16));
         auto &f = cut.wire.frames[seq];
         VerifyOrQuit(f.sent && !f.emitted && !memcmp(bytes.data() + 8, &f.src, 16));
+        cut.viaA[seq] = viaA;
         f.emitted = ReturnWire::Clock();
         action.mDrop = f.drop;
         if (f.targetUs)
@@ -180,12 +185,16 @@ static int MeshCut(Core &sim, Trial &x, Trial &y, const char *mode, bool xFirst,
     Trial::Path right[] = {{x, b, discovered_b}, {y, b, discovered_b}};
     unsigned seq = 0;
     const auto ra = otThreadGetRloc16(&a.GetInstance());
+    const bool loss = !strcmp(mode, "healthy-loss");
+    const bool healthy = loss || !strcmp(mode, "healthy-clear");
     auto expired = [](Trial &t) { return otLinkGetCounters(&t.peer.GetInstance())->mTxDirectMaxRetryExpiry; };
     auto stable = [&]() {
         VerifyOrQuit(b.Get<Mle::Mle>().IsLeader() && otThreadGetRloc16(live) == rb);
         for (Node *node : {&b, &x.peer, &y.peer})
             VerifyOrQuit(otThreadGetPartitionId(&node->GetInstance()) == partition);
         VerifyOrQuit(x.peer.Get<Mle::Mle>().IsRouter() && y.peer.Get<Mle::Mle>().IsRouter());
+        if (healthy) VerifyOrQuit(a.Get<Mle::Mle>().IsRouter() && otThreadGetRloc16(&a.GetInstance()) == ra &&
+                                  otThreadGetPartitionId(&a.GetInstance()) == partition);
     };
     const bool withdrawn = !strcmp(mode, "forward") || !strcmp(mode, "combined");
     const bool ingress = !strcmp(mode, "ingress");
@@ -212,7 +221,7 @@ static int MeshCut(Core &sim, Trial &x, Trial &y, const char *mode, bool xFirst,
     };
     x.highChecks = y.highChecks = !strcmp(policy, "lan-high");
     const bool adaptive = !strcmp(policy, "follow-small") || !strcmp(policy, "lan-small");
-    CutWire cut{{}, x, hostPath};
+    CutWire cut{{}, x, hostPath, healthy};
     lab_admit_trace admissions{};
     uint64_t expected[2]{};
     auto probe = [&](unsigned index, bool down, bool viaA, bool measuring = false, unsigned checkId = 0,
@@ -229,6 +238,9 @@ static int MeshCut(Core &sim, Trial &x, Trial &y, const char *mode, bool xFirst,
             f.sent = ReturnWire::Clock();
             f.src = t.dst;
             f.drop = seq == 39 && !strcmp(policy, "lan-drop");
+            // The no-cut pair loses four host receipts, then a request
+            // before B. Only the loss arm also loses the next two receipts.
+            if (healthy) f.drop = (seq >= 7 && seq <= 10) || (loss && (seq == 12 || seq == 13));
             if (seq == 39 && !strcmp(policy, "lan-at")) f.targetUs = 500000;
             if (seq == 39 && !strcmp(policy, "lan-late")) f.targetUs = 500001;
         }
@@ -291,6 +303,19 @@ static int MeshCut(Core &sim, Trial &x, Trial &y, const char *mode, bool xFirst,
             t.CheckPreference(rb, OT_ROUTE_PREFERENCE_LOW);
             VerifyOrQuit(t.delivered && t.returned == t.selected && t.selected == otThreadGetRloc16(&a.GetInstance()));
         }
+        if (healthy && measuring)
+        {
+            // The simulated monitor has host feedback. Gateway output
+            // alone cannot establish that the wired host got the reply.
+            const auto &f = cut.wire.frames[seq];
+            VerifyOrQuit(!!f.emitted == accepted && !!f.received == (accepted && !f.drop));
+            if (accepted)
+            {
+                VerifyOrQuit(t.returned == (cut.viaA[seq] ? ra : rb));
+                if (seq <= 13) VerifyOrQuit(cut.viaA[seq]);
+            }
+            return accepted && !f.received;
+        }
         return accepted && !t.delivered;
     };
     auto baseline = [&]() {
@@ -303,9 +328,27 @@ static int MeshCut(Core &sim, Trial &x, Trial &y, const char *mode, bool xFirst,
         if (hostPath)
             for (Node *node : {&b, &x.peer, &y.peer})
                 node->mInfraIf.SetIp6Hook(CutIngress::Receive, hostPath);
+        if (healthy) a.mInfraIf.SetIp6Hook(CutIngress::Receive, hostPath);
         x.lan.mInfraIf.SetEchoReplyHandler(ReturnWire::Receipt, &cut.wire);
         sim.SetInfraIfImpairmentHook(CutWire::Packet, &cut);
     }
+    auto finishLan = [&]() {
+        VerifyOrQuit(seq == (oneHz ? 22u : 40u));
+        for (unsigned i = 5; i <= seq; ++i)
+        {
+            const auto &f = cut.wire.frames[i];
+            VerifyOrQuit(f.sent && f.sent == history[i-1].sentUs && cut.sizes[i] == history[i-1].bytes);
+            if (healthy) printf("host_return %u %c\n", i, !f.emitted ? '-' : cut.viaA[i] ? 'A' : 'B');
+            printf("lan_result %u %u %llu %llu\n", i, cut.sizes[i],
+                   static_cast<unsigned long long>(f.emitted ? f.emitted - f.sent : 0),
+                   static_cast<unsigned long long>(f.received ? f.received - f.sent : 0));
+        }
+        x.lan.mInfraIf.SetEchoReplyHandler(nullptr, nullptr);
+        if (hostPath)
+            for (Node *node : {&b, &x.peer, &y.peer}) node->mInfraIf.SetIp6Hook(nullptr);
+        if (healthy) a.mInfraIf.SetIp6Hook(nullptr);
+        sim.SetInfraIfImpairmentHook(nullptr);
+    };
     otOperationalDatasetTlvs saved{}, restored{};
     SuccessOrQuit(otDatasetGetActiveTlvs(&a.GetInstance(), &saved));
     const bool observe = !strcmp(mode, "observe");
@@ -319,7 +362,7 @@ static int MeshCut(Core &sim, Trial &x, Trial &y, const char *mode, bool xFirst,
         sim.AdvanceTime(1500);
         warm.Check();
     }
-    if (down)
+    if (down || healthy)
     {
         if (hostPath)
         {
@@ -338,8 +381,11 @@ static int MeshCut(Core &sim, Trial &x, Trial &y, const char *mode, bool xFirst,
             printf("host_routes %u %u\n", unsigned((hostPath->expires[0] - now) / 1000),
                    unsigned((hostPath->expires[1] - now) / 1000));
         }
-        discovered_a.routes(nullptr, nullptr);
-        a.SetPowered(false);
+        if (down)
+        {
+            discovered_a.routes(nullptr, nullptr);
+            a.SetPowered(false);
+        }
     }
     if (withdrawn)
     {
@@ -378,7 +424,8 @@ static int MeshCut(Core &sim, Trial &x, Trial &y, const char *mode, bool xFirst,
         unsigned round = 0;
         for (; round < rounds || (extend && !high && round < 12); ++round)
         {
-            const bool suppress = (!strcmp(mode, "isolated") && round % 2 == 0) ||
+            const bool suppress = (healthy && (round == 4 || round == 5)) ||
+                                  (!strcmp(mode, "isolated") && round % 2 == 0) ||
                                   ((!strcmp(mode, "burst") || partial || silent || ingress) && round < 2) ||
                                   !strcmp(mode, "combined");
             if (suppress) otIcmp6SetEchoMode(&a.GetInstance(), OT_ICMP6_ECHO_HANDLER_DISABLED);
@@ -396,7 +443,7 @@ static int MeshCut(Core &sim, Trial &x, Trial &y, const char *mode, bool xFirst,
                 const bool check = checks && ready && !(schedule.pauseChecks && high) &&
                                    (!heartbeatOnly || round < 4) && (advance ? i < 2 : i > 0) &&
                                    (round % 2 || ((prompt || early) && round && !high));
-                const bool impair = fadeFirst && round == 1 && i == 1;
+                const bool impair = !healthy && fadeFirst && round == 1 && i == 1;
                 PeerFade fade{(mirror ? y : x).peer.GetId(), b.GetId()};
                 if (impair) sim.SetRadioImpairmentHook(PeerFade::Drop, &fade);
                 const bool stagger = check && advance && phase;
@@ -425,6 +472,7 @@ static int MeshCut(Core &sim, Trial &x, Trial &y, const char *mode, bool xFirst,
             }
             if (suppress) otIcmp6SetEchoMode(&a.GetInstance(), echo);
             VerifyOrQuit(ping.completed == 1 && ping.received == ping.callbacks && ping.received <= 1);
+            if (healthy) VerifyOrQuit(ping.received == unsigned(!suppress));
             misses = ping.received ? 0 : misses + 1;
             // Count missing host receipts only after confirmed B ingress.
             // Once promoted, successful B traffic cannot establish A's recovery.
@@ -439,6 +487,7 @@ static int MeshCut(Core &sim, Trial &x, Trial &y, const char *mode, bool xFirst,
             if (witness) printf("witness %u %u %u %u\n", round, lost[0], lost[1], replies);
             if (high != promote)
             {
+                if (healthy) VerifyOrQuit(loss && hostPath->keepGap && round == 5);
                 high = promote;
                 otBorderRoutingSetRoutePreference(live, high ? OT_ROUTE_PREFERENCE_HIGH : OT_ROUTE_PREFERENCE_LOW);
             }
@@ -471,6 +520,7 @@ static int MeshCut(Core &sim, Trial &x, Trial &y, const char *mode, bool xFirst,
         }
         if (!down)
         {
+            if (healthy) finishLan();
             if (ingress) discovered_b.routes(x.host.mFields.m8, x.dst.mFields.m8);
             if (silent || partial) otIcmp6SetEchoMode(&x.peer.GetInstance(), xEcho);
             if (silent) otIcmp6SetEchoMode(&y.peer.GetInstance(), yEcho);
@@ -487,7 +537,7 @@ static int MeshCut(Core &sim, Trial &x, Trial &y, const char *mode, bool xFirst,
             }
             if (high)
             {
-                VerifyOrQuit(withdrawn);
+                VerifyOrQuit(withdrawn || healthy);
                 otBorderRoutingSetRoutePreference(live, OT_ROUTE_PREFERENCE_LOW);
                 sim.AdvanceTime(30000);
             }
@@ -505,22 +555,7 @@ static int MeshCut(Core &sim, Trial &x, Trial &y, const char *mode, bool xFirst,
     }
 
     // Reject unmatched traffic during reboot.
-    if (lan)
-    {
-        VerifyOrQuit(seq == (oneHz ? 22u : 40u));
-        for (unsigned i = 5; i <= seq; ++i)
-        {
-            const auto &f = cut.wire.frames[i];
-            VerifyOrQuit(f.sent && f.sent == history[i-1].sentUs && cut.sizes[i] == history[i-1].bytes);
-            printf("lan_result %u %u %llu %llu\n", i, cut.sizes[i],
-                   static_cast<unsigned long long>(f.emitted ? f.emitted - f.sent : 0),
-                   static_cast<unsigned long long>(f.received ? f.received - f.sent : 0));
-        }
-        x.lan.mInfraIf.SetEchoReplyHandler(nullptr, nullptr);
-        if (hostPath)
-            for (Node *node : {&b, &x.peer, &y.peer}) node->mInfraIf.SetIp6Hook(nullptr);
-        sim.SetInfraIfImpairmentHook(nullptr);
-    }
+    if (lan) finishLan();
     x.seq = y.seq = 256;
     const unsigned power = Now();
     a.SetPowered(true);

@@ -83,7 +83,9 @@ static int MeshLoad(const char *path, const char *mode, const char *order)
     }
     const bool mirror = schedule.active && !strcmp(mode, "detect-y");
     if (mirror) mode = "detect";
-    if (schedule.active) VerifyOrQuit(!strcmp(mode, "detect"));
+    const bool healthy = !strcmp(mode, "healthy-loss") || !strcmp(mode, "healthy-clear");
+    if (healthy) VerifyOrQuit(gapSeq == 11 && !latePhase);
+    if (schedule.active) VerifyOrQuit(!strcmp(mode, "detect") || healthy);
     const bool checked = restore || schedule.active || !strcmp(path, "checked");
     const bool witness = checked || !strcmp(path, "witness");
     const bool monitor = witness || !strcmp(path, "monitor");
@@ -94,7 +96,7 @@ static int MeshLoad(const char *path, const char *mode, const char *order)
     const bool split = !strcmp(path, "split");
     const bool idle = !strcmp(mode, "idle"), overlap = !strcmp(mode, "overlap");
     const bool after = !strcmp(mode, "after");
-    if (witness) VerifyOrQuit(!strcmp(mode, "detect") || !strcmp(mode, "burst") || !strcmp(mode, "partial") ||
+    if (witness) VerifyOrQuit(healthy || !strcmp(mode, "detect") || !strcmp(mode, "burst") || !strcmp(mode, "partial") ||
                               !strcmp(mode, "silent") || !strcmp(mode, "forward") || !strcmp(mode, "combined") ||
                               !strcmp(mode, "ingress"));
     else if (monitor) VerifyOrQuit(!strcmp(mode, "observe") || !strcmp(mode, "detect") || !strcmp(mode, "healthy") ||
@@ -127,6 +129,7 @@ static int MeshLoad(const char *path, const char *mode, const char *order)
                               !strcmp(path, "host-six") ? 6000000u : !strcmp(path, "host-three") ? 3000000u :
                               !strcmp(path, "host-one") ? 1000000u : 0u,
                        !strcmp(path, "host-delay") ? 100000u : 0u, 0, oneHz, latePhase, singlePeer, gapSeq, keepGap};
+    if (healthy) ingress.fallbackUs = 0; // Both gateways stay online; choose B throughout.
     if (fromHost) sim.SetInfraIfImpairmentHook(CutIngress::Observe, &ingress);
     for (Node *node : {&a, &b})
     {
