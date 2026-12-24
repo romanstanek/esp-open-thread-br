@@ -836,6 +836,21 @@ python3 tools/soak_clocks.py private/current soak --final-delay 3 \
     --poll-skew-ms 250 --prior private/earlier
 ```
 
+To see which polls set each bound, run the read-only diagnostic with
+the same inputs. The poll skew argument is required.
+
+```sh
+python3 tools/clock_limits.py private/current soak --final-delay 3 \
+    --poll-skew-ms 250 --prior private/earlier
+```
+
+Each board's `low.pairs` and `high.pairs` list the observations setting
+the limits, including exact ties. Sample numbers start at zero in each
+capture. `by_scope` distinguishes pairs within either capture from those
+spanning both. A bound set by a pair spanning captures depends on the
+same clock rate holding across the gap. Confirm that assumption before
+using the projection. Only actual elapsed uptime counts for acceptance.
+
 `--prior` is optional. Use it only for an earlier capture of the same
 mode, same boots and polling order, with no host clock adjustment.
 Check boot continuity independently for older images without boot IDs.

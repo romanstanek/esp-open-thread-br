@@ -3605,6 +3605,16 @@ simulated trial windows on the same candidate. These checks exercised
 the evidence collection format offline. Physical handoffs and power
 cycles remain open while the installed fleet runs its endurance test.
 
+At 15 hours 45 minutes the running fleet had 190 samples, 7,560 wired
+and 3,780 mesh replies with no reported health issues. The new
+[clock diagnostic](tools/clock_limits.py) reproduced the existing model
+on all four hosts. With 250 ms assumed poll variation and three seconds
+of final delay, both bounds of the narrower P4 projection depended on
+earlier observations. The lower bound came from earlier sample 94 and
+current sample 107, the upper from earlier 91 and current 114. The range
+remained −2 to 0 seconds. Only a zero margin in that range would meet
+the duration threshold. This is a projection while the run is in progress.
+
 ## Evidence for every milestone
 
 - Run [host tests](tools/test.sh) and [firmware verification](tools/verify.py)
