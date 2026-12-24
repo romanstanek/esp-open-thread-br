@@ -116,10 +116,10 @@ in total showing no service. The updated listing still took about 108 seconds to
 Physical discovery needs independent service and packet observations.
 
 The 48-hour physical soak started on 23 December cannot pass the
-zero-loss check. At 32 hours 25 minutes the four boards had 390 samples
-with no reported health issues. All 15,560 wired replies arrived through
-MP10, including three that took at least one second. Of 7,780 mesh
-probes, 7,779 returned. In round 2762 the P4 CLI
+zero-loss check. At 32 hours 45 minutes the four boards had 394 samples
+with no reported health issues. All 15,720 wired replies arrived through
+MP10, including three that took at least one second. Of 7,860 mesh
+probes, 7,859 returned. In round 2762 the P4 CLI
 reported one packet sent to MP10 and none received within one second.
 The opposite probe took 36 ms. The next round passed in both directions.
 The observer stopped and the collector continued for diagnosis.
@@ -200,6 +200,26 @@ slots matched the installed application. Before an attended change,
 These saved artifacts cannot establish current device identity.
 
 ### Four-board qualification on 24 December
+
+Candidate `f9d7002` passed the clean host suite, all four Backbone
+TMF builds and the independent artifact recheck. Both MAC counters
+and timed echo histories were present in every application binary and
+ELF. Cleanup removed 8,663 compiler intermediates totaling 4,450.1 MiB.
+The retained checkout occupies 915 MiB. Its report SHA-256 is
+`f1406d808fa27534645747a8489c50f8b48cd066e55c8fa1399b16f9393b3889`.
+ELF SHA-256 prefixes are `c53dd97a897692b0` (S3), `c2dbfb8a0b1041de`
+(Waveshare), `950f5afde1d3077b` (MP10) and `890209f61d04d304` (P4).
+
+All eleven [offline replays](README.md#four-board-backbone-tmf-preflight)
+passed, including the synthetic 48-hour soak. The updated discovery
+checker at `40ea57d` separately passed 48 synthetic queries against
+this report. The candidate remains unflashed.
+
+In the [matched leader-return comparison](FAILOVER-PLAN.md#identical-send-times-across-installation-intervals),
+waiting for a route recovered all 74 missing replies per 1,500 simulated
+probes, with 34 arriving late. Matching the send times eliminated the
+observed difference between 100 and 500 ms installation intervals.
+No firmware timing setting changed.
 
 Candidate `1ab817e` passed the clean host suite, four Backbone TMF builds
 and the artifact recheck after automatic cleanup. Each ELF and app
