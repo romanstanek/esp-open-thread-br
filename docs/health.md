@@ -639,6 +639,51 @@ loss interval (polls 98–99 and 276–277) has MAC samples on any board.
 The experiment identifies a signature to check on a future run with
 callback histories and retry counters. It cannot attribute either miss.
 
+#### Second mesh probe in a five-minute interval
+
+Run `python3 -B tests/nexus_interval.py build-ot-radio --sweep` after
+the radio build. The [ten-round fixture](../tests/nexus_interval.inc)
+models the order between physical samples 276 and 277. B represents
+MP10 and carries wired traffic both ways. At round index two, two
+1,232-byte payloads to the S3 role precede two eight-byte payloads to
+the Waveshare role. Each pair starts its second ping one second after
+the first. The next operation waits for the second reply. B probes A
+(P4), then A probes B. Each mesh command has a one-second timeout.
+The fixture uses 1,300 or 1,531 ms between command starts. This assigns
+either zero or approximately all of the observed 231.263 ms overhead
+to that gap. The physical dispatch times are unknown.
+
+For seeds 1–100 at each spacing, interrupt one radio direction for
+300 ms starting at the second mesh dispatch. Drop ACK-requested data
+frames including retries, or delay their delivery by 1,200 ms. Repeat
+with the interruption starting 70 ms later and include a clean run.
+On 24 December all 1,800 simulated intervals retained 40 wired replies,
+ten B-to-A replies and the subsequent healthy round. All 800 late-start
+controls missed the transmission and matched their clean IP counters.
+
+Each dispatch-time case below covers 200 intervals. Counts are per
+interval. The callback columns count the A-to-B stream only.
+
+| Perturbation | CLI replies | Requests at B | Replies at A | Direct retry expiry and IP TX error |
+| --- | ---: | ---: | ---: | --- |
+| Drop request | 9 | 9 | 9 | One each on A |
+| Drop reply | 9 | 10 | 9 | One each on B |
+| Delay request | 9 | 10 | 10 | None |
+| Delay reply | 9 | 10 | 10 | None |
+
+No IP receive errors occurred. All eight IP success deltas (TX and RX
+on four nodes) matched the clean run in 118/200 request delays and
+200/200 reply delays. Each radio drop changed at least one delta.
+
+Across the first 403 complete physical intervals there were zero IP
+errors on all four boards. In interval 276 P4 reported 46 TX and 82 RX
+successes, MP10 reported 85 and 123. Each value also appeared in at
+least 16 of the 402 other intervals when considered individually.
+The recorded counters lack the TX failure seen in both simulated
+retry-exhaustion cases. Delayed delivery remains consistent with the
+observations, as do other faults after successful transmission. These
+aggregate counters cannot identify the packet or prove late delivery.
+
 ### P4 USB transport during endurance
 
 On P4, the `heap_internal` line also carries a host-side USB snapshot.

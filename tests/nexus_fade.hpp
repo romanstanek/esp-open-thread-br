@@ -4,7 +4,7 @@
 struct NexusFade
 {
     unsigned tx, rx, start, duration, hits = 0;
-    bool reply;
+    bool reply, delay = false;
     unsigned expiredA, expiredB;
 
     static unsigned Expired(Node &node)
@@ -19,7 +19,8 @@ struct NexusFade
             !frame.empty() && (frame[0] & 0x27) == 0x21 && Now() - fade.start < fade.duration)
         {
             ++fade.hits;
-            action.mDrop = true;
+            if (fade.delay) action.mDelayUs = 1200000;
+            else action.mDrop = true;
         }
     }
 

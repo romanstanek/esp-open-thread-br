@@ -177,6 +177,15 @@ and the reverse probe succeeded. The next instrumented run should
 compare direct retry exhaustion with both endpoints' echo callbacks.
 Neither physical capture recorded those counters.
 
+The [second-probe replay](docs/health.md#second-mesh-probe-in-a-five-minute-interval)
+tested 1,800 simulated five-minute intervals in the order of round
+2762. All 400 dispatch-time radio drops produced an IP transmit error
+alongside a direct retry expiration. All 400 delays caused the same
+CLI timeout with no IP error and both callbacks eventually observed.
+Physical samples 276–277 showed no IP errors. The tested retry
+exhaustion pattern therefore differs from the physical observation.
+The timeout remains unexplained and still fails the soak.
+
 In [simulated power cuts with a second radio fault](FAILOVER-PLAN.md#retrying-incomplete-peer-checks-after-power-loss),
 repeating the full-size peer checks earlier in each decision window
 increased two-peer recovery within 12 seconds from 1/200 to 177/200.

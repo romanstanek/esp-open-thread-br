@@ -59,6 +59,7 @@ python3 tests/renumber_second_routes_packets.py
 if [[ $radio == ON ]]; then
     cmake --build "$build" --target openbr-stop-path
     python3 tests/mesh_load.py "$build"
+    python3 -B tests/nexus_interval.py "$build"
     python3 tests/mesh_cut.py "$build"
     python3 tests/mesh_monitor.py "$build"
     python3 tests/mesh_witness.py "$build"

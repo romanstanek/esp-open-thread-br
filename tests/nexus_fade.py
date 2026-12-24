@@ -12,7 +12,7 @@ from tempfile import TemporaryDirectory
 HERE = Path(__file__).resolve().parent
 
 
-def compile_trial(build, temp):
+def compile_trial(build, temp, *, interval=False):
     # Reuse the existing two lwIP instances and pinned libraries. Compile only
     # a disposable variant of the fixture, never change the shared Ninja tree.
     commands = subprocess.check_output(["ninja", "-C", build, "-t", "commands", "openbr-stop-path"],
@@ -26,7 +26,7 @@ def compile_trial(build, temp):
     link[link.index(obj)] = temp / "trial.o"
     link[link.index("-o")+1] = temp / "trial"
     code = (HERE / "mesh_load.hpp").read_text()
-    for old, new, count in (
+    patches = (
         ('#include "mesh_cut.hpp"', '#include "mesh_cut.hpp"\n#include "nexus_fade.hpp"', 1),
         ("round < 10;", "round < 2;", 1),
         ("MeshPing forward, reverse;", "MeshPing forward, reverse; NexusFade fade{};", 1),
@@ -34,7 +34,11 @@ def compile_trial(build, temp):
         ("forward.Check();", "fade.Check(sim, forward, round, a, b, aCounts, bCounts);", 1),
         ("aCounts.requests == 10 && aCounts.replies == 10 && bCounts.requests == 10 && bCounts.replies == 10",
          "aCounts.replies == 2 && bCounts.requests == 2 && wired == 8", 1),
-    ):
+    )
+    if interval:
+        marker = "    for (unsigned round = 0; round < 10; ++round)"
+        patches = (patches[0], (marker, '#include "nexus_interval.inc"\n' + marker, 1))
+    for old, new, count in patches:
         if code.count(old) != count:
             raise ValueError(f"mesh load fixture changed at {old}")
         code = code.replace(old, new)
