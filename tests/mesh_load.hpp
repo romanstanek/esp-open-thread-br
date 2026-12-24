@@ -54,6 +54,16 @@ static int MeshLoad(const char *path, const char *mode, const char *order)
         path += latePhase ? 5 : singlePeer ? 7 : 6;
         VerifyOrQuit(!strncmp(path, "host-", 5));
     }
+    unsigned gapSeq = 0;
+    bool keepGap = false;
+    if (!strncmp(path, "host-gap10-", 11) || !strncmp(path, "host-gap11-", 11))
+    {
+        VerifyOrQuit(oneHz && !singlePeer && !staggered && !gated);
+        gapSeq = path[9] == '0' ? 10 : 11;
+        keepGap = !strcmp(path + 11, "keep");
+        VerifyOrQuit(keepGap || !strcmp(path + 11, "reset"));
+        path = "host-three";
+    }
     const bool pastSix = !strcmp(path, "host-six-plus");
     if (pastSix) path = "host-six";
     const bool quiet = !strcmp(path, "cut-quiet");
@@ -116,7 +126,7 @@ static int MeshLoad(const char *path, const char *mode, const char *order)
     CutIngress ingress{first, !strcmp(path, "host-sticky") ? 18000000u : pastSix ? 6000001u :
                               !strcmp(path, "host-six") ? 6000000u : !strcmp(path, "host-three") ? 3000000u :
                               !strcmp(path, "host-one") ? 1000000u : 0u,
-                       !strcmp(path, "host-delay") ? 100000u : 0u, 0, oneHz, latePhase, singlePeer};
+                       !strcmp(path, "host-delay") ? 100000u : 0u, 0, oneHz, latePhase, singlePeer, gapSeq, keepGap};
     if (fromHost) sim.SetInfraIfImpairmentHook(CutIngress::Observe, &ingress);
     for (Node *node : {&a, &b})
     {

@@ -6,6 +6,8 @@ struct CutIngress
     unsigned fallbackUs, delay;
     uint64_t cutUs = 0;
     bool oneHz = false, latePhase = false, singlePeer = false;
+    unsigned gapSeq = 0;
+    bool keepGap = false;
     uint64_t expires[2]{};
     Trial::Path *via = nullptr;
     bool emitted = false, selected = false, admitted = false;
@@ -27,7 +29,10 @@ struct CutIngress
             VerifyOrQuit(h.cutUs && current.sentUs >= h.cutUs);
             h.selected = current.sentUs - h.cutUs >= h.fallbackUs;
             // Off-link packets are broadcast in Nexus. A is unpowered.
-            if (!h.selected) action.mDrop = true;
+            // A single request can also be lost on the LAN after fallback.
+            // Keep the actual host selection distinct from B's admission.
+            if (current.seq == h.gapSeq) VerifyOrQuit(h.selected);
+            if (!h.selected || current.seq == h.gapSeq) action.mDrop = true;
             else action.mDelayUs = h.delay;
             return;
         }

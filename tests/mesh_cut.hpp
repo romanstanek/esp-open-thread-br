@@ -247,7 +247,8 @@ static int MeshCut(Core &sim, Trial &x, Trial &y, const char *mode, bool xFirst,
         advanceTick(checkId);
         if (fromHost)
         {
-            VerifyOrQuit(hostPath->emitted && hostPath->admitted == hostPath->selected);
+            const bool gap = seq == hostPath->gapSeq;
+            VerifyOrQuit(hostPath->emitted && hostPath->admitted == (hostPath->selected && !gap));
             accepted = hostPath->admitted;
             if (oneHz)
             {
@@ -255,7 +256,7 @@ static int MeshCut(Core &sim, Trial &x, Trial &y, const char *mode, bool xFirst,
                 VerifyOrQuit(elapsed == (seq - 5) * 1000000ULL + unsigned(hostPath->latePhase) * 500000ULL);
                 // Derive the expected bitmap from host send time, not from
                 // a successful return or the gateway's own admission result.
-                if (elapsed >= hostPath->fallbackUs) expected[index] |= uint64_t{1} << seq;
+                if (elapsed >= hostPath->fallbackUs && !gap) expected[index] |= uint64_t{1} << seq;
                 printf("host_send %u %u %llu\n", seq, index, static_cast<unsigned long long>(elapsed));
             }
             printf("host_route %u %u %u %u\n", seq, unsigned(hostPath->selected), unsigned(accepted),
@@ -409,7 +410,10 @@ static int MeshCut(Core &sim, Trial &x, Trial &y, const char *mode, bool xFirst,
                     const unsigned index = wiredPeer(tick);
                     const bool missed = probe(index, down, false, true, checkId,
                                               adaptive && round >= 2 && !high);
-                    lost[index] = missed ? lost[index] + 1 : 0;
+                    // A scheduled-slot observer resets on the missing ingress.
+                    // An admission-only observer sees no event for that slot.
+                    if (!(oneHz && hostPath->keepGap && !hostPath->admitted))
+                        lost[index] = missed ? lost[index] + 1 : 0;
                 }
                 else idleTick(checkId);
                 if (impair)

@@ -2625,6 +2625,41 @@ is necessary but fresh checks can still fail. These power cuts used
 simulated radio traffic, distinct from the physical small-packet
 planned withdrawals.
 
+#### One missing request after host fallback
+
+The 2,800 simulated cuts above also passed with survivor admission
+tracing enabled. Both peer bitmaps matched the expected sequences
+across 50,400 scheduled requests, including 38,000 admissions. These
+counts include the single-peer control.
+
+Run `python3 tests/mesh_retry.py build-ot-radio --gap --sweep` after
+the radio build. At 3 s the simulated host selects the survivor. Drop
+one request between selection and admission, keeping the 18 sends and
+the 1.5 s decision clock fixed. For each case, compare resetting that
+peer's streak on the empty slot with counting consecutive misses only
+among admitted requests. Neither rule credits the missing request.
+Both still require fresh replies from both peers in the same check.
+
+Each row covers 100 matched pairs (seeds 801–825, both orders and
+fade directions). Columns show reset / retain. The final pair requires
+both sequences 21 and 22 at the LAN host within 500 ms each.
+
+| Lost sequence | First send offset | Earliest eligible (s) | Promoted by 12 s | Final pair |
+| --- | --- | --- | --- | --- |
+| 10 | 0 | 12 / 10.5 | 92 / 95 | 91 / 95 |
+| 10 | 500 ms | 12 / 10.5 | 85 / 99 | 85 / 99 |
+| 11 | 0 | 13.5 / 10.5 | 0 / 100 | 0 / 99 |
+| 11 | 500 ms | 13.5 / 12 | 0 / 93 | 0 / 91 |
+
+After losing sequence 11, resetting leaves only two further visits
+to that peer before the final decision. Retaining the streak recovered
+the final pair in 208 additional runs across the four cases, with no
+paired regressions. Every trial included a real cut in the simulator.
+These results cannot establish how often a healthy gateway would be
+replaced. The simulator knows the send schedule and host receipts.
+The survivor alone cannot infer both from its admission bitmap.
+No firmware policy changed.
+
 #### Changing peer check timing at 1 Hz
 
 Run these paired simulations after the radio build.

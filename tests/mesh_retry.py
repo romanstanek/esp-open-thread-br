@@ -9,6 +9,7 @@ import subprocess
 
 POLICIES = ("miss-first", "heartbeat-only", "retry-first", "prompt-first", "early-first")
 HOST = {"host-now": 0, "host-one": 2, "host-three": 6, "host-six": 12, "host-sticky": 36, "host-delay": 0}
+GAPS = {f"host-gap{seq}-{rule}": seq for seq in (10, 11) for rule in ("reset", "keep")}
 
 
 @dataclass
@@ -41,7 +42,8 @@ def trial(build, seed, order, policy, mirror=False):
     phase = int(one_hz and cadence == "late")
     if one_hz:
         policy = base
-    host = policy in HOST or policy == "host-six-plus"
+    gap = GAPS.get(policy) if one_hz else None
+    host = policy in HOST or policy == "host-six-plus" or gap is not None
     lan = policy.startswith("lan-") or host
     if host:
         routes, = [line.split() for line in lines if line.startswith("host_routes ")]
@@ -49,7 +51,7 @@ def trial(build, seed, order, policy, mirror=False):
             raise ValueError(f"{label} missing routes for the observation window")
         admissions = [line.split() for line in lines if line.startswith("host_route ")]
         sends = [line.split() for line in lines if line.startswith("host_send ")]
-        fallback_us = 6000001 if policy == "host-six-plus" else HOST[policy] * 500000
+        fallback_us = 6000001 if policy == "host-six-plus" else HOST["host-three" if gap else policy] * 500000
         if len(admissions) != (18 if one_hz else 36) or len(sends) != (18 if one_hz else 0):
             raise ValueError(f"{label} incomplete host evidence")
     adaptive = policy in ("follow-small", "lan-small")
@@ -95,7 +97,8 @@ def trial(build, seed, order, policy, mirror=False):
                 timely.add(seq)
                 if tick < 24:
                     first.setdefault(peer, tick * 500 + rtt)
-            admitted = not host or tick * 500000 >= fallback_us
+            selected = not host or tick * 500000 >= fallback_us
+            admitted = selected and seq != gap
             if not admitted:
                 rejected.add(seq)
             elif one_hz:
@@ -103,12 +106,12 @@ def trial(build, seed, order, policy, mirror=False):
             if one_hz and sends[slot] != ["host_send", str(seq), str(peer), str(tick * 500000)]:
                 raise ValueError(f"{label} unexpected host send {sends[slot]}")
             if host:
-                selected = str(int(admitted))
                 delay = "100000" if policy == "host-delay" else "0"
-                if (admissions[slot] != ["host_route", str(seq), selected, selected, delay]
+                if (admissions[slot] != ["host_route", str(seq), str(int(selected)), str(int(admitted)), delay]
                         or (not admitted and (route != 2 or rtt))):
                     raise ValueError(f"{label} invalid ingress for {seq=}")
-            streak[peer] = streak[peer] + 1 if admitted and not rtt else 0
+            if seq != gap or policy.endswith("-reset"):
+                streak[peer] = streak[peer] + 1 if admitted and not rtt else 0
         if tick == 4:
             fade = rows.pop(0)
             if fade[:3] != ["peer_fade", "1", str(int(mirror))] or int(fade[3]) <= 0:
@@ -383,6 +386,49 @@ def cadence_sweep(build, seeds, candidate=None):
           "PASS  1 Hz host probes with fixed decision clock and single-peer control")
 
 
+def gap_sweep(build, seeds):
+    """Drop one selected request before survivor admission, at 1 Hz total."""
+    cuts = [(seed, order, mirror) for seed in seeds for order in ("x-first", "y-first")
+            for mirror in (False, True)]
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        for phase in ("early", "late"):
+            for gap in (10, 11):
+                name = f"{phase}-host-gap{gap}"
+                jobs = [pool.submit(trial, build, seed, order, f"{name}-{rule}", mirror)
+                        for seed, order, mirror in cuts for rule in ("reset", "keep")]
+                runs = [job.result() for job in jobs]
+                reset, keep = runs[::2], runs[1::2]
+                for cut, a, b in zip(cuts, reset, keep, strict=True):
+                    # The gap itself is the same up to and including the
+                    # missed request. Only the following streak update differs.
+                    stop = next(i for i, line in enumerate(a.host_trace)
+                                if line.startswith(f"cut_probe {gap} ")) + 1
+                    if a.host_trace[:stop] != b.host_trace[:stop]:
+                        raise ValueError(f"{name} {cut} unmatched gap")
+                    # Until the first promotion, both runs have identical
+                    # traffic and fresh check masks despite different streaks.
+                    n = min(len(a.before_promotion), len(b.before_promotion))
+                    for x, y in zip(a.before_promotion[:n-1], b.before_promotion[:n-1], strict=True):
+                        if x != y and not (x[0] == y[0] == "witness" and x[-1] == y[-1]):
+                            raise ValueError(f"{name} {cut} changed evidence before promotion")
+                for rule, group in (("reset", reset), ("keep", keep)):
+                    # Independent bounds from the third remaining visit to
+                    # the affected peer, rounded up to the next 1.5 s tick.
+                    earliest = (12000 if gap == 10 else 13500) if rule == "reset" else (
+                        12000 if gap == 11 and phase == "late" else 10500)
+                    if any(r.decision is not None and r.decision < earliest for r in group):
+                        raise ValueError(f"{name} {rule} promoted before {earliest} ms")
+                    print(name, rule, "trials", len(group),
+                          "promoted", sum(r.decision is not None for r in group),
+                          "decisions ms", dict(Counter(r.decision for r in group)),
+                          "timely", sum(len(r.lan) for r in group),
+                          "last pair", sum({21, 22} <= r.lan for r in group), flush=True)
+                pairs = [({21, 22} <= a.lan, {21, 22} <= b.lan) for a, b in zip(reset, keep)]
+                print(name, "last pair gains", pairs.count((False, True)),
+                      "losses", pairs.count((True, False)), flush=True)
+    print(f"PASS  {len(cuts)} matched cuts per phase and gap, reset versus retained streak")
+
+
 def compare_schedules(candidate, name, earliest, original, changed):
     """Require identical initial radio faults before varying the retry schedule."""
     pairs = list(zip(original, changed, strict=True))
@@ -419,8 +465,11 @@ if __name__ == "__main__":
     modes.add_argument("--cadence", action="store_true", help="alternate peers at 1 Hz total")
     modes.add_argument("--stagger", action="store_true", help="compare 1 Hz checks offset by 250 ms")
     modes.add_argument("--gated", action="store_true", help="defer retry pairs until each peer has two misses")
+    modes.add_argument("--gap", action="store_true", help="reset or retain misses on one unadmitted request")
     args = parser.parse_args()
-    if args.stagger or args.gated:
+    if args.gap:
+        gap_sweep(args.build, range(801, 826) if args.sweep else (701, 702, 704))
+    elif args.stagger or args.gated:
         cadence_sweep(args.build, range(801, 826) if args.sweep else (701, 702, 704),
                       "stagger" if args.stagger else "gated")
     elif args.cadence:
