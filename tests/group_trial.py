@@ -20,7 +20,7 @@ def wire(packets=PACKETS, start=0):
     data = header()
     for i, (src, dst, sport, dport, hops, payload) in enumerate(packets):
         raw = frame(payload, src, dst, (sport, dport), hops)
-        data += record(b"\x33\x33" + dst.packed[-4:] + raw[6:], i * 2, sec=1700000000 + start)
+        data += record(b"\x33\x33" + dst.packed[-4:] + raw[6:], sec=1700000000 + start + i * 2)
     return data
 
 
@@ -35,6 +35,10 @@ def router(n):
 def receipt(i):
     src, _, port, _, _, data = PACKETS[i]
     return f"> {len(data)} bytes from {src} {port} {data.decode()}\n"
+
+
+def drain(start, end):
+    return "".join(f"> counters mac\nTxDataPoll: {n}\nDone\n" for n in (start, end))
 
 
 def receiver(i):
@@ -88,7 +92,7 @@ class Trial(unittest.TestCase):
         populate(second, "a"*16, 5, 20)
         result = trial.compare(self.root, second)
         self.assertTrue(result["primary_changed"])
-        self.assertEqual(result["marker_gap_ns"], 20_000_000_000 - 10_000)
+        self.assertEqual(result["marker_gap_ns"], 10_000_000_000)
         self.assertEqual(result["before"], trial.replay(self.root, PACKETS))
         self.assertEqual(result["before"], result["after"])
         for name, old, new, count in (("router.log", b"0000000000000005", b"0000000000000006", 1),
@@ -101,6 +105,35 @@ class Trial(unittest.TestCase):
             with self.subTest(file=name), self.assertRaises(ValueError):
                 trial.compare(self.root, second)
             path.write_bytes(original)
+
+        for directory in (self.root, second):
+            with self.assertRaises(ValueError):
+                trial.compare(self.root, second, require_drain=True)
+            path = directory / "sleepy.log"
+            path.write_text(path.read_text().replace("-5\n", "-5\n" + drain(4, 8)))
+        paired = trial.compare(self.root, second, require_drain=True)
+        for phase in ("before", "after"):
+            self.assertTrue(paired[phase]["sleepy_drain_verified"])
+        argv = ["group_trial.py", "check", str(self.root), "--after", str(second), "--require-drain"]
+        with patch.object(sys, "argv", argv), patch("builtins.print") as out:
+            trial.main()
+            self.assertEqual(json.loads(out.call_args.args[0]), paired)
+
+    def test_four_polls_after_both_receipts(self):
+        path = self.root / "sleepy.log"
+        baseline = path.read_text()
+        for start, end in ((1, 8), (4, 7), (6, 10), (8, 4)):
+            path.write_text(baseline.replace(receipt(5), receipt(5) + drain(start, end)))
+            with self.assertRaisesRegex(ValueError, "four sleepy polls"):
+                trial.replay(self.root, PACKETS, require_drain=True)
+        for shifted in (drain(3, 8) + receipt(5),
+                        drain(3, 8).replace("TxDataPoll: 3", receipt(5) + "TxDataPoll: 3")):
+            path.write_text(baseline.replace(receipt(5), shifted))
+            with self.assertRaises(ValueError):
+                trial.replay(self.root, PACKETS, require_drain=True)
+        path.write_text(baseline.replace("TxDataPoll: 9", "TxDataPoll: 5"))
+        with self.assertRaisesRegex(ValueError, "insufficient"):
+            trial.replay(self.root, PACKETS)
 
     def test_mutations(self):
         for field in ("tx=1", "rx=0", "drops=1", "tx=4294967296"):

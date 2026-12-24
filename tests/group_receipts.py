@@ -59,6 +59,18 @@ class Receipts(unittest.TestCase):
                       BRACKET + data + BRACKET + ["ot extaddr"]):
             self.reject(lines)
 
+    def test_identity_must_belong_to_its_command(self):
+        command = ["open-br> ot extaddr "]
+        received = [FIRST, SECOND]
+        self.assertEqual(verify_receipts(command + BRACKET + received + command + BRACKET, EXPECTED), ID)
+        # A displaced hex row in another command's output cannot replace
+        # the closing identity or hide a receiver change across the window.
+        for changed in ([], ["1123456789abcdef "], ["1123456789ABCDEF"]):
+            self.reject(command + BRACKET + received + command + changed +
+                        ["Done", "ot counters mac", "TxDataPoll: 9"] + BRACKET)
+        self.reject(command + BRACKET + received + ["ot counters mac"] + BRACKET)
+        self.reject(BRACKET + received + command + BRACKET)
+
 
 if __name__ == "__main__":
     unittest.main()

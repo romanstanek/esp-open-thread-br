@@ -7,7 +7,8 @@
 
 using namespace ot;
 
-extern "C" void group_cycle(otInstance *, void (*)(const uint8_t *), void (*)(const uint8_t *, unsigned));
+extern "C" void group_cycle(otInstance *, void (*)(const uint8_t *), void (*)(const uint8_t *),
+                            void (*)(const uint8_t *, unsigned));
 static Instance *instance;
 
 extern "C" otRadioFrame *otPlatRadioGetTransmitBuffer(otInstance *)
@@ -24,6 +25,16 @@ static void Register(const uint8_t *bytes)
     memcpy(address.mFields.m8, bytes, 16);
     auto &table = instance->Get<BackboneRouter::MulticastListenersTable>();
     SuccessOrQuit(table.Add(address, TimerMilli::GetNow() + 30000));
+}
+
+static void Unregister(const uint8_t *bytes)
+{
+    Ip6::Address address;
+    memcpy(address.mFields.m8, bytes, 16);
+    auto &table = instance->Get<BackboneRouter::MulticastListenersTable>();
+    VerifyOrQuit(table.Count() == 1);
+    table.Remove(address);
+    VerifyOrQuit(table.Count() == 0);
 }
 
 static const uint8_t *inner;
@@ -61,7 +72,7 @@ int main()
     SuccessOrQuit(otIp6SetEnabled(instance, true));
     SuccessOrQuit(otThreadSetEnabled(instance, true));
     SuccessOrQuit(otThreadBecomeLeader(instance));
-    group_cycle(instance, Register, Check);
+    group_cycle(instance, Register, Unregister, Check);
     testFreeInstance(instance);
     puts("PASS  simulated primary forwards registered UDP from lwIP into OpenThread MPL");
 }

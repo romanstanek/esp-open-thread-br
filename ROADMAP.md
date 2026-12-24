@@ -116,10 +116,10 @@ in total showing no service. The updated listing still took about 108 seconds to
 Physical discovery needs independent service and packet observations.
 
 The 48-hour physical soak started on 23 December cannot pass the
-zero-loss check. At 35 hours the four boards had 421 samples
-with no reported health issues. All 16,800 wired replies arrived through
-MP10, including three that took at least one second. Of 8,400 mesh
-probes, 8,399 returned. In round 2762 the P4 CLI
+zero-loss check. At 35 hours 5 minutes the four boards had 422 samples
+with no reported health issues. All 16,840 wired replies arrived through
+MP10, including three that took at least one second. Of 8,420 mesh
+probes, 8,419 returned. In round 2762 the P4 CLI
 reported one packet sent to MP10 and none received within one second.
 The opposite probe took 36 ms. The next round passed in both directions.
 The observer stopped and the collector continued for diagnosis.
@@ -456,6 +456,27 @@ The earlier `f4fee92` qualification report excludes these changes.
 Physical cable recovery and discovery remain open.
 
 ### Multicast recovery on 24 December
+
+An authoritative snapshot with no Thread listener now invalidates
+queued packets for the granted group. A host test reproduced a stale
+packet passing through after rapid re-registration. The fix dropped
+the 150 ms old packet and admitted one fresh packet without changing
+primary or extending standby. The [receiver trial](docs/multicast.md#six-packet-receiver-trial)
+can now verify four additional sleepy polls after both receipts.
+
+Both Nexus builds repeated seeds 1–100 after the change. Each passed
+the six-packet trial and controlled withdrawal. Across those 200 runs
+the sleepy child received traffic 1.2–10.1 simulated seconds after
+withdrawal. Incremental Backbone TMF builds passed verification with
+ELF SHA-256 prefixes `cfb0d3ab888a5701` (S3), `f0b67e8732275ce8`
+(Waveshare), `daa74b10733db539` (MP10) and `8f3faa4b800e2e31` (P4).
+The builds remain unflashed.
+
+After abrupt primary power loss, the original five-minute reservation
+covered takeover in 63 of 100 default Nexus runs and 60 of 100 radio-only
+runs. The remaining 77 runs required a fresh grant. All 200 verified
+delivery through the survivor after the original primary returned as
+secondary. These simulations reuse the same seeds across builds.
 
 The [integrated multicast test](docs/multicast.md#single-group-forwarding-on-the-isolated-bench)
 reproduced queued traffic crossing a loss of either the backbone

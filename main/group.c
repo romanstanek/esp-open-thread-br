@@ -37,7 +37,10 @@ unsigned lab_group_token(void)
 void lab_group_revoke(void)
 {
     unsigned token = atomic_load(&grant);
-    if (token & 1) atomic_compare_exchange_strong(&grant, &token, token + 1);
+    // A listener withdrawal may advance the active token concurrently.
+    while ((token & 1) && !atomic_compare_exchange_strong(&grant, &token, token + 1)) {
+        // Retry with the observed value while the grant is still active.
+    }
 }
 
 static bool ready(const struct netif *n)
@@ -166,6 +169,11 @@ void group_sync(const struct group_context *c, struct lab_group_request *request
         if (want && !state.joined)
             state.joined = mld6_joingroup_netif(c->lan, &destination) == ERR_OK;
         if (!want && state.joined) {
+            // A listener can register again before the OT queue drains.
+            // Invalidate old packets without extending the deadline or
+            // changing permission for traffic in the reverse direction.
+            // Adding two preserves the revoked bit if a stop raced us.
+            atomic_fetch_add(&grant, 2);
             mld6_leavegroup_netif(c->lan, &destination);
             state.joined = false;
         }

@@ -52,6 +52,10 @@ def wire_window(stream, expected):
         sender = current
         if first is None:
             first = stamp
+        # group_trial.send sleeps two seconds between sends. Allow 100 ms
+        # of early tap jitter and no upper bound on scheduling delays.
+        elif stamp - last < 1_900_000_000:
+            raise ValueError("trial marker spacing below 1.9 seconds")
         last = stamp
         item = _datagram(frame, tags)
         if count >= len(expected) or item != expected[count] or item in seen:

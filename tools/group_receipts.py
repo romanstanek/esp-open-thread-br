@@ -24,6 +24,7 @@ def verify_receipts(lines, expected):
         pending.add((src, port, data))
 
     identities = []
+    echoed = None
     awaiting = None
     for raw in lines:
         if not isinstance(raw, str):
@@ -36,13 +37,19 @@ def verify_receipts(lines, expected):
                 raise ValueError("incomplete receiver identity")
             awaiting = None
         elif _ADDRESS.fullmatch(line):
+            # Bare identity pairs are supported for captures without echoes.
+            # Never substitute an unrelated hex row for one command's result.
+            if echoed is None:
+                echoed = awaiting == "address"
+            elif echoed != (awaiting == "address"):
+                raise ValueError("inconsistent receiver identity commands")
             if len(identities) == 2 or (identities and line != identities[0]):
                 raise ValueError("unexpected receiver identity")
             identities.append(line)
             awaiting = "Done"
         elif awaiting == "address":
             raise ValueError("missing receiver identity")
-        elif _ECHO.fullmatch(line):
+        elif _ECHO.fullmatch(line.strip()):
             awaiting = "address"
         elif "OBR1-" in line or " bytes from " in line:
             match = _RECEIPT.fullmatch(line)

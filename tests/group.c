@@ -264,6 +264,13 @@ static void standby_groups(void)
     now += 999;
     inject_from(&lan, 32, 64, 5540, false, host);
     assert(queued == before + 1);
+    unsigned previous_grant = lab_group_token();
+    view(true, false);
+    s = command(GROUP_STATUS, 0);
+    assert(s.active && !s.joined && !s.pending);
+    view(true, true);
+    assert(command(GROUP_STATUS, 0).joined);
+    assert(lab_group_token() && lab_group_token() != previous_grant);
     now++;
     assert(!lab_group_token()); // The OT queue must reject it before the next TCP/IP poll.
     inject_from(&lan, 33, 64, 5540, false, host);
@@ -394,8 +401,13 @@ static void automatic_groups(void)
     view(true, false);
     inject_from(&lan, 24, 64, 5540, false, host);
     assert(queued == before + 1 && !command(GROUP_STATUS, 0).joined);
+    unsigned replacement = lab_group_token();
+    assert(replacement && replacement != token);
     view(true, true);
-    assert(command(GROUP_STATUS, 0).joined);
+    assert(command(GROUP_STATUS, 0).joined && lab_group_token() == replacement);
+    view(true, true);
+    assert(command(GROUP_STATUS, 0).joined && lab_group_token() == replacement);
+    puts("PASS  listener withdrawal invalidates queued multicast while renewal keeps the grant");
     netif_ip6_addr_set_state(&lan, 1, IP6_ADDR_PREFERRED);
     inject_from(&lan, 26, 64, 5540, false, host);
     assert(queued == before + 1 && !lab_group_token());
@@ -791,6 +803,16 @@ static void pump(otInstance *instance)
     }
 }
 
+static void post_listeners(otInstance *instance)
+{
+    static struct bbr_producer producer;
+    uint8_t frame[LISTENER_SNAPSHOT_MAX_LEN];
+    size_t len;
+    assert(bbr_capture(&producer, instance, true, otBackboneRouterGetState(instance),
+                       now, frame, sizeof(frame), &len) == LISTENER_SNAPSHOT_OK);
+    assert(lab_mld_post(lab_mld_session(), frame, len));
+}
+
 static void start_primary(otInstance *instance, void (*add)(const uint8_t *))
 {
     assert(otThreadGetDeviceRole(instance) == OT_DEVICE_ROLE_LEADER);
@@ -804,16 +826,12 @@ static void start_primary(otInstance *instance, void (*add)(const uint8_t *))
     assert(lab_btmf_primary());
     lab_mld_service(NULL);
     add(group);
-    static struct bbr_producer producer;
-    uint8_t frame[LISTENER_SNAPSHOT_MAX_LEN];
-    size_t len;
-    assert(bbr_capture(&producer, instance, true, otBackboneRouterGetState(instance),
-                       now, frame, sizeof(frame), &len) == LISTENER_SNAPSHOT_OK);
-    assert(lab_mld_post(lab_mld_session(), frame, len));
+    post_listeners(instance);
     if (!lab_automatic()) assert(command(GROUP_ON, 5540).joined);
 }
 
-void group_cycle(otInstance *instance, void (*add)(const uint8_t *), void (*inspect)(const uint8_t *, unsigned))
+void group_cycle(otInstance *instance, void (*add)(const uint8_t *), void (*remove_listener)(const uint8_t *),
+                 void (*inspect)(const uint8_t *, unsigned))
 {
     initialize();
     start_primary(instance, add);
@@ -886,6 +904,34 @@ void group_cycle(otInstance *instance, void (*add)(const uint8_t *), void (*insp
     lab_group_drain(instance);
     assert(lab_group_sent() == before.sent + 1);
     inspect(expected, 1);
+
+    // Queue just before a periodic snapshot observes the last listener
+    // disappear. A new registration reaches OT before the next drain,
+    // while the old datagram is still well inside its 500 ms lifetime.
+    unsigned primary = lab_btmf_primary(), monitor = lab_mld_session();
+    now += 950;
+    before = command(GROUP_STATUS, 0);
+    assert(before.active && before.joined);
+    inject(&lan, 10, 64, 5540, false, false);
+    remove_listener(group);
+    now += 50;
+    post_listeners(instance);
+    struct lab_group_request empty = command(GROUP_STATUS, 0);
+    assert(empty.active && !empty.joined && empty.queued == before.queued + 1);
+    add(group);
+    now += 100;
+    lab_group_drain(instance);
+    assert(lab_group_sent() == before.sent && lab_group_dropped() == before.dropped + 1);
+    inspect(expected, 0);
+    now += 900;
+    post_listeners(instance);
+    assert(command(GROUP_STATUS, 0).joined);
+    assert(primary && primary == lab_btmf_primary() && monitor == lab_mld_session());
+    inject(&lan, 11, 64, 5540, false, false);
+    lab_group_drain(instance);
+    assert(lab_group_sent() == before.sent + 1 && lab_group_dropped() == before.dropped + 1);
+    inspect(expected, 1);
+    puts("PASS  observed listener gap fences queued multicast before rapid re-registration and fresh MPL delivery");
     lab_btmf_stop(instance);
     pump(instance);
     assert(!command(GROUP_STATUS, 0).joined);

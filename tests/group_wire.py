@@ -24,7 +24,7 @@ def packet(item=FIRST, **kwargs):
 
 
 def capture(*frames):
-    return BytesIO(header() + b"".join(record(data, i) for i, data in enumerate(frames)))
+    return BytesIO(header() + b"".join(record(data, sec=10 + i * 2) for i, data in enumerate(frames)))
 
 
 class GroupWire(unittest.TestCase):
@@ -45,6 +45,19 @@ class GroupWire(unittest.TestCase):
         with self.assertRaises(ValueError):
             verify_wire(capture(packet(tags=(0x8100,)), tagged[:14] + b"\x00\x2b" + tagged[16:]),
                         [FIRST, SECOND])
+
+    def test_marker_spacing(self):
+        def replay(microseconds):
+            seconds, fraction = divmod(microseconds, 1_000_000)
+            stream = BytesIO(header() + record(packet(), sec=10)
+                             + record(packet(SECOND), fraction, sec=10 + seconds))
+            return verify_wire(stream, [FIRST, SECOND])
+
+        for gap in (0, 2, 1_899_999):
+            with self.subTest(gap=gap), self.assertRaisesRegex(ValueError, "spacing"):
+                replay(gap)
+        self.assertEqual(replay(1_900_000), 2)
+        self.assertEqual(replay(2_500_000), 2)
 
     def test_exact_sequence(self):
         a, b = packet(), packet(SECOND)

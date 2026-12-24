@@ -119,16 +119,26 @@ def check_router(lines, group, *, identify=False):
     return primary
 
 
-def check_receiver(lines, name, group, allowed):
+def data_polls(counters):
+    values = [int(m[1]) for line in counters if (m := re.fullmatch(r"TxDataPoll: ([0-9]{1,10})", line))]
+    if len(values) != 1 or values[0] > 0xffffffff:
+        raise ValueError("missing or invalid data poll counter")
+    return values[0]
+
+
+def check_receiver(lines, name, group, allowed, *, require_drain=False):
     """Check each socket and membership on both sides of the delivery window."""
     identity = verify_receipts(lines, [] if name == "control" else allowed)
     commands = ["state", "mode", "ipmaddr", "netstat", "counters mac"]
-    expected = commands + ["extaddr", "extaddr"] + commands
+    drain = name == "sleepy" and require_drain
+    expected = commands + ["extaddr"] + (["counters mac"] * 2 if drain else []) + ["extaddr"] + commands
     blocks = []
     current = None
     for line in lines:
         line = line.strip()
         if current is not None:
+            if "OBR1-" in line:
+                raise ValueError("receipt inside a receiver snapshot")
             if line == "Done":
                 blocks.append(current)
                 current = None
@@ -156,16 +166,18 @@ def check_receiver(lines, name, group, allowed):
             rf"\|\s*\[([a-fA-F0-9:]+)\]:{PORT}\s*\|\s*\[([:0]+)\]:0\s*\|", line))]
         if len(bound) != 1 or IPv6Address(bound[0][1]) != group or not IPv6Address(bound[0][2]).is_unspecified:
             raise ValueError("expected one unconnected UDP socket bound to the trial group")
-        values = [int(m[1]) for line in counters if (m := re.fullmatch(r"TxDataPoll: ([0-9]{1,10})", line))]
-        if len(values) != 1 or values[0] > 0xffffffff:
-            raise ValueError("missing or invalid data poll counter")
-        polls.extend(values)
-    if polls[1] < polls[0] or (name == "sleepy" and polls[1] == polls[0]):
-        raise ValueError("discontinuous counter or no sleepy child poll")
+        polls.append(data_polls(counters))
+    if drain:
+        # Both receipts precede these commands, still inside the identity bracket.
+        start, end = map(data_polls, blocks[6:8])
+        if not polls[0] <= start <= end - 4 or end > polls[1]:
+            raise ValueError("need four sleepy polls after the last receipt")
+    if polls[1] - polls[0] < (4 if name == "sleepy" else 0):
+        raise ValueError("discontinuous counter or insufficient sleepy polls")
     return identity
 
 
-def replay(directory, packets, *, paired=False):
+def replay(directory, packets, *, paired=False, require_drain=False):
     with (directory / "wired.pcap").open("rb") as stream:
         _, sender, first, last = wire_window(stream, packets)
     with (directory / "router.log").open() as stream:
@@ -174,10 +186,13 @@ def replay(directory, packets, *, paired=False):
     devices = []
     for name in ("awake", "sleepy", "control"):
         with (directory / f"{name}.log").open() as stream:
-            devices.append(check_receiver(stream.readlines(), name, packets[0][1], allowed))
+            devices.append(check_receiver(stream.readlines(), name, packets[0][1], allowed,
+                                          require_drain=require_drain))
     if len(set(devices)) != 3 or primary in devices:
         raise ValueError("expected three distinct Thread receivers")
     result = dict(wired_packets=6, router_sent=2, router_rejected=3, awake=2, sleepy=2, control=0)
+    if require_drain:
+        result["sleepy_drain_verified"] = True
     if paired:
         return result, sender, first, last, devices, primary
     return result
@@ -195,12 +210,12 @@ def manifest(directory):
     return probes(**params)
 
 
-def compare(before, after):
+def compare(before, after, *, require_drain=False):
     a, b = manifest(before), manifest(after)
     if a[0][-1] == b[0][-1] or any(x[:-1] != y[:-1] for x, y in zip(a, b)):
         raise ValueError("expected fresh markers on identical trial paths")
-    left, source, _, last, devices, primary = replay(before, a, paired=True)
-    right, second, first, _, peers, survivor = replay(after, b, paired=True)
+    left, source, _, last, devices, primary = replay(before, a, paired=True, require_drain=require_drain)
+    right, second, first, _, peers, survivor = replay(after, b, paired=True, require_drain=require_drain)
     if source != second or first <= last or devices != peers or primary == survivor:
         raise ValueError("inconsistent trial order, sender, receivers or primary change")
     return dict(before=left, after=right, primary_changed=True, marker_gap_ns=first - last)
@@ -217,6 +232,8 @@ def main():
                 sub.add_argument("--" + name, required=True)
         else:
             sub.add_argument("--after", type=Path, help="second trial with a different primary")
+            sub.add_argument("--require-drain", action="store_true",
+                             help="verify four sleepy polls after both receipts in each trial")
     args = parser.parse_args()
     path = args.directory / "trial.json"
     try:
@@ -228,8 +245,8 @@ def main():
             send(args.interface, packets)
             print("Six datagrams submitted. Check captures after draining the receivers.")
         else:
-            result = (compare(args.directory, args.after) if args.after is not None
-                      else replay(args.directory, manifest(args.directory)))
+            result = (compare(args.directory, args.after, require_drain=args.require_drain) if args.after is not None
+                      else replay(args.directory, manifest(args.directory), require_drain=args.require_drain))
             print(json.dumps(result, sort_keys=True))
     except (OSError, UnicodeError, json.JSONDecodeError, AddressValueError):
         parser.error("check trial paths, interface, assigned addresses and input formats")

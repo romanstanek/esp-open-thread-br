@@ -409,6 +409,21 @@ packet for either stale datagram. After data group loss, a fresh
 grant produced exactly one matching packet for the next datagram.
 These tests use simulated Ethernet and do not measure hardware filters.
 
+Loss of the last Thread listener differs from loss of the Ethernet
+membership. When an authoritative snapshot shows no listener for the
+granted group, the worker leaves that Ethernet group and changes the
+queue token. The grant stays active with its original deadline. An
+uninterrupted renewal keeps the same token.
+
+The integrated test queued a packet 50 ms before observing an empty
+listener table. Registration returned before the worker drained the
+queue at packet age 150 ms. Previously the new listener allowed the
+old packet through. With the fix the worker counted one drop and the
+OpenThread transmit queue contained no matching MPL packet. After
+the next snapshot, a fresh packet produced exactly one match under
+the same primary. A departure and return entirely between observations
+can still go undetected.
+
 The integrated host test also assigned the automatic controller address
 to Ethernet and then, in a separate trial, to Thread. Each trial queued
 a datagram first and removed the address before the worker ran, without
@@ -511,9 +526,13 @@ an independent Ethernet capture point.
 3. Record unprefixed CLI logs as `awake.log`, `sleepy.log` and
    `control.log`. Include command echoes and each `Done`. Use the
    following order on all three receivers, adding `ot ` on ESP consoles.
-   Pause after the first `extaddr` until all six packets have been sent
-   and at least four more child polls have elapsed. Keep recording
-   continuously through the pause.
+   Pause after the first `extaddr` until all six packets have been sent.
+   On the sleepy receiver only, after both permitted receipts, run
+   `counters mac`, wait for at least four further child polls and run
+   `counters mac` again. Insert these two commands **between** the
+   two `extaddr` commands shown below. Keep all three logs recording
+   continuously until the second counter reading finishes, then resume
+   the remaining commands on all three receivers.
 
    ```text
    state
@@ -544,7 +563,7 @@ an independent Ethernet capture point.
    UDP 49172 and sends six numbered messages two seconds apart. It
    makes no interface changes. Keep the manifest and captures private.
    After closing the capture and logs run
-   `python3 tools/group_trial.py check private/group-before`.
+   `python3 tools/group_trial.py check private/group-before --require-drain`.
 
 For a paired handoff comparison, include `ot extaddr`, its result and
 `Done` immediately before the first router snapshot and again after the
@@ -553,7 +572,7 @@ receivers, sender interface, source addresses, test group and tap clock.
 Run the sender again in a new directory after takeover. Then run
 
 ```sh
-python3 tools/group_trial.py check private/group-before --after private/group-after
+python3 tools/group_trial.py check private/group-before --after private/group-after --require-drain
 ```
 
 The two phases require different primary extended addresses, fresh
@@ -562,6 +581,14 @@ and VLAN stack, and strictly ordered marker windows. The output omits
 addresses. `marker_gap_ns` includes setup and operator time between
 the last pre-fault marker and the first post-fault marker. Measure
 recovery time separately against the recorded fault.
+
+Replay requires at least 1.9 seconds between tap markers, allowing
+100 ms of early variation. Longer scheduling delays are allowed.
+`--require-drain` verifies a rise of at least four in `TxDataPoll`
+between the extra readings, after both receipts and before the closing
+identity check. A receipt interleaved with a command invalidates the
+capture. For older captures without the two extra commands, omit the
+flag. Such captures can only show four polls across the whole trial.
 
 | Sequence | Difference from permitted packet | Expected router outcome |
 | --- | --- | --- |
