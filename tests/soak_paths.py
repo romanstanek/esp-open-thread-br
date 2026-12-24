@@ -1,5 +1,6 @@
 """Exercise clean gateway changes and a complete synthetic smoke replay."""
 import hashlib
+from datetime import datetime
 from itertools import product
 import json
 from pathlib import Path
@@ -106,6 +107,7 @@ class Paths(unittest.TestCase):
             self.assertEqual(result["split_intervals"], 1)
             self.assertEqual(result["split_pairs_total"], dict(min=4, max=4))
             self.assertIn("isolated", result["split_pairs_assumption"])
+            self.route_replay(root)
             log = root / "p4.log"
             good = log.read_text()
             log.write_text(good.replace("ip_tx_ok=2", "ip_tx_ok=1"))
@@ -130,6 +132,32 @@ class Paths(unittest.TestCase):
                 self.assertEqual(error.returncode, 2)
                 self.assertFalse(error.stdout)
                 self.assertNotIn("private-marker", error.stderr)
+
+
+    def route_replay(self, root):
+        start = datetime.fromisoformat("2026-12-22T20:00:00+00:00").timestamp()
+        table, events = root / "table", root / "events"
+        meta = dict(interface="en0", prefix="fd22::/64")
+        table.write_text("".join(json.dumps(dict(sample=i, at=start+i, gateways=["fe80::a"],
+                                                interface_index=7, **meta)) + "\n" for i in range(45)))
+        rows = [(0, dict(kind="start", index=7, **meta)), (40, dict(kind="end"))]
+        rows.extend((i, dict(kind="heartbeat")) for i in (10, 20, 30))
+        for i in (4.9, 34.9):
+            common = dict(kind="get", gateway="fe80::a", interface_match=True, error=0)
+            rows.append((i, dict(common, target="host", destination="fd22::1", flags=7)))
+            rows.append((i+2, dict(common, target="prefix", destination="fd22::", flags=3)))
+        events.write_text("".join(json.dumps(dict(seq=i, elapsed=t, at=start+t, **data)) + "\n"
+                                  for i, (t, data) in enumerate(sorted(rows))))
+        cmd = [sys.executable, TOOLS / "soak_routes.py", "smoke", root, table, events, "--build-root", root]
+        for extra in ([], ["--progress"]):
+            out = subprocess.check_output(cmd + extra, text=True)
+            result = json.loads(out)
+            self.assertEqual(result["lookup_pairs"], {"host": 2, "prefix": 2})
+            self.assertTrue(result["diagnostic_only"] and result["interface_index_verified"])
+            for private in ("fe80:", "fd22:", str(root), "en0"):
+                self.assertNotIn(private, out)
+        events.write_text(events.read_text().replace('"seq": 1', '"seq": 3', 1))
+        self.assertEqual(subprocess.run(cmd, capture_output=True).returncode, 2)
 
 
 if __name__ == "__main__":

@@ -3355,6 +3355,28 @@ provided no boot ID evidence. These simulations used synthetic console
 and packet observations. Physical power interruption and automatic return
 on the candidate remain open.
 
+### Passive route timing at 13 hours 35 minutes on December 23
+
+The physical `5c76c9d` run returned 6,520 wired and 3,260 mesh replies
+through 164 health polls with no health flags. MP10 counted all wired
+forwarding. The [route timing diagnostic](tools/soak_routes.py) found
+1,076 pairs with an exact host lookup, 1,758 with a prefix lookup and
+426 outside the overlapping observer windows. The table identified
+the interface by name only.
+
+| Round | Board | Sequence | RTT (ms) | Lookup | Inferred send spacing (ms) |
+| ---: | --- | ---: | ---: | --- | ---: |
+| 762 | S3 | 1 | 1,472.874 | Host | 1,008.231 |
+| 1,028 | S3 | 1 | 1,372.626 | Prefix | 1,008.241 |
+| 1,223 | Waveshare | 0 | 1,077.251 | Prefix | 1,010.040 |
+
+These were the only replies of at least one second. All carried 1,232
+payload bytes. Each pair's send spacing fell inside the 999.196–1,013.266
+ms range of the other 3,257 pairs. The sampled next hop remained stable
+through each slow reply. Neither the lookup category nor delayed probe
+scheduling explains all three observations. Packet-level attribution
+requires a capture. This checkpoint does not establish failover.
+
 ## Evidence for every milestone
 
 - Run [host tests](tools/test.sh) and [firmware verification](tools/verify.py)

@@ -970,6 +970,33 @@ missing mesh reply. The payload order alternates every 30 seconds,
 so this comparison cannot distinguish a size effect from timing or
 device-specific effects.
 
+When the Mac runs one `route get` before each two-ping command, compare
+the validated wired observations with the passive route table and routing
+socket logs from the same Mac. Omit `--progress` for a finished run.
+
+```sh
+python3 tools/soak_routes.py soak private/soak private/table.jsonl private/events.jsonl --progress
+```
+
+The diagnostic reconstructs each send time from its own reply timestamp
+and RTT, even when sequence 1 arrives first. It checks the 17-second
+process window from the first inferred send. The lookup window begins
+at the scheduled round or health completion for S3 and at the final S3
+reply for Waveshare. It ends 5 ms after the estimated sequence 0 send.
+The table must show a single unchanged next hop from the preceding
+sample through the sample after the last reply. A recorded route
+mutation during the reply wait also invalidates that comparison.
+
+Each `lookup_pairs` entry counts commands. The latency groups count
+individual replies. A sole successful matching GET can identify the
+exact `host` or just the OMR `prefix`. The latter lacks the requested
+peer address. Uncovered, missing, ambiguous, conflicting and unstable
+observations stay separate. The socket log lacks caller identity.
+Unrelated lookups may coincide with probes, and transitions between
+samples can escape detection. Inspect `interface_index_verified` before
+comparing logs across interface changes. Collect an independent Ethernet
+tap to determine the actual packet paths.
+
 `slowest_wired_at_least_1s` shows up to ten such replies in descending
 RTT order, with earlier rounds first for ties. Each entry contains the
 other reply's RTT, the pair's timeout flag, both later mesh RTTs and
