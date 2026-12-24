@@ -166,6 +166,12 @@ to 185 ms. Across 1,600 simulated route changes the two peers kept
 the original return path until demotion. Confirm both peer paths on
 hardware before stopping the old gateway.
 
+On 24 December the [firmware rollback policy](FAILOVER-PLAN.md#firmware-retry-after-clearing-route-preference)
+reduced the longest simulated route preference recovery from 299 to
+15.6 seconds. Across 100 paired seeds per build it requested an update
+only in the 46 delayed trials. Physical handoff and recovery on this
+candidate remain open.
+
 In a separate [offline replay](FAILOVER-PLAN.md#replay-synchronized-captures-for-all-48-handoffs)
 using the retained `c1bf9e2` builds, 48 simulated handoffs delivered
 1,440 small replies. Four additional synthetic Ethernet captures matched

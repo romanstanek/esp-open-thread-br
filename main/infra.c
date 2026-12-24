@@ -1,5 +1,6 @@
 #include "infra.h"
 #include "election_neighbor.h"
+#include "route_repair.h"
 #ifdef LAB_BTMF
 #include "btmf.h"
 #include "group.h"
@@ -530,11 +531,13 @@ static bool eligible(otInstance *ot)
 // explicit stop or dataset replacement, which require a new command.
 static bool armed;
 static struct lab_partition partition;
+static struct lab_route_repair repair;
 
 // OT lock only. A running manager can have valid prefixes while lwIP
 // is still waiting for DAD or has rejected the route installation.
 static void qualify_gateway(otInstance *ot, bool qualified)
 {
+    if (!qualified) repair = (struct lab_route_repair){0};
     partition.qualified_router = qualified;
     prefer_gateway(ot, qualified);
 }
@@ -957,6 +960,9 @@ otError infra_start_manual(bool (*start_driver)(void))
 void infra_thread_changed(otChangedFlags flags, void *context)
 {
     otInstance *ot = context;
+    if (flags & (OT_CHANGED_THREAD_ROLE | OT_CHANGED_THREAD_PARTITION_ID | OT_CHANGED_THREAD_RLOC_ADDED |
+                 OT_CHANGED_THREAD_RLOC_REMOVED | OT_CHANGED_ACTIVE_DATASET))
+        repair = (struct lab_route_repair){0};
 #ifdef LAB_BTMF
     if (flags & OT_CHANGED_THREAD_BACKBONE_ROUTER_STATE) lab_btmf_role_changed(ot);
     if (flags & (OT_CHANGED_THREAD_PARTITION_ID |
@@ -1363,6 +1369,17 @@ static void worker_step(struct pending_nd item, unsigned *poll_ms)
             otThreadGetDeviceRole(ot) == OT_DEVICE_ROLE_ROUTER &&
             otBorderRoutingGetState(ot) == OT_BORDER_ROUTING_STATE_RUNNING;
         qualify_gateway(ot, installed_here);
+        if (!installed_here || routes.waiting || partition.missing_until_ms || partition.election_until_ms) {
+            repair = (struct lab_route_repair){0};
+        } else {
+            unsigned epoch = lab_discovery_epoch();
+            if (lab_route_repair_due(&repair, ot, epoch, esp_timer_get_time() / 1000) &&
+                routes.session == lab_generation() && next.link_epoch == lab_link_epoch() &&
+                epoch == lab_discovery_epoch() && !atomic_load(&link_lost)) {
+                otError result = otBorderRouterRegister(ot);
+                printf("Route preference rollback: registration request result=%d\n", result);
+            }
+        }
 #ifdef LAB_SRP_MDNS
         poll_auto_discovery(ot, poll_ms, &routes);
 #endif

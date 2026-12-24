@@ -1,6 +1,6 @@
 // Sample Network Data independently on the relay leader, the departing
 // gateway, its replacement and the peer. A bit records low preference.
-enum class Steer { Off, Equal, Leader, Retry, All, Settled };
+enum class Steer { Off, Equal, Leader, Retry, Worker, All, Settled };
 
 class RelaySteering
 {
@@ -21,7 +21,7 @@ public:
             else PublishRoute(*nodes[1], NetworkData::kRoutePreferenceLow);
         }
         unsigned elapsed = 0;
-        unsigned required = (plan == Steer::Leader || plan == Steer::Retry) ? kLeader : kAll;
+        unsigned required = (plan == Steer::Leader || plan == Steer::Retry || plan == Steer::Worker) ? kLeader : kAll;
         for (;;)
         {
             unsigned mask = Sample(nullptr, elapsed, next());
@@ -42,6 +42,13 @@ public:
     template <typename Lookup> void Rollback(Core &sim, Steer plan, unsigned start, Lookup next)
     {
         if (plan == Steer::Off) return;
+        struct lab_route_repair repair{};
+        auto due = [&](unsigned ms) {
+            return lab_route_repair_due(&repair, &nodes[1]->GetInstance(), 1, ms);
+        };
+        // Sample the local preference before rollback and every 500 ms
+        // afterwards. Worker qualification is exercised in tests/infra.c.
+        if (plan == Steer::Worker) VerifyOrQuit(!due(start));
         if (plan != Steer::Equal)
         {
             if (managed) otBorderRoutingClearRoutePreference(&nodes[1]->GetInstance());
@@ -52,9 +59,11 @@ public:
         while (unsigned mask = Sample(nullptr, start + delay, next()))
         {
             if (delay == (managed ? 360000u : 180000u)) break;
-            if (plan == Steer::Retry && delay >= 1000 && (mask & kDeparting) && !retried)
+            if ((plan == Steer::Retry && delay >= 1000 && (mask & kDeparting) && !retried) ||
+                (plan == Steer::Worker && delay % 500 == 0 && due(start + delay)))
             {
                 // The local route is already medium. Re-register only on observed disagreement.
+                VerifyOrQuit(!retried);
                 Sample("retry", start + delay, next());
                 SuccessOrQuit(otBorderRouterRegister(&nodes[1]->GetInstance()));
                 retried = true;

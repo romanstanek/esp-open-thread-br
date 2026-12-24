@@ -2741,7 +2741,8 @@ radio outage. It does not exercise the firmware routing manager, host
 RIO selection or hardware stop sequence. Keep the existing staged
 handoff checks in `tools/handoff_trial.py` at 22 to 25 seconds. Verify
 all four views after clearing preferences even when probes succeeded.
-The registration retry remains confined to simulation.
+The direct-publication comparison is a simulation. The candidate
+worker policy below adds a longer mismatch check.
 
 ### Routing manager rollback after relay isolation
 
@@ -2764,6 +2765,7 @@ rechecked restored preferences 30 seconds later.
 | --- | ---: | ---: | ---: |
 | Leader sees low | 0 | 92 | 299 s |
 | Same cut with a conditional registration retry | 0 | 92 | 14.2 s |
+| Same cut with the firmware policy sampled every 500 ms | 0 | 92 | 15.6 s |
 | All four see low | 0 | 66 | 100 ms |
 | All four see low plus one second | 0 | 0 | 100 ms |
 | Equal preferences at the preceding cut times | 531 | 400 | No reset requested |
@@ -2773,7 +2775,34 @@ to medium. Only these 46 paired trials triggered a retry. A successful
 echo alone therefore cannot confirm rollback. In two equal-preference
 controls, the peer switched back to the original gateway during probe 7.
 Both the relay trace and the receiving gateway confirmed that switch.
-The retry remains simulation-only.
+
+### Firmware retry after clearing route preference
+
+The candidate automatic worker watches a low-to-medium transition on
+a qualified Thread router. It checks the manager and its single stable
+local `fc00::/7` route under the OpenThread lock. For 30 seconds after
+the first medium sample, it compares the learned external route for its
+own RLOC16. A delayed low publication can appear after the two copies
+initially agree. Low must persist across samples at least one second
+apart. Agreement or a missing entry resets that timer. The worker calls
+`otBorderRouterRegister` at most once per transition, even on error.
+It does not set a preference or replace the routing manager's entry.
+
+The `worker` arm of `tests/relay_steer.py` uses the firmware decision
+function with real Nexus managers. It samples low immediately before
+clearing, then polls every 500 ms. All 46 slow cases triggered one
+retry per build. The remaining 54 triggered none. All four views were
+medium at the 30-second recheck. Nexus bypasses ESP task scheduling and
+router qualification. Separate host worker tests cover missed locks,
+neighbor loss, role and locator changes, an Ethernet disconnect during
+the final route read, and the 1,000 ms and 30,000 ms boundaries.
+
+On the bench, a `Route preference rollback` line reports the local
+request result only. Check both route preferences on all four boards
+after clearing, including when there is no retry. A brief demotion
+between worker samples or a loss of qualification can leave recovery
+to OpenThread. Keep the extended observation below. Physical validation
+of this candidate remains open.
 
 ### Aborted staged handoffs
 

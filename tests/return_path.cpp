@@ -3,6 +3,7 @@
 #include <openthread/border_routing.h>
 #include <openthread/link.h>
 #include <openthread/trel.h>
+#include "../main/route_repair.h"
 #include <openthread/thread.h>
 #include <openthread/thread_ftd.h>
 #include "platform/nexus_core.hpp"
@@ -1071,6 +1072,7 @@ int main(int argc, char **argv)
             unsigned wait = 0;
             if (!strcmp(argv[2], "leader")) plan = Steer::Leader;
             else if (!strcmp(argv[2], "retry")) plan = Steer::Retry;
+            else if (!strcmp(argv[2], "worker") && !strcmp(argv[1], "--relay-manager")) plan = Steer::Worker;
             else if (!strcmp(argv[2], "all")) plan = Steer::All;
             else if (!strcmp(argv[2], "settled")) plan = Steer::Settled;
             else

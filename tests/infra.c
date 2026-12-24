@@ -394,6 +394,36 @@ const char *otThreadDeviceRoleToString(otDeviceRole r) { return "test"; }
 const char *otThreadGetNetworkName(otInstance *ot) { return LAB_NAME; }
 const otExtendedPanId *otThreadGetExtendedPanId(otInstance *ot) { return &xpan; }
 uint32_t otThreadGetPartitionId(otInstance *ot) { return id; }
+static uint16_t locator = 3072;
+static otRoutePreference preference;
+static otExternalRouteConfig local_route, learned_route;
+static unsigned local_count;
+static bool disconnect_on_route_read;
+uint16_t otThreadGetRloc16(otInstance *ot) { assert(locked); return locator; }
+otRoutePreference otBorderRoutingGetRoutePreference(otInstance *ot) { assert(locked); return preference; }
+otError otBorderRouterGetNextRoute(otInstance *ot, otNetworkDataIterator *it, otExternalRouteConfig *route)
+{
+    assert(locked);
+    if (*it >= local_count) return OT_ERROR_NOT_FOUND;
+    ++*it;
+    *route = local_route;
+    return OT_ERROR_NONE;
+}
+otError otNetDataGetNextRoute(otInstance *ot, otNetworkDataIterator *it, otExternalRouteConfig *route)
+{
+    assert(locked);
+    if (*it >= 2) return OT_ERROR_NOT_FOUND;
+    *route = learned_route;
+    // A neighbor's low route always precedes the router's own publication.
+    if ((*it)++ == 0) {
+        route->mRloc16 = 1024;
+        route->mPreference = OT_ROUTE_PREFERENCE_LOW;
+    } else if (disconnect_on_route_read) {
+        disconnect_on_route_read = false;
+        infra_disconnect();
+    }
+    return OT_ERROR_NONE;
+}
 otError otDatasetGetActiveTlvs(otInstance *ot, otOperationalDatasetTlvs *out)
 {
     dataset_reads++;
@@ -2205,6 +2235,146 @@ static void missed_thread_tests(void)
     puts("PASS  automatic worker fences stale routes and requalifies after missing lock or instance");
 }
 
+static void sample_preference(otRoutePreference value)
+{
+    preference = value;
+    local_route.mPreference = value;
+    step(now + 500);
+}
+
+static void route_repair_tests(void)
+{
+    role = OT_DEVICE_ROLE_ROUTER;
+    neighbor = true;
+    assert(infra_start(start) == OT_ERROR_NONE);
+    step(now + 1);
+    step(now + 3000);
+    assert(lab_auto_ready() && partition.qualified_router && weight == 66);
+    unsigned expected = registrations;
+    local_count = 1;
+    local_route = (otExternalRouteConfig){
+        .mPrefix = {.mPrefix.mFields.m8 = {0xfc}, .mLength = 7}, .mStable = true, .mRloc16 = 0xfffe,
+    };
+    learned_route = local_route;
+    learned_route.mRloc16 = locator;
+    learned_route.mPreference = OT_ROUTE_PREFERENCE_LOW;
+
+    // No transition at startup. Ambiguous, unstable, or mismatched local
+    // data and a child locator must not arm the worker either.
+    sample_preference(OT_ROUTE_PREFERENCE_MED);
+    step(now + 1000);
+    assert(registrations == expected);
+    enum { AMBIGUOUS, UNSTABLE, DIFFERENT_PREF, CHILD_LOCATOR, WRONG_PREFIX };
+    for (int fault = AMBIGUOUS; fault <= WRONG_PREFIX; ++fault) {
+        local_count = fault == AMBIGUOUS ? 2 : 1;
+        local_route.mStable = fault != UNSTABLE;
+        preference = OT_ROUTE_PREFERENCE_LOW;
+        local_route.mPreference = fault == DIFFERENT_PREF ? OT_ROUTE_PREFERENCE_MED : preference;
+        if (fault == CHILD_LOCATOR) ++locator;
+        learned_route.mRloc16 = locator;
+        if (fault == WRONG_PREFIX) local_route.mPrefix.mLength = 8;
+        step(now + 500);
+        local_count = 1;
+        local_route.mStable = true;
+        local_route.mPrefix.mLength = 7;
+        sample_preference(OT_ROUTE_PREFERENCE_MED);
+        step(now + 1000);
+        if (fault == CHILD_LOCATOR) --locator;
+        assert(registrations == expected);
+    }
+    learned_route.mRloc16 = locator;
+
+    // Convergence before the deadline resets the mismatch clock. A late
+    // low publication still gets a fresh second, even if registration fails.
+    for (int failed = 0; failed < 2; ++failed) {
+        sample_preference(OT_ROUTE_PREFERENCE_LOW);
+        sample_preference(OT_ROUTE_PREFERENCE_MED);
+        learned_route.mPreference = OT_ROUTE_PREFERENCE_MED;
+        step(now + 999);
+        step(now + 1000);
+        learned_route.mPreference = OT_ROUTE_PREFERENCE_LOW;
+        step(now + 500);
+        step(now + 999);
+        assert(registrations == expected);
+        fail_register = failed;
+        step(now + 1);
+        fail_register = false;
+        ++expected;
+        assert(registrations == expected && lab_auto_ready());
+        step(now + 1000);
+        step(now + 1000);
+        assert(registrations == expected);
+    }
+
+    // The 30-second window runs from medium, not the first stale sample.
+    for (int late = 0; late < 2; ++late) {
+        sample_preference(OT_ROUTE_PREFERENCE_LOW);
+        learned_route.mPreference = OT_ROUTE_PREFERENCE_MED;
+        sample_preference(OT_ROUTE_PREFERENCE_MED);
+        learned_route.mPreference = OT_ROUTE_PREFERENCE_LOW;
+        step(now + 28999 + late);
+        step(now + 1000);
+        if (!late) ++expected;
+        assert(registrations == expected);
+    }
+
+    // Debounced neighbor loss preserves forwarding but cancels repair.
+    sample_preference(OT_ROUTE_PREFERENCE_LOW);
+    sample_preference(OT_ROUTE_PREFERENCE_MED);
+    neighbor = false;
+    step(now + 500);
+    assert(partition.missing_until_ms && lab_auto_ready());
+    neighbor = true;
+    step(now + 500);
+    step(now + 1000);
+    assert(registrations == expected);
+
+    // Even a promotion and demotion between worker samples must disarm.
+    sample_preference(OT_ROUTE_PREFERENCE_LOW);
+    sample_preference(OT_ROUTE_PREFERENCE_MED);
+    role = OT_DEVICE_ROLE_LEADER;
+    infra_thread_changed(OT_CHANGED_THREAD_ROLE, esp_openthread_get_instance());
+    role = OT_DEVICE_ROLE_ROUTER;
+    infra_thread_changed(OT_CHANGED_THREAD_ROLE, esp_openthread_get_instance());
+    step(now + 1000);
+    step(now + 1000);
+    assert(registrations == expected && lab_auto_ready());
+
+    // A failed post-apply lock on the due sample fences the old session.
+    sample_preference(OT_ROUTE_PREFERENCE_LOW);
+    sample_preference(OT_ROUTE_PREFERENCE_MED);
+    fail_lock_in = 2;
+    step(now + 1000);
+    assert(!lab_auto_ready() && registrations == expected);
+    step(now + 1);
+    step(now + 3000);
+    step(now + 1000);
+    assert(lab_auto_ready() && registrations == expected);
+    // The correct old preference on a replacement router is insufficient.
+    sample_preference(OT_ROUTE_PREFERENCE_LOW);
+    sample_preference(OT_ROUTE_PREFERENCE_MED);
+    locator += 1024;
+    learned_route.mRloc16 = locator;
+    step(now + 1000);
+    step(now + 1000);
+    assert(registrations == expected);
+    locator -= 1024;
+    learned_route.mRloc16 = locator;
+
+    // Ethernet can invalidate a due attempt during the final iterator read.
+    sample_preference(OT_ROUTE_PREFERENCE_LOW);
+    sample_preference(OT_ROUTE_PREFERENCE_MED);
+    disconnect_on_route_read = true;
+    step(now + 1000);
+    assert(!disconnect_on_route_read && !lab_auto_ready() && registrations == expected);
+    step(now + 1);
+    step(now + 3000);
+    assert(registrations == expected);
+    local_count = 0;
+    infra_stop();
+    puts("PASS  automatic route repair retries stale self preference once within a qualified window");
+}
+
 static void missed_post_apply_tests(void)
 {
     role = OT_DEVICE_ROLE_ROUTER;
@@ -3246,6 +3416,7 @@ int main(void)
     dataset_tx_tests();
     silent_identity_tests();
     missed_post_apply_tests();
+    route_repair_tests();
     session_race_tests();
     neighbor_withdrawal_test();
     stop_rio_tests();

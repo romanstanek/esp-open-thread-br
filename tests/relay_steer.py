@@ -35,7 +35,7 @@ def run(build, seed, arm, managed):
     require(len(probes) == 10 and cut["local"] == ("0" if equal else "-1"), "missing probes or wrong local route")
     if equal:
         require(delay == arm and cut["low"] == "0", "unmatched control")
-    elif arm in ("leader", "retry"):
+    elif arm in ("leader", "retry", "worker"):
         require(cut["low"] in ("1", "15"), "leader did not accept demotion")
     else:
         require(cut["low"] == "15", "incomplete steering")
@@ -87,8 +87,11 @@ def run(build, seed, arm, managed):
                 int(recheck["ms"]) == int(end["ms"]) + 30000, "rollback did not persist")
     retries = [s for s in samples if s["stage"] == "retry"]
     if retries:
-        require(arm == "retry" and len(retries) == 1 and retries[0]["local"] == "0" and
+        require(arm in ("retry", "worker") and len(retries) == 1 and retries[0]["local"] == "0" and
                 int(retries[0]["low"]) & 2 and int(retries[0]["ms"]) >= delay + 11000, "unguarded retry")
+        if arm == "worker":
+            elapsed = int(retries[0]["ms"]) - delay - 10000
+            require(elapsed % 500 == 0 and elapsed < 30000, "retry outside the worker window")
     return dict(delay=delay, stale=stale, retry=bool(retries), expiry=expiry, misses=misses, rollback=rollback,
                 changed=outcomes["route_appeared"], switched=outcomes["in_flight_switch"],
                 partial=cut["low"] == "1", identity=(routers, start), prefix=traced.split("hop probe=10")[0])
@@ -98,6 +101,8 @@ def paired(args):
     build, seed, managed = args
     try:
         trials = {arm: run(build, seed, arm, managed) for arm in ("leader", "retry", "all", "settled")}
+        if managed:
+            trials["worker"] = run(build, seed, "worker", True)
         trials["equal"] = run(build, seed, trials["settled"]["delay"], managed)
         early, retry = trials["leader"], trials["retry"]
         require(all(t["identity"] == early["identity"] for t in trials.values()), "topology mismatch")
@@ -105,6 +110,10 @@ def paired(args):
         require(early["prefix"] == retry["prefix"] and delayed == retry["retry"], "retry pairing")
         if delayed:
             require(retry["rollback"] < early["rollback"], "registration retry did not improve convergence")
+        if managed:
+            worker = trials["worker"]
+            require(worker["prefix"] == early["prefix"] and worker["retry"] == delayed, "worker pairing")
+            require(worker["rollback"] < 30000, "worker rollback exceeded observation window")
         require(trials["settled"]["delay"] == trials["all"]["delay"] + 1000, "settling interval")
         return trials
     except Exception as error:
