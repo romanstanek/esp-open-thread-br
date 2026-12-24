@@ -16,5 +16,12 @@ void lab_srp_stop(otInstance *ot);
 bool lab_srp_owned(otInstance *ot);
 // Disabled and available for a new lab session under the OT lock.
 bool lab_srp_idle(otInstance *ot);
+#ifdef LAB_SRP_MDNS
+// One pending follow grant, guarded by the OT lock. Idle state alone
+// cannot distinguish a short external takeover from continuous inactivity.
+void lab_srp_watch_follow(otInstance *ot);
+bool lab_srp_follow_untouched(otInstance *ot);
+void lab_srp_external_enable(otInstance *ot);
+#endif
 // Read-only: state, ownership and aggregate live host/service counts.
 void lab_srp_status(otInstance *ot);

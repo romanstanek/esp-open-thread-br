@@ -1038,6 +1038,12 @@ static otError reject_restore(otInstance *ot)
 }
 
 #ifdef LAB_SRP_MDNS
+#ifdef LAB_SRP_INTERPOSE
+// The host fake exports __real_ symbols. Exercise the CLI wrappers directly.
+void __wrap_otSrpServerSetEnabled(otInstance *, bool);
+void __wrap_otSrpServerSetAutoEnableMode(otInstance *, bool);
+#endif
+
 static void begin_follow(otInstance *ot, int64_t at)
 {
     esp_openthread_lock_acquire(portMAX_DELAY);
@@ -1053,6 +1059,15 @@ static void begin_follow(otInstance *ot, int64_t at)
 static void follow_tests(otInstance *ot)
 {
     begin_follow(ot, 4000);
+#ifdef LAB_SRP_INTERPOSE
+    // Idle no-ops and another instance's activity preserve this grant.
+    esp_openthread_lock_acquire(portMAX_DELAY);
+    otInstance *other = (otInstance *)&other;
+    __wrap_otSrpServerSetEnabled(other, true);
+    __wrap_otSrpServerSetEnabled(other, false);
+    __wrap_otSrpServerSetAutoEnableMode(ot, false);
+    esp_openthread_lock_release();
+#endif
     close_pending = true;
     for (int t = 4500; t < 7000; t += 500) step(t);
     close_pending = false;
@@ -1068,7 +1083,11 @@ static void follow_tests(otInstance *ot)
     assert(lab_srp_start(ot) && mdns_active);
     // External disable and immediate SRP-only retry before the worker
     // observes the interruption must not carry the old publisher over.
+#ifdef LAB_SRP_INTERPOSE
+    __wrap_otSrpServerSetEnabled(ot, false);
+#else
     otSrpServerSetEnabled(ot, false);
+#endif
     assert(infra_srp_on(ot) && lab_srp_owned(ot));
     assert(!mdns_active && !infra_mdns_required(ot) && follow.state == FOLLOW_OFF);
     esp_openthread_lock_release();
@@ -1202,6 +1221,30 @@ static void follow_tests(otInstance *ot)
     replace_omr = false;
     step(52000);
     puts("PASS  automatic discovery requires socket release before rearm");
+#ifdef LAB_SRP_INTERPOSE
+    // Another controller can take and release SRP entirely between polls.
+    // Both services look idle again, but the old follow grant must expire.
+    for (int mode = 0; mode < 2; ++mode) {
+        int at = 53000 + mode * 4000;
+        begin_follow(ot, at);
+        esp_openthread_lock_acquire(portMAX_DELAY);
+        if (mode == 0) {
+            __wrap_otSrpServerSetEnabled(ot, true);
+            assert(otSrpServerGetState(ot) == OT_SRP_SERVER_STATE_STOPPED);
+            __wrap_otSrpServerSetEnabled(ot, false);
+        } else {
+            __wrap_otSrpServerSetAutoEnableMode(ot, true);
+            assert(otSrpServerIsAutoEnableMode(ot));
+            __wrap_otSrpServerSetAutoEnableMode(ot, false);
+        }
+        assert(lab_srp_idle(ot) && lab_srp_mdns_idle(ot));
+        esp_openthread_lock_release();
+        for (int t = at + 500; t <= at + 3500; t += 500) {
+            step(t);
+            assert(follow.state == FOLLOW_OFF && !mdns_active && !lab_srp_owned(ot) && lab_auto_ready());
+        }
+    }
+#endif
     puts("PASS  explicit discovery follow waits for stable OMR and cancels on loss or supersession");
 }
 

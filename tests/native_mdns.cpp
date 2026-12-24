@@ -445,8 +445,48 @@ static void CheckMdnsTakeover(bool manual)
     VerifyOrQuit(lab_srp_idle(sInstance) && lab_srp_mdns_idle(sInstance) && !listening);
 }
 
+static void CheckPendingControl()
+{
+    lab_srp_stop(sInstance);
+    VerifyOrQuit(lab_srp_idle(sInstance) && lab_srp_mdns_idle(sInstance) && !listening);
+    lab_srp_watch_follow(sInstance);
+    __wrap_otSrpServerSetAutoEnableMode(sInstance, false);
+    __wrap_otMdnsSetAutoEnableMode(sInstance, false);
+    VerifyOrQuit(lab_srp_follow_untouched(sInstance));
+
+    // No worker poll between the two writes. On a running interface the
+    // pinned core stays enabled even though the idle lab refused its socket.
+    __wrap_otMdnsSetAutoEnableMode(sInstance, true);
+    VerifyOrQuit(otMdnsGetAutoEnableMode(sInstance) && otMdnsIsEnabled(sInstance) && !listening);
+    __wrap_otMdnsSetAutoEnableMode(sInstance, false);
+    VerifyOrQuit(!otMdnsGetAutoEnableMode(sInstance) && !lab_srp_follow_untouched(sInstance));
+    SuccessOrQuit(otMdnsSetEnabled(sInstance, false, kLan));
+    VerifyOrQuit(lab_srp_mdns_idle(sInstance) && !lab_srp_follow_untouched(sInstance));
+
+    // A manual enable also changes core state before the socket refusal.
+    lab_srp_watch_follow(sInstance);
+    VerifyOrQuit(otMdnsSetEnabled(sInstance, true, kLan) == OT_ERROR_FAILED);
+    VerifyOrQuit(otMdnsIsEnabled(sInstance) && !listening);
+    SuccessOrQuit(otMdnsSetEnabled(sInstance, false, kLan));
+    VerifyOrQuit(lab_srp_mdns_idle(sInstance) && !lab_srp_follow_untouched(sInstance));
+
+    // Even the server's transient stopped state disappears before the
+    // next observation. The original pending permission must stay revoked.
+    lab_srp_watch_follow(sInstance);
+    VerifyOrQuit(lab_srp_follow_untouched(sInstance));
+    __wrap_otSrpServerSetEnabled(sInstance, true);
+    VerifyOrQuit(otSrpServerGetState(sInstance) != OT_SRP_SERVER_STATE_DISABLED);
+    __wrap_otSrpServerSetEnabled(sInstance, false);
+    VerifyOrQuit(lab_srp_idle(sInstance) && lab_srp_mdns_idle(sInstance) && !listening);
+    VerifyOrQuit(!lab_srp_follow_untouched(sInstance));
+}
+
 static void CheckOwnership(const char *mode)
 {
+    if (!strcmp(mode, "pending")) {
+        CheckPendingControl();
+        return;
+    }
     if (!strcmp(mode, "mdns-auto") || !strcmp(mode, "mdns-manual")) {
         CheckMdnsTakeover(!strcmp(mode, "mdns-manual"));
         return;

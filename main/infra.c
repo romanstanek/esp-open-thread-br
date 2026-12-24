@@ -1076,11 +1076,13 @@ static void poll_follow(otInstance *ot, const struct routes *r)
                 !memcmp(&link.mPrefix, &r->link.mPrefix, 8) && !memcmp(&omr.mPrefix, &r->omr.mPrefix, 8);
     }
     bool owned = ready && follow.state == FOLLOW_ACTIVE && infra_mdns_required(ot) && lab_srp_mdns_active(ot);
-    bool idle = ready && follow.state == FOLLOW_PENDING && lab_srp_idle(ot) && lab_srp_mdns_idle(ot);
+    bool idle = ready && follow.state == FOLLOW_PENDING && lab_srp_follow_untouched(ot) &&
+                lab_srp_idle(ot) && lab_srp_mdns_idle(ot);
     enum lab_follow_action action = lab_follow_step(&follow, now_ms,
         lab_generation(), lab_link_epoch(), epoch, ready, r && r->omr_swap, owned, idle);
     if (action == LAB_FOLLOW_WITHDRAW) {
         lab_srp_stop(ot);
+        lab_srp_watch_follow(ot);
         mdns_required = false;
         return;
     }

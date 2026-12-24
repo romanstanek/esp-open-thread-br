@@ -52,6 +52,7 @@ static void reset_session(void)
 void __real_otMdnsSetAutoEnableMode(otInstance *, bool);
 void __wrap_otMdnsSetAutoEnableMode(otInstance *ot, bool enabled)
 {
+    if (enabled) lab_srp_external_enable(ot);
     if (enabled && ot && owner_ot == ot) reset_session();
     __real_otMdnsSetAutoEnableMode(ot, enabled);
 }
@@ -209,6 +210,10 @@ otError otPlatMdnsSetListeningEnabled(otInstance *ot, bool enable, uint32_t ifin
         stats.open_failed++;
         return OT_ERROR_FAILED;
     }
+#ifdef LAB_SRP_INTERPOSE
+    // A manual enable changes the native core even if we refuse its socket.
+    if (!opening) lab_srp_external_enable(ot);
+#endif
     if (listening) {
         if (ot == owner_ot && owned && !stop_pending && !otMdnsGetAutoEnableMode(ot) && lab_srp_owned(ot))
             return ifindex == bound_ifindex && current_request() ? OT_ERROR_NONE : OT_ERROR_FAILED;

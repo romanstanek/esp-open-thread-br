@@ -27,6 +27,18 @@
 static otInstance *owner;
 static uint16_t owner_port;
 
+#ifdef LAB_SRP_MDNS
+// Only compared, never dereferenced. Every withdrawal starts a new watch.
+static otInstance *follow_watch;
+
+void lab_srp_watch_follow(otInstance *ot) { follow_watch = ot; }
+bool lab_srp_follow_untouched(otInstance *ot) { return ot && follow_watch == ot; }
+void lab_srp_external_enable(otInstance *ot)
+{
+    if (ot == follow_watch) follow_watch = NULL;
+}
+#endif
+
 static void release_owner(void)
 {
     owner = NULL;
@@ -90,12 +102,18 @@ static void external_control(otInstance *ot, bool takeover)
 
 void __wrap_otSrpServerSetEnabled(otInstance *ot, bool enabled)
 {
+#ifdef LAB_SRP_MDNS
+    if (enabled) lab_srp_external_enable(ot);
+#endif
     external_control(ot, !enabled);
     __real_otSrpServerSetEnabled(ot, enabled);
 }
 
 void __wrap_otSrpServerSetAutoEnableMode(otInstance *ot, bool enabled)
 {
+#ifdef LAB_SRP_MDNS
+    if (enabled) lab_srp_external_enable(ot);
+#endif
     external_control(ot, enabled);
     __real_otSrpServerSetAutoEnableMode(ot, enabled);
 }

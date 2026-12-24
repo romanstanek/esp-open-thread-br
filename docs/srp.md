@@ -1253,6 +1253,16 @@ can still escape observation. On success follow stays armed for later independen
 changes. Clients must register again. No old registration database,
 Matter grants, reverse forwarding or multicast permissions are restored.
 
+During the wait, an external SRP enable or an SRP or mDNS automatic
+enable through the wrapped APIs cancels the pending restart, even if
+the controller releases the service before the next poll. A manual
+mDNS enable that reaches the listening callback also cancels it. The
+pinned native core marks itself enabled before the lab refuses the
+socket. Returning both services to idle does not restore permission.
+The worker and native simulation tests cover transient takeovers.
+Internal changes that bypass both the wrappers and the socket callback
+still rely on the worker observing a change.
+
 A route gap, local cable loss, partition change, socket failure or
 second change during the wait cancels follow. The worker also cancels
 if it observes another controller managing the service, a missing
