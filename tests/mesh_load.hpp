@@ -42,6 +42,16 @@ struct MeshPing
 
 static int MeshLoad(const char *path, const char *mode, const char *order)
 {
+    const bool latePhase = !strncmp(path, "late-", 5);
+    const bool singlePeer = !strncmp(path, "single-", 7);
+    const bool oneHz = latePhase || singlePeer || !strncmp(path, "early-host-", 11);
+    if (oneHz)
+    {
+        path += latePhase ? 5 : singlePeer ? 7 : 6;
+        VerifyOrQuit(!strncmp(path, "host-", 5));
+    }
+    const bool pastSix = !strcmp(path, "host-six-plus");
+    if (pastSix) path = "host-six";
     const bool quiet = !strcmp(path, "cut-quiet");
     const bool restore = !strcmp(path, "eager") || !strcmp(path, "verified") || !strcmp(path, "receipts");
     const char *fault = restore ? mode : nullptr;
@@ -89,9 +99,10 @@ static int MeshLoad(const char *path, const char *mode, const char *order)
     Trial first(a, b, x, lan), second(a, b, y, lan);
     SuccessOrQuit(first.omr.FromString("fd11:1234::/64"));
     const bool fromHost = !strncmp(path, "host-", 5);
-    CutIngress ingress{first, !strcmp(path, "host-sticky") ? 36u : !strcmp(path, "host-six") ? 12u :
-                              !strcmp(path, "host-three") ? 6u : !strcmp(path, "host-one") ? 2u : 0u,
-                       !strcmp(path, "host-delay") ? 100000u : 0u};
+    CutIngress ingress{first, !strcmp(path, "host-sticky") ? 18000000u : pastSix ? 6000001u :
+                              !strcmp(path, "host-six") ? 6000000u : !strcmp(path, "host-three") ? 3000000u :
+                              !strcmp(path, "host-one") ? 1000000u : 0u,
+                       !strcmp(path, "host-delay") ? 100000u : 0u, 0, oneHz, latePhase, singlePeer};
     if (fromHost) sim.SetInfraIfImpairmentHook(CutIngress::Observe, &ingress);
     for (Node *node : {&a, &b})
     {

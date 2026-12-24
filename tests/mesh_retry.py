@@ -1,5 +1,6 @@
 """Compare fresh peer checks after a cut and a transient X-to-survivor outage."""
 import argparse
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 import os
@@ -31,18 +32,26 @@ def trial(build, seed, order, policy, mirror=False):
         ("cut_", "monitor", "witness", "peer_fade", "peer_sent", "late ", "offline "))]
     if proc.returncode or not rows or rows[-1] != lines[-1].split():
         raise ValueError(f"{label} incomplete trial {proc.stdout[-400:]}")
-    host = policy in HOST
+    cadence, _, base = policy.partition("-")
+    one_hz = cadence in ("early", "late", "single") and base.startswith("host-")
+    phase = int(one_hz and cadence == "late")
+    if one_hz:
+        policy = base
+    host = policy in HOST or policy == "host-six-plus"
     lan = policy.startswith("lan-") or host
     if host:
         routes, = [line.split() for line in lines if line.startswith("host_routes ")]
         if len(routes) != 3 or not all(18000 < int(t) <= 1800000 for t in routes[1:]):
             raise ValueError(f"{label} missing routes for the observation window")
         admissions = [line.split() for line in lines if line.startswith("host_route ")]
-        if len(admissions) != 36:
+        sends = [line.split() for line in lines if line.startswith("host_send ")]
+        fallback_us = 6000001 if policy == "host-six-plus" else HOST[policy] * 500000
+        if len(admissions) != (18 if one_hz else 36) or len(sends) != (18 if one_hz else 0):
             raise ValueError(f"{label} incomplete host evidence")
     adaptive = policy in ("follow-small", "lan-small")
     follow = policy in ("follow", "follow-quiet", "follow-extend") or adaptive or lan
-    slots = 36 if follow else 24
+    ticks = 36 if follow else 24
+    slots = ticks // 2 if one_hz else ticks
     end = rows.pop()
     if len(end) != 3 or end[:2] != ["cut_restored", str(slots + 8)] or not 0 < int(end[2]) <= 210000:
         raise ValueError(f"{label} missing restoration")
@@ -56,39 +65,44 @@ def trial(build, seed, order, policy, mirror=False):
     pairs = 0
     trace = list(rows)
     boundary = None
-    for slot in range(slots):
-        if adaptive:
-            size = 56 if 6 <= slot < 24 and decision is None else 1280
-            if rows.pop(0) != ["cut_size", str(slot + 5), str(size)]:
-                raise ValueError(f"{label} unexpected probe size at slot {slot}")
-        probe = rows.pop(0)
-        seq, peer, route, retries, rtt = map(int, probe[1:])
-        if (probe[0] != "cut_probe" or seq != slot + 5 or peer != ((slot % 2) ^ (order == "y-first"))
-                or route not in (0, 1, 2) or retries < 0 or not 0 <= rtt <= 500):
-            raise ValueError(f"{label} bad probe {probe}")
-        if route == 2:
-            missing.add(seq)
-        if rtt:
-            if route != 1 or decision is None:
-                raise ValueError(f"{label} unexpected return {probe}")
-            timely.add(seq)
-            if slot < 24:
-                first.setdefault(peer, slot * 500 + rtt)
-        admitted = not host or slot >= HOST[policy]
-        if host:
-            selected = str(int(admitted))
-            delay = "100000" if policy == "host-delay" else "0"
-            if (admissions[slot] != ["host_route", str(seq), selected, selected, delay]
-                    or (not admitted and (route != 2 or rtt))):
-                raise ValueError(f"{label} invalid ingress for {seq=}")
-        streak[peer] = streak[peer] + 1 if admitted and not rtt else 0
-        if slot == 4:
+    for tick in range(ticks):
+        if not one_hz or tick % 2 == phase:
+            slot = tick // 2 if one_hz else tick
+            expected_peer = (0 if cadence == "single" else slot % 2) ^ (order == "y-first")
+            if adaptive:
+                size = 56 if 6 <= slot < 24 and decision is None else 1280
+                if rows.pop(0) != ["cut_size", str(slot + 5), str(size)]:
+                    raise ValueError(f"{label} unexpected probe size at slot {slot}")
+            probe = rows.pop(0)
+            seq, peer, route, retries, rtt = map(int, probe[1:])
+            if (probe[0] != "cut_probe" or seq != slot + 5 or peer != expected_peer
+                    or route not in (0, 1, 2) or retries < 0 or not 0 <= rtt <= 500):
+                raise ValueError(f"{label} bad probe {probe}")
+            if route == 2:
+                missing.add(seq)
+            if rtt:
+                if route != 1 or decision is None:
+                    raise ValueError(f"{label} unexpected return {probe}")
+                timely.add(seq)
+                if tick < 24:
+                    first.setdefault(peer, tick * 500 + rtt)
+            admitted = not host or tick * 500000 >= fallback_us
+            if one_hz and sends[slot] != ["host_send", str(seq), str(peer), str(tick * 500000)]:
+                raise ValueError(f"{label} unexpected host send {sends[slot]}")
+            if host:
+                selected = str(int(admitted))
+                delay = "100000" if policy == "host-delay" else "0"
+                if (admissions[slot] != ["host_route", str(seq), selected, selected, delay]
+                        or (not admitted and (route != 2 or rtt))):
+                    raise ValueError(f"{label} invalid ingress for {seq=}")
+            streak[peer] = streak[peer] + 1 if admitted and not rtt else 0
+        if tick == 4:
             fade = rows.pop(0)
             if fade[:3] != ["peer_fade", "1", str(int(mirror))] or int(fade[3]) <= 0:
                 raise ValueError(f"{label} missing impairment")
-        index = slot // 3
+        index = tick // 3
         extend = policy == "follow-extend" and decision is None
-        if (index >= rounds and not extend) or slot % 3 != 2:
+        if (index >= rounds and not extend) or tick % 3 != 2:
             continue
         if follow:
             scheduled = index > 0 and (decision is None or (policy == "follow" and index % 2))
@@ -142,9 +156,10 @@ def trial(build, seed, order, policy, mirror=False):
         for seq, row in enumerate(results, 5):
             number, size, emitted, received = map(int, row[1:])
             small = adaptive and 11 <= seq <= 28 and (decision is None or (seq - 5)*500 < decision)
+            sent_tick = 2 * (seq - 5) + phase if one_hz else seq - 5
             if (number != seq or size != (56 if small else 1280)
                     or (seq in timely) != (0 < emitted <= 500000)
-                    or not 0 <= emitted <= (41 - seq)*500000):
+                    or not 0 <= emitted <= (36 - sent_tick)*500000):
                 raise ValueError(f"{label} inconsistent gateway output {row}")
             expected = emitted
             if seq == 39 and policy in ("lan-drop", "lan-at", "lan-late"):
@@ -292,6 +307,47 @@ def host_sweep(build, seeds, policies=HOST):
     print(f"PASS  {len(seeds)*4} simulated cuts per host schedule, both routes observed")
 
 
+def cadence_sweep(build, seeds):
+    # Fallback at 6 s admits six probes before the last decision. One
+    # microsecond later only the half-second phase still has six.
+    cases = [(phase, policy) for policy in ("three", "six", "six-plus")
+             for phase in ("early", "late")] + [("single", "now")]
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        for phase, policy in cases:
+            name = f"{phase}-host-{policy}"
+            jobs = [pool.submit(trial, build, seed, order, name, mirror)
+                    for seed in seeds for order in ("x-first", "y-first") for mirror in (False, True)]
+            runs = [job.result() for job in jobs]
+            if policy == "three" and 704 in seeds:
+                # X first, Y fade. Alternating successful checks in
+                # different rounds must never form one fresh pair.
+                case = runs[4 * seeds.index(704) + 1]
+                masks = [int(row[-1]) for row in case.before_promotion if row[0] == "witness"][5:]
+                expected = (9000, [3]) if phase == "early" else (None, [1, 2, 0])
+                if (case.decision, masks) != expected:
+                    raise ValueError(f"{name} changed seed 704 peer-check evidence")
+            blocked = phase == "single" or (phase, policy) == ("early", "six-plus")
+            earliest = 9000 if policy == "three" else 12000
+            if any(r.decision is not None and (blocked or r.decision < earliest) for r in runs):
+                raise ValueError(f"{name} promoted without three admitted misses per peer")
+            if phase == "late":
+                if policy == "six":
+                    reference = runs
+                elif policy == "six-plus" and runs != reference:
+                    raise ValueError("identical admission schedules diverged")
+            promoted = sum(r.decision is not None for r in runs)
+            if not blocked and not promoted:
+                raise ValueError(f"{name} failed to promote any survivor")
+            complete = sum(r.lan == set(range(5 + earliest // 1000, 23)) for r in runs)
+            print(name, "trials", len(runs), "promoted", promoted, "continuous from", earliest,
+                  complete, "timely", sum(len(r.lan) for r in runs),
+                  "last pair", sum({21, 22} <= r.lan for r in runs),
+                  "decisions", dict(Counter(r.decision for r in runs)), flush=True)
+            if blocked and any(r.lan for r in runs):
+                raise ValueError("unpromoted survivor returned traffic")
+    print("PASS  1 Hz host probes with fixed decision clock and single-peer control")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("build", type=Path)
@@ -303,8 +359,11 @@ if __name__ == "__main__":
     modes.add_argument("--lan", action="store_true", help="measure receipt at the simulated wired host")
     modes.add_argument("--host", action="store_true", help="model host fallback using captured route lifetimes")
     modes.add_argument("--host-confirm", action="store_true", help="repeat early fallback on separate seeds")
+    modes.add_argument("--cadence", action="store_true", help="alternate peers at 1 Hz total")
     args = parser.parse_args()
-    if args.host_confirm:
+    if args.cadence:
+        cadence_sweep(args.build, range(701, 801) if args.sweep else (701, 702, 704))
+    elif args.host_confirm:
         host_sweep(args.build, range(601, 701) if args.sweep else (601, 602),
                    ("host-now", "host-one", "host-three"))
     elif args.host:

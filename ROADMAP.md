@@ -202,6 +202,14 @@ full-size replies from second six in 800 cuts. The host lost its
 first 12 probes in each trial. The simulator supplies the switch
 time. Physical gateway selection remains unverified for this fault.
 
+At [one full-size probe per second](FAILOVER-PLAN.md#one-full-size-probe-per-second)
+total, the same three-second fallback needed at least nine seconds
+from the cut to promote. The survivor promoted by second 12 in 799/800
+simulations. Only 425/800 delivered every probe from second nine
+through the end of the trial within 500 ms. Retain both probe phases
+when testing recovery and require fresh replies from both peers in
+the same decision interval.
+
 ### Independent discovery browser rehearsal
 
 The [five-phase rehearsal](docs/srp.md#connect-the-separate-wired-browser)

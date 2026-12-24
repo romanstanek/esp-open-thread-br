@@ -2462,6 +2462,48 @@ fault. This is neither lossless failover nor a recommendation to delay
 host switching. Measure host neighbor detection and the actual first
 hop independently on hardware before attributing the result to timing.
 
+#### One full-size probe per second
+
+Run `python3 tests/mesh_retry.py build-ot-radio --cadence --sweep` after
+the radio build. Seeds 701–800 cover both starting peers and both fade
+directions. The host sends 18 full-size probes alternating between two
+peers, one probe per second total. Phase is the first send offset from
+power loss. Idle half-seconds preserve the miss counts and the 1.5 s
+decision clock. Each reply still has a 500 ms deadline at the LAN host.
+The simulator checks both route lifetimes, elapsed send times, survivor
+admission and eventual restoration. Fallback is a supplied host decision.
+
+Each row covers 400 simulated cuts. Continuous means every probe sent
+from the earliest eligible decision (9 s for 3 s fallback, 12 s for
+6 s fallback) until second 18 arrived on time. Final pair counts runs
+with receipts for both sequences 21 and 22.
+
+| Fallback | Phase | Promoted by 12 s | Continuous | Final pair |
+| --- | --- | ---: | ---: | ---: |
+| 3 s | 0 | 400 | 277 | 400 |
+| 3 s | 500 ms | 399 | 148 | 399 |
+| 6 s | 0 | 296 | 250 | 294 |
+| 6 s | 500 ms | 263 | 221 | 260 |
+| 6 s + 1 µs | 0 | 0 | — | 0 |
+| 6 s + 1 µs | 500 ms | 263 | 221 | 260 |
+
+With 3 s fallback and zero offset every promotion occurred at 9 s.
+At 500 ms offset, 275 promoted at 9 s, 105 at 10.5 s and 19 at 12 s.
+Seed 704 with X first and Y impaired missed all three decisions. The
+survivor had at least three admitted misses per peer but fresh checks
+returned from X alone, then Y alone, then neither. Combining rounds
+would falsely qualify that trial. At zero offset the same case had
+both replies at 9 s.
+
+Moving fallback one microsecond past 6 s excludes the zero-offset
+send at 6 s, leaving five admitted probes before the last decision.
+At 500 ms offset the first admitted probe still leaves at 6.5 s and
+all 400 paired outcomes matched. Immediate admission to a single peer
+also produced zero promotions in 400 controls. The six-miss threshold
+is necessary but fresh checks can still fail. These power cuts used
+simulated radio traffic, distinct from the physical small-packet
+planned withdrawals.
+
 ### Testing the recovering gateway before moving ordinary replies
 
 After the radio-only suite run

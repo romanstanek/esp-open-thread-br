@@ -69,6 +69,7 @@ if [[ $radio == ON ]]; then
     python3 tests/mesh_retry.py "$build" --lan
     python3 tests/mesh_retry.py "$build" --host
     python3 tests/mesh_retry.py "$build" --host-confirm
+    python3 tests/mesh_retry.py "$build" --cadence
     python3 tests/mesh_restore.py "$build"
     python3 tests/mesh_deadlines.py "$build"
     python3 tests/cable_polls.py "$build"

@@ -3,7 +3,9 @@
 struct CutIngress
 {
     Trial &path;
-    unsigned fallback, delay;
+    unsigned fallbackUs, delay;
+    uint64_t cutUs = 0;
+    bool oneHz = false, latePhase = false, singlePeer = false;
     uint64_t expires[2]{};
     Trial::Path *via = nullptr;
     bool emitted = false, selected = false, admitted = false;
@@ -22,7 +24,8 @@ struct CutIngress
                          current.sentUs == ReturnWire::Clock() && bytes.size() == current.bytes);
             for (auto deadline : h.expires) VerifyOrQuit(deadline > current.sentUs);
             h.emitted = true;
-            h.selected = current.seq - 5 >= h.fallback;
+            VerifyOrQuit(h.cutUs && current.sentUs >= h.cutUs);
+            h.selected = current.sentUs - h.cutUs >= h.fallbackUs;
             // Off-link packets are broadcast in Nexus. A is unpowered.
             if (!h.selected) action.mDrop = true;
             else action.mDelayUs = h.delay;

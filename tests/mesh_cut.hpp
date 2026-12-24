@@ -197,6 +197,8 @@ static int MeshCut(Core &sim, Trial &x, Trial &y, const char *mode, bool xFirst,
     // each slot for separate validation of delayed requests and replies.
     const unsigned phase = schedule.phase;
     const bool lan = hostPath || !strncmp(policy, "lan-", 4);
+    const bool oneHz = hostPath && hostPath->oneHz;
+    if (oneHz) VerifyOrQuit(schedule.follow && !phase && schedule.pauseChecks);
     x.highChecks = y.highChecks = !strcmp(policy, "lan-high");
     const bool adaptive = !strcmp(policy, "follow-small") || !strcmp(policy, "lan-small");
     CutWire cut{{}, x, hostPath};
@@ -239,6 +241,12 @@ static int MeshCut(Core &sim, Trial &x, Trial &y, const char *mode, bool xFirst,
         {
             VerifyOrQuit(hostPath->emitted && hostPath->admitted == hostPath->selected);
             accepted = hostPath->admitted;
+            if (oneHz)
+            {
+                const auto elapsed = t.sentUs - hostPath->cutUs;
+                VerifyOrQuit(elapsed == (seq - 5) * 1000000ULL + unsigned(hostPath->latePhase) * 500000ULL);
+                printf("host_send %u %u %llu\n", seq, index, static_cast<unsigned long long>(elapsed));
+            }
             printf("host_route %u %u %u %u\n", seq, unsigned(hostPath->selected), unsigned(accepted),
                    accepted ? hostPath->measuredUs : 0);
             hostPath->via = nullptr;
@@ -304,6 +312,7 @@ static int MeshCut(Core &sim, Trial &x, Trial &y, const char *mode, bool xFirst,
         if (hostPath)
         {
             const auto now = ReturnWire::Clock();
+            hostPath->cutUs = now;
             VerifyOrQuit(hostPath->expires[0] > now && hostPath->expires[1] > now);
             printf("host_routes %u %u\n", unsigned((hostPath->expires[0] - now) / 1000),
                    unsigned((hostPath->expires[1] - now) / 1000));
@@ -324,8 +333,17 @@ static int MeshCut(Core &sim, Trial &x, Trial &y, const char *mode, bool xFirst,
         const auto yEcho = otIcmp6GetEchoMode(&y.peer.GetInstance());
         if (silent || partial) otIcmp6SetEchoMode(&x.peer.GetInstance(), OT_ICMP6_ECHO_HANDLER_DISABLED);
         if (silent) otIcmp6SetEchoMode(&y.peer.GetInstance(), OT_ICMP6_ECHO_HANDLER_DISABLED);
-        // Four independent one-shot pings. Consume completed statistics
-        // every 1.5 s while keeping wired probes on their 500 ms grid.
+        // Keep the 1.5 s heartbeat, peer checks and fade on the same
+        // 500 ms grid even when the host emits only every other tick.
+        auto sends = [&](unsigned tick) { return !oneHz || tick % 2 == unsigned(hostPath->latePhase); };
+        auto wiredPeer = [&](unsigned tick) {
+            const unsigned index = !oneHz ? tick : hostPath->singlePeer ? 0 : tick / 2;
+            return (index % 2) ^ unsigned(!xFirst);
+        };
+        auto idleTick = [&]() {
+            sim.AdvanceTime(500);
+            stable();
+        };
         unsigned misses = 0;
         unsigned lost[2]{};
         bool high = false;
@@ -347,7 +365,9 @@ static int MeshCut(Core &sim, Trial &x, Trial &y, const char *mode, bool xFirst,
             ping.Start(b, target);
             for (unsigned i = 0; i < 3; ++i)
             {
-                const unsigned peer = ((round * 3 + i) % 2) ^ !xFirst;
+                const unsigned tick = round * 3 + i;
+                // The check order is independent of the host traffic phase.
+                const unsigned peer = (tick % 2) ^ !xFirst;
                 const bool advance = early && round > 1 && !high;
                 const bool check = checks && !(schedule.pauseChecks && high) &&
                                    (!heartbeatOnly || round < 4) && (advance ? i < 2 : i > 0) &&
@@ -360,15 +380,20 @@ static int MeshCut(Core &sim, Trial &x, Trial &y, const char *mode, bool xFirst,
                 const unsigned regular = (i ? i - 1 : 0) ^ unsigned(mirror);
                 const unsigned targetPeer = !advance ? regular : schedule.opposite ? peer ^ 1u : i ^ unsigned(mirror);
                 if (check && !stagger) checks->Send(round, targetPeer, advance && !strcmp(policy, "lan-high"));
-                const bool missed = probe(peer, down, false, true, stagger ? 2 * round + targetPeer : 0,
-                                          adaptive && round >= 2 && !high);
+                if (sends(tick))
+                {
+                    const unsigned index = wiredPeer(tick);
+                    const bool missed = probe(index, down, false, true, stagger ? 2 * round + targetPeer : 0,
+                                              adaptive && round >= 2 && !high);
+                    lost[index] = missed ? lost[index] + 1 : 0;
+                }
+                else idleTick();
                 if (impair)
                 {
                     sim.SetRadioImpairmentHook(nullptr);
                     VerifyOrQuit(fade.hits);
                     printf("peer_fade %u %u %u\n", round, targetPeer, fade.hits);
                 }
-                lost[peer] = missed ? lost[peer] + 1 : 0;
             }
             if (suppress) otIcmp6SetEchoMode(&a.GetInstance(), echo);
             VerifyOrQuit(ping.completed == 1 && ping.received == ping.callbacks && ping.received <= 1);
@@ -394,7 +419,16 @@ static int MeshCut(Core &sim, Trial &x, Trial &y, const char *mode, bool xFirst,
         // Maintain the wired grid when checks end. Only the extended
         // control can still promote after the first 12 seconds.
         const unsigned slots = schedule.follow ? 36 : 24;
-        for (unsigned i = 3 * round; i < slots; ++i) probe((i % 2) ^ !xFirst, down, false, true);
+        for (unsigned i = 3 * round; i < slots; ++i)
+        {
+            if (sends(i)) probe(wiredPeer(i), down, false, true);
+            else idleTick();
+        }
+        if (oneHz)
+        {
+            VerifyOrQuit(seq == 22 && ReturnWire::Clock() - hostPath->cutUs == 18000000ULL);
+            if (hostPath->singlePeer) VerifyOrQuit(!high && !lost[unsigned(xFirst)]);
+        }
         if (!down)
         {
             if (ingress) discovered_b.routes(x.host.mFields.m8, x.dst.mFields.m8);
@@ -433,7 +467,8 @@ static int MeshCut(Core &sim, Trial &x, Trial &y, const char *mode, bool xFirst,
     // Reject unmatched traffic during reboot.
     if (lan)
     {
-        for (unsigned i = 5; i <= 40; ++i)
+        VerifyOrQuit(seq == (oneHz ? 22u : 40u));
+        for (unsigned i = 5; i <= seq; ++i)
         {
             const auto &f = cut.wire.frames[i];
             VerifyOrQuit(f.sent && f.sent == history[i-1].sentUs && cut.sizes[i] == history[i-1].bytes);
