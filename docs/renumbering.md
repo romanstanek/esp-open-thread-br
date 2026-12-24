@@ -652,15 +652,23 @@ the routes on the 500 ms boundary, then submits new requests.
 | NEW request relative to A reconnecting (ms) | Delivered | Reply rejected by B | Request rejected by B |
 | ---: | ---: | ---: | ---: |
 | −1,700 | 100 | 0 | 0 |
+| −1,600 | 82 | 18 | 0 |
 | −1,500 | 65 | 35 | 0 |
+| −1,400 | 55 | 45 | 0 |
 | −1,300 | 41 | 59 | 0 |
+| −1,200 | 30 | 70 | 0 |
 | −1,100 | 17 | 83 | 0 |
 | −1,000 | 6 | 94 | 0 |
 | −900, −100, 0, +400 (each) | 0 | 100 | 0 |
 | +500, +2,000 (each) | 0 | 0 | 100 |
 
 The table covers A high and B low. Automatic preference delivered all
-100 probes at each offset. The sharp change at +500 ms follows the
+100 probes at each offset. In the three added runs at −1,600, −1,400
+and −1,200 ms, the same 100 seeds ran at each offset for both policies.
+With A high, 30 seeds delivered at all three offsets, 25 delivered at the
+first two, 27 delivered only at the earliest offset and 18 lost all three.
+Each rejection occurred on the reply path after the route changed.
+The sharp change at +500 ms follows the
 scripted policy refresh. The earlier losses depend on how long the
 child takes to reply. These measurements do not establish a safe delay
 for returning a physical gateway.

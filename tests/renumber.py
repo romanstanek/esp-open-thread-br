@@ -118,7 +118,7 @@ if __name__ == "__main__":
     with ThreadPoolExecutor(max_workers=4) as pool:
         # Isolate each send time. Multiple outstanding requests would change
         # the sleeping child's poll schedule and the next packet's fate.
-        offsets = (-1700, -1500, -1300, -1100, -1000, -900, -100, 0, 400, 500, 2000) if sweep else (-1700, 400, 500)
+        offsets = (-1700, -1600, -1500, -1400, -1300, -1200, -1100, -1000, -900, -100, 0, 400, 500, 2000) if sweep else (-1700, 400, 500)
         jobs = [pool.submit(run, build, mode, True, offset=delay, seeds=range(1, 101) if sweep else (1, 4, 16))
                 for delay in offsets for mode in ("cable-wired", "cable-high-wired")]
         for job in jobs:
