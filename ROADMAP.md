@@ -116,10 +116,10 @@ in total showing no service. The updated listing still took about 108 seconds to
 Physical discovery needs independent service and packet observations.
 
 The 48-hour physical soak started on 23 December cannot pass the
-zero-loss check. At 32 hours 55 minutes the four boards had 396 samples
-with no reported health issues. All 15,800 wired replies arrived through
-MP10, including three that took at least one second. Of 7,900 mesh
-probes, 7,899 returned. In round 2762 the P4 CLI
+zero-loss check. At 33 hours 5 minutes the four boards had 398 samples
+with no reported health issues. All 15,880 wired replies arrived through
+MP10, including three that took at least one second. Of 7,940 mesh
+probes, 7,939 returned. In round 2762 the P4 CLI
 reported one packet sent to MP10 and none received within one second.
 The opposite probe took 36 ms. The next round passed in both directions.
 The observer stopped and the collector continued for diagnosis.
@@ -169,6 +169,13 @@ versus 2,832.482 ms for 115 controls. Across 3,600 rounds of the
 later run, round 2762 took 2,831.263 ms versus 2,834.478 ms for
 359 controls. Neither window shows a prolonged collection cycle.
 The fixed console waits leave packet timing unresolved.
+
+Only the earlier timeout followed a wired RTT above the matched 95th
+percentile. In [4,200 simulated trials](docs/health.md#short-one-way-radio-interruptions-under-load),
+a one-way interruption could exhaust mesh retries while wired traffic
+and the reverse probe succeeded. The next instrumented run should
+compare direct retry exhaustion with both endpoints' echo callbacks.
+Neither physical capture recorded those counters.
 
 ### Independent discovery browser rehearsal
 

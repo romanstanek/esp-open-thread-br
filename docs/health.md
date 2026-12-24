@@ -565,6 +565,49 @@ traffic. No direct retry budget expired. This setup omits physical
 interference sources, host scheduling and Spinel transport. It did
 not reproduce either bench timeout.
 
+#### Short one-way radio interruptions under load
+
+After the radio-only run above, use the same pinned environment.
+The [experiment](../tests/nexus_fade.py) compiles a temporary variant
+of the two-gateway fixture against its existing Ninja build.
+
+```sh
+python3 -B tests/nexus_fade.py build-ot-radio --offset 0 --sweep
+python3 -B tests/nexus_fade.py build-ot-radio --offset 70 --sweep
+```
+
+Each trial runs two rounds with B as the wired gateway in both
+directions. In the second round the last wired payload is 1,232 bytes.
+The [radio hook](../tests/nexus_fade.hpp) drops ACK-requested data
+frames on one link, including retries, starting at the first mesh
+probe's dispatch or 70 ms later. The probe goes from B to A. Each cell
+gives timeout counts out of 100 seeds for request-side and reply-side
+interruptions respectively, tested separately on 24 December.
+
+| Start | Duration | Serial | After reply | Overlap |
+| ---: | ---: | ---: | ---: | ---: |
+| 0 ms | 80 ms | 0 / 0 | 0 / 0 | 0 / 0 |
+| 0 ms | 180 ms | 100 / 100 | 100 / 100 | 0 / 0 |
+| 0 ms | 300 ms | 100 / 100 | 100 / 100 | 99 / 99 |
+| 70 ms | 80 ms | 0 / 0 | 0 / 0 | 0 / 0 |
+| 70 ms | 180 ms | 0 / 0 | 0 / 0 | 13 / 5 |
+| 70 ms | 300 ms | 0 / 0 | 0 / 0 | 100 / 100 |
+
+All 4,200 simulated trials, including the no-drop controls, retained
+eight wired replies and the next reverse mesh reply. Each timeout
+coincided with one direct retry exhaustion across the four radios.
+No successful trial recorded one. The destination saw the request
+on a reply-side loss and missed it on a request-side loss.
+
+The timing matters. Starting the interruption at dispatch can exhaust
+retries even after the wired reply has arrived. Starting 70 ms later
+missed the serial and after-reply transmissions entirely. The physical
+collector waits for wired replies and probes both ways in fixed order.
+This simulation perturbs only the first direction. Neither physical
+loss interval (polls 98–99 and 276–277) has MAC samples on any board.
+The experiment identifies a signature to check on a future run with
+callback histories and retry counters. It cannot attribute either miss.
+
 ### P4 USB transport during endurance
 
 On P4, the `heap_internal` line also carries a host-side USB snapshot.
