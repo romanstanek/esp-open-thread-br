@@ -755,7 +755,8 @@ static void RunRelay(Loss loss, uint32_t interval, Restore restore = Restore::No
 // the same stale peer view. Neither path runs the firmware stop sequence.
 enum class Timeout { Rollback, Shutdown, Keep, Cut };
 
-static void DelayedDemotion(Timeout timeout, const char *comparison = nullptr, int quietMs = -1)
+static void DelayedDemotion(Timeout timeout, const char *comparison = nullptr, int quietMs = -1,
+                            bool steer = false)
 {
     Core sim;
     Node &leader = sim.CreateNode();
@@ -806,9 +807,12 @@ static void DelayedDemotion(Timeout timeout, const char *comparison = nullptr, i
             uint16_t before = next();
             sender.SendEchoRequest(dst, i, 0, 64, &src);
             sim.AdvanceTime(1000);
-            VerifyOrQuit(PeerRoute(peer, other, prefix) == Route::Medium);
-            printf("comparison probe=%u before=%04x after=%04x peer_version=%u low=%u expiries=%u\n",
-                   i, before, next(), version(peer), PeerRoute(peer, old, prefix) == Route::Low, expiries() - prior);
+            Route alternateRoute = PeerRoute(peer, other, prefix);
+            VerifyOrQuit(alternateRoute == Route::Medium || (steer && alternateRoute == Route::Low));
+            VerifyOrQuit(PeerRoute(peer, old, prefix) != Route::Absent);
+            printf("comparison probe=%u before=%04x after=%04x peer_version=%u low=%u alternate_low=%u expiries=%u\n",
+                   i, before, next(), version(peer), PeerRoute(peer, old, prefix) == Route::Low,
+                   alternateRoute == Route::Low, expiries() - prior);
         }
         if (keep || reverse) SuccessOrQuit(leader.Get<Ip6::Icmp>().UnregisterHandler(a));
         if (keep || !reverse) SuccessOrQuit(alternate.Get<Ip6::Icmp>().UnregisterHandler(b));
@@ -843,21 +847,37 @@ static void DelayedDemotion(Timeout timeout, const char *comparison = nullptr, i
         leader.SetRadioRange(5);
         alternate.SetRadioRange(5);
         PublishRoute(leader, NetworkData::kRoutePreferenceMedium);
-        sim.AdvanceTime(5000);
-        VerifyOrQuit(version(peer) == low && next() == other && version(leader) != low);
-        VerifyOrQuit(version(leader) == version(alternate) && PeerRoute(peer, old, prefix) == Route::Low);
-        VerifyOrQuit(PeerRoute(leader, old, prefix) == Route::Medium &&
-                     PeerRoute(alternate, old, prefix) == Route::Medium);
+        // Keep the same five-second isolation in both arms. Confirm that
+        // cancellation reached both gateways before changing the alternate.
+        auto checkGateways = [&](Route preference) {
+            VerifyOrQuit(version(leader) == version(alternate));
+            for (Node *router : {&leader, &alternate})
+            {
+                VerifyOrQuit(PeerRoute(*router, old, prefix) == Route::Medium &&
+                             PeerRoute(*router, other, prefix) == preference);
+            }
+        };
+        sim.AdvanceTime(2500);
+        uint8_t equal = version(leader);
+        VerifyOrQuit(equal != low);
+        checkGateways(Route::Medium);
+        if (steer) PublishRoute(alternate, NetworkData::kRoutePreferenceLow);
+        sim.AdvanceTime(2500);
+        checkGateways(steer ? Route::Low : Route::Medium);
+        VerifyOrQuit((version(leader) != equal) == steer);
+        VerifyOrQuit(version(peer) == low && next() == other && PeerRoute(peer, old, prefix) == Route::Low);
+        VerifyOrQuit(PeerRoute(peer, other, prefix) == Route::Medium);
         uint32_t prior = expiries();
         peer.SetRadioRange(100);
         leader.SetRadioRange(100);
         alternate.SetRadioRange(100);
         if (quietMs) sim.AdvanceTime(quietMs);
         VerifyOrQuit(PeerRoute(peer, old, prefix) == (version(peer) == low ? Route::Low : Route::Medium));
-        VerifyOrQuit(PeerRoute(peer, other, prefix) == Route::Medium);
+        VerifyOrQuit(PeerRoute(peer, other, prefix) ==
+                     (steer && version(peer) == version(leader) ? Route::Low : Route::Medium));
         printf("reverse start quiet_ms=%d keep=%u leader=%04x alternate=%04x stale=%u current=%u peer=%u "
-               "selected=%04x quiet_expiries=%u\n",
-               quietMs, keep, old, other, low, version(leader), version(peer), next(), expiries() - prior);
+               "selected=%04x quiet_expiries=%u equal=%u steer=%u\n",
+               quietMs, keep, old, other, low, version(leader), version(peer), next(), expiries() - prior, equal, steer);
         if (!keep) alternate.SetPowered(false);
         compareProbes(leader, keep ? "keep" : "cut");
         return;
@@ -962,12 +982,12 @@ int main(int argc, char **argv)
     using namespace ot::Nexus;
     if (argc != 1)
     {
-        if (argc == 4 && !strcmp(argv[1], "--cancel-loss"))
+        if ((argc == 4 || (argc == 5 && !strcmp(argv[4], "--steer"))) && !strcmp(argv[1], "--cancel-loss"))
         {
             if (strcmp(argv[2], "keep") && strcmp(argv[2], "cut")) return 2;
             if (strcmp(argv[3], "0") && strcmp(argv[3], "100") && strcmp(argv[3], "1000") &&
                 strcmp(argv[3], "5000") && strcmp(argv[3], "12000")) return 2;
-            DelayedDemotion(!strcmp(argv[2], "keep") ? Timeout::Keep : Timeout::Cut, nullptr, atoi(argv[3]));
+            DelayedDemotion(!strcmp(argv[2], "keep") ? Timeout::Keep : Timeout::Cut, nullptr, atoi(argv[3]), argc == 5);
             return 0;
         }
         if (argc != 3 || strcmp(argv[1], "--comparison")) return 2;

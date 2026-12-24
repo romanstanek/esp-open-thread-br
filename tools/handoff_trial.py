@@ -256,7 +256,7 @@ def run(directory, mode, *, alternate, exchange, preflight, host, clock=time, bu
         gateway = host.gateway(target)
         require(gateway in ("m", "p"), "spare still selected")
         # Three one-second probe slots plus the same three-second
-        # decision budget as staged withdrawal. Include the final lookup.
+        # decision budget as staged withdrawal. Include both final lookups.
         started = clock.monotonic()
         _, stream = large(target, root / f"overlap-{spare}.large")
         after = check_pair(exchange, "m", "p", baseline, overlap=True, demoted=extras)
@@ -275,6 +275,8 @@ def run(directory, mode, *, alternate, exchange, preflight, host, clock=time, bu
         for board in ["m", "p", *extras]:
             require(ready(board).counters == after[board].counters, "traffic changed before spare withdrawal")
         require(host.gateway(target) == gateway, "route changed before spare withdrawal")
+        # A cached host route to the retiring board can differ from the probed peer's.
+        require(host.gateway(peers[spare]) in ("m", "p"), "spare still selected for its own address")
         require(0 <= clock.monotonic() - started < 6, "stale overlap probes")
         stop(spare)
         require(not status(spare).enabled, "unexpected active gateway")

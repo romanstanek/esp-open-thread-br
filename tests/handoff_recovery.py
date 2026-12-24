@@ -99,7 +99,8 @@ class Recovery(unittest.TestCase):
         for fault, stopped in (("none", "sw"), ("route", ""), ("timeout", ""),
                                ("stuck", ""), ("denied", ""), ("bypass", ""),
                                ("late", ""), ("no_second", "s"), ("drift", "s"), ("clear", ""),
-                               ("reject", "s"), ("stale", "s")):
+                               ("reject", "s"), ("stale", "s"),
+                               ("cached_s", ""), ("cached_w", "s"), ("slow_host", "s")):
             with self.subTest(fault=fault), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp) / "session"
                 lab = Lab("staged" if fault == "clear" else "immediate", False)
@@ -109,15 +110,26 @@ class Recovery(unittest.TestCase):
                 probes = []
                 rio_low = set()
 
-                if fault in ("reject", "stale"):
-                    # The route is still usable just after overlap-w, but
-                    # the final lookup rejects traffic via the same MP10.
+                if fault in ("reject", "stale", "cached_s", "cached_w", "slow_host"):
                     selected = lab.gateway
                     mac = MacHost("en7", {k: f"fe80::{i}" for i, k in enumerate("swmp", 1)})
                     lookups = []
+                    host_routes = []
 
                     def gateway(target):
-                        if probes != ["s", "w"]:
+                        if probes and len(probes) > len(retired) and target == f"fd22::{len(probes)}":
+                            # A cached /128 to the retiring board can differ from
+                            # the MP10 route to its successfully probed neighbor.
+                            spare = probes[-1]
+                            hop = len(probes) if fault == "cached_" + spare else 4
+                            if fault == "slow_host" and spare == "w":
+                                lab.t += 6
+                            host_routes.append((spare, hop))
+                            route = (f"destination: {target}\ngateway: fe80::{hop}%en7\n"
+                                     "interface: en7\nflags: <UP,GATEWAY,HOST,DONE,WASCLONED>\n")
+                            with patch("handoff_trial.subprocess.check_output", return_value=route):
+                                return mac.gateway(target)
+                        if probes != ["s", "w"] or probes == retired:
                             return selected(target)
                         self.assertEqual(target, "fd22::1")
                         if lookups and fault == "stale":
@@ -197,8 +209,13 @@ class Recovery(unittest.TestCase):
                            "denied": "unexpected restored transit", "bypass": "spare still forwarding",
                            "late": "late overlap reply", "no_second": "missing or extra restored replies",
                            "drift": "unstable restored route", "clear": "uncleared preference",
-                           "reject": "missing or unusable peer route", "stale": "stale overlap probes"}
+                           "reject": "missing or unusable peer route", "stale": "stale overlap probes",
+                           "cached_s": "spare still selected", "cached_w": "spare still selected",
+                           "slow_host": "stale overlap probes"}
                 self.assertIn(reasons[fault], str(error.exception))
+                if fault in ("cached_s", "cached_w", "slow_host"):
+                    self.assertEqual(host_routes, {"cached_s": [("s", 1)], "cached_w": [("s", 4), ("w", 2)],
+                                                   "slow_host": [("s", 4), ("w", 4)]}[fault])
                 if fault == "reject":
                     self.assertEqual(lookups, ["UP,GATEWAY", "UP,GATEWAY,REJECT"])
                 if fault == "clear":

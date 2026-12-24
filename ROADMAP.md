@@ -63,6 +63,14 @@ four replies in every run. Keeping both paths live delivered all
 1,200 replies. Repeat the route and reply observations on hardware
 before treating preference restoration as evidence of a path change.
 
+In a [paired follow-up](FAILOVER-PLAN.md#steering-the-alternate-after-cancellation),
+lowering the alternate's preference reduced losses after 12 seconds
+from 400 to 5 out of 1,200 simulated replies per configuration. All
+five misses came from peers still selecting the alternate. The
+four-board recovery runner also checks the Mac route to the retiring
+spare itself. In host tests, a stale destination-specific route kept
+that spare active even when probes to the other peer succeeded.
+
 On 23 December the [native mDNS replay](docs/srp.md#replay-native-mdns-through-the-split-capture-checker)
 passed 100 radio-only and 100 TREL-enabled Nexus seeds. Both services
 returned after restart and only the survivor answered after expiry.

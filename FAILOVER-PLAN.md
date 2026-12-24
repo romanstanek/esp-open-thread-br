@@ -1473,8 +1473,12 @@ Before each spare stops, the collector sends three full-size probes
 to the other S3 board. Each reply must arrive in under one second.
 The returning pair must account for all three requests and replies
 with no new denials, no spare counter movement and a stable host
-gateway. The collector allows less than six seconds from launching
-the overlap probes through the final route lookup. This budgets three
+gateway. Immediately before stopping the spare, the collector rechecks
+that gateway and separately looks up the spare's own Thread address.
+Both destinations must use MP10 or P4. They may use different gateways.
+A cached host route via a spare can persist for just one destination.
+The collector allows less than six seconds from launching
+the overlap probes through both final route lookups. This budgets three
 one-second slots and three seconds for the decision. A late check leaves
 the spare active. Verify console timing on the bench before depending
 on automated retirement. The private files `overlap-s.large` and `overlap-s.json`
@@ -1947,6 +1951,38 @@ Waveshare alone a stale view of MP10 while the S3 probes and P4 counters
 pass the staged guard. The topology check cancels the handoff before
 any stop, clears both overrides and completes both restoration probes.
 This fault is injected into simulated console output.
+
+#### Steering the alternate after cancellation
+
+The same `cancel_loss.py --sweep` runs a second comparison. Halfway
+through the five-second isolation, both gateways must agree that both
+routes have returned to medium. Then the alternate advertises low
+preference. Verify the new preferences on both gateways before restoring
+radio contact. At the end of each quiet interval, count a peer as
+confirmed only when its Network Data shows the leader at medium and
+the alternate at low and its route lookup selects the leader.
+
+Both Nexus configurations gave the following counts per 100 matched
+seeds on 24 December. The last column compares each steered cut with
+the equal-preference cut for the same seed. Each cut has 12 echoes.
+
+| Quiet interval | Confirmed before cut | Missing at equal preference | Missing after steering | Seeds with fewer / same / more misses |
+| ---: | ---: | ---: | ---: | ---: |
+| 0 ms | 0 | 692 | 644 | 39 / 48 / 13 |
+| 100 ms | 1 | 691 | 643 | 43 / 41 / 16 |
+| 1 s | 7 | 633 | 553 | 48 / 36 / 16 |
+| 5 s | 52 | 452 | 204 | 80 / 7 / 13 |
+| 12 s | 97 | 400 | 5 | 100 / 0 / 0 |
+
+All confirmed peers delivered every reply through the leader with
+zero direct retry expiries. All five misses after 12 seconds came from
+the three unconfirmed cuts. A fixed delay therefore leaves a risk even
+in this topology. Steering also generates a second Network Data update,
+which can change the timing of recovery when the peer is still stale.
+The experiment does not isolate preference from that extra traffic.
+For the physical campaign retain the independent wired probes, router
+counters and all four route views before any planned stop. No firmware
+preference or bench timer changed.
 
 ### Full-size probes and shutdown during a reply
 
