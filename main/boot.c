@@ -3,6 +3,7 @@
 #include "boot.h"
 #include "infra.h"
 #include "forward.h"
+#include "policy.h"
 #include "freertos/FreeRTOS.h"
 #include "esp_openthread.h"
 #include "esp_openthread_lock.h"
@@ -127,7 +128,10 @@ static bool check_profile(bool automatic)
 {
     struct profile stored;
     struct profile live = { .version = VERSION, .rio = DYNAMIC_RIO };
-    if (!automatic || read_profile(&stored) != ESP_OK || psa_crypto_init() != PSA_SUCCESS ||
+    // A running manager can lack usable routes during DAD or OMR loss.
+    // A direct prefix swap can also leave both readiness samples true.
+    unsigned epoch = lab_discovery_epoch();
+    if (!automatic || !lab_auto_ready() || read_profile(&stored) != ESP_OK || psa_crypto_init() != PSA_SUCCESS ||
         !esp_openthread_lock_acquire(pdMS_TO_TICKS(2000)))
         return false;
 
@@ -140,7 +144,8 @@ static bool check_profile(bool automatic)
     if (match) {
         // A router or leader advertises medium when the preference is dynamic.
         int expected = stored.rio == DYNAMIC_RIO ? OT_ROUTE_PREFERENCE_MED : stored.rio;
-        match = otBorderRoutingGetRouteInfoOptionPreference(ot) == expected;
+        match = otBorderRoutingGetRouteInfoOptionPreference(ot) == expected &&
+                lab_auto_ready() && lab_discovery_epoch() == epoch;
     }
     esp_openthread_lock_release();
     return match;

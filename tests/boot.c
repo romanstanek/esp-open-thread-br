@@ -13,6 +13,11 @@ static bool miss_next_read;
 static unsigned tlv_misses;
 static uint8_t identity = 1, session_identity = 1;
 static int rio = 99, applied;
+static bool routes_ready, swap_on_read, swap_on_rio, lose_on_rio;
+static unsigned route_epoch;
+
+int lab_auto_ready(void) { return routes_ready; }
+unsigned lab_discovery_epoch(void) { return route_epoch; }
 
 bool esp_openthread_lock_acquire(unsigned timeout) { assert(!locked); if (fail_lock) return false; locked = true; return true; }
 void esp_openthread_lock_release(void) { assert(locked); locked = false; }
@@ -36,6 +41,7 @@ esp_err_t nvs_commit(nvs_handle_t h) { assert(!locked); return ESP_OK; }
 esp_err_t nvs_get_blob(nvs_handle_t h, const char *key, void *out, size_t *len)
 {
     assert(!strcmp(key, "boot") && *len >= bytes);
+    if (swap_on_read) route_epoch++;
     if (fail_read) return ESP_ERR_INVALID_STATE;
     if (!bytes) return ESP_ERR_NVS_NOT_FOUND;
     memcpy(out, &disk, bytes);
@@ -131,6 +137,8 @@ void otBorderRoutingClearRouteInfoOptionPreference(otInstance *ot) { rio = DYNAM
 otRoutePreference otBorderRoutingGetRouteInfoOptionPreference(otInstance *ot)
 {
     assert(locked && ot == &instance);
+    if (swap_on_rio) route_epoch++;
+    if (lose_on_rio) routes_ready = false;
     return rio == DYNAMIC_RIO ? OT_ROUTE_PREFERENCE_MED : (otRoutePreference)rio;
 }
 
@@ -150,7 +158,23 @@ static void expect_check(bool automatic, bool match)
 static void test_boot_check(void)
 {
     assert(custom && rio == OT_ROUTE_PREFERENCE_HIGH);
+    // The manager can be running before DAD or while the favored OMR is absent.
+    expect_check(true, false);
+    routes_ready = true;
+    // A direct prefix replacement leaves a ready pair at both endpoints.
+    swap_on_read = true;
+    expect_check(true, false);
+    swap_on_read = false;
+    swap_on_rio = true;
+    expect_check(true, false);
+    swap_on_rio = false;
+    lose_on_rio = true;
+    expect_check(true, false);
+    assert(!routes_ready);
+    lose_on_rio = false;
+    routes_ready = true;
     expect_check(true, true);
+    puts("PASS  boot check requires ready routes unchanged from storage read through final RIO");
     expect_check(false, false);
     bool *faults[] = {&fail_read, &fail_crypto, &fail_lock, &fail_hash, &missing_instance, &wrong_name};
     for (size_t i = 0; i < sizeof(faults) / sizeof(faults[0]); i++) {
