@@ -3481,6 +3481,37 @@ swapped devices, differing reads, incomplete backups and changed radio
 versions. No console was opened. The current slot contents and physical
 bootloaders remain unverified.
 
+### Recovery checks on December 23
+
+Candidate `8a65ef1` checks the five-second promotion deadline before
+each queued packet returns to lwIP. A slow first output no longer lets
+the next request through at or after the cutoff. The boot profile check
+requires ready routes and an unchanged discovery epoch. Automatic mDNS
+checks the sampled link-local address again before opening its socket.
+Host regressions reproduced all three failures before the fixes.
+
+The clean fleet run passed the host suite and all four Backbone TMF
+builds. Automatic cleanup removed 8,660 intermediates (4,432.8 MiB),
+leaving an 881 MiB checkout. The retained report SHA-256 is
+`09ea87c966c78fdef3b903e35d1c549646feb8d649834f9e4cdc5612dd7f3163`.
+The new `--replay` option verified the same report across 24 synthetic
+power cuts and returns, 48 handoffs with four restorations and 48 DNS
+queries. The backup rehearsal also passed with 24 simulated reads.
+These runs did not flash the boards or read their current slots.
+
+The weighted Nexus harness released young requests at 4,999 ms and
+cancelled them at 5,000 and 5,001 ms. Both default and board timer runs
+passed 400 matched leader-loss pairs each. With board timers, the
+experimental notification recovery produced an earlier reply in 196
+pairs, the same arrival time in 200 and a later reply in four. The
+largest delay was 597 ms at seed 94 with zero settling time. No pair
+lost an additional probe. These are simulation results.
+
+At 15 hours the physical soak on `5c76c9d` had 181 samples, 7,200 wired
+and 3,600 mesh replies with no reported health issues. MP10 was the
+only observed gateway. The soak was still running. Candidate power loss,
+return and discovery on hardware remain open.
+
 ## Evidence for every milestone
 
 - Run [host tests](tools/test.sh) and [firmware verification](tools/verify.py)
