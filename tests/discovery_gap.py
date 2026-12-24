@@ -123,6 +123,17 @@ class Gap(unittest.TestCase):
                 check(BASE, RETURN, change, updated_txt="v=2")
         self.assertEqual(check(BASE, RETURN, RETURN)["first_complete_replacement_ns"], 20 * SECOND)
 
+    def test_goodbye_tied_with_last_missing_record(self):
+        initial = publication(UPDATE, (0, 1, 2), second=120)
+        address = publication(NEW, (3,), second=130)
+        goodbye = publication(NEW, (0,), ttl=0, second=130)
+        restore = publication(NEW, (0,), second=135)
+        for pair in ((address, goodbye), (goodbye, address)):
+            for tail, expected in (((), None), ((restore,), 25 * SECOND)):
+                result = check(BASE, initial, *pair, *tail, updated_txt="v=2")
+                self.assertEqual(result["first_complete_replacement_ns"], expected)
+                self.assertEqual(result["first_complete_updated_ns"], expected)
+
     def test_replacement_needs_distinct_stable_publishers(self):
         def alter(item, offset, value):
             frame = bytearray(item)

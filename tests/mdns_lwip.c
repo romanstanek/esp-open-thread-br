@@ -1420,6 +1420,34 @@ static void make_global(uint8_t out[16], uint8_t net, uint8_t prefix_id)
     out[15] = 1; // shared IID (SLAAC renumbering across prefixes)
 }
 
+static void test_source_stability(void)
+{
+    clear_extra_addresses(&lan);
+    set_address(&lan, 0, lan_ll, IP6_ADDR_PREFERRED);
+    start();
+    settle();
+    unsigned sent = udp_out, got = received;
+    struct lab_mdns_lwip_stats before = lab_mdns_lwip_stats();
+    otPlatMdnsAddressInfo to = {.mPort = 4000, .mInfraIfIndex = idx()};
+    memcpy(to.mAddress.mFields.m8, peer, 16);
+    otPlatMdnsSendMulticast(ot, dns(100), idx());
+    otPlatMdnsSendUnicast(ot, dns(120), &to);
+    set_address(&lan, 0, lan_ll, IP6_ADDR_DEPRECATED);
+    set_address(&lan, 2, replacement_ll, IP6_ADDR_PREFERRED);
+    run_tcpip();
+    assert(udp_out == sent + 2 && out_len == 120 && !memcmp(out_dst, peer, 16));
+    assert(!memcmp(out_src, lan_ll, 16));
+    netif_poll(&lan);
+    settle();
+    assert(received == got + 1 && !last_unicast && !memcmp(last_from.mAddress.mFields.m8, lan_ll, 16));
+    assert(enabled && member() && lab_mdns_lwip_stats().opened == before.opened);
+    lab_srp_mdns_stop(ot);
+    settle();
+    clear_extra_addresses(&lan);
+    set_address(&lan, 0, lan_ll, IP6_ADDR_PREFERRED);
+    puts("PASS  queued mDNS keeps the socket source when another link-local becomes preferred");
+}
+
 static void test_address_changes(void)
 {
     // Preferred addresses in high lwIP slots must not be truncated by older
@@ -1759,6 +1787,7 @@ static err_t ethernet_capture(struct netif *n, struct pbuf *p)
     if (ip[6] == 58 && p->tot_len >= 78 && ip[40] == 135 && !memcmp(ip + 48, peer, 16))
         solicitations++;
     if (ip[6] == 17) {
+        assert(!memcmp(ip + 8, lan_ll, 16));
         assert(!memcmp(frame, browser_mac, 6) && !memcmp(ip + 24, peer, 16) && ip[7] == 255);
         assert(p->tot_len >= 62 && (ip[40] << 8 | ip[41]) == LAB_MDNS_PORT &&
                (ip[42] << 8 | ip[43]) == 4000);
@@ -1886,12 +1915,18 @@ static void test_neighbor_reply_order(void)
     // A newer answer arrives after the NA but before the next retry poll.
     // The two lengths distinguish old and new answers on Ethernet.
     advertise_browser();
+    // Change preference while the older answer is waiting for its retry.
+    // Both Ethernet frames must still use the session's original source.
+    set_address(&lan, 0, lan_ll, IP6_ADDR_DEPRECATED);
+    set_address(&lan, 2, replacement_ll, IP6_ADDR_PREFERRED);
     otPlatMdnsSendUnicast(ot, dns(120), &to);
     run_tcpip();
     lab_mdns_lwip_poll(ot);
     run_tcpip();
     assert(replies == sent + 2 && solicitations == ns + 1);
     assert(reply_size == 120);
+    set_address(&lan, 0, lan_ll, IP6_ADDR_PREFERRED);
+    clear_extra_addresses(&lan);
 
     // Queue the retry behind the new send. Only the original reply reaches
     // the deadline while both callbacks are waiting in the mailbox.
@@ -2059,6 +2094,7 @@ int main(void)
     test_silent_loss();
     test_worker_sample();
     test_link_local_replacement();
+    test_source_stability();
     test_address_changes();
     test_stale_address_callbacks();
     test_address_recovery();

@@ -87,9 +87,7 @@ def verify_leases(lines, times, goodbye, *, withdrawals=None, first_positive=Non
             require(stamp < clear, "missing original lease")
             require(expiry >= rename + 180 * SECOND - tolerance, "lease predates rename")
             if first_positive is not None:
-                require(abs(stamp - first_positive) <= 12 * SECOND and
-                        first_positive < expiry and
-                        expiry - 180 * SECOND <= first_positive + tolerance,
+                require(abs(stamp - first_positive) <= 12 * SECOND,
                         "missing original studio grant")
             first = earliest = deadline = expiry
         elif expiry > deadline + tolerance:
@@ -103,6 +101,11 @@ def verify_leases(lines, times, goodbye, *, withdrawals=None, first_positive=Non
         else:
             earliest, deadline = min(earliest, expiry), max(deadline, expiry)
             require(deadline - earliest <= tolerance, "inconsistent lease countdown")
+        if not renewals and first_positive is not None:
+            # Every sample of the original grant constrains its possible
+            # start and expiry, even when the countdown is consistent.
+            require(deadline - 180 * SECOND - tolerance <= first_positive < earliest,
+                    "missing original studio grant")
         # Allow one outstanding update after clear. Later observations of
         # the same grant can tighten its lower bound past the clear marker.
         if not counted and deadline - 180 * SECOND > clear + tolerance:

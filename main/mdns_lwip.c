@@ -504,9 +504,11 @@ static void transmit(void *arg)
     }
     struct pbuf *p = pbuf_alloc(PBUF_TRANSPORT, m->len, PBUF_RAM);
     // Neighbor resolution, allocation or copying may cross the deadline.
+    // Keep the wildcard receive binding but send from the session's
+    // validated address even if another link-local becomes preferred.
     bool ok = p && pbuf_take(p, m->data, m->len) == ERR_OK && socket_usable() &&
               (!limit || (uint32_t)(sys_now() - m->created) < limit) &&
-              udp_sendto_if(pcb, p, &dst, m->port, pcb_lan) == ERR_OK;
+              udp_sendto_if_src(pcb, p, &dst, m->port, pcb_lan, netif_ip_addr6(pcb_lan, 0)) == ERR_OK;
     if (p) pbuf_free(p);
     finish_tx(m, ok);
 }

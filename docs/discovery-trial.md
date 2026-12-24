@@ -518,6 +518,10 @@ The first server sample may finish up to twelve seconds before or after
 the first positive studio service record on Ethernet. That record must
 precede the original estimated expiry. Allow 1.25 seconds of uncertainty
 when checking that the grant had begun by the time of publication.
+Each countdown sample before the first renewal constrains the original
+grant. Replay uses the earliest projected expiry and the latest projected
+start across those samples. A later observation can invalidate a match
+that appeared valid at the first sample.
 A later renewal cannot establish that the original grant was advertised.
 A positive record after its own goodbye fails even when the PTR goodbye
 comes later.

@@ -190,6 +190,29 @@ class Trial(unittest.TestCase):
         replay(205 * second)
         with self.assertRaisesRegex(ValueError, "missing original studio grant"):
             replay(207 * second)
+        samples.insert(1, f"{199 * second} 7000")
+        replay(206 * second - 1)
+        with self.assertRaisesRegex(ValueError, "missing original studio grant"):
+            replay(206 * second)
+
+    def test_original_countdown_tightens_publication_bound(self):
+        second = trial.SECOND
+        times = [s * second for s in (1, 2, 3, 4, 26, 410, 710, 720)]
+
+        def replay(delay_ns):
+            samples = []
+            for stamp in range(29, 567, 10):
+                grant = max(t for t in (28, 117, 207, 297, 387) if t <= stamp)
+                completed = stamp * second + (delay_ns if stamp == 39 else 0)
+                samples.append(f"{completed} {(grant + 180 - stamp) * 1000}")
+            samples.append(f"{567 * second} deleted")
+            return trial.verify_leases(samples, times, 567 * second, first_positive=27 * second)
+
+        # The first observation projects a grant at 28 s. A later sample
+        # can put the same grant beyond the 1.25 s allowance for publication.
+        replay(250_000_000)
+        with self.assertRaisesRegex(ValueError, "missing original studio grant"):
+            replay(250_000_001)
 
     def test_late_grants(self):
         times = [s * trial.SECOND for s in (1, 2, 3, 4, 10, 205, 710, 720)]

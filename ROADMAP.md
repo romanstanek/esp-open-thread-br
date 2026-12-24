@@ -424,6 +424,21 @@ verified all 48 simulated handoffs. No candidate was flashed.
 
 ### Discovery recovery after the clean build
 
+On 24 December the [lwIP host test](docs/srp.md) reproduced a queued
+mDNS reply switching to a newly preferred link-local source. The fix
+preserved the original valid source across multicast loopback and
+unicast neighbor resolution. Incremental Backbone TMF verification
+passed with ELF SHA-256 prefixes `b23bbea66032e762` (S3),
+`1a87e62c9d25101b` (Waveshare), `648c5d8050475d49` (MP10) and
+`3770496d7b5c5e1b` (P4). These builds remain unflashed.
+
+Discovery replay now checks all observations of the original service
+lease and applies simultaneous withdrawals before declaring recovery.
+In 100 simulated lifecycle trials the median time to first observe the
+updated SRV and TXT rose from 236 ms with no missed announcements to
+15,073 ms with three missed announcements. These trials used a synthetic
+Ethernet capture. [Physical discovery](docs/discovery-trial.md) remains open.
+
 The [lwIP host test](docs/srp.md) reproduced two queued mDNS packets
 reaching OpenThread across a transient Ethernet address change.
 Both were discarded once the routing worker checked the socket

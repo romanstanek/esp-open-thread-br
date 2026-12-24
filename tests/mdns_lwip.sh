@@ -49,4 +49,5 @@ grep -Fxq 'PASS  lwIP mDNS fences announcements after a missed probe and permits
 grep -Fxq 'PASS  lwIP mDNS detects link-local replacement during RX, queued TX and multicast join' "$build/mdns-lwip.log"
 grep -Fxq 'PASS  worker samples fence queued mDNS on transient address or membership loss' "$build/mdns-lwip.log"
 grep -Fxq 'PASS  lwIP mDNS resolves a replacement MAC after reconnect with a warm neighbor cache' "$build/mdns-lwip.log"
+grep -Fxq 'PASS  queued mDNS keeps the socket source when another link-local becomes preferred' "$build/mdns-lwip.log"
 echo "PASS  lwIP mDNS backend host checks"

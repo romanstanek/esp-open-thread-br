@@ -485,6 +485,14 @@ profile compiles it.
   request. After joining the multicast group and draining loopback,
   setup rechecks membership, both epochs, the registered interface and
   the original slot-zero link-local address before accepting input.
+- Outgoing multicast and unicast use that same validated slot-zero
+  address. The wildcard receive binding stays in place. In the lwIP
+  host test, deprecating the still-valid address and preferring another
+  link-local address changed the source of a queued reply when lwIP
+  selected it automatically. Explicit source selection kept the original
+  address on multicast loopback and unicast output, including two replies
+  sent after neighbor resolution. Replacing or invalidating slot zero
+  still stops the session. This check used simulated Ethernet.
 - In `mdns_lwip` status, `bound` identifies the selected interface and
   `open` identifies an active request. After a link or discovery epoch
   change, `open=1 socket=0 released=0` means the old socket can no longer
@@ -2130,7 +2138,11 @@ the old TXT fails replay, even if the update expired or was withdrawn.
 The JSON uses signed nanoseconds relative to the fault. Check each
 record's last refresh, projected expiry, goodbye and first replacement.
 A complete replacement requires overlapping live records from the new
-router. A null value means the event was unobserved. This diagnostic
+router. Replay applies all frames with the same capture timestamp before
+checking overlap. In a synthetic capture, the last missing AAAA arrived
+with a PTR goodbye 20 seconds after the fault. Neither frame order gave
+a complete set until a new PTR appeared at 25 seconds. A null value
+means the event was unobserved. This diagnostic
 excludes unicast responses. Compare with browser logs before inferring
 a cache gap. Keep the stable-phase checks below separate.
 

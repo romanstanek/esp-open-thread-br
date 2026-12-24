@@ -20,7 +20,9 @@ records from the new router alone. Neither metric measures client cache
 behavior, application outage, capture completeness or Thread registration.
 """
 from ipaddress import IPv6Address
+from itertools import groupby
 import json
+from operator import itemgetter
 
 from matter_ports import PrivateParser
 from discovery_trial import GROUP, SECOND, check_link
@@ -29,6 +31,13 @@ from mdns_wire import AAAA, PTR, SRV, TXT, records, require
 from split_wire import label
 
 KINDS = {PTR: "PTR", SRV: "SRV", TXT: "TXT", AAAA: "AAAA"}
+
+
+def multicast_records(batch):
+    for _, src, dst, message in batch:
+        if dst == GROUP:
+            for record in records(message):
+                yield src, record
 
 
 def report(stream, fault_ns, old_router, new_router, instance, host, txt, peer, *,
@@ -60,11 +69,11 @@ def report(stream, fault_ns, old_router, new_router, instance, host, txt, peer, 
     complete = updated = None
     saw_updated_txt = False
     last = {}
-    for stamp, src, dst, message in packets(stream):
-        if dst != GROUP:
-            continue
+    # Apply every change at a tap timestamp before testing for live overlap.
+    # A goodbye may share the last missing record's timestamp in another frame.
+    for stamp, batch in groupby(packets(stream), key=itemgetter(0)):
         offset = stamp - fault_ns
-        for owner, kind, ttl, value in records(message):
+        for src, (owner, kind, ttl, value) in multicast_records(batch):
             key = owner, kind
             if key not in wanted or (kind == PTR and value != name):
                 continue
