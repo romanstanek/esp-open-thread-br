@@ -1606,6 +1606,42 @@ at sequence 6, then stopped the old gateway at sequence 9. Every other
 probe returned in all 1,000 runs. The observed offsets do not establish
 a safe delay on hardware. Use the physical checks above.
 
+### Matched stop and rollback controls
+
+After the radio-only suite, run
+`python3 tests/stop_controls.py build-ot-radio --sweep`. Each pair
+matches the first nine probes and changes the action at sequence 9.
+Across seeds 1–100 the simulation lost the following sequence 9 replies
+for 56-byte datagrams. All other probes arrived, including every
+1,280-byte datagram in the second sweep.
+
+| First wired probe via survivor | Stop old gateway | Keep both forwarding |
+| --- | ---: | ---: |
+| 9, equal preference | 8 | 0 |
+| 6, equal preference | 62 | 0 |
+| 6, confirmed demotion | 0 | 0 after rollback |
+
+Switching early populated the survivor's address cache before the stop.
+Short requests then reached the peer in 0–2 ms versus 0–7 ms with a
+simultaneous switch. These observations do not isolate the cache's effect.
+In all 62 early losses the peer selected the departing gateway and the
+reply reached it after forwarding stopped. Three successful probes via
+the survivor therefore cannot establish return-path readiness. With
+confirmed demotion, both lookup and reply used the survivor from sequence
+6 through 9, including when we restored equal preference at 9.
+
+Separately, run `python3 tests/demotion_controls.py build-ot-radio --sweep`
+and repeat with `build-ot-return`. This Thread-only echo comparison
+isolates the peer for five seconds and restores connectivity 100 ms
+after the decision. It models sudden power loss without a wired path.
+Both configurations produced the same counts over 100 seeds each.
+Keeping both gateways up or rolling back delivered all 1,200 replies
+per condition. Cutting power at equal preference lost four replies per
+seed. Cutting after an unconfirmed demotion lost 353 replies, including
+four in 74 seeds. Ten peers never observed low preference within 12 s.
+Keep both paths available when confirmation times out. Neither simulation
+establishes a safe hardware timeout.
+
 ### Full-size probes and shutdown during a reply
 
 The same sweep also sends 1,280-byte IPv6 datagrams with 1,232 bytes
@@ -1893,9 +1929,9 @@ passing assertions for the existing cases.
    intervals. A pass cannot predict subsequent leader loss or authorize
    live shutdown. It requires quiet counters between preflight and
    steering confirmation. For continuous probes use the replay below.
-5. Compare against immediate stop and the unmodified equal-preference
-   policy. Document safe and unsafe cases before proposing any firmware
-   behavior change. Reserve bench evaluation for a supervised session.
+5. Use the [matched simulations](#matched-stop-and-rollback-controls)
+   to guide supervised bench comparisons of immediate stop, unchanged
+   equal preference and rollback before proposing firmware changes.
 
 Run `tools/test-return-path.sh` for Nexus changes, the corresponding
 Python tests for replay changes, then `tools/test.sh` before checkpointing.

@@ -3,6 +3,7 @@
 #include <cstdlib>
 #include <openthread/border_routing.h>
 #include <openthread/platform/infra_if.h>
+#include <openthread/thread_ftd.h>
 #include "platform/nexus_core.hpp"
 #include "platform/nexus_node.hpp"
 #include "discovered_api.h"
@@ -25,6 +26,38 @@ struct Trial
     unsigned sentAt = 0, peerAt = 0, replyAt = 0;
     bool reached = false, delivered = false;
     uint16_t selected = 0xffff, returned = 0xffff;
+    unsigned zeroRio = 0, mediumRio = 0;
+
+    void InspectSurvivorCache() const
+    {
+        otCacheEntryIterator iterator{};
+        otCacheEntryInfo entry;
+        otError error;
+        const char *state = "absent";
+        while ((error = otThreadGetNextCacheEntry(&live.GetInstance(), &entry, &iterator)) == OT_ERROR_NONE)
+        {
+            if (!otIp6IsAddressEqual(&entry.mTarget, &dst)) continue;
+            VerifyOrQuit(entry.mRloc16 == otThreadGetRloc16(&peer.GetInstance()));
+            VerifyOrQuit(entry.mState == OT_CACHE_ENTRY_STATE_CACHED || entry.mState == OT_CACHE_ENTRY_STATE_SNOOPED);
+            state = entry.mState == OT_CACHE_ENTRY_STATE_CACHED ? "cached" : "snooped";
+        }
+        VerifyOrQuit(error == OT_ERROR_NOT_FOUND);
+        printf("survivor before9=%s\n", state);
+    }
+
+    void CheckPreference(uint16_t router, int preference)
+    {
+        NetworkData::Iterator it = NetworkData::kIteratorInit;
+        NetworkData::ExternalRouteConfig route;
+        bool found = false;
+        while (peer.Get<NetworkData::Leader>().GetNext(it, router, route) == kErrorNone)
+        {
+            if (!host.MatchesPrefix(route.GetPrefix())) continue;
+            VerifyOrQuit(!found && route.mPreference == preference);
+            found = true;
+        }
+        VerifyOrQuit(found);
+    }
 
     Trial(Node &a, Node &b, Node &p, Node &h) : old(a), live(b), peer(p), lan(h)
     {
@@ -66,6 +99,8 @@ struct Trial
             Ip6::Prefix prefix;
             rio.GetPrefix(prefix);
             if (prefix != t.omr) continue;
+            if (!rio.GetRouteLifetime()) ++t.zeroRio;
+            else if (rio.GetPreference() == NetworkData::kRoutePreferenceMedium) t.mediumRio = Now();
             if (!t.stopped)
             {
                 if (rio.GetPreference() == NetworkData::kRoutePreferenceLow && rio.GetRouteLifetime())
@@ -170,9 +205,13 @@ int main(int argc, char **argv)
     VerifyOrQuit((argc == 2 || argc == 3) && !OPENTHREAD_CONFIG_RADIO_LINK_TREL_ENABLE);
     bool oldIngress = !strcmp(argv[1], "ingress");
     bool late = oldIngress && !after;
-    bool staged = !strcmp(argv[1], "staged");
+    bool cancel = !strcmp(argv[1], "cancel");
+    bool staged = !strcmp(argv[1], "staged") || cancel;
+    bool keep = cancel || !strcmp(argv[1], "equal") || !strcmp(argv[1], "early-equal");
+    bool early = staged || !strcmp(argv[1], "early-stop") || !strcmp(argv[1], "early-equal");
     bool settled = !strcmp(argv[1], "settled");
-    VerifyOrQuit(oldIngress || staged || (settled && !after) || !strcmp(argv[1], "return"));
+    VerifyOrQuit(oldIngress || early || keep || (settled && !after) || !strcmp(argv[1], "return"));
+    if (keep || (early && !staged)) VerifyOrQuit(!after && !inFlight);
     VerifyOrQuit(!inFlight || (mtu && !late && !settled));
     unsigned lead = settled ? 100 : 0;
     if (argc == 3)
@@ -232,9 +271,12 @@ int main(int argc, char **argv)
     trace.start = true;
     memcpy(trace.host, t.host.mFields.m8, 16);
     memcpy(trace.peer, t.dst.mFields.m8, 16);
-    departing.api.drop_control(&trace);
-    VerifyOrQuit(trace.ok);
-    printf("drop_trace=armed\n");
+    if (!keep)
+    {
+        departing.api.drop_control(&trace);
+        VerifyOrQuit(trace.ok);
+        printf("drop_trace=armed\n");
+    }
     auto stop = [&]() {
         // Match infra_stop's ordering while leaving both Thread radios up.
         // No pause between disabling the policy and withdrawing the route.
@@ -248,6 +290,11 @@ int main(int argc, char **argv)
     unsigned replies = 0;
     const char *outcome = nullptr;
     const unsigned start = Now();
+    t.zeroRio = 0;
+    auto expiries = [&]() { return otLinkGetCounters(&peer.GetInstance())->mTxDirectMaxRetryExpiry; };
+    const auto initialRetries = expiries();
+    t.CheckPreference(prior, OT_ROUTE_PREFERENCE_MED);
+    t.CheckPreference(next, OT_ROUTE_PREFERENCE_MED);
     for (t.seq = 0; t.seq < 24; ++t.seq)
     {
         if (staged && t.seq == 1)
@@ -256,13 +303,23 @@ int main(int argc, char **argv)
             otBorderRoutingSetRoutePreference(old, OT_ROUTE_PREFERENCE_LOW);
             otBorderRoutingSetRouteInfoOptionPreference(old, OT_ROUTE_PREFERENCE_LOW);
         }
+        if (t.seq == 9) t.InspectSurvivorCache();
         if (t.seq == 9 && !inFlight && !after)
         {
-            stop();
+            if (cancel)
+            {
+                t.CheckPreference(prior, OT_ROUTE_PREFERENCE_LOW);
+                t.CheckPreference(next, OT_ROUTE_PREFERENCE_MED);
+                VerifyOrQuit(t.Hop() == next && t.lowRio >= start);
+                t.mediumRio = 0;
+                otBorderRoutingClearRoutePreference(old);
+                otBorderRoutingClearRouteInfoOptionPreference(old);
+            }
+            else if (!keep) stop();
             if (lead) sim.AdvanceTime(lead);
         }
         VerifyOrQuit(Now() == start + 1000 * t.seq);
-        bool viaOld = t.seq < (staged ? 6u : oldIngress ? 10u : 9u);
+        bool viaOld = t.seq < (early ? 6u : oldIngress ? 10u : 9u);
         if (staged && t.seq == 6) VerifyOrQuit(t.lowRio && t.Hop() == next);
         bool forwarded = t.Send(viaOld ? departing : survivor);
         bool completed = false, replying = false;
@@ -293,6 +350,21 @@ int main(int argc, char **argv)
         VerifyOrQuit(forwarded == !(late && t.seq == 9) && t.reached == forwarded);
         VerifyOrQuit(t.delivered == (t.returned == next || (t.returned == prior && (!t.stopped || completed))));
         replies += t.delivered;
+        if (t.seq == 9 && !late)
+            printf("probe9 bytes=%u peer_ms=%u return_ms=%u\n", t.bytes, t.peerAt - t.sentAt, t.replyAt - t.peerAt);
+        if (keep || (early && !staged && t.seq < 9))
+        {
+            // With both paths available the ingress and return routers
+            // may differ. Check the actual reply independently of lookup.
+            VerifyOrQuit(t.delivered && (t.selected == prior || t.selected == next));
+            VerifyOrQuit(t.returned == prior || t.returned == next);
+            if (!staged)
+            {
+                t.CheckPreference(prior, OT_ROUTE_PREFERENCE_MED);
+                t.CheckPreference(next, OT_ROUTE_PREFERENCE_MED);
+            }
+            continue;
+        }
         if (t.seq == 9)
         {
             VerifyOrQuit(t.withdrawal && t.Hop() == next);
@@ -304,7 +376,6 @@ int main(int argc, char **argv)
             else
             {
                 VerifyOrQuit(t.returned == prior || t.returned == next);
-                printf("probe9 bytes=%u peer_ms=%u return_ms=%u\n", t.bytes, t.peerAt - t.sentAt, t.replyAt - t.peerAt);
                 VerifyOrQuit(t.selected == next || t.selected == prior);
                 if (staged || settled || t.selected == next)
                     VerifyOrQuit(t.delivered && t.selected == next);
@@ -324,6 +395,15 @@ int main(int argc, char **argv)
         }
     }
     VerifyOrQuit(a.Get<Mle::Mle>().IsRouter() && b.Get<Mle::Mle>().IsLeader() && peer.Get<Mle::Mle>().IsRouter());
+    if (keep)
+    {
+        VerifyOrQuit(replies == 24 && !t.stopped && !t.zeroRio && expiries() == initialRetries);
+        t.CheckPreference(prior, OT_ROUTE_PREFERENCE_MED);
+        t.CheckPreference(next, OT_ROUTE_PREFERENCE_MED);
+        VerifyOrQuit(!cancel || t.mediumRio > t.lowRio);
+        printf("PASS  stop mode=%s seq9=retained delivered=%u/24 rio_ms=0 lead_ms=0\n", argv[1], replies);
+        return 0;
+    }
     trace = {};
     departing.api.drop_control(&trace);
     VerifyOrQuit(trace.ok && !trace.conflict);

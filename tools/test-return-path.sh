@@ -24,10 +24,12 @@ cmake --build "$build" --target openbr-echo-metrics openbr-return-path openbr-re
 grep '^PASS  ' "$build/echo-metrics.log"
 "$build/openbr-return-path" > "$build/return.log"
 grep '^PASS  ' "$build/return.log"
+python3 tests/demotion_controls.py "$build"
 
 if [[ $radio == ON ]]; then
     cmake --build "$build" --target openbr-stop-path
     python3 tests/stop_path.py "$build"
+    python3 tests/stop_controls.py "$build"
     python3 tests/stop_wire.py "$build"
     python3 tests/renumber_restore_packets.py
     python3 tests/renumber_cut_nexus.py "$build/openbr-renumber"

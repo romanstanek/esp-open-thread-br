@@ -1861,6 +1861,13 @@ bench captures rejected tied timestamps and identified an unanswered
 survivor request 1 ms after a simulated withdrawal. The original seven
 physical losses remain unattributed.
 
+In [1,200 matched stop simulations](FAILOVER-PLAN.md#matched-stop-and-rollback-controls),
+switching wired ingress three probes early without demotion increased
+short-reply losses from 8 to 62 per 100 stops. Keeping both gateways
+active or confirming demotion before stopping delivered every reply.
+Separate Thread-only power cuts still lost replies in every trial when
+the peer had yet to confirm demotion. Firmware policy remains unchanged.
+
 At `a032c67` the local withdrawal check requires an all-nodes RA
 that invalidates the favored OMR when one exists. The
 [tap check](FAILOVER-PLAN.md#locate-the-withdrawal-in-the-echo-capture)
