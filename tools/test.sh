@@ -240,6 +240,7 @@ python3 tests/split_session.py
 python3 tests/split_tap.py
 python3 tests/split_removal.py
 python3 tests/split_run.py
+python3 tests/split_wait.py
 python3 tests/discovered_udp.py
 python3 tests/discovered_wire.py
 python3 tests/discovery_trial.py

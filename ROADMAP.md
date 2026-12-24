@@ -870,6 +870,17 @@ The permission parser also accepted ten samples from five compiled
 host networking configurations. Physical discovery still needs a
 separate browser and receiving tap after the endurance reservation.
 
+On 24 December a simulated 100-second UTC jump shortened the original
+post-removal wait from about 115 seconds to 32 seconds. Temporary P4
+route loss and pending group standby also passed unnoticed. The
+[withdrawal runner](docs/srp.md#run-all-five-phases-from-the-console-owner)
+now rejects all three before the final probes. It checks both clocks,
+samples all four boards during the wait and allows a full 180-second
+cache lifetime after the first pre-removal probe. Native Nexus replay
+passed 100 radio-only and 100 TREL seeds. The survivor's complete
+post-expiry answer took 20–120 simulated milliseconds on both builds.
+These timings exclude the cache wait.
+
 The [Ethernet capture checker](docs/discovery-trial.md#check-the-ethernet-capture)
 replayed 20 native OpenThread trials in synthetic Ethernet frames.
 Each run exercised a same-name port and TXT update, explicit removal,

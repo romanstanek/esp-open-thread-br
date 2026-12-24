@@ -52,6 +52,10 @@ def run(directory, servers, peers, root, links, browser, *, exchange, adds, capt
             current.check_traffic(latest[i], tx=int(not removed), rx=int(not removed))
             latest[i] = current
 
+    def live(board, cmd):
+        reply = exchange(board, cmd)
+        return split_trial.status_excerpt(reply) if cmd == "lab status" else reply
+
     window = split_wire.WithdrawalWindow()
 
     def check(path, **control):
@@ -72,11 +76,25 @@ def run(directory, servers, peers, root, links, browser, *, exchange, adds, capt
         require(split_trial.identities(current) == expected, "topology changed")
         require(owns_lamp() is True, "lost ownership of test registration")
 
+    def now():
+        # Compare the tap's UTC deadline with elapsed time from before
+        # removal. Never rebase the clock after a step or a host suspend.
+        mono = clock.monotonic_ns()
+        wall = clock.time_ns()
+        require(abs(wall - mono - offset) <= SECOND // 10, "withdrawal clock changed")
+        return min(wall, mono + offset)
+
     def wait_goodbye(path, flush):
+        def pause(ns):
+            before = clock.monotonic_ns()
+            clock.sleep(ns / SECOND)
+            require(clock.monotonic_ns() - before >= ns - SECOND // 1000, "withdrawal sleep interrupted")
+
         # Never infer withdrawal from silence. Wait for an actual goodbye,
         # including the latest positive lifetime from any unicast refresh.
         for _ in range(30):
-            clock.sleep(1)
+            pause(SECOND)
+            now()
             flush()
             if path.stat().st_size < 24:
                 continue
@@ -87,18 +105,24 @@ def run(directory, servers, peers, root, links, browser, *, exchange, adds, capt
                 break
         else:
             raise ValueError("missing lamp goodbye")
-        remaining = (deadline - clock.time_ns()) / SECOND
-        require(-31 <= remaining <= 86400, "check tap clock and advertised TTL")
-        # A long TTL must not hide capture failure or a revived registration.
-        while remaining > 30:
-            clock.sleep(30)
+        remaining = deadline - now()
+        require(-31 * SECOND <= remaining <= (window.limit + 1) * SECOND, "check tap clock and advertised TTL")
+        # Leave one second for capture timestamp precision. Even the
+        # final partial wait must be followed by fresh console checks.
+        remaining += SECOND
+        for _ in range(window.limit // 30 + 1):
+            interval = min(30 * SECOND, max(SECOND, remaining))
+            pause(interval)
+            now()
             flush()
+            split_trial.check_hosts(live, expected, forwarding)
             verify_sessions(removed=True)
-            elapsed = remaining
-            remaining = (deadline - clock.time_ns()) / SECOND
-            require(remaining < elapsed, "tap clock did not advance")
-        clock.sleep(max(0, remaining) + 1)
-        require(clock.time_ns() > deadline, "cache deadline has not passed")
+            updated = deadline + SECOND - now()
+            require(updated < remaining, "tap clock did not advance")
+            if updated <= SECOND // 1000:
+                return
+            remaining = updated
+        raise ValueError("cache deadline has not passed")
 
     with mdns(exchange, ports, clock=clock) as set_enabled:
         observe("local")
@@ -121,6 +145,8 @@ def run(directory, servers, peers, root, links, browser, *, exchange, adds, capt
 
         path = directory / "withdrawal.pcap"
         latest = previous.copy()
+        mono = clock.monotonic_ns()
+        offset = clock.time_ns() - mono
         with capture(path) as flush:
             recheck()
             probes()
@@ -142,17 +168,13 @@ def run(directory, servers, peers, root, links, browser, *, exchange, adds, capt
             check_candidate()
             # The probes leave several seconds for a publisher to reboot
             # after the registration check. Read Waveshare last.
-            def live(board, cmd):
-                reply = exchange(board, cmd)
-                return split_trial.status_excerpt(reply) if cmd == "lab status" else reply
-
             split_trial.check_hosts(live, expected, forwarding)
+            now()
             require(owns_lamp() is True, "lost ownership before removal")
             require(exchange("waveshare", "ot srp client host remove 1").strip() == "Done",
                     "lamp removal not acknowledged")
             await_removal(exchange, clock, peer=peers[1])
             wait_goodbye(path, flush)
-            verify_sessions(removed=True)
             probes()
         check(path, withdrawn=browser)
         observe("withdrawn", last_poll=latest)

@@ -107,11 +107,16 @@ class Split(unittest.TestCase):
         # The combined trial sends one pair after expiry. A late repeat or
         # an extra attempt cannot rescue an unanswered first query.
         prefix = (query(99), left, right, query(101), goodbye)
+        # Keep the negative controls beyond the unobserved refresh
+        # deadline (99 + 180), so timing or missing answers reject them.
+        after = (query(280), publication(LEFT, second=281), query(282))
+        self.assertEqual(verify(capture(*prefix, *after), TYPE, ROUTERS, withdrawn=browser,
+                                max_departing_ttl=180), 1)
         for case, tail in (
-                ("late repeat", (fresh, answer, query(199))),
-                ("simultaneous", (fresh, publication(LEFT, second=163), end)),
-                ("expired", (fresh, publication(LEFT, second=162, ttl=1), end)),
-                ("first unanswered", (fresh, query(165), publication(LEFT, second=166), query(168)))):
+                ("late repeat", (*after[:2], query(299))),
+                ("simultaneous", (query(280), publication(LEFT, second=282), query(282))),
+                ("expired", (query(280), publication(LEFT, second=281, ttl=1), query(282))),
+                ("first unanswered", (query(280), query(284), publication(LEFT, second=285), query(287)))):
             with self.subTest(case=case), self.assertRaises(ValueError):
                 verify(capture(*prefix, *tail), TYPE, ROUTERS, withdrawn=browser, max_departing_ttl=180)
         # Native OT prepares host entries before service entries. The AAAA

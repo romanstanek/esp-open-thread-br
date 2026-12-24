@@ -169,6 +169,7 @@ def _verify(stream, service, routers, *, withdrawn=None, disabled=None, restored
     complete = False
     goodbye = probe = answered_probe = None
     last_expiry = window.expiry if window is not None else 0
+    first_probe = None
     final_probes = 0
     last_answer = None
     fresh = {}
@@ -176,8 +177,14 @@ def _verify(stream, service, routers, *, withdrawn=None, disabled=None, restored
     for now, src, dst, packet in packets(stream):
         if dst != GROUP and withdrawn is None and window is None:
             continue
-        if (withdrawn is not None and dst == GROUP and src == browser and packet.lower() == query and
-                goodbye is not None):
+        if withdrawn is not None and dst == GROUP and src == browser and packet.lower() == query:
+            if goodbye is None:
+                if window is not None and first_probe is None:
+                    # A full-lifetime refresh may have reached the browser
+                    # between captures, before this continuous observation.
+                    first_probe = now
+                    last_expiry = max(last_expiry, now + window.limit * SECOND)
+                continue
             if window is not None:
                 require(now > max(goodbye, last_expiry), "browse before cache expiry")
                 final_probes += 1

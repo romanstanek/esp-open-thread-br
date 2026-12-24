@@ -92,6 +92,14 @@ TXT:[v=3{j+1}] TTL:8
 Done"""
 
 
+def withdrawal(first=230, ttl=60):
+    left, right = routers
+    packet = wire.publication
+    return (header() + probe(49) + packet(left, second=50) + packet(right, second=50, ttl=ttl)
+            + probe(51) + packet(right, (0,), ttl=0, second=52)
+            + probe(first) + packet(left, second=first+1) + probe(first+3))
+
+
 def generate(root, console, build=None):
     directory = root / "registration"
     directory.mkdir()
@@ -108,7 +116,7 @@ def generate(root, console, build=None):
                 evidence = evidence.replace(marker, "")
                 console.replies[key] = console.replies[key].replace(marker, "")
         (directory / (board + ".log")).write_text(evidence)
-    for phase, sec in zip(trial.PHASES, (10, 20, 30, 40, 150)):
+    for phase, sec in zip(trial.PHASES, (10, 20, 30, 40, 240)):
         console.phase = phase
         with patch.object(trial.time, "time_ns", side_effect=iter(range(sec*10**9, sec*10**9+500))):
             trial.collect(root, phase, pub.SERVERS, pub.PEERS, build or root, console.exchange)
@@ -118,9 +126,7 @@ def generate(root, console, build=None):
     (root / "disabled.pcap").write_bytes(header() + probe(27) + probe(31))
     (root / "restored.pcap").write_bytes(header() + probe(38) + packet(left, second=39)
         + packet(right, second=39) + probe(42))
-    (root / "withdrawal.pcap").write_bytes(header() + probe(49) + packet(left, second=50)
-        + packet(right, second=50) + probe(51)
-        + packet(right, (0,), ttl=0, second=52) + probe(111) + packet(left, second=112) + probe(114))
+    (root / "withdrawal.pcap").write_bytes(withdrawal())
 
 
 class Replay(unittest.TestCase):
@@ -388,14 +394,30 @@ class Replay(unittest.TestCase):
                     self.verify()
             path.write_bytes(original)
 
+    def test_withdrawal_cache_floor(self):
+        path = self.root / "withdrawal.pcap"
+        # Observed records expire by 110 s. An unobserved refresh before
+        # the first probe at 49 s could still be live at 49 + 180 s.
+        for first in (111, 228, 229):
+            path.write_bytes(withdrawal(first))
+            with self.subTest(first=first), self.assertRaisesRegex(ValueError, "cache expiry"):
+                self.verify()
+        path.write_bytes(withdrawal(230))
+        self.verify()
+        # A later observed expiry still takes precedence over the floor.
+        path.write_bytes(withdrawal(230, ttl=180))
+        with self.assertRaisesRegex(ValueError, "cache expiry"):
+            self.verify()
+        path.write_bytes(withdrawal(231, ttl=180))
+        self.verify()
+
     def test_earlier_lamp_cache_deadline(self):
-        # Withdrawal alone would allow the 111 s probe (50 + 60).
-        # An earlier refresh still matters if the browser missed later packets.
+        # The floor covers earlier refreshes up to the advertised TTL limit.
         for phase, stamp in (("both", 22), ("restored", 43)):
             path = self.root / (phase + ".pcap")
             original = path.read_bytes()
             for dst in ("ff02::fb", browser):
-                for ttl in (110 - stamp, 111 - stamp, 180, 181):
+                for ttl in (120, 180, 181):
                     refresh = wire.publication(routers[1], (3,), ttl=ttl, second=stamp, dst=dst)
                     if dst == browser:
                         # The shared fixture defaults to multicast Ethernet.
@@ -405,9 +427,6 @@ class Replay(unittest.TestCase):
                     with self.subTest(phase=phase, dst=dst, ttl=ttl):
                         if ttl > 180:
                             with self.assertRaisesRegex(ValueError, "TTL budget"):
-                                self.verify()
-                        elif stamp + ttl >= 111:
-                            with self.assertRaises(ValueError):
                                 self.verify()
                         else:
                             self.verify()
@@ -422,12 +441,7 @@ class Replay(unittest.TestCase):
                 self.verify()
         # Even a long enough post-expiry wait cannot authorize an
         # over-budget removal retrospectively.
-        path.write_bytes(saved.replace(wire.publication(routers[1], second=50),
-                                       wire.publication(routers[1], second=50, ttl=181))
-                         .replace(probe(111), probe(232))
-                         .replace(wire.publication(routers[0], second=112),
-                                  wire.publication(routers[0], second=233))
-                         .replace(probe(114), probe(235)))
+        path.write_bytes(withdrawal(232, ttl=181))
         with self.assertRaisesRegex(ValueError, "TTL budget"):
             self.verify()
 

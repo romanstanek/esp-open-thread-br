@@ -1263,6 +1263,10 @@ fresh probes three seconds apart before removing lamp. The combined
 replay checks both complete answers in this window and the 180-second
 departing TTL ceiling in all three active captures. The LAN SRV records
 must match the registered port and target with zero priority and weight.
+For this combined trial, send the final probes strictly more than 180
+seconds after the first pre-removal probe in `withdrawal.pcap`. Also wait
+past the latest observed positive expiry, even when it is later. The
+standalone one-file check does not establish this multi-phase timing.
 
 The replay requires exactly two matching queries two to ten seconds
 apart. During the disabled window it rejects any observed gateway mDNS
@@ -1367,7 +1371,23 @@ positive lamp record expiry across `both.pcap`, `restored.pcap` and
 `withdrawal.pcap`, including unicast refreshes. A browser may have missed
 a later, shorter advertisement. A departing TTL over 180 seconds blocks
 removal if observed beforehand and aborts the wait if seen afterward.
-The captures cannot rule out refreshes between recording windows.
+The 180-second minimum covers a full-lifetime refresh just before the
+continuous withdrawal capture, assuming the configured TTL ceiling.
+It cannot exclude packet loss or a longer unobserved lifetime.
+
+Use UTC and monotonic clocks on the tap host. The runner samples their
+offset before opening the withdrawal capture and checks it again before
+removing the host and during the wait. An offset change over 100 ms or
+a sleep that returns over 1 ms early invalidates the run. Both clocks
+must pass the deadline. Do not suspend the tap host.
+
+After the goodbye the runner sleeps at most 30 seconds at a time. After
+each sleep, including the last partial wait, it flushes the tap, checks
+group and host status on all four boards and reads both SRP sessions.
+Keep the consoles reserved through the final queries and cleanup.
+These intermediate checks run live. Retain their raw console replies
+separately because the phase logs cover only the phase boundaries.
+A transient failure between samples may go undetected.
 
 Run the recorder on the dedicated receiving tap. `send_remote_browse()`
 must issue one empty-known-answer query from the independent browser

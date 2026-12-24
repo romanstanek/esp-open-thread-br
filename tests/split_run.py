@@ -27,17 +27,22 @@ class Bench:
         self.console.phase = "local"
         self.active = set()
         self.now = 100 * 10**9
+        self.mono_offset = -50 * 10**9
         self.removed = False
         self.removals = 0
         self.rebooted = False
         self.withdrawing = False
         self.queries = []
+        self.query_ns = []
         self.checks = 0
         self.preflight_flushes = 0
 
     def time_ns(self):
         self.now += 1
         return self.now
+
+    def monotonic_ns(self):
+        return self.now + self.mono_offset
 
     def sleep(self, seconds):
         self.now += round(seconds * 10**9)
@@ -134,6 +139,7 @@ class Bench:
 
     def browse(self):
         self.queries.append(self.sec)
+        self.query_ns.append(self.now)
         if self.fault != "blind" or len(self.queries) < 6:
             self.out.write(data["probe"](self.sec))
         if self.active:
@@ -189,7 +195,9 @@ class Driver(unittest.TestCase):
         result = lab.execute()
         self.assertEqual(sum(result["queries"].values()), 48)
         self.assertEqual(len(lab.queries), 9)
-        self.assertGreater(lab.queries[-2] - lab.queries[-3], 116)
+        # Cover an unseen 180 s refresh immediately before the first
+        # prewithdrawal probe even though the observed AAAA only lasts 115 s.
+        self.assertGreaterEqual(lab.query_ns[7] - lab.query_ns[5], 180 * 10**9)
         self.assertEqual(lab.queries[-1] - lab.queries[-2], 3)
         self.assertFalse(lab.active)
 
@@ -341,6 +349,65 @@ class Driver(unittest.TestCase):
         self.assertLess(lab.sec - lab.queries[-1], 10)
         self.assertFalse(lab.active)
 
+    def test_clock_step_before_removal(self):
+        lab = Bench()
+        browse = lab.browse
+
+        def step():
+            browse()
+            if len(lab.queries) == 7:
+                lab.now += 10**9
+                lab.mono_offset -= 10**9
+
+        with patch.object(lab, "browse", step), self.assertRaisesRegex(ValueError, "withdrawal clock"):
+            lab.execute()
+        self.assertEqual((lab.removals, len(lab.queries)), (0, 7))
+        self.assertFalse(lab.active)
+
+    def test_withdrawal_wait_clocks(self):
+        # Disturb long sleeps after observing the goodbye, leaving
+        # the preflight probes and the one-shot removal on normal clocks.
+        ms = 1_000_000
+        for name, wall, mono, success in (
+                ("wall jump", 30101 * ms, 30000 * ms, False),
+                ("accumulated drift", 30060 * ms, 30000 * ms, False),
+                ("suspend", 60000 * ms, 30000 * ms, False),
+                ("wall lag", 29899 * ms, 30000 * ms, False),
+                ("wall rollback", -ms, 30000 * ms, False),
+                ("monotonic rollback", 30000 * ms, -ms, False),
+                ("monotonic stalled", 30000 * ms, 0, False),
+                ("both stalled", 0, 0, False),
+                ("early wake", 29998 * ms, 29998 * ms, False),
+                ("early within tolerance", 29999 * ms, 29999 * ms, True),
+                ("offset at tolerance", 30100 * ms, 30000 * ms, True),
+                ("scheduler delay and drift", 30022 * ms, 30019 * ms, True)):
+            lab = Bench()
+            sleep = lab.sleep
+            disturbances = 2 if name == "accumulated drift" else 1
+            injected = 0
+
+            def wait(seconds):
+                nonlocal injected
+                if injected < disturbances and lab.removed and lab.withdrawing and seconds == 30:
+                    self.assertEqual(len(lab.queries), 7)
+                    self.assertEqual(lab.active, {"mp10", "p4"})
+                    injected += 1
+                    lab.now += wall
+                    lab.mono_offset += mono - wall
+                else:
+                    sleep(seconds)
+
+            with self.subTest(name=name), patch.object(lab, "sleep", wait):
+                if success:
+                    lab.execute()
+                    self.assertGreaterEqual(lab.query_ns[7] - lab.query_ns[5], 180 * 10**9)
+                else:
+                    with self.assertRaises(ValueError):
+                        lab.execute()
+                self.assertEqual(injected, disturbances)
+                self.assertEqual((lab.removals, len(lab.queries)), (1, 9 if success else 7))
+                self.assertFalse(lab.active)
+
     def test_withdrawal_ttl_budget(self):
         for fault in ("over", "long"):
             lab = Bench(fault)
@@ -350,6 +417,8 @@ class Driver(unittest.TestCase):
         lab = Bench("limit")
         lab.execute()
         self.assertTrue(lab.removed)
+        # An observed 180 s answer after the second probe extends the floor.
+        self.assertGreater(lab.query_ns[7], (lab.queries[6] + 1 + 180) * 10**9)
 
     def test_earlier_lamp_refresh_survives_shorter_withdrawal_answers(self):
         # The browser can miss both the later 115 s AAAA and the goodbye.
