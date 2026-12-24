@@ -147,7 +147,7 @@ void weight_wire_hold(uint32_t now)
 unsigned weight_wire_release(uint32_t now)
 {
     set_clock(now);
-    lab_finish_hold(lab_hold_token(), true);
+    lab_finish_hold(lab_hold_token(), UINT64_MAX);
     return count;
 }
 

@@ -76,4 +76,5 @@ struct lab_hold_stats lab_hold_stats(void);
 // Announce promotion under the OT lock. Drain only on the lwIP thread.
 void lab_hold_transit(void);
 unsigned lab_hold_token(void);
-void lab_finish_hold(unsigned token, bool deliver);
+// Absolute uptime in milliseconds. Zero cancels the entire batch.
+void lab_finish_hold(unsigned token, uint64_t deliver_before_ms);

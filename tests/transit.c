@@ -816,7 +816,7 @@ static void test_service(void)
     inject_service(&eth, SERVICE_UDP, 0x8000, 5683, 64, &ot);
     struct lab_hold_stats during = lab_hold_stats();
     assert(during.enqueued == before.enqueued && during.full == before.full);
-    lab_finish_hold(token + 1, true);
+    lab_finish_hold(token + 1, UINT64_MAX);
 
     // A router-owned Thread address must not serve or answer as a peer.
     ip6_addr_t own;
@@ -1212,7 +1212,7 @@ struct fifo_frame {
 };
 
 static struct fifo_frame fifo_log[8];
-static unsigned fifo_count;
+static unsigned fifo_count, fifo_advance_ms;
 
 static void reset_fifo_log(void)
 {
@@ -1245,6 +1245,7 @@ static err_t capture_fifo(struct netif *out, struct pbuf *p, const ip6_addr_t *d
     f->seq = ((uint16_t)header[46] << 8) | header[47];
     f->tail = pbuf_get_at(p, p->tot_len - 1);
     f->dst = *dst;
+    clock_ms += fifo_advance_ms;
     return ERR_OK;
 }
 
@@ -1310,11 +1311,11 @@ static void test_promotion_fifo(void)
     for (unsigned i = 0; i < 6; i++)
         inject_seq(&eth, ttls[i], (uint16_t)(i + 1), host_text, peer_text);
     assert(fifo_count == 0);
-    lab_finish_hold(before, true);
-    lab_finish_hold(before, false);
+    lab_finish_hold(before, UINT64_MAX);
+    lab_finish_hold(before, 0);
     assert(fifo_count == 0);
     unsigned current_token = lab_hold_token();
-    lab_finish_hold(current_token, true);
+    lab_finish_hold(current_token, UINT64_MAX);
     assert(fifo_count == 4);
     for (unsigned i = 0; i < 4; i++) {
         assert(fifo_log[i].out == &ot);
@@ -1324,7 +1325,7 @@ static void test_promotion_fifo(void)
         assert(ip6_addr_cmp(&fifo_log[i].dst, &peer_addr));
     }
     // Second finish with same token must be a no-op (no duplicates).
-    lab_finish_hold(current_token, true);
+    lab_finish_hold(current_token, UINT64_MAX);
     assert(fifo_count == 4);
     struct lab_hold_stats stats = lab_hold_stats();
     assert(stats.enqueued == 4 && stats.reinjected == 4 && stats.full == 2);
@@ -1344,7 +1345,7 @@ static void test_promotion_fifo(void)
     for (uint16_t s = 11; s <= 14; s++)
         inject_seq(&eth, 64, s, host_text, peer_text);
     assert(fifo_count == 1);
-    lab_finish_hold(lab_hold_token(), true);
+    lab_finish_hold(lab_hold_token(), UINT64_MAX);
     assert(fifo_count == 5);
     for (unsigned i = 0; i < 4; i++)
         assert(fifo_log[1 + i].out == &ot && fifo_log[1 + i].seq == 11 + i);
@@ -1357,7 +1358,7 @@ static void test_promotion_fifo(void)
     clock_ms += 1000;
     inject_seq(&eth, 64, 22, host_text, peer_text);
     clock_ms += 1999; // 2999 ms since first queued packet
-    lab_finish_hold(lab_hold_token(), true);
+    lab_finish_hold(lab_hold_token(), UINT64_MAX);
     assert(fifo_count == 2 && fifo_log[0].seq == 21 && fifo_log[1].seq == 22);
 
     reset_fifo_log();
@@ -1367,7 +1368,7 @@ static void test_promotion_fifo(void)
     inject_seq(&eth, 64, 24, host_text, peer_text);
     clock_ms += 1; // exactly 3000 ms since first queued packet
     inject_seq(&eth, 64, 25, host_text, peer_text);
-    lab_finish_hold(lab_hold_token(), true);
+    lab_finish_hold(lab_hold_token(), UINT64_MAX);
     assert(fifo_count == 2 && fifo_log[0].seq == 24 && fifo_log[1].seq == 25);
 
     reset_fifo_log();
@@ -1375,7 +1376,7 @@ static void test_promotion_fifo(void)
     inject_seq(&eth, 64, 100, host_text, peer_text);
     lab_hold_transit();
     inject_seq(&eth, 64, 101, host_text, peer_text);
-    lab_finish_hold(lab_hold_token(), true);
+    lab_finish_hold(lab_hold_token(), UINT64_MAX);
     assert(fifo_count == 1 && fifo_log[0].seq == 101);
 
     // 32-bit wraparound across UINT32_MAX: 2500 ms delivers, 3000 ms drops.
@@ -1384,7 +1385,7 @@ static void test_promotion_fifo(void)
     lab_hold_transit();
     inject_seq(&eth, 64, 26, host_text, peer_text);
     clock_ms += 2500u;
-    lab_finish_hold(lab_hold_token(), true);
+    lab_finish_hold(lab_hold_token(), UINT64_MAX);
     assert(fifo_count == 1 && fifo_log[0].seq == 26 && fifo_log[0].ttl == 63);
 
     reset_fifo_log();
@@ -1392,7 +1393,7 @@ static void test_promotion_fifo(void)
     lab_hold_transit();
     inject_seq(&eth, 64, 27, host_text, peer_text);
     clock_ms += 3000u;
-    lab_finish_hold(lab_hold_token(), true);
+    lab_finish_hold(lab_hold_token(), UINT64_MAX);
     assert(fifo_count == 0);
 
     stats = lab_hold_stats();
@@ -1403,7 +1404,7 @@ static void test_promotion_fifo(void)
     lab_hold_transit();
     inject_seq(&eth, 64, 31, host_text, peer_text);
     inject_seq(&eth, 64, 32, host_text, peer_text);
-    lab_finish_hold(lab_hold_token(), false);
+    lab_finish_hold(lab_hold_token(), 0);
     assert(fifo_count == 0);
     inject_seq(&eth, 64, 33, host_text, peer_text);
     assert(fifo_count == 1 && fifo_log[0].seq == 33);
@@ -1412,7 +1413,7 @@ static void test_promotion_fifo(void)
     lab_hold_transit();
     inject_seq(&eth, 64, 34, host_text, peer_text);
     lab_disable();
-    lab_finish_hold(lab_hold_token(), true);
+    lab_finish_hold(lab_hold_token(), UINT64_MAX);
     assert(fifo_count == 0);
     lab_enable();
     inject_seq(&eth, 64, 35, host_text, peer_text);
@@ -1422,7 +1423,7 @@ static void test_promotion_fifo(void)
     lab_hold_transit();
     inject_seq(&eth, 64, 36, host_text, peer_text);
     netif_set_link_down(&ot);
-    lab_finish_hold(lab_hold_token(), true);
+    lab_finish_hold(lab_hold_token(), UINT64_MAX);
     assert(fifo_count == 0);
     netif_set_link_up(&ot);
 
@@ -1430,7 +1431,7 @@ static void test_promotion_fifo(void)
     lab_hold_transit();
     inject_seq(&eth, 64, 37, host_text, peer_text);
     netif_set_link_down(&eth);
-    lab_finish_hold(lab_hold_token(), true);
+    lab_finish_hold(lab_hold_token(), UINT64_MAX);
     assert(fifo_count == 0);
     netif_set_link_up(&eth);
 
@@ -1439,7 +1440,7 @@ static void test_promotion_fifo(void)
     inject_seq(&eth, 64, 38, host_text, peer_text);
     netif_ip6_addr_set(&ot, 1, &peer_addr);
     netif_ip6_addr_set_state(&ot, 1, IP6_ADDR_PREFERRED);
-    lab_finish_hold(lab_hold_token(), true);
+    lab_finish_hold(lab_hold_token(), UINT64_MAX);
     assert(fifo_count == 0);
     netif_ip6_addr_set_state(&ot, 1, IP6_ADDR_INVALID);
 
@@ -1452,7 +1453,7 @@ static void test_promotion_fifo(void)
     lab_auto_routes(lab_generation(), (const uint8_t *)host_addr.addr, (const uint8_t *)other_omr.addr);
     inject_seq(&eth, 64, 52, host_text, "fd42:99::cafe");
     assert(fifo_count == 0);
-    lab_finish_hold(lab_hold_token(), true);
+    lab_finish_hold(lab_hold_token(), UINT64_MAX);
     assert(fifo_count == 1 && fifo_log[0].seq == 52 && fifo_log[0].ttl == 63 &&
            ip6_addr_cmp(&fifo_log[0].dst, &other_omr));
 
@@ -1461,7 +1462,7 @@ static void test_promotion_fifo(void)
     lab_hold_transit();
     inject_seq(&eth, 64, 53, host_text, peer_text);
     lab_auto_routes(lab_generation(), (const uint8_t *)other_lan.addr, (const uint8_t *)peer_addr.addr);
-    lab_finish_hold(lab_hold_token(), true);
+    lab_finish_hold(lab_hold_token(), UINT64_MAX);
     assert(fifo_count == 0);
 
     reset_fifo_log();
@@ -1469,7 +1470,7 @@ static void test_promotion_fifo(void)
     lab_hold_transit();
     inject_seq(&eth, 64, 54, host_text, peer_text);
     lab_auto_routes(lab_generation(), NULL, NULL);
-    lab_finish_hold(lab_hold_token(), true);
+    lab_finish_hold(lab_hold_token(), UINT64_MAX);
     assert(fifo_count == 0);
 
     reset_fifo_log();
@@ -1478,7 +1479,7 @@ static void test_promotion_fifo(void)
     inject_seq(&eth, 64, 55, host_text, peer_text);
     lab_invalidate();
     lab_auto_routes(lab_generation(), (const uint8_t *)host_addr.addr, (const uint8_t *)peer_addr.addr);
-    lab_finish_hold(lab_hold_token(), true);
+    lab_finish_hold(lab_hold_token(), UINT64_MAX);
     assert(fifo_count == 0);
 
     // The Ethernet task can disconnect after policy lookup but before
@@ -1491,7 +1492,7 @@ static void test_promotion_fifo(void)
     assert(!disconnect_on_timestamp);
     lab_auto_routes(lab_generation(), (const uint8_t *)host_addr.addr, (const uint8_t *)peer_addr.addr);
     inject_seq(&eth, 64, 57, host_text, peer_text);
-    lab_finish_hold(lab_hold_token(), true);
+    lab_finish_hold(lab_hold_token(), UINT64_MAX);
     assert(fifo_count == 1 && fifo_log[0].seq == 57);
 
     // Restoring identical prefixes after a failed route callback cannot
@@ -1503,7 +1504,7 @@ static void test_promotion_fifo(void)
     unsigned prior_cancelled = lab_hold_stats().cancelled;
     lab_invalidate_if_current(lab_generation());
     lab_auto_routes(lab_generation(), (const uint8_t *)host_addr.addr, (const uint8_t *)peer_addr.addr);
-    lab_finish_hold(lab_hold_token(), true);
+    lab_finish_hold(lab_hold_token(), UINT64_MAX);
     assert(!fifo_count && lab_hold_stats().cancelled == prior_cancelled + 2);
 
     // 6. lwIP requires the entire IPv6 header in the first pbuf. The
@@ -1516,7 +1517,7 @@ static void test_promotion_fifo(void)
     inject_chained_mtu(1281, 60, 43);
     for (uint16_t s = 61; s <= 65; s++) inject_chained_mtu(1280, s, s == 61 ? 40 : 43);
     assert(fifo_count == 0);
-    lab_finish_hold(lab_hold_token(), true);
+    lab_finish_hold(lab_hold_token(), UINT64_MAX);
     assert(fifo_count == 4);
     for (unsigned i = 0; i < 4; i++) {
         assert(fifo_log[i].out == &ot && fifo_log[i].len == 1280 &&
@@ -1547,13 +1548,13 @@ static void test_promotion_fifo(void)
     eth.output_ip6 = capture_fifo;
     for (uint16_t s = 71; s <= 74; s++)
         inject_seq(&eth, 64, s, host_text, peer_text);
-    lab_finish_hold(lab_hold_token(), true);
+    lab_finish_hold(lab_hold_token(), UINT64_MAX);
     assert(fifo_count == 4 && fifo_log[0].seq == 71 && fifo_log[3].seq == 74);
 
     // 8. Empty hold finish leaves normal forwarding open.
     reset_fifo_log();
     lab_hold_transit();
-    lab_finish_hold(lab_hold_token(), true);
+    lab_finish_hold(lab_hold_token(), UINT64_MAX);
     assert(fifo_count == 0);
     inject_seq(&eth, 64, 75, host_text, peer_text);
     assert(fifo_count == 1 && fifo_log[0].seq == 75);
@@ -1569,7 +1570,7 @@ static void test_promotion_fifo(void)
     for (uint16_t s = 80; s <= 83; s++) inject_seq(&eth, 64, s, host_text, peer_text);
     lab_auto_routes(lab_generation(), lan64, replacement);
     for (uint16_t s = 84; s <= 87; s++) inject_seq(&eth, 64, s, host_text, "fd42:99::cafe");
-    lab_finish_hold(lab_hold_token(), true);
+    lab_finish_hold(lab_hold_token(), UINT64_MAX);
     printf("OMR swap delivered=%u full=%u cancelled=%u\n", fifo_count,
            lab_hold_stats().full - stats.full, lab_hold_stats().cancelled - stats.cancelled);
     assert(fifo_count == 4);
@@ -1583,13 +1584,13 @@ static void test_promotion_fifo(void)
     inject_seq(&eth, 64, 88, host_text, peer_text);
     lab_auto_routes(lab_generation(), lan64, replacement);
     lab_auto_routes(lab_generation(), lan64, omr);
-    lab_finish_hold(lab_hold_token(), true);
+    lab_finish_hold(lab_hold_token(), UINT64_MAX);
     assert(!fifo_count);
     lab_hold_transit();
     inject_seq(&eth, 64, 89, host_text, peer_text);
     lab_auto_routes(lab_generation(), (const uint8_t *)other_lan.addr, omr);
     lab_auto_routes(lab_generation(), lan64, omr);
-    lab_finish_hold(lab_hold_token(), true);
+    lab_finish_hold(lab_hold_token(), UINT64_MAX);
     assert(!fifo_count);
 
     // A temporary absence during election without an intervening
@@ -1599,14 +1600,34 @@ static void test_promotion_fifo(void)
     lab_auto_routes(lab_generation(), NULL, NULL);
     lab_auto_routes(lab_generation(), lan64, omr);
     lab_auto_routes(lab_generation(), lan64, omr);
-    lab_finish_hold(lab_hold_token(), true);
+    lab_finish_hold(lab_hold_token(), UINT64_MAX);
     assert(fifo_count == 1 && fifo_log[0].seq == 90);
+
+    // Both requests remain young when the first output crosses the election deadline.
+    for (unsigned delay = 0; delay <= 2; ++delay) {
+        reset_fifo_log();
+        stats = lab_hold_stats();
+        lab_hold_transit();
+        clock_ms += 3000;
+        inject_seq(&eth, 64, 91, host_text, peer_text);
+        inject_seq(&eth, 64, 92, host_text, peer_text);
+        clock_ms += 1999;
+        fifo_advance_ms = delay;
+        lab_finish_hold(lab_hold_token(), clock_ms + 1);
+        fifo_advance_ms = 0;
+        unsigned expected = delay ? 1 : 2;
+        assert(fifo_count == expected && fifo_log[0].seq == 91);
+        if (!delay) assert(fifo_log[1].seq == 92);
+        assert(lab_hold_stats().reinjected == stats.reinjected + expected);
+        assert(lab_hold_stats().cancelled == stats.cancelled + 2 - expected);
+    }
+    puts("PASS  promotion deadline rechecked between queued packets");
 
     eth.output_ip6 = capture;
     ot.output_ip6 = capture;
     stats = lab_hold_stats();
     assert(stats.enqueued == stats.reinjected + stats.expired + stats.cancelled);
-    assert(stats.full == 3 && stats.expired == 2 && stats.cancelled == 15);
+    assert(stats.full == 3 && stats.expired == 2 && stats.cancelled == 17);
     puts("PASS  promotion FIFO order, capacity, expiry, cancellation, prefix changes and MTU");
 }
 

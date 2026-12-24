@@ -168,7 +168,7 @@ unsigned lab_hold_token(void)
     return atomic_load(&promotion);
 }
 
-void lab_finish_hold(unsigned token, bool deliver)
+void lab_finish_hold(unsigned token, uint64_t deliver_before_ms)
 {
     if (token != lab_hold_token() || token == handled) return;
     handled = token;
@@ -180,7 +180,8 @@ void lab_finish_hold(unsigned token, bool deliver)
     for (unsigned i = 0; i < count; i++) {
         struct pbuf *p = batch[i].packet;
         uint32_t age = sys_now() - batch[i].since;
-        bool stale = !deliver || token != lab_hold_token() || token != queued_token ||
+        bool stale = !deliver_before_ms || service_time() >= deliver_before_ms ||
+                     token != lab_hold_token() || token != queued_token ||
                      queued_session != lab_generation() || queued_revision != lab_prefix_revision() ||
                      !lab_enabled();
         if (!stale && age < HOLD_MS) {

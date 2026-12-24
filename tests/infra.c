@@ -271,10 +271,12 @@ static unsigned intentional_stops;
 void lab_stop_forwarding(void) { intentional_stops++; lab_disable(); }
 void lab_hold_transit(void) { token++; }
 unsigned lab_hold_token(void) { return token; }
-void lab_finish_hold(unsigned t, bool deliver)
+static uint64_t last_deadline;
+void lab_finish_hold(unsigned t, uint64_t deliver_before_ms)
 {
     if (t != handled && t == token) {
-        if (deliver) delivered++;
+        last_deadline = deliver_before_ms;
+        if (deliver_before_ms) delivered++;
         handled = t;
     }
 }
@@ -2285,6 +2287,7 @@ static void election_dad_tests(void)
         delay_auto_dad = auto_tentative = false;
         now = next.hold_until_ms + offset;
         apply(&next);
+        assert(last_deadline == (offset < 0 ? (uint64_t)next.hold_until_ms : 0));
         if (offset < 0) releases++;
         assert(handled == token && delivered == releases && lab_auto_ready());
         apply(&next);

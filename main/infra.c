@@ -374,7 +374,7 @@ static void apply(void *arg)
         memcmp(link, installed.link.mPrefix.mFields.m8, 8))
         installed.dad_retry_ms = 0;
     if (now < installed.dad_retry_ms) {
-        lab_finish_hold(r->hold_token, false);
+        lab_finish_hold(r->hold_token, 0);
         return;
     }
     installed.dad_retry_ms = 0;
@@ -393,7 +393,7 @@ static void apply(void *arg)
         // DAD completes so the replacement pair can use the same hold.
         bool rebuilding = !r->valid || (onlink.tentative && memcmp(link, mesh, 8) != 0);
         if (!(keep && rebuilding && r->hold_until_ms > now && !installed.dad_retry_ms))
-            lab_finish_hold(r->hold_token, false);
+            lab_finish_hold(r->hold_token, 0);
         return;
     }
     if (!installed.valid || installed.session != r->session || memcmp(link, installed.link.mPrefix.mFields.m8, 8) ||
@@ -409,9 +409,9 @@ static void apply(void *arg)
     // The TCP/IP callback can run after the OT sample's deadline. A
     // late route may be usable for new traffic, but cannot revive a hold.
     if (r->hold_until_ms && esp_timer_get_time() / 1000 >= r->hold_until_ms)
-        lab_finish_hold(r->hold_token, false);
+        lab_finish_hold(r->hold_token, 0);
     else if (!r->waiting)
-        lab_finish_hold(r->hold_token, true);
+        lab_finish_hold(r->hold_token, r->hold_until_ms);
 }
 
 static void prepare(void *arg)

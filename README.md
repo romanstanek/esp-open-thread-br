@@ -174,7 +174,11 @@ Restarting queries alone left one missing sequence in a Waveshare
 takeover. The Ethernet input path now holds up to four approved requests
 while the promoted router waits for a neighbor. It copies at most 1,280
 bytes per packet and releases the original Ethernet receive buffers.
-Requests held for three seconds or more are discarded. Delivery goes
+Requests held for three seconds or more are discarded. Before each
+reinjection, the router also checks the original five-second promotion
+deadline. If an earlier packet stalls until that deadline, the remaining
+packets count as cancelled even if they are under three seconds old.
+Delivery goes
 through normal lwIP input again to check the route, destination, link and
 hop limit. A session change invalidates the batch. No replies are
 synthesized. The queue can introduce latency and overflow under load.
@@ -1220,7 +1224,9 @@ preference for the next boot explicitly.
 Before an attended power trial, run `lab boot check` on the selected
 leader. Require `boot_check=match`. This checks the current NVS record,
 dataset and routing session, OMR mode, custom prefix and preference,
-and effective RIO preference. For a router or leader, a saved dynamic
+and effective RIO preference. Routes must be ready at both ends of the
+check and the discovery epoch must stay unchanged throughout it.
+For a router or leader, a saved dynamic
 RIO expects medium. An explicit medium override is indistinguishable
 from dynamic at that instant. `boot_check=unverified` includes read and
 lock failures. Stop the trial and investigate. The check cannot predict
