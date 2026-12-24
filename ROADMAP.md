@@ -3634,6 +3634,19 @@ and rejected 200 requests at ingress. These totals weight each scripted
 timing equally. They do not measure macOS gateway selection or predict
 the physical outage duration.
 
+The full host suite and the 24 simulated power-loss and return trials
+against the retained `0931535` builds passed. Power replay reports
+unanswered requests sent before the cut separately from later losses.
+
+At the 16-hour physical checkpoint the installed `5c76c9d` fleet had
+193 samples, 7,680 wired replies, 3,840 mesh replies and no health flags.
+Only MP10 forwarded wired probes. Over the 181 post-warmup samples,
+the largest free block stayed constant on each board. MP10's minimum
+free heap decreased by 240 bytes. Its median allocated block count
+increased by one between the first and last twelve post-warmup polls.
+P4's free heap slope was +1.54 bytes per hour. Continue checking the
+full run before drawing conclusions about memory or clock stability.
+
 ## Evidence for every milestone
 
 - Run [host tests](tools/test.sh) and [firmware verification](tools/verify.py)
