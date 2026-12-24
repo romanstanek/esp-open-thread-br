@@ -62,6 +62,12 @@ returned traffic to the original gateway. Both cut timings delivered
 all 3,600 primary probes. Keeping preferences equal lost 529 at each
 timing. Physical recovery on the candidate remains open.
 
+[Paired packet sizes](FAILOVER-PLAN.md#fragmented-replies-during-reverse-handoff)
+show why both sizes matter. With equal preferences, 1,232-byte payloads
+lost 153 and 156 probes in the two simulated reverse cuts, versus 529
+each at 8 bytes. Relay retry expiries increased in aggregate. Demotion
+delivered all primary probes at both sizes and both timings.
+
 In [simulated leader loss](FAILOVER-PLAN.md#survivor-network-id-timeout),
 a 30-second timeout reduced median first reply from 129.773 to 47.001
 seconds with the update acknowledged. When the original leader returned

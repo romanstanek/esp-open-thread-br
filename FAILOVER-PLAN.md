@@ -3200,6 +3200,55 @@ An independent pass with a new baseline completed all 12 withdrawals.
 That fresh pass makes no claim about continuity with the cancelled
 attempt. Require boot IDs for evidence of same-boot recovery.
 
+### Fragmented replies during reverse handoff
+
+On 24 December, [the paired stream sweep](tests/relay_stream.py) repeated
+the two-pass rotation with 8 and 1,232 echo payload bytes, giving 56
+and 1,280 IPv6 bytes. Each pair starts with the same Nexus seed. Size
+changes traffic throughout both passes, so radio events can diverge
+before the second cut. Results below cover the second pass, with A
+restored and B isolated for four seconds. Each row covers 100 seeds
+per build. All misses occurred during the 36 primary sends per seed.
+All five rollback sends and the separate recheck per seed succeeded.
+
+| Payload bytes | B cut at | B preference | Misses in 3,600 probes | Relay retry expiries | Longest delivered RTT |
+| ---: | ---: | --- | ---: | ---: | ---: |
+| 8 | 22 s | Medium | 529 | 400 | 8 ms |
+| 8 | 24 s | Medium | 529 | 400 | 8 ms |
+| 1,232 | 22 s | Medium | 153 | 824 | 365 ms |
+| 1,232 | 24 s | Medium | 156 | 797 | 324 ms |
+| 8 | 22 or 24 s, each | Low | 0 | 0 | 21 ms |
+| 1,232 | 22 or 24 s, each | Low | 0 | 0 | 259 ms |
+
+With equal preferences, every paired seed lost fewer full-size probes
+than small ones. The full-size run had more relay retry expiries in
+39 seeds at 22 seconds and 35 at 24 seconds. In 24 and 23 seeds,
+respectively, the counter rose during a slot with a successful reply.
+The counter covers the entire relay. It cannot identify which fragment
+or datagram exhausted a retry budget. The first isolated full-size
+slot already recorded four expiries. The small probes accumulated four
+over four slots. A full-size-only test would understate small-packet
+loss in this fixture.
+
+With B demoted, all 100 full-size replies sent at the demotion boundary
+reached A directly through the relay. At 8 bytes, 42 went directly to
+A, 51 went through B first and seven reached B. All four nodes showed
+the lower preference by the next sample in both sizes.
+
+The peer checks request ID, addresses and every payload byte after
+reassembly. Each gateway verifies reply origin, endpoints, payload
+length, byte pattern and ICMPv6 checksum. The checker requires peer
+receipt before or in the same millisecond as the matching reply and a
+round trip under one second. The forwarding trace identifies the
+fragment carrying the ICMP header. Only a complete gateway callback
+counts as delivery. Negative controls retain the trace while removing
+the gateway receipt or shifting the peer timestamp beyond the window.
+
+Repeat with `python3 tests/relay_stream.py build-ot-radio` and
+`build-ot-return` after rebuilding the stock and traced executables.
+The results measure simulated Thread delivery to the host callback.
+The Ethernet path and actual four-board handoff still need measurement.
+
 ### Firmware retry after clearing route preference
 
 The candidate automatic worker watches a low-to-medium transition on
