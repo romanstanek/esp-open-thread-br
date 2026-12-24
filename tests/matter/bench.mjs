@@ -4,8 +4,9 @@ import { isIPv6 } from "node:net";
 import { setTimeout as sleep } from "node:timers/promises";
 import { ServerNode, ControllerBehavior, IcdClient, NodeId, Seconds } from "@matter/main";
 import { IcdManagementClient } from "@matter/main/behaviors/icd-management";
+import { OnOff } from "@matter/main/clusters/on-off";
 import { IcdManagement } from "@matter/main/clusters/icd-management";
-import { FabricAuthority, PeerSet, SessionManager } from "@matter/main/protocol";
+import { FabricAuthority, PeerSet, Read, SessionManager } from "@matter/main/protocol";
 import { Network, ipv6ToBytes } from "@matter/general";
 import { validateRenumber } from "./bench-config.mjs";
 
@@ -441,6 +442,24 @@ function observeSession(node, peer, interrupted, observers) {
     return check;
 }
 
+// Require the attribute on the wire. getStateOf can fill an empty response
+// from local state, even when version filters have been disabled.
+async function readOnOff(peer, endpoint) {
+    const cluster = OnOff.Cluster;
+    const request = Read({ fabricFilter: true }, Read.Attribute({ endpoint, cluster, attributes: "onOff" }));
+    let value;
+    for await (const chunk of peer.interaction.read({ ...request, includeKnownVersions: true })) {
+        for await (const report of chunk) {
+            requireState(value === undefined && report.kind === "attr-value" &&
+                report.path.endpointId === endpoint && report.path.clusterId === cluster.id &&
+                report.path.attributeId === cluster.attributes.onOff.id && typeof report.value === "boolean");
+            value = report.value;
+        }
+    }
+    requireState(value !== undefined);
+    return value;
+}
+
 export async function operate(node, config, role, action, passcode, identity, transport, onWatchReady) {
     requireState(transport === "ipc" || transport === "node-udp6");
     const fabric = identity.fingerprint.slice(0, 16);
@@ -458,6 +477,7 @@ export async function operate(node, config, role, action, passcode, identity, tr
             const { port } = config;
             let clock;
             const checks = [];
+            let reversed = false;
             const states = sessions.map(({ peer, light }, i) => {
                 const state = { role: roles[i], endpoint: config[roles[i]].endpoint,
                     before: light.state.onOff.onOff, interruptions: 0 };
@@ -470,6 +490,7 @@ export async function operate(node, config, role, action, passcode, identity, tr
                 // light changes much later. Polling both together loses this.
                 const event = light.events.onOff.onOff$Changed;
                 const record = value => {
+                    if (state.changed_ms !== undefined && value === state.before) reversed = true;
                     if (value === !state.before && state.changed_ms === undefined)
                         state.changed_ms = clock ? clock.stamp() : null;
                 };
@@ -503,28 +524,51 @@ export async function operate(node, config, role, action, passcode, identity, tr
                 requireState(state.on === !state.before && state.interruptions === 0);
             }
             const completed_ms = clock.stamp();
-            requireState(completed_ms !== null);
+            requireState(completed_ms !== null && !reversed);
             return { ...evidence, action, subscribed: true, completed_ms };
         } finally {
             for (const stop of observers) stop();
         }
     }
     const { peer, light } = await connect(node, config, role, action, passcode, identity);
-    const before = light.state.onOff.onOff;
-    const actuating = action === "on" || action === "off";
-    if (actuating) {
-        node.env.get(Network).checkPath();
-        await light.act(a => action === "on" ? a.onOff.on() : a.onOff.off());
-        for (let i = 0; i < 300 && light.state.onOff.onOff !== (action === "on"); i++) await sleep(100);
-        requireState(light.state.onOff.onOff === (action === "on"));
+    const observers = [];
+    let interrupted = false;
+    try {
+        const check = observeSession(node, peer, () => { interrupted = true; }, observers);
+        const status = peer.events.network.subscriptionStatusChanged;
+        const observe = active => { if (!active) interrupted = true; };
+        status.on(observe);
+        observers.push(() => status.off(observe));
+        let before = light.state.onOff.onOff;
+        const actuating = action === "on" || action === "off";
+        const target = action === "on";
+        const network = node.env.get(Network);
+        if (actuating) {
+            network.checkPath();
+            await light.act(a => {
+                check();
+                requireState(!interrupted);
+                // A report can arrive while the endpoint action is queued.
+                before = light.state.onOff.onOff;
+                requireState(typeof before === "boolean");
+                return target ? a.onOff.on() : a.onOff.off();
+            });
+            for (let i = 0; i < 300 && !interrupted && light.state.onOff.onOff !== target; i++) await sleep(100);
+            requireState(light.state.onOff.onOff === target);
+        }
+        check();
+        requireState(!interrupted);
+        network.checkPath();
+        const on = await readOnOff(peer, config[role].endpoint);
+        requireState(await peer.act(a => a.network.subscriptionActive));
+        requirePeerBinding(node, peer, config, role, identity.fabric);
+        check();
+        requireState(!interrupted && light.state.onOff.onOff === on && (!actuating || on === target));
+        return { transport, role, action, subscribed: true, before, on, fabric,
+            transitioned: actuating ? before !== on : undefined };
+    } finally {
+        for (const stop of observers) stop();
     }
-    requireState(await peer.act(a => a.network.subscriptionActive));
-    requirePeerBinding(node, peer, config, role, identity.fabric);
-    const on = light.state.onOff.onOff;
-    // Another report can arrive during the final subscription check.
-    if (actuating) requireState(on === (action === "on"));
-    return { transport, role, action, subscribed: true, before, on, fabric,
-        transitioned: actuating ? before !== on : undefined };
 }
 
 // No state report by the deadline leaves the remote outcome unknown.
@@ -536,7 +580,6 @@ export async function operateGroup(node, config, action, identity, transport, ne
     requireState(["enroll-group", "group-on", "group-off", "group-status"].includes(action));
     const { groupId, enrollGroup, groupAddress, verifyGroupMembers } = await import("./bench-groups.mjs");
     const { Invoke, InvokeResult, PeerAddress } = await import("@matter/main/protocol");
-    const { OnOff } = await import("@matter/main/clusters/on-off");
     const { fabric } = identity;
     const members = [], observers = [];
     const inspecting = action === "group-status";

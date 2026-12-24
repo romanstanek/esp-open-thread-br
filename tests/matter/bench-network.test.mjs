@@ -126,6 +126,22 @@ const cfg = {
 const bind = { type: "udp6", listeningPort: cfg.port, listeningAddress: cfg.controller };
 const payload = Uint8Array.of(0, 127, 255);
 
+async function directPeer(peer, read) {
+    const { BasicSet, Observable } = await import("@matter/general");
+    peer.sessions = new BasicSet({});
+    Object.defineProperty(peer, "hasSession", { get() { return this.sessions.size > 0; } });
+    peer.events = { network: { subscriptionStatusChanged: Observable() } };
+    peer.interaction = { async *read(request) {
+        assert.equal(request.includeKnownVersions, true);
+        const path = { endpointId: 1, clusterId: 6, attributeId: 0 };
+        assert.deepEqual(request.attributeRequests, [path]);
+        const value = read();
+        if (Array.isArray(value)) yield value;
+        else if (value !== undefined) yield [{ kind: "attr-value", path, value }];
+    } };
+    return peer;
+}
+
 test("restore checks the individual peer before startup and after subscription", async () => {
     const identity = { fingerprint: "a".repeat(64), fabric: { fabricIndex: 1, icd: { wakefulnessFor() {} } } };
     const expected = { type: "udp", ip: "FD22:0:0:0:0:0:0:3", port: 5540 };
@@ -154,7 +170,10 @@ test("restore checks the individual peer before startup and after subscription",
     active = { descriptor: { operationalAddress: swapped } };
     await assert.rejects(run("always_on", "status"), /Unexpected bench state/);
     assert.equal(starts, 1);
-    saved = active = { descriptor: { operationalAddress: expected } };
+    peer.descriptor = { operationalAddress: expected };
+    await directPeer(peer, () => false);
+    saved = active = peer;
+    peers.checkPath = () => {};
     assert.equal((await run("always_on", "status")).on, false);
     // An interface failure discovered after subscription must prevent
     // entry into the light's actuation callback.
@@ -163,20 +182,26 @@ test("restore checks the individual peer before startup and after subscription",
         await assert.rejects(run("always_on", action), /wired path lost/);
 });
 
-test("direct commands reject a reversal during the final subscription check", async () => {
+test("direct commands require a live subscription, an explicit read and a stable final state", async () => {
     const identity = { fingerprint: "a".repeat(64), fabric: { fabricIndex: 1, icd: { wakefulnessFor() {} } } };
     const operationalAddress = { type: "udp", ip: cfg.always_on.address, port: 5540 };
-    const lookup = { get: () => ({ descriptor: { operationalAddress } }), checkPath() {} };
     for (const action of ["on", "off"]) {
         const target = action === "on";
         const state = { onOff: { onOff: !target } };
-        let invoked = false, revert = true;
+        let invoked = false, revert = true, fault;
+        let reads = 0;
         const light = { state, async act(fn) {
+            if (fault === "early") state.onOff.onOff = target;
             await fn({ onOff: {
                 on() { state.onOff.onOff = true; },
                 off() { state.onOff.onOff = false; },
             } });
             invoked = true;
+            if (fault === "gap") {
+                peer.sessions.delete([...peer.sessions][0]);
+                peer.sessions.add({});
+            }
+            if (fault === "inactive") peer.events.network.subscriptionStatusChanged.emit(false);
         } };
         const peer = {
             peerAddress: { nodeId: 11n, fabricIndex: 1 },
@@ -190,16 +215,38 @@ test("direct commands reject a reversal during the final subscription check", as
                 return result;
             },
         };
+        await directPeer(peer, () => {
+            reads++;
+            if (fault === "empty") return undefined;
+            const path = { endpointId: 1, clusterId: 6, attributeId: 0 };
+            const report = { kind: "attr-value", path, value: target };
+            if (fault === "wrong endpoint") return [{ ...report, path: { ...path, endpointId: 2 } }];
+            if (fault === "duplicate") return [report, report];
+            if (fault === "status only") return [{ kind: "attr-status", path, status: 0 }];
+            return fault === "stale" ? !target : target;
+        });
+        peer.descriptor = { operationalAddress };
+        const lookup = { get: () => peer, checkPath() {} };
         const node = { peers: { get: () => peer }, env: { get: () => lookup } };
         const run = () => operate(node, cfg, "always_on", action, undefined, identity, "ipc");
         await assert.rejects(run(), /Unexpected bench state/);
         assert.ok(invoked);
         revert = false;
+        fault = "early";
+        assert.equal((await run()).transitioned, false);
+        for (fault of ["gap", "inactive", "stale", "empty", "wrong endpoint", "duplicate", "status only"]) {
+            state.onOff.onOff = !target;
+            await assert.rejects(run(), /Unexpected bench state/, fault);
+        }
+        fault = undefined;
+        state.onOff.onOff = !target;
+        reads = 0;
         for (const transitioned of [true, false]) {
             const result = await run();
             assert.equal(result.on, target);
             assert.equal(result.transitioned, transitioned);
         }
+        assert.equal(reads, 2);
     }
 });
 
@@ -450,7 +497,7 @@ test("a watch detects loss of the last session even if the SDK keeps subscriptio
     const node = { peers: lookup, env: { get: () => lookup } };
     const watch = () => operate(node, cfg, "both", "watch", undefined, identity, "ipc");
     const first = peers.get(11n).sessions;
-    let gap = false, ready = 0;
+    let gap = false, reverse = false, ready = 0;
     t.mock.method(console, "log", line => {
         assert.ok(JSON.parse(line).waitingForChange);
         ready++;
@@ -459,6 +506,13 @@ test("a watch detects loss of the last session even if the SDK keeps subscriptio
             light.state.onOff.onOff = !light.state.onOff.onOff;
             light.events.onOff.onOff$Changed.emit(light.state.onOff.onOff);
             if (id === 11n) {
+                // The first light may report again while waiting for sleepy.
+                // Returning to the target cannot erase an intervening reversal.
+                const target = light.state.onOff.onOff;
+                for (const value of reverse ? [!target, target] : [target]) {
+                    light.state.onOff.onOff = value;
+                    light.events.onOff.onOff$Changed.emit(value);
+                }
                 const [old] = first;
                 if (!gap) first.add({});
                 first.delete(old);
@@ -467,10 +521,13 @@ test("a watch detects loss of the last session even if the SDK keeps subscriptio
         }
     });
     assert.equal((await watch()).subscribed, true); // overlapping sessions
+    reverse = true;
+    await assert.rejects(watch(), /Unexpected bench state/);
+    reverse = false;
     gap = true;
     await assert.rejects(watch(), /Unexpected bench state/);
-    assert.equal(ready, 2);
+    assert.equal(ready, 3);
     first.delete([...first][0]);
     await assert.rejects(watch(), /Unexpected bench state/);
-    assert.equal(ready, 2); // no readiness announcement without a session
+    assert.equal(ready, 3); // no readiness announcement without a session
 });

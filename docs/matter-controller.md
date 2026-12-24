@@ -188,9 +188,16 @@ and tap capture. This check does not apply to ordinary sleepy children
 without LIT registration.
 
 For each role, establish the initial state and command a transition.
-The controller checks the requested state again after its final
-subscription check. If the light reverts during that check, the command
-fails even though the original write may have reached the device.
+The controller samples the initial value inside the On or Off action
+so a report received while the action is queued cannot earn credit for
+a transition. After the subscription shows the requested value, the
+controller explicitly reads OnOff from that endpoint without a cached
+version filter. Pair and status also require this read. Exactly one
+boolean attribute value must arrive and agree with the local state
+after the final subscription check. Loss of the last CASE session or
+an inactive subscription during this observation invalidates the result,
+even if the peer reconnects. The extra read needs an awake peer and can
+fail after a command has already reached the device.
 Observe the intended physical light and confirm that the other stays
 unchanged. Repeat in the opposite direction. For `watch`, wait for
 `waitingForChange`, then switch that light locally after one minute.
@@ -213,7 +220,9 @@ For a short handoff, start `tools/matter-bench.sh both watch`. This
 read-only action opens both subscriptions on one socket. Wait for
 `waitingForChange`, perform the planned handoff, then switch both lights
 locally within the same 90-second window. Both must end in the opposite
-state. The check fails if the SDK signals an inactive subscription
+state. A reported reversal after the first change invalidates the watch
+even if the light returns to the target. Repeated reports of the same
+value are allowed. The check fails if the SDK signals an inactive subscription
 during observation. The controller also checks for a usable CASE session
 on each peer and records a gap if the last session closes. A sleepy
 subscription can remain marked active after that closure. A later
