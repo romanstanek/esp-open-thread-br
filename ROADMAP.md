@@ -3562,6 +3562,34 @@ shrunk since the first hour. MP10 free heap was down 192 bytes, with
 provides no MAC or Spinel counter coverage. The run cannot establish
 physical cold-start recovery or service updates on the candidate.
 
+### Matter recovery and fleet qualification on December 23
+
+Firmware `0931535` closes a Matter forwarding grant if a gateway acquires
+the controller address or either light's address. Removing that address
+does not reopen the grant. Five lwIP variants passed the regression.
+The full host suite, four Backbone TMF builds and retained artifact
+recheck passed. Cleanup removed 4,432.9 MiB and retained an 882 MiB
+checkout. The fleet report SHA-256 is
+`be3d8af59450dd9d16674c745477de768080f355b30b2bf785313403816dc614`.
+
+Synthetic replay covered 24 power interruptions and returns, 48 handoffs,
+48 discovery queries, four cold starts and six Matter commands on each
+of 12 ordered gateway pairs. The later [parent observation replay](docs/sleepy-child.md#replay-parent-observations-with-command-and-grant-logs)
+at `843ff28` also passed all 12 pairs using the same retained images.
+It matches the sleepy light's address in both child tables and checks
+the child's extended MAC across captures. When present, the always-on
+light must occupy a distinct receiver-on child entry. These are simulated
+command records and parent tables. The two physical lights remain required.
+
+At 15 hours 40 minutes the installed `5c76c9d` fleet had 189 samples,
+7,520 wired and 3,760 mesh replies with no reported health issues. MP10
+was still the only forwarding gateway. With a three-second final delay
+and 250 ms assumed polling variation, the current P4 samples alone
+allowed a modeled 48-hour margin of −3 to +3 seconds. Including 117
+earlier samples for clock calibration narrowed this to −2 to 0 seconds.
+At 500 ms the combined range was −3 to +1 second. No previous traffic
+counts toward the current run. Only the measured endpoint can qualify it.
+
 ## Evidence for every milestone
 
 - Run [host tests](tools/test.sh) and [firmware verification](tools/verify.py)
