@@ -767,7 +767,7 @@ tools/test-cable-query.sh --full
 ```
 
 The full sweep uses 100 seeds, two OMR configurations, three poll periods
-and five schedules per timer configuration. Omit `--full` for four seeds.
+and eight schedules per timer configuration. Omit `--full` for four seeds.
 The automatic configuration uses generated OMR prefixes. The custom
 configuration gives A high and B low **OMR** preference. Both leave
 route information option (RIO) preference under OpenThread control.
@@ -794,7 +794,7 @@ the parent to list NEW and B to install it, in addition to the advertised
 conditions. The other waited 500 ms after the advertised conditions.
 These controls do not establish a safe fixed delay for real peers.
 
-The remaining schedule repeats the advertised case until B first
+The upstream echo schedule repeats the advertised case until B first
 reports a query timeout. At that point the child sends one echo from
 NEW to B's own OMR address. The child must receive the matching reply.
 Both schedules retry from the LAN one second after timeout. Without
@@ -826,3 +826,78 @@ child locator throughout. Separate first packet, query, retry, cache
 and reply times. Record intervening child traffic and any change in next
 hop. Never clear the cache during measurement. Leave unobserved
 transitions unknown. The physical four-host soak has no such child trial.
+
+### UDP service after a sleepy address query times out
+
+Add `--reports` to either sweep above to run just the advertised control
+and three UDP schedules. B starts each UDP trial with a grant for OLD.
+The harness checks that this grant is inactive by the first query timeout
+for NEW. Only trials reaching that timeout exercise the UDP exchange.
+
+The child then sends a one-byte report from NEW port 5540 through its
+parent and B to the LAN host on port 49153. All three schedules retry
+the LAN echo one second after timeout. Each attempts a UDP command in
+the reverse direction after the echo reply. The late schedule also waits
+for delivery of a fresh report. The harness checks both endpoints,
+ports, payload and checksum, and verifies delivery at the LAN hook and
+child socket separately from the forwarding decision.
+
+| Schedule | Grant for NEW | Report at timeout | Later report | Command at child |
+| --- | --- | --- | --- | --- |
+| report | Before first report | Delivered | None | Once |
+| denied | None | Dropped at B | None | None |
+| late | 1 s after timeout | Dropped at B | Distinct byte at +10 s delivered | Once |
+
+Both timer configurations passed 4,800 simulations each. Each schedule
+had 185 matched timeouts out of 600 advertised starts. In every one,
+B learned NEW by the one-second retry even if it dropped the UDP report.
+The retry reply arrived at the same simulated millisecond across all
+three UDP schedules for each seed, poll period and OMR configuration.
+A successful ping alone would have missed every denied exchange.
+
+For the 170 timeouts with five-second polling, the first column measures
+from the original LAN request. The command columns measure from B's
+first observed query timeout and include the wait for the echo reply.
+
+| Nexus timers | Echo recovered, all UDP schedules | Child received command, immediate grant | Child received command, late grant |
+| --- | ---: | ---: | ---: |
+| Stock | 10.017–10.113 s | 9.029–10.032 s | 14.030–15.032 s |
+| ESP FTD | 5.014–5.115 s | 7.030–8.012 s | 12.031–13.010 s |
+
+With a late grant the echo recovered before the second report. No
+earlier report reached the LAN after the grant. The ten-second interval
+is a test input. These synthetic UDP packets exercise the forwarding
+policy and Thread transport. Real Matter Check-In, controller retries,
+device wake windows and physical route selection remain unmeasured.
+
+### Offline comparison of gateway and parent observations
+
+For a future supervised capture, use a private JSONL log from one host.
+Each line contains `board`, `command`, `reply` (without prompt or echo,
+including OT's final Done), `start` and `end`. Each timestamp is a pair
+of wall and monotonic nanoseconds in that order. Record the following
+sequence with gateway G and a different parent P.
+
+1. G and P each report `lab status`, then P reports `ot child table`.
+2. G reports `ot eidcache` with NEW absent, then querying NEW.
+3. P reports `ot childip` with NEW absent, then present. Keep a known
+   address of the same sleepy child visible throughout these reads.
+4. G reports `ot eidcache` still querying NEW, then in the first retry.
+5. P reports `ot child table` and `lab status`, then G reports `lab status`.
+
+Allow consecutive child address samples and repeated pending queries in
+step 4. Separate commands strictly on both clocks. Each read and gap
+must fit within one second, the sequence within ten seconds and clock
+offset variation within 100 ms. Retain 12–128 records up to 1 MiB.
+
+```sh
+python3 tools/child_resolution.py "$LOG" "$KNOWN" "$NEW" \
+  --build-root "$ROOT" --report-sha256 "$PIN"
+```
+
+Use distinct private fd00::/8 host addresses and a pinned Backbone TMF
+fleet build. The tool checks image and boot identities, ESP query timers,
+child identity and lease margin. It reports observation intervals relative
+to the first pending read's start and the remaining retry timer. Synthetic
+transcripts tested the checker. Samples cannot establish uninterrupted
+state, the first LAN send, query arrival at P or the cause of a timeout.

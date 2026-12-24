@@ -3743,6 +3743,14 @@ runs a single child echo to the survivor at timeout reduced that to
 about five seconds. The simulator controlled next hops and sampled
 parent registration. Physical timing and device behavior remain open.
 
+In [paired UDP trials](docs/renumbering.md#udp-service-after-a-sleepy-address-query-times-out),
+all 185 timed-out cases per timer configuration recovered ping at the
+same time with immediate, missing or late permission for NEW. With no
+grant, zero reports or commands passed. A late grant delivered only a
+fresh report and its return command. The 9,600 Nexus runs include the
+controls. The offline parent and gateway timing checker has synthetic
+coverage. Neither result establishes physical Matter recovery.
+
 The [split discovery replay](docs/srp.md#four-board-split-registration-trial)
 now requires traffic on both gateways during publication, restart and
 withdrawal. Two retained fleets (`0931535` and `ee9880a`) each passed

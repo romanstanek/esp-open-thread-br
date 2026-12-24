@@ -10,6 +10,10 @@ import subprocess
 from typing import NamedTuple
 
 
+REPORTS = ("report", "denied", "late")
+CHILD_TRAFFIC = ("upstream", *REPORTS)
+
+
 class Result(NamedTuple):
     child: int
     installed: int
@@ -20,6 +24,8 @@ class Result(NamedTuple):
     retry: int
     eligible: int
     recovered: int
+    report: int
+    control: int
 
 
 def run(job):
@@ -65,18 +71,37 @@ def run(job):
             raise ValueError(f"Expected a query before observed registration in {log}")
         recovery, = re.findall(r"^eligible=(\d+) recovered=(\d+)$", text, re.M)
         eligible_again, recovered = map(int, recovery)
-        if gate == "upstream":
+        if gate in CHILD_TRAFFIC:
             learned, = re.findall(r"^learned=(\d+) id=3$", text, re.M)
             valid = (sent < query < retry < int(learned) <= retry + 1000 <= recovered and
                      not eligible_again and cached)
         else:
             valid = (sent < query < retry < eligible_again < cached and recovered >= eligible_again and
                      abs(eligible_again - retry - delay*1000) <= 100)
+    report = control = 0
+    udp = re.findall(r"^udp .*|^control .*", text, re.M)
+    if outcome == "unresolved" and gate in REPORTS:
+        allowed = int(gate != "denied")
+        sent_count = 2 if gate == "late" else 1
+        times, = re.findall(r"^report_ms=(\d+) control_ms=(\d+)$", text, re.M)
+        report, control = map(int, times)
+        if allowed:
+            earliest = 10000 if gate == "late" else 0
+            if gate == "late":
+                valid = valid and recovered - retry < earliest
+            valid = valid and earliest <= report < earliest + 1000 and control >= max(report, recovered - retry)
+        else:
+            valid = valid and not (report or control)
+        valid = valid and udp == [
+            f"udp sent={sent_count} router={sent_count} emitted={allowed} host={allowed}",
+            f"control sent=1 attempted=1 forwarded={allowed} child={allowed}"]
+    elif udp:
+        raise ValueError(f"Unexpected service traffic in {log}")
     if not valid:
         raise ValueError(f"Unexplained result in {log}")
     if gate in ("registered", "settled") and outcome != "delivered":
         raise ValueError(f"Lost ready request in {log}")
-    return Result(child, installed, rio, parent, sent, outcome, retry, eligible_again, recovered)
+    return Result(child, installed, rio, parent, sent, outcome, retry, eligible_again, recovered, report, control)
 
 
 def main():
@@ -84,10 +109,14 @@ def main():
     parser.add_argument("build", type=Path)
     parser.add_argument("--full", action="store_true")
     parser.add_argument("--board-timers", action="store_true")
+    parser.add_argument("--reports", action="store_true", help="only run the silent and UDP comparison")
     args = parser.parse_args()
     timers = (3, 15) if args.board_timers else (6, 4)
     seeds = range(1, 101) if args.full else (1, 4, 16, 86)
-    gates = ("child", "advertised", "registered", "settled", "upstream")
+    gates = ("advertised", *REPORTS)
+    if not args.reports:
+        gates += ("child", "registered", "settled", "upstream")
+    timeouts = identical = 0
     with ThreadPoolExecutor(max_workers=4) as pool:
         for poll, high in product((250, 1000, 5000), (False, True)):
             jobs = product([args.build.resolve()], [poll], [high], seeds, gates, [timers])
@@ -96,9 +125,14 @@ def main():
                 matched = rows[start:start+len(gates)]
                 if len({row[:2] for row in matched}) != 1:
                     raise ValueError(f"Child or policy changed across gates: {matched}")
-                # The upstream arm only changes behavior after the first timeout.
-                if matched[1][:7] != matched[4][:7]:
-                    raise ValueError(f"Unmatched control: {matched}")
+                # All child-initiated traffic follows the same first timeout.
+                for gate, result in zip(gates, matched):
+                    if gate in CHILD_TRAFFIC and matched[0][:7] != result[:7]:
+                        raise ValueError(f"Unmatched {gate} control: {matched}")
+                if matched[0].outcome == "unresolved":
+                    timeouts += 1
+                    replies = {matched[gates.index(g)].recovered for g in REPORTS}
+                    identical += len(replies) == 1
             for i, gate in enumerate(gates):
                 group = rows[i::len(gates)]
                 counts = Counter(row.outcome for row in group)
@@ -107,11 +141,17 @@ def main():
                 print(f"poll={poll} custom={high} gate={gate} {dict(counts)}", flush=True)
                 unresolved = [r for r in group if r.outcome == "unresolved"]
                 if unresolved:
-                    for label in ("retry", "eligible", "recovered"):
-                        if label == "eligible" and gate == "upstream":
+                    for label in ("retry", "eligible", "recovered", "report", "control"):
+                        if label in ("report", "control"):
+                            if gate in ("report", "late"):
+                                times = [getattr(r, label) for r in unresolved]
+                                print(f"  {label} after timeout={min(times)}..{max(times)} ms")
+                            continue
+                        if label == "eligible" and gate in CHILD_TRAFFIC:
                             continue
                         values = [getattr(r, label) - r.sent for r in unresolved]
                         print(f"  {label}={min(values)}..{max(values)} ms")
+    print(f"Identical echo recovery across all three UDP schedules: {identical}/{timeouts} timeouts")
     print(f"PASS  {len(seeds)*len(gates)*6} first-request cable simulations")
 
 

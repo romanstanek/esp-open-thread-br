@@ -169,6 +169,7 @@ int main(int argc, char **argv)
     if (argc == 6 && !strcmp(argv[2], "--takeover")) {
         takeover = argv[3];
         VerifyOrQuit(!strcmp(takeover, "child") || !strcmp(takeover, "advertised") ||
+                     !strcmp(takeover, "report") || !strcmp(takeover, "denied") || !strcmp(takeover, "late") ||
                      !strcmp(takeover, "upstream") || !strcmp(takeover, "registered") || !strcmp(takeover, "settled"));
     }
     unsigned pollMs = 5000, phaseMs = 0;

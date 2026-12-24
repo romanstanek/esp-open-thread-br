@@ -59,6 +59,12 @@ static void discovered_arm(uint32_t now)
     assert(grant.accepted);
 }
 
+static void discovered_arm_peer(const uint8_t *peer, uint32_t now)
+{
+    memcpy(grant.peer, peer, sizeof(grant.peer));
+    discovered_arm(now);
+}
+
 static void discovered_init(const uint8_t *host, const uint8_t *peer, uint32_t now)
 {
     assert(!netif_list);
@@ -114,6 +120,8 @@ static int discovered_forward(bool from_lan, const uint8_t *packet, uint16_t len
 __attribute__((visibility("default"))) const DiscoveredApi DISCOVERED_API = {
     .init = discovered_init,
     .arm = discovered_arm,
+    .arm_peer = discovered_arm_peer,
+    .matter_enabled = lab_matter_enabled,
     .off = discovered_off,
     .stop = discovered_stop,
     .drop_control = lab_drop_control,

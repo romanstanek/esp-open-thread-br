@@ -1,7 +1,7 @@
 #pragma once
 #include <openthread/platform/infra_if.h>
 
-#include "discovered_api.h"
+#include "cable_service.hpp"
 
 // A LAN-only node generates and validates real ICMP datagrams. The chosen
 // Ethernet next hop is a test input. Sample actual manager prefixes without
@@ -94,11 +94,17 @@ struct CableEcho {
         SuccessOrQuit(otIp6Send(ot, message));
     }
 
+    CableService service;
+
     static void Reply(otMessage *message, void *ctx)
     {
         auto &path = *static_cast<Path *>(ctx);
         auto &t = path.trial;
         uint8_t in[56], out[1280];
+        if (otMessageGetLength(message) == 49 && otMessageRead(message, 0, in, 49) == 49 && in[6] == 17) {
+            VerifyOrQuit(&path == &t.b);
+            t.service.Forward(path.router, message, in);
+        }
         if (otMessageGetLength(message) == sizeof(in) && otMessageRead(message, 0, in, sizeof(in)) == sizeof(in) &&
             in[6] == 58 && in[40] == 129 && !memcmp(in + 24, &t.host, 16)) {
             VerifyOrQuit(t.via && t.accepted && !t.returned && !memcmp(in + 8, &t.dst, 16) &&
@@ -145,6 +151,11 @@ struct CableTrace {
 static void CablePacket(const InfraIfPacketInfo &info, std::vector<uint8_t> &bytes, PacketAction &action, void *context)
 {
     auto &t = *static_cast<CableTrace *>(context);
+    if (t.echo.service.controlSent && info.mSrcNodeId == t.echo.lan->GetId() && bytes.size() == 49 && bytes[6] == 17) {
+        action.mDrop = true; // inject only through B, never through a direct Nexus LAN copy
+        t.echo.service.ControlIngress(t.echo.b.router, bytes.data());
+        return;
+    }
     if (t.echo.lan && info.mSrcNodeId == t.echo.lan->GetId() && bytes.size() == 56 &&
         bytes[6] == 58 && bytes[40] == 128) {
         // Nexus would fan a Thread destination out to every interface.
@@ -239,6 +250,9 @@ struct Takeover {
 
     bool Upstream() const { return gate && !strcmp(gate, "upstream"); }
 
+    bool Late() const { return gate && !strcmp(gate, "late"); }
+    bool Report() const { return gate && (!strcmp(gate, "report") || !strcmp(gate, "denied") || Late()); }
+
     bool Ready(unsigned elapsed) const
     {
         if (!strcmp(gate, "child")) return true;
@@ -282,8 +296,23 @@ struct Takeover {
             VerifyOrQuit(preferred && next == echo.dst);
             ObserveCache(echo.b.router, next, elapsed);
             // Keep the first probe independent. If the query timed out,
-            // retry at +1 s in both arms. Only the upstream arm originates
-            // an echo from the child's NEW address to B at timeout.
+            // retry at +1 s with or without a child-originated message.
+            if (Report() && retry) {
+                auto &service = echo.service;
+                if (elapsed == retry) {
+                    VerifyOrQuit(echo.b.Matches());
+                    service.Start(child, echo.lan, echo.host, next, !strcmp(gate, "report"));
+                }
+                if (Late() && elapsed == retry + 1000) {
+                    VerifyOrQuit(service.atRouter == 1 && !service.emittedUdp);
+                    service.Grant();
+                }
+                if (Late() && elapsed == retry + 10000) {
+                    VerifyOrQuit(echo.id == 3 && echo.received);
+                    service.SendReport(child);
+                }
+                if (echo.received && !service.controlSent && (!Late() || service.atHost)) service.SendControl();
+            }
             if (retry == elapsed && Upstream()) {
                 Ip6::Address gateway;
                 VerifyOrQuit(Address(echo.b.router, replacement, &gateway) == Preferred);
@@ -314,9 +343,9 @@ struct Takeover {
         printf("parent=%u query=%u retry=%u cached=%u\n", registered, query, retry, cached);
         VerifyOrQuit(echo.accepted == (firstSend >= installed));
         if (retry) {
-            if (Upstream()) {
+            if (Upstream() || Report()) {
                 printf("learned=%u id=%u\n", learned, echo.id);
-                VerifyOrQuit(upstream.received[1] && learned > retry && learned <= retry + 1000 &&
+                VerifyOrQuit((Report() || upstream.received[1]) && learned > retry && learned <= retry + 1000 &&
                              echo.id == 3 && !eligible && echo.received);
             } else VerifyOrQuit(echo.id == 4 && eligible && cached >= eligible && echo.received);
             printf("eligible=%u recovered=%u\n", eligible, echo.received - trace.start);
@@ -331,6 +360,7 @@ static void Cable(Core &sim, Node &leader, Node &a, Node &b, Node &child,
 {
     const auto aid = otThreadGetRloc16(&a.GetInstance()), bid = otThreadGetRloc16(&b.GetInstance());
     CableEcho echo(lan, a, b);
+    Takeover early{takeover};
     if (lan) echo.Start(probes.oldAddr);
     CableTrace trace{a.GetId(), b.GetId(), sim.GetNow().GetValue(), custom, echo};
     sim.SetInfraIfImpairmentHook(CablePacket, &trace);
@@ -340,6 +370,10 @@ static void Cable(Core &sim, Node &leader, Node &a, Node &b, Node &child,
         echo.Send(echo.a, probes.oldAddr);
         sim.AdvanceTime(8000);
         echo.Check(&echo.a);
+        if (early.Report()) {
+            echo.b.api.arm(CableEcho::Now());
+            VerifyOrQuit(echo.b.api.matter_enabled(CableEcho::Now()));
+        }
         trace.start = sim.GetNow().GetValue();
         trace.down = true;
         echo.a.Sync(false);
@@ -347,7 +381,6 @@ static void Cable(Core &sim, Node &leader, Node &a, Node &b, Node &child,
     SuccessOrQuit(otPlatInfraIfStateChanged(&a.GetInstance(), 1, false));
     unsigned oldLow = 0, newLive = 0, expired = 0, reverse = 0, restored = 0;
     unsigned winnerOnB = 0, favoredOnB = 0;
-    Takeover early{takeover};
     Ip6::Icmp::Handler upstreamReply(Reply, &early.upstream);
     if (early.Upstream()) SuccessOrQuit(child.Get<Ip6::Icmp>().RegisterHandler(upstreamReply));
     bool repliedBeforeSwitch = false;
@@ -410,6 +443,7 @@ static void Cable(Core &sim, Node &leader, Node &a, Node &b, Node &child,
             if (early.firstSend) probes.newAddr = echo.dst;
             if (elapsed < 40000) continue;
             VerifyOrQuit(old == Deprecated && fresh == Preferred);
+            if (early.Report() && early.retry) echo.service.Finish(child, early.Late());
             early.Finish(trace, newLive);
             if (early.Upstream()) SuccessOrQuit(child.Get<Ip6::Icmp>().UnregisterHandler(upstreamReply));
             sim.SetInfraIfImpairmentHook(nullptr);
