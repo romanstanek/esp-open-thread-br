@@ -41,11 +41,13 @@ if [[ $radio == ON ]]; then
     python3 tests/renumber_restore.py "$build/openbr-renumber" --seeds 9
     python3 tests/renumber_restore.py "$build/openbr-renumber" --overlap
     python3 tests/renumber_restore.py "$build/openbr-renumber" --wired
+    python3 tests/renumber_restore.py "$build/openbr-renumber" --compare
 else
     python3 tests/renumber_cut_nexus.py "$build/openbr-renumber" --trel
     python3 tests/renumber_restore.py "$build/openbr-renumber" --trel
     python3 tests/renumber_restore.py "$build/openbr-renumber" --trel --overlap
     python3 tests/renumber_restore.py "$build/openbr-renumber" --trel --wired
+    python3 tests/renumber_restore.py "$build/openbr-renumber" --trel --compare
 fi
 
 python3 tests/renumber.py "$build" "$@"

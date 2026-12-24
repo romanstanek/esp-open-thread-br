@@ -1,11 +1,33 @@
 #pragma once
 
+// Separate the wait for a sleepy receiver from the trip back to Ethernet.
+struct RestoreDelivery {
+    CableEcho &echo;
+    Node &child;
+    unsigned polls = 0, received = 0;
+
+    unsigned Polls() const { return child.Get<Mac::Mac>().GetCounters().mTxDataPoll; }
+
+    static void Request(void *ctx, otMessage *, const otMessageInfo *info, const otIcmp6Header *header)
+    {
+        auto &d = *static_cast<RestoreDelivery *>(ctx);
+        const auto &icmp = *AsCoreTypePtr(header);
+        if (icmp.GetType() != Ip6::Icmp6Header::kTypeEchoRequest ||
+            !otIp6IsAddressEqual(&info->mPeerAddr, &d.echo.host)) return;
+        ++d.received;
+        VerifyOrQuit(d.echo.accepted && icmp.GetId() == d.echo.id && !icmp.GetSequence() &&
+                     d.echo.id == 2 * d.received && otIp6IsAddressEqual(&info->mSockAddr, &d.echo.dst));
+        printf("return child_id=%u delay_ms=%u polls=%u\n", d.echo.id, CableEcho::Now() - d.echo.sent,
+               d.Polls() - d.polls);
+    }
+};
+
 // Restore after expiry or while both addresses still answer.
 // The fixture starts Thread and the routing manager explicitly. No join or
 // provisioning is permitted here, and the previous instance no longer exists.
 static void Restore(Core &sim, Node &leader, Node &a, Node &b, Node &child, Probes &probes,
                     const otOperationalDatasetTlvs &saved, bool automatic, bool radioOnly, unsigned oldLow = 0,
-                    Node *lan = nullptr)
+                    Node *lan = nullptr, bool viaA = false, bool steer = false)
 {
     sim.SetInfraIfImpairmentHook(nullptr);
     const auto partition = otThreadGetPartitionId(&leader.GetInstance());
@@ -72,9 +94,20 @@ static void Restore(Core &sim, Node &leader, Node &a, Node &b, Node &child, Prob
     unsigned converged = 0, deprecated = 0, removed = 0, revived = 0;
     Ip6::Address preferred;
     CableEcho echo(lan, a, b);
+    RestoreDelivery delivery{echo, child};
+    Ip6::Icmp::Handler observe(RestoreDelivery::Request, &delivery);
+    auto &ingress = viaA ? echo.a : echo.b;
     CableTrace tap{a.GetId(), b.GetId(), 0, false, echo};
     tap.down = false; // Only intercept LAN echo requests. Both gateways remain attached.
-    unsigned checkpoint = 0;
+    unsigned checkpoint = 0, decision = 0, switched = 0;
+    // The sleepy child's parent routes the return packet. Sample its
+    // external route separately from the observed Ethernet reply.
+    auto viaReturning = [&]() {
+        uint16_t hop;
+        SuccessOrQuit(leader.Get<NetworkData::Leader>().RouteLookup(preferred, echo.host, hop));
+        VerifyOrQuit(hop == aid || hop == bid);
+        return hop == aid;
+    };
     for (unsigned elapsed = 100; elapsed <= 390000; elapsed += 100) {
         sim.AdvanceTime(100);
         stable();
@@ -120,10 +153,12 @@ static void Restore(Core &sim, Node &leader, Node &a, Node &b, Node &child, Prob
             VerifyOrQuit(converged);
             printf("wired old=%s new=%s\n", probes.oldAddr.ToString().AsCString(), probes.newAddr.ToString().AsCString());
             echo.Start(preferred);
+            SuccessOrQuit(child.Get<Ip6::Icmp>().RegisterHandler(observe));
             sim.SetInfraIfImpairmentHook(CablePacket, &tap);
         }
         if (lan && elapsed >= 60000) {
-            // Send through B before expiry and at the first absent sample.
+            if (decision && !switched && viaReturning()) switched = now();
+            // Keep ingress fixed before expiry and at the first absent sample.
             // A denied request releases the single-flight harness on the next tick.
             const unsigned low = automatic ? oldLow : deprecated;
             if (now() == low + 288000 || now() == removed) {
@@ -134,11 +169,14 @@ static void Restore(Core &sim, Node &leader, Node &a, Node &b, Node &child, Prob
                 VerifyOrQuit(echo.a.omr == winner && echo.b.omr == winner);
                 printf("wired checkpoint_ms=%u absent=%u\n", checkpoint, unsigned(removed != 0));
                 const auto &target = automatic ? probes.oldAddr : probes.newAddr;
-                echo.Send(echo.b, target);
+                echo.Send(ingress, target);
                 if (!removed) probes.Send(leader, 7, &target);
             } else if (checkpoint && now() == checkpoint + 100) {
                 echo.Check(nullptr);
-                echo.Send(echo.b, preferred);
+                VerifyOrQuit(Registered(leader, child, preferred));
+                printf("return request_ms=%u parent=%c\n", now(), viaReturning() ? 'A' : 'B');
+                delivery.polls = delivery.Polls();
+                echo.Send(ingress, preferred);
             } else if (checkpoint && now() == checkpoint + 10100) {
                 if (!removed) {
                     VerifyOrQuit(probes.received[7] && retired == Deprecated);
@@ -146,6 +184,12 @@ static void Restore(Core &sim, Node &leader, Node &a, Node &b, Node &child, Prob
                 }
                 VerifyOrQuit(echo.returned == &echo.a || echo.returned == &echo.b);
                 echo.Check(echo.returned);
+                if (!removed) {
+                    VerifyOrQuit(!viaReturning() &&
+                                 otBorderRoutingGetRoutePreference(&b.GetInstance()) == OT_ROUTE_PREFERENCE_MED);
+                    decision = now();
+                    if (steer) otBorderRoutingSetRoutePreference(&b.GetInstance(), OT_ROUTE_PREFERENCE_LOW);
+                }
                 checkpoint = 0;
             }
         }
@@ -180,7 +224,14 @@ static void Restore(Core &sim, Node &leader, Node &a, Node &b, Node &child, Prob
     }
     VerifyOrQuit(probes.received[12]);
     if (lan) {
-        VerifyOrQuit(echo.id == 4 && !echo.via && !checkpoint);
+        VerifyOrQuit(echo.id == 4 && !echo.via && !checkpoint && delivery.received == 2);
+        SuccessOrQuit(child.Get<Ip6::Icmp>().UnregisterHandler(observe));
+        printf("return decision_ms=%u steer=%d switched_ms=%u\n", decision, steer, switched);
+        if (steer) {
+            VerifyOrQuit(switched && viaReturning());
+            otBorderRoutingClearRoutePreference(&b.GetInstance());
+            VerifyOrQuit(otBorderRoutingGetRoutePreference(&b.GetInstance()) == OT_ROUTE_PREFERENCE_MED);
+        }
         sim.SetInfraIfImpairmentHook(nullptr);
         for (Node *node : {&a, &b}) otIp6SetReceiveCallback(&node->GetInstance(), nullptr, nullptr);
         lan->mInfraIf.SetEchoReplyHandler(nullptr, nullptr);

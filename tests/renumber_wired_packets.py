@@ -6,7 +6,7 @@ import unittest
 
 echo = run_path(str(Path(__file__).with_name("leader_trial.py")))["echo"]
 from renumber_cut_nexus import OLD, NEW, MS
-from renumber_wired import remaining_at_requests, wired
+from renumber_wired import remaining_at_requests, request_signature, wired
 from renumber_restore_packets import packet as advertisement
 
 A, B, LAN = (bytes.fromhex("0200000000" + suffix) for suffix in ("01", "02", "04"))
@@ -18,7 +18,7 @@ REMOVED = 400000 * MS
 def packet(ident, peer, reply=None, *, host=HOST, seq=0, data=None, hops=None):
     data = bytes([ident]) * 8 if data is None else data
     raw = echo(0, reply is not None, host=host, peer=peer, ident=ident, seq=seq, data=data, hops=hops)
-    # The Nexus LAN records a broadcast before the hook selects B.
+    # The Nexus LAN records a broadcast before the hook selects ingress.
     return (LAN + reply if reply else b"\xff" * 6 + LAN) + raw[12:]
 
 
@@ -44,6 +44,39 @@ wired id=4 via=B attempted=1 accepted=1 return=B emitted=1 delay=250
 
 
 class WiredReplay(unittest.TestCase):
+    def test_ingress_is_independent_of_reply_gateway(self):
+        frames, original = trial()
+        for ingress, other in (("A", "B"), ("B", "A")):
+            text = original.replace("via=B", f"via={ingress}")
+            self.assertEqual(wired(frames, NEW, OLD, REMOVED, text, ingress=ingress), (A, B))
+            for wrong in (text.replace(f"via={ingress}", f"via={other}"),
+                          text.replace(f"id=4 via={ingress}", f"id=4 via={other}"),
+                          text.replace("return=A", "return=B"), text.replace("return=B", "return=A")):
+                with self.subTest(ingress=ingress, wrong=wrong), self.assertRaises(AssertionError):
+                    wired(frames, NEW, OLD, REMOVED, wrong, ingress=ingress)
+
+    def test_paired_requests(self):
+        frames, _ = trial()
+        expected = request_signature(frames)
+        self.assertEqual(expected, tuple(frames[:2]))
+        self.assertEqual(request_signature(frames, 4), tuple(frames[:2] + frames[3:5]))
+        with self.assertRaises(AssertionError):
+            request_signature(frames[:4], 4)
+        # Ignore advertisements and differences downstream of the first two requests.
+        alternate = [advertisement(380, B, OLD, 22, 3), *frames[:2],
+                     (frames[2][0] + MS, packet(2, NEXT, B)), *frames[3:]]
+        self.assertEqual(request_signature(alternate), expected)
+        for i, target in enumerate((PRIOR, NEXT)):
+            stamp, raw = frames[i]
+            for replacement in ((stamp + MS, raw), (stamp, packet(i + 1, target, data=b"changed!"))):
+                changed = frames.copy()
+                changed[i] = replacement
+                self.assertNotEqual(request_signature(changed), expected)
+        for invalid in (frames[:1], frames[1:], [frames[0], frames[0]],
+                        [frames[0], (frames[1][0], packet(2, NEXT, seq=1))]):
+            with self.assertRaises(AssertionError):
+                request_signature(invalid)
+
     def test_either_winner_and_sampling_edges(self):
         for high in (False, True):
             winner, loser = (OLD, NEW) if high else (NEW, OLD)

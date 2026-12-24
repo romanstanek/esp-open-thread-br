@@ -12,8 +12,25 @@ A, B = (bytes.fromhex(mac.replace(":", "")) for mac in MACS)
 LAN = bytes.fromhex("020000000004")  # leader, A, B, sleepy child, LAN
 
 
-def wired(frames, winner, loser, removed, output):
+def request_signature(frames, count=2):
+    """Keep the actual LAN request times and bytes for matched trials."""
+    pair = []
+    for stamp, frame in frames:
+        if (frame[6:12] != LAN or frame[12:14] != b"\x86\xdd" or
+                frame[20] != 58 or frame[54] != 128):
+            continue
+        ident, seq, data = decode_echo(frame[14:], True)
+        assert ident == len(pair) + 1 and seq == 0 and len(data) == 8
+        pair.append((stamp, bytes(frame)))
+        if len(pair) == count:
+            break
+    assert len(pair) == count
+    return tuple(pair)
+
+
+def wired(frames, winner, loser, removed, output, *, ingress="B"):
     """Check both prefixes before and after child address removal. Return reply MACs."""
+    assert ingress in ("A", "B")
     assert winner != loser and winner.prefixlen == loser.prefixlen == 64
     (prefixes,) = re.findall(r"^prefix old=(\S+) new=(\S+)$", output, re.M)
     (peers,) = re.findall(r"^wired old=(\S+) new=(\S+)$", output, re.M)
@@ -41,7 +58,7 @@ def wired(frames, winner, loser, removed, output):
         echo_id, seq, data = decode_echo(ip, request)
         assert echo_id == ident and seq == 0 and len(data) == 8
         if request:
-            # Nexus records the packet before the hook injects it into B.
+            # Nexus records the packet before the hook selects the gateway.
             # No LAN node owns the Thread address, so the recorded destination
             # is broadcast. Only the fixture can attest ingress.
             assert frame[:6] == b"\xff" * 6 and frame[6:12] == LAN and ip[7] == 64
@@ -58,7 +75,7 @@ def wired(frames, winner, loser, removed, output):
                     assert stamp == removed
                 checkpoint = stamp
                 rows.append(f"wired checkpoint_ms={stamp // MS} absent={int(ident == 3)}")
-                rows.append(f"wired id={ident} via=B attempted=1 accepted=0 return=- emitted=0 delay=0")
+                rows.append(f"wired id={ident} via={ingress} attempted=1 accepted=0 return=- emitted=0 delay=0")
             else:
                 assert dst == targets[winner] and stamp == checkpoint + 100 * MS
                 sent, payload = stamp, data
@@ -69,7 +86,7 @@ def wired(frames, winner, loser, removed, output):
             gateway = "A" if mac == A else "B"
             delay = (stamp - sent) // MS
             assert delay < 10000
-            rows.append(f"wired id={ident} via=B attempted=1 accepted=1 return={gateway} emitted=1 delay={delay}")
+            rows.append(f"wired id={ident} via={ingress} attempted=1 accepted=1 return={gateway} emitted=1 delay={delay}")
             replies.append(mac)
     assert index == len(expected)
     assert [line for line in output.splitlines() if line.startswith(("wired id=", "wired checkpoint_ms="))] == rows

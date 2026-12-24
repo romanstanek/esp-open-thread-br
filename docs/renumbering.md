@@ -622,6 +622,59 @@ the ESP routing worker's polling delay or physical loss. During a bench
 trial, compare the wired and Thread probes with the installed prefix
 on each gateway and record which gateway actually received the request.
 
+### Separate ingress from return routing after power restoration
+
+Repeat the wired overlap trial in three fresh Nexus processes per seed.
+The first sends through survivor B. The second sends through restored A.
+The third also sends through A, then lowers B's Thread external route
+preference from medium to low 10.1 seconds after the first retiring-address
+probe. It leaves Ethernet route preferences alone and clears the override
+at the end. This intervention is confined to the simulator.
+
+```bash
+python3 tests/renumber_restore.py build-ot-radio/openbr-renumber --compare --seeds 100
+python3 tests/renumber_restore.py build-ot-return/openbr-renumber --trel --compare --seeds 100
+```
+
+The checker requires identical power, attachment and convergence times,
+Ethernet history before the first probe and all four LAN requests,
+including their bytes and timestamps. The two A runs must also match on
+the tap up to the preference change. For each preferred-address request,
+compare the parent's external route at send time with the reply's actual
+Ethernet source MAC. At the sleepy child, record ICMP request arrival
+and the change in its transmitted data poll count since the send.
+
+On 23 December 2026 all 400 matched sets passed. With preferences left
+alone, both preferred-address replies used B even when A took the
+requests. Changing only ingress left both round-trip times identical at
+millisecond resolution in every set. With B demoted, the parent selected
+A by the first 100 ms sample after the change, and the second reply
+used A in every set. All three runs rejected both retiring-address
+requests at ingress. No board was reconfigured.
+
+The table compares **the second preferred-address probe** through A
+with and without demotion. Values are demoted minus unchanged, in ms.
+The return interval starts at the child's ICMP handler and ends at
+the LAN receiver.
+
+| Transport and prefix policy | Round trip min / median / max | Return interval min / median / max | More than 1 s faster |
+| --- | ---: | ---: | ---: |
+| Radio only, automatic | −4996 / 0 / +8 | −4 / 0 / +4 | 7/100 |
+| Radio only, A high | −4888 / −0.5 / +5 | −4 / 0 / +4 | 3/100 |
+| TREL, automatic | −4889 / 0 / +8 | −3 / 0 / +4 | 5/100 |
+| TREL, A high | −6 / 0 / +109 | −3 / 0 / +4 | 0/100 |
+
+In all 15 large improvements the request reached the sleepy child
+earlier and the child sent more data polls during that interval. For
+radio-only automatic seed 54, delivery fell from 5,002 to 6 ms and
+the return interval was unchanged. The experiment does not isolate
+which management traffic changed the child's polling or establish a
+typical latency benefit. The first preferred probe follows a concurrent
+Thread echo and the second can reuse earlier address resolution.
+Compare the same probe across runs. During hardware trials capture
+the child's receipt time, both gateways' counters and the Ethernet
+reply source separately before attributing a delay to return routing.
+
 ### Compare bounded probes
 
 Collect a passive run first. For each subsequent trial recover the same

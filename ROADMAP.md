@@ -640,6 +640,12 @@ still answered the Thread leader. All 800 preferred-address probes
 succeeded. Both simulated gateways had installed the winning prefix.
 Physical trials still need the actual host route and gateway counters.
 
+In [400 matched Nexus comparisons](docs/renumbering.md#separate-ingress-from-return-routing-after-power-restoration),
+moving requests to restored A left replies on survivor B. Lowering B's
+Thread external route preference moved the next preferred-address reply
+to A. The largest round-trip gains came before the sleepy child received
+the request. The return interval changed by at most 4 ms.
+
 The [bounded probe comparison](docs/renumbering.md#compare-bounded-probes)
 used the same simulated topology with six successful eight-byte echoes
 to the original router's mesh-local RLOC before failure. Senders continued

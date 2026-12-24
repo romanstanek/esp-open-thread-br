@@ -160,8 +160,12 @@ int main(int argc, char **argv)
 {
     bool radioOnly = argc >= 2 && !strcmp(argv[1], "--radio-only");
     if (radioOnly) { --argc; ++argv; }
+    const bool steer = argc == 4 && !strcmp(argv[3], "--steer-a");
+    const bool viaA = steer || (argc == 4 && !strcmp(argv[3], "--via-a"));
+    if (viaA) --argc;
     const bool powerTrial = argc == 3 && !strcmp(argv[1], "--power-cut");
     const bool wiredReturn = powerTrial && (!strcmp(argv[2], "--wired-auto") || !strcmp(argv[2], "--wired-high"));
+    if (viaA && !wiredReturn) return 2;
     const bool overlap = wiredReturn || (powerTrial && (!strcmp(argv[2], "--overlap-auto") ||
                                                         !strcmp(argv[2], "--overlap-high")));
     const bool restoreAuto = powerTrial && (!strcmp(argv[2], "--restore-auto") || !strcmp(argv[2], "--overlap-auto") ||
@@ -457,7 +461,8 @@ int main(int argc, char **argv)
                 VerifyOrQuit(!trace.withdrawn && !trace.expired && trace.deprecated && deprecated && !removed);
                 printf("overlap old_slaac_low_ms=%u new_slaac_ms=%u old_rio_low_ms=%u\n",
                        trace.start + deprecated, trace.start + preferred, trace.deprecated);
-                Restore(sim, leader, a, b, child, probes, saved, restoreAuto, radioOnly, trace.start + deprecated, lan);
+                Restore(sim, leader, a, b, child, probes, saved, restoreAuto, radioOnly,
+                        trace.start + deprecated, lan, viaA, steer);
                 SuccessOrQuit(leader.Get<Ip6::Icmp>().UnregisterHandler(handler));
                 return 0;
             }

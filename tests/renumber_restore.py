@@ -5,13 +5,14 @@ from ipaddress import IPv6Address, IPv6Network
 import os
 from pathlib import Path
 import re
+from statistics import median
 import subprocess
 from tempfile import TemporaryDirectory
 
 from renumber_cut_nexus import MACS, MS, ROUTERS, SECOND, ethernet, verify_cut
 from renumber_cut import sampler
 from renumber_overlap import overlap
-from renumber_wired import remaining_at_requests, wired
+from renumber_wired import remaining_at_requests, wired, request_signature
 from withdrawal_wire import ALL_NODES, ALL_NODES_MAC, direct_ra
 
 A, B = (bytes.fromhex(mac.replace(":", "")) for mac in MACS)
@@ -61,13 +62,15 @@ def after_return(frames, old, new, enable, high):
     return first, low, zero
 
 
-def run(binary, seed, trel, mode, early=False, lan=False):
+def run(binary, seed, trel, mode, early=False, lan=False, *, arm=None):
+    lan = lan or arm is not None
+    options = {None: [], "B": [], "A": ["--via-a"], "steer": ["--steer-a"]}[arm]
     trial = "wired" if lan else "overlap" if early else "restore"
     early = early or lan
     with TemporaryDirectory() as tmp:
         capture = Path(tmp) / "radio.pcapng"
         transport = [] if trel else ["--radio-only"]
-        result = subprocess.run([Path(binary).resolve(), *transport, "--power-cut", f"--{trial}-{mode}"],
+        result = subprocess.run([Path(binary).resolve(), *transport, "--power-cut", f"--{trial}-{mode}", *options],
                                 cwd=tmp, text=True, capture_output=True, check=True, timeout=30,
                                 env=dict(os.environ, OT_NEXUS_SEED=str(seed), OT_NEXUS_PCAP_FILE=str(capture)))
         frames = list(ethernet(capture.read_bytes()))
@@ -117,7 +120,8 @@ def run(binary, seed, trel, mode, early=False, lan=False):
     row = {name: (stamp - power) // MS for name, stamp in delays.items()}
     if lan:
         winner, loser = (new, old) if mode == "auto" else (old, new)
-        replies = wired(frames, winner, loser, removed, result.stdout)
+        replies = wired(frames, winner, loser, removed, result.stdout,
+                        ingress="A" if arm in ("A", "steer") else "B")
         (delay,) = re.findall(r"^wired thread_loser_reply_ms=(\d+)$", result.stdout, re.M)
         assert int(delay) <= 10100
         (before,) = re.findall(r"^wired checkpoint_ms=(\d+) absent=0$", result.stdout, re.M)
@@ -125,7 +129,50 @@ def run(binary, seed, trel, mode, early=False, lan=False):
         assert converge < before and before + int(delay) * MS < removed
         remaining = remaining_at_requests(frames, loser, before, removed)
         row["wired"] = (remaining[1], replies, int(delay))
+        if arm is not None:
+            (decision,) = re.findall(r"^return decision_ms=(\d+) steer=([01]) switched_ms=(\d+)$", result.stdout, re.M)
+            start, steer, switched = map(int, decision)
+            assert start * MS == before + 10100 * MS and steer == (arm == "steer")
+            hops = re.findall(r"^return request_ms=(\d+) parent=([AB])$", result.stdout, re.M)
+            assert [(int(t) * MS, hop) for t, hop in hops] == [
+                (before + 100 * MS, "B"), (removed + 100 * MS, "A" if steer else "B")]
+            assert replies == (B, A if steer else B)
+            if steer:
+                assert start < switched and switched * MS <= removed + 100 * MS
+            else:
+                assert switched == 0
+            latencies = tuple(map(int, re.findall(r"^wired id=[24] .* delay=(\d+)$", result.stdout, re.M)))
+            assert len(latencies) == 2
+            child = [tuple(map(int, fields)) for fields in re.findall(
+                r"^return child_id=(\d+) delay_ms=(\d+) polls=(\d+)$", result.stdout, re.M)]
+            assert [i for i, _, _ in child] == [2, 4]
+            assert all(d <= total for (_, d, _), total in zip(child, latencies))
+            row["child"] = child
+            row["pair"] = (cut, power, router, enable, converge, old_low, preferred, rio_low, revived,
+                           request_signature(frames, 4), [(t, f) for t, f in frames if t < before])
+            row["before_decision"] = [(t, f) for t, f in frames if t < start * MS]
+            row["latencies"] = latencies
+            row["switch_ms"] = switched - start if steer else None
     return row
+
+
+def compare(binary, seed, trel, mode):
+    survivor, returned, steered = [run(binary, seed, trel, mode, arm=arm) for arm in ("B", "A", "steer")]
+    assert survivor["pair"] == returned["pair"] == steered["pair"]
+    assert returned["before_decision"] == steered["before_decision"]
+    assert returned["latencies"][0] == steered["latencies"][0]
+    assert returned["child"][0] == steered["child"][0]
+    delta = steered["latencies"][1] - returned["latencies"][1]
+    _, control, polls = returned["child"][1]
+    _, intervention, new_polls = steered["child"][1]
+    outbound = intervention - control
+    if abs(delta) >= 1000:
+        print(f"outlier {mode} seed={seed} child_ms={control}->{intervention} polls={polls}->{new_polls} "
+              f"total_delta_ms={delta} return_delta_ms={delta-outbound}")
+    return dict(first_A_minus_B=returned["latencies"][0] - survivor["latencies"][0],
+                second_A_minus_B=returned["latencies"][1] - survivor["latencies"][1],
+                second_steer_minus_A=delta, child_delta=outbound, return_delta=delta-outbound,
+                parent_switch=steered["switch_ms"])
 
 
 if __name__ == "__main__":
@@ -135,15 +182,17 @@ if __name__ == "__main__":
     trials = parser.add_mutually_exclusive_group()
     trials.add_argument("--overlap", action="store_true", help="restore 80 s after NEW becomes preferred")
     trials.add_argument("--wired", action="store_true", help="compare wired and Thread echoes during overlap")
+    trials.add_argument("--compare", action="store_true", help="pair survivor, restored and steered ingress trials")
     parser.add_argument("--seeds", type=int, default=1)
     args = parser.parse_args()
     if not 1 <= args.seeds <= 100:
         parser.error("choose 1 to 100 seeds")
     transport = "TREL" if args.trel else "radio-only"
-    trial = "wired" if args.wired else "overlap" if args.overlap else "restore"
+    trial = next((name for name in ("compare", "wired", "overlap") if getattr(args, name)), "restore")
     for mode in ("auto", "high"):
         with ThreadPoolExecutor(max_workers=3) as pool:
-            runs = [pool.submit(run, args.binary, seed, args.trel, mode, args.overlap, args.wired)
+            worker, options = (compare, ()) if args.compare else (run, (args.overlap, args.wired))
+            runs = [pool.submit(worker, args.binary, seed, args.trel, mode, *options)
                     for seed in range(1, args.seeds + 1)]
             results = []
             for seed, future in enumerate(runs, 1):
@@ -160,7 +209,11 @@ if __name__ == "__main__":
                   f"max thread echo={max(delay for _, _, delay in samples)} ms")
         for name in results[0]:
             times = [row[name] for row in results]
-            print(f"{trial}-{mode} {name} min={min(times)} max={max(times)} ms after power return")
+            if args.compare:
+                print(f"{trial}-{mode} {name} min={min(times)} median={median(times)} max={max(times)} ms "
+                      f"unchanged={times.count(0)}")
+            else:
+                print(f"{trial}-{mode} {name} min={min(times)} max={max(times)} ms after power return")
         if args.overlap or args.wired:
             withdrawal = "b_new_zero" if mode == "high" else "b_old_zero"
             for label, key in (("zero", withdrawal), ("last positive deadline", "b_last_deadline")):
