@@ -74,11 +74,13 @@ static uint64_t uart_boot_id;
 #endif
 
 #if CONFIG_OPENTHREAD_RADIO_SPINEL_CUSTOM
+#include "esp_random.h"
 #include "usb_status.h"
+static uint64_t usb_boot_id;
+
 #ifdef LAB_USB_RECOVERY
 #include "esp_openthread_spinel.h"
 #include "esp_openthread_platform.h"
-#include "esp_random.h"
 #include "esp_timer.h"
 #include "usb_notice.h"
 #include "freertos/task.h"
@@ -87,7 +89,6 @@ static uint64_t uart_boot_id;
 #include "usb_exit.h"
 
 static _Atomic(enum lab_usb_stage) usb_stage = LAB_USB_WAIT_CDC;
-static uint64_t usb_boot_id;
 static bool usb_startup_query; // Spinel owner only
 
 static esp_err_t lab_usb_tx(const void *buf, size_t length)
@@ -482,6 +483,8 @@ static int lab_command(int argc, char **argv)
             printf("thread_router rloc16=%04x partition=%u\n", rloc, partition);
 #if CONFIG_OPENTHREAD_RADIO_SPINEL_UART
         printf("uart_boot_id=%016" PRIx64 "\n", uart_boot_id);
+#elif CONFIG_OPENTHREAD_RADIO_SPINEL_CUSTOM
+        printf("p4_boot_id=%016" PRIx64 "\n", usb_boot_id);
 #endif
     } else if (argc != 2 || strcmp(argv[1], "stats") != 0) {
         puts("Usage: lab publish | reverse on/off | reverse HOST PEER | service udp|tcp PORT/reports/off | service matter HOST CLIENT_PORT PEER [SECOND] | trace HOST PEER | trace end | droptrace HOST PEER | droptrace end | auto | stop | stats | status | health | boot" SRP_HELP BTMF_HELP OTA_HELP USB_HELP ". Reboot to switch modes.");
@@ -565,9 +568,9 @@ void app_main(void)
     };
 #if CONFIG_OPENTHREAD_RADIO_SPINEL_CUSTOM
     ESP_ERROR_CHECK(usb_rcp_start());
-#ifdef LAB_USB_RECOVERY
     // Diagnostic correlation only. A CDC reconnect keeps the current boot ID.
     esp_fill_random(&usb_boot_id, sizeof(usb_boot_id));
+#ifdef LAB_USB_RECOVERY
     ESP_ERROR_CHECK(xTaskCreate(usb_watch, "usb_watch", 4096, NULL, 3, NULL) == pdPASS
                         ? ESP_OK : ESP_ERR_NO_MEM);
 #endif

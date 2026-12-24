@@ -76,7 +76,7 @@ least 25 polls. Omit `--progress` for a completed run, use `endurance`
 for the week and add `--btmf` for those firmware builds. The tool
 replays the traffic, board identities and health checks first. It
 requires unchanged health logs and one continuous observed segment per
-board. A missing UART boot ID leaves continuity inferred from telemetry.
+board. A missing host boot ID leaves continuity inferred from telemetry.
 
 The diagnostic skips the first 12 polls for warmup. It fits each field
 against elapsed board uptime by least squares, in bytes or blocks per
@@ -498,12 +498,14 @@ handoff separately.
    the precise first usable route or prove that no console commands
    were omitted. Review the continuous records as well.
 
-Current UART images print a random diagnostic `uart_boot_id` in
-`lab status`. The cold-start and silent-radio restart checks require
+Current images print a random diagnostic `uart_boot_id` on UART hosts
+or `p4_boot_id` on P4 in `lab status`. The cold-start and silent-radio restart checks require
 it to change once before the ready snapshot and remain unchanged
 through the probes. Older images without the marker report
-`uart_boot_id_checked=false`. The ID is generated in RAM and is
-omitted from reports.
+`uart_boot_id_checked=false` or `p4_boot_id_checked=false`. The ID is
+generated in RAM and omitted from reports. In the P4 USB recovery
+profile, the value must also match `usb_boot_id` from `lab usb`.
+A CDC reconnect on the same host boot must preserve both values.
 
 Cold start, UART recovery, UART restart and USB reconnect reports include
 `probe_traffic` for the interval from ready to after. Two forwarded echo
@@ -735,6 +737,24 @@ python3 tools/soak_report.py endurance private/endurance
 python3 tools/soak_report.py soak private/soak --followed-by private/endurance --progress
 python3 tools/soak_report.py soak private/soak --followed-by private/endurance
 ```
+
+For candidates with host boot IDs, use the stricter combined replay
+for final acceptance. Add `--build-root` when the retained images are
+in a different checkout. Omit `--btmf` for the standard profiles.
+
+```sh
+python3 tools/soak_boot.py soak private/soak --btmf
+python3 tools/soak_boot.py soak private/soak --followed-by private/endurance --btmf
+```
+
+This repeats the traffic and health checks and requires one matching
+host boot ID after the router identity in both status polls around
+every health sample. Each board must keep the same value through the
+handoff. The report exposes only per-board `boot_id_coverage`. A
+missing field from an image that prints it fails replay. Legacy images
+without the field and `--progress` runs give diagnostics only and exit
+1. The ordinary replay remains available for older evidence. A stable
+host ID cannot establish that the radio stayed up between polls.
 
 The `clocks` section reports whole-second uptime spans per board and
 the minimum, maximum and last differences between elapsed uptime and

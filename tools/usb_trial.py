@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 
 from endurance import number
-from restore_trial import check_continuity, check_wired, inactive_grants, require, snapshot
+from restore_trial import P4_BOOT_FORMAT, check_continuity, check_wired, inactive_grants, require, snapshot
 from verify import read_flags
 
 
@@ -25,6 +25,7 @@ def sample(path, flags, elf):
                          "\n".join(usb[1:]))
     require(match, "incomplete or unsettled recovery")
     episodes, boot_id, idle, confirmed = match.groups()
+    require(health.get("p4_boot_id", boot_id) == boot_id, "USB and status boot IDs disagree")
     episodes, idle, confirmed = map(number, (episodes, idle, confirmed))
     attempts, reopens, requests = health["usb"][-3:]
     require(confirmed <= reopens == episodes <= attempts <= 5 * episodes and
@@ -37,9 +38,11 @@ def sample(path, flags, elf):
     return continuity, info, health, radio, routes, traffic
 
 
-def verify(directory, flags, elf, *, idle=False):
+def verify(directory, flags, elf, *, idle=False, require_p4_id=False):
     samples = [sample(directory / (name + ".log"), flags, elf) for name in ("before", "ready", "after")]
     before, ready, after = samples
+    ids = ["p4_boot_id" in sample[2] for sample in samples]
+    require(all(ids) or (not require_p4_id and not any(ids)), "missing P4 status boot ID")
     require(len({"usb_transport" in sample[2] for sample in samples}) == 1, "mixed USB transport coverage")
     traffic, delta = check_continuity(samples)
     require(all(delta[k] == 1 for k in ("episodes", "disconnects", "reopens", "spinel_confirmations"))
@@ -53,7 +56,7 @@ def verify(directory, flags, elf, *, idle=False):
         require(delta["idle_attempts"] == 1 and before[5] == ready[5], "expected idle recovery")
     timeout, rtts = check_wired(directory / "wired.txt", 1232, ready[4], ready[2], after[2])
     return dict(board="p4", probe_traffic=traffic, radio_deltas=delta, idle_required=idle,
-                observation_window_s=window,
+                observation_window_s=window, p4_boot_id_checked=all(ids),
                 wired_rtt_ms=rtts, interim_timeout=timeout)
 
 
@@ -70,7 +73,8 @@ if __name__ == "__main__":
                 ("LAB_USB_RECOVERY:BOOL=ON", "LAB_OTA:BOOL=OFF", "LAB_BOARD:STRING=p4")), "wrong build")
         image = (build / "open_br_ping.elf").read_bytes()
         require(image, "empty ELF")
-        report = verify(args.directory, flags, hashlib.sha256(image).hexdigest(), idle=args.idle)
+        report = verify(args.directory, flags, hashlib.sha256(image).hexdigest(), idle=args.idle,
+                        require_p4_id=P4_BOOT_FORMAT in image)
     except (OSError, ValueError, KeyError):
         parser.error("check private snapshots, matching P4 USB recovery build and wired echo evidence")
     print(json.dumps(report, sort_keys=True))

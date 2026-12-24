@@ -21,6 +21,7 @@ from verify import read_flags
 UART_MARKERS = ("UART RCP reset failed", "UART RCP incompatible", "UART OpenThread startup failed",
                 "uart_restart", "UART restart withheld")
 UART_BOOT_FORMAT = b"uart_boot_id=%016llx\n\x00"
+P4_BOOT_FORMAT = b"p4_boot_id=%016llx\n\x00"
 
 
 def require(condition, reason):
@@ -28,12 +29,12 @@ def require(condition, reason):
         raise ValueError(reason)
 
 
-def uart_boot_id(lines):
-    ids = [i for i, line in enumerate(lines) if "uart_boot_id" in line]
+def status_boot_id(lines, key):
+    ids = [i for i, line in enumerate(lines) if "uart_boot_id" in line or "p4_boot_id" in line]
     if not ids:
         return None
     require(len(ids) == 1 and ids[0] > 0 and lines[ids[0]-1].startswith("thread_router ") and
-            re.fullmatch(r"uart_boot_id=[0-9a-f]{16}", lines[ids[0]]), "missing or ambiguous UART boot ID")
+            re.fullmatch(key + r"=[0-9a-f]{16}", lines[ids[0]]), "unexpected or ambiguous status boot ID")
     return lines[ids[0]].partition("=")[2]
 
 
@@ -89,10 +90,10 @@ def snapshot(path, board, flags, elf, *, live_usb=False, post_boot=False):
     require(len(records) == 1 and records[0]["tagged"] and records[0]["task_profile"] == profile
             and records[0].get("role") == info["role"], "inconsistent health sample")
     health = records[0]
-    boot_id = uart_boot_id(lines)
+    key = "p4_boot_id" if board == "p4" else "uart_boot_id"
+    boot_id = status_boot_id(lines, key)
     if boot_id is not None:
-        require(board != "p4", "unexpected UART boot ID on USB host")
-        health["uart_boot_id"] = boot_id
+        health[key] = boot_id
     require(health["t"] <= (2**63 - 1) // 1_000_000, "invalid device uptime")
     require(health["stack"]["infra"] is not None and "ip_tx_ok" in health["counters"]
             and "mle_attach" in health["counters"], "missing routing task or Thread counters")
@@ -227,7 +228,7 @@ def check_wired(path, size, routes, ready, after):
     return timeout, rtts
 
 
-def verify(directory, board, flags, elf, *, uart_restart=False, require_uart_id=False):
+def verify(directory, board, flags, elf, *, uart_restart=False, require_uart_id=False, require_p4_id=False):
     before, ready, after = [snapshot(directory / (name + ".log"), board, flags, elf, post_boot=name != "before")
                             for name in ("before", "ready", "after")]
     for field in ("next_boot", "channel", "radio_version_sha256"):
@@ -241,9 +242,10 @@ def verify(directory, board, flags, elf, *, uart_restart=False, require_uart_id=
     # The old boot may have had faults. On the new boot even identical
     # nonzero samples indicate a problem before the first ready snapshot.
     samples = (before[1], ready[1], after[1])
-    ids = [sample.get("uart_boot_id") for sample in samples]
-    if require_uart_id or any(ids):
-        require(all(ids) and ids[0] != ids[1] == ids[2], "expected one UART host reboot")
+    for key, required in (("uart_boot_id", require_uart_id), ("p4_boot_id", require_p4_id)):
+        ids = [sample.get(key) for sample in samples]
+        if required or any(ids):
+            require(all(ids) and ids[0] != ids[1] == ids[2], "expected one host reboot")
     require(len({"usb_transport" in sample for sample in samples}) == 1, "mixed USB transport coverage")
     rcp_samples = sum("rcp" in sample for sample in samples)
     require(rcp_samples in (0, 3), "mixed Spinel counter coverage")
@@ -262,7 +264,7 @@ def verify(directory, board, flags, elf, *, uart_restart=False, require_uart_id=
     timeout, rtts = check_wired(directory / "wired.txt", 8, ready[4], ready[1], after[1])
     start, end, roles, links, role_retries, link_retries = ready[3]
     return dict(board=board, probe_traffic=traffic, reset=reset, uart_delay_us=delay,
-                uart_boot_id_checked=all(ids),
+                uart_boot_id_checked="uart_boot_id" in samples[0], p4_boot_id_checked="p4_boot_id" in samples[0],
                 worker_started_ms=start, armed_ms=end, worker_elapsed_ms=end-start,
                 rcp_samples=rcp_samples, rcp_coverage_complete=rcp_samples == 3,
                 role_waits=roles, link_waits=links, role_retries=role_retries, link_retries=link_retries,
@@ -280,7 +282,8 @@ if __name__ == "__main__":
         image = (build / "open_br_ping.elf").read_bytes()
         require(image, "empty ELF")
         report = verify(args.directory, args.board, read_flags(build), hashlib.sha256(image).hexdigest(),
-                        uart_restart=args.uart_restart, require_uart_id=UART_BOOT_FORMAT in image)
+                        uart_restart=args.uart_restart, require_uart_id=UART_BOOT_FORMAT in image,
+                        require_p4_id=P4_BOOT_FORMAT in image)
     except (OSError, ValueError, KeyError):
         parser.error("check private snapshots, matching Backbone TMF build and wired echo evidence")
     print(json.dumps(report, sort_keys=True))

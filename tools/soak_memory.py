@@ -3,10 +3,10 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
-import re
 from statistics import linear_regression, median
 
 from endurance import snapshots
+from soak_boot import boot_identity
 from soak_report import PROFILES, diagnostic, report, require
 
 HOUR = 12  # Scheduled five-minute polls.
@@ -58,11 +58,9 @@ def inspect(directory, root, mode, *, progress=False, btmf=False):
                 rows[0]["t"] == segment["start_s"] and rows[-1]["t"] == segment["end_s"] and
                 segment["sampled_s"] == segment["complete_ot_s"] == segment["span_s"],
                 "incomplete boot coverage")
-        ids = [line for line in lines if "uart_boot_id" in line]
-        if ids:
-            require(len(ids) == 2 * len(rows) and len(set(ids)) == 1 and
-                    re.fullmatch(r"uart_boot_id=[0-9a-f]{16}", ids[0]), "inconsistent UART boot identity")
-        boards[board] = dict(trend(rows), uart_boot_id_observed=bool(ids))
+        observed = boot_identity(lines, board, len(rows)) is not None
+        boards[board] = dict(trend(rows), boot_id_observed=observed,
+                             uart_boot_id_observed=observed and board != "p4")
     return dict(diagnostic_only=True, mode=mode, samples=result["samples"], start=result["start"],
                 end=result["end"], warmup_polls=HOUR, boards=boards)
 

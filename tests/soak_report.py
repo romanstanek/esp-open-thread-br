@@ -10,6 +10,7 @@ import tempfile
 from soak_fixtures import TASKS, mesh, record, wired
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+from soak_boot import inspect as inspect_boot
 from soak_probes import verify_probes
 from endurance import ip_delta
 from fleet_endurance import fleet
@@ -333,6 +334,8 @@ def exercise_capture(root, mode, *, paired=False, offset=0, padded=False):
     else:
         result = report(root, root, mode)
         assert result["build_profile"] == "baseline"
+        legacy = inspect_boot(root, root, mode)
+        assert legacy["diagnostic_only"] and not legacy["passed"] and not any(legacy["boot_id_coverage"].values())
     probes = result["probes"]
     assert result["p4_usb_intervals_observed"] == 0 and result["p4_usb_delta"] is None
     assert result["passed"] and probes["wired_replies"] == 4 * rounds
@@ -662,7 +665,18 @@ with tempfile.TemporaryDirectory() as tmp:
     for directory, mode in ((soak, "soak"), (week, "endurance")):
         directory.mkdir()
         exercise_capture(directory, mode, paired=True, padded=True)
-    result = transition(soak, week, soak)
+        for i, board in enumerate(TASKS, 1):
+            elf = directory / ("build-p4-router" if board == "p4" else "build-" + board) / "open_br_ping.elf"
+            old = hashlib.sha256(elf.read_bytes()).hexdigest()
+            tag = "p4_boot_id" if board == "p4" else "uart_boot_id"
+            image = board.encode() + tag.encode() + b"=%016llx\n\0"
+            elf.write_bytes(image)
+            path = directory / (board + ".log")
+            path.write_text(path.read_text().replace(old, hashlib.sha256(image).hexdigest()).replace(
+                "partition=123\n", f"partition=123\n{tag}={i:016x}\n"))
+    result = inspect_boot(soak, soak, "soak", followup=week)
+    assert all(result["boot_id_coverage"].values())
+    assert "0000000000000004" not in json.dumps(result)
     assert result["passed"] and result["unobserved_gap_s"] == 288
     for mode in ("soak", "endurance"):
         stage = result[mode]
@@ -670,3 +684,15 @@ with tempfile.TemporaryDirectory() as tmp:
         assert stage["clocks"]["p4"]["span_margin_s"] == 2
         assert stage["probes"]["rounds"] == MODES[mode][0] // 30
     print("PASS  planned 12-second terminal delay covers a 10-second P4 offset in both full stages")
+
+    # Every single stage is internally stable. Only the paired replay can
+    # detect a boot change exactly at the transition.
+    path = week / "p4.log"
+    path.write_text(path.read_text().replace("p4_boot_id=0000000000000004", "p4_boot_id=0000000000000005"))
+    try:
+        inspect_boot(soak, soak, "soak", followup=week)
+    except ValueError as exc:
+        assert "p4: boot ID changed at handoff" in str(exc), exc
+    else:
+        raise AssertionError("P4 reboot at the handoff accepted")
+    print("PASS  paired boot evidence rejects a new P4 boot with continuous counters and clocks")

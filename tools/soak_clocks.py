@@ -24,6 +24,7 @@ from pathlib import Path
 import re
 
 from endurance import snapshots
+from soak_boot import boot_identity
 from soak_report import MODES, PROFILES, board_trace, require, timeline
 
 
@@ -140,11 +141,7 @@ def observations(directory, mode):
         codes = {sample["code"] for sample in health}
         require(len(images) == len(codes) == 1 and re.fullmatch("app_elf_sha256=[a-f0-9]{64}", next(iter(images))),
                 "mixed or invalid clock sources")
-        ids = [line for line in lines if "uart_boot_id" in line]
-        if ids:
-            require(len(ids) == 2 * len(samples) and len(set(ids)) == 1 and
-                    re.fullmatch("uart_boot_id=[0-9a-f]{16}", ids[0]), "discontinuous UART boot")
-        identities[board] = (identity, images, codes, ids[:1])
+        identities[board] = (identity, images, codes, boot_identity(lines, board, len(samples)))
     return start, samples, uptimes, identities
 
 

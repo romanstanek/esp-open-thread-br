@@ -119,6 +119,32 @@ class UsbTrial(unittest.TestCase):
         self.reject(("ready",), episode + "\n" + BOOT_ID, BOOT_ID + "\n" + episode)
         self.reject(("ready",), BOOT_ID, BOOT_ID + "\nintervening status")
 
+    def test_p4_status_boot_id(self):
+        fixture(self.root)
+        self.assertFalse(verify(self.root, FLAGS, ELF)["p4_boot_id_checked"])
+        with self.assertRaises(ValueError):
+            verify(self.root, FLAGS, ELF, require_p4_id=True)
+        marker = BOOT_ID.replace("usb_", "p4_")
+        for phase in PHASES:
+            path = self.root / f"{phase}.log"
+            path.write_text(path.read_text().replace("routes ready", marker + "\nroutes ready"))
+        report = verify(self.root, FLAGS, ELF, require_p4_id=True)
+        self.assertTrue(report["p4_boot_id_checked"])
+        self.assertNotIn("0123456789abcdef", str(report))
+        saved = path.read_text()
+        for modified in (saved.replace(marker + "\n", ""), saved.replace(marker, marker[:-1] + "0"),
+                         saved.replace("0123456789abcdef", "0123456789abcde0")):
+            path.write_text(modified)
+            with self.assertRaises(ValueError):
+                verify(self.root, FLAGS, ELF)
+        path.write_text(saved)
+        # Stable IDs from different status and USB transcripts must not match.
+        for phase in PHASES:
+            path = self.root / f"{phase}.log"
+            path.write_text(path.read_text().replace(marker, marker[:-1] + "0"))
+        with self.assertRaisesRegex(ValueError, "boot IDs disagree"):
+            verify(self.root, FLAGS, ELF)
+
     def test_same_boot(self):
         self.reject(("ready", "after"), BOOT_ID, "usb_boot_id=0123456789abcde0")
         for old, new in ((BOOT_ID, "usb_boot_id=0123456789abcde0"), (ELF, "b" * 64),
