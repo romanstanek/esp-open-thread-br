@@ -48,8 +48,9 @@ local evidence or print a plan. Physical steps require an attended bench.
   [exclusive-owner runner](../FAILOVER-PLAN.md#repeat-each-direction-with-the-other-echo-peer)
   using `handoff_trial.run_all`, `btmf=True` and the independent report
   digest. Run both peer assignments for immediate and staged withdrawal.
-  Arrange [one tap file per trial](../FAILOVER-PLAN.md#replay-synchronized-captures-for-all-48-handoffs)
-  before starting. Verify MP10/P4 restoration and both peer probes after
+  Arrange [48 handoff captures and four restoration captures](../FAILOVER-PLAN.md#replay-synchronized-captures-for-all-48-handoffs)
+  before starting. Save both peer probe trains in each pass's
+  `restored.pcap`. Verify MP10/P4 restoration and both peer probes after
   each pass. On a failed guard preserve the surviving path and inspect
   any active spare or uncleared preference before retrying.
 - [ ] Replay both the console campaign and independent taps. Check

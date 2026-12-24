@@ -10,11 +10,13 @@ import unittest
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "tools"))
-from handoff_taps import inspect_edge, inventory, review_taps, withdrawal_counts
+from handoff_taps import inspect_edge, inspect_restoration, inventory, review_taps, withdrawal_counts
 from handoff_peers import BOARDS, build_directory, digest
 from qualify_fleet import SCOPE
-from handoff_rotation import MODES, review_campaign, schedule
-from handoff_tap_fixture import INVENTORY, make_tap
+from handoff_rotation import MODES, RESTORE_FILES, review_campaign, schedule
+from handoff_preflight import scan
+from mdns_pcap import _frames
+from handoff_tap_fixture import INVENTORY, _midnight, _wire, make_tap
 
 all_passes = runpy.run_path(str(HERE / "handoff_trial.py"))["all_passes"]
 
@@ -31,6 +33,26 @@ def write_taps(campaign, taps):
                 data = make_tap(stem.with_suffix(".ping").read_text(), a, b, staged=mode == "staged",
                                 large=stem.with_suffix(".large").read_text())
                 (taps / session / (stem.name + ".pcap")).write_bytes(data)
+
+            # Include both MTU trains on one tap. The return gateway may
+            # differ from the selected ingress, as in the synthetic counters.
+            rows = {}
+            records = (campaign / session / "restored.jsonl").read_text().splitlines()
+            macs = {k: bytes.fromhex(v["mac"].replace(":", "")) for k, v in INVENTORY["routers"].items()}
+            for i, line in enumerate(records):
+                peer, _, ingress, before, _, after = json.loads(line)
+                log = scan((campaign / session / RESTORE_FILES[peer]).read_text(), 1232, preflight=True)
+                returns = [k for k, old, new in zip("mp", before, after) for _ in range(new[1] - old[1])]
+                assert len(returns) == log.sent == 3
+                for seq, egress in enumerate(returns):
+                    send = _midnight * 1_000_000 + log.sends_us[seq]
+                    arrival = send + round(log.rtts_ms[seq] * 1000)
+                    opts = dict(host=log.pair[0], peer=log.pair[1], ident=_wire["IDENT"] + 2 + i,
+                                data=struct.pack("!II", *divmod(send, 1_000_000)) + bytes(1232 - 8))
+                    rows[i, seq, False] = send * 1000, _wire["echo"](seq, gateway=macs[ingress], **opts)
+                    rows[i, seq, True] = arrival * 1000, _wire["echo"](
+                        seq, True, gateway=macs[egress], hops=log.hop_limits[seq], **opts)
+            (taps / session / "restored.pcap").write_bytes(_wire["pcap"](rows))
 
 
 class CampaignTap(unittest.TestCase):
@@ -57,6 +79,10 @@ class CampaignTap(unittest.TestCase):
                           result["staged_guard_on_survivor"]), (48, 48, 48, 24))
         self.assertEqual((result["preflight_replies"], result["small_requests"], result["small_replies"]),
                          (144, 1440, 1440))
+        self.assertEqual(len(result["restored_transit"]), 4)
+        for peers in result["restored_transit"].values():
+            self.assertEqual(peers, {"s": dict(gateway="m", replies=dict(m=0, p=3)),
+                                     "w": dict(gateway="m", replies=dict(m=3, p=0))})
         for mode, counts in result["withdrawal_counts"].items():
             self.assertEqual(counts["trials"], 24)
             self.assertEqual(counts["old_requests_after"], 24 if mode == "immediate" else 0)
@@ -126,11 +152,49 @@ class CampaignTap(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.edge(make_tap(self.ping, "m", "p", staged=True, large=self.large))
 
+    def test_restored_paths(self):
+        directory = self.campaign / "immediate-first"
+        with (self.taps / directory.name / "restored.pcap").open("rb") as stream:
+            rows = dict(enumerate(_frames(stream)))
+        expected = {"s": dict(gateway="m", replies=dict(m=0, p=3)),
+                    "w": dict(gateway="m", replies=dict(m=3, p=0))}
+
+        def check(records, last=rows[0][0] - 1):
+            capture = self.root / "test.pcap"
+            capture.write_bytes(_wire["pcap"](records))
+            return inspect_restoration(directory, capture, INVENTORY, "UTC", expected, last)
+
+        stamp, request = rows[0]
+        _, reply = rows[1]
+        with self.assertRaisesRegex(ValueError, "request path"):
+            check({**rows, 0: (stamp, reply[6:12] + request[6:])})
+        with self.assertRaisesRegex(ValueError, "unordered"):
+            check(rows, stamp)
+        with self.assertRaisesRegex(ValueError, "stale restoration"):
+            check({i: (t + 86400 * 10**9, f) for i, (t, f) in rows.items()})
+        log = scan((directory / RESTORE_FILES["s"]).read_text(), 1232, preflight=True)
+        extra = _wire["echo"](0, host=log.pair[0], peer=log.pair[1], gateway=request[:6],
+                              data=bytes(8), ident=_wire["IDENT"] + 2)
+        with self.assertRaisesRegex(ValueError, "unexpected payload size"):
+            check({**rows, 12: (stamp - 1, extra)})
+        with self.assertRaisesRegex(ValueError, "mixed restoration VLANs"):
+            check({i: (t, f if i < 6 else f[:12] + bytes.fromhex("81000001") + f[12:])
+                   for i, (t, f) in rows.items()})
+        with self.assertRaisesRegex(ValueError, "missing sequences"):
+            check({i: row for i, row in rows.items() if i != 11})
+        split = {**rows, 1: (rows[1][0], reply[:6] + request[:6] + reply[12:])}
+        with self.assertRaisesRegex(ValueError, "reply paths"):
+            check(split)
+        expected["s"]["replies"] = dict(m=1, p=2)
+        self.assertEqual(check(split), (expected, rows[11][0]))
+
     def test_campaign_rejects_reuse_and_day_shift(self):
         a, b, _ = schedule(True)[-1]
         name = "staged-alternate/session-" + a + b
         capture = (self.taps / name).with_suffix(".pcap")
         timing = (self.campaign / name).with_suffix(".stop")
+        restored = capture.with_name("restored.pcap")
+        saved = restored.read_bytes()
         original, stop = capture.read_bytes(), timing.read_text()
         try:
             capture.unlink()
@@ -145,12 +209,16 @@ class CampaignTap(unittest.TestCase):
                 struct.pack_into("<I", shifted, offset, sec + 86400)
                 offset += 16 + size
             capture.write_bytes(shifted)
+            with restored.open("rb") as stream:
+                rows = {i: (t + 86400 * 10**9, f) for i, (t, f) in enumerate(_frames(stream))}
+            restored.write_bytes(_wire["pcap"](rows))
             timing.write_text(json.dumps({k: t + 86400 * 10**9 for k, t in json.loads(stop).items()}))
             with self.assertRaisesRegex(ValueError, "exceeds board uptime"):
                 review_taps(self.campaign, self.taps, self.root, zone="UTC")
         finally:
             capture.unlink(missing_ok=True)
             capture.write_bytes(original)
+            restored.write_bytes(saved)
             timing.write_text(stop)
 
     def test_staged_paths(self):
@@ -216,6 +284,10 @@ if __name__ == "__main__":
             result = json.loads(subprocess.check_output(command + [pin]))
             assert result["candidate"] == local["candidate"]
             assert result["candidate"]["report_sha256"] == pin
+            assert result["restored_transit"] == {
+                session: {peer: dict(gateway=row["gateway"], replies=row["replies"])
+                          for peer, row in peers.items()}
+                for session, peers in local["restored_transit"].items()}
             assert result["radio_health"] == local["radio_health"]
             assert result["sustained"] == result["final_on_survivor"] == 48
             assert result["staged_guard_on_survivor"] == 24 and result["small_replies"] == 1440
@@ -223,6 +295,6 @@ if __name__ == "__main__":
             assert result["withdrawal_counts"]["staged"]["old_requests_after"] == 0
             bad = subprocess.run(command + ["0" * 64], capture_output=True)
             assert bad.returncode == 2 and not bad.stdout
-            print("PASS  pinned fleet, 48 simulated Ethernet taps, 1440 replies and wrong digest rejected")
+            print("PASS  pinned fleet, 48 simulated handoffs, 1440 replies, 24 restored replies on four taps and wrong digest rejected")
     else:
         unittest.main()

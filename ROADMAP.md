@@ -21,7 +21,7 @@ and [test procedure](README.md#automatic-route-test).
 | 5. Recovery and endurance | Startup, NVS recovery, OTA trial decisions and soak analysis host-tested | The same devices recover after faults and pass a sustained test |
 | 6. Hardware portability | S3, Waveshare, P4 and MP10 flashed and boot-verified. C3 build verified. Candidate recovery trials remain open | Each new hardware combination repeats the acceptance tests |
 
-## Progress estimate on 23 December 2026
+## Progress estimate on 24 December 2026
 
 For planning, give each milestone one point for implementation, one for
 automated testing, one for a representative physical demonstration and
@@ -41,6 +41,19 @@ not predict remaining effort or readiness for production.
 The estimate is 16/24 points (67%). One of six milestones has completed
 all acceptance steps. The score is an engineering estimate, separate from
 the packet delivery rates and the count of tested hardware pairs.
+
+On 24 December the physical endurance run reached 21 hours 15 minutes
+with 256 samples, 10,200 wired replies, 5,100 mesh replies and no reported
+health issues. MP10 carried all wired traffic. This interval provides
+no evidence of a switch to P4.
+
+In a separate [offline replay](FAILOVER-PLAN.md#replay-synchronized-captures-for-all-48-handoffs)
+using the retained `c1bf9e2` builds, 48 simulated handoffs delivered
+1,440 small replies. Four additional synthetic Ethernet captures matched
+all 24 full-size restoration replies against both gateway counters.
+The reference peer returned through P4 and Waveshare through MP10
+after requests entered through MP10. A separate split-return test
+passed only when the counters agreed. Physical capture remains open.
 
 On 23 December the [native mDNS replay](docs/srp.md#replay-native-mdns-through-the-split-capture-checker)
 passed 100 radio-only and 100 TREL-enabled Nexus seeds. Both services

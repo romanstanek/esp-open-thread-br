@@ -1620,7 +1620,20 @@ check capture drops independently.
 Under a private tap directory mirror the campaign's `immediate-first`,
 `immediate-alternate`, `staged-first` and `staged-alternate` directories.
 Match each `session-xy.log` with `session-xy.pcap`, where x departs
-and y survives. Save `inventory.json` at the tap root with the wired
+and y survives. Also save one `restored.pcap` per directory. Use the
+independent tap to capture both post-pass trains after MP10 and P4
+resume forwarding. Include the three 1,232-byte requests to the
+reference S3 followed by three to Waveshare and all six replies on
+the same VLAN. Exclude unrelated echoes to either peer. Finish before
+the next pass. The runner does not start the tap.
+
+Compare `restored_transit` with the console replay. All three requests
+per peer must use the recorded gateway. Replies may return through
+either gateway if the counts match both routers. For older captures
+missing these four files, use the console replay alone and leave
+independent restoration verification open.
+
+Save `inventory.json` at the tap root with the wired
 host MAC and the actual Ethernet MAC and link-local address for each
 router. The example uses synthetic addresses.
 

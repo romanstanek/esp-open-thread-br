@@ -1,4 +1,4 @@
-"""Replay one synchronized Ethernet tap per edge of a four-board campaign.
+"""Replay synchronized Ethernet taps for each handoff and restoration.
 
 Read-only. The controller and tap must share a clock. No address, raw
 capture, absolute timestamp or filesystem path belongs in the report.
@@ -9,7 +9,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfoNotFoundError
 
 from handoff_preflight import endpoints
-from handoff_rotation import MODES, require, review_campaign, schedule
+from handoff_rotation import MODES, RESTORE_FILES, require, review_campaign, schedule
 from handoff_wire import analyze
 from matter_ports import PrivateParser, _mac
 from planned_handoff import analyze as analyze_polls
@@ -58,11 +58,11 @@ def inspect_edge(stem, capture, data, mode, old, new, zone):
     macs = [data["host"], routers[old]["mac"], routers[new]["mac"]]
     pre, window = {}, {}
     with capture.open("rb") as stream:
-        full = analyze(stream, host, peer, macs, 3, 1232, ping=large, zone=zone, campaign_window=pre)
+        full = analyze(stream, host, peer, macs, 3, 1232, ping=large, zone=zone, campaign_window=pre, mixed_sizes=True)
         stream.seek(0)
         small = analyze(stream, host, peer, macs, MODES[mode], 8, ping=ping, zone=zone,
                         withdraw_ns=command, withdraw_router=IPv6Address(routers[old]["link_local"]),
-                        campaign_window=window)
+                        campaign_window=window, mixed_sizes=True)
     require(0 < window["first"] - pre["last"] <= 5_250_000_000
             and pre["last"] <= launch + 100_000_000
             and all(p["request"] == "old" for p in full["probes"]),
@@ -96,27 +96,64 @@ def withdrawal_counts(rows):
     return dict(trials=len(adverts), **counts)
 
 
+def inspect_restoration(directory, capture, data, zone, expected, last):
+    """Reconcile both post-pass trains with the route and both routers' deltas."""
+    macs = [data["host"], data["routers"]["m"]["mac"], data["routers"]["p"]["mac"]]
+    gateways = {"old": "m", "new": "p"}
+    paths = {}
+    vlan = None
+    with capture.open("rb") as stream:
+        for peer, filename in RESTORE_FILES.items():
+            ping = regular(directory, filename).read_text()
+            host, target = endpoints(ping)
+            window = {}
+            stream.seek(0)
+            result = analyze(stream, host, target, macs, 3, 1232, ping=ping, zone=zone,
+                             campaign_window=window)
+            require(0 < window["first"] - last < 86400 * 10**9, "unordered or stale restoration tap")
+            require(vlan is None or vlan == window["vlan"], "mixed restoration VLANs")
+            vlan = window["vlan"]
+            last = window["last"]
+            row = expected[peer]
+            replies = dict(m=0, p=0)
+            for probe in result["probes"]:
+                require(gateways[probe["request"]] == row["gateway"], "restored request path mismatch")
+                require(probe["reply"] in gateways, "missing restored reply")
+                replies[gateways[probe["reply"]]] += 1
+            require(replies == row["replies"], "restored reply paths disagree with counters")
+            paths[peer] = dict(gateway=row["gateway"], replies=replies)
+    return paths, last
+
+
 def review_taps(campaign, taps, builds, *, zone, btmf=False, report_sha256=None):
     campaign, taps = campaign.resolve(), taps.resolve()
     data = inventory(regular(taps, "inventory.json"))
     local = review_campaign(campaign, builds, btmf=btmf, report_sha256=report_sha256)
-    seen, events = set(), {}
+    seen, events, restored = set(), {}, {}
+
+    def unique_capture(directory, filename):
+        capture = regular(directory, filename)
+        info = capture.stat()
+        key = info.st_dev, info.st_ino
+        require(key not in seen, "reused tap")
+        seen.add(key)
+        return capture
+
     start = last = 0
     for mode in MODES:
         for alternate in (False, True):
             session = mode + ("-alternate" if alternate else "-first")
             for old, new, peer in schedule(alternate):
                 name = "session-" + old + new
-                capture = regular(taps / session, name + ".pcap")
-                info = capture.stat()
-                key = info.st_dev, info.st_ino
-                require(key not in seen, "reused tap")
-                seen.add(key)
+                capture = unique_capture(taps / session, name + ".pcap")
                 result, first, end = inspect_edge(campaign / session / name, capture, data, mode, old, new, zone)
                 require(first > last, "overlapping or unordered echo trains")
                 start = start or first
                 last = end
                 events[f"{mode}/{old}->{new}@{peer}"] = result
+            capture = unique_capture(taps / session, "restored.pcap")
+            restored[session], last = inspect_restoration(
+                campaign / session, capture, data, zone, local["restored_transit"][session], last)
     # Board uptime truncates to seconds. Allow one additional second for
     # differences between the tap and controller clocks.
     span = min(row["uptime_span_s"] for row in local["radio_health"].values())
@@ -125,6 +162,7 @@ def review_taps(campaign, taps, builds, *, zone, btmf=False, report_sha256=None)
     missed = sum(len(e["missing_old"]) + len(e["missing_new"]) for e in events.values())
     report = dict(
         trials=len(events),
+        restored_transit=restored,
         preflight_replies=sum(sum(e["preflight_paths"].values()) for e in events.values()),
         small_requests=small, small_replies=small - missed,
         sustained=sum(e["sustained"] for e in events.values()),

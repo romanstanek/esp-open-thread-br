@@ -24,7 +24,8 @@ def packets(stream, host, peer, macs):
         yield stamp, "request" if request else gateway, echo_id, seq, payload
 
 
-def switched_packets(stream, host, peer, macs, *, allow_gaps=False, train_size=None, hop_limits=None):
+def switched_packets(stream, host, peer, macs, *, allow_gaps=False, train_size=None, hop_limits=None,
+                     capture_info=None):
     """Yield (timestamp_ns, is_request, gateway 'B'/'A', id, seq, payload) for either ingress.
 
     Only the diagnostic handoff reader permits skipped request numbers.
@@ -63,6 +64,8 @@ def switched_packets(stream, host, peer, macs, *, allow_gaps=False, train_size=N
             continue
         if vlan is not None and tags != vlan:
             raise ValueError("mixed VLAN stacks in echo traffic")
+        if vlan is None and capture_info is not None:
+            capture_info["vlan"] = tags
         vlan = tags
         echo_id, seq, payload = decode_echo(ip, request)
         if train_size is not None:
