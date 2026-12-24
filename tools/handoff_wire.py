@@ -29,6 +29,10 @@ from the independent Thread peer (1–64 probes). Its identifier and payload
 length alone cannot prove trial identity. Keep the trace window isolated.
 Local output acceptance does not establish radio transmission or delivery.
 
+Use --admit-trace FILE for the survivor's armed/end lines. Put the
+measured peer first and keep the second peer idle for this single stream.
+An admission is a policy decision before output, not a delivery receipt.
+
 Use --drop-trace FILE with --withdraw-router for the departing gateway's
 two-line armed/end record of disabled reply drops (at most 64 probes).
 Requests can enter either gateway. first_us is a gateway-local delay.
@@ -82,6 +86,37 @@ def compare_peer(text, identifier, size, probes):
         elif probe["reply"] is None:
             missing[stage].append(seq)
     return dict(missing_by_stage=missing, ambiguous_requests=ambiguous)
+
+
+def compare_admissions(text, identifier, size, probes, rejected):
+    if len(probes) > 64 or not isinstance(text, str) or any(p["request"] is None for p in probes):
+        raise ValueError("admission comparison requires 1–64 fully observed requests")
+    match = re.fullmatch(
+        r"admit_trace=armed\r?\nadmit_trace=end x_id=(0|[1-9][0-9]{0,4}) x_payload=(0|8|1232) "
+        r"x=([0-9a-f]{16}) y_id=0 y_payload=0 y=0000000000000000 "
+        r"elapsed_us=([1-9][0-9]{0,7}) conflict=0\r?\n", text)
+    if not match:
+        raise ValueError("invalid survivor admission trace")
+    ident, payload, mask, elapsed = match.groups()
+    bits = int(mask, 16)
+    expected = (identifier, size) if bits else (0, 0)
+    # The trace must span the request train. Clocks have unrelated origins.
+    if ((int(ident), int(payload)) != expected or bits >> len(probes) or
+            not probes[-1]["sent_ns"] <= int(elapsed) * 1000 <= 90_000_000_000):
+        raise ValueError("inconsistent admission identity, span or sequence")
+    admitted, unconfirmed = [], []
+    for probe in probes:
+        seq = probe["seq"]
+        if bits & (1 << seq):
+            if probe["request"] != "new":
+                raise ValueError("survivor admission contradicts tap ingress")
+            admitted.append(seq)
+        elif probe["request"] == "new":
+            if (probe["reply"] is not None or probe.get("peer_stage", "not_seen") != "not_seen" or
+                    seq in rejected):
+                raise ValueError("downstream observation without survivor admission")
+            unconfirmed.append(seq)
+    return dict(admitted=admitted, unconfirmed=unconfirmed)
 
 
 def compare_drops(text, identifier, size, probes):
@@ -182,7 +217,7 @@ def compare_withdrawal(ra, marker, sent, replies):
 
 def analyze(stream, host, peer, macs, count, size, *, withdraw_ns=None, ping=None, zone="UTC",
             diagnose_gaps=False, peer_trace=None, withdraw_router=None, drop_trace=None, campaign_window=None,
-            mixed_sizes=False):
+            mixed_sizes=False, admit_trace=None):
     if type(count) is not int or not 1 <= count <= 65536 or type(size) is not int or size not in (8, 1232):
         raise ValueError("invalid probe specification")
     if withdraw_ns is not None and (type(withdraw_ns) is not int or withdraw_ns <= 0):
@@ -262,6 +297,9 @@ def analyze(stream, host, peer, macs, count, size, *, withdraw_ns=None, ping=Non
         result["peer_trace"] = compare_peer(peer_trace, identifier, size, probes)
     if drop_trace is not None:
         result["drop_trace"] = compare_drops(drop_trace, identifier, size, probes)
+    if admit_trace is not None:
+        rejected = result.get("drop_trace", {}).get("rejected", [])
+        result["admit_trace"] = compare_admissions(admit_trace, identifier, size, probes, rejected)
     return result
 
 
@@ -279,6 +317,7 @@ def main():
     parser.add_argument("--ping", help="optional numeric ping6 --apple-time host log")
     parser.add_argument("--peer-trace", help="single peer_trace=end line from the independent Thread peer")
     parser.add_argument("--drop-trace", help="departing gateway armed/end reply drop log (requires --withdraw-router)")
+    parser.add_argument("--admit-trace", help="survivor armed/end admission log with idle second peer")
     parser.add_argument("--diagnose-gaps", action="store_true",
                         help="report unobserved interior requests without inferring their gateway (requires --ping)")
     parser.add_argument("--zone", default="UTC", help="host log time zone (default UTC)")
@@ -287,7 +326,7 @@ def main():
         if args["ping"] is not None:
             with open(args["ping"]) as log:
                 args["ping"] = log.read()
-        for name in ("peer_trace", "drop_trace"):
+        for name in ("peer_trace", "drop_trace", "admit_trace"):
             if args[name] is not None:
                 with open(args[name], encoding="ascii", newline="") as trace:
                     args[name] = trace.read()

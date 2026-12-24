@@ -20,6 +20,15 @@ struct lab_drop_trace {
     bool start, ok, conflict;
 };
 void lab_drop_control(void *arg);
+// Survivor, TCP/IP thread only. Bit i records sequence i after the
+// promotion FIFO, before lwIP output. Independent streams per peer.
+struct lab_admit_trace {
+    uint8_t host[16], peer[2][16];
+    uint64_t admitted[2];
+    unsigned identifier[2], payload[2], elapsed_us;
+    bool start, ok, conflict;
+};
+void lab_admit_control(void *arg);
 // TCP/IP thread only. Admission to lwIP is independent of LAN delivery.
 struct lab_report_trace {
     uint8_t host[16], peer[16];

@@ -64,6 +64,7 @@ def trial(build, seed, order, policy, mirror=False):
     first = {}
     streak = [0, 0]
     timely, missing, rejected = set(), set(), set()
+    masks = [0, 0]
     dispatches = [line.split() for line in lines if line.startswith("peer_dispatch ")]
     expected_dispatches = []
     # Pair the runs through the first decision with the same actual radio fault.
@@ -97,6 +98,8 @@ def trial(build, seed, order, policy, mirror=False):
             admitted = not host or tick * 500000 >= fallback_us
             if not admitted:
                 rejected.add(seq)
+            elif one_hz:
+                masks[peer] |= 1 << seq
             if one_hz and sends[slot] != ["host_send", str(seq), str(peer), str(tick * 500000)]:
                 raise ValueError(f"{label} unexpected host send {sends[slot]}")
             if host:
@@ -142,6 +145,10 @@ def trial(build, seed, order, policy, mirror=False):
             boundary = len(trace) - len(rows)
     if dispatches != expected_dispatches:
         raise ValueError(f"{label} incorrect peer dispatch timing or target")
+    if one_hz:
+        observations = [line for line in lines if line.startswith("host_admit ")]
+        if observations != [f"host_admit x={masks[0]:016x} y={masks[1]:016x} elapsed_us=18000000"]:
+            raise ValueError(f"{label} survivor trace disagrees with expected admissions")
     # Later observations cannot retroactively satisfy a 500 ms deadline.
     delayed, offline = set(), set()
     for row in rows:

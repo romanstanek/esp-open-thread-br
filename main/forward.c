@@ -600,6 +600,8 @@ void lab_pair_control(void *arg)
                      lab_pair_arm(pair->session, pair->host, pair->peer);
 }
 
+static struct lab_admit_trace admissions;
+
 static void endpoint_address_changed(struct netif *n, netif_nsc_reason_t reason,
                                    const netif_ext_callback_args_t *args)
 {
@@ -610,6 +612,9 @@ static void endpoint_address_changed(struct netif *n, netif_nsc_reason_t reason,
     else return;
     if (!ip6_addr_isvalid(netif_ip6_addr_state(n, index))) return;
     const uint8_t *address = (const uint8_t *)netif_ip6_addr(n, index)->addr;
+    if (admissions.start && (!memcmp(address, admissions.host, 16) ||
+        !memcmp(address, admissions.peer[0], 16) || !memcmp(address, admissions.peer[1], 16)))
+        admissions.conflict = true;
     lab_policy_local_address(address);
 #ifdef LAB_BTMF
     lab_group_local_address(address);
@@ -653,6 +658,75 @@ static bool valid_checksum(struct pbuf *p, const uint8_t h[48])
     memcpy(src.addr, h + 8, 16);
     memcpy(dst.addr, h + 24, 16);
     return ip6_chksum_pseudo(&view, h[6], len, &src, &dst) == 0;
+}
+
+// This observer never moves a packet or changes the admission decision.
+// Pin the path even across withdrawal and reinstallation of the same /64.
+enum { ADMIT_WINDOW_US = 90000000 };
+static unsigned admit_epoch, admit_session, admit_revision, admit_discovery, admit_link;
+static uint64_t admit_start_us;
+
+static bool admit_path(const struct lab_admit_trace *t)
+{
+    if (!lab_enabled() || !lab_auto_ready() || !ready(lan) || !ready(mesh) ||
+        !lab_unicast_endpoint(t->host) || !remote_endpoint(t->host) ||
+        lab_route(t->host) != ETHERNET || !memcmp(t->peer[0], t->peer[1], 16)) return false;
+    for (unsigned i = 0; i < 2; ++i) {
+        if (!lab_unicast_endpoint(t->peer[i]) || !remote_endpoint(t->peer[i]) ||
+            lab_route(t->peer[i]) != THREAD) return false;
+    }
+    return admit_epoch == atomic_load(&forwarding_epoch) && admit_session == lab_generation() &&
+           admit_revision == lab_prefix_revision() && admit_discovery == lab_discovery_epoch() &&
+           admit_link == lab_link_epoch();
+}
+
+void lab_admit_control(void *arg)
+{
+    struct lab_admit_trace *request = arg;
+    request->ok = false;
+    if (request->start) {
+        if (admissions.start || queued) return;
+        admit_epoch = atomic_load(&forwarding_epoch);
+        admit_session = lab_generation();
+        admit_revision = lab_prefix_revision();
+        admit_discovery = lab_discovery_epoch();
+        admit_link = lab_link_epoch();
+        if (!admit_path(request)) return;
+        watch_endpoints();
+        admissions = (struct lab_admit_trace){.start = true};
+        memcpy(admissions.host, request->host, sizeof(admissions.host));
+        memcpy(admissions.peer, request->peer, sizeof(admissions.peer));
+        admit_start_us = trace_time_us();
+    } else {
+        if (!admissions.start) return;
+        uint64_t elapsed = trace_time_us() - admit_start_us;
+        admissions.elapsed_us = elapsed > UINT_MAX ? UINT_MAX : (unsigned)elapsed;
+        if (queued || elapsed > ADMIT_WINDOW_US || !admit_path(&admissions)) admissions.conflict = true;
+        *request = admissions;
+        request->start = false;
+        memset(&admissions, 0, sizeof(admissions));
+    }
+    request->ok = true;
+}
+
+static void observe_admission(struct pbuf *p, const uint8_t h[48])
+{
+    if (admissions.conflict || memcmp(h + 8, admissions.host, 16)) return;
+    unsigned i = memcmp(h + 24, admissions.peer[0], 16) != 0;
+    if (i && memcmp(h + 24, admissions.peer[1], 16)) return;
+    unsigned id = (unsigned)h[44] << 8 | h[45];
+    unsigned seq = (unsigned)h[46] << 8 | h[47];
+    unsigned payload = p->tot_len - 48;
+    if (trace_time_us() - admit_start_us > ADMIT_WINDOW_US || !admit_path(&admissions) ||
+        seq >= 64 || (payload != 8 && payload != 1232) || !valid_checksum(p, h) ||
+        (admissions.admitted[i] && (admissions.identifier[i] != id || admissions.payload[i] != payload)) ||
+        (admissions.admitted[i] & (UINT64_C(1) << seq))) {
+        admissions.conflict = true;
+        return;
+    }
+    admissions.identifier[i] = id;
+    admissions.payload[i] = payload;
+    admissions.admitted[i] |= UINT64_C(1) << seq;
 }
 
 // Observe one lab UDP flow before the service decision. A grant can
@@ -927,6 +1001,7 @@ int lwip_hook_ip6_input(struct pbuf *p, struct netif *in)
         atomic_fetch_add(header[40] == 128 ? &reverse_requests : &reverse_replies, 1);
     } else {
         atomic_fetch_add(to == THREAD ? &requests : &replies, 1);
+        if (to == THREAD && admissions.start) observe_admission(p, header);
     }
     if (observed) reports.admitted++;
     // lwIP owns the packet, decrements hop limit and calls output_ip6.

@@ -1867,6 +1867,46 @@ requires the last two requests to follow the observed withdrawal and
 use the survivor in both directions. Check loss counts separately even
 when the command succeeds.
 
+### Trace requests admitted by the survivor
+
+On an instrumented survivor with automatic routing ready, run
+`lab admittrace HOST X Y` after preflight. HOST is the remote wired
+source. X and Y must be distinct remote Thread peers. Check for
+`admit_trace=armed` before the first request. Isolate one ICMPv6 echo
+stream per peer with sequence numbers 0–63, one identifier and a
+constant 8 or 1,232 byte payload per stream. The streams may share
+an identifier and use different payload lengths. Wait through the
+last reply and any promotion queue drain. Run `lab admittrace end`
+within 90 seconds, including on abort. Always close a failed trace
+before arming another. Keep the two output lines private.
+
+Bit i of x or y marks admission of request i by the ordinary wired
+echo policy. Held packets count only upon successful re-entry through
+that policy. A cancelled hold adds no bit. The observer runs before
+lwIP output and cannot prove transmission or receipt. No packet or
+route is changed by a trace. A pending queue prevents arming and
+invalidates an ending trace. Discard traces with conflicts, including
+duplicates, malformed admitted echoes, identity changes, expiry,
+endpoint takeover or loss of the pinned forwarding path.
+
+For a single-stream withdrawal, put the measured peer in X and keep
+Y idle. Supply both output lines without prompts or command echoes to
+`tools/handoff_wire.py --admit-trace FILE` with the normal tap arguments.
+The file must cover the request train. Keep independent evidence of
+the trial window because elapsed time alone cannot align the clocks.
+The comparison reports admitted sequences and requests addressed to
+the survivor with no matching admission as `unconfirmed`. It rejects a
+bit for the old gateway, incomplete request coverage, an active second
+stream, or a downstream observation for an unconfirmed request.
+An unconfirmed request may have been lost before admission. Do not
+use this observation to authorize a shutdown.
+
+The 1 Hz Nexus tests exercise both peers through the survivor's actual
+lwIP input hook. They compare the 18-second masks with the host send
+schedule and modeled gateway choice, independently of reply arrival.
+The synthetic Ethernet tests separately check tap, peer and rejected
+reply evidence. Neither test is a physical admission recording.
+
 ### Trace replies rejected on the departing gateway
 
 After preflight, while automatic forwarding is ready, run

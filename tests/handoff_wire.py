@@ -52,7 +52,40 @@ def drops(mask, first=0, micros=0, *, size=8, ident=fixture["IDENT"]):
             f"first_seq={first} first_us={micros} conflict=0\n")
 
 
+def admissions(mask, size=8, elapsed=8000000):
+    return (f"admit_trace=armed\nadmit_trace=end x_id={fixture['IDENT'] if mask else 0} "
+            f"x_payload={size if mask else 0} x={mask:016x} y_id=0 y_payload=0 "
+            f"y=0000000000000000 elapsed_us={elapsed} conflict=0\n")
+
+
 class Handoff(unittest.TestCase):
+    def test_survivor_admissions(self):
+        for size in (8, 1232):
+            for mask in (0xf8, 0xe8):
+                text = admissions(mask, size).replace("\n", "\r\n")
+                report = self.withdrawal(timeline(size=size), 2010, size=size, admit_trace=text)
+                self.assertEqual(report["admit_trace"], dict(
+                    admitted=[i for i in range(8) if mask & (1 << i)],
+                    unconfirmed=[] if mask == 0xf8 else [4]))
+        empty = timeline("B"*8, "B"*8)
+        self.assertEqual(self.withdrawal(empty, 2010, admit_trace=admissions(0))["admit_trace"],
+                         dict(admitted=[], unconfirmed=[]))
+        rows = timeline("B"*63 + "A", "B"*63 + "A")
+        report = self.withdrawal(rows, 2010, count=64, admit_trace=admissions(1 << 63, elapsed=90000000))
+        self.assertEqual(report["admit_trace"]["admitted"], [63])
+
+    def test_inconsistent_admissions(self):
+        text = admissions(0xf8)
+        for invalid in (admissions(0xf9), admissions(0x1f8), admissions(0xf0), admissions(0xf8, 1232),
+                        admissions(0xf8, elapsed=90000001), admissions(0xf8, elapsed=6999999),
+                        text.replace("conflict=0", "conflict=1"), text.replace("y_id=0", "y_id=1"),
+                        text.replace("x_id=", "x_id=0"), text + text, text.splitlines()[1]):
+            with self.assertRaises(ValueError):
+                self.withdrawal(timeline(), 2010, admit_trace=invalid)
+        for extra in (dict(peer_trace=trace(0xff, 0xff)), dict(drop_trace=drops(0x10, 4))):
+            with self.assertRaisesRegex(ValueError, "downstream"):
+                self.withdrawal(timeline(), 2010, admit_trace=admissions(0xe8), **extra)
+
     def withdrawal(self, rows, zero_ms, **kwargs):
         router = IPv6Address("fe80::b")
         prefix = IPv6Network((PEER, 64), strict=False)
@@ -117,14 +150,16 @@ class Handoff(unittest.TestCase):
     def test_drop_cli(self):
         rows = timeline()
         text = drops(2, 1, 1040)
-        expected = self.withdrawal(rows, 2010, drop_trace=text)
+        expected = self.withdrawal(rows, 2010, drop_trace=text, admit_trace=admissions(0xf8))
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "tap.pcap"
             path.write_bytes(pcap(rows))
             log = Path(tmp) / "drop.txt"
+            admit = Path(tmp) / "admit.txt"
+            admit.write_text(admissions(0xf8))
             cmd = [sys.executable, str(fixture["TOOLS"] / "handoff_wire.py"), str(path),
                    str(HOST), str(PEER), "--macs", *MACS, "--count", "8", "--withdraw-router",
-                   "fe80::b", "--drop-trace", str(log)]
+                   "fe80::b", "--drop-trace", str(log), "--admit-trace", str(admit)]
             log.write_text(text)
             good = subprocess.run(cmd, text=True, capture_output=True, check=True)
             self.assertEqual(json.loads(good.stdout), expected)

@@ -227,6 +227,16 @@ at zero offset but fell from 74 to 58 at half-second offset. Moving
 both checks 250 ms later also reduced continuous delivery. Neither
 change qualifies for deployment.
 
+The [survivor admission trace](FAILOVER-PLAN.md#trace-requests-admitted-by-the-survivor)
+now records each of two peers independently after the promotion queue.
+Five host transit configurations verified reinjection, cancellation
+and conflict handling. Simulated 1 Hz power cuts checked the firmware
+bitmaps against modeled host selection. A separate synthetic tap test
+distinguished an unanswered admitted probe from one with no admission.
+All four Backbone TMF candidates built and verified on 24 December.
+They remain unflashed. The next physical rotation still needs an
+independent tap and time-bounded survivor evidence.
+
 ### Independent discovery browser rehearsal
 
 The [five-phase rehearsal](docs/srp.md#connect-the-separate-wired-browser)

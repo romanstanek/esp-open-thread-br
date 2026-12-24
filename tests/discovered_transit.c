@@ -104,6 +104,13 @@ static void discovered_report_control(struct lab_report_trace *trace, uint32_t n
     lab_report_control(trace);
 }
 
+static void discovered_admit_control(struct lab_admit_trace *trace, uint32_t now)
+{
+    assert(now >= clock_ms);
+    clock_ms = now;
+    lab_admit_control(trace);
+}
+
 static int discovered_forward(bool from_lan, const uint8_t *packet, uint16_t length, uint32_t now, uint8_t *out)
 {
     assert(now >= clock_ms);
@@ -136,4 +143,5 @@ __attribute__((visibility("default"))) const DiscoveredApi DISCOVERED_API = {
     .routes = discovered_routes,
     .discovery_epoch = lab_discovery_epoch,
     .report_control = discovered_report_control,
+    .admit_control = discovered_admit_control,
 };

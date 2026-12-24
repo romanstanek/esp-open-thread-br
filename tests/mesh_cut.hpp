@@ -213,6 +213,8 @@ static int MeshCut(Core &sim, Trial &x, Trial &y, const char *mode, bool xFirst,
     x.highChecks = y.highChecks = !strcmp(policy, "lan-high");
     const bool adaptive = !strcmp(policy, "follow-small") || !strcmp(policy, "lan-small");
     CutWire cut{{}, x, hostPath};
+    lab_admit_trace admissions{};
+    uint64_t expected[2]{};
     auto probe = [&](unsigned index, bool down, bool viaA, bool measuring = false, unsigned checkId = 0,
                      bool small = false) {
         Trial &t = left[index].trial;
@@ -251,6 +253,9 @@ static int MeshCut(Core &sim, Trial &x, Trial &y, const char *mode, bool xFirst,
             {
                 const auto elapsed = t.sentUs - hostPath->cutUs;
                 VerifyOrQuit(elapsed == (seq - 5) * 1000000ULL + unsigned(hostPath->latePhase) * 500000ULL);
+                // Derive the expected bitmap from host send time, not from
+                // a successful return or the gateway's own admission result.
+                if (elapsed >= hostPath->fallbackUs) expected[index] |= uint64_t{1} << seq;
                 printf("host_send %u %u %llu\n", seq, index, static_cast<unsigned long long>(elapsed));
             }
             printf("host_route %u %u %u %u\n", seq, unsigned(hostPath->selected), unsigned(accepted),
@@ -319,6 +324,15 @@ static int MeshCut(Core &sim, Trial &x, Trial &y, const char *mode, bool xFirst,
         {
             const auto now = ReturnWire::Clock();
             hostPath->cutUs = now;
+            if (oneHz)
+            {
+                admissions.start = true;
+                memcpy(admissions.host, &x.host, 16);
+                memcpy(admissions.peer[0], &x.dst, 16);
+                memcpy(admissions.peer[1], &y.dst, 16);
+                discovered_b.admit_control(&admissions, Now());
+                VerifyOrQuit(admissions.ok && !admissions.conflict);
+            }
             VerifyOrQuit(hostPath->expires[0] > now && hostPath->expires[1] > now);
             printf("host_routes %u %u\n", unsigned((hostPath->expires[0] - now) / 1000),
                    unsigned((hostPath->expires[1] - now) / 1000));
@@ -438,6 +452,18 @@ static int MeshCut(Core &sim, Trial &x, Trial &y, const char *mode, bool xFirst,
         {
             VerifyOrQuit(seq == 22 && ReturnWire::Clock() - hostPath->cutUs == 18000000ULL);
             if (hostPath->singlePeer) VerifyOrQuit(!high && !lost[unsigned(xFirst)]);
+            admissions = {};
+            discovered_b.admit_control(&admissions, Now());
+            VerifyOrQuit(admissions.ok && !admissions.conflict && admissions.elapsed_us == 18000000);
+            for (unsigned i : {0u, 1u})
+            {
+                VerifyOrQuit(admissions.admitted[i] == expected[i] &&
+                             admissions.identifier[i] == (expected[i] ? 123u : 0u) &&
+                             admissions.payload[i] == (expected[i] ? 1232u : 0u));
+            }
+            printf("host_admit x=%016llx y=%016llx elapsed_us=%u\n",
+                   static_cast<unsigned long long>(admissions.admitted[0]),
+                   static_cast<unsigned long long>(admissions.admitted[1]), admissions.elapsed_us);
         }
         if (!down)
         {

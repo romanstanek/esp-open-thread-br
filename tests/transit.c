@@ -1320,18 +1320,20 @@ static void inject_seq(struct netif *in, unsigned ttl, uint16_t seq,
     assert(ip6_input(p, in) == ERR_OK);
 }
 
-static void inject_chained_mtu(unsigned len, uint16_t seq, unsigned first)
+static void inject_chained_echo(unsigned len, uint16_t seq, unsigned first, uint16_t id, bool corrupt)
 {
     ip6_addr_t src, dst;
     assert(ip6addr_aton(host_text, &src) && ip6addr_aton(peer_text, &dst));
     uint8_t packet[1281] = {0x60, [4] = (uint8_t)((len - 40) >> 8), [5] = (uint8_t)(len - 40),
                             [6] = 58, [7] = 64, [40] = 128,
+                            [44] = (uint8_t)(id >> 8), [45] = (uint8_t)id,
                             [46] = (uint8_t)(seq >> 8), [47] = (uint8_t)seq,
                             [1279] = 0xab};
     memcpy(packet + 8, src.addr, 16);
     memcpy(packet + 24, dst.addr, 16);
     struct pbuf body = { .payload = packet + 40, .len = len - 40, .tot_len = len - 40 };
     uint16_t checksum = ip6_chksum_pseudo(&body, 58, len - 40, &src, &dst);
+    if (corrupt) checksum ^= 1;
     memcpy(packet + 42, &checksum, 2);
     struct pbuf *p = pbuf_alloc(PBUF_LINK, first, PBUF_RAM);
     struct pbuf *tail = pbuf_alloc(PBUF_RAW, len - first, PBUF_RAM);
@@ -1339,6 +1341,11 @@ static void inject_chained_mtu(unsigned len, uint16_t seq, unsigned first)
     pbuf_cat(p, tail);
     assert(pbuf_take(p, packet, len) == ERR_OK);
     assert(ip6_input(p, &eth) == ERR_OK);
+}
+
+static void inject_chained_mtu(unsigned len, uint16_t seq, unsigned first)
+{
+    inject_chained_echo(len, seq, first, 0, false);
 }
 
 static void test_promotion_fifo(void)
@@ -2037,6 +2044,141 @@ static void test_drop_trace(const ip6_addr_t *host, const ip6_addr_t *peer)
     puts("PASS  gateway drop trace binds checked Thread replies to a single intentional forwarding stop");
 }
 
+static struct lab_admit_trace admission_pair(const ip6_addr_t *host, const ip6_addr_t *peer)
+{
+    struct lab_admit_trace pair = {.start = true};
+    memcpy(pair.host, host->addr, 16);
+    memcpy(pair.peer[0], peer->addr, 16);
+    memcpy(pair.peer[1], peer->addr, 16);
+    pair.peer[1][15] ^= 1;
+    return pair;
+}
+
+static void test_admit_trace(const ip6_addr_t *host, const ip6_addr_t *peer)
+{
+    struct lab_admit_trace start = admission_pair(host, peer), end = {0};
+    const char *second = "fd41:22::caff";
+    ip6_addr_t other;
+    assert(ip6addr_aton(second, &other) && !memcmp(other.addr, start.peer[1], 16));
+    lab_auto_routes(lab_generation(), NULL, NULL);
+    lab_enable();
+    lab_admit_control(&start);
+    assert(!start.ok);
+    lab_auto_routes(lab_generation(), start.host, start.peer[0]);
+    struct lab_admit_trace bad = start;
+    memcpy(bad.peer[1], bad.peer[0], 16);
+    lab_admit_control(&bad);
+    assert(!bad.ok);
+    memcpy(bad.peer[1], bad.host, 16);
+    lab_admit_control(&bad);
+    assert(!bad.ok);
+    netif_ip6_addr_set(&ot, 1, &other);
+    netif_ip6_addr_set_state(&ot, 1, IP6_ADDR_PREFERRED);
+    lab_admit_control(&start);
+    assert(!start.ok);
+    netif_ip6_addr_set_state(&ot, 1, IP6_ADDR_INVALID);
+
+    eth.output_ip6 = ot.output_ip6 = capture_fifo;
+    reset_fifo_log();
+    lab_hold_transit();
+    inject_seq(&eth, 64, 0, host_text, second);
+    lab_admit_control(&start);
+    assert(!start.ok && !fifo_count);
+    lab_finish_hold(lab_hold_token(), UINT64_MAX);
+    assert(fifo_count == 1);
+    reset_fifo_log();
+    lab_admit_control(&start);
+    assert(start.ok);
+    lab_admit_control(&start);
+    assert(!start.ok);
+    // A rejected request, reverse path, and unrelated endpoints never pin either stream.
+    inject_seq(&eth, 1, 1, host_text, peer_text);
+    assert(!fifo_count);
+    inject_seq(&ot, 64, 1, peer_text, host_text);
+    inject_seq(&eth, 64, 1, "fd13:11::982", peer_text);
+    inject_seq(&eth, 64, 1, host_text, "fd41:22::cafd");
+    assert(fifo_count == 3 && fifo_log[0].out == &eth);
+    reset_fifo_log();
+    lab_hold_transit();
+    inject_seq(&eth, 64, 2, host_text, second);
+    lab_finish_hold(lab_hold_token(), 0);
+    assert(!fifo_count);
+    // Same sequence on different peers, independent identifiers and payload sizes.
+    lab_hold_transit();
+    inject_chained_echo(1280, 0, 43, 0xabcd, false);
+    inject_seq(&eth, 64, 0, host_text, second);
+    assert(!fifo_count);
+    lab_finish_hold(lab_hold_token(), UINT64_MAX);
+    assert(fifo_count == 2 && fifo_log[0].len == 1280 && fifo_log[1].len == 56);
+    lab_auto_routes(lab_generation(), start.host, start.peer[0]);
+    clock_ms += 90000;
+    inject_chained_echo(1280, 63, 43, 0xabcd, false);
+    inject_seq(&eth, 64, 32, host_text, second);
+    assert(fifo_count == 4 && fifo_log[2].seq == 63 && fifo_log[3].seq == 32);
+    lab_admit_control(&end);
+    assert(end.ok && !end.conflict && end.elapsed_us == 90000000);
+    assert(end.admitted[0] == (UINT64_C(1) | (UINT64_C(1) << 63)));
+    assert(end.admitted[1] == (UINT64_C(1) | (UINT64_C(1) << 32)));
+    assert(end.identifier[0] == 0xabcd && end.identifier[1] == 5);
+    assert(end.payload[0] == 1232 && end.payload[1] == 8);
+    lab_admit_control(&end);
+    assert(!end.ok);
+
+    eth.output_ip6 = ot.output_ip6 = capture;
+    for (unsigned fault = 0; fault < 6; ++fault) {
+        lab_admit_control(&start);
+        assert(start.ok);
+        if (fault != 4) inject(&eth, 64, &ot); // identifier 5, sequence 1, payload 8
+        unsigned len = fault == 3 ? 1280 : fault == 4 ? 57 : 56;
+        unsigned seq = fault == 0 ? 1 : fault == 1 ? 64 : 2;
+        sent = NULL;
+        if (len == 1280) ot.output_ip6 = capture_mtu;
+        if (len == 57) {
+            ot.output_ip6 = capture_fifo;
+            reset_fifo_log();
+        }
+        inject_chained_echo(len, seq, 43, fault == 2 ? 6 : 5, fault == 5);
+        // Observation must not change the normal forwarding decision.
+        if (len == 57) assert(fifo_count == 1 && fifo_log[0].len == len);
+        else assert(sent == &ot);
+        ot.output_ip6 = capture;
+        lab_admit_control(&end);
+        assert(end.ok && end.conflict);
+    }
+
+    for (unsigned fault = 0; fault < 7; ++fault) {
+        lab_admit_control(&start);
+        assert(start.ok);
+        switch (fault) {
+        case 0: clock_ms += 90001; break;
+        case 1: lab_disable(); lab_enable(); break;
+        case 2: lab_invalidate(); break;
+        case 3: lab_auto_routes(lab_generation(), NULL, NULL); break;
+        case 4: {
+            uint8_t replacement[16];
+            memcpy(replacement, start.peer[0], 16);
+            replacement[7] ^= 1;
+            lab_auto_routes(lab_generation(), start.host, replacement);
+            break;
+        }
+        case 5:
+            netif_ip6_addr_set_state(&ot, 1, IP6_ADDR_PREFERRED);
+            netif_ip6_addr_set_state(&ot, 1, IP6_ADDR_INVALID);
+            break;
+        case 6:
+            lab_hold_transit();
+            inject(&eth, 64, NULL);
+            break;
+        }
+        lab_auto_routes(lab_generation(), start.host, start.peer[0]);
+        lab_admit_control(&end);
+        assert(end.ok && end.conflict && !end.admitted[0] && !end.admitted[1]);
+        if (fault == 6) lab_finish_hold(lab_hold_token(), 0);
+    }
+    lab_disable();
+    puts("PASS  two-peer admission trace counts only forwarded echoes across election holds");
+}
+
 static void test_report_trace(const ip6_addr_t *host, const ip6_addr_t *peer)
 {
     struct lab_report_trace start = {.start = true}, end = {0};
@@ -2215,6 +2357,9 @@ int main(void)
     memcpy(manual.peer, peer_addr.addr, 16);
     lab_report_control(&manual);
     assert(!manual.ok);
+    struct lab_admit_trace manual_pair = admission_pair(&host_addr, &peer_addr);
+    lab_admit_control(&manual_pair);
+    assert(!manual_pair.ok);
     inject(&eth, 1, NULL);
     lab_manual_conflict(1);
     assert(lab_enabled() && !lwip_hook_ip6_route(NULL, &peer_addr));
@@ -2399,6 +2544,7 @@ int main(void)
     lab_stats();
     test_drop_trace(&host_addr, &peer_addr);
     test_report_trace(&host_addr, &peer_addr);
+    test_admit_trace(&host_addr, &peer_addr);
     puts("PASS  both links gate transit and router-owned targets are rejected");
     puts("PASS  lwIP forwards request and reply, decrements hop limit once, gates link loss");
 }

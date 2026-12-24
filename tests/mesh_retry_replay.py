@@ -28,6 +28,7 @@ def check(build):
     # unchanged witness masks and monitor decisions alone cannot reject them.
     end = "cut_restored "
     dispatch = "peer_dispatch 2 1 3250000\n"
+    admission, = [line for line in output.splitlines(keepends=True) if line.startswith("host_admit ")]
     for original, replacement in (
         (end, "late 5 501 0\n" + end),
         (end, "offline 5 1\n" + end),
@@ -36,6 +37,10 @@ def check(build):
         (dispatch, dispatch * 2),
         (dispatch, "peer_dispatch 2 0 3250000\n"),
         (dispatch, "peer_dispatch 2 1 3250001\n"),
+        (admission, ""),
+        (admission, admission * 2),
+        (admission, admission.replace("x=0", "x=1")),
+        (admission, admission.replace("18000000", "18000001")),
     ):
         if output.count(original) != 1:
             raise AssertionError(f"missing or repeated control line {original!r}")
