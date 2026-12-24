@@ -14,6 +14,22 @@ def windows(values):
                 later_than_ms={str(ms): sum(t > ms for t in values) for ms in (500, 1000, 1500, 2000)})
 
 
+def paired_windows(pairs):
+    summary = windows([ms for pair in pairs for ms in pair])
+    counts = {}
+    for key, late in summary["later_than_ms"].items():
+        limit = int(key)
+        labels = ("neither", "first_only", "second_only", "both")
+        bins = dict.fromkeys(labels, 0)
+        for first, second in pairs:
+            index = int(first > limit) + 2 * int(second > limit)
+            bins[labels[index]] += 1
+        require(bins["first_only"] + bins["second_only"] + 2 * bins["both"] == late,
+                "late pair counts disagree")
+        counts[key] = bins
+    return dict(summary, pairs_later_than_ms=counts)
+
+
 def analyze(directory, root, mode, *, btmf=False, limit=None):
     result, pairs, rounds = diagnostic_pairs(directory, root, mode, btmf)
     probes = result["probes"]
@@ -23,10 +39,10 @@ def analyze(directory, root, mode, *, btmf=False, limit=None):
     selected = defaultdict(list)
     for pair in pairs:
         if pair.index < limit:
-            selected[f"wired_{pair.board}_{pair.size}"].extend(pair.rtts)
+            selected[f"wired_{pair.board}_{pair.size}"].append(pair.rtts)
     return dict(diagnostic_only=True, rounds=limit, validated_rounds=len(rounds),
                 mesh_losses_in_validated_rounds=len(probes.get("mesh_losses", [])),
-                wired={k: windows(v) for k, v in sorted(selected.items())})
+                wired={k: paired_windows(v) for k, v in sorted(selected.items())})
 
 
 if __name__ == "__main__":

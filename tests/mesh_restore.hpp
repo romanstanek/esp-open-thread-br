@@ -54,15 +54,25 @@ static void MeshRestore(Core &sim, Trial::Path *left, Trial::Path *right, unsign
 {
     const bool receipts = !strcmp(policy, "receipts");
     const bool verified = receipts || !strcmp(policy, "verified");
-    struct Timing { const char *name; unsigned slot, us; };
+    struct Timing { const char *name; unsigned slot, us; bool dropNext = false; };
     const Timing timings[] = {
         {"first", 0, 1472874}, {"second", 1, 1372626}, {"test", 2, 1077251},
-        {"stale", 2, 2100000}, {"missing", 1, 0}, {"before", 1, 499999}, {"at", 1, 500000}, {"after", 1, 500001},
+        {"stale", 2, 2100000, true}, {"missing", 1, 0}, {"before", 1, 499999}, {"at", 1, 500000}, {"after", 1, 500001},
         {"close-before", 1, 1499999}, {"close-at", 1, 1500000}, {"close-after", 1, 1500001},
+        {"mixed", 1, 1372626}, {"mixed", 3, 0},
+        {"reverse", 0, 1472874}, {"reverse", 1, 750000},
+        {"tie", 0, 2000000}, {"tie", 1, 1500000}, {"tie", 2, 1000000},
+        {"spill", 0, 2000000}, {"spill", 1, 1500000}, {"spill", 2, 1000001, true},
     };
-    const Timing *timing = nullptr;
+    const Timing *slots[4]{};
+    bool timing = false;
     for (const auto &entry : timings)
-        if (!strcmp(fault, entry.name)) timing = &entry;
+        if (!strcmp(fault, entry.name))
+        {
+            VerifyOrQuit(entry.slot < 4 && !slots[entry.slot]);
+            slots[entry.slot] = &entry;
+            timing = true;
+        }
     const bool delayed = !strcmp(fault, "delayed"), partial = !strcmp(fault, "partial");
     const bool shared = !strcmp(fault, "shared"), relapse = !strcmp(fault, "relapse");
     const bool ordinary = !strcmp(fault, "ordinary");
@@ -114,7 +124,6 @@ static void MeshRestore(Core &sim, Trial::Path *left, Trial::Path *right, unsign
     sim.SetInfraIfImpairmentHook(ReturnWire::Packet, &wire);
     bool primary = false;
     const unsigned first = seq + 1;
-    const bool stale = !strcmp(fault, "stale");
     unsigned streak = 0;
     for (unsigned round = 0; round < 9; ++round)
     {
@@ -137,11 +146,12 @@ static void MeshRestore(Core &sim, Trial::Path *left, Trial::Path *right, unsign
             auto &frame = wire.frames[seq];
             frame.src = t.dst;
             frame.sent = ReturnWire::Clock();
-            frame.drop = (impaired && (viaA || shared)) || (stale && round == 3 && slot == 2);
-            if (timing && round == 2 && slot == timing->slot)
+            const auto *target = slots[slot];
+            frame.drop = (impaired && (viaA || shared)) || (round == 3 && target && target->dropNext);
+            if (target && round == 2)
             {
-                frame.targetUs = timing->us;
-                frame.drop = !timing->us;
+                frame.targetUs = target->us;
+                frame.drop = !target->us;
             }
             otIp6SetReceiveCallback(a, Trial::Reply, &left[index]);
             otIp6SetReceiveCallback(b, Trial::Reply, &right[index]);
@@ -160,8 +170,10 @@ static void MeshRestore(Core &sim, Trial::Path *left, Trial::Path *right, unsign
         ping.Check();
         if (timing && round == 2)
         {
-            const auto &frame = wire.frames[seq - 3 + timing->slot];
-            printf("decision %u %u %u %u\n", normal, test, unsigned(!!frame.received), unsigned(primary));
+            unsigned arrived = 0;
+            for (unsigned slot = 0; slot < 4; ++slot)
+                if (wire.frames[seq - 3 + slot].received) arrived |= 1u << slot;
+            printf("decision %u %u %u %u\n", normal, test, arrived, unsigned(primary));
         }
         // Revisit only this round. Never credit an earlier sequence
         // to the same peer's next request.
@@ -193,7 +205,7 @@ static void MeshRestore(Core &sim, Trial::Path *left, Trial::Path *right, unsign
     {
         const auto &frame = wire.frames[number];
         VerifyOrQuit(frame.emitted && !!frame.received == !frame.drop);
-        if (timing && number == first + 8 + timing->slot)
+        if (number >= first + 8 && number < first + 12 && slots[number - first - 8])
             printf("timed %u %u\n", number, frame.received ? unsigned(frame.received - frame.sent) : 0);
     }
     sim.SetInfraIfImpairmentHook(nullptr);

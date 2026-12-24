@@ -2208,6 +2208,41 @@ new complete test rounds before trying A again. All 4,400 runs
 restored the route preferences and removed the temporary address
 and route. No firmware timing changed.
 
+#### Multiple replies near the same decision
+
+The physical replay also counts pairs by ICMP sequence position
+in `pairs_later_than_ms`, even when receipt order differs. In the
+first 1,160 rounds of 22 December, three pairs had only the first
+reply exceed 500 ms and six had only the second exceed it. For the
+first 2,980 rounds of 23 December the counts were 17 and 21, all
+with 1,232-byte payloads. None of the 8,280 pairs across both
+captures had two replies over 500 ms. Each physical pair probed
+one peer. The simulated round alternates between two peers.
+
+The same `mesh_deadlines.py --sweep` experiment adds overlapping
+faults on the simulated LAN. The scorer checks the sequence and
+RTT of every affected reply, the two per-peer masks at 500 ms,
+the four arrivals at the decision, and all nine routing decisions.
+The policies must see identical evidence up to the first affected
+decision. Each row covers 100 seeds in both peer orders per policy
+on 24 December 2026. All 1,600 additional trials verified route
+cleanup and ordinary forwarding after restoration. Times below
+are relative to the start of that round.
+
+| Synthetic arrivals or loss | Rollbacks at 500 ms | Rollbacks at decision |
+| --- | ---: | ---: |
+| Second ordinary at 1,250 ms, first at 1,472.874 ms | 200 | 0 |
+| Second ordinary at 1,872.626 ms, same peer's test reply lost | 200 | 200 |
+| Both ordinary and first test replies at 2,000 ms | 200 | 0 |
+| First test reply moved to 2,000.001 ms, next matching probe lost | 200 | 200 |
+
+In the mixed case the decision counted both ordinary replies but
+still reverted to B because the test address failed. In the last
+case neither policy credited the previous round's late reply to the
+new probe. Both stayed on B for three rounds before returning to A.
+These cases stress the decision logic. They do not establish that
+simultaneous delays occurred on the bench.
+
 ### Matched stop and rollback controls
 
 After the radio-only suite, run

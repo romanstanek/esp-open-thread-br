@@ -7,13 +7,21 @@ import unittest
 from runpy import run_path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-from soak_deadlines import analyze, windows
+from soak_deadlines import analyze, paired_windows, windows
 
 
 class Deadlines(unittest.TestCase):
     def test_inclusive_boundaries(self):
         values = [n + offset for n in (500, 1000, 1500, 2000) for offset in (-0.001, 0, 0.001)]
         self.assertEqual(windows(values)["later_than_ms"], {"500": 10, "1000": 7, "1500": 4, "2000": 1})
+
+    def test_pairs(self):
+        summary = paired_windows([(500, 500), (500.001, 1), (1, 1000), (1500, 2000.001)])
+        bins = summary["pairs_later_than_ms"]
+        self.assertEqual(bins["500"], dict(neither=1, first_only=1, second_only=1, both=1))
+        self.assertEqual(bins["1000"], dict(neither=3, first_only=0, second_only=0, both=1))
+        self.assertEqual(bins["1500"], dict(neither=3, first_only=0, second_only=1, both=0))
+        self.assertEqual(bins["2000"], bins["1500"])
 
     def test_prefix(self):
         with tempfile.TemporaryDirectory() as name:
