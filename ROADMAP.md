@@ -719,6 +719,16 @@ Ethernet destinations around the withdrawal to distinguish a stale
 host gateway from a return-path failure. Poll order alone cannot
 distinguish those causes.
 
+Offline replay of those 24 physical trials passed the initial counter
+and reply timing checks in both modes. In the five lossless immediate
+trials the first survivor poll completed 0.589–0.999 s after the
+withdrawal marker. In the seven with loss, conservative lower bounds
+were 0.580–0.594 s and upper bounds were 1.953–2.005 s. All seven
+windows span one second, so a gateway change after one second remains
+unproven. In the 12 lossless staged trials even the lower bounds were
+1.090–2.039 s after steering, while the old gateway remained available.
+These planned transitions cannot establish a power-loss fallback timer.
+
 The [wired path replay](FAILOVER-PLAN.md#identify-the-gateway-for-each-probe)
 tested two synthetic captures with the same Mac log and sequence 9
 missing. One sent request 9 to the departing gateway and the other

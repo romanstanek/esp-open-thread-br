@@ -10,7 +10,7 @@ import tempfile
 
 TOOLS = Path(__file__).resolve().parents[1] / "tools"
 sys.path.insert(0, str(TOOLS))
-from handoff_matrix import matrix
+from handoff_matrix import matrix, switch_summary
 
 
 def capture(root, name, a, b, *, immediate=False, loss=False, late=False):
@@ -37,6 +37,12 @@ def reject(*paths, preflight=False, peer_map=None):
     raise AssertionError("invalid or reused evidence accepted")
 
 
+assert switch_summary([
+    dict(switch_lower_s=lo, switch_upper_s=hi, missing_ranges=[])
+    for lo, hi in [(-0.3, 1), (1, 2), (1.000001, 3)]
+]) == {"lossless": dict(trials=3, lower_s=[-0.3, 1.000001], upper_s=[1, 3],
+                       by_1s=1, after_1s=1, uncertain_at_1s=1)}
+
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     staged = [capture(root, a+b, a, b) for a, b in permutations("swmp", 2)]
@@ -56,6 +62,9 @@ with tempfile.TemporaryDirectory() as tmp:
     assert control["totals"]["lost"] == control["totals"]["trials_with_loss"] == 1
     assert control["totals"]["received"] == 4 and control["totals"]["max_reply_gap_s"] == 2
     assert control["totals"]["gateway_vs_withdrawal"]["after"] == 1
+    assert control["totals"]["switch_timing"] == {
+        "with_loss": dict(trials=1, lower_s=[0, 0], upper_s=[1.1, 1.1],
+                          by_1s=0, after_1s=0, uncertain_at_1s=1)}
     assert control["totals"]["loss_by_first_new_poll"] == {
         "2": dict(trials=1, trials_with_loss=1, missing_sequences={"2": 1})}
     assert len(matrix([immediate])["staged"]["missing"]) == 12
@@ -64,6 +73,8 @@ with tempfile.TemporaryDirectory() as tmp:
     classified = matrix([delayed])
     assert classified["staged"]["totals"]["gateway_vs_withdrawal"]["after"] == 1
     assert classified["immediate"]["totals"]["trials"] == 0
+    assert classified["immediate"]["totals"]["switch_timing"] == {}
+    assert classified["staged"]["totals"]["switch_timing"]["lossless"]["lower_s"] == [0.5, 0.5]
     assert classified["immediate"]["totals"]["counter_timing"]["request_minus_reply_s"] is None
     assert repeated["counter_timing"]["order"]["same_poll"] == 2
     assert repeated["counter_timing"]["request_minus_reply_bounds_s"] == [-1, 1]

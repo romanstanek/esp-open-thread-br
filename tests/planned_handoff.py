@@ -67,6 +67,19 @@ assert windows["across_withdrawal"] == dict(requests=4, replies=4, denied=0)
 assert result["survivor_to_last_prewithdraw_poll"] == dict(requests=2, replies=4, denied=0)
 assert result["sent"] == result["received"] == 6 and result["max_reply_gap_s"] == 1
 assert result["last_old_poll_s"] == 1.2 and result["first_new_poll_s"] == 2.2
+# A steering marker before the last old lookup tightens the lower bound.
+assert (result["switch_lower_s"], result["switch_upper_s"]) == (0, 1.2)
+# Only one old observation means the lookup could have occurred at launch.
+assert (clean["switch_lower_s"], clean["switch_upper_s"]) == (-1, 0.2)
+# A slow serial read can complete well after the gateway lookup. Use the
+# preceding poll, not the timestamp printed on the last old row.
+slow = IMMEDIATE.replace("2.2 p", "3.199999 m").replace("1.2 m", "1.123456 m")
+changed = analyze(slow.splitlines(), ping())
+assert (changed["switch_lower_s"], changed["switch_upper_s"]) == (0.123456, 2.2)
+# A staged switch after a withdrawal still uses steering as its origin.
+late = STAGED.replace("5 withdraw m\n", "").replace("2.2 p", "2 withdraw m\n2.2 m")
+changed = analyze(late.splitlines(), ping())
+assert (changed["switch_lower_s"], changed["switch_upper_s"]) == (1, 2.2)
 assert result["counter_timing"] == dict(
     baseline_s=0.2, before_marker=dict(requests=0, replies=0, denied=0),
     order="reply_first", request_poll_s=3.2, request_previous_poll_s=2.2,
@@ -94,7 +107,9 @@ timing = analyze(missing.splitlines(), ping())["counter_timing"]
 assert timing["order"] == "incomplete" and timing["request_poll_s"] is None and timing["reply_poll_s"] == 1.2
 assert timing["request_minus_reply_s"] is timing["request_minus_gateway_s"] is None
 assert timing["requests_before_reply"] is timing["replies_before_request"] is None
-assert analyze(STRADDLE.splitlines(), ping())["gateway_vs_withdrawal"] == "straddles"
+straddle = analyze(STRADDLE.splitlines(), ping())
+assert straddle["gateway_vs_withdrawal"] == "straddles"
+assert (straddle["switch_lower_s"], straddle["switch_upper_s"]) == (-1.8, 0.2)
 result = analyze(IMMEDIATE.splitlines(), ping((1,)))
 assert result["steer_s"] is None and result["gateway_vs_withdrawal"] == "after"
 assert "counter_streak" not in result

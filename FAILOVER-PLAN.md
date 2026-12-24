@@ -1352,6 +1352,21 @@ Replay each mode separately in one report with
 `python3 tools/handoff_matrix.py private/trials/*.log`. Include only
 paired trial logs and sibling ping files. The report counts repeated
 trials, lists unobserved directions and separates late replies from loss.
+Read `switch_timing` separately for lossless trials and trials with
+loss. Times start at steering or, in immediate mode, the withdrawal
+marker. For serial polling, the lower bound is the record preceding
+the last old-gateway poll (or launch). Each poll reads the route before
+reading counters, so the old poll can finish after the route changes.
+The upper bound is completion of the first survivor poll. Keep negative
+lower bounds. The one-second comparison uses one probe period and cannot
+identify the gateway used by a specific probe.
+
+Rotation replay checks the first eight polls against the live counter
+limits. At least seven of sequences 0 through 7 must have inferred
+arrival times by the first marker, allowing 5 ms of clock skew. Using
+the first inferred send as time zero ignores process startup delay.
+Passing this check cannot establish what the collector had already read.
+
 Check each survivor's counters with `tools/planned_handoff.py` since
 a host gateway change alone does not establish a working return path.
 

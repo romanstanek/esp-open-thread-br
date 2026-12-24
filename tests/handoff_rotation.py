@@ -167,6 +167,53 @@ class Rotation(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "too late"):
             review(self.summary, self.stem, "staged")
 
+    def test_initial_replies_by_first_event(self):
+        for mode, length in MODES.items():
+            self.build(mode)
+            ping = self.root / "session-mp.ping"
+
+            def delayed(six):
+                # Sequence 8 arrives first but cannot substitute for 6 or 7.
+                # The first event occurs at 8.1 s across midnight.
+                delays = [40]*6 + [six, 1600] + [40]*(length-8)
+                lines = capture(8, 43198, delays).splitlines()
+                lines[7:10] = lines[9], lines[7], lines[8]
+                ping.write_text("\n".join(lines) + "\n")
+
+            delayed(2105)
+            review(self.summary, self.stem, mode)
+            for delay in (2105.001, 2500):
+                delayed(delay)
+                with self.subTest(mode=mode, delay=delay), self.assertRaisesRegex(ValueError, "initial replies"):
+                    review(self.summary, self.stem, mode)
+            # Even seven other replies cannot replace the live clock anchor.
+            lines = capture(8, 43198, [8200] + [40]*(length-1)).splitlines()
+            lines.insert(9, lines.pop(1))
+            ping.write_text("\n".join(lines) + "\n")
+            with self.subTest(mode=mode), self.assertRaisesRegex(ValueError, "initial reply"):
+                review(self.summary, self.stem, mode)
+
+    def test_initial_old_route_counters(self):
+        for mode in MODES:
+            self.build(mode)
+            path = self.root / "session-mp.log"
+            lines = path.read_text().splitlines()
+            # Preserve all later deltas. At poll 7 only 8 packets could
+            # have been sent, even if the gateway switch is much later.
+            for excess in (8, 9):
+                rows = lines.copy()
+                for i in range(7, len(rows)):
+                    row = rows[i].split()
+                    if len(row) == 5:
+                        row[2] = str(int(row[2]) + excess)
+                        rows[i] = " ".join(row)
+                path.write_text("\n".join(rows))
+                if excess == 8:
+                    review(self.summary, self.stem, mode)
+                else:
+                    with self.subTest(mode=mode), self.assertRaisesRegex(ValueError, "more survivor traffic"):
+                        review(self.summary, self.stem, mode)
+
     def test_swapped_capture_order(self):
         self.build()
         # Both directions used the same peer, so addresses alone do not catch this.

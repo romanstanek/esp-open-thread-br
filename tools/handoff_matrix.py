@@ -16,6 +16,9 @@ Address consistency alone cannot prove physical board identity.
 Counter ranges and one-way count histograms use trials with both increments.
 Positive request_minus_reply_s means replies advanced first. The bounds
 span all adjacent-poll estimates and do not account for console latency.
+switch_timing uses seconds from steering or immediate withdrawal. Each
+range spans trials in the same loss group. The one-second comparison
+uses the probe period, not the send time of any particular sequence.
 """
 import argparse
 from collections import Counter
@@ -67,6 +70,24 @@ def loss_by_switch(trials):
     return groups
 
 
+def switch_summary(trials):
+    """Keep both ends of the uncertainty interval visible across trials."""
+    groups = {}
+    for name, lost in (("lossless", False), ("with_loss", True)):
+        samples = [t for t in trials if bool(t["missing_ranges"]) == lost]
+        if not samples:
+            continue
+        lower = [t["switch_lower_s"] for t in samples]
+        upper = [t["switch_upper_s"] for t in samples]
+        groups[name] = dict(
+            trials=len(samples),
+            lower_s=[min(lower), max(lower)], upper_s=[min(upper), max(upper)],
+            by_1s=sum(end <= 1 for end in upper),
+            after_1s=sum(start > 1 for start in lower),
+            uncertain_at_1s=sum(start <= 1 < end for start, end in zip(lower, upper)))
+    return groups
+
+
 def totals(trials, *, preflight=False):
     lost = sum(t["sent"] - t["received"] for t in trials)
     lossless = [t for t in trials if t["received"] == t["sent"]]
@@ -76,6 +97,7 @@ def totals(trials, *, preflight=False):
                 sent=sum(t["sent"] for t in trials), received=sum(t["received"] for t in trials),
                 lost=lost, late_1hz=sum(t["late_1hz"] for t in trials),
                 counter_timing=counter_summary(trials),
+                switch_timing=switch_summary(trials),
                 loss_by_first_new_poll=loss_by_switch(trials),
                 gateway_vs_withdrawal={phase: sum(t["gateway_vs_withdrawal"] == phase for t in trials)
                                        for phase in ("before", "after", "straddles")},

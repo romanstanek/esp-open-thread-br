@@ -11,7 +11,7 @@ from ipaddress import IPv6Network
 from pathlib import Path
 
 from handoff_matrix import matrix, _peer_roles
-from handoff_guard import secondary_guard
+from handoff_guard import _polls, secondary_guard
 from handoff_preflight import scan
 from planned_handoff import analyze
 
@@ -44,6 +44,12 @@ def restored(lines):
         raise ValueError("invalid restoration record") from None
 
 
+def poll_samples(lines):
+    return [(float(t), gateway, int(req), int(rep), int(denied))
+            for t, gateway, req, rep, denied in
+            (line.split() for line in lines if len(line.split()) == 5)]
+
+
 def check_timing(lines, trial, stream, mode):
     # The event marker precedes its poll, which can run late while the
     # runner is waiting for console replies. Do not interpolate counters.
@@ -54,8 +60,9 @@ def check_timing(lines, trial, stream, mode):
     require(trial["sent"] == stream.sent == MODES[mode], "wrong trial length")
     marker = trial["steer_s"] if staged else trial["withdraw_s"]
     require(8 <= marker < 9, "first event outside eight-second poll")
-    clocks = [float(row.split()[0]) for row in lines if len(row.split()) == 5]
-    for i, stamp in enumerate(clocks):
+    samples = poll_samples(lines)
+    _polls(samples[:8], samples[-1][1], initial=True)
+    for i, (stamp, *_) in enumerate(samples):
         # Permit the observed backlog at steer and during the staged guard.
         deadline = 26 if staged and 22 <= i <= 25 else i + (2 if i == 8 else 1)
         require(i <= stamp < deadline, "poll outside rotation schedule")
@@ -64,15 +71,23 @@ def check_timing(lines, trial, stream, mode):
     require(all(trial["survivor_total"][key] > before[key] for key in ("requests", "replies")),
             "missing survivor counter growth after pre-withdrawal poll")
     require(0 in stream.sends_us, "missing initial reply for cadence check")
+    # The runner starts its clock before spawning ping. This lower
+    # bound can disprove a guard, but cannot prove actual alignment.
+    # Match the live guard's 5 ms clock tolerance. Sequence 8 cannot
+    # replace one of the first eight probes even if it arrived earlier.
+    def earliest_reply(i):
+        return stream.sends_us[i] - stream.sends_us[0] + round(stream.rtts_ms[i] * 1000)
+
+    deadline = round(marker * 1_000_000) + 5_000
+    require(earliest_reply(0) <= deadline, "initial reply too late for first event")
+    require(sum(i in stream.sends_us and earliest_reply(i) <= deadline for i in range(8)) >= 7,
+            "too few initial replies by first event")
     if staged:
         require(22 <= trial["withdraw_s"] < 25 and trial["prewithdraw_paired_tail"] >= 3 and
                 all(stream.rtts_ms.get(i, 1000) < 1000 for i in range(18, 22)),
                 "staged withdrawal lacks timely guard evidence")
-        # The runner starts its clock before spawning ping. This lower
-        # bound can disprove a guard, but cannot prove actual alignment.
         for i in range(18, 22):
-            earliest = stream.sends_us[i] - stream.sends_us[0] + round(stream.rtts_ms[i] * 1000)
-            require(earliest < round(trial["withdraw_s"] * 1_000_000),
+            require(earliest_reply(i) < round(trial["withdraw_s"] * 1_000_000),
                     "guard reply too late for withdrawal")
     for seq, send in stream.sends_us.items():
         require(abs(send - stream.sends_us[0] - seq * 1_000_000) <= 500_000,
@@ -182,9 +197,7 @@ def review(summary, stem, mode, *, alternate=False, peer_map=None, transit=False
             other = next(k for k in targets if k not in (a, b, peer))
             secondary = log.with_suffix(".other")
             require(secondary.is_file() and not secondary.is_symlink(), "missing second peer probes")
-            samples = [(float(t), gateway, int(req), int(rep), int(denied))
-                       for t, gateway, req, rep, denied in
-                       (line.split() for line in polls[:23] if len(line.split()) == 5)]
+            samples = poll_samples(polls[:23])
             secondary_guard(samples, b, secondary.read_text(), (small.pair[0], targets[other]), small.sends_us)
         # Wall times contain no date. Only accept an ordered rotation
         # spanning less than a day, allowing a single midnight rollover.

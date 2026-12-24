@@ -5,6 +5,11 @@ Events use "seconds steer departing" (optional) then "seconds withdraw departing
 Poll times mark completion, not packet timestamps. The two files cannot establish
 probe-to-poll identity, peer route choice, or permission to shut down a router.
 
+switch_lower_s and switch_upper_s bracket the observed gateway transition
+relative to steering (immediate: withdrawal). The old lookup precedes its
+poll completion, so start at the record before that poll, or launch time.
+Negative lower bounds leave a pre-event transition possible.
+
 counter_timing uses the last poll before steer (immediate: withdrawal) as
 baseline. The first interval straddles the marker. A positive request_minus_reply_s
 means replies advanced first. Bounds use adjacent poll completions as sample
@@ -102,7 +107,13 @@ def analyze(lines, ping):
     if "withdraw" not in events or switch is None or switch + 1 >= len(polls):
         raise ValueError("need a withdrawal and a sustained gateway change")
     withdraw, cut = events["withdraw"]
-    start = events.get("steer", events["withdraw"])[1]
+    origin, start = events.get("steer", events["withdraw"])
+    # Polls run serially. A marker recorded just before the last old
+    # lookup also bounds that lookup, but one before the new lookup cannot.
+    lower = polls[switch - 2][0] if switch >= 2 else Decimal(0)
+    for stamp, index in events.values():
+        if index == switch - 1:
+            lower = stamp
     if cut == len(polls):
         raise ValueError("missing post-withdrawal poll")
     if switch < cut:
@@ -148,6 +159,8 @@ def analyze(lines, ping):
                 steer_s=float(events["steer"][0]) if "steer" in events else None,
                 withdraw_s=float(withdraw), gateway_vs_withdrawal=phase,
                 first_new_poll_index=switch,
+                switch_lower_s=float(round(lower - origin, 6)),
+                switch_upper_s=float(round(polls[switch][0] - origin, 6)),
                 last_old_poll_s=float(polls[switch-1][0]), first_new_poll_s=float(polls[switch][0]),
                 counter_timing=counter_timing(polls, start, switch),
                 survivor_windows=survivor_windows(polls, start, switch, cut, withdraw),
