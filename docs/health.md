@@ -516,7 +516,9 @@ the live profile before handing control to the operator.
   queries are issued.
 - `power(board)` coordinates the attended cycle. Return a dictionary
   with `cut_ns` and `return_ns` from independent power observations in
-  Unix nanoseconds on the collector's clock. Wait for the console and
+  Unix nanoseconds on the collector's clock. Prepare the operator before
+  collection. Cut within three seconds of the final pre-cut status reply
+  to keep the same time bound as the console checks. Wait for the console and
   automatic routes before returning. Preserve initial polls separately.
 - `ping(host, peer)` returns the complete two-probe output from step 3
   on the same Mac, using the Los Angeles time zone. The collector checks

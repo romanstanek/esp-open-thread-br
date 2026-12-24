@@ -117,6 +117,35 @@ class ColdStart(unittest.TestCase):
                 bench.run(self.root / str(i), self.root, self.pin)
             self.assertEqual((bench.cuts, bench.probes), (1, 0))
 
+    def test_close_brackets_and_recent_cut(self):
+        Bench(self.root, "s3", self.images).run(self.path, self.root, self.pin)
+        raw = self.path.read_text()
+        for index in (4, 10, 16):
+            rows = [json.loads(line) for line in raw.splitlines()]
+            rows[index]["reply"] = rows[index]["reply"].replace("matter_grants=0", "matter_grants=1")
+            self.path.write_text("".join(json.dumps(r)+"\n" for r in rows))
+            with self.subTest(index=index), self.assertRaisesRegex(ValueError, "grant"):
+                review(self.path, "s3", self.root, self.pin, HOST, PEER)
+        for change in ("unarmed", "duplicate", "too early"):
+            rows = [json.loads(line) for line in raw.splitlines()]
+            if change == "unarmed":
+                rows[10]["reply"] = rows[10]["reply"].replace("armed", "unarmed")
+            elif change == "duplicate":
+                rows[10]["reply"] += cold["ARMED"] + "\n"
+            else:
+                for index in (6, 10):
+                    rows[index]["reply"] = rows[index]["reply"].replace("finished_ms=10500", "finished_ms=60999")
+            self.path.write_text("".join(json.dumps(r)+"\n" for r in rows))
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "restore"):
+                review(self.path, "s3", self.root, self.pin, HOST, PEER)
+        rows = [json.loads(line) for line in raw.splitlines()]
+        for row in rows[:5]:
+            for key in ("start", "end"):
+                row[key] = [v - 20 * SECOND for v in row[key]]
+        self.path.write_text("".join(json.dumps(r)+"\n" for r in rows))
+        with self.assertRaisesRegex(ValueError, "stale"):
+            review(self.path, "s3", self.root, self.pin, HOST, PEER)
+
     def test_reject_inconsistent_timeline(self):
         Bench(self.root, "s3", self.images).run(self.path, self.root, self.pin)
         raw = self.path.read_text()

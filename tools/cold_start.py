@@ -48,10 +48,17 @@ def trial(directory, board, builds, pin, host, peer, event):
     def sample(name):
         rows = [read(command) for command in commands]
         check_records(rows, [(board, cmd) for cmd in commands])
+        grants, records = [], []
         for row in (rows[0], rows[-1]):
             lines = row["reply"].strip().splitlines()
             check_commands(lines)
-            inactive_grants(lines)
+            grants.append(inactive_grants(lines))
+            require(lines and lines[0].startswith("boot_restore=") and
+                    sum("boot_restore=" in line for line in lines) == 1, "ambiguous restore record")
+            records.append(lines[0])
+        require(grants[0] == grants[1] and (name == "before" or not any(grants[0])),
+                "unexpected grant activity")
+        require(records[0] == records[1], "restore state changed during snapshot")
         status = parse_status(rows[0]["reply"])
         require(status.ready and status == parse_status(rows[-1]["reply"]) and status.boot_id,
                 "gateway changed during snapshot")
@@ -61,6 +68,10 @@ def trial(directory, board, builds, pin, host, peer, event):
         data = snapshot(path, board, flags, elf, post_boot=name != "before", require_boot_check=True)
         require(data[1].get("mac") and "rcp" in data[1], "missing radio counters")
         require(host in data[4][0] and peer in data[4][1], "endpoints outside active routes")
+        if name == "ready":
+            require(data[2] == "armed" and data[3][1] * 1_000_000 <=
+                    rows[0]["end"][0] - power["return_ns"] + CLOCK_ERROR,
+                    "restore not finished by first ready status")
         return data, rows[-2]
 
     before, _ = sample("before")
@@ -70,9 +81,10 @@ def trial(directory, board, builds, pin, host, peer, event):
     require(isinstance(power, dict) and power.keys() == {"cut_ns", "return_ns"} and
             all(type(t) is int for t in power.values()) and previous[0] <= power["cut_ns"] < power["return_ns"],
             "invalid power edges")
+    require(power["cut_ns"] - previous[0] <= 3 * SECOND, "stale pre-cut snapshot")
     previous = power["return_ns"], previous[1]
     ready, first = sample("ready")
-    require(ready[2] == "armed" and ready[1]["reset"] == "poweron" and
+    require(ready[1]["reset"] == "poweron" and
             ready[1][key] != before[1][key] and ready[1]["t"] < before[1]["t"] and
             not any(ready[1]["rcp"].values()) and not any(ready[1].get("usb", ())) and
             ready[4] == before[4] and all(ready[0][k] == before[0][k] for k in
