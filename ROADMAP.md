@@ -141,15 +141,22 @@ seconds. Losing all three left at least one record cached for up to
 from a remaining host address.
 
 The 48-hour physical soak started on 23 December cannot pass the
-zero-loss check. At 35 hours 35 minutes the four boards had 428 samples
-with no reported health issues. All 17,080 wired replies arrived through
-MP10, including three that took at least one second. Of 8,540 mesh
-probes, 8,539 returned. In round 2762 the P4 CLI
+zero-loss check. At 36 hours the four boards had 433 samples
+with no reported health issues. All 17,280 wired replies arrived through
+MP10, including three that took at least one second. Of 8,640 mesh
+probes, 8,639 returned. In round 2762 the P4 CLI
 reported one packet sent to MP10 and none received within one second.
 The opposite probe took 36 ms. The next round passed in both directions.
 The observer stopped and the collector continued for diagnosis.
 [Mesh timing around both physical timeouts](docs/health.md#mesh-timing-around-timeouts)
 showed no consistent slowdown before a loss.
+
+In a [four-router Nexus trial](docs/health.md#direct-radio-link-recovery-with-four-routers),
+all 4,200 probes through the follow-up period succeeded with the direct
+radio restriction maintained. Restoring radio range lost one reply
+while the endpoints disagreed on their direct neighbor state. Both
+directions recovered by the next round. This suggests recording
+neighbor state alongside mesh probes in a future lab trial.
 
 The [router promotion experiment](docs/health.md#echo-delivery-during-router-promotion)
 on 24 December found 53 missing reply callbacks in 11,400 delayed

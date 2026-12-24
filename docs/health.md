@@ -520,6 +520,61 @@ The simulation has two nodes and no simultaneous wired traffic.
 The two physical soak timeouts occurred on older images without
 these callbacks. Their cause remains unknown.
 
+#### Direct radio link recovery with four routers
+
+On 24 December the [Nexus radio trial](../tests/echo_edge.hpp) kept
+four Thread routers powered in one partition. A and B started ten units
+apart. X and Y stayed within six units of both. After B received the
+second request from A, the simulation reduced the transmit range of
+A, B or both from twelve to six units. This also affects radio ACKs.
+The control kept the original range. TREL was disabled, the radios
+used the ideal disc model and there was no LAN traffic.
+
+Each 30-second round sent a 32-byte ping from A and another from B
+1.5 seconds later. The CLI deadline was one second. The test checked
+the sequence and local request and reply callbacks over 1.5 seconds
+per ping. The table covers seven rounds starting with the triggering
+probe, 1,400 probes per row across 100 seeds per build. The two
+builds agreed. The control delivered all 3,000 probes over 15 rounds.
+
+| Range reduced | Request absent | Request seen, reply absent | Successful probes with a retry expiration | First round after last miss, seconds from trigger round |
+| --- | ---: | ---: | ---: | ---: |
+| A | 208 | 223 | 230 | 90–180 |
+| B | 212 | 314 | 130 | 90–180 |
+| Both | 567 | 100 | 0 | 90–120 |
+
+By the last restricted round all seeds delivered both probes with
+relay next hops selected at both endpoints. The retry column counts
+successful probes with at least one direct retry expiration at either
+endpoint in the observation window. An expiration alone cannot tell
+whether an echo was lost. Next hops are routing table samples before
+each probe and do not trace individual frames.
+
+At the start of round 8, 210 seconds after the trigger round began,
+one arm restored radio range and the other kept the restriction.
+The [paired test](../tests/echo_edge.py) required identical observations
+through round 7. The restricted arm returned all 4,200 subsequent
+probes across the three scenarios. Restoration returned 4,199 of
+4,200. Both directions used direct next hops again by round 14 in
+every restored trial.
+
+In seed 23 after restoring A, B selected Y and reported no direct
+link to A. A reported an established link and selected B directly.
+A received B's request at 3 ms. B recorded one unknown-neighbor error,
+no reply callback and no receive security error. Neither endpoint
+reported retry exhaustion. Leaving the restriction in place yielded
+a 5 ms reply with Y selected at both ends. Both restored probes in
+the next round succeeded. Across the 4,200 restored probes, endpoint
+link states disagreed 396 times. Only this probe combined an
+unestablished link at the sender with a direct return next hop.
+These observations cannot identify which frame raised the error.
+The physical captures lack equivalent per-probe neighbor observations.
+
+After building the Nexus targets, run
+`python3 tests/echo_edge.py build-ot-return --full` and
+`python3 tests/echo_edge.py build-ot-radio --full`. The regular host
+suite runs seeds 1 and 23.
+
 #### Echo delivery during router promotion
 
 On 24 December 2026, each Nexus build ran the same 100 seeds with

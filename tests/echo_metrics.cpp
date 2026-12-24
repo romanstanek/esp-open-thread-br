@@ -254,8 +254,12 @@ static void Deadline(Core &sim, Node &from, Node &to, const lab_echo_metrics &so
            sender, early, tied, credited, late, missing, promotions);
 }
 
+#include "echo_edge.hpp"
+
 int main(int argc, char **argv)
 {
+    if (argc == 3 && !strcmp(argv[1], "--edge")) return EdgeTrial(argv[2], true);
+    if (argc == 3 && !strcmp(argv[1], "--keep-edge-down")) return EdgeTrial(argv[2], false);
     bool loss = argc == 2 && !strcmp(argv[1], "--loss");
     bool settled = argc == 2 && !strcmp(argv[1], "--settled");
     bool immediate = argc == 2 && !strcmp(argv[1], "--immediate");
