@@ -48,6 +48,16 @@ def excerpt(command, reply, enabled):
     return [command, *lines]
 
 
+def recheck_lamp(exchange, server, peer, port):
+    """Host removal affects every local service, so verify the whole client again."""
+    lines = []
+    for cmd in CLIENT:
+        lines.extend(excerpt(cmd, exchange("waveshare", cmd), True))
+    log = split_publishers.Excerpt("\n".join(lines))
+    log.client(server, peer, "lamp", str(port))
+    require(not log.lines, "extra registration records")
+
+
 def collect(directory, servers, peers, root, exchange, adds, *, enabled=False, forwarding=None):
     """Return the verified unicast ports. Keep failed runs in their own directory."""
     require(type(enabled) is bool, "expected an explicit mDNS state")

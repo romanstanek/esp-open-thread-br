@@ -57,10 +57,14 @@ def run(directory, servers, peers, root, links, browser, *, exchange, adds, capt
         return split_trial.status_excerpt(reply) if cmd == "lab status" else reply
 
     window = split_wire.WithdrawalWindow()
+    observed_links = {}
 
     def check(path, **control):
-        with path.open("rb") as stream:
-            split_wire.verify(stream, "_demo._udp", routers, window=window, **control)
+        # Compare browser and gateway MACs and VLANs before authorizing
+        # removal. Final replay also checks the complete phase timestamps.
+        current, _ = split_trial.lan(path, routers, 0, clock.time_ns() + SECOND, window=window, **control)
+        for source, link in current.items():
+            require(observed_links.setdefault(source, link) == link, "Ethernet identity changed between captures")
 
     def probes():
         browse()
@@ -132,7 +136,7 @@ def run(directory, servers, peers, root, links, browser, *, exchange, adds, capt
             clock.sleep(5)
             browse()
             clock.sleep(2)
-        check(path)
+        check(path, initial=browser)
         observe("both")
         for phase, enabled in (("disabled", False), ("restored", True)):
             set_enabled(enabled)
@@ -169,6 +173,10 @@ def run(directory, servers, peers, root, links, browser, *, exchange, adds, capt
             # The probes leave several seconds for a publisher to reboot
             # after the registration check. Read Waveshare last.
             split_trial.check_hosts(live, expected, forwarding)
+            split_registration.recheck_lamp(exchange, servers[1], peers[1], ports["p4"])
+            # Include frames delivered while the final board reads ran.
+            flush()
+            check(path, restored=browser)
             now()
             require(owns_lamp() is True, "lost ownership before removal")
             require(exchange("waveshare", "ot srp client host remove 1").strip() == "Done",

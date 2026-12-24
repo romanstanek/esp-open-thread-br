@@ -45,14 +45,15 @@ def label(value):
     return data.lower()
 
 
-def check_restart(frames, browser, query, shared, expected, fields, restored, departing, window):
+def check_restart(frames, browser, query, shared, expected, fields, restored, departing, window, *, initial=False):
     """Fresh multicast probes bracket silence or a complete post-restart answer."""
     probes = []
     live = {}
     last_answer = None
     routers = {src for src, _ in expected.values()}
     for now, src, dst, packet in frames:
-        if src == browser and dst == GROUP and packet.lower() == query:
+        if dst == GROUP and packet.lower() == query:
+            require(src == browser, "competing browser probe")
             probes.append(now)
             continue
         if not restored:
@@ -73,6 +74,10 @@ def check_restart(frames, browser, query, shared, expected, fields, restored, de
             if dst == GROUP and len(probes) == 1 and 0 < now - probes[0] <= 2 * SECOND:
                 live[key, kind] = now + ttl * SECOND
                 last_answer = now
+    if initial:
+        require(len(probes) == 1, "need one initial browser probe")
+        require(live.keys() == fields and now < min(live.values()), "missing fresh initial answers")
+        return 2
     if len(probes) < 2:
         raise MissingProbes("need two fresh probes two to ten seconds apart")
     require(len(probes) == 2 and 2 * SECOND <= probes[1] - probes[0] <= 10 * SECOND,
@@ -83,10 +88,10 @@ def check_restart(frames, browser, query, shared, expected, fields, restored, de
     return 2 if restored else 0
 
 
-def verify(stream, service, routers, *, withdrawn=None, disabled=None, restored=None, subtypes=False,
+def verify(stream, service, routers, *, initial=None, withdrawn=None, disabled=None, restored=None, subtypes=False,
            max_departing_ttl=None, window=None):
     """Check the two --router argument groups and return the publication count."""
-    return _verify(stream, service, routers, withdrawn=withdrawn, disabled=disabled, restored=restored,
+    return _verify(stream, service, routers, initial=initial, withdrawn=withdrawn, disabled=disabled, restored=restored,
                    subtypes=subtypes, max_departing_ttl=max_departing_ttl, window=window)
 
 
@@ -101,7 +106,7 @@ def withdrawal_deadline(stream, service, routers, browser, *, max_departing_ttl=
                    max_departing_ttl=max_departing_ttl, window=window)
 
 
-def _verify(stream, service, routers, *, withdrawn=None, disabled=None, restored=None, scheduling=False,
+def _verify(stream, service, routers, *, initial=None, withdrawn=None, disabled=None, restored=None, scheduling=False,
             subtypes=False, max_departing_ttl=None, window=None):
     require(re.fullmatch(r"_[a-zA-Z0-9-]{1,15}\._(?:tcp|udp)", service), "invalid service type")
     shared = tuple(label(part) for part in service.split(".")) + (b"local",)
@@ -123,7 +128,7 @@ def _verify(stream, service, routers, *, withdrawn=None, disabled=None, restored
     require(len(sources) == 2, "need two routers")
 
     departing = sources[1]
-    controls = [value for value in (withdrawn, disabled, restored) if value is not None]
+    controls = [value for value in (initial, withdrawn, disabled, restored) if value is not None]
     require(len(controls) <= 1, "select one capture phase")
     if controls:
         browser = IPv6Address(controls[0])
@@ -143,14 +148,14 @@ def _verify(stream, service, routers, *, withdrawn=None, disabled=None, restored
             memberships.add((name, (sub, b"_sub") + shared))
         fields.update(memberships)
     if max_departing_ttl is not None:
-        require((restored is not None or withdrawn is not None) and
+        require((initial is not None or restored is not None or withdrawn is not None) and
                 type(max_departing_ttl) is int and max_departing_ttl > 0,
-                "TTL budget requires a restored or withdrawal capture")
+                "TTL budget requires an active capture")
         require(window is None, "duplicate withdrawal TTL budget")
         window = WithdrawalWindow(max_departing_ttl)
-    if disabled is not None or restored is not None:
-        return check_restart(packets(stream), browser, query, shared, expected, fields, restored is not None,
-                             departing, window)
+    if initial is not None or disabled is not None or restored is not None:
+        return check_restart(packets(stream), browser, query, shared, expected, fields, disabled is None,
+                             departing, window, initial=initial is not None)
     if window is not None and withdrawn is not None and not scheduling:
         # The full trial must retain the same pre-removal evidence that
         # authorized removal live. The first goodbye can be a host AAAA.
@@ -177,7 +182,8 @@ def _verify(stream, service, routers, *, withdrawn=None, disabled=None, restored
     for now, src, dst, packet in packets(stream):
         if dst != GROUP and withdrawn is None and window is None:
             continue
-        if withdrawn is not None and dst == GROUP and src == browser and packet.lower() == query:
+        if withdrawn is not None and dst == GROUP and packet.lower() == query:
+            require(src == browser, "competing browser probe")
             if goodbye is None:
                 if window is not None and first_probe is None:
                     # A full-lifetime refresh may have reached the browser

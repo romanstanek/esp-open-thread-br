@@ -133,6 +133,19 @@ later run, round 2762 took 2,831.263 ms versus 2,834.478 ms for
 359 controls. Neither window shows a prolonged collection cycle.
 The fixed console waits leave packet timing unresolved.
 
+### Independent discovery browser rehearsal
+
+The [five-phase rehearsal](docs/srp.md#connect-the-separate-wired-browser)
+used the retained `1ab817e` images, four simulated consoles and two
+local pipes. All 48 Thread queries and nine browser commands completed.
+The worker's outgoing query bytes entered synthetic Ethernet captures
+through a mock socket. A stale acknowledgement on command seven stopped
+host removal and both mDNS sessions closed. A second service on the
+publisher or a changed browser Ethernet address also blocked removal. The initial phase now requires the
+designated browser's query and fresh multicast answers from both
+gateways. A physical run still needs a separate browser and tap on the
+isolated link.
+
 ### Recovery rehearsal with timed histories
 
 On 24 December the updated tools replayed synthetic observations

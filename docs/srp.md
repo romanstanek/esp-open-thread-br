@@ -1269,7 +1269,7 @@ queries = collect(Path(trial_dir), phase, servers, peers, Path(build_root), exch
 | Phase | State and capture order | Queries |
 | --- | --- | ---: |
 | `local` | Both registrations live, mDNS off | 8 |
-| `both` | Enable mDNS on both. Capture `both.pcap` with both complete publications. Stop capture before disabling mDNS. | 12 |
+| `both` | Enable mDNS on both. Capture one browser query and both fresh multicast answers in `both.pcap`. Stop capture before disabling mDNS. | 12 |
 | `disabled` | Turn mDNS off, retain both registrations and wait for both sockets to close. Record the two probes in `disabled.pcap`. | 8 |
 | `restored` | Re-enable both, wait for both sockets and record the same probes and both answers in `restored.pcap`. | 12 |
 | `withdrawn` | After `restored` finishes, start `withdrawal.pcap`, refresh both publications, remove `lamp`, wait past expiry and run the two LAN probes above. Stop capture before calling `collect`. | 8 |
@@ -1292,8 +1292,16 @@ seconds after the first pre-removal probe in `withdrawal.pcap`. Also wait
 past the latest observed positive expiry, even when it is later. The
 standalone one-file check does not establish this multi-phase timing.
 
-The replay requires exactly two matching queries two to ten seconds
-apart. During the disabled window it rejects any observed gateway mDNS
+For `both.pcap`, send one query five seconds after enabling both sessions.
+Both gateways must provide their complete multicast answers within two
+seconds after that query. Earlier announcements still count toward the
+lamp lifetime budget. They cannot satisfy the fresh answer check. The
+combined replay rejects a matching probe from another IPv6 source in
+any of the four captures. The standalone publication-only check remains
+available for historical captures without a browser.
+
+Each later probe pair must contain exactly two matching queries two
+to ten seconds apart. During the disabled window it rejects any observed gateway mDNS
 traffic and any matching publication. After restart it needs multicast
 PTR, SRV, TXT and AAAA records for both services within two seconds
 after the first query, strictly before the second query and still live
@@ -1386,17 +1394,52 @@ the adapter refuses further commands on that port. Check the affected
 board and reconcile its mDNS and registration state under exclusive
 control before resuming. Never retry an uncertain removal.
 
+#### Connect the separate wired browser
+
+On the independent browser host, use the same tools revision and run
+the [stdio worker](../tools/split_browser_worker.py) through the lab's
+existing remote process transport. Choose the browser's isolated
+Ethernet interface and its unscoped link-local address.
+
+```sh
+python3 -u tools/split_browser_worker.py "$BROWSER_INTERFACE" "$BROWSER_LINK_LOCAL"
+```
+
+On the tap host the console owner supplies the transport's stdin and
+stdout as separate, unbuffered binary pipes. For a Python subprocess
+use `stdin=PIPE, stdout=PIPE, bufsize=0`, with no terminal and with
+stderr separate from the protocol. Keep that process open during the
+entire trial, including the cache expiry wait. The worker opens no
+listener. It sends one fixed IPv6 mDNS browse per command on the
+specified interface. Start it only for the attended isolated trial.
+
+[Browser](../tools/split_browser.py) checks the source greeting within
+five seconds and allows two seconds per numbered acknowledgement.
+The nine commands cover initial publication, disabled and restored
+sessions, and the pairs before removal and after expiry. A stale or
+missing acknowledgement stops the session. Do not resend a command
+or reuse its pipes. The tap must independently show the actual probes
+and required answers. The acknowledgement confirms a local send only.
+
 ```python
+from split_browser import Browser
 from split_console import Consoles
 from split_run import run
 from split_tap import Tap
 
-exchange = Consoles(owned_ports, servers, new_raw_directory, owns_lamp=still_own_lamp)
-result = run(new_session, servers, peers, build_root, gateway_links, browser,
-             exchange=exchange, adds={"s3": desk_receipt, "waveshare": lamp_receipt},
-             capture=Tap(tap_interface), browse=send_remote_browse,
-             owns_lamp=still_own_lamp, report_sha256=expected_report_sha256)
+# worker is the console owner's process transport to the separate host.
+with worker.stdout, worker.stdin:
+    send_remote_browse = Browser(worker.stdout, worker.stdin, browser)
+    exchange = Consoles(owned_ports, servers, new_raw_directory, owns_lamp=still_own_lamp)
+    result = run(new_session, servers, peers, build_root, gateway_links, browser,
+                 exchange=exchange, adds={"s3": desk_receipt, "waveshare": lamp_receipt},
+                 capture=Tap(tap_interface), browse=send_remote_browse,
+                 owns_lamp=still_own_lamp, report_sha256=expected_report_sha256)
 ```
+
+The owner must also reap the transport on every exit and check for a
+successful worker exit after a complete trial. Close the pipes on an
+abort so a waiting worker sees EOF. Keep failure logs private.
 
 Use the same ordered IPv6 address lists and bounded `exchange` callback
 as for `collect`. Supply the MP10 and P4 link-local addresses in that
@@ -1406,7 +1449,12 @@ ownership of the disposable registration, returning `True` only while
 both hold. The runner repeats registration and firmware checks before
 withdrawal, then requires two fresh probes and complete answers before
 issuing `ot srp client host remove 1`. After the probes it checks all
-four identities again, reading Waveshare last, then confirms ownership.
+four identities again, reading Waveshare last. It checks the Waveshare
+client address, state, server, host and complete service list again,
+then checks the latest tap frames and confirms ownership. The live
+checks compare browser and gateway Ethernet addresses and VLAN tags
+across captures before allowing removal. Host removal
+affects every service on that client. Any extra service stops the run.
 These checks cannot detect a change after the last read and before the
 command. Within 30 seconds Waveshare must
 report a removed host, an empty service list and an enabled SRP client.

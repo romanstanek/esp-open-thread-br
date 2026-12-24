@@ -20,12 +20,13 @@ The single-server lifecycle below and the reverse discovery trial use
 different registrations. Run them in separate sessions.
 
 1. While endurance is active, limit preparation to an offline rehearsal
-   in the retained candidate checkout with the pinned SDK. Use the
-   independently recorded SHA-256 of its fleet report.
+   with the pinned SDK. Run the candidate check inside its retained
+   checkout and the rehearsal from the updated tools checkout. Use the
+   independently recorded SHA-256 of the candidate fleet report.
 
    ```sh
-   python3 tools/qualify_fleet.py --check
-   python3 tests/split_run.py --fleet "$PWD" --report-sha256 "$EXPECTED_REPORT_SHA256"
+   (cd "$BUILD_ROOT" && python3 tools/qualify_fleet.py --check)
+   python3 -E tests/split_run.py --fleet "$BUILD_ROOT" --report-sha256 "$EXPECTED_REPORT_SHA256"
    ```
 
    The rehearsal uses simulated consoles and packets. On 24 December
@@ -61,8 +62,11 @@ different registrations. Run them in separate sessions.
    addresses. The [five-phase runner](srp.md#run-all-five-phases-from-the-console-owner)
    supplies the capture adapter. Use the [console adapter](../tools/split_console.py)
    with the four owned ports or supply equivalent bounded exchanges.
-   Supply remote browse and live ownership callbacks and retain the
-   raw replies. Use the tap clock for the recorder.
+   Connect the [separate wired browser](srp.md#connect-the-separate-wired-browser)
+   through the lab's existing process transport. Supply a live ownership
+   callback and retain the raw replies. Use the tap clock for the recorder.
+   Capture the initial browse and fresh multicast answers from both
+   gateways. Announcements alone cannot qualify this phase.
 4. Follow the split setup through both registrations with mDNS still off.
    Save the publisher lease settings and apply the split trial's 180-second
    lease and 900-second key lease before adding services. Check the granted

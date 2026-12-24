@@ -347,7 +347,7 @@ def verify(directory, servers, peers, root, links, browser, *, report_sha256=Non
     routers = router_specs(links, peers)
     window = split_wire.WithdrawalWindow()
     steady, end = lan(directory / "both.pcap", routers, windows["local"][1], windows["disabled"][0],
-                      window=window)
+                      initial=browser, window=window)
     quiet, end = lan(directory / "disabled.pcap", routers, max(end, windows["both"][1]),
                      windows["restored"][0], disabled=browser)
     active, end = lan(directory / "restored.pcap", routers, max(end, windows["disabled"][1]),

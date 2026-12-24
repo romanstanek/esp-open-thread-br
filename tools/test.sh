@@ -246,6 +246,8 @@ python3 tests/split_registration.py
 python3 tests/split_session.py
 python3 tests/split_tap.py
 python3 tests/split_removal.py
+python3 tests/split_browser_worker.py
+python3 tests/split_browser.py
 python3 tests/split_run.py
 python3 tests/split_wait.py
 python3 tests/discovered_udp.py

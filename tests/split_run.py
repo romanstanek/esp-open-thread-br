@@ -1,9 +1,12 @@
 """Exercise live discovery orchestration using a synthetic tap and four console fixtures."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, ExitStack
 from hashlib import sha256
+import os
 from pathlib import Path
 import runpy
+import socket
 import sys
 import tempfile
 import unittest
@@ -12,6 +15,8 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 data = runpy.run_path(str(Path(__file__).with_name("split_trial.py")))
 import split_run
+from split_browser import Browser
+from split_browser_worker import serve
 from split_console import Consoles, PROMPT, REMOVE
 import split_trial
 reg = data["fixture"]("split_registration")
@@ -138,11 +143,12 @@ class Bench:
         if self.fault == "drops" and path.stem == "restored":
             raise ValueError("dropped frames")
 
-    def browse(self):
+    def browse(self, query=None):
         self.queries.append(self.sec)
         self.query_ns.append(self.now)
-        if self.fault != "blind" or len(self.queries) < 6:
-            self.out.write(data["probe"](self.sec))
+        if not ((self.fault == "blind" and len(self.queries) >= 6)
+                or (self.fault == "initial-blind" and len(self.queries) == 1)):
+            self.out.write(data["probe"](self.sec, query=data["QUERY"] if query is None else query))
         if self.active:
             self.out.write(packet(left, second=self.sec+1))
             if not self.removed:
@@ -206,6 +212,42 @@ class Port:
         return chunk
 
 
+def pipe():
+    rx, tx = os.pipe()
+    return os.fdopen(rx, "rb", buffering=0), os.fdopen(tx, "wb", buffering=0)
+
+
+@contextmanager
+def browser_link(lab):
+    # Use the real worker and its mDNS serialization. Only the final
+    # socket operations are simulated. Feed the emitted bytes to the tap.
+    observe = lab.browse
+    source = data["browser"]
+    with ThreadPoolExecutor(1) as pool, patch("socket.if_nametoindex", return_value=7), \
+            patch("socket.socket") as create:
+        endpoint = create.return_value.__enter__.return_value
+
+        def send(packet, destination):
+            assert destination == ("ff02::fb", 5353, 0, 7)
+            assert endpoint.bind.call_args.args == ((source, 5353, 0, 7),)
+            endpoint.setsockopt.assert_any_call(socket.IPPROTO_IPV6, socket.IPV6_MULTICAST_HOPS, 255)
+            endpoint.setsockopt.assert_any_call(socket.IPPROTO_IPV6, socket.IPV6_MULTICAST_IF, 7)
+            observe(packet)
+            return len(packet)
+
+        endpoint.sendto.side_effect = send
+        commands, outgoing = pipe()
+        incoming, replies = pipe()
+        with commands, replies, outgoing, incoming:
+            task = pool.submit(serve, "test0", source, commands, replies)
+            try:
+                yield Browser(incoming, outgoing, source)
+                task.result(timeout=2)
+                assert endpoint.sendto.call_count == 9
+            finally:
+                outgoing.close()
+
+
 def framed_rotation(build=None, *, report_sha256=None):
     lab = Bench()
     exchange = lab.exchange
@@ -217,7 +259,7 @@ def framed_rotation(build=None, *, report_sha256=None):
     with tempfile.TemporaryDirectory() as root:
         path = Path(root) / "raw"
         framed = Consoles(ports, pub.SERVERS, path, owns_lamp=lab.owner, clock=lab)
-        with patch.object(lab, "exchange", framed):
+        with browser_link(lab) as remote, patch.object(lab, "browse", remote), patch.object(lab, "exchange", framed):
             result = lab.execute(build, report_sha256=report_sha256)
         for board, port in ports.items():
             assert (path / (board + ".log")).read_bytes().count(PROMPT) == port.writes
@@ -226,6 +268,44 @@ def framed_rotation(build=None, *, report_sha256=None):
 
 
 class Driver(unittest.TestCase):
+    def test_browser_pipe_rotation(self):
+        for stale in (False, True):
+            lab = Bench()
+            browse = lab.browse
+            source = data["browser"]
+
+            def worker():
+                with commands, replies:
+                    replies.write(f"READY {source}\n".encode())
+                    for i in range(1, 10):
+                        self.assertEqual(commands.readline(), f"BROWSE {i}\n".encode())
+                        if i == 7:
+                            self.assertTrue(lab.withdrawing)
+                            self.assertEqual(lab.active, {"mp10", "p4"})
+                            self.assertFalse(lab.removed)
+                        browse()
+                        if stale and i == 7:
+                            # The query is on the tap, but this acknowledges the previous one.
+                            replies.write(b"SENT 6\n")
+                            break
+                        replies.write(f"SENT {i}\n".encode())
+                    self.assertEqual(commands.read(), b"")
+
+            with self.subTest(stale=stale), ThreadPoolExecutor(max_workers=1) as pool:
+                commands, outgoing = pipe()
+                incoming, replies = pipe()
+                with incoming, outgoing:
+                    task = pool.submit(worker)
+                    with patch.object(lab, "browse", Browser(incoming, outgoing, source)):
+                        if stale:
+                            with self.assertRaisesRegex(ValueError, "unexpected browser acknowledgement"):
+                                lab.execute()
+                        else:
+                            self.assertEqual(sum(lab.execute()["queries"].values()), 48)
+                task.result(timeout=5)
+                self.assertEqual((len(lab.queries), lab.removals), (7, 0) if stale else (9, 1))
+                self.assertFalse(lab.active)
+
     def test_framed_rotation(self):
         self.assertEqual(sum(framed_rotation()["queries"].values()), 48)
 
@@ -319,12 +399,45 @@ class Driver(unittest.TestCase):
     def test_buffered_tap_is_bounded(self):
         lab = Bench("buffered")
         lab.execute()
-        self.assertEqual((lab.preflight_flushes, lab.removals, len(lab.queries)), (2, 1, 9))
+        self.assertEqual((lab.preflight_flushes, lab.removals, len(lab.queries)), (3, 1, 9))
         lab = Bench("blind")
         with self.assertRaisesRegex(ValueError, "two fresh probes"):
             lab.execute()
         self.assertEqual((lab.preflight_flushes, lab.removals, len(lab.queries)), (21, 0, 7))
         self.assertFalse(lab.active)
+
+    def test_browser_changed_before_removal(self):
+        lab = Bench()
+        probe = data["probe"]
+
+        def moved(sec, **kwargs):
+            return probe(sec, mac=4 if lab.withdrawing else 3, **kwargs)
+
+        with patch.dict(data, probe=moved), self.assertRaisesRegex(ValueError, "Ethernet identity changed"):
+            lab.execute()
+        self.assertEqual((len(lab.queries), lab.removals), (7, 0))
+        self.assertFalse(lab.active)
+
+    def test_lamp_changed_during_probes(self):
+        for fault in ("second-service", "different-host", "late-ttl"):
+            lab = Bench()
+            exchange = lab.exchange
+            def changed(board, command):
+                reply = exchange(board, command)
+                if board == "waveshare" and len(lab.queries) == 7 and not lab.removed:
+                    if fault == "different-host" and command == "ot srp client host":
+                        return reply.replace('name:"right"', 'name:"other"')
+                    if command == "ot srp client service":
+                        if fault == "second-service":
+                            return reply.replace("Done", reply.replace('instance:"lamp"', 'instance:"other"'))
+                        if fault == "late-ttl":
+                            lab.out.write(packet(right, second=lab.sec, ttl=181))
+                return reply
+
+            with self.subTest(fault=fault), patch.object(lab, "exchange", changed), self.assertRaises(ValueError):
+                lab.execute()
+            self.assertEqual((len(lab.queries), lab.removals), (7, 0))
+            self.assertFalse(lab.active)
 
     def test_stalled_socket_blocks_removal(self):
         lab = Bench()
@@ -579,7 +692,7 @@ class Driver(unittest.TestCase):
                 self.assertFalse(lab.removed or lab.active)
 
     def test_failures(self):
-        for fault in ("partition", "lost", "drops", "drift", "blind", "silent"):
+        for fault in ("partition", "lost", "drops", "drift", "blind", "initial-blind", "silent"):
             with self.subTest(fault=fault):
                 lab = Bench(fault)
                 with self.assertRaises(ValueError):

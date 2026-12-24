@@ -50,6 +50,26 @@ def capture(*items):
 
 
 class Split(unittest.TestCase):
+    def test_initial(self):
+        browser = "fe80::3"
+        data = bytearray(frame(QUERY, IPv6Address(browser)))
+        data[11] = 3
+        probe = record(data, sec=99)
+        left, right = publication(LEFT), publication(RIGHT, second=101)
+        early = publication(RIGHT, second=98)
+        self.assertEqual(verify(capture(early, probe, left, right), TYPE, ROUTERS, initial=browser), 2)
+        self.assertEqual(verify(capture(left, right), TYPE, ROUTERS), 2)
+        for items in ((left, right), (early, probe, left), (probe, probe, left, right),
+                      (probe, publication(LEFT, second=99), right),
+                      (probe, left, publication(RIGHT, second=102)),
+                      (probe, left, publication(RIGHT, second=101, dst=browser)),
+                      (probe, publication(LEFT, ttl=1), right)):
+            with self.assertRaises(ValueError):
+                verify(capture(*items), TYPE, ROUTERS, initial=browser)
+        with self.assertRaisesRegex(ValueError, "TTL budget"):
+            verify(capture(publication(RIGHT, second=98, ttl=181), probe, left, right),
+                   TYPE, ROUTERS, initial=browser, max_departing_ttl=180)
+
     def test_subtypes(self):
         base = [publication(router) for router in ROUTERS]
         shared = [publication(router, (0,), subtype="_both") for router in ROUTERS]
@@ -112,6 +132,12 @@ class Split(unittest.TestCase):
         after = (query(280), publication(LEFT, second=281), query(282))
         self.assertEqual(verify(capture(*prefix, *after), TYPE, ROUTERS, withdrawn=browser,
                                 max_departing_ttl=180), 1)
+        other = bytearray(frame(QUERY, IPv6Address("fe80::4")))
+        other[11] = 4
+        for foreign in ((*prefix[:1], record(other, sec=99), *prefix[1:], *after),
+                        (*prefix, after[0], record(other, sec=280), *after[1:])):
+            with self.assertRaisesRegex(ValueError, "competing browser"):
+                verify(capture(*foreign), TYPE, ROUTERS, withdrawn=browser, max_departing_ttl=180)
         for case, tail in (
                 ("late repeat", (*after[:2], query(299))),
                 ("simultaneous", (query(280), publication(LEFT, second=282), query(282))),

@@ -122,7 +122,7 @@ def generate(root, console, build=None):
             trial.collect(root, phase, pub.SERVERS, pub.PEERS, build or root, console.exchange)
     left, right = routers
     packet = wire.publication
-    (root / "both.pcap").write_bytes(header() + packet(left, second=19) + packet(right, second=21))
+    (root / "both.pcap").write_bytes(header() + probe(18) + packet(left, second=19) + packet(right, second=20))
     (root / "disabled.pcap").write_bytes(header() + probe(27) + probe(31))
     (root / "restored.pcap").write_bytes(header() + probe(38) + packet(left, second=39)
         + packet(right, second=39) + probe(42))
@@ -343,6 +343,15 @@ class Replay(unittest.TestCase):
                     self.verify()
             path.write_text(original)
 
+    def test_initial_browser(self):
+        path = self.root / "both.pcap"
+        saved = path.read_bytes()
+        for replacement in (b"", probe(18, mac=4), probe(18, source="fe80::4", mac=4),
+                            probe(18) + probe(18, source="fe80::4", mac=4)):
+            path.write_bytes(saved.replace(probe(18), replacement))
+            with self.subTest(replacement=len(replacement)), self.assertRaises(ValueError):
+                self.verify()
+
     def test_proxy_control_captures(self):
         left, right = routers
         packet = wire.publication
@@ -357,6 +366,7 @@ class Replay(unittest.TestCase):
             bad = {
                 "early non-IP frame": record(ARP, sec=1) + probe(first) + replies + probe(last),
                 "missing second query": probe(first) + replies,
+                "competing browser": probe(first) + probe(first, source="fe80::4", mac=4) + replies + probe(last),
                 "different source": probe(first) + replies + probe(last, source="fe80::4"),
                 "different browser": probe(first, mac=4) + replies + probe(last, mac=4),
                 "different query": probe(first) + replies + probe(last, query=QUERY.replace(b"_demo", b"_test")),
@@ -449,7 +459,8 @@ class Replay(unittest.TestCase):
         for second, mac in ((31, 1), (20, 9)):
             first = bytearray(wire.publication(routers[0], second=second))
             first[16+11] = mac
-            (self.root / "both.pcap").write_bytes(header() + first + wire.publication(routers[1], second=second))
+            (self.root / "both.pcap").write_bytes(header() + probe(second-1) + first +
+                                                   wire.publication(routers[1], second=second))
             with self.assertRaises(ValueError):
                 self.verify()
 
