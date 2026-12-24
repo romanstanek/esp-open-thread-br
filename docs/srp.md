@@ -2353,6 +2353,37 @@ A reboot or route change can
 revoke a grant. Record any expiry, revocation and re-arm separately.
 Report delivery after a new grant as assisted recovery.
 
+To correlate discovery and delivery across the cut, also retain one
+continuous transition capture on the controller's Ethernet segment.
+Start it after the baseline UDP exchange and before a fresh multicast
+publication from the original gateway. Keep the fault timestamp on the
+tap clock. Include the replacement publication and every post-fault
+echo through the final observation window. End before the first router
+returns. Reserve the controller-to-peer UDP 5540 tuple for this check.
+
+```bash
+python3 tools/discovery_gap.py private/transition.pcap "$FAULT_NS" "$OLD_ROUTER" "$NEW_ROUTER" bench lab-node v=1 "$PEER" \
+    --updated-txt v=2 --echo-log private/after.jsonl --require-survivor
+```
+
+Use the post-fault log from `discovered_udp.py`. If the peer renumbered,
+append `--new-peer "$NEW_PEER"` and use that address for the echo.
+The final advertised service must use UDP 5540. The replay matches
+each nonce on the tap and requires the final PTR, SRV, TXT and AAAA
+to be live at every request. A later advertisement cannot validate
+an earlier request. With `--require-survivor`, each request destination
+and reply source must match the replacement publisher's observed MAC,
+and the controller must use a single distinct MAC. Without that flag
+the check permits asymmetric paths. Independently verify router identities
+and counter deltas before attributing forwarding to either board.
+
+The `echo` result separates time from fault to first request and reply,
+time from first complete final publication to first request, and the
+first request-to-reply interval. All use tap nanoseconds. These intervals
+include operator delay. They do not establish when an application could
+first have recovered. Synthetic two-request tests rejected an asymmetric
+second reply, a mixed update, and records expiring exactly at a request.
+
 The verifier requires matching, unexpired multicast records before each
 request, then an exact request and reply in order on the same tuple.
 It rejects duplicates, mismatched payloads and relevant announcements

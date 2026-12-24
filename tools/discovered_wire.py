@@ -50,18 +50,21 @@ def trial(log):
     return host, peer, port, timeout, nonces
 
 
-def verify(stream, log, source, instance, hostname, txt):
-    host, peer, port, timeout, nonces = trial(log)
-    router = IPv6Address(source)
-    require(router.is_link_local and router.scope_id is None and "." not in hostname)
-    service = (b"_demo", b"_udp", b"local")
-    name = (label(instance),) + service
-    target = (label(hostname), b"local")
-    wanted = {(service, PTR): name, (name, SRV): (5540, target),
-              (name, TXT): (txt.encode(),), (target, AAAA): peer}
-    # The tap may have a different clock from the Mac. Match by nonce and
-    # evaluate packet ordering, deadlines and record TTLs on the tap alone.
-    requests = []
+def exchanges(stream, log, *, gateway=None, previous=None):
+    """Match nonce pairs on the tap clock and rewind for discovery replay."""
+    try:
+        host, peer, port, timeout, nonces = trial(log)
+        return peer, _match(stream, host, peer, port, timeout, nonces, gateway, previous)
+    finally:
+        stream.seek(0)
+
+
+def _match(stream, host, peer, port, timeout, nonces, gateway, previous):
+    # The tap may have a different clock from the Mac. Evaluate ordering
+    # and deadlines solely from its timestamps.
+    pairs = []
+    request = None
+    controller = None
     count = 0
     vlan = None
     for stamp, frame in _frames(stream):
@@ -74,16 +77,35 @@ def verify(stream, log, source, instance, hostname, txt):
         if not observed:
             continue
         _, direction, client, data = observed
+        if gateway is not None:
+            dst, src = frame[:6], frame[6:12]
+            hop, local = (dst, src) if direction == "outbound" else (src, dst)
+            require(hop == gateway and local not in (gateway, previous) and any(local) and not local[0] & 1,
+                    "unexpected Ethernet endpoint")
+            require(controller is None or controller == local, "controller MAC changed")
+            controller = local
         require(count < 2 * len(nonces) and client == port and data == nonces[count // 2])
         if count % 2:
-            require(direction == "inbound" and 0 < stamp - requests[-1] < timeout * 10**9)
+            require(direction == "inbound" and 0 < stamp - request < timeout * 10**9)
+            pairs.append((request, stamp))
         else:
             require(direction == "outbound")
-            requests.append(stamp)
+            request = stamp
         count += 1
     require(count == 2 * len(nonces))
+    return pairs
 
-    stream.seek(0)
+
+def verify(stream, log, source, instance, hostname, txt):
+    peer, pairs = exchanges(stream, log)
+    requests = [request for request, _ in pairs]
+    router = IPv6Address(source)
+    require(router.is_link_local and router.scope_id is None and "." not in hostname)
+    service = (b"_demo", b"_udp", b"local")
+    name = (label(instance),) + service
+    target = (label(hostname), b"local")
+    wanted = {(service, PTR): name, (name, SRV): (5540, target),
+              (name, TXT): (txt.encode(),), (target, AAAA): peer}
     expires = {}
     last_record = {}
     checked = 0

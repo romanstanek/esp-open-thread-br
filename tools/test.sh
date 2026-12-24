@@ -257,6 +257,7 @@ python3 tests/discovery_trial.py
 python3 tests/studio_service.py
 python3 tests/studio_samples.py
 python3 tests/discovery_gap.py
+python3 tests/discovery_echo.py
 python3 tests/follow_trial.py
 tools/test-native-discovery.sh
 tools/test-srp.sh
