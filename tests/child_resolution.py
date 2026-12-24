@@ -1,4 +1,5 @@
 """Synthetic read-only resolver and parent observations on one clock."""
+from itertools import permutations
 import json
 from pathlib import Path
 from runpy import run_path
@@ -10,7 +11,7 @@ import unittest
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "tools"))
 from child_resolution import CACHE, IPS, STATUS, TABLE, verify
-from fleet_endurance import build_directory
+from fleet_endurance import HOST_LINKS, build_directory
 from qualify import digest
 from matter_grants import GatewayPair
 from matter_gateways import Bench
@@ -19,6 +20,52 @@ KNOWN, NEW = "fd33::1", "fd00:2::4"
 QUERY = NEW + " fffe query canEvict=0 timeout="
 RETRY = NEW + " fffe retry canEvict=1 timeout=15 retryDelay=30 rampDown=0"
 OTHER = "fd00:2::40 0400 cache canEvict=1\n"
+
+
+def observations(root, pin, gateway, parent):
+    lab = Bench(GatewayPair(root, pin, (gateway, parent)))
+    g, p = lab.exchange("a", STATUS), lab.exchange("b", STATUS)
+    raw = run_path(str(HERE / "sleepy_child.py"))["transcript"](parent, 0x800, 2)
+    table, childip = raw.split("open-br> ot child table\n")[1].split("ot childip\n")
+    missing = childip.replace("0802: fd22:0:0:0:0:0:0:4\n", "")
+    present = missing.replace("Done", "0802: fd00:2:0:0:0:0:0:4\nDone")
+    rows = []
+
+    def add(ms, board, cmd, reply):
+        start = [(1700000000000 + ms)*10**6, (10000 + ms)*10**6]
+        rows.append(dict(start=start, end=[t+20*10**6 for t in start], board=board,
+                         command=cmd, reply=reply))
+
+    add(0, gateway, STATUS, g)
+    add(100, parent, STATUS, p)
+    add(200, parent, TABLE, table)
+    add(300, gateway, CACHE, OTHER + "Done")
+    add(450, gateway, CACHE, OTHER + QUERY + "3\nDone")
+    add(550, parent, IPS, missing)
+    add(750, parent, IPS, present)
+    for ms, timeout in ((1000, 2), (1750, 2), (2380, 1)):
+        add(ms, gateway, CACHE, QUERY + str(timeout) + "\nDone")
+    add(2870, gateway, CACHE, RETRY + "\nDone")
+    add(3000, parent, TABLE, table)
+    add(3100, parent, STATUS, p)
+    add(3200, gateway, STATUS, g)
+    return rows
+
+
+def matrix(tmp, root, pin):
+    fixture = run_path(str(HERE / "cold_udp.py"))
+    udp, tap, console = tmp / "udp", tmp / "tap", tmp / "console"
+    tap.write_bytes(fixture["capture"](*fixture["frames"]()).getvalue())
+    udp.write_text(fixture["evidence"](fixture["log"]()).getvalue())
+    for gateway, parent in permutations(HOST_LINKS, 2):
+        rows = observations(root, pin, gateway, parent)
+        console.write_text("".join(json.dumps(row)+"\n" for row in rows))
+        out = subprocess.check_output([sys.executable, HERE.parent / "tools/child_resolution.py",
+                                       console, KNOWN, NEW, "--build-root", root, "--report-sha256", pin,
+                                       "--udp-log", udp, "--tap", tap, "--macs", *fixture["udp"]["MACS"][:2]])
+        result = json.loads(out)
+        assert result["diagnostic_only"] and result["retry_remaining_s"] == 15
+        assert result["udp"]["timeouts"] == 2 and result["udp"]["echo_ms"] == 1000
 
 
 class Resolution(unittest.TestCase):
@@ -37,33 +84,8 @@ class Resolution(unittest.TestCase):
             row["inputs"] = {key: digest(build / key) for key in ("CMakeCache.txt", "config/sdkconfig.h")}
         report.write_text(json.dumps(profile))
         self.pin = digest(report)
-        lab = Bench(GatewayPair(self.root, self.pin, ("s3", "p4")))
-        g, p = lab.exchange("a", STATUS), lab.exchange("b", STATUS)
-        raw = run_path(str(HERE / "sleepy_child.py"))["transcript"]("p4", 0x800, 2)
-        table, childip = raw.split("open-br> ot child table\n")[1].split("ot childip\n")
-        missing = childip.replace("0802: fd22:0:0:0:0:0:0:4\n", "")
-        present = missing.replace("Done", "0802: fd00:2:0:0:0:0:0:4\nDone")
-        self.rows = []
         self.path = self.root / "log"
-
-        def add(ms, board, cmd, reply):
-            start = [(1700000000000 + ms)*10**6, (10000 + ms)*10**6]
-            self.rows.append(dict(start=start, end=[t+20*10**6 for t in start], board=board,
-                                  command=cmd, reply=reply))
-
-        add(0, "s3", STATUS, g)
-        add(100, "p4", STATUS, p)
-        add(200, "p4", TABLE, table)
-        add(300, "s3", CACHE, OTHER + "Done")
-        add(450, "s3", CACHE, OTHER + QUERY + "3\nDone")
-        add(550, "p4", IPS, missing)
-        add(750, "p4", IPS, present)
-        for ms, timeout in ((1000, 2), (1750, 2), (2380, 1)):
-            add(ms, "s3", CACHE, QUERY + str(timeout) + "\nDone")
-        add(2870, "s3", CACHE, RETRY + "\nDone")
-        add(3000, "p4", TABLE, table)
-        add(3100, "p4", STATUS, p)
-        add(3200, "s3", STATUS, g)
+        self.rows = observations(self.root, self.pin, "s3", "p4")
 
     def check(self, rows):
         self.path.write_text("".join(json.dumps(row)+"\n" for row in rows))
@@ -83,6 +105,62 @@ class Resolution(unittest.TestCase):
             self.assertEqual(result.returncode, 2)
             for private in (KNOWN, NEW, self.pin, str(self.root), "a672a601d2ce37d8"):
                 self.assertNotIn(private, result.stdout + result.stderr)
+
+    def test_correlated_controller_timing(self):
+        fixture = run_path(str(HERE / "cold_udp.py"))
+        udp, tap = self.root / "udp", self.root / "tap"
+        tap.write_bytes(fixture["capture"](*fixture["frames"]()).getvalue())
+        udp.write_text(fixture["evidence"](fixture["log"]()).getvalue())
+        self.check(self.rows)
+        args = self.path, KNOWN, NEW, self.root, self.pin
+        macs = fixture["udp"]["MACS"][:2]
+        report = verify(*args, udp_log=udp, tap=tap, macs=macs)
+        self.assertEqual(report["udp"]["first_send_before_query_read_ns"], 50_000_000)
+        self.assertEqual(report["udp"]["timeouts"], 2)
+        self.assertNotIn(NEW, json.dumps(report))
+        for option in (dict(udp_log=udp), dict(tap=tap), dict(udp_log=udp, tap=tap),
+                       dict(udp_log=udp, tap=tap, macs=macs[::-1])):
+            with self.assertRaises(ValueError):
+                verify(*args, **option)
+        # A corrupt tap must fail privately, even when the host log and
+        # both consoles are independently valid.
+        valid = tap.read_bytes()
+        tap.write_bytes(valid[:-1])
+        result = subprocess.run([sys.executable, HERE.parent / "tools/child_resolution.py",
+                                 self.path, KNOWN, NEW, "--build-root", self.root, "--report-sha256", self.pin,
+                                 "--udp-log", udp, "--tap", tap, "--macs", *macs], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 2)
+        for value in (KNOWN, NEW, str(self.root), self.pin, *macs, "OBR1-"):
+            self.assertNotIn(value, result.stdout + result.stderr)
+        tap.write_bytes(valid)
+        # The standalone tap parser allows up to 250 ms of wall variation.
+        # Correlation against the consoles uses the tighter 100 ms bound.
+        for skew in (100_000_000, 100_000_001):
+            events = fixture["log"]()
+            events[-1]["time_ns"] += skew
+            udp.write_text(fixture["evidence"](events).getvalue())
+            if skew == 100_000_000:
+                verify(*args, udp_log=udp, tap=tap, macs=macs)
+            else:
+                with self.assertRaises(ValueError):
+                    verify(*args, udp_log=udp, tap=tap, macs=macs)
+        udp.write_text(fixture["evidence"](fixture["log"]()).getvalue())
+        # Each console trace is valid alone. Cross-check both clocks,
+        # the Ethernet prefix and NEW against the independent host log.
+        for shift, before, after in ((30, "", ""), (-50, "", ""), (0, "fd00:1:", "fd00:9:"),
+                                    (0, "fd00:2:", "fd00:3:")):
+            rows = []
+            for row in self.rows:
+                r = dict(row)
+                for stamp in ("start", "end"):
+                    r[stamp] = [n + shift * 10**6 for n in r[stamp]]
+                r["reply"] = r["reply"].replace(before, after)
+                rows.append(r)
+            self.path.write_text("".join(json.dumps(row)+"\n" for row in rows))
+            addr = NEW.replace(before, after)
+            verify(self.path, KNOWN, addr, self.root, self.pin)
+            with self.subTest(shift=shift, prefix=before), self.assertRaises(ValueError):
+                verify(self.path, KNOWN, addr, self.root, self.pin, udp_log=udp, tap=tap, macs=macs)
 
     def test_ambiguous_child_or_parent(self):
         for index, old, new in ((5, KNOWN, "fd33::5"), (6, "0802: fd33", "0801: fd33"),
@@ -171,4 +249,9 @@ class Resolution(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    unittest.main()
+    if len(sys.argv) == 5 and sys.argv[1] == "--fleet" and sys.argv[3] == "--report-sha256":
+        with tempfile.TemporaryDirectory() as tmp:
+            matrix(Path(tmp), Path(sys.argv[2]).resolve(), sys.argv[4])
+        print("PASS  synthetic cold UDP and resolver observations across 12 ordered gateway/parent pairs")
+    else:
+        unittest.main()

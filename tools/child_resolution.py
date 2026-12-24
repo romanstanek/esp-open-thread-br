@@ -37,7 +37,36 @@ def cache(reply, target):
     return entries.get(target)
 
 
-def verify(path, known, new, root, pin):
+def correlate(udp_log, tap, macs, rows, gateway, new, remaining, latest_timeout):
+    """Bracket the entire first socket send on the console host's clocks."""
+    from cold_udp import verify as verify_udp
+    with Path(udp_log).open("rb") as stream:
+        raw = stream.read(65537)
+    require(len(raw) <= 65536)
+    lines = raw.decode("utf-8").splitlines()
+    with Path(tap).open("rb") as stream:
+        result = verify_udp(stream, lines, macs=macs)
+    records = [json.loads(line, object_pairs_hook=unique_fields) for line in lines]
+    start, sent = records[:2]
+    require(IPv6Address(start["host"]) in gateway.routes[0] and IPv6Address(start["peer"]) == new)
+    require(start["monotonic_ns"] + 2 * SECOND <= latest_timeout + CLOCK_ERROR)
+    offset = rows[0]["start"][0] - rows[0]["start"][1]
+    for record in records:
+        require(abs(record["time_ns"] - record["monotonic_ns"] - offset) <= CLOCK_ERROR)
+    for axis, key in enumerate(("time_ns", "monotonic_ns")):
+        require(rows[3]["end"][axis] < start[key] <= sent[key] < rows[4]["start"][axis])
+        require(rows[-1]["end"][axis] < records[2][key])
+        # A nominal countdown of N ticks has between N-1 and N seconds
+        # left. The previous window closes before the next sendto begins.
+        earliest = rows[-4]["start"][axis] + (remaining - 1) * SECOND
+        latest = rows[-4]["end"][axis] + remaining * SECOND
+        require(records[4][key] + CLOCK_ERROR < earliest and records[6][key] > latest + CLOCK_ERROR)
+    result["first_send_before_query_read_ns"] = rows[4]["start"][1] - sent["monotonic_ns"]
+    return result
+
+
+def verify(path, known, new, root, pin, *, udp_log=None, tap=None, macs=None):
+    require((udp_log is None) == (tap is None) == (macs is None))
     known, new = IPv6Address(known), IPv6Address(new)
     require(known != new and all(not ip.scope_id and ip.packed[0] == 0xfd and any(ip.packed[8:])
                                  for ip in (known, new)))
@@ -142,8 +171,11 @@ def verify(path, known, new, root, pin):
     def interval(left, right):
         return [left["start"][1] - origin, right["end"][1] - origin]
 
-    return dict(diagnostic_only=True, registration_bracket_ns=interval(missing, present),
-                query_timeout_bracket_ns=interval(rows[-5], retry), retry_remaining_s=int(m[1]))
+    result = dict(diagnostic_only=True, registration_bracket_ns=interval(missing, present),
+                  query_timeout_bracket_ns=interval(rows[-5], retry), retry_remaining_s=int(m[1]))
+    if udp_log is not None:
+        result["udp"] = correlate(udp_log, tap, macs, rows, g, new, int(m[1]), high)
+    return result
 
 
 if __name__ == "__main__":
@@ -153,8 +185,12 @@ if __name__ == "__main__":
     parser.add_argument("new")
     parser.add_argument("--build-root", required=True, type=Path)
     parser.add_argument("--report-sha256", required=True)
+    parser.add_argument("--udp-log", type=Path, help="three 10-second windows on the console host, requires --tap")
+    parser.add_argument("--tap", type=Path, help="independent Ethernet pcap for --udp-log")
+    parser.add_argument("--macs", nargs=2, metavar=("HOST", "GATEWAY"), help="wired MAC addresses for --udp-log")
     args = parser.parse_args()
     try:
-        print(json.dumps(verify(args.log, args.known, args.new, args.build_root, args.report_sha256)))
+        print(json.dumps(verify(args.log, args.known, args.new, args.build_root, args.report_sha256,
+                                udp_log=args.udp_log, tap=args.tap, macs=args.macs)))
     except (OSError, ValueError, TypeError, KeyError, RecursionError):
         parser.error("invalid timing evidence")
