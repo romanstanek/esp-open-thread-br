@@ -78,6 +78,13 @@ the second peer still selected the departing gateway. Forcing power
 loss then cost the second peer 315 of 564 replies. This supports
 retaining the all-board route check during physical handoffs.
 
+In a [matched retry](FAILOVER-PLAN.md#retrying-after-the-delayed-peer-returns),
+restoring equal preferences and repeating preflight and steering for
+both peers delivered all 2,400 post-cut replies per Nexus configuration.
+Omitting the last probe to the second peer prevented all 100 cuts in
+each configuration. The physical campaign still needs to verify this
+recovery path with independent wired observations.
+
 On 23 December the [native mDNS replay](docs/srp.md#replay-native-mdns-through-the-split-capture-checker)
 passed 100 radio-only and 100 TREL-enabled Nexus seeds. Both services
 returned after restart and only the survivor answered after expiry.

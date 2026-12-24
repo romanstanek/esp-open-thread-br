@@ -48,9 +48,39 @@ def trial(build, seed, scenario, active, cut):
     return (start, left, right, guard), losses
 
 
+def retry(build, seed, mode, baseline):
+    output = subprocess.check_output([build / "openbr-return-path", "--paired-retry", mode],
+                                     env=dict(os.environ, OT_NEXUS_SEED=str(seed)), text=True, timeout=30)
+    start, left, right, attempt, decision, first, second = [
+        dict(item.split("=", 1) for item in line.split() if "=" in item)
+        for line in output.splitlines() if line.startswith(("paired ", "retry ", "decision "))]
+    assert int(start.pop("cut")) == (mode != "keep") and start.pop("active") == "1"
+    guard = int(start.pop("guard"))
+    assert (start, left, right, guard) == baseline
+    assert int(attempt["equal"]) == (int(start["current"]) + 1) % 256
+    assert int(attempt["attempt"]) == (int(attempt["equal"]) + 1) % 256
+    assert int(attempt["restored_ms"]) in range(100, 30001, 100)
+    assert all(attempt[key] in (start["a"], start["b"]) for key in ("left", "right"))
+    assert 4 <= int(attempt["first"]) <= 14
+    assert int(attempt["ready"]) == (mode != "omit")
+    assert int(decision["cut"]) == (mode == "cut")
+    if mode == "omit":
+        assert attempt["second"] == "0" and int(attempt["cleared_ms"]) in range(100, 30001, 100)
+    else:
+        assert 4 <= int(attempt["second"]) <= 14 and attempt["cleared_ms"] == "0"
+    for k, row in enumerate((first, second)):
+        assert int(row["result"]) == k
+        a, b = int(row["via_a"]), int(row["via_b"])
+        assert a | b == 4095 and not (a & b)
+        if mode != "omit":
+            assert a == 4095 and row["final"] == start["a"]
+    return attempt
+
+
 def compare(build, seeds, scenario):
     totals = Counter()
     examples = []
+    recovery = []
     for seed in seeds:
         try:
             identities = []
@@ -65,6 +95,13 @@ def compare(build, seeds, scenario):
                     # leave the second peer using the gateway about to fail.
                     assert guard == 10 and left["fresh"] == "1" and right["fresh"] == "0"
                     assert losses == [0, 7]
+                if active and scenario == "delayed":
+                    keep = retry(build, seed, "keep", before)
+                    assert retry(build, seed, "cut", before) == keep
+                    omitted = retry(build, seed, "omit", before)
+                    for field in ("equal", "restored_ms", "left", "right", "attempt", "first"):
+                        assert omitted[field] == keep[field]
+                    recovery.append(int(keep["restored_ms"]))
                 prefix = "probed" if active else "quiet"
                 totals[prefix + "_first_fresh"] += int(left["fresh"])
                 totals[prefix + "_second_fresh"] += int(right["fresh"])
@@ -85,6 +122,9 @@ def compare(build, seeds, scenario):
             assert identities[0] == identities[1]
         except (AssertionError, KeyError, ValueError, subprocess.SubprocessError) as error:
             raise AssertionError(f"scenario {scenario} seed {seed} active {active}") from error
+    if recovery:
+        print(f"PASS  {len(recovery)} matched retries, equal observed at {min(recovery)}-{max(recovery)} ms, "
+              "missing last probe cancelled every cut", flush=True)
     print(f"PASS  paired return {scenario} {len(seeds)} seeds {dict(totals)} examples={examples[:3]}", flush=True)
 
 

@@ -102,7 +102,8 @@ class Lab:
         if i >= 10:
             self.selected = self.b
             n = i - 10
-            self.fleet.counts[self.b] = (n, n, 0)
+            req, rep, deny = self.survivor_base
+            self.fleet.counts[self.b] = (req + n, rep + n, deny)
         if self.fault == "staged_source" and i == 20:
             self.data = self.data.replace("fd11::1", "fd11::9")
         self.path.write_text("\n".join(self.data.splitlines()[:1+i]) + "\n")
@@ -224,7 +225,7 @@ class Lab:
             text = text.replace("fd11::1", "fd11::9")
         if size == 8:
             self.a, self.b, c = next(self.edges)
-            self.fleet.counts[self.b] = (0, 0, 0)
+            self.survivor_base = self.fleet.counts[self.b]
             self.start, self.data, self.path = self.t, text, path
         try:
             yield self
@@ -531,11 +532,16 @@ class Collector(unittest.TestCase):
 
     def test_lagging_non_target_aborts_staged_withdrawal(self):
         lab = Lab("staged", False)
+        lab.boot_ids = set(BOARDS)
+        # The first attempt consumes just the MP10 -> P4 edge. A new
+        # invocation must start its own full rotation on the same simulated lab.
+        edges = schedule(False)
+        lab.edges = iter([edges[0], *edges])
         stale = []
 
         def exchange(board, command):
             answer = lab.exchange(board, command)
-            if board == "w" and command == "ot netdata show" and lab.fleet.low == {"m"}:
+            if not stale and board == "w" and command == "ot netdata show" and lab.fleet.low == {"m"}:
                 # Only Waveshare missed the demotion. Keep the current OMR
                 # publishers, identities and P4's medium route intact.
                 self.assertIn("fc00::/7 sa low 0c00", answer)
@@ -543,11 +549,18 @@ class Collector(unittest.TestCase):
                 return answer.replace("fc00::/7 sa low 0c00", "fc00::/7 sa med 0c00")
             return answer
 
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp) / "session"
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name) / "session"
+        builds = lab.builds(root.parent)
+
+        def attempt(path):
+            return run(path, "staged", alternate=False, exchange=exchange, host=lab, clock=lab,
+                       builds=builds, preflight=lambda: True)
+
+        with self.subTest(attempt="cancel"):
             with self.assertRaisesRegex(ValueError, "inconsistent handoff topology"):
-                run(root, "staged", alternate=False, exchange=exchange, host=lab, clock=lab,
-                    builds=lab.builds(root.parent), preflight=lambda: True)
+                attempt(root)
             self.assertEqual(len(stale), 1)
             self.assertTrue(22 <= stale[0] < 25)
             # The S3 echo stream and survivor counters alone would pass.
@@ -567,6 +580,20 @@ class Collector(unittest.TestCase):
         self.assertFalse(lab.fleet.low)
         self.assertEqual(lab.fleet.enabled, set("mp"))
         self.assertEqual(lab.restorations, ["fd22::1", "fd22::2"])
+
+        retry = root.parent / "retry"
+        baseline = lab.fleet.counts["p"]
+        self.assertGreater(min(baseline[:2]), 0)
+        result = attempt(retry)
+        first = (retry / "session-mp.log").read_text().splitlines()[0].split()
+        self.assertEqual(tuple(map(int, first[2:])), baseline)
+        self.assertEqual(result["local_withdrawals"], 12)
+        self.assertEqual(result["totals"]["received"], 12 * MODES["staged"])
+        self.assertEqual(lab.departures, [a for a, _, _ in edges])
+        self.assertEqual(lab.fleet.enabled, set("mp"))
+        self.assertFalse(lab.fleet.low)
+        self.assertEqual(lab.restorations, ["fd22::1", "fd22::2"] * 2)
+        self.assertEqual((root / "withdrawals.txt").read_text(), "")
 
     def test_failed_local_cleanup(self):
         with self.assertRaisesRegex(ValueError, "incomplete local withdrawal"):

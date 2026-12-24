@@ -983,6 +983,13 @@ int main(int argc, char **argv)
     using namespace ot::Nexus;
     if (argc != 1)
     {
+        if (argc == 3 && !strcmp(argv[1], "--paired-retry"))
+        {
+            bool omit = !strcmp(argv[2], "omit");
+            if (strcmp(argv[2], "keep") && strcmp(argv[2], "cut") && !omit) return 2;
+            PairedReturn(true, strcmp(argv[2], "keep") != 0, 12, true, true, omit);
+            return 0;
+        }
         if (argc == 5 && !strcmp(argv[1], "--paired-return"))
         {
             if (strcmp(argv[2], "active") && strcmp(argv[2], "quiet")) return 2;

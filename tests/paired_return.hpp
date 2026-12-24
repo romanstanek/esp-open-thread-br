@@ -13,14 +13,16 @@ struct PairedReplies : WeightedReplies
         if (icmp.GetType() != Ip6::Icmp6Header::kTypeEchoReply) return;
         auto &log = *static_cast<PairedReplies *>(context);
         uint16_t id = icmp.GetId();
-        VerifyOrQuit((id >= 1 && id <= 12) || (id >= 21 && id <= 32) || (id >= 41 && id <= 52));
-        VerifyOrQuit(AsCoreType(&info->mPeerAddr) == log.targets[id >= 41 ? 1 : 0]);
+        bool right = (id >= 41 && id <= 52) || (id >= 81 && id <= 97);
+        VerifyOrQuit(right || (id >= 1 && id <= 12) || (id >= 21 && id <= 32) || (id >= 61 && id <= 77));
+        VerifyOrQuit(AsCoreType(&info->mPeerAddr) == log.targets[right ? 1 : 0]);
         VerifyOrQuit(AsCoreType(&info->mSockAddr) == log.source);
         WeightedReplies::Receive(static_cast<WeightedReplies *>(&log), message, info, header);
     }
 };
 
-static void PairedReturn(bool active, bool cut, unsigned seconds, bool delayed)
+static void PairedReturn(bool active, bool cut, unsigned seconds, bool delayed, bool retry = false,
+                         bool omitLast = false)
 {
     Core sim;
     Node &leader = sim.CreateNode();
@@ -129,7 +131,82 @@ static void PairedReturn(bool active, bool cut, unsigned seconds, bool delayed)
         printf("paired peer=%u rloc=%04x fresh=%u selected=%04x\n",
                k, peers[k]->Get<Mle::Mle>().GetRloc16(), fresh, selected(k));
     }
+    unsigned received = active ? seconds : 0;
+    if (retry)
+    {
+        // Cancel even when the first guard passed, to keep the initial
+        // history identical across all seeds and both decision arms.
+        auto agreed = [&](uint8_t expected, Route preference) {
+            for (Node *node : {&leader, &alternate, peers[0], peers[1]})
+            {
+                if (version(*node) != expected) return false;
+                check(*node, Route::Medium, preference);
+            }
+            VerifyOrQuit(leader.Get<Mle::Mle>().IsLeader() && alternate.Get<Mle::Mle>().IsRouter());
+            for (Node *peer : peers) VerifyOrQuit(peer->Get<Mle::Mle>().IsRouter());
+            return true;
+        };
+        auto restore = [&](uint8_t expected) {
+            PublishRoute(alternate, NetworkData::kRoutePreferenceMedium);
+            for (unsigned elapsed = 100; elapsed <= 30000; elapsed += 100)
+            {
+                sim.AdvanceTime(100);
+                if (agreed(expected, Route::Medium)) return elapsed;
+            }
+            VerifyOrQuit(false);
+            return 0u;
+        };
+        uint8_t equal = static_cast<uint8_t>(current + 1);
+        unsigned restored = restore(equal);
+        uint16_t left = selected(0), right = selected(1);
+        // Use new IDs for three full-size preflight probes and fourteen
+        // steering probes per peer. No pre-cancellation reply can qualify.
+        unsigned streak[2]{};
+        uint8_t attempt = static_cast<uint8_t>(equal + 1);
+        for (unsigned i = 0; i < 17; ++i)
+        {
+            if (i == 3)
+            {
+                VerifyOrQuit(agreed(equal, Route::Medium));
+                PublishRoute(alternate, NetworkData::kRoutePreferenceLow);
+            }
+            for (unsigned k = 0; k < 2; ++k)
+            {
+                unsigned id = 61 + 20 * k + i;
+                uint32_t sent = sim.GetNow().GetValue() - first.start;
+                // Exercise a missing observation without introducing a radio
+                // failure. Never reuse the preceding four successes.
+                if (!(omitLast && i == 16 && k == 1))
+                    leader.SendEchoRequest(dst[k], id, i < 3 ? 1232 : 8, 64, &src);
+                sim.AdvanceTime(500);
+                if (!first.at[id] && !second.at[id])
+                {
+                    VerifyOrQuit(i >= 3);
+                    streak[k] = 0;
+                    continue;
+                }
+                VerifyOrQuit(!first.at[id] || !second.at[id]);
+                uint32_t stamp = first.at[id] ? first.at[id] : second.at[id];
+                VerifyOrQuit(stamp - sent < 500);
+                ++received;
+                if (i >= 3)
+                {
+                    bool live = first.at[id] && version(*peers[k]) == attempt && selected(k) == a;
+                    streak[k] = live ? streak[k] + 1 : 0;
+                }
+            }
+        }
+        bool ready = agreed(attempt, Route::Low) && selected(0) == a && selected(1) == a &&
+                     streak[0] >= 4 && streak[1] >= 4;
+        unsigned cleared = ready ? 0 : restore(static_cast<uint8_t>(attempt + 1));
+        printf("retry equal=%u restored_ms=%u left=%04x right=%04x attempt=%u first=%u second=%u "
+               "ready=%u cleared_ms=%u\n", equal, restored, left, right, attempt, streak[0], streak[1], ready, cleared);
+        cut = cut && ready;
+        for (unsigned k = 0; k < 2; ++k) before[k] = expiries(k);
+    }
+    uint32_t decision = sim.GetNow().GetValue() - first.start;
     if (cut) alternate.SetPowered(false);
+    if (retry) printf("decision cut=%u\n", cut);
     // Separate peer trains by half a second and keep both handlers alive.
     // IDs 21-32 and 41-52 never overlap with the pre-cut probes.
     for (unsigned i = 0; i < 12; ++i)
@@ -143,7 +220,6 @@ static void PairedReturn(bool active, bool cut, unsigned seconds, bool delayed)
     sim.AdvanceTime(500);
     SuccessOrQuit(leader.Get<Ip6::Icmp>().UnregisterHandler(one));
     SuccessOrQuit(alternate.Get<Ip6::Icmp>().UnregisterHandler(two));
-    unsigned received = active ? seconds : 0;
     for (unsigned k = 0; k < 2; k++)
     {
         unsigned viaA = 0, viaB = 0;
@@ -152,7 +228,7 @@ static void PairedReturn(bool active, bool cut, unsigned seconds, bool delayed)
             unsigned id = 21 + 20 * k + i;
             VerifyOrQuit(!first.at[id] || !second.at[id]);
             if (!first.at[id] && !second.at[id]) continue;
-            uint32_t rtt = (first.at[id] ? first.at[id] : second.at[id]) - 1 - (seconds + i) * 1000 - k * 500;
+            uint32_t rtt = (first.at[id] ? first.at[id] : second.at[id]) - decision - i * 1000 - k * 500;
             VerifyOrQuit(rtt < 1000);
             (first.at[id] ? viaA : viaB) |= 1u << i;
             ++received;

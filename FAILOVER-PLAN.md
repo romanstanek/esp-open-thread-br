@@ -2023,6 +2023,43 @@ Keep that check even after sustained survivor traffic. The simulation
 uses a shared Thread echo destination and omits the wired host, RIO
 selection and firmware stop sequence.
 
+#### Retrying after the delayed peer returns
+
+The same paired sweep also cancels the first attempt in every delayed
+run, including seeds where both peers had already recovered. It checks
+the initial route selections, versions and probe streak against the
+forced-cut control. Keep the alternate online, restore its medium
+preference and sample every 100 ms for up to 30 seconds. Require a new
+common version and medium routes on both gateways and both peers.
+This establishes the baseline for a new trial.
+
+Send three new 1,232-byte echo payloads per peer and verify equal
+preferences again. Demote the alternate and send 14 new 8-byte probes
+per peer at 1 Hz with a half-second offset. Each peer needs four
+consecutive replies through the leader in its final four slots, a
+current version and a route lookup selecting the leader. Check the
+medium and low preferences across all four routers before cutting
+power. The experiment uses a 500 ms observation slot per probe. A
+separate control omits the final send to the second peer and checks
+that the alternate stays online and both routes return to medium.
+
+On 24 December, both radio-only and TREL-enabled Nexus builds observed
+the restored baseline at the first 100 ms poll in all 100 seeds each.
+Per configuration the guarded cuts delivered 2,400/2,400 replies,
+including all 564 second-peer replies from the 47 cases that previously
+lost 315. Leaving the alternate on also delivered all replies. Omitting
+the last send cancelled all 100 cuts. The retry adds time, new Network
+Data and traffic, so this comparison cannot isolate their individual
+effects or establish a hardware deadline.
+
+Separately, the [host runner regression](tests/handoff_trial.py) starts
+a new staged pass on the same simulated fleet after the lagging
+Waveshare cancellation. It carries forward nonzero P4 counters and
+checks that the cancelled pass retains empty withdrawal receipts.
+The new pass completed all 12 withdrawals and 432 small replies before
+restoring MP10 and P4. These tests do not enable automatic hardware
+retries. Keep failed passes separate and repeat physical preflight.
+
 ### Full-size probes and shutdown during a reply
 
 The same sweep also sends 1,280-byte IPv6 datagrams with 1,232 bytes
