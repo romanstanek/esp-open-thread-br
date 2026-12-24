@@ -767,7 +767,7 @@ tools/test-cable-query.sh --full
 ```
 
 The full sweep uses 100 seeds, two OMR configurations, three poll periods
-and eight schedules per timer configuration. Omit `--full` for four seeds.
+and twelve schedules per timer configuration. Omit `--full` for four seeds.
 The automatic configuration uses generated OMR prefixes. The custom
 configuration gives A high and B low **OMR** preference. Both leave
 route information option (RIO) preference under OpenThread control.
@@ -848,7 +848,8 @@ child socket separately from the forwarding decision.
 | denied | None | Dropped at B | None | None |
 | late | 1 s after timeout | Dropped at B | Distinct byte at +10 s delivered | Once |
 
-Both timer configurations passed 4,800 simulations each. Each schedule
+The original eight schedules passed 4,800 simulations per timer set.
+Each UDP schedule
 had 185 matched timeouts out of 600 advertised starts. In every one,
 B learned NEW by the one-second retry even if it dropped the UDP report.
 The retry reply arrived at the same simulated millisecond across all
@@ -869,6 +870,58 @@ earlier report reached the LAN after the grant. The ten-second interval
 is a test input. These synthetic UDP packets exercise the forwarding
 policy and Thread transport. Real Matter Check-In, controller retries,
 device wake windows and physical route selection remain unmeasured.
+
+### Controller commands without a child report
+
+The full sweep now covers 7,200 simulations per timer set. To run just
+the advertised control and the four new schedules, append `--controller`
+to either sweep command. The simulator checks the actual UDP payload
+at the child socket. A successful handoff from lwIP to OpenThread alone
+does not count as delivery.
+
+Three schedules start with the same unanswered LAN echo as the advertised
+control. After the first address query timeout, B grants access to NEW.
+There are no further pings or child reports. Each command has a distinct
+byte. The harness samples the resolver every 100 ms until 40 seconds
+after the cut.
+
+* `limited` submits a command every second starting one second after
+  timeout and stops before the first eligible sample.
+* `single` submits only at that sample, when the retry entry first shows
+  `rampDown=1`.
+* `train` combines both schedules.
+
+| Nexus timers | Early submissions per schedule, limited and train | Early commands delivered | Eligible commands delivered per schedule, single and train |
+| --- | ---: | ---: | ---: |
+| Stock | 562 | 0 | 185/185 |
+| ESP FTD | 2,592 | 0 | 185/185 |
+
+Early submissions neither moved observed eligibility nor produced a
+later delivery. In every matched pair, the eligible command reached
+the child at the same millisecond with and without earlier attempts.
+B's first cached result had a valid transaction time and matched the
+child's mesh-local EID. The limited schedule ended without a learned
+address. The harness can observe eligibility directly. A normal LAN
+controller cannot assume it knows that instant.
+
+The fourth schedule, `cold`, sends UDP first to NEW. It waits for B's
+installed route, full RIO and the child's preferred address. This
+avoids five ingress drops in the original advertised schedule. The
+harness knows NEW directly and grants it immediately. The LAN client
+sends a fresh command every ten seconds until a matching response
+arrives, independently of cache state. The child returns the received
+byte on its next 100 ms application tick. A response must complete
+before the next attempt. The test rejects a delayed earlier byte.
+
+| Nexus timers | First attempt | Second attempt | Third attempt | LAN response after first send for 185 initial timeouts |
+| --- | ---: | ---: | ---: | ---: |
+| Stock | 415 | 185 | 0 | 10.100–10.204 s |
+| ESP FTD | 415 | 0 | 185 | 20.100–20.204 s |
+
+The ten-second interval and distinct tokens make the effect of missed
+attempts visible. These are synthetic datagrams. They do not model
+Matter retransmission timing, duplicate suppression or device wake
+windows. Nothing here changes production timers or grants.
 
 ### Offline comparison of gateway and parent observations
 
@@ -901,3 +954,53 @@ child identity and lease margin. It reports observation intervals relative
 to the first pending read's start and the remaining retry timer. Synthetic
 transcripts tested the checker. Samples cannot establish uninterrupted
 state, the first LAN send, query arrival at P or the cause of a timeout.
+
+#### Correlating two UDP timeouts and a third echo
+
+This optional replay tests a specific trace shape. Use only retained
+evidence from an isolated, supervised trial. The observer needs a
+separate sleepy Thread peer and a capture on the controller's LAN
+after checksum offload. Keep console output, PCAPs, nonces, addresses
+and observed MACs private. No command below contacts the network.
+
+For this profile the existing `discovered_udp.py` client used en0,
+source port 49153, destination NEW port 5540, `--count 3 --timeout 10`
+and the same host clock as both consoles. Its normal exit status for
+two misses is **1**. Keep that failure in the original trial. The
+diagnostic can describe the misses without counting the service as
+healthy. Preserve the complete third observation window, even if the
+response arrives near its start.
+
+Independently verify the grant on each intended path, the child's
+preferred address, listener and receipts. A preliminary ping, discovery
+exchange or child report can affect the cache. Collect the empty cache
+read before starting the client and the first pending read after the
+first send. No other traffic to or from NEW may appear on this tap.
+Use independently identified wired MACs for the host and G.
+
+```sh
+python3 tools/child_resolution.py "$LOG" "$KNOWN" "$NEW" \
+  --build-root "$ROOT" --report-sha256 "$PIN" \
+  --udp-log "$CLIENT" --tap "$PCAP" --macs "$HOST_MAC" "$GATEWAY_MAC"
+```
+
+The checker requires two closed timeout windows and one on-time echo
+of the third unique nonce. Each window lasts 10–11 seconds with at most
+one second before the next send. All three requests must go to G's
+wired MAC. The only reply must return through G on the same VLAN stack.
+Packet intervals must agree with the host within 100 ms even if the tap
+clock has a different origin. Both host clocks must place the second
+send before the earliest nominal retry eligibility and the third send
+after the latest, allowing 100 ms of uncertainty. This estimate assumes
+no intervening cache changes. The logs cannot rule out unobserved
+Thread traffic, prove continuous capture or establish why a reply was
+missing. Physical peer responses may include operator delay.
+
+To replay synthetic client, tap and console records against all twelve
+ordered gateway and parent combinations of a retained build, run
+
+```sh
+python3 tests/child_resolution.py --fleet "$ROOT" --report-sha256 "$PIN"
+```
+
+The synthetic matrix passed with retained fleets `0931535` and `ee9880a`.

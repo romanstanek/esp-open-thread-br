@@ -251,18 +251,22 @@ struct Takeover {
     bool Upstream() const { return gate && !strcmp(gate, "upstream"); }
 
     bool Late() const { return gate && !strcmp(gate, "late"); }
+    bool Cold() const { return gate && !strcmp(gate, "cold"); }
+    bool StopEarly() const { return gate && !strcmp(gate, "limited"); }
+    bool Controller() const { return StopEarly() || (gate && (!strcmp(gate, "train") || !strcmp(gate, "single"))); }
     bool Report() const { return gate && (!strcmp(gate, "report") || !strcmp(gate, "denied") || Late()); }
 
     bool Ready(unsigned elapsed) const
     {
         if (!strcmp(gate, "child")) return true;
         if (!advertised) return false;
+        if (Cold()) return installed;
         if (!strcmp(gate, "settled")) return elapsed >= advertised + 500;
         if (!strcmp(gate, "registered")) return installed && registered;
         return true;
     }
 
-    void ObserveCache(Node &b, const Ip6::Address &target, unsigned elapsed)
+    void ObserveCache(Node &b, Node &child, const Ip6::Address &target, unsigned elapsed)
     {
         otCacheEntryIterator it{};
         otCacheEntryInfo entry;
@@ -276,7 +280,13 @@ struct Takeover {
                     retry = elapsed;
                 } else if (entry.mRampDown && !eligible) eligible = elapsed;
             }
-            if (entry.mState == OT_CACHE_ENTRY_STATE_CACHED && !cached) cached = elapsed;
+            if (entry.mState == OT_CACHE_ENTRY_STATE_CACHED && !cached) {
+                if ((Controller() || Cold()) && retry) {
+                    VerifyOrQuit(eligible && entry.mValidLastTrans &&
+                                 otIp6IsAddressEqual(&entry.mMeshLocalEid, otThreadGetMeshLocalEid(&child.GetInstance())));
+                }
+                cached = elapsed;
+            }
             if ((entry.mState == OT_CACHE_ENTRY_STATE_CACHED || entry.mState == OT_CACHE_ENTRY_STATE_SNOOPED)
                 && !learned) learned = elapsed;
         }
@@ -294,7 +304,23 @@ struct Takeover {
         if (preferred && trace.takeover && !advertised) advertised = elapsed;
         if (firstSend) {
             VerifyOrQuit(preferred && next == echo.dst);
-            ObserveCache(echo.b.router, next, elapsed);
+            ObserveCache(echo.b.router, child, next, elapsed);
+            if (Cold()) {
+                echo.service.ColdTick(child);
+                return;
+            }
+            if (Controller() && retry) {
+                auto &service = echo.service;
+                if (elapsed == retry) {
+                    VerifyOrQuit(echo.b.Matches());
+                    service.Start(child, echo.lan, echo.host, next, true);
+                } else if (elapsed == eligible && !StopEarly()) {
+                    service.Probe(true);
+                } else if (!eligible && strcmp(gate, "single") && (elapsed - retry) % 1000 == 0) {
+                    service.Probe(false);
+                }
+                return; // No ICMP retry or report to resolve the child.
+            }
             // Keep the first probe independent. If the query timed out,
             // retry at +1 s with or without a child-originated message.
             if (Report() && retry) {
@@ -302,6 +328,7 @@ struct Takeover {
                 if (elapsed == retry) {
                     VerifyOrQuit(echo.b.Matches());
                     service.Start(child, echo.lan, echo.host, next, !strcmp(gate, "report"));
+                    service.SendReport(child);
                 }
                 if (Late() && elapsed == retry + 1000) {
                     VerifyOrQuit(service.atRouter == 1 && !service.emittedUdp);
@@ -325,7 +352,13 @@ struct Takeover {
             }
         } else if (preferred && Ready(elapsed)) {
             firstSend = elapsed;
-            echo.Send(echo.b, next);
+            if (Cold()) {
+                echo.dst = next;
+                VerifyOrQuit(echo.b.Matches());
+                echo.service.cold = true;
+                echo.service.Start(child, echo.lan, echo.host, next, true);
+                echo.service.ColdTick(child);
+            } else echo.Send(echo.b, next);
         }
     }
 
@@ -337,12 +370,28 @@ struct Takeover {
                unsigned(OPENTHREAD_CONFIG_TMF_ADDRESS_QUERY_TIMEOUT),
                unsigned(OPENTHREAD_CONFIG_TMF_ADDRESS_QUERY_INITIAL_RETRY_DELAY),
                unsigned(OPENTHREAD_CONFIG_TMF_ADDRESS_QUERY_MAX_RETRY_DELAY));
+        unsigned response = echo.received ? echo.received - trace.start : 0;
+        if (Cold()) response = firstSend + echo.service.received;
         printf("takeover gate=%s rio=%u child=%u installed=%u sent=%u reply=%u\n",
-               gate, trace.takeover, newLive, installed, firstSend,
-               !retry && echo.received ? echo.received - trace.start : 0);
+               gate, trace.takeover, newLive, installed, firstSend, retry ? 0 : response);
         printf("parent=%u query=%u retry=%u cached=%u\n", registered, query, retry, cached);
+        if (Cold()) {
+            VerifyOrQuit(echo.id == 1 && !echo.via && cached && learned == cached);
+            if (retry) {
+                VerifyOrQuit(eligible && cached > eligible);
+                printf("eligible=%u recovered=%u\n", eligible, response);
+            }
+            return;
+        }
         VerifyOrQuit(echo.accepted == (firstSend >= installed));
         if (retry) {
+            if (Controller()) {
+                VerifyOrQuit(echo.id == 2 && eligible && !echo.received);
+                echo.CheckUnresolved();
+                VerifyOrQuit(StopEarly() ? (!cached && !learned) : (cached > eligible && learned == cached));
+                printf("eligible=%u recovered=%u\n", eligible, StopEarly() ? 0 : retry + echo.service.acted);
+                return;
+            }
             if (Upstream() || Report()) {
                 printf("learned=%u id=%u\n", learned, echo.id);
                 VerifyOrQuit((Report() || upstream.received[1]) && learned > retry && learned <= retry + 1000 &&
@@ -370,7 +419,7 @@ static void Cable(Core &sim, Node &leader, Node &a, Node &b, Node &child,
         echo.Send(echo.a, probes.oldAddr);
         sim.AdvanceTime(8000);
         echo.Check(&echo.a);
-        if (early.Report()) {
+        if (early.Report() || early.Controller() || early.Cold()) {
             echo.b.api.arm(CableEcho::Now());
             VerifyOrQuit(echo.b.api.matter_enabled(CableEcho::Now()));
         }
@@ -444,6 +493,8 @@ static void Cable(Core &sim, Node &leader, Node &a, Node &b, Node &child,
             if (elapsed < 40000) continue;
             VerifyOrQuit(old == Deprecated && fresh == Preferred);
             if (early.Report() && early.retry) echo.service.Finish(child, early.Late());
+            if (early.Controller() && early.retry) echo.service.FinishProbes(child, !early.StopEarly());
+            if (early.Cold()) echo.service.FinishCold(child);
             early.Finish(trace, newLive);
             if (early.Upstream()) SuccessOrQuit(child.Get<Ip6::Icmp>().UnregisterHandler(upstreamReply));
             sim.SetInfraIfImpairmentHook(nullptr);

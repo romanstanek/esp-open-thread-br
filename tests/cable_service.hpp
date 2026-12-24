@@ -14,26 +14,50 @@ struct CableService {
     bool granted = false, emittedUdp = false, atHost = false;
     unsigned sent = 0, atRouter = 0, started = 0, received = 0, acted = 0;
     bool controlSent = false, attemptedUdp = false, forwardedUdp = false, atChild = false;
-    static constexpr uint8_t control = 0x39;
-    uint8_t Token() const { return 0x59 + sent; }
+    static constexpr uint8_t base = 0x39;
+    uint8_t control = base;
+    unsigned commands = 0, delivered = 0;
+    bool finalCommand = false, cold = false;
+    uint8_t Token() const { return cold ? control : 0x59 + sent; }
 
     static void ReceiveControl(void *context, otMessage *message, const otMessageInfo *info)
     {
         auto &t = *static_cast<CableService *>(context);
         const auto offset = otMessageGetOffset(message);
         uint8_t byte;
-        VerifyOrQuit(t.forwardedUdp && !t.atChild && !info->mIsHostInterface &&
+        VerifyOrQuit(t.forwardedUdp && (t.sent || t.finalCommand || t.cold) && !t.atChild && !info->mIsHostInterface &&
                      info->mPeerPort == 49153 && info->mSockPort == 5540 &&
                      otIp6IsAddressEqual(&info->mPeerAddr, &t.host) && otIp6IsAddressEqual(&info->mSockAddr, &t.dst) &&
                      otMessageGetLength(message) == offset + 1 && otMessageRead(message, offset, &byte, 1) == 1 &&
-                     byte == control);
+                     byte == t.control);
         t.atChild = true;
+        t.delivered = byte - base;
         t.acted = Now() - t.started;
     }
 
     void SendControl()
     {
         VerifyOrQuit(sent && atRouter == sent && !controlSent && atHost == granted);
+        EmitControl();
+    }
+
+    // In the resolver-triggered trials only the post-backoff token may arrive.
+    // Check every previous submission before resetting the ingress flags.
+    void Probe(bool eligible)
+    {
+        VerifyOrQuit(!sent && granted && !atChild && !finalCommand && commands < 32);
+        if (commands) VerifyOrQuit(controlSent && attemptedUdp && forwardedUdp);
+        attemptedUdp = forwardedUdp = false;
+        finalCommand = eligible;
+        ++commands;
+        ++control;
+        if (cold) printf("cold n=%u offset=%u\n", commands, Now() - started);
+        else printf("command n=%u offset=%u eligible=%d\n", commands, Now() - started, eligible);
+        EmitControl();
+    }
+
+    void EmitControl()
+    {
         auto *message = lan->Get<Ip6::Ip6>().NewMessage();
         VerifyOrQuit(message);
         SuccessOrQuit(message->AppendBytes(&control, 1));
@@ -97,12 +121,20 @@ struct CableService {
         local.mPort = 5540;
         SuccessOrQuit(otUdpOpen(ot, &sender, ReceiveControl, this));
         SuccessOrQuit(otUdpBind(ot, &sender, &local, OT_NETIF_THREAD_INTERNAL));
-        SendReport(child);
+    }
+
+    void FinishProbes(Node &child, bool expect)
+    {
+        VerifyOrQuit(!sent && !atHost && !atRouter && commands && controlSent && attemptedUdp && forwardedUdp);
+        VerifyOrQuit(finalCommand == expect && atChild == expect && discovered_b.matter_enabled(Now()));
+        printf("commands submitted=%u received=%d attempt=%u offset=%u\n", commands, atChild, delivered, acted);
+        Close(child);
     }
 
     void SendReport(Node &child)
     {
-        VerifyOrQuit(!atHost && !emittedUdp && !controlSent && sent == atRouter && sent < 2);
+        VerifyOrQuit(!atHost && !emittedUdp && sent == atRouter && sent < 2);
+        VerifyOrQuit(cold ? (atChild && controlSent && !sent) : !controlSent);
         auto *ot = &child.GetInstance();
         ++sent;
         const uint8_t token = Token();
@@ -115,6 +147,22 @@ struct CableService {
         VerifyOrQuit(packet);
         SuccessOrQuit(otMessageAppend(packet, &token, 1));
         SuccessOrQuit(otUdpSend(ot, &sender, packet, &info));
+    }
+
+    // Use a fixed LAN retry interval with no access to resolver state.
+    // The application returns the exact command byte on its next 100 ms tick.
+    void ColdTick(Node &child)
+    {
+        if (atChild && !sent) SendReport(child);
+        if (!atHost && (Now() - started) % 10000 == 0) Probe(false);
+    }
+
+    void FinishCold(Node &child)
+    {
+        VerifyOrQuit(cold && commands && attemptedUdp && forwardedUdp && atChild &&
+                     sent == 1 && atRouter == 1 && emittedUdp && atHost && discovered_b.matter_enabled(Now()));
+        printf("cold submitted=%u attempt=%u child_ms=%u host_ms=%u\n", commands, delivered, acted, received);
+        Close(child);
     }
 
     void Forward(Node &router, otMessage *message, const uint8_t *in)
@@ -139,6 +187,11 @@ struct CableService {
         printf("report_ms=%u control_ms=%u\n", received, acted);
         printf("control sent=%d attempted=%d forwarded=%d child=%d\n", controlSent, attemptedUdp, forwardedUdp, atChild);
         VerifyOrQuit(controlSent && attemptedUdp && forwardedUdp == granted && atChild == granted);
+        Close(child);
+    }
+
+    void Close(Node &child)
+    {
         SuccessOrQuit(otUdpClose(&child.GetInstance(), &sender));
         lan->mInfraIf.SetIp6Hook(nullptr, nullptr);
         discovered_b.off();

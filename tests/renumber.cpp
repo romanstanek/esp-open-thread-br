@@ -170,6 +170,8 @@ int main(int argc, char **argv)
         takeover = argv[3];
         VerifyOrQuit(!strcmp(takeover, "child") || !strcmp(takeover, "advertised") ||
                      !strcmp(takeover, "report") || !strcmp(takeover, "denied") || !strcmp(takeover, "late") ||
+                     !strcmp(takeover, "single") || !strcmp(takeover, "limited") || !strcmp(takeover, "train") ||
+                     !strcmp(takeover, "cold") ||
                      !strcmp(takeover, "upstream") || !strcmp(takeover, "registered") || !strcmp(takeover, "settled"));
     }
     unsigned pollMs = 5000, phaseMs = 0;

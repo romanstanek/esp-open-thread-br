@@ -3751,6 +3751,27 @@ fresh report and its return command. The 9,600 Nexus runs include the
 controls. The offline parent and gateway timing checker has synthetic
 coverage. Neither result establishes physical Matter recovery.
 
+The [controller-only extension](docs/renumbering.md#controller-commands-without-a-child-report)
+brings the full matrix to 14,400 Nexus runs including those controls.
+With the ESP timers and a silent child, all 2,592 commands submitted
+during backoff in the early-only schedule went undelivered. A fresh
+command at eligibility reached the child in 185/185 timeout cases.
+When UDP was the first request and the LAN retried every ten seconds,
+415 of 600 exchanges completed on the first attempt. The remaining
+185 completed on the third attempt with ESP timers and the second with
+stock timers. The offline replay matched synthetic controller logs,
+tap packets and console observations on all 12 ordered gateway/parent
+pairs for each of two retained builds. Hardware timing remains open.
+
+At 17 h 15 min the separate physical soak on `5c76c9d` had 208 polls,
+8,280 wired replies through MP10, 4,140 mesh replies and no health
+flags. The largest free block remained constant on each board across
+196 post-warmup polls. MP10's minimum free heap was still 240 bytes
+below its post-warmup starting value. With 250 ms assumed poll skew
+and a three-second final delay, the current run alone projected −3 to
++3 seconds of P4 uptime margin at 48 hours. Only the final observations
+can establish the duration. These measurements include no handoff.
+
 The [split discovery replay](docs/srp.md#four-board-split-registration-trial)
 now requires traffic on both gateways during publication, restart and
 withdrawal. Two retained fleets (`0931535` and `ee9880a`) each passed
