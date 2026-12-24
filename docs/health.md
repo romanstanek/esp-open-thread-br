@@ -727,9 +727,12 @@ first matching announcement after manager startup. Record elapsed time
 to advertisement as well. The [startup check](../FAILOVER-PLAN.md#first-advertisement-after-route-installation)
 can add several seconds while the manager waits to evaluate policy again.
 The check repeats after a [synchronous enqueue failure](../FAILOVER-PLAN.md#failure-to-enqueue-the-first-advertisement).
-Once the platform accepts the packet, a later output failure can leave
-the timing pair unavailable until a refresh succeeds. The check does
-not gate later refreshes.
+If the queue accepts the packet but [local output fails](../FAILOVER-PLAN.md#local-output-failure-after-successful-enqueue),
+the timing pair can remain unavailable until a refresh succeeds. The
+manager rechecks readiness at the normal refresh time until lwIP reports
+successful local output of a matching positive multicast /64. A manager
+restart requires a fresh send even if an earlier timing pair survives
+in the same route epoch.
 
 Current images print a random diagnostic `uart_boot_id` on UART hosts
 or `p4_boot_id` on P4 in `lab status`. The cold-start and silent-radio restart checks require

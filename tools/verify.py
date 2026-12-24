@@ -210,7 +210,7 @@ def verify_spinel_adapter(build, database, board):
 
 
 SPLIT_MDNS_SHA256 = "9a8743b11a364c60a863024353205bb7f8d7833f617eb74771537738c8e0b507"
-FIRST_RA_SHA256 = "3eb7633750627d6dd0774c88771c637b36db6f76130e6116b77b986110d1b2d3"
+FIRST_RA_SHA256 = "1b2584839561e69c838c067ef8f8f612deabd663a29b3cb1446181e85ede06a0"
 
 
 def first_ra_project(root):
@@ -227,10 +227,11 @@ def verify_first_ra(build, database, nm, btmf):
     # hook. Neither belongs in firmware, including pre-gate images.
     test_units = {"test_first_ra.cpp", "stop_path.cpp"}
     sources = list(compilation_sources(database, test_units | {generated.name, "routing_manager.cpp"}))
-    if any(source.name in test_units for source in sources) or re.search(r"\blab_test_ra_fail\b", nm):
+    if any(source.name in test_units for source in sources) or re.search(r"\blab_test_ra_(?:fail|drop)\b", nm):
         raise SystemExit("Unexpected Nexus RA test code in firmware")
-    hook = re.findall(r"(?m)^[0-9a-fA-F]+[ \t]+(\w)[ \t]+lab_initial_ra_ready$", nm)
-    detected = hook or any(source.name == generated.name for source in sources)
+    hooks = {name: re.findall(rf"(?m)^[0-9a-fA-F]+[ \t]+(\w)[ \t]+{name}$", nm)
+             for name in ("lab_initial_ra_ready", "lab_initial_ra_unconfirmed", "lab_initial_ra_reset")}
+    detected = any(hooks.values()) or any(source.name == generated.name for source in sources)
     if not btmf:
         if detected:
             raise SystemExit("Unexpected initial RA gate in non-BTMF image")
@@ -242,8 +243,9 @@ def verify_first_ra(build, database, nm, btmf):
         raise SystemExit("Expected only this build's initial RA source exactly once")
     if hashlib.sha256(generated.read_bytes()).hexdigest() != FIRST_RA_SHA256:
         raise SystemExit("Unexpected initial RA source digest")
-    if hook != ["T"]:
-        raise SystemExit("Expected global lab_initial_ra_ready function")
+    for name, definitions in hooks.items():
+        if definitions != ["T"]:
+            raise SystemExit(f"Expected global {name} function")
     print("PASS  Initial RA gate linked")
 
 

@@ -169,6 +169,30 @@ struct snapshot {
 };
 static struct snapshot current; // protected by the OpenThread lock
 static bool stopping_manager; // under the same lock, only during synchronous teardown
+#ifdef LAB_BTMF
+// Odd while waiting for local output. Only the OT lock holder starts or
+// retires a generation. The TCP/IP thread may clear its pending bit.
+static atomic_uint initial_ra;
+
+bool lab_initial_ra_unconfirmed(otInstance *ot)
+{
+    (void)ot;
+    return (atomic_load(&initial_ra) & 1u) != 0;
+}
+
+void lab_initial_ra_reset(otInstance *ot)
+{
+    (void)ot;
+    atomic_store(&initial_ra, (atomic_load(&initial_ra) & ~1u) + 2u);
+}
+
+static bool retired_ra(const struct nd_message *msg)
+{
+    // Confirmation can clear the pending bit while another advertisement
+    // from the same manager (possibly with withdrawals) is still queued.
+    return msg->initial_ra && ((msg->initial_ra ^ atomic_load(&initial_ra)) & ~1u);
+}
+#endif
 static struct nd_address onlink = { .owned = -1 };
 
 static bool snapshot_has_address(const struct snapshot *s, const uint8_t address[16])
@@ -212,6 +236,9 @@ static bool startup_output_allowed(const struct nd_message *msg)
 
 static bool route_output_allowed(const struct nd_message *msg)
 {
+#ifdef LAB_BTMF
+    if (retired_ra(msg)) return false;
+#endif
     switch (msg->route_guard) {
     case ND_UNBOUND: return true;
     case ND_STARTUP: return startup_output_allowed(msg);
@@ -253,6 +280,9 @@ static const uint8_t *next_rio64(const struct nd_message *msg, unsigned *pos, bo
 
 static void observe_rio(const struct nd_message *msg)
 {
+#ifdef LAB_BTMF
+    if (retired_ra(msg)) return;
+#endif
     int64_t sent_us = esp_timer_get_time();
     unsigned epoch = lab_discovery_epoch();
     if (msg->session != lab_generation()) return;
@@ -279,6 +309,16 @@ static void observe_rio(const struct nd_message *msg)
         while ((prefix = next_rio64(msg, &pos, &live)))
             if (!live && !memcmp(candidate, prefix, 8)) ambiguous = true;
     }
+#ifdef LAB_BTMF
+    // A restart can reuse both prefixes and even the same route epoch.
+    // Confirm the local send independently of any older timing pair.
+    unsigned pending = msg->initial_ra;
+    if (pending && candidate && !ambiguous && lab_auto_ready() && msg->route_epoch == epoch &&
+        msg->link_epoch == lab_link_epoch() && lab_route(candidate) == THREAD) {
+        unsigned confirmed = pending & ~1u;
+        atomic_compare_exchange_strong(&initial_ra, &pending, confirmed);
+    }
+#endif
     if (ambiguous) {
         rio_clock.report.advertised_us = 0;
     } else if (candidate && (!rio_clock.report.advertised_us || memcmp(candidate, rio_clock.prefix, 8))) {
@@ -396,6 +436,12 @@ otError otPlatInfraIfSendIcmp6Nd(otInstance *ot, uint32_t index, const otIp6Addr
     msg->route_guard = stopping_manager && data[0] == 134 ? ND_STOPPED :
                        route_bound ? ND_INSTALLED : positive ? ND_STARTUP : ND_UNBOUND;
     msg->route_epoch = route_epoch;
+#ifdef LAB_BTMF
+    if (route_bound && (classes & RIO_POSITIVE)) {
+        unsigned pending = atomic_load(&initial_ra);
+        if (pending & 1u) msg->initial_ra = pending;
+    }
+#endif
     // Still dispatch an unmatched final RA, but fence it across rearm.
     // RA_MISSING carries the attempt number without certifying output.
     if (!token && withdrawing.active && data[0] == 134)
@@ -1218,7 +1264,7 @@ static unsigned ra_epoch;
 
 bool lab_initial_ra_ready(otInstance *ot)
 {
-    return ra_routes.valid && !ra_routes.waiting && current.up && armed && lab_enabled() &&
+    bool ready = ra_routes.valid && !ra_routes.waiting && current.up && armed && lab_enabled() &&
            !atomic_load(&link_lost) && current.link_epoch == lab_link_epoch() &&
            ra_routes.session == lab_generation() && lab_auto_ready() &&
            ra_epoch == lab_discovery_epoch() && partition.stable &&
@@ -1226,6 +1272,9 @@ bool lab_initial_ra_ready(otInstance *ot)
            partition.id == otThreadGetPartitionId(ot) && eligible(ot) &&
            otBorderRoutingGetState(ot) == OT_BORDER_ROUTING_STATE_RUNNING &&
            routes_still_current(ot, &ra_routes, esp_timer_get_time() / 1000);
+    // The TCP/IP callback may finish before enqueue returns.
+    if (ready) atomic_fetch_or(&initial_ra, 1u);
+    return ready;
 }
 #endif
 

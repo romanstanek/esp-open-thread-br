@@ -788,7 +788,10 @@ class VerifyBoardTests(unittest.TestCase):
             generated = build / "first_ra.cpp"
             unit = {"file": generated.name, "directory": str(build)}
             stock = {"file": "/sdk/src/core/border_router/routing_manager.cpp"}
-            hook = "00123456 T lab_initial_ra_ready\n"
+            ready = "00123456 T lab_initial_ra_ready\n"
+            unconfirmed = "00123478 T lab_initial_ra_unconfirmed\n"
+            reset = "0012349a T lab_initial_ra_reset\n"
+            hook = ready + unconfirmed + reset
 
             def check(rows, nm=hook, enabled=True):
                 verify_mod.verify_first_ra(build, json.dumps(rows), nm, enabled)
@@ -798,9 +801,11 @@ class VerifyBoardTests(unittest.TestCase):
                               {"file": "test_first_ra.cpp", "directory": str(build)}):
                     with self.subTest(extra=extra, enabled=enabled), self.assertRaisesRegex(SystemExit, "Nexus RA"):
                         check([source, extra], symbols, enabled)
-                for kind in ("T", "t", "D"):
-                    with self.subTest(kind=kind, enabled=enabled), self.assertRaisesRegex(SystemExit, "Nexus RA"):
-                        check([source], symbols + f"00234567 {kind} lab_test_ra_fail\n", enabled)
+                for injected in ("lab_test_ra_fail", "lab_test_ra_drop"):
+                    for kind in ("T", "t", "D"):
+                        with self.subTest(injected=injected, kind=kind, enabled=enabled), self.assertRaisesRegex(
+                                SystemExit, "Nexus RA"):
+                            check([source], symbols + f"00234567 {kind} {injected}\n", enabled)
 
             module = project / "boards/btmf.cmake"
             module.write_text("# earlier release\n")
@@ -822,10 +827,11 @@ class VerifyBoardTests(unittest.TestCase):
                          [{"file": "/other.cpp", "command": "cc first_ra.cpp"}]):
                 with self.subTest(rows=rows), self.assertRaisesRegex(SystemExit, "initial RA source"):
                     check(rows)
-            for nm in ("", hook + hook, hook.replace(" T ", " t "), hook.replace(" T ", " D ")):
-                with self.subTest(nm=nm), self.assertRaisesRegex(SystemExit, "lab_initial_ra_ready"):
-                    check([unit], nm)
-            for rows, nm in (([stock], hook), ([unit], "")):
+            for symbol in (ready, unconfirmed, reset):
+                for bad in ("", symbol * 2, symbol.replace(" T ", " t "), symbol.replace(" T ", " D ")):
+                    with self.subTest(symbol=symbol, bad=bad), self.assertRaisesRegex(SystemExit, symbol.split()[-1]):
+                        check([unit], hook.replace(symbol, bad))
+            for rows, nm in (([stock], ready), ([stock], unconfirmed), ([stock], reset), ([unit], "")):
                 with self.assertRaisesRegex(SystemExit, "non-BTMF"):
                     check(rows, nm, False)
             generated.write_bytes(b"stale")

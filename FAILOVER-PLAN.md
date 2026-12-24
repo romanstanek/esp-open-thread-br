@@ -2959,9 +2959,9 @@ run. No packet is held. The manager constructs fresh options when ready.
 There is no timeout that bypasses the check. This can delay the first
 on-link prefix announcement and the policy loop's automatic SRP enable
 step. Switching SRP auto mode separately can still enable it earlier.
-The check stays active until the platform accepts the first policy
-advertisement. Later policy advertisements and explicit shutdown
-withdrawals use the original paths.
+The check stays active until lwIP reports local output of a matching
+positive OMR advertisement. Later policy advertisements and explicit
+shutdown withdrawals use the original paths.
 The build generates this change from a pinned source in the build
 directory and leaves the installed SDK unchanged.
 
@@ -3017,10 +3017,10 @@ or send schedules a fresh policy evaluation before the SRP enable step.
 During the outage A deferred 6–9 evaluations and sent no advertisements.
 Replay verified one failed attempt, one accepted retry through the first
 advertisement, a fresh 1,800-second RIO and a matching reply via B.
-The platform returns success when it queues the packet. A subsequent
-lwIP output failure increments the local failure counters and remains
-invisible to this retry decision. Hardware queue pressure and host route
-selection remain unmeasured.
+The platform returns success when it queues the packet. In `bcb1333`
+a subsequent lwIP output failure incremented the local failure counters
+but left the next advertisement unchecked. Hardware queue pressure and
+host route selection remain unmeasured.
 
 The third case stopped A's manager 500 ms after refusal, while its
 retry was pending. In 100/100 seeds A sent a zero-lifetime withdrawal
@@ -3028,7 +3028,8 @@ on shutdown and made no further readiness checks or advertisements
 in the following six seconds. All 100 echoes sent through B one second
 after shutdown received replies via B.
 
-The four incremental Backbone TMF builds passed `tools/btmf_fleet.py`
+The four incremental Backbone TMF builds for the synchronous retry
+experiment passed `tools/btmf_fleet.py`
 with ESP-IDF `9675f1c40ed1`, OpenThread `66adc00a6b3e`, lwIP
 `1fca0d20768f` and ethernet_init 1.5.0. P4 used IP101 1.1.0 and
 the UART hosts used W5500 2.0.1. Each compiled the same generated
@@ -3042,6 +3043,54 @@ This was a build check only. No RCP was queried or flashed.
 | Waveshare | `34654bfb83a5947512f41ea422b73c8c197b65bba62c3e3e6132d7356e974019` |
 | MP10 | `2ee1d88c9726c034e5fc62d7e3c7d8f54e6279dc5af39bda5a7fbf5e18182e17` |
 | P4 | `8c33ef2af672e03e6b383f6d8f7a286ebf41d3413c9641a3577a0491ee04438b` |
+
+### Local output failure after successful enqueue
+
+On 24 December two further Nexus cases in `tests/first_rio.py build-ot-radio`
+modeled a successful enqueue with no Ethernet output. The test harness
+returned success to OpenThread and omitted A's first send. Both cases
+then removed A's forwarding routes for 25 seconds. The host sent an echo
+via A one millisecond after the first positive OMR advertisement observed
+on the simulated wire. Both cases recorded two SDK transmission successes
+through that advertisement. Only one reached the simulated LAN.
+
+| Condition | First advertisement relative to route recovery | Replies |
+| --- | ---: | ---: |
+| End readiness checks at enqueue | 7,104–10,882 ms early | 0/100 |
+| Require successful local output | 28–3,648 ms after recovery | 100/100 |
+
+The candidate deferred 2–5 evaluations while A lacked forwarding routes.
+Every successful reply returned through B. An accepted enqueue retains
+OpenThread's normal refresh timer, transmit history and SRP enable step.
+The next policy evaluation checks readiness again if local output remains
+unconfirmed. This does not accelerate a retry when routes stay installed.
+
+In the firmware, a successful `nd_send` for an unambiguous positive
+all-nodes /64 matching the installed Thread route confirms the manager
+run. Stopping the manager retires its queued advertisements before
+withdrawal. If an old send is already in progress, its completion cannot
+confirm a restarted manager even when the prefixes and route epoch match.
+Separate host tests exercised both races on router and leader paths,
+immediate completion, output failure, and unrelated or zero-lifetime
+options. An old completion cannot supply a new timing sample. A second
+queued advertisement from the same manager still sends after the first
+confirms, preserving a withdrawal for a retiring prefix. Both cases
+failed before the manager generation was checked separately from the
+pending flag. Local output success still needs an independent tap to
+establish actual LAN delivery.
+
+The incremental candidate passed four-board build verification with
+the same SDK and driver revisions as the synchronous retry experiment.
+Each build compiled the routing manager with SHA-256
+`1b2584839561e69c838c067ef8f8f612deabd663a29b3cb1446181e85ede06a0`.
+These images have no boot or radio observations.
+
+| Board | Application ELF SHA-256 |
+| --- | --- |
+| S3 | `eb79696f964d69fe3386e3c3fbd54adf8eda2694d48393b800c2fd1f4d763261` |
+| Waveshare | `13e408d3c93ff0ae7600bfc1d2e445e404cb092b334d1a82b54a0bab9c897015` |
+| MP10 | `e2701536cbe8439046fed66f2eb113ea2cb63ee90d42dc72576087c2a1a9545d` |
+| P4 | `6893fe16efc84d5fe9b7cec6e35114e994ebbb3098009a4496fbc6831902220f` |
 
 ### Aborted staged handoffs
 

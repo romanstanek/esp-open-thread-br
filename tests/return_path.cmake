@@ -52,13 +52,14 @@ function(openbr_return_path)
         include("${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../boards/first_ra.cmake")
         set(policy "${CMAKE_BINARY_DIR}/first_ra.cpp")
         openbr_first_ra("${CMAKE_SOURCE_DIR}/src/core/border_router/routing_manager.cpp" "${policy}")
-        # Inject synchronous platform refusal only in the Nexus executable.
+        # Inject platform refusal or loss after enqueue only in Nexus.
         file(READ "${policy}" code)
         string(REPLACE "namespace ot {" [=[extern "C" bool lab_test_ra_fail(otInstance *);
+extern "C" bool lab_test_ra_drop(otInstance *);
 
 namespace ot {]=] code "${code}")
         string(REPLACE "error = Get<InfraIf>().Send(packet,"
-                       "error = lab_test_ra_fail(&GetInstance()) ? kErrorNoBufs : Get<InfraIf>().Send(packet,"
+                       "error = lab_test_ra_fail(&GetInstance()) ? kErrorNoBufs : lab_test_ra_drop(&GetInstance()) ? kErrorNone : Get<InfraIf>().Send(packet,"
                        code "${code}")
         set(manager "${CMAKE_BINARY_DIR}/test_first_ra.cpp")
         file(CONFIGURE OUTPUT "${manager}" CONTENT "@code@" @ONLY)

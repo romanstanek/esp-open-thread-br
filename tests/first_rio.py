@@ -58,6 +58,7 @@ def run(binary, seed, arm):
     install = restart + int(result["installed"]) * 1000
     gates = [line for line in lines if line.startswith("gate ")]
     failures = [line for line in lines if line.startswith("failure ")]
+    drops = [line for line in lines if line.startswith("drop ")]
     cancellations = [line for line in lines if line.startswith("cancel ")]
     failed = restored = skipped = 0
     if cancel:
@@ -92,13 +93,28 @@ def run(binary, seed, arm):
         assert 0 <= first - (restored or failed) <= 4000000
     else:
         assert not failures
+    if arm in ("gate-drop", "gate-confirm"):
+        line, = drops
+        row = dict(field.split("=") for field in line.split()[1:])
+        failed = restart + int(row["ms"]) * 1000
+        restored = restart + int(row["restored"]) * 1000
+        skipped = int(row["skipped"])
+        assert install <= failed < first and restored == failed + 25000000
+        assert not any(cut < stamp < first and ip[40] == 134 for stamp, _, _, ip in frames)
+        assert (row["errors"], row["success"]) == ("0", "2")
+        if arm == "gate-drop":
+            assert not skipped and time < restored
+        else:
+            assert skipped > 0 and 0 <= first - restored <= 4000000
+    else:
+        assert not drops
     if arm.startswith("gate"):
         line, = gates
         gate = dict(field.split("=") for field in line.split()[1:])
         attempt = restart + int(gate["first"]) * 1000
         blocked = int(gate["blocked"])
         allowed = restart + int(gate["allowed"]) * 1000
-        assert blocked > 0 and attempt < allowed == (failed if cancel else first)
+        assert blocked > 0 and attempt < allowed == (failed if cancel or arm == "gate-drop" else first)
         if not failed:
             assert 0 <= first - install <= 4000000
     else:
@@ -111,7 +127,7 @@ def run(binary, seed, arm):
     if not cancel:
         target = first + (250000 if arm.endswith("delayed") else 1000)
         assert time == (max(target, install) if arm == "installed" else target)
-    accepted = gateway == b or time >= install
+    accepted = gateway == b or time >= (restored or install)
     assert all(int(result[key]) == accepted for key in ("accepted", "peer", "emitted", "received"))
     assert result["return"] == ("B" if accepted else "-")
     replies = [f for f in frames if f[3][40] == 129]
@@ -131,7 +147,8 @@ def run(binary, seed, arm):
 def paired(binary, seed):
     try:
         arms = ("early", "delayed", "installed", "survivor", "wake-early", "wake-delayed",
-                "dad", "slow", "gate", "gate-dad", "gate-slow", "gate-fail", "gate-lost", "gate-cancel")
+                "dad", "slow", "gate", "gate-dad", "gate-slow", "gate-fail", "gate-lost", "gate-cancel",
+                "gate-drop", "gate-confirm")
         runs = {arm: run(binary, seed, arm) for arm in arms}
         early = runs["early"]
         for case in runs.values():
@@ -144,9 +161,9 @@ def paired(binary, seed):
         for control, gate in (("early", "gate"), ("dad", "gate-dad"), ("slow", "gate-slow")):
             assert runs[gate].received and runs[gate].install == runs[control].install
         assert runs["gate-slow"].blocked > 1
-        for arm in ("gate-fail", "gate-lost", "gate-cancel"):
+        for arm in ("gate-fail", "gate-lost", "gate-cancel", "gate-drop", "gate-confirm"):
             case = runs[arm]
-            assert case.received and case.failed == runs["gate"].first
+            assert case.received == (arm != "gate-drop") and case.failed == runs["gate"].first
             assert case.blocked == runs["gate"].blocked + case.skipped
         return runs
     except Exception as error:
@@ -175,3 +192,9 @@ if __name__ == "__main__":
         print(f"PASS  {arm} across {len(runs)} seeds received={totals[arm]} skipped={min(skipped)}..{max(skipped)} "
               f"after_ready_ms={min(waits)}..{max(waits)}")
     print(f"PASS  gate-cancel across {len(runs)} seeds withdrawal_only=6000ms survivor={totals['gate-cancel']}")
+    for arm in ("gate-drop", "gate-confirm"):
+        cases = [row[arm] for row in runs]
+        waits = [(case.first - case.restored) // 1000 for case in cases]
+        skipped = [case.skipped for case in cases]
+        print(f"PASS  {arm} across {len(runs)} seeds received={totals[arm]} skipped={min(skipped)}..{max(skipped)} "
+              f"relative_to_ready_ms={min(waits)}..{max(waits)}")

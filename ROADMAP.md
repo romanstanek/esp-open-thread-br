@@ -52,6 +52,12 @@ the platform refused the first advertisement and the returning gateway
 lost its routes for 25 seconds. Rechecking readiness before retry
 raised simulated delivery from 0/100 to 100/100.
 
+When the queue accepted the first advertisement but [Ethernet output
+was suppressed](FAILOVER-PLAN.md#local-output-failure-after-successful-enqueue),
+the same 25-second route outage exposed a second early advertisement.
+Requiring local output confirmation improved simulated delivery from
+0/100 to 100/100. The test used a modeled drop and a fixed host route.
+
 In [800 simulated discovery trials](docs/srp.md#shortening-the-cache-lifetime)
 on 24 December, reducing DNS TTL from 180 to 60 seconds with the same
 180-second SRP lease shortened the time a stale port remained visible

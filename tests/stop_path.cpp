@@ -223,9 +223,26 @@ struct Trial
 static struct {
     otInstance *gateway;
     unsigned start, first, blocked, allowed;
-    bool installed, inject;
+    bool installed, inject, drop, checkOutput, onWire;
     unsigned failed, skipped;
 } initialRa;
+
+extern "C" void lab_initial_ra_reset(otInstance *) {}
+
+// Return enqueue success but omit the first local output. In the control
+// the manager can't distinguish this from a successful transmission.
+extern "C" bool lab_test_ra_drop(otInstance *ot)
+{
+    if (ot != initialRa.gateway || !initialRa.drop || initialRa.failed) return false;
+    initialRa.failed = Now() - initialRa.start;
+    VerifyOrQuit(initialRa.installed && initialRa.allowed == initialRa.failed);
+    return true;
+}
+
+extern "C" bool lab_initial_ra_unconfirmed(otInstance *ot)
+{
+    return ot == initialRa.gateway && initialRa.checkOutput && initialRa.failed && !initialRa.onWire;
+}
 
 extern "C" bool lab_test_ra_fail(otInstance *ot)
 {

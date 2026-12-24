@@ -213,7 +213,7 @@ static bool start_btmf(otInstance *ot)
     return ok;
 }
 
-static bool check_ra_before_relock;
+static bool check_ra_before_relock, restart_in_send;
 static bool initial_ra_ready(void)
 {
     assert(esp_openthread_lock_acquire(portMAX_DELAY));
@@ -392,6 +392,16 @@ struct nd_message *nd_receive(struct netif *n, struct pbuf *p)
 err_t nd_send(struct netif *n, const struct nd_message *msg)
 {
     assert(!locked || fast_output);
+#ifdef LAB_BTMF
+    if (restart_in_send) {
+        restart_in_send = false;
+        assert(msg->initial_ra && esp_openthread_lock_acquire(portMAX_DELAY));
+        otInstance *ot = esp_openthread_get_instance();
+        lab_initial_ra_reset(ot);
+        assert(lab_initial_ra_ready(ot) && lab_initial_ra_unconfirmed(ot));
+        esp_openthread_lock_release();
+    }
+#endif
     if (msg->withdrawal) {
         assert(!enabled && msg->withdrawal == atomic_load(&withdrawal_ra));
         if ((msg->withdrawal & RA_MASK) == RA_QUEUED) {
@@ -3401,6 +3411,110 @@ static void rio_report_tests(void)
 }
 
 #ifdef LAB_BTMF
+static void initial_ra_output_tests(void)
+{
+    otInstance *ot = esp_openthread_get_instance();
+    const otIp6Address all = {.mFields.m8 = {0xff, 2, [15] = 1}};
+    const otIp6Address peer = {.mFields.m8 = {0xfe, 0x80, [15] = 2}};
+    uint8_t ra[32] = {134, [16] = 24, 2, 64, [23] = 60};
+    memcpy(ra + 24, thread_prefix, 8);
+
+    // An accepted enqueue can still fail on the TCP/IP thread.
+    unsigned drops = atomic_load(&dropped);
+    assert(esp_openthread_lock_acquire(portMAX_DELAY));
+    lab_initial_ra_reset(ot);
+    assert(lab_initial_ra_ready(ot) && lab_initial_ra_unconfirmed(ot));
+    assert(otPlatInfraIfSendIcmp6Nd(ot, index_lan, &all, ra, sizeof(ra)) == OT_ERROR_NONE);
+    assert(queued_tx && lab_initial_ra_unconfirmed(ot));
+    esp_openthread_lock_release();
+    fail_output = true;
+    step(now + 500);
+    fail_output = false;
+    assert(!queued_tx && atomic_load(&dropped) == drops + 1);
+    assert(esp_openthread_lock_acquire(portMAX_DELAY));
+    neighbor = false;
+    assert(lab_initial_ra_unconfirmed(ot) && !lab_initial_ra_ready(ot));
+    neighbor = true;
+    assert(lab_initial_ra_ready(ot) && lab_initial_ra_unconfirmed(ot));
+
+    // Complete before the enqueue call returns. Only a matching positive
+    // all-nodes advertisement can end the readiness checks.
+    fast_output = true;
+    unsigned outputs = atomic_load(&sent);
+    assert(otPlatInfraIfSendIcmp6Nd(ot, index_lan, &peer, ra, sizeof(ra)) == OT_ERROR_NONE);
+    assert(lab_initial_ra_unconfirmed(ot));
+    ra[31]++;
+    assert(otPlatInfraIfSendIcmp6Nd(ot, index_lan, &all, ra, sizeof(ra)) == OT_ERROR_NONE);
+    assert(lab_initial_ra_unconfirmed(ot));
+    ra[31]--;
+    ra[23] = 0;
+    assert(otPlatInfraIfSendIcmp6Nd(ot, index_lan, &all, ra, sizeof(ra)) == OT_ERROR_NONE);
+    assert(lab_initial_ra_unconfirmed(ot));
+    ra[23] = 60;
+    assert(otPlatInfraIfSendIcmp6Nd(ot, index_lan, &all, ra, sizeof(ra)) == OT_ERROR_NONE);
+    assert(atomic_load(&sent) == outputs + 4 && !lab_initial_ra_unconfirmed(ot));
+    ra[23] = 0;
+    assert(otPlatInfraIfSendIcmp6Nd(ot, index_lan, &all, ra, sizeof(ra)) == OT_ERROR_NONE);
+    ra[23] = 60;
+    assert(!rio_clock.report.advertised_us);
+    fast_output = false;
+
+    // Model the manager's stop callback without changing sessions or
+    // routes. A delayed completion belongs to the previous manager run.
+    lab_initial_ra_reset(ot);
+    assert(lab_initial_ra_ready(ot) && lab_initial_ra_unconfirmed(ot));
+    defer_transmit = true;
+    assert(otPlatInfraIfSendIcmp6Nd(ot, index_lan, &all, ra, sizeof(ra)) == OT_ERROR_NONE);
+    defer_transmit = false;
+    assert(delayed_tx && lab_initial_ra_unconfirmed(ot));
+    lab_initial_ra_reset(ot);
+    assert(!lab_initial_ra_unconfirmed(ot));
+    assert(lab_initial_ra_ready(ot) && lab_initial_ra_unconfirmed(ot));
+    esp_openthread_lock_release();
+    assert(delayed_tx->session == lab_generation() && delayed_tx->link_epoch == lab_link_epoch() &&
+           delayed_tx->route_epoch == lab_discovery_epoch());
+    outputs = atomic_load(&sent);
+    transmit(delayed_tx);
+    delayed_tx = NULL;
+    assert(atomic_load(&sent) == outputs);
+
+    // A prior callback already past its dispatch guard may complete
+    // after a restart. Its success must not confirm the replacement.
+    assert(esp_openthread_lock_acquire(portMAX_DELAY));
+    assert(lab_initial_ra_unconfirmed(ot));
+    assert(otPlatInfraIfSendIcmp6Nd(ot, index_lan, &all, ra, sizeof(ra)) == OT_ERROR_NONE);
+    esp_openthread_lock_release();
+    restart_in_send = true;
+    step(now + 500);
+    assert(!restart_in_send && atomic_load(&sent) == outputs + 1);
+    assert(!rio_clock.report.advertised_us);
+    assert(esp_openthread_lock_acquire(portMAX_DELAY));
+    assert(lab_initial_ra_unconfirmed(ot));
+    // Two pending sends can belong to the same manager. Confirmation of
+    // the first must not discard the second's retiring-prefix withdrawal.
+    defer_transmit = true;
+    assert(otPlatInfraIfSendIcmp6Nd(ot, index_lan, &all, ra, sizeof(ra)) == OT_ERROR_NONE);
+    defer_transmit = false;
+    uint8_t mixed[48];
+    memcpy(mixed, ra, sizeof(ra));
+    memcpy(mixed + 32, ra + 16, 16);
+    mixed[39] = 0;
+    mixed[47]++;
+    unsigned withdrawals = atomic_load(&rio64_zero);
+    assert(otPlatInfraIfSendIcmp6Nd(ot, index_lan, &all, mixed, sizeof(mixed)) == OT_ERROR_NONE);
+    assert(delayed_tx && queued_tx && lab_initial_ra_unconfirmed(ot));
+    esp_openthread_lock_release();
+    transmit(delayed_tx);
+    delayed_tx = NULL;
+    assert(rio_clock.report.advertised_us && atomic_load(&sent) == outputs + 2);
+    step(now + 500);
+    assert(atomic_load(&sent) == outputs + 3 && atomic_load(&rio64_zero) == withdrawals + 1);
+    assert(esp_openthread_lock_acquire(portMAX_DELAY));
+    assert(!queued_tx && !lab_initial_ra_unconfirmed(ot));
+    lab_initial_ra_reset(ot);
+    esp_openthread_lock_release();
+}
+
 static void initial_ra_tests(void)
 {
     const otDeviceRole roles[] = {OT_DEVICE_ROLE_LEADER, OT_DEVICE_ROLE_ROUTER};
@@ -3479,6 +3593,7 @@ static void initial_ra_tests(void)
         assert(!initial_ra_ready());
         step(now + 500);
         assert(initial_ra_ready());
+        initial_ra_output_tests();
         infra_stop();
         assert(!initial_ra_ready());
     }

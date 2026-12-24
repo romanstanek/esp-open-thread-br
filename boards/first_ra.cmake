@@ -1,4 +1,4 @@
-# Wait for lwIP through the first accepted policy RA and its SRP enable step.
+# Require readiness through the first locally dispatched OMR advertisement.
 # Retry policy evaluation so OpenThread constructs fresh options. Explicit
 # shutdown and all subsequent advertisements retain their original paths.
 function(openbr_first_ra source output)
@@ -10,9 +10,15 @@ function(openbr_first_ra source output)
     file(READ "${source}" code)
     string(REPLACE "#include \"routing_manager.hpp\"" "#include \"border_router/routing_manager.hpp\"" code "${code}")
     string(REPLACE "namespace ot {" [=[extern "C" bool lab_initial_ra_ready(otInstance *aInstance);
+extern "C" bool lab_initial_ra_unconfirmed(otInstance *aInstance);
+extern "C" void lab_initial_ra_reset(otInstance *aInstance);
 
 namespace ot {]=] code "${code}")
-    string(REPLACE "        SendRouterAdvertisement(kAdvPrefixesFromNetData);" [=[        if (mTxRaInfo.mTxCount == 0 && !lab_initial_ra_ready(&GetInstance()))
+    string(REPLACE "    SendRouterAdvertisement(kInvalidateAllPrevPrefixes);"
+                   [=[    lab_initial_ra_reset(&GetInstance());
+    SendRouterAdvertisement(kInvalidateAllPrevPrefixes);]=] code "${code}")
+    string(REPLACE "        SendRouterAdvertisement(kAdvPrefixesFromNetData);" [=[        if ((mTxRaInfo.mTxCount == 0 || lab_initial_ra_unconfirmed(&GetInstance())) &&
+            !lab_initial_ra_ready(&GetInstance()))
         {
             ScheduleRoutingPolicyEvaluation(kAfterRandomDelay);
             return;

@@ -16,6 +16,7 @@ struct RioProbe
         if (p.restart && !previous && t.mediumRio)
         {
             VerifyOrQuit(t.mediumRio == Now());
+            if (initialRa.gateway == &t.old.GetInstance()) initialRa.onWire = true;
             p.beforeRx = otIp6GetBorderRoutingCounters(&t.live.GetInstance())->mRaRx;
         }
         if (info.mSrcNodeId != t.lan.GetId() || bytes.size() != t.bytes ||
@@ -44,9 +45,11 @@ static void FirstRio(Core &sim, Trial::Path &a, Trial::Path &b, const char *arm)
     const bool alternate = cancel || !strcmp(arm, "survivor");
     const bool wake = !strcmp(arm, "wake-early") || !strcmp(arm, "wake-delayed");
     const bool delayed = !strcmp(arm, "delayed") || !strcmp(arm, "wake-delayed");
-    const bool lose = !strcmp(arm, "gate-lost");
-    const bool inject = cancel || lose || !strcmp(arm, "gate-fail");
-    const bool gated = inject || !strcmp(arm, "gate") || !strcmp(arm, "gate-dad") || !strcmp(arm, "gate-slow");
+    const bool checkOutput = !strcmp(arm, "gate-confirm");
+    const bool drop = checkOutput || !strcmp(arm, "gate-drop");
+    const bool inject = cancel || !strcmp(arm, "gate-lost") || !strcmp(arm, "gate-fail");
+    const bool lose = drop || !strcmp(arm, "gate-lost");
+    const bool gated = inject || drop || !strcmp(arm, "gate") || !strcmp(arm, "gate-dad") || !strcmp(arm, "gate-slow");
     const unsigned extra = (!strcmp(arm, "dad") || !strcmp(arm, "gate-dad")) ? 1000 :
                            (!strcmp(arm, "slow") || !strcmp(arm, "gate-slow")) ? 12000 : 0;
     VerifyOrQuit(wait || alternate || delayed || wake || extra || gated || !strcmp(arm, "early"));
@@ -72,13 +75,15 @@ static void FirstRio(Core &sim, Trial::Path &a, Trial::Path &b, const char *arm)
         initialRa.gateway = ot;
         initialRa.start = start;
         initialRa.inject = inject;
+        initialRa.drop = drop;
+        initialRa.checkOutput = checkOutput;
     }
     SuccessOrQuit(otBorderRoutingSetEnabled(ot, true));
     SuccessOrQuit(otPlatInfraIfStateChanged(ot, 1, true));
     const auto *counters = otIp6GetBorderRoutingCounters(ot);
     const unsigned failures = counters->mRaTxFailure, successes = counters->mRaTxSuccess;
     unsigned installed = 0, advertised = 0, qualified = 0, restored = 0;
-    for (unsigned ms = 0; ms <= (inject ? 46000 : 16000 + extra); ++ms)
+    for (unsigned ms = 0; ms <= (inject || drop ? 46000 : 16000 + extra); ++ms)
     {
         if (cancel && initialRa.failed && ms == initialRa.failed + 500)
         {
@@ -108,6 +113,8 @@ static void FirstRio(Core &sim, Trial::Path &a, Trial::Path &b, const char *arm)
         {
             if (ms == initialRa.failed)
             {
+                VerifyOrQuit(!t.mediumRio && counters->mRaTxFailure == failures + inject &&
+                             counters->mRaTxSuccess == successes + drop);
                 a.api.routes(nullptr, nullptr);
                 initialRa.installed = false;
             }
@@ -126,7 +133,7 @@ static void FirstRio(Core &sim, Trial::Path &a, Trial::Path &b, const char *arm)
         if (!advertised && t.mediumRio)
         {
             advertised = t.mediumRio - start;
-            VerifyOrQuit(counters->mRaTxFailure == failures + inject && counters->mRaTxSuccess == successes + 1);
+            VerifyOrQuit(counters->mRaTxFailure == failures + inject && counters->mRaTxSuccess == successes + 1 + drop);
             // Packet tap records emission. Confirm multicast reached B on
             // the same tick. The LAN node has no route-selection API.
             VerifyOrQuit(ms == advertised && otIp6GetBorderRoutingCounters(&b.node.GetInstance())->mRaRx
@@ -158,7 +165,7 @@ static void FirstRio(Core &sim, Trial::Path &a, Trial::Path &b, const char *arm)
             VerifyOrQuit(t.lan.mInfraIf.HasAddress(t.host) && t.Send(p.via, true));
         }
         sim.AdvanceTime(1);
-        if (inject && t.sentAt && Now() - t.sentAt >= 1500) break;
+        if ((inject || drop) && (!lose || restored) && t.sentAt && Now() - t.sentAt >= 1500) break;
     }
     const unsigned first = gated ? initialRa.first : advertised;
     VerifyOrQuit(first >= 9000 && first < 10000 && qualified >= first && qualified - first < 500 &&
@@ -173,13 +180,22 @@ static void FirstRio(Core &sim, Trial::Path &a, Trial::Path &b, const char *arm)
             VerifyOrQuit(initialRa.failed >= installed && initialRa.failed < advertised &&
                          (lose ? restored == initialRa.failed + 25000 && initialRa.skipped : !initialRa.skipped));
         }
+        if (drop)
+        {
+            VerifyOrQuit(initialRa.onWire && initialRa.failed >= installed && restored == initialRa.failed + 25000 &&
+                         (checkOutput ? initialRa.skipped && advertised >= restored :
+                                        !initialRa.skipped && advertised > initialRa.failed && advertised < restored));
+            printf("drop ms=%u restored=%u skipped=%u errors=%u success=%u\n", initialRa.failed, restored,
+                   initialRa.skipped, counters->mRaTxFailure - failures, counters->mRaTxSuccess - successes);
+        }
         VerifyOrQuit(initialRa.blocked && initialRa.allowed >= installed &&
-                     (cancel ? initialRa.failed && !advertised : initialRa.allowed == advertised));
+                     (cancel ? initialRa.failed && !advertised :
+                      initialRa.allowed == (drop && !checkOutput ? initialRa.failed : advertised)));
         printf("gate first=%u blocked=%u allowed=%u\n", first, initialRa.blocked, initialRa.allowed);
         initialRa = {};
     }
     unsigned sent = t.sentAt - start;
-    VerifyOrQuit(p.accepted == (alternate || sent >= installed) && t.reached == p.accepted &&
+    VerifyOrQuit(p.accepted == (alternate || sent >= (restored ? restored : installed)) && t.reached == p.accepted &&
                  t.delivered == !!p.received && (!t.reached || t.selected == t.returned));
     printf("first_rio arm=%s advertised=%u installed=%u sent=%u accepted=%u peer=%u return=%c emitted=%u received=%u\n",
            arm, advertised, installed, sent, p.accepted, t.reached,
