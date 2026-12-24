@@ -184,7 +184,7 @@ def by_payload_order(rounds, slow, slow_mesh, losses):
 
 
 def verify_probes(directory: Path, rounds: int, *, round_times=None, prefix_only=False, routes=None,
-                  round_starts=None, latency=False, boundary=None, mesh_losses=None):
+                  round_starts=None, latency=False, boundary=None, mesh_losses=None, mesh_rtts=None):
     """Check complete captures, or an explicitly diagnostic prefix of a live run.
 
     Optional round_times are aware UTC completion datetimes for the requested
@@ -196,11 +196,15 @@ def verify_probes(directory: Path, rounds: int, *, round_times=None, prefix_only
     Diagnostic only: mesh_losses maps zero-based rounds to the exact set of
     failed directions ("m" from MP10, "p" from P4). A loss requires a complete
     CLI timeout record. Unobserved boundary sequences are returned as None.
+    An empty mesh_rtts list receives (MP10, P4) RTTs in ms by sender, with
+    None for each validated timeout, only after the whole replay succeeds.
     """
     if type(prefix_only) is not bool:
         raise ValueError("invalid prefix flag")
     if type(rounds) is not int or rounds <= 0:
         raise ValueError("expected a positive number of probe rounds")
+    require(mesh_rtts is None or (isinstance(mesh_rtts, list) and not mesh_rtts))
+    validated = [] if mesh_rtts is not None else None
     if mesh_losses is None:
         mesh_losses = {}
     require(isinstance(mesh_losses, dict) and all(
@@ -288,6 +292,8 @@ def verify_probes(directory: Path, rounds: int, *, round_times=None, prefix_only
                     require(host in lan and a in omr and b in omr)
                 require(endpoints is None or current == endpoints)
                 endpoints = current
+                if validated is not None:
+                    validated.append((mp, p4))
             if not prefix_only:
                 require(not wired.read(1) and not mesh.read(1))
     except (OSError, ValueError, OverflowError, ZoneInfoNotFoundError):
@@ -308,6 +314,8 @@ def verify_probes(directory: Path, rounds: int, *, round_times=None, prefix_only
         result["slowest_wired_at_least_1s"] = sorted(slow, key=lambda event: -event["rtt_ms"])[:10]
     if boundary is not None:
         boundary.update(endpoints=endpoints, first_seq=first_seq, last_seq=last_seq)
+    if mesh_rtts is not None:
+        mesh_rtts.extend(validated)
     return result
 
 

@@ -247,8 +247,10 @@ def mesh_observations(echo, index, per_sample, losses):
 
 
 def report(directory, root, mode, *, progress=False, btmf=False, boundary=None,
-           diagnose_loss=False, path_deltas=None, interval_deltas=None):
+           diagnose_loss=False, path_deltas=None, interval_deltas=None, mesh_rtts=None):
     require(not diagnose_loss or (progress and boundary is None), "loss diagnostics require standalone progress")
+    require(mesh_rtts is None or (diagnose_loss and isinstance(mesh_rtts, list) and not mesh_rtts),
+            "mesh RTTs require an empty list and loss diagnostics")
     losses = {} if diagnose_loss else None
     span, interval = MODES[mode]
     with (directory / "timeline.jsonl").open() as stream:
@@ -272,9 +274,10 @@ def report(directory, root, mode, *, progress=False, btmf=False, boundary=None,
     starts = [start + timedelta(seconds=i * 30 if i % per_sample else samples[i // per_sample])
               for i in range(len(rounds))]
     totals = forwarding(traces, interval, path_deltas)
+    validated = [] if mesh_rtts is not None else None
     probes = verify_probes(directory, len(rounds), round_times=rounds, prefix_only=progress,
                            routes=traces["mp10"][0][2], round_starts=starts, latency=True,
-                           boundary=boundary, mesh_losses=losses)
+                           boundary=boundary, mesh_losses=losses, mesh_rtts=validated)
     # Poll deltas describe the whole interval, never a single packet path.
     for event in chain(probes["slowest_wired_at_least_1s"], probes["slowest_mesh_at_least_1s"],
                        probes.get("mesh_losses", [])):
@@ -292,6 +295,8 @@ def report(directory, root, mode, *, progress=False, btmf=False, boundary=None,
                                                         replies=after[1] - before[1])
     if interval_deltas is not None:
         interval_deltas.update(ip=ip, mac=mac)
+    if mesh_rtts is not None:
+        mesh_rtts.extend(validated)
     if boundary is not None:
         # Keep network identities internal to the replay.
         boundary.update(first=start + timedelta(seconds=samples[0]),

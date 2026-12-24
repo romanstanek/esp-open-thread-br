@@ -15,14 +15,15 @@ W = (wired(0, "fd22::1", 1232) + wired(2, "fd22::2", 8)
 M = mesh("fd33::1", 65535) + mesh("fd33::2", 8) + mesh("fd33::1", 0) + mesh("fd33::2", 9)
 
 
-def reject(w=W, m=M, rounds=2, times=None, prefix_only=False, mesh_losses=None):
+def reject(w=W, m=M, rounds=2, times=None, prefix_only=False, mesh_losses=None, mesh_rtts=None):
     if w is None:
         (root / "wired.txt").unlink()
     else:
         (root / "wired.txt").write_text(w)
     (root / "mesh.txt").write_text(m)
     try:
-        verify_probes(root, rounds, round_times=times, prefix_only=prefix_only, mesh_losses=mesh_losses)
+        verify_probes(root, rounds, round_times=times, prefix_only=prefix_only, mesh_losses=mesh_losses,
+                      mesh_rtts=mesh_rtts)
     except ValueError as error:
         assert not any(token in str(error) for token in ("PRIVATE", "fd11", "fd22", "fd33", str(root)))
         return
@@ -141,6 +142,26 @@ with tempfile.TemporaryDirectory() as tmp:
     assert stats["latency"]["mp10_to_p4"]["count"] == 2
     assert stats["latency"]["p4_to_mp10"]["count"] == 3
     assert bounds["first_seq"] == (65535, 8) and bounds["last_seq"] == (2, 11)
+    # A failed replay must not expose a valid-looking prefix, including
+    # when both streams parsed successfully but the capture has extra data.
+    collected = []
+    for bad in (gaps[:-1], gaps + "unexpected"):
+        reject(w=four, m=bad, rounds=4, mesh_losses=events, mesh_rtts=collected)
+        assert collected == []
+    (root / "mesh.txt").write_text(gaps)
+    assert verify_probes(root, 4, mesh_losses=events, latency=True, mesh_rtts=collected) == stats
+    expected = [(32, 32), (None, None), (None, 32), (32, 32)]
+    assert collected == expected
+    reject(w=four, m=gaps, rounds=4, mesh_losses=events, mesh_rtts=collected)
+    assert collected == expected
+    # Preserve sender order and the measured RTT even without a latency summary.
+    distinct = M.replace("time=32ms", "time=17ms", 1).replace("32/32.000/32", "17/17.000/17", 1)
+    (root / "mesh.txt").write_text(distinct.replace(mesh(p, 9), lost(p)))
+    (root / "wired.txt").write_text(W)
+    collected = []
+    verify_probes(root, 2, mesh_losses={1: {"p"}}, mesh_rtts=collected)
+    assert collected == [(17, 32), (32, None)]
+    print("PASS  ordered mesh RTTs retain timeouts and publish only after validation")
     # Both timeouts must fit, even when neither direction has any RTT.
     neither = (lost(m) + lost(p)) * 2
     events = {0: {"m", "p"}, 1: {"m", "p"}}

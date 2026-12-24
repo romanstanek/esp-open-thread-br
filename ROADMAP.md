@@ -141,13 +141,15 @@ seconds. Losing all three left at least one record cached for up to
 from a remaining host address.
 
 The 48-hour physical soak started on 23 December cannot pass the
-zero-loss check. At 35 hours 10 minutes the four boards had 423 samples
-with no reported health issues. All 16,880 wired replies arrived through
-MP10, including three that took at least one second. Of 8,440 mesh
-probes, 8,439 returned. In round 2762 the P4 CLI
+zero-loss check. At 35 hours 35 minutes the four boards had 428 samples
+with no reported health issues. All 17,080 wired replies arrived through
+MP10, including three that took at least one second. Of 8,540 mesh
+probes, 8,539 returned. In round 2762 the P4 CLI
 reported one packet sent to MP10 and none received within one second.
 The opposite probe took 36 ms. The next round passed in both directions.
 The observer stopped and the collector continued for diagnosis.
+[Mesh timing around both physical timeouts](docs/health.md#mesh-timing-around-timeouts)
+showed no consistent slowdown before a loss.
 
 The [router promotion experiment](docs/health.md#echo-delivery-during-router-promotion)
 on 24 December found 53 missing reply callbacks in 11,400 delayed

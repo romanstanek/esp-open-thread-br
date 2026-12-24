@@ -130,8 +130,9 @@ def host_pairs(original, origin, polls, rounds, mode):
                 earliest = end
 
 
-def diagnostic_pairs(directory, root, mode, btmf):
+def diagnostic_pairs(directory, root, mode, btmf, *, mesh_rtts=None):
     """Verified progress only. Never expose a boundary usable for endurance acceptance."""
+    require(mesh_rtts is None or (isinstance(mesh_rtts, list) and not mesh_rtts), "expected empty RTT list")
     wired = directory / "wired.txt"
     original = wired.read_bytes()
     mesh = directory / "mesh.txt"
@@ -140,7 +141,8 @@ def diagnostic_pairs(directory, root, mode, btmf):
     raw = history.read_bytes()
     with TextIOWrapper(BytesIO(raw), encoding="ascii") as stream:
         origin, _, polls, rounds = timeline(stream, mode, progress=True, mesh_losses={})
-    result = report(directory, root, mode, progress=True, btmf=btmf, diagnose_loss=True)
+    validated = [] if mesh_rtts is not None else None
+    result = report(directory, root, mode, progress=True, btmf=btmf, diagnose_loss=True, mesh_rtts=validated)
     probes = result["probes"]
     require(not result["health_issues"] and len(rounds) == probes["rounds"], "inconsistent health or rounds")
     require(wired.read_bytes().startswith(original) and history.read_bytes().startswith(raw)
@@ -153,6 +155,8 @@ def diagnostic_pairs(directory, root, mode, btmf):
     require(sum(map(len, values.values())) == probes["wired_replies"], "wired count mismatch")
     expected = {k: v for k, v in probes["latency"].items() if k.startswith("wired_")}
     require({k: latency_summary(v) for k, v in values.items()} == expected, "wired latency mismatch")
+    if mesh_rtts is not None:
+        mesh_rtts.extend(validated)
     return result, pairs, rounds
 
 

@@ -1724,6 +1724,32 @@ RTTs in round 2762 fell below their respective control medians.
 The two losses therefore lack a consistent preceding wired slowdown.
 This comparison cannot detect interference during the mesh probes.
 
+#### Mesh timing around timeouts
+
+Run `python3 tools/soak_deadlines.py soak private/soak --fixed-waits --rounds 4270`
+to compare the previous, current and next rounds in `nearby_mesh`.
+The replay on 24 December used 1,160 rounds for the 22 December
+capture and 4,270 for the 23 December capture. Rounds are 30 seconds
+apart. The adjacent peak is the maximum of the four mesh RTTs in the
+previous and next rounds. The surviving probe in each timeout round
+took 36 ms and is reported separately. A timeout has no measured RTT.
+
+| Physical timeout | Adjacent peak (ms) | Control median (ms) | Control p95 (ms) | Controls at least as high |
+| --- | ---: | ---: | ---: | ---: |
+| 981, MP10 to P4 | 35 | 36 | 39 | 110/115 |
+| 2762, P4 to MP10 | 47 | 36 | 42 | 19/425 |
+
+Controls match polling phase, payload order and all six wired timeout
+notice flags across three rounds. They exclude windows overlapping
+a loss window. Missing neighbors or an adjacent loss give null context.
+Without a match, the measured RTTs remain available with null controls.
+
+The 47 ms reply was from P4 to an MP10 probe in the previous round.
+Only 8 of 425 controls reached 47 ms in that slot (p95 37 ms).
+The earlier loss lacked a comparable slowdown. This retrospective
+comparison examines several slots and uses the following round, so
+it establishes neither a predictor nor a cause of packet loss.
+
 #### Compare IP activity across complete poll intervals
 
 Run `python3 tools/soak_activity.py soak private/soak --intervals 420`

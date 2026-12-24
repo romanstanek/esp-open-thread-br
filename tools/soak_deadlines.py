@@ -32,8 +32,8 @@ def paired_windows(pairs):
     return dict(summary, pairs_later_than_ms=counts)
 
 
-def compare_wired(observed, controls):
-    """Compare each preceding wired request to the same slot in matched rounds."""
+def compare_rtts(observed, controls):
+    """Compare each measured RTT to the same slot in matched rounds."""
     result = {}
     for slot, value in observed.items():
         values = sorted(row[slot] for row in controls)
@@ -44,6 +44,32 @@ def compare_wired(observed, controls):
                 p95_ms=values[(95*len(values)-1)//100],
                 at_least_as_large=sum(v >= value for v in values))
     return result
+
+
+def mesh_context(rtts, pairs, mode):
+    """Compare successful mesh probes surrounding a loss, without imputing timeouts."""
+    cycle = lcm(2, MODES[mode][1] // 30)
+    require(len(pairs) == 2 * len(rtts), "inconsistent mesh context length")
+    controls = defaultdict(list)
+    events = {}
+    for i in range(1, len(rtts) - 1):
+        # Match the entire three-round notice pattern. An adjacent loss
+        # makes this window unsuitable as either an event or a control.
+        if None in rtts[i-1] or None in rtts[i+1]:
+            continue
+        group = i % cycle, tuple(bool(p.notice) for p in pairs[2*i-2:2*i+4])
+        values = {}
+        for label, row in zip(("previous", "current", "next"), rtts[i-1:i+2]):
+            for direction, value in zip(("mp10_to_p4", "p4_to_mp10"), row):
+                if value is not None:
+                    values[f"{label}_{direction}"] = value
+        values["adjacent_peak"] = max(*rtts[i-1], *rtts[i+1])
+        if None in rtts[i]:
+            events[i] = group, values
+        # A control two rounds away would reuse an event's neighboring RTT.
+        elif not any(None in row for row in rtts[max(0, i-2):i+3]):
+            controls[group].append(values)
+    return {i: compare_rtts(values, controls[group]) for i, (group, values) in events.items()}
 
 
 def mesh_windows(losses, pairs, rounds, mode, *, fixed_waits=False):
@@ -85,12 +111,14 @@ def mesh_windows(losses, pairs, rounds, mode, *, fixed_waits=False):
                            at_least_as_large=sum(v >= event["window_us"] for v in values),
                            excess_over_median_us=event["window_us"] - center)
         result.append(dict(event, phase=group[0], s3_notice=group[1], waveshare_notice=group[2],
-                           controls=summary, preceding_wired=compare_wired(rtts, wired[group])))
+                           controls=summary, preceding_wired=compare_rtts(rtts, wired[group])))
     return result
 
 
 def analyze(directory, root, mode, *, btmf=False, limit=None, fixed_waits=False):
-    result, pairs, rounds = diagnostic_pairs(directory, root, mode, btmf)
+    rtts = []
+    result, pairs, rounds = diagnostic_pairs(directory, root, mode, btmf, mesh_rtts=rtts)
+    require(len(rtts) == len(rounds), "inconsistent mesh observation count")
     probes = result["probes"]
     if limit is None:
         limit = len(rounds)
@@ -103,6 +131,10 @@ def analyze(directory, root, mode, *, btmf=False, limit=None, fixed_waits=False)
     events = []
     if losses or fixed_waits:
         events = mesh_windows(losses, pairs, rounds[:limit], mode, fixed_waits=fixed_waits)
+    if events:
+        context = mesh_context(rtts[:limit], pairs[:2*limit], mode)
+        for event in events:
+            event["nearby_mesh"] = context.get(event["round"])
     return dict(diagnostic_only=True, mesh_timeout_windows=events, rounds=limit, validated_rounds=len(rounds),
                 mesh_losses_in_validated_rounds=len(probes.get("mesh_losses", [])),
                 wired={k: paired_windows(v) for k, v in sorted(selected.items())})

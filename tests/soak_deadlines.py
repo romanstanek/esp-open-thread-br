@@ -11,7 +11,7 @@ import unittest
 from runpy import run_path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-from soak_deadlines import analyze, mesh_windows, paired_windows, windows
+from soak_deadlines import analyze, mesh_context, mesh_windows, paired_windows, windows
 from soak_fixtures import mesh
 import soak_routes
 
@@ -59,6 +59,28 @@ class Deadlines(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "round 0 too short"):
             mesh_windows(losses, pairs, rounds, "soak", fixed_waits=True)
 
+    def test_mesh_context(self):
+        pairs = [SimpleNamespace(notice=False) for _ in range(102)]
+        rtts = [(34, 35)] * 51
+        rtts[9:12] = [(47, 37), (36, None), (37, 34)]
+        rtts[19] = (47, 36)
+        pairs[2*29].notice = True  # Exclude the window centered at 30.
+        event = mesh_context(rtts, pairs, "soak")[10]
+        self.assertEqual(event["adjacent_peak"], dict(rtt_ms=47, controls=dict(
+            count=2, median_ms=41, p95_ms=47, at_least_as_large=1)))
+        self.assertEqual(event["current_mp10_to_p4"]["controls"]["at_least_as_large"], 0)
+        self.assertNotIn("current_p4_to_mp10", event)
+        rtts[9] = (None, 34)
+        self.assertEqual(mesh_context(rtts, pairs, "soak"), {})
+
+    def test_mesh_context_overlap(self):
+        pairs = [SimpleNamespace(notice=False) for _ in range(18)]
+        rtts = [(34, 35)] * 9
+        rtts[4] = (None, None)
+        event = mesh_context(rtts, pairs, "smoke")[4]
+        self.assertIsNone(event["adjacent_peak"]["controls"])
+        self.assertFalse(any(key.startswith("current_") for key in event))
+
     def test_real_parser(self):
         with tempfile.TemporaryDirectory() as name:
             root = Path(name)
@@ -78,6 +100,7 @@ class Deadlines(unittest.TestCase):
             event, = analyze(root, root, "smoke")["mesh_timeout_windows"]
             self.assertEqual(event["window_us"], 2000000)
             self.assertEqual(event["lost"], ["p"])
+            self.assertIsNone(event["nearby_mesh"])
             self.assertIsNone(event["controls"])
             self.assertIsNone(event["preceding_wired"]["peak"]["controls"])
             lines[2] = lines[2].replace("10Z", "10.595Z")
@@ -97,8 +120,10 @@ class Deadlines(unittest.TestCase):
                 log.write_text(log.read_text().replace("100.0%", "0.0%"))
                 return result
 
+            collected = []
             with patch.object(soak_routes, "report", changed), self.assertRaisesRegex(ValueError, "changed"):
-                analyze(root, root, "smoke")
+                soak_routes.diagnostic_pairs(root, root, "smoke", False, mesh_rtts=collected)
+            self.assertEqual(collected, [])
 
     def test_prefix(self):
         with tempfile.TemporaryDirectory() as name:
