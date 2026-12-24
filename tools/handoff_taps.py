@@ -63,14 +63,16 @@ def inspect_edge(stem, capture, data, mode, old, new, zone, *, secondary=False):
         small = analyze(stream, host, peer, macs, MODES[mode], 8, ping=ping, zone=zone,
                         withdraw_ns=command, withdraw_router=IPv6Address(routers[old]["link_local"]),
                         campaign_window=window, mixed_sizes=True)
-        secondary_replies = 0
+        secondary_replies = post_stop_replies = 0
+        last = window["last"]
         if secondary:
             other = regular(stem.parent, stem.name + ".other").read_text()
             source, target = scan(other, 8).pair
             require(mode == "staged" and source == host and target != peer, "wrong secondary endpoints")
             observed = {}
             stream.seek(0)
-            extra = analyze(stream, host, target, macs, 4, 8, ping=other, zone=zone, campaign_window=observed)
+            extra = analyze(stream, host, target, macs, 4, 8, ping=other, zone=zone,
+                            campaign_window=observed, mixed_sizes=True)
             require(observed["vlan"] == window["vlan"], "secondary VLAN mismatch")
             require(extra["paths"] == {"new->new": 4}, "secondary probes must use the survivor")
             for p in extra["probes"]:
@@ -81,6 +83,19 @@ def inspect_edge(stem, capture, data, mode, old, new, zone, *, secondary=False):
             require(observed["last"] < window["first"] + small["probes"][18]["sent_ns"],
                     "secondary probes overlap the primary guard")
             secondary_replies = extra["replies"]
+
+            after = regular(stem.parent, stem.name + ".after").read_text()
+            require(endpoints(after) == (host, target), "wrong post-stop endpoints")
+            post = {}
+            stream.seek(0)
+            mtu = analyze(stream, host, target, macs, 3, 1232, ping=after, zone=zone,
+                          campaign_window=post, mixed_sizes=True)
+            require(post["vlan"] == window["vlan"], "post-stop VLAN mismatch")
+            require(mtu["paths"] == {"new->new": 3}, "post-stop probes must use the survivor")
+            require(0 < post["first"] - last <= 10 * 10**9 and post["first"] > ack,
+                    "post-stop probes outside restoration window")
+            last = post["last"]
+            post_stop_replies = mtu["replies"]
     require(0 < window["first"] - pre["last"] <= 5_250_000_000
             and pre["last"] <= launch + 100_000_000
             and all(p["request"] == "old" for p in full["probes"]),
@@ -97,11 +112,11 @@ def inspect_edge(stem, capture, data, mode, old, new, zone, *, secondary=False):
     final = all(p["sent_ns"] > ra["observed_ns"] and p["request"] == p["reply"] == "new"
                 for p in probes[-2:])
     return dict(first_new_request=small["first_new_request"], changes=small["changes"],
-                secondary_replies=secondary_replies,
+                secondary_replies=secondary_replies, post_stop_replies=post_stop_replies,
                 sustained=small["sustained"], guard_on_survivor=guard, final_on_survivor=final,
                 missing_old=small["missing_old"], missing_new=small["missing_new"],
                 paths=small["paths"], preflight_paths=full["paths"], withdrawal_ra=ra,
-                ra_minus_ack_ns=ra["command_to_ra_ns"] - (ack - command)), pre["first"], window["last"]
+                ra_minus_ack_ns=ra["command_to_ra_ns"] - (ack - command)), pre["first"], last
 
 
 def withdrawal_counts(rows):
@@ -186,6 +201,7 @@ def review_taps(campaign, taps, builds, *, zone, btmf=False, report_sha256=None)
         preflight_replies=sum(sum(e["preflight_paths"].values()) for e in events.values()),
         small_requests=small, small_replies=small - missed,
         secondary_replies=sum(e["secondary_replies"] for e in events.values()),
+        post_stop_replies=sum(e["post_stop_replies"] for e in events.values()),
         sustained=sum(e["sustained"] for e in events.values()),
         final_on_survivor=sum(e["final_on_survivor"] for e in events.values()),
         staged_guard_on_survivor=sum(e["guard_on_survivor"] is True for e in events.values()),

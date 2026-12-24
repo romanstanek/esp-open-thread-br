@@ -54,6 +54,7 @@ class Lab:
         self.restorations = []
         self.other_active = False
         self.other_targets = []
+        self.after_targets = []
         self.health_reads = dict.fromkeys(BOARDS, 0)
         self.usb_health = True
         self.boot_ids = set()
@@ -168,6 +169,9 @@ class Lab:
             data = self.fleet.exchange(k, command)
             if command == "lab status":
                 data = data.replace(str("swmp".index(k) + 1) * 64, self.elfs[k])
+                if (self.fault == "after_partition" and self.after_targets
+                        and k == "w" and self.fleet.enabled == {"p"}):
+                    data = data.replace("partition=17", "partition=18")
                 if k in self.boot_ids:
                     key = "p4" if k == "p" else "uart"
                     value = "swmp".index(k) + 1
@@ -178,6 +182,10 @@ class Lab:
         return "Done"
 
     def gateway(self, target):
+        if (self.fault in ("after_route", "after_drift") and self.start is None
+                and self.departures and self.fleet.enabled == {self.b} and target == self.other
+                and (self.fault == "after_route" or self.after_targets)):
+            return self.a
         if self.fault == "other_initial" and self.start is not None and target == self.expected_other:
             return self.a
         if (self.fault == "other_route" and self.start is not None
@@ -218,6 +226,18 @@ class Lab:
             finally:
                 self.other_active = False
             return
+        if path.suffix == ".after":
+            assert (count, size) == (3, 1232) and self.start is None
+            assert path == self.path.with_suffix(".after") and target == self.other
+            assert self.fleet.enabled == {self.b} and self.selected == self.b
+            self.after_targets.append(target)
+            req, rep, deny = self.fleet.counts[self.b]
+            req += 2 if self.fault == "after_requests" else 3
+            rep += 2 if self.fault == "after_replies" else 3
+            deny += int(self.fault == "after_denial")
+            self.fleet.counts[self.b] = (req, rep, deny)
+            if self.fault == "after_loss":
+                times[1] = None
         if path.match("overlap-*.large"):
             assert (count, size) == (3, 1232)
             gateway = self.gateway(target)
@@ -245,12 +265,16 @@ class Lab:
                 times[2] = None
         if size == 8 and self.fault == "loss":
             times[19] = None
+        if path.suffix == ".ping" and self.fault in ("primary_tail_loss", "primary_tail_late"):
+            times[-2] = None if self.fault == "primary_tail_loss" else 1000
         start = self.t
         if size == 8 and self.fault == "stale_large":
             start += 6
         if size == 8 and self.fault == "overlap_large":
             start -= 1
         text = capture(size, start, times).replace("fd02::2", target).replace("fd01::1", "fd11::1")
+        if self.fault == "after_source" and path.suffix == ".after":
+            text = text.replace("fd11::1", "fd11::9")
         if self.fault == "off_link" and path.name == "session-mp.large":
             text = text.replace("fd11::1", "fd13::1")
         if self.fault == "pass_source":
@@ -315,6 +339,7 @@ def all_passes(root, *, builds=None, fault=None, boot_ids=(), report_sha256=None
     assert reservations == [0, 12, 24, 36]
     assert len(lab.departures) == 48
     assert report["secondary_replies"] == 96
+    assert report["post_stop_replies"] == 72
     assert lab.health_reads == dict.fromkeys(BOARDS, 8)
     assert report["radio_health"]["p4"]["usb_intervals_observed"] == (7 if lab.usb_health else 0)
     assert all(report["radio_health"][board]["rcp_intervals_observed"] == 7 for board in BOARDS.values())
@@ -339,6 +364,39 @@ class Collector(unittest.TestCase):
             path.write_text(modified)
             with self.assertRaises(ValueError):
                 review(self.root / "runner.txt", self.root / "session", "staged", peer_map=self.root / "peers.json")
+
+    def test_post_stop_replay(self):
+        self.collect(mode="staged", alternate=False)
+
+        def replay():
+            return review(self.root / "runner.txt", self.root / "session", "staged",
+                          peer_map=self.root / "peers.json")
+
+        probe = self.root / "session-mp.after"
+        original = probe.read_text()
+        # The next preflight targets S3. Substitute the expected Waveshare
+        # address so only the timestamp gives the copied train away.
+        late = (self.root / "session-pw.large").read_text().replace("fd22::1", "fd22::2")
+        for change in (original.replace("fd22::2", "fd22::1"), original.replace("fd11::1", "fd11::9"),
+                       original.replace("fd22::2", "fd22::4"), late, ""):
+            probe.write_text(change)
+            with self.assertRaises(ValueError):
+                replay()
+        probe.write_text(original)
+        path = self.root / "session-mp.after.json"
+        peer, first, before, last, after = json.loads(path.read_text())
+        self.assertEqual((peer, first, last), ("w", "p", "p"))
+        self.assertEqual([y - x for x, y in zip(before, after)], [3, 3, 0])
+        for row in (["s", first, before, last, after], [peer, "m", before, last, after],
+                    [peer, first, before, "m", after], [peer, first, after, last, before],
+                    [peer, first, before, last, [after[0], after[1], after[2] + 1]],
+                    [peer, first, before, last, [after[0], after[1] - 1, after[2]]]):
+            path.write_text(json.dumps(row))
+            with self.subTest(row=row), self.assertRaises(ValueError):
+                replay()
+        path.unlink()
+        with self.assertRaises(ValueError):
+            replay()
 
     def test_cross_pass_reboot(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -412,6 +470,7 @@ class Collector(unittest.TestCase):
                     self.assertEqual(result["local_withdrawals"], 12)
                     expected = [f"fd22::{'swmp'.index(c) + 1}" for _, _, c in schedule(not alt)]
                     self.assertEqual(self.lab.other_targets, expected if mode == "staged" else [])
+                    self.assertEqual(self.lab.after_targets, self.lab.other_targets)
                     self.assertFalse(self.lab.other_active)
                     self.assertEqual(self.lab.health_reads, dict.fromkeys(BOARDS, 2))
                     for i, (k, command) in enumerate(self.lab.commands):
@@ -601,6 +660,32 @@ class Collector(unittest.TestCase):
                 self.assertFalse(any(cmd == "lab stop" for _, cmd in self.lab.commands))
                 self.assertFalse(self.lab.fleet.low)
                 self.assertEqual(self.lab.fleet.enabled, set("mp"))
+                self.assertEqual(self.lab.restorations, ["fd22::1", "fd22::2"])
+
+    def test_failed_second_peer_after_stop_restores_pair(self):
+        for fault in ("after_route", "after_drift", "after_source", "after_loss",
+                      "after_requests", "after_replies", "after_denial", "after_partition"):
+            with self.subTest(fault=fault):
+                with self.assertRaises(ValueError):
+                    self.collect(fault=fault)
+                self.assertEqual(self.lab.departures, ["m"])
+                self.assertEqual(self.lab.after_targets, [] if fault == "after_route" else ["fd22::1"])
+                self.assertEqual(self.lab.fleet.enabled, set("mp"))
+                self.assertFalse(self.lab.fleet.low)
+                self.assertEqual(self.lab.custom, {"p"})
+                self.assertEqual(self.lab.restorations, ["fd22::1", "fd22::2"])
+                runner = (self.root / "runner.txt").read_text()
+                self.assertEqual(runner.count(" arming"), 1)
+                self.assertIn("restored True", runner)
+
+    def test_failed_primary_tail_after_stop_restores_pair(self):
+        for fault in ("primary_tail_loss", "primary_tail_late"):
+            with self.subTest(fault=fault):
+                with self.assertRaisesRegex(ValueError, "primary recovery"):
+                    self.collect(fault=fault)
+                self.assertEqual(self.lab.departures, ["m"])
+                self.assertEqual(self.lab.fleet.enabled, set("mp"))
+                self.assertFalse(self.lab.fleet.low)
                 self.assertEqual(self.lab.restorations, ["fd22::1", "fd22::2"])
 
     def test_lagging_non_target_aborts_staged_withdrawal(self):

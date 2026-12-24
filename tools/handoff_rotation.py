@@ -106,6 +106,29 @@ def restored_probe(row, peer, stream, source, target):
     return dict(gateway=first, replies=replies, max_ms=max(stream.rtts_ms.values()))
 
 
+def post_stop_probe(record, peer, survivor, target, primary, stream, final_poll):
+    """Check the second peer's isolated MTU train before the next gateway starts."""
+    require(type(record) is list and len(record) == 5, "invalid post-stop record")
+    label, first, before, last, after = record
+    require(label == peer and first == last == survivor, "unexpected post-stop route")
+    require(stream.pair == (primary.pair[0], target) and target != primary.pair[1],
+            "wrong post-stop endpoints")
+    for sample in (before, after):
+        require(type(sample) is list and len(sample) == 3 and
+                all(type(n) is int and 0 <= n < 2**32 for n in sample), "invalid post-stop counters")
+    require(before[0] >= final_poll[0] and before[1] >= final_poll[1] and before[2] == final_poll[2],
+            "reset or denial before post-stop probes")
+    require([b - a for a, b in zip(before, after)] == [3, 3, 0], "unexpected post-stop transit")
+    for seq, send in stream.sends_us.items():
+        require(abs(send - stream.sends_us[0] - seq * 1_000_000) <= 500_000 and stream.rtts_ms[seq] < 1000,
+                "late or mistimed post-stop probe")
+    require(all(primary.rtts_ms.get(i, 1000) < 1000 for i in (primary.sent - 2, primary.sent - 1)),
+            "missing or late primary recovery replies")
+    gap = (stream.earliest_us - primary.stamps_us[-1]) % 86_400_000_000
+    require(0 < gap <= 10_000_000, "overlapping or stale post-stop probes")
+    return gap + stream.stamps_us[-1] - stream.earliest_us
+
+
 def review(summary, stem, mode, *, alternate=False, peer_map=None, transit=False):
     require(not alternate or peer_map is not None, "alternate rotation needs --peer-map")
     lines = summary.read_text().splitlines()
@@ -169,8 +192,16 @@ def review(summary, stem, mode, *, alternate=False, peer_map=None, transit=False
             require(gap > 0, "overlapping trials")
             duration += gap
         duration += (small.stamps_us[-1] - full.earliest_us) % day
-        require(duration < day, "inconsistent capture order")
         last = small.stamps_us[-1]
+        if dual:
+            after, record = log.with_suffix(".after"), log.with_suffix(".after.json")
+            require(all(p.is_file() and not p.is_symlink() for p in (after, record)), "missing post-stop evidence")
+            stream = scan(after.read_text(), 1232, preflight=True)
+            final_poll = tuple(map(int, polls[-1].split()[2:]))
+            duration += post_stop_probe(json.loads(record.read_text()), other, b, targets[other],
+                                        small, stream, final_poll)
+            last = stream.stamps_us[-1]
+        require(duration < day, "inconsistent capture order")
         windows.append(dict(direction=trial["direction"], peer=peer, received=trial["received"],
                             **trial["survivor_windows"]))
         row = counts[peer]
@@ -185,7 +216,7 @@ def review(summary, stem, mode, *, alternate=False, peer_map=None, transit=False
         records = (stem.parent / "restored.jsonl").read_text().splitlines()
         require(len(records) == 2, "incomplete restoration evidence")
         # The final trial may have lost its last replies.
-        tail = max(0, small.sends_us[0] + (small.sent - 1) * 1_000_000 - 500_000 - last)
+        tail = 0 if dual else max(0, small.sends_us[0] + (small.sent - 1) * 1_000_000 - 500_000 - last)
         previous = None
         for (peer, filename), record in zip(RESTORE_FILES.items(), records):
             stream = scan((stem.parent / filename).read_text(), 1232, preflight=True)
@@ -203,6 +234,7 @@ def review(summary, stem, mode, *, alternate=False, peer_map=None, transit=False
         health = radio_health([stem.parent / "before", stem.parent / "after"], span_s=duration / 1e6)
     return dict(mode=mode, radio_health=health, restored_transit=evidence, local_withdrawals=local_withdrawals,
                 secondary_replies=4 * len(triples) if dual else 0,
+                post_stop_replies=3 * len(triples) if dual else 0,
                 peer_evidence="mapped" if peer_map else "runner_labels",
                 by_peer=counts, observed_span_s=duration / 1_000_000,
                 runner_reported_restored=True, survivor_windows=windows, totals=report["totals"])
@@ -218,6 +250,7 @@ def review_campaign(directory, builds, *, btmf=False, report_sha256=None):
     candidate = qualified_candidate(builds, report_sha256) if report_sha256 is not None else None
     paths, health, restorations = [], [], {}
     secondary_replies = 0
+    post_stop_replies = 0
     source, mapping = None, None
     for mode in MODES:
         for alternate in (False, True):
@@ -239,6 +272,7 @@ def review_campaign(directory, builds, *, btmf=False, report_sha256=None):
             source = wired
             restorations[session.name] = result["restored_transit"]
             secondary_replies += result["secondary_replies"]
+            post_stop_replies += result["post_stop_replies"]
             health.extend((before, after))
             paths.extend(session / f"session-{a}{b}.log" for a, b, _ in schedule(alternate))
     report = matrix(paths, preflight=True, peer_map=mapping)
@@ -249,6 +283,7 @@ def review_campaign(directory, builds, *, btmf=False, report_sha256=None):
     report["radio_health"] = radio_health(health)
     report["restored_transit"] = restorations
     report["secondary_replies"] = secondary_replies
+    report["post_stop_replies"] = post_stop_replies
     return report
 
 

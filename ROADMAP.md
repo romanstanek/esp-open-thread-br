@@ -99,6 +99,15 @@ the primary timing assumption only. Those trials had no simultaneous
 secondary stream. Measure the combined nine-request and nine-reply
 window and confirm the second path on an independent tap on hardware.
 
+The [post-stop check](FAILOVER-PLAN.md#verify-both-peers-after-staged-withdrawal)
+now requires two timely final primary replies and three full-size
+replies from the other peer through the survivor. All 72 additional
+replies matched the synthetic Ethernet captures and survivor counters
+in the retained `c1bf9e2` replay. Ten injected failures ended the
+rotation after the first stop and restored MP10/P4. Across the 12
+earlier physical trials the slowest of the last two primary replies
+took 44.712 ms. Those trials lack the new second-peer evidence.
+
 On 23 December the [native mDNS replay](docs/srp.md#replay-native-mdns-through-the-split-capture-checker)
 passed 100 radio-only and 100 TREL-enabled Nexus seeds. Both services
 returned after restart and only the survivor answered after expiry.

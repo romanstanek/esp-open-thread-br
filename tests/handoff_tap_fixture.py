@@ -19,7 +19,7 @@ INVENTORY = {
 
 
 def make_tap(ping, old, new, *, staged=False, zero_ms=None, large=None, switch_seq=10, preflight_days=0,
-             other=None):
+             other=None, after=None):
     """Send an optional MTU preflight via old, then switch both small echo paths."""
     trial = scan(ping, 8)
     prefix = IPv6Network((trial.pair[1], 64), strict=False)
@@ -51,6 +51,8 @@ def make_tap(ping, old, new, *, staged=False, zero_ms=None, large=None, switch_s
     train(trial, 8, _midnight * 1_000_000, _wire["IDENT"], switch_seq)
     if other is not None:
         train(scan(other, 8), 8, _midnight * 1_000_000, _wire["IDENT"] + 2, 0)
+    if after is not None:
+        train(scan(after, 1232, preflight=True), 1232, _midnight * 1_000_000, _wire["IDENT"] + 3, 0)
     for lifetime, stamp in ((1800, first_us - 1_000_000), (0, start_us + zero_ms * 1000)):
         ra = ra_frame(src=routers[old]["link_local"], src_mac=macs[old],
                       options=[rio_option(prefix, lifetime)])

@@ -51,7 +51,10 @@ local evidence or print a plan. Physical steps require an attended bench.
   Arrange [48 handoff captures and four restoration captures](../FAILOVER-PLAN.md#replay-synchronized-captures-for-all-48-handoffs)
   before starting. Include [both peer streams](../FAILOVER-PLAN.md#probe-both-independent-peers-before-staged-withdrawal)
   in each staged trial capture and retain `session-xy.other`.
-  Verify 96 secondary replies in the campaign and tap reports.
+  Keep each staged tap running for the [post-stop probes](../FAILOVER-PLAN.md#verify-both-peers-after-staged-withdrawal)
+  and retain `session-xy.after` and `session-xy.after.json`.
+  Verify 96 secondary replies before withdrawal and 72 full-size
+  replies afterward in the campaign and tap reports.
   Save both restoration probe trains in each pass's
   `restored.pcap`. Verify MP10/P4 restoration and both peer probes after
   each pass. On a failed guard preserve the surviving path and inspect

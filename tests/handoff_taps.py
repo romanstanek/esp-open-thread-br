@@ -32,6 +32,7 @@ def write_taps(campaign, taps):
                 stem = campaign / session / ("session-" + a + b)
                 data = make_tap(stem.with_suffix(".ping").read_text(), a, b, staged=mode == "staged",
                                 other=stem.with_suffix(".other").read_text() if mode == "staged" else None,
+                                after=stem.with_suffix(".after").read_text() if mode == "staged" else None,
                                 large=stem.with_suffix(".large").read_text())
                 (taps / session / (stem.name + ".pcap")).write_bytes(data)
 
@@ -81,6 +82,7 @@ class CampaignTap(unittest.TestCase):
         self.assertEqual((result["preflight_replies"], result["small_requests"], result["small_replies"]),
                          (144, 1440, 1440))
         self.assertEqual(result["secondary_replies"], 96)
+        self.assertEqual(result["post_stop_replies"], 72)
         self.assertEqual(len(result["restored_transit"]), 4)
         for peers in result["restored_transit"].values():
             self.assertEqual(peers, {"s": dict(gateway="m", replies=dict(m=0, p=3)),
@@ -96,6 +98,7 @@ class CampaignTap(unittest.TestCase):
         self.assertEqual(json.loads(output), result)
         for key, row in result["events"].items():
             self.assertEqual(row["secondary_replies"], 4 if key.startswith("staged") else 0)
+            self.assertEqual(row["post_stop_replies"], 3 if key.startswith("staged") else 0)
             self.assertEqual(row["first_new_request"], 10)
             self.assertEqual(row["preflight_paths"], {"old->old": 3})
             self.assertGreater(row["withdrawal_ra"]["command_to_ra_ns"], 0)
@@ -232,19 +235,18 @@ class CampaignTap(unittest.TestCase):
         self.assertFalse(failed["sustained"])
         self.assertFalse(failed["final_on_survivor"])
 
-    def test_secondary_tap(self):
+    def check_secondary_train(self, size, count):
         with (self.taps / "staged-first/session-mp.pcap").open("rb") as stream:
             rows = dict(enumerate(_frames(stream)))
         other = scan(self.stem.with_suffix(".other").read_text(), 8).pair[1].packed
-        indexes = [i for i, (_, f) in rows.items() if other in (f[22:38], f[38:54])]
-        self.assertEqual(len(indexes), 8)
+        indexes = [i for i, (_, f) in rows.items() if len(f) == 62 + size and other in (f[22:38], f[38:54])]
+        self.assertEqual(len(indexes), count * 2)
 
         def check(records):
             path = self.root / "secondary.pcap"
             path.write_bytes(_wire["pcap"](records))
             return inspect_edge(self.stem, path, INVENTORY, "staged", "m", "p", "UTC", secondary=True)
 
-        self.assertEqual(check(rows)[0]["secondary_replies"], 4)
         for i in indexes[:2]:
             stamp, frame = rows[i]
             offset = 0 if frame[54] == 128 else 6
@@ -258,8 +260,27 @@ class CampaignTap(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "VLAN"):
             check({i: (t, f[:12] + bytes.fromhex("81000001") + f[12:] if i in indexes else f)
                    for i, (t, f) in rows.items()})
+        return check, rows, indexes
+
+    def test_secondary_tap(self):
+        check, rows, indexes = self.check_secondary_train(8, 4)
+        self.assertEqual(check(rows)[0]["secondary_replies"], 4)
         with self.assertRaisesRegex(ValueError, "staged window"):
             check({i: (t + 86400 * 10**9 if i in indexes else t, f) for i, (t, f) in rows.items()})
+
+    def test_post_stop_tap(self):
+        check, rows, indexes = self.check_secondary_train(1232, 3)
+        event, _, end = check(rows)
+        self.assertEqual(event["post_stop_replies"], 3)
+        self.assertEqual(end, rows[indexes[-1]][0])
+        for shift in (-86400, 86400):
+            with self.subTest(shift=shift), self.assertRaisesRegex(ValueError, "post-stop probes outside"):
+                check({i: (t + shift * 10**9 if i in indexes else t, f) for i, (t, f) in rows.items()})
+        path = self.stem.with_suffix(".after")
+        self.addCleanup(path.write_bytes, path.read_bytes())
+        path.write_text(self.large)
+        with self.assertRaisesRegex(ValueError, "wrong post-stop endpoints"):
+            check(rows)
 
     def test_conflicts(self):
         for data in (make_tap(self.ping, "m", "p", staged=True),
@@ -324,10 +345,11 @@ if __name__ == "__main__":
             assert result["sustained"] == result["final_on_survivor"] == 48
             assert result["staged_guard_on_survivor"] == 24 and result["small_replies"] == 1440
             assert result["secondary_replies"] == 96
+            assert result["post_stop_replies"] == 72
             assert result["withdrawal_counts"]["immediate"]["old_requests_after"] == 24
             assert result["withdrawal_counts"]["staged"]["old_requests_after"] == 0
             bad = subprocess.run(command + ["0" * 64], capture_output=True)
             assert bad.returncode == 2 and not bad.stdout
-            print("PASS  pinned fleet, 48 simulated handoffs, 1440 primary, 96 secondary and 24 restored replies, wrong digest rejected")
+            print("PASS  pinned fleet, 48 simulated handoffs, 1440 primary, 96 secondary, 72 post-stop and 24 restored replies, wrong digest rejected")
     else:
         unittest.main()

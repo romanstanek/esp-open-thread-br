@@ -14,7 +14,8 @@ from handoff_guard import guard, initial_guard, initial_polls
 from handoff_peers import BOARDS, boot_capable, peer_build, qualified_candidate, snapshot as peer_snapshot, stable_peers
 from qualify import ROOT
 from handoff_preflight import endpoints, scan, verify
-from handoff_rotation import MODES, RESTORE_FILES, check_timing, require, restored_probe, review, schedule
+from handoff_rotation import (MODES, RESTORE_FILES, check_timing, post_stop_probe, require,
+                              restored_probe, review, schedule)
 from handoff_topology import check_pair, parse_status, snapshot
 from planned_handoff import PING, analyze
 
@@ -283,7 +284,8 @@ def run(directory, mode, *, alternate, exchange, preflight, host, clock=time, bu
 
     def trial(a, b, c, cleanup):
         target = pair(a, b)[c].address
-        other = next(address for label, address in peers.items() if label not in (a, b, c))
+        other_label = next(label for label in peers if label not in (a, b, c))
+        other = peers[other_label]
         stem = root / f"session-{a}{b}"
         path = stem.with_suffix(".ping")
         secondary = stem.with_suffix(".other")
@@ -371,7 +373,27 @@ def run(directory, mode, *, alternate, exchange, preflight, host, clock=time, bu
         small = path.read_text()
         verify(full, small)
         lines = log.read_text().splitlines()
-        check_timing(lines, analyze(lines, small), scan(small, 8), mode)
+        primary = scan(small, 8)
+        check_timing(lines, analyze(lines, small), primary, mode)
+        if staged:
+            def survivor_counts():
+                states = snapshot(exchange)
+                require({k for k, state in states.items() if state.enabled} == {b} and
+                        states[b].routes == baseline["m"].routes and
+                        all(state.identity == baseline[k].identity for k, state in states.items()),
+                        "unexpected post-stop topology")
+                return list(states[b].counters)
+
+            # The last primary reply can arrive after the final timed poll.
+            # Start a new counter interval with only the survivor forwarding.
+            before = survivor_counts()
+            first = host.gateway(other)
+            require(first == b, "unexpected post-stop route")
+            _, stream = large(other, stem.with_suffix(".after"))
+            record = [other_label, first, before, host.gateway(other), survivor_counts()]
+            with private(stem.with_suffix(".after.json")) as output:
+                json.dump(record, output)
+            post_stop_probe(record, other_label, b, IPv6Address(other), primary, stream, polls[-1][2:])
         return small.splitlines()[-2]
 
     complete = False
@@ -438,6 +460,7 @@ def run_all(directory, *, exchange, preflight, host, clock=time, builds=ROOT, bt
     initial = None
     restorations = {}
     secondary_replies = 0
+    post_stop_replies = 0
     paths = []
     health = []
     mapping = None
@@ -467,6 +490,7 @@ def run_all(directory, *, exchange, preflight, host, clock=time, builds=ROOT, bt
                 wired_source, _ = endpoints((session / RESTORE_FILES["s"]).read_text())
             restorations[session.name] = result["restored_transit"]
             secondary_replies += result["secondary_replies"]
+            post_stop_replies += result["post_stop_replies"]
             peer_map = session / "peers.json"
             mapping = mapping or peer_map
             require(json.loads(mapping.read_text()) == json.loads(peer_map.read_text()),
@@ -482,6 +506,7 @@ def run_all(directory, *, exchange, preflight, host, clock=time, builds=ROOT, bt
     report["radio_health"] = radio_health(health)
     report["restored_transit"] = restorations
     report["secondary_replies"] = secondary_replies
+    report["post_stop_replies"] = post_stop_replies
     with private(root / "matrix.json") as out:
         json.dump(report, out, sort_keys=True, indent=2)
     return report

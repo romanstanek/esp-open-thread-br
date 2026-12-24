@@ -1463,6 +1463,31 @@ identify which peer used which path. Current staged rotations with
 radio health evidence require the secondary files and peer map on
 replay. Use the historical matrix for older single-stream observations.
 
+#### Verify both peers after staged withdrawal
+
+Before starting another trial, require the last two primary replies
+to arrive in under one second each. After the primary stream ends,
+send three 1,232-byte echo payloads at 1 Hz to the second peer.
+Start within ten seconds of the last primary packet. Require three
+replies under one second each. The second peer's wired source and
+Thread address must match its earlier probes.
+
+The collector checks all four identities and verifies that only the
+survivor is forwarding on the expected prefixes around the new train.
+Check the host gateway before and after. Use fresh survivor counters
+because a primary reply can arrive after the final timed poll.
+Require exactly three more requests and replies with no new denials.
+Retain `session-xy.after` and `session-xy.after.json` privately. The
+JSON array contains the peer label, initial gateway, initial counters,
+final gateway and final counters. Each counter array lists requests,
+replies and denials. A failed check ends the rotation and invokes the
+usual restoration procedure. Preserve incomplete trials for diagnosis.
+
+The campaign and tap reports count 72 `post_stop_replies` across the
+24 staged trials. This samples recovery at the end of each primary
+stream. It cannot determine whether the secondary peer experienced a
+shorter outage around withdrawal.
+
 Before steering or stopping the departing gateway, the collector checks
 all eight initial poll slots and a fresh survivor status. It rejects
 counter resets, implausible growth and new denials. Both the initial
@@ -1643,9 +1668,10 @@ Mac link and Ethernet format above. Start early enough to see a live
 positive /64 RIO from the departing router and all three 1,232-byte
 preflight probes. Include the 24 or 36 small requests, the reply
 window and the departing router's zero-lifetime RIO. For staged trials
-include the four requests and replies to the other peer on the same
-VLAN in this capture. Replay requires the survivor MAC in both
-directions for those probes. End before
+include the four small exchanges with the other peer and its three
+full-size exchanges after the primary stream ends on the same VLAN.
+Replay requires the survivor MAC in both directions for those probes.
+End before
 re-enabling that router. Exclude other ping streams between those
 endpoints. Verify tap clock synchronization with the controller and
 check capture drops independently.
