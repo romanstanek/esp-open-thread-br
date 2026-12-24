@@ -3615,6 +3615,25 @@ current sample 107, the upper from earlier 91 and current 114. The range
 remained −2 to 0 seconds. Only a zero margin in that range would meet
 the duration threshold. This is a projection while the run is in progress.
 
+### Ethernet recovery experiments on 23 December
+
+The [cable replay](FAILOVER-PLAN.md#replay-a-shared-prefix-ethernet-cable-pull)
+matched synthetic tap and host logs in both directions with 8 and 1,232
+payload bytes. Each scripted 40-request train had two losses, a 3 s
+maximum receipt gap and the first survivor receipt 2.525 s after the
+pull. Each had ten round trips through the restored gateway. These are
+fixture expectations. The physical two-gateway pull remains open.
+
+Separately, [600 radio-only Nexus runs](docs/renumbering.md#probe-timing-around-cable-return)
+tested an OMR change with a sleepy child. Automatic preference delivered
+300 of 300 probes. With the returning gateway set high, the survivor
+rejected 133 of 300 replies after its route changed. The full 14-offset
+rerun includes those three timings. Automatic preference delivered all
+1,400 probes. Forced high preference delivered 396, rejected 804 replies
+and rejected 200 requests at ingress. These totals weight each scripted
+timing equally. They do not measure macOS gateway selection or predict
+the physical outage duration.
+
 ## Evidence for every milestone
 
 - Run [host tests](tools/test.sh) and [firmware verification](tools/verify.py)

@@ -75,6 +75,11 @@ local evidence or print a plan. Physical steps require an attended bench.
   from the [silent-expiry control](renumbering.md#separate-silent-expiry-control).
   Do not issue `lab stop` during a cable trial.
 
+- [ ] For a shared OMR, [replay the synchronized tap and host log](../FAILOVER-PLAN.md#replay-a-shared-prefix-ethernet-cable-pull).
+  Record independent cable times, their error bounds and capture drops.
+  Check whether A actually carried a full round trip after reconnect.
+  Six replies via B alone establish continued service only.
+
 ## Leader power loss and automatic return · 24 trials
 
 - [ ] Use one fixed, separate Thread echo peer and only the selected pair

@@ -376,6 +376,57 @@ prefix. The lwIP test checks the tentative state and preserves a slot
 reassigned to another address. For board timing, capture neighbor
 solicitations and advertisements.
 
+### Replay a shared-prefix Ethernet cable pull
+
+Use the [four-board checklist](docs/four-board-failover-checklist.md)
+after the endurance owner releases the bench. Capture one independent
+Thread peer and two gateways sharing its OMR /64. Leave the host link up.
+Keep the original console, Network Data, host route and switch records.
+The cable timestamps must come from an independent carrier observation
+on the tap clock. Record the maximum alignment and event timestamp error
+in nanoseconds. A console poll alone does not timestamp a cable pull.
+
+Start a full Ethernet tap before both positive /64 advertisements.
+Collect one continuous numeric `ping6 --apple-time` train at 1 Hz.
+Use a fresh capture per direction and payload size. Keep the tap running
+through the ping summary and allow a tail for delayed replies. Check for
+dropped frames. Use the host time zone, Unix nanoseconds and the actual
+number of requests for offline replay.
+
+```sh
+python3 tools/cable_trial.py "$TAP" "$HOST" "$PEER" \
+  --macs "$HOST_MAC" "$A_MAC" "$B_MAC" --routers "$A_LINK_LOCAL" "$B_LINK_LOCAL" \
+  --ping "$PING_LOG" --zone "$ZONE" --count "$COUNT" --size "$SIZE" \
+  --down-ns "$DOWN_NS" --up-ns "$UP_NS" --uncertainty-ns "$EDGE_ERROR_NS"
+```
+
+Here `old` is A, the router whose Ethernet was unplugged, and `new` is B.
+Use 8 or 1,232 payload bytes. The following are minimum replay checks.
+
+- Both gateways must advertise the prefix before the train. A must stay
+  silent on Ethernet during the outage. B's advertisement must remain
+  live through the last reply. A must advertise again after reconnect
+  and keep its route live through that reply. Matching withdrawals,
+  conflicting paths and ambiguous packet times invalidate the replay.
+  Preserve the measured uncertainty even if it makes a run inconclusive.
+- The first request and the six immediately before disconnect must
+  complete in under a second through A on ingress. One additional probe
+  may be in flight at disconnect if its reply is observed. It counts
+  separately from requests sent during the outage.
+- At least one request and reply via B must both occur inside the outage
+  with RTT below one second. Review `first_survivor_after_down_ns` and
+  `max_reply_gap_ns` alongside late and missing sequences by send phase.
+  The first survivor receipt may itself be late.
+- After A advertises again, finish with at least six consecutive replies
+  in order, each under one second. The host can keep using B. Add
+  `--require-return` to require a separate round trip via A after that
+  advertisement. Report asymmetric paths and losses even on success.
+
+This replay cannot prove that the Thread radios stayed attached, the
+manager stayed enabled or the original route settings were restored.
+Verify those facts separately on the consoles. A changing OMR requires
+the [renumbering trial](docs/renumbering.md).
+
 ### Distinguish loss of power from a reboot
 
 Record at least 30 seconds of successful traffic before the fault and

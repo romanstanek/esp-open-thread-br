@@ -66,11 +66,15 @@ def _coverage(events, first, cut, end):
     return dict(advertisements=count, remaining_at_cut_ns=at_cut)
 
 
-def route_observations(stream, host, peer, macs, routers, edge_ns, *, returning):
-    """Read one tap. A loses or regains power at edge_ns and B stays live."""
+def route_observations(stream, host, peer, macs, routers, edge_ns, *, returning, reconnect_ns=None, uncertainty_ns=0):
+    """A disappears or returns at edge_ns. A cable trial also supplies its reconnect time."""
     require_routed_pair(host, peer)
     if type(edge_ns) is not int or edge_ns <= 0:
         raise ValueError("invalid power edge")
+    if reconnect_ns is not None and (returning or type(reconnect_ns) is not int or
+                                     type(uncertainty_ns) is not int or uncertainty_ns < 0 or
+                                     edge_ns + 2 * uncertainty_ns >= reconnect_ns):
+        raise ValueError("invalid cable edges")
     if not isinstance(macs, (list, tuple)) or len(macs) != 3:
         raise ValueError("expected host and two gateway MAC addresses")
     client, a, b = map(_mac, macs)
@@ -87,7 +91,10 @@ def route_observations(stream, host, peer, macs, routers, edge_ns, *, returning)
     first = last = vlan = None
     for stamp, frame in _frames(stream):
         mac = frame[6:12]
-        if not returning and mac == a and stamp >= edge_ns:
+        if reconnect_ns is not None:
+            if mac == a and edge_ns - uncertainty_ns <= stamp <= reconnect_ns + uncertainty_ns:
+                raise ValueError("pulled gateway transmitted during cable outage or edge window")
+        elif not returning and mac == a and stamp >= edge_ns:
             raise ValueError("old gateway transmitted after power loss")
         if returning and mac == a and stamp <= edge_ns:
             raise ValueError("returning gateway transmitted before or at power return")
@@ -95,6 +102,8 @@ def route_observations(stream, host, peer, macs, routers, edge_ns, *, returning)
         if tags is None:
             continue
         ip = frame[14 + 4 * len(tags):]
+        if len(ip) < 40 or ip[0] >> 4 != 6:
+            raise ValueError("invalid IPv6 header")
         src, dst = ip[8:24], ip[24:40]
         request = (src, dst) == (host.packed, peer.packed)
         if request or (src, dst) == (peer.packed, host.packed):
@@ -122,10 +131,12 @@ def route_observations(stream, host, peer, macs, routers, edge_ns, *, returning)
                 continue
             if mac not in identities or dst != ALL_NODES or frame[:6] != ALL_NODES_MAC:
                 raise ValueError("unexpected OMR advertiser or destination")
+            if reconnect_ns is not None and min(abs(stamp-edge_ns), abs(stamp-reconnect_ns)) <= uncertainty_ns:
+                raise ValueError("ambiguous cable advertisement")
             if lifetime in (0, 0xffffffff) or stamp == edge_ns:
                 raise ValueError("withdrawn, infinite or ambiguous OMR route")
             events[mac].append((stamp, stamp + lifetime * 1_000_000_000))
-        elif ip[6] == 58 and ip[40] == 136 and ip[48:64] in identities.values():
+        elif ip[6] == 58 and len(ip) > 40 and ip[40] == 136 and ip[48:64] in identities.values():
             if identities.get(mac) != ip[48:64]:
                 raise ValueError("conflicting gateway neighbor advertisement")
             _check_neighbor(ip, mac, frame[:6], identities[mac])
