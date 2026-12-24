@@ -992,6 +992,14 @@ Check the actual lights separately. A failure may follow actuation.
 Keep failed trials separate and inspect the devices before proceeding.
 Do not interleave status requests or other controls within either pair.
 
+For the four-command trial, retain at least one Ethernet frame before
+the watch starts and one after the final completion millisecond. Unrelated
+frames count for timing only. Keep the tap running through any quiet
+period until the later frame arrives. Save the tap statistics separately
+and verify zero drops before accepting a physical trial. Classic pcap
+cannot establish continuous recording or rule out packet loss between
+these frames.
+
 After restoration and the final checks, stop the capture and replay it.
 
 ```sh

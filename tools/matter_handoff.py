@@ -46,6 +46,8 @@ watch. Change each light once through the survivor, then change each
 back after restoration. Either role can go first in each phase. The
 two commands in each phase must account for all matching traffic from
 the start of the first command through completion of the second.
+Keep frames before the watch and after the last completion millisecond.
+Check tap drop counters separately. Classic pcap cannot verify them.
 
 The three --paired options require a watch log. Recheck six earlier
 pair/on/off commands on their independent path, the fabric prefix, ordered
@@ -178,7 +180,16 @@ def verify(stream, controller, always_on, sleepy, macs, cut_ns, restore_ns, *, r
         require((controls[1]["completed_ms"] + 1) * MS <= restore_ns < controls[2]["started_ms"] * MS)
         add_control, finish_controls = command_traffic(controls)
 
+    bracket = controls is not None and expected_transport == "node-udp6"
+    before_watch = after_controls = False
+
     def check_frame(stamp, frame, observed):
+        nonlocal before_watch, after_controls
+        # The IPC simulator only records exchanged datagrams. A physical
+        # tap can also show that recording extended past quiet endpoints.
+        if bracket:
+            before_watch |= stamp < start
+            after_controls |= stamp // MS > controls[-1]["completed_ms"]
         if paired_capture is not None and observed is not None:
             require(stamp // MS > initial[-1]["completed_ms"] and ipv6_vlan(frame) == paired_vlan)
 
@@ -272,6 +283,8 @@ def verify(stream, controller, always_on, sleepy, macs, cut_ns, restore_ns, *, r
 
     summary = verify_ports(stream, controller, always_on, sleepy, macs=macs,
                            require_return=True, observe=observe, observe_frame=check_frame)
+    if bracket and not (before_watch and after_controls):
+        raise ValueError("capture must bracket the watch and final control")
     for phase in counts.values():
         if any(not traffic["inbound"] or not traffic["outbound"] for traffic in phase.values()):
             raise ValueError("both peers need bidirectional traffic in each phase")

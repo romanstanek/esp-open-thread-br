@@ -93,7 +93,7 @@ def controls(*, order=(0, 1, 1, 0), replacements=None):
             rows.append(((start + 10 + j*20)*MS, packet(peer, bool(j), gateway, data)))
             command[direction] = dict(count=1, sha256=sha256(len(data).to_bytes(2, "big") + data).hexdigest())
         commands.append(command)
-    return rows, serialize(ready, done), commands
+    return [(BASE-1, ARP), *rows, (BASE+49*S, ARP)], serialize(ready, done), commands
 
 
 def paired(*, port=PORT, tags=(), end=BASE // MS - 1, transport="node-udp6", fabric="abcdef0123456789"):
@@ -183,25 +183,35 @@ class MatterHandoff(unittest.TestCase):
             with self.subTest(i=i, patch=patch), self.assertRaises(ValueError):
                 check(rows, watch=watch, control_log=serialize(*changed))
 
+    def test_control_capture_bounds(self):
+        rows, watch, commands = controls()
+        end = (commands[-1]["completed_ms"] + 1) * MS
+        def replay(frames):
+            check(frames, watch=watch, control_log=serialize(*commands))
+        replay([*rows[:-1], (end, ARP)])
+        for shortened in (rows[1:], rows[:-1], [(BASE, ARP), *rows[1:]], [*rows[:-1], (end-1, ARP)]):
+            with self.assertRaisesRegex(ValueError, "bracket"):
+                replay(shortened)
+
     def test_control_wire_evidence(self):
         rows, watch, commands = controls()
         # A retry within a command and a trailing packet outside the
         # command both occur on the survivor. Only the former is counted.
-        sent, out = rows[8]
+        sent, out = rows[9]
         data = secured(11)
         digest = sha256((len(data).to_bytes(2, "big") + data)*2).hexdigest()
         repeated = [dict(commands[0], outbound=dict(count=2, sha256=digest)), *commands[1:]]
-        check(rows[:9] + [(sent+MS, out)] + rows[9:12] + [(sent+5*S, out)] + rows[12:],
+        check(rows[:10] + [(sent+MS, out)] + rows[10:13] + [(sent+5*S, out)] + rows[13:],
               watch=watch, control_log=serialize(*repeated))
         # Both commands within one phase form a closed evidence window.
-        for i in (8, 12):
+        for i in (9, 13):
             stamp, request = rows[i]
             with self.subTest(gap=i), self.assertRaises(ValueError):
                 check(rows[:i+2] + [(stamp+S, request)] + rows[i+2:], watch=watch, control_log=serialize(*commands))
         # A prior packet in the gap makes the first outbound a retry.
         with self.assertRaises(ValueError):
-            check(rows[:8] + [(sent-S, out)] + rows[8:], watch=watch, control_log=serialize(*commands))
-        for i in range(8, len(rows), 2):
+            check(rows[:9] + [(sent-S, out)] + rows[9:], watch=watch, control_log=serialize(*commands))
+        for i in range(9, len(rows)-1, 2):
             sent, out = rows[i]
             received, incoming = rows[i+1]
             for replacement in ([(sent, incoming), (received, out)], [(sent, out)], [(received, incoming)],
