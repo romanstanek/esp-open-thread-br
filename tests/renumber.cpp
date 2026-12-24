@@ -165,7 +165,14 @@ int main(int argc, char **argv)
     const bool restore = restoreAuto || (powerTrial && !strcmp(argv[2], "--restore-high"));
     const bool throughDeadline = restore || (powerTrial && !strcmp(argv[2], "--through-deadline"));
     if (throughDeadline) --argc;
-    unsigned pollMs = 5000;
+    unsigned pollMs = 5000, phaseMs = 0;
+    if (argc == 8 && !strcmp(argv[6], "--phase-ms")) {
+        char *end = nullptr;
+        long value = std::strtol(argv[7], &end, 10);
+        VerifyOrQuit(end != argv[7] && !*end && value >= 0 && value < 500 && value % 100 == 0);
+        phaseMs = static_cast<unsigned>(value);
+        argc -= 2;
+    }
     if (argc == 6 && !strcmp(argv[2], "--offset-ms") && !strcmp(argv[4], "--poll-ms")) {
         char *end = nullptr;
         long value = std::strtol(argv[5], &end, 10);
@@ -302,7 +309,7 @@ int main(int argc, char **argv)
 
     if (cable) {
         if (rioLoss) RioLoss(sim, a, b, child, probes.oldAddr, *lan, mode("--rio-solicit"));
-        else Cable(sim, leader, a, b, child, probes, custom, lan, offsetMs, pollMs);
+        else Cable(sim, leader, a, b, child, probes, custom, lan, offsetMs, pollMs, phaseMs);
         SuccessOrQuit(leader.Get<Ip6::Icmp>().UnregisterHandler(handler));
         return 0;
     }

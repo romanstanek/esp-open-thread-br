@@ -11,6 +11,8 @@
 using namespace ot;
 using namespace ot::Nexus;
 
+#include "srp_refresh.hpp"
+
 static const char type[] = "_demo._udp";
 static const char fqdn[] = "_demo._udp.default.service.arpa.";
 static const char *labels[] = {"desk", "lamp"};
@@ -21,7 +23,7 @@ static const char *const subtypeNames[] = {"_both._sub._demo._udp.default.servic
 static Ip6::Address addresses[2];
 static Ip6::Address wiredAddress;
 static unsigned lanMask;
-static uint32_t maxLanTtl;
+static uint32_t maxLanTtl, lampExpired;
 static unsigned subtypeMasks[2];
 
 static unsigned Index(const char *label)
@@ -92,7 +94,7 @@ static void Results(otError error, const otDnsBrowseResponse *response, void *co
 struct PtrTtls {
     unsigned replies = 0, answers = 0;
     uint32_t received = 0;
-    uint32_t ttl[2]{};
+    uint32_t ttl[2]{}, lampTtl = 0;
 
     static bool Observe(void *context, const otMessage *message, const otMessageInfo *info)
     {
@@ -113,7 +115,11 @@ struct PtrTtls {
             SuccessOrQuit(Dns::Name::ParseName(msg, offset));
             SuccessOrQuit(Dns::ResourceRecord::ReadRecord(msg, offset, ptr));
             wire.ttl[i] = ptr.GetTtl();
-            offset += ptr.GetLength();
+            Dns::Name::Buffer target;
+            uint16_t end = offset + ptr.GetLength();
+            SuccessOrQuit(Dns::Name::ReadName(msg, offset, target));
+            VerifyOrQuit(offset == end);
+            if (!strcmp(target, "lamp._demo._udp.default.service.arpa.")) wire.lampTtl = ptr.GetTtl();
         }
         ++wire.replies;
         return false;
@@ -339,7 +345,7 @@ static void Resolved(otError error, const otDnsServiceResponse *response, void *
     r.done = true;
 }
 
-static void CheckGrant(Node &router)
+static void CheckGrant(Node &router, uint32_t ttl = 180)
 {
     auto *host = otSrpServerGetNextHost(&router.GetInstance(), nullptr);
     VerifyOrQuit(host && !otSrpServerHostIsDeleted(host));
@@ -348,12 +354,15 @@ static void CheckGrant(Node &router)
     otSrpServerLeaseInfo info{};
     otSrpServerServiceGetLeaseInfo(service, &info);
     VerifyOrQuit(info.mLease == 180000 && info.mKeyLease == 900000 && info.mRemainingLease > 0);
-    VerifyOrQuit(otSrpServerServiceGetTtl(service) == 180);
+    VerifyOrQuit(otSrpServerServiceGetTtl(service) == ttl);
 }
 
 int main(int argc, char **argv)
 {
-    const bool bounded = argc == 2 && !strcmp(argv[1], "--bounded-lease");
+    const bool shortTtl = argc == 2 && !strcmp(argv[1], "--miss-goodbye-30");
+    const bool missed = shortTtl || (argc == 2 && !strcmp(argv[1], "--miss-goodbye"));
+    const uint32_t lampTtl = shortTtl ? 30 : 180;
+    const bool bounded = missed || (argc == 2 && !strcmp(argv[1], "--bounded-lease"));
     VerifyOrQuit(argc == 1 || bounded);
 #ifdef STOCK_DNSSD
     VerifyOrQuit(!bounded);
@@ -399,6 +408,7 @@ int main(int argc, char **argv)
         if (bounded) {
             client.SetLeaseInterval(180);
             client.SetKeyLeaseInterval(900);
+            if (i == 1 && shortTtl) client.SetTtl(lampTtl);
         }
         SuccessOrQuit(client.Start(target));
         SuccessOrQuit(addresses[i].FromString(i ? "fd31:42:1::2" : "fd31:42:1::1"));
@@ -415,9 +425,12 @@ int main(int argc, char **argv)
     }
     sim.AdvanceTime(20000);
     for (auto &s : services) VerifyOrQuit(s.GetState() == Srp::Client::kRegistered);
+    RefreshTrace trace{*routers[1], lan, "lamp._demo._udp.local.", "right.local."};
+    if (missed) sim.SetInfraIfImpairmentHook(RefreshTrace::Observe, &trace);
     SuccessOrQuit(otMdnsSetEnabled(&lan.GetInstance(), true, 1));
     otMdnsBrowser browser{type, nullptr, 1, [](otInstance *, const otMdnsBrowseResult *r) {
         unsigned bit = 1u << Index(r->mServiceInstance);
+        if (bit == 2 && !r->mTtl) lampExpired = Core::Get().GetNow().GetValue();
         if (r->mTtl > maxLanTtl) maxLanTtl = r->mTtl;
         if (r->mTtl) lanMask |= bit;
         else lanMask &= ~bit;
@@ -439,7 +452,8 @@ int main(int argc, char **argv)
     sim.AdvanceTime(5000);
     VerifyOrQuit(lanMask == 3 && subtypeMasks[0] == 3 && subtypeMasks[1] == 1);
     if (bounded) {
-        for (auto *router : routers) CheckGrant(*router);
+        CheckGrant(*routers[0]);
+        CheckGrant(*routers[1], lampTtl);
         auto checkBrowses = [&](unsigned mask) {
             for (auto &config : configs) {
                 Browse result;
@@ -450,9 +464,64 @@ int main(int argc, char **argv)
         };
         checkBrowses(3);
         sim.AdvanceTime(181000);
-        for (auto *router : routers) CheckGrant(*router);
+        CheckGrant(*routers[0]);
+        CheckGrant(*routers[1], lampTtl);
         checkBrowses(3);
+        trace.suppress = missed;
+        const auto start = sim.GetNow().GetValue();
         SuccessOrQuit(publishers[1]->Get<Srp::Client>().RemoveHostAndServices(true));
+        if (missed) {
+            sim.AdvanceTime(1000);
+            VerifyOrQuit(!otSrpServerGetNextHost(&routers[1]->GetInstance(), nullptr));
+            VerifyOrQuit(lanMask == 3 && !lampExpired);
+            for (const auto &record : trace.records)
+                VerifyOrQuit(record.last && record.ttl && record.ttl <= lampTtl);
+            const auto &ptr = trace.records[0];
+            const auto expiry = ptr.last + 1000 * ptr.ttl;
+#ifndef STOCK_DNSSD
+            // A new DNS-SD browse need not share the LAN observer's
+            // long-lived PTR cache. Check both while the cache is stale.
+            auto query = [&](unsigned i, unsigned elapsed) {
+                const auto now = sim.GetNow().GetValue() - start;
+                VerifyOrQuit(elapsed >= now);
+                sim.AdvanceTime(elapsed - now);
+                PtrTtls wire;
+                otUdpReceiver tap{};
+                tap.mHandler = PtrTtls::Observe;
+                tap.mContext = &wire;
+                SuccessOrQuit(otUdpAddReceiver(observer, &tap));
+                Browse result;
+                SuccessOrQuit(otDnsClientBrowse(observer, fqdn, Results, &result, &configs[i]));
+                sim.AdvanceTime(5000);
+                SuccessOrQuit(otUdpRemoveReceiver(observer, &tap));
+                printf("during_loss at=%u server=%u thread=%u lan=%u lamp_ttl=%u\n",
+                       elapsed, i, result.mask, lanMask, wire.lampTtl);
+                VerifyOrQuit(result.done && lanMask == 3 && wire.replies == 1);
+                VerifyOrQuit((result.mask & 1) && ((result.mask & 2) != 0) == (wire.lampTtl > 0));
+                VerifyOrQuit(wire.lampTtl <= 10 && (!i || result.mask == 1));
+                VerifyOrQuit(start + elapsed < expiry);
+                VerifyOrQuit(wire.lampTtl <= (expiry - start - elapsed + 999) / 1000);
+            };
+            for (unsigned elapsed : {1000u, 6000u, 16000u, 31000u, 61000u, 91000u}) {
+                if (start + elapsed + 5000 >= expiry) break;
+                query(elapsed == 6000 ? 1 : 0, elapsed);
+            }
+#endif
+            VerifyOrQuit(expiry > sim.GetNow().GetValue());
+            sim.AdvanceTime(expiry - sim.GetNow().GetValue() - 1);
+            VerifyOrQuit(lanMask == 3 && !lampExpired);
+            sim.AdvanceTime(1001);
+            printf("lost goodbye mask=%u ttl=%u retained_ms=%u skew_ms=%d\n", trace.goodbyes,
+                   ptr.ttl, lampExpired - start, static_cast<int>(lampExpired - expiry));
+            printf("lamp ptr_count=%u\n", ptr.positives);
+            VerifyOrQuit(ptr.ttl == lampTtl && trace.goodbyes == 15 && lampExpired == expiry);
+            VerifyOrQuit(lanMask == 1);
+            CheckGrant(*routers[0]);
+            checkBrowses(1);
+            sim.SetInfraIfImpairmentHook(nullptr);
+            puts("PASS  lost lamp goodbye ages out of the LAN browser while desk renews");
+            return 0;
+        }
         sim.AdvanceTime(15000);
         checkBrowses(1);
         sim.AdvanceTime(181000);
@@ -460,7 +529,7 @@ int main(int argc, char **argv)
         VerifyOrQuit(!otSrpServerGetNextHost(&routers[1]->GetInstance(), nullptr));
         checkBrowses(1);
         VerifyOrQuit(maxLanTtl > 0 && maxLanTtl <= 180);
-        puts("PASS  split 180 s lease renewal and post-expiry withdrawal on both gateways");
+        puts("PASS  split renewal and sustained absence after explicit lamp removal");
         return 0;
     }
     WiredOnly(sim, &lan.GetInstance(), observer, &routers[0]->GetInstance(), configs[0]);

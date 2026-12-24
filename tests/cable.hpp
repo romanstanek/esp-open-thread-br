@@ -208,7 +208,7 @@ static void CablePacket(const InfraIfPacketInfo &info, std::vector<uint8_t> &byt
 }
 
 static void Cable(Core &sim, Node &leader, Node &a, Node &b, Node &child,
-                  Probes &probes, bool custom, Node *lan, int offsetMs, unsigned pollMs)
+                  Probes &probes, bool custom, Node *lan, int offsetMs, unsigned pollMs, unsigned phaseMs)
 {
     const auto aid = otThreadGetRloc16(&a.GetInstance()), bid = otThreadGetRloc16(&b.GetInstance());
     CableEcho echo(lan, a, b);
@@ -227,7 +227,7 @@ static void Cable(Core &sim, Node &leader, Node &a, Node &b, Node &child,
     }
     SuccessOrQuit(otPlatInfraIfStateChanged(&a.GetInstance(), 1, false));
     unsigned oldLow = 0, newLive = 0, expired = 0, reverse = 0, restored = 0;
-    unsigned winnerOnB = 0;
+    unsigned winnerOnB = 0, favoredOnB = 0;
     bool repliedBeforeSwitch = false;
     const unsigned probeAt = 60000 + offsetMs;
     for (unsigned elapsed = 100; elapsed <= 450000; elapsed += 100) {
@@ -264,8 +264,17 @@ static void Cable(Core &sim, Node &leader, Node &a, Node &b, Node &child,
             VerifyOrQuit((reclaim ? old : fresh) == Preferred);
             VerifyOrQuit((reclaim ? fresh : old) == (expired ? Absent : Deprecated));
         }
-        if (lan && elapsed % 500 == 0) {
-            echo.a.Sync(!trace.down);
+        // Sample B's manager every 100 ms independently of the simulated
+        // worker. Only Sync changes the forwarding policy used by the echo.
+        if (lan && elapsed >= 60000 && elapsed <= 68000) {
+            if (Favored(b, winner)) {
+                if (!favoredOnB) favoredOnB = elapsed;
+            } else {
+                VerifyOrQuit(!favoredOnB);
+            }
+        }
+        if (lan && elapsed % 500 == 0) echo.a.Sync(!trace.down);
+        if (lan && elapsed % 500 == phaseMs) {
             echo.b.Sync(true);
             if (elapsed >= 60000 && !winnerOnB && echo.b.installed && echo.b.omr == winner) {
                 winnerOnB = elapsed;
@@ -273,6 +282,8 @@ static void Cable(Core &sim, Node &leader, Node &a, Node &b, Node &child,
                 // Record actual event order independently of forwarding success.
                 repliedBeforeSwitch = echo.id == 4 && echo.returned;
             }
+        }
+        if (lan && elapsed % 500 == 0) {
             const auto &current = custom ? probes.oldAddr : probes.newAddr;
             const auto &loser = custom ? probes.newAddr : probes.oldAddr;
             if (elapsed == 32000) echo.Send(echo.b, probes.newAddr);
@@ -281,6 +292,8 @@ static void Cable(Core &sim, Node &leader, Node &a, Node &b, Node &child,
             if (elapsed == 52000) echo.Check(nullptr);
             if (elapsed == 68000) {
                 VerifyOrQuit(winnerOnB && echo.b.omr == winner && !trace.returned);
+                VerifyOrQuit(favoredOnB && winnerOnB >= favoredOnB && winnerOnB - favoredOnB < 500);
+                printf("phase_ms=%u favored_on_b=%u\n", phaseMs, favoredOnB);
                 unsigned reply = echo.returned ? echo.replyAt - trace.start : 0;
                 VerifyOrQuit(echo.sent - trace.start == probeAt);
                 bool stale = custom && probeAt >= winnerOnB;

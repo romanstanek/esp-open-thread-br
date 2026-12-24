@@ -5,12 +5,16 @@
 
 struct RefreshTrace {
     Node &sender, &observer;
+    const char *instance = "bench._demo._udp.local.";
+    const char *hostname = "lab-node.local.";
+    bool suppress = false;
+    unsigned goodbyes = 0;
     struct Record {
         const char *name;
-        unsigned ttl = 0, last = 0, missing = 0;
+        unsigned ttl = 0, last = 0, missing = 0, positives = 0;
     } records[4]{{"ptr"}, {"srv"}, {"txt"}, {"aaaa"}};
 
-    static void Observe(const InfraIfPacketInfo &info, std::vector<uint8_t> &packet, PacketAction &, void *context)
+    static void Observe(const InfraIfPacketInfo &info, std::vector<uint8_t> &packet, PacketAction &action, void *context)
     {
         auto &trace = *static_cast<RefreshTrace *>(context);
         constexpr unsigned offset = sizeof(Ip6::Header) + sizeof(Ip6::UdpHeader);
@@ -20,6 +24,8 @@ struct RefreshTrace {
         Ip6::Address dest;
         memcpy(dest.mFields.m8, &packet[24], 16);
         if (!trace.observer.mInfraIf.HasAddress(dest) && !dest.IsMulticast()) return;
+
+        if (trace.suppress) action.mDrop = true;
 
         // Use the SDK's DNS compression parser with offsets relative to
         // the DNS header. Do not count known answers in refresh queries.
@@ -46,7 +52,7 @@ struct RefreshTrace {
             uint16_t data = pos + sizeof(rr);
             pos += rr.GetSize();
             if (i >= answers && i < additional) continue;
-            const char *instance = "bench._demo._udp.local.";
+            const char *instance = trace.instance;
             unsigned index;
             if (rr.GetType() == RR::kTypePtr && !strcmp(owner, "_demo._udp.local.")) {
                 Dns::Name::Buffer target;
@@ -57,10 +63,16 @@ struct RefreshTrace {
                 index = 1;
             } else if (rr.GetType() == RR::kTypeTxt && !strcmp(owner, instance)) {
                 index = 2;
-            } else if (rr.GetType() == RR::kTypeAaaa && !strcmp(owner, "lab-node.local.")) {
+            } else if (rr.GetType() == RR::kTypeAaaa && !strcmp(owner, trace.hostname)) {
                 index = 3;
             } else continue;
-            VerifyOrQuit((rr.GetClass() & 0x7fff) == RR::kClassInternet && rr.GetTtl());
+            VerifyOrQuit((rr.GetClass() & 0x7fff) == RR::kClassInternet);
+            if (trace.suppress) {
+                if (!rr.GetTtl()) trace.goodbyes |= 1u << index;
+                continue;
+            }
+            VerifyOrQuit(rr.GetTtl());
+            ++trace.records[index].positives;
             trace.records[index].ttl = rr.GetTtl();
             trace.records[index].last = Core::Get().GetNow().GetValue();
         }

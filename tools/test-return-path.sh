@@ -29,6 +29,7 @@ python3 tests/demotion_controls.py "$build"
 if [[ $radio == ON ]]; then
     cmake --build "$build" --target openbr-stop-path
     python3 tests/cable_polls.py "$build"
+    python3 tests/cable_polls.py "$build" --phases
     python3 tests/stop_path.py "$build"
     python3 tests/stop_controls.py "$build"
     python3 tests/stop_wire.py "$build"
@@ -117,12 +118,13 @@ mkdir -p "$build/split-bounded"
 for seed in {1..100}; do
     log="$build/split-bounded/$seed.log"
     if ! OT_NEXUS_SEED="$seed" "$build/openbr-srp-split" --bounded-lease >"$log" 2>&1 ||
-       ! grep -Fxq 'PASS  split 180 s lease renewal and post-expiry withdrawal on both gateways' "$log"; then
+       ! grep -Fxq 'PASS  split renewal and sustained absence after explicit lamp removal' "$log"; then
         echo "Bounded split lease failure with OT_NEXUS_SEED=$seed" >&2
         tail -10 "$log" >&2
         exit 1
     fi
 done
-echo "PASS  split 180 s lease renewal and post-expiry withdrawal (100 seeds)"
+echo "PASS  split renewal and sustained absence after explicit lamp removal (100 seeds)"
+python3 tests/split_expiry.py "$build"
 exit
 }

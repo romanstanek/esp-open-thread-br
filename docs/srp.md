@@ -1093,6 +1093,55 @@ be positive and no greater than 180 seconds. This simulation checks the
 SDK's lease and discovery behavior. The physical trial separately needs
 timestamps, all four record types on the wire and the four console logs.
 
+### Missing the removal announcement
+
+Use `OT_NEXUS_SEED=1 build-ot-radio/openbr-srp-split --miss-goodbye`
+for the matched loss case. It shares the 180-second lease setup and
+renewal check. Starting at explicit removal, the simulator drops the
+right gateway's multicast and browser-directed mDNS responses. The
+observer checks for zero-TTL PTR, SRV, TXT and AAAA records in those
+dropped responses. It retains each last positive TTL from before the
+loss. The right server must be empty after one second, while the LAN
+browser still lists both services.
+
+Run `python3 tests/split_expiry.py build-ot-radio` or substitute
+`build-ot-return` for TREL. The runner pairs 100 seeds with
+`--miss-goodbye` and `--miss-goodbye-30`. Only the right client's
+requested TTL changes. Both cases keep the SRP lease at 180 seconds
+and the key lease at 900 seconds. Times below start at the explicit
+removal command. The PTR count includes positive lamp records observed
+from the start of LAN browsing until removal.
+
+| Configuration | Lamp TTL | Stale LAN entry, min / median / max (s) | Positive PTR records per run |
+| --- | ---: | ---: | ---: |
+| Radio only | 180 s | 98.102 / 100.969 / 103.593 | 4 |
+| Radio only | 30 s | 20.075 / 20.135 / 20.229 | 11 |
+| TREL enabled | 180 s | 97.954 / 101.168 / 103.633 | 4 |
+| TREL enabled | 30 s | 20.051 / 20.138 / 20.229 | 11 |
+
+The browser still listed `lamp` one millisecond before its observed
+PTR deadline and removed it exactly at that deadline in all 400 runs.
+With either TTL, a fresh Thread browse at +1 s through the left gateway
+returned both services. The right gateway, which owned the removed
+registration, returned only `desk` at +6 s. With a 180-second TTL, the
+left gateway still returned both at +16, +31, +61 and +91 s. Its
+ten-second cap limits each answer. A new query can obtain another
+answer from the same cached LAN publication. The runner checks the
+returned lamp PTR TTL against both the cap and remaining LAN lifetime
+rounded up at query time. After LAN expiry both Thread queries returned
+only `desk` with the impairment still active and its SRP grant live.
+
+The shorter TTL reduced stale time for each paired seed but generated
+more positive records. Compare actual traffic on the isolated bench
+before considering a default change. The observed intervals depend on
+the last refresh relative to removal.
+
+This measures natural LAN browser PTR expiry after explicit server
+removal. The earlier `--bounded-lease` case delivers the goodbye and
+checks continued absence. Neither establishes silent SRP lease expiry
+on hardware. Use the [separate lifecycle trial](discovery-trial.md)
+for that evidence.
+
 ### Replay all five discovery phases
 
 Use [split_trial.py](../tools/split_trial.py) from the process that

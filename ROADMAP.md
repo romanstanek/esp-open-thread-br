@@ -3676,14 +3676,30 @@ Keep automatic preference as the control in physical recovery trials.
 
 The [short-lease split discovery trial](docs/srp.md#check-short-leases-in-nexus)
 passed 100 seeds each with radio only and with TREL enabled. Both
-gateways retained both services past
-the initial lease and reported only the surviving service after removal
-and cache expiry. The four-profile synthetic rehearsal also passed all
-48 queries against the retained `0931535` image identities. The live
+gateways retained both services past the initial lease and reported only
+the surviving service after explicit removal and again more than 180
+seconds later. The four-profile synthetic rehearsal also passed all 48
+queries against the retained `0931535` image identities. The live
 runner now checks the departing publication's TTL before removal.
 Separate offline replay rejected a renewal 61 seconds after silent clear
 even when the server deletion and LAN goodbye agreed with that renewal.
 Physical service publication, update, expiry and recovery remain open.
+
+### Survivor refresh timing and missed discovery withdrawals (Nexus)
+
+The [survivor refresh comparison](docs/renumbering.md#survivor-refresh-timing-during-reconnect)
+ran twice with identical results across five sampling phases. Automatic
+preference delivered all 2,000 probes. Forced high preference delivered
+572 of 2,000. B rejected 800 requests at ingress and 628 replies after
+switching prefixes. When measuring a physical outage, record the time
+each router applies a new route as well as the carrier change.
+
+In [400 missed-goodbye trials](docs/srp.md#missing-the-removal-announcement)
+a fresh Thread browse through the other gateway could still return the
+removed name. A 30-second lamp TTL reduced median LAN staleness from
+about 101 to 20 seconds in both configurations. Positive lamp PTR records
+rose from four to eleven per run. These measurements used simulated
+publishers and packet loss. The physical discovery trial remains open.
 
 ## Evidence for every milestone
 

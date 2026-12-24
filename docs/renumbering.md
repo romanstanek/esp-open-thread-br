@@ -708,3 +708,41 @@ Thread activity and phase. The 2,500 and 5,000 ms rows illustrate why
 a shorter setting alone cannot guarantee delivery. Preserve the automatic
 preference control in hardware experiments and measure both directions.
 The wired next hop here is scripted. No physical cable was removed.
+
+### Survivor refresh timing during reconnect
+
+Run `python3 tests/cable_polls.py build-ot-radio --phases --full` on
+the radio-only build. The shorter `--phases` regression uses four seeds.
+Each seed fixes the poll period, request time and A's refresh schedule.
+Only B's 500 ms sampling schedule shifts. Each run starts a fresh
+simulator. A reconnects immediately after the phase-zero refresh, so
+phase zero gives B its first post-return refresh at +500 ms. The other
+four phases put that refresh at +100, +200, +300 or +400 ms.
+
+With forced high preference, B's manager already favored OLD at the
+first observation 100 ms after reconnect in all 2,000 trials. The
+forwarding policy changed on the next scheduled sample, including a
+sample on that same tick. The table gives deliveries out of 100 per
+cell. A request on the refresh tick enters after the policy change.
+
+| Child poll | Request | +100 ms | +200 ms | +300 ms | +400 ms | +500 ms |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 250 ms | At reconnect | 40 | 78 | 100 | 100 | 100 |
+| 1,000 ms | At reconnect | 5 | 5 | 5 | 23 | 38 |
+| 250 ms | +400 ms | 0 | 0 | 0 | 0 | 46 |
+| 1,000 ms | +400 ms | 0 | 0 | 0 | 0 | 32 |
+
+For the +400 ms request the first four columns lost all probes at
+ingress. All other losses occurred on the return path. For matched
+admitted requests the child address state and reply timestamp at B
+were unchanged across phases. A same-millisecond reply is classified
+by its callback order relative to the actual refresh. Automatic
+preference retained NEW and delivered all 2,000 probes.
+
+The simulator samples the manager every 100 ms. It cannot resolve the
+exact instant of a preference change between samples. B's forwarding
+update is synchronous here. On hardware, ND traffic can wake the worker
+early, discovery and election retry can shorten its wait, and the
+TCP/IP thread applies the result separately. Capture both directions
+and actual refresh timing before attributing a hardware loss to this
+mechanism. These results provide no reason to delay route updates.
