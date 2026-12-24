@@ -129,7 +129,7 @@ def verify_leases(lines, times, goodbye, *, withdrawals=None, first_positive=Non
             "goodbye_minus_estimated_expiry_ms": (goodbye - deadline) / 10**6}
 
 
-def verify(frames, times, router, browser, address, *, native_startup=False, leases=None):
+def verify(frames, times, router, browser, address, *, native_startup=False, leases=None, studio_ttl=None):
     require(len(times) == len(PHASES), "missing trial markers")
     require(router != browser and router.is_link_local and browser.is_link_local,
             "need distinct link-local router and browser")
@@ -207,6 +207,11 @@ def verify(frames, times, router, browser, address, *, native_startup=False, lea
             if phase == "remove" and key == (HOST, AAAA) and value == address:
                 continue
             require(key in wanted and value == wanted[key], f"{phase}: stale or unexpected record")
+            # The pinned multicast responder uses the registered service
+            # TTL, not the remaining lease. The unchanged host can retain
+            # its earlier AAAA registration across the service rename.
+            if studio_ttl is not None and version == 3 and kind in (PTR, SRV, TXT):
+                require(ttl == studio_ttl, "studio service TTL differs from server grant")
             if phase == "update" and kind in (SRV, TXT):
                 # Any of the packets in the first capture tick could have
                 # arrived first. A later refresh need not repeat the flush.
@@ -266,6 +271,8 @@ def verify(frames, times, router, browser, address, *, native_startup=False, lea
         report["studio"] = verify_leases(leases, times, goodbyes["clear"], withdrawals=withdrawals,
                                          first_positive=first_positive)
         require(probes["clear"] > max(withdrawals.values()), "quiet probe before complete studio withdrawal")
+        if studio_ttl is not None:
+            report["studio"]["verified_service_ttl_s"] = studio_ttl
         report["scope"] = "Ethernet mDNS records and sampled studio server lease"
     if native_startup:
         require(advertised is not None and advertised < first_browse,
@@ -303,11 +310,11 @@ def check_link(stream, endpoints):
     return end
 
 
-def verify_capture(stream, times, router, browser, address, *, leases=None):
+def verify_capture(stream, times, router, browser, address, *, leases=None, studio_ttl=None):
     """Bind link-local evidence to one captured Ethernet segment."""
     from mdns_pcap import packets
     check_link(stream, (router, browser))
-    return verify(packets(stream), times, router, browser, address, leases=leases)
+    return verify(packets(stream), times, router, browser, address, leases=leases, studio_ttl=studio_ttl)
 
 
 def main():
@@ -345,12 +352,14 @@ def main():
             times = markers(stream)
             require(len(times) == len(PHASES), "missing trial markers")
             require(not args.peer_log or args.studio_log, "--peer-log requires --studio-log")
+            studio_ttl = None
             if args.studio_log:
                 from studio_samples import replay
                 peer_lines = args.peer_log.read_text().splitlines() if args.peer_log else None
                 with args.studio_log.open() as raw:
-                    leases = replay(raw, args.peer, times, peer_lines=peer_lines)
-            report = verify_capture(capture, times, args.router, args.browser, args.peer, leases=leases)
+                    leases, studio_ttl = replay(raw, args.peer, times, peer_lines=peer_lines)
+            report = verify_capture(capture, times, args.router, args.browser, args.peer,
+                                    leases=leases, studio_ttl=studio_ttl)
             if args.studio_log:
                 report["studio"]["verified_server_exchanges"] = len(leases)
             if args.peer_log:

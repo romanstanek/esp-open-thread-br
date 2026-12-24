@@ -44,15 +44,15 @@ def validate_exchange(row, command, first, previous):
 
 def sample(row, peer, first, previous):
     validate_exchange(row, COMMAND, first, previous)
-    remaining, key = service_leases(row["reply"], peer)
+    remaining, key, ttl = service_leases(row["reply"], peer)
     if remaining == "deleted" and previous:
         # On natural expiry the pinned server retains the name without
         # moving the key deadline. A fresh deregistration can reset it.
-        _, old_key = service_leases(previous["reply"], peer)
+        _, old_key, _ = service_leases(previous["reply"], peer)
         elapsed = row["end_ns"] - previous["end_ns"]
         require(abs(elapsed - (old_key - key) * 10**6) <= 1_250_000_000,
                 "studio key deadline changed on deletion")
-    return remaining
+    return remaining, ttl
 
 
 def peer_reply(row, expected):
@@ -75,15 +75,19 @@ def verify_peer_clear(lines, first, previous, following, marker):
 
 
 def replay(lines, peer, times, *, peer_lines=None):
-    """Extract only completed commands. The Ethernet verifier checks grant timing."""
+    """Return completed lease samples and their common granted service TTL."""
     first = previous = None
     samples = []
+    granted_ttl = None
     empty_ns = None
     deleted = False
     for line in lines:
         require(not deleted, "extra queries after studio deletion")
         row = json.loads(line, object_pairs_hook=unique)
-        remaining = sample(row, peer, first, previous)
+        remaining, ttl = sample(row, peer, first, previous)
+        if ttl is not None:
+            require(granted_ttl in (None, ttl), "studio service TTL changed during trial")
+            granted_ttl = ttl
         require(times[4] < row["start_ns"] and row["end_ns"] < times[6], "query outside studio interval")
         if peer_lines is not None and row["end_ns"] > times[5]:
             require(remaining != "deleted", "server not live after clear")
@@ -99,7 +103,8 @@ def replay(lines, peer, times, *, peer_lines=None):
         samples.append(f'{row["end_ns"]} {remaining}')
     require(deleted, "studio deletion not observed")
     require(peer_lines is None, "missing server observation after peer clear")
-    return samples
+    require(granted_ttl is not None, "missing live studio grant")
+    return samples, granted_ttl
 
 
 def timed_exchange(out, command, exchange, clock):
@@ -130,7 +135,7 @@ def collect(path, peer, exchange, *, clock=time, timeout_s=900):
     with os.fdopen(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w") as out:
         while clock.monotonic_ns() < deadline:
             row = timed_exchange(out, COMMAND, exchange, clock)
-            remaining = sample(row, peer, first, previous)
+            remaining, _ = sample(row, peer, first, previous)
             if remaining == "deleted":
                 require(previous, "studio already deleted")
                 return

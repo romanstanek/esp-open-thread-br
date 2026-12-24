@@ -11,12 +11,13 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "tools"))
 from discovery_trial import GROUP, PHASES, QUERY, SECOND
 from studio_samples import COMMAND, clear_peer, collect, replay
+from mdns_wire import AAAA, PTR, SRV, TXT
 from test_mdns_pcap import frame, header, record
 
 reply = runpy.run_path(str(HERE / "studio_service.py"))["reply"]
 fixture = runpy.run_path(str(HERE / "discovery_trial.py"))
 ROUTER, BROWSER, PEER, response = (fixture[k] for k in ("ROUTER", "BROWSER", "PEER", "response"))
-TIMES = [s * SECOND for s in (1, 13, 18, 23, 27, 220, 396, 402)]
+TIMES = [s * SECOND for s in (1, 13, 18, 23, 27, 220, 410, 416)]
 
 
 HOST = 'name:"lab-node", state:Registered, addrs:auto\nDone'
@@ -53,12 +54,12 @@ class PeerClock(Console):
         return super().monotonic_ns()
 
 
-def ethernet(expiry, shift=0):
+def ethernet(expiry, shift=0, ttl=180, extra=()):
     goodbye = response(3, ttl=0)
     events = [(2, QUERY), (24, response(2, True)), (expiry, goodbye),
-              (390 + shift, QUERY), (403 + shift, response(4, True))]
-    for t, version in ((14, 1), (19, 2), (28, 3), (214, 3), (397 + shift, 4)):
-        events.extend([(t, QUERY), (t + 1, response(version))])
+              (404 + shift, QUERY), (417 + shift, response(4, True)), *extra]
+    for t, version in ((14, 1), (19, 2), (28, 3), (214, 3), (411 + shift, 4)):
+        events.extend([(t, QUERY), (t + 1, response(version, ttl=ttl if version == 3 else None))])
     data = bytearray(header())
     for t, payload in sorted(events):
         src = BROWSER if payload == QUERY else ROUTER
@@ -78,12 +79,12 @@ class Samples(unittest.TestCase):
         collect(self.log, PEER, console.exchange, clock=console)
         self.lines = self.log.read_text().splitlines()
 
-    def check(self, expiry, *options, shift=0):
+    def check(self, expiry, *options, shift=0, ttl=180, extra=()):
         times = TIMES[:6] + [t + shift * SECOND for t in TIMES[6:]]
         stamps = self.root / "trial.times"
         stamps.write_text("".join(f"{phase} {ns}\n" for phase, ns in zip(PHASES, times)))
         path = self.root / "trial.pcap"
-        path.write_bytes(ethernet(expiry, shift))
+        path.write_bytes(ethernet(expiry, shift, ttl, extra))
         return subprocess.run([sys.executable, HERE.parent / "tools/discovery_trial.py", "check",
                                stamps, path, *map(str, (ROUTER, BROWSER, PEER)), *options],
                               text=True, capture_output=True)
@@ -94,10 +95,39 @@ class Samples(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         info = json.loads(result.stdout)["studio"]
         self.assertEqual(info["renewals"], 2)
+        self.assertEqual(info["verified_service_ttl_s"], 180)
         self.assertEqual(info["verified_server_exchanges"], len(self.lines))
         self.assertEqual(info["deletion_bracket_ms"], 1000)
         self.assertNotIn(str(PEER), result.stdout)
         self.assertEqual(self.check(380, "--studio-log", self.log).returncode, 2)
+
+    def test_granted_ttl(self):
+        args = ("--studio-log", self.log)
+        for ttl in (3, 179, 181):
+            result = self.check(387, *args, ttl=ttl)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("TTL differs", result.stderr)
+
+        # Announcements and refreshes outside a query window count too.
+        # The unchanged host's independent registration can have another TTL.
+        extra = [(27, response(3, ttl=180)), (221, response(3, ttl=180)),
+                 (222, response(3, kinds=(AAAA,), ttl=90))]
+        result = self.check(387, *args, extra=extra)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for t in (27, 221):
+            for kind in (PTR, SRV, TXT):
+                with self.subTest(t=t, kind=kind):
+                    result = self.check(387, *args, extra=[(t, response(3, kinds=(kind,), ttl=179))])
+                    self.assertEqual(result.returncode, 2)
+                    self.assertIn("TTL differs", result.stderr)
+
+        changed = self.lines[1].replace("ttl: 180", "ttl: 30")
+        with self.assertRaisesRegex(ValueError, "TTL changed"):
+            replay([self.lines[0], changed, *self.lines[2:]], PEER, TIMES)
+        self.log.write_text(self.log.read_text().replace("ttl: 180", "ttl: 30"))
+        result = self.check(387, *args, ttl=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["studio"]["verified_service_ttl_s"], 30)
 
     def test_peer_clear(self):
         path = self.root / "peer.jsonl"

@@ -40,7 +40,7 @@ def service_leases(reply: str, peer: IPv6Address):
         deleted = take()
         if deleted == "    deleted: true":
             expect("key-lease: 900")
-            records[name] = "deleted", remaining_ms(take(), "key-lease", 900)
+            records[name] = "deleted", remaining_ms(take(), "key-lease", 900), None
             continue
         require(name == studio and deleted == "    deleted: false", "unexpected live service")
         expect("subtypes: (null)", "port: 12347", "priority: 0", "weight: 0")
@@ -55,7 +55,7 @@ def service_leases(reply: str, peer: IPv6Address):
         expect("TXT: [v=33]", "host: lab-node.default.service.arpa.")
         match = re.fullmatch(r"    addresses: \[([0-9a-fA-F:]+)\]", take())
         require(match and IPv6Address(match[1]) == peer, "wrong studio peer")
-        records[name] = lease, key
+        records[name] = lease, key, int(ttl[1])
     require(studio in records, "missing studio registration")
     return records[studio]
 

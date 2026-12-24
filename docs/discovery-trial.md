@@ -448,6 +448,13 @@ counts successful raw reply checks. Require `verified_peer_exchanges`
 of four for the local clear. Older server-only replays omit this field
 and cannot demonstrate what the peer did.
 
+With `--studio-log`, require a stable service TTL of 30 to 180 seconds.
+Every positive multicast studio PTR, SRV and TXT must match that grant,
+including unsolicited refreshes. The report records it as
+`verified_service_ttl_s`. The unchanged host can retain its earlier
+AAAA lifetime. Include that lifetime in the quiet deadline. The manual
+lease-only format lacks TTL evidence.
+
 ### Correlate withdrawal with server expiry
 
 An immediate deregistration can produce the same Ethernet goodbye as
