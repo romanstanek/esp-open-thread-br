@@ -135,6 +135,22 @@ The fixed console waits leave packet timing unresolved.
 
 ### Four-board qualification on 24 December
 
+Candidate `1ab817e` passed the clean host suite, four Backbone TMF builds
+and the artifact recheck after automatic cleanup. Each ELF and app
+binary contained both sequence and timing fields. The retained checkout
+uses 912 MiB after removing 8,663 intermediates totaling 4,450 MiB.
+The report SHA-256 is
+`5707a971a8128d219e4e0e3b98a0ada33876988fb3a62e173c738ed9fe877b27`.
+ELF SHA-256 prefixes are `2b5a3309bee1e3af` (S3), `0bb7e84534c2f372`
+(Waveshare), `a7af58b7594dfb40` (MP10) and `1cdaded0042400c2` (P4).
+
+All ten [offline replays](README.md#four-board-backbone-tmf-preflight)
+passed on these artifacts, including synthetic Matter and sleepy UDP
+tests across 12 ordered pairs each. The candidate remains unflashed.
+The installed firmware completed 3,640 physical rounds with all 14,560
+wired replies and 7,279 of 7,280 mesh replies. The timeout in round
+2762 still prevents endurance acceptance.
+
 The clean Backbone TMF build of `770e12b` passed host tests, all four
 builds, the eight existing synthetic replays and the retained artifact
 check. Report SHA-256 is
