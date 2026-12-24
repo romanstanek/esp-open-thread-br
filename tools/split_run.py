@@ -59,10 +59,10 @@ def run(directory, servers, peers, root, links, browser, *, exchange, adds, capt
     window = split_wire.WithdrawalWindow()
     observed_links = {}
 
-    def check(path, **control):
-        # Compare browser and gateway MACs and VLANs before authorizing
-        # removal. Final replay also checks the complete phase timestamps.
-        current, _ = split_trial.lan(path, routers, 0, clock.time_ns() + SECOND, window=window, **control)
+    def check(path, opened, **control):
+        # Reject buffered traffic from earlier captures before authorizing
+        # removal. Reuse the same lower bound across all withdrawal flushes.
+        current, _ = split_trial.lan(path, routers, opened, clock.time_ns() + SECOND, window=window, **control)
         for source, link in current.items():
             require(observed_links.setdefault(source, link) == link, "Ethernet identity changed between captures")
 
@@ -131,26 +131,29 @@ def run(directory, servers, peers, root, links, browser, *, exchange, adds, capt
     with mdns(exchange, ports, clock=clock) as set_enabled:
         observe("local")
         path = directory / "both.pcap"
+        opened = clock.time_ns()
         with capture(path):
             set_enabled(True)
             clock.sleep(5)
             browse()
             clock.sleep(2)
-        check(path, initial=browser)
+        check(path, opened, initial=browser)
         observe("both")
         for phase, enabled in (("disabled", False), ("restored", True)):
             set_enabled(enabled)
             clock.sleep(5)
             path = directory / (phase + ".pcap")
+            opened = clock.time_ns()
             with capture(path):
                 probes()
-            check(path, **{phase: browser})
+            check(path, opened, **{phase: browser})
             observe(phase)
 
         path = directory / "withdrawal.pcap"
         latest = previous.copy()
         mono = clock.monotonic_ns()
-        offset = clock.time_ns() - mono
+        opened = clock.time_ns()
+        offset = opened - mono
         with capture(path) as flush:
             recheck()
             probes()
@@ -162,7 +165,7 @@ def run(directory, servers, peers, root, links, browser, *, exchange, adds, capt
                 try:
                     if path.stat().st_size < 24:
                         raise split_wire.MissingProbes("missing tap header")
-                    check(path, restored=browser)
+                    check(path, opened, restored=browser)
                     break
                 except split_wire.MissingProbes:
                     if attempt == 20:
@@ -176,7 +179,7 @@ def run(directory, servers, peers, root, links, browser, *, exchange, adds, capt
             split_registration.recheck_lamp(exchange, servers[1], peers[1], ports["p4"])
             # Include frames delivered while the final board reads ran.
             flush()
-            check(path, restored=browser)
+            check(path, opened, restored=browser)
             now()
             require(owns_lamp() is True, "lost ownership before removal")
             require(exchange("waveshare", "ot srp client host remove 1").strip() == "Done",
@@ -184,6 +187,6 @@ def run(directory, servers, peers, root, links, browser, *, exchange, adds, capt
             await_removal(exchange, clock, peer=peers[1])
             wait_goodbye(path, flush)
             probes()
-        check(path, withdrawn=browser)
+        check(path, opened, withdrawn=browser)
         observe("withdrawn", last_poll=latest)
     return split_trial.verify(directory, servers, peers, root, links, browser, report_sha256=report_sha256)

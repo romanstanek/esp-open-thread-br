@@ -422,6 +422,28 @@ class Driver(unittest.TestCase):
         self.assertEqual((len(lab.queries), lab.removals), (7, 0))
         self.assertFalse(lab.active)
 
+    def test_stale_capture_aborts_before_removal(self):
+        # Backdate only the tap packets. The collector's wall and monotonic
+        # clocks remain synchronized and the two probes still have valid spacing.
+        for phase, count in (("both", 1), ("disabled", 3), ("restored", 5), ("withdrawal", 7)):
+            lab = Bench()
+            browse = lab.browse
+
+            def stale():
+                current = "withdrawal" if lab.withdrawing else lab.console.phase
+                offset = 10 * 10**9 if current == phase and not lab.removed else 0
+                lab.now -= offset
+                try:
+                    browse()
+                finally:
+                    lab.now += offset
+
+            with self.subTest(phase=phase), patch.object(lab, "browse", stale):
+                with self.assertRaisesRegex(ValueError, "LAN capture outside phase"):
+                    lab.execute()
+                self.assertEqual((len(lab.queries), lab.removals), (count, 0))
+                self.assertFalse(lab.active)
+
     def test_lamp_changed_during_probes(self):
         for fault in ("second-service", "different-host", "late-ttl"):
             lab = Bench()

@@ -1376,6 +1376,10 @@ to show that its socket opened or was released, including status calls.
 This covers the firmware's three-second opening window. Keep a separate
 timeout on each exchange. Before removal the runner allows two extra
 seconds for the tap to deliver buffered probes without resending them.
+Every live capture check rejects packets dated at or before that
+capture's opening timestamp. Both pre-removal flushes use the same
+start time so earlier packets from that capture remain valid. A stale
+capture stops the runner before it removes the lamp registration.
 On live status reads the runner rejects pending boot restore, incomplete
 route withdrawal and failed cleanup before saving the identity excerpt.
 A completed automatic restore followed by a clean stop is valid. Keep
