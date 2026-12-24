@@ -1465,6 +1465,15 @@ the local Backbone TMF images. Omit `--btmf` for factory images.
 Without a build root the standalone report sets `echo_image_checked`
 to false. Use campaign replay for qualification report verification.
 
+For each board, `radio_health.mac_errors` gives the change in
+`mac_unknown` and `mac_sec` across the whole campaign, including idle
+gaps. Use `pass_mac_errors` for the four before-to-after intervals
+in campaign order and `gap_mac_errors` for the three intervals between
+passes. A missing reading or a counter decrease leaves the affected
+intervals and the overall total null. A measured zero remains zero.
+These counters include background traffic and cannot identify which
+probe, if any, encountered a radio error.
+
 Replay the four passes independently of the saved matrix with the
 same local firmware artifacts. For the candidate use the same independently
 recorded digest as the collector. Require the resulting `candidate` entry

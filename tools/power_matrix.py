@@ -57,6 +57,11 @@ def _summary(report):
     survivor = cut["survivor"]
     errors = dict(cut_denied=survivor["forwarding"]["denied"], cut_refused=survivor["refused"],
                   cut_ip_tx=survivor["health"]["ip_tx_errors"], cut_ip_rx=survivor["health"]["ip_rx_errors"])
+    # B remains up throughout. The return interval begins at its last cut
+    # health poll, before the second probe train. A has no same-boot baseline.
+    for key, data in (("cut_mac", survivor), ("return_mac", console)):
+        if data["health"]["mac_errors"] is not None:
+            errors[key] = data["health"]["mac_errors"]
     for label, counters, ip in (("survivor", "forwarding", "survivor_ip"),
                                 ("returning", "returned_forwarding", "returned_ip")):
         errors[label] = dict(denied=console[counters]["denied"], ip_tx=console[ip]["ip_tx_err"],

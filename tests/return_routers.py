@@ -86,6 +86,7 @@ class Return(unittest.TestCase):
         self.assertEqual(result["returned_forwarding"], dict(requests=62, replies=52, denied=0))
         self.assertEqual(result["health"]["usb_intervals"], 2)
         self.assertEqual(result["health"]["rcp_intervals"], 2)
+        self.assertIsNone(result["health"]["mac_errors"])
         self.assertTrue(result["locator_changed"])
         unchanged = [line.replace("rloc16=1400", "rloc16=0c00") for line in self.lines]
         self.assertFalse(self.check(unchanged)[2]["locator_changed"])

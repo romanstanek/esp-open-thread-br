@@ -85,10 +85,14 @@ class UartTrial(unittest.TestCase):
         for phases in (("before",), ("ready", "after"), ("after",)):
             self.reject("mac_fcs=0", extended, phases)
         flags = fixture(self.root)
+        with self.assertRaisesRegex(ValueError, "MAC counters disagree"):
+            verify(self.root, "s3", flags, ELF, fault="reset", expected_mac_extra=True)
         for phase in PHASES:
             path = self.root / f"{phase}.log"
             path.write_text(path.read_text().replace("mac_fcs=0", extended))
-        result = verify(self.root, "s3", flags, ELF, fault="reset")
+        with self.assertRaisesRegex(ValueError, "MAC counters disagree"):
+            verify(self.root, "s3", flags, ELF, fault="reset", expected_mac_extra=False)
+        result = verify(self.root, "s3", flags, ELF, fault="reset", expected_mac_extra=True)
         self.assertEqual(result["probe_traffic"]["mac"]["mac_sec"], 0)
 
     def test_routing_intervention(self):

@@ -76,6 +76,15 @@ def echo_layout(image):
     return seq[0], ticks[0]
 
 
+def check_mac_sample(sample, expected_mac_extra):
+    """A missing read is distinct from an image with a different MAC layout."""
+    if expected_mac_extra and "unavailable" not in sample and "mac" not in sample:
+        raise ValueError("MAC counters disagree with image")
+    if expected_mac_extra is not None and sample.get("mac") is not None:
+        if (MAC_EXTRA[0] in sample["mac"]) is not expected_mac_extra:
+            raise ValueError("MAC counters disagree with image")
+
+
 def check_echo_sample(sample, previous, layout):
     if "unavailable" in sample:
         return
@@ -331,11 +340,7 @@ def summarize(lines, min_span, max_gap, max_heap_drop=None, expected_elf=None, r
             raise ValueError("mixed health task profiles")
         if tagged is not None and tagged != s["tagged"]:
             raise ValueError("mixed health snapshot formats")
-        if expected_mac_extra and "unavailable" not in s and "mac" not in s:
-            raise ValueError("MAC counters disagree with image")
-        if expected_mac_extra is not None and s.get("mac") is not None:
-            if (MAC_EXTRA[0] in s["mac"]) is not expected_mac_extra:
-                raise ValueError("MAC counters disagree with image")
+        check_mac_sample(s, expected_mac_extra)
         tagged = s["tagged"]
         profile = s["task_profile"]
         count += 1

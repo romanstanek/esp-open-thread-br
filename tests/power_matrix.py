@@ -3,6 +3,7 @@ from ipaddress import IPv6Address
 from itertools import permutations
 import json
 from pathlib import Path
+import re
 from runpy import run_path
 from struct import pack
 import subprocess
@@ -13,6 +14,7 @@ import unittest
 HERE = Path(__file__).resolve().parent
 case = run_path(str(HERE / "power_return.py"))
 from power_matrix import verify
+from fleet_endurance import extended_mac
 
 boards = tuple(case["LABELS"].values())
 trial = case["prior"]["Survivor"]()
@@ -79,6 +81,8 @@ class Matrix(unittest.TestCase):
             self.assertEqual(len(report["trials"]), 24)
             self.assertIs(report["lossless"], False)
             for result in report["trials"]:
+                self.assertNotIn("cut_mac", result["errors"])
+                self.assertNotIn("return_mac", result["errors"])
                 self.assertEqual(result["cut_missing"], 26)
                 self.assertEqual(result["return_missing"], 0)
                 self.assertEqual(result["first_returning_request_after_positive"],
@@ -113,6 +117,39 @@ class Matrix(unittest.TestCase):
             self.assertNotIn(manifest["peer"], bad.stderr)
 
 
+def check_mac(root, builds, pin, trials):
+    extended = {board for board in boards if extended_mac(
+        (root / case["build_directory"](board, True) / "open_br_ping.elf").read_bytes())}
+    for row in trials:
+        active = row["surviving"] in extended
+        assert row["errors"].get("cut_mac") == (dict(mac_unknown=2, mac_sec=3) if active else None)
+        assert row["errors"].get("return_mac") == (dict(mac_unknown=4, mac_sec=6) if active else None)
+    if not extended:
+        return
+    b = sorted(extended)[0]
+    pair = next(a for a in boards if a != b), b
+    before, after = case["fixture"](root, pair, builds, report_sha256=pin)
+
+    def replay(cut, returned):
+        return case["replay"](root, (cut, returned), pair, btmf=True, report_sha256=pin)
+
+    # A reset inside the return interval prevents a delta even if the
+    # closing counts exceed the opening ones. The cut is still observed.
+    reset = after.copy()
+    reset[1] = reset[1].replace("mac_sec=9 ", "mac_sec=0 ")
+    result = replay(before, reset)
+    assert result["console"]["health"]["mac_errors"] is None
+    assert result["cut"]["survivor"]["health"]["mac_errors"] == dict(mac_unknown=2, mac_sec=3)
+    for phase, index in ((0, 4), (1, 2), (1, 4)):
+        if index == 4 and phase and pair[0] not in extended:
+            continue
+        bad = [before.copy(), after.copy()]
+        bad[phase][index], n = re.subn(r" mac_unknown=\d+ mac_sec=\d+", "", bad[phase][index])
+        assert n == 1
+        with trial.assertRaisesRegex(ValueError, "MAC counter"):
+            replay(*bad)
+
+
 if __name__ == "__main__":
     if len(sys.argv) == 5 and sys.argv[1] == "--fleet" and sys.argv[3] == "--report-sha256":
         from handoff_peers import qualified_candidate
@@ -124,6 +161,7 @@ if __name__ == "__main__":
             generate(directory, root, candidate["app_elf_sha256"], pin)
             report = verify(directory, root, pin)
             assert report["candidate"] == candidate and len(report["trials"]) == 24
+            check_mac(root, candidate["app_elf_sha256"], pin, report["trials"])
             assert not report["lossless"] and all(row["cut_missing"] == 26 for row in report["trials"])
             print("PASS  24 synthetic leader power cuts and returns with pinned builds and measured fixture losses")
     else:

@@ -5,7 +5,7 @@ from pathlib import Path
 from runpy import run_path
 import time
 
-from echo_coverage import check_echo_history
+from echo_coverage import check_echo_history, mac_errors
 from endurance import SECTIONS, snapshots, summarize
 from fleet_endurance import HOST_LINKS, PROFILES, build_directory
 from handoff_peers import boot_capable, peer_build, qualified_candidate
@@ -142,7 +142,7 @@ def health(first, last, board, elf, builds, btmf):
             all(delta[k] == 0 for k in ("mle_router", "mle_detached", "mle_child", "mle_parent_chg")),
             "unexpected Thread transitions")
     return dict(uptime_span_s=b["t"] - a["t"], ip_tx_errors=delta["ip_tx_err"], ip_rx_errors=delta["ip_rx_err"],
-                ip_tx_ok=delta["ip_tx_ok"], ip_rx_ok=delta["ip_rx_ok"],
+                ip_tx_ok=delta["ip_tx_ok"], ip_rx_ok=delta["ip_rx_ok"], mac_errors=mac_errors(result),
                 rcp_intervals=result["rcp_intervals_observed"], usb_intervals=result["usb_intervals_observed"])
 
 

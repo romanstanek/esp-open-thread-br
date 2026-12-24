@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 
 from endurance import number
+from fleet_endurance import extended_mac
 from restore_trial import P4_BOOT_FORMAT, check_continuity, check_wired, inactive_grants, require, snapshot
 from verify import read_flags
 
@@ -38,13 +39,13 @@ def sample(path, flags, elf):
     return continuity, info, health, radio, routes, traffic
 
 
-def verify(directory, flags, elf, *, idle=False, require_p4_id=False):
+def verify(directory, flags, elf, *, idle=False, require_p4_id=False, expected_mac_extra=None):
     samples = [sample(directory / (name + ".log"), flags, elf) for name in ("before", "ready", "after")]
     before, ready, after = samples
     ids = ["p4_boot_id" in sample[2] for sample in samples]
     require(all(ids) or (not require_p4_id and not any(ids)), "missing P4 status boot ID")
     require(len({"usb_transport" in sample[2] for sample in samples}) == 1, "mixed USB transport coverage")
-    traffic, delta = check_continuity(samples)
+    traffic, delta = check_continuity(samples, expected_mac_extra=expected_mac_extra)
     require(all(delta[k] == 1 for k in ("episodes", "disconnects", "reopens", "spinel_confirmations"))
             and 1 <= delta["attempts"] <= 5 and delta["idle_attempts"] <= 1, "expected one recovery")
     # Each delay may wake one tick early at 100 Hz. Both uptimes truncate to seconds.
@@ -74,7 +75,7 @@ if __name__ == "__main__":
         image = (build / "open_br_ping.elf").read_bytes()
         require(image, "empty ELF")
         report = verify(args.directory, flags, hashlib.sha256(image).hexdigest(), idle=args.idle,
-                        require_p4_id=P4_BOOT_FORMAT in image)
+                        require_p4_id=P4_BOOT_FORMAT in image, expected_mac_extra=extended_mac(image))
     except (OSError, ValueError, KeyError):
         parser.error("check private snapshots, matching P4 USB recovery build and wired echo evidence")
     print(json.dumps(report, sort_keys=True))

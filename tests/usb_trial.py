@@ -81,10 +81,14 @@ class UsbTrial(unittest.TestCase):
         for phases in (("before",), ("ready", "after"), ("ready",)):
             self.reject(phases, "mac_fcs=0", extended)
         fixture(self.root)
+        with self.assertRaisesRegex(ValueError, "MAC counters disagree"):
+            verify(self.root, FLAGS, ELF, expected_mac_extra=True)
         for phase in PHASES:
             path = self.root / f"{phase}.log"
             path.write_text(path.read_text().replace("mac_fcs=0", extended))
-        result = verify(self.root, FLAGS, ELF, idle=False)
+        with self.assertRaisesRegex(ValueError, "MAC counters disagree"):
+            verify(self.root, FLAGS, ELF, expected_mac_extra=False)
+        result = verify(self.root, FLAGS, ELF, idle=False, expected_mac_extra=True)
         self.assertEqual(result["probe_traffic"]["mac"]["mac_unknown"], 0)
 
     def test_routing_intervention(self):

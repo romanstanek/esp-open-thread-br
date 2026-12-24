@@ -116,10 +116,10 @@ in total showing no service. The updated listing still took about 108 seconds to
 Physical discovery needs independent service and packet observations.
 
 The 48-hour physical soak started on 23 December cannot pass the
-zero-loss check. At 32 hours 45 minutes the four boards had 394 samples
-with no reported health issues. All 15,720 wired replies arrived through
-MP10, including three that took at least one second. Of 7,860 mesh
-probes, 7,859 returned. In round 2762 the P4 CLI
+zero-loss check. At 32 hours 55 minutes the four boards had 396 samples
+with no reported health issues. All 15,800 wired replies arrived through
+MP10, including three that took at least one second. Of 7,900 mesh
+probes, 7,899 returned. In round 2762 the P4 CLI
 reported one packet sent to MP10 and none received within one second.
 The opposite probe took 36 ms. The next round passed in both directions.
 The observer stopped and the collector continued for diagnosis.

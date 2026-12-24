@@ -225,6 +225,37 @@ block prints `mac_counters=unavailable`.
   Allow at least 1,084 bytes including CRLF for a full counter line.
   A radio can discard corrupt frames before the host sees them.
 
+### Receive errors across failover
+
+Use the [four-board checklist](four-board-failover-checklist.md) with
+the selected firmware ELFs. A populated MAC sample must match the
+image's counter layout. An explicit unavailable reading supplies no
+delta. A wrong layout at the opening check stops the planned handoff,
+cable or cold-start collector before it signals readiness or acts.
+
+| Trial | Report field | Observation window |
+| --- | --- | --- |
+| Planned handoff | `radio_health[board].pass_mac_errors` and `gap_mac_errors` | Each pass and each gap separately |
+| Cable loss | `console.boards[board].mac_errors` | Opening to closing poll on each gateway |
+| Leader power loss | `errors.cut_mac` | Survivor before the cut through promotion and stable traffic |
+| Power return | `errors.return_mac` | Survivor's closing cut poll through the gap and both return polls |
+| Cold start, UART or USB recovery | `probe_traffic.mac` | Ready to final poll on the recovered host |
+
+The power matrix omits unobserved MAC totals. The returning leader
+has no same-boot baseline during the cut. Never subtract a counter
+on its previous boot. For handoffs and cable loss a null delta also
+means no usable measurement. Compare interval changes with the
+independent tap, console and peer evidence before attributing loss.
+
+On 24 December, offline replay against each retained fleet (`f9d7002`
+and `1ab817e`) passed 48 planned handoffs, four restorations, 24 leader
+power cycles, four cold starts and six UART recoveries. Injected receive
+errors stayed in the correct pass or gap on the newer images. The older
+images left the extra counts unavailable. The separately rebuilt P4 USB
+recovery profile passed simulated idle and active recovery. These tests
+verify the reports. The installed boards lack the extra counters, so
+the replay cannot explain the physical soak's missed mesh reply.
+
 ### Local route advertisements
 
 In automatic mode, `lab status` reports multicast Router Advertisements

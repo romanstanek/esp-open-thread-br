@@ -67,6 +67,7 @@ class Console:
             n = self.lab.health_reads[k]
             total = n + max(0, self.t // S)
             text = add_echo_history(text, self.builds[board], count=16)
+            text = text.replace(" mac_unknown=0 mac_sec=0 ", f" mac_unknown={2*n} mac_sec={3*n} ")
             if " echo32_req=" in text:
                 total += 32  # Local requests and replies predate the first poll.
             return text.replace(f"ip_tx_ok={n} ", f"ip_tx_ok={total} ").replace(
@@ -126,6 +127,7 @@ class Survivor(unittest.TestCase):
             self.assertFalse(result["survivor"]["departing_boot_id_checked"])
             self.assertFalse(result["survivor"]["survivor_boot_id_checked"])
             self.assertEqual(result["survivor"]["health"]["usb_intervals"], 1)
+            self.assertIsNone(result["survivor"]["health"]["mac_errors"])
             self.assertEqual(result["route_coverage"]["new"]["advertisements"], 1)
             self.assertEqual(result["promotion_window_after_cut_ns"], [125700*MS, 127000*MS])
             self.assertEqual(result["sustained_start"], 172)

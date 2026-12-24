@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from pathlib import Path
 import re
 
-from echo_coverage import check_echo_history
+from echo_coverage import check_echo_history, mac_errors, receive_errors
 from endurance import SECTIONS, snapshots, summarize
 from fleet_endurance import PROFILES
 from handoff_peers import BOARDS, bracket_id
@@ -91,7 +91,9 @@ def radio_health(directories, *, span_s=None, builds=None, btmf=False):
                     < right.end - left.start + 1_000_000_000, f"{board}: handoff clock mismatch")
             require(left.identity == right.identity, f"{board}: handoff identity changed")
         lines = [line for row in rows for line in row.block]
-        result = summarize(lines, 1, 86400, expected_elf=rows[0].elf, require_stable_topology=True)
+        intervals = []
+        result = summarize(lines, 1, 86400, expected_elf=rows[0].elf, require_stable_topology=True,
+                           mac_intervals=intervals)
         issues = set(result["issues"])
         if len(rows) == 1:
             issues.discard("insufficient_span")
@@ -105,6 +107,9 @@ def radio_health(directories, *, span_s=None, builds=None, btmf=False):
                              boot_id_checked=rows[0].identity[-1] is not None,
                              echo_image_checked=builds is not None,
                              echo_history_samples=coverage,
+                             mac_errors=mac_errors(result),
+                             pass_mac_errors=[receive_errors(d) for d in intervals[::2]],
+                             gap_mac_errors=[receive_errors(d) for d in intervals[1::2]],
                              rcp_intervals_observed=result["rcp_intervals_observed"],
                              usb_intervals_observed=result["usb_intervals_observed"],
                              ip_errors={k: delta[k] for k in ("ip_tx_err", "ip_rx_err")} if delta else None)

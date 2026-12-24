@@ -10,6 +10,7 @@ import os
 import re
 import time
 
+from echo_coverage import check_echo_history, mac_errors
 from echo_endpoints import require_routed_pair
 from fleet_endurance import HOST_LINKS
 from handoff_peers import boot_capable, qualified_candidate
@@ -93,7 +94,7 @@ def preferences(rows, network):
     return result
 
 
-def opening(rows, boards, candidate, host, peer):
+def opening(rows, boards, candidate, host, peer, builds):
     require_routed_pair(host, peer)
     check_records(rows, plan(boards, 0)[:BRACKET])
     a, b = [status(row, candidate) for row in rows[:4:2]]
@@ -103,7 +104,8 @@ def opening(rows, boards, candidate, host, peer):
             and (a.role, b.role) != ("leader", "leader"), "invalid initial route or topology")
     preferences(rows, a.routes[1])
     for row, state in zip(rows[-2:], (a, b)):
-        health([row], row["board"], state.elf, state.role)
+        samples, _ = health([row], row["board"], state.elf, state.role)
+        check_echo_history(samples, row["board"], state.elf, builds, True)
 
 
 def collect(path, boards, builds, pin, host, peer, duration_s, *, exchange, ready, clock=time):
@@ -120,7 +122,7 @@ def collect(path, boards, builds, pin, host, peer, duration_s, *, exchange, read
             return row
 
         commands = plan(boards, 0)
-        opening([read(*cmd) for cmd in commands[:BRACKET]], boards, candidate, host, peer)
+        opening([read(*cmd) for cmd in commands[:BRACKET]], boards, candidate, host, peer, builds)
         deadline = clock.monotonic_ns() + duration_s * SECOND
         ready()
         while clock.monotonic_ns() < deadline:
@@ -166,7 +168,7 @@ def review(lines, boards, builds, pin, host, peer, origin, probes, down, up, unc
     rows = [json.loads(line, object_pairs_hook=unique_fields) for line in lines]
     require(len(rows) >= 2 * BRACKET + 8 and len(rows) % 4 == 0, "incomplete cable observations")
     check_records(rows, plan(boards, (len(rows) - 2 * BRACKET) // 4))
-    opening(rows[:BRACKET], boards, candidate, host, peer)
+    opening(rows[:BRACKET], boards, candidate, host, peer, builds)
     network = IPv6Network((peer, 64), strict=False)
     require(preferences(rows[:BRACKET], network) == preferences(rows[-BRACKET:], network),
             "boot or route preference changed")
@@ -217,6 +219,7 @@ def review(lines, boards, builds, pin, host, peer, origin, probes, down, up, unc
 
         first, final = rows[BRACKET-2+i], rows[-BRACKET+i]
         samples, report = health([first, final], board, initial.elf, initial.role)
+        check_echo_history(samples, board, initial.elf, builds, True)
         require(samples[0]["code"] == samples[1]["code"] and samples[0]["reset"] == samples[1]["reset"],
                 "reset reason changed")
         elapsed = samples[1]["t"] - samples[0]["t"]
@@ -227,7 +230,7 @@ def review(lines, boards, builds, pin, host, peer, origin, probes, down, up, unc
         require(requests <= delta["ip_tx_ok"] + delta["ip_tx_err"] and replies <= delta["ip_rx_ok"],
                 "insufficient Thread traffic")
         result[board] = dict(status_polls=len(polls), inactive_polls=len(inactive), stopped_polls=len(stopped),
-                             uptime_span_s=elapsed,
+                             uptime_span_s=elapsed, mac_errors=mac_errors(report),
                              boot_id_checked=True, requests=requests, replies=replies, denied=denied,
                              ip_tx_errors=delta["ip_tx_err"], ip_rx_errors=delta["ip_rx_err"])
     require(sum(r["replies"] for r in result.values()) <= sum(r["requests"] for r in result.values()),

@@ -16,6 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from handoff_peers import BOARDS, boot_capable, build_directory, digest, qualified_candidate
 from handoff_guard import guard
 from endurance import echo_marker
+from fleet_endurance import extended_mac
 from handoff_preflight import scan
 from qualify_fleet import SCOPE
 from handoff_trial import run, run_all
@@ -44,6 +45,8 @@ class Lab:
                     markers += b"other_req_ms\0other_reply_ms\0"
                 elf.write_bytes(elf.read_bytes() + markers)
                 elf.with_suffix(".bin").write_bytes(markers)
+            if k in self.extended:
+                elf.write_bytes(elf.read_bytes() + b" mac_unknown=%lu mac_sec=%lu\0")
             self.elfs[k] = digest(elf)
         if self.fault == "mismatch":
             self.elfs["p"] = "a" * 64
@@ -69,6 +72,7 @@ class Lab:
         self.boot_ids = set()
         self.histories = set()
         self.timed = set()
+        self.extended = set()
 
     def health(self, k):
         self.health_reads[k] += 1
@@ -92,7 +96,16 @@ class Lab:
                 for key in ("usb_disconnects", "usb_attempts", "usb_reopens"):
                     usb = usb.replace(key + "=0", key + "=1")
             text = text.replace("alloc_blocks=20", "alloc_blocks=20" + usb)
-        radio = " mac_counters=unavailable rcp_timeout=0 rcp_reset=0 rcp_restore=0 spinel_parse=0"
+        mac = " mac_counters=unavailable"
+        if k in self.extended or (k == "m" and self.fault == "unexpected_mac"):
+            mac = (f" mac_tx={100*n} mac_rx={100*n} mac_ack_req={90*n} mac_acked={90*n}"
+                   " mac_direct_exp=0 mac_indirect_exp=0 mac_cca=0 mac_abort=0 mac_busy=0 mac_dup=0 mac_fcs=0")
+            if not (k == "m" and self.fault == "missing_mac"):
+                delta = 0 if k == "s" else n
+                mac += f" mac_unknown={8+delta} mac_sec={9+2*delta}"
+            if k == "m" and self.fault == "unavailable_mac" and n > 1:
+                mac = " mac_counters=unavailable"
+        radio = mac + " rcp_timeout=0 rcp_reset=0 rcp_restore=0 spinel_parse=0"
         if k == "w" and self.fault == "rcp_fault" and n > 1:
             radio = radio.replace("rcp_reset=0", "rcp_reset=1")
         if k in self.histories and not (k == "m" and self.fault == "no_history"):
@@ -330,11 +343,12 @@ class Lab:
             self.start = None
 
 
-def all_passes(root, *, builds=None, fault=None, boot_ids=(), histories=(), report_sha256=None):
+def all_passes(root, *, builds=None, fault=None, boot_ids=(), histories=(), extended=(), report_sha256=None):
     lab = Lab("immediate", False)
     lab.boot_ids = set(boot_ids)
     lab.histories = set(histories)
     lab.timed = set(histories)
+    lab.extended = set(extended)
     lab.edges = iter(edge for mode in MODES for alt in (False, True) for edge in schedule(alt))
     if builds is None:
         build_root = lab.builds(root)
@@ -348,6 +362,8 @@ def all_passes(root, *, builds=None, fault=None, boot_ids=(), histories=(), repo
         lab.timed.clear()
         for k, name in BOARDS.items():
             image = (build_root / build_directory(name, True) / "open_br_ping.bin").read_bytes()
+            if extended_mac(image):
+                lab.extended.add(k)
             for group, fields in ((lab.histories, ("req_seq", "reply_seq")), (lab.timed, ("req_ms", "reply_ms"))):
                 if all(echo_marker(image, key) for key in fields):
                     group.add(k)
@@ -388,6 +404,14 @@ def all_passes(root, *, builds=None, fault=None, boot_ids=(), histories=(), repo
                for label, board in BOARDS.items())
     assert all(report["radio_health"][board]["echo_history_samples"] == (8 if label in lab.histories else 0)
                for label, board in BOARDS.items())
+    for label, board in BOARDS.items():
+        delta = 0 if label == "s" else 7
+        errors = dict(mac_unknown=delta, mac_sec=2*delta) if label in lab.extended else None
+        assert report["radio_health"][board]["mac_errors"] == errors
+        step = int(label != "s")
+        change = dict(mac_unknown=step, mac_sec=2*step) if label in lab.extended else None
+        assert report["radio_health"][board]["pass_mac_errors"] == [change] * 4
+        assert report["radio_health"][board]["gap_mac_errors"] == [change] * 3
     assert len(report["restored_transit"]) == 4
     assert all(set(peers) == {"s", "w"} and sum(sum(peer["replies"].values()) for peer in peers.values()) == 6
                for peers in report["restored_transit"].values())
@@ -398,6 +422,29 @@ def all_passes(root, *, builds=None, fault=None, boot_ids=(), histories=(), repo
 
 
 class Collector(unittest.TestCase):
+    def test_mac_errors_between_passes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            all_passes(root, extended="m")
+            campaign = root / "campaign"
+            # Move the first increment to the gap before pass two.
+            path = campaign / "immediate-first" / "after" / "m.health"
+            text = path.read_text()
+            self.assertIn("mac_unknown=10 mac_sec=13", text)
+            path.write_text(text.replace("mac_unknown=10 mac_sec=13", "mac_unknown=9 mac_sec=11"))
+            health = review_campaign(campaign, root)["radio_health"]["mp10"]
+            self.assertEqual(health["pass_mac_errors"][0], dict(mac_unknown=0, mac_sec=0))
+            self.assertEqual(health["gap_mac_errors"][0], dict(mac_unknown=2, mac_sec=4))
+            self.assertEqual(health["mac_errors"], dict(mac_unknown=7, mac_sec=14))
+            # A missing boundary invalidates only the two adjacent deltas.
+            row = text.split(" mac_tx=")[0] + " mac_counters=unavailable rcp_timeout=" + text.split(" rcp_timeout=")[1]
+            path.write_text(row)
+            health = review_campaign(campaign, root)["radio_health"]["mp10"]
+            self.assertIsNone(health["mac_errors"])
+            self.assertIsNone(health["pass_mac_errors"][0])
+            self.assertIsNone(health["gap_mac_errors"][0])
+            self.assertEqual(health["pass_mac_errors"][1:], [dict(mac_unknown=1, mac_sec=2)] * 3)
+
     def test_second_peer_replay(self):
         self.collect(mode="staged", alternate=False)
         path = self.root / "session-mp.other"
@@ -515,7 +562,8 @@ class Collector(unittest.TestCase):
                     all_passes(Path(tmp), fault=fault)
                 self.assertFalse((Path(tmp) / "campaign/matrix.json").exists())
 
-    def collect(self, mode="staged", alternate=True, fault=None, *, boot_ids=(), histories=(), timed=True):
+    def collect(self, mode="staged", alternate=True, fault=None, *, boot_ids=(), histories=(), timed=True,
+                extended=()):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name) / "session"
@@ -523,6 +571,7 @@ class Collector(unittest.TestCase):
         self.lab.boot_ids = set(boot_ids)
         self.lab.histories = set(histories)
         self.lab.timed = set(histories) if timed else set()
+        self.lab.extended = set(extended)
         return run(self.root, mode, alternate=alternate, exchange=self.lab.exchange,
                    host=self.lab, clock=self.lab, builds=self.lab.builds(self.root.parent),
                    preflight=lambda: fault != "unsafe")
@@ -607,6 +656,20 @@ class Collector(unittest.TestCase):
         self.assertFalse(self.lab.departures)
         self.assertFalse(any(cmd.startswith(("ot br routeprf ", "ot br rioprf ", "ot br omrconfig ",
                                              "lab auto", "lab stop")) for _, cmd in self.lab.commands))
+
+    def test_mac_error_coverage(self):
+        report = self.collect(extended="smp", fault="unavailable_mac")
+        health = report["radio_health"]
+        self.assertEqual(health["p4"]["mac_errors"], dict(mac_unknown=1, mac_sec=2))
+        self.assertIsNone(health["mp10"]["mac_errors"])
+        self.assertEqual(health["s3"]["mac_errors"], dict(mac_unknown=0, mac_sec=0))
+        self.assertIsNone(health["waveshare"]["mac_errors"])
+        for fault, extended in (("missing_mac", "m"), ("unexpected_mac", "")):
+            with self.subTest(fault=fault):
+                with self.assertRaisesRegex(ValueError, "MAC"):
+                    self.collect(extended=extended, fault=fault)
+                self.assertFalse(self.lab.departures)
+                self.assertFalse(any(cmd == "lab stop" for _, cmd in self.lab.commands))
 
     def test_initial_usb_fault_prevents_mutation(self):
         with self.assertRaises(ValueError):

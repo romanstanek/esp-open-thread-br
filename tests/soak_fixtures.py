@@ -39,8 +39,17 @@ def add_echo_history(text, build, *, count=0):
     """Match the retained firmware's health format without accessing a board."""
     from pathlib import Path
     from endurance import ECHO_DEPTH, ECHO_TIMES, HISTORY, echo_marker
+    from fleet_endurance import extended_mac
 
     image = (Path(build) / "open_br_ping.elf").read_bytes()
+    if extended_mac(image):
+        if " mac_counters=unavailable" in text:
+            text = text.replace(" mac_counters=unavailable",
+                                " mac_tx=1000 mac_rx=1000 mac_ack_req=900 mac_acked=900"
+                                " mac_direct_exp=0 mac_indirect_exp=0 mac_cca=0 mac_abort=0"
+                                " mac_busy=0 mac_dup=0 mac_fcs=0")
+        assert text.count(" mac_fcs=0") == 1 and " mac_unknown=" not in text
+        text = text.replace(" mac_fcs=0", " mac_fcs=0 mac_unknown=0 mac_sec=0")
     if not echo_marker(image, HISTORY[0]):
         return text
     assert text.count(" sample_s=") == 1 and " echo32_req=" not in text

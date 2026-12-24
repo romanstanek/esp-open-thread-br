@@ -4,7 +4,7 @@ import os
 import re
 import time
 
-from echo_coverage import check_echo_history
+from echo_coverage import check_echo_history, mac_errors
 from endurance import IP, SECTIONS, USB_COUNTERS, ip_delta, snapshots, summarize
 from fleet_endurance import PROFILES
 from handoff_peers import boot_capable, peer_build
@@ -149,7 +149,7 @@ def review(lines, boards, builds, btmf, host, peer, return_ns, prior_lines, *, f
     delta = report["segments"][0]["counter_delta"]
     survivor = dict(uptime_span_s=samples[-1]["t"] - samples[0]["t"],
                     rcp_intervals=report["rcp_intervals_observed"], usb_intervals=report["usb_intervals_observed"],
-                    ip_tx_errors=delta["ip_tx_err"], ip_rx_errors=delta["ip_rx_err"])
+                    ip_tx_errors=delta["ip_tx_err"], ip_rx_errors=delta["ip_rx_err"], mac_errors=mac_errors(report))
 
     (sample,), _ = health([rows[4]], a, returned.elf, "router")
     check_echo_history([sample], a, returned.elf, builds, btmf)

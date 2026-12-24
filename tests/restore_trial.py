@@ -275,7 +275,9 @@ class RestoreTrial(unittest.TestCase):
         extra = " mac_unknown=3 mac_sec=1"
         for extended in (True, False):
             flags = fixture(self.root, "mp10", counters=MAC + (extra if extended else "") + SPINEL)
-            mac = verify(self.root, "mp10", flags, ELF)["probe_traffic"]["mac"]
+            with self.assertRaisesRegex(ValueError, "MAC counters disagree"):
+                verify(self.root, "mp10", flags, ELF, expected_mac_extra=not extended)
+            mac = verify(self.root, "mp10", flags, ELF, expected_mac_extra=extended)["probe_traffic"]["mac"]
             self.assertEqual("mac_unknown" in mac, extended)
             for phase in ("before", "ready", "after"):
                 path = self.root / f"{phase}.log"

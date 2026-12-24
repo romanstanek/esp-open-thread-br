@@ -2,6 +2,7 @@
 from io import BytesIO
 from itertools import permutations, product
 import json
+import re
 from pathlib import Path
 from runpy import run_path
 import subprocess
@@ -13,7 +14,9 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "tools"))
 from cable_console import BRACKET, collect
 from cable_trial import verify
+from fleet_endurance import build_directory, extended_mac
 from handoff_peers import qualified_candidate
+from soak_fixtures import add_echo_history
 from cable_console_fixture import Console, PROFILES
 from cable_fixture import fixture, BASE, MS
 
@@ -23,8 +26,16 @@ candidate = run_path(str(HERE / "power_return.py"))["candidate"]
 def capture(path, root, pin, boards, data, *, duration=46, mutate=None, asymmetric=False):
     lab = Console(root, boards, qualified_candidate(root, pin)["app_elf_sha256"], asymmetric=asymmetric)
     signals = []
+    seen = set()
     def exchange(board, command):
         text = lab.exchange(board, command)
+        if command == "lab health":
+            text = add_echo_history(text, lab.builds[board], count=2)
+            text = re.sub(r"(ip_[tr]x_ok=)(\d+)", lambda m: m[1] + str(int(m[2]) + 20), text)
+            if board in seen:
+                text = text.replace(" mac_unknown=0 mac_sec=0", " mac_unknown=1 mac_sec=2")
+                text = text.replace(" mac_tx=1000 mac_rx=1000", " mac_tx=1100 mac_rx=1100")
+            seen.add(board)
         return mutate(text) if mutate else text
     collect(path, boards, root, pin, data["host"], data["peer"], duration,
             exchange=exchange, ready=lambda: signals.append(lab.time_ns()), clock=lab)
@@ -39,6 +50,8 @@ def replay(rows, root, pin, boards, data, *, require_return=True):
 
 
 def matrix(root, pin):
+    extended = {b: extended_mac((root / build_directory(b, True) / "open_br_ping.elf").read_bytes())
+                for b in PROFILES}
     with TemporaryDirectory() as directory:
         for i, boards in enumerate(permutations(PROFILES, 2)):
             for size, asymmetric in product((8, 1232), (False, True)):
@@ -54,6 +67,14 @@ def matrix(root, pin):
                 egress = (10, 28) if asymmetric else (20, 18)
                 for board, requests, replies in zip(boards, (20, 18), egress):
                     state = console["boards"][board]
+                    assert state["mac_errors"] == (dict(mac_unknown=1, mac_sec=2) if extended[board] else None)
+                    if not i and size == 8 and not asymmetric and extended[board]:
+                        # Remove both readings so only the retained ELF exposes the mismatch.
+                        stripped = [re.sub(r" mac_unknown=\d+ mac_sec=\d+", "", line)
+                                    if json.loads(line)["board"] == board else line for line in rows]
+                        assert stripped != rows
+                        with unittest.TestCase().assertRaisesRegex(ValueError, "MAC counters disagree"):
+                            replay(stripped, root, pin, boards, data)
                     assert (state["requests"], state["replies"]) == (requests, replies)
                     assert state["boot_id_checked"] and not state["denied"]
                     assert bool(state["inactive_polls"]) == (board == boards[0])
@@ -95,7 +116,25 @@ class Continuity(unittest.TestCase):
             self.assertFalse(bad.stdout)
             self.assertNotIn(str(self.root), bad.stderr)
 
+    def test_echo_layout_and_retained_ticks(self):
+        for board in self.check(self.rows)["console"]["boards"].values():
+            self.assertIsNone(board["mac_errors"])
+        stripped = [re.sub(r" req_ms=[0-9a-f]+ reply_ms=[0-9a-f]+", "", row) for row in self.rows]
+        self.assertNotEqual(stripped, self.rows)
+        with self.assertRaisesRegex(ValueError, "echo history disagrees"):
+            self.check(stripped)
+        for idx in (-BRACKET, -BRACKET+1):
+            rows = list(self.rows)
+            rows[idx] = rows[idx].replace("req_ms=00000064", "req_ms=00000065")
+            with self.assertRaisesRegex(ValueError, "echo timestamps changed"):
+                self.check(rows)
+
     def test_opening_gate(self):
+        untimed = self.root / "untimed"
+        with self.assertRaisesRegex(ValueError, "echo history disagrees"):
+            capture(untimed, self.root, self.pin, self.boards, self.data,
+                    mutate=lambda text: re.sub(r" req_ms=[0-9a-f]+ reply_ms=[0-9a-f]+", "", text))
+        self.assertEqual(len(untimed.read_text().splitlines()), BRACKET)
         path = self.root / "wrong"
         with self.assertRaises(ValueError):
             capture(path, self.root, self.pin, self.boards, self.data,
@@ -147,7 +186,7 @@ class Continuity(unittest.TestCase):
                               (-4, "0000000000000003", "000000000000000f"),
                               (-BRACKET+1, "usb_disconnects=0", "usb_disconnects=1"),
                               (-BRACKET, "rcp_reset=0", "rcp_reset=1"),
-                              (-BRACKET, "ip_rx_ok=20", "ip_rx_ok=1"),
+                              (-BRACKET, "ip_rx_ok=40", "ip_rx_ok=21"),
                               (-4, "requests=20", "requests=50")):
             lines = list(self.rows)
             lines[idx] = lines[idx].replace(old, new)

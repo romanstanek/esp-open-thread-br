@@ -11,8 +11,8 @@ import json
 from pathlib import Path
 import re
 
-from endurance import USB_COUNTERS, USB_STATE, ip_delta, mac_delta, number, snapshots
-from fleet_endurance import PROFILES, build_directory
+from endurance import USB_COUNTERS, USB_STATE, check_mac_sample, ip_delta, mac_delta, number, snapshots
+from fleet_endurance import PROFILES, build_directory, extended_mac
 from pair_preflight import capture
 from soak_probes import check_stamp, elapsed_ms, wired_pair
 from verify import read_flags
@@ -201,22 +201,24 @@ def inactive_grants(lines):
     return tuple(other_traffic)
 
 
-def check_mac_format(samples):
+def check_mac_format(samples, expected_mac_extra):
     # An unavailable reading does not identify the counter layout. All
     # populated readings must still describe the same firmware format.
     require(len({"mac" in sample for sample in samples}) == 1 and
             len({frozenset(sample["mac"]) for sample in samples if sample.get("mac") is not None}) <= 1,
             "mixed MAC counter formats")
+    for sample in samples:
+        check_mac_sample(sample, expected_mac_extra)
 
 
-def check_continuity(samples):
+def check_continuity(samples, *, expected_mac_extra=None):
     before, ready, after = samples
     require(before[0] == ready[0] == after[0] and ready[1] == after[1], "boot, routing or permissions changed")
     # A detach and rejoin during recovery is allowed, but the two
     # measured echoes must fall within a stable post-recovery interval.
     require(before[2]["t"] < ready[2]["t"], "expected increasing uptime")
     require(all(ready[2]["counters"][k] >= v for k, v in before[2]["counters"].items()), "counter decreased")
-    check_mac_format((before[2], ready[2], after[2]))
+    check_mac_format((before[2], ready[2], after[2]), expected_mac_extra)
     traffic = check_probe_health(ready[2], after[2])
     for left, right in zip(samples, samples[1:]):
         require(all(right[2]["mac"][k] >= v for k, v in left[2]["mac"].items()), "MAC counter decreased")
@@ -246,7 +248,7 @@ def check_wired(path, size, routes, ready, after):
 
 
 def verify(directory, board, flags, elf, *, uart_restart=False, require_uart_id=False, require_p4_id=False,
-           require_boot_check=False):
+           require_boot_check=False, expected_mac_extra=None):
     before, ready, after = [snapshot(directory / (name + ".log"), board, flags, elf, post_boot=name != "before",
                                      require_boot_check=require_boot_check)
                             for name in ("before", "ready", "after")]
@@ -258,7 +260,7 @@ def verify(directory, board, flags, elf, *, uart_restart=False, require_uart_id=
     require(ready[1]["reset"] == after[1]["reset"] == reset and
             ready[1]["t"] < after[1]["t"] < before[1]["t"], "unexpected reset reason or uptime")
     samples = (before[1], ready[1], after[1])
-    check_mac_format(samples)
+    check_mac_format(samples, expected_mac_extra)
     traffic = check_probe_health(ready[1], after[1])
     # The old boot may have had faults. On the new boot even identical
     # nonzero samples indicate a problem before the first ready snapshot.
@@ -304,7 +306,8 @@ if __name__ == "__main__":
         require(image, "empty ELF")
         report = verify(args.directory, args.board, read_flags(build), hashlib.sha256(image).hexdigest(),
                         uart_restart=args.uart_restart, require_uart_id=UART_BOOT_FORMAT in image,
-                        require_p4_id=P4_BOOT_FORMAT in image, require_boot_check=BOOT_CHECK_FORMAT in image)
+                        require_p4_id=P4_BOOT_FORMAT in image, require_boot_check=BOOT_CHECK_FORMAT in image,
+                        expected_mac_extra=extended_mac(image))
     except (OSError, ValueError, KeyError):
         parser.error("check private snapshots, matching Backbone TMF build and wired echo evidence")
     print(json.dumps(report, sort_keys=True))

@@ -86,12 +86,37 @@ def replay(root, builds, pin):
     for board in PROFILES:
         path = root / (board + ".jsonl")
         bench = Bench(root, board, images, builds=builds)
+        fields = " mac_unknown=0 mac_sec=0"
+        extended = fields in bench.replies["before"]["lab health"]
+        # Pre-boot errors cannot contribute to the post-boot probe interval.
+        if extended:
+            for phase, counters in (("before", " mac_unknown=9 mac_sec=8"),
+                                    ("after", " mac_unknown=1 mac_sec=2")):
+                row = bench.replies[phase]
+                row["lab health"] = row["lab health"].replace(fields, counters)
         result = bench.run(path, builds, pin)
         assert result == review(path, board, builds, pin, HOST, PEER)
         assert result["boot_check"] and result["power_off_ns"] == 3 * SECOND
         assert result["rcp_coverage_complete"] and result["observed_ready_uptime_s"] == 60
         assert (bench.cuts, bench.probes) == (1, 1) and path.stat().st_mode & 0o777 == 0o600
         assert HOST not in json.dumps(result) and "fedcba9876543210" not in json.dumps(result)
+        mac = result["probe_traffic"]["mac"]
+        if extended:
+            assert (mac["mac_unknown"], mac["mac_sec"]) == (1, 2)
+        else:
+            assert "mac_unknown" not in mac and "mac_sec" not in mac
+        # A consistent but wrong layout must fail before the simulated cut.
+        bad = Bench(root, board, images, builds=builds)
+        for row in bad.replies.values():
+            text = row["lab health"]
+            row["lab health"] = (text.replace(fields, "") if extended else
+                                 text.replace(" mac_fcs=0", " mac_fcs=0" + fields))
+        try:
+            bad.run(root / (board + ".bad.jsonl"), builds, pin)
+        except ValueError as error:
+            assert "MAC counters disagree" in str(error) and not bad.cuts and not bad.probes
+        else:
+            raise AssertionError("accepted wrong cold-start MAC layout")
 
 
 class ColdStart(unittest.TestCase):
