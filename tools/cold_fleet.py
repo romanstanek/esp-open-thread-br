@@ -24,6 +24,10 @@ def transcript(path):
 
 
 def review(paths, builds, pin, host, peer, *, delayed=False, rio=False):
+    return _review(paths, builds, pin, host, peer, delayed=delayed, rio=rio)
+
+
+def _review(paths, builds, pin, host, peer, *, delayed, rio, wires=None):
     require(isinstance(paths, dict) and paths.keys() == set(PROFILES),
             "expected four named transcripts")
     host, peer = IPv6Address(host), IPv6Address(peer)
@@ -35,7 +39,8 @@ def review(paths, builds, pin, host, peer, *, delayed=False, rio=False):
     reports, windows = {}, []
     for board in PROFILES:
         report, window = cold_start.review_window(files[board], board, builds, pin, host, peer,
-                                                  delayed=delayed, rio=rio)
+                                                  delayed=delayed, rio=rio,
+                                                  wire=None if wires is None else wires[board])
         require(report["board"] == board and report["candidate"] == candidate,
                 "board identity or candidate mismatch")
         windows.append(window)

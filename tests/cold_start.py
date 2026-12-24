@@ -1,5 +1,7 @@
 """Simulated power edges and read-only console replies. No serial or network access."""
 from datetime import datetime, timezone
+from io import BytesIO
+from ipaddress import IPv6Address
 import json
 from pathlib import Path
 from runpy import run_path
@@ -7,10 +9,11 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "tools"))
-from cold_start import collect, review, PROFILES, SECOND
+from cold_start import collect, review, review_window, PROFILES, SECOND
 from handoff_peers import qualified_candidate
 from recovery_images import bind, fixture
 
@@ -137,6 +140,58 @@ class ColdStart(unittest.TestCase):
             self.path.write_text("".join(json.dumps(r)+"\n" for r in rows))
             with self.subTest(which=which, new=new), self.assertRaisesRegex(ValueError, "RIO"):
                 review(self.path, "mp10", self.root, self.pin, HOST, PEER, rio=True)
+
+    def test_wire_replay(self):
+        Bench(self.root, "s3", self.images).run(self.path, self.root, self.pin, rio=True)
+        wire = dict(stream=BytesIO(), client_mac="02:00:00:00:00:01", gateway_mac="02:00:00:00:00:02",
+                    router=IPv6Address("fe80::2"), uncertainty_ns=500000)
+        args = self.path, "s3", self.root, self.pin, HOST, PEER
+        with patch("cold_wire.inspect", autospec=True, return_value={"replies": 2}) as inspect:
+            with self.assertRaisesRegex(ValueError, "requires startup RIO"):
+                review_window(*args, wire=wire)
+            with self.assertRaisesRegex(ValueError, "preceded route installation"):
+                review_window(*args, rio=True, wire=wire)
+            inspect.assert_not_called()
+            # The second clock reading tightens the lower bound by 5 ms.
+            raw = self.path.read_text().replace("advertised_us=11500000", "advertised_us=13000000")
+            self.path.write_text(raw.replace("now_us=62200000", "now_us=62195000"))
+            result, window = review_window(*args, rio=True, wire=wire)
+            self.assertEqual(result["wire"], {"replies": 2})
+            self.assertEqual(window[0], NOON - 65 * SECOND)
+            inspect.assert_called_once_with(
+                wire["stream"], IPv6Address(HOST), IPv6Address(PEER), wire["client_mac"], wire["gateway_mac"],
+                wire["router"], cut_ns=NOON - 64 * SECOND, return_ns=NOON - 61 * SECOND,
+                earliest_ns=NOON - 47_615_000_000, latest_ns=NOON - 47_400_000_000,
+                ping_start_ns=NOON - 380_000_000, ping_end_ns=NOON + 1_620_000_000,
+                rtts_ns=[30_000_000, 32_000_000], reply_ns=[NOON, NOON + SECOND],
+                reply_order=(0, 1), hops=[254, 254],
+                link_up_ns=None, uncertainty_ns=wire["uncertainty_ns"])
+            inspect.side_effect = ValueError("missing wire evidence")
+            with self.assertRaisesRegex(ValueError, "missing wire evidence"):
+                review_window(*args, rio=True, wire=wire)
+
+    def test_wire_carrier_bound(self):
+        delayed = run_path(str(HERE / "cold_carrier.py"))["Delayed"]
+        bench = delayed(self.root, "s3", self.images)
+        collect(self.path, "s3", self.root, self.pin, HOST, PEER, exchange=bench.exchange,
+                power=bench.power, carrier=bench.carrier, ping=bench.ping, clock=bench, rio=True)
+        rows = [json.loads(line) for line in self.path.read_text().splitlines()]
+        up = NOON + bench.offset - 50_050_000_000
+        for row in rows:
+            if "link_up_ns" in row:
+                row["link_up_ns"] = up
+            if row.get("command") == "lab rio":
+                row["reply"] = row["reply"].replace("12000000", "10500000").replace("11500000", "10500000")
+        self.path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+        wire = dict(stream=BytesIO(), client_mac="02:00:00:00:00:01", gateway_mac="02:00:00:00:00:02",
+                    router=IPv6Address("fe80::2"), uncertainty_ns=500000)
+        with patch("cold_wire.inspect", autospec=True) as inspect:
+            review_window(self.path, "s3", self.root, self.pin, HOST, PEER, delayed=True, rio=True, wire=wire)
+        bounds = inspect.call_args.kwargs
+        self.assertEqual(bounds["return_ns"], NOON + bench.offset - 61 * SECOND)
+        self.assertEqual(bounds["link_up_ns"], up)
+        self.assertEqual(bounds["earliest_ns"], up)
+        self.assertEqual(bounds["latest_ns"], NOON + bench.offset - 49_900_000_000)
 
     def test_rio_missing_before_ping(self):
         bench = Bench(self.root, "p4", self.images)

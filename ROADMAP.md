@@ -103,6 +103,23 @@ unexplained.
 
 ### Four-board qualification on 24 December
 
+The clean Backbone TMF build of `770e12b` passed host tests, all four
+builds, the eight existing synthetic replays and the retained artifact
+check. Report SHA-256 is
+`99751e6a238331c0dd5236d1ec2fab00885f9425efab763037a680c2f37c0c91`.
+The application ELF SHA-256 prefixes are `e991d73ac34ea319` (S3),
+`af3c44502e34f970` (Waveshare), `ab0b208f800cb342` (MP10) and
+`bdd09baf6762a9fb` (P4). Cleanup removed 8,663 compiler intermediates
+totaling 4,450 MiB and retained a 910 MiB checkout.
+
+The new [cold-start tap replay](docs/health.md#correlate-cold-starts-with-an-independent-ethernet-tap)
+then checked eight synthetic starts against that same report, one per
+board with normal carrier and one with delayed carrier. All 16 echo
+replies matched. The synthetic host waited 47.47 seconds after the first
+advertisement to send its first request. These timings exercise the
+evidence checks only. An attended run still needs independently captured
+advertisements, host route changes and probes on the candidate.
+
 The clean Backbone TMF candidate `f4fee92` passed the host suite,
 four builds and the artifact recheck after cleanup. Its report SHA-256 is
 `50fd98ab69c9c817198e7f9b4ed40b97472734bf6afe87f3ff3584ce0fd32533`.

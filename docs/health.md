@@ -760,6 +760,48 @@ without Spinel counters report `rcp_coverage_complete=false`. Use the
 [separate USB trial](../experiments/p4-router/README.md#verify-a-single-live-usb-recovery)
 to measure recovery while the P4 host remains running.
 
+#### Correlate cold starts with an independent Ethernet tap
+
+Use the attended single-gateway procedure above with `rio=True`. Start
+an independent tap on the isolated wired segment before cutting power.
+Save full classic Ethernet pcaps without FCS, after checksum offload.
+Include IPv6 traffic on the trial VLAN before the cut, every advertisement
+and both echoes through the last reply. Exclude other probes between
+these endpoints. Preserve capture drop counters separately. The replay
+cannot detect a missing packet that left no trace in the file.
+
+Use one private directory per campaign. For each of `s3`, `waveshare`,
+`mp10` and `p4`, use the board name as the stem of the console
+`.jsonl` and matching `.pcap`. Use the [handoff inventory format](../FAILOVER-PLAN.md#replay-synchronized-captures-for-all-48-handoffs)
+with independently observed identities. Use one wired client and one
+independent Thread peer throughout. Measure a conservative bound on
+the tap's clock offset from the collector in nanoseconds, up to 100 ms.
+Run this offline after checking the retained fleet and its report digest.
+
+```sh
+python3 tools/cold_taps.py "$COLD_DIR" --inventory "$TAP_INVENTORY" \
+  --build-root "$BUILD_ROOT" --report-sha256 "$EXPECTED_REPORT_SHA256" \
+  --host "$HOST" --peer "$THREAD_PEER" --uncertainty-ns "$TAP_ERROR_NS"
+```
+
+For a separate delayed-carrier campaign, add `--delayed`. Gateway
+transmissions during the outage or the uncertain power or carrier
+edges invalidate the capture. The first observed positive OMR /64 must
+agree with both board clock samples and follow route installation.
+A single tap clock offset must explain the advertisement and the two
+reply timestamps. The replay allows 5 ms of console timestamp skew
+and 20 ms of RTT difference. It checks the gateway MAC in both directions,
+hop limits, checksums, payloads and an uninterrupted advertised lifetime.
+
+Read `wire.return_to_first_rio_lower_ns` and `wire.return_to_first_rio_upper_ns`
+as the interval permitted by the observations and assumed clock bound.
+`wire.return_to_first_rio_ns` is the raw difference before clock correction.
+`wire.first_rio_to_request_ns` measures the gap on the tap itself. The
+collector waits for ready status before starting the pair. A long gap
+cannot establish that a request sent one millisecond after the advertisement
+would work. A host may also have retained its route across the power cut.
+Record host route changes separately when assessing automatic route learning.
+
 ### Delayed Ethernet carrier after a cold start
 
 Repeat on the isolated bench with the same console owner, a new transcript

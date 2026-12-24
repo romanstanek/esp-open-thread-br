@@ -80,6 +80,8 @@ python3 tests/restore_trial.py
 python3 tests/cold_start.py
 python3 tests/cold_fleet.py
 python3 tests/cold_carrier.py
+python3 tests/cold_wire.py
+python3 tests/cold_taps.py
 python3 tests/usb_trial.py
 python3 tests/uart_trial.py
 

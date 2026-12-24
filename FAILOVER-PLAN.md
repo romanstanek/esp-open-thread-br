@@ -3032,7 +3032,8 @@ The four incremental Backbone TMF builds for the synchronous retry
 experiment passed `tools/btmf_fleet.py`
 with ESP-IDF `9675f1c40ed1`, OpenThread `66adc00a6b3e`, lwIP
 `1fca0d20768f` and ethernet_init 1.5.0. P4 used IP101 1.1.0 and
-the UART hosts used W5500 2.0.1. Each compiled the same generated
+the reference S3 and Waveshare used W5500 2.0.1. MP10 used CH390
+0.4.1. Each compiled the same generated
 manager with SHA-256 `3eb7633750627d6dd0774c88771c637b36db6f76130e6116b77b986110d1b2d3`.
 The verifier rejects the Nexus injection source and symbol in firmware.
 This was a build check only. No RCP was queried or flashed.

@@ -10,13 +10,14 @@ import re
 from tempfile import TemporaryDirectory
 import time
 
+import cold_wire
 from echo_endpoints import require_routed_pair
 from fleet_endurance import PROFILES
 from handoff_peers import peer_build
 from handoff_topology import parse_status
 from power_survivor import CLOCK_ERROR, SECOND, check_records, selected
 from restore_trial import check_commands, inactive_grants, require, snapshot, verify
-from soak_probes import wired_pair
+from soak_probes import check_stamp, wired_pair
 from soak_report import unique_fields
 
 
@@ -41,7 +42,8 @@ def rio_sample(row, status, health, data, returned):
     return (epoch, installed, advertised), now, earliest, latest
 
 
-def trial(directory, board, builds, pin, host, peer, event, *, delayed=False, rio=False):
+def trial(directory, board, builds, pin, host, peer, event, *, delayed=False, rio=False, wire=None):
+    require(wire is None or rio, "wire replay requires startup RIO evidence")
     host, peer = IPv6Address(host), IPv6Address(peer)
     require_routed_pair(host, peer)
     candidate = selected(builds, [board], pin)
@@ -106,7 +108,8 @@ def trial(directory, board, builds, pin, host, peer, event, *, delayed=False, ri
                     rows[0]["end"][0] - power["return_ns"] + CLOCK_ERROR,
                     "restore not finished by first ready status")
         if observe:
-            observations.append(rio_sample(rows[-3], rows[0], rows[-2], data, power["return_ns"]))
+            sample_clock = rio_sample(rows[-3], rows[0], rows[-2], data, power["return_ns"])
+            observations.append((*sample_clock, rows[-3]["end"][0]))
         return data, rows[-2]
 
     before, _ = sample("before")
@@ -169,13 +172,13 @@ def trial(directory, board, builds, pin, host, peer, event, *, delayed=False, ri
                       link_to_ready_health_ns=first["end"][0] - up)
     probe = read("ping6")
     start, end = (datetime.fromtimestamp(probe[k][0] / SECOND, timezone.utc) for k in ("start", "end"))
-    source, target, *_ = wired_pair(StringIO(probe["reply"]), 8, set(), end, start)
+    source, target, _, rtts, _ = wired_pair(StringIO(probe["reply"]), 8, set(), end, start)
     require((source, target) == (host, peer), "unexpected probe endpoints")
     (directory / "wired.txt").write_text(probe["reply"])
     after, last = sample("after")
     if rio:
-        start_pair, start_us, low, high = observations[0]
-        end_pair, end_us, low_end, high_end = observations[1]
+        start_pair, start_us, low, high, rio_end = observations[0]
+        end_pair, end_us, low_end, high_end, _ = observations[1]
         require(start_pair == end_pair, "startup RIO changed during probes")
         require(end_us > start_us and max(low, low_end) <= min(high, high_end) + CLOCK_ERROR,
                 "inconsistent startup RIO clocks")
@@ -188,6 +191,28 @@ def trial(directory, board, builds, pin, host, peer, event, *, delayed=False, ri
             last["end"][1] - first["start"][1] + SECOND, "health clocks disagree")
     result = verify(directory, board, flags, elf, require_uart_id=board != "p4",
                     require_p4_id=board == "p4", require_boot_check=True)
+    if wire is not None:
+        require(installed <= advertised, "startup RIO preceded route installation")
+        # Both polls constrain one boot origin. Translate the common
+        # monotonic bounds into wall time once, allowing clock drift.
+        shift = offset + advertised * 1000
+        earliest = max(up if delayed else power["return_ns"], max(low, low_end) + shift - CLOCK_ERROR)
+        latest = min(rio_end, min(high, high_end) + shift + CLOCK_ERROR)
+        require(earliest <= latest, "impossible startup RIO window")
+        # wired_pair validated both lines. Index by sequence even if a
+        # timeout caused the replies to arrive in reverse order.
+        replies = {}
+        for stamp, seq, hop in re.findall(r"^(\S+) .* icmp_seq=([01]) hlim=(\d+) ", probe["reply"], re.M):
+            at = check_stamp(stamp, end)
+            replies[int(seq)] = (int(at.timestamp()) * SECOND + at.microsecond * 1000, int(hop))
+        timing["wire"] = cold_wire.inspect(
+            wire["stream"], host, peer, wire["client_mac"], wire["gateway_mac"], wire["router"],
+            cut_ns=power["cut_ns"], return_ns=power["return_ns"], earliest_ns=earliest, latest_ns=latest,
+            ping_start_ns=probe["start"][0], ping_end_ns=probe["end"][0],
+            rtts_ns=[round(ms * 1_000_000) for ms in rtts], uncertainty_ns=wire["uncertainty_ns"],
+            reply_ns=[replies[i][0] for i in range(2)], reply_order=tuple(replies),
+            hops=[replies[i][1] for i in range(2)],
+            link_up_ns=up if delayed else None)
     require(selected(builds, [board], pin) == candidate, "candidate changed during trial")
     return dict(result, candidate=candidate, channel=ready[0]["channel"], delayed=delayed, **timing,
                 power_off_ns=power["return_ns"] - power["cut_ns"],
@@ -214,7 +239,7 @@ def collect(path, board, builds, pin, host, peer, *, exchange, power, ping, cloc
             return trial(Path(tmp), board, builds, pin, host, peer, event, delayed=carrier is not None, rio=rio)
 
 
-def review_window(path, board, builds, pin, host, peer, *, delayed=False, rio=False):
+def review_window(path, board, builds, pin, host, peer, *, delayed=False, rio=False, wire=None):
     """Keep the private wall-clock bounds from the same records that passed trial."""
     polls = []
     with path.open() as stream, TemporaryDirectory() as tmp:
@@ -223,7 +248,7 @@ def review_window(path, board, builds, pin, host, peer, *, delayed=False, rio=Fa
             if command not in ("power", "carrier"):
                 polls.append(row)
             return row
-        report = trial(Path(tmp), board, builds, pin, host, peer, event, delayed=delayed, rio=rio)
+        report = trial(Path(tmp), board, builds, pin, host, peer, event, delayed=delayed, rio=rio, wire=wire)
         require(not stream.read(1), "extra observations")
         return report, (polls[0]["start"][0], polls[-1]["end"][0])
 
