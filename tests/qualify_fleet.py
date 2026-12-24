@@ -1,7 +1,9 @@
 """Exercise candidate retention, with no devices or project builds."""
-from contextlib import ExitStack
+from contextlib import ExitStack, redirect_stderr
 from hashlib import sha256
+import io
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -59,6 +61,37 @@ class FleetQualification(unittest.TestCase):
 
     def replay(self, status=None):
         fleet.recheck(self.idf, self.report, status)
+
+    def test_replay_retained_images_after_cleanup(self):
+        path = self.directory / "report.json"
+        path.write_text(json.dumps(self.report))
+        pin = fleet.digest(path)
+        with patch.dict(os.environ, IDF_PATH=str(self.idf)), patch.object(sys, "argv", ["cli", "--replay"]), \
+                patch.object(fleet, "qualify"), patch("qualification_cleanup.cleanup") as cleanup:
+            with patch.object(fleet, "recheck", side_effect=lambda *args: cleanup.assert_called_once()) as check:
+                fleet.main()
+                check.assert_called_once_with(self.idf, self.report, None)
+            calls = fleet.subprocess.run.call_args_list
+            self.assertEqual(len(calls), 3)
+            for call, name in zip(calls, ("power_matrix", "handoff_trial", "split_run")):
+                self.assertEqual(call.args[0], [sys.executable, "-E", f"tests/{name}.py", "--fleet",
+                                               str(self.root), "--report-sha256", pin])
+                self.assertTrue(call.kwargs["check"])
+
+    def test_replay_rejects_changed_report(self):
+        path = self.directory / "report.json"
+        path.write_text(json.dumps(self.report))
+        with patch.dict(os.environ, IDF_PATH=str(self.idf)), patch.object(sys, "argv", ["cli", "--check", "--replay"]), \
+                patch("qualification_cleanup.cleanup") as cleanup:
+            def swap(cmd, **kwargs):
+                if "tests/split_run.py" in cmd:
+                    path.write_text(json.dumps(self.report, indent=2))
+            fleet.subprocess.run.side_effect = swap
+            with redirect_stderr(io.StringIO()) as stderr, self.assertRaises(SystemExit) as error:
+                fleet.main()
+            self.assertEqual(error.exception.code, 2)
+            self.assertIn("report changed during replay", stderr.getvalue())
+            cleanup.assert_not_called()
 
     def test_full_cohort(self):
         self.replay()

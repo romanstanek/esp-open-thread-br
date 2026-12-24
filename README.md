@@ -1014,6 +1014,16 @@ After collecting the four sessions below, add
 `--status-dir private/btmf-preflight` to match them to the retained
 candidate. Keep raw logs private. Build and replay never access boards.
 
+Use `python3 tools/qualify_fleet.py --replay` for unattended development.
+After compiler cleanup it rechecks retained artifacts and runs 24 simulated
+power cuts and returns, 48 simulated handoffs and 48 discovery queries.
+All three fixtures use the same SHA-256 digest of the published report.
+To rerun them without rebuilding or deleting anything, use
+`python3 tools/qualify_fleet.py --check --replay`. A fixture failure exits
+with an error and leaves the build report available for investigation.
+These simulations validate the trial tools against the retained images.
+They do not execute those images on hardware.
+
 For incremental development, use the standalone checks below.
 
 Build each UART profile with `tools/build.sh --btmf BOARD` for `s3`,

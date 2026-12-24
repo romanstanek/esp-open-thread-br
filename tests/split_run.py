@@ -1,4 +1,5 @@
 """Exercise live discovery orchestration using a synthetic tap and four console fixtures."""
+import argparse
 from contextlib import contextmanager, ExitStack
 from hashlib import sha256
 from pathlib import Path
@@ -12,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 data = runpy.run_path(str(Path(__file__).with_name("split_trial.py")))
 import split_run
 import split_trial
+from handoff_peers import qualified_candidate
 reg = data["fixture"]("split_registration")
 pub = reg.pub
 left, right = data["routers"]
@@ -124,7 +126,8 @@ class Bench:
                 if self.console.phase == "restored" and len(self.queries) >= 6:
                     self.out.write(packet(right, (3,), second=self.sec+1, ttl=115))
 
-    def execute(self, build=None):
+    def execute(self, build=None, *, report_sha256=None):
+        candidate = qualified_candidate(build, report_sha256) if report_sha256 is not None else None
         with ExitStack() as stack:
             root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
             stack.enter_context(patch.object(split_trial.time, "time_ns", self.time_ns))
@@ -135,15 +138,21 @@ class Bench:
             else:
                 for board, old in pub.DIGESTS.items():
                     folder = pub.trial.build_directory(board, btmf=True)
-                    digest = sha256((build / folder / "open_br_ping.elf").read_bytes()).hexdigest()
+                    digest = (candidate["app_elf_sha256"][board] if candidate else
+                              sha256((build / folder / "open_br_ping.elf").read_bytes()).hexdigest())
                     key = board, "lab status"
                     self.replies[key] = self.replies[key].replace(old, digest)
                     if not pub.trial.boot_capable(build, board, True):
                         self.replies[key] = self.replies[key].replace(pub.boot_line(board) + "\n", "")
-            return split_run.run(root / "session", pub.SERVERS, pub.PEERS, build or root,
-                                 data["links"], data["browser"], exchange=self.exchange,
-                                 adds=self.adds, capture=self.capture, browse=self.browse,
-                                 owns_lamp=self.owner, clock=self)
+            result = split_run.run(root / "session", pub.SERVERS, pub.PEERS, build or root,
+                                   data["links"], data["browser"], exchange=self.exchange,
+                                   adds=self.adds, capture=self.capture, browse=self.browse,
+                                   owns_lamp=self.owner, clock=self)
+            if candidate:
+                if qualified_candidate(build, report_sha256) != candidate:
+                    raise ValueError("candidate changed during discovery")
+                result["candidate"] = candidate
+            return result
 
 
 class Driver(unittest.TestCase):
@@ -189,7 +198,11 @@ class Driver(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 3 and sys.argv[1] == "--fleet":
-        print(Bench().execute(Path(sys.argv[2]).resolve()))
+    if sys.argv[1:2] == ["--fleet"]:
+        parser = argparse.ArgumentParser(allow_abbrev=False)
+        parser.add_argument("--fleet", type=Path, required=True)
+        parser.add_argument("--report-sha256")
+        args = parser.parse_args()
+        print(Bench().execute(args.fleet.resolve(), report_sha256=args.report_sha256))
     else:
         unittest.main()

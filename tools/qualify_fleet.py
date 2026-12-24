@@ -3,6 +3,7 @@
 Use a separate checkout for each candidate. No device access.
 """
 import argparse
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -129,6 +130,8 @@ def qualify(idf):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--check", action="store_true", help="recheck the retained fleet without building")
+    parser.add_argument("--replay", action="store_true",
+                        help="also simulate power recovery, handoffs and discovery against the retained builds")
     parser.add_argument("--status-dir", type=Path, help="also verify saved attachment logs with --check")
     args = parser.parse_args()
     if args.status_dir and not args.check:
@@ -139,15 +142,24 @@ def main():
     try:
         if args.check:
             subprocess.run(["tools/check-sdk.sh"], cwd=ROOT, check=True)
-            report = json.loads(regular(EVIDENCE, "report.json").read_text())
-            recheck(idf, report, args.status_dir)
         else:
             qualify(idf)
+        raw = regular(EVIDENCE, "report.json").read_bytes()
+        if not args.check:
             import qualification_cleanup
 
-            regular(EVIDENCE, "report.json")
             builds = [ROOT / build_directory(board, btmf=True) for board in PROFILES]
             qualification_cleanup.cleanup(ROOT, builds, host=True)
+        if args.check or args.replay:
+            recheck(idf, json.loads(raw), args.status_dir)
+        if args.replay:
+            pin = sha256(raw).hexdigest()
+            # The synthetic fixtures use assertions. Ignore inherited PYTHONOPTIMIZE.
+            for test in ("power_matrix", "handoff_trial", "split_run"):
+                subprocess.run([sys.executable, "-E", f"tests/{test}.py", "--fleet", str(ROOT),
+                                "--report-sha256", pin], cwd=ROOT, check=True)
+            require(regular(EVIDENCE, "report.json").read_bytes() == raw, "report changed during replay")
+            print(f"PASS  synthetic fleet replays only, report SHA-256 {pin}")
     except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as error:
         sys.stdout.flush()
         parser.error(str(error))

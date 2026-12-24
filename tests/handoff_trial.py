@@ -1,4 +1,5 @@
 """Exercise the collector and independent offline replay without a network."""
+import argparse
 from contextlib import contextmanager
 from pathlib import Path
 import json
@@ -11,7 +12,7 @@ import unittest
 from soak_fixtures import record
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-from handoff_peers import BOARDS, boot_capable, build_directory, digest
+from handoff_peers import BOARDS, boot_capable, build_directory, digest, qualified_candidate
 from qualify_fleet import SCOPE
 from handoff_trial import run, run_all
 from handoff_rotation import MODES, review, review_campaign, schedule
@@ -597,10 +598,18 @@ class Collector(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 3 and sys.argv[1] == "--fleet":
-        with tempfile.TemporaryDirectory() as tmp:
-            builds = Path(sys.argv[2]).resolve()
+    if sys.argv[1:2] == ["--fleet"]:
+        parser = argparse.ArgumentParser(allow_abbrev=False)
+        parser.add_argument("--fleet", type=Path, required=True)
+        parser.add_argument("--report-sha256")
+        args = parser.parse_args()
+        builds = args.fleet.resolve()
+        pin = args.report_sha256
+        if pin is None:
             pin = digest(builds / "build-fleet-qualification/report.json")
+        else:
+            qualified_candidate(builds, pin)
+        with tempfile.TemporaryDirectory() as tmp:
             report = all_passes(Path(tmp), builds=builds, report_sha256=pin)
             assert report["candidate"]["report_sha256"] == pin
             assert review_campaign(Path(tmp) / "campaign", builds, btmf=True, report_sha256=pin) == report
