@@ -4,7 +4,7 @@
 struct RestoreDelivery {
     CableEcho &echo;
     Node &child;
-    unsigned polls = 0, received = 0, atChild = 0;
+    unsigned polls = 0, received = 0, atChild = 0, pollsAtChild = 0;
 
     unsigned Polls() const { return child.Get<Mac::Mac>().GetCounters().mTxDataPoll; }
 
@@ -21,21 +21,27 @@ struct RestoreDelivery {
                      otIp6IsAddressEqual(&info->mSockAddr, &d.echo.dst));
         ++d.received;
         d.atChild = CableEcho::Now();
+        d.pollsAtChild = d.Polls();
         if (d.echo.id > 4) return;
         printf("return child_id=%u delay_ms=%u polls=%u\n", d.echo.id, CableEcho::Now() - d.echo.sent,
                d.Polls() - d.polls);
     }
 };
 
+enum class GapRetry { None, Ready, Delayed, Advertisement, AfterPoll };
+
 // B's router ID, the child's SLAAC addresses and the two Ethernet route
 // lifetimes use independent clocks. Keep observing after the first minute.
 static void SecondExpiry(Core &sim, Node &leader, Node &a, Node &b, Node &child, Probes &probes,
-                         RestoreDelivery &delivery, bool automatic, unsigned failed, uint16_t bid, bool probeGap)
+                         RestoreDelivery &delivery, bool automatic, unsigned failed, uint16_t bid, GapRetry retry, const CableTrace &tap)
 {
     auto &echo = delivery.echo;
     const auto partition = otThreadGetPartitionId(&leader.GetInstance());
     const auto aid = otThreadGetRloc16(&a.GetInstance());
     unsigned released = 0, preferred = 0, deprecated = 0, removed = 0;
+    unsigned installed = 0, registered = 0, sent = 0, pollsAtGap = 0;
+    const bool delayed = retry == GapRetry::Delayed;
+    const unsigned hold = retry == GapRetry::AfterPoll ? 5000 : 0;
     for (unsigned ms = 60000; ms <= 2100000; ms += 100) {
         VerifyOrQuit(CableEcho::Now() == failed + ms && !b.IsPowered() && leader.Get<Mle::Mle>().IsLeader() &&
                      a.Get<Mle::Mle>().IsRouter() && child.Get<Mle::Mle>().IsChild() &&
@@ -60,7 +66,7 @@ static void SecondExpiry(Core &sim, Node &leader, Node &a, Node &b, Node &child,
         if (newState != Absent) VerifyOrQuit(newAddr == probes.newAddr && automatic && !removed);
         if (newState == Preferred) VerifyOrQuit(!deprecated);
         if (newState == Deprecated && !deprecated) deprecated = ms;
-        if (probeGap && !preferred && ms == deprecated) {
+        if (retry != GapRetry::None && !preferred && ms == deprecated) {
             VerifyOrQuit(Registered(leader, child, probes.newAddr));
             // Isolate missing OMR selection from loss of the LAN prefix.
             Ip6::Prefix link;
@@ -70,13 +76,58 @@ static void SecondExpiry(Core &sim, Node &leader, Node &a, Node &b, Node &child,
             printf("gap start_ms=%u installed=%d old=%d new=%d\n", ms, echo.a.installed,
                    echo.a.installed && echo.a.omr == original, echo.a.installed && echo.a.omr == replacement);
             echo.Send(echo.a, probes.newAddr);
+            pollsAtGap = delivery.Polls();
             probes.Send(leader, 13, &probes.newAddr);
         }
-        if (probeGap && echo.id == 11 && ms == deprecated + 10000) {
-            echo.Check(nullptr);
-            VerifyOrQuit(delivery.received == 8 && preferred && probes.received[13] &&
-                         probes.delay[13] < preferred - deprecated);
+        if (retry != GapRetry::None && echo.id == 11) {
+            // Measure from the rejected request. The leader and child supply
+            // oracle state that a wired client would need to discover.
+            if (ms > deprecated) echo.a.Sync(true);
+            if (echo.a.installed && echo.a.omr == original) {
+                if (!installed) installed = ms;
+            } else VerifyOrQuit(!installed);
+            if (Registered(leader, child, probes.oldAddr)) {
+                if (!registered) registered = ms;
+            } else VerifyOrQuit(!registered);
+            VerifyOrQuit(ms <= deprecated + 20000);
+            const bool sendNow = tap.watchOld
+                ? tap.oldAdvertisement && failed + ms >= tap.oldAdvertisement + hold
+                : installed && preferred && registered && (!delayed || ms >= deprecated + 10000);
+            if (sendNow) {
+                echo.Check(nullptr);
+                VerifyOrQuit(delivery.received == 8);
+                if (tap.watchOld) {
+                    VerifyOrQuit(tap.oldAdvertisement > failed + deprecated);
+                    printf("trigger advertised_ms=%u sent_ms=%u preferred=%d registered=%d installed=%d\n",
+                           tap.oldAdvertisement - failed, ms, !!preferred, !!registered, !!installed);
+                }
+                sent = ms;
+                delivery.polls = delivery.Polls();
+                echo.Send(echo.a, probes.oldAddr);
+            }
+        }
+        if (sent && ms == sent + 10000) {
+            VerifyOrQuit(preferred && probes.received[13] && probes.delay[13] < preferred - deprecated);
             printf("gap preferred_ms=%u thread_ms=%u\n", preferred, probes.delay[13]);
+            if (tap.watchOld) {
+                VerifyOrQuit(echo.accepted && (delivery.received == 8 || delivery.received == 9));
+                const bool reached = delivery.received == 9;
+                if (reached) VerifyOrQuit(delivery.atChild >= echo.sent);
+                if (echo.received) {
+                    VerifyOrQuit(reached && delivery.atChild <= echo.received);
+                    echo.Check(&echo.a);
+                } else echo.CheckUnresolved();
+                printf("trigger accepted=1 child_ms=%d reply_ms=%d\n",
+                       reached ? int(delivery.atChild - failed) : -1,
+                       echo.received ? int(echo.received - failed) : -1);
+                return;
+            }
+            echo.Check(&echo.a);
+            VerifyOrQuit(delivery.received == 9 && delivery.atChild >= echo.sent && delivery.atChild <= echo.received);
+            printf("retry installed_ms=%u registered_ms=%u sent_ms=%u child_ms=%u delayed=%d\n",
+                   installed, registered, sent, delivery.atChild - failed, delayed);
+            printf("retry_polls before_send=%u through_delivery=%u\n", delivery.polls - pollsAtGap,
+                   delivery.pollsAtChild - pollsAtGap);
             return;
         }
         if (automatic && newState == Absent && !removed) {
@@ -86,6 +137,7 @@ static void SecondExpiry(Core &sim, Node &leader, Node &a, Node &b, Node &child,
         if (ms == 2100000) break;
         sim.AdvanceTime(100);
     }
+    VerifyOrQuit(retry == GapRetry::None); // Explicit probe trials must have observed a gap.
     VerifyOrQuit(released && (!automatic || (preferred && removed)) && Favored(a, original) &&
                  Published(leader, original, aid) && !Published(leader, replacement, bid) &&
                  !Published(leader, replacement, aid) && !Registered(leader, child, probes.newAddr) &&
@@ -109,7 +161,7 @@ static void SecondExpiry(Core &sim, Node &leader, Node &a, Node &b, Node &child,
 static void Restore(Core &sim, Node &leader, Node &a, Node &b, Node &child, Probes &probes,
                     const otOperationalDatasetTlvs &saved, bool automatic, bool radioOnly, unsigned oldLow = 0,
                     Node *lan = nullptr, bool viaA = false, bool steer = false, bool secondCut = false,
-                    bool probeGap = false)
+                    GapRetry retry = GapRetry::None)
 {
     sim.SetInfraIfImpairmentHook(nullptr);
     const auto partition = otThreadGetPartitionId(&leader.GetInstance());
@@ -314,6 +366,7 @@ static void Restore(Core &sim, Node &leader, Node &a, Node &b, Node &child, Prob
             unsigned selectedA = steer ? failed : 0;
             printf("second cut_ms=%u steer=%d\n", failed, steer);
             otIp6SetReceiveCallback(&b.GetInstance(), nullptr, nullptr);
+            tap.watchOld = retry == GapRetry::Advertisement || retry == GapRetry::AfterPoll;
             b.SetPowered(false);
             auto retries = [&]() { return leader.Get<Mac::Mac>().GetCounters().mTxDirectMaxRetryExpiry; };
             for (unsigned id = 5; id <= 10; ++id) {
@@ -346,7 +399,7 @@ static void Restore(Core &sim, Node &leader, Node &a, Node &b, Node &child, Prob
             }
             VerifyOrQuit(selectedA);
             printf("second parent_a_ms=%u\n", selectedA - failed);
-            SecondExpiry(sim, leader, a, b, child, probes, delivery, automatic, failed, bid, probeGap);
+            SecondExpiry(sim, leader, a, b, child, probes, delivery, automatic, failed, bid, retry, tap);
         } else if (steer) {
             VerifyOrQuit(switched && viaReturning());
             otBorderRoutingClearRoutePreference(&b.GetInstance());

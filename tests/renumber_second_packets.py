@@ -2,8 +2,8 @@
 from ipaddress import IPv6Address
 import unittest
 
-from renumber_second import verify, verify_final, verify_gap
-from renumber_wired_packets import A, B, MS, NEW, NEXT, PRIOR, advertisement, packet, trial
+from renumber_second import verify, verify_final, verify_gap, verify_retry, verify_trigger
+from renumber_wired_packets import A, B, MS, NEW, NEXT, OLD, PRIOR, advertisement, packet, trial
 
 START = 420000 * MS
 ALL = (True,) * 6
@@ -23,6 +23,169 @@ def second(delivered=ALL, *, high=False, ingress="B"):
         output += (f"second id={ident} via=A selected={selected} child_ms=100 "
                    f"retries={int(not received)} reply_ms={250 if received else -1}\n")
     return frames, output
+
+
+def retry(*, delayed=False, installed=300100, registered=305100, delay=250, child=100):
+    control, _ = second()
+    sent = max(305000, installed, registered, 310000 if delayed else 0)
+    ready = int(installed == 300000)
+    frames = control + [(START + 300000 * MS, packet(11, NEXT)),
+                        (START + sent * MS, packet(12, PRIOR)),
+                        (START + (sent + delay) * MS, packet(12, PRIOR, A))]
+    output = ("retry counts leader_retries=0 survivor_retries=0\n"
+              f"gap start_ms=300000 installed={ready} old={ready} new=0\n"
+              "wired id=11 via=A attempted=1 accepted=0 return=- emitted=0 delay=0\n"
+              "gap preferred_ms=305000 thread_ms=20\n"
+              f"retry installed_ms={installed} registered_ms={registered} sent_ms={sent} "
+              f"child_ms={sent + child} delayed={int(delayed)}\n"
+              f"wired id=12 via=A attempted=1 accepted=1 return=A emitted=1 delay={delay}\n")
+    return frames, control, output
+
+
+class Retry(unittest.TestCase):
+    def test_later_of_readiness_and_hold(self):
+        for installed, registered, delayed, sent in (
+                (300000, 305000, False, 305000), (300100, 305100, False, 305100),
+                (305200, 305100, False, 305200), (300100, 305100, True, 310000),
+                (300100, 310100, True, 310100)):
+            for delay, child in ((0, 0), (250, 100), (9999, 9999)):
+                with self.subTest(sent=sent, delay=delay):
+                    frames, control, log = retry(delayed=delayed, installed=installed,
+                                                 registered=registered, delay=delay, child=child)
+                    self.assertEqual(verify_retry(frames, control, START, 300000, NEXT, PRIOR, log, delayed),
+                                     dict(preferred_ms=305000, thread_ms=20, installed_old=int(installed == 300000),
+                                          installed_ms=installed, registered_ms=registered, sent_ms=sent,
+                                          child_ms=sent + child, reply_ms=sent + delay))
+
+    def reject(self, frames, control, log, delayed=False):
+        with self.assertRaises((AssertionError, ValueError)):
+            verify_retry(frames, control, START, 300000, NEXT, PRIOR, log, delayed)
+
+    def test_packet_binding(self):
+        frames, control, log = retry()
+        self.reject(frames, control[1:], log)
+        for i in range(len(control), len(frames)):
+            with self.subTest(index=i):
+                self.reject(frames[:i] + frames[i+1:], control, log)
+                self.reject(frames[:i+1] + frames[i:], control, log)
+                stamp, raw = frames[i]
+                self.reject(frames[:i] + [(stamp + MS, raw)] + frames[i+1:], control, log)
+        for i, replacement in ((-3, packet(11, PRIOR)), (-2, packet(12, NEXT)),
+                               (-2, packet(13, PRIOR)), (-1, packet(12, NEXT, A)),
+                               (-1, packet(12, PRIOR, B)), (-1, packet(12, PRIOR, A, data=b"mismatch"))):
+            changed = frames.copy()
+            changed[i] = (frames[i][0], replacement)
+            with self.subTest(index=i, raw=replacement):
+                self.reject(changed, control, log)
+        self.reject(*retry(delay=10000))
+        self.reject(*retry(child=-1))
+        self.reject(*retry(child=251))
+
+    def test_console_and_schedule(self):
+        frames, control, log = retry()
+        self.reject(frames, control, log, True)
+        self.reject(*retry(delayed=True))
+        for old, new in (("installed_ms=300100", "installed_ms=300000"),
+                         ("installed_ms=300100", "installed_ms=305200"),
+                         ("registered_ms=305100", "registered_ms=305000"),
+                         ("preferred_ms=305000", "preferred_ms=305200"),
+                         ("sent_ms=305100", "sent_ms=305200"), ("delayed=0", "delayed=1"),
+                         ("id=11 via=A", "id=11 via=B"), ("id=12 via=A", "id=12 via=B"),
+                         ("return=A", "return=B"), ("delay=250", "delay=251")):
+            with self.subTest(field=old):
+                self.reject(frames, control, log.replace(old, new))
+        for row in log.splitlines(True)[-2:]:
+            self.reject(frames, control, log.replace(row, ""))
+            self.reject(frames, control, log + row)
+
+
+def trigger(*, sent=305000, rio=304950, registered=1, child=100, delay=250):
+    control, _ = second()
+    ready = int(sent == 300000)
+    _, raw = advertisement(0, A, OLD)
+    frames = control + sorted([(START + rio * MS, raw), (START + 300000 * MS, packet(11, NEXT)),
+                               (START + sent * MS, packet(12, PRIOR))], key=lambda row: row[0])
+    output = (f"gap start_ms=300000 installed={ready} old={ready} new=0\n"
+              "wired id=11 via=A attempted=1 accepted=0 return=- emitted=0 delay=0\n"
+              f"trigger advertised_ms={rio} sent_ms={sent} preferred={int(sent >= 305000)} "
+              f"registered={registered} installed=1\n"
+              "gap preferred_ms=305000 thread_ms=20\n")
+    if delay is not None:
+        frames.append((START + (sent + delay) * MS, packet(12, PRIOR, A)))
+        output += f"wired id=12 via=A attempted=1 accepted=1 return=A emitted=1 delay={delay}\n"
+    reached = -1 if child is None else sent + child
+    reply = -1 if delay is None else sent + delay
+    output += f"trigger accepted=1 child_ms={reached} reply_ms={reply}\n"
+    return frames, control, output, rio
+
+
+class AdvertisementTrigger(unittest.TestCase):
+    def test_poll_interval_hold(self):
+        frames, control, output, rio = trigger(sent=310000)
+        self.reject(frames, control, output, rio)
+        result = verify_trigger(frames, control, START, 300000, NEXT, PRIOR, output, rio, hold=5000)
+        self.assertEqual(result["sent_ms"], 310000)
+        for sent in (309900, 310100):
+            frames, control, output, rio = trigger(sent=sent)
+            with self.assertRaises(AssertionError):
+                verify_trigger(frames, control, START, 300000, NEXT, PRIOR, output, rio, hold=5000)
+
+
+    def reject(self, frames, control, output, rio):
+        with self.assertRaises((AssertionError, ValueError)):
+            verify_trigger(frames, control, START, 300000, NEXT, PRIOR, output, rio)
+
+    def test_first_tick_and_independent_child_observation(self):
+        for sent, rio, registered, child, delay in (
+                (300000, 300000, 0, None, None), (300100, 300000, 0, 9999, None),
+                (305000, 304900, 0, 0, 0), (305100, 305023, 1, 9999, 9999)):
+            with self.subTest(sent=sent, delay=delay):
+                frames, control, output, _ = trigger(sent=sent, rio=rio, registered=registered,
+                                                    child=child, delay=delay)
+                self.assertEqual(verify_trigger(frames, control, START, 300000, NEXT, PRIOR, output, rio),
+                                 dict(sent_ms=sent, preferred=int(sent >= 305000), registered=registered,
+                                      child_ms=-1 if child is None else sent + child,
+                                      reply_ms=-1 if delay is None else sent + delay))
+
+    def test_clock_and_state_mismatch(self):
+        same, control, output, rio = trigger(sent=300000, rio=300000, registered=0, child=None, delay=None)
+        self.reject(same, control, output.replace("installed=1 old=1", "installed=0 old=0"), rio)
+        self.reject(same[:-2] + same[-2:][::-1], control, output, rio)
+        for options in (dict(rio=304899), dict(rio=305001), dict(sent=305001), dict(child=None),
+                        dict(child=-1), dict(child=251), dict(delay=10000), dict(child=10000, delay=None)):
+            with self.subTest(options=options):
+                self.reject(*trigger(**options))
+        frames, control, output, rio = trigger()
+        self.reject(frames, control[1:], output, rio)
+        self.reject(frames, control, output, rio + 1)
+        for old, new in (("preferred=1", "preferred=0"), ("installed=1", "installed=0"),
+                         ("registered=1", "registered=2"), ("sent_ms=305000", "sent_ms=305100"),
+                         ("thread_ms=20", "thread_ms=5000"), ("trigger accepted=1", "trigger accepted=0"),
+                         ("reply_ms=305250", "reply_ms=305251"), ("delay=250", "delay=251"),
+                         ("id=11 via=A", "id=11 via=B"), ("id=12 via=A", "id=12 via=B")):
+            with self.subTest(field=old):
+                self.reject(frames, control, output.replace(old, new), rio)
+        for line in output.splitlines(True):
+            if line.startswith(("trigger ", "wired id=12 ")):
+                self.reject(frames, control, output.replace(line, ""), rio)
+                self.reject(frames, control, output + line, rio)
+
+    def test_packet_and_unresolved_evidence(self):
+        frames, control, output, rio = trigger()
+        for index, bad in ((-4, packet(11, PRIOR)), (-2, packet(12, NEXT)), (-2, packet(13, PRIOR)),
+                           (-1, packet(12, PRIOR, B)), (-1, packet(12, NEXT, A)),
+                           (-1, packet(12, PRIOR, A, data=b"mismatch"))):
+            changed = frames.copy()
+            changed[index] = frames[index][0], bad
+            with self.subTest(index=index, packet=bad):
+                self.reject(changed, control, output, rio)
+        missing, _, unresolved, _ = trigger(child=None, delay=None)
+        self.reject(missing, control, output, rio)
+        self.reject(frames, control, unresolved, rio)
+        self.reject(missing[:-1], control, unresolved, rio)
+        self.reject(frames + frames[-1:], control, output, rio)
+        wired = next(line for line in output.splitlines(True) if line.startswith("wired id=12 "))
+        self.reject(missing, control, unresolved + wired, rio)
 
 
 class SecondCut(unittest.TestCase):

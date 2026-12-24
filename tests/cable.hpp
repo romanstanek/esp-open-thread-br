@@ -146,6 +146,8 @@ struct CableTrace {
     bool down = true;
     unsigned blocked = 0, takeover = 0, low = 0, zero = 0, returned = 0;
     unsigned reverse = 0, resumed = 0;
+    bool watchOld = false;
+    unsigned oldAdvertisement = 0;
 };
 
 static void CablePacket(const InfraIfPacketInfo &info, std::vector<uint8_t> &bytes, PacketAction &action, void *context)
@@ -165,7 +167,7 @@ static void CablePacket(const InfraIfPacketInfo &info, std::vector<uint8_t> &byt
         t.echo.Ingress(bytes);
         return;
     }
-    if (!t.start) return;
+    if (!t.start && !t.watchOld) return;
     const bool owner = info.mSrcNodeId == t.a;
     if (t.down && (owner || info.mDstNodeId == t.a || info.mDstNodeId == kBroadcastNodeId))
         action.mDrop = true;
@@ -184,6 +186,11 @@ static void CablePacket(const InfraIfPacketInfo &info, std::vector<uint8_t> &byt
         rio.GetPrefix(prefix);
         const unsigned ttl = rio.GetRouteLifetime();
         if (prefix != original && prefix != replacement) continue;
+        if (t.watchOld) {
+            if (owner && prefix == original && ttl > 300 && !t.oldAdvertisement)
+                t.oldAdvertisement = CableEcho::Now();
+            continue;
+        }
         if (owner && t.down) {
             VerifyOrQuit(action.mDrop && !ttl);
             if (prefix == original) ++t.blocked;

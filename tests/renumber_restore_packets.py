@@ -3,7 +3,7 @@ import unittest
 
 from renumber_cut_nexus import OLD, NEW, SECOND, ROUTERS
 from renumber_overlap import overlap
-from renumber_restore import A, B, after_return
+from renumber_restore import A, B, after_return, first_old_rio
 from route_expiry_packets import ra_frame, rio_option, sllao_option
 
 
@@ -13,6 +13,16 @@ def packet(t, mac, prefix, lifetime=1800, preference=0):
 
 
 class ReturnReplay(unittest.TestCase):
+    def test_first_old_after_second_cut(self):
+        prior = [packet(1, B, OLD), packet(2, A, OLD), packet(5, A, NEW)]
+        cut = 4 * SECOND
+        restored = [packet(7, A, OLD), packet(12, A, OLD)]
+        self.assertEqual(first_old_rio(prior + restored, cut, OLD[17]), 3000)
+        for bad in ([], [packet(6, B, OLD)], [packet(6, A, OLD, 300, 3)] + restored,
+                    [packet(6, A, OLD, 0)], [packet(6, A, OLD, 0xffffffff)]):
+            with self.assertRaises(AssertionError):
+                first_old_rio(prior + bad, cut, OLD[17])
+
     def test_overlap(self):
         baseline = [packet(1, A, OLD), packet(2, B, OLD), packet(10, B, NEW), packet(10, B, OLD, 300, 3)]
         for high in (False, True):

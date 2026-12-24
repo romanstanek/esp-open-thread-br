@@ -160,7 +160,12 @@ int main(int argc, char **argv)
 {
     bool radioOnly = argc >= 2 && !strcmp(argv[1], "--radio-only");
     if (radioOnly) { --argc; ++argv; }
-    const bool probeGap = argc == 5 && !strcmp(argv[4], "--probe-gap");
+    GapRetry retry = GapRetry::None;
+    if (argc == 5 && !strcmp(argv[4], "--probe-gap")) retry = GapRetry::Ready;
+    if (argc == 5 && !strcmp(argv[4], "--gap-delayed")) retry = GapRetry::Delayed;
+    if (argc == 5 && !strcmp(argv[4], "--gap-rio")) retry = GapRetry::Advertisement;
+    if (argc == 5 && !strcmp(argv[4], "--gap-rio-wait")) retry = GapRetry::AfterPoll;
+    const bool probeGap = retry != GapRetry::None;
     const bool secondCut = probeGap || (argc == 5 && !strcmp(argv[4], "--second-cut"));
     if (secondCut) --argc;
     const bool steer = argc == 4 && !strcmp(argv[3], "--steer-a");
@@ -467,7 +472,7 @@ int main(int argc, char **argv)
                 printf("overlap old_slaac_low_ms=%u new_slaac_ms=%u old_rio_low_ms=%u\n",
                        trace.start + deprecated, trace.start + preferred, trace.deprecated);
                 Restore(sim, leader, a, b, child, probes, saved, restoreAuto, radioOnly,
-                        trace.start + deprecated, lan, viaA, steer, secondCut, probeGap);
+                        trace.start + deprecated, lan, viaA, steer, secondCut, retry);
                 SuccessOrQuit(leader.Get<Ip6::Icmp>().UnregisterHandler(handler));
                 return 0;
             }

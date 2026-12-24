@@ -102,10 +102,13 @@ def verify_final(frames, start, old_peer, new_peer):
 
 def verify_gap(frames, control, start, deprecated, new_peer, output):
     """Check the separate trial triggered by a gap in the unprobed control."""
+    (request,) = [row for row in _echoes(frames, start) if row[0] >= start + 60 * SECOND]
+    return _gap(frames, control, start, deprecated, new_peer, output, request)
+
+
+def _gap(frames, control, start, deprecated, new_peer, output, request):
     sent = start + deprecated * MS
     assert [(t, f) for t, f in frames if t < sent] == [(t, f) for t, f in control if t < sent]
-    late = [row for row in _echoes(frames, start) if row[0] >= start + 60 * SECOND]
-    (request,) = late
     stamp, _, peer, ident, outbound, target, _ = request
     assert stamp == sent and target == peer == new_peer and outbound and ident == 11
     (state,) = re.findall(rf"^gap start_ms={deprecated} installed=([01]) old=([01]) new=0$", output, re.M)
@@ -116,3 +119,70 @@ def verify_gap(frames, control, start, deprecated, new_peer, output):
     preferred, delay = map(int, result)
     assert deprecated + delay < preferred <= deprecated + 10000
     return preferred, delay, int(state[0])
+
+
+def verify_retry(frames, control, start, deprecated, new_peer, old_peer, output, delayed):
+    """Match the rejected NEW probe and the subsequent OLD retry to gateway readiness."""
+    assert old_peer.packed[:8] != new_peer.packed[:8]
+    (row,) = [line for line in output.splitlines() if line.startswith("retry installed_ms=")]
+    match = re.fullmatch(r"retry installed_ms=(\d+) registered_ms=(\d+) sent_ms=(\d+) "
+                         rf"child_ms=(\d+) delayed={int(delayed)}", row)
+    assert match
+    installed, registered, sent, child = map(int, match.groups())
+    stamp = start + sent * MS
+    preferred, thread, installed_old = verify_gap(
+        [(t, f) for t, f in frames if t < stamp], control, start, deprecated, new_peer, output)
+    assert installed >= deprecated and (installed == deprecated) == bool(installed_old)
+    assert registered >= deprecated
+    assert sent == max(installed, registered, preferred, deprecated + 10000 if delayed else 0)
+    assert sent <= deprecated + 20000
+
+    request, reply = [row for row in _echoes(frames, start) if row[0] >= stamp]
+    rtt = _retry_rtt(request, reply, stamp, old_peer, output)
+    assert sent <= child <= sent + rtt
+    return dict(preferred_ms=preferred, thread_ms=thread, installed_old=installed_old,
+                installed_ms=installed, registered_ms=registered, sent_ms=sent,
+                child_ms=child, reply_ms=sent + rtt)
+
+
+def _retry_rtt(request, reply, stamp, old_peer, output):
+    require_routed_pair(request[1], old_peer)
+    assert request[0] == stamp and request[3:6] == (12, True, old_peer)
+    lines = [line for line in output.splitlines() if line.startswith("wired id=12 ")]
+    if reply is None:
+        assert not lines
+        return None
+    assert reply[3:6] == (12, False, old_peer) and reply[6] == request[6]
+    assert stamp <= reply[0] < stamp + 10 * SECOND
+    rtt = (reply[0] - stamp) // MS
+    assert lines == [f"wired id=12 via=A attempted=1 accepted=1 return=A emitted=1 delay={rtt}"]
+    return rtt
+
+
+def verify_trigger(frames, control, start, deprecated, new_peer, old_peer, output, rio, hold=0):
+    """Check one OLD retry triggered by the first positive OLD advertisement from A."""
+    assert old_peer.packed[:8] != new_peer.packed[:8]
+    trigger, result = [line for line in output.splitlines() if line.startswith("trigger ")]
+    match = re.fullmatch(rf"trigger advertised_ms={rio} sent_ms=(\d+) preferred=([01]) "
+                         r"registered=([01]) installed=1", trigger)
+    assert match
+    sent, preferred, registered = map(int, match.groups())
+    assert hold in (0, 5000) and sent % 100 == 0 and 0 <= sent - rio - hold <= 100
+    assert deprecated <= sent <= deprecated + 20000
+    match = re.fullmatch(r"trigger accepted=1 child_ms=(-1|\d+) reply_ms=(-1|\d+)", result)
+    assert match
+    child, received = map(int, match.groups())
+
+    # Both requests may be sent on the same tick. Preserve capture order.
+    gap, request, *replies = [row for row in _echoes(frames, start) if row[0] >= start + 60 * SECOND]
+    preferred_ms, _, installed = _gap(frames, control, start, deprecated, new_peer, output, gap)
+    assert preferred == int(preferred_ms <= sent)
+    assert sent > deprecated or installed
+    assert len(replies) <= 1
+    rtt = _retry_rtt(request, replies[0] if replies else None, start + sent * MS, old_peer, output)
+    assert received == (-1 if rtt is None else sent + rtt)
+    if child == -1:
+        assert received == -1
+    else:
+        assert sent <= child < sent + 10000 and (received == -1 or child <= received)
+    return dict(sent_ms=sent, preferred=preferred, registered=registered, child_ms=child, reply_ms=received)

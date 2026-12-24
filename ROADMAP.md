@@ -657,8 +657,15 @@ address from the two prefixes. All 800 runs answered at the original
 address through A after B's advertised route expired. In [158 matched
 repeats](docs/renumbering.md#probe-the-deprecated-address-during-the-transition)
 the Thread leader reached the deprecated address at the start of every
-gap while A rejected every wired request to it. The duration of the
-wired interruption and physical validation remain open.
+gap while A rejected every wired request to it. [Retrying the original
+address](docs/renumbering.md#retry-the-original-address-after-a-rejected-wired-request)
+at the first sampled registration and after ten seconds worked in
+all 158 pairs. The earlier send saved about five seconds in ten pairs.
+In 146 pairs the first route advertisement preceded registration.
+[Retrying at the next sample](docs/renumbering.md#retry-on-the-first-advertisement-for-old)
+produced 15 of 158 replies. Waiting five seconds after that advertisement
+produced all 158 replies but could add five seconds versus the ten-second
+retry. Verify host address discovery and delivery on hardware.
 
 The [bounded probe comparison](docs/renumbering.md#compare-bounded-probes)
 used the same simulated topology with six successful eight-byte echoes

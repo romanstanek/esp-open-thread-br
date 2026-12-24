@@ -90,6 +90,95 @@ def expiry(frames, failure, old, new, automatic, output):
     return metrics
 
 
+def first_old_rio(frames, failure, old):
+    """Find A's first renewed OLD route visible on Ethernet in a short retry capture."""
+    prefix = IPv6Network((old, 64), strict=False)
+    for stamp, frame in frames:
+        if stamp < failure or frame[12:14] != b"\x86\xdd" or not direct_ra(frame[14:]):
+            continue
+        assert frame[6:12] == A and IPv6Address(frame[22:38]) == ROUTERS[0]
+        assert frame[:6] == ALL_NODES_MAC and frame[38:54] == ALL_NODES
+        matches = list(sampler["routes"](frame, prefix, check_source=True, with_preference=True))
+        if matches:
+            ((_, life, _),) = matches
+            assert 300 < life < 0xffffffff
+            return (stamp - failure) // MS
+    raise AssertionError("no recovered OLD route in retry capture")
+
+
+def retry_trials(result, frames, failure, late, seed):
+    (peers,) = re.findall(r"^wired old=(\S+) new=(\S+)$", result.stdout, re.M)
+    old, new = map(IPv6Address, peers)
+    deprecated = late["deprecated_ms"]
+
+    def capture_trial(flag):
+        with TemporaryDirectory() as tmp:
+            capture = Path(tmp) / "gap.pcapng"
+            trial = subprocess.run([*result.args[:-1], flag], cwd=tmp, text=True, capture_output=True,
+                                   timeout=30, env=dict(os.environ, OT_NEXUS_SEED=str(seed),
+                                                       OT_NEXUS_PCAP_FILE=str(capture)))
+            if trial.returncode:
+                raise RuntimeError((trial.stdout + trial.stderr)[-600:])
+            observed = list(ethernet(capture.read_bytes()))
+        return observed, trial.stdout
+
+    trials = []
+    for delayed, flag in enumerate(("--probe-gap", "--gap-delayed")):
+        observed, output = capture_trial(flag)
+        row = renumber_second.verify_retry(observed, frames, failure, deprecated, new, old, output, delayed)
+        (polls,) = re.findall(r"^retry_polls before_send=(\d+) through_delivery=(\d+)$", output, re.M)
+        row["sent_polls"], row["delivery_polls"] = map(int, polls)
+        assert row["sent_polls"] <= row["delivery_polls"]
+        trials.append((row, observed))
+    (ready, first), (later, second) = trials
+    for key in ("installed_ms", "registered_ms", "preferred_ms", "thread_ms", "installed_old"):
+        assert ready[key] == later[key]
+    cutoff = failure + ready["sent_ms"] * MS
+    assert [(t, f) for t, f in first if t < cutoff] == [(t, f) for t, f in second if t < cutoff]
+    assert request_signature(first, 11) == request_signature(second, 11)
+    assert later["sent_ms"] == deprecated + 10000
+    # Use the delayed run so the early retry cannot change the observed advertisement.
+    rio = first_old_rio(second, failure, old)
+    for label, flag, hold in (("trigger", "--gap-rio", 0), ("wait", "--gap-rio-wait", 5000)):
+        observed, output = capture_trial(flag)
+        assert first_old_rio(observed, failure, old) == rio > deprecated
+        trigger = renumber_second.verify_trigger(observed, frames, failure, deprecated, new, old, output, rio, hold)
+        sent = trigger["sent_ms"]
+        cutoff = failure + min(sent, later["sent_ms"]) * MS
+        assert [(t, f) for t, f in observed if t < cutoff] == [(t, f) for t, f in second if t < cutoff]
+        assert request_signature(observed, 11) == request_signature(second, 11)
+        for key in ("registered", "preferred"):
+            assert trigger[key] == (sent >= later[key + "_ms"])
+        answered = trigger["reply_ms"] >= 0
+        late.update({f"{label}_after_ms": sent - deprecated,
+                     f"{label}_preferred": trigger["preferred"],
+                     f"{label}_registered": trigger["registered"],
+                     f"{label}_received": int(trigger["child_ms"] >= 0),
+                     f"{label}_replied": int(answered),
+                     f"{label}_early_reply": int(answered and not trigger["registered"]),
+                     f"{label}_ready_miss": int(not answered and trigger["registered"])})
+        if hold and answered:
+            late["wait_reply_ms"] = trigger["reply_ms"] - deprecated
+            late["wait_gain_ms"] = later["reply_ms"] - trigger["reply_ms"]
+    gain = later["reply_ms"] - ready["reply_ms"]
+    fewer = later["delivery_polls"] - ready["delivery_polls"]
+    late.update(thread_ms=ready["thread_ms"], installed_old=ready["installed_old"],
+                recovery_delta_ms=ready["preferred_ms"] - late["preferred_ms"],
+                installed_after_ms=ready["installed_ms"] - deprecated,
+                registered_after_ms=ready["registered_ms"] - deprecated,
+                ready_send_ms=ready["sent_ms"] - deprecated,
+                ready_reply_ms=ready["reply_ms"] - deprecated,
+                delayed_reply_ms=later["reply_ms"] - deprecated,
+                child_gain_ms=later["child_ms"] - ready["child_ms"],
+                rio_minus_ready_ms=rio - ready["sent_ms"],
+                rio_minus_gap_ms=rio - deprecated,
+                rio_minus_installed_ms=rio - ready["installed_ms"],
+                reply_gain_ms=gain, polls_saved=fewer, large_gain=int(gain >= 1000),
+                max_small_delta_ms=abs(gain) if gain < 1000 else 0,
+                large_and_fewer=int(gain >= 1000 and fewer > 0),
+                registered_last=int(ready["sent_ms"] == ready["registered_ms"]))
+
+
 def run(binary, seed, trel, mode, early=False, lan=False, *, arm=None, second=False, gap=False):
     lan = lan or arm is not None
     options = {None: [], "B": [], "A": ["--via-a"], "steer": ["--steer-a"]}[arm]
@@ -124,19 +213,7 @@ def run(binary, seed, trel, mode, early=False, lan=False, *, arm=None, second=Fa
         after = renumber_second.verify(early_frames, failure, result.stdout)
         late = expiry(frames, failure, old, new, mode == "auto", result.stdout)
         if gap and late["no_preferred_ms"]:
-            with TemporaryDirectory() as tmp:
-                capture = Path(tmp) / "gap.pcapng"
-                trial = subprocess.run([*result.args[:-1], "--probe-gap"], cwd=tmp, text=True, capture_output=True,
-                                       timeout=30, env=dict(os.environ, OT_NEXUS_SEED=str(seed),
-                                                           OT_NEXUS_PCAP_FILE=str(capture)))
-                if trial.returncode:
-                    raise RuntimeError((trial.stdout + trial.stderr)[-600:])
-                observed = list(ethernet(capture.read_bytes()))
-            (peer,) = re.findall(r"^wired old=\S+ new=(\S+)$", result.stdout, re.M)
-            observed_preferred, delay, installed = renumber_second.verify_gap(
-                observed, frames, failure, late["deprecated_ms"], IPv6Address(peer), trial.stdout)
-            late.update(thread_ms=delay, installed_old=installed,
-                        recovery_delta_ms=observed_preferred - late["preferred_ms"])
+            retry_trials(result, frames, failure, late, seed)
         signature = request_signature(frames, 12)
         frames = [(stamp, frame) for stamp, frame in frames if stamp < failure]
     assert all(a[0] <= b[0] for a, b in zip(frames, frames[1:]))
@@ -294,10 +371,20 @@ if __name__ == "__main__":
             if not samples:
                 print(f"SKIP  Nexus gap {arm}, no sampled gap in {args.seeds} {transport} seeds")
                 continue
-            for key in ("thread_ms", "installed_old", "recovery_delta_ms"):
-                values = [row[key] for row in samples]
-                print(f"{arm} {key} min={min(values)} max={max(values)} total={sum(values)} zeros={values.count(0)}")
-            print(f"PASS  Nexus gap {arm}, {len(samples)} probes in {args.seeds} {transport} seeds")
+            for key in ("thread_ms", "installed_old", "recovery_delta_ms", "installed_after_ms", "registered_after_ms",
+                        "ready_send_ms", "ready_reply_ms", "delayed_reply_ms", "child_gain_ms", "reply_gain_ms",
+                        "rio_minus_ready_ms", "rio_minus_gap_ms", "rio_minus_installed_ms",
+                        "trigger_after_ms", "trigger_preferred", "trigger_registered", "trigger_received",
+                        "trigger_replied", "trigger_early_reply", "trigger_ready_miss",
+                        "wait_after_ms", "wait_preferred", "wait_registered", "wait_received", "wait_replied",
+                        "wait_early_reply", "wait_ready_miss", "wait_reply_ms", "wait_gain_ms",
+                        "polls_saved", "large_gain", "max_small_delta_ms", "large_and_fewer", "registered_last"):
+                values = [row[key] for row in samples if key in row]
+                if not values:
+                    continue
+                print(f"{arm} {key} min={min(values)} median={median(values)} max={max(values)} "
+                      f"total={sum(values)} zeros={values.count(0)} negative={sum(v < 0 for v in values)}")
+            print(f"PASS  Nexus gap {arm}, {len(samples)} matched trials in {args.seeds} {transport} seeds")
         raise SystemExit
     trial = next((name for name in ("second_cut", "compare", "wired", "overlap") if getattr(args, name)), "restore")
     for mode in ("auto", "high"):

@@ -783,6 +783,75 @@ measures one send at the start of each gap. It does not bound the wired
 outage or model the board worker's refresh timing, host route selection
 or a real device's address cache.
 
+#### Retry the original address after a rejected wired request
+
+The same `--probe-gap` commands run four retry strategies in separate
+simulations for each measured gap. All target the exact original address
+through A. The first two use the simulator's view of the Thread network.
+The early run sends at the first 100 ms sample where A has installed OLD,
+the child prefers it and the parent has registered the address. The
+delayed run requires the same conditions and waits at least ten seconds
+after the rejected send to NEW. Replay checks that the delayed send
+actually occurred at ten seconds, both runs had the same Ethernet
+history before the early send, and the child's receipt preceded or
+coincided with the captured reply to each request.
+
+On 23 December all 158 pairs returned both replies. The early send
+coincided with the first observed registration in every pair, 0.2–5.3 s
+after rejection. Times below run from rejection to the wired reply.
+
+| Automatic policy | Pairs | Early retry | Ten-second retry | Early by at least 1 s |
+| --- | ---: | ---: | ---: | ---: |
+| Radio only, equal | 29 | 5.124–10.224 s | 10.128–10.224 s | 2 |
+| Radio only, steered | 42 | 5.207–10.223 s | 10.131–10.223 s | 2 |
+| TREL, equal | 40 | 5.144–10.225 s | 10.129–10.225 s | 4 |
+| TREL, steered | 47 | 5.213–10.230 s | 10.129–10.230 s | 2 |
+
+The early retry saved about five seconds in ten pairs. In six of
+those pairs the child transmitted one fewer data poll from rejection
+through receipt. In the other four the poll count was unchanged.
+The other 148 pairs differed by at most 2 ms in wired reply time.
+The median paired gain was zero in each group.
+
+A wired client cannot directly observe the child's preferred address
+or the parent's registration table. In the delayed captures, A's first
+post-cut route advertisement for OLD arrived 0.091–6.856 s after
+rejection. It preceded the first sampled registration in 146 pairs
+by up to 4.792 s and followed it in 12 by up to 2.635 s. The
+advertisement covers a prefix. A client still needs the device's address.
+
+#### Retry on the first advertisement for OLD
+
+The other two runs trigger from A's first long-lived OLD route after
+B's power loss. The simulator observes the actual advertisement on the
+Ethernet tap and sends at the next 100 ms sample or waits an additional
+five seconds, the configured external polling interval. Neither decision
+uses the child's address state or its parent's registration table.
+Replay checks the advertisement against the delayed control, the
+Ethernet history before the earlier send, and the request and any reply
+over a ten-second observation window. The child records receipt separately.
+
+| Automatic policy | First sample, replies | Five seconds later, replies | Time from rejection to reply with wait |
+| --- | ---: | ---: | ---: |
+| Radio only, equal | 4/29 | 29/29 | 5.190–15.186 s |
+| Radio only, steered | 2/42 | 42/42 | 5.220–15.185 s |
+| TREL, equal | 5/40 | 40/40 | 10.129–15.219 s |
+| TREL, steered | 4/47 | 47/47 | 10.129–15.224 s |
+
+On 23 December A accepted all 158 immediate retries. Only the 15 sent
+with OLD already registered reached the child, and all 15 returned
+replies. Three advertisements that preceded registration crossed that
+boundary by the next sample. The other 143 requests produced neither
+a child receipt nor a wired reply in the observation window.
+
+Waiting five seconds after the advertisement gave 158 replies, with
+the same median paired delivery time difference of zero in every group
+against the ten-second retry. Of the 158 pairs, 142 replied in the
+same millisecond, three earlier and 13 later. The wait cost up to
+5.002 seconds. This comparison assumes a known original address,
+fixed ingress and a five-second sleepy polling interval. These simulated
+checks do not measure a physical outage or change firmware policy.
+
 ### Compare bounded probes
 
 Collect a passive run first. For each subsequent trial recover the same
