@@ -2153,6 +2153,61 @@ ordinary forwarding via both ingress paths with B back at low.
 The temporary advertisement and preference changes are confined to
 the simulation.
 
+### Counting delayed receipts at the failback decision
+
+The physical collector records wired pairs every 30 seconds. Use
+`python3 tools/soak_deadlines.py soak DIR --rounds N` on an existing
+capture to count replies strictly later than 500, 1,000, 1,500 and
+2,000 ms. Omit `--rounds` for all closed intervals. The diagnostic
+validates the entire closed prefix, including any corroborated mesh
+losses, before selecting the first N rounds. It checks the per-peer
+and payload RTT summaries against the soak report. It cannot turn
+a run with lost probes into a pass.
+
+| Physical capture | Rounds | Payload | Replies | Over 500 ms | Over 1,000 ms | Maximum RTT (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 22 December | 1,160 | 8 | 2,320 | 2 | 2 | 1,034.992 |
+| 22 December | 1,160 | 1,232 | 2,320 | 7 | 6 | 1,384.996 |
+| 23 December | 2,910 | 8 | 5,820 | 0 | 0 | 66.047 |
+| 23 December | 2,910 | 1,232 | 5,820 | 38 | 3 | 1,472.874 |
+
+For the 23 December capture, 14 full-size replies to S3 probes and
+24 to Waveshare probes exceeded 500 ms. The different physical traffic
+schedule precludes inferring a rollback count from these observations.
+
+Run `python3 tests/mesh_deadlines.py build-ot-radio --sweep` after the
+radio-only suite. Both simulated policies decide at two-second round
+boundaries. The original rule freezes each result after 500 ms.
+The alternative also credits matching replies from the current round
+that have arrived by its end. The four slots therefore have 2,000,
+1,500, 1,000 and 500 ms available respectively. Neither rule changes
+the send schedule. Sequence numbers keep late arrivals separate even
+when another probe to the same peer is outstanding.
+
+In the first round back on A, delay one Ethernet reply after lwIP
+output to reproduce a chosen total RTT. These are synthetic delays.
+The physical timestamps cannot identify where a packet waited.
+Each row below covers 100 seeds in both peer orders per policy on
+24 December 2026. Counts are rollbacks to B.
+
+| Affected request | RTT (ms) | Frozen after 500 ms | Count through decision |
+| --- | ---: | ---: | ---: |
+| First ordinary | 1,472.874 | 200 | 0 |
+| Second ordinary | 1,372.626 | 200 | 0 |
+| First test address | 1,077.251 | 200 | 200 |
+| Second ordinary | Dropped | 200 | 200 |
+
+The first ordinary reply arrived after the second in the reordered
+case. For the second ordinary request, both rules accepted 499,999
+and 500,000 µs. Only the round rule accepted 500,001, 1,499,999 and
+1,500,000 µs. Both rejected 1,500,001 µs for that decision. In a
+separate control the first test reply arrived at 2,100 ms, after
+the same slot in the next round had sent a request whose reply was
+dropped. Neither rule credited that stale reply. Both required two
+new complete test rounds before trying A again. All 4,400 runs
+restored the route preferences and removed the temporary address
+and route. No firmware timing changed.
+
 ### Matched stop and rollback controls
 
 After the radio-only suite, run

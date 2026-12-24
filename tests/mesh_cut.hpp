@@ -64,7 +64,7 @@ struct PeerChecks
 #include "mesh_restore.hpp"
 
 static int MeshCut(Core &sim, Trial &x, Trial &y, const char *mode, bool xFirst, bool quiet, bool monitor, bool witness,
-                   PeerChecks *checks, const char *fault, bool verified)
+                   PeerChecks *checks, const char *fault, const char *policy)
 {
     Node &a = x.old, &b = x.live;
     auto *live = &b.GetInstance();
@@ -218,7 +218,7 @@ static int MeshCut(Core &sim, Trial &x, Trial &y, const char *mode, bool xFirst,
             if (fault)
             {
                 VerifyOrQuit(high && withdrawn && seq == 28);
-                MeshRestore(sim, left, right, seq, fault, verified, xFirst);
+                MeshRestore(sim, left, right, seq, fault, policy, xFirst);
                 high = false;
             }
             if (high)

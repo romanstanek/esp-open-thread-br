@@ -43,7 +43,7 @@ struct MeshPing
 static int MeshLoad(const char *path, const char *mode, const char *order)
 {
     const bool quiet = !strcmp(path, "cut-quiet");
-    const bool restore = !strcmp(path, "eager") || !strcmp(path, "verified");
+    const bool restore = !strcmp(path, "eager") || !strcmp(path, "verified") || !strcmp(path, "receipts");
     const char *fault = restore ? mode : nullptr;
     if (restore) mode = "combined";
     const bool checked = restore || !strcmp(path, "checked");
@@ -129,7 +129,7 @@ static int MeshLoad(const char *path, const char *mode, const char *order)
         api->off();
     }
     if (cut) return MeshCut(sim, first, second, mode, aFirst, quiet, monitor, witness, checked ? &checks : nullptr,
-                            fault, !strcmp(path, "verified"));
+                            fault, path);
     auto counter = [&](uint32_t otMacCounters::*field) {
         unsigned total = 0;
         for (Node *node : {&a, &b, &x, &y}) total += otLinkGetCounters(&node->GetInstance())->*field;

@@ -16,7 +16,7 @@ GUARDED = {
 }
 
 
-def trial(build, seed, order, fault, policy):
+def capture(build, seed, order, fault, policy):
     proc = subprocess.run([build / "openbr-stop-path", "--mesh-load", policy, fault, order],
                           env=dict(os.environ, OT_NEXUS_SEED=str(seed)), timeout=30,
                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
@@ -24,7 +24,8 @@ def trial(build, seed, order, fault, policy):
     lines = proc.stdout.splitlines()
     rows = [line.split() for line in lines if line.startswith("restore_")]
     decisions = [line for line in lines if line.startswith("monitor ")]
-    if (proc.returncode or len(rows) != 10 or lines[-1] != "monitor_healthy 68"
+    if (proc.returncode or any(line.startswith(("late ", "offline ")) for line in lines)
+            or len(rows) != 10 or lines[-1] != "monitor_healthy 68"
             or decisions != [f"monitor {i} 0 {int(i > 0)}" for i in range(4)]):
         raise ValueError(f"{label} incomplete takeover or restoration {proc.stdout[-600:]}")
     probes = [line.split() for line in lines if line.startswith("cut_probe ")]
@@ -38,6 +39,11 @@ def trial(build, seed, order, fault, policy):
     end = rows.pop()
     if len(end) != 3 or end[:2] != ["restore_end", "64"] or not 0 <= int(end[2]) <= 30000:
         raise ValueError(f"{label} invalid route setup {end}")
+    return label, lines, rows, int(end[2])
+
+
+def trial(build, seed, order, fault, policy):
+    label, _, rows, wait = capture(build, seed, order, fault, policy)
     path = GUARDED[fault] if policy == "verified" else "BAAAAAAAA"
     both = normal_count = test_count = 0
     for i, row in enumerate(rows):
@@ -65,7 +71,7 @@ def trial(build, seed, order, fault, policy):
             both = i * 2000 + last
     if not both:
         raise ValueError(f"{label} no sustained restoration")
-    return normal_count, test_count, both, int(end[2])
+    return normal_count, test_count, both, wait
 
 
 def sweep(build, seeds):
