@@ -38,9 +38,11 @@ if [[ $radio == ON ]]; then
     python3 tests/renumber_cut_nexus.py "$build/openbr-renumber"
     # Seed 9 delivers a valid echo within the send millisecond.
     python3 tests/renumber_restore.py "$build/openbr-renumber" --seeds 9
+    python3 tests/renumber_restore.py "$build/openbr-renumber" --overlap
 else
     python3 tests/renumber_cut_nexus.py "$build/openbr-renumber" --trel
     python3 tests/renumber_restore.py "$build/openbr-renumber" --trel
+    python3 tests/renumber_restore.py "$build/openbr-renumber" --trel --overlap
 fi
 
 python3 tests/renumber.py "$build" "$@"

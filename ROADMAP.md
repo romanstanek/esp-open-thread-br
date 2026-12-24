@@ -626,6 +626,14 @@ Synthetic trials detected a short lapse between samples and an expired
 selected gateway even while the other router remained valid. Physical
 recovery and host route selection remain open.
 
+In [400 simulated early returns](docs/renumbering.md#restore-power-while-both-addresses-still-answer),
+A restarted after both sleepy child addresses answered. Automatic
+selection preserved NEW and the original OLD expiry. High preference
+restored OLD with no observed address gap at 100 ms resolution. In 126 of 200 automatic
+runs, B's last positive OLD advertisement had a deadline later than
+the observed address removal, by up to 5.528 seconds. Capture the host
+route and the child address independently during physical recovery.
+
 The [bounded probe comparison](docs/renumbering.md#compare-bounded-probes)
 used the same simulated topology with six successful eight-byte echoes
 to the original router's mesh-local RLOC before failure. Senders continued

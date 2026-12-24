@@ -530,6 +530,50 @@ Thread echoes and Ethernet advertisements independently. This exercise
 does not test ESP flash persistence, firmware startup, Darwin route selection
 or end-to-end wired delivery.
 
+### Restore power while both addresses still answer
+
+Repeat the power-return trial before the sleepy child deletes OLD.
+The independent leader probes both child addresses and verifies both
+replies before powering A back on, 80 seconds after NEW first becomes
+preferred. A starts from its retained dataset as in the late trial.
+The child must still have the same deprecated OLD address at every
+100 ms sample through A's three-second router qualification period.
+
+```bash
+python3 tests/renumber_restore_packets.py
+python3 tests/renumber_restore.py build-ot-radio/openbr-renumber --overlap --seeds 100
+python3 tests/renumber_restore.py build-ot-return/openbr-renumber --trel --overlap --seeds 100
+```
+
+On 23 December 2026 all 100 Nexus seeds per row passed. Convergence
+starts at power return and includes router attachment. The last two
+columns compare the survivor's Ethernet route for the retiring prefix
+with the first sample where the child lacked that address. Positive
+values mean the Ethernet event came later. Each cell gives the range
+in seconds and the count of later events.
+
+| Transport and policy | Convergence | Last positive RIO deadline minus removal | First zero RIO minus removal |
+| --- | ---: | ---: | ---: |
+| Radio only, automatic | 22.1–140.3 s | −2.878 to +5.317 (67/100) | −2.091 to +5.635 (76/100) |
+| TREL, automatic | 24.3–136.9 s | −3.314 to +5.528 (59/100) | −2.509 to +6.337 (68/100) |
+| Radio only, A high | 25.0–145.1 s | −5.210 to +0.612 (4/100) | −4.454 to +1.068 (12/100) |
+| TREL, A high | 25.1–145.0 s | −4.974 to +1.003 (7/100) | −4.169 to +2.003 (14/100) |
+
+With automatic selection, the child answered on OLD 50 seconds after A
+enabled routing and removed OLD 214.8–220 seconds after power return.
+The original 300-second deprecation timer held. NEW stayed preferred.
+With A high, OLD became preferred again without any sampled absence.
+Both routers advertised OLD before B's original countdown ended. The
+child still answered on NEW during its separate 300-second countdown.
+In both policies the retired address later failed to answer for ten
+seconds while the subsequent preferred child and router probes succeeded.
+
+On the bench, retain the child's address samples, B's last positive
+RIO timestamp plus lifetime, B's first zero RIO and the wired host's
+selected route separately. Whole-second RIO lifetimes can round down.
+These simulation offsets do not measure host cache behavior or packet
+loss. A's own pre-cut advertisement also has an independent lifetime.
+
 ### Compare bounded probes
 
 Collect a passive run first. For each subsequent trial recover the same

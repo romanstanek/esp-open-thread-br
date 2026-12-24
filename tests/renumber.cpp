@@ -161,8 +161,9 @@ int main(int argc, char **argv)
     bool radioOnly = argc >= 2 && !strcmp(argv[1], "--radio-only");
     if (radioOnly) { --argc; ++argv; }
     const bool powerTrial = argc == 3 && !strcmp(argv[1], "--power-cut");
-    const bool restoreAuto = powerTrial && !strcmp(argv[2], "--restore-auto");
-    const bool restore = restoreAuto || (powerTrial && !strcmp(argv[2], "--restore-high"));
+    const bool overlap = powerTrial && (!strcmp(argv[2], "--overlap-auto") || !strcmp(argv[2], "--overlap-high"));
+    const bool restoreAuto = powerTrial && (!strcmp(argv[2], "--restore-auto") || !strcmp(argv[2], "--overlap-auto"));
+    const bool restore = overlap || restoreAuto || (powerTrial && !strcmp(argv[2], "--restore-high"));
     const bool throughDeadline = restore || (powerTrial && !strcmp(argv[2], "--through-deadline"));
     if (throughDeadline) --argc;
     const char *takeover = nullptr;
@@ -449,6 +450,14 @@ int main(int argc, char **argv)
             probes.Send(leader, 2);
         } else if (since == 80000) {
             VerifyOrQuit(probes.received[2] && old == Deprecated && current == Preferred);
+            if (overlap) {
+                VerifyOrQuit(!trace.withdrawn && !trace.expired && trace.deprecated && deprecated && !removed);
+                printf("overlap old_slaac_low_ms=%u new_slaac_ms=%u old_rio_low_ms=%u\n",
+                       trace.start + deprecated, trace.start + preferred, trace.deprecated);
+                Restore(sim, leader, a, b, child, probes, saved, restoreAuto, radioOnly, trace.start + deprecated);
+                SuccessOrQuit(leader.Get<Ip6::Icmp>().UnregisterHandler(handler));
+                return 0;
+            }
         } else if (since == 330000) {
             VerifyOrQuit(trace.expired && old == Absent && current == Preferred);
             probes.Send(leader, 3);
