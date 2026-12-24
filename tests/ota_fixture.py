@@ -18,6 +18,9 @@ def fixture(tag, board="s3", profile="ota"):
     body[32:36] = (0xabcd5432).to_bytes(4, "little")
     body[48:52] = b"host"
     body[176:208] = bytes.fromhex(tag * 64)
+    transport = b"p4" if board == "p4" else b"uart"
+    markers = b"boot_check=match\0" + transport + b"_boot_id=%016llx\n\0"
+    body[208:208 + len(markers)] = markers
     body[292:296] = (4).to_bytes(4, "little")
     body[296:300] = b"data"
     body[-1] = reduce(xor, body[32:288] + body[296:300], 0xef)

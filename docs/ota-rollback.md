@@ -286,12 +286,12 @@ a physical brownout or prove that the selected image can start.
 
 Each run starts with erased metadata. The harness models either slot as
 the first successful load, so the first record in sector zero can refer
-to either image. It establishes a confirmed baseline, runs 20 scenarios
+to either image. It establishes a confirmed baseline, runs 25 scenarios
 in both directions with both sector orders and checks all 4 KiB of the
-baseline sector in each of the 80 cases. Both USB profiles repeat these
+baseline sector in each of the 100 cases. Both USB profiles repeat these
 cases and inject a CDC fault at timer stop after a successful query in
 all four slot and sector combinations. The combined USB profile also
-models four reopens during the query. Across 252 cases, the application
+models four reopens during the query. Across 312 cases, the application
 never changed the baseline sector. In 36 cases the harness injected a
 NEW or PENDING_VERIFY alternate before startup or a pending alternate
 before the checkpoint. Failed trials left both sectors untouched and
@@ -303,6 +303,9 @@ these failures. The following outcomes were observed in both directions.
 | Injected event | Result in the host replay |
 | --- | --- |
 | Successful power read with a restoration during the query | All 12 combinations recorded INVALID and returned to the baseline |
+| Failed startup, missing requested restore task or unavailable radio | The firmware skipped the power query and rejected the trial as INVALID |
+| Radio response timeout | The query failed and the firmware recorded INVALID |
+| Checkpoint exactly at the 120-second deadline | The trial expired before the query and the next selection recorded ABORTED |
 | Healthy checkpoint | The new slot remained selected across two further selections |
 | Rejection, timeout or interrupted trial | The previous slot was selected. Rejection recorded INVALID and an interrupted pending trial became ABORTED |
 | Bootloader failed to erase the NEW record | The firmware rejected the unprotected candidate and the next selection returned to the baseline |
@@ -402,11 +405,22 @@ For a saved-profile trial, also retain `before.tlv` and `after.tlv`
 as binary active dataset TLVs, plus `before.profile` and `after.profile`
 as the 44-byte `openbr/boot` NVS values. These files can contain keys.
 Keep each observation separate. Use `--saved-profile` to require identical
-bytes, the lab name, core dataset fields and the firmware's dataset
-fingerprint binding. Omitting it leaves preservation unchecked.
+bytes, the lab name, core dataset fields, page zero with a channel in
+11–26 and the firmware's dataset fingerprint binding.
+
+For stronger evidence use `--live-profile`, which includes those checks.
+In both `before.log` and `after.log` retain the replies to `lab ota`,
+`lab status`, `lab boot` and `lab boot check` in that order without prompts.
+Both running images must have the boot ID and profile check formats. The
+checker requires the expected ELF and transport, the dataset channel,
+the same radio version, ready routes, matching OMR and RIO modes and
+`boot_check=match`. The second snapshot must show a new boot ID and a
+completed `boot_restore=armed` record. A rejoining router can change
+its locator or partition. Retain separate device identity and traffic
+evidence. Without either option, preservation remains unchecked.
 
 ```sh
-python3 tools/ota_result.py private/ota-trial p4 aborted --profile ota-recovery --saved-profile
+python3 tools/ota_result.py private/ota-trial p4 aborted --profile ota-recovery --live-profile
 ```
 
 Choose `confirmed` for a VALID candidate that survived reset,
@@ -415,14 +429,48 @@ ABORTED with the baseline running. The checker maps sequence numbers
 to slots independently of sector order. It requires the next sequence,
 valid sequence CRCs, an unchanged full baseline metadata sector and
 both expected application images. An unchanged prior failure record
-cannot establish another attempt. Erase failures, untracked images
-and incomplete transitions need separate diagnosis.
+cannot establish another attempt. In 24 SDK repeats across the three
+profiles, staging from the same baseline produced NEW and then
+PENDING_VERIFY again. Repeating the same rejection or interruption
+left all 8 KiB identical to the first outcome. Plan separate trials
+with distinct starting records, or alternate INVALID and ABORTED
+outcomes when possible. If the final records are identical, keep
+the case inconclusive and retain independent candidate startup and
+staging evidence. Never clear metadata to make a trial count.
 
-The SDK host replay exercises 60 combinations of event, slot, sector
-order and transport profile with simulated flash and console input.
-The checker cannot establish when or how the fault was injected, who
-collected the files, whether a radio attached or whether Matter devices
-recovered. Retain independent fault timing and post-boot traffic evidence.
+The labels describe final metadata. For example, an erase failure
+during rejection or confirmation can leave a pending trial that becomes
+ABORTED, just like an interruption or timeout. A bootloader erase failure
+can leave NEW and prompt firmware rejection as INVALID before a health
+check. Even a stored VALID record can accompany an error returned to
+the application. Confirmation also requires the firmware's successful
+trial record. Retain the candidate console, independent fault timing,
+reset history and post-boot probes to establish the cause and outcome.
+
+### Replaying the result checker
+
+The default host test starts fresh processes from the saved RAM sectors
+before staging and immediately before reset. It compares the resulting
+sectors byte for byte with the in-process SDK selection and collects
+`trial_status()` from the selected application logic. It checks 168
+classifiable synthetic cases and rejects all labels for another 60 with
+missing or contradictory evidence. The simulated restart returns so the
+test can inspect trial state even when real hardware would already reset.
+
+To repeat with two clean local checkouts, retain one qualification
+report and its artifacts per checkout for MP10 OTA, P4 OTA and P4
+OTA recovery. Run the following with the pinned SDK active.
+
+```sh
+bash tests/ota_boot.sh --retained build-clean-recovery-bbc3d3d build-clean-recovery-be38c02
+```
+
+The 336 cases include both upgrade directions, slot positions and sector
+orders. The test verifies artifact digests and uses the retained application
+versions and ELF identities. It synthesizes the slot readbacks and profile
+transcripts. The host runs the SDK selection and trial code without
+executing either ESP binary. These cases cannot establish physical rollback,
+radio attachment or Matter recovery.
 
 ## Later stages and limitations
 

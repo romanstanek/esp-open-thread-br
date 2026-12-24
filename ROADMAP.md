@@ -3701,6 +3701,35 @@ about 101 to 20 seconds in both configurations. Positive lamp PTR records
 rose from four to eleven per run. These measurements used simulated
 publishers and packet loss. The physical discovery trial remains open.
 
+### OTA selection after failed startup on December 23
+
+The [SDK reset replay](docs/ota-rollback.md#replaying-the-result-checker)
+passed 312 selection cases and 228 synthetic result checks. Failed
+startup, a missing requested restore task, an unavailable radio and
+a radio timeout all returned to the confirmed slot with INVALID.
+A checkpoint exactly at 120 seconds left ABORTED after reset. Repeating
+a rejection or interruption from the same baseline left the entire 8 KiB
+metadata area unchanged in 24 repeats. Keep independent evidence of
+staging and candidate startup for each physical attempt.
+
+MP10 OTA, P4 OTA and P4 OTA recovery qualified at `be38c02`. Their ELF
+digest prefixes were `e3e85e2cff5d2c8b`, `32525dbf0b7c9c54` and
+`0160316415f72400` respectively. The SDK, patch, bootloader and table
+matched the corresponding `bbc3d3d` reports. Both that pair and the
+earlier `75ac890` / `bbc3d3d` pair passed 336 host replays each.
+The replay used retained binaries for identity and simulated flash
+and status captures. The optional `--live-profile` check rejected
+simulated profile matches attributed to older images lacking the command.
+Physical rollback and live route restoration remain open.
+
+Separately, the installed `5c76c9d` fleet reached 201 polls over
+60,000.177 seconds without health flags. All 8,000 wired and 4,000
+mesh probes returned. MP10 carried all wired forwarding. The passive
+route comparison found 1,358 host lookups, 2,216 prefix lookups and
+426 uncovered pairs. The three slow replies from the 13-hour-35-minute
+checkpoint remained the only replies of at least one second. The run
+was still in progress and did not exercise a gateway change.
+
 ## Evidence for every milestone
 
 - Run [host tests](tools/test.sh) and [firmware verification](tools/verify.py)

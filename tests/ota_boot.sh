@@ -2,6 +2,11 @@
 # Compile the pinned SDK's OTA decisions against two RAM sectors.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+if (( $# )) && [[ $# != 3 || $1 != --retained ]]; then
+    echo "Usage: tests/ota_boot.sh [--retained FIRST_CHECKOUT SECOND_CHECKOUT]" >&2
+    exit 2
+fi
+retained=("${@:2}")
 sdk="${IDF_PATH:?Source ESP-IDF first}/components"
 bs="$sdk/bootloader_support"
 tmp=$(mktemp -d)
@@ -25,7 +30,8 @@ python3 tests/ota_sdk.py "$sdk/app_update/esp_ota_ops.c" \
 run_selection_tests() {
     local scenarios=(confirm reject timeout interrupted erase write reject-erase reject-write
                      boot-erase double-erase boot-write abort-erase corrupt lost-write persisted-error no-fallback
-                     pending-alternate new-alternate late-pending spinel-restore)
+                     pending-alternate new-alternate late-pending spinel-restore
+                     boot-failed restore-task radio-not-ready radio-timeout late-checkpoint)
     local profile=$1
     shift
     if [[ $profile != uart ]]; then scenarios+=(usb-late-fault); fi
@@ -39,7 +45,7 @@ run_selection_tests() {
             "$tmp/test" "$slot" "$scenario" 1
         done
     done
-    python3 tests/ota_result.py "$tmp/test" "$profile"
+    python3 -E tests/ota_result.py "$tmp/test" "$profile" "${retained[@]}"
 }
 run_selection_tests uart
 run_selection_tests usb -DLAB_OTA=1 -DCONFIG_OPENTHREAD_RADIO_SPINEL_CUSTOM=1

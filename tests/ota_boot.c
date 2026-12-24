@@ -1,5 +1,5 @@
-// One application launch per process. Only bootloader metadata selection
-// is replayed on later resets. Hardware and image verification are simulated.
+// Each process models one application launch. A fresh process can boot
+// the saved sectors. Hardware and image verification are simulated.
 #include <assert.h>
 #include <inttypes.h>
 #include <stdbool.h>
@@ -76,8 +76,9 @@ void esp_restart(void) { restarts++; }
 const char *esp_err_to_name(esp_err_t err);
 #include "../main/spinel_metrics.h"
 #include "../main/trial.c"
+#include "../main/boot.h"
 
-static bool restore_during_probe;
+static bool restore_during_probe, radio_timeout;
 static struct lab_spinel_metrics radio_metrics;
 static unsigned metric_reads;
 void lab_spinel_metrics(struct lab_spinel_metrics *out)
@@ -100,7 +101,14 @@ bool lab_usb_trial_ready(void) { return !interrupted; }
 
 static struct fake_timer { void (*fire)(void *); bool active; } deadline_timer;
 static int64_t now = 1000;
-static const esp_app_desc_t app = {.version = "host"};
+static esp_app_desc_t app = {.version = "host"};
+
+static void read_descriptor(esp_app_desc_t *desc)
+{
+    assert(fread(desc->version, sizeof(desc->version), 1, stdin) == 1);
+    assert(fread(desc->app_elf_sha256, sizeof(desc->app_elf_sha256), 1, stdin) == 1);
+}
+
 const esp_app_desc_t *esp_app_get_description(void) { return &app; }
 const char *esp_err_to_name(esp_err_t err) { return "simulated"; }
 int64_t esp_timer_get_time(void) { return now; }
@@ -150,6 +158,7 @@ otError otPlatRadioGetTransmitPower(otInstance *instance, int8_t *power)
         assert(metric_reads == 1 && radio_metrics.restore == 0);
         radio_metrics.restore++;
     }
+    if (radio_timeout) return OT_ERROR_RESPONSE_TIMEOUT;
     *power = -7;
     return OT_ERROR_NONE;
 }
@@ -184,7 +193,21 @@ static void snapshot(const char *label)
 #define CASE(name) (!strcmp(argv[2], name))
 int main(int argc, char **argv)
 {
+    if (argc == 2 && !strcmp(argv[1], "--resume")) {
+        esp_app_desc_t slots[2];
+        read_descriptor(&slots[0]);
+        read_descriptor(&slots[1]);
+        assert(fread(metadata, sizeof(metadata), 1, stdin) == 1 && getchar() == EOF);
+        running = select_slot();
+        app = slots[running];
+        trial_begin();
+        assert(atomic_load(&state) == NONE && !deadline_timer.active && !restarts);
+        trial_status();
+        snapshot("resumed");
+        return 0;
+    }
     assert(argc == 4);
+    if (getenv("OPENBR_TRIAL_DESCRIPTOR")) read_descriptor(&app);
     int baseline = atoi(argv[1]);
     assert(baseline == 0 || baseline == 1);
     int candidate = 1 - baseline;
@@ -280,7 +303,21 @@ int main(int argc, char **argv)
             assert(atomic_load(&state) == FAILED && slot_state(candidate) == ESP_OTA_IMG_INVALID);
         } else
 #endif
-        if (CASE("spinel-restore")) {
+        if (CASE("boot-failed") || CASE("restore-task") || CASE("radio-not-ready") ||
+            CASE("radio-timeout") || CASE("late-checkpoint")) {
+            radio_timeout = CASE("radio-timeout");
+            if (CASE("late-checkpoint")) now += TRIAL_DEADLINE_US;
+            trial_checkpoint(boot_checkpoint(CASE("boot-failed") ? BOOT_FAILED : BOOT_JOINED,
+                                             !CASE("radio-not-ready"), !CASE("restore-task")));
+            assert(metric_reads == (radio_timeout ? 2u : 0u));
+            assert(!deadline_timer.active && restarts == 1);
+            if (CASE("late-checkpoint")) {
+                assert(atomic_load(&state) == EXPIRED);
+                assert(slot_state(candidate) == ESP_OTA_IMG_PENDING_VERIFY);
+            } else {
+                assert(atomic_load(&state) == FAILED && slot_state(candidate) == ESP_OTA_IMG_INVALID);
+            }
+        } else if (CASE("spinel-restore")) {
             restore_during_probe = true;
             trial_checkpoint(true);
             assert(radio_metrics.restore == 1 && metric_reads == 2);
@@ -325,12 +362,16 @@ int main(int argc, char **argv)
 #ifdef LAB_USB_RECOVERY
     assert(trial_usb_restart_allowed() == CASE("confirm"));
 #endif
+    if (getenv("OPENBR_TRIAL_DESCRIPTOR")) {
+        trial_status();
+        snapshot("pre_reset");
+    }
     assert(select_slot() == expected);
     if (CASE("abort-erase")) {
         assert(slot_state(candidate) == ESP_OTA_IMG_PENDING_VERIFY);
         assert(select_slot() == baseline);
     }
-    if (CASE("timeout") || CASE("interrupted") || CASE("abort-erase") ||
+    if (CASE("timeout") || CASE("interrupted") || CASE("late-checkpoint") || CASE("abort-erase") ||
         CASE("erase") || CASE("reject-erase"))
         assert(slot_state(candidate) == ESP_OTA_IMG_ABORTED);
     if (CASE("write") || CASE("reject-write")) assert(slot_state(candidate) == ESP_OTA_IMG_UNDEFINED);
@@ -338,6 +379,20 @@ int main(int argc, char **argv)
     assert(!memcmp(saved, metadata + baseline_sector * SPI_SEC_SIZE, sizeof(saved)));
     assert(slot_state(baseline) == ESP_OTA_IMG_VALID);
     snapshot("after");
+    if (CASE("reject") || CASE("interrupted")) {
+        // A second staging from the same baseline reuses the sequence.
+        // Observe the intermediate state, then compare both whole sectors.
+        uint8_t previous[sizeof(metadata)];
+        memcpy(previous, metadata, sizeof(previous));
+        running = baseline;
+        assert(esp_rewrite_ota_data(ota_slots[candidate].subtype) == ESP_OK);
+        assert(slot_state(candidate) == ESP_OTA_IMG_NEW);
+        running = select_slot();
+        assert(running == (unsigned)candidate && slot_state(candidate) == ESP_OTA_IMG_PENDING_VERIFY);
+        if (CASE("reject")) assert(esp_ota_mark_app_invalid_rollback_and_reboot() == ESP_OK);
+        assert(select_slot() == baseline);
+        assert(!memcmp(previous, metadata, sizeof(previous)));
+    }
     printf("PASS  SDK OTA %d -> %d %s, sector %u, next selection %d\n",
            baseline, candidate, argv[2], candidate_sector, expected);
     return 0;

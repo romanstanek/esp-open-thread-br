@@ -88,9 +88,37 @@ def saved_profile(dataset, profile):
     require(fields.get(3) == b"OpenBR-Lab")
     for tag, size in ((0, 3), (1, 2), (2, 8), (5, 16), (7, 8), (14, 8)):
         require(len(fields.get(tag, b"")) == size)
+    page, channel = struct.unpack(">BH", fields[0])
+    require(page == 0 and 11 <= channel <= 26)
+    return channel
 
 
-def review(directory, board, profile, outcome, *, preserve=False):
+def live_status(text, board, image, saved, channel, *, restarted):
+    from fleet_endurance import HOST_LINKS
+    from handoff_topology import parse_status
+    from restore_trial import BOOT_CHECK_FORMAT, P4_BOOT_FORMAT, UART_BOOT_FORMAT, check_commands
+
+    marker = P4_BOOT_FORMAT if board == "p4" else UART_BOOT_FORMAT
+    require(marker in image and BOOT_CHECK_FORMAT in image)
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    check_commands(lines)
+    require(len(lines) >= 5 and lines[0].startswith("ota_slot=") and
+            lines[2] == "app_elf_sha256=" + image[176:208].hex())
+    require(text.count("boot_restore=") == text.count("Next boot") == text.count("boot_check") == 1)
+    if restarted or lines[1] != "boot_restore=not_started":
+        record = re.fullmatch(r"boot_restore=(armed|unarmed) started_ms=(\d+) finished_ms=(\d+) "
+                              r"role_waits=\d+ link_waits=\d+ role_retries=\d+ link_retries=\d+", lines[1])
+        require(record and int(record[2]) <= int(record[3]) and (not restarted or record[1] == "armed"))
+    omr = "custom" if saved[1] else "auto"
+    rio = ("low", "med", "high", "auto")[struct.unpack_from("b", saved, 3)[0] + 1]
+    require(lines[-2:] == [f"Next boot: automatic, OMR={omr} RIO={rio} (requires matching dataset)",
+                           "boot_check=match"])
+    state = parse_status(text)
+    require(state.ready and state.host == HOST_LINKS[board] and state.channel == channel and state.boot_id)
+    return state
+
+
+def review(directory, board, profile, outcome, *, preserve=False, live=False):
     seen = set()
 
     def read(name, limit=2 * MB):
@@ -130,13 +158,21 @@ def review(directory, board, profile, outcome, *, preserve=False):
     else:
         require(not (directory / "confirmed.log").exists())
     selected = candidate if confirmed else prior
-    status(read("after.log").decode(), selected, image if confirmed else original, "none", int(confirmed))
+    after = read("after.log").decode()
+    running = image if confirmed else original
+    status(after, selected, running, "none", int(confirmed))
+    preserve = preserve or live
     if preserve:
         dataset, saved = read("before.tlv", 254), read("before.profile", 44)
-        saved_profile(dataset, saved)
+        channel = saved_profile(dataset, saved)
         require(read("after.tlv", 254) == dataset and read("after.profile", 44) == saved)
+        if live:
+            initial = live_status(before, board, original, saved, channel, restarted=False)
+            final = live_status(after, board, running, saved, channel, restarted=True)
+            require(initial.boot_id != final.boot_id and initial.radio == final.radio)
     return dict(board=board, profile=profile, outcome=outcome, running_slot=selected,
-                baseline_slot=prior, fallback_sector_unchanged=True, saved_profile_checked=preserve)
+                baseline_slot=prior, fallback_sector_unchanged=True, saved_profile_checked=preserve,
+                live_profile_checked=live)
 
 
 if __name__ == "__main__":
@@ -147,9 +183,11 @@ if __name__ == "__main__":
     parser.add_argument("--profile", choices=("ota", "ota-recovery"), default="ota")
     parser.add_argument("--saved-profile", action="store_true",
                         help="also compare private active dataset TLVs and the saved boot profile")
+    parser.add_argument("--live-profile", action="store_true",
+                        help="also require saved bytes, matching live routes and a fresh automatic restore")
     args = parser.parse_args()
     try:
         print(json.dumps(review(args.directory, args.board, args.profile, args.outcome,
-                                preserve=args.saved_profile)))
+                                preserve=args.saved_profile, live=args.live_profile)))
     except (OSError, LayoutError, KeyError, TypeError, ValueError, AttributeError, IndexError):
         parser.error("check slot images, metadata transition, reports and status captures")
