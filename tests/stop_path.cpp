@@ -25,6 +25,7 @@ struct Trial
     uint16_t bytes = 56;
     unsigned sentAt = 0, peerAt = 0, replyAt = 0;
     bool reached = false, delivered = false;
+    bool sendToLan = false;
     uint16_t selected = 0xffff, returned = 0xffff;
     unsigned zeroRio = 0, mediumRio = 0;
 
@@ -160,6 +161,7 @@ struct Trial
             t.replyAt = Now();
             t.returned = otThreadGetRloc16(&path.node.GetInstance());
             t.delivered = path.api.forward(false, in, t.bytes, Now(), out) == t.bytes;
+            if (t.delivered && t.sendToLan) SuccessOrQuit(path.node.mInfraIf.SendRawIp6(out, t.bytes));
             if (t.delivered) t.Tap(path.node.GetId(), t.lan.GetId(), out, t.bytes);
             else
             {

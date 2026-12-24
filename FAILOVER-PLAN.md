@@ -2102,6 +2102,57 @@ The simulated adapter withdrawal leaves stale route advertisements by
 construction. The experiment neither measures host gateway selection
 nor establishes an automatic rollback rule. No live policy changed.
 
+### Testing the recovering gateway before moving ordinary replies
+
+After the radio-only suite run
+`python3 tests/mesh_restore.py build-ot-radio --sweep`. The
+[failback experiment](tests/mesh_restore.hpp) starts with the combined
+forwarding and mesh outage above. Confirm B’s promotion and finish
+the 12-second probe sequence. Restore A’s lwIP routes. In Nexus only,
+give the LAN host a second address on the same wired /64. A publishes
+a temporary /128 external route for this address. Both peers selected
+A for the test address and B for the ordinary address at the first
+100 ms sample in every run.
+
+For nine two-second rounds send four 1,280-byte IPv6 probes, alternating
+peers every 500 ms. The first pair uses the ordinary address and enters
+B. The second pair uses the test address and enters A. Validate actual
+return selection, lwIP output and receipt by the simulated LAN host.
+Inject losses on Ethernet after lwIP accepts the reply. A answers a
+mesh ping in every round. Compare two decisions under identical loads.
+
+* **Eager** lowers B at the end of the first round on mesh success.
+* **Verified** lowers B after both test replies arrive in each of two
+  consecutive rounds. If either pair is incomplete while A is primary,
+  raise B again at the end of that round and restart confirmation.
+
+On 24 December 2026 each row covered 100 seeds and both peer orders
+per policy. Each policy sent 3,600 ordinary probes per row. Times
+start after the 100 ms route setup and end when both ordinary replies
+arrive in the first round of the final uninterrupted run via A.
+
+| Ethernet replies dropped | Ordinary losses, eager | Ordinary losses, verified | Both via A, eager (ms) | Both via A, verified (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| None | 0 | 0 | 2,650–2,690 | 4,648–4,676 |
+| A for first 6 s | 800 | 0 | 6,648–6,676 | 10,650–10,681 |
+| A for peer X only, first 6 s | 400 | 0 | 6,648–6,676 | 10,650–10,681 |
+| Both gateways for first 6 s | 1,200 | 1,200 | 6,648–6,676 | 10,650–10,681 |
+| A from 4 s until 10 s | 1,200 | 400 | 10,651–10,670 | 14,648–14,681 |
+| A to ordinary address only, first 10 s | 1,600 | 400 | 10,651–10,670 | 10,650–10,673 |
+
+All 3,600 test replies arrived in the address-specific fault case.
+Checking ordinary receipts after the switch detected the failure and
+limited losses to one round per trial. Both policies lost every reply
+during the shared outage. The simulated observer has immediate host
+feedback and the experiment supplies the ingress gateway. The timing
+does not include host gateway discovery or physical reattachment.
+
+All 2,400 runs removed the /128, checked its absence on all four
+routers after 30 seconds, removed the test address and reconfirmed
+ordinary forwarding via both ingress paths with B back at low.
+The temporary advertisement and preference changes are confined to
+the simulation.
+
 ### Matched stop and rollback controls
 
 After the radio-only suite, run

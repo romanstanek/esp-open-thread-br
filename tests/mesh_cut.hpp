@@ -61,8 +61,10 @@ struct PeerChecks
     }
 };
 
+#include "mesh_restore.hpp"
+
 static int MeshCut(Core &sim, Trial &x, Trial &y, const char *mode, bool xFirst, bool quiet, bool monitor, bool witness,
-                   PeerChecks *checks)
+                   PeerChecks *checks, const char *fault, bool verified)
 {
     Node &a = x.old, &b = x.live;
     auto *live = &b.GetInstance();
@@ -212,6 +214,12 @@ static int MeshCut(Core &sim, Trial &x, Trial &y, const char *mode, bool xFirst,
             {
                 discovered_a.routes(x.host.mFields.m8, x.dst.mFields.m8);
                 x.stopped = y.stopped = 0;
+            }
+            if (fault)
+            {
+                VerifyOrQuit(high && withdrawn && seq == 28);
+                MeshRestore(sim, left, right, seq, fault, verified, xFirst);
+                high = false;
             }
             if (high)
             {
