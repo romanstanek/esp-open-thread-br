@@ -23,7 +23,7 @@ def transcript(path):
     return path
 
 
-def review(paths, builds, pin, host, peer, *, delayed=False):
+def review(paths, builds, pin, host, peer, *, delayed=False, rio=False):
     require(isinstance(paths, dict) and paths.keys() == set(PROFILES),
             "expected four named transcripts")
     host, peer = IPv6Address(host), IPv6Address(peer)
@@ -35,7 +35,7 @@ def review(paths, builds, pin, host, peer, *, delayed=False):
     reports, windows = {}, []
     for board in PROFILES:
         report, window = cold_start.review_window(files[board], board, builds, pin, host, peer,
-                                                  delayed=delayed)
+                                                  delayed=delayed, rio=rio)
         require(report["board"] == board and report["candidate"] == candidate,
                 "board identity or candidate mismatch")
         windows.append(window)
@@ -58,10 +58,12 @@ if __name__ == "__main__":
     parser.add_argument("--host", required=True)
     parser.add_argument("--peer", required=True)
     parser.add_argument("--delayed", action="store_true", help="require delayed startup evidence on every board")
+    parser.add_argument("--rio", action="store_true", help="require local startup RIO observations on every board")
     args = parser.parse_args()
     try:
         print(json.dumps(review({board: getattr(args, board) for board in PROFILES},
-                                args.build_root, args.report_sha256, args.host, args.peer, delayed=args.delayed),
+                                args.build_root, args.report_sha256, args.host, args.peer, delayed=args.delayed,
+                                rio=args.rio),
                          sort_keys=True))
     except (OSError, ValueError, KeyError, TypeError):
         parser.error("check the four cold-start transcripts, endpoints and selected fleet")

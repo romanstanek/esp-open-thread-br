@@ -39,3 +39,4 @@ bool infra_matches_session(otInstance *ot, const otOperationalDatasetTlvs *datas
 // True for local completion only. Never implies host or peer convergence.
 bool infra_stop(void);
 void infra_status(void);
+bool infra_rio_status(void);

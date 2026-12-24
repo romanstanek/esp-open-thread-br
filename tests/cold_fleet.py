@@ -36,7 +36,7 @@ def shift(path, delta):
     path.write_text("".join(json.dumps(row) + "\n" for row in rows))
 
 
-def capture(root, builds, pin, offsets=None, name="run"):
+def capture(root, builds, pin, offsets=None, name="run", *, rio=False):
     images = qualified_candidate(builds, pin)["app_elf_sha256"]
     offsets = {board: index for index, board in enumerate(PROFILES)} if offsets is None else offsets
     directory = root / name
@@ -44,7 +44,7 @@ def capture(root, builds, pin, offsets=None, name="run"):
     paths = {}
     for board in PROFILES:
         path = directory / (board + ".jsonl")
-        Bench(root, board, images).run(path, builds, pin)
+        Bench(root, board, images).run(path, builds, pin, rio=rio)
         shift(path, offsets[board] * DAY)
         paths[board] = path
     return paths
@@ -96,6 +96,21 @@ class ColdFleet(unittest.TestCase):
         paths = capture(self.root, self.root, self.pin)
         with self.assertRaises(ValueError):
             review(paths, self.root, self.pin, HOST, PEER, delayed=True)
+
+    def test_rio_requires_all_four_transcripts(self):
+        paths = capture(self.root, self.root, self.pin, rio=True)
+        command = [sys.executable, str(ROOT / "tools" / "cold_fleet.py"), "--rio",
+                   "--build-root", str(self.root), "--report-sha256", self.pin, "--host", HOST, "--peer", PEER]
+        for board, path in paths.items():
+            command += ["--" + board, str(path)]
+        result = json.loads(subprocess.check_output(command, text=True))
+        self.assertTrue(private(result))
+        self.assertEqual({board: row["rio"]["gap_us"] for board, row in result["boards"].items()},
+                         dict.fromkeys(PROFILES, 500000))
+        legacy = capture(self.root, self.root, self.pin, name="legacy")
+        paths["p4"] = legacy["p4"]
+        with self.assertRaises(ValueError):
+            review(paths, self.root, self.pin, HOST, PEER, rio=True)
 
     def test_common_channel_but_independent_router_identities(self):
         paths = capture(self.root, self.root, self.pin)

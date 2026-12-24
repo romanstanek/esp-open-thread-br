@@ -3,6 +3,7 @@ from datetime import datetime, timezone
 import json
 from pathlib import Path
 from runpy import run_path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -47,6 +48,10 @@ class Bench:
     def exchange(self, board, command):
         assert board == self.board
         self.now += 20_000_000
+        if command == "lab rio" and command not in self.replies[self.phase]:
+            assert self.phase in ("ready", "after")
+            uptime = (self.now - NOON) // 1000 + 60_500_000
+            return f"rio epoch=7 installed_us=12000000 advertised_us=11500000 now_us={uptime}\r\n"
         return self.replies[self.phase][command]
 
     def power(self, board):
@@ -63,9 +68,9 @@ class Bench:
         self.now += 2 * SECOND
         return cold["PING"]
 
-    def run(self, path, builds, pin):
+    def run(self, path, builds, pin, *, rio=False):
         return collect(path, self.board, builds, pin, HOST, PEER, exchange=self.exchange,
-                       power=self.power, ping=self.ping, clock=self)
+                       power=self.power, ping=self.ping, clock=self, rio=rio)
 
 
 def replay(root, builds, pin):
@@ -91,6 +96,70 @@ class ColdStart(unittest.TestCase):
 
     def test_four_profiles(self):
         replay(self.root, self.root, self.pin)
+
+    def test_startup_rio(self):
+        bench = Bench(self.root, "s3", self.images)
+        result = bench.run(self.path, self.root, self.pin, rio=True)
+        self.assertEqual(result["rio"], dict(installed_us=12000000, advertised_us=11500000,
+                                             gap_us=500000, ready_now_us=60080000, after_now_us=62200000))
+        rows = [json.loads(line) for line in self.path.read_text().splitlines()]
+        self.assertEqual([i for i, row in enumerate(rows) if row.get("command") == "lab rio"], [9, 16])
+        for i in (9, 16):
+            self.assertEqual(rows[i+1]["command"], "lab health")
+        command = [sys.executable, str(HERE.parent / "tools" / "cold_start.py"), "s3", str(self.path),
+                   "--build-root", str(self.root), "--report-sha256", self.pin,
+                   "--host", HOST, "--peer", PEER, "--rio"]
+        self.assertEqual(json.loads(subprocess.check_output(command, text=True)), json.loads(json.dumps(result)))
+        with self.assertRaises(ValueError):
+            review(self.path, "s3", self.root, self.pin, HOST, PEER)
+        self.path.write_text(self.path.read_text().replace("advertised_us=11500000", "advertised_us=13000000"))
+        later = review(self.path, "s3", self.root, self.pin, HOST, PEER, rio=True)
+        self.assertEqual(later["rio"]["gap_us"], -1000000)
+
+    def test_invalid_startup_rio(self):
+        bench = Bench(self.root, "mp10", self.images)
+        bench.run(self.path, self.root, self.pin, rio=True)
+        raw = self.path.read_text()
+        for which, old, new in [
+            (0, "epoch=7", "epoch=4294967296"), (0, "epoch=7", "epoch=-1"),
+            (0, "epoch=7", "epoch=07"), (0, "epoch=7", "epoch=7 epoch=7"),
+            (0, "12000000", "0"), (0, "12000000", "60080001"),
+            (0, "11500000", "10499999"), (0, "11500000", "60080001"),
+            (0, "60080000", "59500000"), (0, "60080000", "60700000"),
+            (0, "rio epoch", "Done\nrio epoch"), (0, "rio epoch", "rio unavailable"),
+            (1, "epoch=7", "epoch=8"), (1, "12000000", "12000001"),
+            (1, "11500000", "11500001"), (1, "62200000", "62500000"),
+        ]:
+            rows = [json.loads(line) for line in raw.splitlines()]
+            row = [r for r in rows if r.get("command") == "lab rio"][which]
+            self.assertIn(old, row["reply"])
+            row["reply"] = row["reply"].replace(old, new)
+            self.path.write_text("".join(json.dumps(r)+"\n" for r in rows))
+            with self.subTest(which=which, new=new), self.assertRaisesRegex(ValueError, "RIO"):
+                review(self.path, "mp10", self.root, self.pin, HOST, PEER, rio=True)
+
+    def test_rio_missing_before_ping(self):
+        bench = Bench(self.root, "p4", self.images)
+        bench.replies["ready"]["lab rio"] = "rio unavailable"
+        with self.assertRaisesRegex(ValueError, "RIO"):
+            bench.run(self.path, self.root, self.pin, rio=True)
+        self.assertEqual((bench.cuts, bench.probes), (1, 0))
+
+    def test_delayed_carrier_with_rio(self):
+        delayed = run_path(str(HERE / "cold_carrier.py"))["Delayed"]
+        bench = delayed(self.root, "s3", self.images)
+        report = collect(self.path, "s3", self.root, self.pin, HOST, PEER, exchange=bench.exchange,
+                         power=bench.power, carrier=bench.carrier, ping=bench.ping, clock=bench, rio=True)
+        self.assertEqual(report, review(self.path, "s3", self.root, self.pin, HOST, PEER,
+                                        rio=True, delayed=True))
+        rows = [json.loads(line) for line in self.path.read_text().splitlines()]
+        edge, = (row for row in rows if "link_up_ns" in row)
+        # Whole seconds permit this time. The RIO clock places restore
+        # completion 150 ms before the claimed carrier return.
+        edge["link_up_ns"] = NOON + bench.offset - 50 * SECOND + 150_000_000
+        self.path.write_text("".join(json.dumps(r)+"\n" for r in rows))
+        with self.assertRaisesRegex(ValueError, "before carrier return"):
+            review(self.path, "s3", self.root, self.pin, HOST, PEER, rio=True, delayed=True)
 
     def test_stop_before_cut(self):
         for cmd, bad in (("lab boot check", "boot_check=unverified"), ("lab status", "wrong board"),

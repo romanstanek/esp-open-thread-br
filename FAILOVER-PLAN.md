@@ -2903,6 +2903,46 @@ and reply forwarding and gateway qualification remain closed until
 duplicate address detection completes. On the bench, check gateway
 readiness and independent probes even when all route preferences agree.
 
+### First probe after route advertisement
+
+On 24 December, `tests/first_rio.py build-ot-radio` compared six
+simulated host choices for each of 100 seeds. A's manager and
+infrastructure interface were down for 4.5 seconds. B kept forwarding.
+After A restarted, the host sent one echo relative to A's first
+positive medium OMR advertisement. The experiment checks matching
+advertisement histories and request bytes, the selected gateway's
+lwIP ingress, Thread peer receipt, return gateway and LAN receipt.
+
+| Request | Periodic installation | Extra sample after 10 ms |
+| --- | ---: | ---: |
+| Via A after 1 ms | 1/100 | 1/100 |
+| Via A after 250 ms | 49/100 | 100/100 |
+| Via A once installed, at least 1 ms later than the advertisement | 100/100 | — |
+| Via B after 1 ms | 100/100 | — |
+
+With a 500 ms poll interval, installation followed advertisement by
+1–497 ms. In the one successful 1 ms case the poll installed the route
+before the send on the same tick. All missing requests stopped at A's
+ingress. Every delivered reply used B, even for requests sent to A.
+The simulated host's chosen next hop is an input. These results do not
+estimate loss rates on macOS or the four boards.
+
+The candidate now wakes the worker after successful local multicast
+output of a new, unambiguous positive /64 while forwarding routes
+are absent. It requests a fresh OpenThread sample through the existing
+queue. Repeated announcements of the same candidate do not add wakeups.
+A full queue already has work pending. The normal partition, prefix and
+address checks still apply. The comparison models one 100 Hz scheduler
+tick for the extra sample and no DAD delay. The boards' actual scheduling
+delay is unknown. A request can still arrive too early.
+
+Separate host tests check the wake, full queue and cancellation of
+stale measurements. Injected address validation held installation
+500 ms after output, or 10.6 seconds with a duplicate and retry.
+Use [local timing](docs/health.md#local-advertisement-and-route-timing)
+and an independent tap on the next attended cold start. Compare the
+first request and its reply path separately.
+
 ### Aborted staged handoffs
 
 If steering fails before the stop command, `tools/handoff_trial.py`

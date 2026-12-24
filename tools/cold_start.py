@@ -6,6 +6,7 @@ from ipaddress import IPv6Address
 import json
 import os
 from pathlib import Path
+import re
 from tempfile import TemporaryDirectory
 import time
 
@@ -19,7 +20,28 @@ from soak_probes import wired_pair
 from soak_report import unique_fields
 
 
-def trial(directory, board, builds, pin, host, peer, event, *, delayed=False):
+def rio_sample(row, status, health, data, returned):
+    """Bound the board's esp_timer origin using this poll and its enclosing snapshot."""
+    match = re.fullmatch(r"rio epoch=(0|[1-9][0-9]{0,9}) installed_us=([1-9][0-9]{0,18}) "
+                         r"advertised_us=([1-9][0-9]{0,18}) now_us=([1-9][0-9]{0,18})(?:\r?\n)?",
+                         row["reply"])
+    require(match and data[2] == "armed", "missing or invalid startup RIO evidence")
+    epoch, installed, advertised, now = map(int, match.groups())
+    require(epoch < 2**32 and data[3][1] * 1000 <= min(installed, advertised)
+            and max(installed, advertised) <= now < 2**63, "invalid startup RIO timing")
+    require(now * 1000 <= row["end"][0] - returned + CLOCK_ERROR, "RIO clock predates power return")
+    # Both command timestamps are host monotonic. Health truncates to
+    # seconds, and routes were already installed by the first status.
+    uptime = data[1]["t"]
+    earliest = max(row["start"][1] - now * 1000,
+                   health["start"][1] - (uptime + 1) * SECOND + 1)
+    latest = min(row["end"][1] - now * 1000, health["end"][1] - uptime * SECOND,
+                 status["end"][1] - installed * 1000)
+    require(earliest <= latest + CLOCK_ERROR, "RIO and snapshot clocks disagree")
+    return (epoch, installed, advertised), now, earliest, latest
+
+
+def trial(directory, board, builds, pin, host, peer, event, *, delayed=False, rio=False):
     host, peer = IPv6Address(host), IPv6Address(peer)
     require_routed_pair(host, peer)
     candidate = selected(builds, [board], pin)
@@ -28,7 +50,6 @@ def trial(directory, board, builds, pin, host, peer, event, *, delayed=False):
     commands = ["lab status", "lab boot", "lab boot check"]
     if board == "p4":
         commands.append("lab usb")
-    commands += ["lab health", "lab status"]
     key = "p4_boot_id" if board == "p4" else "uart_boot_id"
     previous = None
     offset = None
@@ -46,10 +67,13 @@ def trial(directory, board, builds, pin, host, peer, event, *, delayed=False):
         return row
 
     states = {}
+    observations = []
 
     def sample(name):
-        rows = [read(command) for command in commands]
-        check_records(rows, [(board, cmd) for cmd in commands])
+        observe = rio and name != "before"
+        sequence = commands + (["lab rio"] if observe else []) + ["lab health", "lab status"]
+        rows = [read(command) for command in sequence]
+        check_records(rows, [(board, cmd) for cmd in sequence])
         grants, records = [], []
         for row in (rows[0], rows[-1]):
             lines = row["reply"].strip().splitlines()
@@ -66,7 +90,7 @@ def trial(directory, board, builds, pin, host, peer, event, *, delayed=False):
                 "gateway changed during snapshot")
         require(rows[2]["reply"].strip() == "boot_check=match", "unverified live profile")
         path = directory / (name + ".log")
-        path.write_text("".join(row["reply"].strip() + "\n" for row in rows[:-1]))
+        path.write_text("".join(row["reply"].strip() + "\n" for row in rows[:-1] if row["command"] != "lab rio"))
         data = snapshot(path, board, flags, elf, post_boot=name != "before", require_boot_check=True)
         require(data[1].get("mac") and "rcp" in data[1], "missing radio counters")
         require(host in data[4][0] and peer in data[4][1], "endpoints outside active routes")
@@ -81,6 +105,8 @@ def trial(directory, board, builds, pin, host, peer, event, *, delayed=False):
             require(data[2] == "armed" and data[3][1] * 1_000_000 <=
                     rows[0]["end"][0] - power["return_ns"] + CLOCK_ERROR,
                     "restore not finished by first ready status")
+        if observe:
+            observations.append(rio_sample(rows[-3], rows[0], rows[-2], data, power["return_ns"]))
         return data, rows[-2]
 
     before, _ = sample("before")
@@ -130,6 +156,10 @@ def trial(directory, board, builds, pin, host, peer, event, *, delayed=False):
         # The health reading truncates to seconds. Even the latest possible
         # start of this boot must allow the worker to finish after link-up.
         latest_boot = min(pending["end"][0], first["end"][0] - ready[1]["t"] * SECOND)
+        if rio:
+            # The microsecond clock can rule out a link return that
+            # appeared plausible with whole-second health readings.
+            latest_boot = min(latest_boot, observations[0][3] + offset)
         require(latest_boot + CLOCK_ERROR >= first["start"][0] - (ready[1]["t"] + 1) * SECOND,
                 "pending status predates boot")
         up = edge["link_up_ns"]
@@ -143,6 +173,15 @@ def trial(directory, board, builds, pin, host, peer, event, *, delayed=False):
     require((source, target) == (host, peer), "unexpected probe endpoints")
     (directory / "wired.txt").write_text(probe["reply"])
     after, last = sample("after")
+    if rio:
+        start_pair, start_us, low, high = observations[0]
+        end_pair, end_us, low_end, high_end = observations[1]
+        require(start_pair == end_pair, "startup RIO changed during probes")
+        require(end_us > start_us and max(low, low_end) <= min(high, high_end) + CLOCK_ERROR,
+                "inconsistent startup RIO clocks")
+        _, installed, advertised = start_pair
+        timing["rio"] = dict(installed_us=installed, advertised_us=advertised,
+                             gap_us=installed - advertised, ready_now_us=start_us, after_now_us=end_us)
     # Health reports whole seconds. Its reading can occur anywhere inside the command.
     gap = (after[1]["t"] - ready[1]["t"]) * SECOND
     require(last["start"][1] - first["end"][1] - SECOND < gap <
@@ -155,7 +194,7 @@ def trial(directory, board, builds, pin, host, peer, event, *, delayed=False):
                 return_to_ready_health_ns=elapsed)
 
 
-def collect(path, board, builds, pin, host, peer, *, exchange, power, ping, clock=time, carrier=None):
+def collect(path, board, builds, pin, host, peer, *, exchange, power, ping, clock=time, carrier=None, rio=False):
     """Collect one attended cycle. Optional carrier(board) records delayed link return."""
     require(carrier is None or callable(carrier), "invalid carrier callback")
     with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as stream:
@@ -172,10 +211,10 @@ def collect(path, board, builds, pin, host, peer, *, exchange, power, ping, cloc
             print(json.dumps(row), file=stream, flush=True)
             return row
         with TemporaryDirectory() as tmp:
-            return trial(Path(tmp), board, builds, pin, host, peer, event, delayed=carrier is not None)
+            return trial(Path(tmp), board, builds, pin, host, peer, event, delayed=carrier is not None, rio=rio)
 
 
-def review_window(path, board, builds, pin, host, peer, *, delayed=False):
+def review_window(path, board, builds, pin, host, peer, *, delayed=False, rio=False):
     """Keep the private wall-clock bounds from the same records that passed trial."""
     polls = []
     with path.open() as stream, TemporaryDirectory() as tmp:
@@ -184,13 +223,13 @@ def review_window(path, board, builds, pin, host, peer, *, delayed=False):
             if command not in ("power", "carrier"):
                 polls.append(row)
             return row
-        report = trial(Path(tmp), board, builds, pin, host, peer, event, delayed=delayed)
+        report = trial(Path(tmp), board, builds, pin, host, peer, event, delayed=delayed, rio=rio)
         require(not stream.read(1), "extra observations")
         return report, (polls[0]["start"][0], polls[-1]["end"][0])
 
 
-def review(path, board, builds, pin, host, peer, *, delayed=False):
-    return review_window(path, board, builds, pin, host, peer, delayed=delayed)[0]
+def review(path, board, builds, pin, host, peer, *, delayed=False, rio=False):
+    return review_window(path, board, builds, pin, host, peer, delayed=delayed, rio=rio)[0]
 
 
 if __name__ == "__main__":
@@ -202,9 +241,10 @@ if __name__ == "__main__":
     parser.add_argument("--host", required=True)
     parser.add_argument("--peer", required=True)
     parser.add_argument("--delayed", action="store_true", help="require witnessed delayed Ethernet carrier")
+    parser.add_argument("--rio", action="store_true", help="require local startup RIO observations")
     args = parser.parse_args()
     try:
         print(json.dumps(review(args.path, args.board, args.build_root, args.report_sha256,
-                                args.host, args.peer, delayed=args.delayed), sort_keys=True))
+                                args.host, args.peer, delayed=args.delayed, rio=args.rio), sort_keys=True))
     except (OSError, ValueError, KeyError, TypeError):
         parser.error("check the cold-start transcript, endpoints and selected fleet")

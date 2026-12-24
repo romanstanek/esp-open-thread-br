@@ -175,12 +175,12 @@ struct Trial
     // Keep the original short probes unchanged. Vary long probes across fragments.
     uint8_t Payload(unsigned offset) const { return static_cast<uint8_t>(seq + (bytes == 56 ? 0 : offset)); }
 
-    bool Send(Path &path)
+    bool Send(Path &path, bool fromLan = false)
     {
         reached = delivered = false;
         returned = selected = 0xffff;
         sentAt = Now();
-        uint8_t packet[1280] = {0x60, 0, 0, 0, 0, 0, 58, 64}, out[1280];
+        uint8_t packet[1280] = {0x60, 0, 0, 0, 0, 0, 58, 64};
         packet[4] = (bytes - 40) >> 8;
         packet[5] = static_cast<uint8_t>(bytes - 40);
         memcpy(packet + 8, &host, 16);
@@ -194,6 +194,13 @@ struct Trial
         uint16_t checksum = 65535 - sum % 65535;
         packet[42] = checksum >> 8;
         packet[43] = checksum;
+        if (fromLan) return lan.mInfraIf.SendRawIp6(packet, bytes) == kErrorNone;
+        return Inject(path, packet);
+    }
+
+    bool Inject(Path &path, const uint8_t *packet)
+    {
+        uint8_t out[1280];
         Tap(lan.GetId(), path.node.GetId(), packet, bytes);
         if (!path.api.forward(true, packet, bytes, Now(), out)) return false;
         auto *ot = &path.node.GetInstance();
@@ -211,11 +218,14 @@ struct Trial
 #include "mesh_load.hpp"
 #endif
 
+#include "first_rio.hpp"
+
 int main(int argc, char **argv)
 {
 #if OPENTHREAD_CONFIG_PING_SENDER_ENABLE
     if (argc == 5 && !strcmp(argv[1], "--mesh-load")) return MeshLoad(argv[2], argv[3], argv[4]);
 #endif
+    bool firstRio = argc == 3 && !strcmp(argv[1], "--first-rio");
     bool mtu = argc >= 3 && !strcmp(argv[argc - 1], "--mtu");
     if (mtu) --argc;
     bool after = argc == 4 && !strcmp(argv[2], "--after");
@@ -238,11 +248,11 @@ int main(int argc, char **argv)
     bool keep = cancel || !strcmp(argv[1], "equal") || !strcmp(argv[1], "early-equal");
     bool early = staged || !strcmp(argv[1], "early-stop") || !strcmp(argv[1], "early-equal");
     bool settled = !strcmp(argv[1], "settled");
-    VerifyOrQuit(oldIngress || early || keep || (settled && !after) || !strcmp(argv[1], "return"));
+    VerifyOrQuit(firstRio || oldIngress || early || keep || (settled && !after) || !strcmp(argv[1], "return"));
     if (keep || (early && !staged)) VerifyOrQuit(!after && !inFlight);
     VerifyOrQuit(!inFlight || (mtu && !late && !settled));
     unsigned lead = settled ? 100 : 0;
-    if (argc == 3)
+    if (argc == 3 && !firstRio)
     {
         char *end = nullptr;
         long ms = std::strtol(argv[2], &end, 10);
@@ -295,6 +305,12 @@ int main(int argc, char **argv)
     }
     Ip6::Icmp::Handler handler(Trial::Request, &t);
     SuccessOrQuit(peer.Get<Ip6::Icmp>().RegisterHandler(handler));
+    if (firstRio)
+    {
+        FirstRio(sim, departing, survivor, argv[2]);
+        SuccessOrQuit(peer.Get<Ip6::Icmp>().UnregisterHandler(handler));
+        return 0;
+    }
     lab_drop_trace trace{};
     trace.start = true;
     memcpy(trace.host, t.host.mFields.m8, 16);

@@ -3203,6 +3203,186 @@ static void check_restart_transit(bool ready)
     assert(partition.qualified_router == ready && weight == (ready ? 66 : 65));
 }
 
+static void expect_rio(int64_t installed_ms, int64_t advertised_ms)
+{
+    struct rio_report r = {0};
+    read_rio(&r);
+    assert(r.epoch == (installed_ms ? lab_discovery_epoch() : 0));
+    assert(r.installed_us == installed_ms * 1000 && r.advertised_us == advertised_ms * 1000);
+    assert(r.now_us == (installed_ms ? now * 1000 : 0));
+}
+
+static void rio_report_tests(void)
+{
+    otInstance *ot = esp_openthread_get_instance();
+    const otIp6Address all = {.mFields.m8 = {0xff, 2, [15] = 1}};
+    const otIp6Address peer = {.mFields.m8 = {0xfe, 0x80, [15] = 2}};
+    uint8_t ra[32] = {134, [16] = 24, 2, 64, [23] = 60};
+    memcpy(ra + 24, thread_prefix, 8);
+
+    // Discovery was unfinished at the last 500 ms poll. The first RIO
+    // must wake the worker without refreshing the route under the OT lock.
+    no_favored_link = true;
+    assert(infra_start(start) == OT_ERROR_NONE);
+    step(now + 1);
+    step(now + 3000);
+    assert(current.up && !lab_auto_ready() && !rx->count);
+    no_favored_link = false;
+    assert(otPlatInfraIfSendIcmp6Nd(ot, index_lan, &all, ra, sizeof(ra)) == OT_ERROR_NONE);
+    assert(rx->count == 1 && !lab_auto_ready());
+    assert(otPlatInfraIfSendIcmp6Nd(ot, index_lan, &all, ra, sizeof(ra)) == OT_ERROR_NONE);
+    assert(rx->count == 1);
+    step(now + 1);
+    assert(!rx->count);
+    check_restart_transit(true);
+    expect_rio(now, now - 1);
+    assert(otPlatInfraIfSendIcmp6Nd(ot, index_lan, &all, ra, sizeof(ra)) == OT_ERROR_NONE);
+    assert(!rx->count);
+    infra_stop();
+
+    // Wake delivery is best effort. Existing work in a full queue
+    // already schedules the sample and must not be displaced.
+    no_favored_link = true;
+    assert(infra_start(start) == OT_ERROR_NONE);
+    step(now + 1);
+    step(now + 3000);
+    assert(!rx->count && !lab_auto_ready());
+    no_favored_link = false;
+    for (unsigned i = 0; i < 8; ++i) {
+        struct pending_nd item = {.session = i + 1};
+        assert(xQueueSend(rx, &item, 0));
+    }
+    assert(otPlatInfraIfSendIcmp6Nd(ot, index_lan, &all, ra, sizeof(ra)) == OT_ERROR_NONE);
+    assert(rx->count == 8);
+    step(now + 10);
+    check_restart_transit(true);
+    expect_rio(now, now - 10);
+    for (unsigned i = 1; i < 8; ++i) {
+        struct pending_nd item;
+        assert(xQueueReceive(rx, &item, 0) && item.session == i + 1 && !item.msg);
+    }
+    infra_stop();
+
+    // Normal FIFO ordering. Queue under the OT lock, then dispatch
+    // before the next inspection while the LAN address is tentative.
+    for (int duplicate = 0; duplicate <= 1; ++duplicate) {
+        delay_auto_dad = true;
+        assert(infra_start(start) == OT_ERROR_NONE);
+        step(now + 1);
+        step(now + 3000);
+        assert(auto_tentative && esp_openthread_lock_acquire(portMAX_DELAY));
+        assert(otPlatInfraIfSendIcmp6Nd(ot, index_lan, &all, ra, sizeof(ra)) == OT_ERROR_NONE);
+        esp_openthread_lock_release();
+        assert(queued_tx);
+        unsigned positive = atomic_load(&rio64_positive);
+        step(now + 10);
+        assert(!queued_tx && atomic_load(&rio64_positive) == positive + 1);
+        int64_t advertised = now;
+        check_restart_transit(false);
+        expect_rio(0, 0);
+        assert(!infra_rio_status());
+        if (duplicate) {
+            auto_duplicate = true;
+            step(now + 100);
+            assert(installed.dad_retry_ms == now + 10000);
+            auto_duplicate = false;
+            step(now + 9999);
+            assert(onlink.owned < 0);
+            step(now + 1);
+            assert(onlink.tentative);
+            check_restart_transit(false);
+            expect_rio(0, 0);
+        }
+        delay_auto_dad = auto_tentative = false;
+        step(now + 500);
+        int64_t ready = now;
+        check_restart_transit(true);
+        expect_rio(ready, advertised);
+        assert(infra_rio_status());
+        step(now + 500);
+        assert(otPlatInfraIfSendIcmp6Nd(ot, index_lan, &all, ra, sizeof(ra)) == OT_ERROR_NONE);
+        step(now + 500);
+        expect_rio(ready, advertised);
+        infra_stop();
+        expect_rio(0, 0);
+    }
+
+    // With no installed route, two positive /64s in a single packet
+    // cannot identify the OMR. Put the eventual match last.
+    delay_auto_dad = true;
+    assert(infra_start(start) == OT_ERROR_NONE);
+    step(now + 1);
+    step(now + 3000);
+    assert(auto_tentative && !lab_auto_ready());
+    uint8_t mixed[48];
+    memcpy(mixed, ra, sizeof(ra));
+    memcpy(mixed + 32, ra + 16, 16);
+    mixed[31]++;
+    assert(otPlatInfraIfSendIcmp6Nd(ot, index_lan, &all, mixed, sizeof(mixed)) == OT_ERROR_NONE);
+    delay_auto_dad = auto_tentative = false;
+    step(now + 500);
+    int64_t ready = now;
+    check_restart_transit(true);
+    expect_rio(0, 0);
+    step(now + 100);
+    fail_enqueue = true;
+    assert(otPlatInfraIfSendIcmp6Nd(ot, index_lan, &all, ra, sizeof(ra)) == OT_ERROR_NO_BUFS);
+    fail_enqueue = false;
+    fail_output = true;
+    assert(otPlatInfraIfSendIcmp6Nd(ot, index_lan, &all, ra, sizeof(ra)) == OT_ERROR_NONE);
+    fail_output = false;
+    assert(otPlatInfraIfSendIcmp6Nd(ot, index_lan, &peer, ra, sizeof(ra)) == OT_ERROR_NONE);
+    expect_rio(0, 0);
+    step(now + 500);
+    assert(otPlatInfraIfSendIcmp6Nd(ot, index_lan, &all, ra, sizeof(ra)) == OT_ERROR_NONE);
+    int64_t advertised = now;
+    step(now + 500);
+    expect_rio(ready, advertised);
+    // A positive for a different /64 cannot replace the withdrawn OMR.
+    mixed[39] = 0;
+    assert(otPlatInfraIfSendIcmp6Nd(ot, index_lan, &all, mixed, sizeof(mixed)) == OT_ERROR_NONE);
+    expect_rio(0, 0);
+    step(now + 500);
+    assert(otPlatInfraIfSendIcmp6Nd(ot, index_lan, &all, ra, sizeof(ra)) == OT_ERROR_NONE);
+    expect_rio(ready, now);
+    no_omr = true;
+    step(now + 500);
+    expect_rio(0, 0);
+    no_omr = false;
+    step(now + 500);
+    check_restart_transit(true);
+    expect_rio(0, 0);
+    assert(otPlatInfraIfSendIcmp6Nd(ot, index_lan, &all, ra, sizeof(ra)) == OT_ERROR_NONE);
+    expect_rio(now, now);
+    final_ra = FINAL_RENUMBER;
+    step(now + 500);
+    assert(lab_auto_ready() && lab_route(thread_prefix) == OTHER);
+    expect_rio(0, 0);
+    assert(otPlatInfraIfSendIcmp6Nd(ot, index_lan, &all, ra, sizeof(ra)) == OT_ERROR_NONE);
+    expect_rio(0, 0);
+    // After renumbering the very same packet now matches the active OMR.
+    assert(otPlatInfraIfSendIcmp6Nd(ot, index_lan, &all, mixed, sizeof(mixed)) == OT_ERROR_NONE);
+    expect_rio(now, now);
+    ready = now;
+    mixed[47] = mixed[31];
+    for (int order = 0; order < 2; ++order) {
+        // Contradictory lifetimes for the same /64 invalidate even an
+        // earlier successful timestamp, regardless of option order.
+        mixed[23] = order ? 0 : 60;
+        mixed[39] = order ? 60 : 0;
+        step(now + 500);
+        assert(otPlatInfraIfSendIcmp6Nd(ot, index_lan, &all, mixed, sizeof(mixed)) == OT_ERROR_NONE);
+        expect_rio(0, 0);
+        mixed[23] = 60;
+        step(now + 500);
+        assert(otPlatInfraIfSendIcmp6Nd(ot, index_lan, &all, mixed, sizeof(ra)) == OT_ERROR_NONE);
+        expect_rio(ready, now);
+    }
+    infra_stop();
+    final_ra = FINAL_NORMAL;
+    puts("PASS  RIO timing binds first successful multicast dispatch to the active OMR installation");
+}
+
 static void empty_link_restart_test(void)
 {
     assert(infra_start(start) == OT_ERROR_NONE);
@@ -3563,6 +3743,7 @@ int main(void)
     session_race_tests();
     neighbor_withdrawal_test();
     empty_link_restart_test();
+    rio_report_tests();
     stop_rio_tests();
     nd_destination_tests();
     partition_weight_test();

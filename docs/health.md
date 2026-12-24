@@ -655,8 +655,8 @@ It brackets each snapshot with two matching status replies and checks
 the live profile before handing control to the operator.
 
 - `exchange(board, command)` returns a complete reply without prompt or
-  echo. Use bounded reads. Only status, boot, boot check, USB and health
-  queries are issued.
+  echo. Use bounded reads. The default queries cover status, boot,
+  boot check, USB and health. The optional timing check adds `lab rio`.
 - `power(board)` coordinates the attended cycle. Return a dictionary
   with `cut_ns` and `return_ns` from independent power observations in
   Unix nanoseconds on the collector's clock. Prepare the operator before
@@ -693,6 +693,34 @@ python3 tools/cold_fleet.py --build-root "$BUILD_ROOT" --report-sha256 "$EXPECTE
   --host "$HOST" --peer "$THREAD_PEER" --s3 "$S3_LOG" --waveshare "$WAVESHARE_LOG" \
   --mp10 "$MP10_LOG" --p4 "$P4_LOG"
 ```
+
+#### Local advertisement and route timing
+
+For a build supporting `lab rio`, pass `rio=True` to `cold_start.collect`
+and add `--rio` to either replay command above. This also works with
+delayed carrier. Fleet replay requires the added evidence on every
+board. Keep the flag off for legacy transcripts.
+
+The read-only command reports one automatic routing interval in
+microseconds since boot. `installed_us` follows installation of the
+Ethernet and Thread /64s after address validation. `advertised_us` follows
+successful local output of an all-nodes advertisement carrying a positive
+Route Information Option (RIO) for that Thread prefix. The first matching
+timestamp survives refreshes. A matching withdrawal clears it.
+Before installation, multiple distinct positive /64s cannot identify
+the eventual route. Conflicting lifetimes for the same prefix also
+discard the timing. A later unambiguous advertisement can start a new
+observation. Unicast advertisements and failed sends are excluded.
+
+The command returns `rio unavailable` until a matching pair exists.
+The collector reads it before each post-boot health poll, verifies
+the same route epoch and event times across the two wired probes,
+and checks the board clock against health, restore and host observations.
+A missing pair fails the requested timing check. A positive
+`rio.gap_us` means local output preceded route installation. A negative
+value means installation came first. Preserve an independent tap to
+establish when the host received the advertisement and which gateway
+carried each probe. See the [first-probe experiment](../FAILOVER-PLAN.md#first-probe-after-route-advertisement).
 
 Current images print a random diagnostic `uart_boot_id` on UART hosts
 or `p4_boot_id` on P4 in `lab status`. The cold-start and silent-radio restart checks require

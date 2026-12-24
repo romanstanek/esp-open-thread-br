@@ -221,6 +221,111 @@ static bool route_output_allowed(const struct nd_message *msg)
     }
 }
 
+// TCP/IP thread only. Match a successful all-nodes /64 advertisement
+// to one installation, including the interval before DAD completes.
+// Only boot-relative times and the route epoch leave the device.
+struct rio_report {
+    unsigned epoch;
+    int64_t installed_us, advertised_us, now_us;
+};
+
+static struct {
+    struct rio_report report;
+    unsigned session;
+    uint8_t prefix[8];
+} rio_clock;
+
+// rio64_classes already validated all option boundaries for these packets.
+static const uint8_t *next_rio64(const struct nd_message *msg, unsigned *pos, bool *live)
+{
+    while (*pos < msg->length) {
+        const uint8_t *opt = msg->data + *pos;
+        unsigned size = msg->length - *pos >= 2 ? 8u * opt[1] : 0;
+        if (!size || size > msg->length - *pos) return NULL;
+        *pos += size;
+        if (opt[0] != 24 || (size != 16 && size != 24) || opt[2] != 64 || (opt[3] & 0x18) == 0x10)
+            continue;
+        *live = memcmp(opt + 4, (uint8_t[4]){0}, 4) != 0;
+        return opt + 8;
+    }
+    return NULL;
+}
+
+static void observe_rio(const struct nd_message *msg)
+{
+    int64_t sent_us = esp_timer_get_time();
+    unsigned epoch = lab_discovery_epoch();
+    if (msg->session != lab_generation()) return;
+    if (rio_clock.session != msg->session || rio_clock.report.epoch != epoch) {
+        rio_clock.session = msg->session;
+        rio_clock.report = (struct rio_report){.epoch = epoch};
+    }
+    const uint8_t *candidate = NULL, *prefix;
+    bool ambiguous = false, live;
+    unsigned pos = 16;
+    while ((prefix = next_rio64(msg, &pos, &live))) {
+        if (lab_auto_ready() && lab_route(prefix) != THREAD) continue;
+        if (!live) {
+            if (!memcmp(prefix, rio_clock.prefix, 8)) rio_clock.report.advertised_us = 0;
+        } else {
+            if (candidate && memcmp(candidate, prefix, 8)) ambiguous = true;
+            candidate = prefix;
+        }
+    }
+    // A zero for a retiring prefix is normal. Conflicting lifetimes
+    // for the same prefix cannot prove a usable advertisement.
+    if (candidate && (msg->rio64 & RIO_ZERO)) {
+        pos = 16;
+        while ((prefix = next_rio64(msg, &pos, &live)))
+            if (!live && !memcmp(candidate, prefix, 8)) ambiguous = true;
+    }
+    if (ambiguous) {
+        rio_clock.report.advertised_us = 0;
+    } else if (candidate && (!rio_clock.report.advertised_us || memcmp(candidate, rio_clock.prefix, 8))) {
+        memcpy(rio_clock.prefix, candidate, 8);
+        rio_clock.report.advertised_us = sent_us;
+        // Discovery may have just produced the missing on-link prefix.
+        // Request a fresh locked sample instead of waiting up to 500 ms.
+        // A full queue already wakes the worker. DAD still gates transit.
+        if (!lab_auto_ready() && lab_enabled()) {
+            struct pending_nd wake = {0};
+            xQueueSend(rx, &wake, 0);
+        }
+    }
+}
+
+static void rio_installed(unsigned session, const uint8_t *mesh)
+{
+    unsigned epoch = lab_discovery_epoch();
+    if (session != rio_clock.session || rio_clock.report.installed_us ||
+        epoch != rio_clock.report.epoch + 1 || memcmp(mesh, rio_clock.prefix, 8))
+        rio_clock.report.advertised_us = 0;
+    rio_clock.session = session;
+    rio_clock.report.epoch = epoch;
+    rio_clock.report.installed_us = esp_timer_get_time();
+}
+
+static void read_rio(void *arg)
+{
+    struct rio_report *out = arg;
+    *out = (struct rio_report){0};
+    if (!lab_auto_ready() || !lab_enabled() || !rio_clock.report.advertised_us ||
+        !rio_clock.report.installed_us || lab_route(rio_clock.prefix) != THREAD ||
+        rio_clock.session != lab_generation() || rio_clock.report.epoch != lab_discovery_epoch()) return;
+    *out = rio_clock.report;
+    out->now_us = esp_timer_get_time();
+}
+
+bool infra_rio_status(void)
+{
+    struct rio_report r;
+    if (tcpip_callback_wait(read_rio, &r) != ERR_OK || !r.now_us || r.epoch != lab_discovery_epoch())
+        return false;
+    printf("rio epoch=%u installed_us=%lld advertised_us=%lld now_us=%lld\n", r.epoch,
+           (long long)r.installed_us, (long long)r.advertised_us, (long long)r.now_us);
+    return true;
+}
+
 // Never block the OpenThread main loop waiting for lwIP or vice versa.
 static void transmit(void *arg)
 {
@@ -233,6 +338,7 @@ static void transmit(void *arg)
     if (ok) atomic_fetch_add(&sent, 1);
     else atomic_fetch_add(&dropped, 1);
     if (ok) {
+        if (msg->rio64) observe_rio(msg);
         if (msg->rio64 & RIO_POSITIVE) atomic_fetch_add(&rio64_positive, 1);
         if (msg->rio64 & RIO_ZERO) atomic_fetch_add(&rio64_zero, 1);
     } else if (msg->rio64) atomic_fetch_add(&rio64_failed, 1);
@@ -446,6 +552,7 @@ static void apply(void *arg)
             memcmp(mesh, installed.omr.mPrefix.mFields.m8, 8) && lab_mdns_lwip_can_follow(lan);
 #endif
         lab_auto_routes(r->session, link, mesh);
+        rio_installed(r->session, mesh);
         installed = *r;
     }
     // The TCP/IP callback can run after the OT sample's deadline. A
