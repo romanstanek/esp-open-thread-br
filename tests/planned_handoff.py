@@ -18,13 +18,42 @@ IMMEDIATE = STAGED.replace("1 steer m", "1 withdraw m").replace("5 withdraw m\n"
 STRADDLE = STAGED.replace("1 steer m\n", "").replace("5 withdraw m\n", "").replace("2.2 p", "2 withdraw m\n2.2 p")
 
 
-def ping(lost=()):
-    return "".join(f"12:00:0{i}.025 16 bytes from fd00::1, icmp_seq={i} hlim=254 time=25 ms\n"
-                   for i in range(6) if i not in lost) + f"6 packets transmitted, {6-len(lost)} packets received\n"
+def ping(lost=(), *, count=6):
+    return "".join(f"12:00:{i:02d}.025 16 bytes from fd00::1, icmp_seq={i} hlim=254 time=25 ms\n"
+                   for i in range(count) if i not in lost) + f"{count} packets transmitted, {count-len(lost)} packets received\n"
 
 
 result = analyze(STAGED.splitlines(), ping())
 assert result["gateway_vs_withdrawal"] == "before" and result["prewithdraw_paired_tail"] == 2
+assert result["counter_streak"] == dict(first_poll_index=None, breaks=0,
+                                         after_steer_s=None, before_withdrawal_s=None)
+# The switch interval and the interval containing withdrawal cannot
+# complete a streak, even if both carry exactly one request and reply.
+crossing = STAGED.replace("1.2 m 8 10", "1.2 m 7 10").replace("0.2 m 8", "0.2 m 7")
+assert analyze(crossing.splitlines(), ping())["counter_streak"] == result["counter_streak"]
+
+
+def streak(steps):
+    rows = ["0.2 m 0 0 0", "1 steer m", "1.2 p 0 0 0"]
+    requests = replies = denied = 0
+    for i, step in enumerate(steps, 2):
+        requests += 2 if step == "batch" else 1
+        replies += 0 if step == "oneway" else 2 if step == "batch" else 1
+        denied += step == "deny"
+        rows.append(f"{i}.2 p {requests} {replies} {denied}")
+    cut = len(steps) + 2
+    rows.extend([f"{cut} withdraw m", f"{cut}.2 p {requests} {replies} {denied}"])
+    return analyze(rows, ping(count=cut + 1))
+
+
+clean = streak(["ok"] * 5)
+assert clean["prewithdraw_paired_tail"] == 5
+assert clean["counter_streak"] == dict(first_poll_index=4, breaks=0, after_steer_s=3.2, before_withdrawal_s=2.8)
+broken = streak(["ok"] * 4 + ["batch", "oneway"] + ["ok"] * 3 + ["deny"] + ["ok"] * 3)
+assert broken["prewithdraw_paired_tail"] == 3
+assert broken["counter_streak"] == dict(first_poll_index=4, breaks=2, after_steer_s=3.2, before_withdrawal_s=10.8)
+assert streak(["ok"] * 2 + ["deny"] + ["ok"] * 3)["counter_streak"] == dict(
+    first_poll_index=7, breaks=0, after_steer_s=6.2, before_withdrawal_s=0.8)
 assert result["survivor_total"] == dict(requests=3, replies=5, denied=0)
 assert result["survivor_windows"] == dict(
     through_first_new_poll=dict(requests=0, replies=2, denied=0),
@@ -68,6 +97,7 @@ assert timing["requests_before_reply"] is timing["replies_before_request"] is No
 assert analyze(STRADDLE.splitlines(), ping())["gateway_vs_withdrawal"] == "straddles"
 result = analyze(IMMEDIATE.splitlines(), ping((1,)))
 assert result["steer_s"] is None and result["gateway_vs_withdrawal"] == "after"
+assert "counter_streak" not in result
 assert result["missing_ranges"] == [(1, 1)] and result["max_reply_gap_s"] == 2
 assert result["prewithdraw_paired_tail"] == 0
 # A gateway poll can precede all survivor traffic. A denial alone does not

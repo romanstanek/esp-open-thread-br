@@ -77,6 +77,27 @@ each physical capture, but neither installed image recorded callback
 histories. The candidate remains unflashed and both timeouts remain
 unexplained.
 
+### Four-board qualification on 24 December
+
+The clean Backbone TMF candidate `f4fee92` passed the host suite,
+four builds and the artifact recheck after cleanup. Its report SHA-256 is
+`50fd98ab69c9c817198e7f9b4ed40b97472734bf6afe87f3ff3584ce0fd32533`.
+The application ELF SHA-256 prefixes are `42c319b66564e862` (S3),
+`a56a7179d507b3f5` (Waveshare), `b3556c85a7317982` (MP10) and
+`f3fb54b1b2900ea5` (P4). Cleanup removed 8,660 intermediate files
+and retained an 897 MiB checkout.
+
+Eight offline replays used generated observations against these
+artifacts. They covered 24 leader cuts and returns, 48 handoffs,
+48 cable trials, 48 DNS queries, four cold starts with normal and
+four with delayed carrier, and Matter and sleepy UDP trials across
+12 ordered pairs each. The subsequent [handoff health checks](FAILOVER-PLAN.md#radio-health-across-a-handoff-campaign)
+matched eight synthetic echo history samples per board on this
+candidate and zero on the older `c1bf9e2` fleet. Both campaigns
+verified all 48 simulated handoffs. No candidate was flashed.
+
+### Physical soak diagnostics
+
 The [passive replay](docs/health.md#inspect-route-observations-around-a-failed-mesh-probe)
 of the first 2,930 rounds of the 23 December run covered 2,717 mesh
 windows. All had one unchanged sampled gateway and no conflicting

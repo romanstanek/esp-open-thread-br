@@ -1,10 +1,11 @@
 """Replay radio health at the boundaries of planned four-board rotations."""
 from dataclasses import dataclass
+from hashlib import sha256
 from pathlib import Path
 import re
 
-from endurance import SECTIONS, snapshots, summarize
-from fleet_endurance import PROFILES
+from endurance import ECHO, HISTORY, SECTIONS, snapshots, summarize
+from fleet_endurance import PROFILES, build_directory
 from handoff_peers import BOARDS, bracket_id
 from qualify_fleet import regular
 
@@ -22,6 +23,7 @@ class Reading:
     block: list
     elf: str
     identity: tuple
+    sample: dict
 
 
 def read_sample(directory, label, seen):
@@ -54,10 +56,32 @@ def read_sample(directory, label, seen):
             and sample.get("role") in ("leader", "router") and f' role={sample["role"]} ' in hosts[0],
             "health does not match handoff board")
     boot = bracket_id(peer, BOARDS[label] == "p4")
-    return Reading(start, end, sample["t"], block, elf, (hosts[0], routers[0], boot))
+    return Reading(start, end, sample["t"], block, elf, (hosts[0], routers[0], boot), sample)
 
 
-def radio_health(directories, *, span_s=None):
+def echo_coverage(rows, board, builds, btmf):
+    present = "echo_history" in rows[0].sample
+    if builds is not None:
+        build = Path(builds).resolve() / build_directory(board, btmf)
+        image = regular(build, "open_br_ping.elf").read_bytes()
+        require(sha256(image).hexdigest() == rows[0].elf, f"{board}: handoff health image mismatch")
+        for marker in (b"req_seq\0", b"reply_seq\0"):
+            require((marker in image) == present, f"{board}: echo history disagrees with image")
+    # The rotation sends 8 and 1232 payload bytes. Other 32-byte traffic
+    # can advance either ring, but cannot alter retained entries.
+    if present:
+        for left, right in zip(rows, rows[1:]):
+            for counter, field in zip(ECHO, HISTORY):
+                delta = right.sample["echo"][counter] - left.sample["echo"][counter]
+                require(delta >= 0, f"{board}: echo counter decreased")
+                old = left.sample["echo_history"][field]
+                new = right.sample["echo_history"][field]
+                kept = len(new) - delta
+                require(kept <= 0 or old[-kept:] == new[:kept], f"{board}: echo history changed")
+    return len(rows) if present else 0
+
+
+def radio_health(directories, *, span_s=None, builds=None, btmf=False):
     """Read the ordered before/after pairs, optionally ending with a new baseline."""
     require(directories, "missing health evidence")
     seen, report = set(), {}
@@ -100,6 +124,8 @@ def radio_health(directories, *, span_s=None):
         delta = result["segments"][0]["counter_delta"]
         report[board] = dict(samples=len(rows), uptime_span_s=rows[-1].uptime - rows[0].uptime,
                              boot_id_checked=rows[0].identity[-1] is not None,
+                             echo_image_checked=builds is not None,
+                             echo_history_samples=echo_coverage(rows, board, builds, btmf),
                              rcp_intervals_observed=result["rcp_intervals_observed"],
                              usb_intervals_observed=result["usb_intervals_observed"],
                              ip_errors={k: delta[k] for k in ("ip_tx_err", "ip_rx_err")} if delta else None)

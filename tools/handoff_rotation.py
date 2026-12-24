@@ -129,7 +129,8 @@ def post_stop_probe(record, peer, survivor, target, primary, stream, final_poll)
     return gap + stream.stamps_us[-1] - stream.earliest_us
 
 
-def review(summary, stem, mode, *, alternate=False, peer_map=None, transit=False):
+def review(summary, stem, mode, *, alternate=False, peer_map=None, transit=False, builds=None, btmf=False):
+    require(not btmf or builds is not None, "--btmf requires --build-root")
     require(not alternate or peer_map is not None, "alternate rotation needs --peer-map")
     lines = summary.read_text().splitlines()
     radio = len(lines) == 27 and lines[-3] == "transit sw radio swmp"
@@ -229,9 +230,11 @@ def review(summary, stem, mode, *, alternate=False, peer_map=None, transit=False
             require(gap > tail and duration < day, "overlapping or stale restoration")
             last, tail = stream.stamps_us[-1], 0
     health = None
+    require(builds is None or radio, "image check requires health captures")
     if radio:
         from handoff_health import radio_health
-        health = radio_health([stem.parent / "before", stem.parent / "after"], span_s=duration / 1e6)
+        health = radio_health([stem.parent / "before", stem.parent / "after"],
+                              span_s=duration / 1e6, builds=builds, btmf=btmf)
     return dict(mode=mode, radio_health=health, restored_transit=evidence, local_withdrawals=local_withdrawals,
                 secondary_replies=4 * len(triples) if dual else 0,
                 post_stop_replies=3 * len(triples) if dual else 0,
@@ -280,7 +283,7 @@ def review_campaign(directory, builds, *, btmf=False, report_sha256=None):
         require(not report[mode]["peer_coverage"]["missing"], "incomplete peer coverage")
     if candidate:
         report["candidate"] = candidate
-    report["radio_health"] = radio_health(health)
+    report["radio_health"] = radio_health(health, builds=builds, btmf=btmf)
     report["restored_transit"] = restorations
     report["secondary_replies"] = secondary_replies
     report["post_stop_replies"] = post_stop_replies
@@ -303,6 +306,8 @@ def main():
     check.add_argument("--alternate", action="store_true")
     check.add_argument("--transit", action="store_true", help="require both restored peer captures and counters")
     check.add_argument("--peer-map", type=Path)
+    check.add_argument("--build-root", type=Path, help="bind health records to the four local ELFs")
+    check.add_argument("--btmf", action="store_true", help="use Backbone TMF builds with --build-root")
     args = parser.parse_args()
     if args.command == "plan":
         print("from to first_peer alternate_peer")
@@ -314,7 +319,7 @@ def main():
             result = review_campaign(args.directory, args.build_root, btmf=args.btmf, report_sha256=args.report_sha256)
         else:
             result = review(args.summary, args.stem, args.mode, alternate=args.alternate,
-                            peer_map=args.peer_map, transit=args.transit)
+                            peer_map=args.peer_map, transit=args.transit, builds=args.build_root, btmf=args.btmf)
     except (ValueError, OSError, RecursionError) as error:
         parser.error(str(error) if isinstance(error, ValueError) and not isinstance(error, UnicodeError)
                      else "unreadable rotation files")

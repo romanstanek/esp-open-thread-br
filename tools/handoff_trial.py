@@ -113,7 +113,7 @@ def run(directory, mode, *, alternate, exchange, preflight, host, clock=time, bu
     prefix = IPv6Network(peers["m"] + "/64", strict=False)
     mapping = root / "peers.json"
     capture_peers(root / "before", exchange, baseline, prefix, builds, btmf, clock)
-    radio_health([*prior_health, root / "before"])
+    radio_health([*prior_health, root / "before"], builds=builds, btmf=btmf)
 
     def status(k):
         s = parse_status(exchange(k, "lab status"))
@@ -440,7 +440,8 @@ def run(directory, mode, *, alternate, exchange, preflight, host, clock=time, bu
             print("transit sw radio swmp" if complete else "transit sw", file=f)
             print([(k, s.role, s.enabled) for k, s in restored.items()], file=f)
             print("restored", not pending, file=f)
-    result = review(summary, root / "session", mode, alternate=alternate, peer_map=mapping, transit=True)
+    result = review(summary, root / "session", mode, alternate=alternate, peer_map=mapping,
+                    transit=True, builds=builds, btmf=btmf)
     if candidate:
         require(candidate == qualified_candidate(builds, report_sha256), "candidate changed during rotation")
         result["candidate"] = candidate
@@ -503,7 +504,7 @@ def run_all(directory, *, exchange, preflight, host, clock=time, builds=ROOT, bt
                         "missing handoff and peer combination")
     if btmf:
         report["candidate"] = result["candidate"]
-    report["radio_health"] = radio_health(health)
+    report["radio_health"] = radio_health(health, builds=builds, btmf=btmf)
     report["restored_transit"] = restorations
     report["secondary_replies"] = secondary_replies
     report["post_stop_replies"] = post_stop_replies

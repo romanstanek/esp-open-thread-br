@@ -35,6 +35,8 @@ class Lab:
             if k in self.boot_ids:
                 key = "p4" if k == "p" else "uart"
                 elf.write_bytes(elf.read_bytes() + f"{key}_boot_id=%016llx\n\x00".encode())
+            if k in self.histories:
+                elf.write_bytes(elf.read_bytes() + b"req_seq\0reply_seq\0")
             self.elfs[k] = digest(elf)
         if self.fault == "mismatch":
             self.elfs["p"] = "a" * 64
@@ -58,6 +60,7 @@ class Lab:
         self.health_reads = dict.fromkeys(BOARDS, 0)
         self.usb_health = True
         self.boot_ids = set()
+        self.histories = set()
 
     def health(self, k):
         self.health_reads[k] += 1
@@ -84,6 +87,16 @@ class Lab:
         radio = " mac_counters=unavailable rcp_timeout=0 rcp_reset=0 rcp_restore=0 spinel_parse=0"
         if k == "w" and self.fault == "rcp_fault" and n > 1:
             radio = radio.replace("rcp_reset=0", "rcp_reset=1")
+        if k in self.histories and not (k == "m" and self.fault == "no_history"):
+            history = " echo32_req=2 echo32_reply=0 req_seq=ffff0000 reply_seq=-"
+            if k == "m" and n > 1:
+                if self.fault == "changed_history":
+                    history = history.replace("ffff0000", "fffe0000")
+                elif self.fault == "reset_history":
+                    history = history.replace("req=2", "req=1").replace("ffff0000", "0000")
+                elif self.fault == "new_history":
+                    history = history.replace("req=2", "req=3").replace("ffff0000", "ffff00000001")
+            radio += history
         return text.replace(" sample_s=", radio + " sample_s=")
 
     def time_ns(self):
@@ -298,9 +311,10 @@ class Lab:
             self.start = None
 
 
-def all_passes(root, *, builds=None, fault=None, boot_ids=(), report_sha256=None):
+def all_passes(root, *, builds=None, fault=None, boot_ids=(), histories=(), report_sha256=None):
     lab = Lab("immediate", False)
     lab.boot_ids = set(boot_ids)
+    lab.histories = set(histories)
     lab.edges = iter(edge for mode in MODES for alt in (False, True) for edge in schedule(alt))
     if builds is None:
         build_root = lab.builds(root)
@@ -310,6 +324,8 @@ def all_passes(root, *, builds=None, fault=None, boot_ids=(), report_sha256=None
         elfs = verify_fleet(build_root)
         # A retained fleet may predate USB health reporting.
         lab.usb_health = b"usb_restore_requests=" in (build_root / "build-p4-btmf/open_br_ping.bin").read_bytes()
+        lab.histories = {k for k, name in BOARDS.items()
+                         if b"req_seq\0" in (build_root / build_directory(name, True) / "open_br_ping.bin").read_bytes()}
         lab.elfs = {k: elfs[name] for k, name in BOARDS.items()}
         lab.boot_ids = {k for k, name in BOARDS.items() if boot_capable(build_root, name, True)}
 
@@ -344,6 +360,8 @@ def all_passes(root, *, builds=None, fault=None, boot_ids=(), report_sha256=None
     assert report["radio_health"]["p4"]["usb_intervals_observed"] == (7 if lab.usb_health else 0)
     assert all(report["radio_health"][board]["rcp_intervals_observed"] == 7 for board in BOARDS.values())
     assert all(report["radio_health"][board]["boot_id_checked"] == (label in lab.boot_ids)
+               for label, board in BOARDS.items())
+    assert all(report["radio_health"][board]["echo_history_samples"] == (8 if label in lab.histories else 0)
                for label, board in BOARDS.items())
     assert len(report["restored_transit"]) == 4
     assert all(set(peers) == {"s", "w"} and sum(sum(peer["replies"].values()) for peer in peers.values()) == 6
@@ -398,6 +416,27 @@ class Collector(unittest.TestCase):
         with self.assertRaises(ValueError):
             replay()
 
+    def test_campaign_history_omission(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            all_passes(root, boot_ids=BOARDS, histories=BOARDS)
+            campaign = root / "campaign"
+            files = list(campaign.glob("*/*/p.health"))
+            self.assertEqual(len(files), 8)
+            for path in files:
+                path.write_text(path.read_text().replace(" req_seq=ffff0000 reply_seq=-", ""))
+            # Removing every suffix leaves the same format across all
+            # polls, so only checking against the ELF detects the loss.
+            last = campaign / "staged-alternate"
+            def replay(builds):
+                return review(last / "runner.txt", last / "session", "staged", alternate=True,
+                              peer_map=last / "peers.json", builds=builds)
+            self.assertFalse(replay(None)["radio_health"]["p4"]["echo_image_checked"])
+            with self.assertRaisesRegex(ValueError, "echo history disagrees"):
+                replay(root)
+            with self.assertRaisesRegex(ValueError, "echo history disagrees"):
+                review_campaign(campaign, root)
+
     def test_cross_pass_reboot(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -451,12 +490,13 @@ class Collector(unittest.TestCase):
                     all_passes(Path(tmp), fault=fault)
                 self.assertFalse((Path(tmp) / "campaign/matrix.json").exists())
 
-    def collect(self, mode="staged", alternate=True, fault=None, *, boot_ids=()):
+    def collect(self, mode="staged", alternate=True, fault=None, *, boot_ids=(), histories=()):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name) / "session"
         self.lab = Lab(mode, alternate, fault)
         self.lab.boot_ids = set(boot_ids)
+        self.lab.histories = set(histories)
         return run(self.root, mode, alternate=alternate, exchange=self.lab.exchange,
                    host=self.lab, clock=self.lab, builds=self.lab.builds(self.root.parent),
                    preflight=lambda: fault != "unsafe")
@@ -518,6 +558,22 @@ class Collector(unittest.TestCase):
                 self.assertEqual(self.lab.fleet.enabled, set("mp"))
                 self.assertEqual(self.lab.custom, {"p"})
 
+    def test_echo_history(self):
+        report = self.collect(boot_ids=BOARDS, histories=BOARDS, fault="new_history")
+        for health in report["radio_health"].values():
+            self.assertEqual(health["echo_history_samples"], 2)
+        self.assertNotIn("ffff0000", json.dumps(report))
+        for fault in ("changed_history", "reset_history"):
+            with self.subTest(fault=fault), self.assertRaisesRegex(ValueError, "echo (history changed|counter decreased)"):
+                self.collect(boot_ids=BOARDS, histories=BOARDS, fault=fault)
+            self.assertEqual(self.lab.fleet.enabled, set("mp"))
+            self.assertEqual(self.lab.custom, {"p"})
+        with self.assertRaisesRegex(ValueError, "echo history disagrees"):
+            self.collect(boot_ids=BOARDS, histories=BOARDS, fault="no_history")
+        self.assertFalse(self.lab.departures)
+        self.assertFalse(any(cmd.startswith(("ot br routeprf ", "ot br rioprf ", "ot br omrconfig ",
+                                             "lab auto", "lab stop")) for _, cmd in self.lab.commands))
+
     def test_initial_usb_fault_prevents_mutation(self):
         with self.assertRaises(ValueError):
             self.collect(fault="usb_not_ready")
@@ -538,7 +594,7 @@ class Collector(unittest.TestCase):
 
         def replay():
             return review(summary, self.root / "session", "staged", alternate=True,
-                          peer_map=self.root / "peers.json")
+                          peer_map=self.root / "peers.json", builds=self.root.parent)
 
         self.assertEqual(replay()["radio_health"], original["radio_health"])
         path = self.root / "after/p.health"

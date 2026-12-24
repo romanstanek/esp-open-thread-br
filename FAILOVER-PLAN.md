@@ -1258,6 +1258,22 @@ and missed sequence 12. Poll timestamps are completion times. The
 gateway observation and counters are not simultaneous. This replay
 cannot prove which peer route a particular packet took.
 
+For staged trials, `counter_streak` identifies the first four
+consecutive survivor polls with one new request, one new reply and
+no new denial in each intervening interval. It records the fourth
+poll's zero-based index and the time from steering and to withdrawal.
+A break counts once when an established streak ends. A trial without
+a qualifying streak has null timing fields. Intervals spanning the
+gateway switch or withdrawal do not count.
+
+On 24 December a replay of the 12 earlier physical staged trials
+found six first completions at poll 14 and six at poll 15. They
+occurred 5.994–7.005 s after steering (median 6.486 s) and
+8.885–9.941 s before withdrawal (median 9.433 s). No streak broke
+before withdrawal. These were single-peer trials. Extra probes can
+break the pattern in a dual-peer run. Poll completion times cannot
+justify shortening the live guard window.
+
 ### Check all four boards in both directions
 
 Use the directed sequence MP10 → P4 → Waveshare → S3 → MP10 →
@@ -1401,6 +1417,21 @@ Campaign replay checks it around each health sample and across passes,
 including a restart that leaves the same addresses and firmware in
 place. The public `radio_health` entry reports `boot_id_checked` for
 each board without publishing the ID.
+
+The collector checks the opening echo history fields against each
+retained ELF before changing preferences. Campaign replay repeats
+that comparison across all eight health reads per board. Check
+`echo_history_samples` for eight on images with both sequence fields
+and zero on older images. Empty rings count as observations. A
+decreasing counter or a change in the retained portion of a ring
+invalidates continuity. Arrivals that overwrite a full ring leave
+no overlap to compare. The handoff traffic uses 8 and 1,232 payload
+bytes, so these local 32-byte counters cannot measure handoff loss.
+For a standalone `handoff_rotation.py review`, pass
+`--build-root "$BUILD_ROOT" --btmf` to bind the health records to
+the local Backbone TMF images. Omit `--btmf` for factory images.
+Without a build root the standalone report sets `echo_image_checked`
+to false. Use campaign replay for qualification report verification.
 
 Replay the four passes independently of the saved matrix with the
 same local firmware artifacts. For the candidate use the same independently

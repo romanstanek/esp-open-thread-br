@@ -16,6 +16,12 @@ survivor_windows splits the total at the first poll showing the new gateway.
 The withdrawal interval is counted separately and can cover multiple probes.
 First traffic is the first request or reply increase over the same baseline
 as counter_timing, ignoring denials. Poll indices start at zero.
+
+For staged trials, counter_streak records the fourth survivor poll in
+the first run of three +1 request, +1 reply, zero denial intervals
+before withdrawal. Each such run that ends before withdrawal counts
+as one break. Times are null if no run qualified. Additional traffic
+(including a second peer) can interrupt this single-probe pattern.
 """
 import argparse
 from decimal import Decimal
@@ -106,11 +112,24 @@ def analyze(lines, ping):
     else:
         phase = "straddles"
     # Only count consecutive intervals fully observed on the survivor.
-    paired = 0
-    for i in range(cut - 1, switch, -1):
-        if deltas(polls[i-1], polls[i]) != {"requests": 1, "replies": 1, "denied": 0}:
-            break
-        paired += 1
+    paired = breaks = 0
+    first = None
+    for i in range(switch + 1, cut):
+        if deltas(polls[i-1], polls[i]) == {"requests": 1, "replies": 1, "denied": 0}:
+            paired += 1
+            if paired == 3 and first is None:
+                first = i
+        else:
+            if paired >= 3:
+                breaks += 1
+            paired = 0
+    extra = {}
+    if "steer" in events:
+        stamp = polls[first][0] if first is not None else None
+        extra["counter_streak"] = dict(
+            first_poll_index=first, breaks=breaks,
+            after_steer_s=None if stamp is None else float(stamp - events["steer"][0]),
+            before_withdrawal_s=None if stamp is None else float(withdraw - stamp))
     count = len(polls)
     try:
         received = PING["replies"](ping, count)
@@ -137,7 +156,8 @@ def analyze(lines, ping):
                 prewithdraw_paired_tail=paired, sent=count, received=len(received),
                 missing_ranges=PING["gaps"](received, count), late_1hz=len(PING["slow_replies"](ping, count)),
                 max_rtt_ms=max(times.values(), default=None),
-                max_reply_gap_s=round(max(gap[0] for gap in intervals), 6) if intervals else None)
+                max_reply_gap_s=round(max(gap[0] for gap in intervals), 6) if intervals else None,
+                **extra)
 
 
 def main():
