@@ -25,7 +25,7 @@ START = (1 << 32) // 1000 - 430
 LOSS = 14
 
 
-def histories(n, board, start, *, late=False, missing=None):
+def histories(n, board, start, *, late=False, missing=None, reverse_request_lost=False):
     count = n * 10 if board in ("mp10", "p4") else 0
 
     def ring(reply):
@@ -33,6 +33,8 @@ def histories(n, board, start, *, late=False, missing=None):
         # A lost reply leaves the MP10 request callback intact.
         skip = count > LOSS and ((reply and board == "p4" and missing is not None)
                                  or (not reply and board == "mp10" and missing == "request"))
+        if reverse_request_lost and count > LOSS:
+            skip |= (reply and board == "mp10") or (not reply and board == "p4")
         ids = [i for i in range(max(0, count - 17), count) if not skip or i != LOSS][-16:]
         seq = "".join(f"{i:04x}" for i in ids) or "-"
         # MP10 sends first, then P4. One delayed P4 reply crosses the CLI deadline.
@@ -152,8 +154,8 @@ def replay(root, builds, images):
         parts[-1] = parts[-1].replace(key, " mac_unknown=1 mac_sec=2")
         late = key.join(parts[:-1]) + " mac_unknown=1 mac_sec=2" + parts[-1]
     path.write_text(late)
-    event, = [e for e in events if e.get("probes") == LOSS]
-    event["results"]["p"] = False
+    probe, = [e for e in events if e.get("probes") == LOSS]
+    probe["results"]["p"] = False
     events[-1]["probe_anomalies"] = 1
     timeline.write_text("".join(json.dumps(e) + "\n" for e in events))
     radio = root / "mesh.txt"
@@ -178,7 +180,8 @@ def replay(root, builds, images):
     # Rebuild both rings from the clean stream for each loss, including
     # the retained slots and cumulative totals long after the loss.
     clean_logs = {"p4": original, "mp10": (root / "mp10.log").read_text()}
-    for missing, transmitter in (("request", "p4"), ("reply", "mp10")):
+
+    def rebuild(missing, transmitter, *, reverse_request_lost=False):
         for board, text in clean_logs.items():
             start = START + list(PROFILES).index(board) + 1
             lines = text.splitlines()
@@ -188,16 +191,36 @@ def replay(root, builds, images):
                     expired = int(board == transmitter and n*10 > LOSS)
                     mac = counters(n, extended[board], expired)
                     lines[i] = (line.partition(" mac_")[0] + mac + spinel
-                                + histories(n, board, start, missing=missing)
+                                + histories(n, board, start, missing=missing,
+                                            reverse_request_lost=reverse_request_lost)
                                 + " sample_s=" + line.partition(" sample_s=")[2])
                     n += 1
             (root / (board + ".log")).write_text("\n".join(lines) + "\n")
+
+    for missing, transmitter in (("request", "p4"), ("reply", "mp10")):
+        rebuild(missing, transmitter)
         event, = analyze(root, builds, "soak", btmf=True)["timeouts"]
         assert event["round"] == LOSS and event["direction"] == "p4_to_mp10"
         assert event["request"] == ("not_observed" if missing == "request" else "current")
         assert event["reply"] == "not_observed" and event["timing"] is None
         assert event["direct_expirations"] == {k: int(k == transmitter) for k in clean_logs}
         assert event["retry_pattern"] == missing
+
+    # Both directions use sequence 14. P4 observes neither the request
+    # nor the reply from MP10. One expiration could fit either gap.
+    probe["results"]["m"] = False
+    timeline.write_text("".join(json.dumps(e) + "\n" for e in events))
+    radio.write_text(radio.read_text().replace(mesh("fd33::1", LOSS), timeout.replace("fd33::2", "fd33::1")))
+    rebuild("reply", "mp10", reverse_request_lost=True)
+    losses = analyze(root, builds, "soak", btmf=True)["timeouts"]
+    assert len(losses) == 2
+    requests = {e["direction"]: e["request"] for e in losses}
+    assert requests == {"mp10_to_p4": "not_observed", "p4_to_mp10": "current"}
+    for loss in losses:
+        assert loss["round"] == LOSS and loss["sequence_inferred"]
+        assert loss["reply"] == "not_observed" and loss["timing"] is None
+        assert loss["direct_expirations"] == {"mp10": 1, "p4": 0}
+        assert loss["retry_pattern"] is None
     # Both clocks wrap inside the three-probe bracket.
     for board in ("p4", "mp10"):
         start = START + list(PROFILES).index(board) + 1

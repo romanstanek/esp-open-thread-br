@@ -45,6 +45,7 @@ done
 python3 tests/echo_promotion.py "$build" --prefix echo- --require-promotion --seed-list "${echo_seeds[@]}"
 python3 tests/echo_promotion_replay.py "$build"
 python3 tests/echo_fixed.py "$build"
+python3 tests/echo_boundary.py "$build"
 "$build/openbr-return-path" > "$build/return.log"
 grep '^PASS  ' "$build/return.log"
 python3 tests/relay_restore.py "$build"

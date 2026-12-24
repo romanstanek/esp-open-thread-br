@@ -397,6 +397,13 @@ The reply-loss case matched MP10's. A reply delayed by 1,200 ms
 produced no pattern. Both physical timeouts remained unclassified
 because their captures lack MAC and callback histories.
 
+In a second synthetic case both directions timed out in round 14
+using the same sequence. P4 missed the MP10 request. MP10 observed
+the P4 request, but P4 missed the reply. Replay of both retained fleets
+kept the request histories separate and left both delay estimates
+and retry classifications unset. One MP10 transmit expiration in
+that interval could correspond to either missing callback.
+
 #### Check retained histories across recovery and endurance polls
 
 Fleet health, guarded power cuts, cold-start trials and handoff replay
@@ -574,6 +581,28 @@ one unknown-neighbor error each. At 6 ms the role callback occurred
 was observed in that interval. Keep the transmitter role and the
 observation window alongside any timing comparison.
 
+The [single-frame comparison](../tests/echo_boundary.py) repeated
+all 53 missing cases per build. Each replay kept the original delay
+schedule up to the affected probe and changed only the first matching
+frame's hold in that slot. Reapplying its original hold reproduced
+the baseline output. Moving delivery a millisecond earlier could
+shift the promotion itself (seed 16), so the matched comparison
+used the adjacent microsecond ticks in the Nexus event queue.
+
+| Scheduled delivery relative to child removal | Reply callback and ping credit | Unknown-neighbor increments |
+| --- | ---: | ---: |
+| 1 µs before | 53/53 | 0 |
+| Same tick | 53/53 | 0 |
+| 1 µs after | 0/53 | 53 |
+
+Each arm had one matching frame, unchanged request sequence and
+millisecond timestamp, identical frame send time and identical router,
+child removal and router addition timestamps. No receive security
+counter increased. Both builds agreed. The same-tick result reflects
+simulator event ordering. These selected cases isolate a timing
+boundary in Nexus and cannot establish a hardware timing threshold
+or identify the packet that caused a counter increment.
+
 To repeat after building, run the following in Bash. The regular
 `tools/test-return-path.sh` also runs a subset including seed 44 and
 checks altered logs for inconsistent evidence.
@@ -587,6 +616,7 @@ for build in build-ot-return build-ot-radio; do
     done
     python3 tests/echo_promotion.py "$build" --prefix echo- --require-promotion || exit 1
     python3 tests/echo_fixed.py "$build" --full || exit 1
+    python3 tests/echo_boundary.py "$build" --full || exit 1
 done
 ```
 

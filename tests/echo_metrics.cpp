@@ -22,11 +22,12 @@ struct LinkFault
     uint64_t firstDue = 0;
     otInstance *transmitter = nullptr;
     otDeviceRole firstRole = OT_DEVICE_ROLE_DISABLED;
+    bool firstOnly = false;
 
     static void Apply(const RadioPacketInfo &info, std::vector<uint8_t> &frame, PacketAction &action, void *context)
     {
         auto &link = *static_cast<LinkFault *>(context);
-        // ACK-requested data frames only. Apply the same rule to retries.
+        // ACK-requested data frames only. Count retries even in first-only mode.
         if (info.mIsAck || info.mTxNodeId != link.tx || info.mRxNodeId != link.rx ||
             frame.empty() || (frame[0] & 0x27) != 0x21) return;
         if (!link.hits) {
@@ -34,6 +35,7 @@ struct LinkFault
             if (link.transmitter) link.firstRole = otThreadGetDeviceRole(link.transmitter);
         }
         ++link.hits;
+        if (link.firstOnly && link.hits > 1) return;
         if (link.delay) action.mDelayUs = link.delayUs;
         else action.mDrop = true;
     }
@@ -152,7 +154,8 @@ static void Probe(Core &sim, Node &from, Node &to, const lab_echo_metrics &sourc
 enum class Sweep { Immediate, Delayed, Settled, Fixed };
 
 static void Deadline(Core &sim, Node &from, Node &to, const lab_echo_metrics &source,
-                     const lab_echo_metrics &dest, char sender, Sweep sweep, uint32_t fixedUs)
+                     const lab_echo_metrics &dest, char sender, Sweep sweep, uint32_t fixedUs,
+                     uint32_t slotUs = 0, uint32_t singleUs = 0)
 {
     // This two-node simulation runs one sweep at a time. The neighbor
     // callback has no context argument. Observe only the target's EUI-64.
@@ -181,12 +184,15 @@ static void Deadline(Core &sim, Node &from, Node &to, const lab_echo_metrics &so
         const auto requests = dest.requests, replies = source.replies;
         PingResult result{};
         auto config = PingConfig(to, result);
-        const uint32_t hold = sweep == Sweep::Fixed ? fixedUs : sweep == Sweep::Immediate ? 0u : delay;
+        const uint32_t hold = delay == slotUs ? singleUs :
+                              sweep == Sweep::Fixed ? fixedUs : sweep == Sweep::Immediate ? 0u : delay;
         LinkFault link{to.GetId(), from.GetId(), true, 0, hold};
         link.transmitter = &to.GetInstance();
+        link.firstOnly = delay == slotUs;
         sim.SetRadioImpairmentHook(LinkFault::Apply, &link);
         const auto role = otThreadGetDeviceRole(&to.GetInstance());
         const auto before = otLinkGetCounters(&from.GetInstance())->mRxErrUnknownNeighbor;
+        const auto sec = otLinkGetCounters(&from.GetInstance())->mRxErrSec;
         const uint32_t start = otPlatAlarmMilliGetNow();
         SuccessOrQuit(otPingSenderPing(&from.GetInstance(), &config));
         sim.AdvanceTime(1500);
@@ -196,6 +202,13 @@ static void Deadline(Core &sim, Node &from, Node &to, const lab_echo_metrics &so
         const bool promoted = role == OT_DEVICE_ROLE_CHILD &&
                               otThreadGetDeviceRole(&to.GetInstance()) == OT_DEVICE_ROLE_ROUTER;
         const auto unknown = otLinkGetCounters(&from.GetInstance())->mRxErrUnknownNeighbor - before;
+        if (delay == slotUs) {
+            VerifyOrQuit(source.replies - replies <= 1);
+            printf("single start_us=%llu request_ms=%u reply_seq=%d credited=%u sec=%u\n",
+                   static_cast<unsigned long long>(transition.start), dest.history.req_ms[requests % LAB_ECHO_DEPTH],
+                   source.replies == replies ? -1 : int(source.history.reply[replies % LAB_ECHO_DEPTH]),
+                   result.received, otLinkGetCounters(&from.GetInstance())->mRxErrSec - sec);
+        }
         if (promoted) {
             ++promotions;
             // A multi-hit interval can include control traffic. This is the
@@ -247,18 +260,30 @@ int main(int argc, char **argv)
     bool settled = argc == 2 && !strcmp(argv[1], "--settled");
     bool immediate = argc == 2 && !strcmp(argv[1], "--immediate");
     bool fixed = argc == 3 && !strcmp(argv[1], "--promotion-ms");
+    auto number = [](const char *s, size_t digits) {
+        VerifyOrQuit(*s && strlen(s) <= digits);
+        uint32_t n = 0;
+        for (; *s; ++s) {
+            VerifyOrQuit(*s >= '0' && *s <= '9');
+            n = n * 10 + (*s - '0');
+        }
+        return n;
+    };
     uint32_t fixedUs = 0;
     if (fixed) {
-        VerifyOrQuit(*argv[2] && strlen(argv[2]) <= 3);
-        for (const char *p = argv[2]; *p; ++p) {
-            VerifyOrQuit(*p >= '0' && *p <= '9');
-            fixedUs = fixedUs * 10 + (*p - '0');
-        }
-        VerifyOrQuit(fixedUs <= 900);
-        fixedUs *= 1000;
+        fixedUs = number(argv[2], 3) * 1000;
+        VerifyOrQuit(fixedUs <= 900000);
         printf("fixed delay_us=%u\n", fixedUs);
     }
-    bool deadline = fixed || immediate || settled || (argc == 2 && !strcmp(argv[1], "--deadline"));
+    bool single = argc == 4 && !strcmp(argv[1], "--single-hold");
+    uint32_t slotUs = 0, singleUs = 0;
+    if (single) {
+        // Select the probe by its original delay in the deadline sweep.
+        slotUs = number(argv[2], 7);
+        singleUs = number(argv[3], 7);
+        VerifyOrQuit(slotUs >= 988000 && slotUs <= 1002000 && slotUs % 250 == 0 && singleUs <= 1002000);
+    }
+    bool deadline = single || fixed || immediate || settled || (argc == 2 && !strcmp(argv[1], "--deadline"));
     VerifyOrQuit(argc == 1 || loss || deadline);
     lab_echo_metrics left{}, right{};
     Core sim;
@@ -290,7 +315,7 @@ int main(int argc, char **argv)
             VerifyOrQuit(otThreadGetDeviceRole(&b.GetInstance()) == OT_DEVICE_ROLE_ROUTER);
         }
         const auto sweep = fixed ? Sweep::Fixed : immediate ? Sweep::Immediate : settled ? Sweep::Settled : Sweep::Delayed;
-        Deadline(sim, a, b, left, right, 'A', sweep, fixedUs);
+        Deadline(sim, a, b, left, right, 'A', sweep, fixedUs, slotUs, singleUs);
         Deadline(sim, b, a, right, left, 'B', sweep, fixedUs);
         puts("PASS  echo deadline sweep in both directions");
         return 0;

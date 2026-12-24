@@ -159,6 +159,9 @@ callback. A fixed 10 ms delay reproduced one missing callback per
 11,400 probes when the first matching frame entered the delay hook
 as a child and was due after neighbor replacement. In the same seed
 at 7 and 8 ms, transmission as a router succeeded.
+In all 53 matched simulations per build, scheduling one frame at
+the child removal tick delivered the reply. Moving it one microsecond
+later lost the callback with unchanged promotion timing.
 On all four physical boards, polls 276 and 277 showed zero
 change in every role-entry and partition-change counter. The simulated
 promotion therefore does not explain the physical miss. Four unflashed
