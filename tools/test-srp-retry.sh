@@ -24,6 +24,7 @@ configure "$build" \
 if [[ ${1-} == --edits ]]; then
     configure build-ot-radio
     python3 tests/srp_edit_retry.py build-ot-radio "$build" --seeds 100
+    python3 tests/srp_edit_return.py build-ot-radio "$build" --seeds 100
 elif [[ $# == 1 ]]; then
     configure build-ot-radio
     python3 tests/srp_lease_measurements.py

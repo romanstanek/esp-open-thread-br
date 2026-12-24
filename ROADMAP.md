@@ -122,6 +122,12 @@ edit from 108.05 to 12.1 seconds at a 180-second DNS TTL. The old
 server could remain advertised for over five minutes. This requires
 publisher support and has not been demonstrated on hardware.
 
+Across [400 simulated restarts after an edit](docs/srp.md#returning-after-an-immediate-edit),
+the survivor retained the registration and the restored router
+reached the updated UDP port. With timeout switching, median router
+rejoin time rose from 0.4 seconds when power returned after delivery
+to 71.85 seconds after a fixed 150-second outage.
+
 The 48-hour physical soak started on 23 December cannot pass the
 zero-loss check. At 35 hours 10 minutes the four boards had 423 samples
 with no reported health issues. All 16,880 wired replies arrived through

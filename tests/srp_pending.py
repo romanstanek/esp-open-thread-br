@@ -10,8 +10,12 @@ if not __debug__:
     raise SystemExit("SRP checks require Python assertions")
 
 
-def trial(build, seed, immediate, ttl, early=False):
+def trial(build, seed, immediate, ttl, early=False, returning=False, fixed=False):
     mode = "--pending" if immediate else "--deferred"
+    assert not fixed or returning
+    if returning:
+        assert immediate and ttl == 180
+        mode = "--pending-return-150" if fixed else "--pending-return"
     command = [build / "openbr-srp-handoff", mode]
     if ttl == 60:
         command.append("--ttl-60")
@@ -40,6 +44,18 @@ def trial(build, seed, immediate, ttl, early=False):
         assert result["empty"] == result["missing"] > 0 and 0 < result["original"] < 60000
     else:
         assert result["missing"] == 0
+    returns = [line for line in output.splitlines() if line.startswith("edit_return ")]
+    if returning:
+        line, = returns
+        match = re.fullmatch(r"edit_return power=(\d+) router=(\d+) ready=(\d+) advertised=(\d+)", line)
+        assert match
+        power, router, ready, advertised = map(int, match.groups())
+        assert power == (150000 if fixed else result["done"] + 3000)
+        assert result["done"] + 3000 <= power < router <= ready <= advertised <= power + 420000
+        assert all(ms % 100 == 0 for ms in (power, router, ready, advertised, result["removed"]))
+        result.update(power=power, router=router, ready=ready, advertised=advertised)
+    else:
+        assert not returns
     return result
 
 

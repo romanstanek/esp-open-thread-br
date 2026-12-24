@@ -196,6 +196,60 @@ static void UpdateService(Srp::Client &client, Srp::Client::Service &service, ui
     SuccessOrQuit(client.AddService(service));
 }
 
+struct ServerReturn {
+    explicit ServerReturn(Node &peer) : partition(otThreadGetPartitionId(&peer.GetInstance()))
+    {
+        SuccessOrQuit(prefix.FromString("fd31:42:1::/64"));
+    }
+
+    void PowerOn(Node &first)
+    {
+        first.SetPowered(true);
+        SuccessOrQuit(otIp6SetEnabled(&first.GetInstance(), true));
+        SuccessOrQuit(otThreadSetEnabled(&first.GetInstance(), true));
+    }
+
+    void Sample(Node &first, Node &peer, const Ip6::SockAddr &old, unsigned ms, bool late)
+    {
+        auto *ot = &first.GetInstance();
+        if (!router && first.Get<Mle::Mle>().IsRouter()) {
+            router = ms;
+            SuccessOrQuit(otBorderRoutingInit(ot, 1, true));
+            SuccessOrQuit(otBorderRoutingSetOmrConfig(ot, OT_BORDER_ROUTING_OMR_CONFIG_CUSTOM,
+                                                     &prefix, OT_ROUTE_PREFERENCE_MED));
+            SuccessOrQuit(otBorderRoutingSetEnabled(ot, true));
+        }
+        if (router) {
+            VerifyOrQuit(first.Get<Mle::Mle>().IsRouter() && otThreadGetPartitionId(ot) == partition);
+            Ip6::Prefix link, omr;
+            otRoutePreference pref;
+            bool usable = otBorderRoutingGetState(ot) == OT_BORDER_ROUTING_STATE_RUNNING &&
+                          otBorderRoutingGetFavoredOnLinkPrefix(ot, &link) == OT_ERROR_NONE &&
+                          otBorderRoutingGetFavoredOmrPrefix(ot, &omr, &pref) == OT_ERROR_NONE &&
+                          link.mLength == 64 && link != prefix && omr == prefix;
+            if (!ready && usable) ready = ms;
+            if (ready) VerifyOrQuit(usable);
+            if (ready && ms == ready + (late ? 180000 : 0)) {
+                optIn = ms;
+                Start(first);
+            }
+        }
+        if (!optIn) VerifyOrQuit(otSrpServerGetState(ot) == OT_SRP_SERVER_STATE_DISABLED && !Live(first));
+        if (optIn && !advertised && otSrpServerGetState(ot) == OT_SRP_SERVER_STATE_RUNNING) {
+            restored.SetAddress(first.Get<Mle::Mle>().GetMeshLocalEid());
+            restored.SetPort(first.Get<Srp::Server>().GetPort());
+            VerifyOrQuit(restored.GetPort() && restored.GetPort() != old.GetPort());
+            if (Advertised(peer, restored)) advertised = ms;
+        }
+        if (advertised) VerifyOrQuit(Advertised(peer, restored));
+    }
+
+    uint32_t partition;
+    Ip6::Prefix prefix;
+    Ip6::SockAddr restored;
+    unsigned router = 0, ready = 0, optIn = 0, advertised = 0;
+};
+
 #include "srp_pending.hpp"
 
 static Ip6::Address PreferredAddress(Node &peer, const Ip6::Prefix &prefix)
@@ -223,11 +277,8 @@ static void AgedReturn(Core &sim, Node &peer, Node &first, Node &second, Node &l
 {
     const unsigned power = 5000;
     auto &client = peer.Get<Srp::Client>();
-    auto partition = otThreadGetPartitionId(&peer.GetInstance());
-    Ip6::Prefix prefix;
-    SuccessOrQuit(prefix.FromString("fd31:42:1::/64"));
-    Ip6::SockAddr restored;
-    unsigned router = 0, ready = 0, optIn = 0, advertised = 0, removed = 0, committed = 0;
+    ServerReturn recovery(peer);
+    unsigned removed = 0, committed = 0;
     unsigned cold = 0, warm = 0, gap = 0, updated = 0;
     Node *owner = nullptr;
     auto live = [](Node &node, unsigned version) {
@@ -256,53 +307,19 @@ static void AgedReturn(Core &sim, Node &peer, Node &first, Node &second, Node &l
     for (unsigned ms = 100; ms <= 600000; ms += 100) {
         sim.AdvanceTime(100);
         VerifyOrQuit(peer.Get<Mle::Mle>().IsLeader() && second.Get<Mle::Mle>().IsRouter() &&
-                     otThreadGetPartitionId(&peer.GetInstance()) == partition && Advertised(peer, replacement));
+                     otThreadGetPartitionId(&peer.GetInstance()) == recovery.partition && Advertised(peer, replacement));
         if (ms == power) {
             VerifyOrQuit(Advertised(peer, old) && Complete(1));
-            first.SetPowered(true);
-            SuccessOrQuit(otIp6SetEnabled(&first.GetInstance(), true));
-            SuccessOrQuit(otThreadSetEnabled(&first.GetInstance(), true));
+            recovery.PowerOn(first);
             Node &observer = sim.CreateNode();
             sim.AdvanceTime(0);
             Observe(observer, true);
         }
-        if (ms >= power) {
-            auto *ot = &first.GetInstance();
-            if (!router && first.Get<Mle::Mle>().IsRouter()) {
-                router = ms;
-                SuccessOrQuit(otBorderRoutingInit(ot, 1, true));
-                SuccessOrQuit(otBorderRoutingSetOmrConfig(ot, OT_BORDER_ROUTING_OMR_CONFIG_CUSTOM,
-                                                         &prefix, OT_ROUTE_PREFERENCE_MED));
-                SuccessOrQuit(otBorderRoutingSetEnabled(ot, true));
-            }
-            if (router) {
-                VerifyOrQuit(first.Get<Mle::Mle>().IsRouter() && otThreadGetPartitionId(ot) == partition);
-                Ip6::Prefix link, omr;
-                otRoutePreference pref;
-                bool usable = otBorderRoutingGetState(ot) == OT_BORDER_ROUTING_STATE_RUNNING &&
-                              otBorderRoutingGetFavoredOnLinkPrefix(ot, &link) == OT_ERROR_NONE &&
-                              otBorderRoutingGetFavoredOmrPrefix(ot, &omr, &pref) == OT_ERROR_NONE &&
-                              link.mLength == 64 && link != prefix && omr == prefix;
-                if (!ready && usable) ready = ms;
-                if (ready) VerifyOrQuit(usable);
-                if (ready && ms == ready + (late ? 180000 : 0)) {
-                    optIn = ms;
-                    Start(first);
-                }
-            }
-            if (!optIn) VerifyOrQuit(otSrpServerGetState(ot) == OT_SRP_SERVER_STATE_DISABLED && !live(first, 1));
-            if (optIn && !advertised && otSrpServerGetState(ot) == OT_SRP_SERVER_STATE_RUNNING) {
-                restored.SetAddress(first.Get<Mle::Mle>().GetMeshLocalEid());
-                restored.SetPort(first.Get<Srp::Server>().GetPort());
-                VerifyOrQuit(restored.GetPort() && restored.GetPort() != old.GetPort());
-                if (Advertised(peer, restored)) advertised = ms;
-            }
-            if (advertised) VerifyOrQuit(Advertised(peer, restored));
-        }
+        if (ms >= power) recovery.Sample(first, peer, old, ms, late);
         if (!Advertised(peer, old)) {
             if (!removed) removed = ms;
         } else VerifyOrQuit(!removed);
-        bool a = optIn && live(first, 1);
+        bool a = recovery.optIn && live(first, 1);
         bool b = live(second, 1);
         VerifyOrQuit(!a || !b);
         if (!committed && (a || b) && registered()) {
@@ -310,20 +327,20 @@ static void AgedReturn(Core &sim, Node &peer, Node &first, Node &second, Node &l
             owner = a ? &first : &second;
         }
         if (owner) VerifyOrQuit((owner == &first ? a : b) &&
-                                client.GetServerAddress() == (owner == &first ? restored : replacement));
+                                client.GetServerAddress() == (owner == &first ? recovery.restored : replacement));
         if (!Complete(1)) {
             gap += 100;
             warm = 0;
         } else if (gap && !warm) warm = ms;
         if (!cold && complete(1)) cold = ms;
-        if (removed && advertised && committed && registered() && Complete(1) && complete(1)) break;
+        if (removed && recovery.advertised && committed && registered() && Complete(1) && complete(1)) break;
     }
-    VerifyOrQuit(removed && advertised && committed && cold && registered() && Complete(1) && complete(1));
-    VerifyOrQuit(PreferredAddress(peer, prefix) == address);
+    VerifyOrQuit(removed && recovery.advertised && committed && cold && registered() && Complete(1) && complete(1));
+    VerifyOrQuit(PreferredAddress(peer, recovery.prefix) == address);
     Node &other = owner == &first ? second : first;
     auto stable = [&]() {
-        VerifyOrQuit(!Advertised(peer, old) && Advertised(peer, restored) && Advertised(peer, replacement) &&
-                     !live(other, 2) && client.GetServerAddress() == (owner == &first ? restored : replacement));
+        VerifyOrQuit(!Advertised(peer, old) && Advertised(peer, recovery.restored) && Advertised(peer, replacement) &&
+                     !live(other, 2) && client.GetServerAddress() == (owner == &first ? recovery.restored : replacement));
     };
     UpdateService(client, service, value);
     for (unsigned ms = 100; ms <= 60000; ms += 100) {
@@ -351,7 +368,7 @@ static void AgedReturn(Core &sim, Node &peer, Node &first, Node &second, Node &l
     VerifyOrQuit(!live(*owner, 2) && !ptr && !srv && !txt && !aaaa);
     printf("return_ms power=%u router=%u ready=%u opt_in=%u advertised=%u removed=%u committed=%u "
            "fresh=%u warm=%u gap=%u updated=%u owner=%c\n",
-           power, router, ready, optIn, advertised, removed, committed, cold, warm, gap, updated,
+           power, recovery.router, recovery.ready, recovery.optIn, recovery.advertised, removed, committed, cold, warm, gap, updated,
            owner == &first ? 'A' : 'B');
 }
 
@@ -396,7 +413,9 @@ int main(int argc, char **argv)
     bool renumber = rapid || (argc == 2 && !strcmp(argv[1], "--cable-renumber"));
     bool cable = renumber || (argc == 2 && !strcmp(argv[1], "--cable-shared"));
     bool shortTtl = argc == 3 && !strcmp(argv[2], "--ttl-60");
-    bool pending = (argc == 2 || shortTtl) && !strcmp(argv[1], "--pending");
+    bool fixedReturn = argc == 2 && !strcmp(argv[1], "--pending-return-150");
+    bool editReturn = fixedReturn || (argc == 2 && !strcmp(argv[1], "--pending-return"));
+    bool pending = editReturn || ((argc == 2 || shortTtl) && !strcmp(argv[1], "--pending"));
     bool deferred = (argc == 2 || shortTtl) && !strcmp(argv[1], "--deferred");
     bool warm = pending || deferred || lease || cable || retry || aged || returning || wired || (argc == 2 && !strcmp(argv[1], "--warm"));
     bool cut = warm || (argc == 2 && !strcmp(argv[1], "--power-cut"));
@@ -563,7 +582,7 @@ int main(int argc, char **argv)
     if (pending || deferred) {
         selection.standby = &replacement;
         selection.start = WiredTrial::Now();
-        PendingService(sim, peer, first, second, old, replacement, service, value, pending);
+        PendingService(sim, peer, first, second, lan, old, replacement, service, value, pending, editReturn, fixedReturn);
         VerifyOrQuit(selection.starts == 1 && selection.elapsed && !events.duplicates && !events.other);
         VerifyOrQuit(events.beforeSwitch == events.timeouts);
         printf("edit early=%u timeouts=%u switch_ms=%u\n", unsigned(early), events.timeouts, selection.elapsed);

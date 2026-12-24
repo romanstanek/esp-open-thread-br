@@ -1875,6 +1875,44 @@ explicit withdrawal. Delivery uses Thread-local UDP from the survivor.
 The early switch depends on the publisher's configuration and can
 also occur during transient reply loss. No gateway setting changed.
 
+#### Returning after an immediate edit
+
+The second sweep in `tools/test-srp-retry.sh --edits` compares three
+radio-only Nexus runs per publisher and seed. The original router stays
+off, returns after the updated service passes a three-second UDP check,
+or returns 150 seconds after the cut. The fixed delay lets us compare
+publishers at equal outage duration. All runs use a 180-second DNS TTL
+and 180-second lease. The runner checks that the pre-return edit,
+selection, registration and browser timings match the outage control.
+
+Medians below use seconds across seeds 1–100 per row. Removal means
+the old SRP endpoint disappeared from Thread Network Data. The last
+column measures when the returning router advertised a new SRP port
+after rejoining the same partition and explicitly restarting discovery
+at the first usable route sample.
+
+| Publisher | Power return | Old endpoint removed after cut | Router role after power | New endpoint advertised after power |
+| --- | --- | ---: | ---: | ---: |
+| Stock | After delivery | 101.7 | 85.35 | 96.75 |
+| Stock | At 150 s | 101.7 | 78.10 | 88.90 |
+| Three timeouts | After delivery | 15.5 | 0.40 | 12.00 |
+| Three timeouts | At 150 s | 221.9 | 71.85 | 84.60 |
+
+Stock clients had already observed removal before either restart.
+With timeout switching, removal took a median 291.1 seconds if the
+original router stayed off. Restoring it after delivery advanced
+removal in all 100 pairs. Restoring it at second 150 advanced removal
+in 98 pairs and delayed it by up to 18.7 seconds in two. The fast
+rejoin after delivery therefore depends on the shorter outage.
+
+In all 400 restarts the survivor kept the registration. Both browsers
+retained the updated tuple at 100 ms samples through at least 180 seconds
+after the new endpoint appeared. The test also rejected positive SRV
+or TXT callbacks carrying the old version. Thread-local UDP from the
+restored router reached the new port. Explicit withdrawal cleared both
+browsers, and a five-second browse after clearing one browser's cache
+found no service. This experiment did not test a physical Ethernet path.
+
 ### Ethernet UDP after discovery
 
 The `wired` scenario uses the same shared OMR and continuous observer.

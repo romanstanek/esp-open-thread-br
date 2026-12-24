@@ -1,8 +1,9 @@
 // A publisher changes port and TXT while the original SRP server is offline.
 // Compare against the same cut with the edit deferred until takeover.
-static void PendingService(Core &sim, Node &peer, Node &first, Node &second, const Ip6::SockAddr &old,
+static void PendingService(Core &sim, Node &peer, Node &first, Node &second, Node &lan,
+                           const Ip6::SockAddr &old,
                            const Ip6::SockAddr &replacement, Srp::Client::Service &service,
-                           uint8_t &value, bool immediate)
+                           uint8_t &value, bool immediate, bool returning, bool fixedReturn)
 {
     auto &client = peer.Get<Srp::Client>();
     auto selected = [&](const Ip6::SockAddr &server) {
@@ -21,6 +22,7 @@ static void PendingService(Core &sim, Node &peer, Node &first, Node &second, con
         return info.mKeyLease;
     };
     const auto keyLease = grant(first);
+    ServerReturn recovery(peer);
     first.SetPowered(false);
     if (immediate) UpdateService(client, service, value);
     VerifyOrQuit(selected(old) && Advertised(peer, old) && Complete(1));
@@ -112,18 +114,49 @@ static void PendingService(Core &sim, Node &peer, Node &first, Node &second, con
     // Delivery advances three seconds without polling Network Data.
     // Reject cuts whose removal time would fall inside this blind interval.
     VerifyOrQuit(bool(removed) == !Advertised(peer, old));
-    // Watch for at least 180 seconds. An early selection can precede
-    // removal, so continue sampling for up to 420 seconds in that case.
-    for (unsigned i = 0; i < 1800 || (!removed && i < 4200); ++i) {
+    const unsigned deliveredAt = done + 3000;
+    const unsigned power = fixedReturn ? 150000 : deliveredAt;
+    VerifyOrQuit(power >= deliveredAt);
+    rejectOriginal = true;
+    // Keep both observers through a full lease after the returning
+    // endpoint appears. The survivor must retain the only registration.
+    for (unsigned ms = deliveredAt + 100; ; ms += 100) {
+        if (returning && ms - 100 == power) recovery.PowerOn(first);
+        VerifyOrQuit(ms <= power + 600000);
         sim.AdvanceTime(100);
-        if (!removed && !Advertised(peer, old)) removed = done + 3000 + (i + 1) * 100;
+        if (returning && ms > power) {
+            recovery.Sample(first, peer, old, ms, false);
+            VerifyOrQuit(!Live(first) && Advertised(peer, replacement) &&
+                         peer.Get<Mle::Mle>().IsLeader() && second.Get<Mle::Mle>().IsRouter() &&
+                         otThreadGetPartitionId(&peer.GetInstance()) == recovery.partition);
+        }
+        if (!Advertised(peer, old)) {
+            if (!removed) removed = ms;
+        } else VerifyOrQuit(!removed);
         VerifyOrQuit(Complete(2) && cold(2) && Live(second, 2) && selected(replacement));
+        unsigned start = returning ? recovery.advertised : power;
+        if (removed && start && ms >= start + 180000) break;
+        VerifyOrQuit(ms < power + 420000 || (removed && start));
     }
-    VerifyOrQuit(removed && !Advertised(peer, old));
+    if (returning) {
+        Deliver(sim, first, peer, 2);
+        VerifyOrQuit(!Live(first) && Live(second, 2) && selected(replacement) && Complete(2) && cold(2));
+    }
     SuccessOrQuit(client.RemoveHostAndServices(true));
     sim.AdvanceTime(15000);
     VerifyOrQuit(!Live(second) && !ptr && !srv && !txt && !aaaa &&
                  !fresh.ptr && !fresh.srv && !fresh.txt && !fresh.aaaa);
+    if (returning) {
+        VerifyOrQuit(!Live(first) && !Advertised(peer, old) && Advertised(peer, recovery.restored) &&
+                     Advertised(peer, replacement));
+        SuccessOrQuit(otMdnsSetEnabled(&lan.GetInstance(), false, 1));
+        Observe(lan);
+        sim.AdvanceTime(5000);
+        VerifyOrQuit(!Live(first) && !Live(second) && !ptr && !srv && !txt && !aaaa &&
+                     !fresh.ptr && !fresh.srv && !fresh.txt && !fresh.aaaa);
+        printf("edit_return power=%u router=%u ready=%u advertised=%u\n",
+               power, recovery.router, recovery.ready, recovery.advertised);
+    }
     printf("pending immediate=%u delivered=%u removed=%u selected=%u committed=%u warm=%u cold=%u done=%u "
            "original=%u missing=%u mixed=%u empty=%u ttl=%u key_ms=%u\n",
            immediate, received, removed, switched, committed, warmAt, coldAt, done, original, missing, mixed,
