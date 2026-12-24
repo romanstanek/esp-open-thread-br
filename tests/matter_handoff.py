@@ -113,7 +113,7 @@ def paired(*, port=PORT, tags=(), end=BASE // MS - 1, transport="node-udp6", fab
                                for j, flag in enumerate((4, 1)))
             else:
                 row["transitioned"] = True
-            packets.extend((secured(3, 200+n), secured(1+i, 200+n)))
+            packets.extend((secured(3+i, 200+n), secured(1+i, 200+n)))
             for j, data in enumerate(packets):
                 raw = packet(peer, j % 2 == 1, B if j % 2 else A, data, port, tags=tags)
                 frames.append(((start + j + 1)*MS, raw))
@@ -316,7 +316,7 @@ class MatterHandoff(unittest.TestCase):
                 rows = timeline()
                 index = 2 * inbound + i
                 stamp, fresh = rows[index]
-                repeated = secured(1+i if inbound else 3, 200+3*i)
+                repeated = secured((1 if inbound else 3)+i, 200+3*i)
                 rows[index] = stamp, packet(peer, inbound, B if inbound else A, repeated)
                 check(rows, watch=watch)
                 with self.subTest(role=i, inbound=inbound), self.assertRaises(ValueError):
@@ -595,6 +595,35 @@ class MatterHandoff(unittest.TestCase):
                 with self.subTest(index=i, original=original), self.assertRaises(ValueError):
                     check(rows, strict=True, watch=watch)
                 check(sorted(rows + [(stamp+1, fresh)]), strict=True, watch=watch)
+
+    def test_watch_outbound_session_and_restart(self):
+        watch = serialize(*observations())
+        for mode, build in (("split", retry_timeline), ("symmetric", symmetric_timeline)):
+            for i, peer in enumerate((FIRST, SECOND)):
+                for session in (80, 4-i, 1+i):  # unrelated, other peer, same peer inbound
+                    rows = build()
+                    stamp, matching = rows[6+i]
+                    rows[6+i] = stamp, packet(peer, payload=secured(session, 9))
+                    check(rows, path_mode=mode, strict=True)
+                    with self.subTest(mode=mode, peer=i, session=session), self.assertRaises(ValueError):
+                        check(rows, watch=watch, path_mode=mode, strict=True)
+                    # The watch can include multiple sessions. A fresh matching
+                    # packet suffices even if another session also saw traffic.
+                    check(sorted(rows + [(stamp+1, matching)]), watch=watch, path_mode=mode, strict=True)
+                rows = build()
+                rows[6+i] = rows[6+i][0], packet(peer, payload=secured(80, 9))
+                # A setup outbound sent after the last inbound isn't enough.
+                outbound = packet(peer, gateway=B if mode == "symmetric" else A, payload=secured(80, 8))
+                reply = rows[2+i][0]
+                check(sorted(rows + [(reply-1, outbound)]), watch=watch, path_mode=mode, strict=True)
+                with self.assertRaises(ValueError):
+                    check(sorted(rows + [(reply+1, outbound)]), watch=watch, path_mode=mode, strict=True)
+
+        rows, watch, commands = controls()
+        for i, peer in enumerate((FIRST, SECOND)):
+            rows[5+i] = rows[5+i][0], packet(peer, payload=secured(80+i, 99))
+        with self.assertRaises(ValueError):
+            check(rows, watch=watch, control_log=serialize(*commands), **paired())
 
     def test_watch_inbound_session_and_restart(self):
         ready, done = observations()

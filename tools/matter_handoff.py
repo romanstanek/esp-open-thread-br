@@ -31,7 +31,8 @@ outbound then inbound strictly between those milliseconds and again after
 restoration. Neither direction of the restored exchange can rely solely on
 copies of earlier UDP payloads, including echoes or copies from the other
 peer. Each peer needs fresh encrypted outbound traffic through the
-survivor before the watch completion millisecond. A survivor inbound
+survivor before the watch completion millisecond, using an outbound
+session ID seen before a setup reply from that peer. A survivor inbound
 must match a setup inbound session ID before the observed change. Inbound payloads already
 seen through the readiness millisecond cannot establish a later change
 or a watch retry. Count only repeats in that session from after readiness
@@ -194,6 +195,7 @@ def verify(stream, controller, always_on, sleepy, macs, cut_ns, restore_ns, *, r
             require(stamp // MS > initial[-1]["completed_ms"] and ipv6_vlan(frame) == paired_vlan)
 
     requests, sessions = {}, set()
+    setup_sent, setup_last_reply = {}, {}
     survivor, survivor_out, restored = set(), set(), set()
     prior_payloads, setup_inbound = {}, set()
     retries = dict.fromkeys(PEERS, 0)
@@ -237,23 +239,27 @@ def verify(stream, controller, always_on, sleepy, macs, cut_ns, restore_ns, *, r
                 return
             if (stamp < ready or phase == "restored") and not fresh:
                 return
+            # Session IDs are directional and scoped to a peer. Compare
+            # each direction only within the watch, never across a restart.
+            session = peer, data[1:3]
             if phase == "survivor" and direction == "outbound":
                 # A delayed setup retry or later controller invocation
                 # cannot establish outbound progress during the watch.
-                if fresh and stamp < records[1]["completed_ms"] * MS:
+                if (fresh and stamp < records[1]["completed_ms"] * MS
+                        and session in setup_sent and setup_sent[session] < setup_last_reply.get(peer, 0)):
                     survivor_out.add(peer)
                 return
-            # Directional session IDs need not be equal. Only compare the
-            # inbound ID across the cut, never across a controller restart.
-            session = peer, data[1:3]
             if stamp < ready or phase == "restored":
                 key = phase, peer
                 if direction == "outbound":
                     requests.setdefault(key, stamp)
+                    if phase == "before":
+                        setup_sent.setdefault(session, stamp)
                 elif key in requests and requests[key] < stamp:
                     if phase == "restored":
                         restored.add(peer)
                     else:
+                        setup_last_reply[peer] = stamp
                         sessions.add(session)
                 return
             # A late retry of subscription setup can traverse both gateways

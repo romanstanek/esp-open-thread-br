@@ -83,6 +83,42 @@ LAB_USB_RECOVERY:BOOL=OFF
             self.verify("s3")
         self.assertTrue(self.verify("s3", after_partition=4321)["locator_changed"])
 
+    def test_always_on_observations(self):
+        for first in (True, False):
+            for last in (True, False):
+                # An awake full device and an awake minimal device are both allowed.
+                before = transcript("s3", 0, 2).replace("|1|0|0|", "|1|1|0|")
+                after = transcript("p4", 0xc800, 511)
+                self.before.write_text(before if first else before.replace("0001: fd22::3\n", ""))
+                self.after.write_text(after if last else after.replace("c801: fd22::3\n", ""))
+                result = self.verify(always_on="fd22:0:0:0:0:0:0:3")
+                self.assertIs(result["before"]["always_on_seen"], first)
+                self.assertIs(result["after"]["always_on_seen"], last)
+
+    def test_always_on_contradictions(self):
+        for address in ("fd22::4", "fd22::", "fd33::3", "fd22::3%en0"):
+            with self.subTest(address=address), self.assertRaises(ValueError):
+                self.verify(always_on=address)
+        for path, locator, sleepy in ((self.before, "0001", "0002"), (self.after, "c801", "c9ff")):
+            original = path.read_text()
+            row = locator + ": fd22::3"
+            mac = "4ecede68435358ac"
+            for bad in (original.replace(row, sleepy + ": fd22::3"),
+                        original.replace(row, row + "\n" + row),
+                        original.replace(row, row + "\n" + sleepy + ": fd22::3"),
+                        original.replace("|1|0|0|", "|0|0|0|", 1),
+                        original.replace("|1|0|0|", "|0|0|0|").replace("|0|0|0|", "|1|0|0|", 1),
+                        original.replace("|1|0|0|", "|0|0|0|"),
+                        original.replace(" 24 |", "240 |"),
+                        original.replace(mac, "0" * 16),
+                        original.replace(mac, "a" * 16, 1),
+                        original.replace(mac, "a" * 16)):
+                self.assertNotEqual(bad, original)
+                path.write_text(bad)
+                with self.assertRaises(ValueError):
+                    self.verify(always_on="fd22::3")
+            path.write_text(original)
+
     def test_bad_or_ambiguous_excerpts(self):
         original = self.before.read_text()
         for old, new in (("role=router", "role=child"), ("channel=20", "channel=11"),
@@ -140,12 +176,14 @@ LAB_USB_RECOVERY:BOOL=OFF
     def test_cli_privacy(self):
         command = [sys.executable, check.__file__, "fd22::4", "fd22::/64", "--partition", "12345",
                    "--build-root", str(self.root), "--before", "s3", str(self.before), "--after", "p4", str(self.after)]
-        for extra, code in (([], 0), (["fd22::4"], 2), ([], 2)):
+        for extra, code in (([], 0), (["--always-on", "fd22::3"], 0), (["--always-on", "fd22::4"], 2),
+                            (["fd22::4"], 2), ([], 2)):
             if not extra and code:
                 self.before.write_text("a672a601d2ce37d8")
             result = subprocess.run(command + extra, capture_output=True, text=True)
             self.assertEqual(result.returncode, code)
-            for sensitive in ("a672a601d2ce37d8", "fd22", "12345", "sample-radio", str(self.root), "c9ff"):
+            for sensitive in ("a672a601d2ce37d8", "4ecede68435358ac", "fd22", "12345", "sample-radio",
+                              str(self.root), "c9ff"):
                 self.assertNotIn(sensitive, result.stdout + result.stderr)
 
 

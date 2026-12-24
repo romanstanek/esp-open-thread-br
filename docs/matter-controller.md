@@ -1038,8 +1038,10 @@ cannot establish ordering. After the cut and before its first observed
 state change, each peer needs encrypted inbound traffic through A with
 an inbound session ID seen in that setup exchange. Each peer also
 needs a fresh encrypted outbound packet after the cut and strictly
-before the watch completion millisecond. A delayed setup retry or
-a later command cannot establish this. After restoration
+before the watch completion millisecond. Its outbound session ID must
+have appeared on a fresh outbound packet to that same light before a
+setup reply. The two directions can use different IDs. A delayed setup
+retry or a later command cannot establish this. After restoration
 require an ordered encrypted outbound and inbound exchange. Each direction
 must include a UDP payload absent from earlier phases. A reflected
 request or a payload copied from the other peer cannot establish a new

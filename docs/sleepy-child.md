@@ -55,7 +55,7 @@ visible in process listings and shell history. Protect logs, report and
 configuration files and avoid sharing MAC addresses, partitions or IPs.
 
 ```sh
-python3 tools/sleepy_child.py fd22::4 fd22::/64 --partition 12345 \
+python3 tools/sleepy_child.py fd22::4 fd22::/64 --always-on fd22::3 --partition 12345 \
   --before s3 private/child-before.log --after p4 private/child-after.log
 ```
 
@@ -78,6 +78,13 @@ tables must map its locator to the same extended MAC with a valid child
 ID under that parent, receiver off when idle (`R=0`), minimal device
 (`D=0`) and age below timeout. The extended MAC must also match across
 observations. The pinned OpenThread CLI skips restoring children.
+
+For two-light trials, supply the other light's distinct OMR address using
+`--always-on`. If present, it must resolve to a different child with
+receiver on when idle (`R=1`), a valid lease and the same extended MAC
+across both tables. If visible in both excerpts, its MAC must also match
+across excerpts. Each phase reports `always_on_seen`. False means unknown.
+The light could be a router or attached to another parent.
 
 These are two parent observations. An unexpired registration can briefly
 outlive a child's departure. The excerpts cannot establish capture time,

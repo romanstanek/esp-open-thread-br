@@ -38,7 +38,7 @@ def parent_build(root, rows, board):
     return row["app_elf_sha256"], flags
 
 
-def snapshot(text, build, target, partition, channel):
+def snapshot(text, build, target, partition, channel, *, always_on=None):
     elf, flags = build
     lines = iter(line.strip() for line in text.splitlines() if line.strip())
 
@@ -86,32 +86,47 @@ def snapshot(text, build, target, partition, channel):
     left = table(first[1])
     command("ot childip")
     matches = []
+    awake = []
     while (line := take()) != "Done":
         match = re.fullmatch(r"([0-9a-f]{4}): ([0-9a-f:]+)", line)
         require(match)
         rloc = int(match[1], 16)
         require(rloc in left)
-        if IPv6Address(match[2]) == target:
+        address = IPv6Address(match[2])
+        if address == target:
             matches.append(rloc)
-    require(len(matches) == 1)
+        if address == always_on:
+            awake.append(rloc)
+    require(len(matches) == 1 and len(awake) <= 1)
     rloc = matches[0]
     right = table(first[1])
     command("lab status")
     require(status() == first and next(lines, None) is None)
-    require(rloc in right)
-    for mac, rx, ftd, age, timeout in (left[rloc], right[rloc]):
-        require(rx == ftd == "0" and age < timeout and mac == left[rloc][0]
-                and mac not in ("0" * 16, "f" * 16))
-    return mac, rloc, age, timeout
+
+    def child(locator, expected_rx):
+        require(locator in right)
+        for mac, rx, ftd, age, timeout in (left[locator], right[locator]):
+            require(rx == expected_rx and (rx == "1" or ftd == "0") and age < timeout
+                    and mac == left[locator][0] and mac not in ("0" * 16, "f" * 16))
+        return mac, age, timeout
+
+    mac, age, timeout = child(rloc, "0")
+    # A router or child of another parent may be absent from this table.
+    require(rloc not in awake)
+    awake_mac = child(awake[0], "1")[0] if awake else None
+    return mac, rloc, age, timeout, awake_mac
 
 
-def verify(root, sleepy, prefix, partition, before, after, *, channel=20, after_partition=None):
+def verify(root, sleepy, prefix, partition, before, after, *, channel=20, after_partition=None, always_on=None):
     root = Path(root).resolve()
     network = IPv6Network(prefix)
     target = IPv6Address(sleepy)
     require(network.prefixlen == 64 and network.network_address.packed[0] == 0xfd
             and not target.scope_id and target in network and target != network.network_address
             and 11 <= channel <= 26)
+    if always_on is not None:
+        always_on = IPv6Address(always_on)
+        require(not always_on.scope_id and always_on in network and always_on not in (target, network.network_address))
     report = json.loads(regular(root, "build-fleet-qualification/report.json").read_text())
     require(report["scope"] == SCOPE and report["checkout"]["dirty"] is False)
     rows = {row["board"]: row for row in report["builds"]}
@@ -122,11 +137,16 @@ def verify(root, sleepy, prefix, partition, before, after, *, channel=20, after_
     evidence = []
     for (board, path), expected in ((before, partition), (after, partition if after_partition is None else after_partition)):
         build = parent_build(root, rows, board)
-        evidence.append(snapshot(Path(path).read_text(), build, target, expected, channel))
+        evidence.append(snapshot(Path(path).read_text(), build, target, expected, channel, always_on=always_on))
     old, new = evidence
     require(old[0] == new[0])
-    return dict(parent_changed=before[0] != after[0], locator_changed=old[1] != new[1],
-                before=dict(age_s=old[2], timeout_s=old[3]), after=dict(age_s=new[2], timeout_s=new[3]))
+    result = dict(parent_changed=before[0] != after[0], locator_changed=old[1] != new[1],
+                  before=dict(age_s=old[2], timeout_s=old[3]), after=dict(age_s=new[2], timeout_s=new[3]))
+    if always_on is not None:
+        require(old[4] is None or new[4] is None or old[4] == new[4])
+        for phase, sample in zip(("before", "after"), evidence):
+            result[phase]["always_on_seen"] = sample[4] is not None
+    return result
 
 
 class Parser(argparse.ArgumentParser):
@@ -140,6 +160,7 @@ if __name__ == "__main__":
     parser.add_argument("prefix")
     parser.add_argument("--partition", required=True, type=int)
     parser.add_argument("--after-partition", type=int)
+    parser.add_argument("--always-on", help="cross-check the other light's OMR address when present")
     parser.add_argument("--channel", type=int, default=20)
     parser.add_argument("--build-root", type=Path, default=ROOT)
     for phase in ("before", "after"):
@@ -147,6 +168,6 @@ if __name__ == "__main__":
     args = parser.parse_args()
     try:
         print(json.dumps(verify(args.build_root, args.sleepy, args.prefix, args.partition, args.before, args.after,
-                                channel=args.channel, after_partition=args.after_partition)))
+                                channel=args.channel, after_partition=args.after_partition, always_on=args.always_on)))
     except (ValueError, OSError, KeyError, TypeError, AttributeError):
         parser.error("invalid evidence")
