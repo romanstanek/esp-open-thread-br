@@ -115,6 +115,13 @@ a median 52.1 seconds showing the old listing and about 55 seconds
 in total showing no service. The updated listing still took about 108 seconds to appear.
 Physical discovery needs independent service and packet observations.
 
+In [400 matched radio-only simulations](docs/srp.md#switching-srp-servers-during-a-service-edit),
+an experimental publisher that switched SRP servers after three
+timeouts reduced median discovery time for an immediate port and TXT
+edit from 108.05 to 12.1 seconds at a 180-second DNS TTL. The old
+server could remain advertised for over five minutes. This requires
+publisher support and has not been demonstrated on hardware.
+
 The 48-hour physical soak started on 23 December cannot pass the
 zero-loss check. At 35 hours 10 minutes the four boards had 423 samples
 with no reported health issues. All 16,880 wired replies arrived through

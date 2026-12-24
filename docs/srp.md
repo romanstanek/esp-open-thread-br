@@ -1840,6 +1840,41 @@ service in the deferred control while its port was still correct.
 Neither transport showed a consistent improvement in discovery time.
 These simulations leave firmware defaults unchanged.
 
+#### Switching SRP servers during a service edit
+
+On 24 December we replayed each radio-only edit against two SRP client
+builds. Run `tools/test-srp-retry.sh --edits` in the pinned SDK shell.
+The same publisher either waited for the old server to leave Network
+Data or could switch after three response timeouts. Both used a
+180-second service lease. Each row pairs seeds 1–100 across builds.
+Times are median simulated seconds from the power cut to the first
+complete updated listing in the continuous browser. The saving is the
+median of paired differences.
+
+| DNS TTL | Port and TXT edit | Stock | Timeout switch | Saving |
+| --- | --- | ---: | ---: | ---: |
+| 180 s | Immediate | 108.05 | 12.10 | 96.10 |
+| 180 s | Deferred | 140.25 | 44.60 | 95.90 |
+| 60 s | Immediate | 107.50 | 12.10 | 95.30 |
+| 60 s | Deferred | 139.80 | 44.60 | 95.20 |
+
+The experimental client recovered earlier in all 400 comparisons.
+At a 60-second TTL the continuous browser had no incomplete samples
+with this policy. The stock browser was empty for a median 55.3 s
+after immediate edits and 87.3 s after deferred edits. A complete
+listing can still contain the old port. The cut-time UDP check
+confirmed that only the new port received traffic after an immediate
+edit and only the old port received traffic in the deferred control.
+
+The old server remained advertised for 257.8–323.9 s after the cut
+with early switching. All stock selections coincided with removal
+at 100 ms resolution. We tracked removal separately from delivery
+to the updated port, checked the continuous and newly started browsers
+for at least 180 more seconds and verified that both cleared after
+explicit withdrawal. Delivery uses Thread-local UDP from the survivor.
+The early switch depends on the publisher's configuration and can
+also occur during transient reply loss. No gateway setting changed.
+
 ### Ethernet UDP after discovery
 
 The `wired` scenario uses the same shared OMR and continuous observer.

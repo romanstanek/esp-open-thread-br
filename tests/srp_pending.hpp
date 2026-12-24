@@ -106,14 +106,20 @@ static void PendingService(Core &sim, Node &peer, Node &first, Node &second, con
             break;
         }
     }
-    VerifyOrQuit(done >= 3000 && removed && !Advertised(peer, old) && selected(replacement));
+    VerifyOrQuit(done >= 3000 && selected(replacement));
     VerifyOrQuit(grant(second) == keyLease);
     Deliver(sim, second, peer, 2);
-    // Watch through another full advertised TTL for a stale rebound.
-    for (unsigned i = 0; i < 1800; ++i) {
+    // Delivery advances three seconds without polling Network Data.
+    // Reject cuts whose removal time would fall inside this blind interval.
+    VerifyOrQuit(bool(removed) == !Advertised(peer, old));
+    // Watch for at least 180 seconds. An early selection can precede
+    // removal, so continue sampling for up to 420 seconds in that case.
+    for (unsigned i = 0; i < 1800 || (!removed && i < 4200); ++i) {
         sim.AdvanceTime(100);
+        if (!removed && !Advertised(peer, old)) removed = done + 3000 + (i + 1) * 100;
         VerifyOrQuit(Complete(2) && cold(2) && Live(second, 2) && selected(replacement));
     }
+    VerifyOrQuit(removed && !Advertised(peer, old));
     SuccessOrQuit(client.RemoveHostAndServices(true));
     sim.AdvanceTime(15000);
     VerifyOrQuit(!Live(second) && !ptr && !srv && !txt && !aaaa &&
@@ -122,5 +128,4 @@ static void PendingService(Core &sim, Node &peer, Node &first, Node &second, con
            "original=%u missing=%u mixed=%u empty=%u ttl=%u key_ms=%u\n",
            immediate, received, removed, switched, committed, warmAt, coldAt, done, original, missing, mixed,
            empty, expectedTtl, unsigned(keyLease));
-    puts("PASS  service edit across power loss, two observers, UDP and withdrawal");
 }

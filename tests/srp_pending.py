@@ -1,6 +1,7 @@
 """Compare SRP edits made during an outage with edits made after takeover."""
 import argparse
 import os
+import re
 from pathlib import Path
 import statistics
 import subprocess
@@ -9,7 +10,7 @@ if not __debug__:
     raise SystemExit("SRP checks require Python assertions")
 
 
-def trial(build, seed, immediate, ttl):
+def trial(build, seed, immediate, ttl, early=False):
     mode = "--pending" if immediate else "--deferred"
     command = [build / "openbr-srp-handoff", mode]
     if ttl == 60:
@@ -20,14 +21,22 @@ def trial(build, seed, immediate, ttl):
     row, = [line for line in output.splitlines() if line.startswith("pending ")]
     result = {key: int(value) for key, value in (field.split("=") for field in row.split()[1:])}
     assert result["immediate"] == immediate and result["delivered"] == (2 if immediate else 1)
-    assert 0 < result["removed"] <= result["done"]
+    event, = [line for line in output.splitlines() if line.startswith("edit ")]
+    match = re.fullmatch(r"edit early=([01]) timeouts=(\d+) switch_ms=(\d+)", event)
+    assert match
+    policy, timeouts, switched = map(int, match.groups())
+    assert policy == early and 0 <= result["selected"] - switched <= 100
+    if early:
+        assert timeouts == 3 and result["done"] + 3000 < result["removed"] <= result["done"] + 423000
+    else:
+        assert result["removed"] == result["selected"]
     assert 3000 < result["selected"] <= result["committed"] <= result["done"] <= 600000
     assert result["selected"] <= min(result["warm"], result["cold"])
     assert max(result["cold"], result["warm"]) <= result["done"]
     assert sum(result[key] for key in ("original", "missing", "mixed")) == result["warm"] - 100
     assert result["ttl"] == ttl and result["mixed"] == 0
     assert 0 <= result["empty"] <= result["missing"]
-    if ttl == 60:
+    if ttl == 60 and not early:
         assert result["empty"] == result["missing"] > 0 and 0 < result["original"] < 60000
     else:
         assert result["missing"] == 0

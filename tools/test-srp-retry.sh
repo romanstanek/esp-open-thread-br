@@ -3,8 +3,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 ot="${IDF_PATH:?Source ESP-IDF first}/components/openthread/openthread"
-if (( $# > 1 )) || [[ $# == 1 && $1 != --leases ]]; then
-    echo "Usage: tools/test-srp-retry.sh [--leases]" >&2
+if (( $# > 1 )) || [[ $# == 1 && $1 != --leases && $1 != --edits ]]; then
+    echo "Usage: tools/test-srp-retry.sh [--leases|--edits]" >&2
     exit 2
 fi
 configure() {
@@ -21,7 +21,10 @@ build=build-ot-srp-retry
 configure "$build" \
     -DCMAKE_C_FLAGS=-DOPENTHREAD_CONFIG_SRP_CLIENT_DISALLOW_SERVER_SWITCH_WITH_REGISTERED_HOST=0 \
     -DCMAKE_CXX_FLAGS=-DOPENTHREAD_CONFIG_SRP_CLIENT_DISALLOW_SERVER_SWITCH_WITH_REGISTERED_HOST=0
-if [[ $# == 1 ]]; then
+if [[ ${1-} == --edits ]]; then
+    configure build-ot-radio
+    python3 tests/srp_edit_retry.py build-ot-radio "$build" --seeds 100
+elif [[ $# == 1 ]]; then
     configure build-ot-radio
     python3 tests/srp_lease_measurements.py
     python3 tests/srp_lease.py build-ot-radio "$build"

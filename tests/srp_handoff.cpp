@@ -545,8 +545,29 @@ int main(int argc, char **argv)
         SuccessOrQuit(otMdnsSetEnabled(&lan.GetInstance(), false, 1));
     }
 
+    struct Events {
+        const Selection &selection;
+        unsigned timeouts = 0, duplicates = 0, other = 0, beforeSwitch = 0;
+    } events{selection};
+    if (retry || lease || pending || deferred) {
+        client.SetCallback([](otError error, const otSrpClientHostInfo *, const otSrpClientService *,
+                              const otSrpClientService *, void *context) {
+            auto &counts = *static_cast<Events *>(context);
+            if (error == OT_ERROR_RESPONSE_TIMEOUT) {
+                ++counts.timeouts;
+                if (!counts.selection.starts) ++counts.beforeSwitch;
+            } else if (error == OT_ERROR_DUPLICATED) ++counts.duplicates;
+            else if (error != OT_ERROR_NONE) ++counts.other;
+        }, &events);
+    }
     if (pending || deferred) {
+        selection.standby = &replacement;
+        selection.start = WiredTrial::Now();
         PendingService(sim, peer, first, second, old, replacement, service, value, pending);
+        VerifyOrQuit(selection.starts == 1 && selection.elapsed && !events.duplicates && !events.other);
+        VerifyOrQuit(events.beforeSwitch == events.timeouts);
+        printf("edit early=%u timeouts=%u switch_ms=%u\n", unsigned(early), events.timeouts, selection.elapsed);
+        puts("PASS  service edit across power loss, two observers, UDP and withdrawal");
         return 0;
     }
     if (cable) {
@@ -567,16 +588,6 @@ int main(int argc, char **argv)
         VerifyOrQuit(Complete(1) && selected(first) && Live(first) && !Live(second));
         puts("PASS  mDNS-only shutdown leaves SRP selection unchanged and restart republishes");
         return 0;
-    }
-    struct Events { unsigned timeouts = 0, duplicates = 0, other = 0; } events;
-    if (retry || lease) {
-        client.SetCallback([](otError error, const otSrpClientHostInfo *, const otSrpClientService *,
-                              const otSrpClientService *, void *context) {
-            auto &counts = *static_cast<Events *>(context);
-            if (error == OT_ERROR_RESPONSE_TIMEOUT) ++counts.timeouts;
-            else if (error == OT_ERROR_DUPLICATED) ++counts.duplicates;
-            else if (error != OT_ERROR_NONE) ++counts.other;
-        }, &events);
     }
     if (aged || returning || split || retry || lease) {
         VerifyOrQuit(WiredTrial::Now() - ready == delay);
