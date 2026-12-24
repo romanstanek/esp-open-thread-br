@@ -116,10 +116,10 @@ in total showing no service. The updated listing still took about 108 seconds to
 Physical discovery needs independent service and packet observations.
 
 The 48-hour physical soak started on 23 December cannot pass the
-zero-loss check. At 33 hours 5 minutes the four boards had 398 samples
-with no reported health issues. All 15,880 wired replies arrived through
-MP10, including three that took at least one second. Of 7,940 mesh
-probes, 7,939 returned. In round 2762 the P4 CLI
+zero-loss check. At 33 hours 15 minutes the four boards had 400 samples
+with no reported health issues. All 15,960 wired replies arrived through
+MP10, including three that took at least one second. Of 7,980 mesh
+probes, 7,979 returned. In round 2762 the P4 CLI
 reported one packet sent to MP10 and none received within one second.
 The opposite probe took 36 ms. The next round passed in both directions.
 The observer stopped and the collector continued for diagnosis.
@@ -176,6 +176,11 @@ a one-way interruption could exhaust mesh retries while wired traffic
 and the reverse probe succeeded. The next instrumented run should
 compare direct retry exhaustion with both endpoints' echo callbacks.
 Neither physical capture recorded those counters.
+
+In [simulated power cuts with a second radio fault](FAILOVER-PLAN.md#retrying-incomplete-peer-checks-after-power-loss),
+repeating the full-size peer checks earlier in each decision window
+increased two-peer recovery within 12 seconds from 1/200 to 177/200.
+The remaining 23 failures and fixed host ingress limit this result.
 
 ### Independent discovery browser rehearsal
 

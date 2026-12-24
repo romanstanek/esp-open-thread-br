@@ -1351,8 +1351,12 @@ For a rotation with stable addresses, save the three full-size
 `ping6 --apple-time -n` probes in a sibling `.large` file. Use the
 same time and numeric output options for the smaller probes. Run
 `python3 tools/handoff_matrix.py --preflight private/trials/*.log`.
-Each preflight must return three distinct replies. Both logs must
-agree on their IPv6 endpoints, reply sizes and summary statistics.
+Each preflight must return three distinct replies. Reconstruct send
+times from the reply timestamps and RTTs. Relative to sequence zero,
+the next two sends must fall within 500 ms of one and two seconds
+respectively. A fresh final reply alone cannot validate the train.
+Both logs must agree on their IPv6 endpoints, reply sizes and summary
+statistics.
 The wired host and Thread peer must use distinct /64 prefixes, each
 with a nonzero interface identifier and a ULA or global unicast address.
 A same-subnet exchange cannot demonstrate forwarding between links.
@@ -2199,6 +2203,43 @@ a fault unique to the host, the OMR path or Ethernet after lwIP egress.
 The simulated adapter withdrawal leaves stale route advertisements by
 construction. The experiment neither measures host gateway selection
 nor establishes an automatic rollback rule. No live policy changed.
+
+### Retrying incomplete peer checks after power loss
+
+After the radio-only build run
+`python3 tests/mesh_retry.py build-ot-radio --sweep`. On 24 December
+the [paired simulation](tests/mesh_retry.py) cut power to A and dropped
+ACK-requested data frames from X at B between 2 and 2.5 seconds.
+The impairment covers other traffic on that radio link too. Only Y's
+mesh check reached B by the first decision at three seconds. Each
+schedule used the same 100 seeds and two wired peer orders. Replay
+matched the first six wired probes, frame drop count and both initial
+monitor decisions before comparing outcomes.
+
+The wired observer kept sending every 500 ms for 12 seconds via B.
+Each decision still required a fresh pair of full-size replies in
+one 1.5-second window and the preceding loss checks. The original
+schedule stopped checking at six seconds. The heartbeat control
+continued probing A without any more peer checks. The other three
+schedules continued both. The faster schedules used extra windows
+only until promotion. Times below are relative to each window start.
+
+| Schedule after 3 s | Promotions | Both peers replied on time | Timely wired replies | Time to both replies (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Original | 1/200 | 1/200 | 10/4,800 | 8,664 |
+| Heartbeats only after 6 s | 1/200 | 1/200 | 10/4,800 | 8,657 |
+| Every 3 s at +500 and +1,000 ms | 184/200 | 167/200 | 1,006/4,800 | 8,824–9,677 |
+| Every 1.5 s at +500 and +1,000 ms | 179/200 | 157/200 | 721/4,800 | 8,180–11,330 |
+| Every 1.5 s at +0 and +500 ms | 189/200 | 177/200 | 1,260/4,800 | 6,919–11,746 |
+
+The earlier pair gave the most two-peer recoveries in this sweep.
+Eleven trials never promoted B. Twelve promoted it without timely
+replies from both peers before the observation ended. A decision at
+12 seconds leaves no subsequent wired slot. Late traffic during
+restoration cannot count toward these results. All 1,000 trials
+restored A's dataset and verified forwarding through both gateways.
+This experiment keeps host ingress fixed and impairs X only. It
+does not qualify a firmware policy or measure a physical power cut.
 
 ### Testing the recovering gateway before moving ordinary replies
 

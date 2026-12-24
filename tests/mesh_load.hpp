@@ -46,7 +46,10 @@ static int MeshLoad(const char *path, const char *mode, const char *order)
     const bool restore = !strcmp(path, "eager") || !strcmp(path, "verified") || !strcmp(path, "receipts");
     const char *fault = restore ? mode : nullptr;
     if (restore) mode = "combined";
-    const bool checked = restore || !strcmp(path, "checked");
+    const bool impair = !strcmp(path, "miss-first") || !strcmp(path, "heartbeat-only") || !strcmp(path, "retry-first") ||
+                        !strcmp(path, "prompt-first") || !strcmp(path, "early-first");
+    if (impair) VerifyOrQuit(!strcmp(mode, "detect"));
+    const bool checked = restore || impair || !strcmp(path, "checked");
     const bool witness = checked || !strcmp(path, "witness");
     const bool monitor = witness || !strcmp(path, "monitor");
     const bool cut = monitor || quiet || !strcmp(path, "cut");

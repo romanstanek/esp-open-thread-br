@@ -112,6 +112,11 @@ def scan(text, size, *, preflight=False):
     # echo an interim timeout gives only an upper bound on its send time.
     ordered = [sends[i] for i in sorted(sends)]
     _require(all(a < b for a, b in zip(ordered, ordered[1:])))
+    if preflight:
+        # The three full-size probes must form a single 1 Hz train even
+        # when only the last reply is close to the handoff.
+        _require(all(abs(send - ordered[0] - seq * 1_000_000) <= 500_000
+                     for seq, send in enumerate(ordered)))
     earliest = min([ordered[0]] + [stamp - 1_000_000 for stamp in timeouts.values()])
     return EchoLog((host, peer), sent, replies, sends, timeouts, stamps, first_reply, earliest, hop_limits)
 

@@ -25,7 +25,7 @@ struct PeerChecks
         {
             const auto &icmp = *AsCoreTypePtr(header);
             VerifyOrQuit(icmp.GetType() == Ip6::Icmp6Header::kTypeEchoRequest &&
-                         icmp.GetId() >= 60000 && icmp.GetId() < 60008 &&
+                         icmp.GetId() >= 60000 && icmp.GetId() < 60016 &&
                          AsCoreType(&info->mSockAddr) == t.peer.Get<Mle::Mle>().GetMeshLocalEid());
             return;
         }
@@ -53,7 +53,7 @@ struct PeerChecks
         {
             if (AsCoreType(&info->mPeerAddr) != checks.peers[peer]->Get<Mle::Mle>().GetMeshLocalEid()) continue;
             const unsigned id = icmp.GetId() - 60000;
-            VerifyOrQuit(id < 8 && id % 2 == peer && (checks.sent & (1u << id)) &&
+            VerifyOrQuit(id < 16 && id % 2 == peer && (checks.sent & (1u << id)) &&
                          !(checks.received & (1u << id)) &&
                          AsCoreType(&info->mSockAddr) == checks.sender.Get<Mle::Mle>().GetMeshLocalEid());
             checks.received |= 1u << id;
@@ -62,6 +62,24 @@ struct PeerChecks
 };
 
 #include "mesh_restore.hpp"
+
+// Drop ACK-requested data from one peer to B during that peer's
+// full-size check. Keep the other peer and the reverse link intact.
+struct PeerFade
+{
+    unsigned tx, rx, hits = 0;
+
+    static void Drop(const RadioPacketInfo &info, std::vector<uint8_t> &frame, PacketAction &action, void *context)
+    {
+        auto &fade = *static_cast<PeerFade *>(context);
+        if (info.mTxNodeId == fade.tx && info.mRxNodeId == fade.rx && !info.mIsAck &&
+            !frame.empty() && (frame[0] & 0x27) == 0x21)
+        {
+            action.mDrop = true;
+            ++fade.hits;
+        }
+    }
+};
 
 static int MeshCut(Core &sim, Trial &x, Trial &y, const char *mode, bool xFirst, bool quiet, bool monitor, bool witness,
                    PeerChecks *checks, const char *fault, const char *policy)
@@ -170,7 +188,13 @@ static int MeshCut(Core &sim, Trial &x, Trial &y, const char *mode, bool xFirst,
         unsigned misses = 0;
         unsigned lost[2]{};
         bool high = false;
-        for (unsigned round = 0; round < 4; ++round)
+        const bool prompt = !strcmp(policy, "prompt-first");
+        const bool early = !strcmp(policy, "early-first");
+        const bool retry = prompt || early || !strcmp(policy, "retry-first");
+        const bool heartbeatOnly = !strcmp(policy, "heartbeat-only");
+        const bool fadeFirst = retry || heartbeatOnly || !strcmp(policy, "miss-first");
+        const unsigned rounds = retry || heartbeatOnly ? 8 : 4;
+        for (unsigned round = 0; round < rounds; ++round)
         {
             const bool suppress = (!strcmp(mode, "isolated") && round % 2 == 0) ||
                                   ((!strcmp(mode, "burst") || partial || silent || ingress) && round < 2) ||
@@ -181,8 +205,20 @@ static int MeshCut(Core &sim, Trial &x, Trial &y, const char *mode, bool xFirst,
             for (unsigned i = 0; i < 3; ++i)
             {
                 const unsigned peer = ((round * 3 + i) % 2) ^ !xFirst;
-                if (checks && i && round % 2) checks->Send(round, i - 1);
+                const bool advance = early && round > 1 && !high;
+                const bool check = checks && (!heartbeatOnly || round < 4) && (advance ? i < 2 : i > 0) &&
+                                   (round % 2 || ((prompt || early) && round && !high));
+                const bool impair = fadeFirst && round == 1 && i == 1;
+                PeerFade fade{x.peer.GetId(), b.GetId()};
+                if (impair) sim.SetRadioImpairmentHook(PeerFade::Drop, &fade);
+                if (check) checks->Send(round, advance ? i : i - 1);
                 const bool missed = probe(peer, down, false, true);
+                if (impair)
+                {
+                    sim.SetRadioImpairmentHook(nullptr);
+                    VerifyOrQuit(fade.hits);
+                    printf("peer_fade %u %u %u\n", round, i - 1, fade.hits);
+                }
                 lost[peer] = missed ? lost[peer] + 1 : 0;
             }
             if (suppress) otIcmp6SetEchoMode(&a.GetInstance(), echo);
@@ -204,7 +240,7 @@ static int MeshCut(Core &sim, Trial &x, Trial &y, const char *mode, bool xFirst,
             }
             printf("monitor %u %u %u\n", round, ping.received, unsigned(high));
         }
-        for (unsigned i = 0; i < 12; ++i) probe((i % 2) ^ !xFirst, down, false, true);
+        for (unsigned i = 0; i < 24 - 3 * rounds; ++i) probe((i % 2) ^ !xFirst, down, false, true);
         if (!down)
         {
             if (ingress) discovered_b.routes(x.host.mFields.m8, x.dst.mFields.m8);

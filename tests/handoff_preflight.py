@@ -74,6 +74,23 @@ class Preflight(unittest.TestCase):
         lines.insert(1, "12:00:01.000000 Request timeout for seq 0\n")
         self.assertEqual(verify("".join(lines), PING)["late_1hz"], 1)
 
+    def test_large_send_cadence(self):
+        # Keep RTTs, arrival order and the gap to the small trial valid.
+        ping = capture(8, 4, SMALL)
+        for stamp, early, late, too_early, too_late in (
+                ("01.450000", "00.950000", "01.950000", "00.949999", "01.950001"),
+                ("02.500000", "02.000000", "03.000000", "01.999999", "03.000001")):
+            for allowed in (early, late):
+                verify(LARGE.replace("12:00:" + stamp, "12:00:" + allowed), ping)
+            for bad in (too_early, too_late):
+                with self.subTest(stamp=bad), self.assertRaises(ValueError):
+                    verify(LARGE.replace("12:00:" + stamp, "12:00:" + bad), ping)
+        # A fresh last reply cannot rescue a stale or compressed train.
+        for first, second in (("11:00:00.400000", "11:00:01.450000"),
+                              ("12:00:01.800000", "12:00:01.950000")):
+            with self.subTest(first=first), self.assertRaises(ValueError):
+                verify(LARGE.replace("12:00:00.400000", first).replace("12:00:01.450000", second), ping)
+
     def test_overlap_before_last_large_reply(self):
         # A late first small reply can hide a send during the preflight.
         with self.assertRaises(ValueError):
