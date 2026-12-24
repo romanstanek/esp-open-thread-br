@@ -68,7 +68,16 @@ class Bench:
                 if self.removed and board == "p4":
                     result = result.replace("hosts=1 services=1", "hosts=0 services=0")
                 return result
-            return self.console.exchange(board, cmd)
+            result = self.console.exchange(board, cmd)
+            if self.withdrawing and not self.removed and len(self.queries) >= 7:
+                old = 20 + split_trial.GATEWAYS.index(board)
+                for field in ("tx_multicast", "tx", "rx"):
+                    if self.fault == "stalled-withdrawal" and field == "tx" and board == "p4":
+                        continue
+                    result = result.replace(f" {field}={old} ", f" {field}={old+5} ")
+            if self.fault == "rollback" and self.removed and self.withdrawing and board == "mp10":
+                result = result.replace(" tx=30 ", " tx=24 ")
+            return result
         if cmd == "ot srp client host remove 1":
             assert board == "waveshare" and not self.removed
             self.removed = True
@@ -173,6 +182,50 @@ class Driver(unittest.TestCase):
         self.assertEqual(len(lab.queries), 9)
         self.assertGreater(lab.queries[-2] - lab.queries[-3], 116)
         self.assertEqual(lab.queries[-1] - lab.queries[-2], 3)
+        self.assertFalse(lab.active)
+
+    def test_stalled_socket_blocks_removal(self):
+        lab = Bench()
+        exchange = lab.console.exchange
+
+        def stalled(board, command):
+            reply = exchange(board, command)
+            if board == "p4" and command == "lab srp status" and lab.console.phase == "restored":
+                return reply.replace(" tx=21 ", " tx=11 ")
+            return reply
+
+        with patch.object(lab.console, "exchange", stalled), self.assertRaisesRegex(ValueError, "mDNS traffic"):
+            lab.execute()
+        self.assertEqual(len(lab.queries), 5)
+        self.assertFalse(lab.removed or lab.active)
+
+    def test_withdrawal_requires_traffic_and_no_rollback(self):
+        for fault, removals in (("stalled-withdrawal", 0), ("rollback", 1)):
+            with self.subTest(fault=fault):
+                lab = Bench(fault)
+                with self.assertRaisesRegex(ValueError, "mDNS traffic"):
+                    lab.execute()
+                self.assertEqual(lab.removals, removals)
+                self.assertEqual(len(lab.queries), 7)
+                self.assertFalse(lab.active)
+
+    def test_counter_rewinds_between_wait_and_first_withdrawn_query(self):
+        lab = Bench()
+        exchange = lab.console.exchange
+        rewound = False
+
+        def rewind(board, command):
+            nonlocal rewound
+            reply = exchange(board, command)
+            if (not rewound and board == "mp10" and command == "lab srp status" and
+                    lab.removed and not lab.withdrawing and lab.console.phase == "withdrawn"):
+                rewound = True
+                return reply.replace(" tx=30 ", " tx=29 ")
+            return reply
+
+        with patch.object(lab.console, "exchange", rewind), self.assertRaisesRegex(ValueError, "mDNS traffic"):
+            lab.execute()
+        self.assertTrue(rewound)
         self.assertFalse(lab.active)
 
     def test_client_must_finish_even_after_goodbye(self):

@@ -42,7 +42,7 @@ def mdns(exchange, ports, *, clock=time):
     def check_off(board):
         final = settle(board, False, cleanup=True)
         if not dirty:
-            require(final[1:] == current[board][1:], "unexpected mDNS cleanup counters")
+            require(final.session == current[board].session, "unexpected mDNS cleanup counters")
 
     current = {board: read(board, False) for board in GATEWAYS}
     active = False
@@ -56,13 +56,13 @@ def mdns(exchange, ports, *, clock=time):
         before = {board: read(board, active) for board in GATEWAYS}
         for board in GATEWAYS:
             # DNS queries during the preceding phase are expected.
-            require(before[board][1:] == current[board][1:], "unexpected mDNS session change")
+            require(before[board].session == current[board].session, "unexpected mDNS session change")
         dirty = True
         for board in GATEWAYS:
             exchange(board, "lab srp mdns " + ("on" if enabled else "off"))
         after = {board: settle(board, enabled) for board in GATEWAYS}
         for board, old in before.items():
-            require(after[board] == old._replace(opened=old.opened + int(enabled)),
+            require(after[board].follows(old, int(enabled)),
                     "unexpected mDNS transition counters")
         current, active, dirty = after, enabled, False
 

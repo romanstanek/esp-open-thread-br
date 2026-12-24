@@ -1227,6 +1227,15 @@ local data and none for remote-only lookups. The other gateway's DNS
 counters must stay fixed. The checker requires a new socket opening
 on each enable, stable gateway MACs and VLAN across captures, and a
 second matching LAN probe at least two seconds after the answered probe.
+At both initial enable and restart, require each gateway's OpenThread
+multicast transmit and receive counters and lwIP transmit and receive
+counters to advance. Check them again after the live LAN probes before
+removing the disposable service. Across the withdrawal capture require
+at least two transmissions and one reception at each layer on both
+gateways. Both publish before removal, then P4 sends a goodbye and
+MP10 answers after expiry. Background traffic can add counts. Reject
+decreases and retain the packet captures for attribution.
+
 These checks rely on the console mapping and clock synchronization.
 They cannot establish which packets an independent browser used or
 replace the rename, natural lease expiry and power-loss trials.

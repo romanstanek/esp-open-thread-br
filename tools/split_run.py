@@ -38,15 +38,18 @@ def run(directory, servers, peers, root, links, browser, *, exchange, adds, capt
 
     previous = None
 
-    def observe(name):
+    def observe(name, *, last_poll=None):
         nonlocal previous
         _, previous = split_trial.record_phase(directory, name, servers, peers, ports, exchange, previous,
-                                               expected=expected)
+                                               expected=expected, last_poll=last_poll)
 
-    def verify_sessions():
+    def verify_sessions(*, removed):
         for i, board in enumerate(split_trial.GATEWAYS):
-            current = split_trial.status(exchange(board, "lab srp status"), ports[board], True, True)
-            require(current == previous[i], "session or DNS counters changed before removal")
+            current = split_trial.status(exchange(board, "lab srp status"), ports[board], True,
+                                         not removed or board == "mp10")
+            require(current.follows(latest[i]), "session or DNS counters changed during withdrawal")
+            current.check_traffic(latest[i], tx=int(not removed), rx=int(not removed))
+            latest[i] = current
 
     def check(path, **control):
         with path.open("rb") as stream:
@@ -85,8 +88,7 @@ def run(directory, servers, peers, root, links, browser, *, exchange, adds, capt
         while remaining > 30:
             clock.sleep(30)
             flush()
-            for board in split_trial.GATEWAYS:
-                split_trial.status(exchange(board, "lab srp status"), ports[board], True, board == "mp10")
+            verify_sessions(removed=True)
             elapsed = remaining
             remaining = (deadline - clock.time_ns()) / SECOND
             require(remaining < elapsed, "tap clock did not advance")
@@ -113,6 +115,7 @@ def run(directory, servers, peers, root, links, browser, *, exchange, adds, capt
             observe(phase)
 
         path = directory / "withdrawal.pcap"
+        latest = previous.copy()
         with capture(path) as flush:
             recheck()
             probes()
@@ -122,7 +125,7 @@ def run(directory, servers, peers, root, links, browser, *, exchange, adds, capt
             # Check the actual advertised lifetime before withdrawing lamp.
             # A longer lifetime would tie up the bounded tap during expiry.
             check(path, restored=browser, max_departing_ttl=180)
-            verify_sessions()
+            verify_sessions(removed=False)
             check_candidate()
             # The probes leave several seconds for a publisher to reboot
             # after the registration check. Read Waveshare last.
@@ -132,9 +135,8 @@ def run(directory, servers, peers, root, links, browser, *, exchange, adds, capt
                     "lamp removal not acknowledged")
             await_removal(exchange, clock, peer=peers[1])
             wait_goodbye(path, flush)
-            for board in split_trial.GATEWAYS:
-                split_trial.status(exchange(board, "lab srp status"), ports[board], True, board == "mp10")
+            verify_sessions(removed=True)
             probes()
         check(path, withdrawn=browser)
-        observe("withdrawn")
+        observe("withdrawn", last_poll=latest)
     return split_trial.verify(directory, servers, peers, root, links, browser, report_sha256=report_sha256)

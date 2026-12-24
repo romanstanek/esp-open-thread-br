@@ -56,10 +56,11 @@ class Console:
             bound = int(self.phase != "local")
             opened = int(self.phase != "local") + int(self.phase in ("restored", "withdrawn"))
             live = int(i == 0 or self.phase != "withdrawn")
+            traffic = 10 * (opened + int(self.phase == "withdrawn")) + i
             return f"""srp state=running owned=1 port={53531+i} mode=unicast hosts={live} services={live}
 dnssd_success={self.ok[i]} dnssd_srp={self.local[i]} dnssd_name_error=0 dnssd_failure=0
-mdns enabled={on} owned={on} bound={bound} listening={on} tx_multicast=0 tx_unicast=0 tx_dropped=0 rx=0 rx_dropped=0 open_failed=0
-mdns_lwip bound={bound} open={on} socket={on} opened={opened} open_failed=0 tx=0 tx_dropped=0 rx=0 rx_dropped=0 stale=0 stops=0 released={1-on}
+mdns enabled={on} owned={on} bound={bound} listening={on} tx_multicast={traffic} tx_unicast=0 tx_dropped=0 rx={traffic} rx_dropped=0 open_failed=0
+mdns_lwip bound={bound} open={on} socket={on} opened={opened} open_failed=0 tx={traffic} tx_dropped=0 rx={traffic} rx_dropped=0 stale=0 stops=0 released={1-on}
 mdns_required=0"""
         if command == "ot ipaddr -v":
             return f"{pub.PEERS[trial.OBSERVERS.index(board)]} origin:slaac plen:64 preferred:1 valid:1\nDone"
@@ -145,6 +146,41 @@ class Replay(unittest.TestCase):
             self.assertEqual(sum(command == "lab status" for _, command in commands), 8)
         with self.assertRaises(FileExistsError):
             trial.collect(self.root, "local", pub.SERVERS, pub.PEERS, self.root, self.fail)
+
+    def test_each_enabled_gateway_needs_fresh_traffic(self):
+        for phase, interval in (("both", 1), ("restored", 2), ("withdrawn", 3)):
+            path = self.root / (phase + ".jsonl")
+            original = path.read_text()
+            for i, board in enumerate(trial.GATEWAYS):
+                for line, field in ((2, "tx_multicast"), (2, "rx"), (3, "tx"), (3, "rx")):
+                    rows = list(map(json.loads, original.splitlines()))
+                    row = rows[8+i]
+                    self.assertEqual(row[2:4], [board, "lab srp status"])
+                    lines = row[-1].splitlines()
+                    value = 10 * interval + i
+                    # One TX during withdrawal cannot cover both publications.
+                    prior = value - 10 + int(phase == "withdrawn" and field.startswith("tx"))
+                    lines[line] = lines[line].replace(f" {field}={value} ", f" {field}={prior} ")
+                    row[-1] = "\n".join(lines)
+                    path.write_text("".join(json.dumps(r)+"\n" for r in rows))
+                    with self.subTest(phase=phase, board=board, line=line, field=field):
+                        with self.assertRaisesRegex(ValueError, "mDNS traffic"):
+                            self.verify()
+            path.write_text(original)
+
+    def test_background_traffic_can_advance_but_not_rewind(self):
+        path = self.root / "withdrawn.jsonl"
+        rows = list(map(json.loads, path.read_text().splitlines()))
+        # P4 can still receive multicast traffic while S3 queries MP10.
+        for row in rows[10:]:
+            if row[2:4] == ["p4", "lab srp status"]:
+                row[-1] = row[-1].replace(" rx=31 ", " rx=34 ")
+        path.write_text("".join(json.dumps(row)+"\n" for row in rows))
+        self.verify()
+        rows[-5][-1] = rows[-5][-1].replace(" rx=34 ", " rx=33 ")
+        path.write_text("".join(json.dumps(row)+"\n" for row in rows))
+        with self.assertRaisesRegex(ValueError, "mDNS traffic"):
+            self.verify()
 
     def test_disabled_requires_release_evidence(self):
         path = self.root / "disabled.jsonl"

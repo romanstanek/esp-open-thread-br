@@ -29,11 +29,26 @@ PHASES = {"local": "local", "both": "both", "disabled": "local",
           "restored": "both", "withdrawn": "withdrawn"}
 
 
-class Snapshot(NamedTuple):
-    dns: tuple
+class Session(NamedTuple):
     opened: int
     open_failures: tuple
     forced_stops: int
+
+
+class Snapshot(NamedTuple):
+    dns: tuple
+    session: Session
+    traffic: tuple
+
+    def follows(self, old, opens=0):
+        return self.dns == old.dns and self.session == old.session._replace(opened=old.session.opened + opens)
+
+    def check_traffic(self, old, *, tx=0, rx=0):
+        # Background traffic may advance on either gateway. Check minimum
+        # progress through both OpenThread and the Ethernet socket.
+        require(all(new - previous >= delta for new, previous, delta in
+                    zip(self.traffic, old.traffic, (tx, rx, tx, rx), strict=True)),
+                "missing or inconsistent mDNS traffic")
 
 
 def status(reply, port, enabled, live):
@@ -64,7 +79,9 @@ def status(reply, port, enabled, live):
     # A close request clears socket before the TCP/IP thread releases the PCB.
     require(released == int(not enabled), "unexpected mDNS socket release state")
     require(not enabled or backend[3] > 0, "missing socket open")
-    return Snapshot(counters, backend[3], (mdns[-1], backend[4]), backend[-1])
+    session = Session(backend[3], (mdns[-1], backend[4]), backend[-1])
+    # OpenThread multicast TX, delivered RX, lwIP successful TX and accepted RX.
+    return Snapshot(counters, session, (mdns[4], mdns[7], backend[5], backend[7]))
 
 
 def identities(registration_dir):
@@ -108,7 +125,7 @@ def status_excerpt(reply):
     return "\n".join(lines)
 
 
-def phase(name, servers, peers, ports, exchange, expected, previous=None):
+def phase(name, servers, peers, ports, exchange, expected, previous=None, *, last_poll=None):
     """Run the identical sequence against live console adapters or saved responses."""
     mode = PHASES[name]
     check_hosts(exchange, expected)
@@ -128,11 +145,22 @@ def phase(name, servers, peers, ports, exchange, expected, previous=None):
                        mode != "withdrawn" or board != "p4") for board in GATEWAYS]
 
     baseline = snapshot()
+    if last_poll is not None:
+        # The live driver polls during expiry. Check the first sample
+        # before a new query can mask a counter decrease.
+        for old, new in zip(last_poll, baseline, strict=True):
+            new.check_traffic(old)
     if previous is not None:
         opens = int(name in ("both", "restored"))
         for old, new in zip(previous, baseline):
-            require(new == old._replace(opened=old.opened + opens),
+            require(new.follows(old, opens),
                     "unexpected mDNS session or DNS counters between phases")
+            # Both publish before withdrawal. Then P4 sends its goodbye
+            # and MP10 answers a fresh probe after the old records expire.
+            if name == "withdrawn":
+                new.check_traffic(old, tx=2, rx=1)
+            else:
+                new.check_traffic(old, tx=opens, rx=opens)
     count = 0
     for observer in OBSERVERS:
         transcript = []
@@ -143,8 +171,10 @@ def phase(name, servers, peers, ports, exchange, expected, previous=None):
                 command = f"ot dns {op} {split_thread.SERVICE} {server} 53"
                 transcript.extend([command, exchange(observer, command)])
                 current = snapshot()
-                require(current[1-i] == baseline[1-i], "unexpected response on other gateway")
-                require(current[i][1:] == baseline[i][1:], "mDNS session changed during query")
+                require(current[1-i].follows(baseline[1-i]), "unexpected response on other gateway")
+                require(current[i].session == baseline[i].session, "mDNS session changed during query")
+                for old, new in zip(baseline, current):
+                    new.check_traffic(old)
                 successes, srp, errors, failures = (new - old for new, old in zip(current[i].dns, baseline[i].dns))
                 local = (label or labels[i]) == labels[i] and not (mode == "withdrawn" and i == 1)
                 require(successes > 0 and errors == failures == 0 and
@@ -171,7 +201,7 @@ def collect(directory, name, servers, peers, root, exchange):
     return record_phase(directory, name, servers, peers, ports, exchange)[0]
 
 
-def record_phase(directory, name, servers, peers, ports, exchange, previous=None, *, expected=None):
+def record_phase(directory, name, servers, peers, ports, exchange, previous=None, *, expected=None, last_poll=None):
     """Continue an already verified session, checking counters before issuing queries."""
     require(name in PHASES, "unknown discovery phase")
     if expected is None:
@@ -188,7 +218,7 @@ def record_phase(directory, name, servers, peers, ports, exchange, previous=None
             log.write(json.dumps([start, end, board, command, reply]) + "\n")
             log.flush()
             return reply
-        return phase(name, servers, peers, ports, ask, expected, previous)
+        return phase(name, servers, peers, ports, ask, expected, previous, last_poll=last_poll)
 
 
 def lan(path, routers, lower, upper, **control):
