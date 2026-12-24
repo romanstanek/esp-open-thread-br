@@ -323,6 +323,15 @@ def run(directory, mode, *, alternate, exchange, preflight, host, clock=time, bu
         other = peers[other_label]
         stem = root / f"session-{a}{b}"
         path = stem.with_suffix(".ping")
+        prefix = b""
+
+        def primary_log():
+            nonlocal prefix
+            data = path.read_bytes()
+            require(data.startswith(prefix), "primary ping log changed")
+            prefix = data
+            return data.decode("ascii")
+
         secondary = stem.with_suffix(".other")
         log = stem.with_suffix(".log")
         high = host.gateway(target) != a
@@ -371,7 +380,8 @@ def run(directory, mode, *, alternate, exchange, preflight, host, clock=time, bu
                     if i == 8:
                         live = ready(b)
                         initial_polls(polls, a, b, live.counters)
-                        initial_guard(path.read_text(), target, preflight=preflight_stream)
+                        initial_guard(primary_log(), target, preflight=preflight_stream,
+                                      observed_us=round(elapsed() * 1_000_000))
                         require(host.gateway(target) == a and proc.poll() is None, "missing initial traffic")
                         require(8 <= elapsed() < 9, "missed first event")
                         if staged:
@@ -397,7 +407,8 @@ def run(directory, mode, *, alternate, exchange, preflight, host, clock=time, bu
                         x, y, z = current[b].counters
                         require(x >= polls[-1][2] and y >= polls[-1][3] and z == polls[-1][4],
                                 "survivor reset or denial during guard")
-                        guard(polls, path.read_text(), target, b, preflight=preflight_stream,
+                        guard(polls, primary_log(), target, b, preflight=preflight_stream,
+                              observed_us=round(elapsed() * 1_000_000),
                               secondary=(secondary.read_text(), other))
                         require(host.gateway(other) == b and host.gateway(target) == b
                                 and proc.poll() is None and 22 <= elapsed() < 25,
@@ -412,7 +423,7 @@ def run(directory, mode, *, alternate, exchange, preflight, host, clock=time, bu
             with private(stem.with_suffix(".stop")) as output:
                 json.dump(timing, output)
         require(not status(a).enabled and host.gateway(target) == b, "withdrawal failed")
-        small = path.read_text()
+        small = primary_log()
         verify(full, small)
         lines = log.read_text().splitlines()
         primary = scan(small, 8)

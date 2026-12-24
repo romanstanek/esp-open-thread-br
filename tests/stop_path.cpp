@@ -24,6 +24,7 @@ struct Trial
     uint64_t stoppedUs = 0;
     uint16_t bytes = 56;
     unsigned sentAt = 0, peerAt = 0, replyAt = 0;
+    uint64_t sentUs = 0, peerUs = 0, replyUs = 0;
     bool reached = false, delivered = false;
     bool sendToLan = false;
     uint16_t selected = 0xffff, returned = 0xffff;
@@ -135,6 +136,7 @@ struct Trial
                      otIp6IsAddressEqual(&info->mPeerAddr, &t.host) && otIp6IsAddressEqual(&info->mSockAddr, &t.dst));
         t.reached = true;
         t.peerAt = Now();
+        t.peerUs = Core::Get().GetNowMicro64();
         t.selected = t.Hop();
     }
 
@@ -159,6 +161,7 @@ struct Trial
             for (unsigned i = 8; i < t.bytes; i += 2) sum += in[i] * 256 + in[i + 1];
             VerifyOrQuit(sum % 65535 == 0);
             t.replyAt = Now();
+            t.replyUs = Core::Get().GetNowMicro64();
             t.returned = otThreadGetRloc16(&path.node.GetInstance());
             t.delivered = path.api.forward(false, in, t.bytes, Now(), out) == t.bytes;
             if (t.delivered && t.sendToLan) SuccessOrQuit(path.node.mInfraIf.SendRawIp6(out, t.bytes));
@@ -180,6 +183,7 @@ struct Trial
         reached = delivered = false;
         returned = selected = 0xffff;
         sentAt = Now();
+        sentUs = Core::Get().GetNowMicro64();
         uint8_t packet[1280] = {0x60, 0, 0, 0, 0, 0, 58, 64};
         packet[4] = (bytes - 40) >> 8;
         packet[5] = static_cast<uint8_t>(bytes - 40);

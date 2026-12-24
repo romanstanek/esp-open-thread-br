@@ -46,10 +46,11 @@ static int MeshLoad(const char *path, const char *mode, const char *order)
     const bool restore = !strcmp(path, "eager") || !strcmp(path, "verified") || !strcmp(path, "receipts");
     const char *fault = restore ? mode : nullptr;
     if (restore) mode = "combined";
-    const bool impair = !strcmp(path, "miss-first") || !strcmp(path, "heartbeat-only") || !strcmp(path, "retry-first") ||
-                        !strcmp(path, "prompt-first") || !strcmp(path, "early-first");
-    if (impair) VerifyOrQuit(!strcmp(mode, "detect"));
-    const bool checked = restore || impair || !strcmp(path, "checked");
+    const auto schedule = PeerSchedule::For(path);
+    const bool mirror = schedule.active && !strcmp(mode, "detect-y");
+    if (mirror) mode = "detect";
+    if (schedule.active) VerifyOrQuit(!strcmp(mode, "detect"));
+    const bool checked = restore || schedule.active || !strcmp(path, "checked");
     const bool witness = checked || !strcmp(path, "witness");
     const bool monitor = witness || !strcmp(path, "monitor");
     const bool cut = monitor || quiet || !strcmp(path, "cut");
@@ -132,7 +133,7 @@ static int MeshLoad(const char *path, const char *mode, const char *order)
         api->off();
     }
     if (cut) return MeshCut(sim, first, second, mode, aFirst, quiet, monitor, witness, checked ? &checks : nullptr,
-                            fault, path);
+                            fault, path, schedule, mirror);
     auto counter = [&](uint32_t otMacCounters::*field) {
         unsigned total = 0;
         for (Node *node : {&a, &b, &x, &y}) total += otLinkGetCounters(&node->GetInstance())->*field;

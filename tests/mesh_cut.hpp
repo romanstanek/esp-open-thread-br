@@ -81,8 +81,25 @@ struct PeerFade
     }
 };
 
+struct PeerSchedule
+{
+    bool active = false, opposite = false;
+    unsigned phase = 0;
+
+    static PeerSchedule For(const char *name)
+    {
+        if (!strcmp(name, "opposite")) return {true, true, 0};
+        if (!strcmp(name, "opposite250")) return {true, true, 250};
+        if (!strcmp(name, "phase125")) return {true, false, 125};
+        if (!strcmp(name, "phase250")) return {true, false, 250};
+        if (!strcmp(name, "phase375")) return {true, false, 375};
+        return {!strcmp(name, "miss-first") || !strcmp(name, "heartbeat-only") || !strcmp(name, "retry-first") ||
+                !strcmp(name, "prompt-first") || !strcmp(name, "early-first"), false, 0};
+    }
+};
+
 static int MeshCut(Core &sim, Trial &x, Trial &y, const char *mode, bool xFirst, bool quiet, bool monitor, bool witness,
-                   PeerChecks *checks, const char *fault, const char *policy)
+                   PeerChecks *checks, const char *fault, const char *policy, PeerSchedule schedule, bool mirror)
 {
     Node &a = x.old, &b = x.live;
     auto *live = &b.GetInstance();
@@ -107,7 +124,8 @@ static int MeshCut(Core &sim, Trial &x, Trial &y, const char *mode, bool xFirst,
     if (monitor) x.history = y.history = &history;
     // Freeze each measured outcome at 500 ms. In monitor runs retain
     // each slot for separate validation of delayed requests and replies.
-    auto probe = [&](unsigned index, bool down, bool viaA, bool measuring = false) {
+    const unsigned phase = schedule.phase;
+    auto probe = [&](unsigned index, bool down, bool viaA, bool measuring = false, unsigned checkId = 0) {
         Trial &t = left[index].trial;
         t.bytes = 1280;
         t.seq = ++seq;
@@ -117,7 +135,12 @@ static int MeshCut(Core &sim, Trial &x, Trial &y, const char *mode, bool xFirst,
         const unsigned before = expired(t);
         const bool accepted = t.Send(viaA ? left[index] : right[index]);
         VerifyOrQuit(accepted == !(ingress && measuring));
-        sim.AdvanceTime(500);
+        if (checkId)
+        {
+            sim.AdvanceTime(phase);
+            checks->Send(checkId / 2, checkId % 2);
+        }
+        sim.AdvanceTime(500 - (checkId ? phase : 0));
         stable();
         if (monitor)
         {
@@ -189,7 +212,7 @@ static int MeshCut(Core &sim, Trial &x, Trial &y, const char *mode, bool xFirst,
         unsigned lost[2]{};
         bool high = false;
         const bool prompt = !strcmp(policy, "prompt-first");
-        const bool early = !strcmp(policy, "early-first");
+        const bool early = phase || schedule.opposite || !strcmp(policy, "early-first");
         const bool retry = prompt || early || !strcmp(policy, "retry-first");
         const bool heartbeatOnly = !strcmp(policy, "heartbeat-only");
         const bool fadeFirst = retry || heartbeatOnly || !strcmp(policy, "miss-first");
@@ -209,15 +232,19 @@ static int MeshCut(Core &sim, Trial &x, Trial &y, const char *mode, bool xFirst,
                 const bool check = checks && (!heartbeatOnly || round < 4) && (advance ? i < 2 : i > 0) &&
                                    (round % 2 || ((prompt || early) && round && !high));
                 const bool impair = fadeFirst && round == 1 && i == 1;
-                PeerFade fade{x.peer.GetId(), b.GetId()};
+                PeerFade fade{(mirror ? y : x).peer.GetId(), b.GetId()};
                 if (impair) sim.SetRadioImpairmentHook(PeerFade::Drop, &fade);
-                if (check) checks->Send(round, advance ? i : i - 1);
-                const bool missed = probe(peer, down, false, true);
+                const bool stagger = check && advance && phase;
+                // The first pair always checks the impaired endpoint first.
+                const unsigned regular = (i ? i - 1 : 0) ^ unsigned(mirror);
+                const unsigned targetPeer = !advance ? regular : schedule.opposite ? peer ^ 1u : i ^ unsigned(mirror);
+                if (check && !stagger) checks->Send(round, targetPeer);
+                const bool missed = probe(peer, down, false, true, stagger ? 2 * round + targetPeer : 0);
                 if (impair)
                 {
                     sim.SetRadioImpairmentHook(nullptr);
                     VerifyOrQuit(fade.hits);
-                    printf("peer_fade %u %u %u\n", round, i - 1, fade.hits);
+                    printf("peer_fade %u %u %u\n", round, targetPeer, fade.hits);
                 }
                 lost[peer] = missed ? lost[peer] + 1 : 0;
             }
@@ -335,10 +362,15 @@ static int MeshCut(Core &sim, Trial &x, Trial &y, const char *mode, bool xFirst,
             VerifyOrQuit(t.returned != rb && t.replyAt >= power);
             printf("offline %u %u\n", t.seq, t.replyAt - power);
         }
-        if ((t.reached && t.peerAt - t.sentAt > 500) || (t.delivered && t.replyAt - t.sentAt > 500))
+        // Round up only for reporting. A request at 500.1 ms must
+        // remain outside the slot even though Now() truncates it.
+        const auto elapsed = [&](uint64_t us) { return unsigned((us - t.sentUs + 999) / 1000); };
+        const unsigned request = t.reached ? elapsed(t.peerUs) : 0;
+        const unsigned reply = t.delivered ? elapsed(t.replyUs) : 0;
+        if (request > 500 || reply > 500)
         {
             VerifyOrQuit(!t.delivered || t.returned == rb);
-            printf("late %u %u %u\n", t.seq, t.peerAt - t.sentAt, t.delivered ? t.replyAt - t.sentAt : 0);
+            printf("late %u %u %u\n", t.seq, request, reply);
         }
     }
     printf("cut_restored %u %u\n", seq, ready - power);

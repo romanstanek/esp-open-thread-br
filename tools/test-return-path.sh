@@ -63,6 +63,7 @@ if [[ $radio == ON ]]; then
     python3 tests/mesh_monitor.py "$build"
     python3 tests/mesh_witness.py "$build"
     python3 tests/mesh_retry.py "$build"
+    python3 tests/mesh_retry.py "$build" --spacing
     python3 tests/mesh_restore.py "$build"
     python3 tests/mesh_deadlines.py "$build"
     python3 tests/cable_polls.py "$build"

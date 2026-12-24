@@ -14,7 +14,7 @@ from soak_fixtures import record
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from handoff_peers import BOARDS, boot_capable, build_directory, digest, qualified_candidate
-from handoff_guard import guard
+from handoff_guard import guard, initial_guard
 from endurance import echo_marker
 from fleet_endurance import extended_mac
 from handoff_preflight import scan
@@ -158,7 +158,17 @@ class Lab:
             self.fleet.counts[self.b] = (req + n, rep + n, deny)
         if self.fault == "staged_source" and i == 20:
             self.data = self.data.replace("fd11::1", "fd11::9")
-        self.path.write_text("\n".join(self.data.splitlines()[:1+i]) + "\n")
+        lines = self.data.splitlines()[:1+i]
+        if i in (8, 22) and self.fault == f"future_{i}":
+            # A plausible 990 ms RTT and +500 ms send jitter put the
+            # last required reply 490 ms beyond the scheduled guard.
+            future = capture(8, self.start + .5, [40]*(i-1) + [990]).splitlines()[i]
+            lines[-1] = future.replace("fd02::2", lines[0].split()[-1])
+        if i == 22 and self.fault == "truncated_guard":
+            lines = lines[:2] + lines[-4:]
+        if i == 22 and self.fault == "changed_guard":
+            lines[2] = lines[2].replace("hlim=254", "hlim=253")
+        self.path.write_text("\n".join(lines) + "\n")
 
     def exchange(self, k, command):
         self.commands.append((k, command))
@@ -337,6 +347,8 @@ class Lab:
             self.start, self.data, self.path = self.t, text, path
         try:
             yield self
+            if self.fault == "changed_final" and path.suffix == ".ping":
+                text = text.replace("hlim=254", "hlim=253", 1)
             path.write_text(text)
             self.t += 3
         finally:
@@ -783,6 +795,34 @@ class Collector(unittest.TestCase):
                     self.assertEqual(self.lab.departures, [])
                     self.assertFalse(any(cmd.endswith("prf low") for _, cmd in self.lab.commands))
                     self.assertEqual(self.lab.fleet.enabled, set("mp"))
+
+    def test_live_clock_tolerance(self):
+        # The read may finish later than the nominal guard slot. Use
+        # elapsed time, including across a midnight rollover.
+        stream = capture(8, 43196, [40]*8 + [250]).split("\n\n")[0] + "\n"
+        initial_guard(stream, "fd02::2", observed_us=8_400_000)
+        initial_guard(stream, "fd02::2", observed_us=8_245_000)
+        with self.assertRaisesRegex(ValueError, "future ping event"):
+            initial_guard(stream, "fd02::2", observed_us=8_244_999)
+
+    def test_live_primary_evidence(self):
+        for mode in MODES:
+            cases = [("future_8", "future ping event")]
+            if mode == "staged":
+                cases += [("future_22", "future ping event"), ("truncated_guard", "ping log changed"),
+                          ("changed_guard", "ping log changed")]
+            for fault, reason in cases:
+                with self.subTest(mode=mode, fault=fault):
+                    with self.assertRaisesRegex(ValueError, reason):
+                        self.collect(mode=mode, fault=fault)
+                    self.assertEqual(self.lab.departures, [])
+                    self.assertEqual(self.lab.fleet.enabled, set("mp"))
+                    self.assertFalse(self.lab.fleet.low)
+            with self.subTest(mode=mode, fault="changed_final"):
+                with self.assertRaisesRegex(ValueError, "ping log changed"):
+                    self.collect(mode=mode, fault="changed_final")
+                self.assertEqual(self.lab.departures, ["m"])
+                self.assertEqual(self.lab.fleet.enabled, set("mp"))
 
     def test_withdrawal_flush_rechecks_deadline_and_ping(self):
         from unittest.mock import patch

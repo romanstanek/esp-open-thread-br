@@ -1340,6 +1340,14 @@ reply and zero denials. Require timely replies for probes 18 through
 both overrides even on failure. Each poll samples several values in
 sequence. These guards do not establish a direct peer route lookup.
 
+The collector checks that each primary ping log read preserves all
+bytes seen in earlier reads, including when the process exits. At each
+live decision it compares the span from the first inferred send to the
+latest event against monotonic time since launch, allowing 5 ms for
+clock skew. A rewritten stream or an event beyond that bound aborts
+the trial. A mismatch found only after withdrawal invalidates the run
+and triggers restoration.
+
 Replay each mode separately in one report with
 `python3 tools/handoff_matrix.py private/trials/*.log`. Include only
 paired trial logs and sibling ping files. The report counts repeated
@@ -2240,6 +2248,45 @@ restoration cannot count toward these results. All 1,000 trials
 restored A's dataset and verified forwarding through both gateways.
 This experiment keeps host ingress fixed and impairs X only. It
 does not qualify a firmware policy or measure a physical power cut.
+
+#### Peer order and spacing during retries
+
+Run `python3 tests/mesh_retry.py build-ot-radio --spacing --sweep`.
+The 24 December simulation repeated the earlier schedule with both
+wired orders. Of its 23 misses, 11 never promoted, five promoted at
+12 seconds and seven promoted earlier without two timely receipts.
+All seven also lacked a complete peer pair at the last check. Late
+arrivals stay outside their original 500 ms slots. The fixture now
+measures elapsed microseconds and rounds up for late reports. In
+seed 86, X first with 250 ms spacing, sequence 24 reached the peer
+just beyond 500 ms. The original millisecond clock hid that overrun.
+
+After the first incomplete pair at three seconds, each retry still
+requires two fresh full-size replies in the same 1.5-second window.
+The fixed order starts with the impaired peer. The opposite order
+checks whichever peer is **not** the current wired target. Delays
+shift both checks relative to the wired sends, keeping the wired
+schedule and decision deadline fixed. Checks after promotion follow
+the original cadence. Each cell counts trials with timely replies
+from both peers within 12 seconds out of 200 matched cuts.
+
+| Retry order and delay | X impaired, seeds 1–100 | X impaired, seeds 101–200 | Y impaired, seeds 101–200 |
+| --- | ---: | ---: | ---: |
+| Fixed, 0 ms | 177 | 174 | 178 |
+| Fixed, 125 ms | 177 | — | — |
+| Fixed, 250 ms | 184 | 175 | 176 |
+| Fixed, 375 ms | 173 | — | — |
+| Opposite, 0 ms | 185 | 185 | 179 |
+| Opposite, 250 ms | 180 | 185 | 173 |
+
+The first 1,200 trials compared six choices. The next 1,600 tested
+four choices on fresh seeds with the fault on each peer separately.
+On those seeds, opposite order without delay recovered 17 additional
+X cases and lost six previously successful cases. For Y it recovered
+17 and lost 16. Timely wired replies rose from 1,254 to 1,326 for X
+and from 1,265 to 1,283 for Y out of 4,800 each. All 2,800 trials
+restored forwarding. Gains depended on which peer was impaired.
+No hardware setting or automatic promotion rule changed.
 
 ### Testing the recovering gateway before moving ordinary replies
 

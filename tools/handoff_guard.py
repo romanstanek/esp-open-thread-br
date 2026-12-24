@@ -44,7 +44,7 @@ def _polls(polls, survivor, *, initial=False, dual=False):
             require(requests == old[2]+1 and replies == old[3]+1, "missing paired survivor traffic")
 
 
-def _echo(text, target, limit, preflight):
+def _echo(text, target, limit, preflight, observed_us):
     require(isinstance(target, str) and isinstance(text, str) and text.endswith("\n"), "incomplete ping stream")
     lines = text.splitlines()
     header = re.fullmatch(r"PING6\(56=40\+8\+8 bytes\) " + _IP + " --> " + _IP, lines[0])
@@ -90,15 +90,19 @@ def _echo(text, target, limit, preflight):
     require(all(sends[0] + (i+1)*SECOND - SECOND//2 <= stamp for i, stamp in timeouts.items()),
             "early timeout")
     require(previous - sends[0] < limit*SECOND, "ping stream past event deadline")
+    if observed_us is not None:
+        # Launch precedes the first send, and the elapsed clock is sampled
+        # after reading the log. Allow 5 ms for timestamp and clock skew.
+        require(previous - sends[0] <= observed_us + 5_000, "future ping event")
     if preflight is not None:
         earliest = min([sends[0]] + [stamp - SECOND for stamp in timeouts.values()])
         check_start(preflight, (host, peer), first_event, first_reply, earliest)
     return rtts, sends
 
 
-def initial_guard(replies, target, *, preflight=None):
+def initial_guard(replies, target, *, preflight=None, observed_us=None):
     """The eighth-second probe can already be present but cannot fill an earlier gap."""
-    rtts, _ = _echo(replies, target, 9, preflight)
+    rtts, _ = _echo(replies, target, 9, preflight, observed_us)
     require(sum(i in rtts for i in range(8)) >= 7, "too few initial replies")
 
 
@@ -128,9 +132,9 @@ def secondary_guard(polls, survivor, text, pair, sends):
             "missing paired traffic during second peer probes")
 
 
-def guard(polls, replies, target, survivor, *, preflight=None, secondary=None):
+def guard(polls, replies, target, survivor, *, preflight=None, secondary=None, observed_us=None):
     """Raise ValueError if either independent pre-withdrawal check fails."""
-    rtts, sends = _echo(replies, target, 25, preflight)
+    rtts, sends = _echo(replies, target, 25, preflight, observed_us)
     require(all(rtts.get(i, SECOND) < SECOND for i in range(18, 22)), "missing or late guard reply")
     if secondary is None:
         _polls(polls, survivor)
