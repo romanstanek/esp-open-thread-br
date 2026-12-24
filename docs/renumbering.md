@@ -286,6 +286,7 @@ capture drops separately.
 
 ```bash
 python3 tools/renumber_cut.py "$RUN/lan.pcap" "$RUN/old.jsonl" "$RUN/new.jsonl" "$RUN/events.txt" \
+  --old-peer "$OLD_PEER" --new-peer "$NEW_PEER" \
   --macs "$A_MAC" "$B_MAC" --routers "$A_LL" "$B_LL" --host-mac "$HOST_MAC" > "$RUN/cut.json"
 printf 'cut replay exit %s\n' "$?"
 ```
@@ -296,6 +297,21 @@ The shell records whole Unix seconds, so the cut window starts at
 `cut-begin` and extends up to but excludes `cut-end` plus one second.
 The JSON reports timing offsets in nanoseconds from `cut-begin`. The
 exact power-loss instant remains unknown within that window.
+
+For both the cut and return replays, supply both unscoped peer addresses
+and require `peer_routes_checked=true`. A captured positive /65 through
+/128 RIO covering either peer can override the sampled /64. Replay rejects
+such advertisements from the first sample through the end of capture,
+including a route still live at the first sample. Before that sample,
+expiry or an all-nodes withdrawal by the same advertiser for the same
+route clears the conflict. Unicast updates cannot shorten a prior
+deadline because the host MAC alone cannot verify the IPv6 destination.
+Other peers' routes outside the two measured addresses
+do not interfere. The check covers all-nodes and host-directed RAs in
+the capture. It cannot exclude advertisements before capture began,
+static routes or redirects. Retain the separate host route checks.
+For historical prefix-only replay omit both arguments. The result then
+reports `peer_routes_checked=false`.
 
 Replay requires an uninterrupted paired transition from OLD only to
 NEW only. During sampling and before the cut window, both A and B must
@@ -339,6 +355,18 @@ NEW address after an advertisement more than ten seconds beyond A's
 deadline. The old address must stay silent for ten seconds. Both NEW
 addresses must answer. This uses distinct configured OMRs and a
 simulated network. It supplies no Darwin route samples.
+
+On 24 December 2026, Nexus replay checked the actual OLD and NEW
+addresses assigned to the simulated child for more-specific routes.
+All 200 silent cuts passed across 100 seeds each with radio alone
+and with TREL. Another 400 runs checked the full capture through
+power return, using both startup policies on each transport. All
+passed. Automatic recovery converged in 22.6–142.4 seconds with
+radio alone and 22.9–140.7 seconds with TREL. High preference
+converged in 25.2–146.3 and 25.2–145.2 seconds respectively.
+These times measure Thread publication, favored prefixes and child
+address readiness after simulated power return. A's first Ethernet
+route advertisement can arrive later.
 
 ### Capture automatic power return on the physical bench
 
@@ -405,6 +433,7 @@ exit and zero capture drops before interpreting replay.
 kill -INT "$RETURN_CAP_PID"
 wait "$RETURN_CAP_PID"
 python3 tools/renumber_return.py "$RETURN_RUN/lan.pcap" "$RETURN_RUN/old.jsonl" "$RETURN_RUN/new.jsonl" "$RETURN_RUN/events.txt" \
+  --old-peer "$OLD_PEER" --new-peer "$NEW_PEER" \
   --macs "$A_MAC" "$B_MAC" --routers "$A_LL" "$B_LL" --host-mac "$HOST_MAC" > "$RETURN_RUN/return.json"
 ```
 

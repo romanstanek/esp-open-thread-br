@@ -246,7 +246,7 @@ def run(binary, seed, trel, mode, early=False, lan=False, *, arm=None, second=Fa
             assert enable < revived <= converge and revived < old_low + 300 * SECOND
     else:
         split = next(i for i, (t, _) in enumerate(frames) if t >= power)
-        verify_cut(frames[:split], result.stdout, old, new)
+        verify_cut(frames[:split], result.stdout, old, new, return_frames=frames[split:])
         first, low, zero = after_return(frames[split:], old, new, enable, mode == "high")
     # Every displayed delay is relative to power restoration.
     delays = dict(router=router, enabled=enable, converged=converge, a_rio=first[A], b_rio=first[B])

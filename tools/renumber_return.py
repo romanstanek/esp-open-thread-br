@@ -6,20 +6,21 @@ relative times and labels. Route observations do not prove delivery.
 from bisect import bisect_right
 from ipaddress import IPv6Network
 
-from renumber_cut import SECOND, event_window, ns, require, route_frames, run_cli, sampler
+from renumber_cut import SECOND, check_peer_routes, event_window, ns, require, route_frames, run_cli, sampler
 
 
 def power_window(events):
     return event_window(events, ["baseline", "power-begin", "power-end", "final-check"])
 
 
-def analyze(stream, old, new, events, macs, routers, host_mac=None):
+def analyze(stream, old, new, events, macs, routers, host_mac=None, *, old_peer=None, new_peer=None):
     sampler["validate_pair"](old, new)
     require("interface_index" in old[0], "missing route interface index")
     times = list(map(ns, old))
     begin, end, final = power_window(events)
     require(times[0] < begin < end < final <= times[-1], "unbracketed power window")
     prefixes = [IPv6Network(side[0]["prefix"]) for side in (old, new)]
+    checked = check_peer_routes(stream, prefixes, old_peer, new_peer, host_mac, times[0])
     history = {"A": [], "B": []}
     first = last = None
     for stamp, owner, prefix, life in route_frames(
@@ -76,7 +77,7 @@ def analyze(stream, old, new, events, macs, routers, host_mac=None):
         deadlines[name] = expiry
     if max(deadlines.values()) <= times[-1]:
         failures.setdefault("new_lapsed", max(deadlines.values()) - begin)
-    return dict(stale=bool(failures), first_failure_ns=failures, power_window_ns=end - begin,
+    return dict(stale=bool(failures), peer_routes_checked=checked, first_failure_ns=failures, power_window_ns=end - begin,
                 first_post_window_new_ns=after, samples=len(times),
                 observed_after_both_ns=times[-1] - begin - max(after.values()))
 

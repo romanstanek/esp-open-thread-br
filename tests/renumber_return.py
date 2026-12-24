@@ -46,12 +46,21 @@ def tables():
     return old, new
 
 
-def check(records=None, *, rows=None, events=marks()):
+def check(records=None, *, rows=None, events=marks(), **kwargs):
     return analyze(BytesIO(capture(frames() if records is None else records)),
-                   *(tables() if rows is None else rows), events, MACS, (RA, RB), HOST)
+                   *(tables() if rows is None else rows), events, MACS, (RA, RB), HOST, **kwargs)
 
 
 class Return(unittest.TestCase):
+    def test_peer_override(self):
+        peers, specific = cut["PEERS"], cut["specific"]
+        for peer in peers.values():
+            for mac in (A, B):
+                bad = specific(peer, mac=mac, dst="fe80::4", dst_mac=bytes.fromhex(HOST.replace(":", "")))
+                with self.assertRaisesRegex(ValueError, "more-specific"):
+                    check(dict(frames(), override=(22*S, bad)), **peers)
+        self.assertTrue(check(dict(frames(), other=(22*S, specific(NEW[43]))), **peers)["peer_routes_checked"])
+
     def test_survivor_or_fresh_returning_gateway(self):
         self.assertIs(check()["stale"], False)
         old, new = tables()
@@ -179,6 +188,7 @@ class Return(unittest.TestCase):
                    "--host-mac", HOST]
             left, right = tables()
             new.write_text("".join(json.dumps(row) + "\n" for row in right))
+            cmd.extend(["--old-peer", str(OLD[23]), "--new-peer", str(NEW[42])])
             for code in (0, 1, 2):
                 if code == 1:
                     left[20]["gateways"] = [str(RB)]
@@ -192,6 +202,7 @@ class Return(unittest.TestCase):
                 if code == 2:
                     self.assertFalse(run.stdout)
                 else:
+                    self.assertTrue(json.loads(run.stdout)["peer_routes_checked"])
                     self.assertIs(json.loads(run.stdout)["stale"], bool(code))
 
 

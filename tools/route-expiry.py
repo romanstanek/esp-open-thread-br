@@ -148,8 +148,8 @@ def frames(stream):
         yield sec + frac / scale, data
 
 
-def routes(frame, prefix, *, check_source=False, with_preference=False):
-    """Extract matching /64 RIOs from direct ICMPv6 RAs on the bench."""
+def routes(frame, prefix, *, check_source=False, with_preference=False, more_specific=None):
+    """Extract matching /64 RIOs, optionally collecting narrower routes in that prefix."""
     if prefix.prefixlen != 64:
         raise ValueError("expected an OMR /64")
     offset = 12
@@ -173,6 +173,7 @@ def routes(frame, prefix, *, check_source=False, with_preference=False):
         raise ValueError("invalid RA length or checksum")
     # Validate the complete advertisement before exposing any route.
     matches = []
+    narrower = []
     saw_mac = False
     pos = 16
     while pos < size:
@@ -193,7 +194,12 @@ def routes(frame, prefix, *, check_source=False, with_preference=False):
                 if with_preference:
                     item += ({0: 0, 8: 1, 24: -1}[opt[3] & 0x18],)
                 matches.append(item)
+        if (more_specific is not None and opt[0] == 24 and 64 < opt[2] <= 128 and length == 24
+                and (opt[3] & 0x18) != 0x10 and opt[8:16] == prefix.network_address.packed[:8]):
+            narrower.append((Network((opt[8:24], opt[2]), strict=False), int.from_bytes(opt[4:8], "big")))
         pos += length
+    if more_specific is not None:
+        more_specific.extend(narrower)
     yield from matches
 
 

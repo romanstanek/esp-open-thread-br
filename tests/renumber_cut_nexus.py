@@ -11,7 +11,10 @@ import subprocess
 from tempfile import TemporaryDirectory
 
 from test_mdns_pcap import header, record
-from renumber_cut import advertisements
+from renumber_cut import advertisements, check_peer_routes
+
+if not __debug__:
+    raise RuntimeError("Nexus renumbering replay requires Python assertions")
 
 MS = 1_000_000
 SECOND = 1000 * MS
@@ -56,7 +59,7 @@ def run(binary, seed, trel):
     return verify_cut(frames, result.stdout, OLD, NEW)
 
 
-def verify_cut(frames, output, old, new):
+def verify_cut(frames, output, old, new, *, return_frames=()):
     assert "PASS  silent power cut" in output
     assert "PASS  survivor advertises NEW and sleepy child answers only NEW beyond A deadline" in output
     raw = BytesIO(header(nano=True) + b"".join(record(frame, ns % SECOND, ns // SECOND)
@@ -64,6 +67,16 @@ def verify_cut(frames, output, old, new):
     measurements = dict(re.findall(r"\b([a-z_]+)=([0-9]+)", output))
     cut = int(measurements["cut_ms"]) * MS
     start, end = frames[0][0], frames[-1][0]
+    # Bind the narrower-route check to the actual simulated child.
+    addresses, = re.findall(r"^tap child_old=(\S+) child_new=(\S+)$", output, re.M)
+    old_peer, new_peer = map(IPv6Address, addresses)
+    # The cut itself must remain silent. Use the complete capture for
+    # peer-route checks even when A powers up later in the same run.
+    routes = raw
+    if return_frames:
+        routes = BytesIO(raw.getvalue() + b"".join(record(frame, ns % SECOND, ns // SECOND)
+                                                   for ns, frame in return_frames))
+    assert check_peer_routes(routes, (old, new), old_peer, new_peer, None, start)
     trace = advertisements(raw, old, new, MACS, ROUTERS, start, cut, cut, end)
     assert trace["last_frame_ns"] == end
     final_a, lifetime = trace["A"][-1]

@@ -9,6 +9,7 @@ from ipaddress import IPv6Address, IPv6Network
 import json
 
 from matter_ports import PrivateParser, _mac
+from echo_endpoints import require_routed_pair
 from mdns_pcap import _frames, ipv6_vlan
 from renumber_wire import ns, require, sampler
 from withdrawal_wire import ALL_NODES, ALL_NODES_MAC, direct_ra
@@ -113,13 +114,63 @@ def advertisements(stream, old_prefix, new_prefix, macs, routers, start_ns, cut_
     return dict(records, last_frame_ns=last)
 
 
-def analyze(stream, old, new, events, macs, routers, host_mac=None):
+def check_peer_routes(stream, prefixes, old_peer, new_peer, host_mac, start_ns):
+    """Exclude more-specific RIOs that could override a measured /64."""
+    if old_peer is None and new_peer is None:
+        return False
+    require_routed_pair(old_peer, new_peer)
+    pairs = tuple(zip(prefixes, (old_peer, new_peer)))
+    require(all(peer in prefix for prefix, peer in pairs), "peer outside sampled prefix")
+    host = _mac(host_mac) if host_mac is not None else None
+    # Before sampling, a withdrawal supersedes only the same advertiser's
+    # route of the same length. Once sampling starts even a brief override
+    # can change forwarding between polls.
+    prior = {}
+    for stamp, frame in _frames(stream):
+        tags = ipv6_vlan(frame)
+        if tags is None:
+            continue
+        ip = frame[14 + 4 * len(tags):]
+        if not direct_ra(ip):
+            continue
+        dst = IPv6Address(ip[24:40])
+        if not dst.is_multicast and host is not None and frame[:6] != host:
+            continue
+        for prefix, peer in pairs:
+            specific = []
+            list(sampler["routes"](frame, prefix, check_source=True, more_specific=specific))
+            for route, lifetime in specific:
+                if peer not in route:
+                    continue
+                require((dst.is_multicast and frame[:6] == ALL_NODES_MAC) or
+                        (not dst.is_multicast and frame[:6] == host), "ambiguous peer RIO destination")
+                if stamp >= start_ns:
+                    require(not lifetime, "more-specific RIO covers measured peer")
+                    continue
+                key = (tuple(tags), frame[6:12], ip[8:24], route)
+                require(key not in prior or prior[key][0] != stamp or prior[key][1] == lifetime,
+                        "ambiguous more-specific route")
+                # A matching Ethernet destination alone cannot establish
+                # that the host accepted a unicast IPv6 update.
+                if not dst.is_multicast and key in prior:
+                    previous, life = prior[key]
+                    if stamp + lifetime * SECOND < previous + life * SECOND:
+                        continue
+                prior[key] = stamp, lifetime
+    require(all(t + life * SECOND <= start_ns for t, life in prior.values()),
+            "more-specific RIO covers measured peer at baseline")
+    stream.seek(0)
+    return True
+
+
+def analyze(stream, old, new, events, macs, routers, host_mac=None, *, old_peer=None, new_peer=None):
     lost, gained = sampler["paired_bounds"](old, new)
     times = list(map(ns, old))
     begin, end, final_check = cut_window(events)
     require(times[0] < begin and end < min(times[lost], times[gained]) and
             times[lost] < final_check + SECOND <= times[-1] + SECOND, "unbracketed transition")
     prefixes = [IPv6Network(side[0]["prefix"]) for side in (old, new)]
+    checked = check_peer_routes(stream, prefixes, old_peer, new_peer, host_mac, times[0])
     data = advertisements(stream, *prefixes, macs, routers, times[0], begin, end, times[-1], host_mac)
     ready = max(max(t for t, _ in data[key] if t < begin) for key in ("A", "B"))
     require(any(ready < t < begin for t in times), "no table baseline after both RIOs")
@@ -161,7 +212,7 @@ def analyze(stream, old, new, events, macs, routers, host_mac=None):
     brackets = {}
     for key, last in selected.items():
         brackets[key] = [times[last] - begin, times[last+1] - begin]
-    return dict(stale=bool(stale), first_stale=stale, cut_window_ns=end - begin,
+    return dict(stale=bool(stale), peer_routes_checked=checked, first_stale=stale, cut_window_ns=end - begin,
                 a_deadline_ns=deadline - begin, b_withdrawal_ns=zero - begin, b_deadline_ns=b_deadline - begin,
                 b_first_new_ns=new_at - begin, a_remaining_at_b_zero_ns=max(0, deadline - zero),
                 last_old_by_gateway_ns=brackets,
@@ -177,11 +228,14 @@ def run_cli(analyzer, description):
     parser.add_argument("--macs", nargs=2, required=True)
     parser.add_argument("--routers", nargs=2, type=IPv6Address, required=True)
     parser.add_argument("--host-mac", required=True)
+    parser.add_argument("--old-peer", type=IPv6Address)
+    parser.add_argument("--new-peer", type=IPv6Address)
     args = parser.parse_args()
     try:
         with open(args.capture, "rb") as tap, open(args.old) as old, open(args.new) as new, open(args.events) as events:
             result = analyzer(tap, sampler["read_samples"](old), sampler["read_samples"](new),
-                             events.read(), args.macs, args.routers, args.host_mac)
+                             events.read(), args.macs, args.routers, args.host_mac,
+                             old_peer=args.old_peer, new_peer=args.new_peer)
     except (ValueError, KeyError, TypeError, OSError, OverflowError):
         parser.exit(2, "Cannot verify renumbering evidence\n")
     print(json.dumps(result, sort_keys=True))

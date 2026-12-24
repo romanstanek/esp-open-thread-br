@@ -1,6 +1,6 @@
 """Synthetic paired Darwin tables and Ethernet frames for silent publisher loss."""
 from io import BytesIO
-from ipaddress import IPv6Address
+from ipaddress import IPv6Address, IPv6Network
 from pathlib import Path
 from runpy import run_path
 import unittest
@@ -15,6 +15,7 @@ wire = run_path(str(Path(__file__).with_name("leader_trial.py")))
 from renumber_cut import analyze
 
 OLD, NEW = PREFIX, OTHER_PREFIX
+PEERS = dict(old_peer=OLD[23], new_peer=NEW[42])
 A, B = wire["A"], wire["B"]
 MACS = [m.hex(":") for m in (A, B)]
 RA, RB = map(IPv6Address, ("fe80::a", "fe80::b"))
@@ -28,6 +29,11 @@ def advertisement(mac, *routes, source=None, **kwargs):
     source = source or (RA if mac == A else RB)
     options = [sllao_option(mac)] + [rio_option(prefix, lifetime) for prefix, lifetime in routes]
     return ra_frame(source, options, src_mac=mac, **kwargs)
+
+
+def specific(peer, length=128, life=60, mac=B, **kwargs):
+    route = IPv6Network((peer, length), strict=False)
+    return ra_frame(RA if mac == A else RB, [rio_option(route, life, length=3)], src_mac=mac, **kwargs)
 
 
 def trial():
@@ -55,13 +61,55 @@ def samples(prefix, end=1830):
                  prefix=str(prefix), gateways=gateways(i)) for i in range(end + 1)]
 
 
-def check(frames=None, *, old=None, new=None, events=EVENTS, macs=MACS, routers=(RA, RB)):
+def check(frames=None, *, old=None, new=None, events=EVENTS, macs=MACS, routers=(RA, RB), **kwargs):
     records = [(BASE + t//S, t % S, raw) for t, raw in sorted((trial() if frames is None else frames).values())]
     return analyze(BytesIO(build_pcap(records, nano=True)), samples(OLD) if old is None else old,
-                   samples(NEW) if new is None else new, events, macs, routers)
+                   samples(NEW) if new is None else new, events, macs, routers, **kwargs)
 
 
 class Cut(unittest.TestCase):
+    def test_peer_override(self):
+        self.assertFalse(check()["peer_routes_checked"])
+        for peer in PEERS.values():
+            for length in (65, 111, 128):
+                records = dict(trial(), override=(1804*S, specific(peer, length)))
+                with self.subTest(length=length, peer=peer), self.assertRaisesRegex(ValueError, "more-specific"):
+                    check(records, **PEERS)
+        for frame in (specific(OLD[24]), specific(NEW[41]), specific(OLD[23], life=0)):
+            self.assertTrue(check(dict(trial(), other=(1804*S, frame)), **PEERS)["peer_routes_checked"])
+        for peer in (None, NEW[23], IPv6Address("ff02::1"), IPv6Address(str(OLD[23]) + "%en0")):
+            with self.assertRaises(ValueError):
+                check(old_peer=peer, new_peer=NEW[42])
+
+    def test_directed_peer_override(self):
+        host = bytes.fromhex("020000000099")
+        packet = specific(OLD[23], dst="fe80::99", dst_mac=host)
+        frames = dict(trial(), directed=(1804*S, packet))
+        with self.assertRaisesRegex(ValueError, "more-specific"):
+            check(frames, host_mac=host.hex(":"), **PEERS)
+        with self.assertRaisesRegex(ValueError, "ambiguous peer RIO"):
+            check(frames, **PEERS)
+        check(frames, host_mac="02:00:00:00:00:98", **PEERS)
+        # A misdirected zero must not clear a live pre-baseline RIO.
+        frames = dict(trial(), pre=(-3*S, specific(OLD[23], life=4)),
+                      zero=(-2*S, specific(OLD[23], life=0, dst_mac=host)))
+        with self.assertRaisesRegex(ValueError, "ambiguous peer RIO"):
+            check(frames, host_mac=host.hex(":"), **PEERS)
+        for life in (0, 1):
+            packet = specific(OLD[23], life=life, dst="fe80::1", dst_mac=host)
+            with self.assertRaisesRegex(ValueError, "more-specific"):
+                check(dict(frames, zero=(-2*S, packet)), host_mac=host.hex(":"), **PEERS)
+
+    def test_preexisting_override(self):
+        records = dict(trial(), pre=(-3*S, specific(OLD[23], life=4)))
+        with self.assertRaisesRegex(ValueError, "more-specific"):
+            check(records, **PEERS)
+        for other in (specific(OLD[23], life=0, mac=A), specific(OLD[23], 112, life=0)):
+            with self.assertRaisesRegex(ValueError, "more-specific"):
+                check(dict(records, zero_pre=(-2*S, other)), **PEERS)
+        check(dict(records, zero_pre=(-2*S, specific(OLD[23], life=0))), **PEERS)
+        check(dict(records, pre=(-3*S, specific(OLD[23], life=3))), **PEERS)
+
     def test_cli_and_delayed_zero(self):
         # B's preceding positive expires at 604.5 s. A subsequent zero
         # must not extend it to 615.5 s.
@@ -78,6 +126,17 @@ class Cut(unittest.TestCase):
                        "--host-mac", wire["LOCAL"].hex(":")]
             new.write_text("".join(json.dumps(row) + "\n" for row in samples(NEW)))
             rows = samples(OLD)
+            old.write_text("".join(json.dumps(row) + "\n" for row in rows))
+            original = tap.read_bytes()
+            tap.write_bytes(original + build_pcap([(BASE+1832, 0, specific(OLD[23]))], nano=True)[24:])
+            for options, expected in (([], 0), (["--old-peer", str(OLD[23])], 2),
+                                      (["--old-peer", str(OLD[23]), "--new-peer", str(NEW[42])], 2)):
+                run = subprocess.run(command + options, capture_output=True, text=True, timeout=10)
+                self.assertEqual(run.returncode, expected)
+                self.assertNotIn(str(OLD[23]), run.stdout + run.stderr)
+                if not expected:
+                    self.assertFalse(json.loads(run.stdout)["peer_routes_checked"])
+            tap.write_bytes(original)
             for code in (0, 1, 2):
                 if code == 1:
                     rows[608]["gateways"] = [str(RB)]

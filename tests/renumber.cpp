@@ -538,6 +538,8 @@ int main(int argc, char **argv)
         sim.AdvanceTime(10000);
         VerifyOrQuit(probes.received[7]);
         check();
+        printf("tap child_old=%s child_new=%s\n", probes.oldAddr.ToString().AsCString(),
+               probes.newAddr.ToString().AsCString());
         printf("tap last_new_ms=%u child_reply_ms=%u router_reply_ms=%u\n",
                trace.lastNew, probes.delay[6], probes.delay[7]);
         puts("PASS  survivor advertises NEW and sleepy child answers only NEW beyond A deadline");
