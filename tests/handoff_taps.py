@@ -282,6 +282,26 @@ class CampaignTap(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "wrong post-stop endpoints"):
             check(rows)
 
+    def test_post_stop_tap_deadline(self):
+        check, rows, indexes = self.check_secondary_train(1232, 3)
+        path = self.stem.with_suffix(".after")
+        self.addCleanup(path.write_bytes, path.read_bytes())
+        stream = scan(path.read_text(), 1232)
+        capture = runpy.run_path(str(HERE / "handoff_preflight.py"))["capture"]
+        # The host passes its deadline. All tap variants are within the
+        # host comparison tolerance, so the wire deadline must stand alone.
+        text = capture(1232, stream.sends_us[0] / 1e6 - 43200, [40, 40, 999])
+        path.write_text(text.replace("fd01::1", str(stream.pair[0])).replace("fd02::2", str(stream.pair[1])))
+        request, reply = indexes[-2:]
+
+        def delayed(rtt_ns):
+            return check({**rows, reply: (rows[request][0] + rtt_ns, rows[reply][1])})
+
+        self.assertEqual(delayed(999_999_999)[0]["post_stop_replies"], 3)
+        for rtt in (1_000_000_000, 1_001_000_000):
+            with self.subTest(rtt=rtt), self.assertRaisesRegex(ValueError, "late post-stop reply"):
+                delayed(rtt)
+
     def test_conflicts(self):
         for data in (make_tap(self.ping, "m", "p", staged=True),
                      make_tap(self.ping, "m", "p", staged=True, large=self.large, preflight_days=-1),

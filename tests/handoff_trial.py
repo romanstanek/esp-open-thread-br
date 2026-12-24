@@ -721,6 +721,31 @@ class Collector(unittest.TestCase):
                     self.assertFalse(any(cmd.endswith("prf low") for _, cmd in self.lab.commands))
                     self.assertEqual(self.lab.fleet.enabled, set("mp"))
 
+    def test_withdrawal_flush_rechecks_deadline_and_ping(self):
+        from unittest.mock import patch
+
+        for mode in MODES:
+            for fault in ("deadline", "exit"):
+                with self.subTest(mode=mode, fault=fault):
+                    def flush_event(*fields, **kwargs):
+                        print(*fields, **kwargs)
+                        if fields[1:3] == ("withdraw", "m"):
+                            self.assertTrue(kwargs["flush"])
+                            if fault == "deadline":
+                                self.lab.t = self.lab.start + (25 if mode == "staged" else 9)
+                            else:
+                                self.lab.poll = lambda: 0
+
+                    with patch("handoff_trial.print", flush_event), self.assertRaisesRegex(
+                            ValueError, "unsafe withdrawal after log flush"):
+                        self.collect(mode=mode)
+                    self.assertFalse(any(cmd == "lab stop" for _, cmd in self.lab.commands))
+                    self.assertEqual(self.lab.fleet.enabled, set("mp"))
+                    self.assertFalse(self.lab.fleet.low)
+                    if mode == "staged":
+                        for key in ("routeprf", "rioprf"):
+                            self.assertIn(("m", f"ot br {key} clear"), self.lab.commands)
+
     def test_abort_before_withdrawal(self):
         for fault in ("loss", "slow", "dead", "console", "denial", "staged_source"):
             with self.subTest(fault=fault):
@@ -871,8 +896,10 @@ class Collector(unittest.TestCase):
     def test_failed_spare_steering_requires_clear_in_every_view(self):
         # The third edge demotes Waveshare. A later overlap check on MP10
         # and P4 alone can miss stale low preference on this extra publisher.
-        for persistent, delayed in ((True, False), (False, False), (True, True), (False, True)):
-            with tempfile.TemporaryDirectory() as tmp, self.subTest(persistent=persistent, delayed=delayed):
+        cases = ((False, "persistent"), (False, "stable"), (True, "persistent"),
+                 (True, "stable"), (True, "relapse"), (True, "too_late"), (True, "split"))
+        for delayed, outcome in cases:
+            with tempfile.TemporaryDirectory() as tmp, self.subTest(delayed=delayed, outcome=outcome):
                 lab = Lab("staged", False)
                 root = Path(tmp) / "session"
                 reads = []
@@ -891,26 +918,35 @@ class Collector(unittest.TestCase):
                         if not reads:
                             lab.t += .5
                         reads.append(lab.t)
-                        if delayed and reads[-1] - reads[0] < 30:
+                        elapsed = reads[-1] - reads[0]
+                        if delayed and elapsed < 30:
                             return answer
-                        if persistent or reads[-1] - reads[0] < 299:
+                        # A transient clean view at 300 s must not authorize
+                        # a fresh demotion if low returns at the next poll.
+                        until = {"too_late": 315, "split": 270}.get(outcome, 299)
+                        if (outcome == "persistent" or elapsed < until or
+                                (outcome == "relapse" and elapsed >= 315) or
+                                (outcome == "split" and elapsed == 300)):
                             return answer.replace("fc00::/7 sa med 0800", "fc00::/7 sa low 0800")
                     return answer
 
-                error = ValueError if persistent else TimeoutError
-                reason = "unconfirmed staged rollback" if persistent else "lost steering acknowledgement"
+                unresolved = outcome != "stable"
+                error = ValueError if unresolved else TimeoutError
+                reason = "unconfirmed staged rollback" if unresolved else "lost steering acknowledgement"
                 with self.assertRaisesRegex(error, reason):
                     run(root, "staged", alternate=False, exchange=exchange, host=lab, clock=lab,
                         builds=lab.builds(root.parent), preflight=lambda: True)
                 self.assertEqual(lab.departures, ["m", "p"])
                 self.assertFalse(lab.fleet.low)
                 self.assertGreaterEqual(len(reads), 2)
-                if delayed or not persistent:
+                if delayed or not unresolved:
                     first = 0 if delayed else next(i for i, t in enumerate(reads) if t - reads[0] >= 299)
                     self.assertEqual(reads[first+1] - reads[first], 30)
                     self.assertEqual(sum(b - a >= 30 for a, b in zip(reads, reads[1:])), 1)
+                if delayed:
+                    self.assertEqual([t - reads[0] for t in reads[19:22]], [300, 315, 330])
                 runner = (root / "runner.txt").read_text()
-                if persistent:
+                if unresolved:
                     self.assertEqual(len(reads), (2 if delayed else 11) + 20)
                     self.assertGreaterEqual(reads[-1] - reads[0], 300)
                     self.assertEqual(lab.fleet.enabled, set("ws"))

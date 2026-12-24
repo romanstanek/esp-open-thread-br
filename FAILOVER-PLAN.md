@@ -1499,6 +1499,13 @@ returns `True`. Keep that lock through recovery. The bounded
 a prompt, preserve OT's final `Done` and raise on transport errors.
 Capture board replies privately. Twelve console reads and both host
 route lookups must fit the staged decision window. A late decision aborts.
+The collector checks that the primary ping is still running and the
+window is still open after flushing the withdrawal marker, immediately
+before dispatch. A marker in a partial log records intent. Check the
+command times, console acknowledgement and wire evidence to establish
+whether withdrawal occurred. Synthetic tests delayed the flush until
+second 9 in immediate mode or second 25 in staged mode, or ended the
+ping during the write. All four cases cancelled the stop.
 
 #### Probe both independent peers before staged withdrawal
 
@@ -1547,7 +1554,11 @@ replies and denials. A failed check ends the rotation and invokes the
 usual restoration procedure. Preserve incomplete trials for diagnosis.
 
 The campaign and tap reports count 72 `post_stop_replies` across the
-24 staged trials. This samples recovery at the end of each primary
+24 staged trials. Both the host and tap must independently show
+round trips under one second. In a synthetic replay with a 999 ms
+host reading, a 999,999,999 ns tap measurement passed. Measurements
+of 1,000,000,000 ns and 1,001,000,000 ns failed despite being within
+the host comparison tolerance. This samples recovery at the end of each primary
 stream. It cannot determine whether the secondary peer experienced a
 shorter outage around withdrawal.
 
@@ -3557,6 +3568,9 @@ verify these failures prevent further demotions and spare stops.
 Only a stale low route on the departing gateway qualifies for up to
 twenty extra checks 15 seconds apart.
 Initial convergence and the delayed recheck share that retry budget.
+If the delayed recheck sees low, require three consecutive clean polls
+15 seconds apart within the remaining budget. A new low clears the
+streak. Insufficient time to observe all three cancels recovery.
 The maximum scheduled wait is 340 seconds including ten one-second
 convergence waits, plus console time. Every other topology check must pass. A persistent mismatch or
 failed verification raises `unconfirmed staged rollback` and leaves the
@@ -3569,8 +3583,13 @@ Network Data cannot establish the Ethernet RIO preference.
 Injected console tests interrupted the Waveshare-to-S3 handoff and
 held the Waveshare route low in P4's view, either immediately or after
 an initially clean snapshot. A 299-second delay allowed
-subsequent restoration of MP10 and P4. A persistent mismatch prevented
-further stops and demotions. Neither case involved physical consoles.
+subsequent restoration of MP10 and P4. When the delayed recheck
+failed, clean observations at 300, 315 and 330 seconds allowed recovery.
+A return to low at 315 seconds, a first clean observation at 315 seconds
+or a persistent mismatch prevented further stops and demotions.
+These tests used simulated consoles. Replaying the retained `1ab817e`
+builds with synthetic traffic passed all 48 handoffs, 72 post-stop
+replies and 24 restoration replies.
 
 ## Unattended development queue
 

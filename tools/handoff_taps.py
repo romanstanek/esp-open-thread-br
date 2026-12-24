@@ -92,6 +92,7 @@ def inspect_edge(stem, capture, data, mode, old, new, zone, *, secondary=False):
                           campaign_window=post, mixed_sizes=True)
             require(post["vlan"] == window["vlan"], "post-stop VLAN mismatch")
             require(mtu["paths"] == {"new->new": 3}, "post-stop probes must use the survivor")
+            require(all(p["rtt_ns"] < 10**9 for p in mtu["probes"]), "late post-stop reply on tap")
             require(0 < post["first"] - last <= 10 * 10**9 and post["first"] > ack,
                     "post-stop probes outside restoration window")
             last = post["last"]

@@ -207,6 +207,7 @@ def run(directory, mode, *, alternate, exchange, preflight, host, clock=time, bu
 
     def confirm_rollback(a, b):
         waited = False
+        clean_polls = 0
         for attempt in range(21):
             try:
                 if attempt == 0:
@@ -215,20 +216,26 @@ def run(directory, mode, *, alternate, exchange, preflight, host, clock=time, bu
                     clock.sleep(15)
                     check_pair(exchange, a, b, baseline, rollback=True)
                 # The original medium route can still be visible while a
-                # low publication is in flight. Count the watch window once,
-                # from the completion of the first clean four-board check.
+                # low publication is in flight. If the delayed check sees
+                # low, require another 30 s of clean observations within
+                # the remaining 15 s polls, without extending the budget.
                 if not waited:
                     clock.sleep(30)
                     waited = True
                     check_pair(exchange, a, b, baseline, rollback=True)
-                return
+                    return
+                clean_polls += 1
+                if clean_polls == 3:
+                    return
             except StaleDemotion:
+                clean_polls = 0
                 # Only extend polling for this mismatch on an identified
                 # pair. Share the retry budget with the delayed recheck.
                 if attempt == 20:
                     raise
                 if attempt == 0:
                     print("waiting for staged rollback", file=f, flush=True)
+        raise ValueError("insufficient clean rollback observations")
 
     def pair(a, b, *, recovering=False):
         with ExitStack() as actions:
@@ -347,6 +354,9 @@ def run(directory, mode, *, alternate, exchange, preflight, host, clock=time, bu
             def withdraw():
                 nonlocal rollback_pair
                 record("withdraw", a)
+                # The flushed event log can block past the decision window.
+                require(proc.poll() is None and elapsed() < (25 if staged else 9),
+                        "unsafe withdrawal after log flush")
                 if timing is not None:
                     timing["command_ns"] = unix()
                 # A lost stop reply may mean the gateway is already off.
