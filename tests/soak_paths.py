@@ -14,7 +14,7 @@ from soak_fixtures import TASKS, mesh, record, wired
 TOOLS = Path(__file__).resolve().parents[1] / "tools"
 sys.path.insert(0, str(TOOLS))
 from fleet_endurance import HOST_LINKS, build_directory
-from soak_paths import summarize
+from soak_paths import mesh_by_target, summarize
 
 
 def smoke(root):
@@ -51,6 +51,25 @@ def smoke(root):
 
 
 class Paths(unittest.TestCase):
+    def test_mesh_target_roles(self):
+        counters = {"mp10": [[40, 0, 0], [0, 40, 0], [40, 40, 0], [37, 40, 0]],
+                    "p4": [[0, 40, 0], [40, 0, 0], [0, 0, 0], [3, 0, 0]]}
+        losses = [dict(round=9, direction="m"), dict(round=10, direction="p"),
+                  dict(round=21, direction="p"), dict(round=21, direction="m"), dict(round=39, direction="p")]
+        probes = dict(rounds=40, mesh_replies=75, mesh_losses=losses)
+        roles = mesh_by_target(counters, probes, 10)
+        for board in ("mp10", "p4"):
+            self.assertEqual(roles[board]["replies_only"], dict(attempts=10, losses=1))
+            self.assertEqual(roles[board]["requests_only"], dict(attempts=10, losses=0))
+        self.assertEqual(roles["mp10"]["both"], dict(attempts=10, losses=1))
+        self.assertEqual(roles["p4"]["neither"], dict(attempts=10, losses=1))
+        self.assertEqual(roles["mp10"]["mixed"], dict(attempts=10, losses=1))
+        self.assertEqual(roles["p4"]["mixed"], dict(attempts=10, losses=0))
+        with self.assertRaisesRegex(ValueError, "accounting"):
+            mesh_by_target(counters, dict(probes, mesh_replies=76), 10)
+        with self.assertRaisesRegex(ValueError, "invalid mesh"):
+            mesh_by_target(counters, dict(probes, mesh_losses=losses + losses[:1]), 10)
+
     def test_lossless_changes(self):
         # Requests move first, replies catch up, both return, then traffic
         # is mixed. Shifts within mixed intervals also change distributions.
@@ -109,6 +128,7 @@ class Paths(unittest.TestCase):
             result = json.loads(output)
             self.assertTrue(result["diagnostic_only"])
             self.assertEqual(result["changes"], dict(requests=1, replies=0))
+            self.assertEqual(result["mesh_by_wired_target"]["p4"]["requests_only"], dict(attempts=1, losses=0))
             self.assertEqual(result["split_intervals"], 1)
             self.assertEqual(result["split_pairs_total"], dict(min=4, max=4))
             self.assertIn("isolated", result["split_pairs_assumption"])

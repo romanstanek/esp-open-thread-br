@@ -56,6 +56,38 @@ def summarize(counters, samples):
                 runs=runs)
 
 
+def mesh_by_target(counters, probes, rounds_per_interval):
+    """Group mesh probes by the wired traffic handled by their destination."""
+    rounds = probes["rounds"]
+    require(all(len(counters[b]) * rounds_per_interval == rounds for b in GATEWAYS),
+            "incomplete mesh interval coverage")
+    missed = set()
+    for event in probes.get("mesh_losses", []):
+        key = event["round"], event["direction"]
+        require(0 <= key[0] < rounds and key[1] in ("m", "p") and key not in missed,
+                "invalid mesh loss")
+        missed.add(key)
+    require(probes["mesh_replies"] + len(missed) == 2 * rounds, "mesh accounting mismatch")
+    result = {}
+    for direction, target in (("m", "p4"), ("p", "mp10")):
+        roles = result[target] = {}
+        total = 4 * rounds_per_interval
+        for index, (requests, replies, _) in enumerate(counters[target]):
+            if requests not in (0, total) or replies not in (0, total):
+                role = "mixed"
+            elif requests and replies:
+                role = "both"
+            elif requests:
+                role = "requests_only"
+            else:
+                role = "replies_only" if replies else "neither"
+            row = roles.setdefault(role, dict(attempts=0, losses=0))
+            row["attempts"] += rounds_per_interval
+            start = index * rounds_per_interval
+            row["losses"] += sum((i, direction) in missed for i in range(start, start + rounds_per_interval))
+    return result
+
+
 def analyze(directory, root, mode, *, progress=False, btmf=False, diagnose_loss=False):
     deltas = {}
     result = report(directory, root, mode, progress=progress, btmf=btmf, diagnose_loss=diagnose_loss,
@@ -63,6 +95,7 @@ def analyze(directory, root, mode, *, progress=False, btmf=False, diagnose_loss=
     # A complete smoke run is also diagnostic by design (under 48 hours).
     require(not result["health_issues"] and (mode == "smoke" or progress or result["passed"]), "invalid run health")
     return dict(diagnostic_only=True, mode=mode, progress=progress, scheduled_interval_s=MODES[mode][1],
+                mesh_by_wired_target=mesh_by_target(deltas, result["probes"], MODES[mode][1] // 30),
                 mesh_losses=len(result["probes"].get("mesh_losses", [])), **summarize(deltas, result["samples"]))
 
 

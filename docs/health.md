@@ -958,6 +958,18 @@ health interval. Only replies contribute to latency. Missing records,
 mismatches and wired losses still fail replay. This option exits 1 on
 valid diagnostic data and cannot qualify either stage.
 
+To compare losses across forwarding configurations, run
+`python3 tools/soak_paths.py soak private/soak --progress --diagnose-loss`.
+The `mesh_by_wired_target` table counts attempts and confirmed losses
+by mesh destination. For example, a P4 CLI request goes in the MP10
+bucket. Each interval uses the destination's wired forwarding counters.
+`both` means it carried all requests and replies, `neither` means zero
+of each, and `requests_only` and `replies_only` require all packets in
+the indicated direction and none in the other. Any partial share goes
+under `mixed`. A five-minute interval contributes ten attempts per
+destination. The table cannot identify which leg of an echo failed
+or demonstrate that forwarding caused a timeout.
+
 Use `--followed-by` to verify a handoff between completed runs.
 Both stages must pass against the same four ELFs. The seven-day run
 must start after or at completion of the 48-hour run. The last and

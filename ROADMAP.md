@@ -50,10 +50,23 @@ a median 52.1 seconds showing the old listing and about 55 seconds
 in total showing no service. The updated listing still took about 108 seconds to appear.
 Physical discovery needs independent service and packet observations.
 
-On 24 December the physical endurance run reached 22 hours 50 minutes
-with 275 samples, 10,960 wired replies, 5,480 mesh replies and no reported
-health issues. MP10 carried all wired traffic. This interval provides
-no evidence of a switch to P4.
+The 48-hour physical soak started on 23 December cannot pass the
+zero-loss check. At 23 h 5 min the four boards had 278 samples with
+no reported health issues. All 11,080 wired replies arrived through
+MP10. Of 5,540 mesh probes, 5,539 returned. In round 2762 the P4 CLI
+reported one packet sent to MP10 and none received within one second.
+The opposite probe took 36 ms. The next round passed in both directions.
+The observer stopped and the collector continued for diagnosis.
+
+[Replay by mesh destination](docs/health.md#progress-and-paired-replay)
+found one loss in 2,770 attempts toward MP10 and none toward P4. In
+the earlier 22 December capture, P4 carried wired requests and MP10
+carried replies. One of 1,160 attempts toward P4 failed in round 981
+and all 1,160 toward MP10 succeeded. Both losses targeted the gateway
+handling wired requests, with different boards and payload order.
+Neither interval reported IP errors. These two observations cannot
+establish a cause. The installed images lack the local echo counters
+needed to distinguish a missed request from a missed reply.
 
 In a separate [offline replay](FAILOVER-PLAN.md#replay-synchronized-captures-for-all-48-handoffs)
 using the retained `c1bf9e2` builds, 48 simulated handoffs delivered
@@ -149,9 +162,11 @@ do not count toward physical acceptance.
 
 ### Next physical evidence
 
-1. Preserve the current endurance run. Review all four clock margins,
-   traffic and health at the 48-hour boundary before any follow-up.
-   Keep the consoles reserved through any scheduled retry or seven-day run.
+1. Preserve the failed soak through collector exit. Review the closing
+   health, traffic and clock data. The clock-only retry excludes mesh
+   loss. A fresh loss-free 48-hour run is required before the seven-day
+   stage. Prefer a candidate with [local echo observations](docs/health.md#local-mesh-echo-observations)
+   after attended installation.
 2. After bench release and attended candidate installation, run the
    [four-board discovery procedure](docs/discovery-trial.md#first-four-board-run-after-endurance).
    It needs no Matter lights. The split trial checks both gateways.
