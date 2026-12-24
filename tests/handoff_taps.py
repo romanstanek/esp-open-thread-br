@@ -21,6 +21,29 @@ from handoff_tap_fixture import INVENTORY, _midnight, _wire, make_tap
 all_passes = runpy.run_path(str(HERE / "handoff_trial.py"))["all_passes"]
 
 
+def check_trace_coverage(result, local):
+    """The fixture switches at sequence 10 and has no missing or rejected replies."""
+    edges = local["admission_trials"]
+    paths = local["path_trials"]
+    assert result["admission_trials"] == edges and result["path_trials"] == paths
+    # Every supported survivor appears equally often in 24- and 36-ping trains.
+    assert result["admitted_primary"] == 20 * edges
+    assert result["admitted_secondary"] == 2 * edges
+    assert result["peer_outputs"] == 32 * paths and result["rejected_replies"] == 0
+    assert len(result["events"]) == 48
+    assert sum("admit_trace" in row for row in result["events"].values()) == edges
+    for key, row in result["events"].items():
+        mode = key.split("/")[0]
+        if "admit_trace" in row:
+            assert row["admit_trace"] == dict(admitted=list(range(10, MODES[mode])), unconfirmed=[])
+        assert ("peer_trace" in row) == ("drop_trace" in row) == bool(paths)
+        if paths:
+            assert row["peer_outputs"] == MODES[mode] + (4 if mode == "staged" else 0)
+            assert row["missing_paths"] == [] and row["peer_trace"]["ambiguous_requests"] == []
+            assert not any(row["peer_trace"]["missing_by_stage"].values())
+            assert row["drop_trace"] == dict(rejected=[], first_seq=0, first_us=0)
+
+
 def write_taps(campaign, taps):
     taps.mkdir()
     (taps / "inventory.json").write_text(json.dumps(INVENTORY))
@@ -63,7 +86,7 @@ class CampaignTap(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         cls.addClassCleanup(tmp.cleanup)
         cls.root = Path(tmp.name).resolve()
-        all_passes(cls.root)
+        cls.local = all_passes(cls.root)
         cls.campaign, cls.taps = cls.root / "campaign", cls.root / "taps"
         write_taps(cls.campaign, cls.taps)
         cls.stem = cls.campaign / "staged-first/session-mp"
@@ -77,6 +100,7 @@ class CampaignTap(unittest.TestCase):
 
     def test_campaign(self):
         result = review_taps(self.campaign, self.taps, self.root, zone="UTC")
+        check_trace_coverage(result, self.local)
         self.assertEqual((result["trials"], result["sustained"], result["final_on_survivor"],
                           result["staged_guard_on_survivor"]), (48, 48, 48, 24))
         self.assertEqual((result["preflight_replies"], result["small_requests"], result["small_replies"]),
@@ -107,10 +131,21 @@ class CampaignTap(unittest.TestCase):
         for private in ("fe80:", "fd11:", "fd22:", INVENTORY["host"], str(self.root), "17672688"):
             self.assertNotIn(private, json.dumps(result))
 
+    def test_partial_admission_coverage(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            local = all_passes(root, admissions="p")
+            campaign, taps = root / "campaign", root / "taps"
+            write_taps(campaign, taps)
+            result = review_taps(campaign, taps, root, zone="UTC")
+            check_trace_coverage(result, local)
+            for key, row in result["events"].items():
+                self.assertEqual("admit_trace" in row, "->p@" in key)
+
     def test_survivor_admissions(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
-            all_passes(root, admissions=tuple(BOARDS))
+            local = all_passes(root, admissions=tuple(BOARDS))
             campaign, taps = root / "campaign", root / "taps"
             write_taps(campaign, taps)
 
@@ -118,6 +153,7 @@ class CampaignTap(unittest.TestCase):
                 return review_taps(campaign, taps, root, zone="UTC")
 
             result = review()
+            check_trace_coverage(result, local)
             self.assertEqual(result["admission_trials"], 48)
             self.assertEqual(result["admitted_primary"], 960)
             self.assertEqual(result["admitted_secondary"], 96)
@@ -485,6 +521,7 @@ if __name__ == "__main__":
             command = [sys.executable, HERE.parent / "tools/handoff_taps.py", campaign, taps,
                        "--build-root", builds, "--zone", "UTC", "--btmf", "--report-sha256"]
             result = json.loads(subprocess.check_output(command + [pin]))
+            check_trace_coverage(result, local)
             assert result["candidate"] == local["candidate"]
             assert result["candidate"]["report_sha256"] == pin
             assert result["restored_transit"] == {
@@ -500,6 +537,8 @@ if __name__ == "__main__":
             assert result["withdrawal_counts"]["staged"]["old_requests_after"] == 0
             bad = subprocess.run(command + ["0" * 64], capture_output=True)
             assert bad.returncode == 2 and not bad.stdout
-            print("PASS  pinned fleet, 48 simulated handoffs, 1440 primary, 96 secondary, 72 post-stop and 24 restored replies, wrong digest rejected")
+            print(f"PASS  pinned fleet, 48 simulated handoffs, {result['admission_trials']} admission and "
+                  f"{result['path_trials']} full path trials, {result['peer_outputs']} peer outputs, "
+                  "1440 primary, 96 secondary, 72 post-stop and 24 restored replies, wrong digest rejected")
     else:
         unittest.main()

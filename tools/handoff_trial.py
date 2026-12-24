@@ -319,19 +319,30 @@ def run(directory, mode, *, alternate, exchange, preflight, host, clock=time, bu
 
     rollback_pair = None
     full_path = path_capable(builds, btmf)
+    pending_traces = set()
 
     @contextmanager
     def trace(board, command, args, marker, records, suffix):
         end = f"lab {command} end"
+        key = board, command
+
+        def release():
+            response = exchange(board, end).strip()
+            # A conflict still closes a trace. A generic command failure
+            # after a timeout cannot prove whether the first end ran.
+            first = response.splitlines()[0] if response else ""
+            if first.startswith(f"{marker}=end ") and first.endswith((" conflict=0", " conflict=1")):
+                pending_traces.discard(key)
+            return response
 
         def close_trace():
             try:
-                return exchange(board, end).strip()
+                return release()
             except (OSError, ValueError, subprocess.TimeoutExpired):
                 # The end command itself may have been lost. A retry can
                 # release the trace, never recover the original evidence.
                 try:
-                    exchange(board, end)
+                    release()
                 except (OSError, ValueError, subprocess.TimeoutExpired):
                     pass
                 raise
@@ -339,9 +350,12 @@ def run(directory, mode, *, alternate, exchange, preflight, host, clock=time, bu
         # Without a firmware ownership token, only an exclusive console
         # owner can safely clean up after a lost arm acknowledgement.
         refused = False
+        pending_traces.add(key)
         try:
             armed = exchange(board, f"lab {command} {args}").strip()
             refused = bool(re.fullmatch(r"Command returned non-zero error code: 0x1 \([^()\r\n]+\)", armed))
+            if refused:
+                pending_traces.discard(key)
             require(armed == f"{marker}=armed", f"{marker} not armed")
             yield
         except BaseException as error:
@@ -352,7 +366,7 @@ def run(directory, mode, *, alternate, exchange, preflight, host, clock=time, bu
                     raise error from cleanup_error
             raise
         ended = close_trace()
-        require(ended.startswith(f"{marker}=end ") and len(ended.splitlines()) == 1,
+        require(key not in pending_traces and len(ended.splitlines()) == 1,
                 f"invalid {marker} end response")
         records[suffix] = f"{armed}\n{ended}\n"
 
@@ -572,7 +586,9 @@ def run(directory, mode, *, alternate, exchange, preflight, host, clock=time, bu
                 json.dump(verified, output)
             print("transit sw radio swmp" if complete else "transit sw", file=f)
             print([(k, s.role, s.enabled) for k, s in restored.items()], file=f)
-            print("restored", not pending, file=f)
+            for board, command in sorted(pending_traces):
+                print("trace cleanup unconfirmed", board, command, file=f)
+            print("restored", not pending and not pending_traces, file=f)
     result = review(summary, root / "session", mode, alternate=alternate, peer_map=mapping,
                     transit=True, builds=builds, btmf=btmf)
     if candidate:

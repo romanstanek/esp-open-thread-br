@@ -104,6 +104,13 @@ class Lab:
             if self.fault == kind + "_timeout":
                 raise TimeoutError("trace arm ack lost")
             return f"{kind}_trace=armed\n"
+        if k == "s" and self.fault == "second_end_lost":
+            raise TimeoutError("both peer ends undelivered")
+        if k == "s" and self.fault == "second_ack_lost":
+            if k not in self.traces:
+                return error
+            del self.traces[k]
+            raise TimeoutError("peer end executed but ack lost")
         assert self.traces[k].split()[1] == name
         if self.fault == kind + "_end_timeout" and not self.end_timeout:
             self.end_timeout = True
@@ -793,6 +800,26 @@ class Collector(unittest.TestCase):
                     self.assertFalse(self.lab.fleet.low)
                     self.assertEqual(self.lab.custom, {"p"})
                     self.assertEqual(self.lab.restorations, ["fd22::1", "fd22::2"])
+
+    def test_uncertain_peer_cleanup(self):
+        for fault in ("second_end_lost", "second_ack_lost", "peer_end_timeout"):
+            with self.subTest(fault=fault):
+                with self.assertRaises(TimeoutError):
+                    self.collect(fault=fault, admissions=BOARDS)
+                self.assertEqual(self.lab.commands.count(("s", "lab trace end")), 2)
+                self.assertEqual(set(self.lab.traces), {"s"} if fault == "second_end_lost" else set())
+                self.assertIsNone(self.lab.armed)
+                self.assertEqual(self.lab.departures, ["m"])
+                self.assertEqual(self.lab.fleet.enabled, set("mp"))
+                self.assertEqual(self.lab.custom, {"p"})
+                self.assertFalse(self.lab.fleet.low)
+                self.assertEqual(self.lab.restorations, ["fd22::1", "fd22::2"])
+                self.assertFalse((self.root / "session-mp.admit").exists())
+                runner = (self.root / "runner.txt").read_text().splitlines()
+                # A generic refusal on retry cannot prove the first close ran.
+                confirmed = fault == "peer_end_timeout"
+                self.assertEqual(runner[-1], f"restored {confirmed}")
+                self.assertEqual("trace cleanup unconfirmed s trace" in runner, not confirmed)
 
     def test_full_rotation(self):
         for mode, count in MODES.items():

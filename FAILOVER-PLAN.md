@@ -1890,7 +1890,16 @@ time before the first ping. The five-second preflight limit still
 applies. If arming fails, the collector attempts to release every trace
 it may have opened. An explicit refusal leaves that board's previous
 trace alone. A lost acknowledgement invalidates the trial even when
-cleanup succeeds. Confirm ownership and closure before another pass.
+cleanup succeeds. If neither close attempt confirms release, the runner
+records `trace cleanup unconfirmed` with the board and command and
+reports `restored False` even if route and transit checks pass. A refusal
+on retry cannot distinguish a lost reply from an unresolved close.
+Confirm ownership and closure before another pass.
+
+Use a normal SLAAC address for each independent peer. The collector
+rejects addresses with a Thread locator interface identifier
+(`0000:00ff:fe00:xxxx`) even on the OMR prefix. OpenThread can answer
+those echo requests before they reach the lwIP peer trace.
 
 With a build root, replay checks coverage against the selected images.
 Mixed fleets can retain survivor-only evidence. Historical images

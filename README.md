@@ -1008,9 +1008,12 @@ For a single candidate, use a fresh checkout at the chosen commit.
 Activate the pinned SDK and run `python3 tools/qualify_fleet.py`.
 It runs the host tests, builds all four images and checks their logs
 and artifacts against one clean revision. New qualifications require
-echo sequence and millisecond timestamp fields plus the paired
-`mac_unknown` and `mac_sec` counters in each application binary and
-ELF. Historical report checks retain their original scope.
+echo sequence and millisecond timestamp fields, the paired
+`mac_unknown` and `mac_sec` counters and all three
+[handoff traces](FAILOVER-PLAN.md#follow-a-missing-reply-across-the-four-boards)
+in each application binary and ELF. The traces record survivor admission,
+peer output and rejection by the departing gateway. Historical report
+checks retain their original scope.
 The build rejects pre-existing
 Backbone TMF output directories. Keep the checkout in place because
 the generated project metadata includes absolute paths. Preserve

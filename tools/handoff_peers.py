@@ -111,13 +111,17 @@ def snapshot(text, elf, flags, network):
         address = IPv6Address(match[1])
         require(address not in seen and not address.is_multicast and not address.is_unspecified)
         seen.add(address)
+        locator_iid = address.packed[8:14] == b"\x00\x00\x00\xff\xfe\x00"
         if address in network:
             require(match.groups()[1:] == ("slaac", "64", "1", "1") and any(address.packed[8:]))
+            # ESP-IDF lets OpenThread answer locator IIDs before the lwIP
+            # peer trace sees them, regardless of the address prefix.
+            require(not locator_iid)
             hosts.append(str(address))
         # Require a single valid mesh-local router locator. Thread anycast
         # locators share this IID prefix but use reserved router ID 63.
         if (match[2] == "thread" and match[3] == "64" and match[5] == "1"
-                and address.packed[0] == 0xfd and address.packed[8:14] == b"\x00\x00\x00\xff\xfe\x00"):
+                and address.packed[0] == 0xfd and locator_iid):
             locator = int.from_bytes(address.packed[14:], "big")
             if locator < 0xfc00 and not locator & 0x3ff:
                 require(locator == identity[3])

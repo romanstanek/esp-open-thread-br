@@ -112,6 +112,22 @@ class Peers(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.read()
 
+    def test_omr_locator_iid(self):
+        original = (self.before / "p.log").read_text()
+
+        def replace_peer(address):
+            log = original.replace("fd23:4567:0:0:0:0:0:4", address)
+            for directory in (self.before, self.after):
+                (directory / "p.log").write_text(log)
+
+        for tail in ("400", "fc00", "ffff"):
+            with self.subTest(tail=tail):
+                replace_peer(f"fd23:4567::ff:fe00:{tail}")
+                with self.assertRaises(ValueError):
+                    self.read()
+        replace_peer("fd23:4567::ff:fe01:400")
+        self.assertEqual(self.read()["p"], "fd23:4567::ff:fe01:400")
+
     def test_extra_router_locator(self):
         log = self.before / "s.log"
         original = log.read_text()
