@@ -93,8 +93,12 @@ static enum driver_result ensure_driver(void)
 
 static bool wait_for_link(atomic_int *mode)
 {
-    for (unsigned i = 0; i < 60 && !esp_netif_is_netif_up(ethernet); i++) {
+    for (unsigned i = 0; i < 60; i++) {
+        // A falling edge between the first up sample and its confirmation
+        // is still inside this wait. Only a full timeout earns a link retry.
+        bool up = esp_netif_is_netif_up(ethernet);
         if (mode && atomic_load(mode) != STARTING) return false;
+        if (up && esp_netif_is_netif_up(ethernet)) return true;
         vTaskDelay(pdMS_TO_TICKS(100));
     }
     return (!mode || atomic_load(mode) == STARTING) && esp_netif_is_netif_up(ethernet);

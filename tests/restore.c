@@ -10,6 +10,7 @@ static bool cancel_at_cleanup, recover_on_delay, demote_on_delay;
 static bool cancel_at_unlock, cancel_at_delay, change_dataset;
 static bool cancel_at_start, cancel_before_apply, lose_link, cancel_at_poll, skip_restore;
 static bool fail_after_link, reconnect_after_timeout;
+static unsigned drop_on_confirmation, recover_at_poll;
 static unsigned no_buffers;
 static bool cancel_during_prepare, fail_apply_buffers;
 static enum { ROLE_STABLE, DROP_BEFORE_LINK, DROP_AFTER_LINK } drop_role;
@@ -129,6 +130,10 @@ int esp_eth_stop(esp_eth_handle_t handle)
 bool esp_netif_is_netif_up(esp_netif_t *netif)
 {
     assert(active && netif == ethernet);
+    if (drop_on_confirmation && !--drop_on_confirmation) {
+        lose_link = true;
+        carrier = false;
+    }
     return carrier;
 }
 void vTaskDelay(unsigned ticks)
@@ -152,6 +157,7 @@ void vTaskDelay(unsigned ticks)
         if (restore_phase == RESTORE_PENDING) assert(lose_link && state == STARTING);
         else assert(state == APPLYING || state == MANUAL);
         assert(++polls <= 60);
+        if (recover_at_poll == (unsigned)polls) carrier = true;
         if (cancel_at_poll) assert(cancel_restore(&state));
         return;
     }
@@ -182,6 +188,30 @@ static void run(enum mode expected)
     assert(deleted == 1 && state == (int)expected && !cancel_restore(&state));
     assert(restore_phase == (expected == AUTO ? RESTORE_ARMED : RESTORE_UNARMED));
     assert(history.started_ms == 234 && history.finished_ms == 234 + delays * 1000 + polls * 100 + stop_waits * 10);
+}
+
+static void test_link_confirmation(void)
+{
+    int before = starts, stopped = stops;
+    unsigned applied = applies;
+    // The driver is up at the worker and first activation samples, then
+    // loses carrier just as the activation callback confirms readiness.
+    carrier = reconnect_after_timeout = true;
+    drop_on_confirmation = 3;
+    run(AUTO);
+    assert(!drop_on_confirmation && active && starts == before + 1 && stops == stopped);
+    assert(applies == applied + 1 && link_checks == 2 && history.link_retries == 1);
+    assert(polls == 60 && delays == 1 && history.finished_ms - history.started_ms == 7000);
+    started = active = reconnect_after_timeout = false;
+    // A short bounce can instead recover inside the original wait.
+    drop_on_confirmation = 3;
+    recover_at_poll = 2;
+    run(AUTO);
+    assert(active && starts == before + 2 && stops == stopped && applies == applied + 2);
+    assert(polls == 2 && !delays && link_checks == 1 && !history.link_retries);
+    started = active = lose_link = false;
+    recover_at_poll = 0;
+    puts("PASS  carrier loss on link confirmation consumes the bounded wait before retry");
 }
 
 static void test_driver_retries(void)
@@ -533,6 +563,7 @@ int main(void)
     assert(!active && delays == 1 && starts == 14 && stops == 12 && applies == 3);
     puts("PASS  restore handles missing Thread and lock failure before and after driver start");
     test_role_churn();
+    test_link_confirmation();
     test_driver_retries();
     test_prepare_retries();
     test_delayed_stop();
