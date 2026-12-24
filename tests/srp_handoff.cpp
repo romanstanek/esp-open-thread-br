@@ -496,8 +496,8 @@ int main(int argc, char **argv)
     sim.AdvanceTime(5000);
     VerifyOrQuit(Complete(1));
     uint32_t ready = WiredTrial::Now();
-    auto grant = [&](Node &node) {
-        VerifyOrQuit(Live(node));
+    auto grant = [&](Node &node, unsigned version = 1) {
+        VerifyOrQuit(Live(node, version));
         auto *h = otSrpServerGetNextHost(&node.GetInstance(), nullptr);
         auto *s = otSrpServerHostGetNextService(h, nullptr);
         otSrpServerLeaseInfo info{};
@@ -746,8 +746,31 @@ int main(int argc, char **argv)
                 break;
             }
         }
+        // Network Data removal can coincide with a renewal. Preserve its
+        // original timestamp and require an uninterrupted, bounded refresh.
+        unsigned wait = 0;
+        const auto state = service.GetState();
+        const auto successes = client.GetCounters().mSuccess;
+        while (service.GetState() != Srp::Client::kRegistered ||
+               client.GetHostInfo().GetState() != Srp::Client::kRegistered) {
+            auto renewing = [](Srp::Client::ItemState item) {
+                return item == Srp::Client::kRegistered || item == Srp::Client::kToRefresh ||
+                       item == Srp::Client::kRefreshing;
+            };
+            VerifyOrQuit(wait < 5000 && renewing(service.GetState()) && renewing(client.GetHostInfo().GetState()));
+            sim.AdvanceTime(100);
+            wait += 100;
+            VerifyOrQuit(selected(second) && Live(second, 2) && Complete(2) &&
+                         Advertised(peer, replacement) && !Advertised(peer, old));
+        }
+        VerifyOrQuit(events.timeouts == 3 && !events.duplicates && !events.other);
+        if (wait) {
+            VerifyOrQuit(client.GetCounters().mSuccess > successes);
+            printf("renewal_at_removal state=%u settled_ms=%u\n", unsigned(state), wait);
+        }
     }
     if (lease) {
+        grant(second, 2);
         VerifyOrQuit(selection.starts == 1 && firstTx && firstTx <= switched && lost && lost <= removed);
         printf("first_tx=%u zero_out=%u link_lost=%u\n", firstTx, zeroOut, lost);
     }

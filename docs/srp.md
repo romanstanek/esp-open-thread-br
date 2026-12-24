@@ -1940,6 +1940,17 @@ long. The last column counts pairs in which the short lease won.
 | 330 | Three timeouts | 20.60 | 78.60 | −57.90 | 100/100 |
 | 375 | Three timeouts | 36.05 | 33.70 | +2.50 | 0/100 |
 
+On 24 December a repeat of all 1,200 simulated cuts reproduced the
+six rows above. In seed 40 with the three-timeout policy, a 60 s lease
+and a cut at 330 s, the updated listing appeared at 20.4 s. When the
+old server left Network Data at 292.6 s, the client was preparing to
+renew the replacement registration. It confirmed renewal 100 ms later.
+The check retains the original removal time and samples every 100 ms
+for up to five seconds if a renewal is pending. The updated listing
+and registration must stay live, the replacement must remain selected
+and the renewal must succeed. The test also rechecks the granted
+service lease, key lease and TTL after the edit.
+
 The two earlier cuts occurred shortly after both leases renewed. At
 315 s the first post-cut SRP transmission took a median 23.5 s with
 the short lease and 81.6 s with the long one. At 375 s the corresponding
