@@ -7,6 +7,21 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from soak_echo import relative_delay
 
 
+def check_callbacks(row):
+    # Validate the original shared Nexus clock before simulating independent
+    # clocks. A late send can otherwise look like a delayed request.
+    start, request, reply = (int(row[key]) for key in ("start_ms", "req_ms", "reply_ms"))
+    outbound = (request - start) % (1 << 32)
+    inbound = (reply - request) % (1 << 32)
+    case = row["case"]
+    if (not all(0 <= tick < 1 << 32 for tick in (start, request, reply))
+            or outbound + inbound > 1500
+            or (case == "ok" and outbound + inbound >= 1000)
+            or (case == "late_request" and outbound < 1200)
+            or (case == "late_reply" and inbound < 1200)):
+        raise ValueError(f"unexpected {case} callback timing")
+
+
 def replay(path):
     by_node = {"A": [], "B": []}
     for line in path.read_text().splitlines():
@@ -26,6 +41,8 @@ def replay(path):
             group = rows[i-1:i+2]
             if len(group) != 3 or group[0]["case"] != "ok" or group[-1]["case"] != "ok":
                 raise ValueError(f"missing successful anchors: {path}")
+            for sample in group:
+                check_callbacks(sample)
             seq = int(row["req_seq"])
             for skew in (0, -100, 100):
                 # Change only the clocks exposed to the reader. The second
@@ -33,7 +50,9 @@ def replay(path):
                 request, reply = [], []
                 for sample in group:
                     ms = int(sample["req_ms"])
-                    local = int(sample["reply_ms"]) - int(row["start_ms"]) - 500
+                    # Apply skew to a signed interval even across a native tick wrap.
+                    delta = int(sample["reply_ms"]) - int(row["start_ms"])
+                    local = (delta + 2**31) % 2**32 - 2**31 - 500
                     request.append((int(sample["req_seq"]), (ms + 713401) & 0xffffffff))
                     reply.append((int(sample["reply_seq"]), (local + round(local * skew / 1000000)) & 0xffffffff))
                 result = relative_delay(request, reply, seq, 330)

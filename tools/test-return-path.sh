@@ -22,7 +22,21 @@ cmake -S "$ot" -B "$build" -G Ninja -DOT_PLATFORM=nexus -DOT_THREAD_VERSION=1.4 
 cmake --build "$build" --target openbr-echo-metrics openbr-return-path openbr-relay-trace openbr-renumber openbr-mlr openbr-srp-handoff openbr-srp-stock openbr-srp-split
 "$build/openbr-echo-metrics" > "$build/echo-metrics.log"
 grep '^PASS  ' "$build/echo-metrics.log"
-for seed in 1 4 16; do
+python3 tests/echo_timing_replay.py
+for seed in 1 4 16 30 87; do
+    for mode in immediate deadline settled; do
+        OT_NEXUS_SEED="$seed" "$build/openbr-echo-metrics" --"$mode" >"$build/echo-$mode-$seed.log"
+        grep -Fx 'PASS  echo deadline sweep in both directions' "$build/echo-$mode-$seed.log"
+    done
+    # Pinned controls for both timer orderings and a missing callback
+    # without an accompanying MAC security error.
+    if [[ $seed == 1 ]]; then
+        grep '^missing delay_us=994500 child_to_router=1 unknown=1$' "$build/echo-deadline-$seed.log"
+    elif [[ $seed == 30 ]]; then
+        grep -E '^deadline from=A .* tied=6 credited_at_tie=1 ' "$build/echo-deadline-$seed.log"
+    elif [[ $seed == 87 ]]; then
+        grep '^reorder delayed=request rx_security_errors=0 ' "$build/echo-deadline-$seed.log"
+    fi
     OT_NEXUS_SEED="$seed" "$build/openbr-echo-metrics" --loss >"$build/echo-loss-$seed.log"
     grep -Fx 'PASS  both mesh directions distinguish dropped requests, dropped replies and late replies' "$build/echo-loss-$seed.log"
     python3 tests/echo_timing.py "$build/echo-loss-$seed.log"

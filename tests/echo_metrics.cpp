@@ -16,6 +16,7 @@ struct LinkFault
     uint32_t tx, rx;
     bool delay;
     unsigned hits;
+    uint32_t delayUs = 1200000;
 
     static void Apply(const RadioPacketInfo &info, std::vector<uint8_t> &frame, PacketAction &action, void *context)
     {
@@ -24,10 +25,36 @@ struct LinkFault
         if (info.mIsAck || info.mTxNodeId != link.tx || info.mRxNodeId != link.rx ||
             frame.empty() || (frame[0] & 0x27) != 0x21) return;
         ++link.hits;
-        if (link.delay) action.mDelayUs = 1200000;
+        if (link.delay) action.mDelayUs = link.delayUs;
         else action.mDrop = true;
     }
 };
+
+struct PingResult { unsigned callbacks, received, completed, seq, rtt; };
+
+static otPingSenderConfig PingConfig(Node &to, PingResult &result)
+{
+    otPingSenderConfig config{};
+    config.mDestination = to.Get<Mle::Mle>().GetMeshLocalEid();
+    config.mSize = 32;
+    config.mHopLimit = 64;
+    config.mCount = 1;
+    config.mTimeout = 1000;
+    config.mCallbackContext = &result;
+    config.mReplyCallback = [](const otPingSenderReply *reply, void *context) {
+        VerifyOrQuit(reply->mSize == 32);
+        static_cast<PingResult *>(context)->seq = reply->mSequenceNumber;
+        static_cast<PingResult *>(context)->rtt = reply->mRoundTripTime;
+        ++static_cast<PingResult *>(context)->callbacks;
+    };
+    config.mStatisticsCallback = [](const otPingSenderStatistics *stats, void *context) {
+        auto &out = *static_cast<PingResult *>(context);
+        VerifyOrQuit(!out.completed && stats->mSentCount == 1);
+        out.received = stats->mReceivedCount;
+        ++out.completed;
+    };
+    return config;
+}
 
 static void Probe(Core &sim, Node &from, Node &to, const lab_echo_metrics &source,
                   const lab_echo_metrics &dest, Fault fault, char sender)
@@ -37,26 +64,8 @@ static void Probe(Core &sim, Node &from, Node &to, const lab_echo_metrics &sourc
     const bool outbound = fault == Fault::Request || fault == Fault::LateRequest;
     LinkFault link{outbound ? from.GetId() : to.GetId(), outbound ? to.GetId() : from.GetId(),
                    fault == Fault::LateRequest || fault == Fault::LateReply || fault == Fault::Boundary, 0};
-    struct Result { unsigned callbacks, received, completed, seq, rtt; } result{};
-    otPingSenderConfig config{};
-    config.mDestination = to.Get<Mle::Mle>().GetMeshLocalEid();
-    config.mSize = 32;
-    config.mHopLimit = 64;
-    config.mCount = 1;
-    config.mTimeout = 1000;
-    config.mCallbackContext = &result;
-    config.mReplyCallback = [](const otPingSenderReply *reply, void *context) {
-        VerifyOrQuit(reply->mSize == 32 && reply->mRoundTripTime < 1000);
-        static_cast<Result *>(context)->seq = reply->mSequenceNumber;
-        static_cast<Result *>(context)->rtt = reply->mRoundTripTime;
-        ++static_cast<Result *>(context)->callbacks;
-    };
-    config.mStatisticsCallback = [](const otPingSenderStatistics *stats, void *context) {
-        auto &out = *static_cast<Result *>(context);
-        VerifyOrQuit(!out.completed && stats->mSentCount == 1);
-        out.received = stats->mReceivedCount;
-        ++out.completed;
-    };
+    PingResult result{};
+    auto config = PingConfig(to, result);
     if (fault != Fault::None) sim.SetRadioImpairmentHook(LinkFault::Apply, &link);
     SuccessOrQuit(otPingSenderPing(&from.GetInstance(), &config));
     sim.AdvanceTime(950);
@@ -73,7 +82,7 @@ static void Probe(Core &sim, Node &from, Node &to, const lab_echo_metrics &sourc
         auto &receiver = to.GetInstance();
         const auto mode = otIcmp6GetEchoMode(&receiver);
         otIcmp6SetEchoMode(&receiver, OT_ICMP6_ECHO_HANDLER_DISABLED);
-        Result next{};
+        PingResult next{};
         config.mCallbackContext = &next;
         SuccessOrQuit(otPingSenderPing(&from.GetInstance(), &config));
         sim.AdvanceTime(450);
@@ -109,7 +118,7 @@ static void Probe(Core &sim, Node &from, Node &to, const lab_echo_metrics &sourc
         const uint16_t seq = source.history.reply[replies % LAB_ECHO_DEPTH];
         VerifyOrQuit(seq == dest.history.req[requests % LAB_ECHO_DEPTH]);
         VerifyOrQuit(replyMs - start >= reqMs - start && replyMs - start <= 1500);
-        if (success) VerifyOrQuit(seq == result.seq && replyMs - start == result.rtt);
+        if (success) VerifyOrQuit(result.rtt < 1000 && seq == result.seq && replyMs - start == result.rtt);
         if (fault == Fault::LateReply || boundary) VerifyOrQuit(replyMs - reqMs >= 1200);
     }
     if (boundary)
@@ -127,10 +136,70 @@ static void Probe(Core &sim, Node &from, Node &to, const lab_echo_metrics &sourc
            boundary ? dest.history.req[next] : -1, boundary ? dest.history.req_ms[next] : -1LL);
 }
 
+#include "echo_reorder.hpp"
+
+// Compare the firmware callback with the ping sender on both sides
+// of its timer. Delay the reply only, never the opening request.
+enum class Sweep { Immediate, Delayed, Settled };
+
+static void Deadline(Core &sim, Node &from, Node &to, const lab_echo_metrics &source,
+                     const lab_echo_metrics &dest, char sender, Sweep sweep)
+{
+    unsigned early = 0, tied = 0, credited = 0, late = 0, missing = 0, promotions = 0;
+    for (uint32_t delay = 988000; delay <= 1002000; delay += 250) {
+        const auto requests = dest.requests, replies = source.replies;
+        PingResult result{};
+        auto config = PingConfig(to, result);
+        LinkFault link{to.GetId(), from.GetId(), true, 0, sweep == Sweep::Immediate ? 0u : delay};
+        sim.SetRadioImpairmentHook(LinkFault::Apply, &link);
+        const auto role = otThreadGetDeviceRole(&to.GetInstance());
+        const auto before = otLinkGetCounters(&from.GetInstance())->mRxErrUnknownNeighbor;
+        const uint32_t start = otPlatAlarmMilliGetNow();
+        SuccessOrQuit(otPingSenderPing(&from.GetInstance(), &config));
+        sim.AdvanceTime(1500);
+        sim.SetRadioImpairmentHook(nullptr);
+        VerifyOrQuit(link.hits && dest.requests - requests == 1);
+        VerifyOrQuit(result.completed == 1 && result.received == result.callbacks && result.callbacks <= 1);
+        const bool promoted = role == OT_DEVICE_ROLE_CHILD &&
+                              otThreadGetDeviceRole(&to.GetInstance()) == OT_DEVICE_ROLE_ROUTER;
+        if (promoted) ++promotions;
+        if (source.replies == replies) {
+            VerifyOrQuit(!result.received);
+            const auto unknown = otLinkGetCounters(&from.GetInstance())->mRxErrUnknownNeighbor - before;
+            VerifyOrQuit(sweep == Sweep::Delayed && promoted && unknown == 1 && link.hits == 1);
+            printf("missing delay_us=%u child_to_router=1 unknown=%u\n", delay, unknown);
+            ++missing;
+            continue;
+        }
+        VerifyOrQuit(source.replies - replies == 1);
+        const auto rep = replies % LAB_ECHO_DEPTH;
+        const auto seq = source.history.reply[rep];
+        const uint32_t elapsed = source.history.reply_ms[rep] - start;
+        VerifyOrQuit(dest.history.req[requests % LAB_ECHO_DEPTH] == seq);
+        if (result.received) VerifyOrQuit(result.seq == seq && result.rtt == elapsed);
+        if (elapsed < config.mTimeout) {
+            VerifyOrQuit(result.received);
+            ++early;
+        } else if (elapsed == config.mTimeout) {
+            ++tied;
+            credited += result.received;
+        } else {
+            VerifyOrQuit(!result.received);
+            ++late;
+        }
+    }
+    VerifyOrQuit(sweep == Sweep::Immediate ? early == 57 : early && late);
+    printf("deadline from=%c early=%u tied=%u credited_at_tie=%u late=%u missing=%u promotions=%u\n",
+           sender, early, tied, credited, late, missing, promotions);
+}
+
 int main(int argc, char **argv)
 {
     bool loss = argc == 2 && !strcmp(argv[1], "--loss");
-    VerifyOrQuit(argc == 1 || loss);
+    bool settled = argc == 2 && !strcmp(argv[1], "--settled");
+    bool immediate = argc == 2 && !strcmp(argv[1], "--immediate");
+    bool deadline = immediate || settled || (argc == 2 && !strcmp(argv[1], "--deadline"));
+    VerifyOrQuit(argc == 1 || loss || deadline);
     lab_echo_metrics left{}, right{};
     Core sim;
     Node &a = sim.CreateNode(), &b = sim.CreateNode();
@@ -138,7 +207,7 @@ int main(int argc, char **argv)
     SuccessOrQuit(lab_echo_register(&a.GetInstance(), &left));
     SuccessOrQuit(lab_echo_register(&b.GetInstance(), &right));
 #if OPENTHREAD_CONFIG_RADIO_LINK_TREL_ENABLE
-    if (loss) {
+    if (loss || deadline) {
         otTrelSetEnabled(&a.GetInstance(), false);
         otTrelSetEnabled(&b.GetInstance(), false);
     }
@@ -148,6 +217,24 @@ int main(int argc, char **argv)
     b.Join(a, Node::kAsFtd);
     sim.AdvanceTime(30000);
     VerifyOrQuit(b.Get<Mle::Mle>().IsAttached());
+    if (deadline) {
+        Probe(sim, a, b, left, right, Fault::None, 'A');
+        Probe(sim, b, a, right, left, Fault::None, 'B');
+        for (bool request : {false, true}) {
+            const bool forward = Reorder(sim, a, b, left, right, request);
+            const bool reverse = Reorder(sim, b, a, right, left, request);
+            VerifyOrQuit(forward || reverse);
+        }
+        if (settled) {
+            sim.AdvanceTime(120000);
+            VerifyOrQuit(otThreadGetDeviceRole(&b.GetInstance()) == OT_DEVICE_ROLE_ROUTER);
+        }
+        const auto sweep = immediate ? Sweep::Immediate : settled ? Sweep::Settled : Sweep::Delayed;
+        Deadline(sim, a, b, left, right, 'A', sweep);
+        Deadline(sim, b, a, right, left, 'B', sweep);
+        puts("PASS  echo deadline sweep in both directions");
+        return 0;
+    }
     if (loss) {
         // One five-minute health interval per fault and direction. Keep
         // the reverse probe healthy and check recovery in the same interval.
