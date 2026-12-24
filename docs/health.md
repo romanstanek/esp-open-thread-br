@@ -89,6 +89,16 @@ A changing lifetime minimum records a new low. Neither a fitted slope
 nor a recovery establishes the cause. These diagnostics do not change
 the endurance acceptance checks.
 
+For a failed capture with a corroborated mesh timeout, add
+`--progress --diagnose-loss` to the memory replay. It independently
+checks boot segments with the same duration and gap limits. Each
+`loss_intervals` entry includes the direction and the two health
+samples around the failed round. The lists for free heap, lifetime
+minimum and largest block contain bytes before and after that
+five-minute interval. A short allocation between polls can escape
+detection. A new lifetime minimum records a low reached somewhere
+in the interval. This mode cannot supply an endurance handoff.
+
 ### Task Stack Headroom (`stack_min_bytes`)
 
 Sampled outside the OT lock via `uxTaskGetStackHighWaterMark()` (bytes on
@@ -1209,6 +1219,35 @@ Unrelated lookups may coincide with probes, and transitions between
 samples can escape detection. Inspect `interface_index_verified` before
 comparing logs across interface changes. Collect an independent Ethernet
 tap to determine the actual packet paths.
+
+### Inspect route observations around a failed mesh probe
+
+For a confirmed timeout, use the standalone diagnostic on closed
+intervals. The timeline and CLI transcript must agree on the missed
+probe. Wired pairs still require both replies. The tool checks the
+complete latency summaries against the mixed traffic replay.
+
+```sh
+python3 tools/soak_routes.py soak private/soak private/table.jsonl private/events.jsonl --progress --diagnose-loss
+python3 tools/soak_memory.py soak private/soak --progress --diagnose-loss
+```
+
+`mesh_windows` counts rounds from the final wired reply through
+the recorded completion of both mesh commands. This window includes
+collector overhead. Both passive logs must bracket it strictly.
+A stable window has one unchanged sampled gateway, no observed route
+mutation and no conflicting GET. A missing bracket is uncovered.
+`mesh_losses` includes each failed direction, the window classification
+and the preceding lookup class for each wired pair. The wired lookup
+classes apply to the whole command. The `by_sequence` arrays separately
+count its first and second probes, even if the replies arrived in
+reverse order. `over_500_ms` counts replies strictly beyond the
+simulated slot deadline. A slow reply still counts as delivery.
+
+The routing socket describes the Mac’s wired routes. A mesh-local
+probe between two routers does not use that route. These observations
+can identify coincident host route changes but cannot diagnose a
+radio loss or establish which gateway forwarded a specific packet.
 
 ### Match mixed traffic to an independent Ethernet tap
 

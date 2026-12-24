@@ -7,7 +7,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-from soak_routes import PingClock, classify
+from soak_routes import PingClock, classify, mesh_window
 from soak_probes import wired_pair
 
 PEER = IPv6Address("fd22::42")
@@ -57,6 +57,25 @@ round-trip min/avg/max/std-dev = 32.000/548.000/1064.000/516.000 ms
         clock.received[1] = start + timedelta(milliseconds=17505)
         with self.assertRaisesRegex(ValueError, "deadline"):
             clock.sends((1064, 16500))
+
+    def test_mesh_window(self):
+        table = [dict(at=t, gateways=[HOP]) for t in (START-1, START, END, END+1)]
+        def window(*events):
+            return mesh_window(table, [dict(at=START-1), *events, dict(at=END+1)], START, END)
+
+        self.assertEqual(window(), "stable")
+        self.assertEqual(window(lookup(), dict(at=END, kind="heartbeat")), "stable")
+        self.assertEqual(window(lookup(gateway="fe80::2")), "conflict")
+        self.assertEqual(window(lookup(interface_match=False)), "conflict")
+        for t in (START, END):
+            self.assertEqual(window(lookup(t, kind="delete")), "unstable")
+        self.assertEqual(window(lookup(START-0.1, kind="delete")), "stable")
+        self.assertEqual(window(lookup(error=65), lookup(END, kind="delete")), "unstable")
+        self.assertEqual(mesh_window(table, [dict(at=START), dict(at=END+1)], START, END), "uncovered")
+        table[2]["gateways"] = []
+        self.assertEqual(window(), "unstable")
+        table.pop()
+        self.assertEqual(window(), "uncovered")
 
     def test_host_and_prefix(self):
         self.assertEqual(replay(lookup()), "host")

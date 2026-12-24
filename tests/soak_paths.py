@@ -132,7 +132,7 @@ class Paths(unittest.TestCase):
             self.assertEqual(result["split_intervals"], 1)
             self.assertEqual(result["split_pairs_total"], dict(min=4, max=4))
             self.assertIn("isolated", result["split_pairs_assumption"])
-            self.route_replay(root)
+            route_cmd = self.route_replay(root)
             log = root / "p4.log"
             good = log.read_text()
             log.write_text(good.replace("ip_tx_ok=2", "ip_tx_ok=1"))
@@ -145,12 +145,28 @@ class Paths(unittest.TestCase):
             loss = cmd + ["--progress", "--diagnose-loss"]
             self.assertEqual(subprocess.run(cmd + ["--diagnose-loss"], capture_output=True).returncode, 2)
             timeline.write_text(timeline.read_text().replace('"m": true', '"m": false', 1))
+            route_loss = route_cmd + ["--progress", "--diagnose-loss"]
+            self.assertEqual(subprocess.run(route_loss, capture_output=True).returncode, 2)
             self.assertEqual(subprocess.run(loss, capture_output=True).returncode, 2)
             mesh_log = root / "mesh.txt"
             missing = "ot ping fd33::1 32 1 1 64 1\n1 packets transmitted, 0 packets received. Packet loss = 100.0%.\nDone\nopen-br> "
             mesh_log.write_text(mesh_log.read_text().replace(mesh("fd33::1", 0), missing))
             self.assertEqual(subprocess.run(cmd + ["--progress"], capture_output=True).returncode, 2)
             self.assertEqual(json.loads(subprocess.check_output(loss))["mesh_losses"], 1)
+            for flags in (["--progress"], ["--diagnose-loss"]):
+                self.assertEqual(subprocess.run(route_cmd + flags, capture_output=True).returncode, 2)
+            output = subprocess.check_output(route_loss, text=True)
+            for hidden in ("private-marker", "fe80:", "fd22:", "en0", tmp):
+                self.assertNotIn(hidden, output)
+            result = json.loads(output)
+            self.assertTrue(result["diagnostic_only"])
+            self.assertEqual(result["mesh_windows"], {"stable": 1, "uncovered": 1})
+            for group in result["latency"]:
+                self.assertEqual([r["seq"] for r in group["by_sequence"]], [0, 1])
+                for field in ("count", "over_500_ms", "at_least_1s"):
+                    self.assertEqual(sum(r[field] for r in group["by_sequence"]), group[field])
+            self.assertEqual(result["mesh_losses"], [dict(round=0, direction="mp10_to_p4",
+                             wired_lookups={"s3": "host", "waveshare": "prefix"}, mesh_window="stable")])
             log.write_text(good.replace("requests=4", "requests=3"))
             for extra in (["--progress", "--diagnose-loss"], ["--private-marker"]):
                 error = subprocess.run(cmd + extra, capture_output=True, text=True)
@@ -181,8 +197,11 @@ class Paths(unittest.TestCase):
             self.assertTrue(result["diagnostic_only"] and result["interface_index_verified"])
             for private in ("fe80:", "fd22:", str(root), "en0"):
                 self.assertNotIn(private, out)
+        good = events.read_text()
         events.write_text(events.read_text().replace('"seq": 1', '"seq": 3', 1))
         self.assertEqual(subprocess.run(cmd, capture_output=True).returncode, 2)
+        events.write_text(good)
+        return cmd
 
 
 if __name__ == "__main__":

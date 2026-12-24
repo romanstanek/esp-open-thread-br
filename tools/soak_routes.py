@@ -21,16 +21,31 @@ AT = itemgetter("at")
 SKEW = 0.005
 
 
-def classify(samples, rows, peer, start, sent, end):
-    """Inputs are validated streams. A prefix GET cannot identify a host."""
+def table_window(samples, rows, start, end):
+    """Require strict observation on both sides and one unchanged sampled gateway."""
     if not (samples[0]["at"] < start and rows[0]["at"] < start and
-            min(samples[-1]["at"], rows[-1]["at"]) > max(end, sent + SKEW)):
-        return "uncovered"
+            min(samples[-1]["at"], rows[-1]["at"]) > end):
+        return "uncovered", None
     left = bisect_left(samples, start, key=AT) - 1
     right = bisect_right(samples, end, key=AT)
     hops = samples[left]["gateways"]
     if len(hops) != 1 or hops == ["on-link"] or any(r["gateways"] != hops for r in samples[left:right+1]):
-        return "unstable"
+        return "unstable", None
+    return "stable", hops[0]
+
+
+def matching_get(event, gateway):
+    return (event["kind"] == "get" and not event["error"] and event["interface_match"]
+            and event["gateway"] == gateway and event["flags"] & 3 == 3 and not event["flags"] & 0x1008)
+
+
+def classify(samples, rows, peer, start, sent, end):
+    """Inputs are validated streams. A prefix GET cannot identify a host."""
+    status, gateway = table_window(samples, rows, start, end)
+    if min(samples[-1]["at"], rows[-1]["at"]) <= sent + SKEW:
+        return "uncovered"
+    if not gateway:
+        return status
     i = bisect_left(rows, start, key=AT)
     j = bisect_right(rows, sent + SKEW, key=AT)
     candidates = [r for r in rows[i:j] if r["kind"] not in ("heartbeat", "start", "end")]
@@ -40,8 +55,7 @@ def classify(samples, rows, peer, start, sent, end):
     if len(candidates) != 1:
         return "ambiguous" if candidates else "missing"
     event, = candidates
-    if (event["kind"] != "get" or event["error"] or not event["interface_match"] or
-            event["gateway"] != hops[0] or event["flags"] & 3 != 3 or event["flags"] & 0x1008):
+    if not matching_get(event, gateway):
         return "conflict"
     if event["target"] == "prefix":
         return "prefix"
@@ -116,8 +130,51 @@ def host_pairs(original, origin, polls, rounds, mode):
                 earliest = end
 
 
-def analyze(directory, root, mode, table, events, *, progress=False, btmf=False):
-    result, _, _, pairs = validated_run(directory, root, mode, progress, btmf)
+def diagnostic_pairs(directory, root, mode, btmf):
+    """Verified progress only. Never expose a boundary usable for endurance acceptance."""
+    wired = directory / "wired.txt"
+    original = wired.read_bytes()
+    history = directory / "timeline.jsonl"
+    raw = history.read_bytes()
+    with TextIOWrapper(BytesIO(raw), encoding="ascii") as stream:
+        origin, _, polls, rounds = timeline(stream, mode, progress=True, mesh_losses={})
+    result = report(directory, root, mode, progress=True, btmf=btmf, diagnose_loss=True)
+    probes = result["probes"]
+    require(not result["health_issues"] and len(rounds) == probes["rounds"], "inconsistent health or rounds")
+    require(wired.read_bytes().startswith(original) and history.read_bytes().startswith(raw),
+            "evidence changed during replay")
+    pairs = list(host_pairs(original, origin, polls, rounds, mode))
+    values = defaultdict(list)
+    for pair in pairs:
+        values[f"wired_{pair.board}_{pair.size}"].extend(pair.rtts)
+    require(sum(map(len, values.values())) == probes["wired_replies"], "wired count mismatch")
+    expected = {k: v for k, v in probes["latency"].items() if k.startswith("wired_")}
+    require({k: latency_summary(v) for k, v in values.items()} == expected, "wired latency mismatch")
+    return result, pairs, rounds
+
+
+def mesh_window(samples, rows, start, end):
+    """Bound both CLI probes together, from last wired receipt to round completion."""
+    require(start < end, "invalid mesh window")
+    status, gateway = table_window(samples, rows, start, end)
+    if not gateway:
+        return status
+    for row in rows[bisect_left(rows, start, key=AT):bisect_right(rows, end, key=AT)]:
+        if row["kind"] == "heartbeat":
+            continue
+        if row["kind"] != "get":
+            return "unstable"
+        if not matching_get(row, gateway):
+            status = "conflict"
+    return status
+
+
+def analyze(directory, root, mode, table, events, *, progress=False, btmf=False, diagnose_loss=False):
+    if diagnose_loss:
+        require(progress, "loss diagnostics require progress")
+        result, pairs, rounds = diagnostic_pairs(directory, root, mode, btmf)
+    else:
+        result, _, _, pairs = validated_run(directory, root, mode, progress, btmf)
     with table.open() as stream:
         samples = ROUTES["read_samples"](stream)
     with events.open() as stream:
@@ -125,12 +182,27 @@ def analyze(directory, root, mode, table, events, *, progress=False, btmf=False)
     ROUTES["continuity"](samples)
     prefix = ROUTES["omr"](samples[0]["prefix"])
     observer = summarize(rows, samples)
+    losses = defaultdict(list)
+    for event in result["probes"].get("mesh_losses", []):
+        losses[event["round"]].append({"p": "p4_to_mp10", "m": "mp10_to_p4"}[event["direction"]])
+    windows, contexts = Counter(), []
     groups, spacing, slow = defaultdict(list), defaultdict(list), []
     for pair in pairs:
         require(pair.peer in prefix, "peer outside observed prefix")
         first, second = pair.sent
         kind = classify(samples, rows, pair.peer, pair.earliest.timestamp(), first.timestamp(),
                         max(pair.received.values()).timestamp())
+        if diagnose_loss:
+            if pair.board == "s3":
+                lookups = {}
+            lookups[pair.board] = kind
+            if pair.board == "waveshare":
+                window = mesh_window(samples, rows, max(pair.received.values()).timestamp(),
+                                     rounds[pair.index].timestamp())
+                windows[window] += 1
+                for direction in losses.get(pair.index, ()):
+                    contexts.append(dict(round=pair.index, direction=direction, wired_lookups=lookups,
+                                         mesh_window=window))
         groups[pair.board, pair.size, kind].extend(pair.rtts)
         gap = round((second-first).total_seconds()*1000, 3)
         spacing[max(pair.rtts) >= 1000].append(gap)
@@ -142,15 +214,28 @@ def analyze(directory, root, mode, table, events, *, progress=False, btmf=False)
     streams = []
     for (name, size, kind), values in sorted(groups.items()):
         counts[kind] += len(values)//2
-        streams.append(dict(board=name, payload=size, lookup=kind, **latency_summary(values)))
+        stream = dict(board=name, payload=size, lookup=kind, **latency_summary(values))
+        if diagnose_loss:
+            # wired_pair returns sequence order, even for reordered replies.
+            stream["over_500_ms"] = sum(v > 500 for v in values)
+            stream["by_sequence"] = [
+                dict(seq=i, over_500_ms=sum(v > 500 for v in values[i::2]), **latency_summary(values[i::2]))
+                for i in (0, 1)]
+        streams.append(stream)
     require(len(slow) == result["probes"]["wired_at_least_1s"], "outlier count mismatch")
     gaps = {}
     for delayed, values in spacing.items():
         summary = latency_summary(values)
         del summary["at_least_1s"]
         gaps["slow_pairs" if delayed else "other_pairs"] = dict(min_ms=min(values), **summary)
-    return dict(diagnostic_only=True, rounds=result["probes"]["rounds"], lookup_pairs=counts, latency=streams, send_spacing=gaps,
-                slow_replies=slow, interface_index_verified=observer["interface_index_verified"])
+    output = dict(diagnostic_only=True, rounds=result["probes"]["rounds"], lookup_pairs=counts,
+                  latency=streams, send_spacing=gaps, slow_replies=slow,
+                  interface_index_verified=observer["interface_index_verified"])
+    if diagnose_loss:
+        require(sum(windows.values()) == len(rounds) and len(contexts) == sum(map(len, losses.values())),
+                "mesh context mismatch")
+        output.update(mesh_windows=windows, mesh_losses=contexts)
+    return output
 
 
 if __name__ == "__main__":
@@ -159,12 +244,14 @@ if __name__ == "__main__":
     for arg in ("directory", "table", "events"):
         parser.add_argument(arg, type=Path)
     parser.add_argument("--progress", action="store_true")
+    parser.add_argument("--diagnose-loss", action="store_true",
+                        help="include corroborated mesh timeouts and route windows in progress mode")
     parser.add_argument("--btmf", action="store_true")
     parser.add_argument("--build-root", type=Path, default=Path(__file__).resolve().parents[1])
     args = parser.parse_args()
     try:
         data = analyze(args.directory, args.build_root, args.mode, args.table, args.events,
-                       progress=args.progress, btmf=args.btmf)
+                       progress=args.progress, btmf=args.btmf, diagnose_loss=args.diagnose_loss)
     except (ValueError, KeyError, OSError, OverflowError, TypeError, RecursionError):
         parser.error("check the run and both passive observer logs")
     print(json.dumps(data, indent=2))

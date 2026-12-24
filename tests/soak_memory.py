@@ -1,5 +1,7 @@
 """Synthetic whole-second board clocks and internal heap observations."""
+import json
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -41,6 +43,7 @@ class MemoryTrend(unittest.TestCase):
             report = inspect(logs, root, "soak")
             self.assertTrue(report["diagnostic_only"])
             self.assertNotIn("passed", report)
+            self.assertEqual(report["mesh_losses"], 0)
             self.assertEqual(report["samples"], 577)
             self.assertEqual(report["boards"]["s3"]["hours"], 47)
             self.assertEqual(len(report["boards"]["mp10"]["hourly_medians"]), 47)
@@ -54,6 +57,48 @@ class MemoryTrend(unittest.TestCase):
 
             with patch.object(soak_memory, "report", changing), self.assertRaisesRegex(ValueError, "changed"):
                 inspect(logs, root, "soak")
+
+    def test_loss_requires_progress_and_matching_timeout(self):
+        fixture = run_path(str(Path(__file__).with_name("soak_shortfall.py")))["fixture"]
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            logs = root / "logs"
+            logs.mkdir()
+            fixture(logs, root)
+            timeline = logs / "timeline.jsonl"
+            lines = timeline.read_text().splitlines()
+            row = json.loads(lines[2])
+            row["results"]["m"] = False
+            lines[2] = json.dumps(row)
+            lines[-1] = json.dumps(dict(json.loads(lines[-1]), probe_anomalies=1))
+            timeline.write_text("\n".join(lines) + "\n")
+            with self.assertRaises(ValueError):
+                inspect(logs, root, "soak", progress=True, diagnose_loss=True)
+
+            radio = logs / "mesh.txt"
+            prompt = "open-br> "
+            first, rest = radio.read_text().split(prompt, 1)
+            radio.write_text(first.splitlines()[0] + "\n1 packets transmitted, 0 packets received. "
+                             "Packet loss = 100.0%.\nDone\n" + prompt + rest)
+            for options in ({}, dict(progress=True), dict(diagnose_loss=True)):
+                with self.subTest(options=options), self.assertRaises(ValueError):
+                    inspect(logs, root, "soak", **options)
+            cli = [sys.executable, "-B", soak_memory.__file__, "soak", str(logs),
+                   "--build-root", str(root), "--progress", "--diagnose-loss"]
+            result = json.loads(subprocess.check_output(cli, text=True))
+            self.assertTrue(result["diagnostic_only"])
+            self.assertNotIn("passed", result)
+            self.assertEqual(result["mesh_losses"], 1)
+            event, = result["loss_intervals"]
+            self.assertEqual((event["round"], event["direction"], event["sample_bounds"]), (0, "mp10_to_p4", [0, 1]))
+            self.assertEqual(set(event["boards"]), set(soak_memory.PROFILES))
+            for board, values in event["boards"].items():
+                samples = list(soak_memory.snapshots((logs / (board + ".log")).read_text().splitlines()))
+                self.assertEqual(values, {k: [s["heap"][k] for s in samples[:2]]
+                                          for k in ("free", "min_free", "largest")})
+            self.assertEqual(result["samples"], 577)
+            self.assertEqual(set(result["boards"]), set(soak_memory.PROFILES))
+            self.assertEqual(result["boards"]["p4"]["hours"], 47)
 
     def test_warmup_and_minimum_duration(self):
         rows = polls()

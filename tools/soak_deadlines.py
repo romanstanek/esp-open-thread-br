@@ -4,8 +4,8 @@ from collections import defaultdict
 import json
 from pathlib import Path
 
-from soak_report import MODES, report, require, timeline
-from soak_routes import host_pairs, latency_summary
+from soak_report import MODES, require
+from soak_routes import diagnostic_pairs
 
 
 def windows(values):
@@ -15,26 +15,15 @@ def windows(values):
 
 
 def analyze(directory, root, mode, *, btmf=False, limit=None):
-    wired = directory / "wired.txt"
-    original = wired.read_bytes()
-    with (directory / "timeline.jsonl").open() as stream:
-        origin, _, polls, rounds = timeline(stream, mode, progress=True, mesh_losses={})
-    result = report(directory, root, mode, progress=True, btmf=btmf, diagnose_loss=True)
+    result, pairs, rounds = diagnostic_pairs(directory, root, mode, btmf)
     probes = result["probes"]
-    require(not result["health_issues"] and len(rounds) == probes["rounds"], "inconsistent health or rounds")
-    require(wired.read_bytes().startswith(original), "wired evidence changed")
     if limit is None:
         limit = len(rounds)
     require(0 < limit <= len(rounds), "invalid round limit")
-    all_values, selected = defaultdict(list), defaultdict(list)
-    for pair in host_pairs(original, origin, polls, rounds, mode):
-        key = f"wired_{pair.board}_{pair.size}"
-        all_values[key].extend(pair.rtts)
+    selected = defaultdict(list)
+    for pair in pairs:
         if pair.index < limit:
-            selected[key].extend(pair.rtts)
-    require(sum(map(len, all_values.values())) == probes["wired_replies"], "wired count mismatch")
-    expected = {k: v for k, v in probes["latency"].items() if k.startswith("wired_")}
-    require({k: latency_summary(v) for k, v in all_values.items()} == expected, "wired latency mismatch")
+            selected[f"wired_{pair.board}_{pair.size}"].extend(pair.rtts)
     return dict(diagnostic_only=True, rounds=limit, validated_rounds=len(rounds),
                 mesh_losses_in_validated_rounds=len(probes.get("mesh_losses", [])),
                 wired={k: windows(v) for k, v in sorted(selected.items())})

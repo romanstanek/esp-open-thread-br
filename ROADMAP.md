@@ -69,6 +69,26 @@ Neither interval reported IP errors. These two observations cannot
 establish a cause. The installed images lack the local echo counters
 needed to distinguish a missed request from a missed reply.
 
+The [passive replay](docs/health.md#inspect-route-observations-around-a-failed-mesh-probe)
+of the first 2,930 rounds of the 23 December run covered 2,717 mesh
+windows. All had one unchanged sampled gateway and no conflicting
+route event. The first 213 rounds lacked coverage. Before the P4 to
+MP10 timeout in round 2762 the S3 lookup identified the prefix and
+the Waveshare lookup identified the host. The interface index was
+unverified. These logs cannot confirm packet egress.
+
+For 1,232-byte payloads, the first and second replies exceeded 500 ms
+in 3 and 5 of 786 host lookup pairs respectively. For 1,931 prefix
+lookup pairs the counts were 13 and 14. Three more slow replies fell
+outside observer coverage. Delays occurred in both positions and with
+both lookup classes.
+
+Across the five-minute intervals containing rounds 981 and 2762,
+no board recorded a new minimum free heap or a change in its largest
+free block. Free heap changed by at most 12 bytes between the bounding
+polls in the first run and 4 bytes in the second. These measurements
+cannot resolve transient allocations at the instant of either loss.
+
 The [24 December simulation](docs/health.md#distinguishing-a-timeout-from-a-missing-packet)
 reproduced nine successes out of ten with either radio direction
 interrupted or delayed. Across 100 seeds per build, the candidate
