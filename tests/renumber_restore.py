@@ -179,12 +179,19 @@ def retry_trials(result, frames, failure, late, seed):
                 registered_last=int(ready["sent_ms"] == ready["registered_ms"]))
 
 
-def run(binary, seed, trel, mode, early=False, lan=False, *, arm=None, second=False, gap=False):
+def run(binary, seed, trel, mode, early=False, lan=False, *, arm=None, second=False, gap=False, poll=None):
     lan = lan or arm is not None
     options = {None: [], "B": [], "A": ["--via-a"], "steer": ["--steer-a"]}[arm]
     if second:
         assert arm in ("A", "steer")
-        options.append("--second-cut")
+        if poll is None:
+            options.append("--second-cut")
+        else:
+            assert mode == "auto" and not gap
+            period, hold = poll
+            assert period in (1000, 5000, 8000) and hold in (0, 5000, period)
+            flag = {0: "--gap-rio", 5000: "--gap-rio-wait"}.get(hold, "--gap-rio-period")
+            options.extend(["--late-poll-ms", str(period), flag])
     trial = "wired" if lan else "overlap" if early else "restore"
     early = early or lan
     with TemporaryDirectory() as tmp:
@@ -211,10 +218,14 @@ def run(binary, seed, trel, mode, early=False, lan=False, *, arm=None, second=Fa
         assert failure == enable + 390 * SECOND and int(event[1]) == (arm == "steer")
         early_frames = [(t, f) for t, f in frames if t < failure + 60 * SECOND]
         after = renumber_second.verify(early_frames, failure, result.stdout)
-        late = expiry(frames, failure, old, new, mode == "auto", result.stdout)
+        if poll is None:
+            late = expiry(frames, failure, old, new, mode == "auto", result.stdout)
+        else:
+            (peer,) = re.findall(r"^wired old=(\S+) new=\S+$", result.stdout, re.M)
+            late = (frames, failure, IPv6Address(peer), result.stdout)
         if gap and late["no_preferred_ms"]:
             retry_trials(result, frames, failure, late, seed)
-        signature = request_signature(frames, 12)
+        signature = request_signature(frames, 12 if poll is None else 11)
         frames = [(stamp, frame) for stamp, frame in frames if stamp < failure]
     assert all(a[0] <= b[0] for a, b in zip(frames, frames[1:]))
     if early:

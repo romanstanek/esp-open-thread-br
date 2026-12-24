@@ -46,6 +46,7 @@ if [[ $radio == ON ]]; then
     python3 tests/renumber_restore.py "$build/openbr-renumber" --compare
     python3 tests/renumber_restore.py "$build/openbr-renumber" --second-cut
     python3 tests/renumber_restore.py "$build/openbr-renumber" --probe-gap --seeds 5
+    python3 tests/renumber_poll.py "$build/openbr-renumber" --seeds 2
 else
     python3 tests/renumber_cut_nexus.py "$build/openbr-renumber" --trel
     python3 tests/renumber_restore.py "$build/openbr-renumber" --trel
@@ -54,6 +55,7 @@ else
     python3 tests/renumber_restore.py "$build/openbr-renumber" --trel --compare
     python3 tests/renumber_restore.py "$build/openbr-renumber" --trel --second-cut
     python3 tests/renumber_restore.py "$build/openbr-renumber" --trel --probe-gap --seeds 5
+    python3 tests/renumber_poll.py "$build/openbr-renumber" --trel --seeds 2
 fi
 
 python3 tests/renumber.py "$build" "$@"

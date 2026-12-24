@@ -852,6 +852,54 @@ same millisecond, three earlier and 13 later. The wait cost up to
 fixed ingress and a five-second sleepy polling interval. These simulated
 checks do not measure a physical outage or change firmware policy.
 
+#### Vary the sleepy polling interval after the second cut
+
+The previous test selects seeds with an address gap. The following
+Nexus sweep includes every automatic-policy seed and omits both
+diagnostic probes to NEW during the transition.
+
+```bash
+python3 tests/renumber_poll.py build-ot-radio/openbr-renumber --seeds 100
+python3 tests/renumber_poll.py build-ot-return/openbr-renumber --trel --seeds 100
+```
+
+Keep the five-second poll setting through the first minute after B
+loses power. Then set the external poll interval to one, five or eight
+seconds. Check the keep-alive setting and count data poll transmissions
+between seconds 60 and 180, before the first restored OLD route. These
+counts describe baseline traffic. They cannot establish whether a poll
+succeeded or occurred during a later wait.
+
+Send a single wired echo through A to the previously known OLD address
+at the first 100 ms sample after its route advertisement, five seconds
+later, or after a delay equal to the configured poll interval. The
+five-second cohort shares its fixed and interval-matched run. Each
+send has its own ten-second reply window. Replay checks the same
+first-minute Ethernet history across intervals. Within each interval
+it matches the first OLD advertisement, the frames before the earlier
+send and the exact request bytes across delays.
+
+On 23 December 2026 the 3,200 simulations covered 100 seeds each for
+radio only and TREL, with equal preference and prior steering. Each
+reply count below is out of 400. Times include the interval-matched
+wait and run from the advertisement to the wired reply.
+
+| External interval | Polls in 120 s | Immediate | Fixed 5 s | Interval-matched | Interval-matched reply time |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1 s | 120 | 336 | 400 | 400 | 1.019–2.092 s |
+| 5 s | 24 | 130 | 400 | 400 | 5.096–10.055 s |
+| 8 s | 15 | 93 | 335 | 400 | 8.039–16.033 s |
+
+Every successful probe had an entry for OLD in the parent's child table
+at send time. Every miss lacked that entry and produced no child receipt.
+At one-second polling, matching the interval saved a median four seconds
+over the five-second wait in each group. At eight-second polling it
+recovered all 65 misses. Among pairs where both waits worked, the median
+time difference was zero in each group, but the longer wait cost up to
+8.005 seconds. A wired controller would need independent knowledge of
+the device's address and polling behavior to apply this timing. The
+experiment does not justify a universal five-second timeout.
+
 ### Compare bounded probes
 
 Collect a passive run first. For each subsequent trial recover the same

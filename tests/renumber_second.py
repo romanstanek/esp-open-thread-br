@@ -145,41 +145,56 @@ def verify_retry(frames, control, start, deprecated, new_peer, old_peer, output,
                 child_ms=child, reply_ms=sent + rtt)
 
 
-def _retry_rtt(request, reply, stamp, old_peer, output):
+def _retry_rtt(request, reply, stamp, old_peer, output, ident=12):
     require_routed_pair(request[1], old_peer)
-    assert request[0] == stamp and request[3:6] == (12, True, old_peer)
-    lines = [line for line in output.splitlines() if line.startswith("wired id=12 ")]
+    assert request[0] == stamp and request[3:6] == (ident, True, old_peer)
+    lines = [line for line in output.splitlines() if line.startswith(f"wired id={ident} ")]
     if reply is None:
         assert not lines
         return None
-    assert reply[3:6] == (12, False, old_peer) and reply[6] == request[6]
+    assert reply[3:6] == (ident, False, old_peer) and reply[6] == request[6]
     assert stamp <= reply[0] < stamp + 10 * SECOND
     rtt = (reply[0] - stamp) // MS
-    assert lines == [f"wired id=12 via=A attempted=1 accepted=1 return=A emitted=1 delay={rtt}"]
+    assert lines == [f"wired id={ident} via=A attempted=1 accepted=1 return=A emitted=1 delay={rtt}"]
     return rtt
 
 
 def verify_trigger(frames, control, start, deprecated, new_peer, old_peer, output, rio, hold=0):
     """Check one OLD retry triggered by the first positive OLD advertisement from A."""
     assert old_peer.packed[:8] != new_peer.packed[:8]
+    # Both requests may be sent on the same tick. Preserve capture order.
+    gap, request, *replies = [row for row in _echoes(frames, start) if row[0] >= start + 60 * SECOND]
+    preferred_ms, _, installed = _gap(frames, control, start, deprecated, new_peer, output, gap)
+    result = _trigger(request, replies, start, old_peer, output, rio, hold, 12)
+    sent = result["sent_ms"]
+    assert deprecated <= sent <= deprecated + 20000
+    assert result["preferred"] == int(preferred_ms <= sent)
+    assert sent > deprecated or installed
+    return result
+
+
+def verify_poll(frames, start, old_peer, output, rio, hold):
+    """Check the independent OLD probe without a preceding gap request."""
+    request, *replies = [row for row in _echoes(frames, start) if row[0] >= start + 60 * SECOND]
+    assert request[2].packed[:8] != old_peer.packed[:8]
+    assert not any(line.startswith(("gap ", "wired id=12 ")) for line in output.splitlines())
+    return _trigger(request, replies, start, old_peer, output, rio, hold, 11)
+
+
+def _trigger(request, replies, start, old_peer, output, rio, hold, ident):
     trigger, result = [line for line in output.splitlines() if line.startswith("trigger ")]
     match = re.fullmatch(rf"trigger advertised_ms={rio} sent_ms=(\d+) preferred=([01]) "
                          r"registered=([01]) installed=1", trigger)
     assert match
     sent, preferred, registered = map(int, match.groups())
-    assert hold in (0, 5000) and sent % 100 == 0 and 0 <= sent - rio - hold <= 100
-    assert deprecated <= sent <= deprecated + 20000
+    assert hold in ((0, 1000, 5000, 8000) if ident == 11 else (0, 5000))
+    assert sent % 100 == 0 and 0 <= sent - rio - hold <= 100
     match = re.fullmatch(r"trigger accepted=1 child_ms=(-1|\d+) reply_ms=(-1|\d+)", result)
     assert match
     child, received = map(int, match.groups())
 
-    # Both requests may be sent on the same tick. Preserve capture order.
-    gap, request, *replies = [row for row in _echoes(frames, start) if row[0] >= start + 60 * SECOND]
-    preferred_ms, _, installed = _gap(frames, control, start, deprecated, new_peer, output, gap)
-    assert preferred == int(preferred_ms <= sent)
-    assert sent > deprecated or installed
     assert len(replies) <= 1
-    rtt = _retry_rtt(request, replies[0] if replies else None, start + sent * MS, old_peer, output)
+    rtt = _retry_rtt(request, replies[0] if replies else None, start + sent * MS, old_peer, output, ident)
     assert received == (-1 if rtt is None else sent + rtt)
     if child == -1:
         assert received == -1

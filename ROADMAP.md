@@ -665,7 +665,12 @@ In 146 pairs the first route advertisement preceded registration.
 [Retrying at the next sample](docs/renumbering.md#retry-on-the-first-advertisement-for-old)
 produced 15 of 158 replies. Waiting five seconds after that advertisement
 produced all 158 replies but could add five seconds versus the ten-second
-retry. Verify host address discovery and delivery on hardware.
+retry. In an [all-seed polling sweep](docs/renumbering.md#vary-the-sleepy-polling-interval-after-the-second-cut)
+without diagnostic probes, the same five-second wait missed 65 of 400
+requests at eight-second polling. Matching the wait to the configured
+interval delivered 1,200 of 1,200 replies across one-, five- and
+eight-second settings. Verify host address discovery, device polling
+and delivery on hardware.
 
 The [bounded probe comparison](docs/renumbering.md#compare-bounded-probes)
 used the same simulated topology with six successful eight-byte echoes

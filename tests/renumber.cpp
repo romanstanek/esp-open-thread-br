@@ -160,11 +160,23 @@ int main(int argc, char **argv)
 {
     bool radioOnly = argc >= 2 && !strcmp(argv[1], "--radio-only");
     if (radioOnly) { --argc; ++argv; }
+    unsigned latePoll = 0;
+    if (argc == 7 && !strcmp(argv[4], "--late-poll-ms")) {
+        if (!strcmp(argv[5], "1000")) latePoll = 1000;
+        else if (!strcmp(argv[5], "5000")) latePoll = 5000;
+        else if (!strcmp(argv[5], "8000")) latePoll = 8000;
+        else return 2;
+        argv[4] = argv[6];
+        argc -= 2;
+    }
     GapRetry retry = GapRetry::None;
     if (argc == 5 && !strcmp(argv[4], "--probe-gap")) retry = GapRetry::Ready;
     if (argc == 5 && !strcmp(argv[4], "--gap-delayed")) retry = GapRetry::Delayed;
     if (argc == 5 && !strcmp(argv[4], "--gap-rio")) retry = GapRetry::Advertisement;
     if (argc == 5 && !strcmp(argv[4], "--gap-rio-wait")) retry = GapRetry::AfterPoll;
+    if (latePoll && argc == 5 && !strcmp(argv[4], "--gap-rio-period")) retry = GapRetry::Configured;
+    if (latePoll && retry != GapRetry::Advertisement && retry != GapRetry::AfterPoll &&
+        retry != GapRetry::Configured) return 2;
     const bool probeGap = retry != GapRetry::None;
     const bool secondCut = probeGap || (argc == 5 && !strcmp(argv[4], "--second-cut"));
     if (secondCut) --argc;
@@ -472,7 +484,7 @@ int main(int argc, char **argv)
                 printf("overlap old_slaac_low_ms=%u new_slaac_ms=%u old_rio_low_ms=%u\n",
                        trace.start + deprecated, trace.start + preferred, trace.deprecated);
                 Restore(sim, leader, a, b, child, probes, saved, restoreAuto, radioOnly,
-                        trace.start + deprecated, lan, viaA, steer, secondCut, retry);
+                        trace.start + deprecated, lan, viaA, steer, secondCut, retry, latePoll);
                 SuccessOrQuit(leader.Get<Ip6::Icmp>().UnregisterHandler(handler));
                 return 0;
             }
