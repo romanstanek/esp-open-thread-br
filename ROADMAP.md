@@ -860,6 +860,16 @@ queries and four Ethernet captures. Repeat on hardware with a separate
 browser to verify silence while both proxies are off and fresh replies
 from both after restart.
 
+The 23 December rehearsal with retained `c1bf9e2` images checked 40
+pairs of simulated group and host status replies across five phases.
+All 48 DNS queries and four LAN captures passed replay. Separate
+fault tests introduced active permissions in 12 runs and changed
+historical counters with permissions off in 32 runs. All 44 stopped
+before removing the disposable host and left both mDNS sockets off.
+The permission parser also accepted ten samples from five compiled
+host networking configurations. Physical discovery still needs a
+separate browser and receiving tap after the endurance reservation.
+
 The [Ethernet capture checker](docs/discovery-trial.md#check-the-ethernet-capture)
 replayed 20 native OpenThread trials in synthetic Ethernet frames.
 Each run exercised a same-name port and TXT update, explicit removal,

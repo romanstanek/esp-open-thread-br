@@ -14,17 +14,27 @@ spec = importlib.util.spec_from_file_location("pub_fixture", Path(__file__).with
 pub = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(pub)
 
+STATS = """manual_reverse_echo=0 reverse_requests=8 reverse_replies=7
+auto_reverse_echo=0
+manual_service=off service_requests=19 service_replies=15 service_errors=2 service_unreachable=1
+auto_matter=0
+matter_grants=3 matter_remaining_ms=0 matter_peers=0
+manual_service_reports=0
+"""
+GROUP = "group active=0 joined=0 port=5540 queued=9 sent=7 dropped=2 ethernet=3 errors=1 rejected=4 pending=0\n"
+
 
 def fixture(enabled=False):
     replies, adds = {}, {}
     for board in pub.DIGESTS:
+        replies[board, "lab group status"] = GROUP
         sections = re.split(r"(?m)^((?:ot .*|lab status|lab srp status))\n", pub.sample(board))
         for command, value in zip(sections[1::2], sections[2::2]):
             if command.startswith("ot srp client service add "):
                 adds[board] = (command, value)
                 continue
             if command == "lab status":
-                value = "Next boot: off\n" + value + "auto_reverse_echo=0\n"
+                value = "Next boot: off\n" + value + STATS
                 if board in trial.GATEWAYS:
                     value = value.replace("lab enabled=", "Route update failures=0\nlab enabled=")
             if command == "lab srp status":
@@ -71,6 +81,7 @@ class Registration(unittest.TestCase):
         self.assertCountEqual(self.calls, self.replies.keys())
         self.assertEqual(self.path.stat().st_mode & 0o777, 0o700)
         for board in pub.DIGESTS:
+            self.assertLess(self.calls.index((board, "lab group status")), self.calls.index((board, "lab status")))
             file = self.path / (board + ".log")
             self.assertEqual(file.stat().st_mode & 0o777, 0o600)
             self.assertEqual(file.read_text().splitlines(), [line.strip() for line in pub.sample(board).splitlines()])
@@ -78,6 +89,46 @@ class Registration(unittest.TestCase):
         with self.assertRaises(FileExistsError):
             self.capture()
         self.assertFalse(self.calls)
+
+    def test_reject_active_forwarding(self):
+        changes = (("manual_reverse_echo=0", "manual_reverse_echo=1"),
+                   ("auto_reverse_echo=0", "auto_reverse_echo=1"),
+                   ("manual_service=off", "manual_service=udp/5540"),
+                   ("auto_matter=0", "auto_matter=1"),
+                   ("matter_remaining_ms=0", "matter_remaining_ms=1"),
+                   ("matter_peers=0", "matter_peers=1"),
+                   ("manual_service_reports=0", "manual_service_reports=1"))
+        for board in pub.DIGESTS:
+            for old, new in changes:
+                self.path = self.root / f"{board}-{old}"
+                self.replies, self.adds = fixture()
+                key = board, "lab status"
+                self.replies[key] = self.replies[key].replace(old, new)
+                with self.subTest(board=board, field=old), self.assertRaises(ValueError):
+                    self.capture()
+
+    def test_reject_incomplete_stats(self):
+        for index, line in enumerate(STATS.splitlines(True)):
+            for name, bad in (("missing", ""), ("duplicate", line * 2), ("malformed", line[:-1] + "x\n")):
+                self.path = self.root / f"{index}-{name}"
+                self.replies, self.adds = fixture()
+                key = ("mp10" if index % 2 else "waveshare"), "lab status"
+                self.replies[key] = self.replies[key].replace(line, bad)
+                with self.subTest(row=index, name=name), self.assertRaises(ValueError):
+                    self.capture()
+
+    def test_reject_active_or_invalid_group(self):
+        for board in pub.DIGESTS:
+            for index, value in enumerate(("", GROUP * 2, GROUP.replace("active=0", "active=1"),
+                                           GROUP.replace("joined=0", "joined=1"),
+                                           GROUP.replace("pending=0", "pending=1"),
+                                           GROUP.replace("queued=9", "queued=bad"),
+                                           GROUP.replace("port=5540", "port=65536"))):
+                self.path = self.root / f"{board}-{index}"
+                self.replies[board, "lab group status"] = value
+                with self.subTest(board=board, group=value), self.assertRaises(ValueError):
+                    self.capture()
+            self.replies[board, "lab group status"] = GROUP
 
     def test_recheck_before_withdrawal(self):
         self.replies, self.adds = fixture(enabled=True)

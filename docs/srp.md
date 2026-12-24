@@ -1214,13 +1214,23 @@ without prompt or command echo. Preserve `Done` on OT commands and all
 five lines from `lab srp status`. Use board names `mp10`, `p4`, `s3` and
 `waveshare`. Retain the raw console logs separately.
 
-The recorder reads `lab status` on all four boards before and after
-each phase. The 40 excerpts must match the original firmware, radio,
-role, channel, locator, partition, boot ID and gateway prefixes.
-Forwarding counters may advance. Replay lists the boards with boot
-evidence in `boot_id_checked`. A legacy image without an ID cannot
+The recorder reads `lab group status` followed by `lab status` on each
+board before and after each phase. Return both complete replies. The
+40 pairs must match the original firmware, radio, role, channel, locator,
+partition, boot ID and gateway prefixes. Replay lists the boards with
+boot evidence in `boot_id_checked`. A legacy image without an ID cannot
 exclude a reboot that returns to the same topology. Earlier transcripts
-without the status checks need their original replay tool.
+without the group and service rows need their original replay tool.
+
+Require inactive group forwarding with no membership or pending standby,
+both reverse echo modes off, manual service and reports off, and no active
+Matter peers or remaining grant time. A closed group can retain its port.
+Historical counts can be nonzero. Keep the group status and six permission
+rows from `manual_reverse_echo` through `manual_service_reports` stable on
+each board. Replay compares them across all five phases. A new Matter grant
+can expire before a poll and still change the grant count. Ordinary
+`lab enabled` echo and denial counters may advance. Sampling cannot rule
+out a brief change that leaves no counter or state difference.
 
 ```python
 from pathlib import Path
@@ -1322,6 +1332,11 @@ On live status reads the runner rejects pending boot restore, incomplete
 route withdrawal and failed cleanup before saving the identity excerpt.
 A completed automatic restore followed by a clean stop is valid. Keep
 the full console logs because replay cannot reconstruct the omitted rows.
+The runner compares forwarding permissions and counters from the initial
+registration through the final phase, including the second registration
+check and the last four reads of group and host status before removal.
+The standalone registration excerpts preserve their earlier format.
+Only the five phase logs retain the paired status samples for replay.
 
 ```python
 from split_run import run

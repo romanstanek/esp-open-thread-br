@@ -32,7 +32,8 @@ def run(directory, servers, peers, root, links, browser, *, exchange, adds, capt
     require(owns_lamp() is True, "require exclusive ownership of test registration")
     directory.mkdir(mode=0o700)
     initial = directory / "registration"
-    ports = split_registration.collect(initial, servers, peers, root, exchange, adds)
+    forwarding = {}
+    ports = split_registration.collect(initial, servers, peers, root, exchange, adds, forwarding=forwarding)
     expected = split_trial.identities(initial)
     routers = split_trial.router_specs(links, peers)
 
@@ -41,7 +42,7 @@ def run(directory, servers, peers, root, links, browser, *, exchange, adds, capt
     def observe(name, *, last_poll=None):
         nonlocal previous
         _, previous = split_trial.record_phase(directory, name, servers, peers, ports, exchange, previous,
-                                               expected=expected, last_poll=last_poll)
+                                               expected=expected, forwarding=forwarding, last_poll=last_poll)
 
     def verify_sessions(*, removed):
         for i, board in enumerate(split_trial.GATEWAYS):
@@ -65,7 +66,8 @@ def run(directory, servers, peers, root, links, browser, *, exchange, adds, capt
 
     def recheck():
         current = directory / "prewithdraw"
-        require(split_registration.collect(current, servers, peers, root, exchange, adds, enabled=True)
+        require(split_registration.collect(current, servers, peers, root, exchange, adds, enabled=True,
+                                           forwarding=forwarding)
                 == ports, "SRP endpoints changed")
         require(split_trial.identities(current) == expected, "topology changed")
         require(owns_lamp() is True, "lost ownership of test registration")
@@ -140,7 +142,11 @@ def run(directory, servers, peers, root, links, browser, *, exchange, adds, capt
             check_candidate()
             # The probes leave several seconds for a publisher to reboot
             # after the registration check. Read Waveshare last.
-            split_trial.check_hosts(lambda board, cmd: split_trial.status_excerpt(exchange(board, cmd)), expected)
+            def live(board, cmd):
+                reply = exchange(board, cmd)
+                return split_trial.status_excerpt(reply) if cmd == "lab status" else reply
+
+            split_trial.check_hosts(live, expected, forwarding)
             require(owns_lamp() is True, "lost ownership before removal")
             require(exchange("waveshare", "ot srp client host remove 1").strip() == "Done",
                     "lamp removal not acknowledged")

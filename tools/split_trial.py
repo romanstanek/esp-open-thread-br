@@ -16,6 +16,7 @@ import time
 from typing import NamedTuple
 
 from handoff_peers import qualified_candidate
+from matter_stats import _counters
 from mdns_pcap import _frames, ipv6_vlan
 from mdns_wire import require
 from restore_trial import status_boot_id
@@ -107,12 +108,50 @@ def identities(registration_dir):
     return result
 
 
-def check_hosts(exchange, expected):
+GROUP_STATUS = "lab group status"
+PERMISSIONS = ("manual_reverse_echo=", "auto_reverse_echo=", "manual_service=",
+               "auto_matter=", "matter_grants=", "manual_service_reports=")
+
+
+def group_off(reply):
+    # group_close clears active/joined/pending but retains the old port
+    # and lifetime counters, including the cumulative enqueue count.
+    require(isinstance(reply, str), "missing group status")
+    fields = _counters(reply.strip(), "active joined port queued sent dropped ethernet errors rejected pending",
+                       prefix="group ")
+    require(fields["port"] <= 65535 and not any(fields[k] for k in ("active", "joined", "pending")),
+            "group forwarding not idle")
+    return fields
+
+
+def permissions_off(lines):
+    require(len(lines) == len(PERMISSIONS), "incomplete forwarding status")
+    _counters(lines[0], "reverse_requests reverse_replies", prefix="manual_reverse_echo=0 ")
+    _counters(lines[2], "service_requests service_replies service_errors service_unreachable",
+              prefix="manual_service=off ")
+    matter = _counters(lines[4], "matter_grants matter_remaining_ms matter_peers")
+    require(lines[1] == "auto_reverse_echo=0" and lines[3] == "auto_matter=0" and
+            lines[5] == "manual_service_reports=0" and not matter["matter_remaining_ms"] and
+            not matter["matter_peers"], "unexpected discovery forwarding permission")
+
+
+def check_idle(board, group, permissions, forwarding):
+    permissions_off(permissions)
+    # Historical counts are fine. A new grant can expire before the
+    # next read, leaving only the changed grant count behind.
+    sample = (group, permissions)
+    require(forwarding.setdefault(board, sample) == sample, "forwarding changed during discovery")
+
+
+def check_hosts(exchange, expected, forwarding):
     for board, identity in expected.items():
+        group = group_off(exchange(board, GROUP_STATUS))
         rows = exchange(board, "lab status").splitlines()
-        require(rows and rows[:-1] == identity and re.fullmatch(
-            rf"lab enabled={int(board in GATEWAYS)} requests=\d+ replies=\d+ denied=\d+", rows[-1]),
+        boundary = len(identity)
+        require(len(rows) > boundary and rows[:boundary] == identity and re.fullmatch(
+            rf"lab enabled={int(board in GATEWAYS)} requests=\d+ replies=\d+ denied=\d+", rows[boundary]),
             "topology changed during discovery")
+        check_idle(board, group, rows[boundary+1:], forwarding)
 
 
 def status_excerpt(reply):
@@ -144,14 +183,13 @@ def status_excerpt(reply):
     key = "p4_boot_id" if any(line.startswith("p4_boot_id") for line in lines) else "uart_boot_id"
     status_boot_id(lines, key)
     fields = ("app_elf_sha256=", "host=", "thread_router", key, "routes ready", "lab enabled=")
-    lines = [line for line in lines if line.startswith(fields)]
-    return "\n".join(lines)
+    return "\n".join(line for line in lines if line.startswith(fields + PERMISSIONS))
 
 
-def phase(name, servers, peers, ports, exchange, expected, previous=None, *, last_poll=None):
+def phase(name, servers, peers, ports, exchange, expected, previous=None, *, forwarding, last_poll=None):
     """Run the identical sequence against live console adapters or saved responses."""
     mode = PHASES[name]
-    check_hosts(exchange, expected)
+    check_hosts(exchange, expected, forwarding)
     labels = tuple(split_thread.PUBLISHERS)
     for board, server in zip(GATEWAYS, servers):
         lines = exchange(board, "ot ipaddr mleid").split()
@@ -205,7 +243,7 @@ def phase(name, servers, peers, ports, exchange, expected, previous=None, *, las
                 baseline = current
                 count += 1
         split_thread.verify("\n".join(transcript), servers, peers, mode)
-    check_hosts(exchange, expected)
+    check_hosts(exchange, expected, forwarding)
     return count, baseline
 
 
@@ -224,7 +262,8 @@ def collect(directory, name, servers, peers, root, exchange):
     return record_phase(directory, name, servers, peers, ports, exchange)[0]
 
 
-def record_phase(directory, name, servers, peers, ports, exchange, previous=None, *, expected=None, last_poll=None):
+def record_phase(directory, name, servers, peers, ports, exchange, previous=None, *, expected=None,
+                 forwarding=None, last_poll=None):
     """Continue an already verified session, checking counters before issuing queries."""
     require(name in PHASES, "unknown discovery phase")
     if expected is None:
@@ -241,7 +280,8 @@ def record_phase(directory, name, servers, peers, ports, exchange, previous=None
             log.write(json.dumps([start, end, board, command, reply]) + "\n")
             log.flush()
             return reply
-        return phase(name, servers, peers, ports, ask, expected, previous, last_poll=last_poll)
+        return phase(name, servers, peers, ports, ask, expected, previous,
+                     forwarding={} if forwarding is None else forwarding, last_poll=last_poll)
 
 
 def lan(path, routers, lower, upper, *, window=None, **control):
@@ -282,7 +322,7 @@ def verify(directory, servers, peers, root, links, browser, *, report_sha256=Non
     ports = registration(directory, servers, peers, root)
     expected = identities(directory / "registration")
     last, previous = 0, None
-    windows, counts = {}, {}
+    windows, counts, forwarding = {}, {}, {}
     for name in PHASES:
         with (directory / (name + ".jsonl")).open() as log:
             first = None
@@ -299,7 +339,8 @@ def verify(directory, servers, peers, root, links, browser, *, report_sha256=Non
                 last = end
                 return reply
 
-            counts[name], previous = phase(name, servers, peers, ports, read, expected, previous)
+            counts[name], previous = phase(name, servers, peers, ports, read, expected, previous,
+                                           forwarding=forwarding)
             require(not log.readline(), "unexpected command")
             windows[name] = first, last
 

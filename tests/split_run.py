@@ -269,6 +269,70 @@ class Driver(unittest.TestCase):
                 self.assertEqual(lab.removals, int(fault == "after-remove"))
                 self.assertFalse(lab.active)
 
+    def test_forwarding_permissions_block_enable_and_removal(self):
+        faults = (
+            ("s3", "manual_service=off", "manual_service=udp/5540"),
+            ("p4", "manual_service_reports=0", "manual_service_reports=1"),
+            ("waveshare", "manual_reverse_echo=0", "manual_reverse_echo=1"),
+            ("mp10", "auto_reverse_echo=0", "auto_reverse_echo=1"),
+            ("p4", "auto_matter=0", "auto_matter=1"),
+            ("waveshare", "group active=0 joined=0", "group active=1 joined=1"),
+        )
+        for initial in (True, False):
+            for target, old, new in faults:
+                lab = Bench()
+                exchange = lab.exchange
+                injected = False
+                command = "lab group status" if old.startswith("group ") else "lab status"
+
+                def permit(board, cmd):
+                    nonlocal injected
+                    reply = exchange(board, cmd)
+                    if board != target or cmd != command or injected:
+                        return reply
+                    if not initial and not (lab.withdrawing and len(lab.queries) == 7):
+                        return reply
+                    self.assertEqual(lab.active, set() if initial else {"mp10", "p4"})
+                    self.assertIn(old, reply)
+                    injected = True
+                    if old == "auto_matter=0":
+                        reply = reply.replace("matter_remaining_ms=0 matter_peers=0",
+                                              "matter_remaining_ms=60000 matter_peers=1")
+                    return reply.replace(old, new)
+
+                with self.subTest(initial=initial, fault=old), patch.object(lab, "exchange", side_effect=permit) as calls:
+                    with self.assertRaisesRegex(ValueError, "forwarding permission|group forwarding|invalid lab stats"):
+                        lab.execute()
+                    self.assertTrue(injected)
+                    self.assertEqual((lab.removals, len(lab.queries)), (0, 0 if initial else 7))
+                    self.assertFalse(lab.active)
+                    if initial:
+                        self.assertFalse(any(cmd.startswith("lab srp mdns ") for (_, cmd), _ in calls.call_args_list))
+
+    def test_idle_counters_changed_before_removal(self):
+        # An intervening grant or transmission can have ended by the
+        # next sample. Keep the permission bits off in all replies.
+        for board in pub.DIGESTS:
+            for probes in (5, 7):
+                for old, new in (("matter_grants=3", "matter_grants=4"),
+                                 ("reverse_requests=8", "reverse_requests=9"),
+                                 ("service_replies=15", "service_replies=16"),
+                                 ("queued=9", "queued=10")):
+                    lab = Bench()
+                    exchange = lab.exchange
+
+                    def changed(target, command):
+                        reply = exchange(target, command)
+                        if lab.withdrawing and len(lab.queries) == probes and target == board:
+                            return reply.replace(old, new)
+                        return reply
+
+                    with self.subTest(board=board, probes=probes, counter=old), patch.object(lab, "exchange", changed):
+                        with self.assertRaisesRegex(ValueError, "forwarding changed"):
+                            lab.execute()
+                        self.assertEqual((lab.removals, len(lab.queries)), (0, probes))
+                        self.assertFalse(lab.active)
+
     def test_late_refresh_cannot_extend_wait_over_budget(self):
         lab = Bench("late-refresh")
         with self.assertRaisesRegex(ValueError, "withdrawal TTL budget"):

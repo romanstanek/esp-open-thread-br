@@ -37,7 +37,11 @@ different registrations. Run them in separate sessions.
    and run `python3 tools/qualify_fleet.py --check --status-dir private/btmf-preflight`.
    Require one leader, four distinct router locators, one channel and
    one partition. Check the actual boot and forwarding state before setup.
-   Keep service, reverse echo and group forwarding off.
+   Keep service, reverse echo and group forwarding off. Include
+   `lab group status` and the complete `lab status` reply in the console
+   adapter. A pending group standby or a change in grant or service
+   counters stops the five-phase runner. Investigate unexpected activity
+   before continuing. Do not disable another trial's permissions.
 
    | Board | Retained build | Split trial role |
    | --- | --- | --- |

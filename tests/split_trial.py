@@ -30,6 +30,8 @@ wire = fixture("split_wire")
 links = ["fe80::1", "fe80::2"]
 browser = "fe80::3"
 routers = [(*row[:-1], str(peer)) for row, peer in zip(wire.ROUTERS, pub.PEERS)]
+BRACKET = [(board, command) for board in trial.GATEWAYS + trial.OBSERVERS
+           for command in ("lab group status", "lab status")]
 
 
 def probe(sec, source=browser, mac=3, query=QUERY):
@@ -45,7 +47,7 @@ class Console:
         self.replies, _ = registration.fixture()
 
     def exchange(self, board, command):
-        if command == "lab status":
+        if command in ("lab group status", "lab status"):
             return self.replies[board, command]
         if board in trial.GATEWAYS:
             i = trial.GATEWAYS.index(board)
@@ -138,13 +140,13 @@ class Replay(unittest.TestCase):
         result = self.verify()
         self.assertEqual(result["queries"], dict(local=8, both=12, disabled=8, restored=12, withdrawn=8))
         self.assertCountEqual(result["boot_id_checked"], pub.DIGESTS)
-        bracket = [(board, "lab status") for board in trial.GATEWAYS + trial.OBSERVERS]
         for phase in trial.PHASES:
             rows = (self.root / (phase + ".jsonl")).read_text().splitlines()
             commands = [tuple(json.loads(row)[2:4]) for row in rows]
-            self.assertEqual(commands[:4], bracket)
-            self.assertEqual(commands[-4:], bracket)
-            self.assertEqual(sum(command == "lab status" for _, command in commands), 8)
+            self.assertEqual(commands[:len(BRACKET)], BRACKET)
+            self.assertEqual(commands[-len(BRACKET):], BRACKET)
+            for name in ("lab group status", "lab status"):
+                self.assertEqual(sum(command == name for _, command in commands), 8)
         with self.assertRaises(FileExistsError):
             trial.collect(self.root, "local", pub.SERVERS, pub.PEERS, self.root, self.fail)
 
@@ -155,7 +157,7 @@ class Replay(unittest.TestCase):
             for i, board in enumerate(trial.GATEWAYS):
                 for line, field in ((2, "tx_multicast"), (2, "rx"), (3, "tx"), (3, "rx")):
                     rows = list(map(json.loads, original.splitlines()))
-                    row = rows[8+i]
+                    row = rows[len(BRACKET)+4+i]
                     self.assertEqual(row[2:4], [board, "lab srp status"])
                     lines = row[-1].splitlines()
                     value = 10 * interval + i
@@ -173,12 +175,14 @@ class Replay(unittest.TestCase):
         path = self.root / "withdrawn.jsonl"
         rows = list(map(json.loads, path.read_text().splitlines()))
         # P4 can still receive multicast traffic while S3 queries MP10.
-        for row in rows[10:]:
+        for row in rows[len(BRACKET)+6:]:
             if row[2:4] == ["p4", "lab srp status"]:
                 row[-1] = row[-1].replace(" rx=31 ", " rx=34 ")
         path.write_text("".join(json.dumps(row)+"\n" for row in rows))
         self.verify()
-        rows[-5][-1] = rows[-5][-1].replace(" rx=34 ", " rx=33 ")
+        last = rows[-len(BRACKET)-1]
+        self.assertEqual(last[2:4], ["p4", "lab srp status"])
+        last[-1] = last[-1].replace(" rx=34 ", " rx=33 ")
         path.write_text("".join(json.dumps(row)+"\n" for row in rows))
         with self.assertRaisesRegex(ValueError, "mDNS traffic"):
             self.verify()
@@ -203,7 +207,7 @@ class Replay(unittest.TestCase):
                                 (5, "services=1", "services=0"), (7, "success=13", "success=12"),
                                 (7, "dnssd_srp=8", "dnssd_srp=7"), (8, "success=15", "success=16"),
                                 (8, "failure=0", "failure=1"), (6, "lamp", "desk")):
-            index = 4 + offset
+            index = len(BRACKET) + offset
             with self.subTest(index=index, old=old):
                 item = rows[index]
                 self.assertIn(old, item[-1])
@@ -215,10 +219,59 @@ class Replay(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.verify()
 
+    def test_each_bracket_requires_idle_group_and_unicast_policy(self):
+        path = self.root / "both.jsonl"
+        rows = [json.loads(line) for line in path.read_text().splitlines()]
+
+        def reject(index, *replacement):
+            changed = rows[:index] + list(replacement) + rows[index+1:]
+            path.write_text("".join(json.dumps(row) + "\n" for row in changed))
+            with self.assertRaises(ValueError):
+                self.verify()
+
+        for index, row in enumerate(rows):
+            board, command, reply = row[2:]
+            if command == "lab group status":
+                with self.subTest(index=index, board=board, missing=True):
+                    reject(index)
+                changes = (("active=0", "active=1"), ("joined=0", "joined=1"),
+                           ("pending=0", "pending=1"), ("group active=", "unknown active="))
+            elif command == "lab status":
+                with self.subTest(index=index, board=board, incomplete=True):
+                    reject(index, [*row[:-1], reply.replace("auto_matter=0\n", "")])
+                changes = (("auto_matter=0", "auto_matter=1"),
+                           ("matter_remaining_ms=0", "matter_remaining_ms=1000"),
+                           ("matter_peers=0", "matter_peers=1"),
+                           ("manual_reverse_echo=0", "manual_reverse_echo=1"),
+                           ("auto_reverse_echo=0", "auto_reverse_echo=1"),
+                           ("manual_service=off", "manual_service=udp/5540"),
+                           ("manual_service_reports=0", "manual_service_reports=1"))
+            else:
+                continue
+            for before, after in changes:
+                with self.subTest(index=index, board=board, field=before):
+                    self.assertIn(before, reply)
+                    reject(index, [*row[:-1], reply.replace(before, after)])
+
+    def test_permission_history_across_phases(self):
+        path = self.root / "restored.jsonl"
+        original = path.read_text()
+        for old, new in (("matter_grants=3", "matter_grants=4"), ("queued=9", "queued=10"),
+                         ("service_requests=19", "service_requests=0"), ("reverse_replies=7", "reverse_replies=8")):
+            # Change both brackets together to defeat a within-phase-only comparison.
+            self.assertEqual(original.count(old), 8)
+            path.write_text(original.replace(old, new))
+            with self.subTest(field=old), self.assertRaisesRegex(ValueError, "forwarding changed"):
+                self.verify()
+        path.write_text(original.replace("lab enabled=1 requests=", "lab enabled=1 requests=1"))
+        self.verify()
+
     def test_status_identity(self):
         path = self.root / "both.jsonl"
         rows = [json.loads(line) for line in path.read_text().splitlines()]
-        for index in (*range(4), *range(-4, 0)):
+        for index, row in enumerate(rows):
+            if row[3] != "lab status":
+                continue
             board = rows[index][2]
             reply = rows[index][-1]
             marker = pub.boot_line(board).strip()
@@ -264,7 +317,8 @@ class Replay(unittest.TestCase):
             path = self.root / (phase + ".jsonl")
             original = path.read_text()
             rows = [json.loads(line) for line in original.splitlines()]
-            for index in (8, 9, 11, 12):  # both gateway baselines and their first query snapshots
+            for offset in (4, 5, 7, 8):  # both gateway baselines and their first query snapshots
+                index = len(BRACKET) + offset
                 reply = rows[index][-1]
                 self.assertEqual(rows[index][-2], "lab srp status")
                 for extra in ("mdns_follow=1 pending=0", "mdns_follow=1 pending=1", "lab srp mdns follow"):
@@ -276,7 +330,8 @@ class Replay(unittest.TestCase):
             if phase == "both":
                 # Follow may already have been turned off again by the next
                 # poll. Its extra socket open must still invalidate the trial.
-                rows[11][-1] = rows[11][-1].replace("opened=1", "opened=2")
+                row = rows[len(BRACKET) + 7]
+                row[-1] = row[-1].replace("opened=1", "opened=2")
                 path.write_text("".join(json.dumps(row) + "\n" for row in rows))
                 with self.assertRaisesRegex(ValueError, "session changed"):
                     self.verify()

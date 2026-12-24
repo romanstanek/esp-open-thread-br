@@ -13,7 +13,7 @@ import re
 from mdns_wire import require
 import split_publishers
 from split_thread import PUBLISHERS, address
-from split_trial import GATEWAYS, OBSERVERS, status, status_excerpt
+from split_trial import GATEWAYS, GROUP_STATUS, OBSERVERS, PERMISSIONS, check_idle, group_off, status, status_excerpt
 
 CLIENT = ("ot ipaddr -v", "ot srp client state", "ot srp client server",
           "ot srp client host", "ot srp client service")
@@ -34,8 +34,6 @@ def receipts(adds):
 
 
 def excerpt(command, reply, enabled):
-    if command == "lab status":
-        return [command, *status_excerpt(reply).splitlines()]
     require(isinstance(reply, str), "missing command reply")
     lines = [line.strip() for line in reply.splitlines() if line.strip()]
     require(lines and not any(line.startswith(("Error", "open-br>", "ot ", "lab status", "lab srp status"))
@@ -50,7 +48,7 @@ def excerpt(command, reply, enabled):
     return [command, *lines]
 
 
-def collect(directory, servers, peers, root, exchange, adds, *, enabled=False):
+def collect(directory, servers, peers, root, exchange, adds, *, enabled=False, forwarding=None):
     """Return the verified unicast ports. Keep failed runs in their own directory."""
     require(type(enabled) is bool, "expected an explicit mDNS state")
     directory = Path(directory)
@@ -59,13 +57,21 @@ def collect(directory, servers, peers, root, exchange, adds, *, enabled=False):
             and address(str(ip)) == ip for ip in endpoints) and len(set(endpoints)) == 4,
             "expected four distinct endpoints")
     recorded = receipts(adds)
+    if forwarding is None:
+        forwarding = {}
     directory.mkdir(mode=0o700)
     for board in (*OBSERVERS, *GATEWAYS):
         path = directory / (board + ".log")
         with os.fdopen(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w") as out:
+            group = group_off(exchange(board, GROUP_STATUS))
+            rows = status_excerpt(exchange(board, "lab status")).splitlines()
+            check_idle(board, group, rows[-len(PERMISSIONS):], forwarding)
             if board in recorded:
                 print(*recorded[board], sep="\n", file=out)
-            for command in ("lab status", *(CLIENT if board in OBSERVERS else SERVER)):
+            # Retain the standalone publisher format. Phase logs keep
+            # the group and permission rows for independent replay.
+            print("lab status", *rows[:-len(PERMISSIONS)], sep="\n", file=out)
+            for command in (CLIENT if board in OBSERVERS else SERVER):
                 print(*excerpt(command, exchange(board, command), enabled), sep="\n", file=out)
     try:
         with redirect_stdout(StringIO()):
