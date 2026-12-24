@@ -406,7 +406,12 @@ on physical devices.
 
 Run `tools/test-native-discovery.sh` in the pinned environment, then
 `python3 tests/discovery_capture.py --sweep build-ot-native-mdns` to
-repeat the 100 trials.
+repeat the 100 trials. Each trial also drops the unsolicited rename
+traffic and shifts the first browse and replies together. Across 100
+native simulations replayed in synthetic Ethernet frames, the checker
+accepted all 100 first publications exactly twelve seconds after the
+first server sample and rejected all 100 one nanosecond later. This
+checks the evidence window. Physical network timing remains unmeasured.
 
 Wait through the longest expiry of all prior
 `bench`, `studio` and `lab-node` records, including host refreshes between
@@ -509,10 +514,13 @@ milliseconds (for example, convert `153.119` to `153119`) or the word
 `deleted` when the server retains the deleted entry. Never substitute
 a timeout, missing entry or remaining key lease.
 
-The first sample must complete within twelve seconds of the first
-positive studio service record and describe a grant already in effect
-then, allowing 1.25 seconds of uncertainty. A positive record after
-its own goodbye fails even when the PTR goodbye comes later.
+The first server sample may finish up to twelve seconds before or after
+the first positive studio service record on Ethernet. That record must
+precede the original estimated expiry. Allow 1.25 seconds of uncertainty
+when checking that the grant had begun by the time of publication.
+A later renewal cannot establish that the original grant was advertised.
+A positive record after its own goodbye fails even when the PTR goodbye
+comes later.
 Start as soon as the replacement registers. Sample every ten seconds
 through renewal, immediately after clear and every second near expiry
 until deletion. Keep each command under one second. The checker allows

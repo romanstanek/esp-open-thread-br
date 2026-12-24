@@ -80,6 +80,32 @@ def loss_delays(times, frames, peer):
     return delays
 
 
+def publication_boundary(times, frames, peer, leases):
+    check = unittest.TestCase()
+    # Drop the unsolicited rename traffic and delay the first browse
+    # and its replies together, leaving the renewal browse intact.
+    queries = [stamp for stamp, src, _, payload in frames
+               if times[4] <= stamp < times[5] and src == BROWSER and payload == QUERY]
+    first, second = queries
+    answer = next(t for t, src, _, payload in frames if first < t < second and src == ROUTER
+                  and any(ttl and kind in (PTR, SRV, TXT) for _, kind, ttl, _ in records(payload)))
+    limit = int(leases[0].split()[0]) + 12 * SECOND
+
+    def replay(delay):
+        shifted = [(t + delay if first <= t < second else t, src, dst, payload)
+                   for t, src, dst, payload in frames if not times[4] <= t < first]
+        return verify(packets(BytesIO(capture(shifted))), times, ROUTER, BROWSER, peer, leases=leases)
+
+    check.assertGreaterEqual(replay(limit - answer)["studio"]["renewals"], 1)
+    with check.assertRaisesRegex(ValueError, "missing original studio grant"):
+        replay(limit - answer + 1)
+
+
+def load_leases(path):
+    return [f"{int(ms) * 10**6} {value}" for line in path.read_text().splitlines()
+              if line.startswith("LEASE ") for _, ms, value in [line.split()]]
+
+
 def sweep(build):
     import statistics
     import subprocess
@@ -91,13 +117,19 @@ def sweep(build):
         for _ in range(100):
             with path.open("wb") as log:
                 subprocess.run([build / "openbr-native-mdns", "--trial"], stdout=log, check=True, timeout=30)
-            rows.append(loss_delays(*load(path)))
+            trial = load(path)
+            rows.append(loss_delays(*trial))
+            publication_boundary(*trial, load_leases(path))
     for lost, delays in enumerate(zip(*rows)):
         print(f"lost={lost} first update ms min={min(delays)} median={statistics.median(delays)} max={max(delays)}")
+    print("PASS  100 simulated rename trials at the 12-second publication boundary")
     print("PASS  100 simulated service updates with 0 to 3 missing announcements")
 
 
 class Trial(unittest.TestCase):
+    def test_first_ethernet_publication_after_lost_announcements(self):
+        publication_boundary(times, frames, peer, leases)
+
     def test_server_lease(self):
         result = verify(packets(BytesIO(capture(frames))), times, ROUTER, BROWSER, peer, leases=leases)
         studio = result["studio"]
@@ -335,6 +367,5 @@ if __name__ == "__main__":
         sys.exit()
     path = Path(sys.argv.pop(1))
     times, frames, peer = load(path)
-    leases = [f"{int(ms) * 10**6} {value}" for line in path.read_text().splitlines()
-              if line.startswith("LEASE ") for _, ms, value in [line.split()]]
+    leases = load_leases(path)
     unittest.main()

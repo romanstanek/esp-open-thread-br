@@ -161,6 +161,36 @@ class Trial(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "update: conflicting"):
             self.check(lambda *_: None, [(20, changed)])
 
+    def test_original_grant_must_overlap_first_publication(self):
+        second = trial.SECOND
+        times = [s * second for s in (1, 2, 3, 4, 26, 410, 710, 720)]
+        samples = []
+        for stamp in range(28, 568, 10):
+            grant = max(t for t in (27, 117, 207, 297, 387) if t <= stamp)
+            samples.append(f"{stamp * second} {(grant + 180 - stamp) * 1000}")
+        samples.append(f"{567 * second} deleted")
+
+        def replay(first):
+            return trial.verify_leases(samples, times, 567 * second, first_positive=first)
+
+        replay(40 * second)
+        # The original grant expired at 207 s. Later renewals cannot
+        # establish publication on Ethernet during that first grant.
+        for first in (40 * second + 1, 207 * second, 215 * second):
+            with self.subTest(first=first), self.assertRaisesRegex(ValueError, "missing original studio grant"):
+                replay(first)
+
+        # Even within the twelve-second sampling window, publication
+        # at the first expiry cannot prove the original grant was seen.
+        samples = [f"{198 * second} 9000"]
+        for stamp in range(208, 568, 10):
+            grant = max(t for t in (206, 297, 387) if t <= stamp)
+            samples.append(f"{stamp * second} {(grant + 180 - stamp) * 1000}")
+        samples.append(f"{567 * second} deleted")
+        replay(205 * second)
+        with self.assertRaisesRegex(ValueError, "missing original studio grant"):
+            replay(207 * second)
+
     def test_late_grants(self):
         times = [s * trial.SECOND for s in (1, 2, 3, 4, 10, 205, 710, 720)]
 
