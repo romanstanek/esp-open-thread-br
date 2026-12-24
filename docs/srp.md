@@ -1656,14 +1656,15 @@ the cached port still works. These probes use Thread-local UDP.
 
 On 24 December both browsers first showed the full updated record set
 in the same 100 ms sample in every trial. Times below are simulated
-seconds from the cut, with 100 matched seeds per configuration.
+seconds from the cut at the default 180-second TTL, with 100 matched
+seeds per configuration.
 
 | Configuration | Immediate edit, min / median / max | Deferred edit, min / median / max | Immediate edit earlier |
 | --- | ---: | ---: | ---: |
 | TREL enabled | 102.1 / 108.7 / 160.3 | 135.2 / 141.5 / 168.0 | 95/100 |
 | Radio only | 102.3 / 108.05 / 136.6 | 134.9 / 140.25 / 168.5 | 100/100 |
 
-The continuous browser retained the complete old tuple until the new
+At that TTL the continuous browser retained the complete old tuple until the new
 one appeared. No sample showed missing or mixed records. Shorter
 transitions remain possible. In both configurations replacement
 selection coincided with removal of the old SRP server in Network
@@ -1678,6 +1679,38 @@ datagram reached the updated service. Both browsers stayed current
 over a further 180 seconds of sampling and cleared after explicit
 removal. On hardware, check the actual service endpoint as well as
 the browse result and record when each changes.
+
+#### Shortening the cache lifetime
+
+The same sweep repeats each cut with `--ttl-60`. Both gateways must
+grant a 180-second service lease with the same key lease. Both observers
+check the positive PTR, SRV, TXT and AAAA callback TTLs. The publisher
+resets the service lease field to zero before reusing the entry so the
+client applies its configured default. In the pinned stack the field
+can still contain an internal flag after clearing a service. Before
+this correction, seed 1 with TREL and an immediate edit produced a
+97,200-second replacement lease and a PTR TTL of 2,147,482 seconds.
+The table above uses the corrected runs.
+
+These are median simulated seconds across the same 100 seeds per row.
+Old and empty columns count 100 ms samples before the first complete
+update. Empty means all four records were absent. The final column
+counts seeds where the new answer appeared earlier at the shorter TTL.
+
+| 60 s TTL | Old listing | Empty browser | First complete update | Earlier than 180 s TTL |
+| --- | ---: | ---: | ---: | ---: |
+| TREL, immediate | 52.1 | 55.55 | 107.75 | 54/100 |
+| Radio only, immediate | 52.1 | 55.3 | 107.5 | 51/100 |
+| TREL, deferred | 52.4 | 88.35 | 140.8 | 53/100 |
+| Radio only, deferred | 52.4 | 87.3 | 139.8 | 53/100 |
+
+The continuous browser had already cached records before the cut.
+In every shorter-TTL trial this browser had empty samples and no
+partial or mixed samples. Empty time can span multiple intervals. The shorter TTL reduced exposure to an
+obsolete port after an immediate edit, but also hid the original
+service in the deferred control while its port was still correct.
+Neither transport showed a consistent improvement in discovery time.
+These simulations leave firmware defaults unchanged.
 
 ### Ethernet UDP after discovery
 

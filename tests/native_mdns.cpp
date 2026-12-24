@@ -217,6 +217,7 @@ static void PendingUpdate(Srp::Client &client, Srp::Client::Service &service)
     static const otDnsTxtEntry txt = {"v", &value, 1};
     stage = "update";
     SuccessOrQuit(client.ClearService(service)); // local only, no deregistration
+    service.mLease = 0; // Discard the previous update flag and request the client default.
     service.mPort = 888;
     service.mTxtEntries = &txt;
     service.mNumTxtEntries = 1;
@@ -354,6 +355,9 @@ static void RunFollow(Srp::Client &client, Srp::Client::Service &service, bool p
         VerifyOrQuit(entry && !otSrpServerServiceIsDeleted(entry) && !otSrpServerHostGetNextService(host, entry) &&
                      otSrpServerServiceMatchesInstanceName(entry, "office._demo._udp.default.service.arpa.") &&
                      otSrpServerServiceGetPort(entry) == 888);
+        otSrpServerLeaseInfo lease{};
+        otSrpServerServiceGetLeaseInfo(entry, &lease);
+        VerifyOrQuit(lease.mLease == 180000 && otSrpServerServiceGetTtl(entry) == 180);
         uint16_t length;
         const uint8_t *txt = otSrpServerServiceGetTxtData(entry, &length);
         VerifyOrQuit(txt && length == 4 && !memcmp(txt, "\003v=2", 4));

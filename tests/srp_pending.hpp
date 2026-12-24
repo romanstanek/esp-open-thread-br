@@ -8,18 +8,21 @@ static void PendingService(Core &sim, Node &peer, Node &first, Node &second, con
     auto selected = [&](const Ip6::SockAddr &server) {
         return client.IsRunning() && client.GetServerAddress() == server;
     };
-    auto edit = [&]() {
-        SuccessOrQuit(client.ClearService(service));
-        value = '2';
-        service.mPort = Port(2);
-        SuccessOrQuit(client.AddService(service));
-    };
     auto cold = [&](unsigned v) {
         return fresh.ptr && fresh.srv == Port(v) && fresh.txt == v && fresh.aaaa;
     };
     VerifyOrQuit(selected(old) && Live(first) && !Live(second) && Complete(1));
+    auto grant = [](Node &node) {
+        auto *h = otSrpServerGetNextHost(&node.GetInstance(), nullptr);
+        auto *s = otSrpServerHostGetNextService(h, nullptr);
+        otSrpServerLeaseInfo info{};
+        otSrpServerServiceGetLeaseInfo(s, &info);
+        VerifyOrQuit(info.mLease == 180000 && info.mRemainingLease && otSrpServerServiceGetTtl(s) == expectedTtl);
+        return info.mKeyLease;
+    };
+    const auto keyLease = grant(first);
     first.SetPowered(false);
-    if (immediate) edit();
+    if (immediate) UpdateService(client, service, value);
     VerifyOrQuit(selected(old) && Advertised(peer, old) && Complete(1));
     Node &observer = sim.CreateNode();
     sim.AdvanceTime(0);
@@ -59,7 +62,7 @@ static void PendingService(Core &sim, Node &peer, Node &first, Node &second, con
     }
 
     unsigned removed = 0, switched = 0, committed = 0, warmAt = 0, coldAt = 0, done = 0;
-    unsigned original = 0, missing = 0, mixed = 0;
+    unsigned original = 0, missing = 0, mixed = 0, empty = 0;
     for (unsigned ms = 100; ms <= 600000; ms += 100) {
         sim.AdvanceTime(100);
         VerifyOrQuit(peer.Get<Mle::Mle>().IsLeader() && second.Get<Mle::Mle>().IsRouter() &&
@@ -76,13 +79,16 @@ static void PendingService(Core &sim, Node &peer, Node &first, Node &second, con
             if (Complete(2)) warmAt = ms;
             else if (Complete(1)) original += 100;
             else if (ptr && srv && txt && aaaa) mixed += 100;
-            else missing += 100;
+            else {
+                missing += 100;
+                if (!ptr && !srv && !txt && !aaaa) empty += 100;
+            }
         } else VerifyOrQuit(Complete(2));
         if (immediate) VerifyOrQuit((!fresh.srv || fresh.srv == Port(2)) && (!fresh.txt || fresh.txt == 2));
         if (!coldAt && cold(2)) coldAt = ms;
         if (coldAt) VerifyOrQuit(cold(2));
         if (!committed && Live(second, immediate ? 2 : 1)) {
-            VerifyOrQuit(switched);
+            VerifyOrQuit(switched && grant(second) == keyLease);
             auto *h = otSrpServerGetNextHost(ot, nullptr);
             uint16_t len;
             const auto *data = otSrpServerServiceGetTxtData(otSrpServerHostGetNextService(h, nullptr), &len);
@@ -92,7 +98,7 @@ static void PendingService(Core &sim, Node &peer, Node &first, Node &second, con
         if (!committed || service.GetState() != Srp::Client::kRegistered ||
             client.GetHostInfo().GetState() != Srp::Client::kRegistered) continue;
         if (value == '1') {
-            edit();
+            UpdateService(client, service, value);
             continue;
         }
         if (warmAt && coldAt && Live(second, 2)) {
@@ -101,6 +107,7 @@ static void PendingService(Core &sim, Node &peer, Node &first, Node &second, con
         }
     }
     VerifyOrQuit(done >= 3000 && removed && !Advertised(peer, old) && selected(replacement));
+    VerifyOrQuit(grant(second) == keyLease);
     Deliver(sim, second, peer, 2);
     // Watch through another full advertised TTL for a stale rebound.
     for (unsigned i = 0; i < 1800; ++i) {
@@ -112,7 +119,8 @@ static void PendingService(Core &sim, Node &peer, Node &first, Node &second, con
     VerifyOrQuit(!Live(second) && !ptr && !srv && !txt && !aaaa &&
                  !fresh.ptr && !fresh.srv && !fresh.txt && !fresh.aaaa);
     printf("pending immediate=%u delivered=%u removed=%u selected=%u committed=%u warm=%u cold=%u done=%u "
-           "original=%u missing=%u mixed=%u\n",
-           immediate, received, removed, switched, committed, warmAt, coldAt, done, original, missing, mixed);
+           "original=%u missing=%u mixed=%u empty=%u ttl=%u key_ms=%u\n",
+           immediate, received, removed, switched, committed, warmAt, coldAt, done, original, missing, mixed,
+           empty, expectedTtl, unsigned(keyLease));
     puts("PASS  service edit across power loss, two observers, UDP and withdrawal");
 }

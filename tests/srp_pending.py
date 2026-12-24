@@ -9,9 +9,12 @@ if not __debug__:
     raise SystemExit("SRP checks require Python assertions")
 
 
-def trial(build, seed, immediate):
+def trial(build, seed, immediate, ttl):
     mode = "--pending" if immediate else "--deferred"
-    output = subprocess.check_output([build / "openbr-srp-handoff", mode],
+    command = [build / "openbr-srp-handoff", mode]
+    if ttl == 60:
+        command.append("--ttl-60")
+    output = subprocess.check_output(command,
                                      env=dict(os.environ, OT_NEXUS_SEED=str(seed)), text=True, timeout=30)
     assert output.splitlines()[-1] == "PASS  service edit across power loss, two observers, UDP and withdrawal"
     row, = [line for line in output.splitlines() if line.startswith("pending ")]
@@ -22,27 +25,42 @@ def trial(build, seed, immediate):
     assert result["selected"] <= min(result["warm"], result["cold"])
     assert max(result["cold"], result["warm"]) <= result["done"]
     assert sum(result[key] for key in ("original", "missing", "mixed")) == result["warm"] - 100
+    assert result["ttl"] == ttl and result["mixed"] == 0
+    assert 0 <= result["empty"] <= result["missing"]
+    if ttl == 60:
+        assert result["empty"] == result["missing"] > 0 and 0 < result["original"] < 60000
+    else:
+        assert result["missing"] == 0
     return result
 
 
 def compare(build, seeds):
-    pairs = []
-    for seed in seeds:
-        try:
-            pairs.append((trial(build, seed, True), trial(build, seed, False)))
-        except (AssertionError, KeyError, ValueError, subprocess.SubprocessError) as error:
-            raise AssertionError(f"pending SRP seed {seed}") from error
-    for i, name in enumerate(("pending", "deferred")):
-        rows = [pair[i] for pair in pairs]
-        print(name, "selection at removal", sum(r["selected"] == r["removed"] for r in rows),
-              "warm and cold same sample", sum(r["warm"] == r["cold"] for r in rows))
-    for key in ("removed", "selected", "committed", "warm", "cold", "original", "missing", "mixed"):
-        pending, deferred = zip(*((a[key], b[key]) for a, b in pairs))
-        delta = [a - b for a, b in zip(pending, deferred)]
-        for label, values in (("pending", pending), ("deferred", deferred), ("paired difference", delta)):
-            print(f"{label} {key} ms min={min(values)} median={statistics.median(values)} max={max(values)}")
-        print(f"{key} pending earlier={sum(n < 0 for n in delta)}/{len(pairs)}")
-    print(f"PASS  {len(pairs)} matched SRP edits, two browsers, port delivery, stability and removal")
+    timings = {}
+    for immediate, name in ((True, "pending"), (False, "deferred")):
+        pairs = []
+        for seed in seeds:
+            try:
+                default = trial(build, seed, immediate, 180)
+                short = trial(build, seed, immediate, 60)
+                assert default["key_ms"] == short["key_ms"] > 0
+                pairs.append((default, short))
+            except (AssertionError, KeyError, ValueError, subprocess.SubprocessError) as error:
+                raise AssertionError(f"{name} SRP seed {seed}") from error
+        for i, ttl in enumerate((180, 60)):
+            rows = [pair[i] for pair in pairs]
+            timings[name, ttl] = [r["warm"] for r in rows]
+            print(name, ttl, "selection at removal", sum(r["selected"] == r["removed"] for r in rows),
+                  "warm and cold same sample", sum(r["warm"] == r["cold"] for r in rows))
+        for key in ("selected", "committed", "warm", "cold", "original", "missing", "empty"):
+            normal, short = zip(*((a[key], b[key]) for a, b in pairs))
+            delta = [b - a for a, b in zip(normal, short)]
+            for label, values in (("180", normal), ("60", short), ("difference", delta)):
+                print(f"{name} {label} {key} ms min={min(values)} median={statistics.median(values)} max={max(values)}")
+            print(f"{name} {key} short earlier={sum(n < 0 for n in delta)}/{len(pairs)}")
+    for ttl in (180, 60):
+        earlier = sum(a < b for a, b in zip(timings["pending", ttl], timings["deferred", ttl]))
+        print(f"TTL {ttl} warm pending earlier={earlier}/{len(pairs)}")
+    print(f"PASS  {len(pairs)} matched SRP edits at both TTLs, two browsers, port delivery, stability and removal")
 
 
 if __name__ == "__main__":

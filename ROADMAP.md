@@ -42,16 +42,16 @@ The estimate is 16/24 points (67%). One of six milestones has completed
 all acceptance steps. The score is an engineering estimate, separate from
 the packet delivery rates and the count of tested hardware pairs.
 
-In [400 simulated discovery trials](docs/srp.md#changing-the-service-while-the-selected-server-is-offline)
-on 24 December, a port change at gateway loss left the continuous
-browser showing a complete but obsolete service for a median of
-108.7 seconds with TREL and 108.05 seconds with radio only. At the cut,
-the new port received a Thread-local datagram while the cached port
-failed. The physical discovery trial still needs independent service
-and packet observations.
+In [800 simulated discovery trials](docs/srp.md#shortening-the-cache-lifetime)
+on 24 December, reducing DNS TTL from 180 to 60 seconds with the same
+180-second SRP lease shortened the time a stale port remained visible
+after an immediate edit. On both transports the continuous browser spent
+a median 52.1 seconds showing the old listing and about 55 seconds
+in total showing no service. The updated listing still took about 108 seconds to appear.
+Physical discovery needs independent service and packet observations.
 
-On 24 December the physical endurance run reached 21 hours 15 minutes
-with 256 samples, 10,200 wired replies, 5,100 mesh replies and no reported
+On 24 December the physical endurance run reached 22 hours 50 minutes
+with 275 samples, 10,960 wired replies, 5,480 mesh replies and no reported
 health issues. MP10 carried all wired traffic. This interval provides
 no evidence of a switch to P4.
 

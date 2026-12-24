@@ -16,7 +16,8 @@ using namespace ot::Nexus;
 #include "discovered_path.hpp"
 #include "srp_refresh.hpp"
 
-static bool wired, rejectOriginal, checkLeaseTtl;
+static bool wired, rejectOriginal;
+static unsigned expectedTtl;
 static Ip6::Address address, resolvedAddress;
 static unsigned Port(unsigned version) { return wired ? 5540 : 12344 + version; }
 static bool ptr, aaaa;
@@ -74,24 +75,25 @@ static void Observe(Node &node, bool independent = false)
         srv = txt = 0;
     }
     otMdnsBrowser browser{type, nullptr, 1, [](otInstance *observer, const otMdnsBrowseResult *r) {
-        if (checkLeaseTtl && r->mTtl) VerifyOrQuit(r->mTtl == 60);
+        if (expectedTtl && r->mTtl) VerifyOrQuit(r->mTtl == expectedTtl);
         VerifyOrQuit(!strcmp(r->mServiceInstance, label));
         (observer == fresh.instance ? fresh.ptr : ptr) = r->mTtl != 0;
     }};
     otMdnsSrvResolver service{label, type, 1, [](otInstance *observer, const otMdnsSrvResult *r) {
-        if (checkLeaseTtl && r->mTtl) VerifyOrQuit(r->mTtl == 60);
+        if (expectedTtl && r->mTtl) VerifyOrQuit(r->mTtl == expectedTtl);
         if (rejectOriginal && r->mTtl) VerifyOrQuit(r->mPort == Port(2));
         if (r->mTtl) VerifyOrQuit((r->mPort == Port(1) || r->mPort == Port(2)) && !strcmp(r->mHostName, host));
         (observer == fresh.instance ? fresh.srv : srv) = r->mTtl ? r->mPort : 0;
     }};
     otMdnsTxtResolver text{label, type, 1, [](otInstance *observer, const otMdnsTxtResult *r) {
-        if (checkLeaseTtl && r->mTtl) VerifyOrQuit(r->mTtl == 60);
+        if (expectedTtl && r->mTtl) VerifyOrQuit(r->mTtl == expectedTtl);
         if (r->mTtl) VerifyOrQuit(r->mTxtDataLength == 4 && !memcmp(r->mTxtData, "\003v=", 3) &&
                                  (r->mTxtData[3] == '1' || r->mTxtData[3] == '2'));
         if (rejectOriginal && r->mTtl) VerifyOrQuit(r->mTxtData[3] == '2');
         (observer == fresh.instance ? fresh.txt : txt) = r->mTtl ? r->mTxtData[3] - '0' : 0;
     }};
     otMdnsAddressResolver ip{host, 1, [](otInstance *observer, const otMdnsAddressResult *r) {
+        if (expectedTtl && r->mAddressesLength) VerifyOrQuit(r->mAddresses[0].mTtl == expectedTtl);
         if (observer == fresh.instance) {
             fresh.aaaa = r->mAddressesLength != 0;
             if (fresh.aaaa) VerifyOrQuit(r->mAddressesLength == 1 && r->mAddresses[0].mTtl &&
@@ -99,7 +101,6 @@ static void Observe(Node &node, bool independent = false)
             return;
         }
         aaaa = r->mAddressesLength != 0;
-        if (checkLeaseTtl && aaaa) VerifyOrQuit(r->mAddresses[0].mTtl == 60);
         if (aaaa) resolvedAddress = AsCoreType(&r->mAddresses[0].mAddress);
         if (rapidCache.start) return rapidCache.Update(*r);
         if (aaaa) VerifyOrQuit(r->mAddressesLength == 1 && r->mAddresses[0].mTtl &&
@@ -182,6 +183,17 @@ static void Deliver(Core &sim, Node &server, Node &peer, unsigned version)
     VerifyOrQuit(received == version);
     SuccessOrQuit(otUdpClose(ot, &sender));
     SuccessOrQuit(otUdpClose(&peer.GetInstance(), &listener));
+}
+
+static void UpdateService(Srp::Client &client, Srp::Client::Service &service, uint8_t &value)
+{
+    SuccessOrQuit(client.ClearService(service));
+    // OpenThread stores an internal "appended" flag in mLease. Restore
+    // the default lease request before AddService interprets it as seconds.
+    service.mLease = 0;
+    value = '2';
+    service.mPort = Port(2);
+    SuccessOrQuit(client.AddService(service));
 }
 
 #include "srp_pending.hpp"
@@ -313,10 +325,7 @@ static void AgedReturn(Core &sim, Node &peer, Node &first, Node &second, Node &l
         VerifyOrQuit(!Advertised(peer, old) && Advertised(peer, restored) && Advertised(peer, replacement) &&
                      !live(other, 2) && client.GetServerAddress() == (owner == &first ? restored : replacement));
     };
-    SuccessOrQuit(client.ClearService(service));
-    value = '2';
-    service.mPort = Port(2);
-    SuccessOrQuit(client.AddService(service));
+    UpdateService(client, service, value);
     for (unsigned ms = 100; ms <= 60000; ms += 100) {
         sim.AdvanceTime(100);
         stable();
@@ -386,8 +395,9 @@ int main(int argc, char **argv)
     bool rapid = argc == 2 && !strcmp(argv[1], "--cable-rapid");
     bool renumber = rapid || (argc == 2 && !strcmp(argv[1], "--cable-renumber"));
     bool cable = renumber || (argc == 2 && !strcmp(argv[1], "--cable-shared"));
-    bool pending = argc == 2 && !strcmp(argv[1], "--pending");
-    bool deferred = argc == 2 && !strcmp(argv[1], "--deferred");
+    bool shortTtl = argc == 3 && !strcmp(argv[2], "--ttl-60");
+    bool pending = (argc == 2 || shortTtl) && !strcmp(argv[1], "--pending");
+    bool deferred = (argc == 2 || shortTtl) && !strcmp(argv[1], "--deferred");
     bool warm = pending || deferred || lease || cable || retry || aged || returning || wired || (argc == 2 && !strcmp(argv[1], "--warm"));
     bool cut = warm || (argc == 2 && !strcmp(argv[1], "--power-cut"));
     bool mdnsOnly = argc == 2 && !strcmp(argv[1], "--mdns-only");
@@ -449,11 +459,15 @@ int main(int argc, char **argv)
     } else {
         SuccessOrQuit(client.SetHostAddresses(&address, 1));
     }
+    if (pending || deferred) {
+        expectedTtl = shortTtl ? 60 : 180;
+        if (shortTtl) client.SetTtl(expectedTtl);
+    }
     client.SetLeaseInterval(lease ? lease : 180);
     if (lease) {
         client.SetKeyLeaseInterval(900);
         client.SetTtl(60);
-        checkLeaseTtl = true;
+        expectedTtl = 60;
     }
     Srp::Client::Service service{};
     uint8_t value = '1';
@@ -697,10 +711,7 @@ int main(int argc, char **argv)
             if (warm) {
                 // A new TXT value distinguishes the update from cached data.
                 // Only the Thread-local variant also changes the service port.
-                SuccessOrQuit(client.ClearService(service));
-                value = '2';
-                service.mPort = Port(2);
-                SuccessOrQuit(client.AddService(service));
+                UpdateService(client, service, value);
                 continue;
             }
             Observe(lan);
@@ -814,10 +825,7 @@ int main(int argc, char **argv)
     VerifyOrQuit(Advertised(peer, restored) && Advertised(peer, replacement));
     // A stale advertisement or registration on the returning server could
     // hide behind the unchanged service. Replace it and then withdraw it.
-    SuccessOrQuit(client.ClearService(service));
-    value = '2';
-    service.mPort = Port(2);
-    SuccessOrQuit(client.AddService(service));
+    UpdateService(client, service, value);
     sim.AdvanceTime(15000);
     VerifyOrQuit(selected(second) && Live(second, 2) && Complete(2));
     SuccessOrQuit(client.RemoveHostAndServices(true));
