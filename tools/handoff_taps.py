@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfoNotFoundError
 
 from handoff_preflight import endpoints, scan
 from handoff_rotation import MODES, RESTORE_FILES, require, review_campaign, schedule
-from handoff_wire import analyze, compare_admissions
+from handoff_wire import analyze, check_path_traces, compare_admissions, compare_drops, compare_peer
 from matter_ports import PrivateParser, _mac
 from planned_handoff import analyze as analyze_polls
 from qualify_fleet import regular
@@ -109,10 +109,32 @@ def inspect_edge(stem, capture, data, mode, old, new, zone, *, secondary=False):
     ra = small["withdrawal_ra"]
     probes = small["probes"]
     admission = {}
-    if stem.with_suffix(".admit").exists():
+    rejected = []
+    trace = None
+    if stem.with_suffix(".peer").exists():
+        primary, second, drops, trace = check_path_traces(stem, MODES[mode], secondary)
+        admission["peer_trace"] = compare_peer(primary, window["identifier"], 8, probes)
+        admission["drop_trace"] = compare_drops(drops, window["identifier"], 8, probes)
+        rejected = admission["drop_trace"]["rejected"]
+        if secondary:
+            compare_peer(second, other_stream[0], 8, other_stream[1])
+        admission["peer_outputs"] = secondary_replies + sum(
+            p["peer_stage"] == "output_accepted_locally" for p in probes)
+    elif stem.with_suffix(".admit").exists():
         trace = regular(stem.parent, stem.name + ".admit").read_bytes().decode("ascii")
+    if trace is not None:
         admission["admit_trace"] = compare_admissions(
-            trace, window["identifier"], 8, probes, (), secondary=other_stream)
+            trace, window["identifier"], 8, probes, rejected, secondary=other_stream)
+    if "peer_trace" in admission:
+        # The tap can show a survivor-bound request without that gateway
+        # admitting it. Keep that distinct from an admitted request that
+        # was not observed at the peer, even with identical host logs.
+        unconfirmed = admission["admit_trace"]["unconfirmed"]
+        admission["missing_paths"] = [
+            dict(seq=p["seq"], ingress=p["request"], peer=p["peer_stage"],
+                 survivor_admitted=None if p["request"] == "old" else p["seq"] not in unconfirmed,
+                 departing_rejected=p["seq"] in rejected)
+            for p in probes if p["reply"] is None]
     guard = None
     if mode == "staged":
         guard = all(p["request"] == p["reply"] == "new" and
@@ -205,9 +227,14 @@ def review_taps(campaign, taps, builds, *, zone, btmf=False, report_sha256=None)
     missed = sum(len(e["missing_old"]) + len(e["missing_new"]) for e in events.values())
     traced = [e for e in events.values() if "admit_trace" in e]
     require(len(traced) == local["admission_trials"], "admission coverage changed during replay")
+    paths = [e for e in events.values() if "peer_trace" in e]
+    require(len(paths) == local["path_trials"], "path coverage changed during replay")
     report = dict(
         trials=len(events),
         admission_trials=len(traced),
+        path_trials=len(paths),
+        peer_outputs=sum(e["peer_outputs"] for e in paths),
+        rejected_replies=sum(len(e["drop_trace"]["rejected"]) for e in paths),
         admitted_primary=sum(len(e["admit_trace"]["admitted"]) for e in traced),
         admitted_secondary=sum(e["secondary_replies"] for e in traced),
         restored_transit=restored,

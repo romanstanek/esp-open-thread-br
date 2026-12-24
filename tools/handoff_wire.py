@@ -52,19 +52,26 @@ from matter_ports import PrivateParser
 from withdrawal_wire import withdrawal_ns
 
 
-def compare_peer(text, identifier, size, probes):
-    count = len(probes)
+def parse_peer(text, size, count):
     if count > 64 or not isinstance(text, str):
         raise ValueError("expected a peer trace for at most 64 probes")
     match = re.fullmatch(
-        rf"peer_trace=end id={identifier} payload={size} "
+        rf"peer_trace=end id=(0|[1-9][0-9]{{0,4}}) payload={size} "
         r"rx=([0-9a-f]{16}) ok=([0-9a-f]{16}) err=([0-9a-f]{16}) conflict=0(?:\r?\n)?", text)
     if not match:
         raise ValueError("invalid or mismatched peer trace")
-    rx, ok, err = (int(value, 16) for value in match.groups())
+    identifier = int(match[1])
+    rx, ok, err = (int(value, 16) for value in match.groups()[1:])
     # With no received request the peer never learned the stream identity.
-    if not rx or rx >> count or ok & err or (ok | err) & ~rx:
+    if identifier > 65535 or not rx or rx >> count or ok & err or (ok | err) & ~rx:
         raise ValueError("inconsistent peer observations")
+    return identifier, rx, ok, err
+
+
+def compare_peer(text, identifier, size, probes):
+    observed_id, rx, ok, err = parse_peer(text, size, len(probes))
+    if observed_id != identifier:
+        raise ValueError("peer identifier differs from tap")
     missing = {stage: [] for stage in ("not_seen", "arrived_no_output", "output_error", "output_accepted_locally")}
     ambiguous = []
     for probe in probes:
@@ -144,8 +151,8 @@ def compare_stream(stream, identifier, probes, rejected):
     return dict(admitted=admitted, unconfirmed=unconfirmed)
 
 
-def compare_drops(text, identifier, size, probes):
-    if len(probes) > 64 or not isinstance(text, str):
+def parse_drops(text, identifier, size, count):
+    if count > 64 or not isinstance(text, str):
         raise ValueError("expected a drop trace for at most 64 probes")
     match = re.fullmatch(
         r"drop_trace=armed\r?\ndrop_trace=end id=(0|[1-9][0-9]{0,4}) payload=(0|8|1232) "
@@ -159,9 +166,14 @@ def compare_drops(text, identifier, size, probes):
     if not rejected:
         if any((int(ident), int(payload), first, micros)):
             raise ValueError("unexpected identity or timing for an empty drop trace")
-    elif ((int(ident), int(payload)) != (identifier, size) or rejected >> len(probes)
+    elif ((int(ident), int(payload)) != (identifier, size) or rejected >> count
           or not rejected & (1 << first) or micros >= 2**32):
         raise ValueError("inconsistent drop identity, mask or timing")
+    return rejected, first, micros
+
+
+def compare_drops(text, identifier, size, probes):
+    rejected, first, micros = parse_drops(text, identifier, size, len(probes))
     # Replies may arrive out of sequence. The first local rejection need
     # only be a member of the mask. Do not compare device and tap clocks.
     sequences = []
@@ -172,6 +184,41 @@ def compare_drops(text, identifier, size, probes):
                 raise ValueError("drop trace contradicts tap or peer evidence")
             sequences.append(probe["seq"])
     return dict(rejected=sequences, first_seq=first, first_us=micros)
+
+
+def check_path_traces(stem, count, staged):
+    """Check local records without assuming that Ethernet chose a particular gateway."""
+    def read(suffix):
+        path = stem.with_suffix(suffix)
+        if path.is_symlink() or not path.is_file() or path.stat().st_nlink != 1:
+            raise ValueError("missing or linked path evidence")
+        return path.read_bytes().decode("ascii")
+
+    def peer(suffix, length):
+        armed, separator, end = read(suffix).partition("\n")
+        if armed not in ("peer_trace=armed", "peer_trace=armed\r") or not separator or not end.endswith("\n"):
+            raise ValueError("invalid peer trace window")
+        ident, _, accepted, _ = parse_peer(end, 8, length)
+        return end, ident, accepted
+
+    admission = read(".admit")
+    primary, secondary, _ = parse_admissions(admission, count, staged)
+    end, ident, accepted = peer(".peer", count)
+    drop = read(".drop")
+    rejected, _, _ = parse_drops(drop, ident, 8, count)
+    train = scan(read(".ping"), 8)
+    replies = sum(1 << seq for seq in train.rtts_ms)
+    if (train.sent != count or (primary[1] and primary[0] != ident) or
+            (replies | rejected) & ~accepted or replies & rejected):
+        raise ValueError("primary peer, gateway and host evidence disagree")
+    other = None
+    if staged:
+        other, other_id, outputs = peer(".second", 4)
+        if (other_id, outputs) != secondary:
+            raise ValueError("secondary peer and admission evidence disagree")
+    elif stem.with_suffix(".second").exists() or stem.with_suffix(".second").is_symlink():
+        raise ValueError("unexpected secondary peer trace")
+    return end, other, drop, admission
 
 
 def compare_host(log, host, peer, sent, replies, size, zone, *, hop_limits=None):

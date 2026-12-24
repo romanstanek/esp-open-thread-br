@@ -22,6 +22,7 @@ INPUTS = ("sdkconfig", "config/sdkconfig.h", "CMakeCache.txt", "flash_args", "fl
 LOGS = ("sdk", "host", *("btmf-" + board for board in PROFILES), "sdk-final")
 SCOPE = "host tests and four Backbone TMF builds only"
 ADMIT_MARKER = b"admit_trace=end x_id="
+PATH_MARKERS = (ADMIT_MARKER, b"peer_trace=end id=", b"drop_trace=end id=")
 
 
 def require(ok, message):
@@ -132,6 +133,7 @@ def qualify(idf):
             require(extended_mac(image) and b" mac_unknown=%lu mac_sec=%lu\0" in image,
                     f"{board}: missing paired MAC counters in {name}")
             require(ADMIT_MARKER in image, f"{board}: missing admission trace in {name}")
+            require(all(marker in image for marker in PATH_MARKERS), f"{board}: missing path trace in {name}")
         rows.append(row)
     execute("sdk-final", "tools/check-sdk.sh")
     report = dict(scope=SCOPE, logs=logs, builds=rows, **initial)

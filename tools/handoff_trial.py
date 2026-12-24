@@ -11,9 +11,9 @@ import time
 from endurance import BOOT_FAULT
 from handoff_health import radio_health
 from handoff_guard import guard, initial_guard, initial_polls
-from handoff_peers import (BOARDS, admit_capable, boot_capable, peer_build, qualified_candidate,
+from handoff_peers import (BOARDS, admit_capable, boot_capable, path_capable, peer_build, qualified_candidate,
                            snapshot as peer_snapshot, stable_peers)
-from handoff_wire import parse_admissions
+from handoff_wire import check_path_traces, parse_admissions
 from qualify import ROOT
 from handoff_preflight import endpoints, scan, verify
 from handoff_rotation import (MODES, RESTORE_FILES, check_timing, post_stop_probe, require,
@@ -95,7 +95,7 @@ def capture_peers(directory, exchange, baseline, prefix, builds, btmf, clock, *,
 
 def run(directory, mode, *, alternate, exchange, preflight, host, clock=time, builds=ROOT, btmf=False,
         wired_source=None, prior_health=(), report_sha256=None):
-    """Require an exclusive owner, no outstanding admission traces, verified dataset,
+    """Require an exclusive owner, no outstanding handoff traces, verified dataset,
     automatic preferences and known OMR policy.
 
     exchange(label, command) returns bounded, echo-free replies or raises.
@@ -318,21 +318,20 @@ def run(directory, mode, *, alternate, exchange, preflight, host, clock=time, bu
         require(not status(spare).enabled, "unexpected active gateway")
 
     rollback_pair = None
+    full_path = path_capable(builds, btmf)
 
     @contextmanager
-    def admissions(stem, a, b, wired, target, other):
-        if not admit_capable(builds, BOARDS[b], btmf):
-            yield
-            return
+    def trace(board, command, args, marker, records, suffix):
+        end = f"lab {command} end"
 
         def close_trace():
             try:
-                return exchange(b, "lab admittrace end").strip()
+                return exchange(board, end).strip()
             except (OSError, ValueError, subprocess.TimeoutExpired):
                 # The end command itself may have been lost. A retry can
                 # release the trace, never recover the original evidence.
                 try:
-                    exchange(b, "lab admittrace end")
+                    exchange(board, end)
                 except (OSError, ValueError, subprocess.TimeoutExpired):
                     pass
                 raise
@@ -341,11 +340,9 @@ def run(directory, mode, *, alternate, exchange, preflight, host, clock=time, bu
         # owner can safely clean up after a lost arm acknowledgement.
         refused = False
         try:
-            armed = exchange(b, f"lab admittrace {wired} {target} {other}").strip()
+            armed = exchange(board, f"lab {command} {args}").strip()
             refused = bool(re.fullmatch(r"Command returned non-zero error code: 0x1 \([^()\r\n]+\)", armed))
-            require(armed == "admit_trace=armed", "survivor admission trace not armed")
-            require(host.gateway(other) in (a, b) and host.gateway(target) == a,
-                    "route changed during admission trace setup")
+            require(armed == f"{marker}=armed", f"{marker} not armed")
             yield
         except BaseException as error:
             if not refused:
@@ -355,10 +352,35 @@ def run(directory, mode, *, alternate, exchange, preflight, host, clock=time, bu
                     raise error from cleanup_error
             raise
         ended = close_trace()
-        text = f"{armed}\n{ended}\n"
-        parse_admissions(text, MODES[mode], mode == "staged")
-        with private(stem.with_suffix(".admit")) as output:
-            output.write(text)
+        require(ended.startswith(f"{marker}=end ") and len(ended.splitlines()) == 1,
+                f"invalid {marker} end response")
+        records[suffix] = f"{armed}\n{ended}\n"
+
+    @contextmanager
+    def traces(stem, a, b, c, other_label, wired):
+        if not full_path and not admit_capable(builds, BOARDS[b], btmf):
+            yield
+            return
+        target, other = peers[c], peers[other_label]
+        staged = mode == "staged"
+        records = {}
+        with ExitStack() as active:
+            active.enter_context(trace(b, "admittrace", f"{wired} {target} {other}", "admit_trace", records, ".admit"))
+            if full_path:
+                active.enter_context(trace(c, "trace", f"{wired} {target}", "peer_trace", records, ".peer"))
+                if staged:
+                    active.enter_context(trace(other_label, "trace", f"{wired} {other}", "peer_trace", records, ".second"))
+                active.enter_context(trace(a, "droptrace", f"{wired} {target}", "drop_trace", records, ".drop"))
+            require(host.gateway(other) in (a, b) and host.gateway(target) == a,
+                    "route changed during admission trace setup")
+            yield
+        # Release every board before file I/O, validation or post-stop traffic.
+        parse_admissions(records[".admit"], MODES[mode], staged)
+        for suffix, text in records.items():
+            with private(stem.with_suffix(suffix)) as output:
+                output.write(text)
+        if full_path:
+            check_path_traces(stem, MODES[mode], staged)
 
     def trial(a, b, c, cleanup):
         nonlocal rollback_pair
@@ -391,7 +413,7 @@ def run(directory, mode, *, alternate, exchange, preflight, host, clock=time, bu
         require(host.gateway(target) == a, "route changed during preflight")
         staged = mode == "staged"
         polls = []
-        with private(log) as out, admissions(stem, a, b, preflight_stream.pair[0], target, other):
+        with private(log) as out, traces(stem, a, b, c, other_label, preflight_stream.pair[0]):
             start = clock.monotonic()
             unix = getattr(clock, "time_ns", None)
             timing = {"launch_ns": unix()} if unix else None
@@ -574,6 +596,7 @@ def run_all(directory, *, exchange, preflight, host, clock=time, builds=ROOT, bt
     secondary_replies = 0
     post_stop_replies = 0
     admission_trials = 0
+    path_trials = 0
     paths = []
     health = []
     mapping = None
@@ -605,6 +628,7 @@ def run_all(directory, *, exchange, preflight, host, clock=time, builds=ROOT, bt
             secondary_replies += result["secondary_replies"]
             post_stop_replies += result["post_stop_replies"]
             admission_trials += result["admission_trials"]
+            path_trials += result["path_trials"]
             peer_map = session / "peers.json"
             mapping = mapping or peer_map
             require(json.loads(mapping.read_text()) == json.loads(peer_map.read_text()),
@@ -622,6 +646,7 @@ def run_all(directory, *, exchange, preflight, host, clock=time, builds=ROOT, bt
     report["secondary_replies"] = secondary_replies
     report["post_stop_replies"] = post_stop_replies
     report["admission_trials"] = admission_trials
+    report["path_trials"] = path_trials
     with private(root / "matrix.json") as out:
         json.dump(report, out, sort_keys=True, indent=2)
     return report

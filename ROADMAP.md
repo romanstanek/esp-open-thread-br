@@ -245,6 +245,14 @@ refusal, conflict and an interrupted guard. Retained candidate
 `f9d7002` replayed with zero trace coverage as expected. No physical
 rotation was performed during the endurance run.
 
+[Combined path replay](FAILOVER-PLAN.md#follow-a-missing-reply-across-the-four-boards)
+matched 1,536 peer outputs across 48 synthetic handoffs. With one
+missing reply and identical Ethernet and host observations, six
+different trace combinations separated admission, peer input, local
+output and rejection at the departing router. All four unflashed
+candidate images contain the trace formats. The earlier physical
+losses lack those observations and remain unclassified.
+
 ### Independent discovery browser rehearsal
 
 The [five-phase rehearsal](docs/srp.md#connect-the-separate-wired-browser)

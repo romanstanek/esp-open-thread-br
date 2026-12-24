@@ -1416,8 +1416,8 @@ The exclusive console owner can run one pass with
 [`handoff_trial.py`](tools/handoff_trial.py). It has no serial port defaults.
 Import it with `tools` on the Python path. Never start a rotation during
 an endurance run or while another process owns a console.
-Check that no admission trace is outstanding on any console before
-reserving the rotation. The command has no ownership token. The
+Check that no admission, peer or drop trace is outstanding on any
+console before the rotation. These commands have no ownership token. The
 collector can issue an end command to clean up a lost arm reply.
 
 For a Backbone TMF candidate, first run `tools/qualify_fleet.py --check`
@@ -1870,6 +1870,48 @@ requires the last two requests to follow the observed withdrawal and
 use the survivor in both directions. Check loss counts separately even
 when the command succeeds.
 
+### Follow a missing reply across the four boards
+
+When all four selected images support admission, peer and drop traces,
+the collector opens them together after the MTU preflight. It closes
+them after the last small ping, before any post-stop MTU traffic. Keep
+the armed and end lines in the following private files for each edge.
+
+| Suffix | Board | Observation |
+| --- | --- | --- |
+| `.admit` | Survivor | Echo requests admitted after any queue hold |
+| `.peer` | Primary independent peer | Requests seen and local reply output results |
+| `.second` | Other independent peer, staged only | The same observations for all four secondary probes |
+| `.drop` | Departing gateway | Primary replies rejected while forwarding was disabled |
+
+The original withdrawal checks still run during the small ping train.
+Tracing adds no console reads during that window. It does add setup
+time before the first ping. The five-second preflight limit still
+applies. If arming fails, the collector attempts to release every trace
+it may have opened. An explicit refusal leaves that board's previous
+trace alone. A lost acknowledgement invalidates the trial even when
+cleanup succeeds. Confirm ownership and closure before another pass.
+
+With a build root, replay checks coverage against the selected images.
+Mixed fleets can retain survivor-only evidence. Historical images
+without admission support have zero combined coverage. For a fully
+instrumented campaign expect 48 `path_trials`. Compare `peer_outputs`
+with host receipts and inspect each event's `missing_paths`. A peer
+output means local acceptance only. A null `survivor_admitted` means
+the tap saw the request addressed to the departing gateway. A false
+`departing_rejected` means the drop trace had no matching rejection.
+Do not infer that a particular router transmitted the reply from that
+absence. A rejected sequence can also be in the peer output count.
+
+The synthetic test in `tests/handoff_taps.py` holds the tap and host
+log fixed with sequence 24 missing after withdrawal. Six different
+console records distinguish an unconfirmed survivor admission, an
+admitted request unseen at the peer, peer input without output, local
+output failure, local acceptance with no recorded rejection, and local
+acceptance followed by rejection at the departing gateway. These are
+controlled observations. They cannot retrospectively classify a loss
+from an earlier campaign without the traces.
+
 ### Trace requests admitted by the survivor
 
 The four-board collector automates this step when the survivor's verified
@@ -1899,7 +1941,7 @@ ingress at sequence 10, exercising 960 primary admissions across
 48 handoffs and 96 secondary admissions across 24 staged handoffs.
 Those counts describe that fixture, not expected physical switch times.
 
-On an instrumented survivor with automatic routing ready, run
+For a separate manual trial on a survivor with automatic routing ready, run
 `lab admittrace HOST X Y` after preflight. HOST is the remote wired
 source. X and Y must be distinct remote Thread peers. Check for
 `admit_trace=armed` before the first request. Isolate one ICMPv6 echo
@@ -1939,7 +1981,7 @@ reply evidence. Neither test is a physical admission recording.
 
 ### Trace replies rejected on the departing gateway
 
-After preflight, while automatic forwarding is ready, run
+For a separate manual trial after preflight, while automatic forwarding is ready, run
 `lab droptrace HOST PEER` on the departing router. Use the wired source
 and the Thread echo target. Isolate one 8 or 1,232-byte ping stream
 with sequences 0–63. Check for `drop_trace=armed`, perform exactly
@@ -1966,7 +2008,7 @@ measures the same interval in microseconds.
 
 ### Correlate the independent Thread peer
 
-After the large preflight and before the first measured probe, run
+For a separate manual trial after the large preflight and before the first measured probe, run
 `lab trace HOST PEER` on the independent echo **peer**, with the wired
 source and the peer's own preferred Thread IPv6 address. Check for
 `peer_trace=armed`. This requires forwarding off. A former automatic

@@ -121,9 +121,51 @@ class CampaignTap(unittest.TestCase):
             self.assertEqual(result["admission_trials"], 48)
             self.assertEqual(result["admitted_primary"], 960)
             self.assertEqual(result["admitted_secondary"], 96)
+            self.assertEqual(result["path_trials"], 48)
+            self.assertEqual(result["peer_outputs"], 1536)
             ident = _wire["IDENT"]
             path = campaign / "staged-first/session-mp.admit"
             text = path.read_text()
+
+            def reject(sidecar, changed):
+                original = sidecar.read_text()
+                self.assertNotEqual(changed, original)
+                try:
+                    if changed is None:
+                        sidecar.unlink()
+                    else:
+                        sidecar.write_text(changed)
+                    with self.assertRaises(ValueError):
+                        review()
+                finally:
+                    sidecar.write_text(original)
+
+            for suffix, count, stream in ((".peer", 36, ident), (".second", 4, ident + 2)):
+                peer = path.with_suffix(suffix)
+                record = peer.read_text()
+                mask = (1 << count) - 1
+                with self.subTest(peer=suffix):
+                    reject(peer, None)
+                    reject(peer, record.removeprefix("peer_trace=armed\n"))
+                    reject(peer, record.replace(f"id={stream} ", f"id={stream + 1} "))
+                    # Shift both masks together, preserving their cardinality.
+                    reject(peer, record.replace(f"{mask:016x}", f"{mask << 1:016x}"))
+                    reject(peer, record.replace(f"ok={mask:016x}", f"ok={mask - 1:016x}"))
+                    # The two console records agree with each other but the
+                    # packet identifier still has to match the Ethernet tap.
+                    path.write_text(text.replace(f"id={stream} ", f"id={stream + 1} "))
+                    try:
+                        reject(peer, record.replace(f"id={stream} ", f"id={stream + 1} "))
+                    finally:
+                        path.write_text(text)
+
+            drop = path.with_suffix(".drop")
+            reject(drop, None)
+            # Sequence 24 was answered after withdrawal, so a rejection of
+            # that same reply would contradict the wire observation.
+            reject(drop, f"drop_trace=armed\ndrop_trace=end id={ident} payload=8 "
+                         f"rejected={1 << 24:016x} first_seq=24 first_us=1800000 conflict=0\n")
+
             # Only sequences 10..35 entered the survivor. The secondary
             # train uses its own identifier and all four sequences.
             bits = (1 << 36) - (1 << 10)
@@ -139,20 +181,61 @@ class CampaignTap(unittest.TestCase):
                     ("admit_trace=armed\n", "")):
                 with self.subTest(field=field, replacement=replacement):
                     self.assertIn(field, text)
-                    path.write_text(text.replace(field, replacement))
-                    with self.assertRaises(ValueError):
-                        review()
-            path.unlink()
-            with self.assertRaises((ValueError, FileNotFoundError)):
-                review()
-            path.write_text(text)
+                    reject(path, text.replace(field, replacement))
+            reject(path, None)
             immediate = campaign / "immediate-first/session-mp.admit"
             idle = "y_id=0 y_payload=0 y=0000000000000000"
             active = f"y_id={ident + 2} y_payload=8 y=000000000000000f"
             self.assertIn(idle, immediate.read_text())
-            immediate.write_text(immediate.read_text().replace(idle, active))
+            reject(immediate, immediate.read_text().replace(idle, active))
+            # An immediate handoff never issues a secondary train.
+            extra = immediate.with_suffix(".second")
+            self.assertFalse(extra.exists())
+            extra.write_bytes(path.with_suffix(".second").read_bytes())
             with self.assertRaises(ValueError):
                 review()
+
+    def test_same_wire_loss_different_peer_evidence(self):
+        # Keep the host log and tap identical while changing only the
+        # observations at the three boards handling the primary train.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            all_passes(root, admissions=tuple(BOARDS))
+            stem = root / "campaign/staged-first/session-mp"
+            ping = stem.with_suffix(".ping")
+            text = "".join(line for line in ping.read_text().splitlines(keepends=True)
+                           if "icmp_seq=24 " not in line)
+            ping.write_text(text.replace("36 packets received, 0.0%", "35 packets received, 2.8%"))
+            tap = root / "edge.pcap"
+            tap.write_bytes(make_tap(ping.read_text(), "m", "p", staged=True,
+                                     large=stem.with_suffix(".large").read_text(),
+                                     other=stem.with_suffix(".other").read_text(),
+                                     after=stem.with_suffix(".after").read_text()))
+            admit, peer, drop = (stem.with_suffix(ext) for ext in (".admit", ".peer", ".drop"))
+            original, empty = admit.read_text(), drop.read_text()
+            ident = _wire["IDENT"]
+            bit, full = 1 << 24, (1 << 36) - 1
+            bits = full & ~0x3ff
+            for stage, admitted, rejected in (
+                    ("not_seen", False, False), ("not_seen", True, False),
+                    ("arrived_no_output", True, False), ("output_error", True, False),
+                    ("output_accepted_locally", True, False), ("output_accepted_locally", True, True)):
+                with self.subTest(stage=stage, admitted=admitted, rejected=rejected):
+                    admit.write_text(original if admitted else
+                                     original.replace(f"x={bits:016x}", f"x={bits ^ bit:016x}"))
+                    rx = full ^ bit if stage == "not_seen" else full
+                    ok = full if stage == "output_accepted_locally" else full ^ bit
+                    err = bit if stage == "output_error" else 0
+                    peer.write_text(f"peer_trace=armed\npeer_trace=end id={ident} payload=8 "
+                                    f"rx={rx:016x} ok={ok:016x} err={err:016x} conflict=0\n")
+                    drop.write_text(empty if not rejected else
+                                    f"drop_trace=armed\ndrop_trace=end id={ident} payload=8 "
+                                    f"rejected={bit:016x} first_seq=24 first_us=2100000 conflict=0\n")
+                    event, _, _ = inspect_edge(stem, tap, INVENTORY, "staged", "m", "p", "UTC", secondary=True)
+                    self.assertEqual(event["missing_paths"], [
+                        dict(seq=24, ingress="new", peer=stage, survivor_admitted=admitted,
+                             departing_rejected=rejected)])
+                    self.assertEqual(event["peer_outputs"], 39 + (stage == "output_accepted_locally"))
 
     def test_pin_requires_selected_fleet(self):
         fixtures = runpy.run_path(str(HERE / "handoff_peers.py"))

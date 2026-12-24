@@ -12,8 +12,8 @@ from pathlib import Path
 
 from handoff_matrix import matrix, _peer_roles
 from handoff_guard import _polls, secondary_guard
-from handoff_peers import BOARDS, admit_capable
-from handoff_wire import parse_admissions
+from handoff_peers import BOARDS, admit_capable, path_capable
+from handoff_wire import check_path_traces, parse_admissions
 from handoff_preflight import scan
 from planned_handoff import analyze
 
@@ -180,6 +180,8 @@ def review(summary, stem, mode, *, alternate=False, peer_map=None, transit=False
     capable = ({k for k, board in BOARDS.items() if admit_capable(builds, board, btmf)}
                if builds is not None else None)
     admission_trials = 0
+    full_path = path_capable(builds, btmf) if builds is not None else None
+    path_trials = 0
     if dual:
         require(peer_map is not None, "second peer evidence needs --peer-map")
         targets = {role: ip for ip, role in _peer_roles(peer_map).items()}
@@ -206,6 +208,12 @@ def review(summary, stem, mode, *, alternate=False, peer_map=None, transit=False
             require(radio and trace.is_file() and trace.stat().st_nlink == 1, "invalid admission evidence")
             parse_admissions(trace.read_bytes().decode("ascii"), small.sent, dual)
             admission_trials += 1
+        records = [log.with_suffix(ext) for ext in (".peer", ".second", ".drop")]
+        traced = any(path.exists() or path.is_symlink() for path in records)
+        require(full_path is None or traced == full_path, "path evidence disagrees with fleet")
+        if traced:
+            check_path_traces(log, small.sent, dual)
+            path_trials += 1
         if dual:
             other = next(k for k in targets if k not in (a, b, peer))
             secondary = log.with_suffix(".other")
@@ -262,7 +270,7 @@ def review(summary, stem, mode, *, alternate=False, peer_map=None, transit=False
         health = radio_health([stem.parent / "before", stem.parent / "after"],
                               span_s=duration / 1e6, builds=builds, btmf=btmf)
     return dict(mode=mode, radio_health=health, restored_transit=evidence, local_withdrawals=local_withdrawals,
-                admission_trials=admission_trials,
+                admission_trials=admission_trials, path_trials=path_trials,
                 secondary_replies=4 * len(triples) if dual else 0,
                 post_stop_replies=3 * len(triples) if dual else 0,
                 peer_evidence="mapped" if peer_map else "runner_labels",
@@ -281,6 +289,7 @@ def review_campaign(directory, builds, *, btmf=False, report_sha256=None):
     paths, health, restorations = [], [], {}
     secondary_replies = 0
     admission_trials = 0
+    path_trials = 0
     post_stop_replies = 0
     source, mapping = None, None
     for mode in MODES:
@@ -298,6 +307,7 @@ def review_campaign(directory, builds, *, btmf=False, report_sha256=None):
             result = review(session / "runner.txt", session / "session", mode,
                             alternate=alternate, peer_map=peer_map, transit=True, builds=builds, btmf=btmf)
             admission_trials += result["admission_trials"]
+            path_trials += result["path_trials"]
             require(result["radio_health"], "campaign requires handoff health records")
             wired, _ = endpoints((session / RESTORE_FILES["s"]).read_text())
             require(source is None or wired == source, "wired source changed between passes")
@@ -316,6 +326,7 @@ def review_campaign(directory, builds, *, btmf=False, report_sha256=None):
     report["restored_transit"] = restorations
     report["secondary_replies"] = secondary_replies
     report["admission_trials"] = admission_trials
+    report["path_trials"] = path_trials
     report["post_stop_replies"] = post_stop_replies
     return report
 

@@ -29,11 +29,13 @@ fixtures = runpy.run_path(str(Path(__file__).with_name("handoff_peers.py")))
 fixture_build = fixtures["fixture_build"]
 HEALTH_FAULTS = ("usb_reconnect", "rcp_fault", "mixed_usb", "clock_jump")
 ADMIT_MARKER = b"admit_trace=end x_id="
+EXTRA_MARKERS = (b"peer_trace=end id=", b"drop_trace=end id=")
 
 
 class Lab:
     def builds(self, root):
         self.elfs = {}
+        self.combined = self.admissions == set(BOARDS)
         for k, name in BOARDS.items():
             elf, _ = fixture_build(root, name)
             if k in self.boot_ids:
@@ -50,7 +52,11 @@ class Lab:
             if k in self.extended:
                 elf.write_bytes(elf.read_bytes() + b" mac_unknown=%lu mac_sec=%lu\0")
             if k in self.admissions:
-                elf.write_bytes(elf.read_bytes() + ADMIT_MARKER)
+                markers = EXTRA_MARKERS
+                if self.fault == "legacy_drop" and k == "s":
+                    markers = markers[:1]
+                    self.combined = False
+                elf.write_bytes(elf.read_bytes() + b"\0".join((ADMIT_MARKER, *markers)))
             self.elfs[k] = digest(elf)
         if self.fault == "mismatch":
             self.elfs["p"] = "a" * 64
@@ -78,8 +84,44 @@ class Lab:
         self.timed = set()
         self.extended = set()
         self.admissions = set()
+        self.combined = False
+        self.traces = {}
         self.armed = None
         self.end_timeout = False
+
+    def extra_trace(self, k, command):
+        assert self.combined
+        _, name, *args = command.split()
+        drop = name == "droptrace"
+        kind = "drop" if drop else "peer"
+        error = "Command returned non-zero error code: 0x1 (ERROR)"
+        if args != ["end"]:
+            assert self.start is None and k not in self.traces
+            assert (k in self.fleet.enabled) == drop
+            if self.fault == kind + "_refused":
+                return error
+            self.traces[k] = command
+            if self.fault == kind + "_timeout":
+                raise TimeoutError("trace arm ack lost")
+            return f"{kind}_trace=armed\n"
+        assert self.traces[k].split()[1] == name
+        if self.fault == kind + "_end_timeout" and not self.end_timeout:
+            self.end_timeout = True
+            raise TimeoutError("trace end not delivered")
+        del self.traces[k]
+        conflict = self.fault == kind + "_conflict"
+        if drop:
+            conflict |= k in self.fleet.enabled
+            row = "drop_trace=end id=0 payload=0 rejected=0000000000000000 first_seq=0 first_us=0"
+        else:
+            assert k not in self.fleet.enabled
+            secondary = bool(self.admit_count and k != self.primary)
+            count = (4 if self.other else 0) if secondary else self.admit_count
+            mask = (1 << count) - 1
+            ident = _wire["IDENT"] + 2 * secondary if count else 0
+            row = (f"peer_trace=end id={ident} payload={8 if count else 0} "
+                   f"rx={mask:016x} ok={mask:016x} err=0000000000000000")
+        return f"{row} conflict={int(conflict)}\n" + (error if conflict else "")
 
     def admit(self, k, command):
         assert k in self.admissions and k in self.fleet.enabled
@@ -214,6 +256,8 @@ class Lab:
         self.commands.append((k, command))
         if command.startswith("lab admittrace "):
             return self.admit(k, command)
+        if command.startswith(("lab trace ", "lab droptrace ")):
+            return self.extra_trace(k, command)
         if command == "lab health":
             return self.health(k)
         if self.start is not None and command == "lab status":
@@ -329,6 +373,7 @@ class Lab:
                 self.other_active = False
             return
         if path.suffix == ".after":
+            assert not self.traces and self.armed is None
             assert (count, size) == (3, 1232) and self.start is None
             assert path == self.path.with_suffix(".after") and target == self.other
             assert self.fleet.enabled == {self.b} and self.selected == self.b
@@ -391,9 +436,16 @@ class Lab:
             text = text.replace("fd11::1", "fd11::9")
         if size == 8:
             self.a, self.b, c = next(self.edges)
+            self.primary = c
             self.other = None
             d, = set(BOARDS) - {self.a, self.b, c}
             self.expected_other = f"fd22::{'swmp'.index(d) + 1}"
+            expected = {}
+            if self.combined:
+                expected = {self.a: f"lab droptrace fd11::1 {target}", c: f"lab trace fd11::1 {target}"}
+                if count == MODES["staged"]:
+                    expected[d] = f"lab trace fd11::1 {self.expected_other}"
+            assert self.traces == expected
             if self.b in self.admissions:
                 assert self.armed == (self.b, f"lab admittrace fd11::1 {target} {self.expected_other}")
                 self.admit_count = count
@@ -430,9 +482,12 @@ def all_passes(root, *, builds=None, fault=None, boot_ids=(), histories=(), exte
         lab.usb_health = b"usb_restore_requests=" in (build_root / "build-p4-btmf/open_br_ping.bin").read_bytes()
         lab.histories.clear()
         lab.timed.clear()
+        lab.combined = True
         for k, name in BOARDS.items():
             build = build_root / build_directory(name, True)
-            if ADMIT_MARKER in (build / "open_br_ping.elf").read_bytes():
+            elf = (build / "open_br_ping.elf").read_bytes()
+            lab.combined &= all(marker in elf for marker in (ADMIT_MARKER, *EXTRA_MARKERS))
+            if ADMIT_MARKER in elf:
                 lab.admissions.add(k)
             image = (build / "open_br_ping.bin").read_bytes()
             if extended_mac(image):
@@ -460,7 +515,7 @@ def all_passes(root, *, builds=None, fault=None, boot_ids=(), histories=(), exte
         report = run_all(root / "campaign", exchange=lab.exchange, preflight=preflight,
                          host=lab, clock=lab, builds=build_root, btmf=builds is not None, report_sha256=report_sha256)
     finally:
-        assert lab.armed is None
+        assert lab.armed is None and not lab.traces
         assert lab.fleet.enabled == set("mp") and lab.custom == {"p"}
         if fault:
             assert len(lab.departures) == 12
@@ -470,6 +525,7 @@ def all_passes(root, *, builds=None, fault=None, boot_ids=(), histories=(), exte
     assert reservations == [0, 12, 24, 36]
     assert len(lab.departures) == 48
     assert report["admission_trials"] == 12 * len(lab.admissions)
+    assert report["path_trials"] == (48 if lab.combined else 0)
     assert report["secondary_replies"] == 96
     assert report["post_stop_replies"] == 72
     assert lab.health_reads == dict.fromkeys(BOARDS, 8)
@@ -659,6 +715,8 @@ class Collector(unittest.TestCase):
                     result = self.collect(mode, alt, admissions="p")
                     self.assertEqual(result["admission_trials"], 3)
                     self.assertIsNone(self.lab.armed)
+                    self.assertFalse(any(cmd.startswith(("lab trace ", "lab droptrace "))
+                                         for _, cmd in self.lab.commands))
                     for a, b, _ in schedule(alt):
                         path = self.root / f"session-{a}{b}.admit"
                         self.assertEqual(path.exists(), b == "p")
@@ -684,11 +742,57 @@ class Collector(unittest.TestCase):
                 self.assertEqual(commands, [("p", "lab admittrace fd11::1 fd22::2 fd22::1")]
                                  + [("p", "lab admittrace end")] * ends)
                 self.assertIsNone(self.lab.armed)
+                self.assertFalse(self.lab.traces)
                 self.assertFalse((self.root / "session-mp.admit").exists())
                 self.assertEqual(self.lab.departures, ["m"] if stopped else [])
                 self.assertEqual(self.lab.fleet.enabled, set("mp"))
                 self.assertFalse(self.lab.fleet.low)
                 self.assertEqual(self.lab.custom, {"p"})
+
+    def test_combined_traces(self):
+        for mode, count in MODES.items():
+            with self.subTest(mode=mode):
+                result = self.collect(mode, admissions=BOARDS)
+                self.assertEqual(result["admission_trials"], 12)
+                self.assertEqual(result["path_trials"], 12)
+                self.assertFalse(self.lab.traces)
+                self.assertIsNone(self.lab.armed)
+                for suffix in ("peer", "second", "drop"):
+                    paths = list(self.root.glob(f"session-*.{suffix}"))
+                    self.assertEqual(len(paths), 0 if suffix == "second" and mode == "immediate" else 12)
+                    for path in paths:
+                        self.assertEqual(path.stat().st_mode & 0o077, 0)
+                        if suffix == "drop":
+                            self.assertIn("rejected=0000000000000000 first_seq=0 first_us=0", path.read_text())
+                        else:
+                            mask = (1 << count) - 1 if suffix == "peer" else 15
+                            ident = _wire["IDENT"] + (2 if suffix == "second" else 0)
+                            self.assertIn(f"id={ident} payload=8 rx={mask:016x} ok={mask:016x}", path.read_text())
+
+    def test_combined_requires_all_markers(self):
+        result = self.collect(fault="legacy_drop", admissions=BOARDS)
+        self.assertEqual(result["admission_trials"], 12)
+        self.assertEqual(result["path_trials"], 0)
+        self.assertFalse(any(cmd.startswith(("lab trace ", "lab droptrace ")) for _, cmd in self.lab.commands))
+
+    def test_combined_cleanup(self):
+        for kind in ("peer", "drop"):
+            for fault, error, stopped in (("refused", ValueError, False), ("timeout", TimeoutError, False),
+                                          ("end_timeout", TimeoutError, True), ("conflict", ValueError, True)):
+                with self.subTest(kind=kind, fault=fault):
+                    with self.assertRaises(error):
+                        self.collect(fault=f"{kind}_{fault}", admissions=BOARDS)
+                    cmd = "lab trace end" if kind == "peer" else "lab droptrace end"
+                    ends = sum(command == cmd for _, command in self.lab.commands)
+                    expected = 2 if kind == "peer" and stopped else 1
+                    self.assertEqual(ends, 0 if fault == "refused" else expected + (fault == "end_timeout"))
+                    self.assertFalse(self.lab.traces)
+                    self.assertIsNone(self.lab.armed)
+                    self.assertEqual(self.lab.departures, ["m"] if stopped else [])
+                    self.assertEqual(self.lab.fleet.enabled, set("mp"))
+                    self.assertFalse(self.lab.fleet.low)
+                    self.assertEqual(self.lab.custom, {"p"})
+                    self.assertEqual(self.lab.restorations, ["fd22::1", "fd22::2"])
 
     def test_full_rotation(self):
         for mode, count in MODES.items():

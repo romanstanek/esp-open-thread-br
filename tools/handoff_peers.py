@@ -12,7 +12,7 @@ from btmf_fleet import check_btmf_profile
 from fleet_endurance import build_directory
 from pair_preflight import MISSING_RADIO, router_identity
 from qualify import ROOT, check_profile, digest
-from qualify_fleet import ADMIT_MARKER, SCOPE, regular
+from qualify_fleet import ADMIT_MARKER, PATH_MARKERS, SCOPE, regular
 from restore_trial import P4_BOOT_FORMAT, UART_BOOT_FORMAT, status_boot_id
 from verify import parse_uart_status, parse_usb_status, read_flags
 
@@ -53,6 +53,15 @@ def qualified_candidate(root, report_sha256):
 def admit_capable(root, board, btmf):
     build = Path(root).resolve() / build_directory(board, btmf)
     return ADMIT_MARKER in regular(build, "open_br_ping.elf").read_bytes()
+
+
+def path_capable(root, btmf):
+    for board in BOARDS.values():
+        build = Path(root).resolve() / build_directory(board, btmf)
+        image = regular(build, "open_br_ping.elf").read_bytes()
+        if not all(marker in image for marker in PATH_MARKERS):
+            return False
+    return True
 
 
 def boot_capable(root, board, btmf):
