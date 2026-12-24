@@ -1282,7 +1282,10 @@ not reported release at that attempt, follow disarms and the services
 stay off. Applying routes releases the OpenThread lock. After taking
 it again on the initial swap and
 each pending poll, the worker rechecks the favored Ethernet and OMR
-prefixes and neighbor eligibility. Changes entirely between checks
+prefixes and neighbor eligibility. It also compares the sampled Ethernet
+link-local address with the address at opt-in. A single different sample
+cancels follow even if carrier stays up and the original address returns
+before the restart deadline. Changes entirely between checks
 can still escape observation. On success follow stays armed for later independent
 changes. Clients must register again. No old registration database,
 Matter grants, reverse forwarding or multicast permissions are restored.

@@ -1042,11 +1042,16 @@ static void retry_after_election(otInstance *ot, const otIp6Prefix *omr)
 }
 
 #ifdef LAB_SRP_MDNS
+// inspect() puts the valid slot-zero address first. Keep it across the
+// withdrawal, when there is no live mDNS socket to detect replacement.
+static otIp6Address follow_link_local;
+
 bool infra_mdns_follow(otInstance *ot)
 {
     follow.state = FOLLOW_OFF;
-    if (!infra_configured() || partition.missing_until_ms || current.session != lab_generation() ||
+    if (!infra_configured() || !current.count || partition.missing_until_ms || current.session != lab_generation() ||
         !infra_mdns_on(ot, true)) return false;
+    follow_link_local = current.addr[0];
     lab_follow_arm(&follow, current.session, current.link_epoch, srp_epoch);
     return true;
 }
@@ -1063,6 +1068,7 @@ static void poll_follow(otInstance *ot, const struct routes *r)
     if (follow.state == FOLLOW_OFF) return;
     unsigned epoch = lab_discovery_epoch();
     bool ready = r && r->valid && !r->waiting && r->session == current.session &&
+                 current.count && !memcmp(&follow_link_local, &current.addr[0], sizeof(follow_link_local)) &&
                  r->session == lab_generation() && !partition.missing_until_ms && discovery_path_ready(ot, epoch);
     int64_t now_ms = esp_timer_get_time() / 1000;
     // Applying routes releases the OT lock. Revalidate every qualification

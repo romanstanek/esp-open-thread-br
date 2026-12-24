@@ -1245,6 +1245,28 @@ static void follow_tests(otInstance *ot)
         }
     }
 #endif
+    // A preferred link-local address can change without a carrier edge
+    // while the old socket is closed. Even one changed sample cancels follow.
+    uint8_t *slot = (uint8_t *)ip_2_ip6(&net.ip6_addr[0])->addr;
+    uint8_t saved[16];
+    memcpy(saved, slot, sizeof(saved));
+    memcpy(slot, (uint8_t[16]){0xfe, 0x80, [15] = 1}, 16);
+    step(61000);
+    for (int at = 62000; at <= 66000; at += 4000) {
+        int changed = at == 62000 ? 500 : 3000; // First poll, then the restart deadline.
+        begin_follow(ot, at);
+        unsigned link = lab_link_epoch();
+        for (int elapsed = 500; elapsed <= 3500; elapsed += 500) {
+            slot[15] = elapsed == changed ? 2 : 1;
+            step(at + elapsed);
+            assert(lab_auto_ready() && lab_link_epoch() == link && current.addr[0].mFields.m8[15] == slot[15]);
+            assert(follow.state == (elapsed < changed ? FOLLOW_PENDING : FOLLOW_OFF));
+            assert(!mdns_active && !lab_srp_owned(ot));
+        }
+    }
+    memcpy(slot, saved, sizeof(saved));
+    step(70000);
+    puts("PASS  pending discovery rejects Ethernet link-local replacement without a carrier edge");
     puts("PASS  explicit discovery follow waits for stable OMR and cancels on loss or supersession");
 }
 
