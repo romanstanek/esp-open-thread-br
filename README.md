@@ -836,7 +836,9 @@ previous dataset alone does not rearm routing.
    `enabled=1` alone only means automatic routing was requested.
    Use [`lab rio`](docs/health.md#local-advertisement-and-route-timing)
    to compare local advertisement and route installation times on a
-   supporting build. Check host receipt separately.
+   supporting build. The experimental Backbone TMF profile waits for
+   [route installation](FAILOVER-PLAN.md#first-advertisement-after-route-installation)
+   before the first policy advertisement. Check host receipt separately.
    If the automatic address under the Ethernet /64 is duplicated, `lab status`
    reports the conflict. The router releases its own address and retries after
    ten seconds. Resolve persistent conflicts on the isolated link.

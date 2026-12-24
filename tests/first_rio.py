@@ -1,5 +1,6 @@
 """Compare a single LAN echo after the returning gateway's first OMR RIO."""
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from ipaddress import IPv6Address
 import os
 from pathlib import Path
@@ -12,6 +13,17 @@ if not __debug__:
 from stop_wire import mac
 from leader_wire import decode_echo
 from withdrawal_wire import _lifetimes
+
+
+@dataclass
+class Trial:
+    baseline: tuple
+    advertisements: list
+    attempt: int
+    first: int
+    install: int
+    received: bool
+    blocked: int
 
 
 def run(binary, seed, arm):
@@ -34,13 +46,27 @@ def run(binary, seed, arm):
                 routes.append((stamp, ttl))
     cut, = [stamp for stamp, ttl in routes if ttl == 0]
     assert any(t < cut and ttl for t, ttl in routes)
-    first = next(t for t, ttl in routes if t > cut and ttl)
+    first, lifetime = next((t, ttl) for t, ttl in routes if t > cut and ttl)
+    assert lifetime == 1800
     restart = cut + 4500000
     result = dict(field.split("=") for field in lines[-1].split()[1:])
     assert result["arm"] == arm and first == restart + int(result["advertised"]) * 1000
     install = restart + int(result["installed"]) * 1000
-    periodic = restart + (first - restart + 499999) // 500000 * 500000
-    assert install == (min(periodic, first + 10000) if arm.startswith("wake-") else periodic)
+    gates = [line for line in lines if line.startswith("gate ")]
+    attempt, blocked = first, 0
+    if arm.startswith("gate"):
+        line, = gates
+        gate = dict(field.split("=") for field in line.split()[1:])
+        attempt = restart + int(gate["first"]) * 1000
+        blocked = int(gate["blocked"])
+        assert blocked > 0 and attempt < first == restart + int(gate["allowed"]) * 1000
+        assert 0 <= first - install <= 4000000
+    else:
+        assert not gates
+    periodic = restart + (attempt - restart + 499999) // 500000 * 500000
+    qualified = min(periodic, attempt + 10000) if arm.startswith("wake-") else periodic
+    extra = 1000000 if arm.endswith("dad") else 12000000 if arm.endswith("slow") else 0
+    assert install == qualified + extra
     assert time == restart + int(result["sent"]) * 1000
     target = first + (250000 if arm.endswith("delayed") else 1000)
     assert time == (max(target, install) if arm == "installed" else target)
@@ -54,21 +80,29 @@ def run(binary, seed, arm):
         assert stamp >= time and (src, dst) == (b, host)
         assert reply[8:40] == packet[24:40] + packet[8:24]
         assert decode_echo(reply, False) == decode_echo(packet, True)
-    # Match every captured RA through the first positive, and the request
-    # bytes. Only the selected Ethernet gateway and send time may differ.
-    return ([f for f in frames if f[0] <= first], packet, install - first), accepted
+    # The gate changes policy timing after restart. Pair by the entire
+    # pre-restart RA trace including withdrawal, and exact request bytes.
+    baseline = ([f for f in frames if f[0] <= cut], packet)
+    return Trial(baseline, [f for f in frames if f[0] <= first], attempt, first, install, accepted, blocked)
 
 
 def paired(binary, seed):
     try:
-        early, delayed, installed, survivor = [
-            run(binary, seed, arm) for arm in ("early", "delayed", "installed", "survivor")]
-        assert early[0] == delayed[0] == installed[0] == survivor[0] and installed[1] and survivor[1]
-        wake_early, wake_delayed = [run(binary, seed, arm) for arm in ("wake-early", "wake-delayed")]
-        assert wake_early[0][:2] == wake_delayed[0][:2] == early[0][:2]
-        assert wake_early[0][2] == wake_delayed[0][2] == min(early[0][2], 10000)
-        assert wake_early[1] == early[1] and wake_delayed[1]
-        return early[0][-1] // 1000, early[1], delayed[1], wake_early[1], wake_delayed[1]
+        arms = ("early", "delayed", "installed", "survivor", "wake-early", "wake-delayed",
+                "dad", "slow", "gate", "gate-dad", "gate-slow")
+        runs = {arm: run(binary, seed, arm) for arm in arms}
+        early = runs["early"]
+        for case in runs.values():
+            assert case.baseline == early.baseline and case.attempt == early.first
+            if not case.blocked:
+                assert case.advertisements == early.advertisements
+        assert runs["installed"].received and runs["survivor"].received
+        assert runs["wake-early"].received == early.received and runs["wake-delayed"].received
+        assert not runs["dad"].received and not runs["slow"].received
+        for control, gate in (("early", "gate"), ("dad", "gate-dad"), ("slow", "gate-slow")):
+            assert runs[gate].received and runs[gate].install == runs[control].install
+        assert runs["gate-slow"].blocked > 1
+        return runs
     except Exception as error:
         raise ValueError(f"first RIO seed {seed}: {error}") from error
 
@@ -77,8 +111,14 @@ if __name__ == "__main__":
     binary = Path(sys.argv[1]) / "openbr-stop-path"
     with ThreadPoolExecutor(max_workers=4) as pool:
         runs = list(pool.map(lambda seed: paired(binary, seed), range(1, 101)))
-    gaps, successes, delayed, wake_early, wake_delayed = zip(*runs)
-    assert 0 < sum(successes) < sum(delayed) < len(runs)
+    totals = {arm: sum(row[arm].received for row in runs) for arm in runs[0]}
+    gaps = [(row["early"].install - row["early"].first) // 1000 for row in runs]
+    assert 0 < totals["early"] < totals["delayed"] < len(runs)
     print(f"PASS  first RIO across {len(runs)} seeds gap_ms={min(gaps)}..{max(gaps)} "
-          f"early_A={sum(successes)} delayed_A={sum(delayed)} installed_A={len(runs)} immediate_B={len(runs)} "
-          f"wake_early_A={sum(wake_early)} wake_delayed_A={sum(wake_delayed)}")
+          f"early_A={totals['early']} delayed_A={totals['delayed']} installed_A={totals['installed']} "
+          f"immediate_B={totals['survivor']} wake_early_A={totals['wake-early']} wake_delayed_A={totals['wake-delayed']}")
+    for control, gate in (("early", "gate"), ("dad", "gate-dad"), ("slow", "gate-slow")):
+        waits = [(row[gate].first - row[gate].install) // 1000 for row in runs]
+        blocked = [row[gate].blocked for row in runs]
+        print(f"PASS  {gate} across {len(runs)} seeds control={totals[control]} gated={totals[gate]} "
+              f"blocked={min(blocked)}..{max(blocked)} after_install_ms={min(waits)}..{max(waits)}")

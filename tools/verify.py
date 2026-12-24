@@ -210,6 +210,36 @@ def verify_spinel_adapter(build, database, board):
 
 
 SPLIT_MDNS_SHA256 = "9a8743b11a364c60a863024353205bb7f8d7833f617eb74771537738c8e0b507"
+FIRST_RA_SHA256 = "77f292de8434cd93837f94d0acf50d880d2e74c25d39a8b382248e82a5fe8bf0"
+
+
+def first_ra_project(root):
+    # Historical fleets retain their own source checkout. Never infer the
+    # policy from the presence of an output that could itself be missing.
+    project = root / "boards/btmf.cmake"
+    return (root == Path(__file__).resolve().parents[1] or (root / "boards/first_ra.cmake").is_file()
+            or (project.is_file() and "first_ra.cmake" in project.read_text()))
+
+
+def verify_first_ra(build, database, nm, btmf):
+    generated = build.resolve() / "first_ra.cpp"
+    sources = list(compilation_sources(database, {generated.name, "routing_manager.cpp"}))
+    hook = re.findall(r"(?m)^[0-9a-fA-F]+[ \t]+(\w)[ \t]+lab_initial_ra_ready$", nm)
+    detected = hook or any(source.name == generated.name for source in sources)
+    if not btmf:
+        if detected:
+            raise SystemExit("Unexpected initial RA gate in non-BTMF image")
+        return
+    if not detected and not first_ra_project(generated.parent.parent):
+        return
+    if (len(sources) != 1 or sources[0].is_symlink() or sources[0].resolve() != generated
+            or generated.is_symlink() or not generated.is_file()):
+        raise SystemExit("Expected only this build's initial RA source exactly once")
+    if hashlib.sha256(generated.read_bytes()).hexdigest() != FIRST_RA_SHA256:
+        raise SystemExit("Unexpected initial RA source digest")
+    if hook != ["T"]:
+        raise SystemExit("Expected global lab_initial_ra_ready function")
+    print("PASS  Initial RA gate linked")
 
 
 def verify_split_mdns(build, database):
@@ -513,6 +543,7 @@ def verify(build, status_log=None, *, fleet_root=None, require_follow=False, req
     elif monitor.intersection(names):
         raise SystemExit("Unexpected BBR observation in non-BBR image")
     verify_btmf(build, commands, names, cache.get("LAB_BTMF", "OFF").upper(), bbr, p4=p4, fleet_root=fleet_root)
+    verify_first_ra(build, commands, nm, cache.get("LAB_BTMF", "OFF").upper() == "ON")
     if mdns_mode == "ON":
         if not srp or not proxy or not binding <= names:
             raise SystemExit(f"Expected SRP advertising proxy and native mDNS, missing {sorted(binding - names)}")

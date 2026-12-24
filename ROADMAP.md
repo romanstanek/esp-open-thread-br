@@ -42,6 +42,11 @@ The estimate is 16/24 points (67%). One of six milestones has completed
 all acceptance steps. The score is an engineering estimate, separate from
 the packet delivery rates and the count of tested hardware pairs.
 
+On 24 December, [deferring the first advertisement](FAILOVER-PLAN.md#first-advertisement-after-route-installation)
+until forwarding was ready delivered 300/300 simulated first probes
+against 1/300 in paired controls. The advertisement followed installation
+by up to 3.873 seconds. Physical startup timing remains open.
+
 In [800 simulated discovery trials](docs/srp.md#shortening-the-cache-lifetime)
 on 24 December, reducing DNS TTL from 180 to 60 seconds with the same
 180-second SRP lease shortened the time a stale port remained visible
@@ -51,16 +56,16 @@ in total showing no service. The updated listing still took about 108 seconds to
 Physical discovery needs independent service and packet observations.
 
 The 48-hour physical soak started on 23 December cannot pass the
-zero-loss check. At 24 hours the four boards had 289 samples with
-no reported health issues. All 11,520 wired replies arrived through
-MP10, including three that took at least one second. Of 5,760 mesh
-probes, 5,759 returned. In round 2762 the P4 CLI
+zero-loss check. At 28 hours the four boards had 337 samples with
+no reported health issues. All 13,440 wired replies arrived through
+MP10, including three that took at least one second. Of 6,720 mesh
+probes, 6,719 returned. In round 2762 the P4 CLI
 reported one packet sent to MP10 and none received within one second.
 The opposite probe took 36 ms. The next round passed in both directions.
 The observer stopped and the collector continued for diagnosis.
 
 [Replay by mesh destination](docs/health.md#progress-and-paired-replay)
-found one loss in 2,880 attempts toward MP10 and none toward P4. In
+found one loss in 3,360 attempts toward MP10 and none toward P4. In
 the earlier 22 December capture, P4 carried wired requests and MP10
 carried replies. One of 1,160 attempts toward P4 failed in round 981
 and all 1,160 toward MP10 succeeded. Both losses targeted the gateway

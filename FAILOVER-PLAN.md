@@ -2943,6 +2943,53 @@ Use [local timing](docs/health.md#local-advertisement-and-route-timing)
 and an independent tap on the next attended cold start. Compare the
 first request and its reply path separately.
 
+### First advertisement after route installation
+
+On 24 December the experimental Backbone TMF builds added a check
+before OpenThread constructs the first policy advertisement after each
+manager start. Prefix selection still runs. The worker confirms the
+lwIP installation under the OpenThread lock after address validation.
+At send time the check requires the same session, link, route epoch,
+stable partition, usable neighbor and matching Ethernet and OMR /64s.
+Either a router or a leader can qualify.
+
+If the check fails, OpenThread schedules another policy evaluation
+using its randomized 2–4 second delay. An earlier evaluation can still
+run. No packet is held. The manager constructs fresh options when ready.
+There is no timeout that bypasses the check. This can delay the first
+on-link prefix announcement and the policy loop's automatic SRP enable
+step. Switching SRP auto mode separately can still enable it earlier.
+OpenThread counts an attempt before platform output, so even a failed
+send consumes the check. Later policy advertisements and explicit
+shutdown withdrawals use the original paths.
+The build generates this change from a pinned source in the build
+directory and leaves the installed SDK unchanged.
+
+The expanded `tests/first_rio.py build-ot-radio` ran 11 cases per seed
+for 100 seeds. The simulated host sent one request through A **1 ms**
+after the first positive advertisement following restart. These paired
+trials used identical pre-restart advertisements, request bytes and
+installation times.
+
+| Extra address validation time | Original replies | Gated replies | Installation to gated advertisement |
+| --- | ---: | ---: | ---: |
+| None | 1/100 | 100/100 | 1,623–3,873 ms |
+| 1 second | 0/100 | 100/100 | 623–2,873 ms |
+| 12 seconds | 0/100 | 100/100 | 40–3,782 ms |
+
+All gated replies used B. The 12-second case deferred 4–6 evaluations.
+Packet replay checked the 1,800-second route lifetime and matched each
+reply. Nexus exercised the generated OpenThread manager and forwarding
+path. The 500 ms worker poll, address validation delay and host gateway
+choice were modeled. Separate host tests exercised the firmware readiness
+check through address conflicts, route replacement and shutdown.
+
+On an attended candidate run, compare the local `lab rio` timestamps
+with an independent capture of the first advertisement, host request and
+return path. Also measure time to first usable address and service
+publication. A later advertisement can improve the first probe while
+lengthening startup.
+
 ### Aborted staged handoffs
 
 If steering fails before the stop command, `tools/handoff_trial.py`

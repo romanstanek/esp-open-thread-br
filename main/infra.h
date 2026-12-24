@@ -5,6 +5,7 @@
 #include "eligibility.h"
 
 #ifdef LAB_BTMF
+bool lab_initial_ra_ready(otInstance *ot); // routing manager callback under the OpenThread lock
 bool infra_btmf_on(otInstance *ot); // caller holds the OpenThread lock
 #endif
 #ifdef LAB_SRP_MDNS

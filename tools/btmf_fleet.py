@@ -8,7 +8,7 @@ import subprocess
 from fleet_endurance import PROFILES, build_directory
 from pair_preflight import capture
 from restore_trial import status_boot_id
-from verify import read_flags, verify
+from verify import first_ra_project, read_flags, verify
 
 
 def check_p4_stage(root, profile="btmf"):
@@ -26,6 +26,8 @@ def check_p4_stage(root, profile="btmf"):
     # OTA recovery selects different build flags, but stages the same sources as OTA.
     extras = (("boards/split_browse.cmake", "boards/btmf.cmake", "boards/btmf_udp.cmake")
               if profile == "btmf" else ("partitions-ota.csv", "sdkconfig.ota.defaults"))
+    if profile == "btmf" and first_ra_project(root):
+        extras += ("boards/first_ra.cmake",)
     sources = {name: root / name for name in ("CMakeLists.txt", "partitions.csv", "sdkconfig.defaults",
                                              "main/CMakeLists.txt", *extras)}
     sources.update({"main/idf_component.yml": experiment / "idf_component.yml",

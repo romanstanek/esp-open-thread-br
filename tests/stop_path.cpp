@@ -218,6 +218,24 @@ struct Trial
 #include "mesh_load.hpp"
 #endif
 
+// Only the opted-in restarting gateway can defer its initial policy RA.
+// All existing trials run with an unconditional pass-through.
+static struct {
+    otInstance *gateway;
+    unsigned start, first, blocked, allowed;
+    bool installed;
+} initialRa;
+
+extern "C" bool lab_initial_ra_ready(otInstance *ot)
+{
+    if (ot != initialRa.gateway) return true;
+    const unsigned elapsed = Now() - initialRa.start;
+    if (!initialRa.first) initialRa.first = elapsed;
+    if (!initialRa.installed) ++initialRa.blocked;
+    else if (!initialRa.allowed) initialRa.allowed = elapsed;
+    return initialRa.installed;
+}
+
 #include "first_rio.hpp"
 
 int main(int argc, char **argv)

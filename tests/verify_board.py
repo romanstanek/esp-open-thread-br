@@ -778,6 +778,54 @@ class VerifyBoardTests(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 check(staged)
 
+    @patch.object(verify_mod, "FIRST_RA_SHA256", hashlib.sha256(b"first policy gate").hexdigest())
+    def test_initial_ra_source_and_symbol(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp).resolve()
+            (project / "boards").mkdir()
+            build = project / "build-p4-btmf"
+            build.mkdir()
+            generated = build / "first_ra.cpp"
+            unit = {"file": generated.name, "directory": str(build)}
+            stock = {"file": "/sdk/src/core/border_router/routing_manager.cpp"}
+            hook = "00123456 T lab_initial_ra_ready\n"
+
+            def check(rows, nm=hook, enabled=True):
+                verify_mod.verify_first_ra(build, json.dumps(rows), nm, enabled)
+
+            module = project / "boards/btmf.cmake"
+            module.write_text("# earlier release\n")
+            check([stock], "")
+            check([stock], "", False)
+            with self.assertRaises(SystemExit):
+                check([stock])
+            module.write_text('include("${CMAKE_CURRENT_LIST_DIR}/first_ra.cmake")\n')
+            with self.assertRaisesRegex(SystemExit, "initial RA source"):
+                check([stock], "")
+            with self.assertRaises(SystemExit):
+                check([unit])
+            generated.write_bytes(b"first policy gate")
+            check([unit])
+            for rows in ([], [unit, stock], [unit, unit], [{"file": "/other/first_ra.cpp"}],
+                         [{"file": "/other.cpp", "command": "cc first_ra.cpp"}]):
+                with self.subTest(rows=rows), self.assertRaisesRegex(SystemExit, "initial RA source"):
+                    check(rows)
+            for nm in ("", hook + hook, hook.replace(" T ", " t "), hook.replace(" T ", " D ")):
+                with self.subTest(nm=nm), self.assertRaisesRegex(SystemExit, "lab_initial_ra_ready"):
+                    check([unit], nm)
+            for rows, nm in (([stock], hook), ([unit], "")):
+                with self.assertRaisesRegex(SystemExit, "non-BTMF"):
+                    check(rows, nm, False)
+            generated.write_bytes(b"stale")
+            with self.assertRaisesRegex(SystemExit, "initial RA source digest"):
+                check([unit])
+            generated.unlink()
+            shared = project / "copy.cpp"
+            shared.write_bytes(b"first policy gate")
+            generated.symlink_to(shared)
+            with self.assertRaises(SystemExit):
+                check([unit])
+
     @patch.object(verify_mod, "SPLIT_MDNS_SHA256", MDNS_SHA256)
     def test_split_mdns_source(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1002,9 +1050,16 @@ class VerifyBoardTests(unittest.TestCase):
             (build / "btmf_udp6.cpp").touch()
             db = build / "compile_commands.json"
             rows = json.loads(db.read_text()) + [{"file": str(ROOT / "main/btmf.c")},
-                                                  {"file": "btmf_udp6.cpp", "directory": str(build)}]
+                                                  {"file": "btmf_udp6.cpp", "directory": str(build)},
+                                                  {"file": "/sdk/src/core/border_router/routing_manager.cpp"}]
             db.write_text(json.dumps(rows))
+            module = build.parent / "boards/btmf.cmake"
+            module.parent.mkdir()
+            module.write_text("# retained historical source\n")
             self.assertIn("Isolated Backbone TMF", self._run(build, root))
+            module.write_bytes((ROOT / "boards/btmf.cmake").read_bytes())
+            with self.assertRaisesRegex(SystemExit, "initial RA source"):
+                self._run(build, root)
         self.assert_fail("Invalid LAB_BBR", cache_overrides={"LAB_BBR": "maybe"})
         self.assert_fail("Unexpected BBR", cache_overrides=mdns, extra_symbols=bound + monitor)
         self.assert_fail("Expected BBR", cache_overrides={"LAB_BBR": "ON"}, extra_symbols=monitor)

@@ -38,7 +38,7 @@ class Stage(unittest.TestCase):
             (self.stage / name).mkdir(parents=True)
         for pattern in ("CMakeLists.txt", "partitions.csv", "main/CMakeLists.txt",
                         "main/*.c", "main/*.cpp", "main/*.h", "boards/split_browse.cmake",
-                        "boards/btmf.cmake", "boards/btmf_udp.cmake"):
+                        "boards/btmf.cmake", "boards/btmf_udp.cmake", "boards/first_ra.cmake"):
             for path in project.glob(pattern):
                 relative = path.relative_to(project)
                 shutil.copyfile(path, self.root / relative)
@@ -70,6 +70,16 @@ class Stage(unittest.TestCase):
         with self.assertRaises(ValueError):
             btmf_fleet.check_p4_stage(self.root)
 
+    def test_initial_ra_staging_and_legacy_project(self):
+        for project in (self.stage, self.root):
+            (project / "boards/first_ra.cmake").unlink()
+            with self.assertRaises(ValueError):
+                btmf_fleet.check_p4_stage(self.root)
+        # An older retained candidate has no reference to this generator.
+        for project in (self.stage, self.root):
+            (project / "boards/btmf.cmake").write_text("# historical BTMF\n")
+        btmf_fleet.check_p4_stage(self.root)
+
     def test_ota_project_inputs_and_isolation(self):
         project = Path(__file__).resolve().parents[1]
         ota_inputs = ("partitions-ota.csv", "sdkconfig.ota.defaults")
@@ -96,7 +106,8 @@ class Stage(unittest.TestCase):
                 with self.subTest(profile=profile, stale=name), self.assertRaises(ValueError):
                     btmf_fleet.check_p4_stage(self.root, profile)
                 path.write_bytes(data)
-            for extra in ("boards/split_browse.cmake", "boards/btmf.cmake", "boards/btmf_udp.cmake"):
+            for extra in ("boards/split_browse.cmake", "boards/btmf.cmake", "boards/btmf_udp.cmake",
+                          "boards/first_ra.cmake"):
                 shutil.copyfile(self.root / extra, stage / extra)
                 with self.subTest(profile=profile, extra=extra), self.assertRaises(ValueError):
                     btmf_fleet.check_p4_stage(self.root, profile)

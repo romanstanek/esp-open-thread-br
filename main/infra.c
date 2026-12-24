@@ -1210,6 +1210,25 @@ static bool routes_still_current(otInstance *ot, const struct routes *r, int64_t
            !memcmp(&link.mPrefix, &r->link.mPrefix, 8) && !memcmp(&omr.mPrefix, &r->omr.mPrefix, 8);
 }
 
+#ifdef LAB_BTMF
+// Only the OT thread/worker under the OT lock touches this copy. Never
+// call into lwIP while OpenThread is evaluating its routing policy.
+static struct routes ra_routes;
+static unsigned ra_epoch;
+
+bool lab_initial_ra_ready(otInstance *ot)
+{
+    return ra_routes.valid && !ra_routes.waiting && current.up && armed && lab_enabled() &&
+           !atomic_load(&link_lost) && current.link_epoch == lab_link_epoch() &&
+           ra_routes.session == lab_generation() && lab_auto_ready() &&
+           ra_epoch == lab_discovery_epoch() && partition.stable &&
+           !partition.election_until_ms && !partition.missing_until_ms &&
+           partition.id == otThreadGetPartitionId(ot) && eligible(ot) &&
+           otBorderRoutingGetState(ot) == OT_BORDER_ROUTING_STATE_RUNNING &&
+           routes_still_current(ot, &ra_routes, esp_timer_get_time() / 1000);
+}
+#endif
+
 #ifdef LAB_SRP_MDNS
 // inspect() puts the valid slot-zero address first. Keep it across the
 // withdrawal, when there is no live mDNS socket to detect replacement.
@@ -1477,6 +1496,11 @@ static void worker_step(struct pending_nd item, unsigned *poll_ms)
     // A promotion can run while the worker waits for lwIP without the OT lock.
     bool router = routes.valid && otThreadGetDeviceRole(ot) == OT_DEVICE_ROLE_ROUTER;
     if (!router || !lab_auto_ready() || atomic_load(&link_lost)) qualify_gateway(ot, false);
+#ifdef LAB_BTMF
+    // Even a refresh can withdraw the pair during DAD. Exclude the
+    // first RA from the entire unlocked apply window, through relock.
+    ra_routes.valid = false;
+#endif
     *poll_ms = lab_retry_due(&partition, esp_timer_get_time() / 1000) ? 100 : 500;
     esp_openthread_lock_release();
     free(msg);
@@ -1499,6 +1523,14 @@ static void worker_step(struct pending_nd item, unsigned *poll_ms)
     } else {
         // A dataset replacement can race apply while the OT lock is free.
         if (binding_lost(ot)) *poll_ms = 0;
+#ifdef LAB_BTMF
+        // The first advertisement can come from a leader or a router.
+        // Publish only after apply() has completed and the OT lock is back.
+        ra_routes = routes;
+        ra_epoch = lab_discovery_epoch();
+        ra_routes.valid = routes.valid && routes.session == lab_generation() && lab_auto_ready() &&
+                          next.link_epoch == lab_link_epoch();
+#endif
         bool installed_here = router && armed && lab_enabled() && routes.session == lab_generation() &&
             lab_auto_ready() && !atomic_load(&link_lost) && next.link_epoch == lab_link_epoch() &&
             partition.stable && partition.id == otThreadGetPartitionId(ot) &&

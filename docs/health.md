@@ -722,6 +722,12 @@ value means installation came first. Preserve an independent tap to
 establish when the host received the advertisement and which gateway
 carried each probe. See the [first-probe experiment](../FAILOVER-PLAN.md#first-probe-after-route-advertisement).
 
+On the experimental Backbone TMF build, expect `gap_us <= 0` for the
+first matching announcement after manager startup. Record elapsed time
+to advertisement as well. The [startup check](../FAILOVER-PLAN.md#first-advertisement-after-route-installation)
+can add several seconds while the manager waits to evaluate policy again.
+It does not gate later refreshes.
+
 Current images print a random diagnostic `uart_boot_id` on UART hosts
 or `p4_boot_id` on P4 in `lab status`. The cold-start and silent-radio restart checks require
 it to change once before the ready snapshot and remain unchanged

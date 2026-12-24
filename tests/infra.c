@@ -212,6 +212,15 @@ static bool start_btmf(otInstance *ot)
     esp_openthread_lock_release();
     return ok;
 }
+
+static bool check_ra_before_relock;
+static bool initial_ra_ready(void)
+{
+    assert(esp_openthread_lock_acquire(portMAX_DELAY));
+    bool ready = lab_initial_ra_ready(esp_openthread_get_instance());
+    esp_openthread_lock_release();
+    return ready;
+}
 #endif
 #ifdef LAB_BBR
 static bool defer_observation;
@@ -304,6 +313,14 @@ static err_t tcpip_callback_wait(void (*fn)(void *), void *arg)
         assert(infra_mdns_follow(ot));
         assert(follow.epoch == lab_discovery_epoch() && follow.state == FOLLOW_ACTIVE);
         esp_openthread_lock_release();
+    }
+#endif
+#ifdef LAB_BTMF
+    if (fn == apply && check_ra_before_relock) {
+        // The manager can run after lwIP installs the pair, before
+        // the routing worker reacquires the OT lock to confirm it.
+        check_ra_before_relock = false;
+        assert(lab_auto_ready() && !initial_ra_ready());
     }
 #endif
     if (fn == prepare && detach_in_prepare) {
@@ -3383,6 +3400,92 @@ static void rio_report_tests(void)
     puts("PASS  RIO timing binds first successful multicast dispatch to the active OMR installation");
 }
 
+#ifdef LAB_BTMF
+static void initial_ra_tests(void)
+{
+    const otDeviceRole roles[] = {OT_DEVICE_ROLE_LEADER, OT_DEVICE_ROLE_ROUTER};
+    for (unsigned i = 0; i < sizeof(roles) / sizeof(roles[0]); ++i) {
+        role = roles[i];
+        assert(!initial_ra_ready());
+        delay_auto_dad = true;
+        assert(infra_start(start) == OT_ERROR_NONE);
+        step(now + 1);
+        assert(!initial_ra_ready());
+        step(now + 3000);
+        assert(current.up && onlink.tentative && !initial_ra_ready());
+        delay_auto_dad = auto_tentative = false;
+        check_ra_before_relock = true;
+        step(now + 500);
+        assert(!check_ra_before_relock && initial_ra_ready());
+
+        // Until apply completes, even a routine refresh can discover
+        // a duplicate and withdraw the pair during RA construction.
+        check_ra_before_relock = true;
+        step(now + 500);
+        assert(!check_ra_before_relock && initial_ra_ready());
+
+        // Install B, then have the manager favor A again before the
+        // worker relocks. The previous A snapshot has a stale epoch.
+        replace_omr = change_omr_after_apply = check_ra_before_relock = true;
+        step(now + 500);
+        assert(!check_ra_before_relock && !replace_omr && lab_route(thread_prefix) == OTHER);
+        assert(!initial_ra_ready());
+        step(now + 500);
+        assert(lab_route(thread_prefix) == THREAD && initial_ra_ready());
+
+        // The callback must reject a change before the next worker poll,
+        // even though the installed prefix pair is still present.
+        bool *faults[] = {&no_favored_link, &no_omr, &replace_lan, &replace_omr};
+        for (unsigned j = 0; j < sizeof(faults) / sizeof(faults[0]); ++j) {
+            *faults[j] = true;
+            assert(lab_auto_ready() && !initial_ra_ready());
+            *faults[j] = false;
+            step(now + 500);
+            assert(initial_ra_ready());
+        }
+        id++;
+        assert(!initial_ra_ready());
+        id--;
+        role = OT_DEVICE_ROLE_CHILD;
+        assert(!initial_ra_ready());
+        role = roles[i];
+        step(now + 500);
+        assert(initial_ra_ready());
+        neighbor = false;
+        assert(!initial_ra_ready());
+        step(now + 500);
+        assert(partition.missing_until_ms && lab_auto_ready() && !initial_ra_ready());
+        neighbor = true;
+        step(now + 500);
+        assert(initial_ra_ready());
+
+        auto_duplicate = true;
+        step(now + 500);
+        assert(installed.dad_retry_ms == now + 10000 && !initial_ra_ready());
+        auto_duplicate = false;
+        step(now + 9999);
+        assert(!initial_ra_ready());
+        check_ra_before_relock = true;
+        step(now + 1);
+        assert(!check_ra_before_relock && initial_ra_ready());
+
+        infra_disconnect();
+        assert(!initial_ra_ready());
+        step(now + 500);
+        assert(!current.up && !initial_ra_ready());
+        step(now + 500);
+        assert(initial_ra_ready());
+        lab_invalidate();
+        assert(!initial_ra_ready());
+        step(now + 500);
+        assert(initial_ra_ready());
+        infra_stop();
+        assert(!initial_ra_ready());
+    }
+    puts("PASS  initial RA requires a live neighbor and confirmed routes on routers and leaders");
+}
+#endif
+
 static void empty_link_restart_test(void)
 {
     assert(infra_start(start) == OT_ERROR_NONE);
@@ -3744,6 +3847,9 @@ int main(void)
     neighbor_withdrawal_test();
     empty_link_restart_test();
     rio_report_tests();
+#ifdef LAB_BTMF
+    initial_ra_tests();
+#endif
     stop_rio_tests();
     nd_destination_tests();
     partition_weight_test();

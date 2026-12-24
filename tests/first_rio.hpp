@@ -5,12 +5,19 @@ struct RioProbe
     Trial::Path &via;
     unsigned received = 0;
     bool attempted = false, accepted = false;
+    unsigned restart = 0, beforeRx = 0;
 
     static void Observe(const InfraIfPacketInfo &info, std::vector<uint8_t> &bytes, PacketAction &action, void *ctx)
     {
         auto &p = *static_cast<RioProbe *>(ctx);
         auto &t = p.via.trial;
+        const unsigned previous = t.mediumRio;
         Trial::Observe(info, bytes, action, &t);
+        if (p.restart && !previous && t.mediumRio)
+        {
+            VerifyOrQuit(t.mediumRio == Now());
+            p.beforeRx = otIp6GetBorderRoutingCounters(&t.live.GetInstance())->mRaRx;
+        }
         if (info.mSrcNodeId != t.lan.GetId() || bytes.size() != t.bytes ||
             bytes[6] != 58 || bytes[40] != 128) return;
         // Never let Nexus fan this request out to the second gateway.
@@ -36,7 +43,10 @@ static void FirstRio(Core &sim, Trial::Path &a, Trial::Path &b, const char *arm)
     const bool alternate = !strcmp(arm, "survivor");
     const bool wake = !strcmp(arm, "wake-early") || !strcmp(arm, "wake-delayed");
     const bool delayed = !strcmp(arm, "delayed") || !strcmp(arm, "wake-delayed");
-    VerifyOrQuit(wait || alternate || delayed || wake || !strcmp(arm, "early"));
+    const bool gated = !strcmp(arm, "gate") || !strcmp(arm, "gate-dad") || !strcmp(arm, "gate-slow");
+    const unsigned extra = (!strcmp(arm, "dad") || !strcmp(arm, "gate-dad")) ? 1000 :
+                           (!strcmp(arm, "slow") || !strcmp(arm, "gate-slow")) ? 12000 : 0;
+    VerifyOrQuit(wait || alternate || delayed || wake || extra || gated || !strcmp(arm, "early"));
     auto &t = a.trial;
     auto *ot = &a.node.GetInstance();
     RioProbe p{alternate ? b : a};
@@ -53,12 +63,25 @@ static void FirstRio(Core &sim, Trial::Path &a, Trial::Path &b, const char *arm)
     VerifyOrQuit(t.zeroRio == 1 && t.withdrawal == t.stopped && t.Hop() == otThreadGetRloc16(&b.node.GetInstance()));
     t.stopped = t.mediumRio = 0;
     const unsigned start = Now();
+    p.restart = start;
+    if (gated)
+    {
+        initialRa.gateway = ot;
+        initialRa.start = start;
+    }
     SuccessOrQuit(otBorderRoutingSetEnabled(ot, true));
     SuccessOrQuit(otPlatInfraIfStateChanged(ot, 1, true));
-    unsigned installed = 0, advertised = 0;
-    for (unsigned ms = 0; ms <= 12000; ++ms)
+    unsigned installed = 0, advertised = 0, qualified = 0;
+    for (unsigned ms = 0; ms <= 16000 + extra; ++ms)
     {
-        if (!advertised && t.mediumRio) advertised = t.mediumRio - start;
+        if (!advertised && t.mediumRio)
+        {
+            advertised = t.mediumRio - start;
+            // Packet tap records emission. Confirm multicast reached B on
+            // the same tick. The LAN node has no route-selection API.
+            VerifyOrQuit(ms == advertised && otIp6GetBorderRoutingCounters(&b.node.GetInstance())->mRaRx
+                         == p.beforeRx + 1);
+        }
         // One modeled 100 Hz tick to process the wake, with no DAD
         // delay. A regular poll can still install the route first.
         if (!installed && (ms % 500 == 0 || (wake && advertised && ms == advertised + 10)))
@@ -70,8 +93,14 @@ static void FirstRio(Core &sim, Trial::Path &a, Trial::Path &b, const char *arm)
             if (link.GetLength() && omr.GetLength())
             {
                 VerifyOrQuit(ms && link.GetLength() == 64 && t.host.MatchesPrefix(link) && t.omr == omr);
-                a.api.routes(link.mPrefix.mFields.m8, omr.mPrefix.mFields.m8);
-                installed = ms;
+                if (!qualified) qualified = ms;
+                // Model tentative address time separately from polling.
+                if (ms >= qualified + extra)
+                {
+                    a.api.routes(link.mPrefix.mFields.m8, omr.mPrefix.mFields.m8);
+                    installed = ms;
+                    if (gated) initialRa.installed = true;
+                }
             }
         }
         if (!t.sentAt && advertised && ms >= advertised + (delayed ? 250 : 1) && (!wait || installed))
@@ -80,8 +109,15 @@ static void FirstRio(Core &sim, Trial::Path &a, Trial::Path &b, const char *arm)
         }
         sim.AdvanceTime(1);
     }
-    VerifyOrQuit(advertised >= 9000 && advertised < 10000 && installed >= advertised &&
-                 installed - advertised < 500 && p.attempted);
+    const unsigned first = gated ? initialRa.first : advertised;
+    VerifyOrQuit(first >= 9000 && first < 10000 && qualified >= first && qualified - first < 500 &&
+                 installed == qualified + extra && p.attempted);
+    if (gated)
+    {
+        VerifyOrQuit(initialRa.blocked && initialRa.allowed == advertised && advertised >= installed);
+        printf("gate first=%u blocked=%u allowed=%u\n", first, initialRa.blocked, initialRa.allowed);
+        initialRa = {};
+    }
     unsigned sent = t.sentAt - start;
     VerifyOrQuit(p.accepted == (alternate || sent >= installed) && t.reached == p.accepted &&
                  t.delivered == !!p.received && (!t.reached || t.selected == t.returned));
