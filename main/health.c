@@ -228,6 +228,7 @@ static bool collect_ot(struct lab_health_ot *out)
     out->echo_observed = echo_observed;
     out->echo_requests = echoes.requests;
     out->echo_replies = echoes.replies;
+    out->echo_history = echoes.history;
 
     esp_openthread_lock_release();
 
@@ -324,6 +325,22 @@ static void print_u16_or_unknown(const char *key, uint16_t value)
     } else {
         printf(" %s=%u", key, (unsigned)value);
     }
+}
+
+// Format the locked snapshot after releasing the OT lock. Oldest first.
+static void print_echo_history(const char *name, const uint16_t *ring, uint32_t total)
+{
+    static const char hex[] = "0123456789abcdef";
+    char text[4 * LAB_ECHO_DEPTH + 1];
+    unsigned length = 0;
+    const uint32_t count = total < LAB_ECHO_DEPTH ? total : LAB_ECHO_DEPTH;
+    for (uint32_t i = total - count; i < total; ++i) {
+        uint16_t seq = ring[i % LAB_ECHO_DEPTH];
+        for (int shift = 12; shift >= 0; shift -= 4)
+            text[length++] = hex[(seq >> shift) & 15];
+    }
+    text[length] = 0;
+    printf(" %s=%s", name, length ? text : "-");
 }
 
 void lab_health_print(const struct lab_health_snapshot *snap)
@@ -449,9 +466,12 @@ void lab_health_print(const struct lab_health_snapshot *snap)
     const struct lab_spinel_metrics *radio = &snap->ot.spinel;
     printf(" rcp_timeout=%" PRIu32 " rcp_reset=%" PRIu32 " rcp_restore=%" PRIu32 " spinel_parse=%" PRIu32,
            radio->timeout, radio->reset, radio->restore, radio->parse);
-    if (snap->ot.echo_observed)
+    if (snap->ot.echo_observed) {
         printf(" echo32_req=%" PRIu32 " echo32_reply=%" PRIu32,
                snap->ot.echo_requests, snap->ot.echo_replies);
+        print_echo_history("req_seq", snap->ot.echo_history.req, snap->ot.echo_requests);
+        print_echo_history("reply_seq", snap->ot.echo_history.reply, snap->ot.echo_replies);
+    }
     printf(" sample_s=%" PRIu64 "\n", snap->uptime_s);
 }
 

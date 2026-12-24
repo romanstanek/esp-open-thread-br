@@ -54,6 +54,7 @@ bash tests/spinel_live.sh
 python3 tests/fleet_endurance.py
 python3 tests/soak_probes.py
 python3 tests/soak_boot.py
+python3 tests/soak_echo.py
 python3 tests/soak_clocks.py
 python3 tests/clock_limits.py
 python3 tests/soak_memory.py

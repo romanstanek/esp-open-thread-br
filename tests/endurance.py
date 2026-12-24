@@ -66,6 +66,13 @@ def echo_changes(text):
 one, two, three = with_echo(first, 0, 0), with_echo(middle, 10, 9), with_echo(last, 20, 19)
 assert echo_changes(Path(sys.argv[4]).read_text()) == [
     dict(echo32_req=20, echo32_reply=19), dict(echo32_req=20, echo32_reply=20)]
+observed = Path(sys.argv[4]).read_text()
+records = list(runpy.run_path(str(SCRIPT))["snapshots"](observed.splitlines()))
+assert records[0]["echo_history"] == {"req_seq": [], "reply_seq": []}
+assert records[1]["echo_history"]["req_seq"] == list(range(5, 37, 2))
+assert records[1]["echo_history"]["reply_seq"] == list(range(6, 38, 2))
+for bad in ("", " req_seq=-", " req_seq=0000 reply_seq=-", " req_seq=- reply_seq=x", " reply_seq=- req_seq=-"):
+    cli(observed.replace(" req_seq=- reply_seq=-", bad, 1), 2)
 assert echo_changes(one + two + three) == [dict(echo32_req=10, echo32_reply=9), dict(echo32_req=10, echo32_reply=10)]
 assert echo_changes(raw) == [None, None]
 assert echo_changes(one + three) == [None]

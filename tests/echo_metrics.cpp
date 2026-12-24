@@ -35,7 +35,7 @@ static void Probe(Core &sim, Node &from, Node &to, const lab_echo_metrics &sourc
     const bool outbound = fault == Fault::Request || fault == Fault::LateRequest;
     LinkFault link{outbound ? from.GetId() : to.GetId(), outbound ? to.GetId() : from.GetId(),
                    fault == Fault::LateRequest || fault == Fault::LateReply || fault == Fault::Boundary, 0};
-    struct Result { unsigned callbacks, received, completed; } result{};
+    struct Result { unsigned callbacks, received, completed, seq; } result{};
     otPingSenderConfig config{};
     config.mDestination = to.Get<Mle::Mle>().GetMeshLocalEid();
     config.mSize = 32;
@@ -45,6 +45,7 @@ static void Probe(Core &sim, Node &from, Node &to, const lab_echo_metrics &sourc
     config.mCallbackContext = &result;
     config.mReplyCallback = [](const otPingSenderReply *reply, void *context) {
         VerifyOrQuit(reply->mSize == 32 && reply->mRoundTripTime < 1000);
+        static_cast<Result *>(context)->seq = reply->mSequenceNumber;
         ++static_cast<Result *>(context)->callbacks;
     };
     config.mStatisticsCallback = [](const otPingSenderStatistics *stats, void *context) {
@@ -74,6 +75,11 @@ static void Probe(Core &sim, Node &from, Node &to, const lab_echo_metrics &sourc
         SuccessOrQuit(otPingSenderPing(&from.GetInstance(), &config));
         sim.AdvanceTime(450);
         VerifyOrQuit(dest.requests - requests == 2 && source.replies - replies == 1);
+        // The late reply belongs to the old request even though the
+        // second request has already arrived at the destination.
+        const uint16_t old = dest.history.req[requests % LAB_ECHO_DEPTH];
+        VerifyOrQuit(source.history.reply[replies % LAB_ECHO_DEPTH] == old &&
+                     dest.history.req[(requests + 1) % LAB_ECHO_DEPTH] == static_cast<uint16_t>(old + 1));
         VerifyOrQuit(!next.completed && !next.callbacks);
         sim.AdvanceTime(600);
         VerifyOrQuit(next.completed == 1 && !next.received && !next.callbacks);
@@ -83,6 +89,12 @@ static void Probe(Core &sim, Node &from, Node &to, const lab_echo_metrics &sourc
         VerifyOrQuit(dest.requests - requests == unsigned(fault != Fault::Request));
     }
     VerifyOrQuit(source.replies - replies == unsigned(success || link.delay));
+    if (success || link.delay)
+    {
+        const uint16_t seq = source.history.reply[replies % LAB_ECHO_DEPTH];
+        VerifyOrQuit(seq == dest.history.req[requests % LAB_ECHO_DEPTH]);
+        if (success) VerifyOrQuit(seq == result.seq);
+    }
     VerifyOrQuit(result.completed == 1 && result.received == success && result.callbacks == success);
 }
 

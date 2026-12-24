@@ -33,6 +33,8 @@ USB_STATE = ["usb_ready", "usb_fault", "usb_halted"]
 USB_COUNTERS = ("usb_disconnects usb_errors usb_overflows usb_tx_failures usb_attempts "
                 "usb_reopens usb_restore_requests").split()
 ECHO = ["echo32_req", "echo32_reply"]
+HISTORY = ["req_seq", "reply_seq"]
+ECHO_DEPTH = 16
 RCP = "rcp_timeout rcp_reset rcp_restore spinel_parse".split()
 RESETS = ("unknown poweron ext sw panic int_wdt task_wdt wdt deepsleep brownout sdio usb jtag "
           "efuse pwr_glitch cpu_lockup").split()
@@ -127,7 +129,16 @@ def decode(parts):
         require(tagged)
         sample["rcp"] = {k: number(v) for k, v in fields(tokens[:len(RCP)], RCP).items()}
         if len(tokens) > len(RCP):
-            sample["echo"] = {k: number(v) for k, v in fields(tokens[len(RCP):], ECHO).items()}
+            tokens = tokens[len(RCP):]
+            sample["echo"] = {k: number(v) for k, v in fields(tokens[:len(ECHO)], ECHO).items()}
+            if len(tokens) > len(ECHO):
+                raw = fields(tokens[len(ECHO):], HISTORY)
+                sample["echo_history"] = {}
+                for key, counter in zip(HISTORY, ECHO):
+                    count = min(sample["echo"][counter], ECHO_DEPTH)
+                    text = raw[key]
+                    require(re.fullmatch(r"[0-9a-f]{%d}" % (4 * count), text) if count else text == "-")
+                    sample["echo_history"][key] = [int(text[i:i+4], 16) for i in range(0, 4 * count, 4)]
     return dict(sample, role=role, free=free, used=used, queues=queues, max_used=maximum, total=total,
                 queued=c["queued_msgs"], children=c["total"])
 
@@ -183,7 +194,7 @@ def snapshots(lines, expected_elf=None):
                 if rcp_format is not None and rcp_format != has_rcp:
                     raise ValueError(f"mixed Spinel counter formats at line {line_no}")
                 rcp_format = has_rcp
-                has_echo = "echo" in sample
+                has_echo = ("echo" in sample, "echo_history" in sample)
                 if echo_format is not None and echo_format != has_echo:
                     raise ValueError(f"mixed echo counter formats at line {line_no}")
                 echo_format = has_echo

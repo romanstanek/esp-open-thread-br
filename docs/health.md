@@ -271,8 +271,8 @@ Standalone runs can still begin with a boot preamble.
 `echo32_req` and `echo32_reply` count unicast ICMPv6 echo requests and
 replies with code zero and exactly 32 payload bytes observed by the
 local OpenThread receive handler since boot. The handler runs after
-checksum verification and normal request processing. It neither changes
-the echo mode nor stores addresses, identifiers or payloads. A missing
+checksum verification and normal request processing. It leaves echo
+mode unchanged and stores no addresses, ICMP identifiers or payloads. A missing
 field pair means the observer was unavailable or the image predates it.
 
 For each slow or missing probe, `interval_mesh` compares the commands
@@ -284,6 +284,40 @@ nine CLI successes warrant checking late delivery and CLI matching.
 These counts include unrelated unicast echoes of the same size.
 Processing errors can prevent callbacks and late packets can cross
 sample boundaries. Use a packet capture to locate an individual loss.
+
+#### Match echo sequences across polls
+
+The candidate appends `req_seq` and `reply_seq` to the same
+`ot_counters` line before `sample_s`. Each field lists the last 16
+local observations in arrival order, oldest first, with four lowercase
+hex digits per sequence and `-` for an empty history. The two rings use
+64 bytes together. Health copies them under the OpenThread lock and
+formats the copy after releasing it. Older logs can omit both fields.
+
+Run `python3 tools/soak_echo.py soak private/soak --btmf` against the
+retained builds. Omit `--btmf` for baseline builds. The diagnostic uses
+closed poll intervals and checks the firmware hashes, image markers
+and boot IDs. It infers a timed-out sequence only when successful CLI
+replies bracket the gap and agree across 16-bit wraparound.
+
+For each timeout, compare the destination's request and the sender's
+reply. A single matching callback in the timeout interval gives
+`current`, and one in the next interval gives `following`. A second
+match makes the result ambiguous. Wait for another poll if either
+result is pending. More than 16 arrivals between polls can overwrite
+evidence. A counter reset, sampling gap or missing boot evidence
+also prevents a reliable comparison.
+
+In the [synthetic replay](../tests/soak_echo.py), two consecutive
+polls each added ten requests. Replacing sequence 9 with 42 left the
+totals unchanged but produced `not_observed`. Swapping the arrival
+order of 9 and 10 across the boundary produced `following`. Including
+9 in both intervals produced `ambiguous`.
+
+The sequence alone cannot identify the packet. Unrelated echoes can
+reuse it, and the rings lack individual timestamps. A matching reply
+after a timeout can reflect delay in either direction. The replay
+does not change the zero-loss requirement.
 
 #### Distinguishing a timeout from a missing packet
 
@@ -311,7 +345,9 @@ callbacks had run in each delay case. A sample boundary between those
 times can make delay look like loss. Inspect the following interval
 as well. In a separate stress case a new ping started at 1.05 seconds
 with its own reply suppressed. The old reply incremented the local
-counter while the new ping was active. Neither ping received credit.
+counter while the new ping was active. The reply ring retained the old
+sequence while the destination recorded the new request sequence.
+Neither ping received credit.
 
 Run `tools/test-return-path.sh` and `tools/test-return-path.sh --radio-only`
 in the pinned environment. Each includes three seeds. To repeat the

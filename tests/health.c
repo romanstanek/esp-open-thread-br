@@ -124,7 +124,11 @@ static void observe(unsigned type, unsigned code, unsigned size, bool multicast)
 {
     otMessageInfo info = {0};
     info.mSockAddr.mFields.m8[0] = multicast ? 0xff : 0xfd;
+    static uint16_t sequence = 0xfffe;
     otIcmp6Header header = { .mType = type, .mCode = code };
+    header.mData.m8[2] = sequence >> 8;
+    header.mData.m8[3] = sequence++;
+
     payload = size;
     observer->mReceiveCallback(observer->mContext, (otMessage *)&fake_message, &info, &header);
 }
@@ -795,7 +799,13 @@ static void test_echo(void)
     observe(133, 0, 32, false);
     esp_openthread_lock_release();
     assert(capture_lab_health(out, sizeof(out)) == 0);
-    assert(strstr(out, " spinel_parse=0 echo32_req=2 echo32_reply=1 sample_s=3661"));
+    assert(strstr(out, " spinel_parse=0 echo32_req=2 echo32_reply=1 req_seq=fffe0000 reply_seq=ffff sample_s=3661"));
+    assert(esp_openthread_lock_acquire(1));
+    for (unsigned i = 0; i < 17; i++) observe(128, 0, 32, false);
+    esp_openthread_lock_release();
+    assert(capture_lab_health(out, sizeof(out)) == 0);
+    assert(strstr(out, " req_seq=0006000700080009000a000b000c000d000e000f001000110012001300140015 reply_seq=ffff "));
+    assert_key_value_grammar(out);
 }
 
 static int emit_soak_fixture(bool watch)

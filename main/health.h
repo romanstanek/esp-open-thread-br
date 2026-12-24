@@ -6,6 +6,7 @@
 #include <openthread/instance.h>
 #include "sdkconfig.h"
 #include "spinel_metrics.h"
+#include "echo_history.h"
 
 enum {
     LAB_HEALTH_OT_LOCK_TIMEOUT_MS = 500,
@@ -80,6 +81,7 @@ struct lab_health_ot {
     struct lab_spinel_metrics spinel;
     bool echo_observed;
     uint32_t echo_requests, echo_replies;
+    struct lab_echo_history echo_history;
 };
 
 #if CONFIG_OPENTHREAD_RADIO_SPINEL_CUSTOM

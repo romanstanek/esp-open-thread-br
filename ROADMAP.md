@@ -69,6 +69,14 @@ Neither interval reported IP errors. These two observations cannot
 establish a cause. The installed images lack the local echo counters
 needed to distinguish a missed request from a missed reply.
 
+On 24 December all four incremental Backbone TMF builds passed fleet
+verification with [bounded echo histories](docs/health.md#match-echo-sequences-across-polls).
+Two Nexus builds each passed 100 simulated seeds including a late reply
+overlapping a new ping. Replay inferred the missing CLI sequence in
+each physical capture, but neither installed image recorded callback
+histories. The candidate remains unflashed and both timeouts remain
+unexplained.
+
 The [passive replay](docs/health.md#inspect-route-observations-around-a-failed-mesh-probe)
 of the first 2,930 rounds of the 23 December run covered 2,717 mesh
 windows. All had one unchanged sampled gateway and no conflicting
