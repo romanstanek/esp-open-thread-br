@@ -92,3 +92,86 @@ exclude copied logs, measure sleep duration, prove continuous attachment,
 authenticate a Matter identity or show delivery of an individual packet.
 Keep the original timed controller and packet evidence. Thread receiver
 mode does not establish Matter long idle time mode.
+
+## Collect timed observations for a Matter command capture
+
+For [commissioning and retained controls](matter-controller.md#match-commands-to-the-wired-path),
+use the read-only parent collector instead of making manual excerpts.
+Prepare the [pinned gateway grant windows](matter-controller.md#record-both-gateway-grants-during-commissioning)
+with `GatewayPair`. Legacy `lab stats` logs lack the required gateway
+identity. Use the same Mac for the console owner and controller and
+synchronize the Ethernet tap to its clock.
+
+Add `tools` to the console owner's Python module path. Supply
+`parent_exchange(board, command)` using the existing exclusive console
+session for the **board name** (`s3`, `waveshare`, `mp10` or `p4`).
+The grant helper uses separate labels `a` and `b`. Serialize access if
+the parent is also a gateway. Return the complete reply without echo
+or prompt, including all status lines and the final `Done` for each
+`ot` command. Bound the callback yourself.
+
+```python
+from pathlib import Path
+from matter_child import collect
+
+# Immediately before the first command, using the actual parent.
+collect(Path("private/initial-before.jsonl"), "s3", parent_exchange)
+
+# After the last command, check which board is now the parent.
+collect(Path("private/initial-after.jsonl"), "s3", parent_exchange)
+```
+
+Run these calls separately around the entire six-command capture, even
+when it spans multiple grant windows. For the four retained commands,
+repeat with new `recovery-before.jsonl` and `recovery-after.jsonl` files.
+The collector issues only the five reads above. It creates each file
+exclusively with mode 0600. Keep full and partial files private. They
+include other children's addresses, MACs, firmware and boot identifiers.
+Never splice files or repeat commissioning to repair missing evidence.
+
+- Allow at most three seconds per exchange and between consecutive
+  exchanges within an observation. Wall and monotonic clock offsets must
+  agree within 100 ms of the initial offset.
+- Finish the first observation within 30 seconds **before** the first
+  command's start millisecond. Begin the second within 30 seconds **after**
+  the last command's completion millisecond has elapsed. Leave a margin
+  at both boundaries. Across this interval, wall and monotonic elapsed
+  times must agree within 250 ms. Each parent reading must also align
+  with the grant clock offset within 250 ms. Finish the commissioning
+  observations before starting the recovery observations.
+- Leave time on the child's lease through the final status and, for the
+  opening observation, the first command's start millisecond. The checker
+  reserves one second for the child table's whole-second age.
+- An attached parent can have Ethernet forwarding disabled. If it reports
+  active routes, they must agree with the two gateway prefixes.
+
+## Replay parent observations with command and grant logs
+
+For the initial capture alone, append `--child-observations` followed by
+`private/initial-before.jsonl` and `private/initial-after.jsonl` to the
+pinned six-command replay with `--grants`. For both captures together,
+use `--child-observations` for the current controls and
+`--paired-child-observations` for the earlier commissioning run.
+The example assumes MP10 and P4 as A and B, with initial requests via
+A, replies via B, and both directions via B after recovery. Substitute
+the observed paths and list every grant window in chronological order.
+
+```sh
+python3 tools/matter_commands.py private/recovery.pcap "$CONTROLLER" "$AWAKE" "$SLEEPY" \
+  --macs "$HOST_MAC" "$A_MAC" "$B_MAC" --expect-path b b \
+  --commands private/recovery.jsonl --grants private/recovery-grants.jsonl \
+  --child-observations private/recovery-before.jsonl private/recovery-after.jsonl \
+  --retained-from private/initial.jsonl --paired-capture private/initial.pcap --paired-path a b \
+  --paired-grants private/grants-01.jsonl private/grants-02.jsonl \
+  --paired-child-observations private/initial-before.jsonl private/initial-after.jsonl \
+  --build-root "$BUILD_ROOT" --report-sha256 "$EXPECTED_REPORT_SHA256" --gateways mp10 p4
+```
+
+After a Thread /64 move, also supply `--paired-peers "$OLD_AWAKE" "$OLD_SLEEPY"`.
+Check `child` and `paired_child` in the report. Each parent must match
+the pinned fleet, channel and partition of its capture. Parent changes
+are allowed between observations. A continuing parent must retain its
+router identity and boot ID within the capture. The sleepy child's
+extended MAC must match across all supplied observations, including
+after renumbering. These timed samples still cannot prove continuous
+attachment or identify the parent that delivered a particular packet.

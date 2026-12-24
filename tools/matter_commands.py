@@ -7,6 +7,7 @@ python3 tools/matter_commands.py CAPTURE CONTROLLER ALWAYS_ON SLEEPY
     [--paired-peers OLD_ALWAYS_ON OLD_SLEEPY] [--grants WINDOW [WINDOW ...]]
     [--paired-grants INITIAL_WINDOW [INITIAL_WINDOW ...]]
     [--build-root ROOT --report-sha256 PIN --gateways BOARD_A BOARD_B]
+    [--child-observations BEFORE AFTER [--paired-child-observations BEFORE AFTER]]
 
 Save one JSON result per command in capture order. Both lights start off.
 Each executes pair, on and off, with no overlapping command windows. Use
@@ -168,7 +169,7 @@ def _validate_commands(text, endpoints, transport, plans, prior, watch=None):
 
 def verify(stream, controller, always_on, sleepy, macs, expect_path, records, *, expected_transport="node-udp6",
            retained_from=None, paired_capture=None, paired_path=None, paired_peers=None, grants=None,
-           paired_grants=None, pair=None):
+           paired_grants=None, pair=None, child_observations=None, paired_child_observations=None):
     """Correlate the controller results and every matching datagram without disclosing identifiers."""
     endpoints = (controller, always_on, sleepy)
     require(all(isinstance(ip, IPv6Address) and ip.packed[0] == 0xfd for ip in endpoints))
@@ -176,6 +177,8 @@ def verify(stream, controller, always_on, sleepy, macs, expect_path, records, *,
     require((paired_capture is None) == (paired_path is None))
     require(paired_grants is None or (paired_capture is not None and grants is not None))
     require(pair is None or grants is not None)
+    require(child_observations is None or pair is not None)
+    require(paired_child_observations is None or (child_observations is not None and paired_grants is not None))
     original = endpoints
     if paired_peers is not None:
         require(retained_from is not None and paired_capture is not None)
@@ -200,16 +203,27 @@ def verify(stream, controller, always_on, sleepy, macs, expect_path, records, *,
         try:
             closed = 0
             previous_capture = {}
+            identities = {}
+            if child_observations is not None:
+                from matter_child import review as review_child
             if paired_grants is not None:
                 summary["paired_grant_windows"], closed = review_interval(
-                    paired_grants, original, prior, paired_path, pair=pair, previous_capture=previous_capture)
-            summary["grant_windows"], _ = review_interval(grants, endpoints, rows, expect_path,
-                                                          after_ns=closed, pair=pair, previous_capture=previous_capture)
+                    paired_grants, original, prior, paired_path, pair=pair, previous_capture=previous_capture,
+                    child_context=identities)
+                if paired_child_observations is not None:
+                    summary["paired_child"] = review_child(paired_child_observations, pair, previous_capture,
+                                                           original, prior, identities)
+            summary["grant_windows"], _ = review_interval(
+                grants, endpoints, rows, expect_path, after_ns=closed, pair=pair,
+                previous_capture=previous_capture, child_context=identities)
+            if child_observations is not None:
+                summary["child"] = review_child(child_observations, pair, previous_capture,
+                                                endpoints, rows, identities)
             if pair is not None:
                 summary["gateway_boards"] = pair.boards
                 summary["fleet_report_sha256"] = pair.pin
-        except (ValueError, RecursionError):
-            raise ValueError("inconsistent gateway grant evidence") from None
+        except (ValueError, RecursionError, KeyError, TypeError):
+            raise ValueError("inconsistent gateway grant or child evidence") from None
     if paired_peers is not None:
         summary["thread_prefix_changed"] = True
     return dict(transport=expected_transport, retained_control=prior is not None,
@@ -315,6 +329,8 @@ def main():
     parser.add_argument("--paired-path", nargs=2, choices=("a", "b"), metavar=("OUTBOUND", "INBOUND"))
     parser.add_argument("--paired-peers", nargs=2, type=IPv6Address, metavar=("OLD_ALWAYS_ON", "OLD_SLEEPY"),
                         help="earlier Thread addresses after a /64 change (requires both captures)")
+    parser.add_argument("--child-observations", nargs=2, metavar=("BEFORE", "AFTER"))
+    parser.add_argument("--paired-child-observations", nargs=2, metavar=("BEFORE", "AFTER"))
     parser.add_argument("--build-root")
     parser.add_argument("--report-sha256")
     parser.add_argument("--gateways", nargs=2, metavar=("BOARD_A", "BOARD_B"))
@@ -328,6 +344,10 @@ def main():
             args["pair"] = GatewayPair(*selection)
         except (OSError, ValueError, KeyError, TypeError):
             parser.error("invalid fleet or gateway selection")
+    if args["child_observations"] and "pair" not in args:
+        parser.error("use --child-observations with a pinned gateway pair and grant windows")
+    if args["paired_child_observations"] and not (args["paired_grants"] and args["child_observations"]):
+        parser.error("use --paired-child-observations with --paired-grants and --child-observations")
     earlier = args.pop("paired_capture")
     if (earlier is None) != (args["paired_path"] is None) or (earlier and not args["retained_from"]):
         parser.error("use --paired-capture and --paired-path together with --retained-from")

@@ -1,5 +1,6 @@
 # Direct Matter controller trial
 
+Check the [device requirements](matter-device-readiness.md) before selecting lights.
 Use the macOS controller on an isolated wired bench with two authorized
 On/Off lights already attached to the test Thread network. One must be
 always on and the other a sleepy end device. Establish their actual
@@ -746,6 +747,11 @@ are supplied.
 --build-root "$BUILD_ROOT" --report-sha256 "$EXPECTED_REPORT_SHA256" --gateways mp10 p4
 ```
 
+To correlate the lights with the Thread parent, plan
+[timed parent observations](sleepy-child.md#replay-parent-observations-with-command-and-grant-logs)
+before the first command. Use `--child-observations` on the current
+capture and `--paired-child-observations` on the initial capture.
+
 The report includes `gateway_boards` and `fleet_report_sha256`. A change
 between separate commissioning and recovery captures may be intentional.
 Review it independently. Legacy counter-only logs omit both the Python
@@ -801,8 +807,8 @@ Check that `paired_grant_windows` covers six commands and `grant_windows`
 covers four. The last initial cleanup must finish before the first
 recovery baseline on the shared wall clock. Each capture uses its own
 addresses and expected path. After a prefix change also supply
-`--paired-peers` as below. Counter continuity is checked within each
-phase. A reboot between phases can reset counters. Verify boot history
+`--paired-peers` as below. With a pinned pair, counters are also checked
+across captures on each gateway whose boot ID is unchanged. Verify boot history
 separately and use the single-capture handoff procedure during active
 gateway loss.
 
@@ -813,7 +819,10 @@ addresses of both devices before and after the change. Verify which
 physical light owns each address independently. Once both lights use
 the new Thread /64, start a separate capture for the four retained
 `on` and `off` operations. Keep the address change itself and any status
-checks outside both command captures.
+checks outside both command captures. Close any temporary migration
+or status grants on both gateways before starting the recovery window.
+Use a new `GatewayPair` for the new addresses even if neither board
+rebooted. Keep the same A and B assignments and fleet digest.
 
 For initial path A/B and recovery path B/B, supply the **new** addresses
 positionally and the **original** addresses after `--paired-peers`.

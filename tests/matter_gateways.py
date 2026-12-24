@@ -65,11 +65,16 @@ class Bench(Gateways):
 
 
 def matrix(root, builds, pin):
+    observations = run_path(str(HERE / "matter_child.py"))["observations"]
     for a, b in permutations(HOST_LINKS, 2):
         lab = Bench(GatewayPair(builds, pin, [a, b]))
         path = root / f"{a}-{b}"
         lab.capture(path)
-        report = lab.review(path)
+        child = observations(lab, root)
+        report = verify(BytesIO(lab.wire), *ENDPOINTS, MACS, lab.path, lab.commands,
+                        grants=[path], pair=lab.pair, child_observations=child)
+        assert report["child"]["before"]["age_s"] < report["child"]["before"]["timeout_s"]
+        assert report["child"]["after"]["age_s"] < report["child"]["after"]["timeout_s"]
         assert not lab.started and report["gateway_boards"] == dict(a=a, b=b)
         assert report["fleet_report_sha256"] == pin and report["grant_windows"][0]["commands"] == 6
         assert "boot_id" not in json.dumps(report)

@@ -29,6 +29,7 @@ class GatewayPair:
                 all(b in candidate["app_elf_sha256"] and boot_capable(builds, b, True)
                     for b in self.boards.values()), "expected distinct boot-aware gateways")
         self.images = {r: candidate["app_elf_sha256"][b] for r, b in self.boards.items()}
+        self.builds = builds
         self.pin = report_sha256
         self.command = self.closing = None
         self.pending = False
@@ -165,7 +166,8 @@ def window(path, endpoints, port, exchange, *, exclusive, clock=time, pair=None)
         pair.closing, pair.pending = closing, False
 
 
-def review_interval(paths, endpoints, rows, expected_path, *, after_ns=0, pair=None, previous_capture=None):
+def review_interval(paths, endpoints, rows, expected_path, *, after_ns=0, pair=None, previous_capture=None,
+                    child_context=None):
     """Correlate serial exchanges with already tap-verified command results."""
     from matter_commands import _unique
     arm = grant_command(endpoints, rows[0]["port"])
@@ -233,6 +235,8 @@ def review_interval(paths, endpoints, rows, expected_path, *, after_ns=0, pair=N
     require(index == len(rows), "uncovered commands")
     if pair and previous_capture is not None:
         previous_capture.update({r: (observed[r], prior[r]) for r in ROUTERS})
+    if child_context is not None:
+        child_context["grant_offset"] = offset
     return windows, previous[0]
 
 
