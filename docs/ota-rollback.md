@@ -434,8 +434,10 @@ profiles, staging from the same baseline produced NEW and then
 PENDING_VERIFY again. Repeating the same rejection or interruption
 left all 8 KiB identical to the first outcome. Plan separate trials
 with distinct starting records, or alternate INVALID and ABORTED
-outcomes when possible. If the final records are identical, keep
-the case inconclusive and retain independent candidate startup and
+outcomes when possible. For byte-identical before and after snapshots
+matching the requested failure, the checker reports `inconclusive OTA
+trial` and exits nonzero at the metadata check. It has not verified the
+remaining logs or profile. Retain independent candidate startup and
 staging evidence. Never clear metadata to make a trial count.
 
 The labels describe final metadata. For example, an erase failure

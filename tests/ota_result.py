@@ -11,7 +11,7 @@ from ota_fixture import fixture
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from ota_layout import build, LAYOUTS, MB
-from ota_result import review, saved_profile, SECTOR, OUTCOMES, unique
+from ota_result import review, saved_profile, SECTOR, OUTCOMES, unique, UnchangedFailure, transition
 from fleet_endurance import HOST_LINKS
 from ota_preflight import qualified
 
@@ -100,6 +100,14 @@ def trial(directory, binary, board, profile, prior, first, event, outcome, pair)
     result = review(directory, board, profile, outcome)
     assert result["running_slot"] == selected and result["baseline_slot"] == prior
     assert not result["saved_profile_checked"]
+    if event in ("reject", "interrupted"):
+        for snapshot in (after, after[:-1], after[SECTOR:] + after[:SECTOR]):
+            try:
+                transition(after, snapshot, prior, outcome)
+            except ValueError as exc:
+                assert isinstance(exc, UnchangedFailure) == (snapshot == after)
+            else:
+                raise AssertionError("unproven repeat accepted")
     if prior or first or event not in ("confirm", "reject", "interrupted"):
         return
 

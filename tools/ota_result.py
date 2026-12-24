@@ -17,6 +17,10 @@ VALID, INVALID, ABORTED = 2, 3, 4
 OUTCOMES = {"confirmed": VALID, "rejected": INVALID, "aborted": ABORTED}
 
 
+class UnchangedFailure(ValueError):
+    """The snapshots cannot distinguish a repeated failure from no attempt."""
+
+
 def require(ok):
     if not ok:
         raise ValueError("inconsistent OTA trial evidence")
@@ -48,6 +52,8 @@ def transition(before, after, baseline, outcome):
     require(other in new and new[other][:2] == (seq + 1, OUTCOMES[outcome]))
     # An earlier failed attempt may have left the exact same sequence and
     # state. Without a distinct change these snapshots cannot prove a trial.
+    if before == after and outcome in ("rejected", "aborted"):
+        raise UnchangedFailure("inconclusive OTA trial, unchanged failure metadata cannot prove a new attempt")
     require(other not in old or old[other][:2] != new[other][:2])
     return int(other in old and old[other][1] == VALID)
 
@@ -189,5 +195,7 @@ if __name__ == "__main__":
     try:
         print(json.dumps(review(args.directory, args.board, args.profile, args.outcome,
                                 preserve=args.saved_profile, live=args.live_profile)))
+    except UnchangedFailure as exc:
+        parser.error(str(exc))
     except (OSError, LayoutError, KeyError, TypeError, ValueError, AttributeError, IndexError):
         parser.error("check slot images, metadata transition, reports and status captures")
