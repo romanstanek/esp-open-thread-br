@@ -10,7 +10,7 @@ if not __debug__:
     raise SystemExit("SRP checks require Python assertions")
 
 
-def trial(build, seed, immediate, ttl, early=False, returning=False, fixed=False, expiry=False):
+def trial(build, seed, immediate, ttl, early=False, returning=False, fixed=False, expiry=False, missed=0):
     mode = "--pending" if immediate else "--deferred"
     assert not fixed or returning
     if returning:
@@ -19,6 +19,9 @@ def trial(build, seed, immediate, ttl, early=False, returning=False, fixed=False
     if expiry:
         assert fixed
         mode = "--pending-expiry"
+    if missed:
+        assert expiry and missed in (1, 2, 3)
+        mode = "--pending-missed" if missed == 3 else f"--pending-miss{missed}"
     command = [build / "openbr-srp-handoff", mode]
     if ttl == 60:
         command.append("--ttl-60")
@@ -76,10 +79,42 @@ def trial(build, seed, immediate, ttl, early=False, returning=False, fixed=False
         assert match
         remaining, expired, warm, cold = map(int, match.groups())
         assert 1 < remaining <= 180000 and remaining <= expired <= remaining + 1
-        assert all(0 <= clear - expired <= 15000 and (clear - expired) % 100 == 0 for clear in (warm, cold))
+        limit = ttl * 1000 if missed else 15000
+        assert all(0 <= clear - expired <= limit and (clear - expired) % 100 == 0 for clear in (warm, cold))
         result.update(remaining=remaining, expired=expired, warm_clear=warm, cold_clear=cold)
     else:
         assert not leases
+    losses = [line for line in output.splitlines() if line.startswith("missed ")]
+    caches = [line for line in output.splitlines() if line.startswith("cache ")]
+    records = [line for line in output.splitlines() if line.startswith("record_expiry ")]
+    if missed:
+        line, = losses
+        match = re.fullmatch(r"missed drops=([1-9]\d*)", line)
+        assert match
+        result["drops"] = int(match[1])
+        assert result["drops"] == missed and len(caches) == 2
+        observed = {}
+        for record in records:
+            match = re.fullmatch(r"record_expiry observer=(warm|cold) type=(ptr|srv|txt|aaaa) "
+                                 r"ttl=(\d+) age_at_deletion=(\d+) missing_after_ms=(\d+)", record)
+            assert match
+            key = match[1], match[2]
+            lifetime, age, delay = map(int, match.groups()[2:])
+            assert key not in observed and lifetime == ttl and delay % 100 == 0
+            assert age + delay < ttl * 1000 + 100
+            if missed == 3:
+                assert age + delay >= ttl * 1000
+            observed[key] = expired + delay
+        for name, line in zip(("warm", "cold"), caches):
+            match = re.fullmatch(rf"cache {name} first_missing=(\d+)", line)
+            assert match
+            first = int(match[1])
+            assert expired <= first <= result[name + "_clear"] and (first - expired) % 100 == 0
+            times = [observed[name, kind] for kind in ("ptr", "srv", "txt", "aaaa")]
+            assert first == min(times) and result[name + "_clear"] == max(times)
+            result[name + "_first"] = first
+    else:
+        assert not losses and not caches and not records
     return result
 
 

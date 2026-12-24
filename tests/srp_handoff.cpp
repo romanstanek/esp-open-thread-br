@@ -417,6 +417,9 @@ int main(int argc, char **argv)
     if (argc == 2 && !strcmp(argv[1], "--pending-return")) edit = EditReturn::AfterDelivery;
     if (argc == 2 && !strcmp(argv[1], "--pending-return-150")) edit = EditReturn::Fixed;
     if (argc == 2 && !strcmp(argv[1], "--pending-expiry")) edit = EditReturn::Expiry;
+    if (argc == 2 && !strcmp(argv[1], "--pending-miss1")) edit = EditReturn::MissOne;
+    if (argc == 2 && !strcmp(argv[1], "--pending-miss2")) edit = EditReturn::MissTwo;
+    if (argc == 2 && !strcmp(argv[1], "--pending-missed")) edit = EditReturn::MissedGoodbye;
     bool pending = edit != EditReturn::None || ((argc == 2 || shortTtl) && !strcmp(argv[1], "--pending"));
     bool deferred = (argc == 2 || shortTtl) && !strcmp(argv[1], "--deferred");
     bool warm = pending || deferred || lease || cable || retry || aged || returning || wired || (argc == 2 && !strcmp(argv[1], "--warm"));
@@ -588,7 +591,7 @@ int main(int argc, char **argv)
         VerifyOrQuit(selection.starts == 1 && selection.elapsed && !events.duplicates && !events.other);
         VerifyOrQuit(events.beforeSwitch == events.timeouts);
         printf("edit early=%u timeouts=%u switch_ms=%u\n", unsigned(early), events.timeouts, selection.elapsed);
-        puts(edit == EditReturn::Expiry ? "PASS  service edit across power loss, two observers, UDP and expiry"
+        puts(edit >= EditReturn::Expiry ? "PASS  service edit across power loss, two observers, UDP and expiry"
                                        : "PASS  service edit across power loss, two observers, UDP and withdrawal");
         return 0;
     }

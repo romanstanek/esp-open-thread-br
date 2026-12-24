@@ -134,6 +134,12 @@ gateways remained available. In every silent case both browsers
 cleared the updated service in the same sample as server deletion
 and stayed empty for another 180 simulated seconds.
 
+In [800 Nexus expiry trials](docs/srp.md#missed-goodbyes-after-natural-expiry),
+losing the first two mDNS goodbyes delayed browser clearing by three
+seconds. Losing all three left at least one record cached for up to
+180 seconds. Hardware captures should distinguish service records
+from a remaining host address.
+
 The 48-hour physical soak started on 23 December cannot pass the
 zero-loss check. At 35 hours 10 minutes the four boards had 423 samples
 with no reported health issues. All 16,880 wired replies arrived through

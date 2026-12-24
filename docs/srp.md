@@ -1915,7 +1915,7 @@ found no service. This experiment did not test a physical Ethernet path.
 
 #### Natural expiry after router return
 
-The final comparison in `tools/test-srp-retry.sh --edits` pairs explicit
+The expiry comparison in `tools/test-srp-retry.sh --edits` pairs explicit
 withdrawal with silent renewal loss after the fixed 150-second outage.
 It uses the radio-only builds, an immediate edit and seeds 1–100 per
 publisher policy. Both arms first verify delivery to the updated port
@@ -1942,6 +1942,38 @@ again during another 180 seconds sampled every 100 ms. Restarting one
 browser also produced no listing over five seconds. Zero observed delay
 means the same simulation sample. A physical trial still needs separate
 timestamps for server expiry, Ethernet traffic and browser callbacks.
+
+#### Missed goodbyes after natural expiry
+
+The last sweep in `tools/test-srp-retry.sh --edits` repeats the fixed
+150-second return with the same registration and expiry history. The
+Nexus LAN hook selectively drops the first one, two or all three mDNS
+responses containing zero-TTL records for the service or its host.
+Both remote observers experience the same multicast loss. The hook
+records positive responses separately for each observer and checks
+that a dropped datagram carries no positive refresh for the four
+records under test.
+
+Across 100 seeds per publisher and four loss settings (800 runs),
+both browsers cleared all records in the deletion sample with no
+loss, one second later after one missed goodbye and three seconds
+later after two. When all three were lost, each record disappeared
+within one 100 ms sample of its last positive response plus its
+180-second TTL. Times below are simulated seconds after deletion.
+
+| Publisher | First record missing, min / median / max | All records absent, min / median / max |
+| --- | ---: | ---: |
+| Stock | 35.5 / 127.45 / 176.7 | 39.4 / 127.7 / 180.0 |
+| Three timeouts | 37.7 / 131.4 / 179.1 | 37.7 / 131.4 / 179.1 |
+
+Stock seed 46 was the only partial result. PTR, SRV and TXT were
+144,547 ms old at deletion and disappeared together 35.5 seconds
+later. AAAA had refreshed just 87 ms before deletion and remained
+until the 180-second sample. A remaining host address alone does
+not establish that the service is still discoverable. Repeat with
+`OT_NEXUS_SEED=46 build-ot-radio/openbr-srp-handoff --pending-missed`.
+This test models shared loss on a simulated LAN. It does not measure
+how frequently the physical network loses withdrawal announcements.
 
 ### Ethernet UDP after discovery
 

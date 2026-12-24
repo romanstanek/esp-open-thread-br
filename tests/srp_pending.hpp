@@ -1,9 +1,27 @@
-enum class EditReturn { None, AfterDelivery, Fixed, Expiry };
+enum class EditReturn { None, AfterDelivery, Fixed, Expiry, MissOne, MissTwo, MissedGoodbye };
+
+struct EditCacheTrace {
+    RefreshTrace warm, cold;
+    unsigned limit, packets = 0;
+
+    static void Observe(const InfraIfPacketInfo &info, std::vector<uint8_t> &packet, PacketAction &action, void *context)
+    {
+        auto &trace = *static_cast<EditCacheTrace *>(context);
+        PacketAction candidate{};
+        RefreshTrace::Observe(info, packet, candidate, &trace.warm);
+        RefreshTrace::Observe(info, packet, candidate, &trace.cold);
+        // Nexus invokes this hook once per multicast transmission.
+        if (candidate.mDrop) {
+            ++trace.packets;
+            if (trace.packets <= trace.limit) action.mDrop = true;
+        }
+    }
+};
 
 // Stop only SRP renewal. Both gateways and the publisher's Thread
 // interface stay up, so disappearance does not depend on route loss.
 static void ExpireEdit(Core &sim, Node &peer, Node &first, Node &second, const ServerReturn &recovery,
-                       const Ip6::SockAddr &replacement)
+                       const Ip6::SockAddr &replacement, EditCacheTrace *trace)
 {
     auto &client = peer.Get<Srp::Client>();
     auto *ot = &second.GetInstance();
@@ -23,6 +41,7 @@ static void ExpireEdit(Core &sim, Node &peer, Node &first, Node &second, const S
     unsigned remaining = lease(false);
     VerifyOrQuit(remaining > 1 && remaining <= 180000);
     const auto updates = client.GetCounters().mTxUpdates;
+    if (trace) trace->warm.dropGoodbyes = trace->cold.dropGoodbyes = true;
     client.Stop();
     auto stable = [&]() {
         VerifyOrQuit(!client.IsRunning() && !client.IsAutoStartModeEnabled() &&
@@ -54,12 +73,37 @@ static void ExpireEdit(Core &sim, Node &peer, Node &first, Node &second, const S
             VerifyOrQuit(!lease(true));
         }
         VerifyOrQuit(expired ? !Live(second, 2) : elapsed <= remaining);
+        if (trace && expired) {
+            trace->warm.Sample(elapsed, ptr, srv, txt, aaaa);
+            trace->cold.Sample(elapsed, fresh.ptr, fresh.srv, fresh.txt, fresh.aaaa);
+        }
         bool warmEmpty = !ptr && !srv && !txt && !aaaa;
         bool coldEmpty = !fresh.ptr && !fresh.srv && !fresh.txt && !fresh.aaaa;
         if (warmEmpty && !warmClear) warmClear = elapsed;
         if (coldEmpty && !coldClear) coldClear = elapsed;
         VerifyOrQuit((!warmClear || warmEmpty) && (!coldClear || coldEmpty));
-        VerifyOrQuit(elapsed <= remaining + 195100);
+        VerifyOrQuit(elapsed <= remaining + (trace ? 360100 : 195100));
+    }
+    if (trace) {
+        sim.SetInfraIfImpairmentHook(nullptr);
+        unsigned start = Core::Get().GetNow().GetValue() - elapsed;
+        VerifyOrQuit(trace->packets == 3);
+        for (auto *browser : {&trace->warm, &trace->cold}) {
+            unsigned firstMissing = 0;
+            VerifyOrQuit(browser->goodbyes == 15);
+            for (const auto &record : browser->records) {
+                VerifyOrQuit(record.ttl == 180 && record.last && record.last <= start + expired);
+                unsigned deadline = record.last + 1000 * record.ttl;
+                VerifyOrQuit(record.missing && start + record.missing < deadline + 100);
+                if (trace->limit == trace->packets) VerifyOrQuit(start + record.missing >= deadline);
+                printf("record_expiry observer=%s type=%s ttl=%u age_at_deletion=%u missing_after_ms=%u\n",
+                       browser == &trace->warm ? "warm" : "cold", record.name, record.ttl,
+                       start + expired - record.last, record.missing - expired);
+                if (!firstMissing || record.missing < firstMissing) firstMissing = record.missing;
+            }
+            printf("cache %s first_missing=%u\n", browser == &trace->warm ? "warm" : "cold", firstMissing);
+        }
+        printf("missed drops=%u\n", trace->limit);
     }
     printf("expiry remaining=%u expired=%u warm_clear=%u cold_clear=%u\n",
            remaining, expired, warmClear, coldClear);
@@ -73,7 +117,9 @@ static void PendingService(Core &sim, Node &peer, Node &first, Node &second, Nod
                            uint8_t &value, bool immediate, EditReturn mode)
 {
     const bool returning = mode != EditReturn::None;
-    const bool fixedReturn = mode == EditReturn::Fixed || mode == EditReturn::Expiry;
+    unsigned missed = mode == EditReturn::MissOne ? 1 : mode == EditReturn::MissTwo ? 2 :
+                      mode == EditReturn::MissedGoodbye ? 3 : 0;
+    const bool fixedReturn = mode == EditReturn::Fixed || mode == EditReturn::Expiry || missed;
     auto &client = peer.Get<Srp::Client>();
     auto selected = [&](const Ip6::SockAddr &server) {
         return client.IsRunning() && client.GetServerAddress() == server;
@@ -97,6 +143,8 @@ static void PendingService(Core &sim, Node &peer, Node &first, Node &second, Nod
     VerifyOrQuit(selected(old) && Advertised(peer, old) && Complete(1));
     Node &observer = sim.CreateNode();
     sim.AdvanceTime(0);
+    EditCacheTrace trace{{second, lan}, {second, observer}, missed};
+    if (missed) sim.SetInfraIfImpairmentHook(EditCacheTrace::Observe, &trace);
     Observe(observer, true);
 
     // Send to both ports at the cut. Only the actual application port is
@@ -224,8 +272,8 @@ static void PendingService(Core &sim, Node &peer, Node &first, Node &second, Nod
         }
         printf("departure settle_ms=%u\n", settle);
     }
-    if (mode == EditReturn::Expiry) {
-        ExpireEdit(sim, peer, first, second, recovery, replacement);
+    if (mode == EditReturn::Expiry || missed) {
+        ExpireEdit(sim, peer, first, second, recovery, replacement, missed ? &trace : nullptr);
     } else {
         SuccessOrQuit(client.RemoveHostAndServices(true));
         sim.AdvanceTime(15000);

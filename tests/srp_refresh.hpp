@@ -9,6 +9,7 @@ struct RefreshTrace {
     const char *hostname = "lab-node.local.";
     bool suppress = false;
     unsigned goodbyes = 0;
+    bool dropGoodbyes = false;
     struct Record {
         const char *name;
         unsigned ttl = 0, last = 0, missing = 0, positives = 0;
@@ -41,6 +42,7 @@ struct RefreshTrace {
             pos += sizeof(Dns::Question);
         }
         using RR = Dns::ResourceRecord;
+        bool goodbye = false, positive = false;
         const unsigned answers = header.GetAnswerCount();
         const unsigned additional = answers + header.GetAuthorityRecordCount();
         for (unsigned i = 0; i < additional + header.GetAdditionalRecordCount(); ++i) {
@@ -71,10 +73,21 @@ struct RefreshTrace {
                 if (!rr.GetTtl()) trace.goodbyes |= 1u << index;
                 continue;
             }
+            if (trace.dropGoodbyes && !rr.GetTtl()) {
+                trace.goodbyes |= 1u << index;
+                goodbye = true;
+                continue;
+            }
+            positive = true;
             VerifyOrQuit(rr.GetTtl());
             ++trace.records[index].positives;
             trace.records[index].ttl = rr.GetTtl();
             trace.records[index].last = Core::Get().GetNow().GetValue();
+        }
+        if (goodbye) {
+            // Never count a positive refresh from a discarded datagram.
+            VerifyOrQuit(!positive);
+            action.mDrop = true;
         }
         message->Free();
     }
