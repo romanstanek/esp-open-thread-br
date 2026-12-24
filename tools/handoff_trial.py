@@ -196,31 +196,31 @@ def run(directory, mode, *, alternate, exchange, preflight, host, clock=time, bu
         if not status(k).enabled:
             ot(k, "omrconfig auto")
 
-    def converged(a, b, *, overlap=False, demoted=None):
+    def converged(a, b, *, overlap=False, demoted=None, rollback=False):
         # Allow Thread Network Data to converge before the next train.
         for _ in range(10):
             try:
-                return check_pair(exchange, a, b, baseline, overlap=overlap, demoted=demoted)
+                return check_pair(exchange, a, b, baseline, overlap=overlap, demoted=demoted, rollback=rollback)
             except ValueError:
                 clock.sleep(1)
-        return check_pair(exchange, a, b, baseline, overlap=overlap, demoted=demoted)
+        return check_pair(exchange, a, b, baseline, overlap=overlap, demoted=demoted, rollback=rollback)
 
     def confirm_rollback(a, b):
         waited = False
         for attempt in range(21):
             try:
                 if attempt == 0:
-                    converged(a, b)
+                    converged(a, b, rollback=True)
                 else:
                     clock.sleep(15)
-                    check_pair(exchange, a, b, baseline)
+                    check_pair(exchange, a, b, baseline, rollback=True)
                 # The original medium route can still be visible while a
                 # low publication is in flight. Count the watch window once,
                 # from the completion of the first clean four-board check.
                 if not waited:
                     clock.sleep(30)
                     waited = True
-                    check_pair(exchange, a, b, baseline)
+                    check_pair(exchange, a, b, baseline, rollback=True)
                 return
             except StaleDemotion:
                 # Only extend polling for this mismatch on an identified

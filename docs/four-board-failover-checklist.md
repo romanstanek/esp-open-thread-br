@@ -59,6 +59,12 @@ local evidence or print a plan. Physical steps require an attended bench.
   `restored.pcap`. Verify MP10/P4 restoration and both peer probes after
   each pass. On a failed guard preserve the surviving path and inspect
   any active spare or uncleared preference before retrying.
+  For an [aborted staged handoff](../FAILOVER-PLAN.md#aborted-staged-handoffs)
+  before the stop, retain both gateways' favored prefix, route preference
+  and local Network Data reads alongside all four learned views. Allow
+  30 seconds between the first clean check and the recheck. If the
+  on-link prefix is empty, verify router discovery and Ethernet address
+  readiness before relying on the gateway again.
 - [ ] Replay both the console campaign and independent taps. Check
   [radio continuity](../FAILOVER-PLAN.md#radio-health-across-a-handoff-campaign)
   and report late and missing replies separately by mode.

@@ -699,6 +699,8 @@ static void RunRelay(Loss loss, uint32_t interval, Restore restore = Restore::No
     VerifyOrQuit(peer.Get<RouterTable>().GetNextHop(failed) == mac);
     VerifyOrQuit(peer.Get<RouterTable>().GetNextHop(survivor) == mac);
     RelaySteering steering(relay, lost, live, peer, managed);
+    bool inRange = load == RelayLoad::Healthy || load == RelayLoad::Restart;
+    steering.neighbor.scheduled = load == RelayLoad::Restart;
     if (load != RelayLoad::Off) steering.neighbor.Start(lost);
     unsigned elapsed = steering.Prepare(sim, plan, waitMs, next);
     if (!managed) Address(live, "fd02::5678", src);
@@ -735,9 +737,9 @@ static void RunRelay(Loss loss, uint32_t interval, Restore restore = Restore::No
             Address(lost, "fd02::5678", src);
             SuccessOrQuit(lost.Get<Ip6::Icmp>().RegisterHandler(otherHandler));
         }
-        // The relay, peer and alternate remain colocated. Only the preferred
-        // router is out of range, and all four radios stay powered.
-        lost.SetPosition(load == RelayLoad::Healthy ? 0.0f : 10.0f, 0.0f);
+        // Only the preferred router moves out of range. In-range controls
+        // keep all four radios colocated with the same range settings.
+        lost.SetPosition(inRange ? 0.0f : 10.0f, 0.0f);
         relay.SetRadioRange(5.0f);
         lost.SetRadioRange(5.0f);
     }
@@ -790,7 +792,7 @@ static void RunRelay(Loss loss, uint32_t interval, Restore restore = Restore::No
                 VerifyOrQuit(!steering.neighbor.Poll(lost, (i - 1) * 1000 + (j + 1) * 500));
             }
             printf("outbound probe=%u reply=%u\n", i, outbound);
-            VerifyOrQuit(outbound == (load == RelayLoad::Healthy && i <= 4 ? 100 + i : 0));
+            VerifyOrQuit(outbound == (inRange && i <= 4 ? 100 + i : 0));
         }
         if (plan != Steer::Off && plan != Steer::Qualified) steering.Sample("probe", elapsed + i * interval, next());
         printf("relay probe=%u dest=%04x mac=%04x after=%04x reply=%u original_reply=%u peer_delta=%u relay_delta=%u\n",
@@ -1093,6 +1095,7 @@ int main(int argc, char **argv)
             if (!strcmp(argv[2], "quiet")) load = RelayLoad::Quiet;
             else if (!strcmp(argv[2], "active")) load = RelayLoad::Active;
             else if (!strcmp(argv[2], "healthy")) load = RelayLoad::Healthy;
+            else if (!strcmp(argv[2], "restart")) load = RelayLoad::Restart;
             else return 2;
             RunRelay(Loss::Preferred, 1000, Restore::Both, 5, Steer::Qualified, 0, true, load);
             return 0;

@@ -2810,13 +2810,16 @@ of this candidate remains open.
 
 ### Neighbor loss during relay rollback
 
-On 24 December, `tests/relay_neighbor.py` paired three Nexus runs per
+On 24 December, `tests/relay_neighbor.py` paired four Nexus runs per
 seed with the same four routers and a passive LAN host. After the
 leader accepted low preference, the survivor sent ten one-second
 probes to the peer using the LAN source. The departing gateway was
 out of radio range for the first four seconds in two runs. The active
 run added four separately identified echoes from that gateway to the
-relay RLOC. A healthy control sent those same echoes in range.
+relay RLOC. Two controls sent those same echoes in range. One kept the
+manager running. The other stopped the departing manager and its
+infrastructure interface at 4.5 seconds and restarted both at 9 seconds,
+without losing radio adjacency.
 
 Both Nexus builds gave the following results per 100 seeds with TREL
 unused. Recovery time starts at preference clear after the tenth probe.
@@ -2825,10 +2828,11 @@ The direct retry counter includes control traffic through that probe.
 | Condition | Gateway echo replies | Direct retry expiries | Manager stops | Registration retries | Recovery |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | In range | 400/400 | 0 | 0 | 0 | 0.5 s |
+| In range, scheduled restart | 400/400 | 0 | 100 | 0 | 8–9 s |
 | Isolated, quiet | None sent | 92 | 0 | 46 | 0.5–16 s |
 | Isolated, active | 0/400 | 400 | 93 | 0 | 0.5–9.5 s |
 
-The survivor received all 3,000 replies per build. Stock and traced
+The survivor received all 4,000 replies per build. Stock and traced
 runs agreed, and relay forwarding records confirmed each destination.
 Only the active isolation removed usable adjacency. Seven runs regained
 it within the 1.5-second grace period. The remaining 93 stopped the
@@ -2836,14 +2840,28 @@ manager and required three seconds of continuous adjacency to restart.
 In those 93 runs, both routes appeared medium on all four nodes up
 to 8.5 seconds before the gateway met all recovery checks.
 
+In all 193 restarts per build, the favored on-link prefix getter
+succeeded with length zero while initial router discovery was pending.
+The original OMR was already present. From the first all-medium sample
+onward, the local route and adjacency also passed. The on-link /64
+returned on the first poll showing discovery complete. Counting from
+restart, the 93 radio-loss cases took 9.5 seconds (40) or 10 seconds
+(53). Scheduled restarts took 9 seconds (2), 9.5 seconds (40) or
+10 seconds (58). Preference clear occurred one second after the
+scheduled restart. Restarting the manager and interface together can
+therefore reproduce the gap with all radio echoes delivered.
+
 The simulation polls every 500 ms. Recovery requires a running manager,
 usable adjacency, the original favored on-link and OMR prefixes,
 one stable medium local ULA route and both medium routes in all four
 views. These conditions held for another 30 seconds. Nexus exercises
 the firmware neighbor, partition and retry decisions with a fixed link
 epoch. It does not install ESP routes or measure physical Ethernet
-delivery. On the bench, check gateway readiness and independent probes
-even when all route preferences agree.
+delivery. A separate host worker test returns an empty on-link prefix
+after restart, then a /64 with a tentative Ethernet address. Request
+and reply forwarding and gateway qualification remain closed until
+duplicate address detection completes. On the bench, check gateway
+readiness and independent probes even when all route preferences agree.
 
 ### Aborted staged handoffs
 
@@ -2852,8 +2870,15 @@ attempts to clear both overrides. When both clears are acknowledged,
 it checks that both gateways in the interrupted trial appear at medium
 in all four Network Data views before another demotion. It waits
 30 seconds after the first clean check and reads all four again to
-catch a delayed low publication. Only a stale low route on the departing
-gateway qualifies for up to twenty extra checks 15 seconds apart.
+catch a delayed low publication. On both gateways, the runner compares
+`ot br onlinkprefix favored` and `ot br omrprefix favored` with the
+installed /64s, checks `ot br routeprf` for medium, and requires one
+stable medium non-NAT64 `fc00::/7` route in `ot netdata show local`.
+The local RLOC can still be pending. A missing prefix or mismatched
+local route cannot trigger the extended wait. Injected console tests
+verify these failures prevent further demotions and spare stops.
+Only a stale low route on the departing gateway qualifies for up to
+twenty extra checks 15 seconds apart.
 Initial convergence and the delayed recheck share that retry budget.
 The maximum scheduled wait is 340 seconds including ten one-second
 convergence waits, plus console time. Every other topology check must pass. A persistent mismatch or

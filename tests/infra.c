@@ -58,7 +58,7 @@ static bool emit_ra, fail_enqueue, fail_output, skip_ra, fail_disable, fast_outp
 static unsigned ra_outputs, unmatched_outputs;
 static enum { FINAL_NORMAL, FINAL_WRONG, FINAL_MULTIPLE, FINAL_RESERVED, FINAL_SHORT, FINAL_BAD_TAIL,
               FINAL_WRONG_DEST, FINAL_NO_LOOKUP, FINAL_RENUMBER, FINAL_POSITIVE, FINAL_MIXED, FINAL_DEFAULT } final_ra;
-static bool child, no_omr, auto_duplicate;
+static bool child, no_omr, no_favored_link, auto_duplicate;
 static unsigned auto_adds, auto_removes;
 static bool delay_auto_dad, auto_tentative;
 static enum { ROUTER_OK, ROUTER_LOOKUP_FAILED, ROUTER_UNLINKED, ROUTER_NO_INBOUND, ROUTER_NO_OUTBOUND } router_status;
@@ -600,6 +600,10 @@ otError otBorderRoutingGetOnLinkPrefix(otInstance *ot, otIp6Prefix *p)
 }
 otError otBorderRoutingGetFavoredOnLinkPrefix(otInstance *ot, otIp6Prefix *p)
 {
+    if (no_favored_link) {
+        *p = (otIp6Prefix){0};
+        return OT_ERROR_NONE;
+    }
     otError result = otBorderRoutingGetOnLinkPrefix(ot, p);
 #ifdef LAB_SRP_MDNS
     if (replace_lan) p->mPrefix.mFields.m8[7]++;
@@ -3130,6 +3134,53 @@ static void partition_weight_test(void)
     puts("PASS  partition change immediately releases only the managed election weight");
 }
 
+static void check_restart_transit(bool ready)
+{
+    uint8_t request[48] = {0x60, [5] = 8, 58, 64, [8] = 0xfd, [23] = 2, [39] = 3, [40] = 128};
+    uint8_t reply[48] = {0x60, [5] = 8, 58, 64, [40] = 129};
+    memcpy(request + 24, thread_prefix, 8);
+    memcpy(reply + 8, request + 24, 16);
+    memcpy(reply + 24, request + 8, 16);
+    assert(echo_route(ETHERNET, request, sizeof(request)) == (ready ? THREAD : OTHER));
+    assert(echo_route(THREAD, reply, sizeof(reply)) == (ready ? ETHERNET : OTHER));
+    assert(lab_auto_ready() == ready && installed.valid == ready);
+    assert(partition.qualified_router == ready && weight == (ready ? 66 : 65));
+}
+
+static void empty_link_restart_test(void)
+{
+    assert(infra_start(start) == OT_ERROR_NONE);
+    step(now + 1);
+    step(now + 3000);
+    check_restart_transit(true);
+    neighbor = false;
+    step(now + 500);
+    step(now + 1500);
+    assert(state == OT_BORDER_ROUTING_STATE_DISABLED && onlink.owned < 0);
+    check_restart_transit(false);
+
+    // Stop clears the favored on-link prefix. The getter can succeed
+    // with an empty prefix even when the OMR is already available.
+    unsigned adds = auto_adds;
+    assert(!no_omr);
+    no_favored_link = delay_auto_dad = neighbor = true;
+    step(now + 500);
+    step(now + 3000);
+    assert(state == OT_BORDER_ROUTING_STATE_RUNNING && current.up);
+    assert(onlink.owned < 0 && auto_adds == adds);
+    check_restart_transit(false);
+    no_favored_link = false;
+    step(now + 500);
+    assert(onlink.tentative && auto_adds == adds + 1);
+    check_restart_transit(false);
+    delay_auto_dad = auto_tentative = false;
+    step(now + 500);
+    assert(!onlink.tentative && auto_adds == adds + 1);
+    check_restart_transit(true);
+    infra_stop();
+    puts("PASS  manager restart waits for the favored on-link /64 and DAD before echo transit");
+}
+
 static void neighbor_withdrawal_test(void)
 {
     otInstance *ot = esp_openthread_get_instance();
@@ -3454,6 +3505,7 @@ int main(void)
     route_repair_tests();
     session_race_tests();
     neighbor_withdrawal_test();
+    empty_link_restart_test();
     stop_rio_tests();
     nd_destination_tests();
     partition_weight_test();

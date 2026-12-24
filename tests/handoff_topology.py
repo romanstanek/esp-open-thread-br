@@ -36,6 +36,16 @@ fd22::{index} origin:slaac plen:64 preferred:1 valid:1
 fe80::{index} origin:thread plen:64 preferred:1 valid:1
 Done
 """
+        if command == "ot br onlinkprefix favored":
+            return "fd11::/64\nDone"
+        if command == "ot br omrprefix favored":
+            return "fd22::/64 prf:low\nDone"
+        if command == "ot br routeprf":
+            return ("low" if label in self.low else "med") + "\nDone"
+        if command == "ot netdata show local":
+            pref = "low" if label in self.low else "med"
+            return (f"Prefixes:\nfd22::/64 paos low {locator:04x}\nRoutes:\n"
+                    f"fc00::/7 sa {pref} {locator:04x}\nServices:\nDone")
         if command == "ot netdata show":
             rows = ["Prefixes:"]
             rows.extend(f"fd22::/64 paos low {i<<10:04x}" for i, k in enumerate("swmp", 1)
@@ -83,6 +93,10 @@ class Topology(unittest.TestCase):
         self.lab.low = {"m"}
         with self.assertRaises(StaleDemotion):
             check_pair(self.lab.exchange, "m", "p", self.start)
+        # A locally low manager is not just a stale copy at the leader.
+        with self.assertRaises(ValueError) as failure:
+            check_pair(self.lab.exchange, "m", "p", self.start, rollback=True)
+        self.assertNotIsInstance(failure.exception, StaleDemotion)
 
         def changed(board, command):
             answer = self.lab.exchange(board, command)
@@ -94,6 +108,40 @@ class Topology(unittest.TestCase):
         with self.assertRaises(ValueError) as failure:
             check_pair(changed, "m", "p", self.start)
         self.assertNotIsInstance(failure.exception, StaleDemotion)
+
+    def test_rollback_checks_local_publications_on_both_gateways_only(self):
+        link, omr = "ot br onlinkprefix favored", "ot br omrprefix favored"
+        manager, local = "ot br routeprf", "ot netdata show local"
+        check_pair(self.lab.exchange, "m", "p", self.start)
+        self.assertFalse(any(cmd in (link, omr, manager, local) for _, cmd in self.lab.calls))
+
+        def pending(board, command):
+            text = self.lab.exchange(board, command)
+            if command == local:
+                return text.replace("sa med 0c00", "s med fffe")
+            return text
+
+        check_pair(pending, "m", "p", self.start, rollback=True)
+        self.assertEqual([(k, cmd) for k, cmd in self.lab.calls if cmd in (link, omr, manager, local)],
+                         [(k, cmd) for k in "mp" for cmd in (link, omr, manager, local)])
+        for board in "mp":
+            route = "fc00::/7 sa med " + ("0c00" if board == "m" else "1000")
+            for name, old, new in [
+                (link, "fd11::/64", "::/0"), (link, "fd11", "fd33"),
+                (omr, "fd22", "fd33"), (omr, "prf:low", "prf:med"),
+                (manager, "med", "low"), (manager, "med", "med\nmed"),
+                (local, route, ""), (local, route, route + "\n" + route),
+                (local, "sa med", "sa low"), (local, "sa med", "sna med"),
+                (local, "sa med", "a med"), (local, "fc00::/7", "::/0"),
+                (local, "Done", "Contexts:\nDone"), (local, "Done", ""),
+            ]:
+                def altered(key, command):
+                    reply = self.lab.exchange(key, command)
+                    return reply.replace(old, new) if (key, command) == (board, name) else reply
+
+                with self.subTest(board=board, command=name, new=new), self.assertRaises(ValueError) as failure:
+                    check_pair(altered, "m", "p", self.start, rollback=True)
+                self.assertNotIsInstance(failure.exception, StaleDemotion)
 
     def test_inactive(self):
         text = self.lab.exchange("m", "lab status").replace(

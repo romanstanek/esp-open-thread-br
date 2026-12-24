@@ -155,7 +155,26 @@ class StaleDemotion(ValueError):
     """Only the departing gateway's low route remains inconsistent."""
 
 
-def check_pair(exchange, a, b, baseline, steered=False, *, overlap=False, demoted=None):
+def _local_medium(exchange, label, installed):
+    # Leader data can still say medium before a delayed low arrives.
+    # Local entries may lack their final RLOC until synchronization.
+    # A restarted manager can already advertise medium while the on-link
+    # getter still returns ::/0. Match both live prefixes to installed routes.
+    link = ot(exchange, label, "ot br onlinkprefix favored")
+    omr = ot(exchange, label, "ot br omrprefix favored")
+    require(len(link) == len(omr) == 1 and re.fullmatch(r"[0-9a-f:]+/64", link[0]))
+    mesh = re.fullmatch(r"([0-9a-f:]+/64) prf:low", omr[0])
+    require(mesh and (IPv6Network(link[0]), IPv6Network(mesh[1])) == installed)
+    require(ot(exchange, label, "ot br routeprf") == ["med"])
+    rows = ot(exchange, label, "ot netdata show local")
+    require(rows.count("Prefixes:") == rows.count("Routes:") == rows.count("Services:") == 1)
+    require("Contexts:" not in rows and "Commissioning:" not in rows)
+    routes = rows.index("Routes:")
+    require(rows[0] == "Prefixes:" and rows.index("Services:") == routes + 2)
+    require(re.fullmatch(r"fc00::/7 sa? med [0-9a-f]{4}", rows[routes+1]))
+
+
+def check_pair(exchange, a, b, baseline, steered=False, *, overlap=False, demoted=None, rollback=False):
     require(a in BOARDS and b in BOARDS and a != b and set(baseline) == set(BOARDS))
     current = snapshot(exchange)
     active = {k for k, s in current.items() if s.enabled}
@@ -196,6 +215,10 @@ def check_pair(exchange, a, b, baseline, steered=False, *, overlap=False, demote
             stale = True
         else:
             require(expected.items() <= observed.items())
+    if rollback:
+        require(not steered and not overlap)
+        for label in (a, b):
+            _local_medium(exchange, label, current[label].routes)
     if stale:
         raise StaleDemotion("inconsistent handoff topology")
     return current

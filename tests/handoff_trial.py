@@ -865,6 +865,34 @@ class Collector(unittest.TestCase):
                     self.assertEqual(lab.fleet.enabled, set("mp"))
                     self.assertIn("restored True", runner)
 
+    def test_rollback_rechecks_local_routes_before_retiring_spares(self):
+        for board in "ws":
+            for query in ("ot br routeprf", "ot netdata show local", "ot br onlinkprefix favored",
+                          "ot br omrprefix favored"):
+                with tempfile.TemporaryDirectory() as tmp, self.subTest(board=board, query=query):
+                    lab = Lab("staged", False)
+                    root = Path(tmp) / "session"
+                    reads = []
+
+                    def exchange(key, command):
+                        answer = lab.exchange(key, command)
+                        if key == "w" and command == "ot br rioprf low" and lab.start is not None:
+                            raise TimeoutError("lost steering acknowledgement")
+                        if (key, command) == (board, query):
+                            reads.append(lab.t)
+                            if len(reads) == 2:
+                                return answer.replace("med", "low").replace("fd11::/64", "::/0").replace("fd22", "fd33")
+                        return answer
+
+                    with self.assertRaisesRegex(ValueError, "unconfirmed staged rollback"):
+                        run(root, "staged", alternate=False, exchange=exchange, host=lab, clock=lab,
+                            builds=lab.builds(root.parent), preflight=lambda: True)
+                    self.assertEqual(len(reads), 2)
+                    self.assertGreaterEqual(reads[1] - reads[0], 30)
+                    self.assertEqual(lab.departures, ["m", "p"])
+                    self.assertEqual(lab.fleet.enabled, set("ws"))
+                    self.assertFalse(lab.fleet.low)
+
     def test_failed_local_cleanup(self):
         with self.assertRaisesRegex(ValueError, "incomplete local withdrawal"):
             self.collect(fault="withdrawal")
