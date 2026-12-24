@@ -538,7 +538,21 @@ def run(directory, mode, *, alternate, exchange, preflight, host, clock=time, bu
 
     complete = False
     summary = root / "runner.txt"
-    with private(summary) as f, private(root / "withdrawals.txt") as receipts:
+
+    @contextmanager
+    def runner_log():
+        with private(summary) as log:
+            try:
+                yield log
+            finally:
+                # Report unresolved traces after attempting route recovery,
+                # even if rollback or either restoration probe failed.
+                if pending_traces:
+                    for board, command in sorted(pending_traces):
+                        print("trace cleanup unconfirmed", board, command, file=log)
+                    print("restored False", file=log)
+
+    with runner_log() as f, private(root / "withdrawals.txt") as receipts:
         try:
             for a, b, c in schedule(alternate):
                 print(f"{a}->{b} peer {c} arming", file=f, flush=True)
@@ -586,9 +600,8 @@ def run(directory, mode, *, alternate, exchange, preflight, host, clock=time, bu
                 json.dump(verified, output)
             print("transit sw radio swmp" if complete else "transit sw", file=f)
             print([(k, s.role, s.enabled) for k, s in restored.items()], file=f)
-            for board, command in sorted(pending_traces):
-                print("trace cleanup unconfirmed", board, command, file=f)
-            print("restored", not pending and not pending_traces, file=f)
+            if not pending_traces:
+                print("restored", not pending, file=f)
     result = review(summary, root / "session", mode, alternate=alternate, peer_map=mapping,
                     transit=True, builds=builds, btmf=btmf)
     if candidate:

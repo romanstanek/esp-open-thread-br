@@ -104,7 +104,7 @@ class Lab:
             if self.fault == kind + "_timeout":
                 raise TimeoutError("trace arm ack lost")
             return f"{kind}_trace=armed\n"
-        if k == "s" and self.fault == "second_end_lost":
+        if k == "s" and self.fault in ("second_end_lost", "second_end_and_restore_loss"):
             raise TimeoutError("both peer ends undelivered")
         if k == "s" and self.fault == "second_ack_lost":
             if k not in self.traces:
@@ -415,7 +415,8 @@ class Lab:
                 if k == other and self.fault == "restore_denial":
                     deny += 1
                 self.fleet.counts[k] = (req, rep, deny)
-            if second and self.fault == "restore_loss":
+            if ((second and self.fault == "restore_loss") or
+                    (not second and self.fault == "second_end_and_restore_loss")):
                 times[2] = None
         if size == 8 and self.fault == "loss":
             times[19] = None
@@ -820,6 +821,17 @@ class Collector(unittest.TestCase):
                 confirmed = fault == "peer_end_timeout"
                 self.assertEqual(runner[-1], f"restored {confirmed}")
                 self.assertEqual("trace cleanup unconfirmed s trace" in runner, not confirmed)
+
+    def test_uncertain_peer_cleanup_and_failed_restoration(self):
+        with self.assertRaisesRegex(ValueError, "invalid handoff preflight"):
+            self.collect(fault="second_end_and_restore_loss", admissions=BOARDS)
+        self.assertEqual(set(self.lab.traces), {"s"})
+        self.assertIsNone(self.lab.armed)
+        self.assertEqual(self.lab.fleet.enabled, set("mp"))
+        self.assertFalse(self.lab.fleet.low)
+        self.assertEqual(self.lab.restorations, ["fd22::1"])
+        runner = (self.root / "runner.txt").read_text().splitlines()
+        self.assertEqual(runner[-2:], ["trace cleanup unconfirmed s trace", "restored False"])
 
     def test_full_rotation(self):
         for mode, count in MODES.items():
