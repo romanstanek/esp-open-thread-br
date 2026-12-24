@@ -95,7 +95,7 @@ for mode in baseline early retry settled; do
         }
     ' "$build/startup-runs/$mode-"{1..12}.log
 done
-for schedule in 999 1000 1001 1091 1199 1200 1201 3199 3200 3201; do
+for schedule in 999 1000 1001 1091 1317 1199 1200 1201 3199 3200 3201; do
     log="$build/startup-runs/controlled-$schedule.log"
     if ! "$build/openbr-startup-boundary" "$schedule" >"$log" 2>&1 ||
        ! grep -q "^controlled send=$schedule ms " "$log" ||
