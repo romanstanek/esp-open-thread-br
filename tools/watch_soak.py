@@ -18,6 +18,13 @@ from soak_report import MODES, diagnostic, expected_probe_results, report, trans
 INPUTS = ("timeline.jsonl", "wired.txt", "mesh.txt", *(board + ".log" for board in PROFILES))
 
 
+PROBE_NAMES = {
+    "m": "MP10 to P4", "p": "P4 to MP10",
+    "s8": "wired S3 8 bytes", "s1232": "wired S3 1232 bytes",
+    "w8": "wired Waveshare 8 bytes", "w1232": "wired Waveshare 1232 bytes",
+}
+
+
 class CaptureHistory:
     """Bind replays to one append-only capture, without locking its writer."""
 
@@ -96,8 +103,13 @@ def wait_for(directory, deadline, *, first_interval=False, prior_loss=None):
                         if prior_loss in ((index, "m"), (index, "p")):
                             expected[prior_loss[1]] = False
                             prior_loss = None  # Only the previously verified loss.
-                        if any(results[key] is not ok for key, ok in expected.items()):
-                            raise ValueError("unexpected collector probe failure")
+                        # Only print known labels, never raw capture values.
+                        if any(type(value) is not bool for value in results.values()):
+                            raise ValueError(f"invalid collector probe result at round {index}")
+                        mismatches = [PROBE_NAMES[key] + (" failed" if ok else " unexpectedly passed")
+                                      for key, ok in expected.items() if results[key] is not ok]
+                        if mismatches:
+                            raise ValueError(f"collector probe mismatch at round {index}: " + ", ".join(mismatches))
                     if event.get("completed") is True or (first_interval and event.get("sample") == 1):
                         stamp = datetime.fromisoformat(str(event.get("utc")).replace("Z", "+00:00"))
                         if stamp.tzinfo is None or stamp.timestamp() > deadline:
@@ -233,5 +245,7 @@ if __name__ == "__main__":
     os.umask(0o077)
     try:
         observe(args.soak, args.followup, args.output, args.build_root, btmf=args.btmf, after_loss=args.after_loss)
-    except (OSError, ValueError, OverflowError) as error:
+    except OSError as error:
+        parser.exit(2, f"Observer stopped: {type(error).__name__} (errno {error.errno})\n")
+    except (ValueError, OverflowError) as error:
         parser.exit(2, f"Observer stopped: {error}\n")

@@ -1347,6 +1347,10 @@ then diagnostic `handoff.json`. It writes `final.json` only after both
 full runs pass together. It checks the completed soak again at the
 handoff and at final replay. It checks each complete probe record for
 both mesh results and the alternating wired payload sizes while waiting.
+A result mismatch stops the observer with exit code 2 and identifies
+the round, mesh direction or wired target and payload size. Check the
+probe transcripts to distinguish a timeout from a collection error.
+The collector can continue after the observer exits.
 At replay boundaries it checks the file identities and SHA-256 digests
 of previously observed bytes in the timeline, both probe transcripts and
 all four board logs. Active files may grow. Once a stage finishes, its

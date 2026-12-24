@@ -1,6 +1,7 @@
 """Synthetic file-only transitions and failure behavior for the soak observer."""
 from pathlib import Path
 import json
+import subprocess
 import sys
 import tempfile
 import time
@@ -191,6 +192,30 @@ class Observer(unittest.TestCase):
             monitor.wait_for(self.one, time.time() + 172800)
         self.assertGreaterEqual(elapsed, 330)
 
+    def test_cli_rejects_existing_output_without_disclosing_path(self):
+        self.out.mkdir()
+        result = subprocess.run([sys.executable, monitor.__file__, self.one, self.two, self.out],
+                                capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("Observer stopped: FileExistsError", result.stderr)
+        self.assertNotIn(str(self.home), result.stderr)
+        self.assertEqual(list(self.out.iterdir()), [])
+
+    def test_week_loss_after_handoff(self):
+        self.first.write_text('{"utc":"2099-01-03T00:00:03Z","completed":true}\n')
+        self.capture(self.two)
+        self.second.write_text('{"utc":"2099-01-03T00:05:09Z","sample":1}\n'
+                               '{"probes":2762,"results":{"p":false,"m":true,"s1232":false,"w8":true}}\n')
+        snapshot = dict(start=self.start, health_issues=[])
+        qualified = dict(start=self.start, passed=True, diagnostic_only=False)
+        interim = dict(soak=qualified, endurance=dict(start=self.start), diagnostic_only=True, passed=False)
+        with patch.object(monitor, "report", side_effect=[snapshot, qualified]), \
+             patch.object(monitor, "transition", return_value=interim) as replay, \
+             self.assertRaisesRegex(ValueError, "round 2762: P4 to MP10 failed, wired S3 1232 bytes failed"):
+            monitor.observe(self.one, self.two, self.out, self.home)
+        replay.assert_called_once()
+        self.assertEqual({p.name for p in self.out.iterdir()}, {"checkpoint.json", "soak.json", "handoff.json"})
+
     def test_probe_failure_after_checkpoint(self):
         # The diagnostic checkpoint covers only closed sample intervals.
         # A new failure can otherwise sit unseen for the entire week.
@@ -201,7 +226,7 @@ class Observer(unittest.TestCase):
                 file.write(',"s1232":true}}\n')
         with patch.object(monitor, "report", return_value=dict(start=self.start, health_issues=[])), \
              patch.object(monitor.time, "sleep", side_effect=finish) as pause, \
-             self.assertRaisesRegex(ValueError, "probe"):
+             self.assertRaisesRegex(ValueError, "round 10: wired Waveshare 8 bytes failed"):
             monitor.observe(self.one, self.two, self.out, self.home)
         self.assertTrue((self.out / "checkpoint.json").exists())
         self.assertFalse((self.out / "soak.json").exists())
