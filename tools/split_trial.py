@@ -15,6 +15,7 @@ import subprocess
 import time
 from typing import NamedTuple
 
+from handoff_peers import qualified_candidate
 from mdns_pcap import _frames, ipv6_vlan
 from mdns_wire import require
 from restore_trial import status_boot_id
@@ -223,7 +224,8 @@ def router_specs(links, peers):
             for source, peer, (label, (host, port, txt)) in zip(links, peers, split_thread.PUBLISHERS.items())]
 
 
-def verify(directory, servers, peers, root, links, browser):
+def verify(directory, servers, peers, root, links, browser, *, report_sha256=None):
+    candidate = qualified_candidate(root, report_sha256) if report_sha256 is not None else None
     ports = registration(directory, servers, peers, root)
     expected = identities(directory / "registration")
     last, previous = 0, None
@@ -260,7 +262,11 @@ def verify(directory, servers, peers, root, links, browser):
             "different Ethernet address or VLAN across captures")
     coverage = [board for board, rows in expected.items()
                 if any(row.startswith(("uart_boot_id=", "p4_boot_id=")) for row in rows)]
-    return dict(queries=counts, observers=len(OBSERVERS), gateways=len(GATEWAYS), boot_id_checked=coverage)
+    result = dict(queries=counts, observers=len(OBSERVERS), gateways=len(GATEWAYS), boot_id_checked=coverage)
+    if candidate is not None:
+        require(qualified_candidate(root, report_sha256) == candidate, "candidate changed during discovery replay")
+        result["candidate"] = candidate
+    return result
 
 
 if __name__ == "__main__":
@@ -271,10 +277,12 @@ if __name__ == "__main__":
     parser.add_argument("links", nargs=2)
     parser.add_argument("browser")
     parser.add_argument("--build-root", type=Path, default=Path(__file__).resolve().parents[1])
+    parser.add_argument("--report-sha256", help="independently recorded fleet report digest")
     args = parser.parse_args()
     try:
         result = verify(args.directory, list(map(split_thread.address, args.servers)),
-                        list(map(split_thread.address, args.peers)), args.build_root, args.links, args.browser)
+                        list(map(split_thread.address, args.peers)), args.build_root, args.links, args.browser,
+                        report_sha256=args.report_sha256)
     except (OSError, ValueError, KeyError, RecursionError, subprocess.CalledProcessError):
         parser.exit(2, "Cannot verify split discovery evidence\n")
     print(json.dumps(result, sort_keys=True))

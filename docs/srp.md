@@ -1126,8 +1126,14 @@ as `BUILD_ROOT`. Run the combined check before teardown.
 ```sh
 python3 tools/split_trial.py "$TRIAL_DIR" "$MP10_MLEID" "$P4_MLEID" \
   "$S3_OMR" "$WAVESHARE_OMR" "$MP10_LINK_LOCAL" "$P4_LINK_LOCAL" \
-  "$BROWSER_LINK_LOCAL" --build-root "$BUILD_ROOT"
+  "$BROWSER_LINK_LOCAL" --build-root "$BUILD_ROOT" --report-sha256 "$EXPECTED_REPORT_SHA256"
 ```
+
+Use the independently recorded qualification digest for both collection
+and replay. The driver checks the report and local images before opening
+the session and again before it removes the disposable registration.
+Replay checks them at both ends and returns the selected `candidate`.
+Legacy replay without the digest omits this field.
 
 The checker matches every response to the requested server and observer.
 The selected gateway must record DNS successes, with SRP answers for
@@ -1160,7 +1166,7 @@ from split_tap import Tap
 result = run(new_session, servers, peers, build_root, gateway_links, browser,
              exchange=exchange, adds={"s3": desk_receipt, "waveshare": lamp_receipt},
              capture=Tap(tap_interface), browse=send_remote_browse,
-             owns_lamp=still_own_lamp)
+             owns_lamp=still_own_lamp, report_sha256=expected_report_sha256)
 ```
 
 Use the same ordered IPv6 address lists and bounded `exchange` callback

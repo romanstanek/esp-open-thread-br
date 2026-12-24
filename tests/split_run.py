@@ -13,7 +13,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 data = runpy.run_path(str(Path(__file__).with_name("split_trial.py")))
 import split_run
 import split_trial
-from handoff_peers import qualified_candidate
 reg = data["fixture"]("split_registration")
 pub = reg.pub
 left, right = data["routers"]
@@ -127,7 +126,6 @@ class Bench:
                     self.out.write(packet(right, (3,), second=self.sec+1, ttl=115))
 
     def execute(self, build=None, *, report_sha256=None):
-        candidate = qualified_candidate(build, report_sha256) if report_sha256 is not None else None
         with ExitStack() as stack:
             root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
             stack.enter_context(patch.object(split_trial.time, "time_ns", self.time_ns))
@@ -138,8 +136,7 @@ class Bench:
             else:
                 for board, old in pub.DIGESTS.items():
                     folder = pub.trial.build_directory(board, btmf=True)
-                    digest = (candidate["app_elf_sha256"][board] if candidate else
-                              sha256((build / folder / "open_br_ping.elf").read_bytes()).hexdigest())
+                    digest = sha256((build / folder / "open_br_ping.elf").read_bytes()).hexdigest()
                     key = board, "lab status"
                     self.replies[key] = self.replies[key].replace(old, digest)
                     if not pub.trial.boot_capable(build, board, True):
@@ -147,15 +144,27 @@ class Bench:
             result = split_run.run(root / "session", pub.SERVERS, pub.PEERS, build or root,
                                    data["links"], data["browser"], exchange=self.exchange,
                                    adds=self.adds, capture=self.capture, browse=self.browse,
-                                   owns_lamp=self.owner, clock=self)
-            if candidate:
-                if qualified_candidate(build, report_sha256) != candidate:
-                    raise ValueError("candidate changed during discovery")
-                result["candidate"] = candidate
+                                   owns_lamp=self.owner, clock=self, report_sha256=report_sha256)
+            if report_sha256 is not None:
+                assert result["candidate"]["report_sha256"] == report_sha256
             return result
 
 
 class Driver(unittest.TestCase):
+    def test_changed_candidate_blocks_withdrawal(self):
+        for stage in range(4):
+            lab = Bench()
+            responses = [{}] * stage + [ValueError("fleet qualification digest mismatch")]
+            with self.subTest(stage=stage), patch.object(split_trial, "qualified_candidate", side_effect=responses):
+                with self.assertRaisesRegex(ValueError, "digest mismatch"):
+                    lab.execute(report_sha256="0" * 64)
+                self.assertEqual(lab.removals, int(stage >= 2))
+                self.assertFalse(lab.active)
+                if stage == 0:
+                    self.assertEqual(lab.checks, 0)
+                elif stage == 1:
+                    self.assertEqual(len(lab.queries), 7)
+
     def test_rotation(self):
         lab = Bench()
         result = lab.execute()

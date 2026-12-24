@@ -13,13 +13,18 @@ import split_wire
 
 
 def run(directory, servers, peers, root, links, browser, *, exchange, adds, capture, browse,
-        owns_lamp, clock=time):
+        owns_lamp, clock=time, report_sha256=None):
     """Use fresh add receipts. Only the owner of the disposable lamp may withdraw it.
 
     capture(path) yields a flush function and checks for drops on context
     exit. browse() sends one independent LAN query. All clocks use UTC.
     The caller retains responsibility for client and server teardown.
     """
+    def check_candidate():
+        if report_sha256 is not None:
+            split_trial.qualified_candidate(root, report_sha256)
+
+    check_candidate()
     directory = Path(directory)
     sources = [IPv6Address(ip) for ip in [*links, browser]]
     require(len(sources) == len(set(sources)) == 3 and
@@ -116,6 +121,7 @@ def run(directory, servers, peers, root, links, browser, *, exchange, adds, capt
             # simultaneously live at the second probe.
             check(path, restored=browser)
             verify_sessions()
+            check_candidate()
             # The probes leave several seconds for a publisher to reboot
             # after the registration check. Read Waveshare last.
             split_trial.check_hosts(lambda board, cmd: split_trial.status_excerpt(exchange(board, cmd)), expected)
@@ -129,4 +135,4 @@ def run(directory, servers, peers, root, links, browser, *, exchange, adds, capt
             probes()
         check(path, withdrawn=browser)
         observe("withdrawn")
-    return split_trial.verify(directory, servers, peers, root, links, browser)
+    return split_trial.verify(directory, servers, peers, root, links, browser, report_sha256=report_sha256)
