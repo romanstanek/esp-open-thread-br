@@ -55,6 +55,14 @@ The reference peer returned through P4 and Waveshare through MP10
 after requests entered through MP10. A separate split-return test
 passed only when the counters agreed. Physical capture remains open.
 
+The [cancellation experiment](FAILOVER-PLAN.md#losing-the-alternate-after-cancellation)
+also exposed a return-path risk in simulation. After 12 seconds of
+radio contact, 98 of 100 peers had learned the restored preference,
+yet all 100 still selected the alternate. Cutting that gateway lost
+four replies in every run. Keeping both paths live delivered all
+1,200 replies. Repeat the route and reply observations on hardware
+before treating preference restoration as evidence of a path change.
+
 On 23 December the [native mDNS replay](docs/srp.md#replay-native-mdns-through-the-split-capture-checker)
 passed 100 radio-only and 100 TREL-enabled Nexus seeds. Both services
 returned after restart and only the survivor answered after expiry.

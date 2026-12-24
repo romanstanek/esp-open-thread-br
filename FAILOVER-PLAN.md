@@ -1907,6 +1907,47 @@ four in 74 seeds. Ten peers never observed low preference within 12 s.
 Keep both paths available when confirmation times out. Neither simulation
 establishes a safe hardware timeout.
 
+#### Losing the alternate after cancellation
+
+The [reverse comparison](tests/cancel_loss.py) starts with the peer
+selecting the alternate after it learned the leader's low preference.
+Isolate the peer for five seconds while the leader restores medium
+preference. Both gateways agree on the new version before radio contact
+resumes. Leave the peer free to exchange control traffic for the interval
+below, then keep both gateways or power off the alternate. The leader
+sends 12 echoes at 1 Hz using an address shared by both gateways.
+
+Run `python3 tests/cancel_loss.py build-ot-radio --sweep` and repeat
+with `build-ot-return`. On 24 December the radio-only and TREL-enabled
+Nexus builds gave identical results over 100 matched seeds per interval.
+Each row reports one configuration. All keep controls delivered 1,200
+replies per interval. All peers still selected the alternate immediately
+before the cut, including those that had learned the cancellation.
+
+| Quiet interval | Peers with current Network Data | Missing replies after cut out of 1,200 | Misses per cut |
+| ---: | ---: | ---: | ---: |
+| 0 ms | 0 | 692 | 4–10 |
+| 100 ms | 0 | 691 | 3–10 |
+| 1 s | 6 | 633 | 3–10 |
+| 5 s | 46 | 452 | 3–10 |
+| 12 s | 98 | 400 | 4 |
+
+Each cut produced four direct MAC retry expiries. Count missing echo
+IDs independently. The peer can continue selecting an unreachable
+medium route while its live alternative still appears low. Even when
+both routes appear medium, clearing preferences does not force the
+peer back to the leader. Keep both paths active during cancellation
+and measure the peer's selected route and actual reply gateway before
+any subsequent planned withdrawal. This simulation exercises Thread
+route choice with a shared destination. It omits wired forwarding,
+the firmware stop sequence and physical radio conditions.
+
+The separate [four-board runner test](tests/handoff_trial.py) gives
+Waveshare alone a stale view of MP10 while the S3 probes and P4 counters
+pass the staged guard. The topology check cancels the handoff before
+any stop, clears both overrides and completes both restoration probes.
+This fault is injected into simulated console output.
+
 ### Full-size probes and shutdown during a reply
 
 The same sweep also sends 1,280-byte IPv6 datagrams with 1,232 bytes

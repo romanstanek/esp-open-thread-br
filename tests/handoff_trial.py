@@ -13,6 +13,7 @@ from soak_fixtures import record
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from handoff_peers import BOARDS, boot_capable, build_directory, digest, qualified_candidate
+from handoff_guard import guard
 from qualify_fleet import SCOPE
 from handoff_trial import run, run_all
 from handoff_rotation import MODES, review, review_campaign, schedule
@@ -527,6 +528,45 @@ class Collector(unittest.TestCase):
                 self.assertEqual(self.lab.fleet.enabled, set("mp"))
                 for key in ("routeprf", "rioprf"):
                     self.assertIn(("m", f"ot br {key} clear"), self.lab.commands)
+
+    def test_lagging_non_target_aborts_staged_withdrawal(self):
+        lab = Lab("staged", False)
+        stale = []
+
+        def exchange(board, command):
+            answer = lab.exchange(board, command)
+            if board == "w" and command == "ot netdata show" and lab.fleet.low == {"m"}:
+                # Only Waveshare missed the demotion. Keep the current OMR
+                # publishers, identities and P4's medium route intact.
+                self.assertIn("fc00::/7 sa low 0c00", answer)
+                stale.append(lab.t - lab.start)
+                return answer.replace("fc00::/7 sa low 0c00", "fc00::/7 sa med 0c00")
+            return answer
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "session"
+            with self.assertRaisesRegex(ValueError, "inconsistent handoff topology"):
+                run(root, "staged", alternate=False, exchange=exchange, host=lab, clock=lab,
+                    builds=lab.builds(root.parent), preflight=lambda: True)
+            self.assertEqual(len(stale), 1)
+            self.assertTrue(22 <= stale[0] < 25)
+            # The S3 echo stream and survivor counters alone would pass.
+            polls = []
+            for line in (root / "session-mp.log").read_text().splitlines():
+                elapsed, gateway, *values = line.split()
+                if gateway != "steer":
+                    polls.append((float(elapsed), gateway, *map(int, values)))
+            guard(polls, (root / "session-mp.ping").read_text(), "fd22::1", "p")
+            self.assertEqual((root / "withdrawals.txt").read_text(), "")
+            self.assertEqual(list(root.glob("session-*.log")), [root / "session-mp.log"])
+            self.assertIn("restored True", (root / "runner.txt").read_text())
+        self.assertFalse(any(command == "lab stop" for _, command in lab.commands))
+        for key in ("routeprf", "rioprf"):
+            self.assertLess(lab.commands.index(("m", f"ot br {key} low")),
+                            lab.commands.index(("m", f"ot br {key} clear")))
+        self.assertFalse(lab.fleet.low)
+        self.assertEqual(lab.fleet.enabled, set("mp"))
+        self.assertEqual(lab.restorations, ["fd22::1", "fd22::2"])
 
     def test_failed_local_cleanup(self):
         with self.assertRaisesRegex(ValueError, "incomplete local withdrawal"):

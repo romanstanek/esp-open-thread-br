@@ -755,7 +755,7 @@ static void RunRelay(Loss loss, uint32_t interval, Restore restore = Restore::No
 // the same stale peer view. Neither path runs the firmware stop sequence.
 enum class Timeout { Rollback, Shutdown, Keep, Cut };
 
-static void DelayedDemotion(Timeout timeout, const char *comparison = nullptr)
+static void DelayedDemotion(Timeout timeout, const char *comparison = nullptr, int quietMs = -1)
 {
     Core sim;
     Node &leader = sim.CreateNode();
@@ -789,6 +789,79 @@ static void DelayedDemotion(Timeout timeout, const char *comparison = nullptr)
     uint8_t base = version(peer);
     VerifyOrQuit(next() == old && base == version(leader) && base == version(alternate));
     VerifyOrQuit(PeerRoute(peer, old, prefix) == Route::Medium && PeerRoute(peer, other, prefix) == Route::Medium);
+
+    auto expiries = [&]() { return otLinkGetCounters(&peer.GetInstance())->mTxDirectMaxRetryExpiry; };
+    auto compareProbes = [&](Node &sender, const char *action) {
+        const bool reverse = &sender == &leader;
+        uint32_t prior = expiries();
+        WeightedReplies primary, secondary;
+        // Reserve timestamp zero for missing replies, including when the
+        // simulator delivers a reply in the same millisecond as the send.
+        primary.start = secondary.start = sim.GetNow().GetValue() - 1;
+        Ip6::Icmp::Handler a(WeightedReplies::Receive, &primary), b(WeightedReplies::Receive, &secondary);
+        if (keep || !reverse) SuccessOrQuit(alternate.Get<Ip6::Icmp>().RegisterHandler(b));
+        if (keep || reverse) SuccessOrQuit(leader.Get<Ip6::Icmp>().RegisterHandler(a));
+        for (uint16_t i = 1; i <= 12; ++i)
+        {
+            uint16_t before = next();
+            sender.SendEchoRequest(dst, i, 0, 64, &src);
+            sim.AdvanceTime(1000);
+            VerifyOrQuit(PeerRoute(peer, other, prefix) == Route::Medium);
+            printf("comparison probe=%u before=%04x after=%04x peer_version=%u low=%u expiries=%u\n",
+                   i, before, next(), version(peer), PeerRoute(peer, old, prefix) == Route::Low, expiries() - prior);
+        }
+        if (keep || reverse) SuccessOrQuit(leader.Get<Ip6::Icmp>().UnregisterHandler(a));
+        if (keep || !reverse) SuccessOrQuit(alternate.Get<Ip6::Icmp>().UnregisterHandler(b));
+        unsigned missing = 0, late = 0;
+        for (unsigned i = 1; i <= 12; ++i)
+        {
+            VerifyOrQuit(!primary.at[i] || !secondary.at[i]);
+            uint32_t received = primary.at[i] ? primary.at[i] : secondary.at[i];
+            if (!received) { ++missing; continue; }
+            uint32_t rtt = received - 1 - 1000 * (i - 1);
+            if (rtt >= 1000) ++late;
+            printf("comparison reply=%u via=%s rtt_ms=%u\n", i, primary.at[i] ? "old" : "alternate", rtt);
+        }
+        VerifyOrQuit(!primary.duplicates && !secondary.duplicates && primary.count + secondary.count + missing == 12);
+        printf("comparison action=%s old=%u alternate=%u missing=%u late=%u expiries=%u\n",
+               action, primary.count, secondary.count, missing, late, expiries() - prior);
+    };
+
+    if (quietMs >= 0)
+    {
+        // This peer learned the demotion but misses its cancellation.
+        // Restore radio contact before any echo traffic. Lose only the
+        // alternate in the cut arm, keeping the leader and source live.
+        Address(leader, "fd02::5678", src);
+        PublishRoute(leader, NetworkData::kRoutePreferenceLow);
+        sim.AdvanceTime(5000);
+        VerifyOrQuit(next() == other && PeerRoute(peer, old, prefix) == Route::Low);
+        uint8_t low = version(peer);
+        VerifyOrQuit(low == version(leader) && low == version(alternate) && low != base);
+        peer.SetPosition(10, 0);
+        peer.SetRadioRange(5);
+        leader.SetRadioRange(5);
+        alternate.SetRadioRange(5);
+        PublishRoute(leader, NetworkData::kRoutePreferenceMedium);
+        sim.AdvanceTime(5000);
+        VerifyOrQuit(version(peer) == low && next() == other && version(leader) != low);
+        VerifyOrQuit(version(leader) == version(alternate) && PeerRoute(peer, old, prefix) == Route::Low);
+        VerifyOrQuit(PeerRoute(leader, old, prefix) == Route::Medium &&
+                     PeerRoute(alternate, old, prefix) == Route::Medium);
+        uint32_t prior = expiries();
+        peer.SetRadioRange(100);
+        leader.SetRadioRange(100);
+        alternate.SetRadioRange(100);
+        if (quietMs) sim.AdvanceTime(quietMs);
+        VerifyOrQuit(PeerRoute(peer, old, prefix) == (version(peer) == low ? Route::Low : Route::Medium));
+        VerifyOrQuit(PeerRoute(peer, other, prefix) == Route::Medium);
+        printf("reverse start quiet_ms=%d keep=%u leader=%04x alternate=%04x stale=%u current=%u peer=%u "
+               "selected=%04x quiet_expiries=%u\n",
+               quietMs, keep, old, other, low, version(leader), version(peer), next(), expiries() - prior);
+        if (!keep) alternate.SetPowered(false);
+        compareProbes(leader, keep ? "keep" : "cut");
+        return;
+    }
 
     // Isolate only the peer. The two gateways can still exchange Network Data.
     peer.SetPosition(10, 0);
@@ -840,43 +913,12 @@ static void DelayedDemotion(Timeout timeout, const char *comparison = nullptr)
     }
     peer.SetRadioRange(100);
     alternate.SetRadioRange(100);
-    auto expiries = [&]() { return otLinkGetCounters(&peer.GetInstance())->mTxDirectMaxRetryExpiry; };
-    uint32_t prior = expiries();
     if (comparison)
     {
-        WeightedReplies primary, secondary;
-        // Reserve timestamp zero for missing replies, including when the
-        // simulator delivers a reply in the same millisecond as the send.
-        primary.start = secondary.start = sim.GetNow().GetValue() - 1;
-        Ip6::Icmp::Handler a(WeightedReplies::Receive, &primary), b(WeightedReplies::Receive, &secondary);
-        SuccessOrQuit(alternate.Get<Ip6::Icmp>().RegisterHandler(b));
-        if (keep) SuccessOrQuit(leader.Get<Ip6::Icmp>().RegisterHandler(a));
-        for (uint16_t i = 1; i <= 12; ++i)
-        {
-            uint16_t before = next();
-            alternate.SendEchoRequest(dst, i, 0, 64, &src);
-            sim.AdvanceTime(1000);
-            VerifyOrQuit(PeerRoute(peer, other, prefix) == Route::Medium);
-            printf("comparison probe=%u before=%04x after=%04x peer_version=%u low=%u expiries=%u\n",
-                   i, before, next(), version(peer), PeerRoute(peer, old, prefix) == Route::Low, expiries() - prior);
-        }
-        if (keep) SuccessOrQuit(leader.Get<Ip6::Icmp>().UnregisterHandler(a));
-        SuccessOrQuit(alternate.Get<Ip6::Icmp>().UnregisterHandler(b));
-        unsigned missing = 0, late = 0;
-        for (unsigned i = 1; i <= 12; ++i)
-        {
-            VerifyOrQuit(!primary.at[i] || !secondary.at[i]);
-            uint32_t received = primary.at[i] ? primary.at[i] : secondary.at[i];
-            if (!received) { ++missing; continue; }
-            uint32_t rtt = received - 1 - 1000 * (i - 1);
-            if (rtt >= 1000) ++late;
-            printf("comparison reply=%u via=%s rtt_ms=%u\n", i, primary.at[i] ? "old" : "alternate", rtt);
-        }
-        VerifyOrQuit(!primary.duplicates && !secondary.duplicates && primary.count + secondary.count + missing == 12);
-        printf("comparison action=%s old=%u alternate=%u missing=%u late=%u expiries=%u\n",
-               comparison, primary.count, secondary.count, missing, late, expiries() - prior);
+        compareProbes(alternate, comparison);
         return;
     }
+    uint32_t prior = expiries();
     uint16_t reply = 0, original = 0;
     Ip6::Icmp::Handler liveHandler(Reply, &reply);
     Ip6::Icmp::Handler oldHandler(Reply, &original);
@@ -920,6 +962,14 @@ int main(int argc, char **argv)
     using namespace ot::Nexus;
     if (argc != 1)
     {
+        if (argc == 4 && !strcmp(argv[1], "--cancel-loss"))
+        {
+            if (strcmp(argv[2], "keep") && strcmp(argv[2], "cut")) return 2;
+            if (strcmp(argv[3], "0") && strcmp(argv[3], "100") && strcmp(argv[3], "1000") &&
+                strcmp(argv[3], "5000") && strcmp(argv[3], "12000")) return 2;
+            DelayedDemotion(!strcmp(argv[2], "keep") ? Timeout::Keep : Timeout::Cut, nullptr, atoi(argv[3]));
+            return 0;
+        }
         if (argc != 3 || strcmp(argv[1], "--comparison")) return 2;
         if (!strcmp(argv[2], "keep")) DelayedDemotion(Timeout::Keep, argv[2]);
         else if (!strcmp(argv[2], "rollback")) DelayedDemotion(Timeout::Rollback, argv[2]);
