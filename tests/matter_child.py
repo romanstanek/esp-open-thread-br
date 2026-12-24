@@ -16,6 +16,7 @@ from matter_commands import verify
 from matter_grants import GatewayPair, STATUS
 
 transcript = run_path(str(HERE / "sleepy_child.py"))["transcript"]
+AGE = "         2 |     3 |"
 
 
 def observations(lab, root, *, rows=None, labels=("a", "b"), prefix="child"):
@@ -31,6 +32,9 @@ def observations(lab, root, *, rows=None, labels=("a", "b"), prefix="child"):
         parent = int(status.split("rloc16=")[1][:4], 16)
         raw = transcript(board, parent, 2)
         table, childip = raw.split("open-br> ot child table\n")[1].split("ot childip\n")
+        if phase == "after":
+            # The sleepy light was last heard during its final command, milliseconds earlier.
+            table = table.replace(AGE, "         0 |     3 |")
         childip = childip.replace("fd22::3", str(endpoints[1])).replace("fd22:0:0:0:0:0:0:4", str(endpoints[2]))
         replies = {STATUS: status, "ot child table": table, "ot childip": childip}
 
@@ -68,7 +72,7 @@ class MatterChild(unittest.TestCase):
         self.assertEqual(report["grant_windows"][0]["commands"], 6)
         self.assertEqual(report["child"], dict(parent_changed=True, locator_changed=True,
             before=dict(board="s3", age_s=2, timeout_s=240, always_on_seen=True),
-            after=dict(board="p4", age_s=2, timeout_s=240, always_on_seen=True)))
+            after=dict(board="p4", age_s=0, timeout_s=240, always_on_seen=True)))
         for secret in ("a672a601d2ce37d8", "4ecede68435358ac", "boot_id", "fd00:"):
             self.assertNotIn(secret, json.dumps(report))
         for path in self.paths:
@@ -138,16 +142,58 @@ class MatterChild(unittest.TestCase):
                     self.review(self.paths)
 
     def test_expiring_child(self):
-        for path in self.paths:
-            original = path.read_text()
-            age = "         2 |     3 |"
-            self.assertIn(age, original)
-            path.write_text(original.replace(age, "       238 |     3 |"))
+        path = self.paths[0]
+        original = path.read_text()
+        self.assertIn(AGE, original)
+        path.write_text(original.replace(AGE, "       238 |     3 |"))
+        self.review(self.paths)
+        path.write_text(original.replace(AGE, "       239 |     3 |"))
+        with self.assertRaises(ValueError):
             self.review(self.paths)
-            path.write_text(original.replace(age, "       239 |     3 |"))
-            with self.assertRaises(ValueError):
+
+    def test_leftover_registration_after_commands(self):
+        # The closing table follows the last sleepy command's start by about
+        # 100 ms. A row last heard a second or more ago did not relay it.
+        path = self.paths[1]
+        original = path.read_text()
+        fresh = "         0 |     3 |"
+        self.assertEqual(original.count(fresh), 2)
+        for age in (1, 100, 238):
+            path.write_text(original.replace(fresh, f"{age:10d} |     3 |"))
+            with self.subTest(age=age), self.assertRaises(ValueError):
                 self.review(self.paths)
-            path.write_text(original)
+        # Only the closing table bounds the age. The always-on row stays at 24 s.
+        self.assertIn("        24 |     3 |", original)
+        rows = list(map(json.loads, original.splitlines()))
+        rows[1]["reply"] = rows[1]["reply"].replace(fresh, AGE)
+        path.write_text(self.fixture["serialize"](*rows))
+        self.assertEqual(self.review(self.paths)["child"]["after"]["age_s"], 0)
+
+    def shift(self, path, tenths):
+        rows = list(map(json.loads, path.read_text().splitlines()))
+        for row in rows:
+            for key in ("start", "end"):
+                row[key] = [stamp + tenths * 10**5 for stamp in row[key]]
+        path.write_text(self.fixture["serialize"](*rows))
+        return rows
+
+    def test_parent_reads_cannot_overlap_grant_exchanges(self):
+        grants = list(map(json.loads, self.log.read_text().splitlines()))
+        poll = grants[4]
+        self.assertEqual((poll["router"], self.lab.pair.boards["a"]), ("a", "s3"))
+        path = self.paths[0]
+        original = path.read_text()
+        # The closing status now coincides with gateway A's live poll on the same console.
+        rows = self.shift(path, 60)
+        self.assertEqual((rows[-1]["start"], rows[-1]["end"]), (poll["start"], poll["end"]))
+        with self.assertRaises(ValueError):
+            self.review(self.paths)
+        path.write_text(original)
+        # A partial overlap with the same poll is also impossible.
+        rows = self.shift(path, 61)
+        self.assertTrue(poll["start"] < rows[-1]["start"] < poll["end"] < rows[-1]["end"])
+        with self.assertRaises(ValueError):
+            self.review(self.paths)
 
     def test_parent_outside_gateway_pair(self):
         path = self.paths[0]
@@ -168,6 +214,9 @@ class MatterChild(unittest.TestCase):
         for row in (rows[0], rows[-1]):
             row["reply"] = row["reply"].split("withdrawal_ra=")[0] + "lab enabled=0 requests=0 replies=0 denied=0"
         path.write_text(self.fixture["serialize"](*rows))
+        self.assertEqual(self.review(self.paths)["child"]["before"]["board"], "waveshare")
+        # Waveshare has its own console, so its reads may coincide with gateway exchanges.
+        self.shift(path, 60)
         self.assertEqual(self.review(self.paths)["child"]["before"]["board"], "waveshare")
 
     def test_retained_control_keeps_both_child_identities(self):
@@ -195,8 +244,33 @@ class MatterChild(unittest.TestCase):
                           paired_grants=[self.log], paired_child_observations=self.paths)
 
         report = replay()
-        self.assertEqual(report["paired_child"]["after"], report["child"]["before"])
+        self.assertEqual(report["paired_child"]["after"], dict(report["child"]["before"], age_s=0))
+        # Start recovery grant baselines early. Only B overlaps the previous
+        # closing parent read. Moving both baselines past it must pass.
+        saved = later.read_text()
+        last = json.loads(self.paths[1].read_text().splitlines()[-1])
+        for delay in (0, 1000000):
+            grants = list(map(json.loads, saved.splitlines()))
+            delta = last["start"][0] + delay - grants[1]["start"][0]
+            for row in grants[:2]:
+                for key in ("start", "end"):
+                    row[key] = [stamp + delta for stamp in row[key]]
+            later.write_text(fixture["serialize"](*grants))
+            if delay:
+                replay()
+            else:
+                with self.assertRaises(ValueError):
+                    replay()
+        later.write_text(saved)
         originals = [path.read_text() for path in current]
+        # The recovery baseline closes about 4.6 s after the last initial
+        # sleepy command began. An older row predates that exchange.
+        current[0].write_text(originals[0].replace(AGE, "         4 |     3 |"))
+        replay()
+        current[0].write_text(originals[0].replace(AGE, "         5 |     3 |"))
+        with self.assertRaises(ValueError):
+            replay()
+        current[0].write_text(originals[0])
         # Both excerpts still bracket their own commands, but the later
         # "before" observation now precedes the initial "after" observation.
         rows = list(map(json.loads, originals[0].splitlines()))

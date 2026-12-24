@@ -29,7 +29,8 @@ def collect(path, board, exchange, *, clock=time):
     check_records(rows, [(board, cmd) for cmd in COMMANDS])
 
 
-def observation(path, pair, gateways, endpoints, images, *, first_command=None, grant_offset=None):
+def observation(path, pair, gateways, endpoints, images, *, first_command=None, heard=None, grant_offset=None,
+                reads=None):
     with open(path, encoding="utf-8") as stream:
         rows = [json.loads(line, object_pairs_hook=unique_fields) for line in stream]
     require(rows and isinstance(rows[0], dict))
@@ -40,6 +41,8 @@ def observation(path, pair, gateways, endpoints, images, *, first_command=None, 
         for row in rows:
             for wall, mono in (row["start"], row["end"]):
                 require(abs(wall - mono - grant_offset) <= TOLERANCE)
+    if reads is not None:
+        reads.extend((board, row["start"][0], row["end"][0]) for row in rows)
     build = peer_build(pair.builds, board, True)
     require(build[0] == images[board] and boot_capable(pair.builds, board, True))
     excerpt = []
@@ -79,6 +82,12 @@ def observation(path, pair, gateways, endpoints, images, *, first_command=None, 
     if first_command is not None:
         elapsed = max(elapsed, first_command + MS - rows[-2]["start"][0])
     require(elapsed <= (timeout - age - 1) * SECOND)
+    # A parent hears a receiver-off child no earlier than the tap-verified
+    # exchange it relayed, through a data poll or a Thread 1.2 keep-alive
+    # data frame, or else at a later attach. Age rounds down, so an older
+    # row is a leftover registration on a router that did not carry it.
+    if heard is not None:
+        require(age * SECOND <= rows[-2]["end"][0] - heard + TOLERANCE)
     return board, parent, child, rows[0]["start"], rows[-1]["end"]
 
 
@@ -89,9 +98,19 @@ def review(paths, pair, gateways, endpoints, commands, identities):
     # Command results truncate to milliseconds. Exclude both boundary milliseconds.
     start = commands[0]["started_ms"] * MS
     end = (commands[-1]["completed_ms"] + 1) * MS
-    before, after = [observation(path, pair, gateways, endpoints, images,
-                                 first_command=boundary, grant_offset=identities.get("grant_offset"))
-                     for path, boundary in zip(paths, (start, None))]
+    # Only the sleepy light's own exchanges bound its age. An always-on
+    # child's data frames do not refresh the parent's last-heard time.
+    heard = max(row["started_ms"] for row in commands if row["role"] == "sleepy") * MS
+    reads = identities.setdefault("parent_reads", [])
+    before, after = [observation(path, pair, gateways, endpoints, images, first_command=boundary, heard=last,
+                                 grant_offset=identities.get("grant_offset"),
+                                 reads=reads)
+                     for path, boundary, last in zip(paths, (start, None), (identities.get("sleepy_heard"), heard))]
+    # Recheck commissioning reads when the recovery grants become available.
+    for label, begin, finish in identities.get("grant_exchanges", ()):
+        for board, first, last in reads:
+            if pair.boards[label] == board:
+                require(last < begin or finish < first)
     require(0 < start - before[4][0] <= 30 * SECOND and 0 <= after[3][0] - end <= 30 * SECOND)
     require(abs((after[3][0] - before[4][0]) - (after[3][1] - before[4][1])) <= TOLERANCE)
     if "parent_end" in identities:
@@ -106,4 +125,5 @@ def review(paths, pair, gateways, endpoints, commands, identities):
             require(identities.setdefault("always_on", awake) == awake and awake != mac)
         result[phase] = dict(board=board, age_s=age, timeout_s=timeout, always_on_seen=awake is not None)
     identities["parent_end"] = after[4][0]
+    identities["sleepy_heard"] = heard
     return result

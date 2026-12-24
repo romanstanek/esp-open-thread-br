@@ -176,6 +176,7 @@ def review_interval(paths, endpoints, rows, expected_path, *, after_ns=0, pair=N
     windows = []
     prior = {}
     observed = {}
+    exchanges = []
     poll = STATUS if pair else STATS
     for path in paths:
         with open(path, encoding="utf-8") as stream:
@@ -209,6 +210,8 @@ def review_interval(paths, endpoints, rows, expected_path, *, after_ns=0, pair=N
                     and counters(closing[r]) == counters(after[r])
                     and counters(initial[r]) == counters(before[r]), "unbracketed service traffic")
         for record in records:
+            if child_context is not None:
+                exchanges.append((record["router"], record["start"][0], record["end"][0]))
             for wall, mono in (record["start"], record["end"]):
                 if previous is not None:
                     require(wall > previous[0] and mono > previous[1], "overlapping grant evidence")
@@ -237,6 +240,7 @@ def review_interval(paths, endpoints, rows, expected_path, *, after_ns=0, pair=N
         previous_capture.update({r: (observed[r], prior[r]) for r in ROUTERS})
     if child_context is not None:
         child_context["grant_offset"] = offset
+        child_context.setdefault("grant_exchanges", []).extend(exchanges)
     return windows, previous[0]
 
 

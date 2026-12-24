@@ -144,6 +144,20 @@ Never splice files or repeat commissioning to repair missing evidence.
   reserves one second for the child table's whole-second age.
 - An attached parent can have Ethernet forwarding disabled. If it reports
   active routes, they must agree with the two gateway prefixes.
+- A parent hears a sleepy child when it relays that child's exchange or at
+  a later attach. In the closing table after the commands, the sleepy
+  light's age must not exceed the time since its last command started,
+  with 250 ms allowed for clock alignment. The recovery baseline is bound
+  the same way to the last sleepy command of the commissioning capture. An
+  older row can indicate a leftover registration. This check assumes
+  data polls or enhanced keep-alive support on the sleepy child. Find
+  the current parent with `ot childip` and collect a new observation there. The first baseline has no earlier exchange, so
+  only its lease is checked. The always-on light's age is not bounded
+  because its data frames do not refresh the parent's last-heard time.
+- If the parent is one of the two gateways, no parent read may overlap or
+  share a timestamp with a grant exchange on that board in the supplied
+  grant logs. A separate router's console is not restricted. Both sets of
+  grant logs are checked against both sets of parent reads.
 
 ## Replay parent observations with command and grant logs
 
@@ -173,5 +187,7 @@ the pinned fleet, channel and partition of its capture. Parent changes
 are allowed between observations. A continuing parent must retain its
 router identity and boot ID within the capture. The sleepy child's
 extended MAC must match across all supplied observations, including
-after renumbering. These timed samples still cannot prove continuous
-attachment or identify the parent that delivered a particular packet.
+after renumbering. The age bound rejects stale rows subject to whole-second
+rounding and clock tolerance. These timed samples still cannot
+prove continuous attachment or identify the parent that delivered a
+particular packet.
