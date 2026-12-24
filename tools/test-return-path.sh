@@ -28,6 +28,7 @@ python3 tests/demotion_controls.py "$build"
 
 python3 tests/renumber_wired_packets.py
 python3 tests/renumber_second_packets.py
+python3 tests/renumber_report_packets.py
 python3 tests/renumber_second_routes_packets.py
 if [[ $radio == ON ]]; then
     cmake --build "$build" --target openbr-stop-path
@@ -48,6 +49,7 @@ if [[ $radio == ON ]]; then
     python3 tests/renumber_restore.py "$build/openbr-renumber" --probe-gap --seeds 5
     python3 tests/renumber_poll.py "$build/openbr-renumber" --seeds 2
     python3 tests/renumber_bounded.py "$build/openbr-renumber" --seeds 2
+    python3 tests/renumber_bounded.py "$build/openbr-renumber" --reports --seeds 3
 else
     python3 tests/renumber_cut_nexus.py "$build/openbr-renumber" --trel
     python3 tests/renumber_restore.py "$build/openbr-renumber" --trel
@@ -58,6 +60,8 @@ else
     python3 tests/renumber_restore.py "$build/openbr-renumber" --trel --probe-gap --seeds 5
     python3 tests/renumber_poll.py "$build/openbr-renumber" --trel --seeds 2
     python3 tests/renumber_bounded.py "$build/openbr-renumber" --trel --seeds 2
+    # Seed 34 is the first equal-preference TREL miss at one-second polling.
+    python3 tests/renumber_bounded.py "$build/openbr-renumber" --trel --reports --seeds 34
 fi
 
 python3 tests/renumber.py "$build" "$@"

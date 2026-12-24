@@ -7,12 +7,13 @@
 // delivery of the first one cannot pass for a report after regrant.
 struct CableService {
     Node *lan = nullptr;
+    const DiscoveredApi *api = nullptr;
     Ip6::Address host, dst;
     static unsigned Now() { return Core::Get().GetNow().GetValue(); }
 
     otUdpSocket sender{};
     bool granted = false, emittedUdp = false, atHost = false;
-    unsigned sent = 0, atRouter = 0, started = 0, received = 0, acted = 0;
+    unsigned sent = 0, atRouter = 0, routerAt = 0, started = 0, received = 0, acted = 0;
     bool controlSent = false, attemptedUdp = false, forwardedUdp = false, atChild = false;
     static constexpr uint8_t base = 0x39;
     uint8_t control = base;
@@ -71,7 +72,7 @@ struct CableService {
         CheckUdp(in, host, dst, 49153, 5540);
         attemptedUdp = true;
         uint8_t out[1280];
-        int length = discovered_b.forward(true, in, 49, Now(), out);
+        int length = api->forward(true, in, 49, Now(), out);
         VerifyOrQuit(length == (granted ? 49 : 0));
         if (!length) return;
         auto *ot = &router.GetInstance();
@@ -101,15 +102,18 @@ struct CableService {
 
     void Grant()
     {
-        VerifyOrQuit(!discovered_b.matter_enabled(Now()));
-        discovered_b.arm_peer(dst.mFields.m8, Now());
-        VerifyOrQuit(discovered_b.matter_enabled(Now()));
+        VerifyOrQuit(!api->matter_enabled(Now()));
+        api->arm_peer(dst.mFields.m8, Now());
+        VerifyOrQuit(api->matter_enabled(Now()));
         granted = true;
     }
 
-    void Start(Node &child, Node *client, const Ip6::Address &source, const Ip6::Address &target, bool allow)
+    void Start(Node &child, Node *client, const Ip6::Address &source, const Ip6::Address &target,
+               bool allow, const DiscoveredApi &gateway = discovered_b)
     {
-        VerifyOrQuit(!sent && !discovered_b.matter_enabled(Now()));
+        VerifyOrQuit(&gateway == &discovered_a || &gateway == &discovered_b);
+        api = &gateway;
+        VerifyOrQuit(!sent && !api->matter_enabled(Now()));
         lan = client;
         host = source;
         dst = target;
@@ -126,7 +130,7 @@ struct CableService {
     void FinishProbes(Node &child, bool expect)
     {
         VerifyOrQuit(!sent && !atHost && !atRouter && commands && controlSent && attemptedUdp && forwardedUdp);
-        VerifyOrQuit(finalCommand == expect && atChild == expect && discovered_b.matter_enabled(Now()));
+        VerifyOrQuit(finalCommand == expect && atChild == expect && api->matter_enabled(Now()));
         printf("commands submitted=%u received=%d attempt=%u offset=%u\n", commands, atChild, delivered, acted);
         Close(child);
     }
@@ -160,7 +164,7 @@ struct CableService {
     void FinishCold(Node &child)
     {
         VerifyOrQuit(cold && commands && attemptedUdp && forwardedUdp && atChild &&
-                     sent == 1 && atRouter == 1 && emittedUdp && atHost && discovered_b.matter_enabled(Now()));
+                     sent == 1 && atRouter == 1 && emittedUdp && atHost && api->matter_enabled(Now()));
         printf("cold submitted=%u attempt=%u child_ms=%u host_ms=%u\n", commands, delivered, acted, received);
         Close(child);
     }
@@ -171,8 +175,9 @@ struct CableService {
                      otMessageGetOrigin(message) == OT_MESSAGE_ORIGIN_THREAD_NETIF);
         CheckUdp(in, dst, host, 5540, 49153);
         ++atRouter;
+        routerAt = Now();
         uint8_t out[1280];
-        int len = discovered_b.forward(false, in, 49, Now(), out);
+        int len = api->forward(false, in, 49, routerAt, out);
         VerifyOrQuit(len == (granted ? 49 : 0));
         if (len) {
             emittedUdp = true;
@@ -194,6 +199,6 @@ struct CableService {
     {
         SuccessOrQuit(otUdpClose(&child.GetInstance(), &sender));
         lan->mInfraIf.SetIp6Hook(nullptr, nullptr);
-        discovered_b.off();
+        api->off();
     }
 };

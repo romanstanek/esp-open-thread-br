@@ -957,6 +957,50 @@ with ESP timers. These results cover simulated echoes with fixed ingress
 and a cached address. They do not establish a Matter command retry policy
 or measure physical gateway recovery.
 
+### Send one child report during address resolution
+
+Repeat the bounded Nexus experiment above with the same seeds, polling
+periods and routing choices. For each failed first lookup, replay twice.
+Nine seconds after the first LAN request the sleepy child sends one byte
+from OLD on UDP port 5540 to the LAN host on port 49153. A forwards it in
+one run and denies it in the other. The LAN client still retries at ten
+seconds even if it saw a report.
+
+```bash
+python3 tests/renumber_bounded.py build-ot-radio/openbr-renumber --reports --seeds 100
+python3 tests/renumber_bounded.py build-ot-return/openbr-renumber --trel --reports --seeds 100
+python3 tests/renumber_bounded.py build-ot-weight-recovery-board/openbr-renumber \
+    --board-timers --reports --seeds 100
+```
+
+Replay requires matching Ethernet captures before the report, identical
+first lookup results and the same first twelve LAN echo requests including
+timestamps. The checker verifies the UDP endpoints, checksum, payload and
+time on the granted path and requires no copy on Ethernet when denied.
+The table counts wired replies to the ten-second retry among first misses
+in 600 controls per profile on 23 December 2026.
+
+| Nexus profile | No report | Granted | Denied |
+| --- | ---: | ---: | ---: |
+| Radio only, stock | 307/308 | 308/308 | 308/308 |
+| TREL, stock | 332/333 | 333/333 | 333/333 |
+| Radio only, ESP timers | 0/308 | 308/308 | 308/308 |
+
+A received every report within four milliseconds at simulator clock
+resolution. It had a cached entry for OLD before every retry with a
+report. Granting and denying forwarding gave identical resolver results,
+child receipt times and wired echo reply times in all 949 pairs.
+With ESP timers, every entry was still waiting just before the report.
+The first wired reply arrived 7.995–16.003 seconds earlier than in the
+matched silent controls. With stock timers only one case per profile
+avoided a third request.
+
+For physical recovery trials, record child traffic at the gateway as
+well as on Ethernet. A silent LAN capture alone cannot rule out an
+incoming report that changed the resolver state. These simulated tokens
+exercise a known address and gateway. They do not establish when a real
+Matter device will send, or whether it can be commissioned or controlled.
+
 ### Compare bounded probes
 
 Collect a passive run first. For each subsequent trial recover the same

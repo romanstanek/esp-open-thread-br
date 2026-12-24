@@ -112,7 +112,7 @@ struct CableEcho {
         auto &t = path.trial;
         uint8_t in[56], out[1280];
         if (otMessageGetLength(message) == 49 && otMessageRead(message, 0, in, 49) == 49 && in[6] == 17) {
-            VerifyOrQuit(&path == &t.b);
+            VerifyOrQuit(&path.api == t.service.api);
             t.service.Forward(path.router, message, in);
         }
         if (otMessageGetLength(message) == sizeof(in) && otMessageRead(message, 0, in, sizeof(in)) == sizeof(in) &&
@@ -164,8 +164,10 @@ static void CablePacket(const InfraIfPacketInfo &info, std::vector<uint8_t> &byt
 {
     auto &t = *static_cast<CableTrace *>(context);
     if (t.echo.service.controlSent && info.mSrcNodeId == t.echo.lan->GetId() && bytes.size() == 49 && bytes[6] == 17) {
-        action.mDrop = true; // inject only through B, never through a direct Nexus LAN copy
-        t.echo.service.ControlIngress(t.echo.b.router, bytes.data());
+        action.mDrop = true; // inject only through the selected gateway
+        auto &path = t.echo.service.api == &t.echo.a.api ? t.echo.a : t.echo.b;
+        VerifyOrQuit(&path.api == t.echo.service.api && (!t.down || &path != &t.echo.a));
+        t.echo.service.ControlIngress(path.router, bytes.data());
         return;
     }
     if (t.echo.lan && info.mSrcNodeId == t.echo.lan->GetId() && bytes.size() == 56 &&

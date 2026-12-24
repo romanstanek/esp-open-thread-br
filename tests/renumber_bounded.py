@@ -6,6 +6,9 @@ import re
 from statistics import median
 
 from renumber_poll import PERIODS, match, trigger_time
+from renumber_report import verify_report
+from renumber_wired import request_signature
+from renumber_cut_nexus import MS
 from renumber_restore import run
 from renumber_second import verify_bounded, verify_poll
 
@@ -32,13 +35,58 @@ def trial(args, seed, arm, period, hold):
                           r"from_ms=60000 to_ms=180000 count=(\d+)$", output, re.M)
     assert int(count) > 0
     rio = trigger_time(frames, start, peer, data["second"][0][-1])
-    if hold == "bounded":
+    if hold in ("bounded", "report", "denied"):
         attempts = verify_bounded(frames, start, peer, output, rio, third=True)
     else:
         attempts = [verify_poll(frames, start, peer, output, rio, hold)]
     resolver(output, attempts, args.board_timers)
-    return dict(start=start, count=count, frames=frames, signature=data["second"], rio=rio,
+    report = None
+    if hold in ("report", "denied"):
+        (state,) = re.findall(r"^before_report state=(\w+)$", output, re.M)
+        report = (state, verify_report(frames, start, peer, output, hold == "report"))
+    else:
+        assert not any(line.startswith(("before_report ", "report ")) for line in output.splitlines())
+    return dict(report=report, start=start, count=count, frames=frames, signature=data["second"], rio=rio,
                 sent_ms=attempts[0]["sent_ms"], attempts=attempts)
+
+
+def reports(args, seed, arm, period):
+    control = trial(args, seed, arm, period, "bounded")
+    probes = control["attempts"]
+    assert probes[-1]["reply_ms"] >= 0
+    if len(probes) == 1:
+        return None
+    assert probes[0]["tx"] == "AddressQuery" and probes[0]["child_ms"] == -1
+    cutoff = control["start"] + (control["sent_ms"] + 9000) * MS
+
+    def history(data):
+        return [frame for frame in data["frames"] if frame[0] < cutoff]
+
+    granted, denied = [trial(args, seed, arm, period, mode) for mode in ("report", "denied")]
+    for run_data in (granted, denied):
+        match(control, run_data, 0)
+        assert history(control) == history(run_data)
+        assert request_signature(control["frames"], 12) == request_signature(run_data["frames"], 12)
+        assert probes[0] == run_data["attempts"][0]
+    assert granted["report"] == denied["report"] and granted["attempts"] == denied["attempts"]
+    _, retry = granted["attempts"]
+    assert probes[1]["registered"] and retry["registered"] and retry["reply_ms"] >= 0
+    state, delay = granted["report"]
+    assert state in ("waiting", "eligible") and retry["state"] == "cached"
+    if args.board_timers:
+        assert state == probes[1]["state"] == "waiting" and probes[1]["tx"] == "Drop"
+    return dict(states=(state, probes[1]["state"], probes[1]["tx"], retry["state"], retry["tx"]),
+                router_ms=delay, elapsed_ms=retry["reply_ms"] - control["rio"],
+                gain_ms=probes[-1]["reply_ms"] - retry["reply_ms"])
+
+
+def summarize_reports(rows):
+    misses = [r for r in rows if r]
+    print("first misses", len(misses), "of", len(rows), sorted(Counter(r["states"] for r in misses).items()))
+    if misses:
+        for key in ("router_ms", "elapsed_ms", "gain_ms"):
+            values = [r[key] for r in misses]
+            print(key, min(values), median(values), max(values))
 
 
 def compare(args, seed, arm, period):
@@ -105,21 +153,34 @@ if __name__ == "__main__":
     profile = parser.add_mutually_exclusive_group()
     profile.add_argument("--trel", action="store_true")
     profile.add_argument("--board-timers", action="store_true")
-    parser.add_argument("--stock", help="also match the stock radio-only binary against --board-timers")
+    action = parser.add_mutually_exclusive_group()
+    action.add_argument("--reports", action="store_true", help="replay first misses with granted and denied child UDP")
+    action.add_argument("--stock", help="also match the stock radio-only binary against --board-timers")
     parser.add_argument("--seeds", type=int, default=1)
     args = parser.parse_args()
     if args.stock and not args.board_timers:
         parser.error("--stock requires --board-timers")
     if not 1 <= args.seeds <= 100:
         parser.error("choose 1 to 100 seeds")
+    experiment, summary = (reports, summarize_reports) if args.reports else (compare, summarize)
+    replayed = False
     for arm in ("A", "steer"):
         for period in PERIODS:
             def pair(seed):
                 try:
-                    return compare(args, seed, arm, period)
+                    return experiment(args, seed, arm, period)
                 except Exception as error:
                     raise RuntimeError(f"bounded {arm} poll={period} seed={seed}") from error
 
             with ThreadPoolExecutor(max_workers=3) as pool:
-                summarize(list(pool.map(pair, range(1, args.seeds + 1))))
-            print(f"PASS  bounded OLD replay {arm} poll={period} seeds={args.seeds}")
+                rows = list(pool.map(pair, range(1, args.seeds + 1)))
+            summary(rows)
+            if args.reports:
+                if not any(rows):
+                    print(f"SKIP  no first misses {arm} poll={period} seeds={args.seeds}")
+                    continue
+                replayed = True
+            label = "child report" if args.reports else "bounded"
+            print(f"PASS  {label} OLD replay {arm} poll={period} seeds={args.seeds}")
+    if args.reports and not replayed:
+        raise SystemExit("No failed first lookups to replay. Increase --seeds.")

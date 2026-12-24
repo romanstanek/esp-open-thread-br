@@ -673,8 +673,11 @@ eight-second settings. With [simulated ESP query timers](docs/renumbering.md#com
 an early failed lookup left all 308 ten-second retries blocked despite
 parent registration. All recovered at twenty seconds. Waiting ten seconds
 before the first send worked in all 600 controls without knowing the
-polling interval. Verify address discovery, resolver state and delivery
-on hardware.
+polling interval. In [matched Nexus replays](docs/renumbering.md#send-one-child-report-during-address-resolution),
+one child report at nine seconds restored all 308 ten-second retries
+with ESP timers, even when the gateway denied forwarding the report.
+Verify address discovery, resolver state and delivery on hardware.
+Capture incoming child traffic at the gateway as well as on Ethernet.
 
 The [bounded probe comparison](docs/renumbering.md#compare-bounded-probes)
 used the same simulated topology with six successful eight-byte echoes

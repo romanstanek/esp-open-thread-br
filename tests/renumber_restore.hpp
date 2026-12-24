@@ -31,7 +31,7 @@ struct RestoreDelivery {
     }
 };
 
-enum class GapRetry { None, Ready, Delayed, Advertisement, AfterPoll, Configured, Ten, Bounded };
+enum class GapRetry { None, Ready, Delayed, Advertisement, AfterPoll, Configured, Ten, Bounded, Report, Denied };
 
 // Passive inspection only. A failed first lookup can outlive the LAN
 // request window even after the parent learns the child's address.
@@ -68,7 +68,9 @@ static void SecondExpiry(Core &sim, Node &leader, Node &a, Node &b, Node &child,
     const bool delayed = retry == GapRetry::Delayed;
     const unsigned hold = retry == GapRetry::Ten ? 10000 : retry == GapRetry::Configured ? latePoll
                         : retry == GapRetry::AfterPoll ? 5000 : 0;
-    const bool bounded = retry == GapRetry::Bounded;
+    const bool report = retry == GapRetry::Report || retry == GapRetry::Denied;
+    const bool allow = retry == GapRetry::Report;
+    const bool bounded = retry == GapRetry::Bounded || report;
     const bool compare = bounded || retry == GapRetry::Ten;
     unsigned beforeSend = 0;
     if (compare) {
@@ -163,7 +165,25 @@ static void SecondExpiry(Core &sim, Node &leader, Node &a, Node &b, Node &child,
                 transmit(ms);
             }
         }
+        // This intervention runs only for matched first-query failures.
+        // Send once, independently of the cache state and the next LAN retry.
+        if (report && echo.id == 11 && ms == sent + 9000) {
+            VerifyOrQuit(echo.txDone && !echo.received && preferred && Registered(leader, child, probes.oldAddr));
+            printf("before_report state=%s\n", ResolverState(a, probes.oldAddr));
+            echo.service.Start(child, echo.lan, echo.host, probes.oldAddr, allow, discovered_a);
+            echo.service.SendReport(child);
+        }
         if (sent && ms == sent + 10000) {
+            if (report && echo.id == 11) {
+                auto &service = echo.service;
+                VerifyOrQuit(service.sent == 1 && service.atRouter == 1 && service.emittedUdp == allow &&
+                             service.atHost == allow && service.routerAt >= service.started &&
+                             service.routerAt < failed + ms);
+                printf("report sent_ms=%u router_ms=%u host_ms=%d allowed=%d\n",
+                       service.started - failed, service.routerAt - failed,
+                       allow ? int(service.started + service.received - failed) : -1, allow);
+                service.Close(child);
+            }
             if (!latePoll) {
                 VerifyOrQuit(preferred && probes.received[13] && probes.delay[13] < preferred - deprecated);
                 printf("gap preferred_ms=%u thread_ms=%u\n", preferred, probes.delay[13]);
