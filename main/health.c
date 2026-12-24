@@ -33,9 +33,21 @@
 
 static struct lab_echo_metrics echoes;
 static bool echo_observed;
+static struct lab_router_events routers;
+static bool watching_routers;
+
+static void router_changed(otNeighborTableEvent event, const otNeighborTableEntryInfo *entry)
+{
+    lab_router_record(&routers, event, entry);
+}
 
 void lab_health_watch_echo(otInstance *instance)
 {
+    // The single-instance FTD host owns OT's one neighbor callback slot.
+    if (!watching_routers) {
+        otThreadRegisterNeighborTableCallback(instance, router_changed);
+        watching_routers = true;
+    }
     if (!echo_observed) echo_observed = lab_echo_register(instance, &echoes) == OT_ERROR_NONE;
 }
 
@@ -231,6 +243,7 @@ static bool collect_ot(struct lab_health_ot *out)
     out->echo_requests = echoes.requests;
     out->echo_replies = echoes.replies;
     out->echo_history = echoes.history;
+    out->routers = routers;
 
     esp_openthread_lock_release();
 
@@ -344,6 +357,18 @@ static void print_echo_history(const char *name, const uint16_t *seq, const uint
     }
     text[length] = 0;
     printf(" %s=%s", name, length ? text : "-");
+}
+
+static void print_router_events(const struct lab_router_events *events)
+{
+    uint32_t size = events->count < LAB_ROUTER_DEPTH ? events->count : LAB_ROUTER_DEPTH;
+    printf(" router_events=%" PRIu32 " router_log=", events->count);
+    if (!size) putchar('-');
+    for (uint32_t i = events->count - size; i < events->count; ++i) {
+        unsigned slot = i % LAB_ROUTER_DEPTH;
+        unsigned tag = events->tag[slot];
+        printf("%c%02x%08" PRIx32, tag & 0x80 ? '+' : '-', tag & 0x3f, events->ms[slot]);
+    }
 }
 
 void lab_health_print(const struct lab_health_snapshot *snap)
@@ -478,6 +503,7 @@ void lab_health_print(const struct lab_health_snapshot *snap)
         print_echo_history("reply_seq", snap->ot.echo_history.reply, NULL, snap->ot.echo_replies);
         print_echo_history("req_ms", NULL, snap->ot.echo_history.req_ms, snap->ot.echo_requests);
         print_echo_history("reply_ms", NULL, snap->ot.echo_history.reply_ms, snap->ot.echo_replies);
+        print_router_events(&snap->ot.routers);
     }
     printf(" sample_s=%" PRIu64 "\n", snap->uptime_s);
 }

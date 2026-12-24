@@ -37,6 +37,7 @@ ECHO = ["echo32_req", "echo32_reply"]
 HISTORY = ["req_seq", "reply_seq"]
 ECHO_TIMES = ["req_ms", "reply_ms"]
 ECHO_DEPTH = 16
+ROUTER_DEPTH = 8
 RCP = "rcp_timeout rcp_reset rcp_restore spinel_parse".split()
 RESETS = ("unknown poweron ext sw panic int_wdt task_wdt wdt deepsleep brownout sdio usb jtag "
           "efuse pwr_glitch cpu_lockup").split()
@@ -105,6 +106,26 @@ def check_echo_sample(sample, previous, layout):
                 raise ValueError("echo history changed")
             if timed and previous["echo_times"][tick][-kept:] != sample["echo_times"][tick][:kept]:
                 raise ValueError("echo timestamps changed")
+
+
+def check_router_events(sample, previous, expected=None):
+    if "unavailable" in sample:
+        return
+    present = "router_log" in sample
+    if expected is not None and present != expected:
+        raise ValueError("router events disagree with image")
+    if not previous or "unavailable" in previous:
+        return
+    if present != ("router_log" in previous):
+        raise ValueError("mixed router event formats")
+    if not present:
+        return
+    added = sample["router_events"] - previous["router_events"]
+    if added < 0:
+        raise ValueError("router event count decreased")
+    kept = len(sample["router_log"]) - added
+    if kept > 0 and previous["router_log"][-kept:] != sample["router_log"][:kept]:
+        raise ValueError("router event history changed")
 
 
 def echo_ring(raw, keys, counts, width):
@@ -196,10 +217,22 @@ def decode(parts):
             if len(tokens) > len(ECHO):
                 tokens = tokens[len(ECHO):]
                 timed = len(tokens) > len(HISTORY)
-                raw = fields(tokens, HISTORY + ECHO_TIMES if timed else HISTORY)
+                keys = HISTORY + ECHO_TIMES if timed else HISTORY
+                if len(tokens) > len(keys):
+                    keys = keys + ["router_events", "router_log"]
+                raw = fields(tokens, keys)
                 sample["echo_history"] = echo_ring(raw, HISTORY, sample["echo"], 4)
                 if timed:
                     sample["echo_times"] = echo_ring(raw, ECHO_TIMES, sample["echo"], 8)
+                if "router_events" in raw:
+                    sample["router_events"] = number(raw["router_events"])
+                    count = min(sample["router_events"], ROUTER_DEPTH)
+                    log = raw["router_log"]
+                    require(len(log) == 11 * count if count else log == "-")
+                    entries = [log[i:i+11] for i in range(0, 11 * count, 11)]
+                    for entry in entries:
+                        require(re.fullmatch(r"[+-][0-9a-f]{10}", entry) and int(entry[1:3], 16) <= 62)
+                    sample["router_log"] = entries
     return dict(sample, role=role, free=free, used=used, queues=queues, max_used=maximum, total=total,
                 queued=c["queued_msgs"], children=c["total"])
 
@@ -209,7 +242,7 @@ def snapshots(lines, expected_elf=None):
     parts = []
     digest = None
     mac_format = mac_extra = None
-    rcp_format = echo_format = usb_format = None
+    rcp_format = echo_format = usb_format = router_format = None
     for line_no, line in enumerate(lines, 1):
         # A prefixed snapshot cannot be safely ignored among raw samples.
         if any(marker in line and not line.lstrip().startswith(marker)
@@ -265,6 +298,10 @@ def snapshots(lines, expected_elf=None):
                 if echo_format is not None and echo_format != has_echo:
                     raise ValueError(f"mixed echo counter formats at line {line_no}")
                 echo_format = has_echo
+                has_router_log = "router_log" in sample
+                if router_format is not None and router_format != has_router_log:
+                    raise ValueError(f"mixed router event formats at line {line_no}")
+                router_format = has_router_log
             yield sample
             parts = []
     if parts:
@@ -301,7 +338,8 @@ def mac_delta(previous, current, max_gap):
 
 def summarize(lines, min_span, max_gap, max_heap_drop=None, expected_elf=None, require_ip_progress=False,
               max_largest_drop=None, *, mac_intervals=None, rcp_intervals=None, ip_intervals=None, echo_intervals=None,
-              require_stable_topology=False, expected_echo_layout=None, expected_mac_extra=None):
+              require_stable_topology=False, expected_echo_layout=None, expected_mac_extra=None,
+              expected_router_events=None):
     active_intervals = 0
     rcp_samples = rcp_observed = 0
     usb_samples = usb_observed = 0
@@ -368,6 +406,7 @@ def summarize(lines, min_span, max_gap, max_heap_drop=None, expected_elf=None, r
                         usb_start=s.get("usb_transport"), usb_delta=None,
                         rcp_start=s.get("rcp"), rcp_delta=None)
             last_rcp = None
+            last_router = None
             last_max_used = None
             last_stack = {}
             boots.append(boot)
@@ -413,6 +452,11 @@ def summarize(lines, min_span, max_gap, max_heap_drop=None, expected_elf=None, r
         if expected_echo_layout is not None or "echo_history" in s:
             layout = expected_echo_layout or (True, "echo_times" in s)
             check_echo_sample(s, previous, layout)
+
+        # A missed OT lock leaves any retained events verifiable at the next poll.
+        check_router_events(s, last_router, expected_router_events)
+        if "router_log" in s:
+            last_router = s
 
         # USB host counters are independent of the OT lock and can reveal
         # a complete disconnect/reopen between two apparently healthy polls.

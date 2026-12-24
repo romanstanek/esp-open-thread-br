@@ -97,6 +97,7 @@ static struct {
 
 static int fake_ot_instance;
 static otIcmp6Handler *observer;
+static otNeighborTableCallback neighbor_observer;
 static int fake_message;
 static unsigned payload;
 static bool reject_registration;
@@ -115,6 +116,20 @@ otError otIcmp6RegisterHandler(otInstance *ot, otIcmp6Handler *handler)
     if (reject_registration) return OT_ERROR_ALREADY;
     observer = handler;
     return OT_ERROR_NONE;
+}
+
+void otThreadRegisterNeighborTableCallback(otInstance *ot, otNeighborTableCallback callback)
+{
+    assert(m.ot_locked && ot == (otInstance *)&fake_ot_instance);
+    assert(callback && !neighbor_observer);
+    neighbor_observer = callback;
+}
+
+static void neighbor(otNeighborTableEvent event, unsigned id)
+{
+    otNeighborTableEntryInfo entry = {.mInstance = esp_openthread_get_instance()};
+    entry.mInfo.mRouter.mRloc16 = id << 10;
+    neighbor_observer(event, &entry);
 }
 
 uint16_t otMessageGetLength(const otMessage *msg)
@@ -800,40 +815,53 @@ static void test_echo(void)
     lab_health_watch_echo(esp_openthread_get_instance());
     esp_openthread_lock_release();
     assert(!observer && capture_lab_health(out, sizeof(out)) == 0 && !strstr(out, "echo32_"));
+    assert(neighbor_observer && !strstr(out, "router_events=") && !strstr(out, "router_log="));
     reject_registration = false;
     assert(esp_openthread_lock_acquire(1));
     lab_health_watch_echo(esp_openthread_get_instance());
     lab_health_watch_echo(esp_openthread_get_instance());
+    neighbor(OT_NEIGHBOR_TABLE_EVENT_CHILD_ADDED, 3);
+    neighbor(OT_NEIGHBOR_TABLE_EVENT_CHILD_MODE_CHANGED, 3);
+    neighbor(OT_NEIGHBOR_TABLE_EVENT_CHILD_REMOVED, 3);
     esp_openthread_lock_release();
     assert(capture_lab_health(out, sizeof(out)) == 0);
-    assert(strstr(out, " req_seq=- reply_seq=- req_ms=- reply_ms=- sample_s=3661\n"));
+    assert(strstr(out, " req_seq=- reply_seq=- req_ms=- reply_ms=- router_events=0 router_log=- sample_s=3661\n"));
     assert(esp_openthread_lock_acquire(1));
     alarm_ms = UINT32_MAX - 1;
     observe(128, 0, 32, false);
+    neighbor(OT_NEIGHBOR_TABLE_EVENT_ROUTER_ADDED, 10);
     ++alarm_ms;
     observe(129, 0, 32, false);
+    neighbor(OT_NEIGHBOR_TABLE_EVENT_ROUTER_REMOVED, 10);
     ++alarm_ms;
     observe(128, 0, 32, false);
+    neighbor(OT_NEIGHBOR_TABLE_EVENT_ROUTER_ADDED, 11);
     observe(128, 0, 32, true);
     observe(129, 1, 32, false);
     observe(128, 0, 8, false);
     observe(133, 0, 32, false);
-    assert(alarm_reads == 3);
+    assert(alarm_reads == 6);
     esp_openthread_lock_release();
     assert(capture_lab_health(out, sizeof(out)) == 0);
     assert(strstr(out, " spinel_parse=0 echo32_req=2 echo32_reply=1 req_seq=fffe0000 reply_seq=ffff"
-                       " req_ms=fffffffe00000000 reply_ms=ffffffff sample_s=3661\n"));
+                       " req_ms=fffffffe00000000 reply_ms=ffffffff"
+                       " router_events=3 router_log=+0afffffffe-0affffffff+0b00000000 sample_s=3661\n"));
     assert(esp_openthread_lock_acquire(1));
     for (unsigned i = 0; i < 17; i++) {
         ++alarm_ms;
         observe(128, 0, 32, false);
+        if (i < 7)
+            neighbor(i % 2 ? OT_NEIGHBOR_TABLE_EVENT_ROUTER_ADDED : OT_NEIGHBOR_TABLE_EVENT_ROUTER_REMOVED,
+                     11 + (i + 1) / 2);
     }
     esp_openthread_lock_release();
     assert(capture_lab_health(out, sizeof(out)) == 0);
     assert(strstr(out, " req_seq=0006000700080009000a000b000c000d000e000f001000110012001300140015 reply_seq=ffff"
                        " req_ms=0000000200000003000000040000000500000006000000070000000800000009"
                        "0000000a0000000b0000000c0000000d0000000e0000000f0000001000000011"
-                       " reply_ms=ffffffff sample_s=3661\n"));
+                       " reply_ms=ffffffff router_events=10 router_log="
+                       "+0b00000000-0b00000001+0c00000002-0c00000003"
+                       "+0d00000004-0d00000005+0e00000006-0e00000007 sample_s=3661\n"));
     assert_key_value_grammar(out);
 }
 
@@ -846,6 +874,8 @@ static int emit_soak_fixture(bool watch)
             if (!i) lab_health_watch_echo(esp_openthread_get_instance());
             else for (unsigned n = 0; n < 20; n++) {
                 alarm_ms = m.time_us / 1000 + n * 30000 + 1000;
+                if (!n) neighbor(i == 1 ? OT_NEIGHBOR_TABLE_EVENT_ROUTER_ADDED :
+                                 OT_NEIGHBOR_TABLE_EVENT_ROUTER_REMOVED, 10);
                 observe(128, 0, 32, false);
                 alarm_ms += 50;
                 if (i != 1 || n) observe(129, 0, 32, false);

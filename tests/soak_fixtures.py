@@ -39,7 +39,7 @@ def add_echo_history(text, build, *, count=0):
     """Match the retained firmware's health format without accessing a board."""
     from pathlib import Path
     from endurance import ECHO_DEPTH, ECHO_TIMES, HISTORY, echo_marker
-    from fleet_endurance import extended_mac
+    from fleet_endurance import extended_mac, router_history
 
     image = (Path(build) / "open_br_ping.elf").read_bytes()
     if extended_mac(image):
@@ -62,4 +62,6 @@ def add_echo_history(text, build, *, count=0):
         for i, key in enumerate(ECHO_TIMES):
             ticks = "".join(f"{100 * (j + 1) + i:08x}" for j in range(count))
             fields += f" {key}={ticks or '-'}"
+    if router_history(image):
+        fields += " router_events=0 router_log=-"
     return text.replace(" sample_s=", fields + " sample_s=")

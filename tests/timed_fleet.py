@@ -12,7 +12,7 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "tools"))
 from endurance import summarize
-from fleet_endurance import PROFILES, build_directory, extended_mac
+from fleet_endurance import HOST_LINKS, PROFILES, build_directory, extended_mac, router_history
 from handoff_peers import qualified_candidate
 from restore_trial import P4_BOOT_FORMAT, UART_BOOT_FORMAT
 from soak_boot import field
@@ -63,9 +63,21 @@ def replay(root, builds, images):
     fixture["fixture"](root, root)
     spinel = " rcp_timeout=0 rcp_reset=0 rcp_restore=0 spinel_parse=0"
     extended = {}
+    routers = {}
+
+    def changes(board, n, start):
+        if not routers[board]:
+            return ""
+        if board != "p4" or n < 2:
+            return " router_events=0 router_log=-"
+        peer = list(HOST_LINKS).index("mp10") + 1
+        tick = (start*1000 + 30000*LOSS + 9600) % (1 << 32)
+        return f" router_events=2 router_log=-{peer:02x}{tick-1000:08x}+{peer:02x}{tick+43:08x}"
+
     for number, board in enumerate(PROFILES, 1):
         image = builds / build_directory(board, True) / "open_br_ping.elf"
         extended[board] = extended_mac(image.read_bytes())
+        routers[board] = router_history(image.read_bytes())
         path = root / (board + ".log")
         start = START + number
         lines = []
@@ -85,7 +97,8 @@ def replay(root, builds, images):
             elif line.startswith("ot_counters "):
                 line = re.sub(r"ip_(tx|rx)_ok=\d+", lambda m: f"ip_{m[1]}_ok={n*80}", line)
                 mac = counters(n, True) if extended[board] else " mac_counters=unavailable"
-                line = line.partition(" sample_s=")[0] + mac + spinel + histories(n, board, start) + f" sample_s={t}"
+                line = (line.partition(" sample_s=")[0] + mac + spinel + histories(n, board, start)
+                        + changes(board, n, start) + f" sample_s={t}")
                 n += 1
             lines.append(line)
         assert n == 577
@@ -107,7 +120,7 @@ def replay(root, builds, images):
     original = path.read_text()
     start = START + list(PROFILES).index("p4") + 1
     sample = histories(3, "p4", start)
-    broken = re.sub(r" req_ms=\S+ reply_ms=\S+", "", original)
+    broken = re.sub(r" req_ms=\S+ reply_ms=\S+( router_events=\S+ router_log=\S+)?", "", original)
     # ID 14 is retained from the previous poll. Alter exactly one tick.
     tick = sample.split("req_ms=")[1][:8]
     altered = original.replace(sample, sample.replace(tick, f"{int(tick, 16) + 1:08x}", 1))
@@ -138,6 +151,15 @@ def replay(root, builds, images):
             assert reason in str(error), error
             continue
         raise AssertionError("accepted missing or inconsistent ticks")
+
+    if routers["p4"]:
+        path.write_text(re.sub(r" router_events=\S+ router_log=\S+", "", original))
+        try:
+            report(root, builds, "soak", btmf=True)
+        except ValueError as error:
+            assert "router events disagree with image" in str(error), error
+        else:
+            raise AssertionError("accepted stripped router history")
 
     # Modify every snapshot retaining the delayed echo, without changing totals.
     late = original
@@ -171,6 +193,9 @@ def replay(root, builds, images):
     event, = analyze(root, builds, "soak", btmf=True)["timeouts"]
     assert event["direction"] == "p4_to_mp10" and event["timing"]["return_excess_ms"] == 1200
     assert event["retry_pattern"] is None
+    assert event["peer_router_events"]["mp10"] == ([] if routers["mp10"] else None)
+    expected = [dict(change="removed", offset_ms=124600), dict(change="added", offset_ms=125643)]
+    assert event["peer_router_events"]["p4"] == (expected if routers["p4"] else None)
     assert event["direct_expirations"] == {k: 0 if extended[k] else None for k in ("mp10", "p4")}
     if extended["p4"]:
         result = report(root, builds, "soak", btmf=True, progress=True, diagnose_loss=True)
@@ -193,6 +218,7 @@ def replay(root, builds, images):
                     lines[i] = (line.partition(" mac_")[0] + mac + spinel
                                 + histories(n, board, start, missing=missing,
                                             reverse_request_lost=reverse_request_lost)
+                                + changes(board, n, start)
                                 + " sample_s=" + line.partition(" sample_s=")[2])
                     n += 1
             (root / (board + ".log")).write_text("\n".join(lines) + "\n")
@@ -247,6 +273,7 @@ if __name__ == "__main__":
                 marker = P4_BOOT_FORMAT if board == "p4" else UART_BOOT_FORMAT
                 data = board.encode() + marker + b"req_seq\0reply_seq\0req_ms\0reply_ms\0"
                 data += b" mac_unknown=%lu mac_sec=%lu"
+                data += b" router_events=%lu router_log="
                 (folder / "open_br_ping.elf").write_bytes(data)
                 images[board] = sha256(data).hexdigest()
         replay(root, builds, images)

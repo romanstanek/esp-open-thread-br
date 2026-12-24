@@ -155,8 +155,11 @@ In a [four-router Nexus trial](docs/health.md#direct-radio-link-recovery-with-fo
 all 4,200 probes through the follow-up period succeeded with the direct
 radio restriction maintained. Restoring radio range lost one reply
 while the endpoints disagreed on their direct neighbor state. Both
-directions recovered by the next round. This suggests recording
-neighbor state alongside mesh probes in a future lab trial.
+directions recovered by the next round. The four unflashed Backbone
+TMF builds now record [router additions and removals](docs/health.md#router-neighbor-history).
+Both Nexus builds captured neighbor addition 43 ms after the missed
+probe began. Replay of both physical captures returned unknown for
+neighbor changes because the installed images lack this history.
 
 The [router promotion experiment](docs/health.md#echo-delivery-during-router-promotion)
 on 24 December found 53 missing reply callbacks in 11,400 delayed

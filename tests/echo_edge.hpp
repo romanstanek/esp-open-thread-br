@@ -1,6 +1,7 @@
 // Cut only the direct edge after A's request reaches B. X and Y stay
 // in range of both endpoints. No wired traffic or gateway shutdown.
 #include "thread/router_table.hpp"
+#include "../main/router_events.h"
 
 struct EchoEdge
 {
@@ -67,6 +68,17 @@ static int EdgeTrial(const char *mode, bool restore)
     SuccessOrQuit(otIcmp6RegisterHandler(&b.GetInstance(), &handler));
     SuccessOrQuit(lab_echo_register(&a.GetInstance(), &left));
     SuccessOrQuit(lab_echo_register(&b.GetInstance(), &right));
+    // No callback context argument. Each instance owns a separate ring.
+    static lab_router_events eventsA, eventsB;
+    eventsA = eventsB = {};
+    otThreadRegisterNeighborTableCallback(&a.GetInstance(), [](otNeighborTableEvent event,
+                                                               const otNeighborTableEntryInfo *entry) {
+        lab_router_record(&eventsA, event, entry);
+    });
+    otThreadRegisterNeighborTableCallback(&b.GetInstance(), [](otNeighborTableEvent event,
+                                                               const otNeighborTableEntryInfo *entry) {
+        lab_router_record(&eventsB, event, entry);
+    });
     auto expiry = [](Node &n) { return otLinkGetCounters(&n.GetInstance())->mTxDirectMaxRetryExpiry; };
     for (unsigned round = 0; round < 15; ++round) {
         if (restore && round == 8) {
@@ -105,8 +117,17 @@ static int EdgeTrial(const char *mode, bool restore)
                    from.replies == rep ? -1 : int(from.history.reply_ms[j] - start),
                    result.received, expiry(src) - sent, expiry(dst) - returned,
                    mac->mRxErrUnknownNeighbor - unknown, mac->mRxErrSec - sec, srcLink, dstLink);
+            // In the asymmetric restoration miss, B had already removed
+            // A. The addition lands after this probe starts, before the next.
+            if (restore && !strcmp(mode, "forward") && round == 8 && reverse && !result.received) {
+                VerifyOrQuit(!srcLink && dstLink && !eventsA.count && eventsB.count == 2);
+                VerifyOrQuit(eventsB.tag[0] == (ra >> 10) && eventsB.tag[1] == (0x80 | (ra >> 10)));
+                VerifyOrQuit(start - eventsB.ms[0] == 44784 && eventsB.ms[1] - start == 43);
+            }
         }
         sim.AdvanceTime(27000);
     }
+    otThreadRegisterNeighborTableCallback(&a.GetInstance(), nullptr);
+    otThreadRegisterNeighborTableCallback(&b.GetInstance(), nullptr);
     return 0;
 }

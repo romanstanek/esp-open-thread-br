@@ -70,6 +70,8 @@ assert echo_changes(Path(sys.argv[4]).read_text()) == [
 observed = Path(sys.argv[4]).read_text()
 snapshots = runpy.run_path(str(SCRIPT))["snapshots"]
 records = list(snapshots(observed.splitlines()))
+assert [s["router_events"] for s in records] == [0, 1, 2]
+assert records[-1]["router_log"] == ["+0a0036f268", "-0a00401a28"]
 assert records[0]["echo_history"] == {"req_seq": [], "reply_seq": []}
 assert records[1]["echo_history"]["req_seq"] == list(range(5, 37, 2))
 assert records[1]["echo_history"]["reply_seq"] == list(range(6, 38, 2))
@@ -81,7 +83,7 @@ for bad in ("", " req_seq=-", " req_seq=0000 reply_seq=-", " req_seq=- reply_seq
     cli(observed.replace(" req_seq=- reply_seq=-", bad, 1), 2)
 
 # Exercise both the sequence-only image and timed rings at their capacity.
-legacy_history = re.sub(r" req_ms=\S+ reply_ms=\S+", "", observed)
+legacy_history = re.sub(r" req_ms=\S+ reply_ms=\S+ router_events=\S+ router_log=\S+", "", observed)
 assert all("echo_times" not in s for s in snapshots(legacy_history.splitlines()))
 assert echo_changes(observed) == echo_changes(legacy_history)
 cli(observed.replace(" req_ms=- reply_ms=-", "", 1), 2)

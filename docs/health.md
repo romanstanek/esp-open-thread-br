@@ -322,6 +322,45 @@ These counts include unrelated unicast echoes of the same size.
 Processing errors can prevent callbacks and late packets can cross
 sample boundaries. Use a packet capture to locate an individual loss.
 
+#### Router neighbor history
+
+The FTD host registers one OpenThread neighbor table callback under
+the OT lock before normal operation. The pinned host port has no other
+owner of this single callback slot. A later registration replaces it.
+The callback copies router additions and removals into a 44-byte ring
+and ignores child events. It does no logging or neighbor queries during
+the update. Health copies the ring under the same lock and formats it
+after release. These records do not capture link quality or next hops.
+
+Keep the complete `ot_counters` line, including `router_events` and
+`router_log` between `reply_ms` and `sample_s`. Allow at least 1,280
+bytes for this line. The unsigned event count starts at zero. The log
+is `-` when empty. Otherwise it concatenates up to eight entries in
+arrival order. Each entry has a sign (`+` for addition or `-` for removal),
+two lowercase hex digits for the temporary Thread router ID and eight
+for the local millisecond tick. Router IDs can be reassigned. Do not
+use a router ID as a permanent device identity.
+
+`tools/soak_echo.py` reports `peer_router_events` for each timeout,
+filtered to the opposite gateway's stable sampled router ID. Times
+are offsets from the opening poll's whole-second uptime on that board.
+They are approximate and clocks on different boards have independent
+origins. An empty list means no matching change was observed. Null
+indicates missing boot or history evidence, an unstable peer ID,
+overwritten entries or unusable timing. More than eight events between
+polls prevents a complete comparison. Replay checks the retained
+entries across polls and rejects missing fields on a capable image.
+
+On 24 December both Nexus builds repeated the 100-seed
+[four-router trial](#direct-radio-link-recovery-with-four-routers).
+In seed 23 B recorded A's removal 44,784 ms before B started the
+missed probe and addition 43 ms after it started. A recorded no
+router changes during observation. The next round passed. These
+are simulator timings. The active lab images had no such fields in
+either physical timeout interval. On the next attended hardware trial,
+check the console stack watermark and full line capture with both
+echo histories and the router ring populated.
+
 #### Match echo sequences across polls
 
 The candidate appends `req_seq` and `reply_seq` to the same

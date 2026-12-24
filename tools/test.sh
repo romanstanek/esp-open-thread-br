@@ -49,6 +49,7 @@ for scenario in valid unreadable ok bad rollback alone alone-ok expired late wri
 done
 bash tests/ota_boot.sh
 bash tests/health.sh
+python3 tests/router_events.py
 bash tests/spinel_reset.sh
 bash tests/spinel_live.sh
 python3 tests/fleet_endurance.py

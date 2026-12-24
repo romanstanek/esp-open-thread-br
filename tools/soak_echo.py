@@ -5,7 +5,7 @@ from io import BytesIO, TextIOWrapper
 import json
 from pathlib import Path
 
-from endurance import ECHO, ECHO_DEPTH, ECHO_TIMES, HISTORY, echo_marker, interval_delta, snapshots
+from endurance import ECHO, ECHO_DEPTH, ECHO_TIMES, HISTORY, ROUTER_DEPTH, echo_marker, interval_delta, snapshots
 from fleet_endurance import build_directory
 from restore_trial import P4_BOOT_FORMAT, UART_BOOT_FORMAT
 from soak_boot import boot_identity
@@ -189,6 +189,24 @@ def matching_sequences(requests, replies, seq, position, count, pattern):
             and (not successful or list(replies[-len(successful):]) == successful))
 
 
+def peer_events(rows, index, peer, max_gap):
+    """Return only changes involving the opposite router in this poll interval."""
+    before, after = rows[index:index+2]
+    if "router_log" not in before or "router_log" not in after or peer is None:
+        return None
+    count = after["router_events"] - before["router_events"]
+    if (not 0 <= count <= ROUTER_DEPTH or not 0 < after["t"] - before["t"] <= max_gap
+            or before["code"] != after["code"]):
+        return None
+    entries = after["router_log"][-count:] if count else []
+    ticks = [int(item[3:], 16) for item in entries]
+    if not poll_ticks(ticks, before["t"], after["t"]):
+        return None
+    return [dict(change="added" if item[0] == "+" else "removed",
+                 offset_ms=(tick - before["t"] * 1000) % (1 << 32))
+            for item, tick in zip(entries, ticks) if int(item[1:3], 16) == peer]
+
+
 def analyze(directory, root, mode, *, btmf=False):
     paths = {name: directory / (name + ".log") for name in ("mp10", "p4")}
     logs = {name: path.read_bytes() for name, path in paths.items()}
@@ -200,6 +218,7 @@ def analyze(directory, root, mode, *, btmf=False):
     require(not result["health_issues"] and mesh.read_bytes().startswith(raw), "inconsistent capture")
     probes = result["probes"]
     rows, boot, available, timed = {}, {}, {}, {}
+    routers = {}
     for name, path in paths.items():
         require(path.read_bytes() == logs[name], "sample changed during replay")
         lines = logs[name].decode().splitlines()
@@ -210,6 +229,11 @@ def analyze(directory, root, mode, *, btmf=False):
         rows[name] = list(snapshots(lines))
         require(len(rows[name]) == result["samples"], "incomplete health records")
         boot[name] = boot_identity(lines, name, result["samples"]) is not None
+        # The fleet replay validates each router locator. Require a stable
+        # peer ID and boot evidence before attributing a local event to it.
+        ids = {int(line.split()[1].split("=")[1], 16) >> 10 for line in lines
+               if line.startswith("thread_router rloc16=")}
+        routers[name] = ids.pop() if len(ids) == 1 and boot[name] else None
         available[name] = all("echo_history" in row for row in rows[name])
         timed[name] = all("echo_times" in row for row in rows[name])
         for stamp in ECHO_TIMES:
@@ -254,7 +278,10 @@ def analyze(directory, root, mode, *, btmf=False):
                                               rows[sender][index+1]["echo_history"]["reply_seq"],
                                               seq, position, count, pattern):
             pattern = None
+        changes = {board: peer_events(rows[board], index, routers[peer], interval + 30) if boot[board] else None
+                   for board, peer in ((sender, receiver), (receiver, sender))}
         events.append(dict(round=i, direction=f"{sender}_to_{receiver}", sequence_inferred=seq is not None,
+                           peer_router_events=changes,
                            direct_expirations=retries, retry_pattern=pattern,
                            mac_context=mac_context(deltas["mac"], boot, index, result["samples"]),
                            sample_bounds=[index, index+1], request=incoming, reply=outgoing, timing=timing))

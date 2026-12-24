@@ -38,6 +38,13 @@ def build_directory(board, btmf=False):
     return ("build-btmf-" if btmf else "build-") + board
 
 
+def router_history(image):
+    markers = [b" router_events=%" in image, b" router_log=" in image]
+    if markers[0] != markers[1]:
+        raise ValueError("incomplete router history markers")
+    return markers[0]
+
+
 def extended_mac(image):
     markers = [b" " + key.encode() + b"=%" in image for key in endurance.MAC_EXTRA]
     if any(markers) != all(markers):
@@ -76,6 +83,7 @@ def fleet(logs, root, min_span=SPAN, max_gap=GAP, require_ip_progress=True, *, m
                                              rcp_intervals=radio, ip_intervals=ip, echo_intervals=echo,
                                              require_stable_topology=require_ip_progress,
                                              expected_echo_layout=endurance.echo_layout(image),
+                                             expected_router_events=router_history(image),
                                              expected_mac_extra=extended_mac(image))
             if report["task_profile"] != profile or not report["sample_uptime_checked"]:
                 raise ValueError("wrong board task profile or missing sample uptime")
