@@ -1,4 +1,4 @@
-"""No-cut Nexus control for a missing B admission and lost replies after A egress."""
+"""Compare A forwarding rejection with downstream LAN loss while both gateways stay powered."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -10,9 +10,19 @@ import subprocess
 @dataclass
 class Outcome:
     before: list
+    before_rtts: dict
     promoted: bool
     outputs: list
-    received: set
+    received: dict
+    decisions: list
+    rejected: dict
+
+
+def compare_outage(case, loss, outage):
+    if loss.before != outage.before or outage.before_rtts.items() - loss.before_rtts.items():
+        raise ValueError(f"{case} unmatched gateway arrival through 9 s")
+    if loss.received != outage.received or loss.decisions != outage.decisions:
+        raise ValueError(f"{case} different host receipts or monitor decisions")
 
 
 def trial(build, seed, order, mode, rule):
@@ -49,14 +59,24 @@ def trial(build, seed, order, mode, rule):
     masks = [0, 0]
     streak = [0, 0]
     drops = {7, 8, 9, 10}
-    if mode == "healthy-loss":
+    if mode in ("healthy-loss", "healthy-outage"):
         drops.update((12, 13))
+    rejected = {}
+    refused = sorted(drops) if mode == "healthy-outage" else []
+    for seq, event, local in zip(refused, rows("host_reject", len(refused)),
+                                 rows("rejected", len(refused)), strict=True):
+        number, elapsed = map(int, event)
+        arrival = elapsed - (seq - 7) * 1000000
+        require(number == seq and 0 < arrival <= 500000 and local == [f"after_us={elapsed}"],
+                f"bad gateway rejection {seq}")
+        rejected[seq] = arrival
     high = False
-    received = set()
+    received = {}
     outputs = []
     before = [routes]
+    before_rtts = {}
     # The only round with two missing heartbeats ends at 9 s. Before
-    # that decision all arms must have identical mesh traffic and A output.
+    # that decision compare arrivals at A even when its forwarding is off.
     for tick in range(36):
         if tick % 2 == 0:
             i = tick // 2
@@ -78,15 +98,21 @@ def trial(build, seed, order, mode, rule):
                 masks[peer] |= 1 << seq
                 require(route in (0, 1) and (high or route == 0) and returns[i] == [str(seq), "AB"[route]],
                         f"unexpected reply path {seq}")
-                outputs.append("AB"[route])
-                require(0 < emitted <= 500000 and 0 < rtt <= 500 and abs(rtt * 1000 - emitted) < 1000,
-                        f"bad gateway output time {seq}")
+                if seq in rejected:
+                    require(route == 0 and (rtt, emitted, receipt) == (0, 0, 0),
+                            f"output for rejected reply {seq}")
+                else:
+                    outputs.append("AB"[route])
+                    require(0 < emitted <= 500000 and 0 < rtt <= 500 and abs(rtt * 1000 - emitted) < 1000,
+                            f"bad gateway output time {seq}")
                 require(receipt == (0 if seq in drops else emitted), f"unexpected LAN receipt {seq}")
                 if receipt:
-                    received.add(seq)
+                    received[seq] = receipt
                 streak[peer] = 0 if receipt else streak[peer] + 1
             if tick < 18:
-                before.append((probes[i], returns[i], emitted))
+                before.append((probes[i][:-1], returns[i], rejected.get(seq, emitted)))
+                if seq not in rejected:
+                    before_rtts[seq] = rtt
         if tick % 3 != 2 or tick >= 24:
             continue
         index = tick // 3
@@ -101,27 +127,34 @@ def trial(build, seed, order, mode, rule):
         require(monitors[index] == [str(index), str(heartbeat), str(int(high))], f"bad decision {index}")
     require(rows("host_admit", 1) == [[f"x={masks[0]:016x}", f"y={masks[1]:016x}", "elapsed_us=18000000"]],
             "survivor admission mask mismatch")
-    return Outcome(before, high, outputs, received)
+    return Outcome(before, before_rtts, high, outputs, received, list(zip(checks, witnesses, monitors)), rejected)
 
 
 def sweep(build, seeds):
     cuts = [(seed, order) for seed in seeds for order in ("x-first", "y-first")]
     reference = None
+    losses = {}
     with ThreadPoolExecutor(max_workers=4) as pool:
-        for mode in ("healthy-clear", "healthy-loss"):
+        for mode in ("healthy-clear", "healthy-loss", "healthy-outage"):
             for rule in ("reset", "keep"):
                 jobs = [pool.submit(trial, build, seed, order, mode, rule) for seed, order in cuts]
                 runs = [job.result() for job in jobs]
                 if reference is None:
                     reference = runs
+                if mode == "healthy-loss":
+                    losses[rule] = runs
+                if mode == "healthy-outage":
+                    for case, loss, outage in zip(cuts, losses[rule], runs, strict=True):
+                        compare_outage((case, rule), loss, outage)
                 for case, base, run in zip(cuts, reference, runs, strict=True):
-                    if run.before != base.before:
+                    if run.before != base.before or (mode != "healthy-outage" and run.before_rtts != base.before_rtts):
                         raise ValueError(f"{case} {mode} {rule} unmatched evidence through 9 s")
                 print(mode, rule, "trials", len(runs), "promoted without cut", sum(r.promoted for r in runs),
                       "B admissions", 17 * len(runs), "A outputs", sum(r.outputs.count("A") for r in runs),
                       "B outputs", sum(r.outputs.count("B") for r in runs),
+                      "A rejections", sum(len(r.rejected) for r in runs),
                       "LAN receipts", sum(len(r.received) for r in runs),
-                      "last pair", sum({21, 22} <= r.received for r in runs), flush=True)
+                      "last pair", sum({21, 22} <= r.received.keys() for r in runs), flush=True)
     print(f"PASS  {len(cuts)} matched no-cut cases per arm with a selected but unadmitted request")
 
 

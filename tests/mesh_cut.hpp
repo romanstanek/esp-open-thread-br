@@ -185,7 +185,8 @@ static int MeshCut(Core &sim, Trial &x, Trial &y, const char *mode, bool xFirst,
     Trial::Path right[] = {{x, b, discovered_b}, {y, b, discovered_b}};
     unsigned seq = 0;
     const auto ra = otThreadGetRloc16(&a.GetInstance());
-    const bool loss = !strcmp(mode, "healthy-loss");
+    const bool outage = !strcmp(mode, "healthy-outage");
+    const bool loss = outage || !strcmp(mode, "healthy-loss");
     const bool healthy = loss || !strcmp(mode, "healthy-clear");
     auto expired = [](Trial &t) { return otLinkGetCounters(&t.peer.GetInstance())->mTxDirectMaxRetryExpiry; };
     auto stable = [&]() {
@@ -230,6 +231,21 @@ static int MeshCut(Core &sim, Trial &x, Trial &y, const char *mode, bool xFirst,
         t.bytes = small ? 56 : 1280;
         t.seq = ++seq;
         t.sendToLan = lan && measuring;
+        // Match the post-egress losses with a real forwarding withdrawal
+        // on A. Keep its radio, Thread publication and Ethernet link up.
+        if (outage && measuring && seq == 7)
+        {
+            discovered_a.routes(nullptr, nullptr);
+            x.stopped = y.stopped = Now();
+            x.stoppedUs = y.stoppedUs = ReturnWire::Clock();
+        }
+        if (outage && measuring && seq == 14)
+        {
+            discovered_a.routes(x.host.mFields.m8, x.dst.mFields.m8);
+            x.stopped = y.stopped = 0;
+            x.stoppedUs = y.stoppedUs = 0;
+        }
+        const bool unavailable = outage && measuring && seq >= 7 && seq <= 13;
         if (t.sendToLan)
         {
             VerifyOrQuit(seq <= 40);
@@ -238,9 +254,8 @@ static int MeshCut(Core &sim, Trial &x, Trial &y, const char *mode, bool xFirst,
             f.sent = ReturnWire::Clock();
             f.src = t.dst;
             f.drop = seq == 39 && !strcmp(policy, "lan-drop");
-            // The no-cut pair loses four host receipts, then a request
-            // before B. Only the loss arm also loses the next two receipts.
-            if (healthy) f.drop = (seq >= 7 && seq <= 10) || (loss && (seq == 12 || seq == 13));
+            // Never combine gateway withdrawal with a LAN reply drop.
+            if (healthy && !outage) f.drop = (seq >= 7 && seq <= 10) || (loss && (seq == 12 || seq == 13));
             if (seq == 39 && !strcmp(policy, "lan-at")) f.targetUs = 500000;
             if (seq == 39 && !strcmp(policy, "lan-late")) f.targetUs = 500001;
         }
@@ -286,6 +301,12 @@ static int MeshCut(Core &sim, Trial &x, Trial &y, const char *mode, bool xFirst,
         {
             if (!accepted) VerifyOrQuit(!t.reached && !t.delivered);
             else if (down) VerifyOrQuit(!t.delivered || t.returned == rb);
+            else if (unavailable)
+            {
+                VerifyOrQuit(t.selected == ra && t.returned == ra && !t.delivered &&
+                             t.replyUs > t.sentUs && t.replyUs <= t.sentUs + 500000);
+                printf("host_reject %u %llu\n", seq, static_cast<unsigned long long>(t.replyUs - t.stoppedUs));
+            }
             else if ((silent || (partial && !index)) && measuring)
                 VerifyOrQuit(!t.delivered && t.returned == 0xffff);
             else if (withdrawn && t.selected == ra)
@@ -308,8 +329,9 @@ static int MeshCut(Core &sim, Trial &x, Trial &y, const char *mode, bool xFirst,
             // The simulated monitor has host feedback. Gateway output
             // alone cannot establish that the wired host got the reply.
             const auto &f = cut.wire.frames[seq];
-            VerifyOrQuit(!!f.emitted == accepted && !!f.received == (accepted && !f.drop));
-            if (accepted)
+            const bool emitted = accepted && !unavailable;
+            VerifyOrQuit(!!f.emitted == emitted && !!f.received == (emitted && !f.drop));
+            if (emitted)
             {
                 VerifyOrQuit(t.returned == (cut.viaA[seq] ? ra : rb));
                 if (seq <= 13) VerifyOrQuit(cut.viaA[seq]);
@@ -338,7 +360,12 @@ static int MeshCut(Core &sim, Trial &x, Trial &y, const char *mode, bool xFirst,
         {
             const auto &f = cut.wire.frames[i];
             VerifyOrQuit(f.sent && f.sent == history[i-1].sentUs && cut.sizes[i] == history[i-1].bytes);
-            if (healthy) printf("host_return %u %c\n", i, !f.emitted ? '-' : cut.viaA[i] ? 'A' : 'B');
+            if (healthy)
+            {
+                // Record actual Thread arrival even if A refused forwarding.
+                const auto router = history[i-1].returned;
+                printf("host_return %u %c\n", i, router == ra ? 'A' : router == rb ? 'B' : '-');
+            }
             printf("lan_result %u %u %llu %llu\n", i, cut.sizes[i],
                    static_cast<unsigned long long>(f.emitted ? f.emitted - f.sent : 0),
                    static_cast<unsigned long long>(f.received ? f.received - f.sent : 0));

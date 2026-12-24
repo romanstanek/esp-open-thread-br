@@ -24,6 +24,10 @@ def check(build):
     keep = sample(loss, "keep")
     reset = sample(loss, "reset")
     control = sample(clear, "keep")
+    outage = "healthy-outage"
+    refused = sample(outage, "keep")
+    for rule, baseline, observed in (("keep", keep, refused), ("reset", reset, sample(outage, "reset"))):
+        mesh_healthy.compare_outage(rule, replay(baseline, loss, rule), replay(observed, outage, rule))
 
     def reject(text, reason, mode=loss, rule="keep"):
         try:
@@ -47,7 +51,31 @@ def check(build):
     reject(reset, "bad witness 4")
     reject(keep, "unexpected LAN receipt 12", clear)
     reject(control, "unexpected LAN receipt 12")
-    print("PASS  rejected incorrect no-cut paths, receipts, promotions, reboot and swapped controls")
+    reject(keep, "expected 6 host_reject", outage)
+    reject(refused, "expected 0 host_reject")
+    reject(refused.replace("host_return 7 A", "host_return 7 -"), "unexpected reply path 7", outage)
+    reject(refused.replace("lan_result 7 1280 0 0", dropped), "output for rejected reply 7", outage)
+    event, = [line for line in refused.splitlines() if line.startswith("host_reject 7 ")]
+    stamp = int(event.split()[2])
+    reject(refused.replace(event, "host_reject 11 " + str(stamp)), "bad gateway rejection 7", outage)
+    reject(refused.replace(event, f"host_reject 7 {stamp - 1}"), "bad gateway rejection 7", outage)
+
+    def shift(delta):
+        return refused.replace(event, f"host_reject 7 {stamp + delta}").replace(
+            f"rejected after_us={stamp}\n", f"rejected after_us={stamp + delta}\n")
+
+    reject(shift(500001 - stamp), "bad gateway rejection 7", outage)
+    # The console and host rows agree, but the paired control must still
+    # reject a different arrival time at A.
+    changed = replay(shift(-1), outage, "keep")
+    try:
+        mesh_healthy.compare_outage("keep", replay(keep, loss, "keep"), changed)
+    except ValueError as error:
+        if "unmatched gateway arrival" not in str(error):
+            raise
+    else:
+        raise AssertionError("accepted mismatched gateway arrival")
+    print("PASS  rejected incorrect no-cut paths, receipts, promotions, reboot, rejections and swapped controls")
 
 
 if __name__ == "__main__":

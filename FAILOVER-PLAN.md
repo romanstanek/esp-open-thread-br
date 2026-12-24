@@ -2687,6 +2687,18 @@ losses in this simulation, yet A was still forwarding. This is a
 counterexample to inferring gateway failure from those observations.
 It gives no field failure rate or physical failover timing.
 
+The same sweep also runs `healthy-outage`. Keep A powered, withdraw
+its local forwarding immediately before sequence 7 and restore it
+before 14. Allow the LAN to deliver every emitted reply. For each
+streak rule, 50 runs produced 300 timestamped rejections at A. All
+six affected replies per run reached A but never left it. In the
+longer LAN loss case those same replies left A and never arrived at
+the host. Across the 100 matched pairs, gateway arrival times through
+9 s, host receipt timestamps and monitor decisions were identical.
+Only the gateway observations separated these two causes of loss.
+The physical P4 to MP10 timeout in round 2762 was a mesh probe,
+outside the scope of this wired-host comparison.
+
 #### Changing peer check timing at 1 Hz
 
 Run these paired simulations after the radio build.
