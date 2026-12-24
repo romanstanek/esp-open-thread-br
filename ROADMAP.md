@@ -3308,6 +3308,37 @@ Six simulated commissioning and control commands and four retained
 commands passed with simulated gateway grants and firmware counters.
 Real commissioning, actuation and recovery remain open.
 
+### Four-board boot continuity on December 23
+
+The clean `f919aae` Backbone TMF fleet passed the host suite, all four
+builds and offline verification after cleanup removed 4,428.2 MiB.
+The retained checkout used 876 MiB. The qualification report SHA-256
+is `b92cde1264f4e1298046b18b8098d7c9d72afcc7fa864ac2aa2fa45d7f5f1b36`.
+
+| Image | ELF SHA-256 prefix |
+| --- | --- |
+| S3 | `2dda7d2a762770bd` |
+| Waveshare | `12c67e538f098a95` |
+| MP10 | `fa836dc52a5a4142` |
+| P4 | `74976da6b3026633` |
+| Separate P4 USB recovery build | `853dd4a2b3621e47` |
+
+The [recovery replay](tests/recovery_images.py) checked synthetic
+transcripts against these images. Run it with `--fleet CHECKOUT` and
+`--usb-recovery RECOVERY_CHECKOUT` after verifying the respective builds.
+Four cold starts changed the host ID once. Six UART recoveries and two
+USB reconnects preserved it. The [paired endurance replay](tools/soak_boot.py)
+rejected a simulated P4 reboot between stages with otherwise continuous
+clocks and counters. Separate synthetic trials passed 48 handoffs, four
+restorations, 48 power-cut scenarios and 48 discovery queries.
+
+The physical `5c76c9d` fleet stayed on its installed firmware. At 163
+polls over 48,600.174 host seconds, 6,480 wired and 3,240 mesh probes
+had returned with no health flags. MP10 carried all forwarding. P4
+advanced 48,599 seconds. These images lack per-poll boot IDs on all
+four boards, so the additional continuity check remains unverified
+on hardware.
+
 ## Evidence for every milestone
 
 - Run [host tests](tools/test.sh) and [firmware verification](tools/verify.py)
