@@ -114,9 +114,28 @@ def relative_delay(request, reply, seq, max_gap):
         return None
     elapsed, span = remote
     received, duration = local
+    # The successful rounds on either side occupy 30 s slots starting
+    # 60 s apart. Their two measured spans can differ by at most one
+    # successful CLI RTT (1.3 s), apart from clock error. Allow two
+    # seconds of slack as in poll_ticks. Never scale arbitrary spans.
+    if not (28000 <= span <= 92000 and 28000 <= duration <= 92000
+            and abs(span - duration) <= 3300):
+        return None
     return dict(request_offset_ms=elapsed, request_span_ms=span,
                 reply_offset_ms=received, reply_span_ms=duration,
                 return_excess_ms=round(received - elapsed * duration / span, 1))
+
+
+def anchors_in_rounds(rows, field, seq, index, per_sample):
+    """A successful CLI round must see both callbacks before its next poll."""
+    counter = "echo32_req" if field == "req_seq" else "echo32_reply"
+    for step in (-1, 1):
+        poll = (index + step) // per_sample
+        before, after = rows[poll:poll+2]
+        count = after["echo"][counter] - before["echo"][counter]
+        if count <= 0 or (seq + step) % 65536 not in after["echo_history"][field][-count:]:
+            return False
+    return True
 
 
 def analyze(directory, root, mode, *, btmf=False):
@@ -171,7 +190,9 @@ def analyze(directory, root, mode, *, btmf=False):
         # the request leaves their causal order uncertain.
         if (incoming in observed and outgoing in observed and request and reply
                 and (incoming, outgoing) != ("following", "current")
-                and (i - 1, key) not in missed and (i + 1, key) not in missed):
+                and (i - 1, key) not in missed and (i + 1, key) not in missed
+                and anchors_in_rounds(rows[receiver], "req_seq", seq, i, interval // 30)
+                and anchors_in_rounds(rows[sender], "reply_seq", seq, i, interval // 30)):
             timing = relative_delay(request, reply, seq, interval + 30)
         events.append(dict(round=i, direction=f"{sender}_to_{receiver}", sequence_inferred=seq is not None,
                            sample_bounds=[index, index+1], request=incoming, reply=outgoing, timing=timing))

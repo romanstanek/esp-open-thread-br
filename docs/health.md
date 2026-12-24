@@ -404,6 +404,13 @@ probe failed. It also skips an estimate if the reply appears in an
 earlier poll than the request. New ticks must fit their local uptime
 interval with two seconds of tolerance for whole-second timestamps
 and collection time. Retained records must keep their original ticks.
+Both successful reference callbacks must first appear in the health
+interval covering their respective probe rounds. Their 30-second slots
+start 60 seconds apart, so the replay allows 28 to 92 seconds between
+reference callbacks on each clock, including two seconds of tolerance.
+The spans must agree within 3.3 seconds (one CLI collection wait plus
+the same tolerance). A failed timing check preserves the raw callback
+observations and leaves the delay estimate unavailable.
 A large positive residual points to extra time between the callbacks.
 A near-zero value can occur when a delayed request gets a prompt reply.
 Neither result measures absolute one-way latency. Unrelated echoes can
@@ -1518,6 +1525,26 @@ A normal window argues against an unusually long collection cycle.
 It cannot rule out a stall within a fixed wait or distinguish a lost
 request, lost reply or late delivery. These diagnostics do not change
 the zero-loss requirement.
+
+`preceding_wired` compares each of the four wired RTTs in the timeout
+round against the same board and sequence in those controls. The
+`peak` entry compares maxima across the four probes in each round.
+`at_least_as_large` includes ties. The control group and RTT order
+remain the same if the two replies arrive in reverse order.
+
+Physical replay on 24 December used the first 1,160 rounds of the
+22 December capture and the first 3,960 of the 23 December capture.
+
+| Timeout round | Wired peak (ms) | Control median (ms) | Control p95 (ms) | Controls at least as high |
+| --- | ---: | ---: | ---: | ---: |
+| 981 | 458.590 | 435.514 | 454.036 | 3/115 |
+| 2762 | 472.834 | 476.350 | 492.187 | 330/395 |
+
+The Waveshare sequence 1 reply in round 981 took 458.590 ms.
+Only one matched sequence 1 reply took as long or longer. All four
+RTTs in round 2762 fell below their respective control medians.
+The two losses therefore lack a consistent preceding wired slowdown.
+This comparison cannot detect interference during the mesh probes.
 
 When the Mac runs one `route get` before each two-ping command, compare
 the validated wired observations with the passive route table and routing

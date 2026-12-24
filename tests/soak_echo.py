@@ -92,6 +92,14 @@ class Echo(unittest.TestCase):
             self.assertIsNone(relative_delay(request, bad, 0, 330))
             self.assertIsNone(relative_delay(bad, request, 0, 330))
 
+    def test_impossible_successful_anchors(self):
+        request = [(8, 0), (9, 30000), (10, 60000)]
+        for other in ([(8, 0), (9, 295000), (10, 300000)],
+                      [(8, 0), (9, 10000), (10, 20000)]):
+            self.assertIsNone(relative_delay(request, other, 9, 330))
+            self.assertIsNone(relative_delay(other, other, 9, 330))
+        self.assertIsNone(relative_delay(request, [(8, 0), (9, 30000), (10, 70000)], 9, 330))
+
     def test_delayed_reply(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -180,6 +188,19 @@ class Echo(unittest.TestCase):
             self.assertEqual(event["timing"]["return_excess_ms"], 1200)
             p4 = logs / "p4.log"
             original = p4.read_text()
+            # A different echo reused sequence 10 before the poll that
+            # precedes CLI round 10. Its tick is plausible for that poll
+            # and the slot survives into the next one unchanged.
+            early = original.replace("echo32_req=10 ", "echo32_req=11 ")
+            early = early.replace("00080009 reply_seq=", "00080009000a reply_seq=")
+            early = early.replace(f"{282000:08x} reply_ms=", f"{282000:08x}{299000:08x} reply_ms=")
+            early = early.replace(f"{312000:08x}", f"{299000:08x}")
+            # Keep the span at 60 s so span checks alone cannot catch it.
+            early = early.replace(f"{252000:08x}", f"{239000:08x}")
+            p4.write_text(early)
+            event, = analyze(logs, root, "soak")["timeouts"]
+            self.assertEqual((event["request"], event["reply"]), ("current", "following"))
+            self.assertIsNone(event["timing"])
             # A new tick outside the preceding poll interval cannot support timing.
             p4.write_text(original.replace(f"{282000:08x}", f"{313000:08x}"))
             event, = analyze(logs, root, "soak")["timeouts"]

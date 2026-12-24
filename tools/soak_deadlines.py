@@ -32,6 +32,20 @@ def paired_windows(pairs):
     return dict(summary, pairs_later_than_ms=counts)
 
 
+def compare_wired(observed, controls):
+    """Compare each preceding wired request to the same slot in matched rounds."""
+    result = {}
+    for slot, value in observed.items():
+        values = sorted(row[slot] for row in controls)
+        result[slot] = dict(rtt_ms=value, controls=None)
+        if values:
+            result[slot]["controls"] = dict(
+                count=len(values), median_ms=median(values),
+                p95_ms=values[(95*len(values)-1)//100],
+                at_least_as_large=sum(v >= value for v in values))
+    return result
+
+
 def mesh_windows(losses, pairs, rounds, mode):
     """Compare elapsed windows without subtracting RTTs from fixed console waits."""
     missing = defaultdict(list)
@@ -40,18 +54,23 @@ def mesh_windows(losses, pairs, rounds, mode):
     # Match both alternating payload order and position after the health poll.
     cycle = lcm(2, MODES[mode][1] // 30)
     controls = defaultdict(list)
+    wired = defaultdict(list)
     events = []
     for i, completed in enumerate(rounds):
         a, b = pairs[2*i:2*i+2]
         require(a.index == b.index == i and b.board == "waveshare", "unexpected wired order")
         elapsed = round((completed - max(b.received.values())).total_seconds() * 1000000)
         group = (i % cycle, bool(a.notice), bool(b.notice))
+        rtts = {f"{board}_seq{seq}": ms for board, pair in (("s3", a), ("waveshare", b))
+                for seq, ms in enumerate(pair.rtts)}
+        rtts["peak"] = max(rtts.values())
         if i in missing:
-            events.append((group, dict(round=i, lost=missing[i], window_us=elapsed)))
+            events.append((group, dict(round=i, lost=missing[i], window_us=elapsed), rtts))
         else:
             controls[group].append(elapsed)
+            wired[group].append(rtts)
     result = []
-    for group, event in events:
+    for group, event, rtts in events:
         values = sorted(controls[group])
         summary = None
         if values:
@@ -61,7 +80,7 @@ def mesh_windows(losses, pairs, rounds, mode):
                            at_least_as_large=sum(v >= event["window_us"] for v in values),
                            excess_over_median_us=event["window_us"] - center)
         result.append(dict(event, phase=group[0], s3_notice=group[1], waveshare_notice=group[2],
-                           controls=summary))
+                           controls=summary, preceding_wired=compare_wired(rtts, wired[group])))
     return result
 
 

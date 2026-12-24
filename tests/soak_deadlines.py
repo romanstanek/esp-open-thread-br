@@ -37,8 +37,9 @@ class Deadlines(unittest.TestCase):
             rounds.append(end)
             last = end - timedelta(milliseconds=3000 if i == 10 else 2800 + i)
             # Sequence zero arrives last. Match both timeout notices separately.
-            pairs.extend([SimpleNamespace(index=i, notice=i == 40),
+            pairs.extend([SimpleNamespace(index=i, notice=i == 40, rtts=(1, i)),
                           SimpleNamespace(index=i, board="waveshare", notice=i == 50,
+                                          rtts=(100 if i == 10 else 5, 3),
                                           received={0: last, 1: last - timedelta(milliseconds=400)})])
         losses = [dict(round=i, direction=k) for i, k in ((10, "p"), (20, "m"), (20, "p"))]
         first, second = mesh_windows(losses, pairs, rounds, "soak")
@@ -47,6 +48,12 @@ class Deadlines(unittest.TestCase):
                          p95_us=2870000, max_us=2870000, at_least_as_large=0, excess_over_median_us=155000))
         self.assertEqual(second["lost"], ["m", "p"])
         self.assertEqual(second["controls"]["at_least_as_large"], 3)
+        wired = first["preceding_wired"]
+        self.assertEqual(wired["peak"], dict(rtt_ms=100, controls=dict(
+            count=4, median_ms=45, p95_ms=70, at_least_as_large=0)))
+        self.assertEqual(wired["waveshare_seq0"]["rtt_ms"], 100)
+        self.assertEqual(wired["s3_seq1"]["controls"]["at_least_as_large"], 3)
+        self.assertEqual(wired["waveshare_seq1"]["controls"]["at_least_as_large"], 4)
 
     def test_real_parser(self):
         with tempfile.TemporaryDirectory() as name:
@@ -68,6 +75,7 @@ class Deadlines(unittest.TestCase):
             self.assertEqual(event["window_us"], 2000000)
             self.assertEqual(event["lost"], ["p"])
             self.assertIsNone(event["controls"])
+            self.assertIsNone(event["preceding_wired"]["peak"]["controls"])
             original = soak_routes.report
 
             def changed(*args, **kwargs):
