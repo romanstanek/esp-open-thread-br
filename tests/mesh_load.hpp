@@ -1,0 +1,233 @@
+// Four attached Thread nodes. Use Trial's two independent lwIP gateways
+// and a simulated LAN host with an explicitly chosen first hop.
+#include <openthread/ping_sender.h>
+#include <openthread/link.h>
+#include "../main/echo_metrics.h"
+
+struct MeshPing
+{
+    unsigned callbacks = 0, completed = 0, received = 0, rtt = 0;
+    otIp6Address target{};
+
+    void Start(Node &from, Node &to)
+    {
+        otPingSenderConfig config{};
+        target = config.mDestination = *otThreadGetMeshLocalEid(&to.GetInstance());
+        config.mSize = 32;
+        config.mCount = 1;
+        config.mHopLimit = 64;
+        config.mTimeout = 1000;
+        config.mCallbackContext = this;
+        config.mReplyCallback = [](const otPingSenderReply *reply, void *context) {
+            auto &ping = *static_cast<MeshPing *>(context);
+            VerifyOrQuit(reply->mSize == 32 && otIp6IsAddressEqual(&reply->mSenderAddress, &ping.target));
+            ++ping.callbacks;
+            ping.rtt = reply->mRoundTripTime;
+        };
+        config.mStatisticsCallback = [](const otPingSenderStatistics *stats, void *context) {
+            auto &ping = *static_cast<MeshPing *>(context);
+            VerifyOrQuit(stats->mSentCount == 1);
+            ++ping.completed;
+            ping.received = stats->mReceivedCount;
+        };
+        SuccessOrQuit(otPingSenderPing(&from.GetInstance(), &config));
+    }
+
+    void Check() const { VerifyOrQuit(completed == 1 && received == 1 && callbacks == 1 && rtt <= 1000); }
+};
+
+static int MeshLoad(const char *path, const char *mode, const char *order)
+{
+    const bool aFirst = !strcmp(order, "a-first");
+    VerifyOrQuit(aFirst || !strcmp(order, "b-first"));
+    const bool handoff = !strcmp(path, "handoff");
+    const bool split = !strcmp(path, "split");
+    const bool idle = !strcmp(mode, "idle"), overlap = !strcmp(mode, "overlap");
+    const bool after = !strcmp(mode, "after");
+    VerifyOrQuit((handoff || split || !strcmp(path, "same")) && (idle || overlap || after || !strcmp(mode, "serial")));
+    VerifyOrQuit(!OPENTHREAD_CONFIG_RADIO_LINK_TREL_ENABLE);
+    lab_echo_metrics aCounts{}, bCounts{};
+    Core sim;
+    auto params = RadioModel::Params::FromPreset(RadioModel::kMutualInterference);
+    params.mShadowFadingSigmaDb = params.mTimeFadingSigmaMaxDb = 0;
+    sim.GetRadioModel().SetParams(params);
+    VerifyOrQuit(sim.GetRadioModel().IsTimedMode());
+    Node &b = sim.CreateNode(), &a = sim.CreateNode(), &x = sim.CreateNode(), &y = sim.CreateNode();
+    Node &lan = sim.CreateNode();
+    Node &src = aFirst ? a : b, &dst = aFirst ? b : a;
+    sim.AdvanceTime(0);
+    b.SetPosition(0, 0);
+    a.SetPosition(20, 0);
+    x.SetPosition(0, 20);
+    y.SetPosition(20, 20);
+    b.Form();
+    sim.AdvanceTime(13000);
+    for (Node *node : {&a, &x, &y}) node->Join(b);
+    sim.AdvanceTime(200000);
+    Trial first(a, b, x, lan), second(a, b, y, lan);
+    SuccessOrQuit(first.omr.FromString("fd11:1234::/64"));
+    for (Node *node : {&a, &b})
+    {
+        auto *ot = &node->GetInstance();
+        SuccessOrQuit(otBorderRoutingInit(ot, 1, true));
+        SuccessOrQuit(otBorderRoutingSetOmrConfig(ot, OT_BORDER_ROUTING_OMR_CONFIG_CUSTOM, &first.omr,
+                                                 OT_ROUTE_PREFERENCE_LOW));
+        SuccessOrQuit(otBorderRoutingSetEnabled(ot, true));
+        sim.AdvanceTime(60000);
+    }
+    otBorderRoutingSetRoutePreference(&a.GetInstance(), OT_ROUTE_PREFERENCE_LOW);
+    sim.AdvanceTime(30000);
+    const uint16_t ra = otThreadGetRloc16(&a.GetInstance()), rb = otThreadGetRloc16(&b.GetInstance());
+    uint16_t egress = rb;
+    Ip6::Prefix link;
+    SuccessOrQuit(otBorderRoutingGetFavoredOnLinkPrefix(&b.GetInstance(), &link));
+    auto *host = lan.mInfraIf.FindAddress(link);
+    VerifyOrQuit(host);
+    for (Trial *t : {&first, &second})
+    {
+        t->host = *host;
+        unsigned count = 0;
+        for (auto *ip = otIp6GetUnicastAddresses(&t->peer.GetInstance()); ip; ip = ip->mNext)
+        {
+            if (!AsCoreType(&ip->mAddress).MatchesPrefix(first.omr) || !ip->mPreferred || !ip->mValid) continue;
+            t->dst = AsCoreType(&ip->mAddress);
+            ++count;
+        }
+        VerifyOrQuit(count == 1 && t->Hop() == egress);
+    }
+    VerifyOrQuit(first.dst != second.dst);
+    Ip6::Icmp::Handler hx(Trial::Request, &first), hy(Trial::Request, &second);
+    SuccessOrQuit(x.Get<Ip6::Icmp>().RegisterHandler(hx));
+    SuccessOrQuit(y.Get<Ip6::Icmp>().RegisterHandler(hy));
+    SuccessOrQuit(lab_echo_register(&a.GetInstance(), &aCounts));
+    SuccessOrQuit(lab_echo_register(&b.GetInstance(), &bCounts));
+    for (auto *api : {&discovered_a, &discovered_b})
+    {
+        api->init(first.host.mFields.m8, first.dst.mFields.m8, Now());
+        api->off();
+    }
+    auto counter = [&](uint32_t otMacCounters::*field) {
+        unsigned total = 0;
+        for (Node *node : {&a, &b, &x, &y}) total += otLinkGetCounters(&node->GetInstance())->*field;
+        return total;
+    };
+    const unsigned retries = counter(&otMacCounters::mTxRetry);
+    const unsigned cca = counter(&otMacCounters::mTxErrCca);
+    const unsigned expired = counter(&otMacCounters::mTxDirectMaxRetryExpiry);
+    Trial::Path left[] = {{first, a, discovered_a}, {second, a, discovered_a}};
+    Trial::Path right[] = {{first, b, discovered_b}, {second, b, discovered_b}};
+    unsigned wired = 0;
+    auto send = [&](unsigned peer, bool viaA, unsigned seq, unsigned bytes) {
+        auto &t = left[peer].trial;
+        t.seq = seq;
+        t.bytes = bytes;
+        otIp6SetReceiveCallback(&a.GetInstance(), Trial::Reply, &left[peer]);
+        otIp6SetReceiveCallback(&b.GetInstance(), Trial::Reply, &right[peer]);
+        VerifyOrQuit(t.Send(viaA ? left[peer] : right[peer]));
+    };
+    auto check = [&](Trial &t) {
+        VerifyOrQuit(t.reached && t.delivered && t.returned == egress && t.selected == egress);
+        ++wired;
+        otIp6SetReceiveCallback(&a.GetInstance(), nullptr, nullptr);
+        otIp6SetReceiveCallback(&b.GetInstance(), nullptr, nullptr);
+    };
+    for (unsigned round = 0; round < 10; ++round)
+    {
+        unsigned start = Now();
+        // First move wired requests, keeping the old return preference
+        // for a complete round. Reverse the handoff four rounds later.
+        const bool change = handoff && (round == 3 || round == 7);
+        const bool viaA = split || (handoff && round >= 3 && round < 7);
+        VerifyOrQuit(first.Hop() == egress && second.Hop() == egress);
+        MeshPing forward, reverse;
+        // Fixed +4000/+5500 ms except in the additional "after" control,
+        // which launches the first probe as soon as the last reply exits.
+        if (overlap) sim.AdvanceTime(1000);
+        for (unsigned i = 0; i < 4; ++i)
+        {
+            Trial &t = i < 2 ? first : second;
+            if (!idle) send(i / 2, viaA, round * 4 + i, i / 2 == round % 2 ? 1280 : 56);
+            if (overlap && i == 3) forward.Start(src, dst);
+            if (after && i == 3)
+            {
+                while (!t.delivered && Now() - t.sentAt < 1000) sim.AdvanceTime(1);
+                VerifyOrQuit(t.delivered && Now() - t.replyAt <= 1);
+                forward.Start(src, dst);
+                sim.AdvanceTime(1000 - (Now() - t.sentAt));
+            }
+            else sim.AdvanceTime(1000);
+            if (!idle) check(t);
+        }
+        if (!overlap && !after) forward.Start(src, dst);
+        sim.AdvanceTime(overlap ? 500 : 1500);
+        forward.Check();
+        reverse.Start(dst, src);
+        sim.AdvanceTime(1500);
+        reverse.Check();
+        VerifyOrQuit(Now() == start + 7000);
+        printf("load_round %u %u %u\n", round, forward.rtt, reverse.rtt);
+        if (change)
+        {
+            auto &promote = (viaA ? a : b).GetInstance();
+            auto &demote = (viaA ? b : a).GetInstance();
+            otBorderRoutingSetRoutePreference(&promote, OT_ROUTE_PREFERENCE_MED);
+            egress = viaA ? ra : rb;
+            unsigned settled = 0, different = 0, both = 0;
+            const unsigned leading = viaA ? 0 : 1;
+            unsigned rtt[2]{};
+            for (unsigned ms = 100; ms <= 23000; ms += 100)
+            {
+                sim.AdvanceTime(100);
+                const auto one = first.Hop(), two = second.Hop();
+                VerifyOrQuit((one == ra || one == rb) && (two == ra || two == rb));
+                if (ms <= 10000)
+                {
+                    different += one != two;
+                    both += one == egress && two == egress;
+                }
+                if (one != egress || two != egress) settled = 0;
+                else if (!settled) settled = ms;
+                // Probe both peers at full size, reversing their order
+                // on restoration. Preserve 100 ms route observations.
+                if (!idle && (ms == 11100 || ms == 12100))
+                {
+                    unsigned index = ms == 11100 ? 0 : 1;
+                    auto &t = left[leading ^ index].trial;
+                    check(t);
+                    rtt[index] = t.replyAt - t.sentAt;
+                }
+                if (!idle && (ms == 10100 || ms == 11100))
+                {
+                    unsigned index = ms == 10100 ? 0 : 1;
+                    VerifyOrQuit(one == egress && two == egress);
+                    send(leading ^ index, viaA, 100 + round * 2 + index, 1280);
+                }
+                if (ms == 10000)
+                {
+                    for (Trial *t : {&first, &second})
+                    {
+                        t->CheckPreference(ra, OT_ROUTE_PREFERENCE_MED);
+                        t->CheckPreference(rb, OT_ROUTE_PREFERENCE_MED);
+                    }
+                    otBorderRoutingSetRoutePreference(&demote, OT_ROUTE_PREFERENCE_LOW);
+                }
+            }
+            VerifyOrQuit(settled);
+            for (Trial *t : {&first, &second})
+            {
+                t->CheckPreference(egress, OT_ROUTE_PREFERENCE_MED);
+                t->CheckPreference(viaA ? rb : ra, OT_ROUTE_PREFERENCE_LOW);
+            }
+            printf("load_shift %u %u %u %u %u %u\n", round, settled, different, both, rtt[0], rtt[1]);
+        }
+        else sim.AdvanceTime(23000);
+        VerifyOrQuit(Now() == start + 30000);
+        VerifyOrQuit(b.Get<Mle::Mle>().IsLeader() && a.Get<Mle::Mle>().IsRouter() &&
+                     x.Get<Mle::Mle>().IsRouter() && y.Get<Mle::Mle>().IsRouter());
+    }
+    VerifyOrQuit(aCounts.requests == 10 && aCounts.replies == 10 && bCounts.requests == 10 && bCounts.replies == 10);
+    printf("load_result %s %s %s wired=%u retries=%u cca=%u expired=%u\n", path, mode, order, wired,
+           counter(&otMacCounters::mTxRetry) - retries, counter(&otMacCounters::mTxErrCca) - cca,
+           counter(&otMacCounters::mTxDirectMaxRetryExpiry) - expired);
+    return 0;
+}

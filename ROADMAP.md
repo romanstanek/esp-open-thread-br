@@ -75,6 +75,13 @@ callbacks separated missing requests from missing replies. Delays
 on either leg produced the same interval counts. Preserve the next
 health sample after a timeout to check for late delivery.
 
+The [four-node load experiment](docs/health.md#four-node-forwarding-load-and-mesh-latency)
+on 24 December returned all 44,000 simulated mesh probes and 74,400
+wired echoes. Simultaneous command starts raised the maximum mesh RTT
+to 185 ms. Across 1,600 simulated route changes the two peers kept
+the original return path until demotion. Confirm both peer paths on
+hardware before stopping the old gateway.
+
 In a separate [offline replay](FAILOVER-PLAN.md#replay-synchronized-captures-for-all-48-handoffs)
 using the retained `c1bf9e2` builds, 48 simulated handoffs delivered
 1,440 small replies. Four additional synthetic Ethernet captures matched

@@ -319,6 +319,59 @@ The simulation has two nodes and no simultaneous wired traffic.
 The two physical soak timeouts occurred on older images without
 these callbacks. Their cause remains unknown.
 
+#### Four-node forwarding load and mesh latency
+
+Run `tools/test-return-path.sh --radio-only` in the pinned environment.
+For the full sweep use `python3 tests/mesh_load.py build-ot-radio --sweep`.
+The [timed Nexus test](../tests/mesh_load.hpp) puts two gateways and two
+Thread peers in a square, with TREL disabled and the mutual interference
+model's shadow and time fading disabled. A simulated host provides the
+LAN address. The test chooses ingress explicitly, injects IPv6 packets
+into OpenBR and lwIP and checks the peer's route selection and the
+actual returning gateway. It checks echo ID, sequence, payload, addresses
+and checksum. Delivery ends at lwIP's LAN output.
+
+Each run has ten 30-second rounds. The two mesh probes use the same
+one-second timeout as the physical soak. Either gateway can send first.
+Loaded rounds include two wired requests per peer, one second apart.
+The first peer gets 1,232 payload bytes in even rounds and eight in odd
+rounds. The second peer gets the other size. The table shows the four timing controls.
+
+| Control | Wired request times in seconds | First mesh probe | Second mesh probe |
+| --- | --- | --- | --- |
+| Idle | None | 4 s | 5.5 s |
+| Serial | 0, 1, 2, 3 | 4 s | 5.5 s |
+| After reply | 0, 1, 2, 3 | Within 1 ms of final wired reply | 5.5 s |
+| Overlap | 1, 2, 3, 4 | 4 s | 5.5 s |
+
+The overlap control starts two commands together. Actual radio airtime
+can differ. On 24 December 100 seeds per configuration gave 44,000
+successful mesh probes and 74,400 wired replies across 2,200 simulated
+runs. This includes a shared idle control for both fixed paths and a
+separate idle control with route changes. The wired total includes 2,400
+extra full-size probes just after demotion. The first mesh probe's median
+was 8 ms for every idle, serial and after-reply configuration. Maximum
+RTT in those groups was 42 ms. The maximum with overlap was 185 ms.
+
+The table gives the median change in first mesh RTT in milliseconds
+for overlap minus serial, matched by seed, round, path and sender.
+Each cell lists the change with an eight-byte final payload followed
+by the change with a 1,232-byte final payload. Payload order also
+changes with round parity. B is the leader.
+
+| Wired path | B sends first | A sends first |
+| --- | ---: | ---: |
+| B both ways | 7 / 89 | 8.5 / 85 |
+| In through A, out through B | 8 / 85 | 7 / 90 |
+| Planned change and restoration | 7 / 87 | 8 / 85 |
+
+The [route observations](../FAILOVER-PLAN.md#two-peer-return-selection-under-load)
+cover promotion and demotion separately. Aggregate MAC retries and
+channel assessment failures include all four radios and background
+traffic. No direct retry budget expired. This setup omits physical
+interference sources, host scheduling and Spinel transport. It did
+not reproduce either bench timeout.
+
 ### P4 USB transport during endurance
 
 On P4, the `heap_internal` line also carries a host-side USB snapshot.

@@ -1930,6 +1930,32 @@ at sequence 6, then stopped the old gateway at sequence 9. Every other
 probe returned in all 1,000 runs. The observed offsets do not establish
 a safe delay on hardware. Use the physical checks above.
 
+### Two-peer return selection under load
+
+The [four-node sweep](docs/health.md#four-node-forwarding-load-and-mesh-latency)
+uses a shared OMR with both gateways attached. At the start of round 3
+(zero-based), move wired ingress from B to A. Keep the old return path
+through all four wired probes in that round. Seven seconds into the
+round, raise A from low to medium. After ten more seconds confirm that
+both peers see both routes at medium, then lower B to low. Sample both
+return lookups every 100 ms from promotion through the next round
+boundary. In round 7 reverse the procedure and restore B.
+
+On 24 December, 800 simulations covered 1,600 changes including 400
+without wired traffic. In every sample through the ten-second wait
+both peers still selected the original gateway. Both selected the
+replacement at the first sample 100 ms after demotion and kept it
+through the end of the round.
+
+In the 600 loaded simulations, send a 1,280-byte IPv6 echo request
+to one peer 100 ms after demotion and the other peer 1,100 ms after
+demotion. Reverse the order on restoration. All 2,400 replies exited
+through the new gateway with matching payloads and valid checksums.
+The maximum simulated round trip was 184 ms on the outward change
+and 187 ms on restoration. Both routers remained online throughout.
+Keep both gateways forwarding until independent peer replies confirm
+the new path on hardware.
+
 ### Matched stop and rollback controls
 
 After the radio-only suite, run

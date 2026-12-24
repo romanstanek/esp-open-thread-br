@@ -38,6 +38,7 @@ python3 tests/renumber_report_packets.py
 python3 tests/renumber_second_routes_packets.py
 if [[ $radio == ON ]]; then
     cmake --build "$build" --target openbr-stop-path
+    python3 tests/mesh_load.py "$build"
     python3 tests/cable_polls.py "$build"
     python3 tests/cable_polls.py "$build" --phases
     python3 tests/cable_takeover.py "$build"

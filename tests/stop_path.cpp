@@ -138,6 +138,10 @@ struct Trial
                          !memcmp(in + 8, &t.dst, 16) && !memcmp(in + 24, &t.host, 16) &&
                          in[44] == 0 && in[45] == 123 && in[46] == 0 && in[47] == t.seq);
             for (unsigned i = 48; i < t.bytes; ++i) VerifyOrQuit(in[i] == t.Payload(i));
+            // Both supported packet sizes are even and have no extension headers.
+            unsigned sum = t.bytes - 40 + 58;
+            for (unsigned i = 8; i < t.bytes; i += 2) sum += in[i] * 256 + in[i + 1];
+            VerifyOrQuit(sum % 65535 == 0);
             t.replyAt = Now();
             t.returned = otThreadGetRloc16(&path.node.GetInstance());
             t.delivered = path.api.forward(false, in, t.bytes, Now(), out) == t.bytes;
@@ -186,8 +190,15 @@ struct Trial
     }
 };
 
+#if OPENTHREAD_CONFIG_PING_SENDER_ENABLE
+#include "mesh_load.hpp"
+#endif
+
 int main(int argc, char **argv)
 {
+#if OPENTHREAD_CONFIG_PING_SENDER_ENABLE
+    if (argc == 5 && !strcmp(argv[1], "--mesh-load")) return MeshLoad(argv[2], argv[3], argv[4]);
+#endif
     bool mtu = argc >= 3 && !strcmp(argv[argc - 1], "--mtu");
     if (mtu) --argc;
     bool after = argc == 4 && !strcmp(argv[2], "--after");
