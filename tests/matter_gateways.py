@@ -14,7 +14,7 @@ sys.path.insert(0, str(HERE.parent / "tools"))
 from fleet_endurance import HOST_LINKS
 from grant_fixture import Gateways
 from matter_commands import verify
-from matter_grants import GatewayPair, STATS, STATUS, window
+from matter_grants import GatewayPair, STATS, STATUS, review_interval, window
 
 fixture = run_path(str(HERE / "matter_handoff.py"))
 ENDPOINTS = tuple(fixture[key] for key in ("HOST", "FIRST", "SECOND"))
@@ -129,6 +129,62 @@ class GatewayTrial(unittest.TestCase):
             self.lab.capture(self.root / "later", changed, self.lab.rows[3:])
         self.assertEqual(self.lab.grants, {"a": 1, "b": 1})
         self.assertFalse(self.lab.started)
+
+    def test_intervening_grant_stops_renewal_before_authorization(self):
+        self.lab.capture(self.log, rows=self.lab.rows[:3])
+        # B was granted and closed again while both consoles were released.
+        # The boot and live fields still match, but replay would reject this gap.
+        self.lab.grants["b"] += 1
+        previous = self.lab.requests, self.lab.replies
+        with self.assertRaises(ValueError):
+            self.lab.capture(self.root / "later", rows=self.lab.rows[3:])
+        self.assertEqual(self.lab.grants, {"a": 1, "b": 2})
+        self.assertEqual((self.lab.requests, self.lab.replies), previous)
+        self.assertFalse(self.lab.started)
+
+    def test_renewal_keeps_original_socket(self):
+        self.lab.capture(self.log, rows=self.lab.rows[:3])
+        self.lab.port += 1
+        previous = len(self.lab.calls)
+        with self.assertRaisesRegex(ValueError, "changed endpoints"):
+            self.lab.capture(self.root / "later", rows=self.lab.rows[3:])
+        self.assertEqual(len(self.lab.calls), previous)
+
+    def test_counter_continuity_across_recovery(self):
+        self.lab.capture(self.log)
+        prior = {}
+        _, closed = review_interval([self.log], ENDPOINTS, self.lab.rows, self.lab.path,
+                                    pair=self.pair, previous_capture=prior)
+        next_log = self.root / "later"
+        later = Bench(GatewayPair(self.root, self.pin, ("s3", "p4")))
+        for row in later.rows:
+            row["started_ms"] += 3000
+            row["completed_ms"] += 3000
+
+        def verify_later():
+            return review_interval([next_log], ENDPOINTS, later.rows, later.path, after_ns=closed,
+                                   pair=later.pair, previous_capture=prior.copy())
+
+        later.capture(next_log)
+        raw = next_log.read_text()
+        # Only the gateway with a new boot ID may start from zero again.
+        for old in (None, "a", "b"):
+            next_log.write_text(raw if old is None else raw.replace(old*16, "c"*16))
+            with self.subTest(reboot=old), self.assertRaisesRegex(ValueError, "same-boot"):
+                verify_later()
+        next_log.write_text(raw.replace("a"*16, "c"*16).replace("b"*16, "d"*16))
+        verify_later()
+        # A survives with its original counters and B reboots.
+        next_log.unlink()
+        later = Bench(GatewayPair(self.root, self.pin, ("s3", "p4")))
+        later.grants["a"] = 1
+        later.requests = self.lab.requests
+        for row in later.rows:
+            row["started_ms"] += 3000
+            row["completed_ms"] += 3000
+        later.capture(next_log)
+        next_log.write_text(next_log.read_text().replace("b"*16, "d"*16))
+        verify_later()
 
     def test_cli(self):
         self.lab.capture(self.log)

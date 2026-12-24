@@ -30,6 +30,8 @@ class GatewayPair:
                     for b in self.boards.values()), "expected distinct boot-aware gateways")
         self.images = {r: candidate["app_elf_sha256"][b] for r, b in self.boards.items()}
         self.pin = report_sha256
+        self.command = self.closing = None
+        self.pending = False
         self.observed = {}  # Shared across live windows within this capture only.
 
     def stats(self, router, reply, observed):
@@ -104,6 +106,8 @@ def window(path, endpoints, port, exchange, *, exclusive, clock=time, pair=None)
     observed = pair.observed if pair else {}
     endpoints = tuple(endpoints)
     arm = grant_command(endpoints, port)
+    if pair:
+        require(not pair.pending and pair.command in (None, arm), "unfinished window or changed endpoints")
     require(exclusive() is True, "exclusive console and service ownership required")
     with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as out:
         def stamp():
@@ -117,10 +121,14 @@ def window(path, endpoints, port, exchange, *, exclusive, clock=time, pair=None)
             return row, check(row, router, command, endpoints, pair, observed)
 
         initial, armed, attempted = {}, {}, []
+        final, closing = {}, {}
         for r in ROUTERS:
             _, initial[r] = send(r, poll)
             require(initial[r]["peers"] == 0, "existing grant")
             require(initial[r]["grants"] < 0xffffffff, "grant counter would wrap")
+        if pair:
+            require(pair.closing is None or pair.closing == initial, "grant baseline changed")
+            pair.command, pair.pending = arm, True
         try:
             for r in ROUTERS:
                 require(exclusive() is True, "lost exclusive ownership")
@@ -135,6 +143,7 @@ def window(path, endpoints, port, exchange, *, exclusive, clock=time, pair=None)
             for r in ROUTERS:
                 row, state = send(r, poll)
                 live(state, initial[r], armed[r], row)
+                final[r] = state
         finally:
             # A failed read or log write on one router must not skip the other.
             failed = False
@@ -144,13 +153,19 @@ def window(path, endpoints, port, exchange, *, exclusive, clock=time, pair=None)
                     send(r, OFF)
                     _, state = send(r, poll)
                     require(state["peers"] == 0, "grant still active")
+                    closing[r] = state
                 except Exception:
                     failed = True
             if failed:
                 raise RuntimeError("verify grant cleanup on both routers") from None
 
+    if pair:
+        require(all(closing[r]["grants"] == final[r]["grants"] and counters(closing[r]) == counters(final[r])
+                    for r in ROUTERS), "unexpected traffic during cleanup")
+        pair.closing, pair.pending = closing, False
 
-def review_interval(paths, endpoints, rows, expected_path, *, after_ns=0, pair=None):
+
+def review_interval(paths, endpoints, rows, expected_path, *, after_ns=0, pair=None, previous_capture=None):
     """Correlate serial exchanges with already tap-verified command results."""
     from matter_commands import _unique
     arm = grant_command(endpoints, rows[0]["port"])
@@ -169,6 +184,13 @@ def review_interval(paths, endpoints, rows, expected_path, *, after_ns=0, pair=N
             initial[r] = check(records[i], r, poll, endpoints, pair, observed)
             require(initial[r]["peers"] == 0 and (not prior or initial[r] == prior[r]),
                     "grant baseline changed")
+            if pair and not prior and previous_capture and r in previous_capture:
+                old, end_state = previous_capture[r]
+                if old.boot_id == observed[r].boot_id:
+                    require(old.configuration == observed[r].configuration and
+                            end_state["grants"] <= initial[r]["grants"] and
+                            all(a <= b for a, b in zip(counters(end_state), counters(initial[r]))),
+                            "same-boot counters regressed between captures")
             check(records[i + 2], r, arm, endpoints)
             before[r] = check(records[i + 4], r, poll, endpoints, pair, observed)
             after[r] = check(records[i + 6], r, poll, endpoints, pair, observed)
@@ -209,6 +231,8 @@ def review_interval(paths, endpoints, rows, expected_path, *, after_ns=0, pair=N
         windows.append(dict(commands=index - first, remaining_ms={r: after[r]["remaining_ms"] for r in ROUTERS}))
         prior = closing
     require(index == len(rows), "uncovered commands")
+    if pair and previous_capture is not None:
+        previous_capture.update({r: (observed[r], prior[r]) for r in ROUTERS})
     return windows, previous[0]
 
 

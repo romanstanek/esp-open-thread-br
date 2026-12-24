@@ -199,11 +199,12 @@ def verify(stream, controller, always_on, sleepy, macs, expect_path, records, *,
         from matter_grants import review_interval
         try:
             closed = 0
+            previous_capture = {}
             if paired_grants is not None:
                 summary["paired_grant_windows"], closed = review_interval(
-                    paired_grants, original, prior, paired_path, pair=pair)
+                    paired_grants, original, prior, paired_path, pair=pair, previous_capture=previous_capture)
             summary["grant_windows"], _ = review_interval(grants, endpoints, rows, expect_path,
-                                                          after_ns=closed, pair=pair)
+                                                          after_ns=closed, pair=pair, previous_capture=previous_capture)
             if pair is not None:
                 summary["gateway_boards"] = pair.boards
                 summary["fleet_report_sha256"] = pair.pin

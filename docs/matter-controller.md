@@ -730,8 +730,13 @@ window in the same capture. This selects `lab status` in place of
 `lab stats` so each read includes firmware and boot identity alongside
 the grant counters. Both boards must be distinct, share a channel and
 partition and have different router locators. Role, locator, radio,
-firmware and boot ID must remain stable for each board. Prepare a new
-pair object for a separate capture after an intentional restart.
+firmware and boot ID must remain stable for each board. Each later window
+requires the same socket and peer addresses and the preceding closing
+grant and service totals. An incomplete window stops further grants on
+that object. Prepare a new pair object for a separate recovery capture.
+When replaying both sets of logs together, a gateway that has stayed up
+must retain its radio and channel and its grant and service counters
+cannot decrease. A new boot ID permits a reset on that gateway alone.
 
 For these logs, append the same selection to each `matter_commands.py`
 example below, including the paired replay when both sets of grant logs
