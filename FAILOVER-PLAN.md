@@ -1684,6 +1684,10 @@ with no new denials, no spare counter movement and a stable host
 gateway. Immediately before stopping the spare, the collector rechecks
 that gateway and separately looks up the spare's own Thread address.
 Both destinations must use MP10 or P4. They may use different gateways.
+This proves availability of the pair. In the synthetic asymmetric
+recovery test MP10 carried all three requests and P4 all three replies
+in both windows. Both spares could retire. Use the independent taps
+to determine whether a particular gateway carried both directions.
 A cached host route via a spare can persist for just one destination.
 The collector allows less than six seconds from launching
 the overlap probes through both final route lookups. This budgets three

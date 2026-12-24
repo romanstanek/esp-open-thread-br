@@ -74,6 +74,13 @@ local evidence or print a plan. Physical steps require an attended bench.
   python3 tools/handoff_taps.py "$CAMPAIGN" "$TAPS" --build-root "$BUILD_ROOT" --btmf --report-sha256 "$EXPECTED_REPORT_SHA256" --zone "$ZONE"
   ```
 
+  Review `staged_guard_on_survivor` separately. A count of 24 means
+  sequences 18–21 passed through the survivor in both directions before
+  the stop in every staged trial. Replay can succeed with a lower count.
+  Inspect each affected tap before claiming a two-way handoff. Recovery
+  after an interruption can also succeed with the returning pair
+  splitting requests and replies between gateways.
+
 ## Ethernet cable loss · both directions per selected pair
 
 - [ ] With only the selected pair forwarding, establish traffic through A.

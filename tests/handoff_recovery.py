@@ -1,5 +1,6 @@
 """Simulated failures after a board has already accepted withdrawal."""
 from contextlib import contextmanager
+import json
 from pathlib import Path
 import runpy
 import tempfile
@@ -96,7 +97,7 @@ class Recovery(unittest.TestCase):
     def test_both_spares_active(self):
         # Abort before withdrawing W in the W -> S trial. Both
         # originals have stopped and both spares are still enabled.
-        for fault, stopped in (("none", "sw"), ("route", ""), ("timeout", ""),
+        for fault, stopped in (("none", "sw"), ("asymmetric", "sw"), ("route", ""), ("timeout", ""),
                                ("stuck", ""), ("denied", ""), ("bypass", ""),
                                ("late", ""), ("no_second", "s"), ("drift", "s"), ("clear", ""),
                                ("reject", "s"), ("stale", "s"),
@@ -157,6 +158,13 @@ class Recovery(unittest.TestCase):
                         self.assertEqual(lab.fleet.low & lab.fleet.enabled, lab.fleet.enabled - set("mp"))
                         probes.append(path.stem[-1])
                         x, y, z = lab.fleet.counts["m"]
+                        if fault == "asymmetric":
+                            # The pair carries all traffic, even though neither
+                            # returning router handles both directions alone.
+                            self.assertEqual(lab.gateway(target), "m")
+                            lab.fleet.counts["m"] = x, y - 3, z
+                            req, rep, denied = lab.fleet.counts["p"]
+                            lab.fleet.counts["p"] = req, rep + 3, denied
                         if fault == "denied":
                             lab.fleet.counts["m"] = x, y, z + 1
                         if fault == "bypass":
@@ -203,8 +211,17 @@ class Recovery(unittest.TestCase):
                 self.assertEqual(lab.custom, set("swp") - set(stopped))
                 self.assertFalse(lab.fleet.low)
                 self.assertFalse(rio_low)
-                self.assertEqual("restored True" in (root / "runner.txt").read_text(), fault == "none")
-                reasons = {"none": "interrupted trial", "route": "inconsistent handoff topology",
+                self.assertEqual("restored True" in (root / "runner.txt").read_text(), fault in ("none", "asymmetric"))
+                if fault == "asymmetric":
+                    for spare in retired:
+                        record = json.loads((root / f"overlap-{spare}.json").read_text())
+                        _, _, first, before, last, after = record["probe"]
+                        self.assertEqual((first, last), ("m", "m"))
+                        self.assertEqual([[b - a for a, b in zip(old, new)] for old, new in zip(before, after)],
+                                         [[3, 0, 0], [0, 3, 0]])
+                        self.assertEqual(record["counters"][0], record["counters"][1])
+                reasons = {"none": "interrupted trial", "asymmetric": "interrupted trial",
+                           "route": "inconsistent handoff topology",
                            "timeout": "steering timeout", "stuck": "spare still selected",
                            "denied": "unexpected restored transit", "bypass": "spare still forwarding",
                            "late": "late overlap reply", "no_second": "missing or extra restored replies",
