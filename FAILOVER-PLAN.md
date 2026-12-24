@@ -2931,11 +2931,65 @@ for mode in auto own shared wait; do
 done
 ```
 
+#### Where the late replies spent time
+
+The [optional timing regression](tests/manager_own_timing.py) repeats
+seeds 16, 23, 55, 57 and 85 with A's own prefix. After building the two
+timer profiles with `tools/test-weight-recovery.sh` and its
+`--board-timers` option, run each comparison from the repository root.
+
+```bash
+python3 tests/manager_own_timing.py build-ot-weight-recovery
+python3 tests/manager_own_timing.py build-ot-weight-recovery-board
+```
+
+Both profiles gave the same results on 24 December. Each row covers
+150 probes per profile. The test pairs the same cut, child-role pause,
+prefix change and first local route observation across all four arms.
+Timely means strictly less than 1,000 ms from each scheduled send.
+
+| B's installation interval | Action | Timely | Late | Missing |
+| --- | --- | ---: | ---: | ---: |
+| 500 ms | Send immediately | 140 | 0 | 10 |
+| 500 ms | Wait for route | 144 | 6 | 0 |
+| 100 ms | Send immediately | 140 | 0 | 10 |
+| 100 ms | Wait for route | 143 | 6 | 1 |
+
+The six late probes spent 1,000–2,700 ms queued with 500 ms sampling
+and 1,000–2,400 ms with 100 ms sampling. After release, they took
+2–6 ms to reach the peer and another 2–10 ms to return through A.
+On seed 57 the faster sampling installed the prefix at 63.7 seconds
+instead of 64.0 seconds after isolation began. That also started the
+probe stream 300 ms earlier. Both queues released at 66.7 seconds.
+The first probe in the earlier stream reached the exact 3,000 ms
+packet age limit and expired before reaching the peer. This tests
+the effect of aligning sends with installation. A host on an independent
+send schedule could see a different result.
+
+#### Identical send times across installation intervals
+
+Repeat both commands above with `--grid`. For each replacement the
+first send is on the first 500 ms boundary at or after the prefix
+change, plus an offset of 0 through 900 ms in 100 ms steps. Each run
+logs all 30 send times relative to the start of isolation. Both
+installation intervals must match the same schedule. This excludes
+requests before the slower installation.
+
+On 24 December both timer profiles passed. Per profile, installation
+interval and forwarding policy, the five seeds and ten offsets gave
+1,500 probes. Sending immediately delivered 1,426 on time and lost 74.
+Waiting for B's return route delivered 1,466 on time and 34 late.
+All 34 late replies corresponded to requests lost with immediate
+forwarding. The two installation intervals matched on every missing
+and late ID. Seed 57's three-second expiry disappeared when both
+streams began at or after the later installation. These simulated
+results do not justify changing the firmware's polling period.
+
 ### Deadline costs during automatic prefix replacement
 
 On 24 December, [the paired sweep](tests/manager_renumber.py) counted
 a reply as timely only when it arrived **less than 1,000 ms after that
-request was issued**. For the five replacements above, all seven
+request was issued**. For the five automatic replacements, all seven
 immediate losses at 500 ms sampling and all eight at 100 ms sampling
 were IDs that the wait experiment queued. Ordinary waiting delivered
 146 of 150 replies on time with either sampling interval. Four more

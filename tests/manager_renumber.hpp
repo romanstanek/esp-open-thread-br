@@ -3,6 +3,7 @@
 // Test-only delay in acting on Network Data. The radio and the passive
 // route observer keep running throughout the blackout.
 static unsigned blackoutMs = 0, holdWindow = LAB_ELECTION_MS;
+static int sendPhase = -1;
 
 // Sample B's favored prefix and the peer's address independently.
 // Installation models the selected worker interval from a fixed phase.
@@ -11,7 +12,7 @@ struct AddressTimeline
     int prior = -1;
     Echo first;
     WeightIngress ingress;
-    unsigned available = 0, installedAt = 0;
+    unsigned available = 0, installedAt = 0, sendOffset = 0;
     bool installed = false, ready = false, observed = false;
     otInstance *a = nullptr, *bOt = nullptr, *peerOt = nullptr;
     char selected[31]{};
@@ -74,6 +75,12 @@ struct AddressTimeline
             weight_wire_routes(omr.mPrefix.mFields.m8);
             installed = true;
             installedAt = Now();
+            // Use the same origin for both installation intervals. A probe
+            // before the later installation would test a different OMR.
+            if (sendPhase >= 0)
+            {
+                sendOffset = (500 - ms % 500) % 500 + unsigned(sendPhase) * 100;
+            }
             weight_wire_target(wire.dst.mFields.m8);
             VerifyOrQuit(weight_wire_ping(503, Now()) == 0);
             weight_wire_target(first.dst.mFields.m8);
@@ -113,9 +120,10 @@ struct AddressTimeline
             }
             else if (waitRoute && !ingress.holding && !ingress.released) ingress.Hold(Now(), holdWindow);
         }
-        if (installed && (Now() - installedAt) % 1000 == 0 && first.sent < 30)
+        if (installed && Now() - installedAt == sendOffset + 1000 * first.sent && first.sent < 30)
         {
             VerifyOrQuit(changed && fresh && candidate == first.dst);
+            if (sendPhase >= 0) printf("send_grid id=%u ms=%u\n", first.sent + 1, ms);
             ingress.Ping(b, first.dst, first.src, ++first.sent, Now());
         }
         int state = changed | (valid << 1) | (preferred << 2) | (fresh << 3) | (installed << 4);

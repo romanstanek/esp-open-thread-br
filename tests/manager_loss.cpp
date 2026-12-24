@@ -227,6 +227,14 @@ int main(int argc, char **argv)
     for (int i = 1; i < argc; ++i)
     {
 #ifdef OPENBR_WEIGHT_WIRE
+        if (!strcmp(argv[i], "--send-phase"))
+        {
+            VerifyOrQuit(sendPhase < 0 && i + 1 < argc);
+            const char *phase = argv[++i];
+            VerifyOrQuit(phase[0] >= '0' && phase[0] <= '9' && !phase[1]);
+            sendPhase = phase[0] - '0';
+            continue;
+        }
         if (!strcmp(argv[i], "--blackout-ms"))
         {
             VerifyOrQuit(!blackoutMs && i + 1 < argc);
@@ -314,6 +322,7 @@ int main(int argc, char **argv)
     }
 #ifdef OPENBR_WEIGHT_WIRE
     VerifyOrQuit(!blackoutMs || waitRoute);
+    VerifyOrQuit(sendPhase < 0 || (renumber && !blackoutMs));
     VerifyOrQuit(holdWindow == LAB_ELECTION_MS || blackoutMs);
 #endif
     VerifyOrQuit(!waitRoute || renumber);

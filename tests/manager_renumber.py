@@ -46,7 +46,7 @@ def timeline(lines, changed, interval, restore, require):
     return first
 
 
-def admission(lines, first, tick, wait, restore, require, blackout, window):
+def admission(lines, first, tick, wait, restore, require, blackout, window, offset=0):
     records = [line for line in lines if line.startswith(
         ("early ", "local_route ", "weighted lwip ", "admission ", "blackout "))]
     if not first:
@@ -63,16 +63,18 @@ def admission(lines, first, tick, wait, restore, require, blackout, window):
     if blackout:
         require(wait and delay < blackout)
     release = min(max(delay, blackout), window) if wait else 0
-    held = (release + 999) // 1000
+    age = max(0, release - offset)
+    held = (age + 999) // 1000
     cancel = release == window
-    expired = max(0, held - 3) if cancel else max(0, release // 1000 - 2)
+    expired = max(0, held - 3) if cancel else max(0, age // 1000 - 2)
     cancelled = held - expired if cancel else 0
     skipped = expired + cancelled
-    waited = release - expired * 1000 if held > skipped else 0
-    if held > skipped:
+    waited = age - expired * 1000 if held > skipped else 0
+    if wait and release and not cancel:
+        first_id = expired + 1 if held else 0
         require(records.pop(1) == (
             f"weighted lwip release_ms={tick + first['installed'] + release} "
-            f"first_id={expired + 1} last_id={held} wait_ms={waited}"))
+            f"first_id={first_id} last_id={held} wait_ms={waited}"))
     if blackout:
         require(records.pop(1) == (
             f"blackout ms={blackout} window={window} queued={held} expired={expired} "
@@ -87,7 +89,7 @@ def admission(lines, first, tick, wait, restore, require, blackout, window):
         match = re.fullmatch(fr"early id={probe} peer_ms=(\d+) choice=([AB-]) arrival_ms=(-1|\d+) via=([AB-])", line)
         require(match)
         peer, choice, arrival, via = int(match[1]), match[2], int(match[3]), match[4]
-        require((probe - 1) * 1000 <= peer <= end and peer >= release)
+        require(offset + (probe - 1) * 1000 <= peer <= end and peer >= release)
         no_route += choice == "-"
         require((arrival == -1) == (via == "-") and choice == via)
         if arrival >= 0:
@@ -99,12 +101,12 @@ def admission(lines, first, tick, wait, restore, require, blackout, window):
     arrival = int(summary[2])
     require(replies.get(int(summary[1])) == (arrival, summary[3]) and arrival == min(at for at, _ in replies.values()))
     return dict(route_ms=delay, first_ms=arrival, no_route=no_route, replies=len(replies),
-                timely=sum(at - (i - 1) * 1000 < 1000 for i, (at, _) in replies.items()),
+                timely=sum(at - offset - (i - 1) * 1000 < 1000 for i, (at, _) in replies.items()),
                 held=held, expired=expired, cancelled=cancelled, missing=set(range(1, 31)) - replies.keys(),
                 via_a=sum(via == "A" for _, via in replies.values()))
 
 
-def parse(lines, shared, log, *, gap, timeout, interval, wait, blackout=0, window=5000):
+def parse(lines, shared, log, *, gap, timeout, interval, wait, blackout=0, window=5000, phase_index=None):
     def require(ok):
         if not ok:
             raise RuntimeError(f"invalid renumbering trial: {log}")
@@ -135,7 +137,16 @@ def parse(lines, shared, log, *, gap, timeout, interval, wait, blackout=0, windo
     require(len(records) == len(PHASES) and end < lines.index(single("isolation ")) < lines.index(records[0]))
     require(not any(line.startswith("timeline ") for line in lines[end:]))
     first = timeline(lines[:end], changed, interval, gap * 1000, require)
-    early = admission(lines, first, int(timing[2]), wait, gap * 1000, require, blackout, window)
+    offset = 0
+    if phase_index is not None:
+        require(first and not blackout and phase_index in range(10))
+        origin = (first["changed"] + 499) // 500 * 500 + phase_index * 100
+        require([line for line in lines if line.startswith("send_grid ")] ==
+                [f"send_grid id={i+1} ms={origin + 1000*i}" for i in range(30)])
+        offset = origin - first["installed"]
+    else:
+        require(not any(line.startswith("send_grid ") for line in lines))
+    early = admission(lines, first, int(timing[2]), wait, gap * 1000, require, blackout, window, offset)
     for phase, line in zip(PHASES, records):
         valid = not changed or phase == "overlap"
         header = (f"address phase={phase} changed={int(changed)} valid={int(valid)} "
