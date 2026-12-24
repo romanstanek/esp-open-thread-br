@@ -25,7 +25,7 @@ struct PeerChecks
         {
             const auto &icmp = *AsCoreTypePtr(header);
             VerifyOrQuit(icmp.GetType() == Ip6::Icmp6Header::kTypeEchoRequest &&
-                         icmp.GetId() >= 60000 && icmp.GetId() < 60016 &&
+                         icmp.GetId() >= 60000 && icmp.GetId() < 60024 &&
                          AsCoreType(&info->mSockAddr) == t.peer.Get<Mle::Mle>().GetMeshLocalEid());
             return;
         }
@@ -53,7 +53,7 @@ struct PeerChecks
         {
             if (AsCoreType(&info->mPeerAddr) != checks.peers[peer]->Get<Mle::Mle>().GetMeshLocalEid()) continue;
             const unsigned id = icmp.GetId() - 60000;
-            VerifyOrQuit(id < 16 && id % 2 == peer && (checks.sent & (1u << id)) &&
+            VerifyOrQuit(id < 24 && id % 2 == peer && (checks.sent & (1u << id)) &&
                          !(checks.received & (1u << id)) &&
                          AsCoreType(&info->mSockAddr) == checks.sender.Get<Mle::Mle>().GetMeshLocalEid());
             checks.received |= 1u << id;
@@ -85,9 +85,13 @@ struct PeerSchedule
 {
     bool active = false, opposite = false;
     unsigned phase = 0;
+    bool follow = false, pauseChecks = false;
 
     static PeerSchedule For(const char *name)
     {
+        if (!strcmp(name, "follow")) return {true, true, 0, true, false};
+        if (!strcmp(name, "follow-quiet") || !strcmp(name, "follow-extend") || !strcmp(name, "follow-small"))
+            return {true, true, 0, true, true};
         if (!strcmp(name, "opposite")) return {true, true, 0};
         if (!strcmp(name, "opposite250")) return {true, true, 250};
         if (!strcmp(name, "phase125")) return {true, false, 125};
@@ -125,9 +129,11 @@ static int MeshCut(Core &sim, Trial &x, Trial &y, const char *mode, bool xFirst,
     // Freeze each measured outcome at 500 ms. In monitor runs retain
     // each slot for separate validation of delayed requests and replies.
     const unsigned phase = schedule.phase;
-    auto probe = [&](unsigned index, bool down, bool viaA, bool measuring = false, unsigned checkId = 0) {
+    const bool adaptive = !strcmp(policy, "follow-small");
+    auto probe = [&](unsigned index, bool down, bool viaA, bool measuring = false, unsigned checkId = 0,
+                     bool small = false) {
         Trial &t = left[index].trial;
-        t.bytes = 1280;
+        t.bytes = small ? 56 : 1280;
         t.seq = ++seq;
         VerifyOrQuit(seq <= 255);
         if (!down) otIp6SetReceiveCallback(&a.GetInstance(), Trial::Reply, &left[index]);
@@ -158,6 +164,7 @@ static int MeshCut(Core &sim, Trial &x, Trial &y, const char *mode, bool xFirst,
                 VerifyOrQuit(!t.delivered && t.returned == ra);
             else VerifyOrQuit(t.delivered && t.returned == t.selected);
             VerifyOrQuit(!t.reached || t.selected == ra || t.selected == rb);
+            if (adaptive) printf("cut_size %u %u\n", seq, t.bytes);
             printf("cut_probe %u %u %u %u %u\n", seq, index, t.reached ? unsigned(t.selected == rb) : 2u,
                    expired(t) - before,
                    t.delivered ? t.replyAt - t.sentAt : 0);
@@ -216,8 +223,10 @@ static int MeshCut(Core &sim, Trial &x, Trial &y, const char *mode, bool xFirst,
         const bool retry = prompt || early || !strcmp(policy, "retry-first");
         const bool heartbeatOnly = !strcmp(policy, "heartbeat-only");
         const bool fadeFirst = retry || heartbeatOnly || !strcmp(policy, "miss-first");
+        const bool extend = !strcmp(policy, "follow-extend");
         const unsigned rounds = retry || heartbeatOnly ? 8 : 4;
-        for (unsigned round = 0; round < rounds; ++round)
+        unsigned round = 0;
+        for (; round < rounds || (extend && !high && round < 12); ++round)
         {
             const bool suppress = (!strcmp(mode, "isolated") && round % 2 == 0) ||
                                   ((!strcmp(mode, "burst") || partial || silent || ingress) && round < 2) ||
@@ -229,7 +238,8 @@ static int MeshCut(Core &sim, Trial &x, Trial &y, const char *mode, bool xFirst,
             {
                 const unsigned peer = ((round * 3 + i) % 2) ^ !xFirst;
                 const bool advance = early && round > 1 && !high;
-                const bool check = checks && (!heartbeatOnly || round < 4) && (advance ? i < 2 : i > 0) &&
+                const bool check = checks && !(schedule.pauseChecks && high) &&
+                                   (!heartbeatOnly || round < 4) && (advance ? i < 2 : i > 0) &&
                                    (round % 2 || ((prompt || early) && round && !high));
                 const bool impair = fadeFirst && round == 1 && i == 1;
                 PeerFade fade{(mirror ? y : x).peer.GetId(), b.GetId()};
@@ -239,7 +249,8 @@ static int MeshCut(Core &sim, Trial &x, Trial &y, const char *mode, bool xFirst,
                 const unsigned regular = (i ? i - 1 : 0) ^ unsigned(mirror);
                 const unsigned targetPeer = !advance ? regular : schedule.opposite ? peer ^ 1u : i ^ unsigned(mirror);
                 if (check && !stagger) checks->Send(round, targetPeer);
-                const bool missed = probe(peer, down, false, true, stagger ? 2 * round + targetPeer : 0);
+                const bool missed = probe(peer, down, false, true, stagger ? 2 * round + targetPeer : 0,
+                                          adaptive && round >= 2 && !high);
                 if (impair)
                 {
                     sim.SetRadioImpairmentHook(nullptr);
@@ -255,6 +266,8 @@ static int MeshCut(Core &sim, Trial &x, Trial &y, const char *mode, bool xFirst,
             // Once promoted, successful B traffic cannot establish A's recovery.
             const bool corroborated = lost[0] >= 3 && lost[1] >= 3;
             const unsigned replies = checks ? (checks->received >> (round * 2)) & 3 : 0;
+            if (schedule.follow)
+                printf("peer_sent %u %u\n", round, (checks->sent >> (round * 2)) & 3);
             // Allow longer for wired-only loss while A still answers.
             const bool sustained = lost[0] >= 6 && lost[1] >= 6;
             const bool promote = checks ? high || (replies == 3 && corroborated && (misses >= 2 || sustained))
@@ -267,7 +280,10 @@ static int MeshCut(Core &sim, Trial &x, Trial &y, const char *mode, bool xFirst,
             }
             printf("monitor %u %u %u\n", round, ping.received, unsigned(high));
         }
-        for (unsigned i = 0; i < 24 - 3 * rounds; ++i) probe((i % 2) ^ !xFirst, down, false, true);
+        // Maintain the wired grid when checks end. Only the extended
+        // control can still promote after the first 12 seconds.
+        const unsigned slots = schedule.follow ? 36 : 24;
+        for (unsigned i = 3 * round; i < slots; ++i) probe((i % 2) ^ !xFirst, down, false, true);
         if (!down)
         {
             if (ingress) discovered_b.routes(x.host.mFields.m8, x.dst.mFields.m8);

@@ -1,11 +1,22 @@
 """Compare fresh peer checks after a cut and a transient X-to-survivor outage."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 import os
 from pathlib import Path
 import subprocess
 
 POLICIES = ("miss-first", "heartbeat-only", "retry-first", "prompt-first", "early-first")
+
+
+@dataclass
+class Outcome:
+    prefix: list
+    decision: int | None
+    timely: set
+    both_ms: int | None
+    before_promotion: list
+    check_pairs: int
 
 
 def trial(build, seed, order, policy, mirror=False):
@@ -15,11 +26,14 @@ def trial(build, seed, order, policy, mirror=False):
                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     lines = proc.stdout.splitlines()
     rows = [line.split() for line in lines if line.startswith(
-        ("cut_", "monitor", "witness", "peer_fade", "late ", "offline "))]
+        ("cut_", "monitor", "witness", "peer_fade", "peer_sent", "late ", "offline "))]
     if proc.returncode or not rows or rows[-1] != lines[-1].split():
         raise ValueError(f"{label} incomplete trial {proc.stdout[-400:]}")
+    adaptive = policy == "follow-small"
+    follow = policy in ("follow", "follow-quiet", "follow-extend") or adaptive
+    slots = 36 if follow else 24
     end = rows.pop()
-    if len(end) != 3 or end[:2] != ["cut_restored", "32"] or not 0 < int(end[2]) <= 210000:
+    if len(end) != 3 or end[:2] != ["cut_restored", str(slots + 8)] or not 0 < int(end[2]) <= 210000:
         raise ValueError(f"{label} missing restoration")
     rounds = 4 if policy == "miss-first" else 8
     decision = None
@@ -27,8 +41,15 @@ def trial(build, seed, order, policy, mirror=False):
     streak = [0, 0]
     timely, missing = set(), set()
     # Pair the runs through the first decision with the same actual radio fault.
-    prefix = rows[:11]
-    for slot in range(24):
+    prefix = [row for row in rows if row[0] != "cut_size"][:13 if follow else 11]
+    pairs = 0
+    trace = list(rows)
+    boundary = None
+    for slot in range(slots):
+        if adaptive:
+            size = 56 if 6 <= slot < 24 and decision is None else 1280
+            if rows.pop(0) != ["cut_size", str(slot + 5), str(size)]:
+                raise ValueError(f"{label} unexpected probe size at slot {slot}")
         probe = rows.pop(0)
         seq, peer, route, retries, rtt = map(int, probe[1:])
         if (probe[0] != "cut_probe" or seq != slot + 5 or peer != ((slot % 2) ^ (order == "y-first"))
@@ -40,31 +61,42 @@ def trial(build, seed, order, policy, mirror=False):
             if route != 1 or decision is None:
                 raise ValueError(f"{label} unexpected return {probe}")
             timely.add(seq)
-            first.setdefault(peer, slot * 500 + rtt)
+            if slot < 24:
+                first.setdefault(peer, slot * 500 + rtt)
         streak[peer] = 0 if rtt else streak[peer] + 1
         if slot == 4:
             fade = rows.pop(0)
             if fade[:3] != ["peer_fade", "1", str(int(mirror))] or int(fade[3]) <= 0:
                 raise ValueError(f"{label} missing impairment")
         index = slot // 3
-        if index >= rounds or slot % 3 != 2:
+        extend = policy == "follow-extend" and decision is None
+        if (index >= rounds and not extend) or slot % 3 != 2:
             continue
+        if follow:
+            scheduled = index > 0 and (decision is None or (policy == "follow" and index % 2))
+            sent = 3 if scheduled else 0
+            if rows.pop(0) != ["peer_sent", str(index), str(sent)]:
+                raise ValueError(f"{label} unexpected peer check schedule")
+            pairs += int(bool(scheduled))
         witness = rows.pop(0)
         mask = int(witness[-1])
         extra = policy not in ("miss-first", "heartbeat-only", "retry-first") and index and decision is None
         if (witness[:-1] != ["witness", str(index), *map(str, streak)] or not 0 <= mask <= 3
                 or (index == 1 and mask != (1 if mirror else 2)) or (not index % 2 and not extra and mask)
+                or (follow and mask & ~sent)
                 or (policy == "heartbeat-only" and index >= 4 and mask)):
             raise ValueError(f"{label} unexpected peer evidence {witness}")
         if decision is None and mask == 3 and min(streak) >= 3:
             decision = (index + 1) * 1500
         if rows.pop(0) != ["monitor", str(index), "0", str(int(decision is not None))]:
             raise ValueError(f"{label} unexpected promotion at round {index}")
+        if boundary is None and (index == 7 or decision is not None):
+            boundary = len(trace) - len(rows)
     # Later observations cannot retroactively satisfy a 500 ms deadline.
     delayed, offline = set(), set()
     for row in rows:
         seq = int(row[1])
-        if not 5 <= seq <= 28 or seq in timely:
+        if not 5 <= seq <= slots + 4 or seq in timely:
             raise ValueError(f"{label} unmatched delayed observation {row}")
         if row[0] == "offline" and seq not in offline and int(row[2]) >= 0:
             offline.add(seq)
@@ -79,7 +111,13 @@ def trial(build, seed, order, policy, mirror=False):
     if (seed, order, policy, mirror) == (86, "x-first", "phase250", False):
         if 24 not in missing or ["late", "24", "501", "673"] not in rows:
             raise ValueError("lost sub-millisecond deadline regression")
-    return prefix, decision, len(timely), max(first.values()) if len(first) == 2 else None
+    if adaptive:
+        # No small request may count. Every full-size request from
+        # promotion onward must return within its original wired slot.
+        if decision is None or len(first) != 2 or timely != set(range(5 + decision // 500, 5 + slots)):
+            raise ValueError(f"{label} incomplete full-size recovery {decision=} {timely=}")
+    return Outcome(prefix, decision, timely, max(first.values()) if len(first) == 2 else None,
+                   trace[:boundary] if follow else [], pairs)
 
 
 def sweep(build, seeds, policies=POLICIES, mirror=False):
@@ -90,7 +128,11 @@ def sweep(build, seeds, policies=POLICIES, mirror=False):
     with ThreadPoolExecutor(max_workers=4) as pool:
         for policy in policies:
             jobs = [pool.submit(trial, build, seed, order, policy, mirror) for seed, order in pairs]
-            prefix, decisions, timely, both = zip(*(job.result() for job in jobs))
+            outcomes = [job.result() for job in jobs]
+            prefix = [r.prefix for r in outcomes]
+            decisions = [r.decision for r in outcomes]
+            timely = [len(r.timely) for r in outcomes]
+            both = [r.both_ms for r in outcomes]
             if baseline is None:
                 baseline = prefix
             if prefix != baseline:
@@ -114,13 +156,67 @@ def sweep(build, seeds, policies=POLICIES, mirror=False):
     print(f"PASS  {len(pairs)} matched cuts per schedule with restored forwarding")
 
 
+def follow_pair(build, seed, order, mirror):
+    normal, quiet = (trial(build, seed, order, policy, mirror) for policy in ("follow", "follow-quiet"))
+    if normal.before_promotion != quiet.before_promotion or normal.decision != quiet.decision:
+        raise ValueError(f"{seed=} {order=} {mirror=} different traffic before promotion")
+    adaptive = trial(build, seed, order, "follow-small", mirror)
+    if adaptive.prefix != quiet.prefix:
+        raise ValueError("different radio fault before reducing the wired payload")
+    extended = None
+    if quiet.decision is None:
+        extended = trial(build, seed, order, "follow-extend", mirror)
+        if extended.before_promotion != quiet.before_promotion or extended.both_ms is not None:
+            raise ValueError("late check changed the original decision window")
+    return normal, quiet, adaptive, extended
+
+
+def followup(build, seeds, mirror):
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        jobs = [pool.submit(follow_pair, build, seed, order, mirror)
+                for seed in seeds for order in ("x-first", "y-first")]
+        normal, quiet, adaptive, extended = zip(*(job.result() for job in jobs))
+    for label, runs in (("normal", normal), ("quiet", quiet), ("adaptive", adaptive)):
+        both = [r.both_ms for r in runs if r.both_ms is not None]
+        print("Y" if mirror else "X", label, "pairs", sum(r.check_pairs for r in runs),
+              "promotions", sum(r.decision is not None for r in runs),
+              "both", len(both), "range", (min(both), max(both)) if both else None,
+              "timely", sum(len(r.timely & set(range(5, 29))) for r in runs),
+              "last four", sum(set(range(25, 29)) <= r.timely for r in runs),
+              "follow-up replies", sum(len(r.timely & set(range(29, 41))) for r in runs),
+              "unbroken follow-up", sum(set(range(29, 41)) <= r.timely for r in runs), flush=True)
+    for window in (set(range(25, 29)), set(range(29, 41))):
+        gains = sum(not window <= n.timely and window <= q.timely for n, q in zip(normal, quiet))
+        losses = sum(window <= n.timely and not window <= q.timely for n, q in zip(normal, quiet))
+        print("paired", len(window), "slots gained", gains, "lost", losses)
+    extra = [r for r in extended if r is not None]
+    print("unpromoted at 12s", len(extra), "late promotions", [r.decision for r in extra],
+          "final four complete", sum(set(range(37, 41)) <= r.timely for r in extra))
+    print(f"PASS  {len(normal)} matched promotion histories and restored pairs")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("build", type=Path)
     parser.add_argument("--sweep", action="store_true")
-    parser.add_argument("--spacing", action="store_true", help="compare dispatch and peer order, then fresh seeds")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--spacing", action="store_true", help="compare dispatch and peer order, then fresh seeds")
+    modes.add_argument("--followup", action="store_true", help="compare traffic after promotion")
+    modes.add_argument("--confirm", action="store_true", help="check adaptive recovery on separate seeds")
     args = parser.parse_args()
-    if args.spacing:
+    if args.confirm:
+        seeds = range(301, 401) if args.sweep else (301, 302)
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            jobs = [pool.submit(trial, args.build, seed, order, "follow-small", mirror)
+                    for seed in seeds for order in ("x-first", "y-first") for mirror in (False, True)]
+            runs = [job.result() for job in jobs]
+            print("PASS  adaptive full-size recovery", len(runs), "trials",
+                  sum(len(r.timely) for r in runs), "timely replies, both by ms",
+                  max(r.both_ms for r in runs))
+    elif args.followup:
+        for mirror in (False, True):
+            followup(args.build, range(201, 301) if args.sweep else (201, 205), mirror)
+    elif args.spacing:
         compare = ("early-first", "phase250", "opposite", "opposite250")
         sweep(args.build, range(1, 101) if args.sweep else (1, 68, 86),
               compare + ("phase125", "phase375"))

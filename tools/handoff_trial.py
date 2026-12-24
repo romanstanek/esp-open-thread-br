@@ -397,19 +397,24 @@ def run(directory, mode, *, alternate, exchange, preflight, host, clock=time, bu
                     if staged and i == 14:
                         require(polls[13][1] == b and host.gateway(other) == b and 14 <= elapsed() < 14.5,
                                 "second peer route unavailable or late")
+                        other_launch = round(elapsed() * 1_000_000)
                         other_proc = extra.enter_context(host.ping(other, 4, 8, secondary))
                     if staged and i == 18:
                         # Do not wait for a stalled ping inside a decision window.
                         require(other_proc.poll() == 0, "second peer ping failed or still running")
+                        other_finish = round(elapsed() * 1_000_000)
                         extra.close()
+                        other_data = secondary.read_bytes()
                     if staged and i == 22:
                         current = check_pair(exchange, a, b, baseline, steered=True)
                         x, y, z = current[b].counters
                         require(x >= polls[-1][2] and y >= polls[-1][3] and z == polls[-1][4],
                                 "survivor reset or denial during guard")
+                        require(secondary.read_bytes() == other_data, "second peer ping log changed")
                         guard(polls, primary_log(), target, b, preflight=preflight_stream,
                               observed_us=round(elapsed() * 1_000_000),
-                              secondary=(secondary.read_text(), other))
+                              secondary=(other_data.decode("ascii"), other),
+                              secondary_window_us=(other_launch, other_finish))
                         require(host.gateway(other) == b and host.gateway(target) == b
                                 and proc.poll() is None and 22 <= elapsed() < 25,
                                 "unsafe staged withdrawal")
@@ -429,6 +434,8 @@ def run(directory, mode, *, alternate, exchange, preflight, host, clock=time, bu
         primary = scan(small, 8)
         check_timing(lines, analyze(lines, small), primary, mode)
         if staged:
+            require(secondary.read_bytes() == other_data, "second peer ping log changed")
+
             def survivor_counts():
                 states = snapshot(exchange)
                 require({k for k, state in states.items() if state.enabled} == {b} and

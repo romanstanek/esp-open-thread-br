@@ -168,6 +168,11 @@ class Lab:
             lines = lines[:2] + lines[-4:]
         if i == 22 and self.fault == "changed_guard":
             lines[2] = lines[2].replace("hlim=254", "hlim=253")
+        if (i, self.fault) in ((20, "other_changed"), (24, "other_changed_final")):
+            other = self.path.with_suffix(".other")
+            other.write_text(other.read_text().replace("hlim=254", "hlim=253", 1))
+        if i == 14 and self.fault == "other_short_window":
+            self.t += .4
         self.path.write_text("\n".join(lines) + "\n")
 
     def exchange(self, k, command):
@@ -275,6 +280,11 @@ class Lab:
                 assert 18 <= self.t - self.start < 19 and poll() == 0
                 if self.fault == "other_loss":
                     times[1] = None
+                if self.fault in ("other_future", "other_short_window"):
+                    # The final reply precedes primary seq 18, but either
+                    # postdates exit or spans more than the process lifetime.
+                    launch += .4 if self.fault == "other_future" else -.4
+                    times[-1] = 800
                 source = "fd11::9" if self.fault == "other_source" else "fd11::1"
                 text = capture(size, launch, times).replace("fd02::2", target).replace("fd01::1", source)
                 path.write_text(text)
@@ -328,6 +338,10 @@ class Lab:
         if size == 8 and self.fault == "overlap_large":
             start -= 1
         text = capture(size, start, times).replace("fd02::2", target).replace("fd01::1", "fd11::1")
+        if path.suffix == ".ping" and self.fault == "other_future":
+            normal = text.splitlines()[19].split()[0]
+            late = capture(size, start + .4, times).splitlines()[19].split()[0]
+            text = text.replace(normal, late)
         if self.fault == "after_source" and path.suffix == ".after":
             text = text.replace("fd11::1", "fd11::9")
         if self.fault == "off_link" and path.name == "session-mp.large":
@@ -864,6 +878,9 @@ class Collector(unittest.TestCase):
         cases = {"other_initial": "second peer route unavailable",
                  "other_source": "incomplete or misdirected second peer",
                  "other_hang": "second peer ping failed or still running",
+                 "other_changed": "second peer ping log changed",
+                 "other_future": "second peer ping outside process window",
+                 "other_short_window": "second peer ping outside process window",
                  "other_exit": "second peer ping failed or still running",
                  "other_loss": "incomplete or misdirected second peer",
                  "other_route": "unsafe staged withdrawal",
@@ -881,13 +898,14 @@ class Collector(unittest.TestCase):
                 self.assertEqual(self.lab.restorations, ["fd22::1", "fd22::2"])
 
     def test_failed_second_peer_after_stop_restores_pair(self):
-        for fault in ("after_route", "after_drift", "after_source", "after_loss",
+        for fault in ("other_changed_final", "after_route", "after_drift", "after_source", "after_loss",
                       "after_requests", "after_replies", "after_denial", "after_partition"):
             with self.subTest(fault=fault):
                 with self.assertRaises(ValueError):
                     self.collect(fault=fault)
                 self.assertEqual(self.lab.departures, ["m"])
-                self.assertEqual(self.lab.after_targets, [] if fault == "after_route" else ["fd22::1"])
+                self.assertEqual(self.lab.after_targets, [] if fault in ("other_changed_final", "after_route")
+                                 else ["fd22::1"])
                 self.assertEqual(self.lab.fleet.enabled, set("mp"))
                 self.assertFalse(self.lab.fleet.low)
                 self.assertEqual(self.lab.custom, {"p"})

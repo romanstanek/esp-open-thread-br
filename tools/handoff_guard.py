@@ -113,15 +113,24 @@ def initial_polls(polls, departing, survivor, live):
             "survivor reset or excess traffic before first event")
 
 
-def secondary_guard(polls, survivor, text, pair, sends):
+def secondary_guard(polls, survivor, text, pair, sends, *, window_us=None):
     """Bind probes 14–17 on the other peer to the primary train and survivor counters."""
     stream = scan(text, 8)
     require(stream.pair == pair and stream.sent == len(stream.rtts_ms) == 4 and not stream.timeouts_us,
             "incomplete or misdirected second peer probes")
     require(0 in sends and 18 in sends, "missing primary timing anchors")
+    if window_us is not None:
+        # Both processes launch before their first sends. Neither inferred
+        # duration can exceed its observed bound, even across midnight.
+        launch, finish = window_us
+        first = (stream.sends_us[0] - sends[0]) % _DAY
+        duration = stream.stamps_us[-1] - stream.sends_us[0]
+        require(max(launch, first) + duration <= finish + 5_000,
+                "second peer ping outside process window")
     for seq in range(4):
         offset = (stream.sends_us[seq] - sends[0]) % _DAY
         require(abs(offset - (14 + seq) * SECOND) <= SECOND // 2 and
+                abs(stream.sends_us[seq] - stream.sends_us[0] - seq * SECOND) <= SECOND // 2 and
                 stream.rtts_ms[seq] < 1000 and
                 offset + round(stream.rtts_ms[seq] * 1000) < sends[18] - sends[0],
                 "stale or late second peer probe")
@@ -132,7 +141,8 @@ def secondary_guard(polls, survivor, text, pair, sends):
             "missing paired traffic during second peer probes")
 
 
-def guard(polls, replies, target, survivor, *, preflight=None, secondary=None, observed_us=None):
+def guard(polls, replies, target, survivor, *, preflight=None, secondary=None, observed_us=None,
+          secondary_window_us=None):
     """Raise ValueError if either independent pre-withdrawal check fails."""
     rtts, sends = _echo(replies, target, 25, preflight, observed_us)
     require(all(rtts.get(i, SECOND) < SECOND for i in range(18, 22)), "missing or late guard reply")
@@ -141,4 +151,5 @@ def guard(polls, replies, target, survivor, *, preflight=None, secondary=None, o
     else:
         text, other = secondary
         require(preflight and _ip(other) != _ip(target), "missing second peer identity")
-        secondary_guard(polls, survivor, text, (preflight.pair[0], _ip(other)), sends)
+        secondary_guard(polls, survivor, text, (preflight.pair[0], _ip(other)), sends,
+                        window_us=secondary_window_us)

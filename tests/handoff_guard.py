@@ -31,11 +31,23 @@ class Guard(unittest.TestCase):
             extra = min(4, max(0, i - 14))
             rows.append((t, gateway, req + extra, rep + extra, denied))
 
-        def check(offset, delays, target="fd02::3"):
+        def check(offset, delays, target="fd02::3", *, window=None):
             text = capture(8, start + offset, delays).replace(PEER, target)
-            guard(rows, stream(start=start), PEER, "p", preflight=full, secondary=(text, target))
+            guard(rows, stream(start=start), PEER, "p", preflight=full, secondary=(text, target),
+                  secondary_window_us=window)
 
         check(14, [40] * 4)
+        # A delayed primary launch can move the secondary send earlier
+        # relative to primary seq 0 than to the collector clock.
+        check(13.9, [40, 40, 40, 955], window=(14_050_000, 18_000_000))
+        with self.assertRaisesRegex(ValueError, "outside process window"):
+            check(13.9, [40, 40, 40, 955], window=(14_050_001, 18_000_000))
+        # Each send fits its primary slot, yet the secondary train has
+        # a two-second gap between the first and second sends.
+        stretched = capture(8, start + 14.5, [40]*4).replace(PEER, "fd02::3")
+        stretched = stretched.replace("23:59:59.540000", "23:59:58.540000")
+        with self.assertRaises(ValueError):
+            guard(rows, stream(start=start), PEER, "p", preflight=full, secondary=(stretched, "fd02::3"))
         for offset, delays in ((13, [40] * 4), (15, [40] * 4), (14, [40, 40, 40, 1000]),
                                (14.25, [40, 40, 40, 800]), (14, [40, None, 40, 40])):
             with self.assertRaises(ValueError):

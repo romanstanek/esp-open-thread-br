@@ -1548,6 +1548,13 @@ verify all four route views and both host routes before stopping the
 departing gateway. A failed check cancels the withdrawal. Immediate
 trials keep their original single stream.
 
+Check the secondary stream's own one-second cadence within 500 ms
+of each expected offset from its first send. At poll 18 the collector
+requires process exit and saves the completed bytes. Both the elapsed
+time from launch and the offset from the first primary send must allow
+the final secondary reply, with 5 ms of clock tolerance. The bytes must
+still match before withdrawal and after primary collection.
+
 The full campaign reports 96 `secondary_replies` separately from the
 1,440 primary probes. Survivor counters include both streams and cannot
 identify which peer used which path. Current staged rotations with
@@ -2287,6 +2294,58 @@ X cases and lost six previously successful cases. For Y it recovered
 and from 1,265 to 1,283 for Y out of 4,800 each. All 2,800 trials
 restored forwarding. Gains depended on which peer was impaired.
 No hardware setting or automatic promotion rule changed.
+
+#### Full-size delivery after promotion
+
+After the radio-only build run these [Nexus tests](tests/mesh_retry.py).
+
+```sh
+python3 tests/mesh_retry.py build-ot-radio --followup --sweep
+python3 tests/mesh_retry.py build-ot-radio --confirm --sweep
+```
+
+On 24 December the survivor tried the opposite peer order above in
+400 matched cuts using seeds 201–300, both wired orders and separate
+X and Y impairments. The first six wired probes carried 1,232 bytes.
+The first pair of mesh checks remained incomplete at three seconds.
+Every decision required two fresh 1,232-byte mesh replies in the same
+window, missed heartbeats and corroborating host losses. All trials
+kept the 500 ms wired cadence. A stayed off for six additional seconds
+after the 12-second decision window, with 12 full-size wired probes
+and no new promotion in that period.
+
+The normal schedule continued mesh peer checks after promotion. The
+quiet schedule stopped those checks on promotion. Both used full-size
+wired payloads throughout and matched all measured observations up to
+promotion. The adaptive schedule followed the quiet rule and used
+eight-byte wired payloads only from second three until promotion.
+All three schedules matched through second three. Every wired probe
+after promotion immediately returned to the full payload size.
+
+| Schedule | Both peers by 12 s | Last four slots before 12 s all timely | All 12 follow-up slots timely |
+| --- | ---: | ---: | ---: |
+| Normal | 356/400 | 294/400 | 376/400 |
+| Quiet | 358/400 | 296/400 | 383/400 |
+| Adaptive | 400/400 | 400/400 | 400/400 |
+
+The adaptive schedule reached both peers in 5,151–6,676 ms. All
+9,726 full-size wired probes from promotion through second 18 returned
+within their slots. A separate confirmation on seeds 301–400 reached
+both peers by 6,686 ms in all 400 trials with all 9,714 post-promotion
+probes on time. Late replies cannot satisfy an earlier slot, and the
+replay checks each response against its original sequence and size.
+All runs checked restored forwarding through both gateways.
+
+In a separate control, the 12 quiet runs still unpromoted at second
+12 continued checking until promotion or second 18. Nine promoted,
+seven completed the final four slots and three never promoted. None
+of these later decisions counts toward the original deadline.
+
+This result concerns a controllable diagnostic workload. Smaller probes
+reduce both airtime and queued traffic while the old return path is
+unavailable. The comparison does not isolate those effects or establish
+recovery under sustained full-size application traffic. Host ingress
+is fixed in simulation. No live policy changed.
 
 ### Testing the recovering gateway before moving ordinary replies
 

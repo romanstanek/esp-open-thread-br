@@ -145,9 +145,11 @@ struct Trial
     static void Reply(otMessage *message, void *ctx)
     {
         auto &path = *static_cast<Path *>(ctx);
-        const auto size = path.trial.bytes;
+        // A delayed reply can belong to an earlier slot of a different
+        // size. Validate against that sequence's recorded request below.
+        const auto size = otMessageGetLength(message);
         uint8_t in[1280], out[1280];
-        if (otMessageGetLength(message) == size && otMessageRead(message, 0, in, size) == size &&
+        if ((size == 56 || size == 1280) && otMessageRead(message, 0, in, size) == size &&
             in[6] == 58 && in[40] == 129)
         {
             auto &t = path.trial.ForSequence(in[47]);
