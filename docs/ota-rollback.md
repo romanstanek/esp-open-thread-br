@@ -414,7 +414,11 @@ In both `before.log` and `after.log` retain the replies to `lab ota`,
 Both running images must have the boot ID and profile check formats. The
 checker requires the expected ELF and transport, the dataset channel,
 the same radio version, ready routes, matching OMR and RIO modes and
-`boot_check=match`. The second snapshot must show a new boot ID and a
+`boot_check=match`. A Thread route under `2000::/3` is accepted only
+when it matches the saved custom /64. Ethernet still requires a ULA.
+The separate handoff checker requires ULAs on both links. Synthetic
+OTA replay covers a matching global prefix, a mismatched prefix and
+automatic mode. The second snapshot must show a new boot ID and a
 completed `boot_restore=armed` record. A rejoining router can change
 its locator or partition. Retain separate device identity and traffic
 evidence. Without either option, preservation remains unchecked.

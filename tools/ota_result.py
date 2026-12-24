@@ -1,6 +1,7 @@
 """Check one isolated, two-slot OTA trial against retained readbacks, offline."""
 import argparse
 import hashlib
+from ipaddress import IPv6Network
 import json
 from pathlib import Path
 import re
@@ -119,7 +120,9 @@ def live_status(text, board, image, saved, channel, *, restarted):
     rio = ("low", "med", "high", "auto")[struct.unpack_from("b", saved, 3)[0] + 1]
     require(lines[-2:] == [f"Next boot: automatic, OMR={omr} RIO={rio} (requires matching dataset)",
                            "boot_check=match"])
-    state = parse_status(text)
+    # Only the custom prefix in the validated boot profile can authorize a global OMR.
+    custom = IPv6Network((saved[4:12] + bytes(8), 64)) if saved[1] else None
+    state = parse_status(text, ota_custom_omr=custom)
     require(state.ready and state.host == HOST_LINKS[board] and state.channel == channel and state.boot_id)
     return state
 

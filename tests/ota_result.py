@@ -1,5 +1,6 @@
 """Replay SDK boot selection and firmware status using fixture or retained images."""
 import hashlib
+from ipaddress import IPv6Network
 import json
 import os
 from pathlib import Path
@@ -13,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from ota_layout import build, LAYOUTS, MB
 from ota_result import review, saved_profile, SECTOR, OUTCOMES, unique, UnchangedFailure, transition
 from fleet_endurance import HOST_LINKS
+from handoff_topology import parse_status
 from ota_preflight import qualified
 
 
@@ -209,6 +211,31 @@ def profile_checks(directory, board, profile, outcome, slots, pair, before, afte
         assert old in log
         reject("after.log", log.replace(old, new), live=True)
     reject("before.log", (directory / "before.log").read_bytes().replace(b"boot_check=match", b""), live=True)
+
+    # A saved custom GUA may be the favored OMR, but only for OTA replay.
+    prefix = b"2001:db8:22::/64"
+    packed = IPv6Network(prefix.decode()).network_address.packed[:8]
+    custom = saved[:4] + packed + saved[12:]
+    for stage in ("before", "after"):
+        (directory / (stage + ".profile")).write_bytes(custom)
+        path = directory / (stage + ".log")
+        path.write_bytes(path.read_bytes().replace(b"fd22::/64", prefix))
+    assert review(directory, board, profile, outcome, live=True)["live_profile_checked"]
+    global_log = (directory / "after.log").read_bytes()
+    try:
+        parse_status(global_log.decode())
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("handoff accepted a global OMR")
+    for invalid in (b"2001:db8:23::/64", b"2001:db8:22::/63", b"fe80::/64", b"ff02::/64"):
+        reject("after.log", global_log.replace(prefix, invalid), live=True)
+    reject("after.log", global_log.replace(b"fd11::/64", b"2001:db8:11::/64"), live=True)
+    for stage in ("before", "after"):
+        (directory / (stage + ".profile")).write_bytes(custom[:1] + b"\x00" + custom[2:])
+        path = directory / (stage + ".log")
+        path.write_bytes(path.read_bytes().replace(b"OMR=custom", b"OMR=auto"))
+    expect_failure(live=True)
     (directory / "after.tlv").unlink()
     os.link(directory / "before.tlv", directory / "after.tlv")
     expect_failure()

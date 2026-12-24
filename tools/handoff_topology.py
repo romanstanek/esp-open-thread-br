@@ -69,7 +69,7 @@ class Board(Status):
         return self.router, self.address, self.mesh
 
 
-def parse_status(text):
+def parse_status(text, *, ota_custom_omr=None):
     require(isinstance(text, str))
     lines = [line.strip() for line in text.splitlines()]
     require(not any(BOOT_FAULT.match(line) for line in lines))
@@ -97,8 +97,12 @@ def parse_status(text):
     if ready:
         require(enabled == "1" and failures and not any(line.startswith("automatic routes inactive") for line in lines))
         routes = tuple(map(IPv6Network, ready))
-        require(routes[0] != routes[1] and all(net.prefixlen == 64 and "%" not in str(net)
-                and net.subnet_of(IPv6Network("fc00::/7")) for net in routes))
+        ethernet, thread = routes
+        ula = IPv6Network("fc00::/7")
+        require(ethernet != thread and all(net.prefixlen == 64 and "%" not in str(net) for net in routes))
+        require(ethernet.subnet_of(ula))
+        require(thread.subnet_of(ula) or
+                (thread == ota_custom_omr and thread.subnet_of(IPv6Network("2000::/3"))))
     boot = status_boot_id(lines, "p4_boot_id" if host == HOST_LINKS["p4"] else "uart_boot_id")
     return Status(role, enabled == "1", partition, locator, int(channel), elf, host, radio, routes, counters, boot)
 
