@@ -141,10 +141,10 @@ seconds. Losing all three left at least one record cached for up to
 from a remaining host address.
 
 The 48-hour physical soak started on 23 December cannot pass the
-zero-loss check. At 36 hours the four boards had 433 samples
-with no reported health issues. All 17,280 wired replies arrived through
-MP10, including three that took at least one second. Of 8,640 mesh
-probes, 8,639 returned. In round 2762 the P4 CLI
+zero-loss check. At 36 hours 35 minutes the four boards had 440 samples
+with no reported health issues. All 17,560 wired replies arrived through
+MP10, including three that took at least one second. Of 8,780 mesh
+probes, 8,779 returned. In round 2762 the P4 CLI
 reported one packet sent to MP10 and none received within one second.
 The opposite probe took 36 ms. The next round passed in both directions.
 The observer stopped and the collector continued for diagnosis.
@@ -160,6 +160,10 @@ TMF builds now record [router additions and removals](docs/health.md#router-neig
 Both Nexus builds captured neighbor addition 43 ms after the missed
 probe began. Replay of both physical captures returned unknown for
 neighbor changes because the installed images lack this history.
+In a [probe spacing sweep](docs/health.md#probe-spacing-during-direct-link-restoration),
+two misses occurred when the sampled return hop changed between
+probe dispatch and the request callback. No physical timing or
+route preference changed.
 
 The [router promotion experiment](docs/health.md#echo-delivery-during-router-promotion)
 on 24 December found 53 missing reply callbacks in 11,400 delayed
@@ -403,6 +407,22 @@ waiting for a route recovered all 74 missing replies per 1,500 simulated
 probes, with 34 arriving late. Matching the send times eliminated the
 observed difference between 100 and 500 ms installation intervals.
 No firmware timing setting changed.
+
+On 24 December candidate `a4313ea` passed the clean host suite,
+all four Backbone TMF builds and the independent artifact recheck.
+The first run stopped on an [upstream SRP startup delay](docs/srp.md#diagnose-a-failed-advertising-proxy-simulation).
+The unchanged rerun passed. The report SHA-256 is
+`8e7b3584ef66395d75dd2d3806d7f852407165bb491824c6c5807cbc5e492ddf`.
+ELF SHA-256 prefixes are `2e71d864a6600b4b` (S3),
+`a4329293f32ff412` (Waveshare), `0aa2f3f7bc3b4aef` (MP10) and
+`1684fa6db0fd2298` (P4). Automatic cleanup removed 8,663 compiler
+intermediates totaling 4,450.9 MiB. The checkout occupies 927 MiB.
+
+All eleven offline fixtures passed against this report, including
+24 simulated leader cuts and returns, 48 handoffs, 48 cable outages,
+48 discovery queries, simulated Matter control across 12 gateway
+pairs and a synthetic 48-hour soak. The images remain unflashed.
+Physical acceptance is unchanged.
 
 Candidate `1ab817e` passed the clean host suite, four Backbone TMF builds
 and the artifact recheck after automatic cleanup. Each ELF and app
