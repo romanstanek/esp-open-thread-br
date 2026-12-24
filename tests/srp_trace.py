@@ -5,6 +5,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 TOOL = ROOT / "tools/srp-trace.py"
@@ -230,6 +231,29 @@ delayed_trace = """\
 FAILED VerifyDnnsdRequests:414 - VerifyOrQuit(sDnssdRegKeyRequests.GetLength() == aRequestCounts.mKeyReg)
 """
 late = analyze_trace(delayed_trace)
+assert tool["initial_overrun"](late) is None  # Unattributed helper assertion.
+recorded = FIRST_MISS.replace("00:00:22.000 AdvanceTime",
+                              "00:00:22.000 [I] SrpClient-----: Use random tx jitter 1110 from [10, 1172]\n"
+                              "00:00:22.000 AdvanceTime")
+named = analyze_trace(recorded)
+assert tool["initial_overrun"](named) == 1110
+with patch.object(subprocess, "run") as run:
+    tool["replay_initial"](late, Path("unused"))
+    run.assert_not_called()
+    run.return_value = subprocess.CompletedProcess([], 0, stdout="controlled send=1110 ms deadline=1000 ms late=1\n")
+    try:
+        tool["replay_initial"](named, Path("boundary"))
+    except ValueError as error:
+        assert "controlled startup failed" in str(error)
+    else:
+        raise AssertionError("accepted incomplete controlled replay")
+    run.assert_called_once_with([Path("boundary"), "--first-ms", "1110"], stdout=subprocess.PIPE, text=True)
+assert tool["initial_overrun"](dict(named, passed=True)) is None
+assert tool["initial_overrun"](dict(named, assertions=named["assertions"] * 2)) is None
+assert tool["initial_overrun"](dict(named, scenarios=named["scenarios"] * 2)) is None
+for changed in (FIRST_MISS, recorded.replace("1110", "1000"), recorded.replace("1110", "1173"),
+                recorded.replace("mAdvTotal", "mOther"), recorded.replace("== 1)", "== 11)")):
+    assert tool["initial_overrun"](analyze_trace(changed)) is None
 assert not late["passed"] and late["scenarios"][0]["first_key_ms"] is None
 assert late["scenarios"][0]["first_jitter_margin_ms"] == -157
 assert late["scenarios"][0]["first_delay_lower_bound_ms"] == 775
@@ -239,6 +263,7 @@ line = delayed_trace.splitlines(keepends=True)[2]
 for replacement in ("", line * 2, line.replace("1215", "1156"), line.replace("22.000", "21.999"),
                     line.replace("SrpClient", "Other"), line.replace("1157", "1000")):
     result = analyze_trace(delayed_trace.replace(line, replacement))
+    assert tool["initial_overrun"](result) is None
     assert not any(f["kind"] == "initial_jitter_exceeds_wait" for f in result["findings"])
     if "jitter 1000" in replacement:
         assert result["scenarios"][0]["first_jitter_margin_ms"] == 0

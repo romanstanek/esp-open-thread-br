@@ -22,6 +22,23 @@ argument to `python3 tools/srp-trace.py --json`. Use `--openthread` with
 the source directory used for that simulation to read the client timers
 and test waits. Without a local SDK cache, the tool uses embedded defaults.
 
+For a single named first-advertisement assertion with a one-second
+deadline, a measured initial delay over that deadline and no logged
+registration, the host runner also replays the delay in the standalone
+startup simulator. To repeat from a saved trace, run
+`python3 tools/srp-trace.py --replay-initial build-ot-srp/openbr-startup-boundary "$trace"`.
+The analyzer still exits with failure for the original assertion.
+It skips ambiguous draws, unattributed helper failures and retry cases.
+
+On 24 December the first qualification attempt for `a4313ea` stopped
+in `TestSrpAdvProxyPendingNameConflicts`. The client drew 1,110 ms
+from a 10–1,172 ms window. In a controlled replay the proxy still had
+no advertisement at 1,000 ms. The first appeared at 1,110 ms. Both
+name conflicts were rejected, registration completed and removal
+succeeded. The standalone upstream suite later passed with fresh
+draws. The failed process ended at the assertion, so its subsequent
+behavior is unknown.
+
 The report compares the first logged DNS-SD key registration with the
 test deadline. For `ReplacedEntries` it also reports time left after the
 first response timeout. The retry can reuse existing DNS-SD requests.

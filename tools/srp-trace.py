@@ -9,6 +9,7 @@ trace actually logged them.
 import argparse
 import json
 import re
+import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -621,13 +622,53 @@ def load_source(cmake_cache=None, ot_root=None):
     return load_source_constants(ot_root)
 
 
+def initial_overrun(report):
+    """Select only an observed initial draw at the failed one-second check."""
+    if report["passed"] or len(report["assertions"]) != 1:
+        return None
+    failure, = report["assertions"]
+    name = failure["test"]
+    spec = DEFAULT_WAITS.get(name)
+    if (not spec or spec["first_wait_ms"] != 1000
+            or failure["check"] != f'VerifyOrQuit({spec["first_assert"]})'):
+        return None
+    matches = [s for s in report["scenarios"] if s["name"] == name]
+    if len(matches) != 1:
+        return None
+    row = matches[0]
+    draw = row.get("first_jitter_ms")
+    if (not row["ended"] and row.get("first_wait_ms") == 1000
+            and all(row.get(key) is None for key in ("first_key_ms", "first_host_ms", "first_service_ms"))
+            and draw is not None and 1000 < draw <= 10000):
+        return draw
+    return None
+
+
+def replay_initial(report, binary):
+    delay = initial_overrun(report)
+    if delay is None:
+        return
+    run = subprocess.run([binary, "--first-ms", str(delay)], stdout=subprocess.PIPE, text=True)
+    lines = run.stdout.splitlines()
+    if (run.returncode or lines.count(f"controlled send={delay} ms deadline=1000 ms late=1") != 1
+            or lines.count(f"PASS  startup pending at {delay} ms, both conflicts rejected, "
+                           "registration and removal confirmed") != 1):
+        raise ValueError(f"controlled startup failed at {delay} ms")
+    print(f"Controlled replay only: first send at {delay} ms, both conflicts rejected, "
+          "registration and removal confirmed. Original assertion failed.")
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("traces", nargs="+", type=Path)
     parser.add_argument("--cmake-cache", type=Path)
     parser.add_argument("--openthread", type=Path)
     parser.add_argument("--json", action="store_true")
+    parser.add_argument("--replay-initial", type=Path, metavar="OPENBR_STARTUP_BOUNDARY",
+                        help="replay measured first-send overruns in the standalone host simulator")
     args = parser.parse_args(argv)
+    if args.json and args.replay_initial:
+        parser.error("use --replay-initial with text output")
     source = load_source(args.cmake_cache, args.openthread)
     reports = []
     for path in args.traces:
@@ -639,6 +680,8 @@ def main(argv=None):
     else:
         for report in reports:
             print(format_report(report, report["path"]), end="")
+            if args.replay_initial:
+                replay_initial(report, args.replay_initial)
     failed = any(not report["passed"] for report in reports)
     return 1 if failed else 0
 

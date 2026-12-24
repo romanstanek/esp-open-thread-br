@@ -70,9 +70,21 @@ int main(int argc, char **argv)
         {"3199", 1000, 399}, {"3200", 1000, 400}, {"3201", 1000, 401},
     };
     const Schedule *schedule = nullptr;
-    VerifyOrQuit(argc == 2);
-    for (const auto &entry : cases) {
-        if (StringMatch(argv[1], entry.name)) schedule = &entry;
+    Schedule measured{"measured", 0, 0};
+    if (argc == 3 && StringMatch(argv[1], "--first-ms")) {
+        // Replay an observed overrun against the one-second deadline,
+        // independently of the named retry cases with the same numbers.
+        for (const char *p = argv[2]; *p; ++p) {
+            VerifyOrQuit(p - argv[2] < 5 && *p >= '0' && *p <= '9');
+            measured.first = 10 * measured.first + (*p - '0');
+        }
+        VerifyOrQuit(measured.first > 1000 && measured.first <= 10000);
+        schedule = &measured;
+    } else {
+        VerifyOrQuit(argc == 2);
+        for (const auto &entry : cases) {
+            if (StringMatch(argv[1], entry.name)) schedule = &entry;
+        }
     }
     VerifyOrQuit(schedule);
     const bool settled = false, retry = schedule->second != 0;

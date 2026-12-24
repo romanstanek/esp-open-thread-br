@@ -119,7 +119,8 @@ for suite in srp_server srp_adv_proxy dnssd_discovery_proxy mdns dns_client; do
         tail -n 15 "$trace" >&2
         if [[ $suite == srp_adv_proxy ]]; then
             # Diagnostics must never mask the original failure.
-            python3 tools/srp-trace.py --openthread "$ot" "$trace" >&2 || true
+            python3 tools/srp-trace.py --openthread "$ot" \
+                --replay-initial "$build/openbr-startup-boundary" "$trace" >&2 || true
         fi
         exit 1
     fi
