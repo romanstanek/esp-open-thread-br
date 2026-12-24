@@ -12,6 +12,7 @@ from fleet_endurance import build_directory
 from pair_preflight import MISSING_RADIO, router_identity
 from qualify import ROOT, check_profile, digest
 from qualify_fleet import regular
+from restore_trial import P4_BOOT_FORMAT, UART_BOOT_FORMAT, status_boot_id
 from verify import parse_uart_status, parse_usb_status, read_flags
 
 BOARDS = dict(s="s3", w="waveshare", m="mp10", p="p4")
@@ -24,8 +25,27 @@ def require(value):
         raise ValueError("invalid or inconsistent peer evidence")
 
 
+def boot_capable(root, board, btmf):
+    build = Path(root).resolve() / build_directory(board, btmf)
+    marker = P4_BOOT_FORMAT if board == "p4" else UART_BOOT_FORMAT
+    return marker in regular(build, "open_br_ping.elf").read_bytes()
+
+
+def bracket_id(lines, p4):
+    """Require the two status excerpts around an address read to agree."""
+    routers = [i for i, line in enumerate(lines) if line.startswith("thread_router ")]
+    require(len(routers) == 2)
+    key = "p4_boot_id" if p4 else "uart_boot_id"
+    first = status_boot_id(lines[:routers[1]], key)
+    require(first == status_boot_id(lines[routers[1]:], key))
+    return first
+
+
 def snapshot(text, elf, flags, network):
-    lines = iter(line.strip() for line in text.splitlines() if line.strip())
+    rows = [line.strip() for line in text.splitlines() if line.strip()]
+    p4 = flags["IDF_TARGET"] == '"esp32p4"'
+    boot = bracket_id(rows, p4)
+    lines = iter(rows)
 
     def command(name):
         require(next(lines, None) in (name, "open-br> " + name))
@@ -33,12 +53,14 @@ def snapshot(text, elf, flags, network):
     def status():
         command("lab status")
         require(next(lines, None) == "app_elf_sha256=" + elf)
-        parse = parse_usb_status if flags["IDF_TARGET"] == '"esp32p4"' else parse_uart_status
+        parse = parse_usb_status if p4 else parse_uart_status
         role, channel, radio = parse(next(lines, ""), flags)
         require(role in ("router", "leader") and 11 <= channel <= 26 and radio.isprintable()
                 and radio.lower() not in MISSING_RADIO and 0 < len(radio.encode()) < 127)
         locator, partition = router_identity(next(lines, ""))
-        return role, channel, radio, locator, partition
+        if boot:
+            require(next(lines, "") == ("p4_boot_id=" if p4 else "uart_boot_id=") + boot)
+        return role, channel, radio, locator, partition, boot
 
     identity = status()
     command("ot ipaddr -v")
@@ -107,7 +129,8 @@ def stable_peers(before, after, omr, root=ROOT, *, btmf=False):
                 captures.add(key)
                 pair.append(snapshot(log.read_text(), elf, flags, network))
             require(pair[0] == pair[1])
-            (role, channel, _, locator, partition), host, mesh = pair[0]
+            (role, channel, _, locator, partition, boot), host, mesh = pair[0]
+            require(bool(boot) == boot_capable(root, board, btmf))
             leaders += role == "leader"
             routers.add(locator)
             networks.add((channel, partition, mesh))

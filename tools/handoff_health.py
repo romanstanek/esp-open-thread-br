@@ -5,7 +5,7 @@ import re
 
 from endurance import SECTIONS, snapshots, summarize
 from fleet_endurance import PROFILES
-from handoff_peers import BOARDS
+from handoff_peers import BOARDS, bracket_id
 from qualify_fleet import regular
 
 
@@ -53,7 +53,8 @@ def read_sample(directory, label, seen):
     require(sample["tagged"] and sample["task_profile"] == PROFILES[BOARDS[label]]
             and sample.get("role") in ("leader", "router") and f' role={sample["role"]} ' in hosts[0],
             "health does not match handoff board")
-    return Reading(start, end, sample["t"], block, elf, (hosts[0], routers[0]))
+    boot = bracket_id(peer, BOARDS[label] == "p4")
+    return Reading(start, end, sample["t"], block, elf, (hosts[0], routers[0], boot))
 
 
 def radio_health(directories, *, span_s=None):
@@ -98,6 +99,7 @@ def radio_health(directories, *, span_s=None):
         require(not issues, f"{board}: invalid handoff health: {', '.join(sorted(issues))}")
         delta = result["segments"][0]["counter_delta"]
         report[board] = dict(samples=len(rows), uptime_span_s=rows[-1].uptime - rows[0].uptime,
+                             boot_id_checked=rows[0].identity[-1] is not None,
                              rcp_intervals_observed=result["rcp_intervals_observed"],
                              usb_intervals_observed=result["usb_intervals_observed"],
                              ip_errors={k: delta[k] for k in ("ip_tx_err", "ip_rx_err")} if delta else None)

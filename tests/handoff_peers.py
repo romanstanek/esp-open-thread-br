@@ -80,6 +80,30 @@ class Peers(unittest.TestCase):
             (self.root / build_directory(board, True) / "CMakeCache.txt").write_text(profile(board, True))
         self.assertEqual(self.read(btmf=True), self.expected)
 
+    def test_status_boot_id_coverage(self):
+        for label, board in BOARDS.items():
+            key = "p4_boot_id" if board == "p4" else "uart_boot_id"
+            tag = key + "=0123456789abcdef\n"
+            elf = self.root / build_directory(board) / "open_br_ping.elf"
+            old = digest(elf)
+            elf.write_bytes(elf.read_bytes() + key.encode() + b"=%016llx\n\x00")
+            paths = [directory / (label + ".log") for directory in (self.before, self.after)]
+            bare = paths[0].read_text().replace(old, digest(elf))
+            good = bare.replace("partition=17\n", "partition=17\n" + tag)
+            for path in paths:
+                path.write_text(bare)
+            with self.assertRaises(ValueError):
+                self.read()
+            for path in paths:
+                path.write_text(good)
+            self.assertEqual(self.read(), self.expected)
+            for bad in (good.replace(tag, "", 1), good.replace(tag, tag * 2, 1),
+                        good.replace(tag, tag.replace("abcdef", "123456"))):
+                paths[1].write_text(bad)
+                with self.assertRaises(ValueError):
+                    self.read()
+            paths[1].write_text(good)
+
     def test_mixed_fleet_profile(self):
         cache = self.root / build_directory("p4") / "CMakeCache.txt"
         for contents in (profile("p4", True), profile("p4") + "LAB_BTMF:BOOL=ON\n",

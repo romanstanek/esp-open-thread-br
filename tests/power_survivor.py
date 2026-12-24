@@ -16,18 +16,27 @@ HOST, PEER, A, B, MACS, BASE, S, MS, pcap, ping, timeline = (
 ROUTERS = routes["RA"], routes["RB"]
 BOARDS = "mp10", "p4"
 Lab = run_path(str(HERE / "handoff_trial.py"))["Lab"]
-from handoff_peers import BOARDS as LABELS
+from handoff_peers import BOARDS as LABELS, boot_capable
 from power_cut import verify
 from power_survivor import collect, review
 
 
+def boot_line(board, returned=False):
+    field = "p4_boot_id" if board == "p4" else "uart_boot_id"
+    number = 15 if returned else list(LABELS.values()).index(board) + 1
+    return f"{field}={number:016x}\n"
+
+
 class Console:
-    def __init__(self, root, pair=BOARDS, builds=None):
+    def __init__(self, root, pair=BOARDS, builds=None, *, tagged=()):
         self.lab = Lab("immediate", False)
         if builds:
+            assert not tagged
             self.lab.elfs = {key: builds[name] for key, name in LABELS.items()}
         else:
+            self.lab.boot_ids = {k for k, name in LABELS.items() if name in tagged}
             self.lab.builds(root)
+        self.capable = {b: boot_capable(root, b, bool(builds)) for b in pair}
         self.lab.fleet.enabled = set(k for k, name in LABELS.items() if name in pair)
         self.pair = pair
         self.t = -3 * S
@@ -64,6 +73,9 @@ class Console:
         text = self.lab.fleet.exchange(k, command)
         text = text.replace("fd11::", "fd02:1234::").replace("fd22::", "fd01:abcd::")
         text = text.replace(str("swmp".index(k)+1)*64, self.lab.elfs[k])
+        if self.capable[board]:
+            returned = board == self.pair[0] and self.t > 400*S
+            text = text.replace("partition=17\n", "partition=17\n" + boot_line(board, returned))
         if promoted:
             text = text.replace("partition=17", "partition=0")
         # Request 158 reaches B during its hold and is reinjected 100 ms
@@ -105,6 +117,8 @@ class Survivor(unittest.TestCase):
             result = verify(BytesIO(data), HOST, PEER, MACS, 233, size, self.cut,
                             ping=log, boards=BOARDS, routers=ROUTERS, polls=self.lines, build_root=self.root)
             self.assertEqual(result["survivor"]["election"]["reinjected"], 1)
+            self.assertFalse(result["survivor"]["departing_boot_id_checked"])
+            self.assertFalse(result["survivor"]["survivor_boot_id_checked"])
             self.assertEqual(result["survivor"]["health"]["usb_intervals"], 1)
             self.assertEqual(result["route_coverage"]["new"]["advertisements"], 1)
             self.assertEqual(result["promotion_window_after_cut_ns"], [125700*MS, 127000*MS])
@@ -126,6 +140,57 @@ class Survivor(unittest.TestCase):
             for private in ("fd01:", "fe80:", str(self.root), MACS[1], str(BASE)):
                 self.assertNotIn(private, report)
             self.assertEqual(subprocess.run([*args, "--promotion-start-ns", "1"], capture_output=True).returncode, 2)
+
+    def test_boot_id_matches_capabilities(self):
+        for tagged in (BOARDS, BOARDS[:1], BOARDS[1:]):
+            with self.subTest(tagged=tagged), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                console = Console(root, tagged=tagged)
+                path = root / "polls"
+                collect(path, BOARDS, console.exchange, 240, clock=console)
+                lines = path.read_text().splitlines()
+
+                def check(rows):
+                    return review(rows, BOARDS, root, False, HOST, PEER, self.cut)[4]
+
+                result = check(lines)
+                for board, key in zip(BOARDS, ("departing_boot_id_checked", "survivor_boot_id_checked")):
+                    self.assertEqual(result[key], board in tagged)
+                    marker = boot_line(board).strip()
+                    self.assertNotIn(marker.split("=")[1], json.dumps(result))
+                    rows = list(map(json.loads, lines))
+                    for row in rows:
+                        if row["board"] == board and row["command"] == "lab status":
+                            if board in tagged:
+                                row["reply"] = row["reply"].replace(marker + "\n", "")
+                            else:
+                                row["reply"] = row["reply"].replace("routes ready", marker + "\nroutes ready")
+                    with self.assertRaisesRegex(ValueError, "boot ID"):
+                        check(map(json.dumps, rows))
+
+    def test_survivor_boot_spans_election(self):
+        for boards in (BOARDS, BOARDS[::-1]):
+            with self.subTest(boards=boards), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                console = Console(root, boards, tagged=boards)
+                path = root / "polls"
+                collect(path, boards, console.exchange, 240, clock=console)
+                lines = path.read_text().splitlines()
+                marker = boot_line(boards[1]).strip()
+                changed = boot_line(boards[1], True).strip()
+                for bad in ("", boot_line(boards[0]), boot_line(boards[1]) * 2):
+                    altered = lines.copy()
+                    row = json.loads(altered[self.change])
+                    row["reply"] = row["reply"].replace(boot_line(boards[1]), bad)
+                    altered[self.change] = json.dumps(row)
+                    with self.subTest(bad=bad), self.assertRaises(ValueError):
+                        review(altered, boards, root, False, HOST, PEER, self.cut)
+                for indexes in ([1], [self.change-1], [self.change], [-1], range(self.change, len(lines))):
+                    altered = lines.copy()
+                    for i in indexes:
+                        altered[i] = altered[i].replace(marker, changed)
+                    with self.subTest(indexes=indexes), self.assertRaisesRegex(ValueError, "router identity"):
+                        review(altered, boards, root, False, HOST, PEER, self.cut)
 
     def test_counter_crossing(self):
         for index, old, new in ((self.change-1, "0", "1"), (self.change, "1", "0")):
@@ -208,6 +273,8 @@ if __name__ == "__main__":
                                     boards=(a, b), routers=ROUTERS, polls=path.read_text().splitlines(),
                                     build_root=root, btmf=True)
                     trial.assertEqual(result["sustained_start"], 172)
+                    trial.assertEqual(result["survivor"]["departing_boot_id_checked"], lab.capable[a])
+                    trial.assertEqual(result["survivor"]["survivor_boot_id_checked"], lab.capable[b])
         print("PASS  24 simulated guarded power cuts using four retained Backbone TMF builds")
     else:
         unittest.main()

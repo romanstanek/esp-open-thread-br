@@ -6,7 +6,7 @@ import time
 
 from endurance import IP, SECTIONS, USB_COUNTERS, ip_delta, snapshots, summarize
 from fleet_endurance import PROFILES
-from handoff_peers import peer_build
+from handoff_peers import boot_capable, peer_build
 from handoff_topology import parse_status
 from mdns_wire import require
 from power_survivor import CLOCK_ERROR, ELECTION, HEALTH, SECOND, STATUS, ordered
@@ -104,10 +104,12 @@ def review(lines, boards, builds, btmf, host, peer, return_ns, prior_lines, *, f
     before, after = poll_bounds(rows, boards, prior)
     require(type(return_ns) is int and before < return_ns < after, "return outside console bounds")
     expected = {board: peer_build(builds, board, btmf) for board in boards}
+    capable = {board: boot_capable(builds, board, btmf) for board in boards}
 
     def status(row):
         check_commands(row["reply"].splitlines())
         state = parse_status(row["reply"])
+        require((state.boot_id is not None) == capable[row["board"]], "return boot ID disagrees with build")
         elf, flags = expected[row["board"]]
         parse = parse_usb_status if row["board"] == "p4" else parse_uart_status
         identity = f"{state.host} role={state.role} channel={state.channel} rcp={state.radio}"
@@ -118,9 +120,14 @@ def review(lines, boards, builds, btmf, host, peer, return_ns, prior_lines, *, f
 
     original, leader = status(prior[0]), status(prior[-1])
     first, returned, last = status(rows[0]), status(rows[3]), status(rows[5])
+    # B must retain its boot through promotion, the gap and both return
+    # polls. Only A undergoes a cold start, so its boot ID must change.
+    require(all(status(row).boot_id == leader.boot_id for row in prior[1:-1] if row["command"] == STATUS)
+            and leader.boot_id == first.boot_id == last.boot_id, "survivor boot changed")
+    require(not capable[a] or original.boot_id != returned.boot_id, "returning boot ID unchanged")
     require(leader.role == "leader" and leader.router == first.router == last.router
             and returned.role == "router" and returned.partition == leader.partition
-            and returned.locator != leader.locator and returned.router[3:] == original.router[3:]
+            and returned.locator != leader.locator and returned.configuration == original.configuration
             and returned.routes == first.routes == last.routes == leader.routes == original.routes,
             "return identity changed")
     require(all(x <= y <= z for x, y, z in zip(leader.counters, first.counters, last.counters)),
@@ -161,6 +168,7 @@ def review(lines, boards, builds, btmf, host, peer, return_ns, prior_lines, *, f
     require(survivor_ip and all(k in sample["counters"] for k in IP), "missing return IP counters")
     returned_ip = {k: sample["counters"][k] for k in IP}
     return before, after, dict(locator_changed=original.locator != returned.locator, health=survivor,
+                               survivor_boot_id_checked=capable[b], returning_boot_id_checked=capable[a],
                                survivor_ip=survivor_ip, returned_ip=returned_ip,
                                returned_uptime_s=sample["t"], armed_ms=armed, forwarding=forwarding,
                                returned_forwarding=dict(zip(fields, returned.counters)))

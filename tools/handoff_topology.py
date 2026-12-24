@@ -11,6 +11,7 @@ from endurance import BOOT_FAULT
 from fleet_endurance import HOST_LINKS
 from handoff_peers import BOARDS, ROW
 from pair_preflight import MISSING_RADIO, router_identity
+from restore_trial import status_boot_id
 
 
 def require(ok):
@@ -30,10 +31,16 @@ class Status:
     radio: str
     routes: tuple
     counters: tuple
+    boot_id: str | None
+
+    @property
+    def configuration(self):
+        """Fields expected to survive both promotion and a cold start."""
+        return self.channel, self.elf, self.host, self.radio
 
     @property
     def router(self):
-        return self.role, self.partition, self.locator, self.channel, self.elf, self.host, self.radio
+        return self.role, self.partition, self.locator, self.configuration, self.boot_id
 
     @property
     def ready(self):
@@ -92,7 +99,8 @@ def parse_status(text):
         routes = tuple(map(IPv6Network, ready))
         require(routes[0] != routes[1] and all(net.prefixlen == 64 and "%" not in str(net)
                 and net.subnet_of(IPv6Network("fc00::/7")) for net in routes))
-    return Status(role, enabled == "1", partition, locator, int(channel), elf, host, radio, routes, counters)
+    boot = status_boot_id(lines, "p4_boot_id" if host == HOST_LINKS["p4"] else "uart_boot_id")
+    return Status(role, enabled == "1", partition, locator, int(channel), elf, host, radio, routes, counters, boot)
 
 
 def ot(exchange, label, command):

@@ -7,7 +7,7 @@ import time
 
 from endurance import SECTIONS, snapshots, summarize
 from fleet_endurance import PROFILES
-from handoff_peers import peer_build
+from handoff_peers import boot_capable, peer_build
 from handoff_topology import parse_status
 from mdns_wire import require
 from soak_report import unique_fields
@@ -95,6 +95,7 @@ def review(lines, boards, builds, btmf, host, peer, cut):
     rows = [json.loads(line, object_pairs_hook=unique_fields) for line in lines]
     ordered(rows, boards)
     expected = {board: peer_build(builds, board, btmf) for board in boards}
+    capable = {board: boot_capable(builds, board, btmf) for board in boards}
     states, polls, counters = [], [], []
     departing = None
     for row in rows:
@@ -102,6 +103,7 @@ def review(lines, boards, builds, btmf, host, peer, cut):
             continue
         text = row["reply"]
         state = parse_status(text)
+        require((state.boot_id is not None) == capable[row["board"]], "boot ID disagrees with firmware")
         elf, flags = expected[row["board"]]
         parse = parse_usb_status if row["board"] == "p4" else parse_uart_status
         require(elf == state.elf and parse(f"{state.host} role={state.role} channel={state.channel} rcp={state.radio}",
@@ -134,8 +136,10 @@ def review(lines, boards, builds, btmf, host, peer, cut):
     require(2 <= change <= len(states) - 2 and polls[1]["end"][0] + CLOCK_ERROR < cut,
             "missing baseline or stable promotion")
     promoted = states[change]
+    # The survivor changes role and partition, but its boot must span
+    # the entire election. The router tuple includes the boot ID.
     require(promoted.partition != initial.partition and promoted.locator == initial.locator
-            and promoted.router[3:] == initial.router[3:]
+            and promoted.configuration == initial.configuration and promoted.boot_id == initial.boot_id
             and all(state.router == (initial if i < change else promoted).router for i, state in enumerate(states)),
             "unstable router identity")
     # The OT lock is released between reading the role and printing lab_stats.
@@ -151,6 +155,7 @@ def review(lines, boards, builds, btmf, host, peer, cut):
     transit = {name: last - first for name, first, last in
                zip(("requests", "replies", "denied"), initial.counters, states[-1].counters)}
     summary = dict(polls=len(polls), forwarding=transit, election=delta["deltas"], refused=delta["refused"],
+                   departing_boot_id_checked=capable[boards[0]], survivor_boot_id_checked=capable[boards[1]],
                    health=health(rows[2], rows[-2], boards[1], initial.elf))
     # A hold attempt (including a refusal) needs a distinct request at B
     # by the poll that reports it. Keep absolute bounds out of the report.

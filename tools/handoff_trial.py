@@ -11,7 +11,7 @@ import time
 from endurance import BOOT_FAULT
 from handoff_health import radio_health
 from handoff_guard import guard, initial_guard, initial_polls
-from handoff_peers import BOARDS, peer_build, snapshot as peer_snapshot, stable_peers
+from handoff_peers import BOARDS, boot_capable, peer_build, snapshot as peer_snapshot, stable_peers
 from qualify import ROOT
 from handoff_preflight import endpoints, scan, verify
 from handoff_rotation import MODES, RESTORE_FILES, check_timing, require, restored_probe, review, schedule
@@ -61,6 +61,7 @@ def capture_peers(directory, exchange, baseline, prefix, builds, btmf, clock, *,
     for k, board in BOARDS.items():
         elf, flags = peer_build(builds, board, btmf)
         require(elf == baseline[k].elf, "running board does not match build")
+        require(bool(baseline[k].boot_id) == boot_capable(builds, board, btmf), "boot ID coverage mismatch")
         path = directory / (k + ".log")
         with private(path) as f:
             for cmd in ("lab status", "ot ipaddr -v", "lab status"):
@@ -71,7 +72,8 @@ def capture_peers(directory, exchange, baseline, prefix, builds, btmf, clock, *,
                     require(status.router == baseline[k].router and status.enabled == baseline[k].enabled
                             and status.routes == baseline[k].routes, "unstable peer")
                     for line in data.splitlines():
-                        if line.strip().startswith(("app_elf_sha256=", "host=", "thread_router ")):
+                        if line.strip().startswith(("app_elf_sha256=", "host=", "thread_router ",
+                                                    "uart_boot_id=", "p4_boot_id=")):
                             print(line.strip(), file=f)
                 else:
                     print(data.strip(), file=f)

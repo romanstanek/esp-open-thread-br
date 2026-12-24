@@ -14,7 +14,9 @@ Use [handoff_peers.py](../tools/handoff_peers.py) to connect the echo targets in
    lab status
    ```
 
-   Keep each command echo, optionally including the `open-br> ` prompt. For **each** status retain only the first three output lines beginning with `app_elf_sha256=`, `host=` and `thread_router `. For the address command keep **every** row through the final `Done`. Omit timestamps, colors, trailing prompts and unrelated log messages. Preserve the original full captures separately. Recapture incomplete or interleaved output.
+   Keep each command echo, optionally including the `open-br> ` prompt. For **each** status retain the lines beginning with `app_elf_sha256=`, `host=` and `thread_router `, followed by `uart_boot_id=` or `p4_boot_id=` when the image prints it. The ID must be present in every poll for that image and stable throughout the session. Older firmware without the field provides no boot ID evidence.
+
+   For the address command keep **every** row through the final `Done`. Omit timestamps, colors, trailing prompts and unrelated log messages. Preserve the original full captures separately. Recapture incomplete or interleaved output.
 4. Repeat independently in `private/after` as soon as the trial series ends. A single pair of snapshots may bracket both rotations only when the same network, roles, router locators, firmware and addresses remain stable. Start a new session after any known change. Never substitute a later snapshot for missing historical evidence.
 
 ## Create and use the private map

@@ -18,8 +18,8 @@ ARMED = ("boot_restore=armed started_ms=1000 finished_ms=13000 role_waits=10 lin
          "role_retries=0 link_retries=0\n")
 
 
-def fixture(root, boards, builds=None):
-    console = Console(root, boards, builds)
+def fixture(root, boards, builds=None, *, tagged=()):
+    console = Console(root, boards, builds, tagged=tagged)
 
     def exchange(board, command):
         if board == boards[1]:

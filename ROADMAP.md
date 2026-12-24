@@ -3339,6 +3339,22 @@ advanced 48,599 seconds. These images lack per-poll boot IDs on all
 four boards, so the additional continuity check remains unverified
 on hardware.
 
+### Host continuity during failover replay on December 23
+
+The [handoff campaign](FAILOVER-PLAN.md#radio-health-across-a-handoff-campaign)
+and power-cut checks now compare host boot IDs against the capabilities
+of each retained image. Across 138 focused tests, negative cases included
+a restart between otherwise consistent rotations, a survivor reboot
+during the gap between captures and an unchanged boot ID on the returning
+leader. All three invalidated the corresponding replay.
+
+Both `f919aae` and `31fc881` passed 48 simulated handoffs, four
+restorations, 24 guarded cuts and 24 cut-and-return cases per fleet.
+The newer images supported IDs on all four hosts. The earlier P4 image
+provided no boot ID evidence. These simulations used synthetic console
+and packet observations. Physical power interruption and automatic return
+on the candidate remain open.
+
 ## Evidence for every milestone
 
 - Run [host tests](tools/test.sh) and [firmware verification](tools/verify.py)

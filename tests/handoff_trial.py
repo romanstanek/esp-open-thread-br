@@ -11,7 +11,7 @@ import unittest
 from soak_fixtures import record
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-from handoff_peers import BOARDS, digest
+from handoff_peers import BOARDS, boot_capable, digest
 from handoff_trial import run, run_all
 from handoff_rotation import MODES, review, review_campaign, schedule
 
@@ -23,7 +23,13 @@ HEALTH_FAULTS = ("usb_reconnect", "rcp_fault", "mixed_usb", "clock_jump")
 
 class Lab:
     def builds(self, root):
-        self.elfs = {k: digest(fixture_build(root, name)[0]) for k, name in BOARDS.items()}
+        self.elfs = {}
+        for k, name in BOARDS.items():
+            elf, _ = fixture_build(root, name)
+            if k in self.boot_ids:
+                key = "p4" if k == "p" else "uart"
+                elf.write_bytes(elf.read_bytes() + f"{key}_boot_id=%016llx\n\x00".encode())
+            self.elfs[k] = digest(elf)
         if self.fault == "mismatch":
             self.elfs["p"] = "a" * 64
         return root
@@ -42,6 +48,7 @@ class Lab:
         self.restorations = []
         self.health_reads = dict.fromkeys(BOARDS, 0)
         self.usb_health = True
+        self.boot_ids = set()
 
     def health(self, k):
         self.health_reads[k] += 1
@@ -150,6 +157,12 @@ class Lab:
             data = self.fleet.exchange(k, command)
             if command == "lab status":
                 data = data.replace(str("swmp".index(k) + 1) * 64, self.elfs[k])
+                if k in self.boot_ids:
+                    key = "p4" if k == "p" else "uart"
+                    value = "swmp".index(k) + 1
+                    if self.fault == "reboot_" + k and self.departures:
+                        value += 16
+                    data = data.replace("partition=17\n", f"partition=17\n{key}_boot_id={value:016x}\n")
             return data
         return "Done"
 
@@ -217,8 +230,9 @@ class Lab:
             self.start = None
 
 
-def all_passes(root, *, builds=None, fault=None):
+def all_passes(root, *, builds=None, fault=None, boot_ids=()):
     lab = Lab("immediate", False)
+    lab.boot_ids = set(boot_ids)
     lab.edges = iter(edge for mode in MODES for alt in (False, True) for edge in schedule(alt))
     if builds is None:
         build_root = lab.builds(root)
@@ -229,6 +243,7 @@ def all_passes(root, *, builds=None, fault=None):
         # A retained fleet may predate USB health reporting.
         lab.usb_health = b"usb_restore_requests=" in (build_root / "build-p4-btmf/open_br_ping.bin").read_bytes()
         lab.elfs = {k: elfs[name] for k, name in BOARDS.items()}
+        lab.boot_ids = {k for k, name in BOARDS.items() if boot_capable(build_root, name, True)}
 
     reservations = []
 
@@ -258,6 +273,8 @@ def all_passes(root, *, builds=None, fault=None):
     assert lab.health_reads == dict.fromkeys(BOARDS, 8)
     assert report["radio_health"]["p4"]["usb_intervals_observed"] == (7 if lab.usb_health else 0)
     assert all(report["radio_health"][board]["rcp_intervals_observed"] == 7 for board in BOARDS.values())
+    assert all(report["radio_health"][board]["boot_id_checked"] == (label in lab.boot_ids)
+               for label, board in BOARDS.items())
     assert len(report["restored_transit"]) == 4
     assert all(set(peers) == {"s", "w"} and sum(sum(peer["replies"].values()) for peer in peers.values()) == 6
                for peers in report["restored_transit"].values())
@@ -268,6 +285,21 @@ def all_passes(root, *, builds=None, fault=None):
 
 
 class Collector(unittest.TestCase):
+    def test_cross_pass_reboot(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            all_passes(root, boot_ids=BOARDS)
+            last = root / "campaign" / "staged-alternate"
+            for side in ("before", "after"):
+                path = last / side / "p.log"
+                path.write_text(path.read_text().replace("p4_boot_id=0000000000000004",
+                                                         "p4_boot_id=0000000000000014"))
+            # This pass alone remains internally consistent.
+            review(last / "runner.txt", last / "session", "staged", alternate=True,
+                   peer_map=last / "peers.json", transit=True)
+            with self.assertRaisesRegex(ValueError, "identity changed"):
+                review_campaign(root / "campaign", root)
+
     def test_four_passes(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -306,11 +338,12 @@ class Collector(unittest.TestCase):
                     all_passes(Path(tmp), fault=fault)
                 self.assertFalse((Path(tmp) / "campaign/matrix.json").exists())
 
-    def collect(self, mode="staged", alternate=True, fault=None):
+    def collect(self, mode="staged", alternate=True, fault=None, *, boot_ids=()):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name) / "session"
         self.lab = Lab(mode, alternate, fault)
+        self.lab.boot_ids = set(boot_ids)
         return run(self.root, mode, alternate=alternate, exchange=self.lab.exchange,
                    host=self.lab, clock=self.lab, builds=self.lab.builds(self.root.parent),
                    preflight=lambda: fault != "unsafe")
@@ -341,6 +374,23 @@ class Collector(unittest.TestCase):
                     self.assertTrue((self.root / "restored.large").exists())
                     self.assertTrue((self.root / "restored-w.large").exists())
                     self.assertEqual(self.lab.restorations, ["fd22::1", "fd22::2"])
+
+    def test_changed_boot_during_handoff(self):
+        result = self.collect(boot_ids=BOARDS)
+        for label in BOARDS:
+            key = "p4" if label == "p" else "uart"
+            value = "swmp".index(label) + 1
+            for side in ("before", "after"):
+                text = (self.root / side / f"{label}.log").read_text()
+                self.assertEqual(text.count(f"partition=17\n{key}_boot_id={value:016x}\n"), 2)
+            self.assertNotIn(f"{value:016x}", json.dumps(result))
+        # Preserve the firmware, topology, health clock and counters. Only
+        # a new boot identity exposes the simulated restart.
+        for k in BOARDS:
+            with self.subTest(board=k):
+                with self.assertRaises(ValueError):
+                    self.collect(fault="reboot_" + k, boot_ids=BOARDS)
+                self.assertTrue(self.lab.departures)
 
     def test_radio_faults_during_pass(self):
         for fault in HEALTH_FAULTS:

@@ -761,6 +761,12 @@ health poll. The helper does not initiate any power change. Keep the
 separate power edge measurement and original console recordings. Ensure
 that polling the leader before the cut does not introduce USB back-power.
 
+Keep the host boot ID in every raw status reply. The checker uses the
+retained ELF for each board to determine whether to expect a UART or P4
+boot ID. The survivor must retain its ID through promotion even as its
+role and partition change. The departing board has only one pre-cut
+observation. A new boot can be checked only on return.
+
 ```sh
 python3 tools/power_cut.py "$RUN/tap.pcap" "$HOST_IP" "$PEER" \
   --macs "$HOST_MAC" "$A_MAC" "$B_MAC" --routers "$A_LINK_LOCAL" "$B_LINK_LOCAL" \
@@ -873,6 +879,13 @@ observed reply needs a successful Thread IP receive on its egress
 gateway. B's traffic between captures cannot satisfy the second window.
 These are aggregate lower bounds. No other echo workload may use
 these routers.
+
+On images with boot IDs, the return replay also requires a different
+ID on A and the same ID on B across both captures, including the gap
+between them. Check `returning_boot_id_checked` and
+`survivor_boot_id_checked` in `console`. A false value indicates legacy
+firmware without that evidence. A changed ID alone cannot establish
+the cause or exact number of resets. Preserve the power measurements.
 
 `--require-round-trip` requires at least one matched request and reply
 through A with the request sent strictly after A's first positive /64 RIO.
@@ -1174,6 +1187,13 @@ and the six system and OpenThread lines. Keep the files together.
 The `transit sw radio swmp` runner entry requires these captures on
 replay. Older single-pass reports have null `radio_health` when no
 health records were collected.
+
+For current images the private excerpts retain the host boot ID after
+each router identity. The collector checks it at every status read.
+Campaign replay checks it around each health sample and across passes,
+including a restart that leaves the same addresses and firmware in
+place. The public `radio_health` entry reports `boot_id_checked` for
+each board without publishing the ID.
 
 Replay the four passes independently of the saved matrix with the
 same local firmware artifacts. Add `--btmf` for Backbone TMF builds.

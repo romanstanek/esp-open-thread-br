@@ -16,7 +16,7 @@ HOST, PEER, MACS, ROUTERS, BOARDS, BASE, S, MS, A, B, pcap, ping = (
     prior[name] for name in ("HOST", "PEER", "MACS", "ROUTERS", "BOARDS", "BASE", "S", "MS",
                              "A", "B", "pcap", "ping"))
 from power_return import verify
-from handoff_peers import BOARDS as LABELS
+from handoff_peers import BOARDS as LABELS, boot_capable
 fixture = run_path(str(HERE / "return_routers.py"))["fixture"]
 capture = prior["cut"]["capture"]
 echo = prior["cut"]["fixture"]["echo"]
@@ -74,8 +74,41 @@ class Return(unittest.TestCase):
             self.assertEqual(result["recovery"]["final_success_span_ns"], 80*S)
             self.assertEqual(result["route_coverage"]["first_positive_after_return_ns"], 30500*MS)
             self.assertEqual(result["recovery"]["missing"], [])
+            self.assertFalse(result["console"]["returning_boot_id_checked"])
+            self.assertFalse(result["console"]["survivor_boot_id_checked"])
             for secret in (str(HOST), str(PEER), str(BASE), str(self.root), *MACS, *map(str, ROUTERS)):
                 self.assertNotIn(secret, json.dumps(result))
+
+    def test_boots(self):
+        # Bind synthetic firmware to the real format strings. Cover both
+        # directions so a P4 restart and a UART restart are each observed.
+        for pair in (BOARDS, BOARDS[::-1]):
+            with self.subTest(pair=pair), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                lines = fixture(root, pair, tagged=pair)
+                report = replay(root, lines, pair)
+                self.assertTrue(report["console"]["returning_boot_id_checked"])
+                self.assertTrue(report["console"]["survivor_boot_id_checked"])
+                original, survivor = (prior["boot_line"](board) for board in pair)
+                returned = prior["boot_line"](pair[0], True)
+                for marker in (original, survivor, returned):
+                    self.assertNotIn(marker.strip().split("=")[1], json.dumps(report))
+                for phase, index in ((0, 0), (0, 1), (0, 80), (0, -1), (1, 0), (1, 3), (1, 5)):
+                    row = json.loads(lines[phase][index])
+                    marker = survivor if row["board"] == pair[1] else (returned if phase else original)
+                    self.assertIn(marker, row["reply"])
+                    changed = prior["boot_line"](row["board"], marker != returned)
+                    for replacement in ("", changed):
+                        bad = [rows.copy() for rows in lines]
+                        bad[phase][index] = json.dumps(dict(row, reply=row["reply"].replace(marker, replacement)))
+                        with self.subTest(phase=phase, index=index, removed=not replacement), self.assertRaises(ValueError):
+                            replay(root, bad, pair)
+                # A reboot in the unobserved window still invalidates B,
+                # even with internally consistent observations on each side.
+                later = [line.replace(survivor.strip(), prior["boot_line"](pair[1], True).strip())
+                         for line in lines[1]]
+                with self.assertRaises(ValueError):
+                    replay(root, (lines[0], later), pair)
 
     def test_short_or_inconsistent(self):
         for kwargs in (dict(return_ns=RETURN-12*S), dict(return_ns=RETURN+S//2),
@@ -199,6 +232,8 @@ if __name__ == "__main__":
             for size in (8, 1232):
                 report = replay(root, lines, pair, size, True, require_round_trip=True)
                 assert report["recovery"]["replies"] == COUNT
+                for key, board in zip(("returning", "survivor"), pair):
+                    assert report["console"][key + "_boot_id_checked"] == boot_capable(root, board, True)
         print("PASS  24 simulated leader cuts and automatic returns across four retained builds")
     else:
         unittest.main()
