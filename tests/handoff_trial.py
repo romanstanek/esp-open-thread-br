@@ -21,12 +21,14 @@ from handoff_preflight import scan
 from qualify_fleet import SCOPE
 from handoff_trial import run, run_all
 from handoff_rotation import MODES, review, review_campaign, schedule
+from handoff_tap_fixture import _wire
 
 capture = runpy.run_path(str(Path(__file__).with_name("handoff_preflight.py")))["capture"]
 Fleet = runpy.run_path(str(Path(__file__).with_name("handoff_topology.py")))["Fleet"]
 fixtures = runpy.run_path(str(Path(__file__).with_name("handoff_peers.py")))
 fixture_build = fixtures["fixture_build"]
 HEALTH_FAULTS = ("usb_reconnect", "rcp_fault", "mixed_usb", "clock_jump")
+ADMIT_MARKER = b"admit_trace=end x_id="
 
 
 class Lab:
@@ -47,6 +49,8 @@ class Lab:
                 elf.with_suffix(".bin").write_bytes(markers)
             if k in self.extended:
                 elf.write_bytes(elf.read_bytes() + b" mac_unknown=%lu mac_sec=%lu\0")
+            if k in self.admissions:
+                elf.write_bytes(elf.read_bytes() + ADMIT_MARKER)
             self.elfs[k] = digest(elf)
         if self.fault == "mismatch":
             self.elfs["p"] = "a" * 64
@@ -73,6 +77,37 @@ class Lab:
         self.histories = set()
         self.timed = set()
         self.extended = set()
+        self.admissions = set()
+        self.armed = None
+        self.end_timeout = False
+
+    def admit(self, k, command):
+        assert k in self.admissions and k in self.fleet.enabled
+        error = "Command returned non-zero error code: 0x1 (ERROR)"
+        if command != "lab admittrace end":
+            assert self.armed is None and self.start is None
+            if self.fault == "admit_refused":
+                return error
+            self.armed = k, command
+            self.armed_at = self.t
+            self.admit_count = 0
+            if self.fault == "admit_timeout":
+                raise TimeoutError("arm ack lost")
+            return "admit_trace=armed\n"
+        assert self.armed and self.armed[0] == k
+        if self.fault == "end_timeout" and not self.end_timeout:
+            self.end_timeout = True
+            raise TimeoutError("end not delivered")
+        self.armed = None
+        # Match the synthetic tap's seq 10 switch and independent secondary train.
+        ident = _wire["IDENT"]
+        x = ((1 << self.admit_count) - 1) & ~0x3ff
+        y = 15 if self.admit_count and self.other else 0
+        elapsed = round((self.t - self.armed_at) * 1_000_000)
+        conflict = self.fault == "admit_conflict"
+        return (f"admit_trace=end x_id={ident if x else 0} x_payload={8 if x else 0} x={x:016x} "
+                f"y_id={ident + 2 if y else 0} y_payload={8 if y else 0} y={y:016x} "
+                f"elapsed_us={elapsed} conflict={int(conflict)}\n" + (error if conflict else ""))
 
     def health(self, k):
         self.health_reads[k] += 1
@@ -177,6 +212,8 @@ class Lab:
 
     def exchange(self, k, command):
         self.commands.append((k, command))
+        if command.startswith("lab admittrace "):
+            return self.admit(k, command)
         if command == "lab health":
             return self.health(k)
         if self.start is not None and command == "lab status":
@@ -357,6 +394,11 @@ class Lab:
             self.other = None
             d, = set(BOARDS) - {self.a, self.b, c}
             self.expected_other = f"fd22::{'swmp'.index(d) + 1}"
+            if self.b in self.admissions:
+                assert self.armed == (self.b, f"lab admittrace fd11::1 {target} {self.expected_other}")
+                self.admit_count = count
+            else:
+                assert self.armed is None
             self.survivor_base = self.fleet.counts[self.b]
             self.start, self.data, self.path = self.t, text, path
         try:
@@ -369,12 +411,14 @@ class Lab:
             self.start = None
 
 
-def all_passes(root, *, builds=None, fault=None, boot_ids=(), histories=(), extended=(), report_sha256=None):
+def all_passes(root, *, builds=None, fault=None, boot_ids=(), histories=(), extended=(), admissions=(),
+               report_sha256=None):
     lab = Lab("immediate", False)
     lab.boot_ids = set(boot_ids)
     lab.histories = set(histories)
     lab.timed = set(histories)
     lab.extended = set(extended)
+    lab.admissions = set(admissions)
     lab.edges = iter(edge for mode in MODES for alt in (False, True) for edge in schedule(alt))
     if builds is None:
         build_root = lab.builds(root)
@@ -387,7 +431,10 @@ def all_passes(root, *, builds=None, fault=None, boot_ids=(), histories=(), exte
         lab.histories.clear()
         lab.timed.clear()
         for k, name in BOARDS.items():
-            image = (build_root / build_directory(name, True) / "open_br_ping.bin").read_bytes()
+            build = build_root / build_directory(name, True)
+            if ADMIT_MARKER in (build / "open_br_ping.elf").read_bytes():
+                lab.admissions.add(k)
+            image = (build / "open_br_ping.bin").read_bytes()
             if extended_mac(image):
                 lab.extended.add(k)
             for group, fields in ((lab.histories, ("req_seq", "reply_seq")), (lab.timed, ("req_ms", "reply_ms"))):
@@ -413,6 +460,7 @@ def all_passes(root, *, builds=None, fault=None, boot_ids=(), histories=(), exte
         report = run_all(root / "campaign", exchange=lab.exchange, preflight=preflight,
                          host=lab, clock=lab, builds=build_root, btmf=builds is not None, report_sha256=report_sha256)
     finally:
+        assert lab.armed is None
         assert lab.fleet.enabled == set("mp") and lab.custom == {"p"}
         if fault:
             assert len(lab.departures) == 12
@@ -421,6 +469,7 @@ def all_passes(root, *, builds=None, fault=None, boot_ids=(), histories=(), exte
                 assert max(lab.health_reads.values()) == 3
     assert reservations == [0, 12, 24, 36]
     assert len(lab.departures) == 48
+    assert report["admission_trials"] == 12 * len(lab.admissions)
     assert report["secondary_replies"] == 96
     assert report["post_stop_replies"] == 72
     assert lab.health_reads == dict.fromkeys(BOARDS, 8)
@@ -589,7 +638,7 @@ class Collector(unittest.TestCase):
                 self.assertFalse((Path(tmp) / "campaign/matrix.json").exists())
 
     def collect(self, mode="staged", alternate=True, fault=None, *, boot_ids=(), histories=(), timed=True,
-                extended=()):
+                extended=(), admissions=()):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name) / "session"
@@ -598,9 +647,48 @@ class Collector(unittest.TestCase):
         self.lab.histories = set(histories)
         self.lab.timed = set(histories) if timed else set()
         self.lab.extended = set(extended)
+        self.lab.admissions = set(admissions)
         return run(self.root, mode, alternate=alternate, exchange=self.lab.exchange,
                    host=self.lab, clock=self.lab, builds=self.lab.builds(self.root.parent),
                    preflight=lambda: fault != "unsafe")
+
+    def test_admission_survivor(self):
+        for mode, count in MODES.items():
+            for alt in (False, True):
+                with self.subTest(mode=mode, alternate=alt):
+                    result = self.collect(mode, alt, admissions="p")
+                    self.assertEqual(result["admission_trials"], 3)
+                    self.assertIsNone(self.lab.armed)
+                    for a, b, _ in schedule(alt):
+                        path = self.root / f"session-{a}{b}.admit"
+                        self.assertEqual(path.exists(), b == "p")
+                        if b == "p":
+                            self.assertEqual(path.stat().st_mode & 0o077, 0)
+                            text = path.read_text()
+                            self.assertIn(f"x_id={_wire['IDENT']} x_payload=8 x={(1<<count)-(1<<10):016x}", text)
+                            self.assertIn(f"y_id={_wire['IDENT'] + 2} y_payload=8 y=000000000000000f"
+                                          if mode == "staged" else "y_id=0 y_payload=0 y=0000000000000000", text)
+                    self.assertNotIn("x_id=", json.dumps(result))
+
+    def test_admission_cleanup(self):
+        for fault, error, ends, stopped in (
+                ("admit_refused", ValueError, 0, False),
+                ("admit_timeout", TimeoutError, 1, False),
+                ("other_hang", ValueError, 1, False),
+                ("end_timeout", TimeoutError, 2, True),
+                ("admit_conflict", ValueError, 1, True)):
+            with self.subTest(fault=fault):
+                with self.assertRaises(error):
+                    self.collect(fault=fault, admissions=BOARDS)
+                commands = [(k, cmd) for k, cmd in self.lab.commands if cmd.startswith("lab admittrace ")]
+                self.assertEqual(commands, [("p", "lab admittrace fd11::1 fd22::2 fd22::1")]
+                                 + [("p", "lab admittrace end")] * ends)
+                self.assertIsNone(self.lab.armed)
+                self.assertFalse((self.root / "session-mp.admit").exists())
+                self.assertEqual(self.lab.departures, ["m"] if stopped else [])
+                self.assertEqual(self.lab.fleet.enabled, set("mp"))
+                self.assertFalse(self.lab.fleet.low)
+                self.assertEqual(self.lab.custom, {"p"})
 
     def test_full_rotation(self):
         for mode, count in MODES.items():

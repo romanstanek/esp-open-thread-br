@@ -21,6 +21,7 @@ INPUTS = ("sdkconfig", "config/sdkconfig.h", "CMakeCache.txt", "flash_args", "fl
           "project_description.json", "compile_commands.json")
 LOGS = ("sdk", "host", *("btmf-" + board for board in PROFILES), "sdk-final")
 SCOPE = "host tests and four Backbone TMF builds only"
+ADMIT_MARKER = b"admit_trace=end x_id="
 
 
 def require(ok, message):
@@ -119,7 +120,7 @@ def qualify(idf):
         command = ("tools/build-p4-usb.sh", "--btmf") if board == "p4" else ("tools/build.sh", "--btmf", board)
         execute("btmf-" + board, *command)
         row = record(ROOT, EVIDENCE, idf, board)
-        # Only new candidates require timed histories and MAC diagnostics. Retained reports
+        # Only new candidates require timed histories, MAC diagnostics and admission traces. Retained reports
         # remain verifiable against their original artifacts in recheck().
         build = ROOT / build_directory(board, btmf=True)
         for name, expected in (("open_br_ping.elf", row["app_elf_sha256"]),
@@ -130,6 +131,7 @@ def qualify(idf):
                 require(echo_marker(image, key), f"{board}: missing echo marker {key} in {name}")
             require(extended_mac(image) and b" mac_unknown=%lu mac_sec=%lu\0" in image,
                     f"{board}: missing paired MAC counters in {name}")
+            require(ADMIT_MARKER in image, f"{board}: missing admission trace in {name}")
         rows.append(row)
     execute("sdk-final", "tools/check-sdk.sh")
     report = dict(scope=SCOPE, logs=logs, builds=rows, **initial)

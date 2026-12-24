@@ -237,6 +237,14 @@ All four Backbone TMF candidates built and verified on 24 December.
 They remain unflashed. The next physical rotation still needs an
 independent tap and time-bounded survivor evidence.
 
+The four-board collector now captures survivor admissions automatically
+on supporting images. Offline replay checked both streams against
+synthetic taps for 48 handoffs, matching 960 primary and 96 secondary
+admissions. Tests also exercised cleanup after lost acknowledgements,
+refusal, conflict and an interrupted guard. Retained candidate
+`f9d7002` replayed with zero trace coverage as expected. No physical
+rotation was performed during the endurance run.
+
 ### Independent discovery browser rehearsal
 
 The [five-phase rehearsal](docs/srp.md#connect-the-separate-wired-browser)

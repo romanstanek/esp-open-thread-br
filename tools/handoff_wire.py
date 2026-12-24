@@ -88,22 +88,47 @@ def compare_peer(text, identifier, size, probes):
     return dict(missing_by_stage=missing, ambiguous_requests=ambiguous)
 
 
-def compare_admissions(text, identifier, size, probes, rejected):
-    if len(probes) > 64 or not isinstance(text, str) or any(p["request"] is None for p in probes):
-        raise ValueError("admission comparison requires 1–64 fully observed requests")
+def parse_admissions(text, count, staged, size=8):
+    """Validate private console evidence before matching IDs to tap packets."""
+    if not isinstance(text, str) or not 1 <= count <= 64:
+        raise ValueError("invalid survivor admission trace")
     match = re.fullmatch(
         r"admit_trace=armed\r?\nadmit_trace=end x_id=(0|[1-9][0-9]{0,4}) x_payload=(0|8|1232) "
-        r"x=([0-9a-f]{16}) y_id=0 y_payload=0 y=0000000000000000 "
+        r"x=([0-9a-f]{16}) y_id=(0|[1-9][0-9]{0,4}) y_payload=(0|8|1232) y=([0-9a-f]{16}) "
         r"elapsed_us=([1-9][0-9]{0,7}) conflict=0\r?\n", text)
     if not match:
         raise ValueError("invalid survivor admission trace")
-    ident, payload, mask, elapsed = match.groups()
-    bits = int(mask, 16)
-    expected = (identifier, size) if bits else (0, 0)
-    # The trace must span the request train. Clocks have unrelated origins.
-    if ((int(ident), int(payload)) != expected or bits >> len(probes) or
-            not probes[-1]["sent_ns"] <= int(elapsed) * 1000 <= 90_000_000_000):
+    x, length, mask, y, other, secondary, elapsed = match.groups()
+    x, y, bits, extra, elapsed = int(x), int(y), int(mask, 16), int(secondary, 16), int(elapsed)
+    if (bits >> count or x > 65535 or y > 65535 or extra != (15 if staged else 0)
+            or int(length) != (size if bits else 0) or (not bits and x)
+            or int(other) != (8 if staged else 0) or (not staged and y)
+            or not (count - 1) * 900000 <= elapsed <= 90000000):
         raise ValueError("inconsistent admission identity, span or sequence")
+    return (x, bits), (y, extra), elapsed
+
+
+def compare_admissions(text, identifier, size, probes, rejected, *, secondary=None):
+    if any(p["request"] is None for p in probes):
+        raise ValueError("admission comparison requires fully observed requests")
+    primary, other, elapsed = parse_admissions(text, len(probes), secondary is not None, size)
+    # Each peer has its own identifier and sequence space. Neither identifier
+    # is suitable for publication in the campaign report.
+    if secondary is not None:
+        other_id, other_probes = secondary
+        if len(other_probes) != 4 or any(p["request"] != p["reply"] or p["request"] != "new"
+                                         for p in other_probes):
+            raise ValueError("secondary admission requires survivor traffic")
+        compare_stream(other, other_id, other_probes, ())
+    if probes[-1]["sent_ns"] > elapsed * 1000:
+        raise ValueError("admission trace shorter than the request train")
+    return compare_stream(primary, identifier, probes, rejected)
+
+
+def compare_stream(stream, identifier, probes, rejected):
+    ident, bits = stream
+    if bits and ident != identifier:
+        raise ValueError("survivor admission identifier differs from tap")
     admitted, unconfirmed = [], []
     for probe in probes:
         seq = probe["seq"]
@@ -286,7 +311,7 @@ def analyze(stream, host, peer, macs, count, size, *, withdraw_ns=None, ping=Non
     if campaign_window is not None:
         # Keep absolute times private. Only report relative times.
         last_reply = max((arrival for arrival, _ in replies.values()), default=0)
-        campaign_window.update(first=sent[0][0], last=max(sent[-1][0], last_reply))
+        campaign_window.update(first=sent[0][0], last=max(sent[-1][0], last_reply), identifier=identifier)
     if diagnose_gaps:
         result.update(diagnostic=True, host_transmitted=count, unobserved_requests=unobserved)
     if withdraw_router is not None:

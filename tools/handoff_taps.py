@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfoNotFoundError
 
 from handoff_preflight import endpoints, scan
 from handoff_rotation import MODES, RESTORE_FILES, require, review_campaign, schedule
-from handoff_wire import analyze
+from handoff_wire import analyze, compare_admissions
 from matter_ports import PrivateParser, _mac
 from planned_handoff import analyze as analyze_polls
 from qualify_fleet import regular
@@ -64,6 +64,7 @@ def inspect_edge(stem, capture, data, mode, old, new, zone, *, secondary=False):
                         withdraw_ns=command, withdraw_router=IPv6Address(routers[old]["link_local"]),
                         campaign_window=window, mixed_sizes=True)
         secondary_replies = post_stop_replies = 0
+        other_stream = None
         last = window["last"]
         if secondary:
             other = regular(stem.parent, stem.name + ".other").read_text()
@@ -83,6 +84,7 @@ def inspect_edge(stem, capture, data, mode, old, new, zone, *, secondary=False):
             require(observed["last"] < window["first"] + small["probes"][18]["sent_ns"],
                     "secondary probes overlap the primary guard")
             secondary_replies = extra["replies"]
+            other_stream = observed["identifier"], extra["probes"]
 
             after = regular(stem.parent, stem.name + ".after").read_text()
             require(endpoints(after) == (host, target), "wrong post-stop endpoints")
@@ -106,6 +108,11 @@ def inspect_edge(stem, capture, data, mode, old, new, zone, *, secondary=False):
             "tap outside ping launch window")
     ra = small["withdrawal_ra"]
     probes = small["probes"]
+    admission = {}
+    if stem.with_suffix(".admit").exists():
+        trace = regular(stem.parent, stem.name + ".admit").read_bytes().decode("ascii")
+        admission["admit_trace"] = compare_admissions(
+            trace, window["identifier"], 8, probes, (), secondary=other_stream)
     guard = None
     if mode == "staged":
         guard = all(p["request"] == p["reply"] == "new" and
@@ -117,7 +124,7 @@ def inspect_edge(stem, capture, data, mode, old, new, zone, *, secondary=False):
                 sustained=small["sustained"], guard_on_survivor=guard, final_on_survivor=final,
                 missing_old=small["missing_old"], missing_new=small["missing_new"],
                 paths=small["paths"], preflight_paths=full["paths"], withdrawal_ra=ra,
-                ra_minus_ack_ns=ra["command_to_ra_ns"] - (ack - command)), pre["first"], last
+                ra_minus_ack_ns=ra["command_to_ra_ns"] - (ack - command), **admission), pre["first"], last
 
 
 def withdrawal_counts(rows):
@@ -196,8 +203,13 @@ def review_taps(campaign, taps, builds, *, zone, btmf=False, report_sha256=None)
     require(last - start <= (span + 2) * 10**9, "tap campaign exceeds board uptime")
     small = sum(MODES[key.split("/")[0]] for key in events)
     missed = sum(len(e["missing_old"]) + len(e["missing_new"]) for e in events.values())
+    traced = [e for e in events.values() if "admit_trace" in e]
+    require(len(traced) == local["admission_trials"], "admission coverage changed during replay")
     report = dict(
         trials=len(events),
+        admission_trials=len(traced),
+        admitted_primary=sum(len(e["admit_trace"]["admitted"]) for e in traced),
+        admitted_secondary=sum(e["secondary_replies"] for e in traced),
         restored_transit=restored,
         preflight_replies=sum(sum(e["preflight_paths"].values()) for e in events.values()),
         small_requests=small, small_replies=small - missed,

@@ -11,7 +11,9 @@ import time
 from endurance import BOOT_FAULT
 from handoff_health import radio_health
 from handoff_guard import guard, initial_guard, initial_polls
-from handoff_peers import BOARDS, boot_capable, peer_build, qualified_candidate, snapshot as peer_snapshot, stable_peers
+from handoff_peers import (BOARDS, admit_capable, boot_capable, peer_build, qualified_candidate,
+                           snapshot as peer_snapshot, stable_peers)
+from handoff_wire import parse_admissions
 from qualify import ROOT
 from handoff_preflight import endpoints, scan, verify
 from handoff_rotation import (MODES, RESTORE_FILES, check_timing, post_stop_probe, require,
@@ -93,7 +95,8 @@ def capture_peers(directory, exchange, baseline, prefix, builds, btmf, clock, *,
 
 def run(directory, mode, *, alternate, exchange, preflight, host, clock=time, builds=ROOT, btmf=False,
         wired_source=None, prior_health=(), report_sha256=None):
-    """Require an exclusive owner, verified dataset, automatic preferences and known OMR policy.
+    """Require an exclusive owner, no outstanding admission traces, verified dataset,
+    automatic preferences and known OMR policy.
 
     exchange(label, command) returns bounded, echo-free replies or raises.
     preflight() returns True only after checking these prerequisites on all four boards.
@@ -316,6 +319,47 @@ def run(directory, mode, *, alternate, exchange, preflight, host, clock=time, bu
 
     rollback_pair = None
 
+    @contextmanager
+    def admissions(stem, a, b, wired, target, other):
+        if not admit_capable(builds, BOARDS[b], btmf):
+            yield
+            return
+
+        def close_trace():
+            try:
+                return exchange(b, "lab admittrace end").strip()
+            except (OSError, ValueError, subprocess.TimeoutExpired):
+                # The end command itself may have been lost. A retry can
+                # release the trace, never recover the original evidence.
+                try:
+                    exchange(b, "lab admittrace end")
+                except (OSError, ValueError, subprocess.TimeoutExpired):
+                    pass
+                raise
+
+        # Without a firmware ownership token, only an exclusive console
+        # owner can safely clean up after a lost arm acknowledgement.
+        refused = False
+        try:
+            armed = exchange(b, f"lab admittrace {wired} {target} {other}").strip()
+            refused = bool(re.fullmatch(r"Command returned non-zero error code: 0x1 \([^()\r\n]+\)", armed))
+            require(armed == "admit_trace=armed", "survivor admission trace not armed")
+            require(host.gateway(other) in (a, b) and host.gateway(target) == a,
+                    "route changed during admission trace setup")
+            yield
+        except BaseException as error:
+            if not refused:
+                try:
+                    close_trace()
+                except (OSError, ValueError, subprocess.TimeoutExpired) as cleanup_error:
+                    raise error from cleanup_error
+            raise
+        ended = close_trace()
+        text = f"{armed}\n{ended}\n"
+        parse_admissions(text, MODES[mode], mode == "staged")
+        with private(stem.with_suffix(".admit")) as output:
+            output.write(text)
+
     def trial(a, b, c, cleanup):
         nonlocal rollback_pair
         target = pair(a, b)[c].address
@@ -347,7 +391,7 @@ def run(directory, mode, *, alternate, exchange, preflight, host, clock=time, bu
         require(host.gateway(target) == a, "route changed during preflight")
         staged = mode == "staged"
         polls = []
-        with private(log) as out:
+        with private(log) as out, admissions(stem, a, b, preflight_stream.pair[0], target, other):
             start = clock.monotonic()
             unix = getattr(clock, "time_ns", None)
             timing = {"launch_ns": unix()} if unix else None
@@ -529,6 +573,7 @@ def run_all(directory, *, exchange, preflight, host, clock=time, builds=ROOT, bt
     restorations = {}
     secondary_replies = 0
     post_stop_replies = 0
+    admission_trials = 0
     paths = []
     health = []
     mapping = None
@@ -559,6 +604,7 @@ def run_all(directory, *, exchange, preflight, host, clock=time, builds=ROOT, bt
             restorations[session.name] = result["restored_transit"]
             secondary_replies += result["secondary_replies"]
             post_stop_replies += result["post_stop_replies"]
+            admission_trials += result["admission_trials"]
             peer_map = session / "peers.json"
             mapping = mapping or peer_map
             require(json.loads(mapping.read_text()) == json.loads(peer_map.read_text()),
@@ -575,6 +621,7 @@ def run_all(directory, *, exchange, preflight, host, clock=time, builds=ROOT, bt
     report["restored_transit"] = restorations
     report["secondary_replies"] = secondary_replies
     report["post_stop_replies"] = post_stop_replies
+    report["admission_trials"] = admission_trials
     with private(root / "matrix.json") as out:
         json.dump(report, out, sort_keys=True, indent=2)
     return report

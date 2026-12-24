@@ -107,6 +107,53 @@ class CampaignTap(unittest.TestCase):
         for private in ("fe80:", "fd11:", "fd22:", INVENTORY["host"], str(self.root), "17672688"):
             self.assertNotIn(private, json.dumps(result))
 
+    def test_survivor_admissions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            all_passes(root, admissions=tuple(BOARDS))
+            campaign, taps = root / "campaign", root / "taps"
+            write_taps(campaign, taps)
+
+            def review():
+                return review_taps(campaign, taps, root, zone="UTC")
+
+            result = review()
+            self.assertEqual(result["admission_trials"], 48)
+            self.assertEqual(result["admitted_primary"], 960)
+            self.assertEqual(result["admitted_secondary"], 96)
+            ident = _wire["IDENT"]
+            path = campaign / "staged-first/session-mp.admit"
+            text = path.read_text()
+            # Only sequences 10..35 entered the survivor. The secondary
+            # train uses its own identifier and all four sequences.
+            bits = (1 << 36) - (1 << 10)
+            for field, replacement in (
+                    (f"x={bits:016x}", f"x={bits >> 1:016x}"),
+                    (f"x={bits:016x}", f"x={bits ^ (1 << 10):016x}"),
+                    ("y=000000000000000f", "y=000000000000000e"),
+                    ("y=000000000000000f", "y=000000000000001f"),
+                    (f"x_id={ident}", f"x_id={ident + 1}"),
+                    (f"y_id={ident + 2}", f"y_id={ident + 3}"),
+                    ("y_payload=8", "y_payload=1232"),
+                    ("conflict=0", "conflict=1"),
+                    ("admit_trace=armed\n", "")):
+                with self.subTest(field=field, replacement=replacement):
+                    self.assertIn(field, text)
+                    path.write_text(text.replace(field, replacement))
+                    with self.assertRaises(ValueError):
+                        review()
+            path.unlink()
+            with self.assertRaises((ValueError, FileNotFoundError)):
+                review()
+            path.write_text(text)
+            immediate = campaign / "immediate-first/session-mp.admit"
+            idle = "y_id=0 y_payload=0 y=0000000000000000"
+            active = f"y_id={ident + 2} y_payload=8 y=000000000000000f"
+            self.assertIn(idle, immediate.read_text())
+            immediate.write_text(immediate.read_text().replace(idle, active))
+            with self.assertRaises(ValueError):
+                review()
+
     def test_pin_requires_selected_fleet(self):
         fixtures = runpy.run_path(str(HERE / "handoff_peers.py"))
         root = self.root / "qualified"

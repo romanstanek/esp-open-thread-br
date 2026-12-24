@@ -1416,6 +1416,9 @@ The exclusive console owner can run one pass with
 [`handoff_trial.py`](tools/handoff_trial.py). It has no serial port defaults.
 Import it with `tools` on the Python path. Never start a rotation during
 an endurance run or while another process owns a console.
+Check that no admission trace is outstanding on any console before
+reserving the rotation. The command has no ownership token. The
+collector can issue an end command to clean up a lost arm reply.
 
 For a Backbone TMF candidate, first run `tools/qualify_fleet.py --check`
 in its clean checkout. Set `candidate_root` to that checkout. Take
@@ -1868,6 +1871,33 @@ use the survivor in both directions. Check loss counts separately even
 when the command succeeds.
 
 ### Trace requests admitted by the survivor
+
+The four-board collector automates this step when the survivor's verified
+ELF contains the admission trace format. Do not arm it manually for a
+collector run. It arms after the large preflight, rechecks route selection
+and closes after the primary ping process exits, before the post-stop MTU
+train. A missing acknowledgement, trace conflict or failed cleanup fails
+the pass. The existing live withdrawal guards still apply. The trace
+becomes available only after the decision.
+
+Keep each private `session-xy.admit` alongside its ping files. With a
+build root, rotation replay requires a trace exactly where the selected
+survivor supports one. Immediate trials leave Y idle. Staged trials
+require all four Y sequences, independently of X. Both use eight-byte
+payloads. Synchronized tap replay checks each identifier against its
+own stream and matches each admission bit to a survivor-bound request.
+It reports `admission_trials`, `admitted_primary` and `admitted_secondary`.
+The first count measures trace coverage. A legacy fleet can have zero
+coverage even when all requests succeeded. A missing primary reply may
+have an admission bit or be listed under `unconfirmed`. Check both
+before drawing conclusions about loss.
+
+New clean fleet qualifications check for the format in each ELF and
+flash binary. Older pinned releases retain their original requirements.
+The synthetic campaign in `tests/handoff_taps.py` starts survivor
+ingress at sequence 10, exercising 960 primary admissions across
+48 handoffs and 96 secondary admissions across 24 staged handoffs.
+Those counts describe that fixture, not expected physical switch times.
 
 On an instrumented survivor with automatic routing ready, run
 `lab admittrace HOST X Y` after preflight. HOST is the remote wired
