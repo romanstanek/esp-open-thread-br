@@ -7,7 +7,7 @@ import subprocess
 import sys
 import tempfile
 
-from soak_fixtures import TASKS, mesh, record, wired
+from soak_fixtures import TASKS, add_echo_history, mesh, record, wired
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from soak_boot import inspect as inspect_boot
@@ -678,6 +678,7 @@ with tempfile.TemporaryDirectory() as tmp:
 # sample or completion record can be appended to repair a short run.
 with tempfile.TemporaryDirectory() as tmp:
     soak, week = Path(tmp) / "soak", Path(tmp) / "week"
+    retained = f"+03{MODES['soak'][0] * 1000:08x}"
     for directory, mode in ((soak, "soak"), (week, "endurance")):
         directory.mkdir()
         exercise_capture(directory, mode, paired=True, padded=True)
@@ -686,14 +687,32 @@ with tempfile.TemporaryDirectory() as tmp:
             old = hashlib.sha256(elf.read_bytes()).hexdigest()
             tag = "p4_boot_id" if board == "p4" else "uart_boot_id"
             image = board.encode() + tag.encode() + b"=%016llx\n\0"
+            if board == "s3":
+                image += b"req_seq\0reply_seq\0req_ms\0reply_ms\0 router_events=%lu router_log=\0"
             elf.write_bytes(image)
             path = directory / (board + ".log")
-            path.write_text(path.read_text().replace(old, hashlib.sha256(image).hexdigest()).replace(
-                "partition=123\n", f"partition=123\n{tag}={i:016x}\n"))
+            text = path.read_text().replace(old, hashlib.sha256(image).hexdigest()).replace(
+                "partition=123\n", f"partition=123\n{tag}={i:016x}\n")
+            if board == "s3":
+                fields = add_echo_history(" mac_counters=unavailable rcp_timeout=0 rcp_reset=0"
+                                          " rcp_restore=0 spinel_parse=0 sample_s=", elf.parent)
+                text = text.replace(" sample_s=", fields)
+                # A router addition in the final soak interval remains in the ring all week.
+                empty = " router_events=0 router_log=-"
+                present = f" router_events=1 router_log={retained}"
+                if directory == soak:
+                    left, sep, right = text.rpartition(empty)
+                    assert sep
+                    text = left + present + right
+                else:
+                    text = text.replace(empty, present)
+            path.write_text(text)
     strict = [sys.executable, str(tool.with_name("watch_soak.py")), str(soak), str(week),
               "--build-root", str(soak), "--require-boot-ids"]
     valid = Path(tmp) / "strict"
     subprocess.run([*strict, str(valid)], check=True)
+    for stage in ("checkpoint", "soak", "handoff"):
+        assert json.loads((valid / f"{stage}.json").read_text())["boot_id_coverage"] == dict.fromkeys(TASKS, True)
     result = json.loads((valid / "final.json").read_text())
     assert all(result["boot_id_coverage"].values())
     assert "0000000000000004" not in json.dumps(result)
@@ -705,6 +724,18 @@ with tempfile.TemporaryDirectory() as tmp:
         assert stage["probes"]["rounds"] == MODES[mode][0] // 30
     print("PASS  planned 12-second terminal delay covers a 10-second P4 offset in both full stages")
 
+    path = week / "s3.log"
+    original = path.read_text()
+    path.write_text(original.replace(retained, retained.replace("+03", "+04")))
+    assert inspect_boot(week, soak, "endurance")["passed"]
+    changed = Path(tmp) / "changed-history"
+    failed = subprocess.run([*strict, str(changed)], capture_output=True, text=True)
+    assert failed.returncode == 2 and "router event history changed" in failed.stderr, failed.stderr
+    assert (changed / "soak.json").exists()
+    assert not (changed / "handoff.json").exists() and not (changed / "final.json").exists()
+    path.write_text(original)
+    print("PASS  paired replay rejects altered router history retained across two clean stages")
+
     # Every single stage is internally stable. Only the paired replay can
     # detect a boot change exactly at the transition.
     path = week / "p4.log"
@@ -712,5 +743,6 @@ with tempfile.TemporaryDirectory() as tmp:
     changed = Path(tmp) / "changed"
     failed = subprocess.run([*strict, str(changed)], capture_output=True, text=True)
     assert failed.returncode == 2 and "p4: boot ID changed at handoff" in failed.stderr, failed.stderr
-    assert (changed / "handoff.json").exists() and not (changed / "final.json").exists()
+    assert (changed / "soak.json").exists()
+    assert not (changed / "handoff.json").exists() and not (changed / "final.json").exists()
     print("PASS  paired boot evidence rejects a new P4 boot with continuous counters and clocks")

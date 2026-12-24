@@ -273,6 +273,11 @@ int main(int argc, char **argv)
         }
         return n;
     };
+    if (argc == 3 && !strcmp(argv[1], "--edge-spacing-ms")) {
+        unsigned spacing = number(argv[2], 4);
+        VerifyOrQuit(spacing >= 1300 && spacing <= 2500);
+        return EdgeTrial("forward", true, spacing);
+    }
     uint32_t fixedUs = 0;
     if (fixed) {
         fixedUs = number(argv[2], 3) * 1000;

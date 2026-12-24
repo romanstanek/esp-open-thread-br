@@ -8,6 +8,14 @@ struct EchoEdge
     Node &a, &b;
     bool forward, reverse;
     unsigned calls = 0;
+    uint16_t returnHop = 0;
+
+    static void AtA(void *ctx, otMessage *, const otMessageInfo *, const otIcmp6Header *header)
+    {
+        auto &edge = *static_cast<EchoEdge *>(ctx);
+        if (header->mType == OT_ICMP6_TYPE_ECHO_REQUEST)
+            edge.returnHop = edge.a.Get<RouterTable>().GetNextHop(otThreadGetRloc16(&edge.b.GetInstance()));
+    }
 
     static void Request(void *ctx, otMessage *, const otMessageInfo *, const otIcmp6Header *header)
     {
@@ -18,10 +26,10 @@ struct EchoEdge
     }
 };
 
-static int EdgeTrial(const char *mode, bool restore)
+static int EdgeTrial(const char *mode, bool restore, unsigned spacingMs = 0)
 {
     lab_echo_metrics left{}, right{};
-    otIcmp6Handler handler{};
+    otIcmp6Handler handler{}, atA{};
     Core sim;
     sim.GetRadioModel().SetParams(RadioModel::Params::FromPreset(RadioModel::kIdeal));
     Node &b = sim.CreateNode(), &a = sim.CreateNode(), &x = sim.CreateNode(), &y = sim.CreateNode();
@@ -66,6 +74,11 @@ static int EdgeTrial(const char *mode, bool restore)
     handler.mContext = &edge;
     handler.mReceiveCallback = EchoEdge::Request;
     SuccessOrQuit(otIcmp6RegisterHandler(&b.GetInstance(), &handler));
+    if (spacingMs) {
+        atA.mContext = &edge;
+        atA.mReceiveCallback = EchoEdge::AtA;
+        SuccessOrQuit(otIcmp6RegisterHandler(&a.GetInstance(), &atA));
+    }
     SuccessOrQuit(lab_echo_register(&a.GetInstance(), &left));
     SuccessOrQuit(lab_echo_register(&b.GetInstance(), &right));
     // No callback context argument. Each instance owns a separate ring.
@@ -80,7 +93,9 @@ static int EdgeTrial(const char *mode, bool restore)
         lab_router_record(&eventsB, event, entry);
     });
     auto expiry = [](Node &n) { return otLinkGetCounters(&n.GetInstance())->mTxDirectMaxRetryExpiry; };
+    const uint32_t origin = otPlatAlarmMilliGetNow();
     for (unsigned round = 0; round < 15; ++round) {
+        const unsigned spacing = round == 8 && spacingMs ? spacingMs : 1500;
         if (restore && round == 8) {
             a.SetRadioRange(12);
             b.SetRadioRange(12);
@@ -93,13 +108,15 @@ static int EdgeTrial(const char *mode, bool restore)
             const auto *mac = otLinkGetCounters(&src.GetInstance());
             const auto unknown = mac->mRxErrUnknownNeighbor, sec = mac->mRxErrSec;
             const auto start = otPlatAlarmMilliGetNow();
+            VerifyOrQuit(start - origin == round * 30000 + (reverse ? spacing : 0));
             const auto seq = src.Get<Ip6::Icmp>().GetEchoSequence();
             const char out = hop(src, dst), back = hop(dst, src);
             const auto srcLink = linked(src, dst), dstLink = linked(dst, src);
+            edge.returnHop = OT_RADIO_INVALID_SHORT_ADDR;
             PingResult result{};
             auto config = PingConfig(dst, result);
             SuccessOrQuit(otPingSenderPing(&src.GetInstance(), &config));
-            sim.AdvanceTime(1500);
+            sim.AdvanceTime(reverse ? 1500 : spacing);
             check();
             VerifyOrQuit(result.completed == 1 && result.received == result.callbacks && result.received <= 1);
             VerifyOrQuit(to.requests - req <= 1 && from.replies - rep <= to.requests - req);
@@ -117,15 +134,24 @@ static int EdgeTrial(const char *mode, bool restore)
                    from.replies == rep ? -1 : int(from.history.reply_ms[j] - start),
                    result.received, expiry(src) - sent, expiry(dst) - returned,
                    mac->mRxErrUnknownNeighbor - unknown, mac->mRxErrSec - sec, srcLink, dstLink);
-            // In the asymmetric restoration miss, B had already removed
-            // A. The addition lands after this probe starts, before the next.
-            if (restore && !strcmp(mode, "forward") && round == 8 && reverse && !result.received) {
+            if (spacingMs && round == 8 && reverse) {
+                const auto via = edge.returnHop;
+                printf("dispatch start=%u seq=%u at_request=%c", unsigned(start), unsigned(seq),
+                       via == rb ? 'D' : via == rx ? 'X' : via == ry ? 'Y' : '-');
+                for (unsigned i = 0; i < eventsB.count; ++i) {
+                    VerifyOrQuit(i < LAB_ROUTER_DEPTH);
+                    if ((eventsB.tag[i] & 0x3f) == (ra >> 10))
+                        printf(" %s=%u", eventsB.tag[i] & 0x80 ? "add" : "remove", unsigned(eventsB.ms[i]));
+                }
+                puts("");
+            } else if (restore && !strcmp(mode, "forward") && round == 8 && reverse && !result.received) {
+                // B removed A before the probe and added A 43 ms after dispatch.
                 VerifyOrQuit(!srcLink && dstLink && !eventsA.count && eventsB.count == 2);
                 VerifyOrQuit(eventsB.tag[0] == (ra >> 10) && eventsB.tag[1] == (0x80 | (ra >> 10)));
                 VerifyOrQuit(start - eventsB.ms[0] == 44784 && eventsB.ms[1] - start == 43);
             }
         }
-        sim.AdvanceTime(27000);
+        sim.AdvanceTime(28500 - spacing);
     }
     otThreadRegisterNeighborTableCallback(&a.GetInstance(), nullptr);
     otThreadRegisterNeighborTableCallback(&b.GetInstance(), nullptr);

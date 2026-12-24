@@ -187,10 +187,24 @@ def observe(soak, followup, directory, root, *, btmf=False, after_loss=None, req
     directory.mkdir(mode=0o700)
     if after_loss is not None:
         end = wait_for_retry(after_loss, soak, directory, root, btmf=btmf)
+
+    def replay(*, paired=False, progress=False):
+        if require_boot_ids:
+            result = inspect(soak, root, "soak", followup=followup if paired else None,
+                             progress=progress, btmf=btmf)
+            # Diagnostic progress always has passed=False. Require positive
+            # evidence on every host before committing to another long wait.
+            if result.get("boot_id_coverage") != dict.fromkeys(PROFILES, True):
+                raise ValueError("incomplete host boot ID coverage")
+            return result
+        if paired:
+            return transition(soak, followup, root, btmf=btmf, progress=progress)
+        return report(soak, root, "soak", progress=progress, btmf=btmf)
+
     # Check the existing stream immediately, without consuming its writer lock.
     baseline = CaptureHistory(soak)
     baseline.check()
-    snapshot = diagnostic(soak, lambda: report(soak, root, "soak", progress=True, btmf=btmf))
+    snapshot = diagnostic(soak, lambda: replay(progress=True))
     if snapshot["health_issues"]:
         raise ValueError("current soak has health issues")
     if after_loss is not None:
@@ -204,16 +218,18 @@ def observe(soak, followup, directory, root, *, btmf=False, after_loss=None, req
     wait_for(soak, soak_end + 330)
     # Stop here on a failed retry, even if no follow-up ever starts.
     baseline.check(seal=True)
-    qualified = report(soak, root, "soak", btmf=btmf)
+    qualified = replay()
     if not qualified["passed"] or qualified["diagnostic_only"] or qualified["start"] != snapshot["start"]:
         raise ValueError("completed soak did not qualify or changed identity")
     baseline.check()
     save(directory, "soak", qualified)
+    # Paired replay stores boot coverage at the top level only.
+    qualified = {k: v for k, v in qualified.items() if k != "boot_id_coverage"}
     # Allow for the handoff and one full five-minute sample interval.
     wait_for(followup, soak_end + 990, first_interval=True)
     week = CaptureHistory(followup)
     week.check()
-    handoff = diagnostic(followup, lambda: transition(soak, followup, root, btmf=btmf, progress=True))
+    handoff = diagnostic(followup, lambda: replay(paired=True, progress=True))
     if handoff["soak"] != qualified:
         raise ValueError("soak evidence changed at handoff")
     baseline.check()
@@ -223,10 +239,7 @@ def observe(soak, followup, directory, root, *, btmf=False, after_loss=None, req
     wait_for(followup, next_start + MODES["endurance"][0] + 330)
     week.check(seal=True)
     baseline.check()
-    if require_boot_ids:
-        final = inspect(soak, root, "soak", followup=followup, btmf=btmf)
-    else:
-        final = transition(soak, followup, root, btmf=btmf)
+    final = replay(paired=True)
     if not final["passed"] or final["diagnostic_only"]:
         raise ValueError("paired replay did not qualify")
     if final["soak"] != qualified or final["endurance"]["start"] != handoff["endurance"]["start"]:
@@ -244,7 +257,7 @@ if __name__ == "__main__":
     parser.add_argument("--build-root", type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument("--btmf", action="store_true")
     parser.add_argument("--require-boot-ids", action="store_true",
-                        help="require continuous boot IDs on all four boards at final paired replay")
+                        help="require continuous boot IDs on all four boards at each replay checkpoint")
     parser.add_argument("--after-loss", type=Path, metavar="PRIOR_SOAK",
                         help="first observe a separate 48-hour attempt with one confirmed mesh timeout")
     args = parser.parse_args()

@@ -6,7 +6,7 @@ import sys
 import tempfile
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import watch_soak as monitor
@@ -284,7 +284,7 @@ class Observer(unittest.TestCase):
         with patch.object(monitor.time, "sleep", side_effect=replace), self.assertRaisesRegex(ValueError, "replaced"):
             monitor.wait_for(self.one, time.time() + 30)
 
-    def test_require_boot_ids_on_final_replay(self):
+    def test_require_boot_ids_at_each_checkpoint(self):
         self.first.write_text('{"utc":"2099-01-03T00:00:03Z","completed":true}\n')
         self.capture(self.two)
         self.second.write_text('{"utc":"2099-01-03T00:05:09Z","sample":1}\n'
@@ -295,22 +295,30 @@ class Observer(unittest.TestCase):
                        passed=False, diagnostic_only=True)
         coverage = dict(s3=True, waveshare=True, mp10=True, p4=True)
         final = dict(interim, passed=True, diagnostic_only=False, boot_id_coverage=coverage)
-        for name, outcome in (("ok", final), ("changed", ValueError("p4: boot ID changed at handoff")),
-                              ("missing", dict(interim, boot_id_coverage=dict(coverage, s3=False)))):
-            out = self.home / name
-            with self.subTest(name=name), patch.object(monitor, "report", side_effect=[snapshot, qualified]), \
-                 patch.object(monitor, "transition", return_value=interim) as handoff, \
-                 patch.object(monitor, "inspect", side_effect=[outcome]) as strict:
-                if name == "ok":
+        stages = ["checkpoint", "soak", "handoff", "final"]
+        good = [dict(stage, boot_id_coverage=coverage) for stage in (snapshot, qualified, interim, final)]
+        calls = [call(self.one, self.home, "soak", followup=follow, btmf=True, progress=progress)
+                 for follow in (None, self.two) for progress in (True, False)]
+        for stop in range(5):
+            out = self.home / f"strict-{stop}"
+            results = good.copy()
+            if stop < 4:
+                results[stop] = dict(good[stop], boot_id_coverage=dict(coverage, s3=False))
+            with self.subTest(stop=stop), patch.object(monitor, "inspect", side_effect=results) as strict, \
+                 patch.object(monitor, "diagnostic", side_effect=lambda folder, fn: fn()), \
+                 patch.object(monitor, "wait_for") as wait:
+                if stop == 4:
                     monitor.observe(self.one, self.two, out, self.home, btmf=True, require_boot_ids=True)
-                    self.assertEqual(json.loads((out / "final.json").read_text()), final)
                 else:
-                    with self.assertRaises(ValueError):
+                    with self.assertRaisesRegex(ValueError, "incomplete host boot ID"):
                         monitor.observe(self.one, self.two, out, self.home, btmf=True, require_boot_ids=True)
-                    self.assertFalse((out / "final.json").exists())
-                handoff.assert_called_once_with(self.one, self.two, self.home, btmf=True, progress=True)
-                strict.assert_called_once_with(self.one, self.home, "soak", followup=self.two, btmf=True)
-                self.assertEqual(json.loads((out / "handoff.json").read_text()), interim)
+                self.assertEqual(strict.call_args_list, calls[:stop+1])
+                self.assertEqual(wait.call_count, min(stop, 3))
+                for i, stage in enumerate(stages):
+                    path = out / f"{stage}.json"
+                    self.assertEqual(path.exists(), i < stop)
+                    if i < stop:
+                        self.assertEqual(json.loads(path.read_text()), good[i])
 
     def test_paired_identity(self):
         self.first.write_text('{"utc":"2099-01-03T00:00:03Z","completed":true}\n')

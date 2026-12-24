@@ -30,7 +30,10 @@ def trial(build, seed, mode, keep=False):
     command = "--keep-edge-down" if keep else "--edge"
     result = subprocess.run([build / "openbr-echo-metrics", command, mode], check=True,
                             env=dict(os.environ, OT_NEXUS_SEED=str(seed)), text=True, stdout=subprocess.PIPE)
-    lines = result.stdout.splitlines()
+    return parse(result.stdout.splitlines())
+
+
+def parse(lines):
     assert len(lines) == 30
     probes = []
     for i, line in enumerate(lines):

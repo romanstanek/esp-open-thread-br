@@ -614,6 +614,40 @@ After building the Nexus targets, run
 `python3 tests/echo_edge.py build-ot-radio --full`. The regular host
 suite runs seeds 1 and 23.
 
+#### Probe spacing during direct link restoration
+
+The [dispatch test](../tests/echo_dispatch.py) changes only the start
+of B's probe in round 8 after restoring A's radio range. The next
+round starts on the original schedule. It samples A's return next
+hop before B sends and again in A's local request callback. These
+are routing decisions observed at two times. Neither identifies the
+actual path of a particular frame.
+
+In seed 23 each Nexus build tested every integer spacing from 1,300
+through 1,560 ms after A's probe. All 261 requests arrived.
+
+| Spacing (ms) | Return hop before send | Return hop at request callback | Replies credited |
+| --- | --- | --- | ---: |
+| 1,300–1,430 | Y | Y | 131/131 |
+| 1,431–1,432 | Y | Direct | 0/2 |
+| 1,433–1,541 | Direct | Direct | 0/109 |
+| 1,542–1,545 | Direct | Direct | 4/4 |
+| 1,546–1,560 | Direct | Direct | 15/15 |
+
+B still selected Y for the outbound request through 1,545 ms.
+Each miss coincided with one unknown-neighbor increment on B.
+The addition of A on B moved between 1,543 and 1,551 ms after
+the round began as dispatch time changed. A successful reply can
+arrive after the addition even if B sent its request before it.
+
+Across 100 seeds at each of 1,300, 1,400, 1,500, 1,560, 1,600, 1,800,
+2,000 and 2,500 ms, only seed 23 at 1,500 ms missed the shifted probe.
+Both builds agreed. The two sweeps share cases. The result does not
+establish a safe delay for hardware. Host console wait time alone
+cannot locate firmware dispatch at this resolution. Reproduce with
+`python3 tests/echo_dispatch.py build-ot-return --full` and repeat
+with `build-ot-radio`.
+
 #### Echo delivery during router promotion
 
 On 24 December 2026, each Nexus build ran the same 100 seeds with
@@ -1719,11 +1753,15 @@ python3 tools/watch_soak.py private/soak private/endurance private/paired-report
 ```
 
 For firmware with boot IDs, add `--require-boot-ids` to that command.
-This applies the paired `soak_boot.py` check at final replay. It withholds
-`final.json` if any board lacks coverage, changes ID during a run or
-reboots between runs. Verify all four entries in `boot_id_coverage` are
-true. Earlier reports, including `handoff.json`, do not certify boot
-continuity. If the observer ran without the flag, run the separate
+The observer uses `soak_boot.py` for the initial checkpoint, completed
+soak, first follow-up interval and final paired replay. It stops before
+publishing a checkpoint if any board lacks coverage or changes ID in
+the observed span, including the handoff. Verify all four entries in
+`boot_id_coverage` are true. Only the final report covers both full
+stages. The [paired fixture](../tests/soak_report.py) also rejects
+an altered router event retained across two independently passing
+stages before publishing `handoff.json`. If the observer ran without
+the flag, run the separate
 paired boot replay above before accepting a boot-capable candidate.
 
 Use a new report directory outside both capture directories. The observer
