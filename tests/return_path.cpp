@@ -698,6 +698,7 @@ static void RunRelay(Loss loss, uint32_t interval, Restore restore = Restore::No
                        restore == Restore::AckFirst ? "ack-first" :
                        restore == Restore::Both ? "both" : "power-off";
     printf("relay interval_ms=%u lost=%04x survivor=%04x mode=%s\n", interval, failed, survivor, mode);
+    if (reconnect) printf("source peer=%04x\n", peer.Get<Mle::Mle>().GetRloc16());
     uint16_t originalReply = 0;
     Ip6::Icmp::Handler otherHandler(RelayReply, &originalReply);
     if (restore == Restore::None)

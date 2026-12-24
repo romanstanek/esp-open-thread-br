@@ -7,6 +7,8 @@ from pathlib import Path
 import re
 import subprocess
 
+import relay_frames
+
 
 TIMINGS = (1, 3, 4, 5, 6)
 HEADER = re.compile(r"relay interval_ms=1000 lost=([0-9a-f]{4}) survivor=([0-9a-f]{4}) mode=both")
@@ -79,6 +81,12 @@ def paired(build, seed):
             output = subprocess.check_output([build / "openbr-return-path", "--relay-restore", str(restore)],
                                              env=dict(os.environ, OT_NEXUS_SEED=str(seed)), text=True, timeout=30)
             routers, rows, *metrics = parse(output, restore)
+            traced = subprocess.check_output([build / "openbr-relay-trace", "--relay-restore", str(restore)],
+                                             env=dict(os.environ, OT_NEXUS_SEED=str(seed)), text=True, timeout=30)
+            if seed == 2 and restore == 5:
+                relay_frames.negative_controls(output, traced, restore, routers, rows)
+            rows, outcomes = relay_frames.check(output, traced, restore, routers, rows)
+            metrics.append(outcomes)
             for earlier, (baseline, previous, _) in trials.items():
                 if routers != baseline or rows[:earlier - 1] != previous[:earlier - 1]:
                     raise ValueError("mismatched pre-restoration histories")
@@ -93,10 +101,11 @@ def sweep(build):
         runs = list(pool.map(lambda seed: paired(build, seed), range(1, 101)))
     for restore in TIMINGS:
         totals, first, switches, at_probe = Counter(), Counter(), Counter(), Counter()
-        indirect = Counter()
+        indirect, outcomes = Counter(), Counter()
         expiries = 0
         for run in runs:
-            deliveries, delta, recovered, changes, paths = run[restore]
+            deliveries, delta, recovered, changes, paths, results = run[restore]
+            outcomes.update(results)
             indirect.update(paths)
             totals.update(deliveries)
             expiries += delta
@@ -106,7 +115,7 @@ def sweep(build):
         print(f"restore={restore} original={totals['original']} survivor={totals['survivor']} "
               f"lost={totals['lost']} relay_expiries={expiries} first_reply={dict(sorted(first.items()))} "
               f"switches_per_trial={dict(sorted(switches.items()))} switches_after_probe={dict(sorted(at_probe.items()))} "
-              f"indirect={dict(sorted(indirect.items()))}")
+              f"indirect={dict(sorted(indirect.items()))} outcomes={dict(sorted(outcomes.items()))}")
     paired_first = Counter((run[5][2], run[6][2]) for run in runs)
     print(f"first reply with restoration at probes 5 and 6 {dict(sorted(paired_first.items()))}")
     print("PASS  100 paired relay seeds, uninterrupted control and four restoration timings")

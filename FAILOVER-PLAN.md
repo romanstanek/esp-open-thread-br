@@ -2652,8 +2652,39 @@ In five trials the peer had already chosen the alternate before probe 5.
 In the remaining 95 the peer still selected the original gateway, but
 the relay's lookup toward it pointed to the alternate in 49 trials and
 back toward the peer in 46. All 95 missed probe 5 even with radio range
-restored. These are pre-request route lookups. They cannot establish
-where a particular frame was discarded.
+restored. These pre-request lookups led to a second experiment tracing
+each reply.
+
+### Where the simulated relay drops replies
+
+`tools/test-return-path.sh` builds a separate `openbr-relay-trace`
+executable from copies of the two pinned OpenThread mesh forwarder
+sources. The simulator records the ICMP echo ID, incoming MAC neighbor,
+mesh destination, next hop before and after resolving two-hop loops, and
+the reachability decision. For a queued frame it follows the same message
+through direct transmission completion and records the MAC destination
+and result. The fixture permits one outstanding forwarded echo at a time.
+The installed SDK and firmware are unchanged.
+
+Across 500 paired trials per configuration, removing the extra trace
+lines gave the same output as the stock Nexus run for each seed and
+timing. The checker also rejected seven corrupted traces. With both
+directions restored before probe 5, the 539 missed replies broke down
+as follows in each build.
+
+| Observation | Count | Last observed event |
+| --- | ---: | --- |
+| Probes 1 through 4 | 400 | Relay finished transmission toward the isolated gateway with `NoAck` |
+| Probe 5, relay route pointed back to peer | 46 | Relay cleared the loop and returned `NoRoute` |
+| Probe 5, relay forwarded toward alternate | 49 | Alternate cleared its route back to the relay and returned `NoRoute`. Relay recorded MAC success |
+| Probe 6, relay had no next hop | 43 | Relay returned `NoRoute` |
+| Probe 6, relay route pointed back to peer | 1 | Relay cleared the loop and returned `NoRoute` |
+
+Waiting until probe 6 to restore both directions increased the missing
+next hop count from 43 to 48. All other miss counts stayed the same.
+The alternate can acknowledge a frame whose mesh destination still
+names the original gateway. Check the mesh destination and final echo
+receipt before counting that acknowledgment as a successful handoff.
 
 The peer kept the same MAC hop and recorded zero retry expiries. For a
 physical comparison record `lab health` and `ot counters mac` on the
