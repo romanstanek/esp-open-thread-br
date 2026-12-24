@@ -283,8 +283,10 @@ def run(directory, mode, *, alternate, exchange, preflight, host, clock=time, bu
 
     def trial(a, b, c, cleanup):
         target = pair(a, b)[c].address
+        other = next(address for label, address in peers.items() if label not in (a, b, c))
         stem = root / f"session-{a}{b}"
         path = stem.with_suffix(".ping")
+        secondary = stem.with_suffix(".other")
         log = stem.with_suffix(".log")
         high = host.gateway(target) != a
         if high:
@@ -320,7 +322,7 @@ def run(directory, mode, *, alternate, exchange, preflight, host, clock=time, bu
                 if timing is not None:
                     timing["ack_ns"] = unix()
 
-            with host.ping(target, MODES[mode], 8, path) as proc:
+            with host.ping(target, MODES[mode], 8, path) as proc, ExitStack() as extra:
                 for i in range(MODES[mode]):
                     clock.sleep(max(0, i - elapsed()))
                     if i == 8:
@@ -338,13 +340,23 @@ def run(directory, mode, *, alternate, exchange, preflight, host, clock=time, bu
                             ot(a, "rioprf low")
                         else:
                             withdraw()
+                    if staged and i == 14:
+                        require(polls[13][1] == b and host.gateway(other) == b and 14 <= elapsed() < 14.5,
+                                "second peer route unavailable or late")
+                        other_proc = extra.enter_context(host.ping(other, 4, 8, secondary))
+                    if staged and i == 18:
+                        # Do not wait for a stalled ping inside a decision window.
+                        require(other_proc.poll() == 0, "second peer ping failed or still running")
+                        extra.close()
                     if staged and i == 22:
                         current = check_pair(exchange, a, b, baseline, steered=True)
                         x, y, z = current[b].counters
                         require(x >= polls[-1][2] and y >= polls[-1][3] and z == polls[-1][4],
                                 "survivor reset or denial during guard")
-                        guard(polls, path.read_text(), target, b, preflight=preflight_stream)
-                        require(host.gateway(target) == b and proc.poll() is None and 22 <= elapsed() < 25,
+                        guard(polls, path.read_text(), target, b, preflight=preflight_stream,
+                              secondary=(secondary.read_text(), other))
+                        require(host.gateway(other) == b and host.gateway(target) == b
+                                and proc.poll() is None and 22 <= elapsed() < 25,
                                 "unsafe staged withdrawal")
                         withdraw()
                     gateway = host.gateway(target)
@@ -425,6 +437,7 @@ def run_all(directory, *, exchange, preflight, host, clock=time, builds=ROOT, bt
     root.mkdir(mode=0o700)
     initial = None
     restorations = {}
+    secondary_replies = 0
     paths = []
     health = []
     mapping = None
@@ -453,6 +466,7 @@ def run_all(directory, *, exchange, preflight, host, clock=time, builds=ROOT, bt
             if wired_source is None:
                 wired_source, _ = endpoints((session / RESTORE_FILES["s"]).read_text())
             restorations[session.name] = result["restored_transit"]
+            secondary_replies += result["secondary_replies"]
             peer_map = session / "peers.json"
             mapping = mapping or peer_map
             require(json.loads(mapping.read_text()) == json.loads(peer_map.read_text()),
@@ -467,6 +481,7 @@ def run_all(directory, *, exchange, preflight, host, clock=time, builds=ROOT, bt
         report["candidate"] = result["candidate"]
     report["radio_health"] = radio_health(health)
     report["restored_transit"] = restorations
+    report["secondary_replies"] = secondary_replies
     with private(root / "matrix.json") as out:
         json.dump(report, out, sort_keys=True, indent=2)
     return report

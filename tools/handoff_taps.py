@@ -8,7 +8,7 @@ import json
 from pathlib import Path
 from zoneinfo import ZoneInfoNotFoundError
 
-from handoff_preflight import endpoints
+from handoff_preflight import endpoints, scan
 from handoff_rotation import MODES, RESTORE_FILES, require, review_campaign, schedule
 from handoff_wire import analyze
 from matter_ports import PrivateParser, _mac
@@ -34,7 +34,7 @@ def inventory(path):
     return data
 
 
-def inspect_edge(stem, capture, data, mode, old, new, zone):
+def inspect_edge(stem, capture, data, mode, old, new, zone, *, secondary=False):
     large = stem.with_suffix(".large").read_text()
     ping = stem.with_suffix(".ping").read_text()
     host, peer = endpoints(large)
@@ -63,6 +63,24 @@ def inspect_edge(stem, capture, data, mode, old, new, zone):
         small = analyze(stream, host, peer, macs, MODES[mode], 8, ping=ping, zone=zone,
                         withdraw_ns=command, withdraw_router=IPv6Address(routers[old]["link_local"]),
                         campaign_window=window, mixed_sizes=True)
+        secondary_replies = 0
+        if secondary:
+            other = regular(stem.parent, stem.name + ".other").read_text()
+            source, target = scan(other, 8).pair
+            require(mode == "staged" and source == host and target != peer, "wrong secondary endpoints")
+            observed = {}
+            stream.seek(0)
+            extra = analyze(stream, host, target, macs, 4, 8, ping=other, zone=zone, campaign_window=observed)
+            require(observed["vlan"] == window["vlan"], "secondary VLAN mismatch")
+            require(extra["paths"] == {"new->new": 4}, "secondary probes must use the survivor")
+            for p in extra["probes"]:
+                expected = launch + (14 + p["seq"]) * 10**9
+                stamp = observed["first"] + p["sent_ns"]
+                require(expected - 100_000_000 <= stamp < expected + 1_100_000_000 and p["rtt_ns"] < 10**9,
+                        "secondary probe outside staged window")
+            require(observed["last"] < window["first"] + small["probes"][18]["sent_ns"],
+                    "secondary probes overlap the primary guard")
+            secondary_replies = extra["replies"]
     require(0 < window["first"] - pre["last"] <= 5_250_000_000
             and pre["last"] <= launch + 100_000_000
             and all(p["request"] == "old" for p in full["probes"]),
@@ -79,6 +97,7 @@ def inspect_edge(stem, capture, data, mode, old, new, zone):
     final = all(p["sent_ns"] > ra["observed_ns"] and p["request"] == p["reply"] == "new"
                 for p in probes[-2:])
     return dict(first_new_request=small["first_new_request"], changes=small["changes"],
+                secondary_replies=secondary_replies,
                 sustained=small["sustained"], guard_on_survivor=guard, final_on_survivor=final,
                 missing_old=small["missing_old"], missing_new=small["missing_new"],
                 paths=small["paths"], preflight_paths=full["paths"], withdrawal_ra=ra,
@@ -146,7 +165,8 @@ def review_taps(campaign, taps, builds, *, zone, btmf=False, report_sha256=None)
             for old, new, peer in schedule(alternate):
                 name = "session-" + old + new
                 capture = unique_capture(taps / session, name + ".pcap")
-                result, first, end = inspect_edge(campaign / session / name, capture, data, mode, old, new, zone)
+                result, first, end = inspect_edge(campaign / session / name, capture, data, mode, old, new, zone,
+                                                  secondary=mode == "staged")
                 require(first > last, "overlapping or unordered echo trains")
                 start = start or first
                 last = end
@@ -165,6 +185,7 @@ def review_taps(campaign, taps, builds, *, zone, btmf=False, report_sha256=None)
         restored_transit=restored,
         preflight_replies=sum(sum(e["preflight_paths"].values()) for e in events.values()),
         small_requests=small, small_replies=small - missed,
+        secondary_replies=sum(e["secondary_replies"] for e in events.values()),
         sustained=sum(e["sustained"] for e in events.values()),
         final_on_survivor=sum(e["final_on_survivor"] for e in events.values()),
         staged_guard_on_survivor=sum(e["guard_on_survivor"] is True for e in events.values()),

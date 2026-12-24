@@ -6,7 +6,7 @@ deadline checks. Poll counters cannot identify an individual echo packet.
 import re
 
 from echo_endpoints import require_routed_pair
-from handoff_preflight import _DAY, _IP, _REPLY, _TIMEOUT, _ip, check_start
+from handoff_preflight import _DAY, _IP, _REPLY, _TIMEOUT, _ip, check_start, scan
 
 BOARDS = ("s", "w", "m", "p")
 SECOND = 1_000_000
@@ -17,7 +17,7 @@ def require(ok, reason):
         raise ValueError(reason)
 
 
-def _polls(polls, survivor, *, initial=False):
+def _polls(polls, survivor, *, initial=False, dual=False):
     require(survivor in BOARDS and isinstance(polls, list) and len(polls) == (8 if initial else 22), "invalid survivor poll series")
     switched = False
     for i, row in enumerate(polls):
@@ -35,7 +35,8 @@ def _polls(polls, survivor, *, initial=False):
             old = polls[i-1]
             require(requests >= old[2] and replies >= old[3] and denied == old[4],
                     "counter reset or new denial")
-            require(requests - polls[0][2] <= int(elapsed)+1 and replies - polls[0][3] <= int(elapsed)+1,
+            extra = min(4, max(0, i - 13)) if dual else 0
+            require(max(requests - polls[0][2], replies - polls[0][3]) <= int(elapsed) + 1 + extra,
                     "more survivor traffic than probes")
         if i >= 18:
             require(switched, "survivor not selected for four polls")
@@ -92,12 +93,12 @@ def _echo(text, target, limit, preflight):
     if preflight is not None:
         earliest = min([sends[0]] + [stamp - SECOND for stamp in timeouts.values()])
         check_start(preflight, (host, peer), first_event, first_reply, earliest)
-    return rtts
+    return rtts, sends
 
 
 def initial_guard(replies, target, *, preflight=None):
     """The eighth-second probe can already be present but cannot fill an earlier gap."""
-    rtts = _echo(replies, target, 9, preflight)
+    rtts, _ = _echo(replies, target, 9, preflight)
     require(sum(i in rtts for i in range(8)) >= 7, "too few initial replies")
 
 
@@ -108,8 +109,32 @@ def initial_polls(polls, departing, survivor, live):
             "survivor reset or excess traffic before first event")
 
 
-def guard(polls, replies, target, survivor, *, preflight=None):
+def secondary_guard(polls, survivor, text, pair, sends):
+    """Bind probes 14–17 on the other peer to the primary train and survivor counters."""
+    stream = scan(text, 8)
+    require(stream.pair == pair and stream.sent == len(stream.rtts_ms) == 4 and not stream.timeouts_us,
+            "incomplete or misdirected second peer probes")
+    require(0 in sends and 18 in sends, "missing primary timing anchors")
+    for seq in range(4):
+        offset = (stream.sends_us[seq] - sends[0]) % _DAY
+        require(abs(offset - (14 + seq) * SECOND) <= SECOND // 2 and
+                stream.rtts_ms[seq] < 1000 and
+                offset + round(stream.rtts_ms[seq] * 1000) < sends[18] - sends[0],
+                "stale or late second peer probe")
+    _polls(polls, survivor, dual=True)
+    # Five primary slots and the complete second train. Aggregate
+    # counters alone cannot attribute packets to either destination.
+    require(polls[13][1] == survivor and all(polls[18][j] - polls[13][j] == 9 for j in (2, 3)),
+            "missing paired traffic during second peer probes")
+
+
+def guard(polls, replies, target, survivor, *, preflight=None, secondary=None):
     """Raise ValueError if either independent pre-withdrawal check fails."""
-    _polls(polls, survivor)
-    rtts = _echo(replies, target, 25, preflight)
+    rtts, sends = _echo(replies, target, 25, preflight)
     require(all(rtts.get(i, SECOND) < SECOND for i in range(18, 22)), "missing or late guard reply")
+    if secondary is None:
+        _polls(polls, survivor)
+    else:
+        text, other = secondary
+        require(preflight and _ip(other) != _ip(target), "missing second peer identity")
+        secondary_guard(polls, survivor, text, (preflight.pair[0], _ip(other)), sends)

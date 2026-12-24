@@ -6,6 +6,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from handoff_guard import guard, initial_guard
+from handoff_preflight import scan
 
 capture = runpy.run_path(str(Path(__file__).with_name("handoff_preflight.py")))["capture"]
 PEER = "fd02::2"
@@ -22,6 +23,26 @@ def polls():
 
 
 class Guard(unittest.TestCase):
+    def test_two_peers_across_midnight(self):
+        start = 43185
+        full = scan(capture(1232, start - 3, [40] * 3), 1232, preflight=True)
+        rows = []
+        for i, (t, gateway, req, rep, denied) in enumerate(polls()):
+            extra = min(4, max(0, i - 14))
+            rows.append((t, gateway, req + extra, rep + extra, denied))
+
+        def check(offset, delays, target="fd02::3"):
+            text = capture(8, start + offset, delays).replace(PEER, target)
+            guard(rows, stream(start=start), PEER, "p", preflight=full, secondary=(text, target))
+
+        check(14, [40] * 4)
+        for offset, delays in ((13, [40] * 4), (15, [40] * 4), (14, [40, 40, 40, 1000]),
+                               (14.25, [40, 40, 40, 800]), (14, [40, None, 40, 40])):
+            with self.assertRaises(ValueError):
+                check(offset, delays)
+        with self.assertRaises(ValueError):
+            check(14, [40] * 4, PEER)
+
     def test_initial_event(self):
         initial_guard(stream([40]*8), PEER)
         initial_guard(stream([40]*7), PEER)

@@ -1434,8 +1434,34 @@ dataset and automatic route and RIO preferences before `verify_lab()`
 returns `True`. Keep that lock through recovery. The bounded
 `exchange(label, command)` must return complete echo-free text without
 a prompt, preserve OT's final `Done` and raise on transport errors.
-Capture board replies privately. Twelve console reads and the host
-route lookup must fit the staged decision window. A late decision aborts.
+Capture board replies privately. Twelve console reads and both host
+route lookups must fit the staged decision window. A late decision aborts.
+
+#### Probe both independent peers before staged withdrawal
+
+The primary 36-probe stream continues throughout the staged trial.
+Require the survivor at primary poll 13, then check the host route to
+the other independent peer. Start a second `ping6` at second 14, within
+half a second of its slot. Save four 8-byte echoes at 1 Hz in
+`session-xy.other`. This process must exit successfully by poll 18.
+Its wired source must match the primary stream, its target must match
+the remaining board and each reply must arrive in under one second
+and before the inferred send of primary sequence 18.
+
+Between polls 13 and 18 require exactly nine additional requests and
+nine replies on the survivor. This includes five primary intervals
+and four secondary probes. A poll straddling a packet can cause a
+conservative abort. The original primary guard at polls 18–21 still
+requires one additional request and reply per interval. At second 22
+verify all four route views and both host routes before stopping the
+departing gateway. A failed check cancels the withdrawal. Immediate
+trials keep their original single stream.
+
+The full campaign reports 96 `secondary_replies` separately from the
+1,440 primary probes. Survivor counters include both streams and cannot
+identify which peer used which path. Current staged rotations with
+radio health evidence require the secondary files and peer map on
+replay. Use the historical matrix for older single-stream observations.
 
 Before steering or stopping the departing gateway, the collector checks
 all eight initial poll slots and a fresh survivor status. It rejects
@@ -1616,7 +1642,10 @@ For a full campaign, collect **one combined pcap per trial**. Use the
 Mac link and Ethernet format above. Start early enough to see a live
 positive /64 RIO from the departing router and all three 1,232-byte
 preflight probes. Include the 24 or 36 small requests, the reply
-window and the departing router's zero-lifetime RIO. End before
+window and the departing router's zero-lifetime RIO. For staged trials
+include the four requests and replies to the other peer on the same
+VLAN in this capture. Replay requires the survivor MAC in both
+directions for those probes. End before
 re-enabling that router. Exclude other ping streams between those
 endpoints. Verify tap clock synchronization with the controller and
 check capture drops independently.

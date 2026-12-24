@@ -11,6 +11,7 @@ from ipaddress import IPv6Network
 from pathlib import Path
 
 from handoff_matrix import matrix, _peer_roles
+from handoff_guard import secondary_guard
 from handoff_preflight import scan
 from planned_handoff import analyze
 
@@ -134,6 +135,10 @@ def review(summary, stem, mode, *, alternate=False, peer_map=None, transit=False
     duration = 0
     day = 86_400_000_000
     windows = []
+    dual = mode == "staged" and radio
+    if dual:
+        require(peer_map is not None, "second peer evidence needs --peer-map")
+        targets = {role: ip for ip, role in _peer_roles(peer_map).items()}
     counts = {key: dict(trials=0, sent=0, received=0, late=0) for key in "swmp"}
     for i, ((a, b, peer), log) in enumerate(zip(triples, files)):
         require(lines[2*i] == f"{a}->{b} peer {peer} arming", "wrong gateway order or peer")
@@ -149,6 +154,14 @@ def review(summary, stem, mode, *, alternate=False, peer_map=None, transit=False
         full = scan(log.with_suffix(".large").read_text(), 1232, preflight=True)
         small = scan(ping, 8)
         check_timing(polls, trial, small, mode)
+        if dual:
+            other = next(k for k in targets if k not in (a, b, peer))
+            secondary = log.with_suffix(".other")
+            require(secondary.is_file() and not secondary.is_symlink(), "missing second peer probes")
+            samples = [(float(t), gateway, int(req), int(rep), int(denied))
+                       for t, gateway, req, rep, denied in
+                       (line.split() for line in polls[:23] if len(line.split()) == 5)]
+            secondary_guard(samples, b, secondary.read_text(), (small.pair[0], targets[other]), small.sends_us)
         # Wall times contain no date. Only accept an ordered rotation
         # spanning less than a day, allowing a single midnight rollover.
         if last is not None:
@@ -189,6 +202,7 @@ def review(summary, stem, mode, *, alternate=False, peer_map=None, transit=False
         from handoff_health import radio_health
         health = radio_health([stem.parent / "before", stem.parent / "after"], span_s=duration / 1e6)
     return dict(mode=mode, radio_health=health, restored_transit=evidence, local_withdrawals=local_withdrawals,
+                secondary_replies=4 * len(triples) if dual else 0,
                 peer_evidence="mapped" if peer_map else "runner_labels",
                 by_peer=counts, observed_span_s=duration / 1_000_000,
                 runner_reported_restored=True, survivor_windows=windows, totals=report["totals"])
@@ -203,6 +217,7 @@ def review_campaign(directory, builds, *, btmf=False, report_sha256=None):
     require(btmf or report_sha256 is None, "qualification digest requires --btmf")
     candidate = qualified_candidate(builds, report_sha256) if report_sha256 is not None else None
     paths, health, restorations = [], [], {}
+    secondary_replies = 0
     source, mapping = None, None
     for mode in MODES:
         for alternate in (False, True):
@@ -223,6 +238,7 @@ def review_campaign(directory, builds, *, btmf=False, report_sha256=None):
             require(source is None or wired == source, "wired source changed between passes")
             source = wired
             restorations[session.name] = result["restored_transit"]
+            secondary_replies += result["secondary_replies"]
             health.extend((before, after))
             paths.extend(session / f"session-{a}{b}.log" for a, b, _ in schedule(alternate))
     report = matrix(paths, preflight=True, peer_map=mapping)
@@ -232,6 +248,7 @@ def review_campaign(directory, builds, *, btmf=False, report_sha256=None):
         report["candidate"] = candidate
     report["radio_health"] = radio_health(health)
     report["restored_transit"] = restorations
+    report["secondary_replies"] = secondary_replies
     return report
 
 

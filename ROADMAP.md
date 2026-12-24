@@ -85,6 +85,20 @@ Omitting the last probe to the second peer prevented all 100 cuts in
 each configuration. The physical campaign still needs to verify this
 recovery path with independent wired observations.
 
+The [staged runner](FAILOVER-PLAN.md#probe-both-independent-peers-before-staged-withdrawal)
+now probes both independent peers before each planned stop. On 24
+December, a synthetic campaign against the retained `c1bf9e2` builds
+matched 96 secondary replies through the survivor in addition to
+1,440 primary replies and 24 restoration replies. Seven injected
+secondary failures each prevented withdrawal and restored MP10/P4.
+
+In the 12 earlier physical staged logs the first survivor poll was
+11 in six trials and 12 in six. Between polls 13 and 18 each recorded
+five more requests and five more replies on the survivor. This supports
+the primary timing assumption only. Those trials had no simultaneous
+secondary stream. Measure the combined nine-request and nine-reply
+window and confirm the second path on an independent tap on hardware.
+
 On 23 December the [native mDNS replay](docs/srp.md#replay-native-mdns-through-the-split-capture-checker)
 passed 100 radio-only and 100 TREL-enabled Nexus seeds. Both services
 returned after restart and only the survivor answered after expiry.

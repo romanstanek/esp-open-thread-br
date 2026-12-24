@@ -49,7 +49,10 @@ local evidence or print a plan. Physical steps require an attended bench.
   using `handoff_trial.run_all`, `btmf=True` and the independent report
   digest. Run both peer assignments for immediate and staged withdrawal.
   Arrange [48 handoff captures and four restoration captures](../FAILOVER-PLAN.md#replay-synchronized-captures-for-all-48-handoffs)
-  before starting. Save both peer probe trains in each pass's
+  before starting. Include [both peer streams](../FAILOVER-PLAN.md#probe-both-independent-peers-before-staged-withdrawal)
+  in each staged trial capture and retain `session-xy.other`.
+  Verify 96 secondary replies in the campaign and tap reports.
+  Save both restoration probe trains in each pass's
   `restored.pcap`. Verify MP10/P4 restoration and both peer probes after
   each pass. On a failed guard preserve the surviving path and inspect
   any active spare or uncleared preference before retrying.

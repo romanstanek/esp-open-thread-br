@@ -2,6 +2,7 @@
 import argparse
 from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 import json
 import subprocess
 import runpy
@@ -14,6 +15,7 @@ from soak_fixtures import record
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from handoff_peers import BOARDS, boot_capable, build_directory, digest, qualified_candidate
 from handoff_guard import guard
+from handoff_preflight import scan
 from qualify_fleet import SCOPE
 from handoff_trial import run, run_all
 from handoff_rotation import MODES, review, review_campaign, schedule
@@ -50,6 +52,8 @@ class Lab:
         self.custom = {"p"}
         self.departures = []
         self.restorations = []
+        self.other_active = False
+        self.other_targets = []
         self.health_reads = dict.fromkeys(BOARDS, 0)
         self.usb_health = True
         self.boot_ids = set()
@@ -102,6 +106,8 @@ class Lab:
         if i >= 10:
             self.selected = self.b
             n = i - 10
+            if self.other:
+                n += min(3 if self.fault == "other_missing" else 4, i - 14)
             req, rep, deny = self.survivor_base
             self.fleet.counts[self.b] = (req + n, rep + n, deny)
         if self.fault == "staged_source" and i == 20:
@@ -172,6 +178,11 @@ class Lab:
         return "Done"
 
     def gateway(self, target):
+        if self.fault == "other_initial" and self.start is not None and target == self.expected_other:
+            return self.a
+        if (self.fault == "other_route" and self.start is not None
+                and self.t - self.start >= 22 and target == self.other):
+            return self.a
         if self.selected not in self.fleet.enabled and self.start is None:
             self.selected = "m"
         return self.selected
@@ -182,6 +193,31 @@ class Lab:
     @contextmanager
     def ping(self, target, count, size, path):
         times = [40] * count
+        if path.suffix == ".other":
+            assert (count, size) == (4, 8) and self.start is not None
+            assert path == self.path.with_suffix(".other") and target == self.expected_other
+            assert 14 <= self.t - self.start < 14.5 and self.other is None
+            self.other = target
+            self.other_targets.append(target)
+            self.other_active = True
+            launch = self.t
+
+            def poll():
+                if self.t - launch < 3.04 or self.fault == "other_hang":
+                    return None
+                return 1 if self.fault == "other_exit" else 0
+
+            try:
+                yield SimpleNamespace(poll=poll)
+                assert 18 <= self.t - self.start < 19 and poll() == 0
+                if self.fault == "other_loss":
+                    times[1] = None
+                source = "fd11::9" if self.fault == "other_source" else "fd11::1"
+                text = capture(size, launch, times).replace("fd02::2", target).replace("fd01::1", source)
+                path.write_text(text)
+            finally:
+                self.other_active = False
+            return
         if path.match("overlap-*.large"):
             assert (count, size) == (3, 1232)
             gateway = self.gateway(target)
@@ -225,6 +261,9 @@ class Lab:
             text = text.replace("fd11::1", "fd11::9")
         if size == 8:
             self.a, self.b, c = next(self.edges)
+            self.other = None
+            d, = set(BOARDS) - {self.a, self.b, c}
+            self.expected_other = f"fd22::{'swmp'.index(d) + 1}"
             self.survivor_base = self.fleet.counts[self.b]
             self.start, self.data, self.path = self.t, text, path
         try:
@@ -275,6 +314,7 @@ def all_passes(root, *, builds=None, fault=None, boot_ids=(), report_sha256=None
                 assert max(lab.health_reads.values()) == 3
     assert reservations == [0, 12, 24, 36]
     assert len(lab.departures) == 48
+    assert report["secondary_replies"] == 96
     assert lab.health_reads == dict.fromkeys(BOARDS, 8)
     assert report["radio_health"]["p4"]["usb_intervals_observed"] == (7 if lab.usb_health else 0)
     assert all(report["radio_health"][board]["rcp_intervals_observed"] == 7 for board in BOARDS.values())
@@ -290,6 +330,16 @@ def all_passes(root, *, builds=None, fault=None, boot_ids=(), report_sha256=None
 
 
 class Collector(unittest.TestCase):
+    def test_second_peer_replay(self):
+        self.collect(mode="staged", alternate=False)
+        path = self.root / "session-mp.other"
+        original = path.read_text()
+        for modified in (original.replace("fd22::2", "fd22::1"), original.replace("fd22::2", "fd22::3"),
+                         (self.root / "session-pw.other").read_text(), ""):
+            path.write_text(modified)
+            with self.assertRaises(ValueError):
+                review(self.root / "runner.txt", self.root / "session", "staged", peer_map=self.root / "peers.json")
+
     def test_cross_pass_reboot(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -360,6 +410,9 @@ class Collector(unittest.TestCase):
                     result = self.collect(mode, alt)
                     self.assertEqual(result["totals"]["received"], 12 * count)
                     self.assertEqual(result["local_withdrawals"], 12)
+                    expected = [f"fd22::{'swmp'.index(c) + 1}" for _, _, c in schedule(not alt)]
+                    self.assertEqual(self.lab.other_targets, expected if mode == "staged" else [])
+                    self.assertFalse(self.lab.other_active)
                     self.assertEqual(self.lab.health_reads, dict.fromkeys(BOARDS, 2))
                     for i, (k, command) in enumerate(self.lab.commands):
                         if command == "lab health":
@@ -530,6 +583,26 @@ class Collector(unittest.TestCase):
                 for key in ("routeprf", "rioprf"):
                     self.assertIn(("m", f"ot br {key} clear"), self.lab.commands)
 
+    def test_secondary_abort_before_withdrawal(self):
+        cases = {"other_initial": "second peer route unavailable",
+                 "other_source": "incomplete or misdirected second peer",
+                 "other_hang": "second peer ping failed or still running",
+                 "other_exit": "second peer ping failed or still running",
+                 "other_loss": "incomplete or misdirected second peer",
+                 "other_route": "unsafe staged withdrawal",
+                 "other_missing": "missing paired traffic during second peer probes"}
+        for fault, reason in cases.items():
+            with self.subTest(fault=fault):
+                with self.assertRaisesRegex(ValueError, reason):
+                    self.collect(fault=fault)
+                self.assertEqual(self.lab.other_targets, [] if fault == "other_initial" else ["fd22::1"])
+                self.assertFalse(self.lab.other_active)
+                self.assertIsNone(self.lab.start)
+                self.assertFalse(any(cmd == "lab stop" for _, cmd in self.lab.commands))
+                self.assertFalse(self.lab.fleet.low)
+                self.assertEqual(self.lab.fleet.enabled, set("mp"))
+                self.assertEqual(self.lab.restorations, ["fd22::1", "fd22::2"])
+
     def test_lagging_non_target_aborts_staged_withdrawal(self):
         lab = Lab("staged", False)
         lab.boot_ids = set(BOARDS)
@@ -563,13 +636,15 @@ class Collector(unittest.TestCase):
                 attempt(root)
             self.assertEqual(len(stale), 1)
             self.assertTrue(22 <= stale[0] < 25)
-            # The S3 echo stream and survivor counters alone would pass.
+            # Both echo streams and survivor counters alone would pass.
             polls = []
             for line in (root / "session-mp.log").read_text().splitlines():
                 elapsed, gateway, *values = line.split()
                 if gateway != "steer":
                     polls.append((float(elapsed), gateway, *map(int, values)))
-            guard(polls, (root / "session-mp.ping").read_text(), "fd22::1", "p")
+            guard(polls, (root / "session-mp.ping").read_text(), "fd22::1", "p",
+                  preflight=scan((root / "session-mp.large").read_text(), 1232, preflight=True),
+                  secondary=((root / "session-mp.other").read_text(), "fd22::2"))
             self.assertEqual((root / "withdrawals.txt").read_text(), "")
             self.assertEqual(list(root.glob("session-*.log")), [root / "session-mp.log"])
             self.assertIn("restored True", (root / "runner.txt").read_text())

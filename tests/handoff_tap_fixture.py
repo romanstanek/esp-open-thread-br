@@ -18,7 +18,8 @@ INVENTORY = {
 }
 
 
-def make_tap(ping, old, new, *, staged=False, zero_ms=None, large=None, switch_seq=10, preflight_days=0):
+def make_tap(ping, old, new, *, staged=False, zero_ms=None, large=None, switch_seq=10, preflight_days=0,
+             other=None):
     """Send an optional MTU preflight via old, then switch both small echo paths."""
     trial = scan(ping, 8)
     prefix = IPv6Network((trial.pair[1], 64), strict=False)
@@ -36,10 +37,10 @@ def make_tap(ping, old, new, *, staged=False, zero_ms=None, large=None, switch_s
             send = origin + log.sends_us[seq] if seq in log.sends_us else start_us + seq * 1_000_000
             opts = dict(host=log.pair[0], peer=log.pair[1], gateway=macs[old if seq < switch else new],
                         data=pack("!II", *divmod(send, 1_000_000)) + bytes(size - 8), ident=ident)
-            rows[size, seq, False] = send * 1000, _wire["echo"](seq, **opts)
+            rows[ident, seq, False] = send * 1000, _wire["echo"](seq, **opts)
             if seq in log.rtts_ms:
                 arrival = send + round(log.rtts_ms[seq] * 1000)
-                rows[size, seq, True] = arrival * 1000, _wire["echo"](seq, True, hops=log.hop_limits[seq], **opts)
+                rows[ident, seq, True] = arrival * 1000, _wire["echo"](seq, True, hops=log.hop_limits[seq], **opts)
 
     first_us = start_us
     if large is not None:
@@ -48,6 +49,8 @@ def make_tap(ping, old, new, *, staged=False, zero_ms=None, large=None, switch_s
         first_us = start_us - (start_us - full.sends_us[0]) % 86_400_000_000
         train(full, 1232, first_us - full.sends_us[0] + preflight_days * 86_400_000_000, _wire["IDENT"] + 1, full.sent)
     train(trial, 8, _midnight * 1_000_000, _wire["IDENT"], switch_seq)
+    if other is not None:
+        train(scan(other, 8), 8, _midnight * 1_000_000, _wire["IDENT"] + 2, 0)
     for lifetime, stamp in ((1800, first_us - 1_000_000), (0, start_us + zero_ms * 1000)):
         ra = ra_frame(src=routers[old]["link_local"], src_mac=macs[old],
                       options=[rio_option(prefix, lifetime)])
