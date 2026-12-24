@@ -1525,3 +1525,66 @@ python3 tests/child_resolution.py --fleet "$ROOT" --report-sha256 "$PIN"
 ```
 
 The synthetic matrix passed with retained fleets `0931535` and `ee9880a`.
+
+#### Check for early reports during UDP timeouts
+
+For a trace-capable candidate, extend the same three-request trial with
+one passive observation on G. The goal is to detect an earlier report
+that never reached the Ethernet tap. **Do not send an extra report.**
+Use the same host, clocks and console owner as the resolver capture.
+Keep the original console log intact and save just these three commands
+in a second private JSONL file with the same record format.
+
+1. Between P's opening child table and G's empty cache read, run
+   `lab reporttrace HOST NEW` on G with the canonical IPv6 addresses
+   used by the UDP client. Require `report_trace=armed`. The original
+   one-second gap limit still applies.
+2. Watch the flushed client log while the client runs. After the third
+   request's `echo` event, run `lab reporttrace end` on G before the
+   final `window_end`. The trace lasts at most 30 seconds. Waiting for
+   client exit is too late. Always end an armed trace, including after
+   a missed echo or an interrupted trial. Retain failed trials separately.
+3. Immediately read `lab status` on G. Finish each console command
+   within one second and start status within one second of trace end.
+   Allow the client to complete its full third observation window.
+
+```sh
+python3 tools/child_resolution.py "$LOG" "$KNOWN" "$NEW" \
+  --build-root "$ROOT" --report-sha256 "$PIN" \
+  --udp-log "$CLIENT" --tap "$PCAP" --macs "$HOST_MAC" "$GATEWAY_MAC" \
+  --report-trace "$TRACE"
+```
+
+The checker requires one matching arrival and one admission, no
+conflict, and the same gateway boot, image, routes and router identity.
+It checks both trace formats in the pinned gateway ELF. A second report
+fails the check even if the gateway denied it and the tap saw only the
+expected echo.
+
+`ingress_after_third_send_ns` gives the range of arrival times consistent
+with both host clocks and the board timer, relative to the client's
+third post-send timestamp. One constant timer rate must fit both
+command intervals and the reported arrival and duration. This diagnostic
+assumes at most 1 ms of relative drift per 30 seconds and at most 100 ms
+from gateway ingress to client receipt. A later scheduler wake or a very
+fast reply before the recorded send time can make the result inconclusive.
+These limits are analysis assumptions, not measured hardware guarantees.
+
+The trace matches addresses and ports. The client and tap independently
+check the nonce. This cannot prove the origin of a packet or exclude
+other ports, traffic outside the trace, or activity elsewhere on Thread.
+The parent observations still cover only the initial query interval.
+Keep the two timeouts in the result even when timing is consistent.
+
+To exercise the checker against retained trace-capable firmware without
+opening a console, run
+
+```sh
+python3 -E tests/child_resolution.py --trace-fleet "$ROOT" --report-sha256 "$PIN"
+```
+
+On 23 December 2026 the retained `c1bf9e2` fleet passed the original
+and extended synthetic matrices. In each of the twelve ordered pairs,
+the extension accepted a single admission consistent with the third
+echo. With the same client log and tap, it rejected a trace containing
+an additional denied report nine seconds after the first send.

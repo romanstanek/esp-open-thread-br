@@ -73,10 +73,11 @@ class FleetQualification(unittest.TestCase):
                 check.assert_called_once_with(self.idf, self.report, None)
             calls = fleet.subprocess.run.call_args_list
             fixtures = ("power_matrix", "handoff_taps", "cable_console", "split_run",
-                        "cold_fleet", "cold_carrier", "matter_gateways")
+                        "cold_fleet", "cold_carrier", "matter_gateways", "child_resolution")
             self.assertEqual(len(calls), len(fixtures))
             for call, name in zip(calls, fixtures):
-                self.assertEqual(call.args[0], [sys.executable, "-E", f"tests/{name}.py", "--fleet",
+                mode = "--trace-fleet" if name == "child_resolution" else "--fleet"
+                self.assertEqual(call.args[0], [sys.executable, "-E", f"tests/{name}.py", mode,
                                                str(self.root), "--report-sha256", pin])
                 self.assertTrue(call.kwargs["check"])
 
@@ -86,7 +87,7 @@ class FleetQualification(unittest.TestCase):
         with patch.dict(os.environ, IDF_PATH=str(self.idf)), patch.object(sys, "argv", ["cli", "--check", "--replay"]), \
                 patch("qualification_cleanup.cleanup") as cleanup:
             def swap(cmd, **kwargs):
-                if "tests/matter_gateways.py" in cmd:
+                if "tests/child_resolution.py" in cmd:
                     path.write_text(json.dumps(self.report, indent=2))
             fleet.subprocess.run.side_effect = swap
             with redirect_stderr(io.StringIO()) as stderr, self.assertRaises(SystemExit) as error:

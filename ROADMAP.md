@@ -52,6 +52,16 @@ showed that faster renewal can help at some cut times and cost more
 traffic throughout healthy operation. The shorter lease lost its median
 advantage when renewal deadlines aligned. Physical discovery remains open.
 
+The 23 December clean four-board build of `c1bf9e2` passed the host suite,
+its seven offline replays and the artifact recheck after cleanup.
+The fleet report SHA-256 is
+`df3e580b0cd942f139d1e6c3cb68673f52f112fe59249767bc1e245d6d21a7ad`.
+The [additional UDP trace replay](docs/renumbering.md#check-for-early-reports-during-udp-timeouts)
+accepted 12 matching synthetic traces and rejected 12 with an early
+denied report while holding the client and Ethernet evidence fixed.
+The endurance boards still run the earlier firmware. Physical UDP
+recovery remains open.
+
 The 23 December clean four-board build of `3a9048f` passed the host suite
 on its second run. The first run stopped when the upstream SRP test drew
 1,306 ms of jitter for a 1,000 ms wait. The timeout stayed unchanged.

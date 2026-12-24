@@ -20,6 +20,24 @@ KNOWN, NEW = "fd33::1", "fd00:2::4"
 QUERY = NEW + " fffe query canEvict=0 timeout="
 RETRY = NEW + " fffe retry canEvict=1 timeout=15 retryDelay=30 rampDown=0"
 OTHER = "fd00:2::40 0400 cache canEvict=1\n"
+ARM = b"report_trace=armed\x00"
+END = b"report_trace=end seen=%u admitted=%u first_us=%u elapsed_us=%u conflict=%u\n\x00"
+
+
+def trace(gateway_status):
+    def record(ms, command, reply):
+        start = [n + ms * 10**6 for n in gateway_status["start"]]
+        return dict(start=start, end=[n + 20 * 10**6 for n in start], board=gateway_status["board"],
+                    command=command, reply=reply)
+
+    return [record(240, f"lab reporttrace fd00:1::4 {NEW}", "report_trace=armed"),
+            record(21600, "lab reporttrace end",
+                   "report_trace=end seen=1 admitted=1 first_us=21160000 elapsed_us=21360000 conflict=0"),
+            record(21700, STATUS, gateway_status["reply"])]
+
+
+def write_rows(path, rows):
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows))
 
 
 def observations(root, pin, gateway, parent):
@@ -52,20 +70,38 @@ def observations(root, pin, gateway, parent):
     return rows
 
 
-def matrix(tmp, root, pin):
+def matrix(tmp, root, pin, *, traced=False):
     fixture = run_path(str(HERE / "cold_udp.py"))
     udp, tap, console = tmp / "udp", tmp / "tap", tmp / "console"
     tap.write_bytes(fixture["capture"](*fixture["frames"]()).getvalue())
     udp.write_text(fixture["evidence"](fixture["log"]()).getvalue())
     for gateway, parent in permutations(HOST_LINKS, 2):
         rows = observations(root, pin, gateway, parent)
-        console.write_text("".join(json.dumps(row)+"\n" for row in rows))
-        out = subprocess.check_output([sys.executable, HERE.parent / "tools/child_resolution.py",
-                                       console, KNOWN, NEW, "--build-root", root, "--report-sha256", pin,
-                                       "--udp-log", udp, "--tap", tap, "--macs", *fixture["udp"]["MACS"][:2]])
+        write_rows(console, rows)
+        args = [sys.executable, HERE.parent / "tools/child_resolution.py",
+                console, KNOWN, NEW, "--build-root", root, "--report-sha256", pin,
+                "--udp-log", udp, "--tap", tap, "--macs", *fixture["udp"]["MACS"][:2]]
+        if traced:
+            path = tmp / "trace"
+            write_rows(path, trace(rows[0]))
+            args.extend(["--report-trace", path])
+        out = subprocess.check_output(args)
         result = json.loads(out)
         assert result["diagnostic_only"] and result["retry_remaining_s"] == 15
         assert result["udp"]["timeouts"] == 2 and result["udp"]["echo_ms"] == 1000
+        if traced:
+            assert result["report_trace"]["seen"] == result["report_trace"]["admitted"] == 1
+            lo, hi = result["report_trace"]["ingress_after_third_send_ns"]
+            assert 900_000_000 <= lo <= 990_000_000 <= hi <= 1_000_000_000
+            assert all(value not in out.decode() for value in (KNOWN, NEW, "fd00:1::4", "OBR1-", pin))
+            # Same tap and client. A denied report nine seconds after the
+            # first request would only appear in the gateway observation.
+            early = trace(rows[0])
+            early[1]["reply"] = ("report_trace=end seen=2 admitted=1 first_us=9150000 "
+                                 "elapsed_us=21360000 conflict=0")
+            write_rows(path, early)
+            rejected = subprocess.run(args, capture_output=True)
+            assert rejected.returncode == 2 and not rejected.stdout and b"Traceback" not in rejected.stderr
 
 
 class Resolution(unittest.TestCase):
@@ -88,8 +124,103 @@ class Resolution(unittest.TestCase):
         self.rows = observations(self.root, self.pin, "s3", "p4")
 
     def check(self, rows):
-        self.path.write_text("".join(json.dumps(row)+"\n" for row in rows))
+        write_rows(self.path, rows)
         return verify(self.path, KNOWN, NEW, self.root, self.pin)
+
+    def trace_inputs(self, markers=ARM + END):
+        # Rebind the status evidence to the fake gateway's actual ELF, including
+        # when deliberately omitting one or both trace format strings.
+        report = self.root / "build-fleet-qualification/report.json"
+        profile = json.loads(report.read_text())
+        elf = self.root / build_directory("s3", True) / "open_br_ping.elf"
+        elf.write_bytes(elf.read_bytes().split(b"report_trace=")[0] + markers)
+        gateway = next(row for row in profile["builds"] if row["board"] == "s3")
+        gateway["app_elf_sha256"] = digest(elf)
+        report.write_text(json.dumps(profile))
+        self.pin = digest(report)
+        self.rows = observations(self.root, self.pin, "s3", "p4")
+        self.check(self.rows)
+        fixture = run_path(str(HERE / "cold_udp.py"))
+        udp, tap = self.root / "udp", self.root / "tap"
+        tap.write_bytes(fixture["capture"](*fixture["frames"]()).getvalue())
+        udp.write_text(fixture["evidence"](fixture["log"]()).getvalue())
+        path = self.root / "report-trace"
+        write_rows(path, trace(self.rows[0]))
+        return ((self.path, KNOWN, NEW, self.root, self.pin),
+                dict(udp_log=udp, tap=tap, macs=fixture["udp"]["MACS"][:2], report_trace=path))
+
+    def test_report_trace_and_cli_privacy(self):
+        args, opts = self.trace_inputs()
+        result = verify(*args, **opts)
+        self.assertEqual(result["report_trace"]["seen"], 1)
+        self.assertEqual(result["report_trace"]["admitted"], 1)
+        path = opts["report_trace"]
+        with self.assertRaises(ValueError):
+            verify(*args, report_trace=path)
+        cli = [sys.executable, "-B", HERE.parent / "tools/child_resolution.py", self.path, KNOWN, NEW,
+               "--build-root", self.root, "--report-sha256", self.pin, "--udp-log", opts["udp_log"],
+               "--tap", opts["tap"], "--macs", *opts["macs"], "--report-trace", path]
+        for valid in (True, False):
+            if not valid:
+                path.write_text(path.read_text().replace("conflict=0", "conflict=1"))
+            run = subprocess.run(cli, capture_output=True, text=True)
+            self.assertEqual(run.returncode, 0 if valid else 2)
+            if valid:
+                self.assertEqual(json.loads(run.stdout), result)
+            for secret in (KNOWN, NEW, "fd00:1::4", self.pin, str(self.root), *opts["macs"],
+                           "a"*16, "OBR1-", "a672a601d2ce37d8", "reporttrace"):
+                self.assertNotIn(secret, run.stdout + run.stderr)
+
+    def test_report_trace_requires_elf_support(self):
+        for markers in (b"", ARM, END):
+            args, opts = self.trace_inputs(markers)
+            with self.subTest(markers=markers), self.assertRaises(ValueError):
+                verify(*args, **opts)
+
+    def test_report_trace_identity_and_counts(self):
+        args, opts = self.trace_inputs()
+        rows = trace(self.rows[0])
+
+        def reject(changed):
+            write_rows(opts["report_trace"], changed)
+            with self.assertRaises(ValueError):
+                verify(*args, **opts)
+
+        for i in range(3):
+            reject(rows[:i] + rows[i+1:])
+            reject(rows[:i] + rows[i:i+1] + rows[i:])
+            reject(rows[:i] + [dict(rows[i], board="p4")] + rows[i+1:])
+        for i, key, old, new in (
+                (0, "command", NEW, "fd00:2::5"), (0, "command", "fd00:1::4", "fd00:1::5"),
+                (0, "reply", "armed", "busy"), (1, "command", "end", "clear"),
+                (1, "reply", "seen=1", "seen=0"), (1, "reply", "seen=1", "seen=2"),
+                (1, "reply", "admitted=1", "admitted=0"), (1, "reply", "admitted=1", "admitted=2"),
+                (1, "reply", "conflict=0", "conflict=1"), (2, "reply", "a"*16, "c"*16),
+                (2, "reply", "partition=12", "partition=13")):
+            self.assertIn(old, rows[i][key])
+            changed = dict(rows[i])
+            changed[key] = changed[key].replace(old, new)
+            with self.subTest(index=i, changed=old, value=new):
+                reject(rows[:i] + [changed] + rows[i+1:])
+
+    def test_report_trace_clock_binding(self):
+        args, opts = self.trace_inputs()
+        rows = trace(self.rows[0])
+        for old, new in (("21160000", "20000000"),  # before the third request
+                         ("21160000", "20900000"),  # too far before the echo
+                         ("21160000", "21300000"),  # after the echo
+                         ("21360000", "20360000"), ("21360000", "22360000")):
+            changed = dict(rows[1], reply=rows[1]["reply"].replace(old, new))
+            write_rows(opts["report_trace"], [rows[0], changed, rows[2]])
+            with self.subTest(old=old, new=new), self.assertRaises(ValueError):
+                verify(*args, **opts)
+        for i, shift in ((0, -40), (0, 70), (1, -300), (2, -100)):
+            row = dict(rows[i])
+            for key in ("start", "end"):
+                row[key] = [t + shift * 10**6 for t in row[key]]
+            write_rows(opts["report_trace"], rows[:i] + [row] + rows[i+1:])
+            with self.subTest(index=i, shift=shift), self.assertRaises(ValueError):
+                verify(*args, **opts)
 
     def test_timing_and_cli_privacy(self):
         report = self.check(self.rows)
@@ -249,9 +380,11 @@ class Resolution(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 5 and sys.argv[1] == "--fleet" and sys.argv[3] == "--report-sha256":
+    if len(sys.argv) == 5 and sys.argv[1] in ("--fleet", "--trace-fleet") and sys.argv[3] == "--report-sha256":
         with tempfile.TemporaryDirectory() as tmp:
-            matrix(Path(tmp), Path(sys.argv[2]).resolve(), sys.argv[4])
+            matrix(Path(tmp), Path(sys.argv[2]).resolve(), sys.argv[4], traced=sys.argv[1] == "--trace-fleet")
         print("PASS  synthetic cold UDP and resolver observations across 12 ordered gateway/parent pairs")
+        if sys.argv[1] == "--trace-fleet":
+            print("PASS  12 matching gateway traces and 12 rejected early reports on unchanged taps")
     else:
         unittest.main()

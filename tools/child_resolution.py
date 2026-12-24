@@ -1,15 +1,17 @@
 """Offline timing of a sleepy child's new address during an ESP gateway EID query."""
 import argparse
+from hashlib import sha256
 from ipaddress import IPv6Address
 import json
 from pathlib import Path
 import re
 
-from fleet_endurance import HOST_LINKS
+from fleet_endurance import HOST_LINKS, build_directory
 from handoff_peers import boot_capable, qualified_candidate
 from handoff_topology import parse_status
 from power_survivor import CLOCK_ERROR, SECOND, STATUS, check_records
 from qualify import digest
+from qualify_fleet import regular
 from restore_trial import check_commands
 from sleepy_child import Parser, parent_build, require, snapshot
 from soak_report import unique_fields
@@ -37,6 +39,48 @@ def cache(reply, target):
     return entries.get(target)
 
 
+def status(row):
+    lines = row["reply"].splitlines()
+    check_commands(lines)
+    require(not any(re.search(r"\b(?:ot|lab)\s+(?!enabled=)|open-br>", line) for line in lines))
+    return parse_status(row["reply"])
+
+
+def trace_ingress(path, root, rows, gateway, records):
+    """Check that the only matching ingress is consistent with the third echo."""
+    from report_clock import bracket
+
+    board = rows[0]["board"]
+    elf = regular(Path(root).resolve() / build_directory(board, True), "open_br_ping.elf").read_bytes()
+    require(sha256(elf).hexdigest() == gateway.elf and b"report_trace=armed\x00" in elf and
+            b"report_trace=end seen=%u admitted=%u first_us=%u elapsed_us=%u conflict=%u\n\x00" in elf)
+    with Path(path).open("rb") as stream:
+        raw = stream.read(65537)
+    require(len(raw) <= 65536)
+    arm, end, closing = [json.loads(line, object_pairs_hook=unique_fields) for line in raw.splitlines()]
+    start, sent, echo = records[0], records[7], records[8]
+    command = f"lab reporttrace {start['host']} {start['peer']}"
+    check_records([rows[2], arm, rows[3]], [(rows[2]["board"], TABLE), (board, command), (board, CACHE)],
+                  max_interval_ns=SECOND)
+    check_records([end, closing], [(board, "lab reporttrace end"), (board, STATUS)], max_interval_ns=SECOND)
+    require(arm["reply"].strip() == "report_trace=armed")
+    m = re.fullmatch(r"report_trace=end seen=1 admitted=1 first_us=([1-9]\d{0,7}) "
+                     r"elapsed_us=([1-9]\d{0,7}) conflict=0", end["reply"].strip(), re.ASCII)
+    require(m)
+    last = status(closing)
+    require(last.router == gateway.router and last.routes == gateway.routes)
+    offset = rows[0]["start"][0] - rows[0]["start"][1]
+    for row in (arm, end, closing):
+        for wall, mono in (row["start"], row["end"]):
+            require(abs(wall - mono - offset) <= CLOCK_ERROR)
+    for axis, key in enumerate(("time_ns", "monotonic_ns")):
+        require(rows[2]["end"][axis] < arm["start"][axis] and arm["end"][axis] < rows[3]["start"][axis])
+        require(echo[key] < end["start"][axis] and end["end"][axis] < records[9][key])
+        require(end["end"][axis] < closing["start"][axis])
+    arrival = bracket(arm, end, sent, echo, int(m[1]), int(m[2]))
+    return dict(seen=1, admitted=1, ingress_after_third_send_ns=arrival)
+
+
 def correlate(udp_log, tap, macs, rows, gateway, new, remaining, latest_timeout):
     """Bracket the entire first socket send on the console host's clocks."""
     from cold_udp import verify as verify_udp
@@ -62,11 +106,12 @@ def correlate(udp_log, tap, macs, rows, gateway, new, remaining, latest_timeout)
         latest = rows[-4]["end"][axis] + remaining * SECOND
         require(records[4][key] + CLOCK_ERROR < earliest and records[6][key] > latest + CLOCK_ERROR)
     result["first_send_before_query_read_ns"] = rows[4]["start"][1] - sent["monotonic_ns"]
-    return result
+    return result, records
 
 
-def verify(path, known, new, root, pin, *, udp_log=None, tap=None, macs=None):
+def verify(path, known, new, root, pin, *, udp_log=None, tap=None, macs=None, report_trace=None):
     require((udp_log is None) == (tap is None) == (macs is None))
+    require(report_trace is None or udp_log is not None)
     known, new = IPv6Address(known), IPv6Address(new)
     require(known != new and all(not ip.scope_id and ip.packed[0] == 0xfd and any(ip.packed[8:])
                                  for ip in (known, new)))
@@ -101,11 +146,7 @@ def verify(path, known, new, root, pin, *, udp_log=None, tap=None, macs=None):
              ("TIMEOUT", "RETRY_DELAY", "MAX_RETRY_DELAY")] == ["3", "15", "120"])
 
     def router(board, first, last):
-        for i in (first, last):
-            lines = rows[i]["reply"].splitlines()
-            check_commands(lines)
-            require(not any(re.search(r"\b(?:ot|lab)\s+(?!enabled=)|open-br>", line) for line in lines))
-        a, b = (parse_status(rows[i]["reply"]) for i in (first, last))
+        a, b = (status(rows[i]) for i in (first, last))
         require(a.router == b.router and a.routes == b.routes and a.boot_id and a.host == HOST_LINKS[board]
                 and a.elf == images[board] and boot_capable(root, board, True))
         return a
@@ -174,7 +215,9 @@ def verify(path, known, new, root, pin, *, udp_log=None, tap=None, macs=None):
     result = dict(diagnostic_only=True, registration_bracket_ns=interval(missing, present),
                   query_timeout_bracket_ns=interval(rows[-5], retry), retry_remaining_s=int(m[1]))
     if udp_log is not None:
-        result["udp"] = correlate(udp_log, tap, macs, rows, g, new, int(m[1]), high)
+        result["udp"], records = correlate(udp_log, tap, macs, rows, g, new, int(m[1]), high)
+        if report_trace is not None:
+            result["report_trace"] = trace_ingress(report_trace, root, rows, g, records)
     return result
 
 
@@ -187,10 +230,12 @@ if __name__ == "__main__":
     parser.add_argument("--report-sha256", required=True)
     parser.add_argument("--udp-log", type=Path, help="three 10-second windows on the console host, requires --tap")
     parser.add_argument("--tap", type=Path, help="independent Ethernet pcap for --udp-log")
+    parser.add_argument("--report-trace", type=Path, help="gateway arm, end and status JSONL for --udp-log")
     parser.add_argument("--macs", nargs=2, metavar=("HOST", "GATEWAY"), help="wired MAC addresses for --udp-log")
     args = parser.parse_args()
     try:
         print(json.dumps(verify(args.log, args.known, args.new, args.build_root, args.report_sha256,
-                                udp_log=args.udp_log, tap=args.tap, macs=args.macs)))
+                                udp_log=args.udp_log, tap=args.tap, macs=args.macs,
+                                report_trace=args.report_trace)))
     except (OSError, ValueError, TypeError, KeyError, RecursionError):
         parser.error("invalid timing evidence")

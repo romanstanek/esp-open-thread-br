@@ -131,7 +131,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--check", action="store_true", help="recheck the retained fleet without building")
     parser.add_argument("--replay", action="store_true",
-                        help="simulate power and cable recovery, handoffs, discovery and Matter on retained builds")
+                        help="simulate power and cable recovery, handoffs, discovery, Matter and sleepy UDP on retained builds")
     parser.add_argument("--status-dir", type=Path, help="also verify saved attachment logs with --check")
     args = parser.parse_args()
     if args.status_dir and not args.check:
@@ -156,8 +156,9 @@ def main():
             pin = sha256(raw).hexdigest()
             # The synthetic fixtures use assertions. Ignore inherited PYTHONOPTIMIZE.
             for test in ("power_matrix", "handoff_taps", "cable_console", "split_run",
-                         "cold_fleet", "cold_carrier", "matter_gateways"):
-                subprocess.run([sys.executable, "-E", f"tests/{test}.py", "--fleet", str(ROOT),
+                         "cold_fleet", "cold_carrier", "matter_gateways", "child_resolution"):
+                mode = "--trace-fleet" if test == "child_resolution" else "--fleet"
+                subprocess.run([sys.executable, "-E", f"tests/{test}.py", mode, str(ROOT),
                                 "--report-sha256", pin], cwd=ROOT, check=True)
             require(regular(EVIDENCE, "report.json").read_bytes() == raw, "report changed during replay")
             print(f"PASS  synthetic fleet replays only, report SHA-256 {pin}")
