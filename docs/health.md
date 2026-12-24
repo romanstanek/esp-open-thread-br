@@ -1705,6 +1705,16 @@ health interval. Only replies contribute to latency. Missing records,
 mismatches and wired losses still fail replay. This option exits 1 on
 valid diagnostic data and cannot qualify either stage.
 
+After a 48-hour collector closes with exactly one mesh timeout, run
+`python3 tools/soak_report.py soak private/soak --closed-loss`.
+This checks all 5,760 rounds, the closing sample and completion footer
+with one anomaly. It requires the matching CLI timeout and rejects
+extra probe records. Unlike a progress snapshot, it checks uptime
+against the full 48 hours. Inspect `health_issues` and each board's
+`clocks` entry for an additional duration shortfall. A valid diagnostic
+exits 1 with `passed=false`. Incomplete or inconsistent evidence exits 2.
+Keep this report separate from the retry and endurance handoff.
+
 To compare losses across forwarding configurations, run
 `python3 tools/soak_paths.py soak private/soak --progress --diagnose-loss`.
 The `mesh_by_wired_target` table counts attempts and confirmed losses

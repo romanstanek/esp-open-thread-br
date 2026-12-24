@@ -222,7 +222,10 @@ def exercise_completed_loss(root):
     timeline_path, radio = root / "timeline.jsonl", root / "mesh.txt"
     lines = timeline_path.read_text().splitlines(keepends=True)
     prompt = "open-br> "
-    commands = radio.read_text().split(prompt)
+    clean = radio.read_text()
+    commands = clean.split(prompt)
+    closed = lambda **options: report(root, root, "soak", closed_loss=True, **options)
+    reject(closed)
     mark_mesh_losses(lines, commands, [(981, "m")])
     lines[-1] = json.dumps(dict(json.loads(lines[-1]), probe_anomalies=1)) + "\n"
     timeline_path.write_text("".join(lines))
@@ -258,7 +261,50 @@ def exercise_completed_loss(root):
     assert directions["mp10_to_p4"] == dict(cli_sent=10, cli_received=9, requests_observed=None, replies_observed=None)
     assert directions["p4_to_mp10"]["cli_received"] == 10
     assert probes["mesh_replies"] == 11519 and probes["wired_replies"] == 23040
+    complete = closed()
+    assert complete["diagnostic_only"] and not complete["passed"] and not complete["health_issues"]
+    assert complete["probes"] == probes and complete["end"] == final["utc"]
+    reject(lambda: closed(boundary={}))
+    for flags in (["--progress"], ["--followed-by", str(root)], ["--diagnose-loss"]):
+        failed = subprocess.run(cli + ["--closed-loss", *flags], capture_output=True)
+        assert failed.returncode == 2 and not failed.stdout
+
+    def inconsistent(path, *versions):
+        original = path.read_text()
+        try:
+            for text in versions:
+                path.write_text(text)
+                reject(closed)
+        finally:
+            path.write_text(original)
+
+    extra = lines.copy()
+    mark_mesh_losses(extra, commands.copy(), [(981, "p")])
+    inconsistent(timeline_path, "".join(lines[:-1]), "".join(lines + lines[-1:]),
+                 "".join(lines[:-1]) + json.dumps(dict(final, probe_anomalies=0)) + "\n", "".join(extra))
+    inconsistent(radio, clean, radio.read_text() + mesh("fd33::1", 0), radio.read_text()[:-2])
+    lan = root / "wired.txt"
+    inconsistent(lan, lan.read_text() + wired(0, "fd22::1", 8))
+
+    # The closing UTC sample is 3 s late. Seven seconds short is at the
+    # permitted clock offset limit, but still fails the full uptime check.
+    p4 = root / "p4.log"
+    original = p4.read_text()
+    def short(seconds):
+        return original.replace("uptime_s=172800 uptime=2d00h00m00s",
+                                f"uptime_s={172800-seconds} uptime=1d23h59m{60-seconds:02d}s").replace(
+                                    "sample_s=172800", f"sample_s={172800-seconds}")
+    inconsistent(p4, short(8))
+    p4.write_text(short(7))
+    result = subprocess.run(cli + ["--closed-loss"], capture_output=True, text=True)
+    assert result.returncode == 1 and not result.stderr, result.stderr
+    final_report = json.loads(result.stdout)
+    assert final_report["diagnostic_only"] and not final_report["passed"]
+    assert final_report["clocks"]["p4"]["span_margin_s"] == -7
+    assert final_report["health_issues"] == ["p4"] and final_report["probes"] == probes
+    p4.write_text(original)
     assert not (root / "validated.json").exists()
+    print("PASS  closed loss requires one corroborated timeout and exact tails, retains P4 shortfall")
     print("PASS  single mesh loss at round 981 of 5760 is diagnostic only, strict replay rejected")
 
 

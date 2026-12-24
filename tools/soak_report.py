@@ -35,8 +35,12 @@ def expected_probe_results(index):
             "w1232" if index % 2 else "w8": True}
 
 
-def timeline(lines, mode, *, progress=False, mesh_losses=None, interrupted=None):
-    require(mesh_losses is None or (progress and mesh_losses == {}), "mesh diagnostics require progress")
+def timeline(lines, mode, *, progress=False, mesh_losses=None, interrupted=None, closed_loss=False):
+    if closed_loss:
+        require(mode == "soak" and not progress and interrupted is None and mesh_losses == {},
+                "closed loss requires a complete soak")
+    else:
+        require(mesh_losses is None or (progress and mesh_losses == {}), "mesh diagnostics require progress")
     span, interval = MODES[mode]
     events = iter(lines)
     previous = None
@@ -95,7 +99,9 @@ def timeline(lines, mode, *, progress=False, mesh_losses=None, interrupted=None)
         require(next(events, None) is None, "extra events after interruption")
     if progress:
         return start, previous, samples, rounds
-    end = take(completed=True, probe_anomalies=0)
+    if closed_loss:
+        require(sum(map(len, mesh_losses.values())) == 1, "expected exactly one mesh timeout")
+    end = take(completed=True, probe_anomalies=int(closed_loss))
     require(next(events, None) is None, "extra timeline events")
     require(samples[-1] - samples[0] >= span, "short health observation window")
     return start, end, samples, rounds
@@ -247,14 +253,17 @@ def mesh_observations(echo, index, per_sample, losses):
 
 
 def report(directory, root, mode, *, progress=False, btmf=False, boundary=None,
-           diagnose_loss=False, path_deltas=None, interval_deltas=None, mesh_rtts=None):
+           diagnose_loss=False, path_deltas=None, interval_deltas=None, mesh_rtts=None, closed_loss=False):
+    require(not closed_loss or (mode == "soak" and not progress and boundary is None),
+            "closed loss requires a standalone completed soak")
     require(not diagnose_loss or (progress and boundary is None), "loss diagnostics require standalone progress")
     require(mesh_rtts is None or (diagnose_loss and isinstance(mesh_rtts, list) and not mesh_rtts),
             "mesh RTTs require an empty list and loss diagnostics")
-    losses = {} if diagnose_loss else None
+    losses = {} if diagnose_loss or closed_loss else None
     span, interval = MODES[mode]
     with (directory / "timeline.jsonl").open() as stream:
-        start, end, samples, rounds = timeline(stream, mode, progress=progress, mesh_losses=losses)
+        start, end, samples, rounds = timeline(stream, mode, progress=progress, mesh_losses=losses,
+                                              closed_loss=closed_loss)
     logs = {board: directory / (board + ".log") for board in PROFILES}
     minimum = max(1, int(samples[-1] - samples[0]) - 10) if progress else span
     mac, radio, ip, echo = {}, {}, {}, {}
@@ -317,8 +326,9 @@ def report(directory, root, mode, *, progress=False, btmf=False, boundary=None,
                 rcp_intervals_observed=health["rcp_intervals_observed"],
                 rcp_delta={board: row["segments"][0]["rcp_delta"] if len(row["segments"]) == 1 else None
                            for board, row in health["boards"].items()},
-                diagnostic_only=progress or health["diagnostic_only"],
-                health_issues=health["boards_with_issues"], passed=not progress and health["health_checks_passed"])
+                diagnostic_only=progress or closed_loss or health["diagnostic_only"],
+                health_issues=health["boards_with_issues"],
+                passed=not (progress or closed_loss) and health["health_checks_passed"])
 
 
 def transition(soak, followup, root, *, btmf=False, progress=False):
@@ -411,6 +421,8 @@ def main():
                         help="diagnostic only, through the most recent completed health sample")
     parser.add_argument("--diagnose-loss", action="store_true",
                         help="include corroborated mesh timeouts in standalone --progress diagnostics")
+    parser.add_argument("--closed-loss", action="store_true",
+                        help="diagnose one confirmed mesh timeout in a completed standalone 48-hour soak")
     parser.add_argument("--wait-sample", action="store_true",
                         help="with --progress, retry once if another sample closes within 31 seconds of a read error")
     parser.add_argument("--followed-by", type=Path, metavar="ENDURANCE_DIR",
@@ -418,6 +430,8 @@ def main():
     args = parser.parse_args()
     if args.followed_by and args.mode != "soak":
         parser.error("--followed-by requires a completed soak")
+    if args.closed_loss and (args.mode != "soak" or args.progress or args.followed_by):
+        parser.error("--closed-loss requires a standalone completed soak")
     if args.diagnose_loss and (not args.progress or args.followed_by):
         parser.error("--diagnose-loss requires standalone --progress")
     if args.wait_sample and not args.progress:
@@ -428,7 +442,7 @@ def main():
             return transition(args.directory, args.followed_by, args.build_root, btmf=args.btmf,
                               progress=args.progress)
         return report(args.directory, args.build_root, args.mode, progress=args.progress, btmf=args.btmf,
-                      diagnose_loss=args.diagnose_loss)
+                      diagnose_loss=args.diagnose_loss, closed_loss=args.closed_loss)
 
     try:
         result = diagnostic(args.followed_by or args.directory, replay) if args.wait_sample else replay()
