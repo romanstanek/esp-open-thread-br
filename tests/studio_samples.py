@@ -2,7 +2,6 @@
 import json
 from pathlib import Path
 import runpy
-from struct import pack
 import subprocess
 import sys
 import tempfile
@@ -54,11 +53,7 @@ class PeerClock(Console):
 
 
 def ethernet(expiry):
-    goodbye = bytearray(response(3))
-    for kind in (12, 33, 16, 28):
-        marker = pack("!HHI", kind, 1, 3)
-        assert goodbye.count(marker) == 1
-        goodbye = goodbye.replace(marker, pack("!HHI", kind, 1, 0))
+    goodbye = response(3, ttl=0)
     events = [(2, QUERY), (24, response(2, True)), (expiry, goodbye),
               (390, QUERY), (403, response(4, True))]
     for t, version in ((14, 1), (19, 2), (28, 3), (214, 3), (397, 4)):

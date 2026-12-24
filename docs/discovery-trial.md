@@ -142,8 +142,10 @@ interface and source of fresh answers. If discovery fails, inspect the
 and the socket counters. Record unresolved results as failures or
 inconclusive observations, never as proof of absence.
 
-On the peer run these lines back to back while the existing lease is
-still valid. `clear` frees the local service without sending a deletion.
+On the peer run these lines back to back while the existing lease and
+all four advertised records are still live. Allow enough time for both
+changed records to reach Ethernet before the shortest TTL expires.
+`clear` frees the local service without sending a deletion.
 Reusing its name updates the registered record.
 
 ```text
@@ -294,7 +296,14 @@ python3 tools/discovery_trial.py check private/trial.times private/trial.pcap fe
 
 Each positive probe needs matching multicast PTR, SRV, TXT and AAAA
 records strictly after and within two seconds of the same query, with
-overlapping lifetimes. Wait through the longest expiry of all prior
+overlapping lifetimes. For the in-place update, keep recording the
+unsolicited announcements before the next probe. The first SRV with
+port 12346 and the first TXT with `v=2` must each set cache-flush while
+the bench registration is still live. They may arrive separately.
+A withdrawal before replacement or a refresh exactly at expiry fails
+the check. A later complete browse cannot repair either gap.
+
+Wait through the longest expiry of all prior
 `bench`, `studio` and `lab-node` records, including host refreshes between
 names, before the final quiet probe. A cache may have missed a goodbye.
 The report gives the first complete result time, observed TTLs and first

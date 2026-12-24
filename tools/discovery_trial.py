@@ -137,6 +137,9 @@ def verify(frames, times, router, browser, address, *, native_startup=False, lea
     answers = {phase: {} for phase in LIVE}
     probes = {}
     last_record = {}
+    bench_until = {}
+    bench_live = False
+    pending_update = {SRV, TXT}
     # Only the native runner marks the actual start call and guarantees a
     # query-free interval. Physical captures may begin browsing immediately.
     startup_until = {}
@@ -163,7 +166,8 @@ def verify(frames, times, router, browser, address, *, native_startup=False, lea
                 answers[phase][stamp] = []
                 probes[phase] = stamp
             continue
-        for owner, kind, ttl, value in records(payload):
+        retired = set()
+        for owner, kind, ttl, value, flush in records(payload, with_flush=True):
             key = owner, kind
             if key not in watched:
                 continue
@@ -180,6 +184,8 @@ def verify(frames, times, router, browser, address, *, native_startup=False, lea
                         f"{phase}: conflicting lifetimes at the same timestamp")
                 last_record[key] = stamp, ttl
             if not ttl:
+                if phase == "update" and entries[1].get(key) == value:
+                    retired.add(kind)
                 if phase == "clear" and wanted.get(key) == value:
                     withdrawals.setdefault(kind, stamp)
                 if phase in WITHDRAW and kind == PTR:
@@ -196,6 +202,17 @@ def verify(frames, times, router, browser, address, *, native_startup=False, lea
             if phase == "remove" and key == (HOST, AAAA) and value == address:
                 continue
             require(key in wanted and value == wanted[key], f"{phase}: stale or unexpected record")
+            if phase in ("on", "update") and pending_update:
+                # Check before refreshing even the unchanged PTR or AAAA.
+                # A split replacement must keep the whole service live.
+                if bench_live or phase == "update":
+                    require(bench_live and min(bench_until.values()) > stamp,
+                            "update: missing or expired bench registration")
+                if phase == "update" and kind in pending_update:
+                    require(flush, "update: missing cache flush on replacement")
+                    pending_update.remove(kind)
+                bench_until[kind] = stamp + ttl * SECOND
+                bench_live = len(bench_until) == 4 and min(bench_until.values()) > stamp
             if phase == "rename" and owner != HOST and first_positive is None:
                 first_positive = stamp
             if phase in WITHDRAW:
@@ -207,6 +224,7 @@ def verify(frames, times, router, browser, address, *, native_startup=False, lea
                     advertised = stamp
             if phase in LIVE and phase in probes and 0 < stamp - probes[phase] <= 2 * SECOND:
                 answers[phase][probes[phase]].append((stamp, kind, ttl))
+        require(not retired.intersection(pending_update), "update: withdrawal before replacement")
     require("off" in probes, "missing ten-second disabled browse window")
     require(set(goodbyes) == set(WITHDRAW), "missing PTR goodbye")
     require("clear" in probes, "missing post-TTL browse and quiet interval")

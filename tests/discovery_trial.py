@@ -18,7 +18,7 @@ def name(labels):
     return b"".join(bytes([len(label)]) + label for label in labels) + b"\0"
 
 
-def response(version, goodbye=False):
+def response(version, goodbye=False, *, kinds=(PTR, SRV, TXT, AAAA), ttl=None, flush=True):
     instance = (trial.INSTANCES[version - 1],) + trial.SERVICE
     host = trial.CHECK if version == 4 else trial.HOST
     records = [(trial.SERVICE, PTR, name(instance))]
@@ -26,8 +26,11 @@ def response(version, goodbye=False):
         records.extend([(instance, SRV, pack("!3H", 0, 0, 12344 + version) + name(host)),
                         (instance, TXT, b"\x03v=" + str(version).encode()),
                         (host, AAAA, PEER.packed)])
+    records = [r for r in records if r[1] in kinds]
+    if ttl is None:
+        ttl = 0 if goodbye else (6 if version == 1 else 3)
     return pack("!6H", 0, 0x8400, 0, len(records), 0, 0) + b"".join(
-        name(owner) + pack("!HHIH", kind, 1, 0 if goodbye else 3, len(data)) + data
+        name(owner) + pack("!HHIH", kind, 0x8001 if flush and kind != PTR else 1, ttl, len(data)) + data
         for owner, kind, data in records)
 
 
@@ -50,6 +53,30 @@ def capture(change, extra=()):
 class Trial(unittest.TestCase):
     def check(self, change, extra=()):
         return trial.verify_capture(capture(change, extra), TIMES, ROUTER, BROWSER, PEER)
+
+    def test_update_before_expiry(self):
+        # The reply at 20 s refreshes all four records. It cannot repair
+        # a gap or an expiry tied with that very same packet.
+        for kind in (PTR, SRV, TXT, AAAA):
+            for ttl in (3, 4):
+                with self.subTest(kind=kind, ttl=ttl), self.assertRaisesRegex(ValueError, "expired bench"):
+                    self.check(lambda *_: None, [(16, response(1, kinds=(kind,), ttl=ttl))])
+        # Even a late v1 refresh before the update marker cannot mask expiry.
+        with self.assertRaisesRegex(ValueError, "expired bench"):
+            self.check(lambda *_: None, [(16, response(1, ttl=1)), (17, response(1))])
+
+    def test_first_replacements(self):
+        for kind in (SRV, TXT):
+            # Either change can be announced first, before the complete
+            # browse response. That response cannot fix a missing flush.
+            first = [(18, response(2, kinds=(kind,)))]
+            self.check(lambda *_: None, first)
+            with self.subTest(kind=kind), self.assertRaisesRegex(ValueError, "cache flush"):
+                self.check(lambda *_: None, [(18, response(2, kinds=(kind,), flush=False))])
+            with self.subTest(kind=kind), self.assertRaisesRegex(ValueError, "withdrawal"):
+                self.check(lambda *_: None, [(18, response(1, kinds=(kind,), ttl=0))])
+            with self.subTest(kind=kind), self.assertRaisesRegex(ValueError, "expired bench"):
+                self.check(lambda *_: None, [(18, response(2, kinds=(kind,), ttl=2))])
 
     def test_each_live_probe_requires_its_own_answer(self):
         # The update already succeeded once. A second probe still needs
