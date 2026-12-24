@@ -64,7 +64,7 @@ def verify(stream, host, peer, macs, count, size, cut_ns, promotion_start_ns=Non
     if not all(type(n) is int for n in markers) or not 0 < cut_ns < promotion_start_ns < promotion_end_ns:
         raise ValueError("invalid power or promotion markers")
     start = stream.tell()
-    result = analyze(stream, host, peer, macs, count, size, ping=ping, zone=zone, check_hops=True)
+    result = analyze(stream, host, peer, macs, count, size, ping=ping, zone=zone)
     stream.seek(start)
     origin = launch(stream, host, peer, _mac(macs[1]), cut_ns)
     if routers is not None:

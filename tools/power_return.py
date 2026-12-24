@@ -114,7 +114,7 @@ def verify(cut_capture, capture, host, peer, macs, boards, routers, size, cut_co
         cut_polls = cut_polls[2:]  # The opening status and profile check were verified by verify_cut.
     _, end, original, _ = bounds(cut_capture, host, peer)
     capture.seek(0)
-    traffic = analyze(capture, host, peer, macs, count, size, ping=ping, zone=zone, check_hops=True)
+    traffic = analyze(capture, host, peer, macs, count, size, ping=ping, zone=zone)
     start, _, current, first = bounds(capture, host, peer)
     require(end < start and original == current, "overlapping captures or changed VLAN")
     capture.seek(0)

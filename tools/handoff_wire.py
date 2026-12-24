@@ -12,9 +12,10 @@ no reply anywhere on this tap, excluding replies that crossed the event.
 Missing means unobserved in this capture. No result certifies delivery to the
 application, the cause of loss, or that it is safe to turn off a router.
 
-With --ping, check interim notices against observed requests on the
-same timeline as the replies. A missing echo has no measured RTT, so
-only check whether a notice impossibly precedes its request.
+With --ping, require matching reply hop limits and check interim
+notices against observed requests on the same timeline as the replies.
+A missing echo has no measured RTT, so only check whether a notice
+impossibly precedes its request.
 
 Use --diagnose-gaps --ping LOG only to investigate missing interior
 requests. The host and tap must agree on all replies. A sequence absent
@@ -180,8 +181,7 @@ def compare_withdrawal(ra, marker, sent, replies):
 
 
 def analyze(stream, host, peer, macs, count, size, *, withdraw_ns=None, ping=None, zone="UTC",
-            diagnose_gaps=False, peer_trace=None, withdraw_router=None, drop_trace=None, campaign_window=None,
-            check_hops=False):
+            diagnose_gaps=False, peer_trace=None, withdraw_router=None, drop_trace=None, campaign_window=None):
     if type(count) is not int or not 1 <= count <= 65536 or type(size) is not int or size not in (8, 1232):
         raise ValueError("invalid probe specification")
     if withdraw_ns is not None and (type(withdraw_ns) is not int or withdraw_ns <= 0):
@@ -193,7 +193,7 @@ def analyze(stream, host, peer, macs, count, size, *, withdraw_ns=None, ping=Non
     if withdraw_router is not None:
         start = stream.tell()
     sent, replies, unobserved = [], {}, []
-    hops = {} if check_hops or campaign_window is not None else None
+    hops = {} if ping is not None else None
     for stamp, request, gateway, identifier, seq, payload in switched_packets(
             stream, host, peer, macs, allow_gaps=diagnose_gaps,
             train_size=size if campaign_window is not None else None, hop_limits=hops):

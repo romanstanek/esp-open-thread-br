@@ -1471,6 +1471,8 @@ Use 36 requests for staged withdrawal. The default payload is 8 bytes.
 Use `--size 1232` for a separate full-size trial. Requests must start
 at zero and arrive 0.9–1.1 seconds apart. The replay checks checksums,
 identifier, sequence continuity, matching payload and a single VLAN stack.
+With `--ping`, each reply's IPv6 hop limit must also match the host log,
+including in diagnostic replay with missing requests.
 Add `--withdraw-ns` only for an independently synchronized Unix nanosecond
 marker on the tap clock. This marks requests sent before withdrawal and
 replies that crossed it. An event tied with a packet is ambiguous.

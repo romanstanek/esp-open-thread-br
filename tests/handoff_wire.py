@@ -17,7 +17,12 @@ fixture = run_path(str(Path(__file__).with_name("leader_trial.py")))
 HOST, PEER, MACS, A, B, BASE, MS, S, echo, pcap = (
     fixture[k] for k in ("HOST", "PEER", "MACS", "A", "B", "BASE", "MS", "S", "echo", "pcap"))
 from handoff_wire import analyze
-capture = run_path(str(Path(__file__).with_name("handoff_preflight.py")))["capture"]
+host_capture = run_path(str(Path(__file__).with_name("handoff_preflight.py")))["capture"]
+
+
+def capture(size, start, delays):
+    # The shared synthetic tap encodes reply hop limit 62.
+    return host_capture(size, start, delays).replace("hlim=254", "hlim=62")
 
 
 def timeline(requests="BBBAAAAA", replies="B-AB-AAA", *, size=8, step=S):
@@ -288,6 +293,12 @@ class Handoff(unittest.TestCase):
                 self.assertEqual(report["missing_old"], [9] if switch == 10 else [])
                 self.assertEqual(report["missing_new"], [9] if switch == 9 else [])
                 self.assertFalse(report["probes"][9]["sent_before_withdrawal"])
+            original = ping.read_text()
+            ping.write_text(original.replace("hlim=62", "hlim=254", 1))
+            rejected = subprocess.run(cmd, capture_output=True)
+            self.assertEqual(rejected.returncode, 2)
+            self.assertFalse(rejected.stdout)
+            ping.write_text(original)
             rows = timeline(paths, "B" * 9 + "-" + "A" * 14)
             del rows[9, 0]
             tap.write_bytes(pcap(rows))
@@ -422,6 +433,8 @@ class Handoff(unittest.TestCase):
                 return analyze(BytesIO(pcap(timeline(size=size))), HOST, PEER, MACS, 8, size,
                                ping=log, zone=zone)["host_comparison"]
 
+            with self.assertRaisesRegex(ValueError, "hop limits disagree"):
+                compare(host_log().replace("hlim=62", "hlim=254", 1))
             self.assertEqual(compare(host_log()), dict(max_arrival_difference_us=0, max_rtt_difference_us=0))
             self.assertEqual(compare(host_log(-8 * 3600), "America/Los_Angeles")["max_arrival_difference_us"], 0)
             self.assertEqual(compare(host_log(.08, 45))["max_arrival_difference_us"], 100000)
