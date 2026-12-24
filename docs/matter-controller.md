@@ -714,13 +714,38 @@ and peer addresses as in the current network configuration.
 
 ```python
 from ipaddress import IPv6Address
-from matter_grants import window
+from matter_grants import GatewayPair, window
 
+pair = GatewayPair(build_root, expected_report_sha256, ('mp10', 'p4'))
 endpoints = tuple(map(IPv6Address, (controller, awake, sleepy)))
 with window("private/grants-01.jsonl", endpoints, port, exchange,
-            exclusive=holds_both_reservations):
+            exclusive=holds_both_reservations, pair=pair):
     run_planned_controller_commands()
 ```
+
+For a qualified trial, supply the retained fleet checkout and its
+independently recorded report digest after `qualify_fleet.py --check`.
+The board order corresponds to A and B. Keep one `GatewayPair` for every
+window in the same capture. This selects `lab status` in place of
+`lab stats` so each read includes firmware and boot identity alongside
+the grant counters. Both boards must be distinct, share a channel and
+partition and have different router locators. Role, locator, radio,
+firmware and boot ID must remain stable for each board. Prepare a new
+pair object for a separate capture after an intentional restart.
+
+For these logs, append the same selection to each `matter_commands.py`
+example below, including the paired replay when both sets of grant logs
+are supplied.
+
+```sh
+--build-root "$BUILD_ROOT" --report-sha256 "$EXPECTED_REPORT_SHA256" --gateways mp10 p4
+```
+
+The report includes `gateway_boards` and `fleet_report_sha256`. A change
+between separate commissioning and recovery captures may be intentional.
+Review it independently. Legacy counter-only logs omit both the Python
+`pair` argument and these CLI options. They cannot establish gateway
+identity. Neither format proves which MAC belongs to which console.
 
 The body runs only after both gateways acknowledge the exact two-peer
 command and report a fresh five-minute grant. Keep the controller and

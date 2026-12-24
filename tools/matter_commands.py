@@ -6,6 +6,7 @@ python3 tools/matter_commands.py CAPTURE CONTROLLER ALWAYS_ON SLEEPY
     [--retained-from PAIRED_LOG [--paired-capture PCAP --paired-path a b]]
     [--paired-peers OLD_ALWAYS_ON OLD_SLEEPY] [--grants WINDOW [WINDOW ...]]
     [--paired-grants INITIAL_WINDOW [INITIAL_WINDOW ...]]
+    [--build-root ROOT --report-sha256 PIN --gateways BOARD_A BOARD_B]
 
 Save one JSON result per command in capture order. Both lights start off.
 Each executes pair, on and off, with no overlapping command windows. Use
@@ -167,13 +168,14 @@ def _validate_commands(text, endpoints, transport, plans, prior, watch=None):
 
 def verify(stream, controller, always_on, sleepy, macs, expect_path, records, *, expected_transport="node-udp6",
            retained_from=None, paired_capture=None, paired_path=None, paired_peers=None, grants=None,
-           paired_grants=None):
+           paired_grants=None, pair=None):
     """Correlate the controller results and every matching datagram without disclosing identifiers."""
     endpoints = (controller, always_on, sleepy)
     require(all(isinstance(ip, IPv6Address) and ip.packed[0] == 0xfd for ip in endpoints))
     require(isinstance(macs, (tuple, list)) and isinstance(expect_path, (tuple, list)))
     require((paired_capture is None) == (paired_path is None))
     require(paired_grants is None or (paired_capture is not None and grants is not None))
+    require(pair is None or grants is not None)
     original = endpoints
     if paired_peers is not None:
         require(retained_from is not None and paired_capture is not None)
@@ -199,9 +201,12 @@ def verify(stream, controller, always_on, sleepy, macs, expect_path, records, *,
             closed = 0
             if paired_grants is not None:
                 summary["paired_grant_windows"], closed = review_interval(
-                    paired_grants, original, prior, paired_path)
+                    paired_grants, original, prior, paired_path, pair=pair)
             summary["grant_windows"], _ = review_interval(grants, endpoints, rows, expect_path,
-                                                          after_ns=closed)
+                                                          after_ns=closed, pair=pair)
+            if pair is not None:
+                summary["gateway_boards"] = pair.boards
+                summary["fleet_report_sha256"] = pair.pin
         except (ValueError, RecursionError):
             raise ValueError("inconsistent gateway grant evidence") from None
     if paired_peers is not None:
@@ -309,7 +314,19 @@ def main():
     parser.add_argument("--paired-path", nargs=2, choices=("a", "b"), metavar=("OUTBOUND", "INBOUND"))
     parser.add_argument("--paired-peers", nargs=2, type=IPv6Address, metavar=("OLD_ALWAYS_ON", "OLD_SLEEPY"),
                         help="earlier Thread addresses after a /64 change (requires both captures)")
+    parser.add_argument("--build-root")
+    parser.add_argument("--report-sha256")
+    parser.add_argument("--gateways", nargs=2, metavar=("BOARD_A", "BOARD_B"))
     args = vars(parser.parse_args())
+    selection = [args.pop(key) for key in ("build_root", "report_sha256", "gateways")]
+    if any(value is not None for value in selection):
+        if not all(selection) or not args["grants"]:
+            parser.error("supply --build-root, --report-sha256 and --gateways with --grants")
+        from matter_grants import GatewayPair
+        try:
+            args["pair"] = GatewayPair(*selection)
+        except (OSError, ValueError, KeyError, TypeError):
+            parser.error("invalid fleet or gateway selection")
     earlier = args.pop("paired_capture")
     if (earlier is None) != (args["paired_path"] is None) or (earlier and not args["retained_from"]):
         parser.error("use --paired-capture and --paired-path together with --retained-from")
