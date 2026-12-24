@@ -7,6 +7,7 @@ from pathlib import Path
 import subprocess
 
 POLICIES = ("miss-first", "heartbeat-only", "retry-first", "prompt-first", "early-first")
+HOST = {"host-now": 0, "host-one": 2, "host-three": 6, "host-six": 12, "host-sticky": 36, "host-delay": 0}
 
 
 @dataclass
@@ -30,7 +31,15 @@ def trial(build, seed, order, policy, mirror=False):
         ("cut_", "monitor", "witness", "peer_fade", "peer_sent", "late ", "offline "))]
     if proc.returncode or not rows or rows[-1] != lines[-1].split():
         raise ValueError(f"{label} incomplete trial {proc.stdout[-400:]}")
-    lan = policy.startswith("lan-")
+    host = policy in HOST
+    lan = policy.startswith("lan-") or host
+    if host:
+        routes, = [line.split() for line in lines if line.startswith("host_routes ")]
+        if len(routes) != 3 or not all(18000 < int(t) <= 1800000 for t in routes[1:]):
+            raise ValueError(f"{label} missing routes for the observation window")
+        admissions = [line.split() for line in lines if line.startswith("host_route ")]
+        if len(admissions) != 36:
+            raise ValueError(f"{label} incomplete host evidence")
     adaptive = policy in ("follow-small", "lan-small")
     follow = policy in ("follow", "follow-quiet", "follow-extend") or adaptive or lan
     slots = 36 if follow else 24
@@ -65,7 +74,14 @@ def trial(build, seed, order, policy, mirror=False):
             timely.add(seq)
             if slot < 24:
                 first.setdefault(peer, slot * 500 + rtt)
-        streak[peer] = 0 if rtt else streak[peer] + 1
+        admitted = not host or slot >= HOST[policy]
+        if host:
+            selected = str(int(admitted))
+            delay = "100000" if policy == "host-delay" else "0"
+            if (admissions[slot] != ["host_route", str(seq), selected, selected, delay]
+                    or (not admitted and (route != 2 or rtt))):
+                raise ValueError(f"{label} invalid ingress for {seq=}")
+        streak[peer] = streak[peer] + 1 if admitted and not rtt else 0
         if slot == 4:
             fade = rows.pop(0)
             if fade[:3] != ["peer_fade", "1", str(int(mirror))] or int(fade[3]) <= 0:
@@ -248,6 +264,34 @@ def lan_sweep(build, seeds):
     print(f"PASS  {len(seeds)*4} cuts per LAN schedule and three receipt controls")
 
 
+def host_sweep(build, seeds, policies=HOST):
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        for policy in policies:
+            jobs = [pool.submit(trial, build, seed, order, policy, mirror)
+                    for seed in seeds for order in ("x-first", "y-first") for mirror in (False, True)]
+            runs = [job.result() for job in jobs]
+            promotions = [r.decision for r in runs if r.decision is not None]
+            if policy == "host-sticky" and (promotions or any(r.lan for r in runs)):
+                raise ValueError("stale first hop credited as survivor traffic")
+            if any(t < HOST[policy] * 500 + 3000 for t in promotions):
+                raise ValueError("promotion before six accepted probes")
+            unbroken = sum(r.decision is not None and
+                           r.lan == set(range(5 + r.decision // 500, 41)) for r in runs)
+            # The three-second control first admits sequence 11. At
+            # second six it has exactly three misses per peer. Require
+            # every slot starting with sequence 17, including the tail.
+            if policy == "host-three" and any(
+                    r.decision != 6000 or r.lan != set(range(17, 41)) for r in runs):
+                raise ValueError("three-second control lost continuous full-size recovery")
+            print(policy, "promoted", len(promotions), "range ms",
+                  (min(promotions), max(promotions)) if promotions else None,
+                  "both", sum(len({s % 2 for s in r.lan if s <= 28}) == 2 for r in runs),
+                  "tail", sum(set(range(29, 41)) <= r.lan for r in runs),
+                  "unbroken", unbroken,
+                  "timely", sum(len(r.lan) for r in runs), flush=True)
+    print(f"PASS  {len(seeds)*4} simulated cuts per host schedule, both routes observed")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("build", type=Path)
@@ -257,8 +301,15 @@ if __name__ == "__main__":
     modes.add_argument("--followup", action="store_true", help="compare traffic after promotion")
     modes.add_argument("--confirm", action="store_true", help="check adaptive recovery on separate seeds")
     modes.add_argument("--lan", action="store_true", help="measure receipt at the simulated wired host")
+    modes.add_argument("--host", action="store_true", help="model host fallback using captured route lifetimes")
+    modes.add_argument("--host-confirm", action="store_true", help="repeat early fallback on separate seeds")
     args = parser.parse_args()
-    if args.lan:
+    if args.host_confirm:
+        host_sweep(args.build, range(601, 701) if args.sweep else (601, 602),
+                   ("host-now", "host-one", "host-three"))
+    elif args.host:
+        host_sweep(args.build, range(501, 601) if args.sweep else (501, 502))
+    elif args.lan:
         lan_sweep(args.build, range(401, 501) if args.sweep else (401, 402))
     elif args.confirm:
         seeds = range(301, 401) if args.sweep else (301, 302)

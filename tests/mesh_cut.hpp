@@ -90,6 +90,7 @@ struct PeerChecks
 };
 
 #include "mesh_restore.hpp"
+#include "mesh_ingress.hpp"
 
 // A late packet may arrive while a subsequent slot is being measured.
 // Resolve it against the original send, independent of the active Trial.
@@ -97,12 +98,14 @@ struct CutWire
 {
     ReturnWire wire;
     Trial &path;
+    CutIngress *host;
     unsigned sizes[41]{};
 
     static void Packet(const InfraIfPacketInfo &info, std::vector<uint8_t> &bytes, PacketAction &action, void *ctx)
     {
-        if (bytes.size() < 48 || bytes[6] != 58 || bytes[40] != 129) return;
         auto &cut = *static_cast<CutWire *>(ctx);
+        if (cut.host) CutIngress::Observe(info, bytes, action, cut.host);
+        if (bytes.size() < 48 || bytes[6] != 58 || bytes[40] != 129) return;
         const unsigned seq = bytes[47];
         VerifyOrQuit(seq >= 5 && seq <= 40 && cut.sizes[seq] == bytes.size() &&
                      info.mSrcNodeId == cut.path.live.GetId() && info.mDstNodeId == cut.path.lan.GetId() &&
@@ -146,6 +149,9 @@ struct PeerSchedule
 
     static PeerSchedule For(const char *name)
     {
+        if (!strcmp(name, "host-now") || !strcmp(name, "host-one") || !strcmp(name, "host-three") ||
+            !strcmp(name, "host-six") || !strcmp(name, "host-sticky") || !strcmp(name, "host-delay"))
+            return {true, true, 0, true, true};
         if (!strcmp(name, "lan-full") || !strcmp(name, "lan-high") || !strcmp(name, "lan-small") ||
             !strcmp(name, "lan-drop") || !strcmp(name, "lan-at") || !strcmp(name, "lan-late"))
             return {true, true, 0, true, true};
@@ -163,7 +169,8 @@ struct PeerSchedule
 };
 
 static int MeshCut(Core &sim, Trial &x, Trial &y, const char *mode, bool xFirst, bool quiet, bool monitor, bool witness,
-                   PeerChecks *checks, const char *fault, const char *policy, PeerSchedule schedule, bool mirror)
+                   PeerChecks *checks, const char *fault, const char *policy, PeerSchedule schedule, bool mirror,
+                   CutIngress *hostPath)
 {
     Node &a = x.old, &b = x.live;
     auto *live = &b.GetInstance();
@@ -189,10 +196,10 @@ static int MeshCut(Core &sim, Trial &x, Trial &y, const char *mode, bool xFirst,
     // Freeze each measured outcome at 500 ms. In monitor runs retain
     // each slot for separate validation of delayed requests and replies.
     const unsigned phase = schedule.phase;
-    const bool lan = !strncmp(policy, "lan-", 4);
+    const bool lan = hostPath || !strncmp(policy, "lan-", 4);
     x.highChecks = y.highChecks = !strcmp(policy, "lan-high");
     const bool adaptive = !strcmp(policy, "follow-small") || !strcmp(policy, "lan-small");
-    CutWire cut{{}, x};
+    CutWire cut{{}, x, hostPath};
     auto probe = [&](unsigned index, bool down, bool viaA, bool measuring = false, unsigned checkId = 0,
                      bool small = false) {
         Trial &t = left[index].trial;
@@ -214,7 +221,13 @@ static int MeshCut(Core &sim, Trial &x, Trial &y, const char *mode, bool xFirst,
         if (!down) otIp6SetReceiveCallback(&a.GetInstance(), Trial::Reply, &left[index]);
         otIp6SetReceiveCallback(live, checks ? PeerChecks::HostReceive : Trial::Reply, &right[index]);
         const unsigned before = expired(t);
-        const bool accepted = t.Send(viaA ? left[index] : right[index]);
+        const bool fromHost = hostPath && measuring;
+        if (fromHost)
+        {
+            hostPath->via = &right[index];
+            hostPath->emitted = hostPath->selected = hostPath->admitted = false;
+        }
+        bool accepted = t.Send(viaA ? left[index] : right[index], fromHost);
         VerifyOrQuit(accepted == !(ingress && measuring));
         if (checkId)
         {
@@ -222,6 +235,14 @@ static int MeshCut(Core &sim, Trial &x, Trial &y, const char *mode, bool xFirst,
             checks->Send(checkId / 2, checkId % 2);
         }
         sim.AdvanceTime(500 - (checkId ? phase : 0));
+        if (fromHost)
+        {
+            VerifyOrQuit(hostPath->emitted && hostPath->admitted == hostPath->selected);
+            accepted = hostPath->admitted;
+            printf("host_route %u %u %u %u\n", seq, unsigned(hostPath->selected), unsigned(accepted),
+                   accepted ? hostPath->measuredUs : 0);
+            hostPath->via = nullptr;
+        }
         stable();
         if (monitor)
         {
@@ -259,6 +280,9 @@ static int MeshCut(Core &sim, Trial &x, Trial &y, const char *mode, bool xFirst,
     baseline();
     if (lan)
     {
+        if (hostPath)
+            for (Node *node : {&b, &x.peer, &y.peer})
+                node->mInfraIf.SetIp6Hook(CutIngress::Receive, hostPath);
         x.lan.mInfraIf.SetEchoReplyHandler(ReturnWire::Receipt, &cut.wire);
         sim.SetInfraIfImpairmentHook(CutWire::Packet, &cut);
     }
@@ -277,6 +301,13 @@ static int MeshCut(Core &sim, Trial &x, Trial &y, const char *mode, bool xFirst,
     }
     if (down)
     {
+        if (hostPath)
+        {
+            const auto now = ReturnWire::Clock();
+            VerifyOrQuit(hostPath->expires[0] > now && hostPath->expires[1] > now);
+            printf("host_routes %u %u\n", unsigned((hostPath->expires[0] - now) / 1000),
+                   unsigned((hostPath->expires[1] - now) / 1000));
+        }
         discovered_a.routes(nullptr, nullptr);
         a.SetPowered(false);
     }
@@ -411,6 +442,8 @@ static int MeshCut(Core &sim, Trial &x, Trial &y, const char *mode, bool xFirst,
                    static_cast<unsigned long long>(f.received ? f.received - f.sent : 0));
         }
         x.lan.mInfraIf.SetEchoReplyHandler(nullptr, nullptr);
+        if (hostPath)
+            for (Node *node : {&b, &x.peer, &y.peer}) node->mInfraIf.SetIp6Hook(nullptr);
         sim.SetInfraIfImpairmentHook(nullptr);
     }
     x.seq = y.seq = 256;

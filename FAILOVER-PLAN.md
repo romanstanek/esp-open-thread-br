@@ -2388,6 +2388,65 @@ full-load trials without timely replies from
 both peers by second 12. These results do not establish an automatic
 hardware policy or physical LAN delivery.
 
+Of the 23 priority misses, four never promoted B, 14 promoted at
+12 seconds with no remaining slot before the deadline, and five
+promoted earlier without timely replies from both peers. All 14
+deadline promotions delivered every follow-up reply.
+
+#### Host fallback during full-size traffic
+
+After the radio-only build, run the [host tests](tests/mesh_retry.py).
+
+```sh
+python3 tests/mesh_retry.py build-ot-radio --host --sweep
+python3 tests/mesh_retry.py build-ot-radio --host-confirm --sweep
+```
+
+The [LAN model](tests/mesh_ingress.hpp) observes each gateway's
+medium-preference, 1,800-second route information option for the
+Thread prefix. Both routes must remain valid throughout the 18-second
+observation. Nexus does not implement host selection between these
+routes. The model starts on A and supplies a fixed time at which the
+host treats A as unreachable. This time is an input, independent of
+the route advertisements and the Thread route preference.
+
+The host sends 36 full-size probes over the simulated LAN. Requests
+directed to unpowered A cannot count as B's traffic. Once B is
+selected, a receive hook at B checks the packet and arrival time
+before passing it to lwIP. The other nodes consume their copies
+without forwarding. Only accepted requests can contribute to the
+two streaks of three missing replies required for promotion. The
+100 ms control delays delivery on the inbound link, keeping the
+same 500 ms deadline measured from the host send.
+
+On 24 December, each schedule used 400 cuts across seeds 501–600,
+two wired peer orders and either peer impaired. Every wired payload
+was 1,232 bytes. The survivor used normal priority checks in opposite
+order and stopped peer checks on promotion.
+
+| Host switches to B | Promotions | Both peers by 12 s | All 12 follow-up replies | Timely LAN replies |
+| --- | ---: | ---: | ---: | ---: |
+| Immediately | 385 | 362 | 378 | 7,283/14,400 |
+| After 1 s | 400 | 400 | 400 | 8,475/14,400 |
+| After 3 s | 400 | 400 | 400 | 9,600/14,400 |
+| After 6 s | 400 | 398 | 398 | 6,446/14,400 |
+| Never | 0 | 0 | 0 | 0/14,400 |
+| Immediately with 100 ms inbound delay | 372 | 356 | 369 | 6,963/14,400 |
+
+On separate seeds 601–700, immediate fallback reached both peers
+by second 12 in 370/400 cuts. In 330, every slot from promotion
+through second 18 succeeded. One-second fallback reached both in
+399/400 but delivered without interruption from promotion in only
+48. All 400 delivered the final 12 probes. With three-second fallback,
+all 400 promoted at second six and delivered sequences 17–40 without
+a miss. The host received none of the first 12 replies in that case.
+
+The first six requests in the three-second control go to unpowered
+A. Their absence from Thread changes radio load during the simulated
+fault. This is neither lossless failover nor a recommendation to delay
+host switching. Measure host neighbor detection and the actual first
+hop independently on hardware before attributing the result to timing.
+
 ### Testing the recovering gateway before moving ordinary replies
 
 After the radio-only suite run
