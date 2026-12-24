@@ -193,7 +193,10 @@ so a report received while the action is queued cannot earn credit for
 a transition. After the subscription shows the requested value, the
 controller explicitly reads OnOff from that endpoint without a cached
 version filter. Pair and status also require this read. Exactly one
-boolean attribute value must arrive and agree with the local state
+decoded boolean report must match the requested endpoint, cluster,
+attribute and any explicit peer ID. Matter.js can combine reports
+before decoding and update local state during the read. The value
+must agree with the local state
 after the final subscription check. Loss of the last CASE session or
 an inactive subscription during this observation invalidates the result,
 even if the peer reconnects. The extra read needs an awake peer and can
@@ -841,11 +844,16 @@ down, invalidates B's routing session and sends subsequent replies
 through A. Both lost datagrams must recur byte for byte on A. The
 controller must observe both changes without an SDK subscription loss.
 
-B rejects the original packets while disconnected. Reinstalling the
+While B is disconnected, fresh controller processes switch each light
+Off through A. B rejects the original packets while disconnected. Reinstalling the
 same prefixes must reject the stale grant request and leave both
 datagrams blocked. After an explicit new two-peer grant on B, the
-test restores the split path and switches each light off through a
-fresh controller process on the retained fabric. The Ethernet capture
+test restores the split path and switches each light On through a
+fresh controller process on the retained fabric. Each command requires one
+change at the selected simulated endpoint and none at the other light.
+The replay matches both directions of each command to the forwarded
+packet counts and payload digests within separate survivor and restored
+windows. The Ethernet capture
 is reconstructed in memory from the forwarded datagrams with synthetic
 MACs and packet headers. The replay delays the cut and inbound survivor
 deliveries by 5 ms to separate events at millisecond resolution. It checks
@@ -916,7 +924,10 @@ isolated IPC trials. Each drops exactly one CloseSession sent by the
 controller after a successful status read. The virtual light must retain
 its subscription. In the first run the controller stays offline until the
 light abandons the subscription. The harness counts outbound datagrams
-without stimulating wakes during that wait. In the second run a new
+without stimulating wakes during that wait. It then switches the light
+On locally while the controller is offline. The next status read must
+recover On without changing the light. The harness restores Off locally
+before exercising both commands. In the second run a new
 controller requests status immediately and the simulator drives wakes
 once per second while it waits. Both runs require a new accepted Check-In,
 control in both directions and the original fabric. Allow several minutes.

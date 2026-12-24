@@ -451,6 +451,7 @@ async function readOnOff(peer, endpoint) {
     for await (const chunk of peer.interaction.read({ ...request, includeKnownVersions: true })) {
         for await (const report of chunk) {
             requireState(value === undefined && report.kind === "attr-value" &&
+                (report.path.nodeId === undefined || report.path.nodeId === peer.peerAddress.nodeId) &&
                 report.path.endpointId === endpoint && report.path.clusterId === cluster.id &&
                 report.path.attributeId === cluster.attributes.onOff.id && typeof report.value === "boolean");
             value = report.value;

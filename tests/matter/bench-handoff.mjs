@@ -60,6 +60,7 @@ export function handoff({ symmetric = false } = {}) {
     const events = [];
     const lost = new Map();
     let survivor = false, restored = false, coldConfig, commissioning;
+    const controls = [];
     let pending = Promise.resolve();
 
     // Serialize link transitions with packet processing in both directions.
@@ -72,6 +73,14 @@ export function handoff({ symmetric = false } = {}) {
     }
 
     return {
+        async controlWindow(run) {
+            await pending;
+            assert.ok(controls.length === 0 ? survivor && !restored : controls.length === 1 && restored);
+            const start = events.length;
+            const rows = await run();
+            await pending;
+            controls.push({ start, end: events.length, rows });
+        },
         async endCommissioning(rows) {
             await pending;
             assert.ok(!survivor && !restored && !commissioning && rows.length === 6);
@@ -173,7 +182,8 @@ export function handoff({ symmetric = false } = {}) {
                 assert.ok(ns < (state.changed_ms - epochMs) * 1e6);
             }
             const script = fileURLToPath(new URL("../tests/bench_capture.py", import.meta.url));
-            const replay = spawnSync("python3", [script], { input: JSON.stringify({ epochMs, events, watch, commissioning, pathMode: symmetric ? "symmetric" : "split" }), encoding: "utf8" });
+            assert.equal(controls.length, requireCheckIn ? 0 : 2);
+            const replay = spawnSync("python3", [script], { input: JSON.stringify({ epochMs, events, watch, commissioning, controls, pathMode: symmetric ? "symmetric" : "split" }), encoding: "utf8" });
             if (replay.status !== 0) throw new Error("Synthetic handoff capture failed verification");
             console.log(replay.stdout.trim());
         },

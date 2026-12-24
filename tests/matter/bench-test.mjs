@@ -399,6 +399,7 @@ async function litRestart(dev) {
             : "PASS expired grants dropped LIT Check-In on both routers, fresh wake restored control once");
         return;
     }
+    const [{ checkInNodeId, fabricIndex }] = icd().registeredClients;
     async function wakeFor(role, action, expectStale = false) {
         const before = icd().icdCounter;
         const pending = command(role, action);
@@ -412,13 +413,14 @@ async function litRestart(dev) {
         if (!expectStale) await checkClosed();
         assert.notEqual(icd().icdCounter, before);
         assert.equal(icd().registeredClients.length, 1);
+        assert.equal(icd().registeredClients[0].checkInNodeId, checkInNodeId);
+        assert.equal(icd().registeredClients[0].fabricIndex, fabricIndex);
         assert.equal(result.fabric, first.fabric);
         return result;
     }
     if (litRenumber) {
         const other = await command("always_on", "pair");
         assert.equal(other.fabric, first.fabric);
-        const [{ checkInNodeId, fabricIndex }] = icd().registeredClients;
         movePeers(nextNetwork());
         requests.clear();
         replies.clear();
@@ -436,8 +438,6 @@ async function litRestart(dev) {
         assert.deepEqual(requests, new Set([cfg.sleepy.address]));
         assert.equal(transition.binding, result.binding);
         assert.ok(transition.transitioned && transition.on && lights.sleepy.state.onOff.onOff);
-        assert.equal(icd().registeredClients[0].checkInNodeId, checkInNodeId);
-        assert.equal(icd().registeredClients[0].fabricIndex, fabricIndex);
         console.log("PASS registered LIT Check-In after renumber and fresh-process control on the same fabric");
         return;
     }
@@ -470,20 +470,27 @@ async function litRestart(dev) {
         console.log("PASS LIT Check-In and control on survivor and restored paths");
         return;
     }
+    function checkStatus(result, expected) {
+        assert.equal(result.role, "sleepy");
+        assert.equal(result.action, "status");
+        assert.equal(result.subscribed, true);
+        assert.equal(result.before, expected);
+        assert.equal(result.on, expected);
+        assert.equal(result.check_in_before_send, true);
+        assert.ok(Number.isSafeInteger(result.check_in_accepted_ms));
+        assert.ok(result.started_ms <= result.check_in_accepted_ms && result.check_in_accepted_ms <= result.completed_ms);
+    }
     for (const action of ["status", "on", "off"]) {
         const fault = lostClose && action === "status";
         const result = await wakeFor("sleepy", action, fault);
-        if (!fault && action === "status") {
-            assert.equal(result.check_in_before_send, true);
-            assert.ok(result.started_ms <= result.check_in_accepted_ms && result.check_in_accepted_ms <= result.completed_ms);
-        }
+        if (!fault && action === "status") checkStatus(result, false);
         if (fault) {
             assert.equal(missedClose, 1);
             assert.equal(activeCount(), 1);
             const start = performance.now();
             if (immediate) {
                 const recovered = await wakeFor("sleepy", "status");
-                assert.ok(recovered.subscribed && !recovered.on);
+                checkStatus(recovered, false);
                 console.log("PASS immediate status after lost CloseSession recovered in",
                     Math.round(performance.now() - start), "ms");
             } else {
@@ -493,6 +500,22 @@ async function litRestart(dev) {
                 assert.ok(offlineReports >= 2);
                 console.log("PASS lost CloseSession, stale subscription expired after",
                     Math.round(performance.now() - start), "ms with", offlineReports, "offline datagrams");
+                // Contradict the controller's saved Off only after the stale
+                // subscription has expired. Recovery must be read-only.
+                const light = lights.sleepy;
+                const changes = [];
+                const record = value => changes.push(value);
+                light.events.onOff.onOff$Changed.on(record);
+                try {
+                    await light.set({ onOff: { onOff: true } });
+                    checkStatus(await wakeFor("sleepy", "status"), true);
+                    assert.equal(light.state.onOff.onOff, true);
+                    assert.deepEqual(changes, [true]);
+                } finally {
+                    light.events.onOff.onOff$Changed.off(record);
+                }
+                await light.set({ onOff: { onOff: false } });
+                console.log("PASS fresh Check-In recovered the offline On state without actuation");
             }
         }
         assert.ok(result.subscribed);
@@ -841,13 +864,34 @@ async function jointHandoff(identity) {
     drops.clear();
     console.log("PASS simultaneous subscriptions, two local changes and two identical datagram retries");
     if (transit) {
-        await transit.restore();
-        for (const role of Object.keys(devices)) {
-            const restored = await command(role, "off");
-            assert.equal(restored.fabric, identity);
-            assert.ok(restored.before && !restored.on && restored.subscribed);
-            assert.equal(lights[role].state.onOff.onOff, false);
+        async function control(target) {
+            const rows = [];
+            for (const role of Object.keys(devices)) {
+                const seen = [];
+                const monitors = Object.entries(lights).map(([key, light]) => {
+                    const event = light.events.onOff.onOff$Changed;
+                    const record = value => seen.push([key, value]);
+                    event.on(record);
+                    return () => event.off(record);
+                });
+                try {
+                    const result = await command(role, target ? "on" : "off");
+                    assert.equal(result.fabric, identity);
+                    assert.equal(result.endpoint, cfg[role].endpoint);
+                    assert.ok(result.subscribed && result.transitioned && result.before === !target && result.on === target);
+                    assert.deepEqual(seen, [[role, target]]);
+                    assert.equal(lights[role].state.onOff.onOff, target);
+                    rows.push(result);
+                } finally {
+                    for (const stop of monitors) stop();
+                }
+            }
+            return rows;
         }
+        await transit.controlWindow(() => control(false));
+        await sleep(5); // Separate the last controller millisecond from the restore marker.
+        await transit.restore();
+        await transit.controlWindow(() => control(true));
         await transit.check(watch, cfg);
     }
 }

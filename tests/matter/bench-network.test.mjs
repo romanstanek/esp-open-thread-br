@@ -220,6 +220,8 @@ test("direct commands require a live subscription, an explicit read and a stable
             if (fault === "empty") return undefined;
             const path = { endpointId: 1, clusterId: 6, attributeId: 0 };
             const report = { kind: "attr-value", path, value: target };
+            if (fault === "wrong node") return [{ ...report, path: { ...path, nodeId: 12n } }];
+            if (fault === "matching node") return [{ ...report, path: { ...path, nodeId: 11n } }];
             if (fault === "wrong endpoint") return [{ ...report, path: { ...path, endpointId: 2 } }];
             if (fault === "duplicate") return [report, report];
             if (fault === "status only") return [{ kind: "attr-status", path, status: 0 }];
@@ -234,10 +236,13 @@ test("direct commands require a live subscription, an explicit read and a stable
         revert = false;
         fault = "early";
         assert.equal((await run()).transitioned, false);
-        for (fault of ["gap", "inactive", "stale", "empty", "wrong endpoint", "duplicate", "status only"]) {
+        for (fault of ["gap", "inactive", "stale", "empty", "wrong node", "wrong endpoint", "duplicate", "status only"]) {
             state.onOff.onOff = !target;
             await assert.rejects(run(), /Unexpected bench state/, fault);
         }
+        fault = "matching node";
+        state.onOff.onOff = !target;
+        assert.equal((await run()).transitioned, true);
         fault = undefined;
         state.onOff.onOff = !target;
         reads = 0;
