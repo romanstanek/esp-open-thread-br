@@ -101,6 +101,18 @@ class Samples(unittest.TestCase):
         self.assertNotIn(str(PEER), result.stdout)
         self.assertEqual(self.check(380, "--studio-log", self.log).returncode, 2)
 
+    def test_early_update(self):
+        args = ("--require-early-update", "--studio-log", self.log)
+        for extra in ([], [(18, response(2, kinds=(SRV,)))], [(19, response(2))]):
+            result = self.check(387, *args, extra=extra)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("before update probe", result.stderr)
+        result = self.check(387, *args, extra=[(18, response(2, kinds=(k,))) for k in (SRV, TXT)])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        wire = json.loads(result.stdout)["update_wire"]
+        self.assertTrue(wire["both_before_probe"])
+        self.assertEqual(wire["paired_packets_before_probe"], 0)
+
     def test_granted_ttl(self):
         args = ("--studio-log", self.log)
         for ttl in (3, 179, 181):

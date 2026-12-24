@@ -28,9 +28,14 @@ different registrations. Run them in separate sessions.
    python3 tests/split_run.py --fleet "$PWD" --report-sha256 "$EXPECTED_REPORT_SHA256"
    ```
 
-   The rehearsal uses simulated consoles and packets. Before changing
-   hardware, finish and preserve the endurance evidence, release its
-   console reservations and follow the [factory transition checks](../README.md#compare-factory-applications-before-a-fleet-change).
+   The rehearsal uses simulated consoles and packets. On 24 December
+   the retained `c1bf9e2` fleet passed all 48 queries with replies
+   delivered in fragments of up to 17 bytes. A separate offline check
+   replayed saved status bodies through four pseudo-terminals using
+   synthetic line endings. Live USB and LAN collection remain open.
+
+   Before changing hardware, finish and preserve the endurance evidence,
+   release its console reservations and follow the [factory transition checks](../README.md#compare-factory-applications-before-a-fleet-change).
    The four Backbone TMF builds already include SRP and mDNS.
 
 2. After attended installation, collect the [four preflight sessions](../README.md#four-board-backbone-tmf-preflight)
@@ -54,9 +59,10 @@ different registrations. Run them in separate sessions.
    wired browser. Verify the tap sees both gateways and the browser,
    including unicast replies. Record all three unscoped link-local
    addresses. The [five-phase runner](srp.md#run-all-five-phases-from-the-console-owner)
-   supplies the capture adapter. The console owner must supply bounded
-   exchanges on all four boards, remote browse and ownership callbacks,
-   and retain the raw replies. Use the tap clock for the recorder.
+   supplies the capture adapter. Use the [console adapter](../tools/split_console.py)
+   with the four owned ports or supply equivalent bounded exchanges.
+   Supply remote browse and live ownership callbacks and retain the
+   raw replies. Use the tap clock for the recorder.
 4. Follow the split setup through both registrations with mDNS still off.
    Save the publisher lease settings and apply the split trial's 180-second
    lease and 900-second key lease before adding services. Check the granted
@@ -374,6 +380,29 @@ of a changed record share its first timestamp, each must set cache-flush.
 The old value may be withdrawn in the replacement packet or strictly
 later. A separate goodbye at the same timestamp leaves ordering ambiguous
 and fails the check.
+
+The checker verifies zero priority and weight on watched SRV records,
+including withdrawals. The `update_wire` report gives the first new
+SRV and TXT delays from the update marker in milliseconds. Add
+`--require-early-update` to `check` to require both records strictly
+before the first update probe. They may appear in separate datagrams.
+`paired_packets_before_probe` counts packets containing both. Equal
+timestamps alone do not prove they shared a packet. Other browsers
+can trigger replies too. Record the browser's actual view separately.
+
+On 24 December, 100 simulated native OpenThread updates each supplied
+four offline replays. Each replay omitted zero to three initial
+announcements from the same synthetic Ethernet capture. The median
+first sighting of the new SRV and TXT was 294.5, 1,294.5, 3,294.5 and
+15,069 ms respectively. With all three missing, the fresh probe at
+15 seconds still elicited a complete answer in every trial. Its timing
+depends on that probe schedule. These results measure capture visibility
+only. They establish neither application reachability nor cache behavior
+on physical devices.
+
+Run `tools/test-native-discovery.sh` in the pinned environment, then
+`python3 tests/discovery_capture.py --sweep build-ot-native-mdns` to
+repeat the 100 trials.
 
 Wait through the longest expiry of all prior
 `bench`, `studio` and `lab-node` records, including host refreshes between

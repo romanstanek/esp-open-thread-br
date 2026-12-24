@@ -144,6 +144,7 @@ def verify(frames, times, router, browser, address, *, native_startup=False, lea
     bench_until = {}
     bench_live = False
     first_replacement = {}
+    paired_updates = []
     update_answer = set()
     # Only the native runner marks the actual start call and guarantees a
     # query-free interval. Physical captures may begin browsing immediately.
@@ -172,11 +173,14 @@ def verify(frames, times, router, browser, address, *, native_startup=False, lea
                 probes[phase] = stamp
             continue
         retired, replaced = set(), set()
-        for owner, kind, ttl, value, flush in records(payload, with_flush=True):
+        for owner, kind, ttl, value, flush in records(payload, with_flush=True, full_srv=True):
             key = owner, kind
             if key not in watched:
                 continue
             require(src == router and dst == GROUP, f"{phase}: conflicting source or non-multicast reply")
+            if kind == SRV:
+                require(value[:2] == (0, 0), f"{phase}: unexpected SRV priority or weight")
+                value = value[2:]
             version = LIVE.get(phase, WITHDRAW.get(phase))
             require(version, "publication before mDNS startup")
             wanted = entries[version]
@@ -239,6 +243,8 @@ def verify(frames, times, router, browser, address, *, native_startup=False, lea
                 answers[phase][probes[phase]].append((stamp, kind, ttl))
                 if phase == "update" and len(answers[phase]) == 1:
                     update_answer.add(kind)
+        if replaced == {SRV, TXT}:
+            paired_updates.append(stamp)
         # A single packet can retire and replace a value atomically. A
         # separate goodbye must be strictly later than its replacement.
         for kind in retired - replaced:
@@ -267,6 +273,15 @@ def verify(frames, times, router, browser, address, *, native_startup=False, lea
     report = {"scope": "Ethernet mDNS records only", "answers": results,
               "first_goodbye_ms": {p: (t - times[PHASES.index(p)]) / 10**6 for p, t in goodbyes.items()},
               "post_ttl_browse_ms": (probes["clear"] - expires) / 10**6}
+    # A later fresh response can conceal missing unsolicited updates.
+    # Keep tied timestamps distinct from proof of a shared datagram.
+    probe = min(answers["update"])
+    report["update_wire"] = {
+        "first_srv_ms": (first_replacement[SRV] - times[2]) / 10**6,
+        "first_txt_ms": (first_replacement[TXT] - times[2]) / 10**6,
+        "both_before_probe": max(first_replacement.values()) < probe,
+        "paired_packets_before_probe": sum(t < probe for t in paired_updates),
+    }
     if leases is not None:
         report["studio"] = verify_leases(leases, times, goodbyes["clear"], withdrawals=withdrawals,
                                          first_positive=first_positive)
@@ -333,6 +348,8 @@ def main():
     check = commands.add_parser("check")
     check.add_argument("timeline", type=Path)
     check.add_argument("capture", type=Path)
+    check.add_argument("--require-early-update", action="store_true",
+                       help="require the replacement SRV and TXT before the first update probe")
     evidence = check.add_mutually_exclusive_group()
     evidence.add_argument("--studio-log", type=Path, help="timed raw server service exchanges")
     check.add_argument("--peer-log", type=Path, help="timed peer clear and empty list alongside --studio-log")
@@ -364,6 +381,8 @@ def main():
                     leases, studio_ttl = replay(raw, args.peer, times, peer_lines=peer_lines)
             report = verify_capture(capture, times, args.router, args.browser, args.peer,
                                     leases=leases, studio_ttl=studio_ttl)
+            if args.require_early_update:
+                require(report["update_wire"]["both_before_probe"], "missing SRV or TXT before update probe")
             if args.studio_log:
                 report["studio"]["verified_server_exchanges"] = len(leases)
             if args.peer_log:

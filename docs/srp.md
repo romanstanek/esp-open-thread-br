@@ -882,7 +882,8 @@ on both publishers. Require idle clients without a host name or services.
 Save each autostart setting and the values of `ot srp client leaseinterval`
 and `ot srp client keyleaseinterval`. Then run `ot srp client autostart disable`
 and `ot srp client stop`. Check for unexpected SRP servers in
-`ot netdata show`. Use fresh names if the examples below are occupied.
+`ot netdata show`. The checked split trial requires the exact names
+below. Defer it if any are occupied.
 Keep console logs and captures private.
 
 On **each server**, run `lab auto` and poll `lab status` for `routes ready`.
@@ -1342,10 +1343,32 @@ check and the last four reads of group and host status before removal.
 The standalone registration excerpts preserve their earlier format.
 Only the five phase logs retain the paired status samples for replay.
 
+For an owner using pySerial, [split_console.py](../tools/split_console.py)
+supplies the bounded exchange callback. Pass four distinct, already
+open ports keyed by board name. Match each physical identity before
+use. Require exclusive ownership, command echo, a consumed
+`open-br> ` prompt, no unread input, nonblocking reads and a write
+timeout of at most one second. Set up the ports before registration.
+Do not reopen them or toggle reset lines for this adapter.
+
+The adapter accepts only the runner's commands for each board and
+the two specified DNS servers. It checks ownership again immediately
+before the one allowed lamp removal. It writes raw received bytes
+to per-board files in a new private directory, separate from the
+session directory. Keep the preflight and service-add logs separately.
+The deadline is 15 seconds for DNS queries and three seconds for
+other commands. Fully framed command errors allow the runner's
+cleanup to proceed. After a timeout, partial write or wrong echo,
+the adapter refuses further commands on that port. Check the affected
+board and reconcile its mDNS and registration state under exclusive
+control before resuming. Never retry an uncertain removal.
+
 ```python
+from split_console import Consoles
 from split_run import run
 from split_tap import Tap
 
+exchange = Consoles(owned_ports, servers, new_raw_directory, owns_lamp=still_own_lamp)
 result = run(new_session, servers, peers, build_root, gateway_links, browser,
              exchange=exchange, adds={"s3": desk_receipt, "waveshare": lamp_receipt},
              capture=Tap(tap_interface), browse=send_remote_browse,

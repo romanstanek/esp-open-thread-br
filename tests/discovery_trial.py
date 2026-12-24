@@ -65,6 +65,24 @@ class Trial(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "expired bench"):
             self.check(lambda *_: None, [(16, response(1, ttl=1)), (17, response(1))])
 
+    def test_endpoint_selection(self):
+        for priority, weight in ((99, 0), (0, 77)):
+            for when, version, ttl in ((18, 2, 6), (21, 2, 6), (21, 1, 0)):
+                port = 12344 + version
+                raw = response(version, kinds=(SRV,), ttl=ttl)
+                changed = raw.replace(pack("!3H", 0, 0, port), pack("!3H", priority, weight, port))
+                with self.subTest(when=when, version=version, priority=priority), self.assertRaisesRegex(
+                        ValueError, "SRV priority or weight"):
+                    self.check(lambda *_: None, [(when, changed)])
+                self.check(lambda *_: None, [(when, changed.replace(b"bench", b"other"))])
+
+    def test_wire_update_timing(self):
+        for srv, txt in ((18, 19), (19, 18), (18, 18)):
+            updates = [(srv, response(2, kinds=(SRV,))), (txt, response(2, kinds=(TXT,)))]
+            report = self.check(lambda *_: None, updates)["update_wire"]
+            self.assertEqual(report, {"first_srv_ms": (srv - 18) * 1000, "first_txt_ms": (txt - 18) * 1000,
+                                      "both_before_probe": max(srv, txt) < 19, "paired_packets_before_probe": 0})
+
     def test_first_replacements(self):
         for kind in (SRV, TXT):
             # Either change can be announced first, before the complete

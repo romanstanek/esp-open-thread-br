@@ -12,6 +12,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 data = runpy.run_path(str(Path(__file__).with_name("split_trial.py")))
 import split_run
+from split_console import Consoles, PROMPT, REMOVE
 import split_trial
 reg = data["fixture"]("split_registration")
 pub = reg.pub
@@ -175,7 +176,121 @@ class Bench:
             return result
 
 
+class Port:
+    is_open = True
+    timeout = 0
+    write_timeout = .5
+
+    def __init__(self, board, exchange):
+        self.board = board
+        self.exchange = exchange
+        self.rx = b""
+        self.writes = 0
+
+    @property
+    def in_waiting(self):
+        return len(self.rx)
+
+    def write(self, line):
+        self.writes += 1
+        command = line[:-1].decode()
+        answer = self.exchange(self.board, command)
+        if answer is not None:
+            body = answer.replace("\n", "\r\r\n").encode()
+            self.rx = line + b"\n" + body + b"\r\n" + PROMPT
+        return len(line)
+
+    def read(self, count):
+        size = min(count, 17)
+        chunk, self.rx = self.rx[:size], self.rx[size:]
+        return chunk
+
+
+def framed_rotation(build=None, *, report_sha256=None):
+    lab = Bench()
+    exchange = lab.exchange
+
+    def respond(board, command):
+        return exchange(board, command) or "mdns_required=0"
+
+    ports = {b: Port(b, respond) for b in split_trial.GATEWAYS + split_trial.OBSERVERS}
+    with tempfile.TemporaryDirectory() as root:
+        path = Path(root) / "raw"
+        framed = Consoles(ports, pub.SERVERS, path, owns_lamp=lab.owner, clock=lab)
+        with patch.object(lab, "exchange", framed):
+            result = lab.execute(build, report_sha256=report_sha256)
+        for board, port in ports.items():
+            assert (path / (board + ".log")).read_bytes().count(PROMPT) == port.writes
+    assert lab.removals == 1 and not lab.active
+    return result
+
+
 class Driver(unittest.TestCase):
+    def test_framed_rotation(self):
+        self.assertEqual(sum(framed_rotation()["queries"].values()), 48)
+
+    def test_framed_error_allows_cleanup(self):
+        for error in ("Command returned non-zero error code: 0x1", "Internal error: ESP_FAIL"):
+            lab = Bench()
+            exchange = lab.exchange
+            faults = []
+
+            def respond(board, command):
+                if board == "mp10" and command == "lab srp status" and lab.active and not faults:
+                    faults.append(error)
+                    return error
+                return exchange(board, command) or "mdns_required=0"
+
+            ports = {b: Port(b, respond) for b in split_trial.GATEWAYS + split_trial.OBSERVERS}
+            with tempfile.TemporaryDirectory() as root:
+                framed = Consoles(ports, pub.SERVERS, Path(root) / "raw", owns_lamp=lab.owner, clock=lab)
+                with patch.object(lab, "exchange", framed), self.assertRaisesRegex(ValueError, "lab command failed"):
+                    lab.execute()
+            self.assertEqual(faults, [error])
+            self.assertFalse(lab.active or lab.removals)
+
+    def test_wrong_echo_blocks_further_writes(self):
+        lab = Bench()
+        ports = {b: Port(b, lambda *_: "Done") for b in split_trial.GATEWAYS + split_trial.OBSERVERS}
+        with tempfile.TemporaryDirectory() as root:
+            framed = Consoles(ports, pub.SERVERS, Path(root) / "raw", owns_lamp=lab.owner, clock=lab)
+            port = ports["waveshare"]
+            framed("waveshare", REMOVE)
+            with self.assertRaisesRegex(ValueError, "repeated"):
+                framed("waveshare", REMOVE)
+            self.assertEqual(port.writes, 1)
+            port = ports["mp10"]
+            write = port.write
+            port.write = lambda line: write(b"x" + line[1:])
+            with self.assertRaisesRegex(ValueError, "echo"):
+                framed("mp10", "lab status")
+            with self.assertRaisesRegex(ValueError, "unsynchronized"):
+                framed("mp10", "lab status")
+            self.assertEqual(port.writes, 1)
+
+    def test_console_guards(self):
+        lab = Bench()
+        ports = {b: Port(b, lambda *_: None) for b in split_trial.GATEWAYS + split_trial.OBSERVERS}
+        with tempfile.TemporaryDirectory() as root:
+            framed = Consoles(ports, pub.SERVERS, Path(root) / "raw", owns_lamp=lambda: False, clock=lab)
+            for board, cmd in (("p4", REMOVE), ("waveshare", REMOVE), ("s3", "lab srp mdns on"),
+                               ("p4", "lab status\rot state")):
+                with self.assertRaises(ValueError):
+                    framed(board, cmd)
+            ports["p4"].rx = PROMPT
+            with self.assertRaisesRegex(ValueError, "unread"):
+                framed("p4", "lab status")
+            self.assertEqual(sum(p.writes for p in ports.values()), 0)
+            framed.owns_lamp = lambda: True
+            with self.assertRaisesRegex(ValueError, "timed out"):
+                framed("waveshare", REMOVE)
+            with self.assertRaisesRegex(ValueError, "unsynchronized"):
+                framed("waveshare", REMOVE)
+            self.assertEqual(ports["waveshare"].writes, 1)
+            ports["mp10"].exchange = lambda *_: "partial"
+            with self.assertRaisesRegex(ValueError, "completion"):
+                framed("mp10", "ot ipaddr mleid")
+
     def test_changed_candidate_blocks_withdrawal(self):
         for stage in range(4):
             lab = Bench()
@@ -479,6 +594,6 @@ if __name__ == "__main__":
         parser.add_argument("--fleet", type=Path, required=True)
         parser.add_argument("--report-sha256")
         args = parser.parse_args()
-        print(Bench().execute(args.fleet.resolve(), report_sha256=args.report_sha256))
+        print(framed_rotation(args.fleet.resolve(), report_sha256=args.report_sha256))
     else:
         unittest.main()

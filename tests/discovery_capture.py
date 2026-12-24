@@ -56,6 +56,47 @@ def studio_goodbyes(address):
                      + pack("!HHIH", kind, 1 if kind == PTR else 0x8001, 0, len(value)) + value)
 
 
+def loss_delays(times, frames, peer):
+    """Replay the same native trial after dropping successive initial updates."""
+    check = unittest.TestCase()
+    probe = next(t for t, src, _, p in frames if times[2] <= t < times[3] and src == BROWSER and p == QUERY)
+    updates = [i for i, (t, src, _, p) in enumerate(frames) if times[2] <= t < probe and src == ROUTER
+               and {SRV, TXT} <= {k for _, k, ttl, _ in records(p) if ttl}]
+    check.assertEqual(len(updates), 3)
+    delays = []
+    for lost in range(len(updates) + 1):
+        kept = [f for i, f in enumerate(frames) if i not in updates[:lost]]
+        result = verify(packets(BytesIO(capture(kept))), times, ROUTER, BROWSER, peer)
+        wire = result["update_wire"]
+        check.assertEqual(wire["paired_packets_before_probe"], len(updates) - lost)
+        check.assertEqual(wire["both_before_probe"], lost < len(updates))
+        check.assertEqual(wire["first_srv_ms"], wire["first_txt_ms"])
+        if lost < len(updates):
+            check.assertEqual(wire["first_srv_ms"], (frames[updates[lost]][0] - times[2]) / 10**6)
+        else:
+            check.assertGreater(wire["first_srv_ms"], (probe - times[2]) / 10**6)
+        delays.append(wire["first_srv_ms"])
+    check.assertTrue(all(a < b for a, b in zip(delays, delays[1:])))
+    return delays
+
+
+def sweep(build):
+    import statistics
+    import subprocess
+    import tempfile
+
+    rows = []
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "trial.log"
+        for _ in range(100):
+            with path.open("wb") as log:
+                subprocess.run([build / "openbr-native-mdns", "--trial"], stdout=log, check=True, timeout=30)
+            rows.append(loss_delays(*load(path)))
+    for lost, delays in enumerate(zip(*rows)):
+        print(f"lost={lost} first update ms min={min(delays)} median={statistics.median(delays)} max={max(delays)}")
+    print("PASS  100 simulated service updates with 0 to 3 missing announcements")
+
+
 class Trial(unittest.TestCase):
     def test_server_lease(self):
         result = verify(packets(BytesIO(capture(frames))), times, ROUTER, BROWSER, peer, leases=leases)
@@ -162,6 +203,10 @@ class Trial(unittest.TestCase):
             sock.setsockopt.assert_any_call(socket.IPPROTO_IPV6, socket.IPV6_MULTICAST_HOPS, 255)
             sock.sendto.assert_called_once_with(QUERY, (str(GROUP), 5353, 0, 7))
             self.assertEqual(QUERY, next(f[3] for f in frames if f[1] == BROWSER))
+
+    def test_lost_update_announcements(self):
+        delays = loss_delays(times, frames, peer)
+        print("Native simulated update, first SRV and TXT ms after losing 0 to 3 announcements", delays)
 
     def test_full(self):
         result = verify(packets(BytesIO(capture(frames))), times, ROUTER, BROWSER, peer, native_startup=True)
@@ -285,6 +330,9 @@ class Trial(unittest.TestCase):
 
 
 if __name__ == "__main__":
+    if len(sys.argv) == 3 and sys.argv[1] == "--sweep":
+        sweep(Path(sys.argv[2]))
+        sys.exit()
     path = Path(sys.argv.pop(1))
     times, frames, peer = load(path)
     leases = [f"{int(ms) * 10**6} {value}" for line in path.read_text().splitlines()
