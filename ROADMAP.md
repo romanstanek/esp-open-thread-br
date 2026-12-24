@@ -3391,6 +3391,44 @@ Local packet capture was unavailable on the endurance Mac. The three
 physical delays above remain unattributed. No packet evidence was
 inferred from the synthetic run.
 
+### Discovery and Matter qualification on December 23
+
+Candidate `1c03f05` includes the Ethernet reply ordering fix, cancellation
+of pending discovery restarts on transient external control, and remaining
+LAN record lifetimes for Thread clients. Its clean Backbone TMF builds
+passed the host suite and the four artifact rechecks after compiler cleanup.
+The retained report SHA-256 is
+`ebf90ec97a3d4f85d553f360f8fe1194bc6b704ad0f6386bd4aa878e88001e0d`.
+
+| Host | Candidate ELF SHA-256 prefix |
+| --- | --- |
+| Reference S3 | `39ba716c83343993` |
+| Waveshare S3 | `3bf607d8a9f0b985` |
+| MP10 | `8711a8d8ecd57139` |
+| P4 | `8132f7975cc7e950` |
+
+The [five-phase discovery rehearsal](docs/srp.md#replay-all-five-discovery-phases)
+at `d3b7773` checked all four boot IDs, 48 DNS queries and four synthetic
+Ethernet captures against these builds. Offline replay also passed 48
+simulated handoffs, four restorations, 24 guarded power cuts, 24 leader
+cuts with automatic returns, four cold boots and six same-boot UART
+recoveries. These checks used generated observations and retained firmware
+artifacts. The physical endurance run continued on `5c76c9d`.
+
+The [Matter controller trials](docs/matter-controller.md) at `92b40fe`
+required explicit OnOff reads. Both virtual lights switched Off through
+the survivor alone, then On after restoration. The replay matched each
+command's datagrams to the simulated gateway paths. In a separate IPC
+trial the sleepy light abandoned a stale subscription after 62,557 ms
+and 15 offline datagrams. After a local switch to On, a new controller
+observed On after Check-In without actuating the light. An independent
+immediate status attempt after losing CloseSession recovered in 63,374 ms.
+The simulator drove wakes in the immediate trial.
+
+Physical acceptance still requires the candidate on the bench, independent
+path and discovery observations, and commissioning and control of the real
+always-on and sleepy lights. The simulation times are not hardware limits.
+
 ## Evidence for every milestone
 
 - Run [host tests](tools/test.sh) and [firmware verification](tools/verify.py)
