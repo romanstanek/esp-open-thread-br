@@ -1913,6 +1913,36 @@ restored router reached the new port. Explicit withdrawal cleared both
 browsers, and a five-second browse after clearing one browser's cache
 found no service. This experiment did not test a physical Ethernet path.
 
+#### Natural expiry after router return
+
+The final comparison in `tools/test-srp-retry.sh --edits` pairs explicit
+withdrawal with silent renewal loss after the fixed 150-second outage.
+It uses the radio-only builds, an immediate edit and seeds 1–100 per
+publisher policy. Both arms first verify delivery to the updated port
+from the restored router. The test waits for both host and service to
+finish any renewal before starting either departure. One stock pair
+needed 100 ms and one timeout-switch pair needed 300 ms.
+
+The expiry arm stops the publisher's SRP client. Its Thread interface
+stays up and its SRP update count must remain unchanged. The two
+gateways continue advertising their SRP endpoints. The survivor reports
+the same remaining lease for host and service. The test checks that the
+listing is live one millisecond before that deadline, then checks the
+server's deletion flags and both browsers separately. The server still
+retains the name reservation under its longer key lease.
+
+| Publisher | Remaining lease at stop, min / median / max (ms) | Browser clear delay after deletion, max (ms) |
+| --- | ---: | ---: |
+| Stock | 90,063 / 137,883.5 / 179,994 | 0 |
+| Three timeouts | 90,008 / 148,828.5 / 179,939 | 0 |
+
+Both browsers had cleared PTR, SRV, TXT and AAAA records by the first
+sample showing deletion in all 200 Nexus runs. Neither showed records
+again during another 180 seconds sampled every 100 ms. Restarting one
+browser also produced no listing over five seconds. Zero observed delay
+means the same simulation sample. A physical trial still needs separate
+timestamps for server expiry, Ethernet traffic and browser callbacks.
+
 ### Ethernet UDP after discovery
 
 The `wired` scenario uses the same shared OMR and continuous observer.

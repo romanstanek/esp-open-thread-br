@@ -1,10 +1,79 @@
+enum class EditReturn { None, AfterDelivery, Fixed, Expiry };
+
+// Stop only SRP renewal. Both gateways and the publisher's Thread
+// interface stay up, so disappearance does not depend on route loss.
+static void ExpireEdit(Core &sim, Node &peer, Node &first, Node &second, const ServerReturn &recovery,
+                       const Ip6::SockAddr &replacement)
+{
+    auto &client = peer.Get<Srp::Client>();
+    auto *ot = &second.GetInstance();
+    auto lease = [&](bool deleted) {
+        auto *host = otSrpServerGetNextHost(ot, nullptr);
+        VerifyOrQuit(host && otSrpServerHostIsDeleted(host) == deleted);
+        auto *service = otSrpServerHostGetNextService(host, nullptr);
+        VerifyOrQuit(service && otSrpServerServiceIsDeleted(service) == deleted);
+        otSrpServerLeaseInfo info{};
+        otSrpServerServiceGetLeaseInfo(service, &info);
+        otSrpServerLeaseInfo hostInfo{};
+        otSrpServerHostGetLeaseInfo(host, &hostInfo);
+        VerifyOrQuit(hostInfo.mRemainingLease == info.mRemainingLease);
+        VerifyOrQuit(info.mRemainingKeyLease > info.mRemainingLease);
+        return info.mRemainingLease;
+    };
+    unsigned remaining = lease(false);
+    VerifyOrQuit(remaining > 1 && remaining <= 180000);
+    const auto updates = client.GetCounters().mTxUpdates;
+    client.Stop();
+    auto stable = [&]() {
+        VerifyOrQuit(!client.IsRunning() && !client.IsAutoStartModeEnabled() &&
+                     client.GetCounters().mTxUpdates == updates && peer.Get<Mle::Mle>().IsLeader() &&
+                     otThreadGetPartitionId(&peer.GetInstance()) == recovery.partition &&
+                     first.Get<Mle::Mle>().IsRouter() && second.Get<Mle::Mle>().IsRouter() &&
+                     Advertised(peer, recovery.restored) && Advertised(peer, replacement) && !Live(first));
+    };
+    unsigned elapsed = 0;
+    while (elapsed < remaining - 1) {
+        unsigned step = Min(100u, remaining - 1 - elapsed);
+        sim.AdvanceTime(step);
+        elapsed += step;
+        stable();
+        VerifyOrQuit(Live(second, 2) && Complete(2) && fresh.ptr && fresh.srv == Port(2) &&
+                     fresh.txt == 2 && fresh.aaaa);
+    }
+    VerifyOrQuit(lease(false) == 1);
+    unsigned expired = 0, warmClear = 0, coldClear = 0;
+    // Resolve the lease boundary to 1 ms, then sample both caches for
+    // another DNS TTL after their last record disappears.
+    while (!warmClear || !coldClear || elapsed < Max(warmClear, coldClear) + 180000) {
+        unsigned step = expired ? 100 : 1;
+        sim.AdvanceTime(step);
+        elapsed += step;
+        stable();
+        if (!expired && !Live(second, 2)) {
+            expired = elapsed;
+            VerifyOrQuit(!lease(true));
+        }
+        VerifyOrQuit(expired ? !Live(second, 2) : elapsed <= remaining);
+        bool warmEmpty = !ptr && !srv && !txt && !aaaa;
+        bool coldEmpty = !fresh.ptr && !fresh.srv && !fresh.txt && !fresh.aaaa;
+        if (warmEmpty && !warmClear) warmClear = elapsed;
+        if (coldEmpty && !coldClear) coldClear = elapsed;
+        VerifyOrQuit((!warmClear || warmEmpty) && (!coldClear || coldEmpty));
+        VerifyOrQuit(elapsed <= remaining + 195100);
+    }
+    printf("expiry remaining=%u expired=%u warm_clear=%u cold_clear=%u\n",
+           remaining, expired, warmClear, coldClear);
+}
+
 // A publisher changes port and TXT while the original SRP server is offline.
 // Compare against the same cut with the edit deferred until takeover.
 static void PendingService(Core &sim, Node &peer, Node &first, Node &second, Node &lan,
                            const Ip6::SockAddr &old,
                            const Ip6::SockAddr &replacement, Srp::Client::Service &service,
-                           uint8_t &value, bool immediate, bool returning, bool fixedReturn)
+                           uint8_t &value, bool immediate, EditReturn mode)
 {
+    const bool returning = mode != EditReturn::None;
+    const bool fixedReturn = mode == EditReturn::Fixed || mode == EditReturn::Expiry;
     auto &client = peer.Get<Srp::Client>();
     auto selected = [&](const Ip6::SockAddr &server) {
         return client.IsRunning() && client.GetServerAddress() == server;
@@ -142,8 +211,25 @@ static void PendingService(Core &sim, Node &peer, Node &first, Node &second, Nod
         Deliver(sim, first, peer, 2);
         VerifyOrQuit(!Live(first) && Live(second, 2) && selected(replacement) && Complete(2) && cold(2));
     }
-    SuccessOrQuit(client.RemoveHostAndServices(true));
-    sim.AdvanceTime(15000);
+    if (fixedReturn) {
+        // The UDP check can overlap an automatic renewal. Start both
+        // departure modes at the same confirmed registration boundary.
+        unsigned settle = 0;
+        while (service.GetState() != Srp::Client::kRegistered ||
+               client.GetHostInfo().GetState() != Srp::Client::kRegistered) {
+            VerifyOrQuit(settle < 15000);
+            sim.AdvanceTime(100);
+            settle += 100;
+            VerifyOrQuit(selected(replacement) && Live(second, 2) && !Live(first) && Complete(2) && cold(2));
+        }
+        printf("departure settle_ms=%u\n", settle);
+    }
+    if (mode == EditReturn::Expiry) {
+        ExpireEdit(sim, peer, first, second, recovery, replacement);
+    } else {
+        SuccessOrQuit(client.RemoveHostAndServices(true));
+        sim.AdvanceTime(15000);
+    }
     VerifyOrQuit(!Live(second) && !ptr && !srv && !txt && !aaaa &&
                  !fresh.ptr && !fresh.srv && !fresh.txt && !fresh.aaaa);
     if (returning) {

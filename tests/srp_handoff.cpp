@@ -413,9 +413,11 @@ int main(int argc, char **argv)
     bool renumber = rapid || (argc == 2 && !strcmp(argv[1], "--cable-renumber"));
     bool cable = renumber || (argc == 2 && !strcmp(argv[1], "--cable-shared"));
     bool shortTtl = argc == 3 && !strcmp(argv[2], "--ttl-60");
-    bool fixedReturn = argc == 2 && !strcmp(argv[1], "--pending-return-150");
-    bool editReturn = fixedReturn || (argc == 2 && !strcmp(argv[1], "--pending-return"));
-    bool pending = editReturn || ((argc == 2 || shortTtl) && !strcmp(argv[1], "--pending"));
+    EditReturn edit = EditReturn::None;
+    if (argc == 2 && !strcmp(argv[1], "--pending-return")) edit = EditReturn::AfterDelivery;
+    if (argc == 2 && !strcmp(argv[1], "--pending-return-150")) edit = EditReturn::Fixed;
+    if (argc == 2 && !strcmp(argv[1], "--pending-expiry")) edit = EditReturn::Expiry;
+    bool pending = edit != EditReturn::None || ((argc == 2 || shortTtl) && !strcmp(argv[1], "--pending"));
     bool deferred = (argc == 2 || shortTtl) && !strcmp(argv[1], "--deferred");
     bool warm = pending || deferred || lease || cable || retry || aged || returning || wired || (argc == 2 && !strcmp(argv[1], "--warm"));
     bool cut = warm || (argc == 2 && !strcmp(argv[1], "--power-cut"));
@@ -582,11 +584,12 @@ int main(int argc, char **argv)
     if (pending || deferred) {
         selection.standby = &replacement;
         selection.start = WiredTrial::Now();
-        PendingService(sim, peer, first, second, lan, old, replacement, service, value, pending, editReturn, fixedReturn);
+        PendingService(sim, peer, first, second, lan, old, replacement, service, value, pending, edit);
         VerifyOrQuit(selection.starts == 1 && selection.elapsed && !events.duplicates && !events.other);
         VerifyOrQuit(events.beforeSwitch == events.timeouts);
         printf("edit early=%u timeouts=%u switch_ms=%u\n", unsigned(early), events.timeouts, selection.elapsed);
-        puts("PASS  service edit across power loss, two observers, UDP and withdrawal");
+        puts(edit == EditReturn::Expiry ? "PASS  service edit across power loss, two observers, UDP and expiry"
+                                       : "PASS  service edit across power loss, two observers, UDP and withdrawal");
         return 0;
     }
     if (cable) {

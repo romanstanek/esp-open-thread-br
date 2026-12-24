@@ -128,6 +128,12 @@ reached the updated UDP port. With timeout switching, median router
 rejoin time rose from 0.4 seconds when power returned after delivery
 to 71.85 seconds after a fixed 150-second outage.
 
+After the fixed outage, [200 paired Nexus trials](docs/srp.md#natural-expiry-after-router-return)
+compared explicit withdrawal with stopping SRP renewal while both
+gateways remained available. In every silent case both browsers
+cleared the updated service in the same sample as server deletion
+and stayed empty for another 180 simulated seconds.
+
 The 48-hour physical soak started on 23 December cannot pass the
 zero-loss check. At 35 hours 10 minutes the four boards had 423 samples
 with no reported health issues. All 16,880 wired replies arrived through

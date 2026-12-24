@@ -10,18 +10,22 @@ if not __debug__:
     raise SystemExit("SRP checks require Python assertions")
 
 
-def trial(build, seed, immediate, ttl, early=False, returning=False, fixed=False):
+def trial(build, seed, immediate, ttl, early=False, returning=False, fixed=False, expiry=False):
     mode = "--pending" if immediate else "--deferred"
     assert not fixed or returning
     if returning:
         assert immediate and ttl == 180
         mode = "--pending-return-150" if fixed else "--pending-return"
+    if expiry:
+        assert fixed
+        mode = "--pending-expiry"
     command = [build / "openbr-srp-handoff", mode]
     if ttl == 60:
         command.append("--ttl-60")
     output = subprocess.check_output(command,
                                      env=dict(os.environ, OT_NEXUS_SEED=str(seed)), text=True, timeout=30)
-    assert output.splitlines()[-1] == "PASS  service edit across power loss, two observers, UDP and withdrawal"
+    ending = "expiry" if expiry else "withdrawal"
+    assert output.splitlines()[-1] == f"PASS  service edit across power loss, two observers, UDP and {ending}"
     row, = [line for line in output.splitlines() if line.startswith("pending ")]
     result = {key: int(value) for key, value in (field.split("=") for field in row.split()[1:])}
     assert result["immediate"] == immediate and result["delivered"] == (2 if immediate else 1)
@@ -56,6 +60,26 @@ def trial(build, seed, immediate, ttl, early=False, returning=False, fixed=False
         result.update(power=power, router=router, ready=ready, advertised=advertised)
     else:
         assert not returns
+    waits = [line for line in output.splitlines() if line.startswith("departure ")]
+    if fixed:
+        wait, = waits
+        match = re.fullmatch(r"departure settle_ms=(\d+)", wait)
+        assert match
+        result["settle"] = int(match[1])
+        assert result["settle"] <= 15000 and result["settle"] % 100 == 0
+    else:
+        assert not waits
+    leases = [line for line in output.splitlines() if line.startswith("expiry ")]
+    if expiry:
+        line, = leases
+        match = re.fullmatch(r"expiry remaining=(\d+) expired=(\d+) warm_clear=(\d+) cold_clear=(\d+)", line)
+        assert match
+        remaining, expired, warm, cold = map(int, match.groups())
+        assert 1 < remaining <= 180000 and remaining <= expired <= remaining + 1
+        assert all(0 <= clear - expired <= 15000 and (clear - expired) % 100 == 0 for clear in (warm, cold))
+        result.update(remaining=remaining, expired=expired, warm_clear=warm, cold_clear=cold)
+    else:
+        assert not leases
     return result
 
 

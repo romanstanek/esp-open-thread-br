@@ -18,7 +18,7 @@ def paired(build, seed, early):
         # Selection, commitment, delivery and both browsers were measured
         # before the intervention. Removal can occur on either side of it.
         for on in returns:
-            pending = {k: v for k, v in on.items() if k not in RETURN}
+            pending = {k: v for k, v in on.items() if k not in RETURN and k != "settle"}
             if pending != dict(off, removed=on["removed"]) or off["key_ms"] <= 0:
                 raise ValueError("unmatched pending edit")
             if min(off["removed"], on["removed"]) <= on["power"] and off["removed"] != on["removed"]:
