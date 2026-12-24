@@ -116,10 +116,10 @@ in total showing no service. The updated listing still took about 108 seconds to
 Physical discovery needs independent service and packet observations.
 
 The 48-hour physical soak started on 23 December cannot pass the
-zero-loss check. At 34 hours 10 minutes the four boards had 411 samples
-with no reported health issues. All 16,400 wired replies arrived through
-MP10, including three that took at least one second. Of 8,200 mesh
-probes, 8,199 returned. In round 2762 the P4 CLI
+zero-loss check. At 34 hours 45 minutes the four boards had 418 samples
+with no reported health issues. All 16,680 wired replies arrived through
+MP10, including three that took at least one second. Of 8,340 mesh
+probes, 8,339 returned. In round 2762 the P4 CLI
 reported one packet sent to MP10 and none received within one second.
 The opposite probe took 36 ms. The next round passed in both directions.
 The observer stopped and the collector continued for diagnosis.
@@ -283,6 +283,24 @@ slots matched the installed application. Before an attended change,
 These saved artifacts cannot establish current device identity.
 
 ### Four-board qualification on 24 December
+
+Candidate `ba5f243` passed the clean host suite, four Backbone TMF
+builds, eleven synthetic fleet replays and a separate artifact recheck.
+Cleanup removed 8,663 compiler intermediates totaling 4,450.6 MiB.
+The retained checkout occupies 921 MiB. Its report SHA-256 is
+`e31a64ffb32fec9fc4d8fec579a3a9b128c22ee9bedf92c2161731313faca17e`.
+ELF SHA-256 prefixes are `75284f85f180c287` (S3), `ee02bd5c1a1ab875`
+(Waveshare), `b140733bc2134bd5` (MP10) and `130dfcf3beb3b1fb` (P4).
+
+The [active gateway return trace](FAILOVER-PLAN.md#trace-replies-on-an-active-gateway)
+distinguished local policy rejection from loss after Ethernet output
+acceptance in 300 simulated nine-second windows. The collector at
+`a184f53` replayed 48 synthetic handoffs against the same pinned images,
+with 960 primary replies accepted locally by the survivor. The
+[packet replay](FAILOVER-PLAN.md#trace-replies-rejected-on-the-departing-gateway)
+also matched all 38 missing replies in 300 simulated stops to the
+departing gateway. These images remain unflashed. The trace observes
+wired transit and cannot explain the physical mesh timeout.
 
 Candidate `d9e16f9` passed the clean host suite and four Backbone TMF
 builds with survivor admission, peer output and departing gateway
