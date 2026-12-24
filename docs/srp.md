@@ -919,8 +919,9 @@ one leader among them.
 1. On each publisher only, retain its original `ot srp client service add`
    command above and its result. Do not add the service again.
 2. On every board, run `lab status`. Retain the command and just the
-   `app_elf_sha256=`, `host=`, `thread_router`, `routes ready` (servers
-   only) and `lab enabled=` lines. Require disabled lab forwarding on
+   `app_elf_sha256=`, `host=`, `thread_router`, the immediately following
+   `uart_boot_id=` or `p4_boot_id=` when supported by the verified ELF,
+   `routes ready` (servers only) and `lab enabled=` lines. Require disabled lab forwarding on
    publishers and enabled forwarding on servers.
 3. On each publisher, run `ot ipaddr -v`, `ot srp client state`,
    `ot srp client server`, `ot srp client host` and `ot srp client service`.
@@ -1064,6 +1065,14 @@ without prompt or command echo. Preserve `Done` on OT commands and all
 five lines from `lab srp status`. Use board names `mp10`, `p4`, `s3` and
 `waveshare`. Retain the raw console logs separately.
 
+The recorder reads `lab status` on all four boards before and after
+each phase. The 40 excerpts must match the original firmware, radio,
+role, channel, locator, partition, boot ID and gateway prefixes.
+Forwarding counters may advance. Replay lists the boards with boot
+evidence in `boot_id_checked`. A legacy image without an ID cannot
+exclude a reboot that returns to the same topology. Earlier transcripts
+without the status checks need their original replay tool.
+
 ```python
 from pathlib import Path
 from split_thread import address
@@ -1153,7 +1162,10 @@ order and the browser's link-local address as unscoped strings.
 ownership of the disposable registration, returning `True` only while
 both hold. The runner repeats registration and firmware checks before
 withdrawal, then requires two fresh probes and complete answers before
-issuing `ot srp client host remove 1`. Within 30 seconds Waveshare must
+issuing `ot srp client host remove 1`. After the probes it checks all
+four identities again, reading Waveshare last, then confirms ownership.
+These checks cannot detect a change after the last read and before the
+command. Within 30 seconds Waveshare must
 report a removed host, an empty service list and an enabled SRP client.
 A lost acknowledgement can leave the client retrying even after a
 server goodbye. The runner never repeats the removal. It checks the

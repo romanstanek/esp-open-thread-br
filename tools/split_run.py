@@ -12,11 +12,6 @@ import split_trial
 import split_wire
 
 
-def identity(path):
-    return tuple(row for row in path.read_text().splitlines()
-                 if row.startswith(("app_elf_sha256=", "host=", "thread_router ", "routes ready ")))
-
-
 def run(directory, servers, peers, root, links, browser, *, exchange, adds, capture, browse,
         owns_lamp, clock=time):
     """Use fresh add receipts. Only the owner of the disposable lamp may withdraw it.
@@ -33,13 +28,15 @@ def run(directory, servers, peers, root, links, browser, *, exchange, adds, capt
     directory.mkdir(mode=0o700)
     initial = directory / "registration"
     ports = split_registration.collect(initial, servers, peers, root, exchange, adds)
+    expected = split_trial.identities(initial)
     routers = split_trial.router_specs(links, peers)
 
     previous = None
 
     def observe(name):
         nonlocal previous
-        _, previous = split_trial.record_phase(directory, name, servers, peers, ports, exchange, previous)
+        _, previous = split_trial.record_phase(directory, name, servers, peers, ports, exchange, previous,
+                                               expected=expected)
 
     def verify_sessions():
         for i, board in enumerate(split_trial.GATEWAYS):
@@ -60,9 +57,7 @@ def run(directory, servers, peers, root, links, browser, *, exchange, adds, capt
         current = directory / "prewithdraw"
         require(split_registration.collect(current, servers, peers, root, exchange, adds, enabled=True)
                 == ports, "SRP endpoints changed")
-        for board in (*split_trial.GATEWAYS, *split_trial.OBSERVERS):
-            name = board + ".log"
-            require(identity(initial / name) == identity(current / name), "topology changed")
+        require(split_trial.identities(current) == expected, "topology changed")
         require(owns_lamp() is True, "lost ownership of test registration")
 
     def wait_goodbye(path, flush):
@@ -121,6 +116,9 @@ def run(directory, servers, peers, root, links, browser, *, exchange, adds, capt
             # simultaneously live at the second probe.
             check(path, restored=browser)
             verify_sessions()
+            # The probes leave several seconds for a publisher to reboot
+            # after the registration check. Read Waveshare last.
+            split_trial.check_hosts(lambda board, cmd: split_trial.status_excerpt(exchange(board, cmd)), expected)
             require(owns_lamp() is True, "lost ownership before removal")
             require(exchange("waveshare", "ot srp client host remove 1").strip() == "Done",
                     "lamp removal not acknowledged")

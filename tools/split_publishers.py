@@ -9,8 +9,10 @@ import subprocess
 
 from btmf_fleet import verify_fleet
 from fleet_endurance import build_directory
+from handoff_peers import boot_capable
 from mdns_wire import require
 from pair_preflight import router_identity
+from restore_trial import status_boot_id
 from split_thread import address, DOMAIN, SERVICE, PUBLISHERS
 from verify import parse_uart_status, parse_usb_status, read_flags
 
@@ -32,12 +34,18 @@ class Excerpt:
         for value in values:
             require(self.take() == value, "missing or mismatched registration record")
 
-    def status(self, board, digest, flags, gateway):
+    def status(self, board, digest, flags, gateway, capable):
         self.expect("lab status", "app_elf_sha256=" + digest)
         parse = parse_usb_status if board == "p4" else parse_uart_status
         role, channel, _ = parse(self.take(), flags)
         require(role in ("router", "leader") and 11 <= channel <= 26, "router attachment required")
-        rloc, partition = router_identity(self.take())
+        identity = self.take()
+        rloc, partition = router_identity(identity)
+        key = "p4_boot_id" if board == "p4" else "uart_boot_id"
+        boot = status_boot_id([identity, self.lines[0]] if self.lines else [identity], key)
+        require(bool(boot) == capable, "registration boot ID inconsistent with firmware")
+        if boot:
+            self.expect(f"{key}={boot}")
         routes = None
         if gateway:
             match = self.match(r"routes ready ethernet=(\S+/64) thread=(\S+/64)")
@@ -126,7 +134,8 @@ def verify(directory, servers, peers, root):
                 _, port, txt = PUBLISHERS[label]
                 log.expect(f"ot srp client service add {label} _demo._udp {port} 0 0 03763d{txt}", "Done")
             flags = read_flags(root / build_directory(board, btmf=True))
-            router, routes = log.status(board, identities[board], flags, board == gateway)
+            router, routes = log.status(board, identities[board], flags, board == gateway,
+                                        boot_capable(root, board, True))
             routers.append(router)
             if board == gateway:
                 prefixes.append(routes)

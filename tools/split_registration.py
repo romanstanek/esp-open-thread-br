@@ -13,7 +13,7 @@ import re
 from mdns_wire import require
 import split_publishers
 from split_thread import PUBLISHERS, address
-from split_trial import GATEWAYS, OBSERVERS, status
+from split_trial import GATEWAYS, OBSERVERS, status, status_excerpt
 
 CLIENT = ("ot ipaddr -v", "ot srp client state", "ot srp client server",
           "ot srp client host", "ot srp client service")
@@ -34,18 +34,13 @@ def receipts(adds):
 
 
 def excerpt(command, reply, enabled):
+    if command == "lab status":
+        return [command, *status_excerpt(reply).splitlines()]
     require(isinstance(reply, str), "missing command reply")
     lines = [line.strip() for line in reply.splitlines() if line.strip()]
     require(lines and not any(line.startswith(("Error", "open-br>", "ot ", "lab status", "lab srp status"))
                               for line in lines), "incomplete or echoed command")
-    if command == "lab status":
-        require(not any(line.startswith("Route update failures=") and line != "Route update failures=0"
-                        for line in lines), "route update failure")
-        require(not (any(line.startswith("automatic routes inactive") for line in lines)
-                     and any(line.startswith("routes ready") for line in lines)), "conflicting routes")
-        fields = ("app_elf_sha256=", "host=", "thread_router", "routes ready", "lab enabled=")
-        lines = [line for line in lines if line.startswith(fields)]
-    elif command == "lab srp status":
+    if command == "lab srp status":
         match = re.search(r" port=([1-9][0-9]{0,4}) ", lines[0])
         require(match, "missing unicast port")
         status(reply, int(match[1]), enabled=enabled, live=True)

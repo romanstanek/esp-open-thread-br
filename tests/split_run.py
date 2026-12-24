@@ -28,6 +28,8 @@ class Bench:
         self.now = 100 * 10**9
         self.removed = False
         self.removals = 0
+        self.rebooted = False
+        self.withdrawing = False
         self.queries = []
         self.checks = 0
 
@@ -85,6 +87,14 @@ class Bench:
         if cmd.startswith("ot dns "):
             return self.console.exchange(board, cmd)
         reply = self.replies[board, cmd]
+        if cmd == "lab status" and (
+            (board == "waveshare" and self.withdrawing and self.fault == "prewithdraw" and len(self.queries) == 5)
+            or (board == "waveshare" and self.withdrawing and self.fault == "before-remove" and len(self.queries) == 7)
+            or (board == "mp10" and self.fault == "after-remove" and self.removed)
+        ):
+            assert self.active == {"mp10", "p4"}
+            self.rebooted = True
+            reply = reply.replace(pub.boot_line(board), "uart_boot_id=0123456789abcdef")
         if self.fault == "partition" and self.console.phase == "restored":
             reply = reply.replace("partition=42", "partition=43")
         return reply
@@ -94,7 +104,11 @@ class Bench:
         self.sleep(1)
         with path.open("xb") as self.out:
             self.out.write(data["header"]())
-            yield self.out.flush
+            self.withdrawing = path.stem == "withdrawal"
+            try:
+                yield self.out.flush
+            finally:
+                self.withdrawing = False
         self.sleep(1)
         if self.fault == "drops" and path.stem == "restored":
             raise ValueError("dropped frames")
@@ -116,6 +130,7 @@ class Bench:
             stack.enter_context(patch.object(split_trial.time, "time_ns", self.time_ns))
             if build is None:
                 stack.enter_context(patch.object(pub.trial, "verify_fleet", return_value=pub.DIGESTS))
+                stack.enter_context(patch.object(pub.trial, "boot_capable", return_value=True))
                 stack.enter_context(patch.object(pub.trial, "read_flags", side_effect=reg.flags))
             else:
                 for board, old in pub.DIGESTS.items():
@@ -123,6 +138,8 @@ class Bench:
                     digest = sha256((build / folder / "open_br_ping.elf").read_bytes()).hexdigest()
                     key = board, "lab status"
                     self.replies[key] = self.replies[key].replace(old, digest)
+                    if not pub.trial.boot_capable(build, board, True):
+                        self.replies[key] = self.replies[key].replace(pub.boot_line(board) + "\n", "")
             return split_run.run(root / "session", pub.SERVERS, pub.PEERS, build or root,
                                  data["links"], data["browser"], exchange=self.exchange,
                                  adds=self.adds, capture=self.capture, browse=self.browse,
@@ -147,6 +164,18 @@ class Driver(unittest.TestCase):
                     lab.execute()
                 self.assertEqual(lab.removals, 1)
                 self.assertEqual(len(lab.queries), 7)
+                self.assertFalse(lab.active)
+
+    def test_reboot_aborts_and_closes_both_sockets(self):
+        for fault, probes in (("prewithdraw", 5), ("before-remove", 7), ("after-remove", None)):
+            with self.subTest(fault=fault):
+                lab = Bench(fault)
+                with self.assertRaisesRegex(ValueError, "topology changed"):
+                    lab.execute()
+                self.assertTrue(lab.rebooted)
+                if probes is not None:
+                    self.assertEqual(len(lab.queries), probes)
+                self.assertEqual(lab.removals, int(fault == "after-remove"))
                 self.assertFalse(lab.active)
 
     def test_failures(self):

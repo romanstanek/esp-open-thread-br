@@ -62,6 +62,7 @@ class Registration(unittest.TestCase):
 
     def capture(self, *, enabled=False):
         with patch.object(pub.trial, "verify_fleet", return_value=pub.DIGESTS), \
+             patch.object(pub.trial, "boot_capable", return_value=True), \
              patch.object(pub.trial, "read_flags", side_effect=flags):
             return trial.collect(self.path, pub.SERVERS, pub.PEERS, self.root, self.exchange, self.adds, enabled=enabled)
 
@@ -107,6 +108,10 @@ class Registration(unittest.TestCase):
             ("s3", "lab status", "lab enabled=0", "lab enabled=1"),
             ("mp10", "lab status", "failures=0", "failures=1"),
             ("p4", "lab status", "partition=42", "partition=43"),
+            ("s3", "lab status", pub.boot_line("s3"), ""),
+            ("mp10", "lab status", pub.boot_line("mp10"), pub.boot_line("p4")),
+            ("p4", "lab status", pub.boot_line("p4"), "ignored row\n" + pub.boot_line("p4")),
+            ("waveshare", "lab status", "Next boot: off", "extra " + pub.boot_line("waveshare")),
             ("s3", "lab status", "Next boot: off", "app_elf_sha256=duplicate"),
             ("p4", "lab srp status", "socket=0", "socket=1"),
             ("p4", "lab srp status", "mdns_required=0", "mdns_required=0\nmdns_follow=1 pending=1"),

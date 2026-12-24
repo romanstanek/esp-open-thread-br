@@ -17,6 +17,7 @@ from typing import NamedTuple
 
 from mdns_pcap import _frames, ipv6_vlan
 from mdns_wire import require
+from restore_trial import status_boot_id
 import split_publishers
 import split_thread
 import split_wire
@@ -65,9 +66,51 @@ def status(reply, port, enabled, live):
     return Snapshot(counters, backend[3], (mdns[-1], backend[4]), backend[-1])
 
 
-def phase(name, servers, peers, ports, exchange, previous=None):
+def identities(registration_dir):
+    """Use the status rows already checked against the four firmware images."""
+    result = {}
+    for board in (*GATEWAYS, *OBSERVERS):
+        lines = [row.strip() for row in (registration_dir / (board + ".log")).read_text().splitlines()
+                 if row.strip()]
+        start = lines.index("lab status") + 1
+        stop = next((i for i in range(start, len(lines)) if lines[i].startswith("lab enabled=")), None)
+        require(stop is not None, "missing registration status")
+        result[board] = lines[start:stop]
+    return result
+
+
+def check_hosts(exchange, expected):
+    for board, identity in expected.items():
+        rows = exchange(board, "lab status").splitlines()
+        require(rows and rows[:-1] == identity and re.fullmatch(
+            rf"lab enabled={int(board in GATEWAYS)} requests=\d+ replies=\d+ denied=\d+", rows[-1]),
+            "topology changed during discovery")
+
+
+def status_excerpt(reply):
+    # Use the same filter as registration. Keep unrelated console state
+    # out of the saved DNS transcript.
+    require(isinstance(reply, str), "missing command reply")
+    lines = [line.strip() for line in reply.splitlines() if line.strip()]
+    require(lines and not any(line.startswith(("Error", "open-br>", "ot ", "lab status", "lab srp status"))
+                              for line in lines), "incomplete or echoed command")
+    require(not any(line.startswith("Route update failures=") and line != "Route update failures=0"
+                    for line in lines), "route update failure")
+    require(not (any(line.startswith("automatic routes inactive") for line in lines)
+                 and any(line.startswith("routes ready") for line in lines)), "conflicting routes")
+    # Validate placement before dropping unrelated status rows. Replay
+    # checks the key and presence against the specific board and ELF.
+    key = "p4_boot_id" if any(line.startswith("p4_boot_id") for line in lines) else "uart_boot_id"
+    status_boot_id(lines, key)
+    fields = ("app_elf_sha256=", "host=", "thread_router", key, "routes ready", "lab enabled=")
+    lines = [line for line in lines if line.startswith(fields)]
+    return "\n".join(lines)
+
+
+def phase(name, servers, peers, ports, exchange, expected, previous=None):
     """Run the identical sequence against live console adapters or saved responses."""
     mode = PHASES[name]
+    check_hosts(exchange, expected)
     labels = tuple(split_thread.PUBLISHERS)
     for board, server in zip(GATEWAYS, servers):
         lines = exchange(board, "ot ipaddr mleid").split()
@@ -108,6 +151,7 @@ def phase(name, servers, peers, ports, exchange, previous=None):
                 baseline = current
                 count += 1
         split_thread.verify("\n".join(transcript), servers, peers, mode)
+    check_hosts(exchange, expected)
     return count, baseline
 
 
@@ -126,9 +170,11 @@ def collect(directory, name, servers, peers, root, exchange):
     return record_phase(directory, name, servers, peers, ports, exchange)[0]
 
 
-def record_phase(directory, name, servers, peers, ports, exchange, previous=None):
+def record_phase(directory, name, servers, peers, ports, exchange, previous=None, *, expected=None):
     """Continue an already verified session, checking counters before issuing queries."""
     require(name in PHASES, "unknown discovery phase")
+    if expected is None:
+        expected = identities(directory / "registration")
     path = directory / (name + ".jsonl")
     with os.fdopen(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w") as log:
         def ask(board, command):
@@ -136,10 +182,12 @@ def record_phase(directory, name, servers, peers, ports, exchange, previous=None
             reply = exchange(board, command)
             end = time.time_ns()
             require(isinstance(reply, str))
+            if command == "lab status":
+                reply = status_excerpt(reply)
             log.write(json.dumps([start, end, board, command, reply]) + "\n")
             log.flush()
             return reply
-        return phase(name, servers, peers, ports, ask, previous)
+        return phase(name, servers, peers, ports, ask, expected, previous)
 
 
 def lan(path, routers, lower, upper, **control):
@@ -177,6 +225,7 @@ def router_specs(links, peers):
 
 def verify(directory, servers, peers, root, links, browser):
     ports = registration(directory, servers, peers, root)
+    expected = identities(directory / "registration")
     last, previous = 0, None
     windows, counts = {}, {}
     for name in PHASES:
@@ -195,7 +244,7 @@ def verify(directory, servers, peers, root, links, browser):
                 last = end
                 return reply
 
-            counts[name], previous = phase(name, servers, peers, ports, read, previous)
+            counts[name], previous = phase(name, servers, peers, ports, read, expected, previous)
             require(not log.readline(), "unexpected command")
             windows[name] = first, last
 
@@ -209,7 +258,9 @@ def verify(directory, servers, peers, root, links, browser):
                        windows["withdrawn"][0], withdrawn=browser)
     require(active == departure and all(active[k] == v for k, v in (*steady.items(), *quiet.items())),
             "different Ethernet address or VLAN across captures")
-    return dict(queries=counts, observers=len(OBSERVERS), gateways=len(GATEWAYS))
+    coverage = [board for board, rows in expected.items()
+                if any(row.startswith(("uart_boot_id=", "p4_boot_id=")) for row in rows)]
+    return dict(queries=counts, observers=len(OBSERVERS), gateways=len(GATEWAYS), boot_id_checked=coverage)
 
 
 if __name__ == "__main__":

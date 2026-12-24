@@ -25,6 +25,7 @@ import split_trial as trial
 from discovery_trial import QUERY
 from split_thread import SERVICE
 pub = fixture("split_publishers")
+registration = fixture("split_registration")
 wire = fixture("split_wire")
 links = ["fe80::1", "fe80::2"]
 browser = "fe80::3"
@@ -41,8 +42,11 @@ class Console:
     def __init__(self):
         self.ok = [8, 11]
         self.local = [3, 4]
+        self.replies, _ = registration.fixture()
 
     def exchange(self, board, command):
+        if command == "lab status":
+            return self.replies[board, command]
         if board in trial.GATEWAYS:
             i = trial.GATEWAYS.index(board)
             if command == "ot ipaddr mleid":
@@ -86,6 +90,21 @@ Done"""
 
 
 def generate(root, console, build=None):
+    directory = root / "registration"
+    directory.mkdir()
+    for board, old in pub.DIGESTS.items():
+        evidence = pub.sample(board)
+        if build:
+            folder = trial.split_publishers.build_directory(board, btmf=True)
+            digest = sha256((build / folder / "open_br_ping.elf").read_bytes()).hexdigest()
+            key = board, "lab status"
+            evidence = evidence.replace(old, digest)
+            console.replies[key] = console.replies[key].replace(old, digest)
+            if not trial.split_publishers.boot_capable(build, board, True):
+                marker = pub.boot_line(board).strip() + "\n"
+                evidence = evidence.replace(marker, "")
+                console.replies[key] = console.replies[key].replace(marker, "")
+        (directory / (board + ".log")).write_text(evidence)
     for phase, sec in zip(trial.PHASES, (10, 20, 30, 40, 150)):
         console.phase = phase
         with patch.object(trial.time, "time_ns", side_effect=iter(range(sec*10**9, sec*10**9+500))):
@@ -114,7 +133,16 @@ class Replay(unittest.TestCase):
         return trial.verify(self.root, pub.SERVERS, pub.PEERS, self.root, links, browser)
 
     def test_all_phases(self):
-        self.assertEqual(self.verify()["queries"], dict(local=8, both=12, disabled=8, restored=12, withdrawn=8))
+        result = self.verify()
+        self.assertEqual(result["queries"], dict(local=8, both=12, disabled=8, restored=12, withdrawn=8))
+        self.assertCountEqual(result["boot_id_checked"], pub.DIGESTS)
+        bracket = [(board, "lab status") for board in trial.GATEWAYS + trial.OBSERVERS]
+        for phase in trial.PHASES:
+            rows = (self.root / (phase + ".jsonl")).read_text().splitlines()
+            commands = [tuple(json.loads(row)[2:4]) for row in rows]
+            self.assertEqual(commands[:4], bracket)
+            self.assertEqual(commands[-4:], bracket)
+            self.assertEqual(sum(command == "lab status" for _, command in commands), 8)
         with self.assertRaises(FileExistsError):
             trial.collect(self.root, "local", pub.SERVERS, pub.PEERS, self.root, self.fail)
 
@@ -132,12 +160,13 @@ class Replay(unittest.TestCase):
         path = self.root / "both.jsonl"
         original = path.read_text()
         rows = [json.loads(line) for line in original.splitlines()]
-        for index, old, new in ((0, "fd00::1", "fd00::2"), (2, "fd10::1", "fd10::2"),
+        for offset, old, new in ((0, "fd00::1", "fd00::2"), (2, "fd10::1", "fd10::2"),
                                 (4, "port=53531", "port=53532"), (4, "socket=1", "socket=0"),
                                 (4, "released=0", "released=1"),
                                 (5, "services=1", "services=0"), (7, "success=13", "success=12"),
                                 (7, "dnssd_srp=8", "dnssd_srp=7"), (8, "success=15", "success=16"),
                                 (8, "failure=0", "failure=1"), (6, "lamp", "desk")):
+            index = 4 + offset
             with self.subTest(index=index, old=old):
                 item = rows[index]
                 self.assertIn(old, item[-1])
@@ -148,6 +177,39 @@ class Replay(unittest.TestCase):
         path.write_text(original + original)
         with self.assertRaises(ValueError):
             self.verify()
+
+    def test_status_identity(self):
+        path = self.root / "both.jsonl"
+        rows = [json.loads(line) for line in path.read_text().splitlines()]
+        for index in (*range(4), *range(-4, 0)):
+            board = rows[index][2]
+            reply = rows[index][-1]
+            marker = pub.boot_line(board).strip()
+            self.assertIn(marker, reply)
+            changed = marker.partition("=")[0] + "=" + "f" * 16
+            for new in (changed + "\n", ""):
+                rows[index][-1] = reply.replace(marker + "\n", new)
+                path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+                with self.subTest(index=index, board=board, new=new):
+                    with self.assertRaisesRegex(ValueError, "topology changed|boot ID"):
+                        self.verify()
+            rows[index][-1] = reply.replace("baud=460800", "baud=115200")
+            self.assertNotEqual(rows[index][-1], reply)
+            path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+            with self.subTest(index=index, board=board, transport=True), self.assertRaises(ValueError):
+                self.verify()
+            rows[index][-1] = reply
+        # Stable brackets alone would miss a restart before the first phase.
+        path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+        self.verify()
+        for board in trial.GATEWAYS + trial.OBSERVERS:
+            log = self.root / "registration" / (board + ".log")
+            original = log.read_text()
+            marker = pub.boot_line(board).strip()
+            log.write_text(original.replace(marker, marker.partition("=")[0] + "=" + "e" * 16))
+            with self.subTest(registration=board), self.assertRaisesRegex(ValueError, "topology changed|boot ID"):
+                self.verify()
+            log.write_text(original)
 
     def test_restart_and_clock(self):
         path = self.root / "restored.jsonl"
@@ -165,7 +227,7 @@ class Replay(unittest.TestCase):
             path = self.root / (phase + ".jsonl")
             original = path.read_text()
             rows = [json.loads(line) for line in original.splitlines()]
-            for index in (4, 5, 7, 8):  # both gateway baselines and their first query snapshots
+            for index in (8, 9, 11, 12):  # both gateway baselines and their first query snapshots
                 reply = rows[index][-1]
                 self.assertEqual(rows[index][-2], "lab srp status")
                 for extra in ("mdns_follow=1 pending=0", "mdns_follow=1 pending=1", "lab srp mdns follow"):
@@ -177,7 +239,7 @@ class Replay(unittest.TestCase):
             if phase == "both":
                 # Follow may already have been turned off again by the next
                 # poll. Its extra socket open must still invalidate the trial.
-                rows[7][-1] = rows[7][-1].replace("opened=1", "opened=2")
+                rows[11][-1] = rows[11][-1].replace("opened=1", "opened=2")
                 path.write_text("".join(json.dumps(row) + "\n" for row in rows))
                 with self.assertRaisesRegex(ValueError, "session changed"):
                     self.verify()
@@ -247,12 +309,6 @@ def fleet(build):
     # Use the real build verifier, but never read private console captures.
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
-        registration = root / "registration"
-        registration.mkdir()
-        for board, old in pub.DIGESTS.items():
-            folder = trial.split_publishers.build_directory(board, btmf=True)
-            digest = sha256((build / folder / "open_br_ping.elf").read_bytes()).hexdigest()
-            (registration / (board + ".log")).write_text(pub.sample(board).replace(old, digest))
         generate(root, Console(), build)
         cmd = [sys.executable, trial.__file__, root, *map(str, pub.SERVERS + pub.PEERS),
                *links, browser, "--build-root", build]

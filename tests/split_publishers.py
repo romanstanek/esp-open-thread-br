@@ -17,6 +17,10 @@ UART = dict(IDF_TARGET='"esp32s3"', LAB_RCP_UART="1", LAB_RCP_RX="17", LAB_RCP_T
             LAB_RCP_BAUD="460800")
 
 
+def boot_line(board):
+    return ("p4" if board == "p4" else "uart") + "_boot_id=" + DIGESTS[board][:16]
+
+
 def sample(board):
     gateway = board in ("mp10", "p4")
     radio = "esp32p4 usb_cdc=303a:831a" if board == "p4" else "esp32s3 uart=1 rx=17 tx=18"
@@ -28,6 +32,7 @@ def sample(board):
 app_elf_sha256={DIGESTS[board]}
 host={radio} baud=460800 role={role} channel=20 rcp=test
 thread_router rloc16={int(DIGESTS[board][0])*1024:04x} partition=42
+{boot_line(board)}
 {routes}lab enabled={int(gateway)} requests=0 replies=0 denied=0
 """
     n, label, host = (1, "desk", "left") if board in ("mp10", "s3") else (2, "lamp", "right")
@@ -76,13 +81,14 @@ Done
 
 
 class Placement(unittest.TestCase):
-    def check(self, **overrides):
+    def check(self, *, legacy=(), **overrides):
         def flags(path):
             if "mp10" in path.name:
                 return dict(UART, LAB_RCP_RX="18", LAB_RCP_TX="17")
             return USB if "p4" in path.name else UART
 
         with tempfile.TemporaryDirectory() as tmp, patch.object(trial, "verify_fleet", return_value=DIGESTS), \
+                patch.object(trial, "boot_capable", side_effect=lambda root, board, btmf: btmf and board not in legacy), \
                 patch.object(trial, "read_flags", side_effect=flags):
             for board in DIGESTS:
                 (Path(tmp) / f"{board}.log").write_text(overrides.get(board, sample(board)))
@@ -90,6 +96,18 @@ class Placement(unittest.TestCase):
 
     def test_split(self):
         self.assertEqual(self.check(), {"mp10": 53531, "p4": 53532})
+
+    def test_boot_identity_matches_each_build(self):
+        for board in DIGESTS:
+            line = boot_line(board) + "\n"
+            other = boot_line("s3" if board == "p4" else "p4") + "\n"
+            for replacement in ("", line * 2, other, line[:-2] + "A\n", line[:-2] + "\n"):
+                with self.subTest(board=board, replacement=replacement), self.assertRaises(ValueError):
+                    self.check(**{board: sample(board).replace(line, replacement)})
+            with self.assertRaises(ValueError):
+                self.check(legacy=(board,))
+            old = sample(board).replace(line, "")
+            self.assertEqual(self.check(legacy=(board,), **{board: old}), {"mp10": 53531, "p4": 53532})
 
     def test_retained_names(self):
         deleted = """old._demo._udp.default.service.arpa.
