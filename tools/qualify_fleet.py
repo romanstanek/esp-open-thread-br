@@ -101,6 +101,8 @@ def fresh(root):
 
 
 def qualify(idf):
+    from endurance import ECHO_TIMES, HISTORY, echo_marker
+
     initial = environment(idf)
     fresh(ROOT)
     EVIDENCE.mkdir()
@@ -116,7 +118,17 @@ def qualify(idf):
     for board in PROFILES:
         command = ("tools/build-p4-usb.sh", "--btmf") if board == "p4" else ("tools/build.sh", "--btmf", board)
         execute("btmf-" + board, *command)
-        rows.append(record(ROOT, EVIDENCE, idf, board))
+        row = record(ROOT, EVIDENCE, idf, board)
+        # Only new candidates require timed histories. Retained reports
+        # remain verifiable against their original artifacts in recheck().
+        build = ROOT / build_directory(board, btmf=True)
+        for name, expected in (("open_br_ping.elf", row["app_elf_sha256"]),
+                               ("open_br_ping.bin", row["flash_files"]["open_br_ping.bin"])):
+            image = regular(build, name).read_bytes()
+            require(sha256(image).hexdigest() == expected, f"{board}: changed {name}")
+            for key in HISTORY + ECHO_TIMES:
+                require(echo_marker(image, key), f"{board}: missing echo marker {key} in {name}")
+        rows.append(row)
     execute("sdk-final", "tools/check-sdk.sh")
     report = dict(scope=SCOPE, logs=logs, builds=rows, **initial)
     recheck(idf, report)

@@ -134,6 +134,8 @@ def diagnostic_pairs(directory, root, mode, btmf):
     """Verified progress only. Never expose a boundary usable for endurance acceptance."""
     wired = directory / "wired.txt"
     original = wired.read_bytes()
+    mesh = directory / "mesh.txt"
+    original_mesh = mesh.read_bytes()
     history = directory / "timeline.jsonl"
     raw = history.read_bytes()
     with TextIOWrapper(BytesIO(raw), encoding="ascii") as stream:
@@ -141,7 +143,8 @@ def diagnostic_pairs(directory, root, mode, btmf):
     result = report(directory, root, mode, progress=True, btmf=btmf, diagnose_loss=True)
     probes = result["probes"]
     require(not result["health_issues"] and len(rounds) == probes["rounds"], "inconsistent health or rounds")
-    require(wired.read_bytes().startswith(original) and history.read_bytes().startswith(raw),
+    require(wired.read_bytes().startswith(original) and history.read_bytes().startswith(raw)
+            and mesh.read_bytes().startswith(original_mesh),
             "evidence changed during replay")
     pairs = list(host_pairs(original, origin, polls, rounds, mode))
     values = defaultdict(list)

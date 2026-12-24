@@ -1,6 +1,8 @@
-"""Compare wired RTTs to failback decision windows in validated, closed intervals."""
+"""Compare wired RTTs and matched mesh timeout windows in closed intervals."""
 import argparse
 from collections import defaultdict
+from math import lcm
+from statistics import median
 import json
 from pathlib import Path
 
@@ -30,6 +32,39 @@ def paired_windows(pairs):
     return dict(summary, pairs_later_than_ms=counts)
 
 
+def mesh_windows(losses, pairs, rounds, mode):
+    """Compare elapsed windows without subtracting RTTs from fixed console waits."""
+    missing = defaultdict(list)
+    for event in losses:
+        missing[event["round"]].append(event["direction"])
+    # Match both alternating payload order and position after the health poll.
+    cycle = lcm(2, MODES[mode][1] // 30)
+    controls = defaultdict(list)
+    events = []
+    for i, completed in enumerate(rounds):
+        a, b = pairs[2*i:2*i+2]
+        require(a.index == b.index == i and b.board == "waveshare", "unexpected wired order")
+        elapsed = round((completed - max(b.received.values())).total_seconds() * 1000000)
+        group = (i % cycle, bool(a.notice), bool(b.notice))
+        if i in missing:
+            events.append((group, dict(round=i, lost=missing[i], window_us=elapsed)))
+        else:
+            controls[group].append(elapsed)
+    result = []
+    for group, event in events:
+        values = sorted(controls[group])
+        summary = None
+        if values:
+            center = median(values)
+            summary = dict(count=len(values), min_us=values[0], median_us=center,
+                           p95_us=values[(95*len(values)-1)//100], max_us=values[-1],
+                           at_least_as_large=sum(v >= event["window_us"] for v in values),
+                           excess_over_median_us=event["window_us"] - center)
+        result.append(dict(event, phase=group[0], s3_notice=group[1], waveshare_notice=group[2],
+                           controls=summary))
+    return result
+
+
 def analyze(directory, root, mode, *, btmf=False, limit=None):
     result, pairs, rounds = diagnostic_pairs(directory, root, mode, btmf)
     probes = result["probes"]
@@ -40,7 +75,9 @@ def analyze(directory, root, mode, *, btmf=False, limit=None):
     for pair in pairs:
         if pair.index < limit:
             selected[f"wired_{pair.board}_{pair.size}"].append(pair.rtts)
-    return dict(diagnostic_only=True, rounds=limit, validated_rounds=len(rounds),
+    losses = [e for e in probes.get("mesh_losses", []) if e["round"] < limit]
+    events = mesh_windows(losses, pairs, rounds[:limit], mode) if losses else []
+    return dict(diagnostic_only=True, mesh_timeout_windows=events, rounds=limit, validated_rounds=len(rounds),
                 mesh_losses_in_validated_rounds=len(probes.get("mesh_losses", [])),
                 wired={k: paired_windows(v) for k, v in sorted(selected.items())})
 

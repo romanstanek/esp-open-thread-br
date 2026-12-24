@@ -1,4 +1,8 @@
-"""Failback timing windows use only validated wired replies."""
+"""Use only validated rounds for failback deadlines and mesh timeout windows."""
+from datetime import datetime, timedelta, timezone
+import json
+from types import SimpleNamespace
+from unittest.mock import patch
 from pathlib import Path
 import sys
 import tempfile
@@ -7,7 +11,9 @@ import unittest
 from runpy import run_path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-from soak_deadlines import analyze, paired_windows, windows
+from soak_deadlines import analyze, mesh_windows, paired_windows, windows
+from soak_fixtures import mesh
+import soak_routes
 
 
 class Deadlines(unittest.TestCase):
@@ -22,6 +28,55 @@ class Deadlines(unittest.TestCase):
         self.assertEqual(bins["1000"], dict(neither=3, first_only=0, second_only=0, both=1))
         self.assertEqual(bins["1500"], dict(neither=3, first_only=0, second_only=1, both=0))
         self.assertEqual(bins["2000"], bins["1500"])
+
+    def test_matched_controls(self):
+        start = datetime(2026, 12, 1, 23, 59, 59, tzinfo=timezone.utc)
+        rounds, pairs = [], []
+        for i in range(71):
+            end = start + timedelta(seconds=i*30)
+            rounds.append(end)
+            last = end - timedelta(milliseconds=3000 if i == 10 else 2800 + i)
+            # Sequence zero arrives last. Match both timeout notices separately.
+            pairs.extend([SimpleNamespace(index=i, notice=i == 40),
+                          SimpleNamespace(index=i, board="waveshare", notice=i == 50,
+                                          received={0: last, 1: last - timedelta(milliseconds=400)})])
+        losses = [dict(round=i, direction=k) for i, k in ((10, "p"), (20, "m"), (20, "p"))]
+        first, second = mesh_windows(losses, pairs, rounds, "soak")
+        self.assertEqual(first["window_us"], 3000000)
+        self.assertEqual(first["controls"], dict(count=4, min_us=2800000, median_us=2845000,
+                         p95_us=2870000, max_us=2870000, at_least_as_large=0, excess_over_median_us=155000))
+        self.assertEqual(second["lost"], ["m", "p"])
+        self.assertEqual(second["controls"]["at_least_as_large"], 3)
+
+    def test_real_parser(self):
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            timeline, _ = run_path(str(Path(__file__).with_name("soak_paths.py")))["smoke"](root)
+            lines = timeline.read_text().splitlines()
+            entry = json.loads(lines[4])
+            entry["results"]["p"] = False
+            lines[4] = json.dumps(entry)
+            timeline.write_text("\n".join(lines) + "\n")
+            log = root / "mesh.txt"
+            with self.assertRaises(ValueError):
+                analyze(root, root, "smoke")
+            timeout = ("ot ping fd33::2 32 1 1 64 1\n1 packets transmitted, 0 packets received. "
+                       "Packet loss = 100.0%.\nDone\nopen-br> ")
+            log.write_text(log.read_text().replace(mesh("fd33::2", 1), timeout))
+            self.assertEqual(analyze(root, root, "smoke", limit=1)["mesh_timeout_windows"], [])
+            event, = analyze(root, root, "smoke")["mesh_timeout_windows"]
+            self.assertEqual(event["window_us"], 2000000)
+            self.assertEqual(event["lost"], ["p"])
+            self.assertIsNone(event["controls"])
+            original = soak_routes.report
+
+            def changed(*args, **kwargs):
+                result = original(*args, **kwargs)
+                log.write_text(log.read_text().replace("100.0%", "0.0%"))
+                return result
+
+            with patch.object(soak_routes, "report", changed), self.assertRaisesRegex(ValueError, "changed"):
+                analyze(root, root, "smoke")
 
     def test_prefix(self):
         with tempfile.TemporaryDirectory() as name:

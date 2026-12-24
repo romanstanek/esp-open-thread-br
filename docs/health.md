@@ -1392,6 +1392,25 @@ missing mesh reply. The payload order alternates every 30 seconds,
 so this comparison cannot distinguish a size effect from timing or
 device-specific effects.
 
+#### Compare the elapsed time around mesh timeouts
+
+Run `python3 tools/soak_deadlines.py soak private/soak --rounds 3600`
+to compare a fixed prefix of a validated capture. Omit `--rounds` for
+all closed intervals or add `--btmf` for retained Backbone TMF builds.
+Each `mesh_timeout_windows` entry covers one round, even when both mesh
+commands timed out. It measures microseconds from the last wired reply
+to round completion. The two CLI commands each use a fixed 1.3-second
+collection wait. Their RTTs and timeout periods fall inside those waits.
+Subtracting them would bias the comparison.
+
+Controls are successful mesh rounds in the same capture with matching
+payload order, position in the health polling cycle and interim wired
+timeout notices on each board. The summary is null without a match.
+A normal window argues against an unusually long collection cycle.
+It cannot rule out a stall within a fixed wait or distinguish a lost
+request, lost reply or late delivery. These diagnostics do not change
+the zero-loss requirement.
+
 When the Mac runs one `route get` before each two-ping command, compare
 the validated wired observations with the passive route table and routing
 socket logs from the same Mac. Omit `--progress` for a finished run.

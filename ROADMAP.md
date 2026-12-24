@@ -124,6 +124,15 @@ each physical capture, but neither installed image recorded callback
 histories. The candidate remains unflashed and both timeouts remain
 unexplained.
 
+[Physical timeout windows](docs/health.md#compare-the-elapsed-time-around-mesh-timeouts)
+were close to the median of successful rounds with matching health
+poll position, payload order and wired timeout notices. Across the
+first 1,160 rounds of the earlier run, round 981 took 2,832.311 ms
+versus 2,832.482 ms for 115 controls. Across 3,600 rounds of the
+later run, round 2762 took 2,831.263 ms versus 2,834.478 ms for
+359 controls. Neither window shows a prolonged collection cycle.
+The fixed console waits leave packet timing unresolved.
+
 ### Four-board qualification on 24 December
 
 The clean Backbone TMF build of `770e12b` passed host tests, all four

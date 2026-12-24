@@ -1007,7 +1007,10 @@ off during baseline unicast failover and endurance measurements.
 For a single candidate, use a fresh checkout at the chosen commit.
 Activate the pinned SDK and run `python3 tools/qualify_fleet.py`.
 It runs the host tests, builds all four images and checks their logs
-and artifacts against one clean revision. It rejects pre-existing
+and artifacts against one clean revision. New qualifications require
+both echo sequence and millisecond timestamp fields in each application
+binary and ELF. Historical report checks retain their original scope.
+The build rejects pre-existing
 Backbone TMF output directories. Keep the checkout in place because
 the generated project metadata includes absolute paths. Preserve
 `build-fleet-qualification/report.json`, its adjacent logs, the four
