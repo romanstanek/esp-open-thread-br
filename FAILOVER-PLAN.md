@@ -179,6 +179,13 @@ procedure](docs/renumbering.md#optional-loaded-power-return-with-independent-del
 to compare Mac delivery, each Ethernet path and the sampled routes.
 Keep its results separate from the passive return and the original cut.
 
+For a sleepy peer that changes prefix on Ethernet loss, record its
+parent's child address list and the survivor's EID cache around the
+[first request to NEW](docs/renumbering.md#address-resolution-immediately-after-cable-loss).
+A route advertisement and a preferred address can precede successful
+resolution. Record any peer-originated traffic before retrying. Keep
+the independent continuous probes running for the entire transition.
+
 ### Measure route expiry
 
 Use an isolated Ethernet switch so that unplugging the router leaves the

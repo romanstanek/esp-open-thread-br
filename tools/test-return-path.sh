@@ -30,6 +30,7 @@ if [[ $radio == ON ]]; then
     cmake --build "$build" --target openbr-stop-path
     python3 tests/cable_polls.py "$build"
     python3 tests/cable_polls.py "$build" --phases
+    python3 tests/cable_takeover.py "$build"
     python3 tests/stop_path.py "$build"
     python3 tests/stop_controls.py "$build"
     python3 tests/stop_wire.py "$build"

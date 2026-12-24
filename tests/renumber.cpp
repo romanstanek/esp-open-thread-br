@@ -165,6 +165,12 @@ int main(int argc, char **argv)
     const bool restore = restoreAuto || (powerTrial && !strcmp(argv[2], "--restore-high"));
     const bool throughDeadline = restore || (powerTrial && !strcmp(argv[2], "--through-deadline"));
     if (throughDeadline) --argc;
+    const char *takeover = nullptr;
+    if (argc == 6 && !strcmp(argv[2], "--takeover")) {
+        takeover = argv[3];
+        VerifyOrQuit(!strcmp(takeover, "child") || !strcmp(takeover, "advertised") ||
+                     !strcmp(takeover, "upstream") || !strcmp(takeover, "registered") || !strcmp(takeover, "settled"));
+    }
     unsigned pollMs = 5000, phaseMs = 0;
     if (argc == 8 && !strcmp(argv[6], "--phase-ms")) {
         char *end = nullptr;
@@ -173,12 +179,12 @@ int main(int argc, char **argv)
         phaseMs = static_cast<unsigned>(value);
         argc -= 2;
     }
-    if (argc == 6 && !strcmp(argv[2], "--offset-ms") && !strcmp(argv[4], "--poll-ms")) {
+    if (argc == 6 && (takeover || !strcmp(argv[2], "--offset-ms")) && !strcmp(argv[4], "--poll-ms")) {
         char *end = nullptr;
         long value = std::strtol(argv[5], &end, 10);
         VerifyOrQuit(end != argv[5] && !*end && value >= 250 && value <= 5000);
         pollMs = static_cast<unsigned>(value);
-        argc -= 2;
+        argc -= takeover ? 4 : 2;
     }
     bool sweep = argc == 4 && !strcmp(argv[2], "--offset-ms");
     int offsetMs = 0;
@@ -193,6 +199,7 @@ int main(int argc, char **argv)
     const bool rioLoss = mode("--rio-loss") || mode("--rio-solicit");
     const bool wired = mode("--cable-wired") || mode("--cable-high-wired");
     VerifyOrQuit(!sweep || wired);
+    VerifyOrQuit(!takeover || wired);
     const bool custom = mode("--cable-high") || mode("--cable-high-wired");
     const bool cable = rioLoss || wired || custom || mode("--cable");
     VerifyOrQuit(!cable || radioOnly);
@@ -232,7 +239,7 @@ int main(int argc, char **argv)
     child.Join(leader, Node::kAsSed);
     SuccessOrQuit(child.Get<DataPollSender>().SetExternalPollPeriod(pollMs));
     VerifyOrQuit(child.Get<DataPollSender>().GetExternalPollPeriod() == pollMs);
-    if (sweep) printf("external_poll_ms=%u\n", pollMs);
+    if (sweep || takeover) printf("external_poll_ms=%u\n", pollMs);
     sim.AdvanceTime(20000);
     VerifyOrQuit(child.Get<Mle::Mle>().IsChild() && !otThreadGetLinkMode(&child.GetInstance()).mRxOnWhenIdle);
     SuccessOrQuit(original.FromString("fd11:1111::/64"));
@@ -309,7 +316,7 @@ int main(int argc, char **argv)
 
     if (cable) {
         if (rioLoss) RioLoss(sim, a, b, child, probes.oldAddr, *lan, mode("--rio-solicit"));
-        else Cable(sim, leader, a, b, child, probes, custom, lan, offsetMs, pollMs, phaseMs);
+        else Cable(sim, leader, a, b, child, probes, custom, lan, offsetMs, pollMs, phaseMs, takeover);
         SuccessOrQuit(leader.Get<Ip6::Icmp>().UnregisterHandler(handler));
         return 0;
     }

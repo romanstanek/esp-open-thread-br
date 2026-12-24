@@ -3730,6 +3730,25 @@ route comparison found 1,358 host lookups, 2,216 prefix lookups and
 checkpoint remained the only replies of at least one second. The run
 was still in progress and did not exercise a gateway change.
 
+### First request after Ethernet loss on December 23
+
+In the [radio-only takeover experiment](docs/renumbering.md#address-resolution-immediately-after-cable-loss)
+the wired host sent through the survivor as soon as the child preferred
+NEW and the survivor advertised it. With five-second polling, 72 of
+100 automatic and 98 of 100 custom OMR trials reached the survivor but
+timed out during Thread address resolution. In each of those 170 trials
+the parent first listed NEW after the send. With the board query timers,
+retries recovered about 20 seconds after the initial request. In paired
+runs a single child echo to the survivor at timeout reduced that to
+about five seconds. The simulator controlled next hops and sampled
+parent registration. Physical timing and device behavior remain open.
+
+The [split discovery replay](docs/srp.md#four-board-split-registration-trial)
+now requires traffic on both gateways during publication, restart and
+withdrawal. Two retained fleets (`0931535` and `ee9880a`) each passed
+48 synthetic DNS queries and four simulated LAN captures. The physical
+trial still requires independent taps and console observations.
+
 ## Evidence for every milestone
 
 - Run [host tests](tools/test.sh) and [firmware verification](tools/verify.py)

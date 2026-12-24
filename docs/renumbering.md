@@ -746,3 +746,83 @@ early, discovery and election retry can shorten its wait, and the
 TCP/IP thread applies the result separately. Capture both directions
 and actual refresh timing before attributing a hardware loss to this
 mechanism. These results provide no reason to delay route updates.
+
+### Address resolution immediately after cable loss
+
+In the radio-only Nexus test, A loses Ethernet and stays on Thread.
+B remains connected. An independent leader parents the sleepy child.
+A LAN node first confirms OLD through A, then sends a real ICMP echo
+to NEW through B. The harness chooses the next hop and reads the
+address directly from the child. It refreshes forwarding every 500 ms
+and samples the child, parent and B's address cache every 100 ms.
+Each request schedule starts a fresh process with the same seed.
+
+Run the following after sourcing the pinned SDK. The second command
+checks all four Backbone TMF build configurations and reuses the
+board-timer Nexus build. It links the normal renumbering target.
+
+```sh
+python3 tests/cable_takeover.py build-ot-radio --full
+tools/test-cable-query.sh --full
+```
+
+The full sweep uses 100 seeds, two OMR configurations, three poll periods
+and five schedules per timer configuration. Omit `--full` for four seeds.
+The automatic configuration uses generated OMR prefixes. The custom
+configuration gives A high and B low **OMR** preference. Both leave
+route information option (RIO) preference under OpenThread control.
+
+Each entry below counts first requests out of 100. The earliest schedule
+sends when the child first prefers NEW. The advertised schedule also
+waits for B's first full-lifetime NEW RIO. Ingress means B's forwarding
+policy declined the request. Unresolved means B accepted it, entered
+the address query state and then timed out without a reply. In every
+unresolved case the parent first listed NEW after the request. The
+samples cannot establish exactly when a query reached the parent.
+
+| OMR | Poll (ms) | Earliest delivered | Advertised delivered | Advertised ingress | Advertised unresolved |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Automatic | 250 | 0 | 95 | 4 | 1 |
+| Automatic | 1,000 | 2 | 85 | 1 | 14 |
+| Automatic | 5,000 | 2 | 28 | 0 | 72 |
+| Custom | 250 | 0 | 100 | 0 | 0 |
+| Custom | 1,000 | 0 | 100 | 0 | 0 |
+| Custom | 5,000 | 1 | 2 | 0 | 98 |
+
+Two controls delivered all 600 first requests each. One waited for
+the parent to list NEW and B to install it, in addition to the advertised
+conditions. The other waited 500 ms after the advertised conditions.
+These controls do not establish a safe fixed delay for real peers.
+
+The remaining schedule repeats the advertised case until B first
+reports a query timeout. At that point the child sends one echo from
+NEW to B's own OMR address. The child must receive the matching reply.
+Both schedules retry from the LAN one second after timeout. Without
+child traffic this retry received no reply in all 185 unresolved cases.
+The harness then retried at the first observed `retry` entry with
+`rampDown=1`. With the child echo, B learned the address by the one-second
+retry and that retry succeeded in all 185 cases.
+
+| Five-second poll, 170 unresolved cases | Query timeout / initial retry delay | Recovery without child echo | Recovery with child echo |
+| --- | --- | ---: | ---: |
+| Stock Nexus | 6 s / 4 s | 10.013–10.115 s | 10.015–10.117 s |
+| ESP FTD settings in Nexus | 3 s / 15 s | 20.013–20.115 s | 5.018–5.115 s |
+
+With the ESP timers the paired reduction was 14,991–15,005 ms. With
+stock Nexus the paired change ranged from 8 ms slower to 5 ms faster.
+In both builds the cache first showed the child's address as learned
+at the next 100 ms sample in all 170 upstream cases.
+
+Times run from the first LAN request to receipt of a matching retry reply.
+The probe schedules depend on the measured resolver transitions. Polling
+can hide an earlier cache recovery until the next child wake. The child
+echo can itself affect wake timing. No firmware timers were changed.
+
+For a supervised hardware comparison, retain the original LAN frames,
+B's `lab status` and `ot eidcache`, the peer's `ot ipaddr -v` and its
+parent's `ot child table` and `ot childip`. Timestamp both ends of each
+command. Match the full NEW address and verify the same parent and
+child locator throughout. Separate first packet, query, retry, cache
+and reply times. Record intervening child traffic and any change in next
+hop. Never clear the cache during measurement. Leave unobserved
+transitions unknown. The physical four-host soak has no such child trial.

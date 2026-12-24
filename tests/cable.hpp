@@ -83,7 +83,7 @@ struct CableEcho {
         attempted = true;
         uint8_t out[1280];
         accepted = via->api.forward(true, in, bytes.size(), Now(), out) == 56;
-        VerifyOrQuit(accepted == via->Matches());
+        VerifyOrQuit(accepted == (via->installed && via->Matches()));
         if (!accepted) return;
         auto *ot = &via->router.GetInstance();
         auto *message = otIp6NewMessage(ot, nullptr);
@@ -111,6 +111,12 @@ struct CableEcho {
             if (t.emitted) SuccessOrQuit(path.router.mInfraIf.SendRawIp6(out, sizeof(in)));
         }
         otMessageFree(message);
+    }
+
+    void CheckUnresolved()
+    {
+        VerifyOrQuit(attempted && accepted && !returned && !emitted && !received);
+        via = nullptr;
     }
 
     void Check(Path *expectedReturn, bool deniedReply = false)
@@ -207,8 +213,121 @@ static void CablePacket(const InfraIfPacketInfo &info, std::vector<uint8_t> &byt
     }
 }
 
+// This topology has a single sleepy child on the independent leader.
+static bool Registered(Node &leader, Node &child, const Ip6::Address &target)
+{
+    otChildInfo info;
+    SuccessOrQuit(otThreadGetChildInfoByIndex(&leader.GetInstance(), 0, &info));
+    VerifyOrQuit(info.mRloc16 == otThreadGetRloc16(&child.GetInstance()));
+    otChildIp6AddressIterator it = OT_CHILD_IP6_ADDRESS_ITERATOR_INIT;
+    otIp6Address address;
+    otError error;
+    while ((error = otThreadGetChildNextIp6Address(&leader.GetInstance(), 0, &it, &address)) == OT_ERROR_NONE)
+        if (AsCoreType(&address) == target) return true;
+    VerifyOrQuit(error == OT_ERROR_NOT_FOUND);
+    return false;
+}
+
+// Independent of the reconnect tests. Sample the router's forwarding policy,
+// the parent's child table and the survivor's address resolver separately.
+struct Takeover {
+    const char *gate;
+    unsigned installed = 0, registered = 0, advertised = 0, firstSend = 0;
+    unsigned query = 0, retry = 0, eligible = 0, cached = 0, learned = 0;
+
+    Probes upstream{};
+
+    bool Upstream() const { return gate && !strcmp(gate, "upstream"); }
+
+    bool Ready(unsigned elapsed) const
+    {
+        if (!strcmp(gate, "child")) return true;
+        if (!advertised) return false;
+        if (!strcmp(gate, "settled")) return elapsed >= advertised + 500;
+        if (!strcmp(gate, "registered")) return installed && registered;
+        return true;
+    }
+
+    void ObserveCache(Node &b, const Ip6::Address &target, unsigned elapsed)
+    {
+        otCacheEntryIterator it{};
+        otCacheEntryInfo entry;
+        otError error;
+        while ((error = otThreadGetNextCacheEntry(&b.GetInstance(), &entry, &it)) == OT_ERROR_NONE) {
+            if (AsCoreType(&entry.mTarget) != target) continue;
+            if (entry.mState == OT_CACHE_ENTRY_STATE_QUERY && !query) query = elapsed;
+            if (entry.mState == OT_CACHE_ENTRY_STATE_RETRY_QUERY) {
+                if (!retry) {
+                    VerifyOrQuit(!entry.mRampDown && registered && query && !cached);
+                    retry = elapsed;
+                } else if (entry.mRampDown && !eligible) eligible = elapsed;
+            }
+            if (entry.mState == OT_CACHE_ENTRY_STATE_CACHED && !cached) cached = elapsed;
+            if ((entry.mState == OT_CACHE_ENTRY_STATE_CACHED || entry.mState == OT_CACHE_ENTRY_STATE_SNOOPED)
+                && !learned) learned = elapsed;
+        }
+        VerifyOrQuit(error == OT_ERROR_NOT_FOUND);
+    }
+
+    void Tick(CableTrace &trace, Node &leader, Node &child, unsigned elapsed,
+              bool preferred, const Ip6::Address &next)
+    {
+        auto &echo = trace.echo;
+        const bool active = echo.b.installed && echo.b.omr == replacement;
+        if (active && !installed) installed = elapsed;
+        if (installed) VerifyOrQuit(active);
+        if (preferred && !registered && Registered(leader, child, next)) registered = elapsed;
+        if (preferred && trace.takeover && !advertised) advertised = elapsed;
+        if (firstSend) {
+            VerifyOrQuit(preferred && next == echo.dst);
+            ObserveCache(echo.b.router, next, elapsed);
+            // Keep the first probe independent. If the query timed out,
+            // retry at +1 s in both arms. Only the upstream arm originates
+            // an echo from the child's NEW address to B at timeout.
+            if (retry == elapsed && Upstream()) {
+                Ip6::Address gateway;
+                VerifyOrQuit(Address(echo.b.router, replacement, &gateway) == Preferred);
+                upstream.source = next;
+                upstream.Send(child, 1, &gateway);
+            }
+            if ((echo.id == 2 && retry && elapsed == retry + 1000) || (echo.id == 3 && eligible)) {
+                echo.CheckUnresolved();
+                echo.Send(echo.b, next);
+            }
+        } else if (preferred && Ready(elapsed)) {
+            firstSend = elapsed;
+            echo.Send(echo.b, next);
+        }
+    }
+
+    void Finish(CableTrace &trace, unsigned newLive)
+    {
+        auto &echo = trace.echo;
+        VerifyOrQuit(trace.blocked && advertised && installed && registered && firstSend && newLive);
+        printf("query_timeout=%u retry_delay=%u maximum=%u\n",
+               unsigned(OPENTHREAD_CONFIG_TMF_ADDRESS_QUERY_TIMEOUT),
+               unsigned(OPENTHREAD_CONFIG_TMF_ADDRESS_QUERY_INITIAL_RETRY_DELAY),
+               unsigned(OPENTHREAD_CONFIG_TMF_ADDRESS_QUERY_MAX_RETRY_DELAY));
+        printf("takeover gate=%s rio=%u child=%u installed=%u sent=%u reply=%u\n",
+               gate, trace.takeover, newLive, installed, firstSend,
+               !retry && echo.received ? echo.received - trace.start : 0);
+        printf("parent=%u query=%u retry=%u cached=%u\n", registered, query, retry, cached);
+        VerifyOrQuit(echo.accepted == (firstSend >= installed));
+        if (retry) {
+            if (Upstream()) {
+                printf("learned=%u id=%u\n", learned, echo.id);
+                VerifyOrQuit(upstream.received[1] && learned > retry && learned <= retry + 1000 &&
+                             echo.id == 3 && !eligible && echo.received);
+            } else VerifyOrQuit(echo.id == 4 && eligible && cached >= eligible && echo.received);
+            printf("eligible=%u recovered=%u\n", eligible, echo.received - trace.start);
+        } else VerifyOrQuit(echo.id == 2);
+        echo.Check(echo.accepted ? &echo.b : nullptr);
+    }
+};
+
 static void Cable(Core &sim, Node &leader, Node &a, Node &b, Node &child,
-                  Probes &probes, bool custom, Node *lan, int offsetMs, unsigned pollMs, unsigned phaseMs)
+                  Probes &probes, bool custom, Node *lan, int offsetMs, unsigned pollMs, unsigned phaseMs,
+                  const char *takeover)
 {
     const auto aid = otThreadGetRloc16(&a.GetInstance()), bid = otThreadGetRloc16(&b.GetInstance());
     CableEcho echo(lan, a, b);
@@ -228,6 +347,9 @@ static void Cable(Core &sim, Node &leader, Node &a, Node &b, Node &child,
     SuccessOrQuit(otPlatInfraIfStateChanged(&a.GetInstance(), 1, false));
     unsigned oldLow = 0, newLive = 0, expired = 0, reverse = 0, restored = 0;
     unsigned winnerOnB = 0, favoredOnB = 0;
+    Takeover early{takeover};
+    Ip6::Icmp::Handler upstreamReply(Reply, &early.upstream);
+    if (early.Upstream()) SuccessOrQuit(child.Get<Ip6::Icmp>().RegisterHandler(upstreamReply));
     bool repliedBeforeSwitch = false;
     const unsigned probeAt = 60000 + offsetMs;
     for (unsigned elapsed = 100; elapsed <= 450000; elapsed += 100) {
@@ -282,6 +404,20 @@ static void Cable(Core &sim, Node &leader, Node &a, Node &b, Node &child,
                 // Record actual event order independently of forwarding success.
                 repliedBeforeSwitch = echo.id == 4 && echo.returned;
             }
+        }
+        if (takeover) {
+            early.Tick(trace, leader, child, elapsed, fresh == Preferred, next);
+            if (early.firstSend) probes.newAddr = echo.dst;
+            if (elapsed < 40000) continue;
+            VerifyOrQuit(old == Deprecated && fresh == Preferred);
+            early.Finish(trace, newLive);
+            if (early.Upstream()) SuccessOrQuit(child.Get<Ip6::Icmp>().UnregisterHandler(upstreamReply));
+            sim.SetInfraIfImpairmentHook(nullptr);
+            otIp6SetReceiveCallback(&a.GetInstance(), nullptr, nullptr);
+            otIp6SetReceiveCallback(&b.GetInstance(), nullptr, nullptr);
+            lan->mInfraIf.SetEchoReplyHandler(nullptr, nullptr);
+            puts("PASS  wired takeover");
+            return;
         }
         if (lan && elapsed % 500 == 0) {
             const auto &current = custom ? probes.oldAddr : probes.newAddr;
