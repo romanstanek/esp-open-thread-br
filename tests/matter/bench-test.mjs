@@ -23,6 +23,7 @@ const { NodeJsCrypto } = await import("@matter/nodejs");
 Logger.level = LogLevel.ERROR;
 
 const immediate = process.argv[2] === "--recover-close";
+const lostResponse = process.argv[2] === "--lost-response";
 const lostClose = immediate || process.argv[2] === "--lost-close";
 const groupOutage = process.argv[2] === "--group-outage";
 const groupPartial = process.argv[2] === "--group-partial";
@@ -39,7 +40,7 @@ const pairedTransit = process.argv[2] === "--paired-transit";
 const litRenumber = process.argv[2] === "--lit-renumber";
 const renumberTransit = process.argv[2] === "--renumber-transit";
 const renumber = litRenumber || renumberTransit || process.argv[2] === "--renumber";
-const watchdog = setTimeout(() => process.exit(2), lostClose || groupPartial ? 210000 : commands || pairedTransit || groups || renumber ? 120000 : 60000);
+const watchdog = setTimeout(() => process.exit(2), lostResponse || lostClose || groupPartial ? 210000 : commands || pairedTransit || groups || renumber ? 120000 : 60000);
 const symmetric = process.argv[2] === "--lit-symmetric-transit";
 const litTransit = symmetric || process.argv[2] === "--lit-transit";
 const expiry = process.argv[2] === "--lit-expiry";
@@ -47,7 +48,7 @@ const resolveProxy = process.argv[2] === "--lit-proxy";
 const resolveLocal = resolveProxy || process.argv[2] === "--lit-resolve";
 const cold = resolveLocal || process.argv[2] === "--lit-cold";
 const lit = litRenumber || lostClose || litTransit || expiry || cold || process.argv[2] === "--lit";
-const nested = !lit && !commands;
+const nested = !lit && !commands && !lostResponse;
 const cfg = { interface: "fake0", controller: "fd5a:33b4:1701:1::2", port: 5550,
     always_on: { address: "fd5a:33b4:1701:2::3", endpoint: nested ? 2 : 1 }, sleepy: { address: "fd5a:33b4:1701:2::4", endpoint: 1 } };
 const transit = (renumberTransit || switchTransit) ? (await import("./bench-handoff.mjs")).renumberTransit(cfg)
@@ -74,10 +75,15 @@ function observe(packet) {
         packet.destPort, Buffer.from(packet.payload).toString("hex")]);
 }
 const drops = new Map();
+const loss = { requests: 0, replies: 0, ons: 0, offs: 0, disconnected: false, mute: false };
 let watch, missedClose = 0, offlineReports = 0;
 let coldReady;
 let coldInbound = 0, coldAccepted = 0;
 function shouldDrop(packet) {
+    if (loss.mute && packet.sourceAddress === cfg.always_on.address) {
+        ++loss.replies;
+        return true;
+    }
     const entry = drops.get(packet.sourceAddress);
     if (entry && !entry.lost) {
         entry.lost = Buffer.from(packet.payload);
@@ -207,6 +213,11 @@ async function command(role, action, expectFailure = false, pin, controlReady) {
             return;
         }
         assert.ok(roles.some(key => cfg[key].address === packet.destAddress));
+        if (loss.disconnected) {
+            assert.equal(packet.destAddress, cfg.always_on.address);
+            ++loss.requests;
+            return;
+        }
         if (packet.loseClose) {
             assert.ok(lose && ++missedClose === 1);
             return;
@@ -245,9 +256,15 @@ async function command(role, action, expectFailure = false, pin, controlReady) {
         assert.equal(exit, 1);
         assert.equal(output.length, 0);
         assert.match(errors, /^Matter bench failed during /);
+        if (lostResponse) {
+            assert.match(errors, /^Matter bench failed during on\./);
+            const warning = /Command outcome unknown\. Run status before any further command\./;
+            assert.equal(warning.test(errors), !loss.disconnected);
+        }
         if (["outage", "awake-only", "sleepy-only"].includes(expectFailure)) {
             const observed = expectFailure === "outage" ? 0 : 1;
             assert.ok(errors.startsWith(`Matter bench failed during group report timeout (${observed}/2 changes observed).`), errors);
+            assert.match(errors, /Command outcome unknown\. Run both group-status before any further command\./);
             assert.ok(delivery && performance.now() - lostAt >= 29000);
         }
         if (expectFailure === "quarantine") {
@@ -910,6 +927,61 @@ async function jointHandoff(identity) {
     }
 }
 
+// Count actual command invocations. Repeated On commands could otherwise
+// masquerade as a single transition. Suppress every reply from the first On
+// until that controller exits, including retries and subscription reports.
+class ObservedOnOff extends OnOffLightDevice.behaviors.onOff {
+    on() {
+        ++loss.ons;
+        loss.mute = true;
+        return super.on();
+    }
+    off() {
+        ++loss.offs;
+        return super.off();
+    }
+}
+
+async function uncertainOn() {
+    const role = "always_on";
+    const first = await command(role, "pair");
+    assert.ok(first.subscribed && !first.on && first.binding && first.fabric);
+    const changes = [];
+    lights[role].events.onOff.onOff$Changed.on(value => changes.push(value));
+    async function confirm(action, expected) {
+        const result = await command(role, action);
+        assert.ok(result.subscribed && devices[role].lifecycle.isCommissioned);
+        assert.equal(result.binding, first.binding);
+        assert.equal(result.fabric, first.fabric);
+        assert.equal(result.on, expected);
+        assert.equal(lights[role].state.onOff.onOff, expected);
+        assert.equal(lights.sleepy.state.onOff.onOff, false);
+        assert.equal(result.transitioned, action === "status" ? undefined : true);
+    }
+
+    // Control case: no datagram from the new process reaches the device.
+    loss.disconnected = true;
+    await command(role, "on", true);
+    loss.disconnected = false;
+    assert.ok(loss.requests > 0);
+    await confirm("status", false);
+    assert.deepEqual([loss.ons, loss.offs], [0, 0]);
+    assert.deepEqual(changes, []);
+    console.log("PASS connection failed before On dispatch and fresh status confirmed Off");
+
+    await command(role, "on", true);
+    loss.mute = false;
+    assert.ok(loss.replies > 0);
+    assert.deepEqual(changes, [true]);
+    await confirm("status", true);
+    assert.deepEqual([loss.ons, loss.offs], [1, 0]);
+    assert.deepEqual(changes, [true]);
+    await confirm("off", false);
+    assert.deepEqual([loss.ons, loss.offs], [1, 1]);
+    assert.deepEqual(changes, [true, false]);
+    console.log("PASS lost replies left On unconfirmed, fresh status confirmed On, explicit Off on same fabric");
+}
+
 async function run() {
     for (const [i, role] of ["always_on", "sleepy"].entries()) {
         const local = new Environment(role);
@@ -936,6 +1008,8 @@ async function run() {
             const { AggregatorEndpoint } = await import("@matter/main/endpoints/aggregator");
             const parent = await dev.add(AggregatorEndpoint);
             lights[role] = await parent.add(OnOffLightDevice);
+        } else if (lostResponse && role === "always_on") {
+            lights[role] = await dev.add(OnOffLightDevice.with(ObservedOnOff));
         } else lights[role] = await dev.add(OnOffLightDevice);
         await dev.start();
         assert.equal(lights[role].number, cfg[role].endpoint);
@@ -948,6 +1022,7 @@ async function run() {
             console.log("PASS nested light selected, parent and missing endpoints refused");
         }
     }
+    if (lostResponse) return uncertainOn();
     if (lit) return litRestart(devices.sleepy);
     if (renumber) return renumberPeers();
     if (groups) return groupRestart();

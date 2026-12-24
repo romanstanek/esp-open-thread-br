@@ -259,9 +259,48 @@ delay and loss. It has no Thread radio, parent election or sleep schedule.
 Separate lwIP tests cover an unlisted third device, invalid replacements
 and returning to a single peer.
 
+### Missing Matter acknowledgements
+
+The `unanswered` and `unconfirmed` cases in `tools/test-matter.sh`
+commission two awake virtual lights. Both paths move to the second
+lwIP process before On. For one light the harness discards traffic
+after successful lwIP output for 18 seconds, starting at the first On
+frame. The other light must remain controllable. The duration comes
+from the [simulated ESP resolver settings](renumbering.md#controller-commands-without-a-child-report).
+This test uses real Matter.js timers on simulated IP links. It does
+not run the Thread resolver or emulate a sleepy device.
+
+| Lost direction | Device state after On | Controller cached state | Fresh OnOff read |
+| --- | --- | --- | --- |
+| Requests | Off | Off | Off |
+| Replies and reports | On | Off | On |
+
+Both directions must produce `PeerAckMissingError`. No dropped packet
+is replayed. The harness waits for the gap to end and performs an
+explicit read on the same commissioned peer. Only the Off result needs
+a new On. A separate Off and another read verify recovery. Both lights
+must still be commissioned and subscribed at the end.
+
+Across five repetitions per direction, Matter.js 0.18.2 sent five
+byte-identical copies of On, including the initial send. No other
+controller frame to that light crossed lwIP during the gap. Elapsed
+times below start at the first outgoing frame.
+
+| Traffic discarded | Last transmission | Missing acknowledgement reported |
+| --- | ---: | ---: |
+| Requests | 2.213–2.397 s | 13.447–13.632 s |
+| Replies and reports | 2.204–2.375 s | 13.437–13.608 s |
+
+Waiting for an error can therefore outlast the last actual transmission.
+These measurements apply to the pinned simulator sessions. Negotiated
+retransmission settings, network timing margins and wake behavior can
+change both times on hardware. The 18-second fixture is not a recommended
+retry interval. On the bench, [check current state](matter-controller.md#prepare-and-verify)
+before deciding whether another command is needed.
+
 ### Controller restart and port changes
 
-The final two `tools/test-matter.sh` cases shut down the controller
+The `restart` and `rebind` cases shut down the controller
 cleanly and create a new Matter.js controller and network adapter from
 copies of its in-memory stores. Both virtual lights stay online. One
 changes while the controller is closed. The harness swaps the two lwIP

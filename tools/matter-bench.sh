@@ -19,6 +19,7 @@ case "${1-}" in
         npm ci --ignore-scripts --no-fund --no-audit --prefer-offline
         node --test bench-preflight.test.mjs bench-deadline.test.mjs bench-ethernet.test.mjs bench-publisher-lifecycle.test.mjs bench-config.test.mjs bench-store.test.mjs bench-tree.test.mjs bench-recovery.test.mjs bench-renumber.test.mjs bench-network.test.mjs bench-groups.test.mjs
         node bench-test.mjs
+        node bench-test.mjs --lost-response
         node bench-test.mjs --lit
         node bench-test.mjs --lit-cold
         if [[ $(uname -s) == Darwin ]]; then

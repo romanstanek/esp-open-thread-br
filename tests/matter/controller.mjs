@@ -18,11 +18,12 @@ setTimeout(() => {
 const reports = process.argv[2] === "reports";
 const matter = process.argv[2] === "matter";
 const queued = process.argv[2] === "delayed";
+const unresolved = ["unanswered", "unconfirmed"].includes(process.argv[2]);
 const rebind = process.argv[2] === "rebind";
 const restart = rebind || process.argv[2] === "restart";
 const groupMode = process.argv[2] === "group";
 let multicast;
-const dual = groupMode || restart || queued || process.argv[2] === "dual";
+const dual = groupMode || restart || queued || unresolved || process.argv[2] === "dual";
 let controllerStorage;
 let controllerPort = 5550;
 let blocked;
@@ -137,6 +138,7 @@ function router() {
             });
         },
         send(packet, dest) {
+            if (unresolved) now = Math.floor(performance.now());
             const { sourceAddress, sourcePort, destAddress, destPort, payload } = packet;
             const frame = [sourceAddress, sourcePort, destAddress, destPort, Buffer.from(payload).toString("hex")].join(" ");
             pending.push({ packet, dest, frame, time: now });
@@ -236,13 +238,14 @@ async function twoLights(ctl) {
         return;
     }
 
-    if (queued) {
-        const { delayed } = await import("./delayed.mjs");
+    if (queued || unresolved) {
         const paths = {
             use(out, back) { active = out; returning = back; },
             intercept(fn) { intercept = fn; },
         };
-        await delayed({ left, right, primary, secondary, paths, until, sleep, traffic, host });
+        const trial = { left, right, primary, secondary, paths, until, sleep, traffic, host };
+        if (queued) await (await import("./delayed.mjs")).delayed(trial);
+        else await (await import("./resolution.mjs")).resolution(trial, process.argv[2] === "unconfirmed");
         assert.equal(dropped, 0);
         return;
     }

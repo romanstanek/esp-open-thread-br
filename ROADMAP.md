@@ -3778,6 +3778,23 @@ withdrawal. Two retained fleets (`0931535` and `ee9880a`) each passed
 48 synthetic DNS queries and four simulated LAN captures. The physical
 trial still requires independent taps and console observations.
 
+### Matter commands during a simulated 18-second outage
+
+In [ten timed Matter.js trials](docs/application.md#missing-matter-acknowledgements),
+the controller sent its final retry within 2.4 seconds. When all
+requests disappeared, the light stayed Off. When all replies disappeared,
+the light switched On. The controller reported the same error in both
+cases. A fresh read on the original fabric distinguished them.
+
+The bench CLI now warns of an unknown outcome after a failed
+invocation. The separate fresh-process test counted one actual On
+with all replies withheld and verified recovery via status before Off.
+Group status also reads each endpoint explicitly. With simulated
+single-listener delivery, status found the mixed states in both
+directions and the controller refused another group actuation.
+The trials used virtual lights. Physical commissioning, sleepy wake
+behavior and independent observations of the two lights remain open.
+
 ## Evidence for every milestone
 
 - Run [host tests](tools/test.sh) and [firmware verification](tools/verify.py)

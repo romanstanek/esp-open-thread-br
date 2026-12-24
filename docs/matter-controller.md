@@ -202,6 +202,26 @@ after the final subscription check. Loss of the last CASE session or
 an inactive subscription during this observation invalidates the result,
 even if the peer reconnects. The extra read needs an awake peer and can
 fail after a command has already reached the device.
+
+If an operation fails after the controller starts an On or Off invocation,
+the CLI prints `Command outcome unknown` and exits without a success
+record. Keep the original failure. After checking routes and grants,
+run `tools/matter-bench.sh always_on status` or
+`tools/matter-bench.sh sleepy status` for the affected light before
+another actuation. If status fails, the state remains unknown. A fresh
+status records the current value. It cannot prove which operation caused
+it. Never infer that the light stayed unchanged from an absent reply.
+
+Preparation exercises this distinction with the virtual always-on light.
+A connection failure before dispatch left the light Off. In a separate
+trial the light executed On once, then the harness suppressed its replies
+and reports through process exit. Both controller processes failed and
+returned no success record. Only the second issued the command warning.
+Fresh status processes on the original fabric observed Off and On,
+respectively. A separate explicit Off restored the light. The
+[timed loss trials](application.md#missing-matter-acknowledgements)
+also measure the SDK's retransmissions.
+
 Observe the intended physical light and confirm that the other stays
 unchanged. Repeat in the opposite direction. For `watch`, wait for
 `waitingForChange`, then switch that light locally after one minute.
@@ -468,14 +488,27 @@ first. Keep this traffic outside the individual group command captures.
 tools/matter-bench.sh both group-status
 ```
 
-This opens both unicast subscriptions, checks the saved group address,
-membership, access lists and key metadata, and returns each role's endpoint
-and Boolean state. Mixed states are valid. Both must stay stable during
+After a failed group invocation the CLI directs the operator to this
+command, including when the warning follows a partial report count.
+It opens both unicast subscriptions, checks the saved group address,
+membership, access lists and key metadata, and explicitly reads OnOff
+from each endpoint. Each read must agree with the initial subscription
+value for that role. Mixed states are valid. Both must stay stable during
 the check. It does not enable a group send, issue an On/Off command or
 repair missing membership. A missing enrollment receipt or failed
 membership check stops the operation. This checks current state only.
 It cannot establish which command caused a change. The controller never
 resends a group command automatically.
+
+In the Nexus `--group-partial` trial, a fresh group-status process
+identified the sole light that switched in each direction. The
+controller refused both group On and group Off while states differed.
+An explicit unicast Off restored the virtual pair. In `--group-outage`,
+neither light received the group Off at primary loss. Fresh reads
+found both still On after takeover and a prefix change. Both trials
+passed with seed 3 in radio-only and TREL-enabled builds. They use
+encrypted Matter.js group traffic with simulated Thread delivery and
+virtual devices.
 
 ### Verify group commands on Ethernet
 

@@ -189,12 +189,12 @@ test("direct commands require a live subscription, an explicit read and a stable
         const target = action === "on";
         const state = { onOff: { onOff: !target } };
         let invoked = false, revert = true, fault;
-        let reads = 0;
+        let reads = 0, announced = false;
         const light = { state, async act(fn) {
             if (fault === "early") state.onOff.onOff = target;
             await fn({ onOff: {
-                on() { state.onOff.onOff = true; },
-                off() { state.onOff.onOff = false; },
+                on() { assert.ok(announced); state.onOff.onOff = true; },
+                off() { assert.ok(announced); state.onOff.onOff = false; },
             } });
             invoked = true;
             if (fault === "gap") {
@@ -230,7 +230,13 @@ test("direct commands require a live subscription, an explicit read and a stable
         peer.descriptor = { operationalAddress };
         const lookup = { get: () => peer, checkPath() {} };
         const node = { peers: { get: () => peer }, env: { get: () => lookup } };
-        const run = () => operate(node, cfg, "always_on", action, undefined, identity, "ipc");
+        const run = () => {
+            announced = false;
+            return operate(node, cfg, "always_on", action, undefined, identity, "ipc", undefined, () => {
+                assert.ok(!announced);
+                announced = true;
+            });
+        };
         await assert.rejects(run(), /Unexpected bench state/);
         assert.ok(invoked);
         revert = false;

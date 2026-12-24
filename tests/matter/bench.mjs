@@ -444,7 +444,7 @@ function observeSession(node, peer, interrupted, observers) {
 
 // Require the attribute on the wire. getStateOf can fill an empty response
 // from local state, even when version filters have been disabled.
-async function readOnOff(peer, endpoint) {
+export async function readOnOff(peer, endpoint) {
     const cluster = OnOff.Cluster;
     const request = Read({ fabricFilter: true }, Read.Attribute({ endpoint, cluster, attributes: "onOff" }));
     let value;
@@ -461,7 +461,7 @@ async function readOnOff(peer, endpoint) {
     return value;
 }
 
-export async function operate(node, config, role, action, passcode, identity, transport, onWatchReady) {
+export async function operate(node, config, role, action, passcode, identity, transport, onWatchReady, onInvoke) {
     requireState(transport === "ipc" || transport === "node-udp6");
     const fabric = identity.fingerprint.slice(0, 16);
     if (action === "watch") {
@@ -552,6 +552,7 @@ export async function operate(node, config, role, action, passcode, identity, tr
                 // A report can arrive while the endpoint action is queued.
                 before = light.state.onOff.onOff;
                 requireState(typeof before === "boolean");
+                onInvoke?.();
                 return target ? a.onOff.on() : a.onOff.off();
             });
             for (let i = 0; i < 300 && !interrupted && light.state.onOff.onOff !== target; i++) await sleep(100);
@@ -577,7 +578,7 @@ export class GroupReportTimeout extends Error {}
 
 // Use fresh unicast subscriptions as witnesses. A successful group send has
 // no command response and cannot establish that either light acted.
-export async function operateGroup(node, config, action, identity, transport, network, expectedAddress) {
+export async function operateGroup(node, config, action, identity, transport, network, expectedAddress, onInvoke) {
     requireState(["enroll-group", "group-on", "group-off", "group-status"].includes(action));
     const { groupId, enrollGroup, groupAddress, verifyGroupMembers } = await import("./bench-groups.mjs");
     const { Invoke, InvokeResult, PeerAddress } = await import("@matter/main/protocol");
@@ -624,6 +625,10 @@ export async function operateGroup(node, config, action, identity, transport, ne
         } else if (inspecting) {
             // Read the restored membership without enabling a group send.
             await verifyGroupMembers(fabric, members);
+            for (const m of members) {
+                network.checkPath();
+                requireState(await readOnOff(m.peer, config[m.role].endpoint) === m.before);
+            }
             requireState(network.groupSent === 0);
         } else {
             await verifyGroupMembers(fabric, members);
@@ -637,6 +642,7 @@ export async function operateGroup(node, config, action, identity, transport, ne
             network.checkPath();
             invoked_ms = Date.now();
             deadline = performance.now() + 30000;
+            onInvoke?.();
             const response = await InvokeResult.responseOfSingleCommand(remote.interaction.invoke(Invoke({ commands: [command] })));
             requireState(response === undefined && performance.now() <= deadline);
             while (members.some(m => !m.changes.length)) {

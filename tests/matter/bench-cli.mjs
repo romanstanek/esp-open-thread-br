@@ -10,11 +10,14 @@ import { pairingInput, parseConfig, validateRenumber } from "./bench-config.mjs"
 
 process.umask(0o077);
 let stage = "arguments";
+let followUp;
 function check(condition) {
     if (!condition) throw new Error();
 }
 function fail() {
-    console.error("Matter bench failed during " + stage + ". Check device and saved fabric before retrying.");
+    const advice = followUp ? `Command outcome unknown. Run ${followUp} before any further command.`
+        : "Check device and saved fabric before retrying.";
+    console.error("Matter bench failed during " + stage + ". " + advice);
     process.exit(1);
 }
 process.on("uncaughtException", fail);
@@ -117,8 +120,10 @@ export async function main(interfacesOf = networkInterfaces, createNetwork, onLo
             else if (group) {
                 // Remote enrollment spans multiple writes. Never repeat a partial attempt automatically.
                 if (enrolling) writeFileSync("group-started.json", JSON.stringify(saved), { flag: "wx" });
-                result = await operateGroup(node, cfg, action, identity, transport, network, receipt?.address);
-            } else result = await operate(node, cfg, role, action, passcode, identity, transport, onWatchReady);
+                result = await operateGroup(node, cfg, action, identity, transport, network, receipt?.address,
+                    () => { followUp = "both group-status"; });
+            } else result = await operate(node, cfg, role, action, passcode, identity, transport,
+                onWatchReady, () => { followUp = "status"; });
         } catch (error) {
             if (error instanceof GroupReportTimeout) stage = `group report timeout (${error.message})`;
             throw error;
