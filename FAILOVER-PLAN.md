@@ -2001,6 +2001,55 @@ wait 30 seconds and verify both peers through both ingress paths
 with replies exiting A. The attachment range excludes those waits
 and does not measure time to restored forwarding on hardware.
 
+### Detecting silent loss with two timed mesh probes
+
+Run `python3 tests/mesh_monitor.py build-ot-radio --sweep` after the
+radio-only suite. The [monitor experiment](tests/mesh_cut.hpp) uses
+the same four Thread routers and explicit wired ingress through B.
+Confirm a warm 32-byte echo from B to A’s mesh-local EID. At time
+zero, start 24 full-size wired probes at 500 ms intervals, alternating
+peers. In parallel start one mesh ping at 0, 1.5, 3 and 4.5 seconds.
+Each ping has a one-second timeout. Read its completed statistics at
+the next 1.5-second boundary. Two consecutive misses raise B’s Thread
+external route preference from low to high. A success clears the
+streak and returns B to low. The observation control records the
+same pings and leaves B low.
+
+On 24 December 2026 each case ran 100 seeds in both peer orders.
+For the healthy fault controls, temporarily disable only A’s local
+ICMP echo responder. A continues forwarding the peers’ replies.
+
+| A state | Mesh outcomes | B high interval | Wired replies within 500 ms | Replies via B within 500 ms |
+| --- | --- | --- | ---: | ---: |
+| Off, observation only | Four misses | Never | 0/4,800 | 0 |
+| Off, detection enabled | Four misses | 3 s through end of probing | 3,600/4,800 | 3,600 |
+| Healthy | Four replies | Never | 4,800/4,800 | 0 |
+| Healthy, suppress first and third | Miss, reply, miss, reply | Never | 4,800/4,800 | 0 |
+| Healthy, suppress first two | Miss, miss, reply, reply | 3–4.5 s | 4,800/4,800 | 600 |
+
+With detection enabled after a cut, each peer missed its first three
+replies. Both had replied by 3,649–3,672 ms from the cut, or 649–672 ms
+from promotion. Every later probe succeeded. All 400 power cycles
+passed the same dataset and forwarding restoration checks as above.
+
+Keep each request’s original sequence, peer and send time through
+reboot. In the observation control 665 requests missed the 500 ms
+deadline at the peer. Of those, 56 reached it later. Nine replies
+from the overall 4,800 probes exited B after A was powered back on
+at 12 seconds, with a maximum RTT of 4,002 ms. They count as late
+even when the addresses, checksum and full payload match. Reinstall
+the receive callback as soon as A powers up. In seed 62 with X first,
+sequence 27 reached A 1,232 ms after power returned. Its lwIP adapter
+rejected that reply while routes were withdrawn. Sequence 28 exited
+B with an RTT of 2,262 ms.
+
+Two isolated echo losses did not move the return path. Two consecutive
+losses caused a false promotion in every corresponding healthy run.
+Require independent evidence of lost forwarding before treating this
+signal as a power failure. This simulation starts probing exactly at
+the cut and fixes wired ingress. It does not measure Ethernet gateway
+selection, change RIO preferences or enable a firmware failover policy.
+
 ### Matched stop and rollback controls
 
 After the radio-only suite, run

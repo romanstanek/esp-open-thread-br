@@ -112,11 +112,24 @@ struct Trial
         }
     }
 
+    // Optional history for the timed monitor. Keep delayed packets bound
+    // to the original peer, payload and send time across later slots.
+    std::vector<Trial> *history = nullptr;
+
+    Trial &ForSequence(unsigned number)
+    {
+        if (!history || number == seq) return *this;
+        VerifyOrQuit(number && number <= history->size());
+        return history->at(number - 1);
+    }
+
     static void Request(void *ctx, otMessage *, const otMessageInfo *info, const otIcmp6Header *header)
     {
-        auto &t = *static_cast<Trial *>(ctx);
+        auto &current = *static_cast<Trial *>(ctx);
         const auto &icmp = *AsCoreTypePtr(header);
         if (icmp.GetType() != Ip6::Icmp6Header::kTypeEchoRequest) return;
+        auto &t = current.ForSequence(icmp.GetSequence());
+        VerifyOrQuit(&current.peer == &t.peer);
         VerifyOrQuit(!t.reached && icmp.GetId() == 123 && icmp.GetSequence() == t.seq &&
                      otIp6IsAddressEqual(&info->mPeerAddr, &t.host) && otIp6IsAddressEqual(&info->mSockAddr, &t.dst));
         t.reached = true;
@@ -129,11 +142,13 @@ struct Trial
     static void Reply(otMessage *message, void *ctx)
     {
         auto &path = *static_cast<Path *>(ctx);
-        auto &t = path.trial;
+        const auto size = path.trial.bytes;
         uint8_t in[1280], out[1280];
-        if (otMessageGetLength(message) == t.bytes && otMessageRead(message, 0, in, t.bytes) == t.bytes &&
+        if (otMessageGetLength(message) == size && otMessageRead(message, 0, in, size) == size &&
             in[6] == 58 && in[40] == 129)
         {
+            auto &t = path.trial.ForSequence(in[47]);
+            VerifyOrQuit(size == t.bytes);
             VerifyOrQuit(t.reached && t.returned == 0xffff && otMessageGetOrigin(message) == OT_MESSAGE_ORIGIN_THREAD_NETIF &&
                          !memcmp(in + 8, &t.dst, 16) && !memcmp(in + 24, &t.host, 16) &&
                          in[44] == 0 && in[45] == 123 && in[46] == 0 && in[47] == t.seq);

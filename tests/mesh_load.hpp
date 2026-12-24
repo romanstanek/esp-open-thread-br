@@ -9,10 +9,12 @@ struct MeshPing
     unsigned callbacks = 0, completed = 0, received = 0, rtt = 0;
     otIp6Address target{};
 
-    void Start(Node &from, Node &to)
+    void Start(Node &from, Node &to) { Start(from, *otThreadGetMeshLocalEid(&to.GetInstance())); }
+
+    void Start(Node &from, const otIp6Address &address)
     {
         otPingSenderConfig config{};
-        target = config.mDestination = *otThreadGetMeshLocalEid(&to.GetInstance());
+        target = config.mDestination = address;
         config.mSize = 32;
         config.mCount = 1;
         config.mHopLimit = 64;
@@ -41,14 +43,17 @@ struct MeshPing
 static int MeshLoad(const char *path, const char *mode, const char *order)
 {
     const bool quiet = !strcmp(path, "cut-quiet");
-    const bool cut = quiet || !strcmp(path, "cut");
+    const bool monitor = !strcmp(path, "monitor");
+    const bool cut = monitor || quiet || !strcmp(path, "cut");
     const bool aFirst = !strcmp(order, cut ? "x-first" : "a-first");
     VerifyOrQuit(aFirst || !strcmp(order, cut ? "y-first" : "b-first"));
     const bool handoff = !strcmp(path, "handoff");
     const bool split = !strcmp(path, "split");
     const bool idle = !strcmp(mode, "idle"), overlap = !strcmp(mode, "overlap");
     const bool after = !strcmp(mode, "after");
-    if (cut) VerifyOrQuit(!strcmp(mode, "passive") || !strcmp(mode, "medium") || !strcmp(mode, "promote"));
+    if (monitor) VerifyOrQuit(!strcmp(mode, "observe") || !strcmp(mode, "detect") || !strcmp(mode, "healthy") ||
+                              !strcmp(mode, "isolated") || !strcmp(mode, "burst"));
+    else if (cut) VerifyOrQuit(!strcmp(mode, "passive") || !strcmp(mode, "medium") || !strcmp(mode, "promote"));
     else VerifyOrQuit((handoff || split || !strcmp(path, "same")) && (idle || overlap || after || !strcmp(mode, "serial")));
     VerifyOrQuit(!OPENTHREAD_CONFIG_RADIO_LINK_TREL_ENABLE);
     lab_echo_metrics aCounts{}, bCounts{};
@@ -111,7 +116,7 @@ static int MeshLoad(const char *path, const char *mode, const char *order)
         api->init(first.host.mFields.m8, first.dst.mFields.m8, Now());
         api->off();
     }
-    if (cut) return MeshCut(sim, first, second, mode, aFirst, quiet);
+    if (cut) return MeshCut(sim, first, second, mode, aFirst, quiet, monitor);
     auto counter = [&](uint32_t otMacCounters::*field) {
         unsigned total = 0;
         for (Node *node : {&a, &b, &x, &y}) total += otLinkGetCounters(&node->GetInstance())->*field;
