@@ -93,6 +93,7 @@ otInstance *esp_openthread_get_instance(void)
 static bool mdns_active, lose_on_bind, discovery_up, fail_init, fail_socket, replace_omr;
 static unsigned discovery_starts;
 static bool external_mdns, change_omr_after_apply, lose_neighbor_after_apply, replace_lan;
+static bool replace_slot_after_apply, setup_address_changed;
 bool lab_srp_mdns_idle(otInstance *ot) { return !external_mdns && !mdns_active; }
 bool lab_srp_mdns_active(otInstance *ot) { return mdns_active; }
 static bool request_discovery(otInstance *ot, bool required)
@@ -122,6 +123,13 @@ bool lab_mdns_lwip_bind(struct netif *n, uint32_t index)
     if (lose_on_bind) infra_disconnect();
     return true;
 }
+bool lab_mdns_lwip_bind_auto(struct netif *n, uint32_t index, const uint8_t address[16])
+{
+    if (!lab_mdns_lwip_bind(n, index)) return false;
+    // Model an asynchronous failure reported on the next backend poll.
+    setup_address_changed = memcmp(address, netif_ip6_addr(n, 0)->addr, 16) != 0;
+    return true;
+}
 bool lab_srp_mdns_start(otInstance *ot)
 {
     assert(lab_srp_owned(ot));
@@ -133,7 +141,8 @@ void lab_srp_mdns_status(otInstance *ot) {}
 void lab_mdns_lwip_poll(otInstance *ot)
 {
     assert(locked && ot == esp_openthread_get_instance());
-    if (fail_socket) mdns_active = false;
+    if (fail_socket || setup_address_changed) mdns_active = false;
+    setup_address_changed = false;
     mdns_polls++;
 }
 #endif
@@ -250,6 +259,10 @@ static err_t tcpip_callback_wait(void (*fn)(void *), void *arg)
     if (fn == apply && lose_neighbor_after_apply) {
         lose_neighbor_after_apply = false;
         neighbor = false;
+    }
+    if (fn == apply && replace_slot_after_apply) {
+        replace_slot_after_apply = false;
+        ((uint8_t *)ip_2_ip6(&net.ip6_addr[0])->addr)[15] = 2;
     }
 #endif
     if (fn == prepare && detach_in_prepare) {
@@ -1266,8 +1279,17 @@ static void follow_tests(otInstance *ot)
             assert(!mdns_active && !lab_srp_owned(ot));
         }
     }
+    begin_follow(ot, 70000);
+    for (int elapsed = 500; elapsed < 3000; elapsed += 500) step(70000 + elapsed);
+    replace_slot_after_apply = true;
+    step(73000);
+    assert(!replace_slot_after_apply && slot[15] == 2 && current.addr[0].mFields.m8[15] == 1);
+    assert(follow.state == FOLLOW_OFF && !mdns_active && !lab_srp_owned(ot));
+    step(73500);
+    assert(!mdns_active && !lab_srp_owned(ot));
+    replace_omr = !replace_omr;
     memcpy(slot, saved, sizeof(saved));
-    step(70000);
+    step(74000);
     puts("PASS  pending discovery rejects Ethernet link-local replacement without a carrier edge");
     puts("PASS  explicit discovery follow waits for stable OMR and cancels on loss or supersession");
 }

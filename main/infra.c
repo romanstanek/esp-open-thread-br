@@ -806,7 +806,8 @@ bool infra_mdns_on(otInstance *ot, bool required)
             lab_srp_stop(ot);
             return false;
         }
-        if (lab_mdns_lwip_bind(lan, index_lan) && auto_discovery_ready(ot, srp_epoch) &&
+        if (current.count && lab_mdns_lwip_bind_auto(lan, index_lan, current.addr[0].mFields.m8) &&
+            auto_discovery_ready(ot, srp_epoch) &&
             lab_srp_mdns_start(ot) && auto_discovery_ready(ot, srp_epoch)) {
             mdns_required = required;
             return true;

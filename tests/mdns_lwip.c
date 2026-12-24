@@ -714,6 +714,35 @@ static void test_socket_release(void)
     puts("PASS  lwIP mDNS confirms backend port release after queued and interrupted socket work");
 }
 
+static void test_pinned_open(void)
+{
+    struct lab_mdns_lwip_stats before = lab_mdns_lwip_stats();
+    uint8_t observed[16];
+    memcpy(observed, lan_ll, sizeof(observed));
+    assert(lab_mdns_lwip_bind_auto(&lan, idx(), observed));
+    assert(lab_srp_mdns_start(ot) && enabled && !socket_open());
+    // The address changes after the worker's last snapshot. A repeated
+    // bind cannot replace the identity of the already queued open.
+    memcpy(observed, replacement_ll, sizeof(observed));
+    set_address(&lan, 0, observed, IP6_ADDR_PREFERRED);
+    assert(lab_mdns_lwip_bind_auto(&lan, idx(), observed));
+    run_tcpip();
+    assert(!socket_open() && !member());
+    assert(lab_mdns_lwip_stats().opened == before.opened);
+    assert(lab_mdns_lwip_stats().open_failed == before.open_failed + 1);
+    settle();
+    assert(!enabled && lab_mdns_lwip_released() && lab_mdns_lwip_stats().stops == before.stops + 1);
+    // Only a fresh request may open on the replacement address.
+    assert(lab_mdns_lwip_bind_auto(&lan, idx(), observed) && lab_srp_mdns_start(ot));
+    settle();
+    assert(socket_open() && member() && lab_mdns_lwip_stats().opened == before.opened + 1);
+    lab_srp_mdns_stop(ot);
+    settle();
+    set_address(&lan, 0, lan_ll, IP6_ADDR_PREFERRED);
+    assert(lab_mdns_lwip_bind(&lan, idx()));
+    puts("PASS  automatic mDNS refuses link-local replacement before queued socket setup");
+}
+
 static void test_open_deadline(void)
 {
     // The first request starts the clock, even when no callback fits.
@@ -1922,6 +1951,7 @@ int main(void)
     test_first_rx();
     test_failures();
     test_socket_release();
+    test_pinned_open();
     test_open_deadline();
     test_setup_commit();
     test_missed_probe();

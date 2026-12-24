@@ -67,6 +67,8 @@ static const uint8_t group_bytes[16] = {0xff, 0x02, [15] = 0xfb};
 // OT lock.
 static struct netif *bound_lan;
 static uint32_t bound_index;
+static bool bound_pinned;
+static uint8_t bound_address[16];
 static unsigned open_session; // 0 while closed or fenced
 static unsigned open_epoch, open_discovery;
 static unsigned last_session;
@@ -80,6 +82,8 @@ static unsigned inspect_ticks;
 // next poll reconciles.
 static _Atomic(struct netif *) want_lan;
 static atomic_uint want_index, want_epoch, want_discovery;
+static atomic_bool want_pinned;
+static atomic_uchar want_address[16];
 static atomic_uint want_started;
 static atomic_uint want;    // requested session, 0 = closed
 static atomic_uint applied; // last session the TCP/IP thread processed
@@ -371,6 +375,11 @@ static bool setup(void)
     pcb_lan = lan;
     pcb_index = index;
     memcpy(pcb_link_local, netif_ip6_addr(lan, 0)->addr, sizeof(pcb_link_local));
+    // A different preferred address can appear after the last worker
+    // sample, including during a follow restart with no old PCB left.
+    if (atomic_load(&want_pinned))
+        for (unsigned i = 0; i < sizeof(pcb_link_local); i++)
+            if (pcb_link_local[i] != atomic_load(&want_address[i])) return false;
     pcb = udp_new_ip_type(IPADDR_TYPE_V6);
     // No SO_REUSEADDR: fail rather than share 5353 with another responder.
     if (!pcb || udp_bind(pcb, IP6_ADDR_ANY, LAB_MDNS_PORT) != ERR_OK) return false;
@@ -564,6 +573,10 @@ static bool backend_open(uint32_t ifindex)
     atomic_store(&want_index, bound_index);
     atomic_store(&want_epoch, open_epoch);
     atomic_store(&want_discovery, open_discovery);
+    if (bound_pinned)
+        for (unsigned i = 0; i < sizeof(bound_address); i++)
+            atomic_store(&want_address[i], bound_address[i]);
+    atomic_store(&want_pinned, bound_pinned);
     atomic_store(&want_started, sys_now());
     atomic_store(&want, open_session);
     // The socket is created on the TCP/IP thread. A failure there is
@@ -618,21 +631,33 @@ static bool backend_send(const uint8_t dst[16], uint16_t port, uint32_t ifindex,
 
 static const struct lab_mdns_backend backend = {backend_open, backend_close, backend_send, session_current};
 
-bool lab_mdns_lwip_bind(struct netif *lan, uint32_t index)
+static bool bind_interface(struct netif *lan, uint32_t index, const uint8_t *address)
 {
     if (!lan || !index) {
         if (!lab_srp_mdns_bind(NULL, 0)) return false;
         bound_lan = NULL;
         bound_index = 0;
+        bound_pinned = false;
         return true;
     }
     if (index > UINT8_MAX) return false; // lwIP netif indexes are 8 bit
     // Repeated start on the same interface, possibly while listening.
-    if (lan == bound_lan && index == bound_index) return true;
-    if (!lab_srp_mdns_bind(&backend, index)) return false;
+    if ((lan != bound_lan || index != bound_index) && !lab_srp_mdns_bind(&backend, index)) return false;
     bound_lan = lan;
     bound_index = index;
+    bound_pinned = address != NULL;
+    if (address) memcpy(bound_address, address, sizeof(bound_address));
     return true;
+}
+
+bool lab_mdns_lwip_bind(struct netif *lan, uint32_t index)
+{
+    return bind_interface(lan, index, NULL);
+}
+
+bool lab_mdns_lwip_bind_auto(struct netif *lan, uint32_t index, const uint8_t address[16])
+{
+    return lan && index && address && bind_interface(lan, index, address);
 }
 
 void lab_mdns_lwip_poll(otInstance *ot)

@@ -451,7 +451,9 @@ profile compiles it.
 
 - `lab_mdns_lwip_bind(lan, index)` selects the Ethernet netif and its lwIP
   index and registers the backend with `lab_srp_mdns_bind`. It opens
-  nothing. A null netif or index 0 disarms.
+  nothing. A null netif or index 0 disarms. Automatic discovery uses
+  `lab_mdns_lwip_bind_auto` to include the sampled Ethernet link-local
+  address. Each queued open retains its own expected address.
 - The socket is created only after `lab_srp_mdns_start`: port 5353, any
   IPv6 address, bound to the Ethernet netif, hop limit 255 for multicast
   and unicast, multicast loopback on and an MLD join of `ff02::fb`. It
@@ -1285,7 +1287,10 @@ each pending poll, the worker rechecks the favored Ethernet and OMR
 prefixes and neighbor eligibility. It also compares the sampled Ethernet
 link-local address with the address at opt-in. A single different sample
 cancels follow even if carrier stays up and the original address returns
-before the restart deadline. Changes entirely between checks
+before the restart deadline. If the address changes after the last
+worker sample, lwIP checks it again before opening the replacement
+socket. A mismatch prevents the socket from opening and the worker
+withdraws the required SRP service on its next poll. Changes entirely between checks
 can still escape observation. On success follow stays armed for later independent
 changes. Clients must register again. No old registration database,
 Matter grants, reverse forwarding or multicast permissions are restored.

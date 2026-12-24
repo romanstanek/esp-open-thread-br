@@ -29,6 +29,9 @@ struct lab_mdns_lwip_stats {
 // and register this backend with lab_srp_mdns_bind. NULL or index 0
 // disarms. Refused while listening on a different binding. Opens nothing.
 bool lab_mdns_lwip_bind(struct netif *lan, uint32_t index);
+// Automatic discovery also pins the worker's sampled link-local address
+// through asynchronous socket setup. The backend copies the address.
+bool lab_mdns_lwip_bind_auto(struct netif *lan, uint32_t index, const uint8_t address[16]);
 
 // TCP/IP thread only, before changing the installed prefixes. A requested
 // open is insufficient. As on RX/TX, observed link or membership loss
