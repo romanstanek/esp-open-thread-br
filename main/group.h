@@ -14,6 +14,8 @@ void lab_group_control(void *arg);
 unsigned lab_group_token(void);
 uint64_t lab_group_now(void);
 void lab_group_revoke(void);
+// TCP/IP thread only. Cancel active and pending automatic grants.
+void lab_group_local_address(const uint8_t address[16]);
 // TCP/IP thread only. Forget a lost join before queued traffic drains.
 void lab_group_check_membership(struct netif *lan);
 

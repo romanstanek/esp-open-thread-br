@@ -409,6 +409,21 @@ packet for either stale datagram. After data group loss, a fresh
 grant produced exactly one matching packet for the next datagram.
 These tests use simulated Ethernet and do not measure hardware filters.
 
+The integrated host test also assigned the automatic controller address
+to Ethernet and then, in a separate trial, to Thread. Each trial queued
+a datagram first and removed the address before the worker ran, without
+an intervening status poll. Previously the worker sent the stale packet.
+The lwIP address callback now revokes the grant when the address becomes
+valid. Neither trial produced a matching MPL packet. The primary stayed
+up and a fresh grant delivered the next packet once to the transmit queue.
+This check cannot recall packets already handed to OpenThread.
+
+The standalone promotion test repeats the conflict with a deprecated
+address on either interface. It cancels the standby reservation even if
+the conflict clears before promotion and a new listener report arrives.
+An unrelated address leaves the reservation intact. A fresh reservation
+can activate on the next promotion.
+
 ## Multicast with automatic routing
 
 Use the isolated Backbone TMF profile above. For a handoff trial, keep

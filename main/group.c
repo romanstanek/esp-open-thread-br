@@ -45,6 +45,15 @@ static bool ready(const struct netif *n)
     return n && netif_is_up(n) && netif_is_link_up(n) && n->output_ip6;
 }
 
+void lab_group_local_address(const uint8_t address[16])
+{
+    if (state.automatic && (state.active || state.pending) && !memcmp(state.host, address, 16)) {
+        // Fence the worker immediately. Leave MLD cleanup to group_sync.
+        state.pending = false;
+        lab_group_revoke();
+    }
+}
+
 void lab_group_check_membership(struct netif *lan)
 {
     if (state.joined && (!lan || !mld6_lookfor_group(lan, &destination))) {

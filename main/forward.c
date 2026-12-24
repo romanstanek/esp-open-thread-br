@@ -25,6 +25,7 @@
 #endif
 
 static struct netif *lan, *mesh;
+static void watch_endpoints(void);
 static atomic_bool enabled;
 // Only an intentional stop advances by one. Other transitions invalidate
 // the TCP/IP thread's observation, including a disable without a new route.
@@ -426,6 +427,7 @@ void lab_mld_service(void *arg)
 #ifdef LAB_BTMF
 void lab_group_control(void *arg)
 {
+    watch_endpoints();
     lab_mld_service(NULL);
     struct group_context c = group_context();
     if (!observation_active()) c.primary = 0;
@@ -582,22 +584,23 @@ void lab_peer_control(void *arg)
     request->ok = true;
 }
 
-void lab_pair_control(void *arg)
-{
-    struct lab_pair *pair = arg;
-    lab_reverse_off();
-    pair->accepted = pair->discovery == lab_discovery_epoch() &&
-                     lab_enabled() && ready(lan) && ready(mesh) &&
-                     !local_destination(lan, pair->host) && !local_destination(mesh, pair->peer) &&
-                     lab_pair_arm(pair->session, pair->host, pair->peer);
-}
-
 static bool remote_endpoint(const uint8_t address[16])
 {
     return !local_destination(lan, address) && !local_destination(mesh, address);
 }
 
-static void matter_address_changed(struct netif *n, netif_nsc_reason_t reason,
+void lab_pair_control(void *arg)
+{
+    watch_endpoints();
+    struct lab_pair *pair = arg;
+    lab_reverse_off();
+    pair->accepted = pair->discovery == lab_discovery_epoch() &&
+                     lab_enabled() && ready(lan) && ready(mesh) &&
+                     remote_endpoint(pair->host) && remote_endpoint(pair->peer) &&
+                     lab_pair_arm(pair->session, pair->host, pair->peer);
+}
+
+static void endpoint_address_changed(struct netif *n, netif_nsc_reason_t reason,
                                    const netif_ext_callback_args_t *args)
 {
     if (n != lan && n != mesh) return;
@@ -605,19 +608,28 @@ static void matter_address_changed(struct netif *n, netif_nsc_reason_t reason,
     if (reason == LWIP_NSC_IPV6_SET) index = args->ipv6_set.addr_index;
     else if (reason == LWIP_NSC_IPV6_ADDR_STATE_CHANGED) index = args->ipv6_addr_state_changed.addr_index;
     else return;
-    if (ip6_addr_isvalid(netif_ip6_addr_state(n, index)))
-        lab_matter_local_address((const uint8_t *)netif_ip6_addr(n, index)->addr);
+    if (!ip6_addr_isvalid(netif_ip6_addr_state(n, index))) return;
+    const uint8_t *address = (const uint8_t *)netif_ip6_addr(n, index)->addr;
+    lab_policy_local_address(address);
+#ifdef LAB_BTMF
+    lab_group_local_address(address);
+#endif
 }
 
-void lab_matter_control(void *arg)
+static void watch_endpoints(void)
 {
     // Register once on the TCP/IP thread. The bound netifs live until reboot.
     static netif_ext_callback_t changes;
     static bool watching;
     if (!watching) {
-        netif_add_ext_callback(&changes, matter_address_changed);
+        netif_add_ext_callback(&changes, endpoint_address_changed);
         watching = true;
     }
+}
+
+void lab_matter_control(void *arg)
+{
+    watch_endpoints();
     struct lab_matter *pin = arg;
     lab_service_off();
     pin->accepted = pin->discovery == lab_discovery_epoch() &&

@@ -59,6 +59,15 @@ explicit grant. A separate Thread detach test keeps rejecting the down
 notification through router qualification. The disabled manager must
 wait for acknowledgment before it can restart.
 
+In automatic mode, keep both routed prefixes stable and assign a
+reverse echo endpoint to the router. Test both endpoints on both
+interfaces, including replacement of an already valid address. Remove
+the address before sending traffic. In the lwIP host test this used to
+leave the pair enabled. The address callback now revokes the pair and
+both directions stay closed until a fresh grant. A local endpoint also
+prevents a new grant. Tentative and unrelated addresses leave the pair
+alone. Repeat on candidate hardware in an isolated trial.
+
 Queue an advertisement before Thread detach, then simulate a carrier
 drop without an Ethernet event. Repeat after dataset cancellation while
 OpenThread rejects the down notification. Restore carrier before running

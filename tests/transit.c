@@ -669,6 +669,29 @@ static void test_auto_matter(const ip6_addr_t *host, const ip6_addr_t *peer)
     }
     puts("PASS  automatic Matter closes both grants when either interface acquires a selected address");
 
+    lab_matter_control(&pin);
+    assert(pin.accepted);
+    netif_ip6_addr_set(&eth, 1, &second_addr);
+    netif_ip6_addr_set_state(&eth, 1, IP6_ADDR_TENTATIVE);
+    assert(lab_matter_stats(clock_ms).peers == 2);
+    netif_ip6_addr_set_state(&eth, 1, IP6_ADDR_DEPRECATED);
+    assert(!lab_matter_stats(clock_ms).peers);
+    lab_matter_control(&pin);
+    assert(!pin.accepted);
+    netif_ip6_addr_set_state(&eth, 1, IP6_ADDR_INVALID);
+    assert(!lab_matter_stats(clock_ms).peers);
+
+    // Replacing a dual grant retires the second peer from address tracking.
+    lab_matter_control(&pin);
+    assert(pin.accepted);
+    pin.dual = false;
+    lab_matter_control(&pin);
+    assert(pin.accepted);
+    netif_ip6_addr_set_state(&eth, 1, IP6_ADDR_PREFERRED);
+    assert(lab_matter_stats(clock_ms).peers == 1);
+    netif_ip6_addr_set_state(&eth, 1, IP6_ADDR_INVALID);
+    pin.dual = true;
+
     // Remove the router address before probing, so local delivery cannot hide a stale grant.
     netif_ip6_addr_set(&ot, 1, &second_addr);
     netif_ip6_addr_set_state(&ot, 1, IP6_ADDR_PREFERRED);
@@ -2107,6 +2130,50 @@ static void test_report_trace(const ip6_addr_t *host, const ip6_addr_t *peer)
     puts("PASS  report trace distinguishes Thread ingress from policy admission without changing transit");
 }
 
+static void test_pair_local_addresses(const ip6_addr_t *host, const ip6_addr_t *peer)
+{
+    struct lab_pair pair = {.session = lab_generation(), .discovery = lab_discovery_epoch()};
+    memcpy(pair.host, host->addr, 16);
+    memcpy(pair.peer, peer->addr, 16);
+    const ip6_addr_t *endpoints[] = {host, peer};
+    struct netif *interfaces[] = {&eth, &ot};
+    ip6_addr_t other;
+    assert(ip6addr_aton("fd13:11::982", &other));
+    for (unsigned i = 0; i < 2; ++i) {
+        struct netif *n = interfaces[i];
+        lab_pair_control(&pair);
+        assert(pair.accepted);
+        netif_ip6_addr_set(n, 1, &other);
+        netif_ip6_addr_set_state(n, 1, IP6_ADDR_PREFERRED);
+        netif_ip6_addr_set_state(n, 1, IP6_ADDR_INVALID);
+        assert(lab_pair_enabled());
+        for (unsigned j = 0; j < 2; ++j) {
+            for (unsigned replace = 0; replace < 2; ++replace) {
+                lab_pair_control(&pair);
+                assert(pair.accepted && lab_pair_enabled());
+                netif_ip6_addr_set(n, 1, replace ? &other : endpoints[j]);
+                netif_ip6_addr_set_state(n, 1, IP6_ADDR_TENTATIVE);
+                assert(lab_pair_enabled());
+                netif_ip6_addr_set_state(n, 1, IP6_ADDR_PREFERRED);
+                if (replace) {
+                    assert(lab_pair_enabled()); // unrelated valid address
+                    netif_ip6_addr_set(n, 1, endpoints[j]);
+                }
+                // No packet or grant check while the conflict is visible.
+                netif_ip6_addr_set_state(n, 1, IP6_ADDR_INVALID);
+                assert(!lab_pair_enabled() && lab_auto_ready());
+                inject_echo(&ot, 64, NULL, 128);
+                inject_echo(&eth, 64, NULL, 129);
+            }
+            netif_ip6_addr_set_state(n, 1, IP6_ADDR_PREFERRED);
+            lab_pair_control(&pair);
+            assert(!pair.accepted && !lab_pair_enabled());
+            netif_ip6_addr_set_state(n, 1, IP6_ADDR_INVALID);
+        }
+    }
+    puts("PASS  reverse echo rejects transient and existing local endpoints on either interface");
+}
+
 int main(void)
 {
     lwip_init();
@@ -2229,6 +2296,8 @@ int main(void)
     test_dad_router_flag(true);
     round_trip(false);
     test_mtu();
+    // Pair-only operation must install its own address watcher before any Matter grant.
+    test_pair_local_addresses(&host_addr, &peer_addr);
     test_auto_matter(&host_addr, &peer_addr);
     lab_stats(); // baseline for the offline election counter parser
     struct lab_pair pair = { .session = lab_generation(), .discovery = lab_discovery_epoch() };

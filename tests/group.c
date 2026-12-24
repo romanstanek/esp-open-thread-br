@@ -192,7 +192,6 @@ static void initialize(void)
     lab_mld_control(&m);
 }
 
-#if !defined(GROUP_STACK) || defined(GROUP_NEXUS)
 static struct lab_group_request auto_grant(const uint8_t host[16])
 {
     struct lab_group_request s = {.action = GROUP_ON, .port = 5540, .automatic = true};
@@ -201,8 +200,6 @@ static struct lab_group_request auto_grant(const uint8_t host[16])
     lab_group_control(&s);
     return s;
 }
-
-#endif
 
 #ifndef GROUP_STACK
 static unsigned standby;
@@ -274,8 +271,8 @@ static void standby_groups(void)
     check_standby(false);
 
     // Each cancellation must survive promotion and a new authoritative listener report.
-    enum { EXPIRE, OFF, STOP, RENUMBER, MISSED, WRONG_PRIMARY };
-    for (unsigned reason = EXPIRE; reason <= WRONG_PRIMARY; reason++) {
+    enum { EXPIRE, OFF, STOP, RENUMBER, MISSED, WRONG_PRIMARY, LOCAL_LAN, LOCAL_MESH };
+    for (unsigned reason = EXPIRE; reason <= LOCAL_MESH; reason++) {
         standby = primary + 2;
         primary = 0;
         assert(request_standby(host, standby).pending);
@@ -303,6 +300,23 @@ static void standby_groups(void)
         case MISSED:
             standby += 2; // the reserved primary epoch already came and went
             break;
+        case LOCAL_LAN:
+        case LOCAL_MESH: {
+            struct netif *n = reason == LOCAL_LAN ? &lan : &mesh;
+            ip6_addr_t source = {0}, other = {0};
+            memcpy(source.addr, host, 16);
+            other = source;
+            ((uint8_t *)other.addr)[15]++;
+            netif_ip6_addr_set(n, 1, &other);
+            netif_ip6_addr_set_state(n, 1, IP6_ADDR_PREFERRED);
+            check_standby(true);
+            // Both state transitions occur before the next poll.
+            netif_ip6_addr_set_state(n, 1, IP6_ADDR_INVALID);
+            netif_ip6_addr_set(n, 1, &source);
+            netif_ip6_addr_set_state(n, 1, IP6_ADDR_DEPRECATED);
+            netif_ip6_addr_set_state(n, 1, IP6_ADDR_INVALID);
+            break;
+        }
         case WRONG_PRIMARY:
             primary = standby + 2;
             standby = 0;
@@ -317,6 +331,19 @@ static void standby_groups(void)
         inject_from(&lan, 40 + reason, 64, 5540, false, host);
         assert(queued == before + 1);
     }
+    // An explicit fresh reservation can still take over after cancellation.
+    standby = primary + 2;
+    primary = 0;
+    assert(request_standby(host, standby).pending);
+    primary = standby;
+    standby = 0;
+    lab_mld_service(NULL);
+    view(true, true);
+    assert(command(GROUP_STATUS, 0).joined && lab_group_token());
+    inject_from(&lan, 50, 64, 5540, false, host);
+    assert(queued == before + 2);
+    assert(!command(GROUP_OFF, 0).active);
+    puts("PASS  transient local source ownership cancels active and standby grants on either interface");
     puts("PASS  standby requires the next primary and fresh MLR, with one five-minute deadline");
 }
 
@@ -374,6 +401,25 @@ static void automatic_groups(void)
     assert(queued == before + 1 && !lab_group_token());
     netif_ip6_addr_set_state(&lan, 1, IP6_ADDR_INVALID);
     assert(auto_grant(host).joined);
+
+    ip6_addr_t unrelated = {0};
+    memcpy(unrelated.addr, other, 16);
+    for (unsigned i = 0; i < 2; ++i) {
+        struct netif *n = i ? &mesh : &lan;
+        unsigned active = lab_group_token();
+        netif_ip6_addr_set(n, 1, &unrelated);
+        netif_ip6_addr_set_state(n, 1, IP6_ADDR_PREFERRED);
+        assert(active && lab_group_token() == active);
+        // Replace a valid address in place, then undo the change before
+        // any ingress or status call could run group_sync.
+        netif_ip6_addr_set(n, 1, &own);
+        netif_ip6_addr_set(n, 1, &unrelated);
+        assert(!lab_group_token());
+        inject_from(&lan, 60 + i, 64, 5540, false, host);
+        assert(queued == before + 1 && !command(GROUP_STATUS, 0).active);
+        netif_ip6_addr_set_state(n, 1, IP6_ADDR_INVALID);
+        assert(auto_grant(host).joined && lab_group_token() != active);
+    }
 
     lab_auto_routes(session, global, thread_prefix);
     lab_auto_routes(session, host, thread_prefix);
@@ -764,7 +810,7 @@ static void start_primary(otInstance *instance, void (*add)(const uint8_t *))
     assert(bbr_capture(&producer, instance, true, otBackboneRouterGetState(instance),
                        now, frame, sizeof(frame), &len) == LISTENER_SNAPSHOT_OK);
     assert(lab_mld_post(lab_mld_session(), frame, len));
-    assert(command(GROUP_ON, 5540).joined);
+    if (!lab_automatic()) assert(command(GROUP_ON, 5540).joined);
 }
 
 void group_cycle(otInstance *instance, void (*add)(const uint8_t *), void (*inspect)(const uint8_t *, unsigned))
@@ -844,6 +890,42 @@ void group_cycle(otInstance *instance, void (*add)(const uint8_t *), void (*insp
     pump(instance);
     assert(!command(GROUP_STATUS, 0).joined);
     puts("PASS  data membership loss drops queued multicast and preserves the primary for a fresh grant");
+
+    lab_disable();
+    lab_begin_auto();
+    lab_enable();
+    struct lab_mld_snapshot m = {.action = LAB_MLD_START};
+    lab_mld_control(&m);
+    assert(m.active);
+    const uint8_t host[16] = {0xfd, 0x21, [15] = 42};
+    lab_auto_routes(lab_generation(), host, thread_prefix);
+    start_primary(instance, add);
+    ip6_addr_t own = {0};
+    memcpy(own.addr, host, 16);
+    struct netif *interfaces[] = {&lan, &mesh};
+    for (unsigned i = 0; i < 2; i++) {
+        before = auto_grant(host);
+        assert(before.joined);
+        inject_from(&lan, 7 + i, 64, 5540, false, host);
+        assert(command(GROUP_STATUS, 0).queued == before.queued + 1);
+        // No status poll between acquiring the controller address and draining.
+        netif_ip6_addr_set(interfaces[i], 1, &own);
+        netif_ip6_addr_set_state(interfaces[i], 1, IP6_ADDR_PREFERRED);
+        netif_ip6_addr_set_state(interfaces[i], 1, IP6_ADDR_INVALID);
+        lab_group_drain(instance);
+        assert(lab_group_sent() == before.sent && lab_group_dropped() == before.dropped + 1);
+        inspect(expected, 0);
+        assert(lab_btmf_primary() && !lab_group_token() && !command(GROUP_STATUS, 0).joined);
+    }
+    assert(auto_grant(host).joined);
+    inject_from(&lan, 9, 64, 5540, false, host);
+    lab_group_drain(instance);
+    assert(lab_group_sent() == before.sent + 1);
+    inspect(expected, 1);
+    lab_btmf_stop(instance);
+    pump(instance);
+    assert(!command(GROUP_STATUS, 0).joined);
+    puts("PASS  transient local controller on either interface drops queued multicast before MPL");
 }
 #endif
 #endif
