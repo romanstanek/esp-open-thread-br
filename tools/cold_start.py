@@ -125,13 +125,22 @@ def collect(path, board, builds, pin, host, peer, *, exchange, power, ping, cloc
             return trial(Path(tmp), board, builds, pin, host, peer, event)
 
 
-def review(path, board, builds, pin, host, peer):
+def review_window(path, board, builds, pin, host, peer):
+    """Keep the private wall-clock bounds from the same records that passed trial."""
+    polls = []
     with path.open() as stream, TemporaryDirectory() as tmp:
         def event(command):
-            return json.loads(stream.readline(), object_pairs_hook=unique_fields)
+            row = json.loads(stream.readline(), object_pairs_hook=unique_fields)
+            if command != "power":
+                polls.append(row)
+            return row
         report = trial(Path(tmp), board, builds, pin, host, peer, event)
         require(not stream.read(1), "extra observations")
-        return report
+        return report, (polls[0]["start"][0], polls[-1]["end"][0])
+
+
+def review(path, board, builds, pin, host, peer):
+    return review_window(path, board, builds, pin, host, peer)[0]
 
 
 if __name__ == "__main__":

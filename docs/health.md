@@ -537,6 +537,18 @@ ready health command. Operator delay can inflate it. Check the power
 instrument and continuous console records separately. Keep partial
 transcripts on failure and use a fresh path for a new trial.
 
+Once all four transcripts are available, replay them together using
+the same wired host and independent Thread peer. Use a common wall clock
+and separate trial windows from the first status through the final
+status on each board. The verifier rejects overlapping windows and
+reused files. Keep the raw console and instrument records private.
+
+```sh
+python3 tools/cold_fleet.py --build-root "$BUILD_ROOT" --report-sha256 "$EXPECTED_REPORT_SHA256" \
+  --host "$HOST" --peer "$THREAD_PEER" --s3 "$S3_LOG" --waveshare "$WAVESHARE_LOG" \
+  --mp10 "$MP10_LOG" --p4 "$P4_LOG"
+```
+
 Current images print a random diagnostic `uart_boot_id` on UART hosts
 or `p4_boot_id` on P4 in `lab status`. The cold-start and silent-radio restart checks require
 it to change once before the ready snapshot and remain unchanged
