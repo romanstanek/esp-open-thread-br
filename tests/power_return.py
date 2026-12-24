@@ -58,6 +58,27 @@ def replay(root, lines, pair=BOARDS, size=8, btmf=False, *, rows=None, **overrid
     return verify(BytesIO(trial.tap(size)), BytesIO(pcap(train(size) if rows is None else rows)), **options)
 
 
+def candidate(root):
+    fixtures = run_path(str(HERE / "handoff_peers.py"))
+    builds = {}
+    for board in LABELS.values():
+        if not (root / build_directory(board)).exists():
+            fixtures["fixture_build"](root, board)
+        build = root / build_directory(board, True)
+        (root / build_directory(board)).rename(build)
+        (build / "CMakeCache.txt").write_text(fixtures["profile"](board, True))
+        elf = build / "open_br_ping.elf"
+        marker = "p4" if board == "p4" else "uart"
+        elf.write_bytes(elf.read_bytes() + f"{marker}_boot_id=%016llx\n\x00boot_check=match\x00".encode())
+        builds[board] = digest(elf)
+    report = root / "build-fleet-qualification/report.json"
+    report.parent.mkdir()
+    report.write_text(json.dumps(dict(scope=SCOPE, checkout=dict(dirty=False, commit="a"*40),
+        builds=[dict(board=k, profile="btmf", layout="factory", app_elf_sha256=v) for k, v in builds.items()])))
+    pin = digest(report)
+    return builds, pin
+
+
 class Return(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -66,23 +87,7 @@ class Return(unittest.TestCase):
         self.lines = evidence(self.root)
 
     def test_selected_candidate(self):
-        fixtures = run_path(str(HERE / "handoff_peers.py"))
-        builds = {}
-        for board in LABELS.values():
-            # The ordinary setUp created the factory fixtures. Give each
-            # simulated BTMF board its own boot ID and check format.
-            build = self.root / build_directory(board, True)
-            (self.root / build_directory(board)).rename(build)
-            (build / "CMakeCache.txt").write_text(fixtures["profile"](board, True))
-            elf = build / "open_br_ping.elf"
-            marker = "p4" if board == "p4" else "uart"
-            elf.write_bytes(elf.read_bytes() + f"{marker}_boot_id=%016llx\n\x00boot_check=match\x00".encode())
-            builds[board] = digest(elf)
-        report = self.root / "build-fleet-qualification/report.json"
-        report.parent.mkdir()
-        report.write_text(json.dumps(dict(scope=SCOPE, checkout=dict(dirty=False, commit="a"*40),
-            builds=[dict(board=k, profile="btmf", layout="factory", app_elf_sha256=v) for k, v in builds.items()])))
-        pin = digest(report)
+        builds, pin = candidate(self.root)
         for pair in (BOARDS, BOARDS[::-1]):
             lines = fixture(self.root, pair, builds, report_sha256=pin)
             def check(data, selected=pin):

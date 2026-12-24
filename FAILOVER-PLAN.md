@@ -936,6 +936,55 @@ The checker permits measured losses between baseline and recovery.
 The time between captures has no tap coverage. The two console snapshots
 cannot establish continuous reachability or exclude unlogged commands.
 
+### Replay four-board power loss and return
+
+Use this offline check for a campaign with one wired host, one separate
+Thread echo peer, one Ethernet VLAN and a fixed identity for each board.
+Repeat the guarded cut and automatic return above in each of the twelve
+departing and surviving board orders. Collect the 8-byte and 1,232-byte
+payloads in separate trials. Only the two selected gateways participate
+in each trial. Keep the same independently qualified build for each board.
+
+Create a private directory for each trial named
+`DEPARTING-SURVIVING-SIZE`, for example `mp10-p4-1232`. Keep these six
+original files together in each directory.
+
+| Cut and election | Automatic return |
+| --- | --- |
+| `tap.pcap` | `return.pcap` |
+| `ping.log` | `return-ping.log` |
+| `polls.jsonl` | `return.jsonl` |
+
+In the parent directory, save a private `matrix.json` object with the
+following fields. Use numeric IPv6 addresses, colon-separated MACs,
+integer counts and Unix nanoseconds on the synchronized clock.
+
+| Field | Contents |
+| --- | --- |
+| `host`, `peer`, `host_mac` | Wired address, Thread echo address and wired MAC |
+| `zone` | Time zone of both ping logs, for example `America/Los_Angeles` |
+| `gateways` | Object keyed by `s3`, `waveshare`, `mp10`, `p4`. Each entry has `mac` and unscoped link-local `router` |
+| `trials` | Array of 24 objects, each with `departing`, `surviving`, `size`, `cut_count`, `count`, `cut_ns` and `return_ns`. Use `count` for the return train |
+
+```sh
+python3 tools/power_matrix.py "$POWER_DIRECTORY" --build-root "$BUILD_ROOT" \
+  --report-sha256 "$EXPECTED_REPORT_SHA256"
+```
+
+The checker replays raw evidence, requires each leader's pre-cut profile
+check and a round trip through that board after its first returning
+advertisement. The full trial spans, including the gaps between taps,
+must be disjoint. A successful replay can report `lossless=false`.
+Review each direction's missing replies, longest reply gaps, route
+coverage, denials, queue refusals and IP errors. Zero missing echoes
+does not rule out those errors. Retain independent power, clock, tap
+drop and peer identity evidence. The interval between captures remains
+unobserved.
+
+For a simulation with retained images, run
+`python3 tests/power_matrix.py --fleet "$BUILD_ROOT" --report-sha256 "$EXPECTED_REPORT_SHA256"`.
+The fixture deliberately loses 26 replies during each cut.
+
 ### Interpret the election counters
 
 The surviving router logs `election_event at_ms=3070 event=promotion` when
