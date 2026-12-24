@@ -42,6 +42,10 @@ struct MeshPing
 
 static int MeshLoad(const char *path, const char *mode, const char *order)
 {
+    const bool staggered = !strncmp(path, "stagger-", 8);
+    const bool gated = !strncmp(path, "gated-", 6);
+    if (staggered) path += 8;
+    if (gated) path += 6;
     const bool latePhase = !strncmp(path, "late-", 5);
     const bool singlePeer = !strncmp(path, "single-", 7);
     const bool oneHz = latePhase || singlePeer || !strncmp(path, "early-host-", 11);
@@ -56,7 +60,17 @@ static int MeshLoad(const char *path, const char *mode, const char *order)
     const bool restore = !strcmp(path, "eager") || !strcmp(path, "verified") || !strcmp(path, "receipts");
     const char *fault = restore ? mode : nullptr;
     if (restore) mode = "combined";
-    const auto schedule = PeerSchedule::For(path);
+    auto schedule = PeerSchedule::For(path);
+    if (gated)
+    {
+        VerifyOrQuit(oneHz && schedule.active);
+        schedule.gated = true;
+    }
+    if (staggered)
+    {
+        VerifyOrQuit(oneHz && schedule.active);
+        schedule.phase = 250;
+    }
     const bool mirror = schedule.active && !strcmp(mode, "detect-y");
     if (mirror) mode = "detect";
     if (schedule.active) VerifyOrQuit(!strcmp(mode, "detect"));

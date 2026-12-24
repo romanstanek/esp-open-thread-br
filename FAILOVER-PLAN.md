@@ -2504,6 +2504,50 @@ is necessary but fresh checks can still fail. These power cuts used
 simulated radio traffic, distinct from the physical small-packet
 planned withdrawals.
 
+#### Changing peer check timing at 1 Hz
+
+Run these paired simulations after the radio build.
+
+```sh
+python3 tests/mesh_retry.py build-ot-radio --stagger --sweep
+python3 tests/mesh_retry.py build-ot-radio --gated --sweep
+python3 tests/mesh_retry_replay.py build-ot-radio
+```
+
+Seeds 801–825 use both peer orders and both fade directions. Each
+comparison checks identical events through the first impaired pair.
+The original retries at 0 and 500 ms in each subsequent 1.5 s round.
+The staggered variant moves those full-size checks to 250 and 750 ms,
+including checks on ticks without wired traffic. The gated variant
+keeps the original times but retries only if each peer already has
+two admitted misses at the start of the round. At one probe per
+second alternating peers, each can add at most one miss in a round.
+All three schedules still require three misses per peer and two
+fresh replies in the same round. The deadline remains 12 seconds.
+
+Each cell shows promotions by the deadline and continuous delivery
+from the earliest eligible decision, out of 100 cuts per row.
+
+| Fallback | First probe | Original | Staggered | Gated |
+| --- | --- | ---: | ---: | ---: |
+| 3 s | 0 | 100 / 69 | 97 / 62 | 100 / 55 |
+| 3 s | 500 ms | 100 / 41 | 99 / 10 | 100 / 28 |
+| 6 s | 0 | 78 / 58 | 54 / 45 | 91 / 78 |
+| 6 s | 500 ms | 74 / 57 | 61 / 49 | 58 / 42 |
+
+At 6 s fallback the gated schedule sent 200 pairs per 100 cuts
+instead of 700. With zero offset it gained 19 promotions and lost
+six relative to the original. At 500 ms offset it gained one and
+lost 17. Staggering reduced continuous delivery in every row. Keep
+the original as the comparison baseline. Neither alternative improved
+both phases consistently.
+
+All schedules rejected single-peer promotion and the five-probe
+zero-offset case at 6 s plus 1 µs. At 500 ms offset the full observed
+traces matched the 6 s case. Replay rejects late or offline traffic
+for unadmitted sequences and missing, repeated, mistimed or misdirected
+staggered checks. These are simulator controls only.
+
 ### Testing the recovering gateway before moving ordinary replies
 
 After the radio-only suite run

@@ -145,7 +145,7 @@ struct PeerSchedule
 {
     bool active = false, opposite = false;
     unsigned phase = 0;
-    bool follow = false, pauseChecks = false;
+    bool follow = false, pauseChecks = false, gated = false;
 
     static PeerSchedule For(const char *name)
     {
@@ -198,7 +198,18 @@ static int MeshCut(Core &sim, Trial &x, Trial &y, const char *mode, bool xFirst,
     const unsigned phase = schedule.phase;
     const bool lan = hostPath || !strncmp(policy, "lan-", 4);
     const bool oneHz = hostPath && hostPath->oneHz;
-    if (oneHz) VerifyOrQuit(schedule.follow && !phase && schedule.pauseChecks);
+    if (oneHz) VerifyOrQuit(schedule.follow && schedule.pauseChecks);
+    auto advanceTick = [&](unsigned checkId) {
+        if (checkId)
+        {
+            sim.AdvanceTime(phase);
+            checks->Send(checkId / 2, checkId % 2);
+            if (oneHz)
+                printf("peer_dispatch %u %u %llu\n", checkId / 2, checkId % 2,
+                       static_cast<unsigned long long>(ReturnWire::Clock() - hostPath->cutUs));
+        }
+        sim.AdvanceTime(500 - (checkId ? phase : 0));
+    };
     x.highChecks = y.highChecks = !strcmp(policy, "lan-high");
     const bool adaptive = !strcmp(policy, "follow-small") || !strcmp(policy, "lan-small");
     CutWire cut{{}, x, hostPath};
@@ -231,12 +242,7 @@ static int MeshCut(Core &sim, Trial &x, Trial &y, const char *mode, bool xFirst,
         }
         bool accepted = t.Send(viaA ? left[index] : right[index], fromHost);
         VerifyOrQuit(accepted == !(ingress && measuring));
-        if (checkId)
-        {
-            sim.AdvanceTime(phase);
-            checks->Send(checkId / 2, checkId % 2);
-        }
-        sim.AdvanceTime(500 - (checkId ? phase : 0));
+        advanceTick(checkId);
         if (fromHost)
         {
             VerifyOrQuit(hostPath->emitted && hostPath->admitted == hostPath->selected);
@@ -340,8 +346,8 @@ static int MeshCut(Core &sim, Trial &x, Trial &y, const char *mode, bool xFirst,
             const unsigned index = !oneHz ? tick : hostPath->singlePeer ? 0 : tick / 2;
             return (index % 2) ^ unsigned(!xFirst);
         };
-        auto idleTick = [&]() {
-            sim.AdvanceTime(500);
+        auto idleTick = [&](unsigned checkId) {
+            advanceTick(checkId);
             stable();
         };
         unsigned misses = 0;
@@ -363,13 +369,16 @@ static int MeshCut(Core &sim, Trial &x, Trial &y, const char *mode, bool xFirst,
             if (suppress) otIcmp6SetEchoMode(&a.GetInstance(), OT_ICMP6_ECHO_HANDLER_DISABLED);
             MeshPing ping;
             ping.Start(b, target);
+            // Keep the initial impaired pair. At 1 Hz no later round
+            // can qualify unless both peers already have two misses.
+            const bool ready = !schedule.gated || round == 1 || (lost[0] >= 2 && lost[1] >= 2);
             for (unsigned i = 0; i < 3; ++i)
             {
                 const unsigned tick = round * 3 + i;
                 // The check order is independent of the host traffic phase.
                 const unsigned peer = (tick % 2) ^ !xFirst;
                 const bool advance = early && round > 1 && !high;
-                const bool check = checks && !(schedule.pauseChecks && high) &&
+                const bool check = checks && ready && !(schedule.pauseChecks && high) &&
                                    (!heartbeatOnly || round < 4) && (advance ? i < 2 : i > 0) &&
                                    (round % 2 || ((prompt || early) && round && !high));
                 const bool impair = fadeFirst && round == 1 && i == 1;
@@ -379,15 +388,16 @@ static int MeshCut(Core &sim, Trial &x, Trial &y, const char *mode, bool xFirst,
                 // The first pair always checks the impaired endpoint first.
                 const unsigned regular = (i ? i - 1 : 0) ^ unsigned(mirror);
                 const unsigned targetPeer = !advance ? regular : schedule.opposite ? peer ^ 1u : i ^ unsigned(mirror);
+                const unsigned checkId = stagger ? 2 * round + targetPeer : 0;
                 if (check && !stagger) checks->Send(round, targetPeer, advance && !strcmp(policy, "lan-high"));
                 if (sends(tick))
                 {
                     const unsigned index = wiredPeer(tick);
-                    const bool missed = probe(index, down, false, true, stagger ? 2 * round + targetPeer : 0,
+                    const bool missed = probe(index, down, false, true, checkId,
                                               adaptive && round >= 2 && !high);
                     lost[index] = missed ? lost[index] + 1 : 0;
                 }
-                else idleTick();
+                else idleTick(checkId);
                 if (impair)
                 {
                     sim.SetRadioImpairmentHook(nullptr);
@@ -422,7 +432,7 @@ static int MeshCut(Core &sim, Trial &x, Trial &y, const char *mode, bool xFirst,
         for (unsigned i = 3 * round; i < slots; ++i)
         {
             if (sends(i)) probe(wiredPeer(i), down, false, true);
-            else idleTick();
+            else idleTick(0);
         }
         if (oneHz)
         {

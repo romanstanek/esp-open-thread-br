@@ -219,6 +219,14 @@ through the end of the trial within 500 ms. Retain both probe phases
 when testing recovery and require fresh replies from both peers in
 the same decision interval.
 
+[Paired timing trials](FAILOVER-PLAN.md#changing-peer-check-timing-at-1-hz)
+showed that deferring retries until each peer had two misses reduced
+the number of check pairs from seven to two at six-second fallback.
+Across 100 simulated cuts per phase, promotions rose from 78 to 91
+at zero offset but fell from 74 to 58 at half-second offset. Moving
+both checks 250 ms later also reduced continuous delivery. Neither
+change qualifies for deployment.
+
 ### Independent discovery browser rehearsal
 
 The [five-phase rehearsal](docs/srp.md#connect-the-separate-wired-browser)
