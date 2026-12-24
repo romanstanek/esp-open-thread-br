@@ -1246,6 +1246,24 @@ boundary. Earlier probes all entered B, which rejected 773 replies
 after changing routes. With automatic preference A adopted NEW and all
 1,600 probes succeeded. The two policies also differ in prefix selection.
 
+On 24 December we instrumented B with two active return traces in
+Nexus. The first covered −8 to +8 seconds around A's reconnect and
+watched the single 8-byte echo to NEW. The second covered +11 to
++19 seconds and watched a fresh echo entering A and returning through
+B using the winning prefix. Each sweep reused seeds 1 through 100.
+
+| Radio-only simulation | Automatic, valid first trace | Forced high, conflicted first trace | Delivered before conflict | Valid fresh trace across both policies |
+| --- | ---: | ---: | ---: | ---: |
+| `--full` | 1,600 | 1,600 | 427 | 3,200 |
+| `--full --phases` | 2,000 | 2,000 | 572 | 4,000 |
+
+Replacing NEW invalidated the entire first trace even when the wired
+check had already recorded delivery. Discard the conflicted trace's
+packet masks, retain the independent delivery record and arm a new
+trace for the winning prefix. Every fresh trace matched the simulated
+wired output. Physical forwarding after a prefix change remains untested
+by these runs.
+
 At +400 ms with the 250 ms setting, NEW was already deprecated on the
 child in all 100 trials. It was still valid and 46 replies got through.
 At the 1,000 ms setting, seed 86 put the reply and refresh in the same

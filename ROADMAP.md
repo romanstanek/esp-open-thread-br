@@ -116,10 +116,10 @@ in total showing no service. The updated listing still took about 108 seconds to
 Physical discovery needs independent service and packet observations.
 
 The 48-hour physical soak started on 23 December cannot pass the
-zero-loss check. At 34 hours 45 minutes the four boards had 418 samples
-with no reported health issues. All 16,680 wired replies arrived through
-MP10, including three that took at least one second. Of 8,340 mesh
-probes, 8,339 returned. In round 2762 the P4 CLI
+zero-loss check. At 34 hours 50 minutes the four boards had 419 samples
+with no reported health issues. All 16,720 wired replies arrived through
+MP10, including three that took at least one second. Of 8,360 mesh
+probes, 8,359 returned. In round 2762 the P4 CLI
 reported one packet sent to MP10 and none received within one second.
 The opposite probe took 36 ms. The next round passed in both directions.
 The observer stopped and the collector continued for diagnosis.
@@ -301,6 +301,13 @@ with 960 primary replies accepted locally by the survivor. The
 also matched all 38 missing replies in 300 simulated stops to the
 departing gateway. These images remain unflashed. The trace observes
 wired transit and cannot explain the physical mesh timeout.
+
+The [cable replay](FAILOVER-PLAN.md#correlate-cable-loss-with-both-consoles)
+passed 48 synthetic trials on each of the two pinned fleets. In two
+[Nexus sweeps](docs/renumbering.md#sleepy-polling-during-cable-return),
+all 3,600 prefix replacements invalidated the original survivor trace.
+Fresh traces confirmed forwarding in all 7,200 simulations. Physical
+cable recovery still needs independent measurements.
 
 Candidate `d9e16f9` passed the clean host suite and four Backbone TMF
 builds with survivor admission, peer output and departing gateway

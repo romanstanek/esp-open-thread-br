@@ -18,6 +18,37 @@ class Observation(NamedTuple):
     reply: int
 
 
+def return_windows(lines, high, wire):
+    """B watches two separate echo IDs, each with a single sequence zero."""
+    rows = [line for line in lines if line.startswith(("return_window", "return_trace", "probe_new="))
+            or re.match(r"wired id=[345]\b", line)]
+    single = "0000000000000001"
+
+    def accepted(identifier, duration):
+        return (f"return_trace=end id={identifier} payload=8 seen={single} admitted={single} "
+                f"accepted={single} failed=0000000000000000 elapsed_us={duration} conflict=0")
+
+    # A replacement invalidates the entire first window, even when the
+    # callback preceded the refresh. Never derive delivery from those bits.
+    stale = (r"return_trace=end id=\d+ payload=\d+ seen=[0-9a-f]{16} admitted=[0-9a-f]{16} "
+             r"accepted=[0-9a-f]{16} failed=[0-9a-f]{16} elapsed_us=16000000 conflict=1")
+    patterns = (
+        "wired id=3 via=B attempted=1 accepted=0 return=- emitted=0 delay=0",
+        "return_window router=B id=4", "return_trace=armed", "probe_new=(?:preferred|deprecated)",
+        "wired id=4 via=B attempted=1 " + wire,
+        stale if high else accepted(4, 16000000),
+        "return_window router=B id=5", "return_trace=armed",
+        r"wired id=5 via=A attempted=1 accepted=1 return=B emitted=1 delay=(\d+)",
+        accepted(5, 8000000),
+    )
+    if len(rows) != len(patterns):
+        raise ValueError("Missing or repeated return window evidence")
+    for pattern, row in zip(patterns, rows):
+        match = re.fullmatch(pattern, row)
+        if not match or (match.groups() and int(match[1]) > 8000):
+            raise ValueError(f"Unexpected return window evidence: {row}")
+
+
 def trial(args):
     build, poll, offset, seed, high, phase = args
     mode = "cable-high-wired" if high else "cable-wired"
@@ -63,18 +94,27 @@ def trial(args):
     else:
         expected, wire = "delivered", f"accepted=1 return=B emitted=1 delay={reply-sent}"
         valid = reply >= sent and (not high or reply <= winner)
-    one("wired id=4 via=B attempted=1 " + wire)
+    try:
+        return_windows(lines, high, wire)
+    except ValueError as error:
+        raise ValueError(f"{error} in {log}") from error
     if high and sample == 0 and seed == 86 and poll == 1000 and offset == 400:
         if reply != winner or before or outcome != "reply-drop":
             raise ValueError(f"Lost same-ms callback ordering regression in {log}")
-    if not valid or outcome != expected:
+    if not valid or reply > 68000 or outcome != expected:
         raise ValueError(f"Timing and forwarding disagree in {log}")
     state, = one("probe_new=(preferred|deprecated)")
     return Observation(outcome, winner, state, favored, reply)
 
 
+def summary(pairs, delivered_before_conflict):
+    print(f"return windows B auto_valid={pairs} high_conflict={pairs} "
+          f"delivered_before_conflict={delivered_before_conflict} rearmed_valid={2*pairs}", flush=True)
+
+
 def phases(pool, build, seeds):
     # Group by seed so each clock shift has its own phase-zero control.
+    delivered_before_conflict = 0
     for poll, offset in product((250, 1000), (0, 400)):
         counts = {phase: Counter() for phase in range(0, 500, 100)}
         jobs = product([build], [poll], [offset], seeds, (False, True), counts)
@@ -99,7 +139,9 @@ def phases(pool, build, seeds):
                 if delivered != sorted(delivered):
                     raise ValueError(f"Nonmonotone delivery for seed {seed} at {poll}/{offset}")
         for phase, outcomes in counts.items():
+            delivered_before_conflict += outcomes["delivered"]
             print(f"poll={poll} offset={offset} phase={phase} auto={len(seeds)} high={dict(outcomes)}", flush=True)
+    summary(20*len(seeds), delivered_before_conflict)
     print(f"PASS  matched survivor phases, {40*len(seeds)} radio-only simulations")
 
 
@@ -114,6 +156,7 @@ def main():
     with ThreadPoolExecutor(max_workers=4) as pool:
         if args.phases:
             return phases(pool, args.build.resolve(), seeds)
+        delivered_before_conflict = 0
         for poll, offset in product((250, 1000, 2500, 5000), offsets):
             jobs = product([args.build.resolve()], [poll], [offset], seeds, (False, True), [None])
             results = list(pool.map(trial, jobs))
@@ -121,6 +164,7 @@ def main():
             if any(r.outcome != "delivered" or r.state != "preferred" for r in auto):
                 raise ValueError("Automatic return lost a NEW echo")
             counts = Counter(r.outcome for r in high)
+            delivered_before_conflict += counts["delivered"]
             times = [r.installed - 60000 for r in high]
             if set(times) != {500} or (offset == 500 and counts["ingress-drop"] != len(high)):
                 raise ValueError("Expected OLD on B at the first 500 ms refresh")
@@ -130,6 +174,7 @@ def main():
             tied = Counter(r.outcome for r in high if r.reply == r.installed)
             print(f"poll={poll} offset={offset} auto={len(auto)} high={dict(counts)} "
                   f"tied={dict(tied)} deprecated={dict(deprecated)} switch_ms={min(times)}..{max(times)}", flush=True)
+    summary(len(seeds)*len(offsets)*4, delivered_before_conflict)
     print(f"PASS  paired cable polls, {len(seeds)*len(offsets)*8} radio-only simulations")
 
 

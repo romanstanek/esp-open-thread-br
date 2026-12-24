@@ -2,6 +2,7 @@
 #include <openthread/platform/infra_if.h>
 
 #include "cable_service.hpp"
+#include "../main/forward.h"
 
 // A LAN-only node generates and validates real ICMP datagrams. The chosen
 // Ethernet next hop is a test input. Sample actual manager prefixes without
@@ -428,6 +429,35 @@ static void Cable(Core &sim, Node &leader, Node &a, Node &b, Node &child,
 {
     const auto aid = otThreadGetRloc16(&a.GetInstance()), bid = otThreadGetRloc16(&b.GetInstance());
     CableEcho echo(lan, a, b);
+    auto armReturn = [&](const Ip6::Address &target) {
+        lab_return_trace observation{};
+        observation.start = true;
+        memcpy(observation.host, echo.host.mFields.m8, 16);
+        memcpy(observation.peer, target.mFields.m8, 16);
+        echo.b.api.set_time(CableEcho::Now());
+        echo.b.api.return_control(&observation);
+        VerifyOrQuit(observation.ok);
+        printf("return_window router=B id=%u\n", echo.id + 1);
+        puts("return_trace=armed");
+    };
+    auto endReturn = [&](unsigned id, unsigned durationUs, bool conflict) {
+        lab_return_trace observation{};
+        echo.b.api.set_time(CableEcho::Now());
+        echo.b.api.return_control(&observation);
+        VerifyOrQuit(echo.id == id && observation.ok && observation.elapsed_us == durationUs &&
+                     observation.conflict == conflict);
+        // A changed prefix invalidates the entire window, even when the
+        // in-flight reply reached the LAN before the worker switched.
+        if (!conflict)
+            VerifyOrQuit(echo.returned == &echo.b && echo.received && observation.identifier == id &&
+                         observation.payload == 8 && observation.seen == 1 && observation.admitted == 1 &&
+                         observation.accepted == 1 && !observation.failed);
+        printf("return_trace=end id=%u payload=%u seen=%016llx admitted=%016llx accepted=%016llx "
+               "failed=%016llx elapsed_us=%u conflict=%u\n",
+               observation.identifier, observation.payload, static_cast<unsigned long long>(observation.seen),
+               static_cast<unsigned long long>(observation.admitted), static_cast<unsigned long long>(observation.accepted),
+               static_cast<unsigned long long>(observation.failed), observation.elapsed_us, unsigned(observation.conflict));
+    };
     Takeover early{takeover};
     if (lan) echo.Start(probes.oldAddr);
     CableTrace trace{a.GetId(), b.GetId(), sim.GetNow().GetValue(), custom, echo};
@@ -529,7 +559,11 @@ static void Cable(Core &sim, Node &leader, Node &a, Node &b, Node &child,
             if (elapsed == 32000) echo.Send(echo.b, probes.newAddr);
             if (elapsed == 39000) echo.Check(&echo.b);
             if (elapsed == 45000) echo.Send(echo.b, probes.oldAddr);
-            if (elapsed == 52000) echo.Check(nullptr);
+            if (elapsed == 52000) {
+                echo.Check(nullptr);
+                VerifyOrQuit(trace.down && probeAt > elapsed);
+                armReturn(probes.newAddr);
+            }
             if (elapsed == 68000) {
                 VerifyOrQuit(winnerOnB && echo.b.omr == winner && !trace.returned);
                 VerifyOrQuit(favoredOnB && winnerOnB >= favoredOnB && winnerOnB - favoredOnB < 500);
@@ -542,6 +576,7 @@ static void Cable(Core &sim, Node &leader, Node &a, Node &b, Node &child,
                     VerifyOrQuit(repliedBeforeSwitch ? reply <= winnerOnB : reply >= winnerOnB);
                 printf("replied_before_switch=%d\n", repliedBeforeSwitch);
                 echo.Check(stale ? nullptr : &echo.b, crossed);
+                endReturn(4, 16000000, custom);
                 if (!offsetMs && pollMs == 5000) VerifyOrQuit(!stale && crossed == custom);
                 printf("crossing ms winner_on_b=%u reply_at=%u\n", winnerOnB, reply);
                 printf("offset_ms=%d outcome=%s\n", offsetMs,
@@ -549,9 +584,13 @@ static void Cable(Core &sim, Node &leader, Node &a, Node &b, Node &child,
             }
             if (elapsed == 71000) {
                 VerifyOrQuit(trace.returned && restored);
+                armReturn(current);
                 echo.Send(echo.a, current);
             }
-            if (elapsed == 79000) echo.Check(&echo.b);
+            if (elapsed == 79000) {
+                echo.Check(&echo.b);
+                endReturn(5, 8000000, false);
+            }
             if (elapsed == 81000) echo.Send(echo.b, current);
             if (elapsed == 89000) echo.Check(&echo.b);
             if (elapsed == 91000) echo.Send(echo.a, loser);
