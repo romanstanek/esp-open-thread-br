@@ -329,9 +329,11 @@ def run(directory, mode, *, alternate, exchange, preflight, host, clock=time, bu
 
         def release():
             response = exchange(board, end).strip()
+            # A prompt alone leaves command delivery as uncertain as a timeout.
+            require(response, f"empty {marker} end response")
             # A conflict still closes a trace. A generic command failure
             # after a timeout cannot prove whether the first end ran.
-            first = response.splitlines()[0] if response else ""
+            first = response.splitlines()[0]
             if first.startswith(f"{marker}=end ") and first.endswith((" conflict=0", " conflict=1")):
                 pending_traces.discard(key)
             return response

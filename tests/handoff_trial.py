@@ -114,6 +114,16 @@ class Lab:
             return f"{kind}_trace=armed\n"
         if returning and self.fault == "return_end_lost":
             raise TimeoutError("both return ends undelivered")
+        if returning and self.fault == "return_end_refused":
+            return error
+        if returning and self.fault == "return_end_blank" and not self.end_timeout:
+            self.end_timeout = True
+            return " \r\n"  # Prompt only. The command did not execute.
+        if returning and self.fault == "return_ack_blank":
+            if k not in self.traces:
+                return error
+            del self.traces[k]
+            return ""  # The command executed but its reply was lost.
         if k == "s" and self.fault in ("second_end_lost", "second_end_and_restore_loss"):
             raise TimeoutError("both peer ends undelivered")
         if k == "s" and self.fault == "second_ack_lost":
@@ -833,6 +843,8 @@ class Collector(unittest.TestCase):
         for fault, error, ends, stopped in (
                 ("return_refused", ValueError, 0, False), ("return_timeout", TimeoutError, 1, False),
                 ("peer_timeout", TimeoutError, 1, False), ("return_end_timeout", TimeoutError, 2, True),
+                ("return_end_blank", ValueError, 2, True), ("return_ack_blank", ValueError, 2, True),
+                ("return_end_refused", ValueError, 1, True),
                 ("return_conflict", ValueError, 1, True), ("return_end_lost", TimeoutError, 2, True)):
             with self.subTest(fault=fault):
                 with self.assertRaises(error):
@@ -843,14 +855,17 @@ class Collector(unittest.TestCase):
                                             "lab returntrace fd11::1 fd22::2"] +
                                  ["lab returntrace end"] * ends + ["lab admittrace end"])
                 self.assertIsNone(self.lab.armed)
-                self.assertEqual(set(self.lab.traces), {"p"} if fault == "return_end_lost" else set())
+                still_armed = fault in ("return_end_lost", "return_end_refused")
+                self.assertEqual(set(self.lab.traces), {"p"} if still_armed else set())
                 self.assertFalse((self.root / "session-mp.return").exists())
                 self.assertEqual(self.lab.departures, ["m"] if stopped else [])
                 self.assertEqual(self.lab.fleet.enabled, set("mp"))
                 self.assertFalse(self.lab.fleet.low)
                 self.assertEqual(self.lab.custom, {"p"})
                 runner = (self.root / "runner.txt").read_text().splitlines()
-                self.assertEqual("trace cleanup unconfirmed p returntrace" in runner, fault == "return_end_lost")
+                uncertain = still_armed or fault == "return_ack_blank"
+                self.assertEqual("trace cleanup unconfirmed p returntrace" in runner, uncertain)
+                self.assertEqual(runner[-1], f"restored {not uncertain}")
 
     def test_combined_cleanup(self):
         for kind in ("peer", "drop"):
