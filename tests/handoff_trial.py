@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from handoff_peers import BOARDS, boot_capable, build_directory, digest, qualified_candidate
 from handoff_guard import guard, initial_guard
 from endurance import echo_marker
-from fleet_endurance import extended_mac
+from fleet_endurance import extended_mac, router_history
 from handoff_preflight import scan
 from qualify_fleet import SCOPE
 from handoff_trial import run, run_all
@@ -46,6 +46,8 @@ class Lab:
                 markers = b"\0req_seq\0reply_seq\0"
                 if k in self.timed:
                     markers += b"req_ms\0reply_ms\0"
+                    if k in self.router_logs:
+                        markers += b" router_events=%lu router_log=\0"
                 else:
                     markers += b"other_req_ms\0other_reply_ms\0"
                 elf.write_bytes(elf.read_bytes() + markers)
@@ -85,6 +87,7 @@ class Lab:
         self.boot_ids = set()
         self.histories = set()
         self.timed = set()
+        self.router_logs = set()
         self.extended = set()
         self.admissions = set()
         self.returns = set()
@@ -239,6 +242,11 @@ class Lab:
                     history = history.replace("reply=0", "reply=1").replace("reply_seq=-", "reply_seq=fffe")
                     replies = "0035002a" if n == 1 else "0035002b"
                 history += f" req_ms={ticks} reply_ms={replies}"
+                if k in self.router_logs:
+                    if k == "m" and self.fault == "changed_router" and n > 1:
+                        history += " router_events=2 router_log=-0100350001+0100360000"
+                    elif k != "m" or self.fault != "missing_router":
+                        history += " router_events=2 router_log=-0100350000+0100360000"
             radio += history
         return text.replace(" sample_s=", radio + " sample_s=")
 
@@ -532,6 +540,8 @@ def all_passes(root, *, builds=None, fault=None, boot_ids=(), histories=(), exte
             image = (build / "open_br_ping.bin").read_bytes()
             if extended_mac(image):
                 lab.extended.add(k)
+            if router_history(image):
+                lab.router_logs.add(k)
             for group, fields in ((lab.histories, ("req_seq", "reply_seq")), (lab.timed, ("req_ms", "reply_ms"))):
                 if all(echo_marker(image, key) for key in fields):
                     group.add(k)
@@ -735,7 +745,7 @@ class Collector(unittest.TestCase):
                 self.assertFalse((Path(tmp) / "campaign/matrix.json").exists())
 
     def collect(self, mode="staged", alternate=True, fault=None, *, boot_ids=(), histories=(), timed=True,
-                extended=(), admissions=(), returns=()):
+                extended=(), admissions=(), returns=(), router_logs=()):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name) / "session"
@@ -743,6 +753,7 @@ class Collector(unittest.TestCase):
         self.lab.boot_ids = set(boot_ids)
         self.lab.histories = set(histories)
         self.lab.timed = set(histories) if timed else set()
+        self.lab.router_logs = set(router_logs)
         self.lab.extended = set(extended)
         self.lab.admissions = set(admissions)
         self.lab.returns = set(returns)
@@ -997,6 +1008,12 @@ class Collector(unittest.TestCase):
         self.assertFalse(self.lab.departures)
         self.assertFalse(any(cmd.startswith(("ot br routeprf ", "ot br rioprf ", "ot br omrconfig ",
                                              "lab auto", "lab stop")) for _, cmd in self.lab.commands))
+
+    def test_router_history(self):
+        self.collect(boot_ids=BOARDS, histories=BOARDS, router_logs=BOARDS)
+        for fault in ("missing_router", "changed_router"):
+            with self.subTest(fault=fault), self.assertRaisesRegex(ValueError, "router event"):
+                self.collect(boot_ids=BOARDS, histories=BOARDS, router_logs=BOARDS, fault=fault)
 
     def test_mac_error_coverage(self):
         report = self.collect(extended="smp", fault="unavailable_mac")

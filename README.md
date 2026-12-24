@@ -1008,7 +1008,8 @@ For a single candidate, use a fresh checkout at the chosen commit.
 Activate the pinned SDK and run `python3 tools/qualify_fleet.py`.
 It runs the host tests, builds all four images and checks their logs
 and artifacts against one clean revision. New qualifications require
-echo sequence and millisecond timestamp fields, the paired
+echo sequence and millisecond timestamp fields,
+[router neighbor history](docs/health.md#router-neighbor-history), the paired
 `mac_unknown` and `mac_sec` counters, the
 [active return trace](FAILOVER-PLAN.md#trace-replies-on-an-active-gateway) and all three
 [handoff traces](FAILOVER-PLAN.md#follow-a-missing-reply-across-the-four-boards)

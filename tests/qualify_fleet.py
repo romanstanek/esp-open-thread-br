@@ -67,6 +67,7 @@ class FleetQualification(unittest.TestCase):
         markers = b"\0req_seq\0reply_seq\0req_ms\0reply_ms\0 mac_unknown=%lu mac_sec=%lu\0"
         markers += b"admit_trace=end x_id=\0peer_trace=end id=\0drop_trace=end id="
         markers += b"\0return_trace=end id="
+        markers += b"\0 router_events=%lu router_log=\0"
         omitted = None
 
         def execute(directory, name, *command):
@@ -108,12 +109,14 @@ class FleetQualification(unittest.TestCase):
                         self.assertFalse((directory / "report.json").exists())
             for board in fleet.PROFILES:
                 for name in ("open_br_ping.elf", "open_br_ping.bin"):
-                    for key in ("mac_unknown", "mac_sec", "both", "admission", "peer", "drop", "return"):
+                    for key in ("mac_unknown", "mac_sec", "both", "admission", "peer", "drop", "return",
+                                "router_events", "router_log"):
                         omitted = board, name, key
                         directory = self.root / f"missing-{board}-{name}-{key}"
                         with self.subTest(omitted=omitted), patch.object(fleet, "EVIDENCE", directory):
                             error = {"admission": "admission trace", "peer": "path trace",
-                                     "drop": "path trace", "return": "return trace"}
+                                     "drop": "path trace", "return": "return trace",
+                                     "router_events": "router history", "router_log": "router history"}
                             with self.assertRaisesRegex(ValueError, error.get(key, "MAC counter")):
                                 fleet.qualify(self.idf)
                             self.assertFalse((directory / "report.json").exists())
