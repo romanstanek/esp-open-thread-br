@@ -52,6 +52,17 @@ showed that faster renewal can help at some cut times and cost more
 traffic throughout healthy operation. The shorter lease lost its median
 advantage when renewal deadlines aligned. Physical discovery remains open.
 
+The 23 December clean four-board build of `3a9048f` passed the host suite
+on its second run. The first run stopped when the upstream SRP test drew
+1,306 ms of jitter for a 1,000 ms wait. The timeout stayed unchanged.
+All seven offline replays passed, including 24 simulated leader power
+cuts and returns, 48 cable trials and four delayed-carrier cold starts.
+Six simulated UART recoveries kept the same boot ID. The retained images
+passed recheck after compiler cleanup. The fleet report SHA-256 is
+`ca226f5bde0df1bc702df9029455d5df990795e052cfce45ee2a289eb9444b12`.
+The endurance bench still runs the earlier firmware. These simulations
+do not count toward physical acceptance.
+
 ### Next physical evidence
 
 1. Preserve the current endurance run. Review all four clock margins,
