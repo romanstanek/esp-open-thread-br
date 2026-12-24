@@ -293,6 +293,7 @@ def lan(path, routers, lower, upper, *, window=None, **control):
             browser = IPv6Address(next(iter(control.values()))).packed
             sources.add(browser)
         links = {}
+        directed = set()
         last = lower
         for stamp, frame in _frames(stream):
             require(lower < stamp < upper, "LAN capture outside phase")
@@ -305,10 +306,14 @@ def lan(path, routers, lower, upper, *, window=None, **control):
             if src in sources:
                 link = (tuple(tags), frame[6:12])
                 require(links.setdefault(src, link) == link, "changed gateway link")
+                if control and src != browser and frame[pos+24:pos+40] == browser:
+                    directed.add(frame[:6])
         if "disabled" in control:
             require(browser in links)
         else:
             require(links.keys() == sources)
+        if directed:
+            require(directed == {links[browser][1]}, "wrong browser destination MAC")
         return links, last
 
 

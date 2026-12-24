@@ -84,6 +84,14 @@ class Split(unittest.TestCase):
                 ("restored", (probe(280), publication(LEFT, second=281), publication(RIGHT, second=281))),
                 ("withdrawn", (*prefix, probe(280), publication(LEFT, second=281)))):
             options = {phase: browser, "max_departing_ttl": 180}
+            for first, second in ((1, 2), (2, 1), (2, 2)):
+                updates = [publication(LEFT, (2,), second=283, ttl=t) for t in (first, second)]
+                stream = capture(*frames, *updates, probe(284))
+                if first == second:
+                    verify(stream, TYPE, ROUTERS, **options)
+                else:
+                    with self.subTest(phase=phase, first=first), self.assertRaisesRegex(ValueError, "conflicting lifetimes"):
+                        verify(stream, TYPE, ROUTERS, **options)
             for dst in ("ff02::fb", browser):
                 for ttl in (1, 2):
                     # An update beyond the answer window can shorten the

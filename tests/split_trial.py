@@ -421,6 +421,19 @@ class Replay(unittest.TestCase):
         path.write_bytes(withdrawal(231, ttl=180))
         self.verify()
 
+    def test_directed_refresh_needs_browser_mac(self):
+        path = self.root / "restored.pcap"
+        original = path.read_bytes()
+        packet = bytearray(wire.publication(routers[0], (2,), second=43, dst=browser))
+        for mac in (1, 2, 4, 3):
+            packet[16:22] = probe(43, mac=mac)[22:28]
+            path.write_bytes(original + packet)
+            if mac == 3:
+                self.verify()
+            else:
+                with self.subTest(mac=mac), self.assertRaisesRegex(ValueError, "browser destination"):
+                    self.verify()
+
     def test_earlier_lamp_cache_deadline(self):
         # The floor covers earlier refreshes up to the advertised TTL limit.
         for phase, stamp in (("both", 22), ("restored", 43)):

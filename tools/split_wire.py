@@ -45,6 +45,15 @@ def label(value):
     return data.lower()
 
 
+def update_lifetime(latest, field, now, ttl):
+    # Equal timestamps leave the order of different lifetimes unknown.
+    previous = latest.get(field)
+    expiry = now + ttl * SECOND
+    require(previous is None or previous[0] != now or previous[1] == expiry,
+            "conflicting lifetimes at the same timestamp")
+    latest[field] = now, expiry
+
+
 def check_restart(frames, browser, query, shared, expected, fields, restored, departing, window, *, initial=False):
     """Fresh multicast probes bracket silence or a complete post-restart answer."""
     probes = []
@@ -75,13 +84,13 @@ def check_restart(frames, browser, query, shared, expected, fields, restored, de
             # Later announcements and direct replies can shorten a cached
             # lifetime, but cannot provide a missing timely multicast answer.
             if dst in (GROUP, browser) and len(probes) == 1:
-                latest[key, kind] = now + ttl * SECOND
+                update_lifetime(latest, (key, kind), now, ttl)
             if dst == GROUP and len(probes) == 1 and 0 < now - probes[0] <= 2 * SECOND:
                 live[key, kind] = now + ttl * SECOND
                 last_answer = now
     if initial:
         require(len(probes) == 1, "need one initial browser probe")
-        require(live.keys() == fields and now < min(live.values()) and now < min(latest.values()),
+        require(live.keys() == fields and now < min(live.values()) and all(now < end for _, end in latest.values()),
                 "missing fresh initial answers")
         return 2
     if len(probes) < 2:
@@ -90,7 +99,7 @@ def check_restart(frames, browser, query, shared, expected, fields, restored, de
             "need two fresh probes two to ten seconds apart")
     if restored:
         require(live.keys() == fields and last_answer < probes[1] < min(live.values())
-                and probes[1] < min(latest.values()),
+                and all(probes[1] < end for _, end in latest.values()),
                 "missing fresh answers from both gateways")
     return 2 if restored else 0
 
@@ -206,7 +215,7 @@ def _verify(stream, service, routers, *, initial=None, withdrawn=None, disabled=
                 if final_probes == 2:
                     require(2 * SECOND <= now - probe <= 10 * SECOND, "invalid post-expiry probe interval")
                     require(answered_probe == probe and last_answer < now < min(fresh.values())
-                            and now < min(latest.values()),
+                            and all(now < end for _, end in latest.values()),
                             "missing live answer to first post-expiry probe")
             elif now <= max(goodbye, last_expiry):
                 continue
@@ -241,7 +250,7 @@ def _verify(stream, service, routers, *, initial=None, withdrawn=None, disabled=
             if window is not None and src == departing:
                 window.observe(now, ttl)
             if probe is not None and src != departing and dst in (GROUP, browser):
-                latest[key, kind] = now + ttl * SECOND
+                update_lifetime(latest, (key, kind), now, ttl)
             if dst != GROUP:
                 # A unicast answer can refresh a browser's cache but cannot
                 # prove the multicast browse worked or the service withdrew.

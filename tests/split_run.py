@@ -152,10 +152,14 @@ class Bench:
         if self.active:
             self.out.write(packet(left, second=self.sec+1))
             if not self.removed:
-                self.out.write(packet(right, second=self.sec+1))
                 if self.console.phase == "restored" and len(self.queries) >= 6:
+                    # The host lifetime differs from the service lifetime.
+                    # Send only one AAAA at this capture timestamp.
+                    self.out.write(packet(right, (0, 1, 2), second=self.sec+1))
                     ttl = {"long": 7200, "over": 181, "limit": 180}.get(self.fault, 115)
                     self.out.write(packet(right, (3,), second=self.sec+1, ttl=ttl))
+                else:
+                    self.out.write(packet(right, second=self.sec+1))
 
     def execute(self, build=None, *, report_sha256=None):
         with ExitStack() as stack:

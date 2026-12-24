@@ -1120,6 +1120,10 @@ can shorten that lifetime. It cannot substitute for the timely
 multicast answer. In synthetic captures, a TXT update three seconds
 after the first probe with a one-second lifetime failed at the
 four-second repeat. A two-second lifetime passed in both phases.
+Reject conflicting lifetimes for one record at a single capture
+timestamp. The four-board verifier also checks that a directed
+reply to the browser uses the Ethernet destination learned from
+the browser's probes.
 
 Remove the S3 host the same way. Verify both server counts reach zero,
 stop both clients, then run `lab srp off` on each server. Verify the
