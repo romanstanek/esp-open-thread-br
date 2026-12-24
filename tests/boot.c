@@ -8,10 +8,10 @@ static bool missing_instance;
 static size_t bytes;
 static bool locked, ipv6, fail_start, custom, running, wrong_name;
 static bool fail_ip, fail_hash, fail_read, fail_crypto, fail_lock;
-static unsigned thread_starts, commission_reads;
+static unsigned thread_starts, commission_reads, write_opens;
 static bool miss_next_read;
 static unsigned tlv_misses;
-static uint8_t identity = 1;
+static uint8_t identity = 1, session_identity = 1;
 static int rio = 99, applied;
 
 bool esp_openthread_lock_acquire(unsigned timeout) { assert(!locked); if (fail_lock) return false; locked = true; return true; }
@@ -20,13 +20,14 @@ otInstance *esp_openthread_get_instance(void) { assert(locked); return missing_i
 bool infra_matches_session(otInstance *ot, const otOperationalDatasetTlvs *dataset)
 {
     assert(locked);
-    return running && dataset->mLength == 1 && dataset->mTlvs[0] == 1;
+    return running && dataset->mLength == 1 && dataset->mTlvs[0] == session_identity;
 }
 bool lab_enabled(void) { return running; }
 const char *esp_err_to_name(esp_err_t e) { return "fixture"; }
 esp_err_t nvs_open(const char *name, int mode, nvs_handle_t *h)
 {
     assert(!locked && !strcmp(name, "openbr"));
+    if (mode == NVS_READWRITE) write_opens++;
     *h = 1;
     return ESP_OK;
 }
@@ -127,6 +128,69 @@ otError otBorderRoutingSetOmrConfig(otInstance *ot, otBorderRoutingOmrConfig mod
 }
 void otBorderRoutingSetRouteInfoOptionPreference(otInstance *ot, otRoutePreference pref) { rio = pref; }
 void otBorderRoutingClearRouteInfoOptionPreference(otInstance *ot) { rio = DYNAMIC_RIO; }
+otRoutePreference otBorderRoutingGetRouteInfoOptionPreference(otInstance *ot)
+{
+    assert(locked && ot == &instance);
+    return rio == DYNAMIC_RIO ? OT_ROUTE_PREFERENCE_MED : (otRoutePreference)rio;
+}
+
+static void expect_check(bool automatic, bool match)
+{
+    char *check[] = {"lab", "boot", "check"};
+    struct profile stored = disk, startup = saved;
+    unsigned writes = write_opens, starts = thread_starts;
+    size_t length = bytes;
+    int omr_before = applied, rio_before = rio;
+    assert((boot_command(3, check, automatic) == 0) == match);
+    assert(!locked && writes == write_opens && starts == thread_starts);
+    assert(omr_before == applied && rio_before == rio && bytes == length);
+    assert(!memcmp(&disk, &stored, sizeof(disk)) && !memcmp(&saved, &startup, sizeof(saved)));
+}
+
+static void test_boot_check(void)
+{
+    assert(custom && rio == OT_ROUTE_PREFERENCE_HIGH);
+    expect_check(true, true);
+    expect_check(false, false);
+    bool *faults[] = {&fail_read, &fail_crypto, &fail_lock, &fail_hash, &missing_instance, &wrong_name};
+    for (size_t i = 0; i < sizeof(faults) / sizeof(faults[0]); i++) {
+        *faults[i] = true;
+        expect_check(true, false);
+        *faults[i] = false;
+    }
+    running = false;
+    expect_check(true, false);
+    running = true;
+    session_identity = 2;
+    expect_check(true, false); // Active dataset and NVS agree, routing belongs to another session.
+    identity = 2;
+    expect_check(true, false); // The session matches now, but NVS still belongs to dataset 1.
+    identity = session_identity = 1;
+    bytes--;
+    expect_check(true, false);
+    bytes++;
+    disk.prefix[7]++;
+    expect_check(true, false);
+    disk.prefix[7]--;
+    disk.omr_preference = OT_ROUTE_PREFERENCE_MED;
+    expect_check(true, false);
+    disk.omr_preference = OT_ROUTE_PREFERENCE_LOW;
+    custom = false;
+    expect_check(true, false);
+    custom = true;
+    rio = OT_ROUTE_PREFERENCE_LOW;
+    expect_check(true, false);
+    // A later save can change the next boot without replacing the startup copy.
+    disk.rio = OT_ROUTE_PREFERENCE_LOW;
+    expect_check(true, true);
+    disk.rio = DYNAMIC_RIO;
+    expect_check(true, false);
+    rio = OT_ROUTE_PREFERENCE_MED;
+    expect_check(true, true);
+    disk = saved;
+    rio = OT_ROUTE_PREFERENCE_HIGH;
+    puts("PASS  boot check verifies fresh storage, session, OMR and effective RIO without mutation");
+}
 
 static void expect_poll(bool match, unsigned reads)
 {
@@ -254,12 +318,15 @@ int main(void)
     identity--;
     assert(boot_apply(&instance) == OT_ERROR_NONE && applied == 1 && rio == 1);
     esp_openthread_lock_release();
+    test_boot_check();
     save[3] = "auto";
     custom = false;
     assert(!boot_command(4, save, true) && boot_join() == BOOT_JOINED);
     esp_openthread_lock_acquire(0);
     assert(boot_apply(&instance) == OT_ERROR_NONE && applied == 2 && rio == DYNAMIC_RIO);
     esp_openthread_lock_release();
+    expect_check(true, true);
     assert(!boot_command(3, off, true) && boot_join() == BOOT_IDLE);
+    expect_check(true, false);
     puts("PASS  opt-in boot, dataset binding, failed join, routing preferences and disable");
 }

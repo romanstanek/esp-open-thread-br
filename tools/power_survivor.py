@@ -81,6 +81,11 @@ def health(first, last, board, elf):
     require(result["task_profile"] == PROFILES[board] and result["sample_uptime_checked"]
             and len(result["segments"]) == 1 and not set(result["issues"]) - {"ip_errors_increased"},
             "survivor health discontinuity")
+    # Legacy health logs can omit both polls' transport counters. A guarded
+    # cut needs an observed interval to distinguish radio faults from loss.
+    require(result["rcp_intervals_observed"] == 1 and
+            (board != "p4" or result["usb_intervals_observed"] == 1),
+            "missing survivor transport counters across promotion")
     delta = result["segments"][0]["counter_delta"]
     require(delta["mle_part_chg"] == delta["mle_leader"] == 1 and
             all(delta[k] == 0 for k in ("mle_router", "mle_detached", "mle_child", "mle_parent_chg")),

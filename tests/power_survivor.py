@@ -2,6 +2,7 @@
 from io import BytesIO
 import json
 from pathlib import Path
+import re
 from runpy import run_path
 import subprocess
 import sys
@@ -140,6 +141,33 @@ class Survivor(unittest.TestCase):
             for private in ("fd01:", "fe80:", str(self.root), MACS[1], str(BASE)):
                 self.assertNotIn(private, report)
             self.assertEqual(subprocess.run([*args, "--promotion-start-ns", "1"], capture_output=True).returncode, 2)
+
+    def test_transport_coverage_across_promotion(self):
+        for boards in (BOARDS, BOARDS[::-1]):
+            with self.subTest(boards=boards), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                console = Console(root, boards)
+                path = root / "polls"
+                collect(path, boards, console.exchange, 240, clock=console)
+                lines = path.read_text().splitlines()
+
+                def check(records):
+                    return review(records, boards, root, False, HOST, PEER, self.cut)[4]["health"]
+
+                health = check(lines)
+                self.assertEqual(health["rcp_intervals"], 1)
+                self.assertEqual(health["usb_intervals"], int(boards[1] == "p4"))
+                fields = [r" rcp_timeout=0 rcp_reset=0 rcp_restore=0 spinel_parse=0"]
+                if boards[1] == "p4":
+                    fields.append(r" usb_ready=1(?: usb_\w+=\d+)+")
+                for pattern in fields:
+                    for indexes in ((2,), (-2,), (2, -2)):
+                        changed = lines.copy()
+                        for i in indexes:
+                            changed[i], n = re.subn(pattern, "", changed[i])
+                            self.assertEqual(n, 1)
+                        with self.subTest(pattern=pattern, indexes=indexes), self.assertRaises(ValueError):
+                            check(changed)
 
     def test_boot_id_matches_capabilities(self):
         for tagged in (BOARDS, BOARDS[:1], BOARDS[1:]):

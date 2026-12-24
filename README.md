@@ -1141,10 +1141,20 @@ preference for the next boot explicitly.
 | Command | Effect |
 | --- | --- |
 | `lab boot` | Show next-boot mode and preferences without printing credentials |
+| `lab boot check` | Compare the next boot profile with the running automatic session without changing either |
 | `lab boot save auto` | Save the current OMR configuration and let OpenThread choose RIO preference |
 | `lab boot save low`, `med` or `high` | Save the current OMR configuration and the selected fixed RIO preference |
 | `lab boot off` | Remove the profile for future boots, leaving the current session unchanged |
 | `lab stop` | Cancel a pending restore or stop automatic routing for this session. Manual publication stays active. |
+
+Before an attended power trial, run `lab boot check` on the selected
+leader. Require `boot_check=match`. This checks the current NVS record,
+dataset and routing session, OMR mode, custom prefix and preference,
+and effective RIO preference. For a router or leader, a saved dynamic
+RIO expects medium. An explicit medium override is indistinguishable
+from dynamic at that instant. `boot_check=unverified` includes read and
+lock failures. Stop the trial and investigate. The check cannot predict
+future carrier, radio startup or attachment.
 
 The versioned profile lives in default NVS. It stores the OMR settings,
 RIO preference and a SHA-256 fingerprint of the active dataset TLVs.

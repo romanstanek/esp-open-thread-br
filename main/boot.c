@@ -102,9 +102,8 @@ static esp_err_t write_profile(const struct profile *p)
     return err;
 }
 
-static bool capture(struct profile *p)
+static bool capture(otInstance *ot, struct profile *p)
 {
-    otInstance *ot = esp_openthread_get_instance();
     if (!ot || !lab_enabled() || otBorderRoutingGetState(ot) != OT_BORDER_ROUTING_STATE_RUNNING ||
         !lab_role_allowed(otThreadGetDeviceRole(ot), true) || !lab_dataset(ot) ||
         fingerprint(ot, p->dataset_hash, true) != OT_ERROR_NONE)
@@ -122,6 +121,31 @@ static bool capture(struct profile *p)
     return valid(p);
 }
 
+// Compare the current NVS record, not the boot task's startup snapshot.
+// capture() also verifies the dataset still belongs to the routing session.
+static bool check_profile(bool automatic)
+{
+    struct profile stored;
+    struct profile live = { .version = VERSION, .rio = DYNAMIC_RIO };
+    if (!automatic || read_profile(&stored) != ESP_OK || psa_crypto_init() != PSA_SUCCESS ||
+        !esp_openthread_lock_acquire(pdMS_TO_TICKS(2000)))
+        return false;
+
+    otInstance *ot = esp_openthread_get_instance();
+    bool match = capture(ot, &live) &&
+                 !memcmp(live.dataset_hash, stored.dataset_hash, sizeof(live.dataset_hash)) &&
+                 live.custom == stored.custom &&
+                 (!live.custom || (live.omr_preference == stored.omr_preference &&
+                                   !memcmp(live.prefix, stored.prefix, sizeof(live.prefix))));
+    if (match) {
+        // A router or leader advertises medium when the preference is dynamic.
+        int expected = stored.rio == DYNAMIC_RIO ? OT_ROUTE_PREFERENCE_MED : stored.rio;
+        match = otBorderRoutingGetRouteInfoOptionPreference(ot) == expected;
+    }
+    esp_openthread_lock_release();
+    return match;
+}
+
 int boot_command(int argc, char **argv, bool automatic)
 {
     struct profile p = { .version = VERSION, .rio = DYNAMIC_RIO };
@@ -137,6 +161,10 @@ int boot_command(int argc, char **argv, bool automatic)
                    p.custom ? "custom" : "auto", (const char *[]){"low","med","high","auto"}[p.rio + 1]);
             return 0;
         }
+    } else if (argc == 3 && !strcmp(argv[2], "check")) {
+        bool match = check_profile(automatic);
+        puts(match ? "boot_check=match" : "boot_check=unverified");
+        return match ? 0 : 1;
     } else if (argc == 3 && !strcmp(argv[2], "off")) {
         err = write_profile(NULL);
     } else if (argc == 4 && !strcmp(argv[2], "save")) {
@@ -149,7 +177,7 @@ int boot_command(int argc, char **argv, bool automatic)
             puts("Start lab auto and wait for routing before saving.");
             return 1;
         }
-        bool ok = capture(&p);
+        bool ok = capture(esp_openthread_get_instance(), &p);
         esp_openthread_lock_release();
         if (!ok) {
             puts("Wait for active automatic routing on the commissioned lab network.");
@@ -158,7 +186,7 @@ int boot_command(int argc, char **argv, bool automatic)
         err = write_profile(&p);
     } else {
 usage:
-        puts("Usage: lab boot | boot off | boot save auto|low|med|high");
+        puts("Usage: lab boot | boot check | boot off | boot save auto|low|med|high");
         return 1;
     }
     if (err != ESP_OK) {
