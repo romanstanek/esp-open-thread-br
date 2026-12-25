@@ -3683,6 +3683,46 @@ static void initial_ra_tests(void)
 }
 #endif
 
+static void repeated_link_restart_test(void)
+{
+    assert(infra_start(start) == OT_ERROR_NONE);
+    step(now + 1);
+    step(now + 3000);
+    check_restart_transit(true);
+    unsigned adds = auto_adds, removes = auto_removes;
+    delay_auto_dad = true;
+    infra_disconnect();
+    step(now + 100);
+    check_restart_transit(false);
+    step(now + 500);
+    assert(current.up && auto_tentative && auto_adds == adds + 1);
+    check_restart_transit(false);
+    step(now + 500);
+    check_restart_transit(false);
+
+    // The second flap races the DAD timer. The old address becomes
+    // preferred and the TCP/IP callback to remove it fails. Even on
+    // the same /64 the new link must complete its own DAD cycle.
+    infra_disconnect();
+    auto_tentative = false;
+    fail_apply = true;
+    step(now + 500);
+    fail_apply = false;
+    assert(!current.up && onlink.owned == 1 && auto_removes == removes + 1);
+    check_restart_transit(false);
+    step(now + 500);
+    assert(current.up && auto_tentative);
+    assert(auto_removes == removes + 2 && auto_adds == adds + 2);
+    check_restart_transit(false);
+    step(now + 500);
+    check_restart_transit(false);
+    delay_auto_dad = auto_tentative = false;
+    step(now + 500);
+    check_restart_transit(true);
+    infra_stop();
+    puts("PASS  repeated Ethernet reconnect during DAD waits for fresh validation in both directions");
+}
+
 static void empty_link_restart_test(void)
 {
     assert(infra_start(start) == OT_ERROR_NONE);
@@ -4042,6 +4082,7 @@ int main(void)
     route_repair_tests();
     session_race_tests();
     neighbor_withdrawal_test();
+    repeated_link_restart_test();
     empty_link_restart_test();
     rio_report_tests();
 #ifdef LAB_BTMF

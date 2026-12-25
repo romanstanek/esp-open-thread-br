@@ -20,6 +20,12 @@ Manual mode also records the edge and rechecks an owned gateway after
 reconnect. Real task scheduling and
 Ethernet event ordering still require a physical trial.
 
+A host regression now drops Ethernet again while the replacement
+address is undergoing duplicate address detection. The stale address
+becomes preferred and its first removal callback fails. Both forwarding
+directions remain closed until the next link validates a fresh address
+on the same prefix. The physical timing of this sequence remains open.
+
 The automatic worker also watches carrier during lwIP inspection. When
 inspection sees an outage before the Ethernet event, it invalidates queued
 ND traffic on the TCP/IP thread and requests an immediate worker pass.
