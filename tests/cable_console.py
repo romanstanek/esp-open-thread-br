@@ -121,6 +121,13 @@ def matrix(root, pin):
                 report = replay(rows, root, pin, boards, data, require_return=not asymmetric,
                                 require_return_trace=traced)
                 console = report["console"]
+                # Arming the trace shifts the polling cycle by one exchange.
+                # The default +26.5 s RIO overlaps both readiness brackets.
+                shift = 100 if traced else 0
+                for key, start in (("routes", -1200), ("manager", -1100)):
+                    window = console["recovery_relative_to_rio"][key]
+                    assert window == dict(order="unresolved", earliest_ns=(start + shift) * MS,
+                                          latest_ns=(start + shift + 1200) * MS), window
                 for offset, order in ((25100, "after_rio"), (26900, "before_rio")):
                     shifted = fixture(size, reverse=i % 2 == 1, asymmetric=asymmetric,
                                       return_ra_ns=BASE + offset * MS)
@@ -136,6 +143,16 @@ def matrix(root, pin):
                     assert trace["seen"] == trace["admitted"] == trace["accepted"] == list(
                         range(12, 40 if asymmetric else 30))
                     assert trace["missing_by_stage"]["not_seen"] == [10, 11]
+                    if not i and size == 1232 and not asymmetric:
+                        # A well-formed seen bit cannot belong to a request
+                        # sent into the disconnected ingress at second 10.
+                        changed = list(rows)
+                        end = json.loads(changed[-BRACKET-1])
+                        seen = sum(1 << seq for seq in trace["seen"])
+                        end["reply"] = end["reply"].replace(f"seen={seen:016x}", f"seen={seen | (1 << 10):016x}")
+                        changed[-BRACKET-1] = json.dumps(end)
+                        with unittest.TestCase().assertRaisesRegex(ValueError, "disconnected ingress"):
+                            replay(changed, root, pin, boards, data, require_return_trace=True)
                 assert console["candidate"]["report_sha256"] == pin
                 assert report["replies"] == 38 and report["first_survivor_seq"] == 12
                 assert report["final_successes"] == 13

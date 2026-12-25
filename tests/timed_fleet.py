@@ -11,7 +11,7 @@ import tempfile
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "tools"))
-from endurance import echo_outcome_layout, summarize
+from endurance import echo_outcome_layout, snapshots, summarize
 from fleet_endurance import HOST_LINKS, PROFILES, build_directory, extended_mac, fleet, router_history
 from handoff_peers import qualified_candidate
 from restore_trial import P4_BOOT_FORMAT, UART_BOOT_FORMAT
@@ -21,6 +21,8 @@ from soak_capture import FragmentSampler, QueueSampler
 from soak_echo import analyze
 from soak_fixtures import mesh
 from soak_report import report
+from soak_fragments import fragment_intervals, handoff_count
+from soak_queue import queue_handoff_count
 
 # Cross the alarm wrap in the second interval, independently on each board.
 START = (1 << 32) // 1000 - 430
@@ -104,6 +106,45 @@ def check_outcomes(root, builds, outcomes):
             path.write_text(original)
 
 
+def check_idle_gap(lines, image, board):
+    """Split four sampled polls around timer wrap and vary only the retained rings."""
+    starts = [i for i, line in enumerate(lines) if line.startswith("app_elf_sha256=")]
+    assert len(starts) == 2 * 577
+    starts = starts[::2]  # Each health sample is bracketed by two status replies.
+    queue = board in ('mp10', 'p4')
+
+    def stage(start, histories):
+        part = []
+        for index, total in enumerate(histories, start):
+            for line in lines[starts[index]:starts[index+1]]:
+                if line.startswith("frag_timeouts "):
+                    entries = ("rfffcf2c0beef0000abcd0070", "p00000014beef0001abce0070")
+                    line = f"frag_timeouts total={total} entries={''.join(entries[:total]) or '-'}"
+                if line.startswith("echo_queue "):
+                    entries = ("beeffffcf2c0w", "beef00000014q")
+                    line = f"echo_queue total={total} entries={''.join(entries[:total]) or '-'}"
+                part.append(line)
+        rows = list(snapshots(part, expected_elf=sha256(image).hexdigest()))
+        fragments, events = [], []
+        fragment_intervals(part, rows, image, 330, history=fragments, queue_history=events)
+        return fragments, events
+
+    left = stage(0, (0, 1))
+    right = stage(2, (2, 2))
+    reset = stage(2, (0, 0))
+    for index, count in enumerate((handoff_count, queue_handoff_count)):
+        if index and not queue:
+            assert count(left[index], right[index], 330) is None
+            continue
+        assert count(left[index], right[index], 330) == 1
+        try:
+            count(left[index], reset[index], 330)
+        except ValueError as error:
+            assert "total decreased" in str(error), error
+        else:
+            raise AssertionError("idle counter reset survived timer wrap")
+
+
 def check_fragments(root, builds):
     """Replay two distinct first-echo failures with all four console histories."""
     images = {b: (builds / build_directory(b, True) / "open_br_ping.elf").read_bytes() for b in PROFILES}
@@ -166,6 +207,8 @@ def check_fragments(root, builds):
                     assert reads == expected_reads, (board, count, reads)
                     count += 1
                 assert count == 577
+                if kind == "r":
+                    check_idle_gap(lines, image, board)
                 assert sum(line.startswith("frag_timeouts ") for line in lines) == count
                 expected = count if board in ("mp10", "p4") else 0
                 assert sum(line.startswith("echo_queue ") for line in lines) == expected

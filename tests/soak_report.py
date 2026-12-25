@@ -749,15 +749,17 @@ with tempfile.TemporaryDirectory() as tmp:
     assert result["mesh_sequences_continuous"] is True
     assert not result["diagnostic_only"]
     assert result["handoff_frag_timeouts"] == dict.fromkeys(TASKS)
+    assert result["handoff_queue_events"] == dict.fromkeys(TASKS)
     # Both stages can pass alone while disagreeing across the idle interval.
-    elf = soak / "build-waveshare/open_br_ping.elf"
+    elf = soak / "build-mp10/open_br_ping.elf"
     old = elf.read_bytes()
-    new = old + b"\0fragtimeouts\0frag_timeouts total=%lu entries=%s\n\0"
-    logs = [directory / "waveshare.log" for directory in (soak, follow)]
+    new = old + b"\0echoqueue\0echo_queue total=%lu entries=%s\n\0" + b"\0fragtimeouts\0frag_timeouts total=%lu entries=%s\n\0"
+    logs = [directory / "mp10.log" for directory in (soak, follow)]
     originals = [path.read_text() for path in logs]
-    def with_history(text, entry):
+    queue = "echo_queue total=1 entries=beef00000000w"
+    def with_history(text, entry, queued=queue):
         text = text.replace(hashlib.sha256(old).hexdigest(), hashlib.sha256(new).hexdigest())
-        return re.sub(r"ot_counters [^\n]+", lambda m: m[0] + "\n" + entry, text)
+        return re.sub(r"ot_counters [^\n]+", lambda m: m[0] + "\n" + queued + "\n" + entry, text)
     initial = "r00000000beef0000abcd0070"
     added = f"p{172900000:08x}beef0001abce0070"
     try:
@@ -765,8 +767,22 @@ with tempfile.TemporaryDirectory() as tmp:
         logs[0].write_text(with_history(originals[0], "frag_timeouts total=1 entries=" + initial))
         logs[1].write_text(with_history(originals[1], "frag_timeouts total=2 entries=" + initial + added))
         paired = transition(soak, follow, soak)
-        assert paired["handoff_frag_timeouts"]["waveshare"] == 1
+        assert paired["handoff_frag_timeouts"]["mp10"] == 1
+        assert paired["handoff_queue_events"]["mp10"] == 0
         assert "beef" not in json.dumps(paired)
+        # Retain a queue-only second stage. The fragment gap is unknown.
+        extended = queue.replace("total=1", "total=2") + f"beef{172900000:08x}q"
+        logs[1].write_text(with_history(originals[1], "", extended))
+        queued = transition(soak, follow, soak)
+        assert queued["handoff_queue_events"]["mp10"] == 1
+        assert queued["handoff_frag_timeouts"]["mp10"] is None
+        logs[1].write_text(with_history(originals[1], "", "echo_queue total=0 entries=-"))
+        try:
+            transition(soak, follow, soak)
+        except ValueError as exc:
+            assert "echo_queue total decreased" in str(exc), exc
+        else:
+            raise AssertionError("queue counter reset accepted between stages")
         logs[1].write_text(with_history(originals[1], "frag_timeouts total=0 entries=-"))
         try:
             transition(soak, follow, soak)
@@ -778,7 +794,7 @@ with tempfile.TemporaryDirectory() as tmp:
         elf.write_bytes(old)
         for path, original_log in zip(logs, originals):
             path.write_text(original_log)
-    print("PASS  paired fragment replay counts idle timeouts and rejects hidden resets")
+    print("PASS  paired replay counts idle queue events and fragment timeouts and rejects hidden resets")
     # Counters and clocks remain continuous. A reset or panic between
     # streams is still disqualifying before the first follow-up poll.
     peer = follow / "mp10.log"

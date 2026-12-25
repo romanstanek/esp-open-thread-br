@@ -161,20 +161,23 @@ class Bench:
     def browse(self, query=None):
         self.queries.append(self.sec)
         self.query_ns.append(self.now)
+        phase = "withdrawal" if self.withdrawing else self.console.phase
+        # Backdate only tap packets. Keep synchronized wall and monotonic clocks.
+        stamp = self.sec - (10 if self.fault == f"stale-{phase}" and not self.removed else 0)
         if not ((self.fault == "blind" and len(self.queries) >= 6)
                 or (self.fault == "initial-blind" and len(self.queries) == 1)):
-            self.out.write(data["probe"](self.sec, query=data["QUERY"] if query is None else query))
+            self.out.write(data["probe"](stamp, query=data["QUERY"] if query is None else query))
         if self.active:
-            self.out.write(packet(left, second=self.sec+1))
+            self.out.write(packet(left, second=stamp+1))
             if not self.removed:
                 if self.console.phase == "restored" and len(self.queries) >= 6:
                     # The host lifetime differs from the service lifetime.
                     # Send only one AAAA at this capture timestamp.
-                    self.out.write(packet(right, (0, 1, 2), second=self.sec+1))
+                    self.out.write(packet(right, (0, 1, 2), second=stamp+1))
                     ttl = {"long": 7200, "over": 181, "limit": 180}.get(self.fault, 115)
-                    self.out.write(packet(right, (3,), second=self.sec+1, ttl=ttl))
+                    self.out.write(packet(right, (3,), second=stamp+1, ttl=ttl))
                 else:
-                    self.out.write(packet(right, second=self.sec+1))
+                    self.out.write(packet(right, second=stamp+1))
 
     def execute(self, build=None, *, report_sha256=None, preflight=None):
         with ExitStack() as stack:
@@ -278,19 +281,39 @@ def browser_link(lab):
                 outgoing.close()
 
 
-def framed_rotation(build=None, *, report_sha256=None):
-    lab = Bench()
+WITHDRAWAL_FAULTS = {
+    "stale-withdrawal": "LAN capture outside phase",
+    "lost-prompt": "console reply timed out",
+    "lost-ack": "SRP removal did not complete",
+}
+
+
+def framed_rotation(build=None, *, report_sha256=None, fault=None):
+    lab = Bench(fault)
     exchange = lab.exchange
 
     def respond(board, command):
-        return exchange(board, command) or "mdns_required=0"
+        reply = exchange(board, command)
+        if fault == "lost-prompt" and command == REMOVE:
+            return None  # The client executed the one-shot write, but no reply arrived.
+        return reply or "mdns_required=0"
 
     ports = {b: Port(b, respond) for b in split_trial.GATEWAYS + split_trial.OBSERVERS}
     with tempfile.TemporaryDirectory() as root:
         path = Path(root) / "raw"
         framed = Consoles(ports, pub.SERVERS, path, owns_lamp=lab.owner, clock=lab)
-        with browser_link(lab) as remote, patch.object(lab, "browse", remote), patch.object(lab, "exchange", framed):
-            result = lab.execute(build, report_sha256=report_sha256)
+        try:
+            with browser_link(lab) as remote, patch.object(lab, "browse", remote), patch.object(lab, "exchange", framed):
+                result = lab.execute(build, report_sha256=report_sha256)
+        except ValueError as exc:
+            if fault not in WITHDRAWAL_FAULTS or WITHDRAWAL_FAULTS[fault] not in str(exc):
+                raise
+            assert len(lab.queries) == 7 and not lab.active
+            assert lab.removals == int(fault != "stale-withdrawal")
+            assert framed.removal_sent == bool(lab.removals)
+            assert framed.pending == ({"waveshare"} if fault == "lost-prompt" else set())
+            return None
+        assert fault is None, f"accepted split discovery fault {fault}"
         for board, port in ports.items():
             assert (path / (board + ".log")).read_bytes().count(PROMPT) == port.writes
     assert lab.removals == 1 and not lab.active
@@ -338,6 +361,9 @@ class Driver(unittest.TestCase):
 
     def test_framed_rotation(self):
         self.assertEqual(sum(framed_rotation()["queries"].values()), 48)
+        for fault in WITHDRAWAL_FAULTS:
+            with self.subTest(fault=fault):
+                framed_rotation(fault=fault)
 
     def test_framed_error_allows_cleanup(self):
         for error in ("Command returned non-zero error code: 0x1", "Internal error: ESP_FAIL"):
@@ -475,22 +501,9 @@ class Driver(unittest.TestCase):
         self.assertFalse(lab.active)
 
     def test_stale_capture_aborts_before_removal(self):
-        # Backdate only the tap packets. The collector's wall and monotonic
-        # clocks remain synchronized and the two probes still have valid spacing.
         for phase, count in (("both", 1), ("disabled", 3), ("restored", 5), ("withdrawal", 7)):
-            lab = Bench()
-            browse = lab.browse
-
-            def stale():
-                current = "withdrawal" if lab.withdrawing else lab.console.phase
-                offset = 10 * 10**9 if current == phase and not lab.removed else 0
-                lab.now -= offset
-                try:
-                    browse()
-                finally:
-                    lab.now += offset
-
-            with self.subTest(phase=phase), patch.object(lab, "browse", stale):
+            lab = Bench(f"stale-{phase}")
+            with self.subTest(phase=phase):
                 with self.assertRaisesRegex(ValueError, "LAN capture outside phase"):
                     lab.execute()
                 self.assertEqual((len(lab.queries), lab.removals), (count, 0))
@@ -806,5 +819,8 @@ if __name__ == "__main__":
         parser.add_argument("--report-sha256")
         args = parser.parse_args()
         print(framed_rotation(args.fleet.resolve(), report_sha256=args.report_sha256))
+        for fault in WITHDRAWAL_FAULTS:
+            framed_rotation(args.fleet.resolve(), report_sha256=args.report_sha256, fault=fault)
+        print("PASS  stale tap blocked removal, lost prompt and missing SRP acknowledgement closed both gateways")
     else:
         unittest.main()

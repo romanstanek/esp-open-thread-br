@@ -27,7 +27,7 @@ def _last_tick(events, floor, uptime):
     return floor
 
 
-def queue_intervals(lines, rows, image, max_gap):
+def queue_intervals(lines, rows, image, max_gap, *, history=None):
     """Return new (sequence, tick, stage) entries in FIFO observation order.
 
     No reports gives None. Within a recorded run, None marks an interval
@@ -48,12 +48,27 @@ def queue_intervals(lines, rows, image, max_gap):
             or [i for i, _ in reports] != [i + 1 for i in counters]):
         raise ValueError("expected exactly one echo_queue report immediately after each ot_counters")
 
+    samples = [(row["t"], row["code"], _snapshot(line)) for row, (_, line) in zip(rows, reports)]
+    if history is not None:
+        history.extend(samples)
+    return _intervals(samples, max_gap)
+
+
+def queue_handoff_count(left, right, max_gap):
+    """Count events between stages without forgetting prior timer wraps."""
+    if not left or not right:
+        return None
+    events = _intervals(left + right, max_gap)[len(left) - 1]
+    return None if events is None else len(events)
+
+
+def _intervals(samples, max_gap):
     intervals = []
-    total, previous = _snapshot(reports[0][1])
-    last = _last_tick(previous, 0, rows[0]["t"])
-    for i, (_, line) in enumerate(reports[1:]):
-        before, after = rows[i], rows[i+1]
-        current, entries = _snapshot(line)
+    uptime, _, (_, baseline) = samples[0]
+    last = _last_tick(baseline, 0, uptime)
+    for before, after in zip(samples, samples[1:]):
+        start, code, (total, previous) = before
+        end, next_code, (current, entries) = after
         delta = current - total
         if delta < 0:
             raise ValueError("echo_queue total decreased")
@@ -63,13 +78,12 @@ def queue_intervals(lines, rows, image, max_gap):
             retained = max(0, len(entries) - delta)
             if retained and previous[-retained:] != entries[:retained]:
                 raise ValueError("echo_queue retained history changed")
-        if (current == UINT32_MAX or before["code"] != after["code"]
-                or not 0 < after["t"] - before["t"] <= max_gap):
-            last = _last_tick(entries, 0, after["t"])
+        if (current == UINT32_MAX or code != next_code
+                or not 0 < end - start <= max_gap):
+            last = _last_tick(entries, 0, end)
             intervals.append(None)
         else:
             new = entries[retained:]
-            last = _last_tick(new, max(last, before["t"] * 1000), after["t"])
+            last = _last_tick(new, max(last, start * 1000), end)
             intervals.append(new if delta <= DEPTH else None)
-        total, previous = current, entries
     return intervals

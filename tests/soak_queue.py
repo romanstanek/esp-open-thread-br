@@ -7,7 +7,7 @@ from soak_fixtures import record
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from endurance import snapshots
-from soak_queue import queue_intervals
+from soak_queue import queue_handoff_count, queue_intervals
 
 
 COMMAND = b"\0echoqueue\0"
@@ -38,6 +38,23 @@ class QueueIntervals(unittest.TestCase):
                 "open-br> lab health\n" + poll(start+300, baseline+new) +
                 poll(start+600, baseline+new))
         self.assertEqual(parse(text), [new, []])
+
+    def test_gap_coverage(self):
+        def stage(text):
+            history = []
+            lines = text.splitlines()
+            queue_intervals(lines, list(snapshots(lines)), IMAGE, 330, history=history)
+            return history
+
+        old = [(7, 10000, "w")]
+        left = stage(poll(100, old))
+        self.assertEqual(queue_handoff_count(left, stage(poll(430, old)), 330), 0)
+        for right in (None, stage(poll(431, old)), stage(poll(400, [(8, 110000, "q")]*32, 34)),
+                      stage(poll(400, [(8, 110000, "q")]*32, 2**32-1))):
+            self.assertIsNone(queue_handoff_count(left, right, 330))
+        for events in ([], [(7, 10000, "q")], old+[(8, 99999, "q")]):
+            with self.assertRaises(ValueError):
+                queue_handoff_count(left, stage(poll(400, events)), 330)
 
     def test_rotation_and_overwrite(self):
         events = [(i, 100000+i, "f") for i in range(32)] + [(32, 400000, "f")]

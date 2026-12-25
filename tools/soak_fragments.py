@@ -14,12 +14,13 @@ def _last_tick(events, floor, uptime):
     return floor
 
 
-def fragment_intervals(lines, rows, image, max_gap, *, history=None):
+def fragment_intervals(lines, rows, image, max_gap, *, history=None, queue_history=None):
     """Return FIFO tuples of new Events, or None for an unknown interval.
 
     No reports at all returns None. An empty tuple is a covered interval
     with no qualifying timeout, not proof of successful packet delivery.
     """
+    queues = queue_intervals(lines, rows, image, max_gap, history=queue_history)
     reports = [(i, line) for i, line in enumerate(lines) if "frag_timeout" in line]
     if not reports:
         return None
@@ -27,7 +28,7 @@ def fragment_intervals(lines, rows, image, max_gap, *, history=None):
         raise ValueError("fragment timeout reports disagree with image")
     # When present, the queue report must itself be valid, complete and
     # immediately adjacent to every health snapshot.
-    step = 1 if queue_intervals(lines, rows, image, max_gap) is None else 2
+    step = 1 if queues is None else 2
     expected = [i + step for i, line in enumerate(lines) if line.split(maxsplit=1)[:1] == ["ot_counters"]]
     if (len(rows) != len(expected) or any("unavailable" in row for row in rows)
             or [i for i, _ in reports] != expected):

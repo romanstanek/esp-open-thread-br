@@ -21,7 +21,7 @@ and [test procedure](README.md#automatic-route-test).
 | 5. Recovery and endurance | Startup, NVS recovery, OTA trial decisions and soak analysis host-tested | The same devices recover after faults and pass a sustained test |
 | 6. Hardware portability | S3, Waveshare, P4 and MP10 flashed and boot-verified. C3 build verified. Candidate recovery trials remain open | Each new hardware combination repeats the acceptance tests |
 
-## Progress estimate on 24 December 2026
+## Progress estimate on 25 December 2026
 
 For planning, give each milestone one point for implementation, one for
 automated testing, one for a representative physical demonstration and
@@ -42,7 +42,31 @@ The estimate is 16/24 points (67%). One of six milestones has completed
 all acceptance steps. The score is an engineering estimate, separate from
 the packet delivery rates and the count of tested hardware pairs.
 
-Clean candidate `b42886d` passed the host suite, all four Backbone
+Clean candidate `043dab1` passed the host suite, all four Backbone
+TMF builds, post-cleanup replays and an independent artifact recheck.
+The report SHA-256 in `build-clean-fleet-043dab1` is
+`a25805dcddf0eb2d5157e4681fa25a1c47e03cb3275bdd7f388dc4f732002ddc`.
+The ELF SHA-256 prefixes are `4ca3d8ce67f38047` (S3), `ca476fcda0e0024b`
+(Waveshare), `1fdddf5ac9a1fdd5` (MP10) and `ee3f20a6615e0455` (P4).
+Cleanup removed 8,676 compiler files totaling 4,453.3 MiB and left a
+943 MiB checkout. The offline factory comparison matched the saved
+installation records and partition tables. Generated bootloaders
+differed only in timestamps and trailers. The historical backups
+predate the installed applications. Current full-slot readbacks and
+on-device bootloader verification remain open. No board was flashed.
+
+The candidate replays included 48 handoffs, 48 cable trials, 24
+leader power cuts and returns, 48 discovery queries, synthetic Matter
+control across 12 ordered pairs and 577 health polls per board.
+Additional working-branch checks against that same report rejected a
+contradictory survivor trace and preserved unresolved cable timing.
+A stale capture blocked registration removal. A lost prompt or missing
+acknowledgement stopped after one removal attempt and both gateways
+closed. Simulated handoffs across the wrapping timer retained new
+fragment events on all four boards and queue events on MP10 and P4.
+Resets between stages failed replay. These are offline checks only.
+
+Earlier candidate `b42886d` passed the host suite, all four Backbone
 TMF builds, synthetic fleet replays and a separate artifact recheck.
 The report SHA-256 in `build-clean-fleet-b42886d` is
 `085ccddea5a674ccb67086e94463e6c85f222aff9e5b3885db40bf03c463c880`.
@@ -307,8 +331,8 @@ seconds. Losing all three left at least one record cached for up to
 from a remaining host address.
 
 The 48-hour physical soak started on 23 December cannot pass the
-zero-loss check. After 45 hours 55 minutes, 552 health samples covered
-22,039 of 22,040 wired replies and 11,019 of 11,020 mesh replies.
+zero-loss check. After 46 hours 20 minutes, 557 health samples covered
+22,239 of 22,240 wired replies and 11,119 of 11,120 mesh replies.
 [Wired round 5259](docs/health.md#first-wired-ping-loss) lost the
 first full-size Waveshare reply. In the same five-minute interval
 MP10 counted 40 requests and 39 replies, and Waveshare recorded one

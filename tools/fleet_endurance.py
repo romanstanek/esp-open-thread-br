@@ -56,7 +56,8 @@ def extended_mac(image):
 
 
 def fleet(logs, root, min_span=SPAN, max_gap=GAP, require_ip_progress=True, *, mac_intervals=None,
-          rcp_intervals=None, ip_intervals=None, echo_intervals=None, frag_intervals=None, frag_history=None, btmf=False):
+          rcp_intervals=None, ip_intervals=None, echo_intervals=None, frag_intervals=None,
+          frag_history=None, queue_history=None, btmf=False):
     if set(logs) != set(PROFILES) or min_span <= 0 or max_gap <= 0:
         raise ValueError("require all four boards and positive span and gap")
     captures, digests, reports = set(), set(), {}
@@ -86,10 +87,12 @@ def fleet(logs, root, min_span=SPAN, max_gap=GAP, require_ip_progress=True, *, m
                     # optional history. Older consoles have no fragment rows.
                     lines = list(lines)
                     windows = None
-                    if any("frag_timeout" in line for line in lines):
+                    if any("frag_timeout" in line or "echo_queue" in line for line in lines):
                         rows = list(endurance.snapshots(lines, expected_elf=digest))
                         history = frag_history.setdefault(board, []) if frag_history is not None else None
-                        windows = fragment_intervals(lines, rows, image, max_gap, history=history)
+                        queue = queue_history.setdefault(board, []) if queue_history is not None else None
+                        windows = fragment_intervals(lines, rows, image, max_gap, history=history,
+                                                     queue_history=queue)
                 report = endurance.summarize(lines, min_span, max_gap, expected_elf=digest,
                                              require_ip_progress=require_ip_progress, mac_intervals=intervals,
                                              rcp_intervals=radio, ip_intervals=ip, echo_intervals=echo,

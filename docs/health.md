@@ -2338,9 +2338,12 @@ The standalone fleet report also lists covered intervals per board.
 Paired replay checks retained history across the 48-hour to seven-day
 handoff, including the wrapping timer. A falling total, incompatible
 overlap or impossible timestamp invalidates the pair. The per-board
-`handoff_frag_timeouts` count covers only the interval between the last
-and first history reads. It is null if either history is missing or the
-interval is ambiguous, including ring overwrite or counter saturation.
+`handoff_frag_timeouts` and `handoff_queue_events` counts cover only the
+interval between the last and first reads of each respective history.
+One queue entry represents a processing step, so a single echo can
+produce multiple entries. Queue-only captures are checked independently.
+A count is null if either stage lacks that history or the interval is
+ambiguous, including ring overwrite or counter saturation.
 These counts cannot identify a particular probe or prove delivery during
 the idle gap. Health counters and histories have different read times.
 
