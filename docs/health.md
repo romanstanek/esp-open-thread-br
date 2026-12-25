@@ -2601,6 +2601,46 @@ a 1,564,371 µs excess over its median. The interval includes time
 waiting for ping6 to exit after partial delivery. Without a timestamp
 for that exit, this excess cannot be assigned to the mesh or host.
 
+#### Record collector call times
+
+For a future capture the existing console owner can use
+`tools/soak_calls.py`. Open a new private `calls.jsonl` in exclusive
+creation mode once per run. With `tools` on the Python path, create
+`timing = soak_calls.Round(index)` for each zero-based round. Wrap
+the existing calls in order, preserving the route checks, arguments,
+transcript writes and success criteria between calls.
+
+```python
+# Inside the wired loop, board is "s3" then "waveshare".
+result = timing.run(board, subprocess.run, command, text=True,
+                    capture_output=True, timeout=17)
+# Inside the mesh loop, board is "mp10" then "p4".
+response = timing.run(board, get, key, mesh_command, 1.3)
+# After both transcripts are written, use the returned UTC value unchanged.
+utc = timing.finish(calls_stream)
+print(json.dumps(dict(utc=utc, probes=index, results=results)), file=timeline, flush=True)
+```
+
+The wrapper records UTC and monotonic times around each host call and
+the wired return codes. It omits commands, responses and addresses.
+Exceptions propagate and leave the round unfinished. A partial ping
+can exit successfully, so keep the packet counts as well.
+
+Run `python3 -B tools/soak_calls.py soak "$CAPTURE"` for diagnostics.
+Replay checks each round through the last closed health interval.
+It requires the exact timeline completion, ordered calls, clocks
+agreeing within 5 ms per round, wired receipts inside the call and
+enough time for each mesh reply or timeout. It reports slow or lost
+rounds only. For Waveshare, `after_receipt_us` measures from the last
+observed reply until the host receives the subprocess result. MP10's
+`since_previous_return_us` measures the gap until the first mesh call.
+These host observations include scheduling overhead.
+
+Two synthetic controls kept the last reply and first mesh call 500 ms
+apart. Replay distinguished a 100 ms wait followed by a 400 ms gap
+from a 400 ms wait followed by a 100 ms gap. The 23 December capture
+lacks this log, so its original delay remains unresolved.
+
 #### Compare the elapsed time around mesh timeouts
 
 For collectors with two fixed 1.3-second console waits, pass

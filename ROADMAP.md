@@ -338,8 +338,8 @@ seconds. Losing all three left at least one record cached for up to
 from a remaining host address.
 
 The 48-hour physical soak started on 23 December cannot pass the
-zero-loss check. After 46 hours 25 minutes, 558 health samples covered
-22,279 of 22,280 wired replies and 11,139 of 11,140 mesh replies.
+zero-loss check. After 46 hours 30 minutes, 559 health samples covered
+22,319 of 22,320 wired replies and 11,159 of 11,160 mesh replies.
 [Wired round 5259](docs/health.md#first-wired-ping-loss) lost the
 first full-size Waveshare reply. In the same five-minute interval
 MP10 counted 40 requests and 39 replies, and Waveshare recorded one
@@ -367,8 +367,10 @@ flat on both transmit and receive.
 Across two physical captures, [intervals after late replies](docs/health.md#time-after-slow-wired-replies)
 stayed below the matched p95 for all 12 late pairs. After the loss in
 round 5259, completion took 1.56 seconds longer than the matched median.
-Record ping process exit separately from the next mesh probe to isolate
-the source of that extra time.
+An [optional collector timing log](docs/health.md#record-collector-call-times)
+distinguished two synthetic delays with the same total duration. The
+next capture needs the ping return and mesh start observations to
+separate these intervals on hardware.
 
 All four incremental Backbone TMF images now include
 [`lab fragtimeouts`](docs/health.md#recording-full-size-reassembly-timeouts).
@@ -2588,6 +2590,13 @@ marked NEW and eligible for repeated boots without a trial deadline.
 The firmware now rejects that candidate with a verified fallback.
 All 64 cases preserved the baseline metadata sector. Failed writes
 after erase can still require an external reset.
+
+On 25 December, [interrupted metadata writes](docs/ota-rollback.md#interrupted-metadata-writes)
+ran through 1,240 simulated cases on each of three profiles. All 3,660
+incomplete records returned to the baseline across two selections.
+Another 60 writes produced complete records after 31 bytes because the
+final byte matched erased flash. Physical power interruption and
+restart remain open.
 
 On December 22 the [offline OTA checks](docs/ota-rollback.md#offline-app-only-preflight)
 verified three clean-checkout incremental builds at `7c9dea7`. ELF prefixes

@@ -73,6 +73,7 @@ python3 tests/soak_report.py
 python3 tests/soak_paths.py
 python3 tests/soak_activity.py
 python3 tests/soak_deadlines.py
+python3 tests/soak_calls.py
 python3 tests/watch_soak.py
 python3 tests/matter_ports.py
 python3 tests/matter_stats.py
