@@ -9,27 +9,13 @@ from statistics import median
 import subprocess
 from tempfile import TemporaryDirectory
 
+from fragment_source import DIGEST, fragment_changes
 from nexus_fade import compile_trial, instrument
 
 
 def instrument_fragments(build, temp, commands):
-    changes = []
-    for marker, callback in (
-        ("mMeshSource, mMeshDest, addFragHeader);",
-         "fragmentTrace.Prepare(&GetInstance(), mSendMessage, mSendMessage->GetOffset(), mSendMessage->GetDatagramTag());"),
-        ("Error txError = aFrameTxError;", "fragmentTrace.Done(&GetInstance(), aFrameTxError);"),
-        ("LogMessage(kMessageReassemblyDrop, message, kErrorReassemblyTimeout);",
-         "fragmentTrace.Timeout(&GetInstance(), &message, message.GetDatagramTag(), message.GetOffset(), now.GetValue());"),
-    ):
-        changes.append((marker, marker + "\n        " + callback))
-    # After the receiver matched the fragment to an existing reassembly,
-    # before it appends the payload. The simulated MAC still acknowledges.
-    write = "message->WriteData(message->GetOffset(), aRxInfo.mFrameData);"
-    changes.append((write, "VerifyOrExit(!fragmentTrace.Skip(&GetInstance(), message->GetDatagramTag(), "
-                     "message->GetOffset()), error = kErrorDrop);\n        " + write))
     return instrument(build, temp, commands, "/core/thread/mesh_forwarder.cpp",
-                      "379206509064f5959a64c163c245c57a95ceb52627865391490e211a69d4ba6f",
-                      changes, header="nexus_fragment.hpp")
+                      DIGEST, fragment_changes(), header="nexus_fragment.hpp")
 
 
 MODES = ("clean", "once", "first", "drop", "delay", "discard")

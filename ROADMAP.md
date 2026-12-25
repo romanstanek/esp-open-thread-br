@@ -304,8 +304,8 @@ seconds. Losing all three left at least one record cached for up to
 from a remaining host address.
 
 The 48-hour physical soak started on 23 December cannot pass the
-zero-loss check. After 44 hours 20 minutes, 533 health samples covered
-21,279 of 21,280 wired replies and 10,639 of 10,640 mesh replies.
+zero-loss check. After 44 hours 40 minutes, 537 health samples covered
+21,439 of 21,440 wired replies and 10,719 of 10,720 mesh replies.
 [Wired round 5259](docs/health.md#first-wired-ping-loss) lost the
 first full-size Waveshare reply. In the same five-minute interval
 MP10 counted 40 requests and 39 replies, and Waveshare recorded one
@@ -317,6 +317,16 @@ reproduced the receive error without a sender error. Exhausting radio
 retries added a sender error. Every second echo succeeded. The physical
 cause remains open. A [completed capture replay](docs/health.md#completed-wired-and-mesh-loss-diagnosis)
 can now verify both types of loss together for diagnosis.
+
+In [500 additional pairs through peer lwIP and the ESP queue](docs/health.md#full-size-peer-output-and-fragment-recovery),
+output rejection, fragment delay and receiver discard produced identical
+loss and second-reply timings in every matched seed. Only the fragment
+faults added a receive error. A failed queue wake produced a late
+reply despite a local output error. Capture peer receipt and both
+gateway traces alongside MAC counters in the next isolated pair.
+Physical round 5347 had a late Waveshare reply at 1,085.029 ms.
+Both replies arrived in order and all four IP error counters stayed
+flat on both transmit and receive.
 
 In round 2762 the P4 CLI
 reported one packet sent to MP10 and none received within one second.

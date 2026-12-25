@@ -39,6 +39,11 @@ the train. A trace needs all requests and enough elapsed time to cover
 the capture's echo traffic. Confirm alignment independently. A missing
 reply marked not_seen may have taken another path.
 
+Use --diagnose-peer-error only for two 1232-byte probes through the
+active new gateway with --ping and peer, admission and return traces.
+Require a timeout notice, then both replies in order despite a local
+output error for the first. This cannot identify the cause of the error.
+
 Use --drop-trace FILE with --withdraw-router for the departing gateway's
 two-line armed/end record of disabled reply drops (at most 64 probes).
 Requests can enter either gateway. first_us is a gateway-local delay.
@@ -301,8 +306,13 @@ def check_path_traces(stem, count, staged):
     return end, other, drop, admission, elapsed
 
 
-def compare_host(log, host, peer, sent, replies, size, zone, *, hop_limits=None):
+def compare_host(log, host, peer, sent, replies, size, zone, *, hop_limits=None, late_pair=False):
     trial = scan(log, size)
+    if late_pair and (trial.timeouts_us.keys() != {0} or list(trial.rtts_ms) != [0, 1]
+                      or trial.rtts_ms[0] < 1000 or trial.rtts_ms[1] >= 1000
+                      or abs(trial.timeouts_us[0] - trial.sends_us[1]) > 5000
+                      or not 1_000_000 <= trial.timeouts_us[0] - trial.sends_us[0] <= 1_100_000):
+        raise ValueError("expected timeout followed by late first and timely second replies")
     if trial.pair != (host, peer) or trial.sent != len(sent) or trial.rtts_ms.keys() != replies.keys():
         raise ValueError("host and tap endpoints, counts or missing sequences disagree")
     if hop_limits is not None and trial.hop_limits != hop_limits:
@@ -369,9 +379,17 @@ def compare_withdrawal(ra, marker, sent, replies):
 
 def analyze(stream, host, peer, macs, count, size, *, withdraw_ns=None, ping=None, zone="UTC",
             diagnose_gaps=False, peer_trace=None, withdraw_router=None, drop_trace=None, campaign_window=None,
-            mixed_sizes=False, admit_trace=None, return_trace=None, return_router=None):
+            mixed_sizes=False, admit_trace=None, return_trace=None, return_router=None,
+            diagnose_peer_error=False):
     if type(count) is not int or not 1 <= count <= 65536 or type(size) is not int or size not in (8, 1232):
         raise ValueError("invalid probe specification")
+    if type(diagnose_peer_error) is not bool:
+        raise ValueError("expected boolean peer diagnostics")
+    if diagnose_peer_error:
+        if (size != 1232 or count != 2 or diagnose_gaps or mixed_sizes or return_router != "new"
+                or None in (peer_trace, admit_trace, return_trace, ping)
+                or any(value is not None for value in (withdraw_ns, withdraw_router, drop_trace, campaign_window))):
+            raise ValueError("expected a standalone full-size pair with host and all three traces")
     if withdraw_ns is not None and (type(withdraw_ns) is not int or withdraw_ns <= 0):
         raise ValueError("invalid withdrawal time")
     if type(diagnose_gaps) is not bool or (diagnose_gaps and ping is None):
@@ -437,7 +455,8 @@ def analyze(stream, host, peer, macs, count, size, *, withdraw_ns=None, ping=Non
         probes.append(probe)
     sustained = (not diagnose_gaps and first is not None and 0 < first <= count - 2 and changes == [first]
                  and all(p["reply"] == "new" for p in probes[-2:]))
-    comparison = None if ping is None else compare_host(ping, host, peer, sent, replies, size, zone, hop_limits=hops)
+    comparison = None if ping is None else compare_host(
+        ping, host, peer, sent, replies, size, zone, hop_limits=hops, late_pair=diagnose_peer_error)
     result = dict(first_new_request=first, changes=changes, missing_old=missing["old"], host_comparison=comparison,
                   missing_new=missing["new"], paths=dict(paths), sustained=sustained,
                   requests=count - len(unobserved), replies=len(replies), payload_bytes=size, probes=probes)
@@ -455,7 +474,7 @@ def analyze(stream, host, peer, macs, count, size, *, withdraw_ns=None, ping=Non
         if campaign_window is not None:
             campaign_window["advertisements"] = adverts
         result["withdrawal_ra"] = compare_withdrawal(ra, withdraw_ns, sent, replies)
-    if peer_trace is not None:
+    if peer_trace is not None and not diagnose_peer_error:
         result["peer_trace"] = compare_peer(peer_trace, identifier, size, probes)
     if drop_trace is not None:
         result["drop_trace"] = compare_drops(drop_trace, identifier, size, probes)
@@ -464,6 +483,18 @@ def analyze(stream, host, peer, macs, count, size, *, withdraw_ns=None, ping=Non
         result["admit_trace"] = compare_admissions(admit_trace, identifier, size, probes, rejected)
     if return_trace is not None:
         result["return_trace"] = compare_returns(return_trace, return_router, identifier, size, result)
+    if diagnose_peer_error:
+        # An ESP wake failure can leave an enqueued packet despite an error
+        # at lwIP. Keep the error visible and verify both actual deliveries.
+        if (parse_peer(peer_trace, size, count) != (identifier, 3, 2, 1)
+                or paths != {"new->new": 2} or result["admit_trace"]["admitted"] != [0, 1]
+                or result["return_trace"]["accepted"] != [0, 1]
+                or not sent[1][0] <= replies[0][0] < replies[1][0]
+                or probes[0]["rtt_ns"] < 1_000_000_000 or probes[1]["rtt_ns"] >= 1_000_000_000):
+            raise ValueError("inconsistent late reply after peer output error")
+        probes[0]["peer_stage"] = "output_error"
+        probes[1]["peer_stage"] = "output_accepted_locally"
+        result.update(diagnostic=True, sustained=False, delivered_after_peer_error=[0])
     return result
 
 
@@ -484,6 +515,8 @@ def main():
     parser.add_argument("--admit-trace", help="survivor armed/end admission log with idle second peer")
     parser.add_argument("--return-trace", help="active gateway armed/end reply log (requires --return-router)")
     parser.add_argument("--return-router", choices=("old", "new"), help="active gateway for --return-trace")
+    parser.add_argument("--diagnose-peer-error", action="store_true",
+                        help="diagnose a late first reply despite peer output error in an isolated full-size pair")
     parser.add_argument("--diagnose-gaps", action="store_true",
                         help="report unobserved interior requests without inferring their gateway (requires --ping)")
     parser.add_argument("--zone", default="UTC", help="host log time zone (default UTC)")

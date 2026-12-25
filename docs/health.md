@@ -2191,6 +2191,80 @@ peer and gateway traces by echo identifier and sequence. A security
 error separated delay from discard in these simulations. A busy
 network can add unrelated errors during the same interval.
 
+#### Full-size peer output and fragment recovery
+
+The [wired pair experiment](../tests/wired_echo.hpp) uses the same
+four-node timed radio topology, with the request gateway and preferred
+return gateway both B. After warmup the OMR peer uses locator-only
+OpenThread echo handling. Each complete 1,280-byte request goes to a
+separate lwIP instance. The output callback runs the pinned ESP netif
+transmit code with simulated task locks, FIFO and wake notifications.
+The fixture services host callbacks at millisecond boundaries. It checks
+the peer's firmware trace and B's independent admission and return
+traces, both checksums, and the complete echoed payload. The firmware's
+32-byte echo queue history stays empty for these larger probes.
+
+With the lab environment and radio build configured, run
+
+```sh
+cmake --build build-ot-radio --target openbr-wired-echo
+python3 -B tests/wired_echo.py build-ot-radio --seeds 100
+```
+
+Each row covers 100 seeds. The second request starts exactly one second
+after the first. Both requests passed gateway admission. Every second
+reply reached B and passed the return hook. Times end at B's OpenThread
+callback and exclude the host Ethernet path.
+
+| First request or reply | Peer lwIP observation | First reply at B | Second RTT range (ms) | Peer IP receive errors |
+| --- | --- | --- | ---: | ---: |
+| Control | Output accepted | On time | 149.824–167.144 | 0 |
+| Reject output before enqueue | Output error | Missing | 146.664–171.464 | 0 |
+| Miss wake after enqueue | Output error | Late | 228.552–251.000 | 0 |
+| Delay request fragment 1.2 s | No request | Missing | 146.664–171.464 | 1 |
+| Discard request fragment at receiver | No request | Missing | 146.664–171.464 | 1 |
+
+For each seed the three missing-reply cases had identical second RTTs
+to the microsecond. Only the last two produced an incomplete datagram
+at one and two seconds and a matching reassembly timeout by four
+seconds. The probes checked the first request's ICMP identity, tag,
+and offset 112. The selected fragment completed successfully at the
+sender on a single MAC attempt. Only delay added a MAC security error.
+Neither node added IP transmit errors.
+The five-minute polls in the physical soak cannot tie a receive
+error to a specific request. These trials distinguish possible causes
+under isolation and leave round 5259 unresolved.
+
+A failed wake left the first reply in the queue. The second wake drained
+both replies in order. The first arrived at B 1,146.664–1,171.464 ms
+after injection. The ESP adapter maps notification failure to an lwIP
+output error even though the queue retained the packet. This differs
+from the forced pre-enqueue rejection, which never submitted a reply.
+
+In physical round 5347, the first full-size Waveshare reply took
+1,085.029 ms and arrived 74.884 ms after the timeout notice. The
+second took 484.133 ms and arrived 409.149 ms after the first.
+Between samples 534 and 535, MP10 forwarded all 40 requests and
+40 replies. P4 forwarded none. All four boards had zero additional
+IP transmit or receive errors. Both echoes arrived in order. The
+physical timing falls outside the simulated missed-wake ranges and
+the soak lacks per-packet output traces. This is a recovered timeout,
+with no evidence establishing that a wake failed.
+
+For a separate isolated two-probe capture, use
+`tools/handoff_wire.py` with `--count 2 --size 1232`, the active
+gateway in the new slot, `--return-router new`, and matching
+`--ping`, `--peer-trace`, `--admit-trace` and `--return-trace` files.
+For a late first reply with a peer error, add `--diagnose-peer-error`.
+This requires a host timeout followed by both replies in order, a
+first local output error, a second local success and both gateway
+outputs. It always reports a diagnostic with `sustained=false`.
+The normal check rejects this disagreement. A missing first reply
+uses normal analysis and can have a macOS `nan` standard deviation
+only with the first timeout and exact singleton RTT statistics.
+The two capture cases were tested with synthetic Ethernet and
+console evidence. No such synchronized capture exists for round 5259.
+
 #### Completed wired and mesh loss diagnosis
 
 The paired-history watcher expects a single failed round. For a

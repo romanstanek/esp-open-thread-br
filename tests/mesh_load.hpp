@@ -39,6 +39,9 @@ struct MeshPing
 };
 
 #include "mesh_cut.hpp"
+#ifdef OPENBR_WIRED_ECHO
+#include "wired_echo.hpp"
+#endif
 
 static int MeshLoad(const char *path, const char *mode, const char *order)
 {
@@ -188,6 +191,9 @@ static int MeshLoad(const char *path, const char *mode, const char *order)
     const unsigned expired = counter(&otMacCounters::mTxDirectMaxRetryExpiry);
     Trial::Path left[] = {{first, a, discovered_a}, {second, a, discovered_a}};
     Trial::Path right[] = {{first, b, discovered_b}, {second, b, discovered_b}};
+#ifdef OPENBR_WIRED_ECHO
+    return WiredEcho(sim, right[0], second.dst);
+#endif
     unsigned wired = 0;
     auto send = [&](unsigned peer, bool viaA, unsigned seq, unsigned bytes) {
         auto &t = left[peer].trial;

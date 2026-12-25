@@ -61,7 +61,8 @@ def scan(text, size, *, preflight=False):
     _require(_ip(footer[1]) == peer)
     summary = re.fullmatch(r"([0-9]{1,5}) packets? transmitted, ([0-9]{1,5}) packets? received, "
                            r"([0-9]{1,3}\.[0-9])% packet loss", lines[-2])
-    stats = re.fullmatch("round-trip min/avg/max/std-dev = " + "/".join([_RTT] * 4) + " ms", lines[-1])
+    stats = re.fullmatch("round-trip min/avg/max/std-dev = " + "/".join([_RTT] * 3)
+                         + r"/([0-9]{1,9}\.[0-9]{3}|nan) ms", lines[-1])
     _require(summary and stats)
     sent, received = int(summary[1]), int(summary[2])
     _require(0 < received <= sent <= 65536 and abs(float(summary[3]) - 100 * (sent - received) / sent) <= 0.050001)
@@ -105,7 +106,16 @@ def scan(text, size, *, preflight=False):
             first_reply = stamp
     _require(len(replies) == received)
     times = list(replies.values())
-    low, avg, high, deviation = map(float, stats.groups())
+    low, avg, high = map(float, stats.groups()[:3])
+    if stats[4] == "nan":
+        # macOS can print nan for the sole RTT of a diagnostic MTU pair.
+        # Require the actual first timeout and the exact remaining RTT.
+        _require(size == 1232 and sent == 2 and timeouts.keys() == {0} and replies.keys() == {1}
+                 and timeouts[0] < first_reply and abs(timeouts[0] - sends[1]) <= 5000
+                 and low == avg == high == replies[1])
+        deviation = 0.0
+    else:
+        deviation = float(stats[4])
     _require(low == min(times) and high == max(times) and abs(avg - mean(times)) <= 0.001
              and abs(deviation - pstdev(times)) <= 0.001)
     # A reordered reply still belongs to its original send. For a lost

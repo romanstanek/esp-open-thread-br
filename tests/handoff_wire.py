@@ -103,6 +103,99 @@ class ReturnTrace(unittest.TestCase):
 
 
 class Handoff(unittest.TestCase):
+    def test_late_reply_despite_peer_error(self):
+        rows = timeline("AA", "AA", size=1232)
+        for i, rtt in enumerate((1159, 238)):
+            rows[i, 1] = BASE + i*S + rtt*MS, rows[i, 1][1]
+        text = capture(1232, BASE // S % 86400 - 43200, [1159, 238])
+        lines = text.replace("fd01::1", str(HOST)).replace("fd02::2", str(PEER)).splitlines()
+        notice = datetime.fromtimestamp(BASE // S + 1, timezone.utc)
+        lines.insert(1, f"{notice:%H:%M:%S.%f} Request timeout for seq 0")
+        evidence = dict(diagnose_peer_error=True, ping="\n".join(lines) + "\n",
+                        peer_trace=trace(3, 2, 1, size=1232), admit_trace=admissions(3, 1232),
+                        return_router="new", return_trace=returns(3, 3, 3, ident=fixture["IDENT"], size=1232))
+
+        def replay(**changes):
+            return analyze(BytesIO(pcap(rows)), HOST, PEER, MACS, 2, 1232, **dict(evidence, **changes))
+
+        result = replay()
+        self.assertTrue(result["diagnostic"])
+        self.assertFalse(result["sustained"])
+        self.assertEqual(result["delivered_after_peer_error"], [0])
+        with tempfile.TemporaryDirectory() as tmp:
+            tap = Path(tmp) / "pair.pcap"
+            tap.write_bytes(pcap(rows))
+            cmd = [sys.executable, fixture["TOOLS"] / "handoff_wire.py", tap, str(HOST), str(PEER),
+                   "--macs", *MACS, "--count", "2", "--size", "1232", "--return-router", "new"]
+            for name in ("ping", "peer_trace", "admit_trace", "return_trace"):
+                path = Path(tmp) / name
+                path.write_text(evidence[name])
+                cmd.extend(["--" + name.replace("_", "-"), path])
+            strict = subprocess.run(cmd, text=True, capture_output=True)
+            self.assertEqual((strict.returncode, strict.stdout), (2, ""))
+            diagnostic = subprocess.run(cmd + ["--diagnose-peer-error"], text=True, capture_output=True, check=True)
+            self.assertEqual(json.loads(diagnostic.stdout), result)
+        self.assertEqual(result["probes"][0]["peer_stage"], "output_error")
+        self.assertEqual(result["probes"][0]["return_stage"], "output_accepted_locally")
+        for changes in (dict(diagnose_peer_error=False), dict(peer_trace=trace(3, 3, 0, size=1232)),
+                        dict(peer_trace=trace(3, 2, 1, size=1232, ident=fixture["IDENT"]+1)),
+                        dict(ping=evidence["ping"].replace(lines[1] + "\n", "")),
+                        dict(ping=evidence["ping"].replace(".000000 Request", ".120000 Request")),
+                        dict(admit_trace=None), dict(return_trace=None), dict(campaign_window={}),
+                        dict(return_router="old"), dict(mixed_sizes=True), dict(diagnose_gaps=True)):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                replay(**changes)
+
+    def test_full_size_pair_first_timeout(self):
+        # One active gateway admits both requests. Only sequence 1 reaches
+        # the peer's lwIP hook and produces a reply on the Ethernet tap.
+        rows = timeline("AA", "-A", size=1232)
+        rows[1, 1] = BASE + S + 466663000, rows[1, 1][1]
+        data = pcap(rows)
+        text = capture(1232, BASE // S % 86400 - 43200, [None, 466.663])
+        lines = text.replace("fd01::1", str(HOST)).replace("fd02::2", str(PEER)).splitlines()
+        notice = datetime.fromtimestamp(BASE // S + 1, timezone.utc)
+        lines.insert(1, f"{notice:%H:%M:%S.%f} Request timeout for seq 0")
+        ping = "\n".join(lines) + "\n"
+        ident = fixture["IDENT"]
+        evidence = dict(ping=ping, peer_trace=trace(2, 2, size=1232), admit_trace=admissions(3, 1232),
+                        return_router="new", return_trace=returns(2, 2, 2, ident=ident, size=1232))
+
+        def replay(**changes):
+            return analyze(BytesIO(data), HOST, PEER, MACS, 2, 1232, **dict(evidence, **changes))
+
+        result = replay()
+        single = ping.replace("/0.000 ms", "/nan ms")
+        self.assertNotEqual(single, ping)
+        self.assertEqual(replay(ping=single), result)
+        late_notice = single.splitlines()
+        late_notice[1:3] = [late_notice[2], late_notice[1].replace(".000000 ", ".500000 ")]
+        for invalid in ("\n".join(late_notice), single.replace(".000000 Request", ".120000 Request"),
+                        single.replace("/466.663/", "/466.664/", 1),
+                        single.replace(lines[1] + "\n", "")):
+            with self.assertRaises(ValueError):
+                replay(ping=invalid)
+        self.assertEqual((result["requests"], result["replies"], result["missing_new"]), (2, 1, [0]))
+        self.assertEqual(result["paths"], {"new->new": 1})
+        self.assertEqual(result["admit_trace"], dict(admitted=[0, 1], unconfirmed=[]))
+        self.assertEqual(result["peer_trace"]["missing_by_stage"]["not_seen"], [0])
+        self.assertEqual(result["return_trace"]["missing_by_stage"]["not_seen"], [0])
+        for stage in ("seen", "admitted", "accepted"):
+            self.assertEqual(result["return_trace"][stage], [1])
+        self.assertEqual(result["return_trace"]["failed"], [])
+        for stage in ("peer_stage", "return_stage"):
+            self.assertEqual([p[stage] for p in result["probes"]], ["not_seen", "output_accepted_locally"])
+
+        for changes in (dict(ping=ping.replace("icmp_seq=1", "icmp_seq=0")),
+                        dict(peer_trace=trace(2, 2, size=1232, ident=ident+1)),
+                        dict(peer_trace=trace(2, 0, 2, size=1232)),
+                        dict(admit_trace=admissions(1, 1232)),
+                        dict(return_trace=returns(3, 2, 2, ident=ident, size=1232)),
+                        dict(return_trace=returns(2, 2, 0, 2, ident=ident, size=1232)),
+                        dict(return_router="old")):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                replay(**changes)
+
     def test_active_return_stages(self):
         for size in (8, 1232):
             text = returns(0xfc, 0xf8, 0xe0, 0x10, ident=fixture["IDENT"], size=size)

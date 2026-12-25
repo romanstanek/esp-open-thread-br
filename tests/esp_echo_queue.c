@@ -17,7 +17,7 @@
 
 typedef int esp_err_t;
 enum { ESP_OK, ESP_FAIL, ESP_ERR_INVALID_STATE, ESP_ERR_NO_MEM };
-enum { pdTRUE = 1, QUEUE_SIZE = 10, ECHO_SIZE = 80 };
+enum { pdTRUE = 1, QUEUE_SIZE = 10, ECHO_SIZE = 80, FULL_ECHO_SIZE = 1280 };
 #define portMAX_DELAY UINT32_MAX
 #define ESP_LOGW(...) ((void)0)
 #define ESP_LOGE(...) ((void)0)
@@ -140,10 +140,17 @@ unsigned echo_queue_wakes(void) { return wakes; }
 
 int echo_queue_push(const uint8_t *packet, bool fail_notify)
 {
-    assert(owner && packet && packet[6] == 58 && packet[40] == 129);
+    return echo_queue_push_sized(packet, fail_notify, ECHO_SIZE);
+}
+
+int echo_queue_push_sized(const uint8_t *packet, bool fail_notify, unsigned size)
+{
+    assert(owner && packet && (size == ECHO_SIZE || size == FULL_ECHO_SIZE));
+    assert(packet[0] >> 4 == 6 && 40u + packet[4] * 256u + packet[5] == size);
+    assert(packet[6] == 58 && packet[40] == 129);
     unsigned before = depth, signals = wakes;
     fail_write = fail_notify;
-    esp_err_t result = openthread_netif_transmit(NULL, (void *)packet, ECHO_SIZE);
+    esp_err_t result = openthread_netif_transmit(NULL, (void *)packet, size);
     fail_write = false;
     assert(!locked && !pending);
     if (before == QUEUE_SIZE) {
@@ -151,11 +158,11 @@ int echo_queue_push(const uint8_t *packet, bool fail_notify)
         return 1;
     }
     // Even if the wake failed, the queue retains the actual copied reply.
-    uint8_t copy[ECHO_SIZE];
+    uint8_t copy[FULL_ECHO_SIZE];
     assert(depth == before + 1 && wakes == signals + !fail_notify);
-    assert(otMessageGetLength(fifo[before]) == ECHO_SIZE);
-    assert(otMessageRead(fifo[before], 0, copy, ECHO_SIZE) == ECHO_SIZE);
-    assert(!memcmp(packet, copy, ECHO_SIZE));
+    assert(otMessageGetLength(fifo[before]) == size);
+    assert(otMessageRead(fifo[before], 0, copy, (uint16_t)size) == size);
+    assert(!memcmp(packet, copy, size));
     assert(result == (fail_notify ? ESP_FAIL : ESP_OK));
     return fail_notify ? 2 : 0;
 }
