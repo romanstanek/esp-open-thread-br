@@ -2147,6 +2147,20 @@ time minus RTT as the send estimate. The logs contain time of day only.
 Keep the run under two minutes and retain route and identity checks
 separately. The replay cannot authenticate board labels or dates.
 
+#### Direct Ethernet controls on MP10 and P4
+
+On 25 December both gateway link-local addresses answered on `en0`.
+Repeating the eight steps above with those destinations returned all 48
+replies. The 12 full-size RTTs per gateway had medians of 2.960 ms for
+MP10 and 1.041 ms for P4, with maxima of 3.175 and 1.551 ms. These
+commands ended at the Ethernet interfaces. The direct and routed runs
+were separate. Do not subtract them to estimate radio latency.
+
+The two Thread destinations still selected MP10. macOS rejected the
+per-socket `ping6 -g` request for P4 with a permission error. No host
+route was changed. Direct replies establish neither P4 transit nor an
+independent Thread return path.
+
 #### Verify steering and simultaneous peer paths on the tap
 
 `staged_low_rio_before_overlap` counts staged trials where the
@@ -3268,6 +3282,53 @@ case neither policy credited the previous round's late reply to the
 new probe. Both stayed on B for three rounds before returning to A.
 These cases stress the decision logic. They do not establish that
 simultaneous delays occurred on the bench.
+
+### Paired full-size probes through recovery
+
+The [two-peer baseline](#two-peer-host-baseline-before-a-handoff)
+motivated a radio-only Nexus comparison with two three-packet trains
+per phase. Run after building the radio-only stop-path target.
+
+```sh
+python3 -B tests/paired_mtu.py build-ot-radio --sweep
+```
+
+For each of 100 seeds, reverse the two peers' launch order and compare
+5 ms, 68 ms and 3 s offsets. The first two place corresponding requests
+in flight together. At 3 s the second train follows the first. Each
+probe carries a 1280-byte IPv6 datagram. The harness chooses the wired
+ingress, checks the peer's route at send and receipt, verifies the
+returning gateway, checksum and payload, and requires lwIP output
+within one second. It omits hardware transports and Mac route selection.
+
+Start with both directions through A. Switch ingress to B while both
+routes are medium. Then compare three actions at the same simulated
+times. The first two lower A's Thread route and Ethernet RIO, wait
+10 seconds and confirm both peers select B. One disables A's forwarding
+and border routing, checks the withdrawal and starts the next train
+100 ms after the stop. The other keeps A online at low preference.
+The third leaves both preferences unchanged. Clear overrides and
+re-enable A if necessary. After 60 seconds check both routes at medium
+and send through A. Finally lower B's Thread route for 10 seconds,
+test both directions through A and restore equal preferences.
+
+| Action | Replies after restoring equal preferences | Replies after lowering B |
+| --- | --- | --- |
+| Lower A, stop and restart | 3600 via B | 3600 via A |
+| Lower A, then roll back without stopping | 3600 via B | 3600 via A |
+| Keep equal until the final check | 3600 via A | 3600 via A |
+
+All 64,800 probes across 1,800 simulated runs passed. In the stop case
+the maximum RTT during the survivor-only phase was 355.152 ms at
+5 ms spacing and 347.232 ms at 68 ms spacing. Median increases over
+the matched sequential controls were 142.552 ms and 88.784 ms.
+
+In this topology the earlier preference change alone was sufficient
+to retain B as the return gateway. A successful request through A
+after restoration cannot establish bidirectional recovery. On the
+bench, record each peer's return gateway separately using the tap and
+counter windows. Preserve the original preferences after the trial.
+The result makes no prediction about other topologies or later times.
 
 ### Matched stop and rollback controls
 

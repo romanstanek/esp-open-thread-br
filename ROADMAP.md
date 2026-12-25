@@ -408,6 +408,14 @@ traffic, the median increase over matched sequential probes was
 checks selected MP10 throughout. A handoff and verification of the
 P4 path still require separate evidence.
 
+[Matched recovery tests](FAILOVER-PLAN.md#paired-full-size-probes-through-recovery)
+found that both simulated peers kept replying via the survivor after
+equal preferences returned, even when the original gateway never
+stopped. All 64,800 simulated probes passed. Direct Ethernet controls
+on MP10 and P4 returned all 48 physical probes. The Mac could not
+select P4 for a scoped Thread probe, so its transit remains unverified
+in this run.
+
 The [23–25 December physical soak](docs/health.md#physical-soak-closure-on-25-december)
 finished with 577 polls and all 5,760 rounds. It failed qualification.
 The baseline boards delivered 23,039 of 23,040 wired replies and

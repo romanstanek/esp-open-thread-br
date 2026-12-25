@@ -225,6 +225,7 @@ struct Trial
 
 #if OPENTHREAD_CONFIG_PING_SENDER_ENABLE
 #include "mesh_load.hpp"
+#include "paired_mtu.hpp"
 #endif
 
 // Only the opted-in restarting gateway can defer its initial policy RA.
@@ -324,6 +325,7 @@ extern "C" bool lab_initial_ra_ready(otInstance *ot)
 int main(int argc, char **argv)
 {
 #if OPENTHREAD_CONFIG_PING_SENDER_ENABLE
+    if (argc == 4 && !strncmp(argv[1], "--paired-", 9)) return PairedMtu(argv[2], argv[3], argv[1] + 9);
     if (argc == 5 && !strcmp(argv[1], "--mesh-load")) return MeshLoad(argv[2], argv[3], argv[4]);
 #endif
     const bool inverted = argc >= 3 && !strcmp(argv[1], "--rio-leader");
