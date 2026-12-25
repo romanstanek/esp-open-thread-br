@@ -69,6 +69,18 @@ class Activity(unittest.TestCase):
             value=1, controls=dict(count=3, median=1, p95=1, at_least_as_large=3)))
         self.assertEqual(boards["s3"]["ip_rx_ok"], dict(value=13, controls=None))
 
+    def test_reply_counts_use_synchronous_endpoints(self):
+        paths, ip = fixture([10, 10, 11, 11, 11, 10])
+        ip["mp10"][3]["ip_tx_ok"] = 10
+        ip["p4"][4]["ip_rx_ok"] = 11
+        ip["p4"][5] = None
+        for direction, src, dst, above in (("p", "p4", "mp10", 1), ("m", "mp10", "p4", 3)):
+            event, = compare(paths, ip, [dict(round=0, direction=direction)], 10)
+            self.assertEqual(event["reply_counts"], dict(sender=dst, receiver=src, tx=10, rx=11,
+                                                          controls=4, same_pair=1, both_one_higher=above))
+        events = compare(paths, ip, [dict(round=r, direction="p") for r in (0, 1, 51)], 10)
+        self.assertEqual([event["reply_counts"] for event in events], [None, None])
+
     def test_starting_round_parity(self):
         paths, ip = fixture([99, 10, 100, 12], per_sample=1)
         event, = compare(paths, ip, [dict(round=1, direction="m")], 1)
@@ -93,6 +105,8 @@ class Activity(unittest.TestCase):
 
     def test_incomplete_or_unaligned_intervals(self):
         paths, ip = fixture([10, 20])
+        with self.assertRaisesRegex(ValueError, "unknown mesh sender"):
+            compare(paths, ip, [dict(round=0, direction="s")], 10)
         for r in (-1, 20):
             with self.assertRaises(ValueError):
                 compare(paths, ip, [dict(round=r, direction="m")], 10)

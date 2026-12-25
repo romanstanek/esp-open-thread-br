@@ -895,6 +895,38 @@ retry-exhaustion cases. Delayed delivery remains consistent with the
 observations, as do other faults after successful transmission. These
 aggregate counters cannot identify the packet or prove late delivery.
 
+#### Suppressing one mesh reply
+
+The same `nexus_interval.py --sweep` experiment now adds 400
+intervals for a total of 2,200. In the additional trials, disable
+only B's automatic ICMPv6 echo responder for 300 ms at the second
+mesh dispatch in round index two or 70 ms later. The receiver's
+registered request callback stays active. Restore and verify its
+original echo mode before the next round. There is no radio fault.
+
+All 200 dispatch-time suppressions had ten requests at B, nine
+replies at A and nine CLI successes. None recorded a direct retry
+expiration or an IP error. The delayed-reply arm also reported
+nine CLI successes with no such errors, but all ten reply callbacks
+eventually fired. The 200 late-start controls matched clean counters
+and had all ten replies. Every run retained all 40 wired replies
+and ten first-leg mesh replies.
+
+| Simulated second probe | Intervals | B TX / A RX pair seen in any clean run | Both one higher in any clean run |
+| --- | ---: | ---: | ---: |
+| Suppressed reply | 200 | 140 | 187 |
+| Delayed reply | 200 | 200 | 126 |
+
+Each row counts trials against 100 clean seeds at the same spacing,
+including the matching seed. Columns can overlap. With suppression,
+108 of 200 trials differed from their own clean run only by one
+fewer B TX and A RX. None matched all eight clean IP success counts
+at any seed for that spacing. Background traffic makes two-counter
+matches less specific. These are controlled alternatives to compare
+with [physical endpoint totals](#compare-ip-activity-across-complete-poll-intervals).
+They do not establish why a physical reply was missing. The next
+instrumented soak needs the request and reply callback histories.
+
 ### P4 USB transport during endurance
 
 On P4, the `heap_internal` line also carries a host-side USB snapshot.
@@ -1840,7 +1872,11 @@ and the earliest permissible reply time against the scheduled round,
 preceding completion and any health sample. It allows 5 ms of timestamp
 skew when estimating send times. It rejects wired RTTs outside the
 collector's 17-second process window and mesh RTTs over its 1.3-second
-CLI wait.
+CLI wait. Both wired requests share one process. Even with an interim
+timeout notice or reversed reply order, less than 17 seconds must
+elapse from the inferred sequence 0 send to the last observed reply.
+Synthetic captures passed at 16,999 ms and failed at 17,000 and
+17,500 ms even when each individual RTT was under the limit.
 
 Under `probes.latency`, each wired peer and payload size has its own
 count, nearest-rank p50, p95, p99 and maximum RTT in milliseconds.
@@ -1930,6 +1966,18 @@ The earlier loss lacked a comparable slowdown. This retrospective
 comparison examines several slots and uses the following round, so
 it establishes neither a predictor nor a cause of packet loss.
 
+The `local_mesh` field uses the same matched controls within two hours
+on either side of the timeout, measured between validated round
+completion times. A side is marked `truncated` if the selected capture
+does not extend that far. The two sides are reported separately.
+With `--fixed-waits --rounds 4600` on the 23 December capture, the
+47 ms observation before round 2762 exceeded the 40 ms p95 of 24
+earlier controls and the 35 ms p95 of 23 later controls. One earlier
+and no later control reached 47 ms. Both medians were 34 ms. The
+previous-round MP10 probe before round 981 took 35 ms. Four of 23
+earlier and four of 17 later controls reached that value in the
+1,160-round replay. The later window there is truncated.
+
 #### Compare IP activity across complete poll intervals
 
 Run `python3 tools/soak_activity.py soak private/soak --intervals 420`
@@ -1956,6 +2004,23 @@ elevations involve different boards and directions. Five-minute totals
 include other traffic and cannot locate a packet or establish a cause.
 Neither capture provided usable MAC counters in the affected or following
 interval. Both remain failed runs.
+
+For an interval with one timeout and both endpoint counters,
+`reply_counts` pairs successful transmissions at the expected reply
+sender with successful receives at the requester. `same_pair` counts
+intact controls with both values equal. `both_one_higher` counts
+controls with both values exactly one higher in the same interval.
+Neither count assumes a particular cause of the loss.
+
+| Round | Selected intervals | Expected reply | TX / RX | Controls | Same pair | Both one higher |
+| ---: | ---: | --- | --- | ---: | ---: | ---: |
+| 981 | 116 | P4 to MP10 | 92 / 121 | 115 | 0 | 0 |
+| 2762 | 460 | MP10 to P4 | 85 / 82 | 459 | 3 | 1 |
+
+The second capture includes both patterns in successful intervals.
+The earlier capture has fewer controls and neither pattern. The
+[responder experiment](#suppressing-one-mesh-reply) shows why aggregate
+counters can overlap across different outcomes.
 
 #### Compare passive route observations
 

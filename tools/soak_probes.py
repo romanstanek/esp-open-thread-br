@@ -89,6 +89,8 @@ def wired_pair(stream, size, seen, completed, earliest, *, nan_events=None, inde
             # A late reply must not conceal a send in an earlier command.
             require((received - earliest).total_seconds() * 1000 + 5 >= float(ms))
         arrivals.append(received)
+        if seq == 0:
+            seq0_arrival = received
         if timeout is not None:
             delay_ms = elapsed_ms(timeout, received, completed)
             require(elapsed <= delay_ms < 17000)  # collector's ping6 process timeout
@@ -109,7 +111,10 @@ def wired_pair(stream, size, seen, completed, earliest, *, nan_events=None, inde
         # Infer send spacing from reply timestamps and RTTs. ping6 sends
         # one second apart. Allow 5 ms output skew and scheduling delays.
         require(995 <= spacing + replies[0] - replies[1])
-        require(spacing + replies[0] < 17000)
+    # The 17 s process budget begins before send 0, even if a timeout
+    # notice appears or reply 0 arrives last. Compare whole microseconds.
+    tail_ms = elapsed_ms(seq0_arrival, arrivals[-1], completed)
+    require(round(tail_ms * 1000) + round(replies[0] * 1000) < 17_000_000)
     # A time of day can recur on later days. Check both timestamps together.
     key = (target, *stamps, *times)
     require(key not in seen)

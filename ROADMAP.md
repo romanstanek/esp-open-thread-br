@@ -199,10 +199,10 @@ seconds. Losing all three left at least one record cached for up to
 from a remaining host address.
 
 The 48-hour physical soak started on 23 December cannot pass the
-zero-loss check. At 36 hours 55 minutes the four boards had 444 samples
-with no reported health issues. All 17,720 wired replies arrived through
-MP10, including three that took at least one second. Of 8,860 mesh
-probes, 8,859 returned. In round 2762 the P4 CLI
+zero-loss check. At 38 hours 25 minutes the four boards had 462 samples
+with no reported health issues. All 18,440 wired replies arrived through
+MP10, including three that took at least one second. Of 9,220 mesh
+probes, 9,219 returned. In round 2762 the P4 CLI
 reported one packet sent to MP10 and none received within one second.
 The opposite probe took 36 ms. The next round passed in both directions.
 The observer stopped and the collector continued for diagnosis.
@@ -298,6 +298,14 @@ CLI timeout with no IP error and both callbacks eventually observed.
 Physical samples 276–277 showed no IP errors. The tested retry
 exhaustion pattern therefore differs from the physical observation.
 The timeout remains unexplained and still fails the soak.
+
+[Suppressing a reply after receipt](docs/health.md#suppressing-one-mesh-reply)
+also produced a timeout without IP errors in 200 simulations. The
+expected reply sender and receiver IP counts matched a clean trial
+in 140 cases. Only nine reply callbacks fired compared with ten
+when delivery was delayed. In the first 460 physical intervals,
+three successful intervals matched both counts from interval 276.
+The installed images cannot distinguish these outcomes.
 
 In [simulated power cuts with a second radio fault](FAILOVER-PLAN.md#retrying-incomplete-peer-checks-after-power-loss),
 repeating the full-size peer checks earlier in each decision window

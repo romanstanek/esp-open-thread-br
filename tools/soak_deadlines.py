@@ -1,6 +1,7 @@
 """Compare wired RTTs and matched mesh timeout windows in closed intervals."""
 import argparse
 from collections import defaultdict
+from datetime import timedelta
 from math import lcm
 from statistics import median
 import json
@@ -46,10 +47,29 @@ def compare_rtts(observed, controls):
     return result
 
 
-def mesh_context(rtts, pairs, mode):
+def local_mesh(values, controls, rounds, i):
+    """Use validated center completion times, preserving the original matched windows."""
+    horizon = timedelta(hours=2)
+    center = rounds[i]
+    before, after = [], []
+    for j, row in controls:
+        delta = rounds[j] - center
+        if abs(delta) <= horizon:
+            (before if j < i else after).append(row)
+
+    def side(span, matched):
+        return dict(truncated=span < horizon, slots=compare_rtts(values, matched))
+
+    return dict(window_s=int(horizon.total_seconds()),
+                before=side(center - rounds[0], before),
+                after=side(rounds[-1] - center, after))
+
+
+def mesh_context(rtts, pairs, mode, rounds):
     """Compare successful mesh probes surrounding a loss, without imputing timeouts."""
     cycle = lcm(2, MODES[mode][1] // 30)
-    require(len(pairs) == 2 * len(rtts), "inconsistent mesh context length")
+    require(len(pairs) == 2 * len(rtts) and len(rounds) == len(rtts), "inconsistent mesh context length")
+    require(all(a < b for a, b in zip(rounds, rounds[1:])), "unordered mesh completion times")
     controls = defaultdict(list)
     events = {}
     for i in range(1, len(rtts) - 1):
@@ -68,8 +88,13 @@ def mesh_context(rtts, pairs, mode):
             events[i] = group, values
         # A control two rounds away would reuse an event's neighboring RTT.
         elif not any(None in row for row in rtts[max(0, i-2):i+3]):
-            controls[group].append(values)
-    return {i: compare_rtts(values, controls[group]) for i, (group, values) in events.items()}
+            controls[group].append((i, values))
+    result = {}
+    for i, (group, values) in events.items():
+        matched = controls[group]
+        result[i] = dict(nearby_mesh=compare_rtts(values, [row for _, row in matched]),
+                         local_mesh=local_mesh(values, matched, rounds, i))
+    return result
 
 
 def mesh_windows(losses, pairs, rounds, mode, *, fixed_waits=False):
@@ -132,9 +157,9 @@ def analyze(directory, root, mode, *, btmf=False, limit=None, fixed_waits=False)
     if losses or fixed_waits:
         events = mesh_windows(losses, pairs, rounds[:limit], mode, fixed_waits=fixed_waits)
     if events:
-        context = mesh_context(rtts[:limit], pairs[:2*limit], mode)
+        context = mesh_context(rtts[:limit], pairs[:2*limit], mode, rounds[:limit])
         for event in events:
-            event["nearby_mesh"] = context.get(event["round"])
+            event.update(context.get(event["round"], dict(nearby_mesh=None, local_mesh=None)))
     return dict(diagnostic_only=True, mesh_timeout_windows=events, rounds=limit, validated_rounds=len(rounds),
                 mesh_losses_in_validated_rounds=len(probes.get("mesh_losses", [])),
                 wired={k: paired_windows(v) for k, v in sorted(selected.items())})

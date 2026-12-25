@@ -16,6 +16,11 @@ from soak_fixtures import mesh
 import soak_routes
 
 
+def round_times(n):
+    start = datetime(2026, 12, 1, 23, 59, 59, tzinfo=timezone.utc)
+    return [start + timedelta(seconds=i*30) for i in range(n)]
+
+
 class Deadlines(unittest.TestCase):
     def test_inclusive_boundaries(self):
         values = [n + offset for n in (500, 1000, 1500, 2000) for offset in (-0.001, 0, 0.001)]
@@ -65,21 +70,77 @@ class Deadlines(unittest.TestCase):
         rtts[9:12] = [(47, 37), (36, None), (37, 34)]
         rtts[19] = (47, 36)
         pairs[2*29].notice = True  # Exclude the window centered at 30.
-        event = mesh_context(rtts, pairs, "soak")[10]
+        event = mesh_context(rtts, pairs, "soak", round_times(len(rtts)))[10]["nearby_mesh"]
         self.assertEqual(event["adjacent_peak"], dict(rtt_ms=47, controls=dict(
             count=2, median_ms=41, p95_ms=47, at_least_as_large=1)))
         self.assertEqual(event["current_mp10_to_p4"]["controls"]["at_least_as_large"], 0)
         self.assertNotIn("current_p4_to_mp10", event)
         rtts[9] = (None, 34)
-        self.assertEqual(mesh_context(rtts, pairs, "soak"), {})
+        self.assertEqual(mesh_context(rtts, pairs, "soak", round_times(len(rtts))), {})
 
     def test_mesh_context_overlap(self):
         pairs = [SimpleNamespace(notice=False) for _ in range(18)]
         rtts = [(34, 35)] * 9
         rtts[4] = (None, None)
-        event = mesh_context(rtts, pairs, "smoke")[4]
+        event = mesh_context(rtts, pairs, "smoke", round_times(len(rtts)))[4]["nearby_mesh"]
         self.assertIsNone(event["adjacent_peak"]["controls"])
         self.assertFalse(any(key.startswith("current_") for key in event))
+
+    def test_local_mesh(self):
+        # The centers at 10 and 490 are exactly two hours from the event.
+        rounds = round_times(501)
+        pairs = [SimpleNamespace(notice=False) for _ in range(2*len(rounds))]
+        rtts = [(34, 35)] * len(rounds)
+        rtts[9] = (50, 35)
+        rtts[249:251] = [(47, 37), (36, None)]
+        rtts[489] = (46, 35)
+        pairs[2*21].notice = True  # Reject the otherwise matching center at 20.
+        context = mesh_context(rtts, pairs, "soak", rounds)[250]
+        local = context["local_mesh"]
+        self.assertEqual(local["window_s"], 7200)
+        for side, count, high in (("before", 23, 1), ("after", 24, 0)):
+            self.assertFalse(local[side]["truncated"])
+            slots = local[side]["slots"]
+            self.assertNotIn("current_p4_to_mp10", slots)
+            self.assertEqual(slots["adjacent_peak"], dict(rtt_ms=47, controls=dict(
+                count=count, median_ms=35, p95_ms=35, at_least_as_large=high)))
+        # Shift by one microsecond to rule out index-based membership.
+        rounds[10] -= timedelta(microseconds=1)
+        rounds[490] += timedelta(microseconds=1)
+        shifted = mesh_context(rtts, pairs, "soak", rounds)[250]
+        self.assertEqual(context["nearby_mesh"], shifted["nearby_mesh"])
+        for side, count in (("before", 22), ("after", 23)):
+            stats = shifted["local_mesh"][side]["slots"]["previous_mp10_to_p4"]["controls"]
+            self.assertEqual((stats["count"], stats["at_least_as_large"]), (count, 0))
+
+    def test_local_prefix(self):
+        rounds = round_times(501)
+        pairs = []
+        for i, stamp in enumerate(rounds):
+            for board in ("s3", "waveshare"):
+                pairs.append(SimpleNamespace(index=i, board=board, notice=False, rtts=(1, 2),
+                                             received={0: stamp - timedelta(seconds=3)}, size=8))
+        result = dict(probes=dict(rounds=len(rounds), mesh_losses=[dict(round=240, direction="p")]))
+
+        def replay(*args, mesh_rtts):
+            mesh_rtts.extend([(34, 35)] * len(rounds))
+            mesh_rtts[240] = (36, None)
+            return result, pairs, rounds
+
+        with patch("soak_deadlines.diagnostic_pairs", replay):
+            for limit, truncated in ((242, True), (480, True), (481, False)):
+                event, = analyze(None, None, "soak", limit=limit)["mesh_timeout_windows"]
+                local = event["local_mesh"]
+                self.assertFalse(local["before"]["truncated"])
+                self.assertEqual(local["after"]["truncated"], truncated)
+                if limit == 242:
+                    self.assertIsNone(local["after"]["slots"]["adjacent_peak"]["controls"])
+            rounds[0] += timedelta(microseconds=1)
+            event, = analyze(None, None, "soak")["mesh_timeout_windows"]
+            self.assertTrue(event["local_mesh"]["before"]["truncated"])
+            rounds[0] = rounds[1]
+            with self.assertRaisesRegex(ValueError, "unordered mesh"):
+                analyze(None, None, "soak")
 
     def test_real_parser(self):
         with tempfile.TemporaryDirectory() as name:
@@ -101,6 +162,7 @@ class Deadlines(unittest.TestCase):
             self.assertEqual(event["window_us"], 2000000)
             self.assertEqual(event["lost"], ["p"])
             self.assertIsNone(event["nearby_mesh"])
+            self.assertIsNone(event["local_mesh"])
             self.assertIsNone(event["controls"])
             self.assertIsNone(event["preceding_wired"]["peak"]["controls"])
             lines[2] = lines[2].replace("10Z", "10.595Z")

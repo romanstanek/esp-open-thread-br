@@ -15,6 +15,7 @@ def compare(paths, ip, losses, per_sample):
     n = len(paths["mp10"])
     require(per_sample > 0 and all(len(paths[b]) == n for b in GATEWAYS)
             and all(len(ip[b]) == n for b in PROFILES), "incomplete sample coverage")
+    require(all(e.get("direction") in ("m", "p") for e in losses), "unknown mesh sender")
     failed = Counter(e["round"] // per_sample for e in losses)
     require(all(0 <= i < n for i in failed), "loss outside sample bounds")
 
@@ -63,6 +64,28 @@ def compare(paths, ip, losses, per_sample):
 
         return summary(above(index), sorted(above(j) for j in matched))
 
+    def reply_counts(index, key, direction):
+        # A missing reply can subtract one destination TX and one source RX.
+        # Compare simultaneous counters, without reconstructing a missing packet.
+        src, dst = ("mp10", "p4") if direction == "m" else ("p4", "mp10")
+
+        def counts(i):
+            sender, receiver = ip[dst][i], ip[src][i]
+            if sender is None or receiver is None:
+                return None
+            return sender["ip_tx_ok"], receiver["ip_rx_ok"]
+
+        pair = counts(index)
+        if pair is None:
+            return None
+        matched = Counter(counts(j) for j in controls[key])
+        matched.pop(None, None)
+        tx, rx = pair
+        return dict(sender=dst, receiver=src, tx=tx, rx=rx, controls=sum(matched.values()),
+                    same_pair=matched[pair], both_one_higher=matched[tx + 1, rx + 1])
+
+    single = {e["round"] // per_sample: e["direction"] for e in losses
+              if failed[e["round"] // per_sample] == 1}
     events = []
     for i in sorted(failed):
         key = group(i)
@@ -72,7 +95,8 @@ def compare(paths, ip, losses, per_sample):
             boards[board] = None if row is None else {
                 field: summary(row[field], readings[key, board, field]) for field in IP}
         events.append(dict(sample_bounds=[i, i+1], losses=failed[i], controls=len(controls[key]),
-                           boards=boards, fleet_counts_above_p95=fleet_peaks(i, key)))
+                           boards=boards, fleet_counts_above_p95=fleet_peaks(i, key),
+                           reply_counts=reply_counts(i, key, single[i]) if i in single else None))
     return events
 
 

@@ -2,9 +2,11 @@
 // Match the order within polls 276-277, with A as P4 and B as MP10.
 {
     VerifyOrQuit(!aFirst && !strcmp(path, "same") && !strcmp(mode, "serial"));
-    const unsigned fault = atoi(getenv("FAULT")); // clean, drop request/reply, delay request/reply
+    const unsigned fault = atoi(getenv("FAULT"));
     const unsigned offset = atoi(getenv("OFFSET"));
     const unsigned extra = atoi(getenv("EXTRA"));
+    VerifyOrQuit(fault <= 5 && (offset == 0 || offset == 70));
+    const bool silent = fault == 5; // Disable only automatic echo responses on B.
     const bool reply = fault == 2 || fault == 4;
     Node *nodes[] = {&a, &b, &x, &y};
     otIpCounters before[4];
@@ -13,7 +15,7 @@
     fade.tx = (reply ? b : a).GetId();
     fade.rx = (reply ? a : b).GetId();
     fade.duration = 300;
-    fade.delay = fault >= 3;
+    fade.delay = fault == 3 || fault == 4;
     const unsigned expA = NexusFade::Expired(a), expB = NexusFade::Expired(b);
     unsigned received = 0;
     for (unsigned round = 0; round < 10; ++round)
@@ -33,13 +35,26 @@
         forward.Start(b, a);
         sim.AdvanceTime(1300 + extra);
         forward.Check();
-        if (round == 2 && fault)
+        if (round == 2 && fault && !silent)
         {
             fade.start = Now() + offset;
             sim.SetRadioImpairmentHook(NexusFade::Apply, &fade);
         }
         reverse.Start(a, b);
-        sim.AdvanceTime(1300);
+        if (round == 2 && silent)
+        {
+            auto *receiver = &b.GetInstance();
+            const auto modeBefore = otIcmp6GetEchoMode(receiver);
+            VerifyOrQuit(modeBefore == OT_ICMP6_ECHO_HANDLER_ALL || modeBefore == OT_ICMP6_ECHO_HANDLER_UNICAST_ONLY);
+            if (offset) sim.AdvanceTime(offset);
+            otIcmp6SetEchoMode(receiver, OT_ICMP6_ECHO_HANDLER_DISABLED);
+            sim.AdvanceTime(fade.duration);
+            VerifyOrQuit(bCounts.requests == round + 1 && aCounts.replies == round + unsigned(offset != 0));
+            otIcmp6SetEchoMode(receiver, modeBefore);
+            VerifyOrQuit(otIcmp6GetEchoMode(receiver) == modeBefore);
+            sim.AdvanceTime(1300 - offset - fade.duration);
+        }
+        else sim.AdvanceTime(1300);
         sim.SetRadioImpairmentHook(nullptr);
         VerifyOrQuit(reverse.completed == 1 && reverse.received == reverse.callbacks && reverse.received <= 1);
         if (round != 2 || !fault || offset) reverse.Check();

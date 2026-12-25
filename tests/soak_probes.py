@@ -1,5 +1,6 @@
 """Synthetic checks of the macOS and OpenThread soak capture formats."""
 from datetime import datetime, timedelta, timezone
+from io import StringIO
 from pathlib import Path
 import sys
 import tempfile
@@ -187,6 +188,24 @@ with tempfile.TemporaryDirectory() as tmp:
     counts = verify_probes(root, 2, round_times=valid)
     assert counts["wired_interim_timeouts"] == 1 and counts["wired_replies"] == 8
     assert verify_probes(root, 1, prefix_only=True)["wired_interim_timeouts"] == 1
+    # The timeout notice at 1.005 s does not restart the process clock.
+    # Both RTTs fit individually, even if the last reply exceeds the limit.
+    def long_pair(end_ms):
+        rtt = end_ms - 1005
+        stamp = f"12:00:{end_ms//1000:02}.{end_ms%1000:03}000"
+        tail = second.replace("12:00:01.037000", stamp).replace("time=32.", f"time={rtt}.")
+        stats = f"1024.000/{(1024+rtt)/2:.3f}/{rtt}.000/{(rtt-1024)/2:.3f}"
+        text = wired(0, "fd22::1", 1232).replace(original, notice + late + tail)
+        return StringIO(text.replace("30.000/31.000/32.000/1.000", stats))
+
+    for completed in (None, start + timedelta(seconds=25)):
+        assert wired_pair(long_pair(16999), 1232, set(), completed, None)[2]
+        for end_ms in (17000, 17500):
+            try:
+                wired_pair(long_pair(end_ms), 1232, set(), completed, None)
+            except ValueError:
+                continue
+            raise AssertionError("timeout notice extended the ping6 process window")
     reordered = recovered.replace(late + second, second + late.replace(".024000", ".064000"))
     reordered = reordered.replace("1024.000", "1064.000").replace("528.000", "548.000").replace("496.000", "516.000")
     (root / "wired.txt").write_text(reordered)
