@@ -104,7 +104,7 @@ def recovery(traffic, origin, return_ns, positive, console, require_round_trip):
 
 def verify(cut_capture, capture, host, peer, macs, boards, routers, size, cut_count, count,
            cut_ns, return_ns, cut_ping, ping, cut_polls, polls, *, build_root=None, btmf=False,
-           zone="UTC", require_round_trip=False, report_sha256=None):
+           zone="UTC", require_round_trip=False, report_sha256=None, discovery_edit=None):
     from return_routers import review
     require(type(return_ns) is int and type(cut_ns) is int and 0 < cut_ns < return_ns,
             "invalid power edge order")
@@ -128,9 +128,15 @@ def verify(cut_capture, capture, host, peer, macs, boards, routers, size, cut_co
                                      first_positive_ns=positive)
     last = first + max(p["sent_ns"] + (p["rtt_ns"] or 0) for p in traffic["probes"])
     require(opened < first and last < closed, "console does not bracket return probes")
-    outcome = recovery(traffic, first, return_ns, positive, console, require_round_trip)
-    return dict(cut=cut, capture_gap_ns=start-end, power_off_ns=return_ns-cut_ns,
-                recovery=outcome, route_coverage=routes, console=console)
+    outcome = recovery(traffic, first, return_ns, positive, console, require_round_trip or discovery_edit is not None)
+    result = dict(cut=cut, capture_gap_ns=start-end, power_off_ns=return_ns-cut_ns,
+                  recovery=outcome, route_coverage=routes, console=console)
+    if discovery_edit is not None:
+        from power_discovery import correlate
+        require(btmf and report_sha256 is not None, "discovery replay requires a pinned candidate")
+        result["discovery"] = correlate(cut_capture, result, host, peer, macs, routers,
+                                        cut_ns, return_ns, cut_polls, boards[1], *discovery_edit)
+    return result
 
 
 def main():
@@ -153,14 +159,20 @@ def main():
     parser.add_argument("--report-sha256", help="pin candidate and require the pre-cut boot check")
     parser.add_argument("--require-round-trip", action="store_true",
                         help="require a request and its reply to traverse A")
+    parser.add_argument("--discovery-edit", nargs=6,
+                        metavar=("ECHO_LOG", "INSTANCE", "HOSTNAME", "OLD_PORT", "OLD_TXT", "NEW_TXT"),
+                        help="require staggered SRV/TXT edits, a survivor UDP 5540 echo and a returning round trip")
     args = vars(parser.parse_args())
     try:
+        if args["discovery_edit"] is not None:
+            log, instance, hostname, port, old, new = args["discovery_edit"]
+            args["discovery_edit"] = (Path(log).read_text(), instance, hostname, int(port), old, new)
         for name in ("cut_ping", "ping", "cut_polls", "polls"):
             data = args[name].read_text()
             args[name] = data.splitlines() if name.endswith("polls") else data
         with args.pop("cut_capture").open("rb") as cut, args.pop("capture").open("rb") as wire:
             report = verify(cut, wire, **args)
-    except (ValueError, OSError, RecursionError, ZoneInfoNotFoundError, OverflowError):
+    except (ValueError, OSError, RecursionError, ZoneInfoNotFoundError, OverflowError, KeyError, TypeError):
         parser.exit(2, "Cannot verify paired power-cut and return evidence\n")
     print(json.dumps(report, sort_keys=True))
 

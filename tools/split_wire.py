@@ -249,8 +249,12 @@ def _verify(stream, service, routers, *, initial=None, withdrawn=None, disabled=
                 require(ttl, "withdrawal during stable subtype capture")
             if window is not None and src == departing:
                 window.observe(now, ttl)
-            if probe is not None and src != departing and dst in (GROUP, browser):
-                update_lifetime(latest, (key, kind), now, ttl)
+            if withdrawn is not None and src != departing and dst in (GROUP, browser):
+                # A directed goodbye invalidates this browser's evidence
+                # even after the closing probe, just like a multicast one.
+                require(ttl, "surviving registration withdrawn")
+                if probe is not None:
+                    update_lifetime(latest, (key, kind), now, ttl)
             if dst != GROUP:
                 # A unicast answer can refresh a browser's cache but cannot
                 # prove the multicast browse worked or the service withdrew.
@@ -271,7 +275,6 @@ def _verify(stream, service, routers, *, initial=None, withdrawn=None, disabled=
                     if kind == PTR:
                         goodbye = now
             else:
-                require(ttl, "surviving registration withdrawn")
                 if probe is not None and 0 < now - probe <= 2 * SECOND:
                     fresh[key, kind] = expires[key, kind]
                     last_answer = now

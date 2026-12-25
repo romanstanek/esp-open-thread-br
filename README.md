@@ -1009,6 +1009,7 @@ Activate the pinned SDK and run `python3 tools/qualify_fleet.py`.
 It runs the host tests, builds all four images and checks their logs
 and artifacts against one clean revision. New qualifications require
 echo sequence and millisecond timestamp fields,
+[local echo reply outcomes](docs/health.md#local-echo-reply-outcomes),
 [router neighbor history](docs/health.md#router-neighbor-history), the paired
 `mac_unknown` and `mac_sec` counters, the
 [active return trace](FAILOVER-PLAN.md#trace-replies-on-an-active-gateway) and all three
@@ -1030,7 +1031,8 @@ candidate. Keep raw logs private. Build and replay never access boards.
 
 Use `python3 tools/qualify_fleet.py --replay` for unattended development.
 After compiler cleanup it rechecks retained artifacts and runs 24 simulated
-power cuts and returns, 48 handoffs with synchronized Ethernet captures,
+power cuts and returns, [two service edits during leader loss](docs/srp.md#service-edit-during-a-guarded-leader-cut),
+48 handoffs with synchronized Ethernet captures,
 [48 cable outages with symmetric and asymmetric returns](FAILOVER-PLAN.md#replay-a-shared-prefix-ethernet-cable-pull),
 48 discovery queries,
 [four simulated cold starts](docs/health.md#cold-start-replay-on-one-gateway),

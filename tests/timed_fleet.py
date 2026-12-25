@@ -12,7 +12,7 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "tools"))
 from endurance import echo_outcome_layout, summarize
-from fleet_endurance import HOST_LINKS, PROFILES, build_directory, extended_mac, router_history
+from fleet_endurance import HOST_LINKS, PROFILES, build_directory, extended_mac, fleet, router_history
 from handoff_peers import qualified_candidate
 from restore_trial import P4_BOOT_FORMAT, UART_BOOT_FORMAT
 from soak_boot import field
@@ -58,6 +58,49 @@ def counters(n, extended, expired=0):
             " mac_dup=0 mac_fcs=0" + (" mac_unknown=0 mac_sec=0" if extended else ""))
 
 
+def check_outcomes(root, builds, outcomes):
+    """Exercise the retained layout separately from the fixed soak workload."""
+    logs = {board: root / (board + ".log") for board in PROFILES}
+    for board, path in logs.items():
+        if not outcomes[board]:
+            continue
+        original = path.read_text()
+        # Strip only the outcome pair. Keep timestamps and router events intact.
+        stripped, n = re.subn(r" echo32_attempts=\S+ echo32_outcomes=\S+", "", original)
+        assert n == 577
+        path.write_text(stripped)
+        try:
+            fleet(logs, builds, btmf=True)
+        except ValueError as error:
+            assert str(error) == f"{board}: echo outcomes disagree with image", error
+        else:
+            raise AssertionError(f"{board}: accepted stripped reply outcomes")
+        path.write_text(original)
+
+    # S3 and Waveshare normally have no local mesh requests. Give each
+    # capable spare one request in its first interval and retain it through
+    # the remaining polls. No extra probe is credited to the soak.
+    saved = {}
+    for board in ("s3", "waveshare"):
+        if not outcomes[board]:
+            continue
+        path = logs[board]
+        saved[path] = path.read_text()
+        start = START + list(PROFILES).index(board) + 1
+        tick = (start * 1000 + 8000) % (1 << 32)
+        seq = "fffe" if board == "s3" else "ffff"
+        empty = histories(0, board, start) + " router_events=0 router_log=- echo32_attempts=0 echo32_outcomes=-"
+        active = (f" echo32_req=1 echo32_reply=0 req_seq={seq} reply_seq=- req_ms={tick:08x} reply_ms=-"
+                  f" router_events=0 router_log=- echo32_attempts=1 echo32_outcomes={seq}q")
+        head, marker, tail = saved[path].partition(empty)
+        assert marker and tail.count(empty) == 576
+        path.write_text(head + marker + tail.replace(empty, active))
+    if saved:
+        assert fleet(logs, builds, btmf=True)["health_checks_passed"]
+        for path, original in saved.items():
+            path.write_text(original)
+
+
 def replay(root, builds, images):
     fixture = run_path(str(HERE / "soak_shortfall.py"))
     fixture["fixture"](root, root)
@@ -70,10 +113,10 @@ def replay(root, builds, images):
         if not outcomes[board]:
             return ""
         count = n * 10 if board in ("mp10", "p4") else 0
-        skip = count > LOSS and ((board == "mp10" and missing == "request" and status == "q")
-                                 or (board == "p4" and reverse))
+        skip = count > LOSS and status == "q" and ((board == "mp10" and missing == "request")
+                                                   or (board == "p4" and reverse))
         ids = [j for j in range(max(0, count - 17), count) if not skip or j != LOSS][-16:]
-        log = "".join(f"{j:04x}" + (status if j == LOSS and board == "mp10" else "q")
+        log = "".join(f"{j:04x}" + (status if j == LOSS else "q")
                       for j in ids) or "-"
         return f" echo32_attempts={count - int(skip)} echo32_outcomes={log}"
 
@@ -129,6 +172,7 @@ def replay(root, builds, images):
     assert clean["echo32_intervals_observed"] == dict.fromkeys(PROFILES, 576)
     assert clean["mac_intervals_observed"] == {k: 576 if v else 0 for k, v in extended.items()}
     assert clean["probes"]["mesh_replies"] == 11520 and clean["probes"]["wired_replies"] == 23040
+    check_outcomes(root, builds, outcomes)
 
     path = root / "p4.log"
     original = path.read_text()
@@ -223,7 +267,7 @@ def replay(root, builds, images):
     # the retained slots and cumulative totals long after the loss.
     clean_logs = {"p4": original, "mp10": (root / "mp10.log").read_text()}
 
-    def rebuild(missing, transmitter, *, reverse_request_lost=False, status="q"):
+    def rebuild(missing, transmitter, *, reverse_request_lost=False, status="q", reverse_status="q"):
         for board, text in clean_logs.items():
             start = START + list(PROFILES).index(board) + 1
             lines = text.splitlines()
@@ -236,7 +280,8 @@ def replay(root, builds, images):
                                 + histories(n, board, start, missing=missing,
                                             reverse_request_lost=reverse_request_lost)
                                 + changes(board, n, start)
-                                + attempts(board, n, missing, reverse_request_lost, status)
+                                + attempts(board, n, missing, reverse_request_lost,
+                                           reverse_status if board == "p4" else status)
                                 + " sample_s=" + line.partition(" sample_s=")[2])
                     n += 1
             (root / (board + ".log")).write_text("\n".join(lines) + "\n")
@@ -301,6 +346,16 @@ def replay(root, builds, images):
         assert loss["direct_expirations"] == {"mp10": 1, "p4": 0}
         assert loss["retry_pattern"] is None
         assert loss["callback_gap"] is None and loss["no_direct_expirations"] is False
+    expected = {"mp10_to_p4": "absent" if outcomes["p4"] else "unknown",
+                "p4_to_mp10": "queued" if outcomes["mp10"] else "unknown"}
+    assert {e["direction"]: e["reply_submission"] for e in losses} == expected
+    if outcomes["p4"]:
+        # The two directions reuse sequence 14. A local P4 failure must
+        # change only the MP10-originated diagnosis, even with no callback.
+        rebuild("reply", "mp10", reverse_request_lost=True, reverse_status="f")
+        losses = analyze(root, builds, "soak", btmf=True)["timeouts"]
+        expected["mp10_to_p4"] = "submission_failed"
+        assert {e["direction"]: e["reply_submission"] for e in losses} == expected
     # Both clocks wrap inside the three-probe bracket.
     for board in ("p4", "mp10"):
         start = START + list(PROFILES).index(board) + 1

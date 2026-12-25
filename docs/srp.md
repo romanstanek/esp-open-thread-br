@@ -1517,6 +1517,13 @@ The 180-second minimum covers a full-lifetime refresh just before the
 continuous withdrawal capture, assuming the configured TTL ceiling.
 It cannot exclude packet loss or a longer unobserved lifetime.
 
+In the withdrawal capture, a zero TTL for any surviving desk PTR, SRV,
+TXT or AAAA record invalidates the trial. This includes a reply directed
+to the browser after its final probe. In a synthetic five-phase replay,
+each of the four directed goodbyes used to pass while all four multicast
+goodbyes failed. Both forms now fail. Positive refreshes in both forms
+still pass. Only multicast responses can satisfy the browse requirement.
+
 Use UTC and monotonic clocks on the tap host. The runner samples their
 offset before opening the withdrawal capture and checks it again before
 removing the host and during the wait. An offset change over 100 ms or
@@ -2376,6 +2383,52 @@ fresh files. Check the survivor's original grant before sending.
 A reboot or route change can
 revoke a grant. Record any expiry, revocation and re-arm separately.
 Report delivery after a new grant as assisted recovery.
+
+#### Service edit during a guarded leader cut
+
+For an offline check of saved [paired power evidence](../FAILOVER-PLAN.md#verify-the-original-leaders-automatic-return),
+append these options to the existing `tools/power_return.py` command.
+The power trial and the discovery trial must share the original cut
+capture. The second capture still verifies cold return.
+
+```bash
+--btmf --build-root "$CANDIDATE" --report-sha256 "$PIN" \
+--discovery-edit "$RUN/udp.jsonl" desk lab-node 12347 v=1 v=2
+```
+
+This specific experiment observes a `_demo._udp` instance. Before the
+cut, the departing gateway must publish all four live records. After
+the survivor's promotion is confirmed, it must publish a complete set
+with the original port and TXT, then update the fields at distinct tap
+timestamps. Replay requires an intermediate mixed version. A single
+atomic update is outside this experiment. Use `discovery_gap.py` for
+general transition analysis.
+
+The saved `discovered_udp.py` log must contain one exchange to the same
+Thread peer on UDP 5540. The UDP source and ICMP source must be distinct
+existing addresses on the same LAN /64 and use the same Ethernet MAC.
+This keeps the power trial's ICMP address pair isolated. Both publishers
+must match the power trial's router addresses and MACs. Both UDP
+directions must traverse the survivor. The complete edit must precede
+the request and the reply must precede the last wired ICMP reply on
+the cut tap. The returning gateway must later carry a full round trip.
+
+Survivor status polls must show one active single-peer grant from
+baseline through a poll after the reply. The grant count must remain
+constant. Countdown observations must agree on one expiry within the
+existing 100 ms clock margin and millisecond tick rounding. Require
+one additional service request and reply, consistent with the wire
+times, and no additional service errors. The status fields alone
+cannot identify which tuple was granted. The tap and the logged
+payload establish the observed exchange.
+
+The synthetic MP10 and P4 trials reverse the gateway roles. Both use
+a complete survivor announcement at +144 seconds, an SRV edit at +145,
+TXT at +146, a request at +147 and a reply at +148. These times are
+fixture inputs. The experiment checks evidence correlation and does
+not measure firmware performance, SRP ownership or Matter control.
+
+#### General transition capture
 
 To correlate discovery and delivery across the cut, also retain one
 continuous transition capture on the controller's Ethernet segment.

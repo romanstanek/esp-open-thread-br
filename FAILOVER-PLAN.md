@@ -1115,6 +1115,13 @@ The checker permits measured losses between baseline and recovery.
 The time between captures has no tap coverage. The two console snapshots
 cannot establish continuous reachability or exclude unlogged commands.
 
+For a trial with staggered port and TXT updates, the optional
+[discovery edit replay](docs/srp.md#service-edit-during-a-guarded-leader-cut)
+checks both gateways against multicast publishers, then checks a UDP
+echo against the survivor's service counters on the same cut timeline.
+This replay requires the candidate digest and also requires a returning
+round trip. It does not change how ordinary ICMP trials are scored.
+
 ### Replay four-board power loss and return
 
 Use this offline check for a campaign with one wired host, one separate

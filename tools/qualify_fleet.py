@@ -179,7 +179,7 @@ def main():
         if args.replay:
             pin = sha256(raw).hexdigest()
             # The synthetic fixtures use assertions. Ignore inherited PYTHONOPTIMIZE.
-            for test in ("power_matrix", "handoff_taps", "cable_console", "split_run",
+            for test in ("power_matrix", "power_discovery", "handoff_taps", "cable_console", "split_run",
                          "cold_fleet", "cold_carrier", "cold_taps", "cold_routes",
                          "matter_gateways", "child_resolution", "timed_fleet"):
                 mode = "--trace-fleet" if test == "child_resolution" else "--fleet"

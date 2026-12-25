@@ -42,6 +42,24 @@ The estimate is 16/24 points (67%). One of six milestones has completed
 all acceptance steps. The score is an engineering estimate, separate from
 the packet delivery rates and the count of tested hardware pairs.
 
+Clean candidate `344a4d6` passed the host suite, all four Backbone
+TMF builds, synthetic replays and a separate artifact recheck. The
+report SHA-256 is
+`5b7711dfc9fc55c60cb6b04debf3b2dcd102881b6f9b230584f09abf3ea2fc37`.
+The ELF SHA-256 prefixes are `bd82f22fb9194ef0` (S3), `4ff1b8f3c6e47671`
+(Waveshare), `b3a7c46975eaeb68` (MP10) and `c9e58fe4a86cd5d9` (P4).
+Cleanup removed 8,663 compiler intermediates totaling 4,451 MiB and
+left a 933 MiB checkout. None of these images was flashed.
+
+Subsequent offline checks pinned the same report for
+[service updates during leader loss](docs/srp.md#service-edit-during-a-guarded-leader-cut)
+in both MP10/P4 directions, 48 discovery queries and a synthetic
+48-hour endurance trace. All four profiles rejected missing reply
+outcomes. Simultaneous opposite-direction timeouts with the same
+sequence number distinguished a local IPv6 submission failure on P4
+from a queued reply on MP10. These observations came from fixtures.
+The installed images cannot attribute the physical mesh timeout.
+
 [Replaying 28 physical handoffs](FAILOVER-PLAN.md#historical-timeout-replay)
 confirmed that all nine immediate-withdrawal timeout warnings remained
 unanswered. Staged trials delivered 532/532 replies. The host logs lack
@@ -214,10 +232,10 @@ seconds. Losing all three left at least one record cached for up to
 from a remaining host address.
 
 The 48-hour physical soak started on 23 December cannot pass the
-zero-loss check. At 39 hours 15 minutes the four boards had 472 samples
-with no reported health issues. All 18,840 wired replies arrived through
-MP10, including three that took at least one second. Of 9,420 mesh
-probes, 9,419 returned. In round 2762 the P4 CLI
+zero-loss check. At 39 hours 40 minutes the four boards had 477 samples
+with no reported health issues. All 19,040 wired replies arrived through
+MP10, including three that took at least one second. Of 9,520 mesh
+probes, 9,519 returned. In round 2762 the P4 CLI
 reported one packet sent to MP10 and none received within one second.
 The opposite probe took 36 ms. The next round passed in both directions.
 The observer stopped and the collector continued for diagnosis.

@@ -148,6 +148,8 @@ python3 tests/return_routes.py
 python3 tests/return_routers.py
 python3 tests/power_return.py
 python3 tests/power_matrix.py
+python3 tests/power_discovery.py
+python3 tests/power_discovery_controls.py
 python3 tests/handoff_preflight.py
 python3 tests/handoff_matrix.py
 python3 tests/handoff_peers.py

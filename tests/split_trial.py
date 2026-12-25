@@ -421,6 +421,24 @@ class Replay(unittest.TestCase):
         path.write_bytes(withdrawal(231, ttl=180))
         self.verify()
 
+    def test_survivor_goodbye_after_last_browse(self):
+        path = self.root / "withdrawal.pcap"
+        observed = path.read_bytes()
+        for field in range(4):
+            for dst in (browser, "ff02::fb"):
+                def answer(ttl):
+                    frame = bytearray(wire.publication(routers[0], (field,), second=234, ttl=ttl, dst=dst))
+                    if dst == browser:
+                        frame[16:22] = probe(234)[22:28]
+                    return frame
+
+                with self.subTest(field=field, dst=dst):
+                    path.write_bytes(observed + answer(60))
+                    self.verify()
+                    path.write_bytes(observed + answer(0))
+                    with self.assertRaisesRegex(ValueError, "surviving registration withdrawn"):
+                        self.verify()
+
     def test_directed_refresh_needs_browser_mac(self):
         path = self.root / "restored.pcap"
         original = path.read_bytes()
