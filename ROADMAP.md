@@ -42,7 +42,29 @@ The estimate is 16/24 points (67%). One of six milestones has completed
 all acceptance steps. The score is an engineering estimate, separate from
 the packet delivery rates and the count of tested hardware pairs.
 
-Clean candidate `043dab1` passed the host suite, all four Backbone
+Clean candidate `a261523` passed the full host suite, all four Backbone
+TMF builds and all 12 synthetic replay programs after cleanup. The
+checkout `build-clean-fleet-0127d61` retains its original directory
+name. Its clean qualification report identifies commit
+`a261523af50b0ef27b3f0b6f9d873b4495a63552`. The report SHA-256 is
+`877f48af3e11ed36a83e5793e0060f9e998d92b7fd996c3add9db846c0c4e3dc`.
+
+| Board | ELF SHA-256 prefix |
+| --- | --- |
+| Reference S3 | `0955438ec4055366` |
+| Waveshare | `f214319d7dba6fd5` |
+| SONOFF MP10 | `b5ded0a4a820df27` |
+| P4 | `afe49ca6083fb364` |
+
+Qualification removed 8,676 compiler intermediates (4,453.3 MiB)
+and left 837 MiB. The P4 binary and ELF both carry the USB timing
+command. The offline factory comparison matched the retained baseline
+records and partition tables on all four boards. Generated bootloaders
+differed only in timestamps and trailers. The historical backups do
+not match the installed apps. No current slot readback, flash or
+physical rollback was performed.
+
+Previous candidate `043dab1` passed the host suite, all four Backbone
 TMF builds, post-cleanup replays and an independent artifact recheck.
 The report SHA-256 in `build-clean-fleet-043dab1` is
 `a25805dcddf0eb2d5157e4681fa25a1c47e03cb3275bdd7f388dc4f732002ddc`.
@@ -337,9 +359,12 @@ seconds. Losing all three left at least one record cached for up to
 180 seconds. Hardware captures should distinguish service records
 from a remaining host address.
 
-The 48-hour physical soak started on 23 December cannot pass the
-zero-loss check. After 47 hours, 565 health samples covered
-22,559 of 22,560 wired replies and 11,279 of 11,280 mesh replies.
+The [23–25 December physical soak](docs/health.md#physical-soak-closure-on-25-december)
+finished with 577 polls and all 5,760 rounds. It failed qualification.
+The baseline boards delivered 23,039 of 23,040 wired replies and
+11,519 of 11,520 mesh replies. The P4 recorded 172,799 seconds of
+uptime, one second short of the required span. No retry or seven-day
+stage started.
 [Wired round 5259](docs/health.md#first-wired-ping-loss) lost the
 first full-size Waveshare reply. In the same five-minute interval
 MP10 counted 40 requests and 39 replies, and Waveshare recorded one
@@ -1225,10 +1250,10 @@ return remain open.
 
 ### Next physical evidence
 
-1. Preserve the failed soak through collector exit. Review the closing
-   health, traffic and clock data. The clock-only retry excludes mesh
-   loss. A fresh loss-free 48-hour run is required before the seven-day
-   stage. Prefer a candidate with [local echo observations](docs/health.md#local-mesh-echo-observations)
+1. The failed physical soak has closed. Preserve the original records.
+   A fresh loss-free 48-hour run with full board uptime coverage is
+   required before the seven-day stage. Use a separate, fixed checkout
+   for the campaign's analysis tools. Prefer a candidate with [local echo observations](docs/health.md#local-mesh-echo-observations)
    after attended installation.
 2. After bench release and attended candidate installation, run the
    [four-board discovery procedure](docs/discovery-trial.md#first-four-board-run-after-endurance).

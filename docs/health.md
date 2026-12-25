@@ -1068,8 +1068,8 @@ for build in build-ot-return build-ot-radio; do
 done
 ```
 
-These are two-node simulations. The active physical run has stable
-sampled router roles and lacks these receive counters. The experiment
+These are two-node simulations. The December 23 physical run had stable
+sampled router roles and lacked these receive counters. The experiment
 does not explain the timeout in round 2762.
 
 #### Four-node forwarding load and mesh latency
@@ -2418,6 +2418,43 @@ A synthetic 5,760-round replay with a mesh loss in round 981 and a
 wired loss in round 5759 produced a diagnostic report and exit status 1.
 Changing the gateway reply deficit from one to zero or two invalidated
 the evidence. The strict qualification check still rejects either loss.
+
+#### Physical soak closure on 25 December
+
+The 23 December baseline collector finished 5,760 rounds and 577
+health polls per board. Strict replay rejected unsuccessful probes.
+The completed wired and mesh diagnosis returned exit status 1 with
+`passed=false`. The two failed rounds were 2762 (P4 to MP10 mesh
+timeout) and 5259 (first full-size wired echo to Waveshare). MP10
+counted 40 requests and 40 replies in the first interval and 40
+requests and 39 replies in the second. P4 forwarded none in those
+intervals. Four wired and four mesh replies took at least one second
+and still counted as delivered.
+
+| Clock | Observed span (s) | Margin over 48 h (s) |
+| --- | ---: | ---: |
+| Collector UTC | 172803.106804 | +3.106804 |
+| Reference S3 | 172803 | +3 |
+| Waveshare | 172804 | +4 |
+| MP10 | 172803 | +3 |
+| P4 | 172799 | −1 |
+
+Waveshare recorded an increase in IPv6 errors. P4 failed the uptime
+span. Progress replay uses a shorter minimum span, so it cannot
+substitute for this closing check. The installed firmware supplied
+neither P4 USB deltas nor complete Spinel counter coverage. Passive
+routes covered 5,547 stable mesh windows and left 213 uncovered.
+Both failed rounds had stable observed windows. Interface-index
+verification was unavailable.
+
+The original campaign stopped at strict replay. The separate clock
+retry monitor rejected changed inputs before examining eligibility.
+Five monitored analysis files changed during development. The
+observer for the proposed week then exited because the monitor was
+gone. Independent clock-only replay also rejected the two losses.
+Neither retry nor seven-day collection started. Keep campaign tools
+in a fixed checkout throughout future collections and run new
+diagnostics separately on the saved data.
 
 #### Completed mesh loss diagnosis
 
