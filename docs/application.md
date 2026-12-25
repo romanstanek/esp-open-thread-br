@@ -548,6 +548,14 @@ permits Time Exceeded back to the peer. The harness checks the ICMPv6
 checksum, quoted endpoints and ports, and confirms the error does not
 extend the client window. Both interfaces are simulated.
 
+A replacement router may receive a report before any wired command.
+In the automatic Matter host test a peer sends a hop-limit-one UDP
+report from port 5540 to the pinned client port 49153. With a preferred
+Thread address, lwIP returns Time Exceeded on Thread one millisecond
+before the five-minute grant ends. At the exact deadline the same
+report produces no response. This checks error handling and grant
+expiry with synthetic traffic. It does not exercise a commissioned device.
+
 ## Manual mode limitations
 
 - The router forwards one protocol and port, and the service must be on

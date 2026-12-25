@@ -593,7 +593,32 @@ static void test_auto_matter(const ip6_addr_t *host, const ip6_addr_t *peer)
     assert(!pin.accepted);
     netif_ip6_addr_set_state(&ot, 1, IP6_ADDR_INVALID);
 
+    // A replacement may see only the report path. Give lwIP a Thread
+    // source for Time Exceeded without first sending any wired command.
+    ip6_addr_t router;
+    assert(ip6addr_aton("fd41:22::1", &router));
+    netif_ip6_addr_set(&ot, 1, &router);
+    netif_ip6_addr_set_state(&ot, 1, IP6_ADDR_PREFERRED);
+    pin.client_port = 49153;
+    lab_matter_control(&pin);
+    assert(pin.accepted);
+    clock_ms += 299999;
+    inject_service(&ot, SERVICE_UDP, 5540, 49153, 1, &ot);
+    assert(service_len >= 96 && service_wire[6] == 58);
+    assert(service_wire[40] == 3 && service_wire[41] == 0);
+    assert(!memcmp(service_wire + 8, router.addr, 16) && !memcmp(service_wire + 24, peer->addr, 16));
+    assert(service_wire[54] == SERVICE_UDP && service_wire[55] == 1);
+    assert(!memcmp(service_wire + 56, peer->addr, 16) && !memcmp(service_wire + 72, host->addr, 16));
+    assert(!memcmp(service_wire + 88, "\x15\xa4\xc0\x01", 4));
+    struct pbuf error = {.payload = service_wire + 40, .len = service_len - 40, .tot_len = service_len - 40};
+    assert(ip6_chksum_pseudo(&error, 58, error.len, &router, peer) == 0);
+    clock_ms++;
+    inject_service(&ot, SERVICE_UDP, 5540, 49153, 1, NULL);
+    netif_ip6_addr_set_state(&ot, 1, IP6_ADDR_INVALID);
+    puts("PASS  peer-first Matter report returns Time Exceeded only before grant expiry");
+
     // A subscription report can be the first packet seen by a replacement router.
+    pin.client_port = 49152;
     lab_matter_control(&pin);
     assert(pin.accepted);
     inject_service(&ot, SERVICE_UDP, 5540, 49152, 64, &eth);
