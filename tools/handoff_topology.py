@@ -170,6 +170,7 @@ def _local_medium(exchange, label, installed):
     mesh = re.fullmatch(r"([0-9a-f:]+/64) prf:low", omr[0])
     require(mesh and (IPv6Network(link[0]), IPv6Network(mesh[1])) == installed)
     require(ot(exchange, label, "ot br routeprf") == ["med"])
+    require(ot(exchange, label, "ot br rioprf") == ["med"])
     rows = ot(exchange, label, "ot netdata show local")
     require(rows.count("Prefixes:") == rows.count("Routes:") == rows.count("Services:") == 1)
     require("Contexts:" not in rows and "Commissioning:" not in rows)
@@ -219,10 +220,11 @@ def check_pair(exchange, a, b, baseline, steered=False, *, overlap=False, demote
             stale = True
         else:
             require(expected.items() <= observed.items())
-    if steered:
+    if steered or demoted is not None:
         # Published routes can lag a local change. RIO preference is
         # independent of Thread Network Data and needs its own readback.
-        for label, preference in ((a, "low"), (b, "med")):
+        for label in sorted(active):
+            preference = expected[current[label].locator]
             require(ot(exchange, label, "ot br routeprf") == [preference])
             require(ot(exchange, label, "ot br rioprf") == [preference])
     if rollback:

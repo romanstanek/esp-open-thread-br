@@ -303,6 +303,13 @@ class Lab:
 
     def exchange(self, k, command):
         self.commands.append((k, command))
+        if command in ("ot br routeprf", "ot br rioprf"):
+            # Only the local getter drifts. Published routes and probe results stay healthy.
+            key = command.split()[-1]
+            if self.fault == f"opening_{key}_{k}":
+                return "high\nDone"
+            if self.fault == f"restored_{key}_{k}" and len(self.restorations) == 2:
+                return "low\nDone"
         if command.startswith("lab admittrace "):
             return self.admit(k, command)
         if command.startswith(("lab trace ", "lab droptrace ", "lab returntrace ")):
@@ -810,6 +817,25 @@ class Collector(unittest.TestCase):
         return run(self.root, mode, alternate=alternate, exchange=self.lab.exchange,
                    host=self.lab, clock=self.lab, builds=self.lab.builds(self.root.parent),
                    preflight=lambda: fault != "unsafe")
+
+    def test_opening_preferences_before_mutation(self):
+        changes = ("ot br routeprf ", "ot br rioprf ", "ot br omrconfig ", "lab auto", "lab stop")
+        for board in "mp":
+            for key in ("routeprf", "rioprf"):
+                with self.subTest(board=board, key=key):
+                    with self.assertRaisesRegex(ValueError, f"unexpected {board} {key} preference"):
+                        self.collect(fault=f"opening_{key}_{board}")
+                    self.assertFalse(any(cmd.startswith(changes) for _, cmd in self.lab.commands))
+
+    def test_restored_preferences_after_both_probes(self):
+        for board in "mp":
+            for key in ("routeprf", "rioprf"):
+                with self.subTest(board=board, key=key):
+                    with self.assertRaisesRegex(ValueError, f"unexpected {board} {key} preference"):
+                        self.collect(fault=f"restored_{key}_{board}")
+                    self.assertEqual(self.lab.restorations, ["fd22::1", "fd22::2"])
+                    self.assertEqual(len((self.root / "restored.jsonl").read_text().splitlines()), 2)
+                    self.assertNotIn("restored True", (self.root / "runner.txt").read_text())
 
     def test_ignored_rio_override(self):
         with self.assertRaises(ValueError):
@@ -1478,7 +1504,7 @@ class Collector(unittest.TestCase):
 
     def test_rollback_rechecks_local_routes_before_retiring_spares(self):
         for board in "ws":
-            for query in ("ot br routeprf", "ot netdata show local", "ot br onlinkprefix favored",
+            for query in ("ot br routeprf", "ot br rioprf", "ot netdata show local", "ot br onlinkprefix favored",
                           "ot br omrprefix favored"):
                 with tempfile.TemporaryDirectory() as tmp, self.subTest(board=board, query=query):
                     lab = Lab("staged", False)

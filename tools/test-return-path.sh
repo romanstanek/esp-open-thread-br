@@ -77,6 +77,7 @@ if [[ $radio == ON ]]; then
     python3 -B tests/wired_echo.py "$build"
     python3 tests/mesh_load.py "$build"
     python3 -B tests/paired_mtu.py "$build"
+    python3 -B tests/paired_mtu_wire.py "$build"
     python3 tests/mesh_load.py "$build" --crossover
     python3 -B tests/nexus_interval.py "$build"
     python3 -B tests/nexus_fragments.py "$build" >"$build/fragments.log"

@@ -7,19 +7,79 @@ from pathlib import Path
 import re
 from statistics import median
 import subprocess
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+from leader_wire import decode_echo
 
 PHASES = ("baseline", "split", "steered", "stopped", "restored", "reverse")
 ROUTES = ("AA", "AA", "BB", "BB", None, "AA")
+START_MS = (0, 6000, 22000, 28100, 94100, 110100)
+PAYLOAD = {seq: bytes((seq + i) % 256 for i in range(48, 1280)) for seq in range(1, 37)}
 
 
-def trial(build, seed, order, delay, mode):
+def check_taps(lines, rows, delay):
+    nodes = [line.split()[1:] for line in lines if line.startswith("nodes ")]
+    if len(nodes) != 2 or nodes[0] != nodes[1] or len(set(nodes[0])) != 3:
+        raise ValueError("inconsistent host and gateway identities")
+    host, a, b = nodes[0]
+    gateways = {"A": a, "B": b}
+    ingress = (a, b, b, b, a, a)
+    requests, replies, peers = {}, set(), {}
+    last = -1
+    for line in lines:
+        if not line.startswith("tap "):
+            continue
+        _, stamp, src, dst, data = line.split()
+        us, ip = int(stamp), bytes.fromhex(data)
+        if us < last or len(ip) < 48:
+            raise ValueError("invalid tap timestamp or packet")
+        last = us
+        if ip[40] == 134:
+            continue  # Route advertisements are outside the echo comparison.
+        request = ip[40] == 128
+        ident, seq, payload = decode_echo(ip, request)
+        if ident != 123 or payload != PAYLOAD.get(seq):
+            raise ValueError("unexpected MTU echo identity or data")
+        phase, pos = divmod(seq - 1, 6)
+        if delay == 3000:
+            stream, slot = divmod(pos, 3)
+        else:
+            slot, stream = divmod(pos, 2)
+        row = rows[phase * 3 + slot]
+        if request:
+            if seq != len(requests) + 1 or src != host or dst != ingress[phase]:
+                raise ValueError(f"unexpected request order or ingress {seq}")
+            if seq == 1:
+                origin, local = us, ip[8:24]
+            if us != origin + (START_MS[phase] + slot * 1000 + stream * delay) * 1000:
+                raise ValueError(f"unexpected request time {seq}")
+            if (ip[8:24] != local or ip[24:32] != bytes.fromhex("fd11123400000000")
+                    or local[:8] == ip[24:32] or peers.setdefault(stream, ip[24:40]) != ip[24:40]):
+                raise ValueError(f"unexpected stream addresses {seq}")
+            requests[seq] = us
+        else:
+            if (seq not in requests or seq in replies or dst != host or src != gateways[row[3][stream]]
+                    or ip[8:24] != peers[stream] or ip[24:40] != local or us != requests[seq] + row[stream]):
+                raise ValueError(f"unmatched reply time, path or identity {seq}")
+            replies.add(seq)
+    if replies != PAYLOAD.keys() or len(set(peers.values())) != 2:
+        raise ValueError("incomplete two-peer MTU trace")
+
+
+def capture(build, seed, order, delay, mode):
     command = [build / "openbr-stop-path", f"--paired-{mode}", order, str(delay)]
-    result = subprocess.run(command, env=dict(os.environ, OT_NEXUS_SEED=str(seed)),
+    result = subprocess.run(command, env=dict(os.environ, OT_NEXUS_SEED=str(seed), OPENBR_STOP_TAP="1"),
                             capture_output=True, text=True, timeout=30)
-    lines = [line for line in result.stdout.splitlines() if line.startswith("mtu ")]
-    if (result.returncode or len(lines) != 3 * len(PHASES)
-            or "PASS  paired MTU probes through staged handoff" not in result.stdout.splitlines()):
+    if result.returncode:
         raise ValueError(f"{mode} seed {seed} {order} {delay}: {result.stderr[-500:]}")
+    return result.stdout.splitlines()
+
+
+def parse(trace, delay, mode):
+    lines = [line for line in trace if line.startswith("mtu ")]
+    if len(lines) != 3 * len(PHASES) or "PASS  paired MTU probes through staged handoff" not in trace:
+        raise ValueError("incomplete MTU summary")
     rows = []
     phases, routes = list(PHASES), list(ROUTES)
     if mode != "stop":
@@ -40,7 +100,12 @@ def trial(build, seed, order, delay, mode):
         if (delay < 1000) != (overlap > 0):
             raise ValueError(f"unexpected overlap at {delay} ms: {line}")
         rows.append((first, second, overlap, match[4]))
+    check_taps(trace, rows, delay)
     return rows
+
+
+def trial(build, seed, order, delay, mode):
+    return parse(capture(build, seed, order, delay, mode), delay, mode)
 
 
 def compare(build, count):

@@ -100,6 +100,24 @@ class Topology(unittest.TestCase):
                     with self.subTest(board=board, command=name, reply=reply), self.assertRaises(ValueError):
                         check_pair(changed, "m", "p", self.start, steered=True)
 
+    def test_overlap_checks_current_preferences_before_retiring_spares(self):
+        self.lab.enabled = set("swmp")
+        self.lab.low = set("sw")
+
+        def check(exchange):
+            check_pair(exchange, "m", "p", self.start, overlap=True, demoted=["s", "w"])
+
+        check(self.lab.exchange)
+        for label in "swmp":
+            for getter in ("ot br routeprf", "ot br rioprf"):
+                def stale(board, command):
+                    if (board, command) == (label, getter):
+                        return "med\nDone" if board in "sw" else "low\nDone"
+                    return self.lab.exchange(board, command)
+
+                with self.subTest(label=label, getter=getter), self.assertRaises(ValueError):
+                    check(stale)
+
     def test_fault_after_status(self):
         status = self.lab.exchange("m", "lab status")
         for banner in ("open-br> UART RCP reset failed. Forwarding disabled. Waiting 30 seconds.",
@@ -129,9 +147,9 @@ class Topology(unittest.TestCase):
 
     def test_rollback_checks_local_publications_on_both_gateways_only(self):
         link, omr = "ot br onlinkprefix favored", "ot br omrprefix favored"
-        manager, local = "ot br routeprf", "ot netdata show local"
+        manager, rio, local = "ot br routeprf", "ot br rioprf", "ot netdata show local"
         check_pair(self.lab.exchange, "m", "p", self.start)
-        self.assertFalse(any(cmd in (link, omr, manager, local) for _, cmd in self.lab.calls))
+        self.assertFalse(any(cmd in (link, omr, manager, rio, local) for _, cmd in self.lab.calls))
 
         def pending(board, command):
             text = self.lab.exchange(board, command)
@@ -140,14 +158,15 @@ class Topology(unittest.TestCase):
             return text
 
         check_pair(pending, "m", "p", self.start, rollback=True)
-        self.assertEqual([(k, cmd) for k, cmd in self.lab.calls if cmd in (link, omr, manager, local)],
-                         [(k, cmd) for k in "mp" for cmd in (link, omr, manager, local)])
+        self.assertEqual([(k, cmd) for k, cmd in self.lab.calls if cmd in (link, omr, manager, rio, local)],
+                         [(k, cmd) for k in "mp" for cmd in (link, omr, manager, rio, local)])
         for board in "mp":
             route = "fc00::/7 sa med " + ("0c00" if board == "m" else "1000")
             for name, old, new in [
                 (link, "fd11::/64", "::/0"), (link, "fd11", "fd33"),
                 (omr, "fd22", "fd33"), (omr, "prf:low", "prf:med"),
                 (manager, "med", "low"), (manager, "med", "med\nmed"),
+                (rio, "med", "low"), (rio, "med", "high"), (rio, "Done", ""),
                 (local, route, ""), (local, route, route + "\n" + route),
                 (local, "sa med", "sa low"), (local, "sa med", "sna med"),
                 (local, "sa med", "a med"), (local, "fc00::/7", "::/0"),

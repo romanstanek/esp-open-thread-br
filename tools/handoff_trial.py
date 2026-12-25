@@ -22,7 +22,7 @@ from qualify_fleet import regular
 from handoff_preflight import endpoints, scan, verify
 from handoff_rotation import (MODES, RESTORE_FILES, check_timing, post_stop_probe, require,
                               restored_probe, review, schedule)
-from handoff_topology import StaleDemotion, check_pair, parse_status, snapshot
+from handoff_topology import StaleDemotion, check_pair, ot as read_ot, parse_status, snapshot
 from planned_handoff import PING, analyze
 
 
@@ -166,6 +166,16 @@ def run(directory, mode, *, alternate, exchange, preflight, host, clock=time, bu
                 "running board differs from selected fleet")
     require(all(baseline[k].elf == images[k] for k in BOARDS), "running board does not match build")
     check_pair(opening, "m", "p", baseline)
+
+    def check_preferences(reader):
+        # Equal Thread Network Data and successful echoes can coexist
+        # with a stale local route or Ethernet advertisement override.
+        for label in ("m", "p"):
+            for key in ("routeprf", "rioprf"):
+                require(read_ot(reader, label, "ot br " + key) == ["med"],
+                        f"unexpected {label} {key} preference")
+
+    check_preferences(opening)
     peers = {k: v.address for k, v in baseline.items()}
     prefix = IPv6Network(peers["m"] + "/64", strict=False)
     mapping = root / "peers.json"
@@ -655,6 +665,7 @@ def run(directory, mode, *, alternate, exchange, preflight, host, clock=time, bu
                     print(json.dumps(row), file=records, flush=True)
                     restored_probe(row, label, stream, source, IPv6Address(target))
                     previous = after
+            check_preferences(exchange)
             # Additional diagnostics must not mask an interrupted trial.
             capture_peers(root / "after", exchange, restored, prefix, builds, btmf, clock, health=complete)
             verified = stable_peers(root / "before", root / "after", str(prefix), builds, btmf=btmf)
