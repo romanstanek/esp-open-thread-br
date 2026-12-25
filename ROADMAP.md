@@ -42,7 +42,41 @@ The estimate is 16/24 points (67%). One of six milestones has completed
 all acceptance steps. The score is an engineering estimate, separate from
 the packet delivery rates and the count of tested hardware pairs.
 
-Clean candidate `a261523` passed the full host suite, all four Backbone
+Clean candidate `f4210d7` passed the full host suite, all four Backbone
+TMF builds, all 12 synthetic replays and a separate artifact recheck.
+The report in `build-clean-fleet-f4210d7/build-fleet-qualification`
+identifies commit `f4210d7e7c1d844b921aef3e4d0ea7e7812f6ac5`.
+Its SHA-256 is
+`6cabcf5d8b385711c34526797d9c15e5b4eae7e345b0a450312c5f3ad8d8d18a`.
+
+| Board | ELF SHA-256 prefix |
+| --- | --- |
+| Reference S3 | `0bd20bb1443c2a1c` |
+| Waveshare | `380a8b0588d4d6b8` |
+| SONOFF MP10 | `3c9ca6e1524e11f0` |
+| P4 | `14ccf80bd61398f4` |
+
+The [interface binding fix](FAILOVER-PLAN.md#check-the-ethernet-binding-before-automatic-startup)
+checks OpenThread's actual Ethernet index before arming. The host
+tests also confirmed that eight unresolved mDNS replies blocked a
+conflict probe and stopped publication. A late neighbor advertisement
+released no stale replies. Rearming restored all eight slots. Separate
+P4 host tests kept USB quarantined when an obsolete power query failed
+during a second disconnect or recovery.
+
+The first development host run failed the [upstream SRP retry check](docs/srp.md#replay-the-exact-send-boundaries).
+The independent clean qualification passed with the original deadlines.
+The controlled 66 ms overrun test was added afterward in `ca01976`.
+The candidate replay included 48 simulated handoffs and the paired
+48-hour and seven-day endurance simulation.
+
+Cleanup removed 8,676 compiler intermediates (4,453.4 MiB) and left
+854 MiB. All four ELFs contain withdrawal receipts. Saved factory
+partition tables matched and generated bootloaders differed only in
+timestamps and trailers. Historical slot backups did not match the
+installed apps. No current readback, flash or hardware trial took place.
+
+Previous candidate `a261523` passed the full host suite, all four Backbone
 TMF builds and all 12 synthetic replay programs after cleanup. The
 checkout `build-clean-fleet-0127d61` retains its original directory
 name. Its clean qualification report identifies commit
