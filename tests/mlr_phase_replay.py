@@ -4,6 +4,7 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from mlr_recovery import check
+from mlr_phase import paired_summary
 from mlr_links import deadline_summary
 
 
@@ -40,18 +41,66 @@ class Replay(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.log = Path(temp.name) / "phase.log"
 
-    def replay(self, text, phase=PHASE, *, cadence=None):
+    def replay(self, text, phase=PHASE, *, cadence=None, adaptive=False):
         self.log.write_text(text)
         if cadence is not None:
             return check(self.log, "cadence", cadence=cadence)
-        return check(self.log, "periodic-phase", phase=phase)
+        return check(self.log, "adaptive-phase" if adaptive else "periodic-phase", phase=phase)
 
-    def reject(self, original, changes, *, cadence=None):
+    def reject(self, original, changes, *, cadence=None, adaptive=False):
         for old, new in changes:
             altered = original.replace(old, new, 1)
             self.assertNotEqual(original, altered)
             with self.subTest(old=old, new=new), self.assertRaises(SystemExit):
-                self.replay(altered, cadence=cadence)
+                self.replay(altered, cadence=cadence, adaptive=adaptive)
+
+    def test_adaptive_phase(self):
+        # Healthy traffic still uses 5 s. Each sender's four misses start
+        # at its own first scheduled send after the cut, 1 s apart.
+        header = ("adaptive age=90000 offsets=500,3000 sent=22,22 "
+                  "first_ms=90500,93000 last_ms=93500,96000 retry_expiries=4,4\n")
+        quality = "zero_quality leader_ms=3600 parent_ms=6100\n"
+        text = header + quality + LOSS + AUTO
+        self.assertTrue(self.replay(text, adaptive=True)["automatic"])
+        expired = header + quality + LOSS + EXPIRED
+        self.assertFalse(self.replay(expired, adaptive=True)["automatic"])
+        self.reject(text, (
+            (header, ""), (header, header * 2), (header, SCHEDULE + header),
+            (header, SCHEDULE), (header, header + release(3600)),
+            ("offsets=500,3000", "offsets=3000,500"),
+            ("sent=22,22", "sent=94,94"), ("sent=22,22", "sent=22,21"),
+            ("90500,93000", "93000,90500"), ("90500,93000", "90500,93100"),
+            ("93500,96000", "105500,108000"), ("93500,96000", "93500,95000"),
+            ("retry_expiries=4,4", "retry_expiries=3,4"),
+            ("209900", "210000"), (LOSS, ""), ("restored delivery by 600", "restored delivery by 0"),
+        ), adaptive=True)
+        self.reject(expired, (("215500", "215600"),), adaptive=True)
+        self.reject(SCHEDULE + LINKS + AUTO, ((SCHEDULE, header + SCHEDULE),))
+        for phase, schedule, zeros in (
+                ((60000, 3000, 500), "adaptive age=60000 offsets=3000,500 sent=16,16 "
+                 "first_ms=63000,60500 last_ms=66000,63500", (6100, 3600)),
+                ((30000, 4500, 4500), "adaptive age=30000 offsets=4500,4500 sent=10,10 "
+                 "first_ms=34500,34500 last_ms=37500,37500", (7600, 7600))):
+            prefix = (schedule + " retry_expiries=4,4\n"
+                      + f"zero_quality leader_ms={zeros[0]} parent_ms={zeros[1]}\n" + LOSS)
+            with self.subTest(phase=phase):
+                self.assertTrue(self.replay(prefix + AUTO, phase, adaptive=True)["automatic"])
+                with self.assertRaises(SystemExit):
+                    self.replay(text, phase, adaptive=True)
+                # The same rearm would be premature for younger grants.
+                with self.assertRaises(SystemExit):
+                    self.replay(prefix + EXPIRED, phase, adaptive=True)
+
+    def test_join_vs_delivery_deadline(self):
+        early = dict(automatic=True, delivery=209900)
+        tied = dict(automatic=True, delivery=210000)
+        late = dict(automatic=False, delivery=216000)
+        summary = paired_summary(90000, [early, tied, late], [late, early, early])
+        self.assertEqual(summary, dict(fixed=2, adaptive=2, to_auto=1, to_rearm=1,
+                                      fixed_before_expiry=1, adaptive_before_expiry=2,
+                                      faster=2, slower=1, delivery_delta_ms="-6100/-100/6100"))
+        with self.assertRaises(ValueError):
+            paired_summary(90000, [early], [late, early])
 
     def test_cadence(self):
         # The period determines pre-cut traffic. Retry spacing determines

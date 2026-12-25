@@ -307,8 +307,8 @@ seconds. Losing all three left at least one record cached for up to
 from a remaining host address.
 
 The 48-hour physical soak started on 23 December cannot pass the
-zero-loss check. After 45 hours 50 minutes, 551 health samples covered
-21,999 of 22,000 wired replies and 10,999 of 11,000 mesh replies.
+zero-loss check. After 45 hours 55 minutes, 552 health samples covered
+22,039 of 22,040 wired replies and 11,019 of 11,020 mesh replies.
 [Wired round 5259](docs/health.md#first-wired-ping-loss) lost the
 first full-size Waveshare reply. In the same five-minute interval
 MP10 counted 40 requests and 39 replies, and Waveshare recorded one
@@ -907,6 +907,18 @@ synthetic 577-poll replay per board. ELF SHA-256 prefixes were
 `e84a00626d70cf0d` (S3), `b8e8785081e99dd7` (Waveshare),
 `343841eb5d10b4b7` (MP10) and `a9c5ae9a14f8b3b8` (P4).
 No hardware was flashed. Physical receiver and Matter evidence remain open.
+
+### Multicast retry comparison on 25 December
+
+In [2,400 paired Nexus comparisons](docs/multicast.md#retry-timing-across-different-grant-ages),
+one-second retries after missing echoes improved automatic joins at
+grant age 90 seconds from 193 to 546 of 800. The sleepy subscriber
+received the packet before expiry in 528 of those adaptive runs.
+At age 60 seconds, 797 of 800 adaptive runs joined and delivered before
+expiry. Faster retries still lost three previously automatic joins at
+60 seconds and 59 at 90 seconds. All 800 separate powered controls
+retained the primary. These are simulator results. No retry policy
+was installed on the boards.
 
 ### Physical soak diagnostics
 

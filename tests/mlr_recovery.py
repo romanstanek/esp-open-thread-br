@@ -29,8 +29,12 @@ def check(log, mode, *, phase=None, cadence=None):
         return values[0]
 
     age = reservation_age(mode)
-    require((phase is not None) == (mode == "periodic-phase"), "Missing or unexpected probe phase")
+    adaptive = mode == "adaptive-phase"
+    require((phase is not None) == (mode in ("periodic-phase", "adaptive-phase")),
+            "Missing or unexpected probe phase")
     require((cadence is not None) == (mode == "cadence"), "Missing or unexpected probe cadence")
+    if not adaptive:
+        require(not any(line.startswith("adaptive ") for line in lines), "Unexpected adaptive probes")
     if cadence is not None:
         require(cadence in CADENCES, "Invalid probe cadence")
         period, retry = cadence
@@ -44,10 +48,19 @@ def check(log, mode, *, phase=None, cadence=None):
         require(age in (30000, 60000, 90000) and all(500 <= t <= 4500 and t % 100 == 0
                                                     for t in (leader, parent)), "Invalid probe schedule")
         sent = age // 5000 + 4
-        expected = (f"phase age={age} offsets={leader},{parent} sent={sent},{sent} "
-                    "retry_expiries=4,4")
+        if adaptive:
+            # Healthy probes remain five seconds apart. Once unanswered,
+            # each sender independently schedules three more at one second.
+            leader_first, parent_first = age + leader, age + parent
+            expected = (f"adaptive age={age} offsets={leader},{parent} sent={sent},{sent} "
+                        f"first_ms={leader_first},{parent_first} "
+                        f"last_ms={leader_first+3000},{parent_first+3000} retry_expiries=4,4")
+            require(not any(line.startswith("release ") for line in lines), "Unexpected release observations")
+        else:
+            expected = (f"phase age={age} offsets={leader},{parent} sent={sent},{sent} "
+                        "retry_expiries=4,4")
     if phase is not None or cadence is not None:
-        headers = ("phase ", "cadence ", "periodic ", "probe replies=")
+        headers = ("phase ", "adaptive ", "cadence ", "periodic ", "probe replies=")
         require([s for s in lines if s.startswith(headers)] == [expected], "Unexpected probe schedule or counters")
     elif mode.startswith("periodic-"):
         expected = f"periodic age={age} sent={age // 5000 + 4} retry_expiries=4,4"

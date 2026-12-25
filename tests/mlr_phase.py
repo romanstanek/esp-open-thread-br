@@ -14,23 +14,24 @@ AGES = (30000, 60000, 90000)
 OFFSETS = ((1000, 1000), (500, 3000), (3000, 500), (4500, 4500))
 
 
-def trial(build, age, offsets, seed):
+def trial(build, age, offsets, seed, adaptive=False):
+    mode = "adaptive-phase" if adaptive else "periodic-phase"
     phase = (age, *offsets)
     args = [str(n) for n in phase]
-    directory = build / "mlr-phase" / "-".join(args)
+    directory = build / ("mlr-adaptive" if adaptive else "mlr-phase") / "-".join(args)
     directory.mkdir(parents=True, exist_ok=True)
     log = directory / f"{seed}.log"
     with log.open("w") as stream:
         try:
-            result = subprocess.run([build / "openbr-mlr", "--periodic-phase", *args],
+            result = subprocess.run([build / "openbr-mlr", "--" + mode, *args],
                                     env=dict(os.environ, OT_NEXUS_SEED=str(seed)),
                                     stdout=stream, stderr=subprocess.STDOUT, timeout=30)
         except subprocess.TimeoutExpired:
             raise SystemExit(f"Nexus phase timeout, see {log}") from None
     if result.returncode:
         raise SystemExit(f"Nexus phase failure, see {log}")
-    row = check(log, "periodic-phase", phase=phase)
-    prefix = log.read_text().split("phase age=", 1)[0]
+    row = check(log, mode, phase=phase)
+    prefix = log.read_text().split("adaptive age=" if adaptive else "phase age=", 1)[0]
     if "alternate registration observed by " not in prefix:
         raise SystemExit(f"Missing setup in {log}")
     return prefix, row
@@ -55,23 +56,47 @@ def summarize(age, offsets, rows, baseline):
         print(f"{label} automatic={outcome} min/median/max_ms", *fields, flush=True)
 
 
+def paired_summary(age, fixed, adaptive):
+    """Compare actual child receipt separately from permission at enqueue."""
+    pairs = list(zip(fixed, adaptive, strict=True))
+    change = [b["delivery"] - a["delivery"] for a, b in pairs]
+    deadline = 300000 - age
+    return dict(fixed=sum(a["automatic"] for a in fixed),
+                adaptive=sum(b["automatic"] for b in adaptive),
+                to_auto=sum(not a["automatic"] and b["automatic"] for a, b in pairs),
+                to_rearm=sum(a["automatic"] and not b["automatic"] for a, b in pairs),
+                fixed_before_expiry=sum(a["delivery"] < deadline for a in fixed),
+                adaptive_before_expiry=sum(b["delivery"] < deadline for b in adaptive),
+                faster=sum(d < 0 for d in change), slower=sum(d > 0 for d in change),
+                delivery_delta_ms=f"{min(change)}/{median(change)}/{max(change)}")
+
+
+def compare_retries(age, offsets, fixed, adaptive):
+    summary = paired_summary(age, fixed, adaptive)
+    print(f"retry age={age} offsets={offsets[0]},{offsets[1]}",
+          *(f"{key}={value}" for key, value in summary.items()),
+          deadline_summary(adaptive, age), flush=True)
+
+
 def run(build, seeds):
     if seeds < 1:
         raise SystemExit("Specify a positive seed count")
     setup = {}
     with ThreadPoolExecutor(max_workers=4) as pool:
         for age, offsets in product(AGES, OFFSETS):
-            jobs = [pool.submit(trial, build, age, offsets, seed) for seed in range(1, seeds + 1)]
-            rows = []
-            for seed, job in enumerate(jobs, 1):
-                prefix, row = job.result()
-                if setup.setdefault(seed, prefix) != prefix:
-                    raise SystemExit(f"Unmatched setup for seed {seed}, age {age}, offsets {offsets}")
-                rows.append(row)
+            rows, adaptive = [], []
+            for fast, results in ((False, rows), (True, adaptive)):
+                jobs = [pool.submit(trial, build, age, offsets, seed, fast) for seed in range(1, seeds + 1)]
+                for seed, job in enumerate(jobs, 1):
+                    prefix, row = job.result()
+                    if setup.setdefault(seed, prefix) != prefix:
+                        raise SystemExit(f"Unmatched setup for seed {seed}, age {age}, offsets {offsets}")
+                    results.append(row)
+            compare_retries(age, offsets, rows, adaptive)
             if offsets == OFFSETS[0]:
                 baseline = rows
             summarize(age, offsets, rows, baseline)
-    print(f"PASS  {seeds * len(AGES) * len(OFFSETS)} matched Nexus periodic phase trials")
+    print(f"PASS  {seeds * len(AGES) * len(OFFSETS)} matched Nexus fixed and adaptive phase pairs")
 
 
 if __name__ == "__main__":

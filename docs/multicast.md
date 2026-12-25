@@ -907,8 +907,9 @@ python3 tests/mlr_phase.py build-ot-return --seeds 100
 python3 tests/mlr_phase.py build-ot-radio --seeds 100
 ```
 
-Each sender independently starts at its offset from reservation, repeats
-every five seconds and stops after four consecutive misses. The cut
+The fixed schedule below starts each sender at its own offset from
+reservation, repeats every five seconds and stops after four consecutive
+misses. The same commands also run the adaptive comparison below. The cut
 does not restart the schedules. Both senders must receive all pre-cut
 replies and show four additional direct retry expiries at 25 seconds
 after the cut. Each run checks the original partition, renewed listener,
@@ -983,6 +984,37 @@ Repeat with the existing Nexus builds using the same seeds 1–100.
 python3 tests/mlr_cadence.py build-ot-return --seeds 100
 python3 tests/mlr_cadence.py build-ot-radio --seeds 100
 ```
+
+### Retry timing across different grant ages
+
+On 25 December we paired five-second retries with one-second retries
+at each of the four offset combinations above. Both schedules keep
+healthy sends five seconds apart and stop after four misses. Neither
+sender receives an outage signal. The simulator verifies actual first
+and last unanswered send times and the reply mask. The runner matches
+setup by seed and writes separate logs under `mlr-phase` and
+`mlr-adaptive`. Run the [phase commands](#probe-timing-and-the-five-minute-deadline)
+on each build. Each row pools 100 seeds per offset and build, reusing
+seeds across conditions. Counts are paired observations.
+
+| Grant age | Automatic joins fixed → adaptive | Sleepy receipts before expiry fixed → adaptive | Joins gained / lost | Median change in receipt time |
+| --- | ---: | ---: | ---: | ---: |
+| 30 s | 800 → 800 | 800 → 800 | 0 / 0 | −10 s |
+| 60 s | 776 → 797 | 767 → 797 | 24 / 3 | −10 s |
+| 90 s | 193 → 546 | 184 → 528 | 412 / 59 | −15 s |
+
+A receipt on the deadline is excluded. A packet admitted before expiry
+can still reach the child later. The paired time change includes explicit
+rearming and its five-second wait. At age 90 s, 587 receipts came earlier,
+149 later and 64 at the same tick. Of 254 adaptive expiries, 195 missed
+promotion, 54 missed registration and five missed Ethernet join.
+
+For example, on radio-only seed 3 at 60 s with leader and parent offsets
+of 0.5 and 3 s, fixed retries yielded promotion at 233.6 s and receipt at
+243.4 s after the cut. The 240 s remaining grant covered the join.
+Adaptive retries lost both direct links earlier but promotion took
+241.6 s. A new grant was required and receipt took 253.4 s. The tests
+change neither firmware probe policy nor the five-minute permission.
 
 ### Why promotion still misses the deadline
 

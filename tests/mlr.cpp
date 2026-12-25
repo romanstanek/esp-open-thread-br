@@ -121,7 +121,8 @@ int main(int argc, char **argv)
     bool asymmetric = argc == 2 && !strcmp(argv[1], "--asymmetric-probe");
     bool early = argc == 2 && !strcmp(argv[1], "--periodic-30");
     bool late = argc == 2 && !strcmp(argv[1], "--periodic-90");
-    bool phase = argc == 5 && !strcmp(argv[1], "--periodic-phase");
+    bool adaptive = argc == 5 && !strcmp(argv[1], "--adaptive-phase");
+    bool phase = adaptive || (argc == 5 && !strcmp(argv[1], "--periodic-phase"));
     bool cadence = argc == 4 && !strcmp(argv[1], "--cadence");
     bool live = argc == 3 && !strcmp(argv[1], "--cadence-live");
     bool periodic = early || late || phase || cadence || live;
@@ -146,6 +147,7 @@ int main(int argc, char **argv)
         leaderOffset = peerOffset = 500;
         retry = 1000;
     } else if (phase) {
+        if (adaptive) retry = 1000;
         auto milliseconds = [](const char *arg) {
             unsigned value = 0;
             VerifyOrQuit(*arg && strlen(arg) <= 5);
@@ -449,11 +451,18 @@ int main(int argc, char **argv)
                 VerifyOrQuit(leaderReplies.misses == 4 && peerReplies.misses == 4 &&
                              leaderReplies.sent == beforeCut + 4 && peerReplies.sent == beforeCut + 4 &&
                              leaderReplies.mask == expectedMask && peerReplies.mask == expectedMask);
-                if (cadence) {
+                if (cadence || phase) {
                     VerifyOrQuit(leaderReplies.firstMiss == reservationAge + leaderOffset &&
                                  peerReplies.firstMiss == reservationAge + peerOffset &&
                                  leaderReplies.lastSent == leaderReplies.firstMiss + 3 * retry &&
                                  peerReplies.lastSent == peerReplies.firstMiss + 3 * retry);
+                }
+                if (adaptive) {
+                    printf("adaptive age=%u offsets=%u,%u sent=%u,%u first_ms=%u,%u last_ms=%u,%u retry_expiries=%u,%u\n",
+                           reservationAge, leaderOffset, peerOffset, leaderReplies.sent, peerReplies.sent,
+                           leaderReplies.firstMiss, peerReplies.firstMiss, leaderReplies.lastSent,
+                           peerReplies.lastSent, retries(br) - leaderStart, retries(peer) - peerStart);
+                } else if (cadence) {
                     printf("cadence period=%u retry=%u sent=%u,%u first_ms=%u,%u last_ms=%u,%u retry_expiries=%u,%u\n",
                            period, retry, leaderReplies.sent, peerReplies.sent,
                            leaderReplies.firstMiss, peerReplies.firstMiss, leaderReplies.lastSent,
